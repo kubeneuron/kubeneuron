@@ -2,7 +2,7 @@ module github.com/kubeneuron/kubeneuron
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.27.4
 
 require (
 	cloud.google.com/go/compute v1.75.0
