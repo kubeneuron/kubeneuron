@@ -592,7 +592,7 @@
     "review": []
   },
   {
-    "module": "github.com/emicklei/go-restful/v3@v3.11.0",
+    "module": "github.com/emicklei/go-restful/v3@v3.12.2",
     "files": [
       "LICENSE"
     ],
@@ -637,7 +637,7 @@
     "review": []
   },
   {
-    "module": "github.com/fsnotify/fsnotify@v1.7.0",
+    "module": "github.com/fsnotify/fsnotify@v1.9.0",
     "files": [
       "LICENSE"
     ],
@@ -652,7 +652,7 @@
     "review": []
   },
   {
-    "module": "github.com/fxamacker/cbor/v2@v2.7.0",
+    "module": "github.com/fxamacker/cbor/v2@v2.9.0",
     "files": [
       "LICENSE"
     ],
@@ -989,7 +989,7 @@
     "review": []
   },
   {
-    "module": "github.com/google/gnostic-models@v0.6.9",
+    "module": "github.com/google/gnostic-models@v0.7.0",
     "files": [
       "LICENSE"
     ],
@@ -999,21 +999,6 @@
     "licenses": {
       "LICENSE": [
         "Apache-2.0"
-      ]
-    },
-    "review": []
-  },
-  {
-    "module": "github.com/google/go-cmp@v0.7.0",
-    "files": [
-      "LICENSE"
-    ],
-    "spdx": [
-      "BSD-3-Clause"
-    ],
-    "licenses": {
-      "LICENSE": [
-        "BSD-3-Clause"
       ]
     },
     "review": []
@@ -1303,7 +1288,7 @@
     "review": []
   },
   {
-    "module": "github.com/modern-go/reflect2@v1.0.2",
+    "module": "github.com/modern-go/reflect2@v1.0.3-0.20250322232337-35a7c28c31ee",
     "files": [
       "LICENSE"
     ],
@@ -1388,6 +1373,21 @@
     "licenses": {
       "LICENSE": [
         "BSD-2-Clause"
+      ]
+    },
+    "review": []
+  },
+  {
+    "module": "github.com/pmezard/go-difflib@v1.0.0",
+    "files": [
+      "LICENSE"
+    ],
+    "spdx": [
+      "BSD-3-Clause"
+    ],
+    "licenses": {
+      "LICENSE": [
+        "BSD-3-Clause"
       ]
     },
     "review": []
@@ -1767,6 +1767,27 @@
     "review": []
   },
   {
+    "module": "go.yaml.in/yaml/v2@v2.4.4",
+    "files": [
+      "LICENSE",
+      "LICENSE.libyaml",
+      "NOTICE"
+    ],
+    "spdx": [
+      "Apache-2.0",
+      "MIT"
+    ],
+    "licenses": {
+      "LICENSE": [
+        "Apache-2.0"
+      ],
+      "LICENSE.libyaml": [
+        "MIT"
+      ]
+    },
+    "review": []
+  },
+  {
     "module": "go.yaml.in/yaml/v3@v3.0.6",
     "files": [
       "LICENSE",
@@ -2103,7 +2124,7 @@
     "review": []
   },
   {
-    "module": "k8s.io/api@v0.33.3",
+    "module": "k8s.io/api@v0.34.3",
     "files": [
       "LICENSE"
     ],
@@ -2118,7 +2139,7 @@
     "review": []
   },
   {
-    "module": "k8s.io/apiextensions-apiserver@v0.33.0",
+    "module": "k8s.io/apiextensions-apiserver@v0.34.3",
     "files": [
       "LICENSE"
     ],
@@ -2133,7 +2154,7 @@
     "review": []
   },
   {
-    "module": "k8s.io/apimachinery@v0.33.3",
+    "module": "k8s.io/apimachinery@v0.34.3",
     "files": [
       "LICENSE",
       "third_party/forked/golang/LICENSE",
@@ -2158,7 +2179,7 @@
     "review": []
   },
   {
-    "module": "k8s.io/client-go@v0.33.3",
+    "module": "k8s.io/client-go@v0.34.3",
     "files": [
       "LICENSE",
       "third_party/forked/golang/LICENSE",
@@ -2198,7 +2219,7 @@
     "review": []
   },
   {
-    "module": "k8s.io/kube-openapi@v0.0.0-20250318190949-c8a335a9a2ff",
+    "module": "k8s.io/kube-openapi@v0.0.0-20250710124328-f3f2b991d03b",
     "files": [
       "LICENSE",
       "pkg/internal/third_party/go-json-experiment/json/LICENSE",
@@ -2239,7 +2260,7 @@
     "review": []
   },
   {
-    "module": "k8s.io/utils@v0.0.0-20241104100929-3ea5e8cea738",
+    "module": "k8s.io/utils@v0.0.0-20260626114624-be93311217bd",
     "files": [
       "LICENSE",
       "inotify/LICENSE",
@@ -2247,7 +2268,8 @@
       "internal/third_party/forked/golang/LICENSE",
       "internal/third_party/forked/golang/PATENTS",
       "third_party/forked/golang/LICENSE",
-      "third_party/forked/golang/PATENTS"
+      "third_party/forked/golang/PATENTS",
+      "third_party/forked/golang/btree/LICENSE"
     ],
     "spdx": [
       "Apache-2.0",
@@ -2275,6 +2297,9 @@
       ],
       "third_party/forked/golang/PATENTS": [
         "Go-patent-grant"
+      ],
+      "third_party/forked/golang/btree/LICENSE": [
+        "Apache-2.0"
       ]
     },
     "review": []
@@ -2363,7 +2388,7 @@
     "review": []
   },
   {
-    "module": "sigs.k8s.io/controller-runtime@v0.21.0",
+    "module": "sigs.k8s.io/controller-runtime@v0.22.5",
     "files": [
       "LICENSE"
     ],
@@ -2378,7 +2403,7 @@
     "review": []
   },
   {
-    "module": "sigs.k8s.io/json@v0.0.0-20241010143419-9aa6b5e7a4b3",
+    "module": "sigs.k8s.io/json@v0.0.0-20241014173422-cfa47c3a1cc8",
     "files": [
       "LICENSE"
     ],
@@ -2411,7 +2436,7 @@
     "review": []
   },
   {
-    "module": "sigs.k8s.io/structured-merge-diff/v4@v4.6.0",
+    "module": "sigs.k8s.io/structured-merge-diff/v6@v6.3.0",
     "files": [
       "LICENSE"
     ],
@@ -2426,14 +2451,9 @@
     "review": []
   },
   {
-    "module": "sigs.k8s.io/yaml@v1.4.0",
+    "module": "sigs.k8s.io/yaml@v1.6.0",
     "files": [
-      "LICENSE",
-      "goyaml.v2/LICENSE",
-      "goyaml.v2/LICENSE.libyaml",
-      "goyaml.v2/NOTICE",
-      "goyaml.v3/LICENSE",
-      "goyaml.v3/NOTICE"
+      "LICENSE"
     ],
     "spdx": [
       "Apache-2.0",
@@ -2444,16 +2464,6 @@
       "LICENSE": [
         "Apache-2.0",
         "BSD-3-Clause",
-        "MIT"
-      ],
-      "goyaml.v2/LICENSE": [
-        "Apache-2.0"
-      ],
-      "goyaml.v2/LICENSE.libyaml": [
-        "MIT"
-      ],
-      "goyaml.v3/LICENSE": [
-        "Apache-2.0",
         "MIT"
       ]
     },
