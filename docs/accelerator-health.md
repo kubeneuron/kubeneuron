@@ -44,10 +44,29 @@ unrelated to the AWS Neuron SDK.
   [Verification after a replacement](playbook-authoring.md#verification-after-a-replacement)).
 - A step that repairs the machine in place, such as a reboot, leaves on the
   Node the condition its detector wrote before the step, until the detector
-  renews it. A condition whose heartbeat is earlier than the second the
+  renews it. A condition whose heartbeat is earlier than the time the
   incident began verifying is therefore recorded on the incident as
   `signal-before-step`, and the verification does not fail. Once the
   detector renews the condition with the fault, the verification fails.
+  If you set `safety.verify_quiet_window` below 10 minutes, a condition
+  from before the step can still be fresh when the incident resolves, and
+  then opens a new incident. The heartbeat is written by the node's clock
+  and compared with the controller's. If the node's clock is behind, a
+  fault that really came back counts only when the detector renews the
+  condition again.
+- An alert is different: the controller does not know when the errors
+  behind it happened. After a step that repaired the machine in place, an
+  alert rule that looks back over a window can still fire for errors from
+  before the step. If the alert reaches the controller again while the
+  incident is verifying the step, it counts as the fault coming back, and
+  the incident runs the next playbook of its ladder; after the incident is
+  resolved, the same alert can open a new incident for the repaired
+  machine. The Alertmanager configuration in
+  `deploy/kubernetes/dependencies/observability` sends a firing alert again
+  after 4 hours, or after its Pod is replaced. This affects ladders that
+  repair in place, such as the ladder of the `bare-metal-alpha` policy pack
+  (gpu-reset, drain-and-reset, reboot). The supplied cloud policies replace
+  the node for these faults and are not affected.
 - The incident records the profile, its version, the rule, the condition
   type, the condition's reason, when the condition last changed, and its
   heartbeat. The condition's message is not read.

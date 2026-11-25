@@ -62,6 +62,10 @@ drain and EC2 instance termination. That run ended at termination. See the
   DCGM client path and omits the host-engine endpoint configured for
   observation. A successful `verify.gpu_health` step checks actuator
   health; confirming physical recovery requires separate GPU evidence.
+- **Alerts after a repair in place.** After a GPU reset or a reboot, an
+  alert rule that looks back over a window can still fire for errors from
+  before the step, and count as the fault coming back. See
+  [How a signal becomes an incident](accelerator-health.md#how-a-signal-becomes-an-incident).
 - **Deployment limits.** The SSH actuator is a stub. The Kubernetes agent
   runs privileged and shares the host PID namespace only when both the
   operator and installation permit node-level actions. See [Data and privacy](data-and-privacy.md).

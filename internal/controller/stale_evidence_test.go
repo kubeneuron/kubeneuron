@@ -375,6 +375,40 @@ func TestSignalBeforeStepIsRecordedOncePerVerification(t *testing.T) {
 	}
 }
 
+// A source that sets a condition and never renews it leaves its heartbeat at
+// the transition, before the step. Node health's report of it is recorded
+// on the incident while the condition is fresh, and the condition is unknown
+// ten minutes after that heartbeat. Neither fails the verification: from
+// such a source, only a new transition shows the fault coming back.
+func TestConditionNeverRenewedIsRecordedAndThenUnknown(t *testing.T) {
+	for route, r := range healthRoutes {
+		t.Run(route, func(t *testing.T) {
+			c, st, plat, clock, inc := verifyingHealthFixture(t, r)
+			set := inc.StateChangedAt.Add(-3 * time.Minute)
+			node := r.node(set)
+			node.Conditions[0].LastTransitionTime = set
+			plat.set(node)
+			after, entries := pollAndVerify(t, c, st, clock, inc.ID, 3)
+			if !untouched(inc, after) || len(signalsBeforeStep(entries)) != 1 {
+				t.Fatalf("state %s, signals %d: want the condition recorded once%s", after.State, after.SignalSeen, dump(entries))
+			}
+
+			clock.Advance(set.Add(10 * time.Minute).Sub(clock.Now()))
+			after, entries = pollAndVerify(t, c, st, clock, inc.ID, 6)
+			c.health.mu.Lock()
+			state := c.health.latest[nodeHealthSource{}.name()+"/"+node.Node].State
+			c.health.mu.Unlock()
+			if state != nodehealth.StateUnknown {
+				t.Fatalf("node health %s, want unknown once the heartbeat is ten minutes old", state)
+			}
+			if !untouched(inc, after) || len(signalsBeforeStep(entries)) != 1 {
+				t.Fatalf("state %s, signals %d, %d records: want the incident verifying as before%s",
+					after.State, after.SignalSeen, len(signalsBeforeStep(entries)), dump(entries))
+			}
+		})
+	}
+}
+
 // A report without its condition's heartbeat, one whose heartbeat cannot be
 // read, and a signal from another source count as they always have: while
 // the incident verifies the step, each fails the verification. That holds
