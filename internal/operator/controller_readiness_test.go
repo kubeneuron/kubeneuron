@@ -110,10 +110,22 @@ func controllerReplicasReadyFor(t *testing.T, installation *kubeneuronv1alpha1.K
 }
 
 func TestPostgresControllerPairReadyWithLeaderAndSettledStandby(t *testing.T) {
-	ready, message := controllerReplicasReadyFor(t, postgresInstallation(), controllerPairDeployment(1), readinessNow,
+	ready, message := controllerReplicasReadyFor(t, postgresInstallation(), controllerPairDeployment(2), readinessNow,
 		controllerPod("kn-controller-a", true, nil), controllerPod("kn-controller-b", false, restartedAgo(time.Hour)))
 	if !ready {
 		t.Fatalf("leader and settled standby: not ready: %s", message)
+	}
+}
+
+// Both Pods run and have settled, but only the leader is ready: what a
+// controller image older than the operator does, whose standby never passes
+// its readiness probe and whose API port is closed.
+func TestPostgresControllerPairNotReadyWithOnlyTheLeaderReady(t *testing.T) {
+	ready, message := controllerReplicasReadyFor(t, postgresInstallation(), controllerPairDeployment(1), readinessNow,
+		controllerPod("kn-controller-a", true, nil), controllerPod("kn-controller-b", false, restartedAgo(time.Hour)))
+	if ready || !strings.HasPrefix(message, "only 1 of 2 controller pods is ready.") || !strings.Contains(message, "update spec.controller.image") ||
+		!strings.HasSuffix(message, "Otherwise the standby pod kn-controller-b cannot reach PostgreSQL or the leader on port 9444, which a NetworkPolicy can block. Its log says which, run: kubectl -n "+controllerPairDeployment(1).Namespace+" logs kn-controller-b") {
+		t.Fatalf("ready=%v message %q", ready, message)
 	}
 }
 
@@ -129,20 +141,20 @@ func evicted(name string) *corev1.Pod {
 func TestPostgresControllerPairIgnoresEvictedPods(t *testing.T) {
 	// The kubelet evicted a controller Pod; it stays in the API until it is
 	// garbage-collected, and its ReplicaSet has already replaced it.
-	ready, message := controllerReplicasReadyFor(t, postgresInstallation(), controllerPairDeployment(1), readinessNow,
+	ready, message := controllerReplicasReadyFor(t, postgresInstallation(), controllerPairDeployment(2), readinessNow,
 		controllerPod("kn-controller-a", true, nil), controllerPod("kn-controller-b", false, nil), evicted("kn-controller-c"))
 	if !ready {
 		t.Fatalf("healthy pair with an evicted Pod: not ready: %s", message)
 	}
 	finished := controllerPod("kn-controller-d", false, nil)
 	finished.Status.Phase = corev1.PodSucceeded
-	ready, message = controllerReplicasReadyFor(t, postgresInstallation(), controllerPairDeployment(1), readinessNow,
+	ready, message = controllerReplicasReadyFor(t, postgresInstallation(), controllerPairDeployment(2), readinessNow,
 		controllerPod("kn-controller-a", true, nil), controllerPod("kn-controller-b", false, nil), finished)
 	if !ready {
 		t.Fatalf("healthy pair with a succeeded Pod: not ready: %s", message)
 	}
 	// No replacement yet: the evicted Pod does not stand in for the standby.
-	ready, message = controllerReplicasReadyFor(t, postgresInstallation(), controllerPairDeployment(1), readinessNow,
+	ready, message = controllerReplicasReadyFor(t, postgresInstallation(), controllerPairDeployment(2), readinessNow,
 		controllerPod("kn-controller-a", true, nil), evicted("kn-controller-c"))
 	if ready || message != "the controller deployment has 1 of 2 pods" {
 		t.Fatalf("evicted standby without replacement: ready=%v %q", ready, message)
@@ -164,7 +176,7 @@ func TestPostgresControllerPairNotReady(t *testing.T) {
 	}, {
 		name: "pods of an old generation remain",
 		deployment: func() *appsv1.Deployment {
-			d := controllerPairDeployment(1)
+			d := controllerPairDeployment(2)
 			d.Status.UpdatedReplicas = 1
 			return d
 		}(),
@@ -172,36 +184,36 @@ func TestPostgresControllerPairNotReady(t *testing.T) {
 		want: "is still replacing its pods",
 	}, {
 		name:       "standby missing",
-		deployment: controllerPairDeployment(1),
+		deployment: controllerPairDeployment(2),
 		pods:       []*corev1.Pod{leader()},
 		want:       "has 1 of 2 pods",
 	}, {
 		name:       "standby crash-looping",
-		deployment: controllerPairDeployment(1),
+		deployment: controllerPairDeployment(2),
 		pods:       []*corev1.Pod{leader(), controllerPod("kn-controller-b", false, crashLooping)},
 		want:       "controller pod kn-controller-b is not running: container controller is waiting (CrashLoopBackOff)",
 	}, {
 		name:       "standby cannot pull its image",
-		deployment: controllerPairDeployment(1),
+		deployment: controllerPairDeployment(2),
 		pods: []*corev1.Pod{leader(), controllerPod("kn-controller-b", false, func(s *corev1.ContainerStatus) {
 			s.State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}}
 		})},
 		want: "ImagePullBackOff",
 	}, {
 		name:       "standby restarted recently",
-		deployment: controllerPairDeployment(1),
+		deployment: controllerPairDeployment(2),
 		pods:       []*corev1.Pod{leader(), controllerPod("kn-controller-b", false, restartedAgo(3*time.Minute))},
 		want:       "controller pod kn-controller-b restarted 3m ago after its controller exited with status 1. The installation reports Ready after 10m without another restart",
 	}, {
 		name:       "standby not started",
-		deployment: controllerPairDeployment(1),
+		deployment: controllerPairDeployment(2),
 		pods: []*corev1.Pod{leader(), controllerPod("kn-controller-b", false, func(s *corev1.ContainerStatus) {
 			s.Started = ptr.To(false)
 		})},
 		want: "controller pod kn-controller-b is still starting",
 	}, {
 		name:       "standby pending",
-		deployment: controllerPairDeployment(1),
+		deployment: controllerPairDeployment(2),
 		pods: []*corev1.Pod{leader(), func() *corev1.Pod {
 			p := controllerPod("kn-controller-b", false, nil)
 			p.Status.Phase = corev1.PodPending
@@ -221,7 +233,7 @@ func TestPostgresControllerPairNotReady(t *testing.T) {
 // A crash-looping container is Running for a moment between back-offs. Each
 // moment must still read as not ready, so the condition does not flicker.
 func TestPostgresControllerPairCrashLoopDoesNotFlicker(t *testing.T) {
-	deployment := controllerPairDeployment(1)
+	deployment := controllerPairDeployment(2)
 	leader := controllerPod("kn-controller-a", true, nil)
 	now := readinessNow
 	backOff := 10 * time.Second
@@ -259,7 +271,7 @@ func TestPostgresControllerPairCrashLoopDoesNotFlicker(t *testing.T) {
 func TestSQLiteControllerReadinessIsAvailability(t *testing.T) {
 	installation := postgresInstallation()
 	installation.Spec.WorkflowStore.Type = "SQLite"
-	deployment := controllerPairDeployment(1)
+	deployment := controllerPairDeployment(2)
 	deployment.Spec.Replicas = ptr.To(int32(1))
 	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 0, UnavailableReplicas: 1}
 	if ready, message := controllerReplicasReadyFor(t, installation, deployment, readinessNow); ready || !strings.Contains(message, "not fully available") {
@@ -274,7 +286,7 @@ func TestSQLiteControllerReadinessIsAvailability(t *testing.T) {
 // A replica that loses the Lease exits 0 and restarts as the standby. That
 // restart does not hold the pair back; a crash (non-zero exit) does.
 func TestPostgresControllerPairFailoverRestartIsHealthy(t *testing.T) {
-	deployment := controllerPairDeployment(1)
+	deployment := controllerPairDeployment(2)
 	newLeader := controllerPod("kn-controller-b", true, nil)
 	formerLeader := controllerPod("kn-controller-a", false, func(s *corev1.ContainerStatus) {
 		restartedAgo(20 * time.Second)(s)

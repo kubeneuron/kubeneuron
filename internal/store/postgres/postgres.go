@@ -82,6 +82,9 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 // Close closes the connection pool.
 func (s *Store) Close() error { return s.sqlDB.Close() }
 
+// Ping checks that the database answers.
+func (s *Store) Ping(ctx context.Context) error { return s.sqlDB.PingContext(ctx) }
+
 // migrate applies embedded migrations newer than the recorded schema
 // version, one transaction each, and refuses databases written by a newer
 // binary — the same contract as the SQLite store.

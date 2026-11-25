@@ -282,7 +282,8 @@ model for bare-metal agents exists.
 
 ## Draining the controller's own node
 
-`kubectl drain` on the node running the controller **will hang, by design.**
+With a SQLite store, `kubectl drain` on the node running the controller
+**will hang, by design.**
 Expect it, because nothing about the symptom says so: the eviction is refused
 repeatedly with a disruption-budget message and no timeout.
 
@@ -318,8 +319,8 @@ kubeneuronctl resume
 
 Deleting the Pod directly also works and is faster, but it comes back on the
 same node while the PVC is bound there — fine for a restart, useless for a
-drain. On PostgreSQL with more than one replica the claim no longer pins
-anything and this section stops applying; the pause step still does.
+drain. With a PostgreSQL store this section does not apply: see
+[PostgreSQL workflow store](#postgresql-workflow-store-ha-installations).
 
 ## SQLite workflow store: backup and restore
 
@@ -852,21 +853,34 @@ Setting `spec.workflowStore.type: Postgres` with a DSN Secret
 (`secretRef`, key `dsn`, e.g.
 `postgres://user:pass@host:5432/kubeneuron?sslmode=require`) makes the
 controller stateless: no state PVC, **two replicas** with Lease-based
-leader election, the Recreate update strategy, and readiness that follows
-leadership (only the leader is Ready, so 1/2 Ready is the normal state) —
-Services always route humans, Alertmanager, and agents to the single
-elected writer. A deposed leader exits immediately and rejoins as a
-standby; the new leader reloads persisted cooldowns, flap history, and the
-leader-owned `GPUNodeConfig` pause set before its first reconcile pass.
-Standbys reload local policies and playbooks but never write the shared pause
-set.
+leader election and the Recreate update strategy. A deposed leader exits
+immediately and rejoins as a standby; the new leader reloads persisted
+cooldowns, flap history, and the leader-owned `GPUNodeConfig` pause set before
+its first reconcile pass. Standbys reload local policies and playbooks but
+never write the shared pause set.
 
-Connect to the controller API through its Kubernetes Service, not to a Pod
-directly. Only the elected leader is Ready, and a standby Pod answers most
-requests with HTTP 503. With this store the controller Deployment does not
-report Available and the Ready condition of the KubeNeuron object stays False
-(RuntimeUnavailable), although the installation works; check for one Ready
-controller Pod instead.
+With a PostgreSQL store both controller Pods are ready. Only the elected
+leader serves requests: the other Pod, the standby, passes each connection it
+receives on to the leader, so the API, agents and webhooks reach the leader
+through either Pod. A standby is ready while it can reach PostgreSQL; if
+PostgreSQL is down, both Pods are not ready. A standby also stops being
+ready when it cannot reach the leader on port 9444 for longer than a change
+of leader takes; requests then go to the leader only. Until the standby
+stops being ready, which takes more than a minute, requests that the Service
+sends to it fail. If you set `spec.controller.resources.limits.memory`, leave
+room for the connections a standby passes on: up to about 256 MiB at its
+maximum of 4096 connections. When the leader shuts down normally, it
+releases its lease and the standby takes over without waiting for the lease
+to expire. When the leader stops without
+shutting down, for example when its node fails, the standby takes over after
+the leader's lease expires; requests fail until then. To see which Pod leads,
+check the Lease `<name>-controller` in the installation namespace. Draining
+the node of the leading Pod completes: the Pod is evicted and the standby
+takes over.
+
+Scrape `/metrics` from each controller Pod's `http` port, as the bundled
+vmagent configuration does. Metrics read through the controller Service come
+from the leader, whichever Pod answered.
 
 KubeNeuron does **not** deploy or manage PostgreSQL. Use your platform's
 operator (CloudNativePG, RDS, …) and own its HA, backups, and PITR there:

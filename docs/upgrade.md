@@ -41,6 +41,33 @@ kubectl get clusterrole,clusterrolebinding,validatingwebhookconfiguration,mutati
 
 The remaining instructions apply to installations running v1.0.0-rc.1 or later.
 
+## Upgrading from v1.0.0-rc.2
+
+With a PostgreSQL store, the controller Service now targets the controller
+Pod's `api` port (8090) instead of its `http` port (8080). The Service's own
+port is still 8080, so clients that use the Service need no change. If you
+wrote your own NetworkPolicy, Ingress or mesh rule that admits API traffic to
+controller Pods on port 8080, also admit port 8090 before you upgrade. Scrape
+metrics from the Pod's `http` port as before. The two controller Pods also
+connect to each other on port 9444; if a default-deny NetworkPolicy covers
+the installation namespace, admit this port between the controller Pods.
+If the port is blocked, part of the requests to the controller fail, then the
+standby stops being ready and the KubeNeuron object reports it in its Ready
+condition.
+
+With a PostgreSQL store, do step 2 (the images) right after step 1 (the
+operator). Between the two steps the new operator already sends the controller
+Service to the api port, which the rc.2 controller does not serve: requests to
+the controller API through the Service (kubeneuronctl, the web panel, alert
+webhooks) are refused, and the Ready condition of the KubeNeuron resource is
+False and names spec.controller.image as the cause. The controller Pods do not
+restart, and agents keep reporting. Once the images are updated, both
+controller Pods become Ready and the API answers again. A SQLite installation
+is not affected.
+
+For the Service port, returning to rc.2 needs no extra step: the rc.2
+operator sends the Service back to the http port.
+
 ## Upgrading from v1.0.0-rc.1
 
 The controller becomes Ready after it normalizes stored timestamps. Startup time depends on the size of the store and how many timestamps need rewriting. If normalization does not finish, the controller logs a warning and starts anyway; it repeats the normalization on its next start.
@@ -118,11 +145,9 @@ Always: **CRDs → operator → controller/agent images.**
    On SQLite installs the controller Deployment uses `Recreate` with a
    single replica: expect a short public-API/webhook outage while the new
    Pod starts (Alertmanager retries deliveries). PostgreSQL HA installs run
-   two replicas, but the controller Deployment also uses Recreate, and only
-   the elected leader is Ready: expect an API/webhook outage while a new Pod
-   starts and takes the lease. 1/2 Ready is the normal state, so do not wait
-   with kubectl rollout status on the controller Deployment; check that one
-   controller Pod is Ready. Each agent DaemonSet rolls node by node; each agent
+   two replicas, but the controller Deployment also uses Recreate: expect an
+   API/webhook outage while the new Pods start and one of them takes the
+   lease. Both controller Pods become Ready once they reach PostgreSQL. Each agent DaemonSet rolls node by node; each agent
    turns Ready only after a fresh durable registration acknowledgment from
    the new controller.
 

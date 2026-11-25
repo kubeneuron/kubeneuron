@@ -663,14 +663,30 @@ wait_config_digest() {
 	die "[$store] $label: config digest never advanced from ${previous:-<none>} and went live (status $digest, /readyz '$live')"
 }
 
-# leader_pod prints the one Ready controller Pod (the elected leader under
-# PostgreSQL, the only Pod under SQLite).
+# leader_pod prints the controller Pod to talk to: under SQLite the one Ready
+# Pod; under PostgreSQL the Ready Pod that holds the controller Lease, since the
+# standby is Ready too. It waits up to 60s for a Ready Lease holder.
 leader_pod() {
-	local store=$1 root ns
+	local store=$1 root ns holder pod deadline
 	root=$(root_name "$store")
 	ns=$(store_ns "$store")
-	"$KUBECTL_BIN" -n "$ns" get pods -l "app.kubernetes.io/instance=$root,app.kubernetes.io/component=controller" -o json |
-		"$JQ_BIN" -r '[.items[] | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))][0].metadata.name // ""'
+	deadline=$((SECONDS + 60))
+	while :; do
+		holder=''
+		if [[ $store == postgres ]]; then
+			holder=$("$KUBECTL_BIN" -n "$ns" get lease "$root-controller" -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)
+		fi
+		# shellcheck disable=SC2016 # $holder and $store are jq variables
+		pod=$("$KUBECTL_BIN" -n "$ns" get pods -l "app.kubernetes.io/instance=$root,app.kubernetes.io/component=controller" -o json |
+			"$JQ_BIN" -r --arg holder "$holder" --arg store "$store" '[.items[]
+				| select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))
+				| select($store != "postgres" or .metadata.name == $holder)][0].metadata.name // ""')
+		if [[ -n $pod ]] || ((SECONDS >= deadline)); then
+			printf '%s\n' "$pod"
+			return 0
+		fi
+		sleep 2
+	done
 }
 
 public_port=

@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -90,6 +91,10 @@ func main() {
 		publicTLSKey           = flag.String("public-tls-key", "", "serving private key for the public listener")
 		trainingListen         = flag.String("training-report-listen", "", "HTTPS training report listen address; empty disables the endpoint")
 		agentListen            = flag.String("agent-listen", ":8443", "mTLS agent API listen address")
+		apiListen              = flag.String("api-listen", os.Getenv("KUBENEURON_API_LISTEN"), "second listen address of the public API, the one the controller Service targets; in pair mode the standby carries it to the leader. Empty disables it (default: KUBENEURON_API_LISTEN)")
+		pairListen             = flag.String("pair-listen", os.Getenv("KUBENEURON_PAIR_LISTEN"), "pair port listen address (PostgreSQL, with -leader-elect): the standby accepts the API, agent and training ports and carries them to the leader here. Empty disables pair mode (default: KUBENEURON_PAIR_LISTEN)")
+		pairTokenFile          = flag.String("pair-token-file", os.Getenv("KUBENEURON_PAIR_TOKEN_FILE"), "projected ServiceAccount token (audience kubeneuron-controller-pair) the standby presents to the leader (default: KUBENEURON_PAIR_TOKEN_FILE)")
+		pairServerCAFile       = flag.String("pair-server-ca-file", os.Getenv("KUBENEURON_PAIR_SERVER_CA_FILE"), "CA bundle verifying the leader's serving certificate on the pair port (default: KUBENEURON_PAIR_SERVER_CA_FILE)")
 		agentTLSCert           = flag.String("agent-tls-cert", "", "controller serving certificate for the agent API")
 		agentTLSKey            = flag.String("agent-tls-key", "", "controller serving private key for the agent API")
 		agentClientCA          = flag.String("agent-client-ca", "", "CA bundle used to verify agent client certificates")
@@ -176,6 +181,12 @@ func main() {
 		enabled:   *leaderElect,
 		namespace: *leaderElectionNS,
 		name:      *leaderElectionName,
+		pair: pairConfig{
+			listenAddr:   *pairListen,
+			tokenFile:    *pairTokenFile,
+			serverCAFile: *pairServerCAFile,
+		},
+		apiListen: *apiListen,
 	}, *cloudProvider, *cloudRegion); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
@@ -230,6 +241,9 @@ type electionConfig struct {
 	enabled   bool
 	namespace string
 	name      string
+	pair      pairConfig
+	// apiListen is the public API's second address; see -api-listen.
+	apiListen string
 }
 
 func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, paths runtimeConfigPaths, dbPath, platformName, kubeconfig, apiTokenFile string, apiAuthnKubernetes bool, auth humanAuth, webhookTokenFile string, allowInsecureWebhook bool, notifyCfg notifyFiles, startPaused bool, storeRetention, auditRetention time.Duration, publicTLSCert, publicTLSKey, storeKind, postgresDSNFile string, election electionConfig, cloudProvider, cloudRegion string) error {
@@ -682,8 +696,38 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		})
 		trainingServer = &http.Server{Addr: addr, Handler: mux, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: serverReadTimeout, WriteTimeout: serverWriteTimeout, IdleTimeout: serverIdleTimeout, MaxHeaderBytes: serverMaxHeaders}
 	}
+	var pairing *pairPorts
+	var leader *leaderAddress
+	if election.pair.enabled() {
+		pairing, leader, err = setupPairMode(log, election, agentServer, kubePlatform, authenticator, leading.Load)
+		if err != nil {
+			return err
+		}
+		// A ready standby must reach both PostgreSQL and the leader: the
+		// Service sends it connections it can only carry to the leader.
+		health := pairing.health(log)
+		go health.run(ctx)
+		if pinger, ok := st.(interface{ Ping(context.Context) error }); ok {
+			var storeFailing atomic.Bool
+			api.SetStandbyReadyCheck(func(ctx context.Context) error {
+				if err := pinger.Ping(ctx); err != nil {
+					if !storeFailing.Swap(true) {
+						log.Warn(fmt.Sprintf("this standby is not ready: it cannot reach PostgreSQL (%v). Check the PostgreSQL server and the DSN Secret named in spec.workflowStore.secretRef", err))
+					}
+					return err
+				}
+				if storeFailing.Swap(false) {
+					log.Info("this standby reaches PostgreSQL again")
+				}
+				return health.err()
+			})
+		}
+	}
 	go func() {
 		<-ctx.Done()
+		if pairing != nil {
+			pairing.close()
+		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if trainingServer != nil {
@@ -698,23 +742,60 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		"platform", plat.Name(), "dry_run", gate.DryRun(),
 		"playbooks", len(books), "policies", len(policies))
 
-	serverErr := make(chan error, 3)
+	// Each public port listens before any server starts, so a port that
+	// cannot be bound fails the start instead of leaving a replica that
+	// serves only some of them.
+	listen := net.Listen
+	if pairing != nil {
+		listen = func(_, addr string) (net.Listener, error) { return pairing.listen(addr) }
+	}
+	publicListener, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return fmt.Errorf("public listener: %w", err)
+	}
+	var apiListener net.Listener
+	if election.apiListen != "" {
+		if apiListener, err = listen("tcp", election.apiListen); err != nil {
+			return fmt.Errorf("public API listener: %w", err)
+		}
+	}
+	agentListener, err := listen("tcp", agentServer.ListenAddr)
+	if err != nil {
+		return fmt.Errorf("agent listener: %w", err)
+	}
+	var trainingListener net.Listener
+	if trainingServer != nil {
+		if trainingListener, err = listen("tcp", agentServer.TrainingListenAddr); err != nil {
+			return fmt.Errorf("training listener: %w", err)
+		}
+	}
+	if pairing != nil {
+		if err := pairing.serve(election.pair.listenAddr); err != nil {
+			return fmt.Errorf("pair listener: %w", err)
+		}
+	}
+
+	serverErr := make(chan error, 4)
+	servePublic := func(name string, l net.Listener) {
+		if publicTLSCert != "" {
+			serverErr <- serve(name+" HTTPS", publicServer.ServeTLS(l, publicTLSCert, publicTLSKey))
+		} else {
+			serverErr <- serve(name+" HTTP", publicServer.Serve(l))
+		}
+		stop()
+	}
 	if trainingServer != nil {
 		go func() {
-			serverErr <- serve("training HTTPS", trainingServer.ListenAndServeTLS(agentServer.TLSCertFile, agentServer.TLSKeyFile))
+			serverErr <- serve("training HTTPS", trainingServer.ServeTLS(trainingListener, agentServer.TLSCertFile, agentServer.TLSKeyFile))
 			stop()
 		}()
 	}
+	go servePublic("public", publicListener)
+	if apiListener != nil {
+		go servePublic("public API", apiListener)
+	}
 	go func() {
-		if publicTLSCert != "" {
-			serverErr <- serve("public HTTPS", publicServer.ListenAndServeTLS(publicTLSCert, publicTLSKey))
-		} else {
-			serverErr <- serve("public HTTP", publicServer.ListenAndServe())
-		}
-		stop()
-	}()
-	go func() {
-		serverErr <- serve("agent mTLS", secureAgentServer.ListenAndServeTLS(agentServer.TLSCertFile, agentServer.TLSKeyFile))
+		serverErr <- serve("agent mTLS", secureAgentServer.ServeTLS(agentListener, agentServer.TLSCertFile, agentServer.TLSKeyFile))
 		stop()
 	}()
 
@@ -738,10 +819,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 			}
 			leaseName = agentServer.InstallationName + "-controller"
 		}
-		identity := os.Getenv("POD_NAME")
-		if identity == "" {
-			identity, _ = os.Hostname()
-		}
+		identity := electionIdentity()
 		lock := &resourcelock.LeaseLock{
 			LeaseMeta:  metav1.ObjectMeta{Name: leaseName, Namespace: election.namespace},
 			Client:     kubePlatform.Client().CoordinationV1(),
@@ -806,6 +884,11 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 						// edit away from being false and the cost is a line.
 						log.Error("controller run; releasing leadership", "err", err)
 						failed(leadCtx, fmt.Errorf("controller run: %w", err))
+					}
+				},
+				OnNewLeader: func(holder string) {
+					if leader != nil {
+						leader.observe(ctx, holder)
 					}
 				},
 				OnStoppedLeading: func() {

@@ -165,10 +165,13 @@ type Server struct {
 	backupDir         string
 	backupTaken       func(context.Context)
 	// leaderCheck is installed by the controller when leader election is on.
-	// Readiness keeps Services on the active replica, while this explicit guard
-	// protects direct Pod access and port-forwarding from creating a second
-	// writer on a standby.
-	leaderCheck       func() bool
+	// It protects direct Pod access and port-forwarding from creating a
+	// second writer on a standby.
+	leaderCheck func() bool
+	// standbyCheck, when set, makes a standby that carries the public ports
+	// to the leader report ready while it could take over: see
+	// SetStandbyReadyCheck.
+	standbyCheck      func(context.Context) error
 	runtimeConfigInfo atomic.Pointer[RuntimeConfigInfo]
 }
 
@@ -198,6 +201,17 @@ func (s *Server) SetControllerVersion(version string) { s.controllerVersion = ve
 func (s *Server) SetReadyCheck(ready func() bool) { s.leaderCheck = ready }
 
 func (s *Server) isLeader() bool { return s.leaderCheck == nil || s.leaderCheck() }
+
+// standbyReadyTimeout bounds the standby's readiness check. The probe that
+// calls it must allow longer.
+const standbyReadyTimeout = 2 * time.Second
+
+// SetStandbyReadyCheck makes GET /readyz answer 200 on a standby when check
+// passes within two seconds. Without it a standby is never ready, which keeps
+// a Service on the leader. With it, the standby carries its public ports to
+// the leader, so it may take traffic; check says whether it could take over,
+// such as whether its store answers, and does not depend on the leader.
+func (s *Server) SetStandbyReadyCheck(check func(context.Context) error) { s.standbyCheck = check }
 
 // UnavailableHeader names why a 503 was returned when a client can act on the
 // reason: UnavailableStandby (this Pod is not the elected leader) or
@@ -392,9 +406,20 @@ func (s *Server) registerPublicRoutes(mux routeRegistrar) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if !s.isLeader() {
-			writeStandby(w)
+			if s.standbyCheck == nil {
+				writeStandby(w)
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), standbyReadyTimeout)
+			defer cancel()
+			if err := s.standbyCheck(ctx); err != nil {
+				writeStandby(w)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("standby"))
 			return
 		}
 		w.WriteHeader(http.StatusOK)

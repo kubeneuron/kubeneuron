@@ -25,10 +25,11 @@ const controllerPodSettled = 10 * time.Minute
 // current generation.
 //
 // On SQLite the single replica must be available. On PostgreSQL the pair
-// runs active/standby and only the elected leader passes its readiness
-// probe, so the Deployment never counts both as available: the pair is
-// ready when one Pod is Ready and every Pod is running, started and has not
-// restarted after an error within controllerPodSettled.
+// runs active/standby and both Pods are Ready, the standby while it reaches
+// PostgreSQL: the pair is ready when both Pods are Ready and every Pod is
+// running, started and has not restarted after an error within
+// controllerPodSettled. The readiness of a restarted container is not
+// enough on its own, so the restart check stays.
 func (r *KubeNeuronReconciler) controllerReplicasReady(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, deployment *appsv1.Deployment, now time.Time) (bool, string, error) {
 	desiredReplicas := int32(1)
 	if deployment.Spec.Replicas != nil {
@@ -81,6 +82,28 @@ func (r *KubeNeuronReconciler) controllerReplicasReady(ctx context.Context, inst
 		if problem := controllerPodProblem(&active[i], now); problem != "" {
 			return false, "controller pod " + active[i].Name + " " + problem, nil
 		}
+	}
+	if deployment.Status.ReadyReplicas < desiredReplicas {
+		// Two causes look alike here. A controller image older than this
+		// operator keeps its standby not ready and does not listen on the
+		// api port the Service targets, so the API is refused. With a
+		// current image, the standby is not ready while it cannot reach
+		// PostgreSQL or the leader's pair port, and the leader still serves
+		// the API. Which of the two, only the standby's log says.
+		standby := "<pod>"
+	pods:
+		for i := range active {
+			for _, condition := range active[i].Status.Conditions {
+				if condition.Type == corev1.PodReady && condition.Status != corev1.ConditionTrue {
+					standby = active[i].Name
+					break pods
+				}
+			}
+		}
+		return false, fmt.Sprintf("only %d of %d controller pods is ready. If spec.controller.image is older than this operator, "+
+			"the controller Service refuses API requests until you update spec.controller.image. Otherwise the standby pod %s cannot reach "+
+			"PostgreSQL or the leader on port 9444, which a NetworkPolicy can block. Its log says which, run: kubectl -n %s logs %s",
+			deployment.Status.ReadyReplicas, desiredReplicas, standby, deployment.Namespace, standby), nil
 	}
 	return true, "", nil
 }

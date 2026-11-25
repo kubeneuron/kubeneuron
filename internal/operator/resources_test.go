@@ -91,7 +91,9 @@ func TestControllerRBACTargetsManagedServiceAccount(t *testing.T) {
 		resource string
 		names    []string
 	}{
-		{apiGroup: "", resource: "serviceaccounts", names: []string{"fleet-agent"}},
+		// The agents' and the controllers' own: a PostgreSQL leader checks
+		// the standby's pair token against the controller ServiceAccount.
+		{apiGroup: "", resource: "serviceaccounts", names: []string{"fleet-agent", "fleet-controller"}},
 		// Both agent DaemonSets may own authenticated Pods: the primary and
 		// the detection-only companion that exists under Enabled arming.
 		{apiGroup: "apps", resource: "daemonsets", names: []string{"fleet-agent", "fleet-agent-detect", "fleet-agent-detect-journal-var", "fleet-agent-detect-journal-run"}},
@@ -490,9 +492,16 @@ func TestSQLiteControllerDeploymentUsesKubeNeuronStatePath(t *testing.T) {
 			t.Errorf("controller args are missing %q: %v", arg, container.Args)
 		}
 	}
-	if len(container.Ports) != 2 || container.Ports[0].Name != "http" || container.Ports[1].Name != "agent-mtls" ||
-		container.Ports[1].ContainerPort != agentIngressPort {
+	// A single SQLite replica serves the API on http; the api and pair
+	// ports are PostgreSQL's.
+	if len(container.Ports) != 2 || container.Ports[0].Name != "http" ||
+		container.Ports[1].Name != "agent-mtls" || container.Ports[1].ContainerPort != agentIngressPort {
 		t.Fatalf("controller ports = %#v", container.Ports)
+	}
+	for _, name := range []string{"KUBENEURON_API_LISTEN", "KUBENEURON_PAIR_LISTEN"} {
+		if _, i := envValue(container.Env, name); i >= 0 {
+			t.Fatalf("SQLite controller sets %s", name)
+		}
 	}
 	serverTLS := findVolume(deployment.Spec.Template.Spec.Volumes, "server-tls")
 	if serverTLS == nil || serverTLS.Secret == nil || serverTLS.Secret.SecretName != "fleet-controller-tls" {
@@ -538,6 +547,15 @@ func TestSQLiteControllerDeploymentUsesKubeNeuronStatePath(t *testing.T) {
 		stateVolume.PersistentVolumeClaim.ClaimName != "fleet-controller-state" {
 		t.Fatalf("controller state volume = %#v", stateVolume)
 	}
+}
+
+func findPort(ports []corev1.ContainerPort, name string) *corev1.ContainerPort {
+	for i := range ports {
+		if ports[i].Name == name {
+			return &ports[i]
+		}
+	}
+	return nil
 }
 
 func findVolumeMount(mounts []corev1.VolumeMount, name string) *corev1.VolumeMount {
@@ -956,6 +974,9 @@ func TestControllerDeploymentPostgresStore(t *testing.T) {
 	if service.Spec.PublishNotReadyAddresses {
 		t.Fatal("training Service publishes standby addresses")
 	}
+	if target := service.Spec.Ports[0].TargetPort.StrVal; target != "api" {
+		t.Fatalf("PostgreSQL Service sends the API to %q, want api", target)
+	}
 	deployment, err := controllerDeployment(installation, &Snapshot{Digest: "d"})
 	if err != nil {
 		t.Fatal(err)
@@ -981,6 +1002,49 @@ func TestControllerDeploymentPostgresStore(t *testing.T) {
 	}
 	if findVolume(deployment.Spec.Template.Spec.Volumes, "state") != nil {
 		t.Fatal("Postgres deployment must not mount a state PVC")
+	}
+	// Pair mode: both replicas take traffic, the standby carries it to the
+	// leader with a token of the pair audience and checks the leader
+	// against the server CA.
+	// Environment, not flags, so an older controller image ignores them.
+	for name, value := range map[string]string{
+		"KUBENEURON_API_LISTEN":          ":8090",
+		"KUBENEURON_PAIR_LISTEN":         ":9444",
+		"KUBENEURON_PAIR_TOKEN_FILE":     "/var/run/secrets/kube-neuron/pair/token",
+		"KUBENEURON_PAIR_SERVER_CA_FILE": "/var/run/secrets/kube-neuron/server-ca/ca.crt",
+	} {
+		if env, i := envValue(container.Env, name); i < 0 || env.Value != value {
+			t.Errorf("controller env %s = %q, want %q", name, env.Value, value)
+		}
+	}
+	for _, arg := range container.Args {
+		if strings.HasPrefix(arg, "--api-listen") || strings.HasPrefix(arg, "--pair-") {
+			t.Errorf("controller arg %q: an older controller image exits on it", arg)
+		}
+	}
+	if port := findPort(container.Ports, "api"); port == nil || port.ContainerPort != controllerAPIPort {
+		t.Fatalf("api port = %#v", port)
+	}
+	if port := findPort(container.Ports, "pair"); port == nil || port.ContainerPort != controllerPairPort {
+		t.Fatalf("pair port = %#v", port)
+	}
+	if container.ReadinessProbe.TimeoutSeconds < 3 {
+		t.Fatalf("readiness timeout %ds is shorter than the standby's store check", container.ReadinessProbe.TimeoutSeconds)
+	}
+	token := findVolume(deployment.Spec.Template.Spec.Volumes, "pair-token")
+	if token == nil || token.Projected == nil || len(token.Projected.Sources) != 1 ||
+		token.Projected.Sources[0].ServiceAccountToken == nil ||
+		token.Projected.Sources[0].ServiceAccountToken.Audience != "kubeneuron-controller-pair" {
+		t.Fatalf("pair token volume = %#v", token)
+	}
+	serverCA := findVolume(deployment.Spec.Template.Spec.Volumes, "server-ca")
+	if serverCA == nil || serverCA.Secret == nil || serverCA.Secret.SecretName != installation.Spec.TLS.ServerCASecretRef.Name {
+		t.Fatalf("server CA volume = %#v", serverCA)
+	}
+	for _, mount := range []string{"pair-token", "server-ca"} {
+		if m := findVolumeMount(container.VolumeMounts, mount); m == nil || !m.ReadOnly {
+			t.Fatalf("mount %s = %#v", mount, m)
+		}
 	}
 	dsn := findVolume(deployment.Spec.Template.Spec.Volumes, "postgres-dsn")
 	if dsn == nil || dsn.Secret == nil || dsn.Secret.SecretName != "fleet-postgres-dsn" {

@@ -13,9 +13,15 @@ API is `v1alpha1`.
 
 - The controller now exits with status 1 when it stops on a failure while it is the leader: a failed configuration reload, a store error, or an error in its run loop. Before, it exited with status 0. Losing leadership to the other replica still exits with status 0, so a failover does not count as a failure.
 
+- With a PostgreSQL store, both controller Pods are now ready and take requests. The standby passes each connection on the API, agent and training ports to the leader, which serves it, so `kubectl get deployment` shows the controller as 2/2 and the `KubePodNotReady` and `KubeDeploymentReplicasMismatch` alerts no longer fire for a healthy installation. A standby is ready while it can reach PostgreSQL and the leader on port 9444.
+
+- With a PostgreSQL store, the controller Service now sends API requests to a new container port, `api` (8090). The Pod's `http` port (8080) still serves health checks and `/metrics`, and keeps answering only for its own Pod. With a SQLite store the Service still sends them to port 8080.
+
+- With a PostgreSQL store, draining the node of the leading controller Pod now completes: the Pod is evicted and the standby takes over. Before, the drain waited. With a SQLite store it still waits, as documented.
+
 ### Fixed
 
-- With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answers readiness, so the controller Deployment never reports Available. Ready is now True when the leader is Ready, both Pods are running, and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.
+- With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.
 
 ## [v1.0.0-rc.2] - 2026-11-27
 

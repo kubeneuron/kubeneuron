@@ -26,6 +26,9 @@ import (
 
 const (
 	controllerPort               = 8080
+	controllerAPIPort            = 8090
+	controllerPairPort           = 9444
+	pairTokenAudience            = "kubeneuron-controller-pair"
 	trainingReportPort           = 8444
 	agentIngressPort             = 8443
 	agentPort                    = 9402
@@ -222,7 +225,7 @@ func controllerClusterRole(installation *kubeneuronv1alpha1.KubeNeuron) *rbacv1.
 		Rules: append([]rbacv1.PolicyRule{
 			{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get", "list", "watch", "patch"}},
 			{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: controllerPodVerbs(installation)},
-			{APIGroups: []string{""}, Resources: []string{"serviceaccounts"}, ResourceNames: []string{installation.Name + "-agent"}, Verbs: []string{"get"}},
+			{APIGroups: []string{""}, Resources: []string{"serviceaccounts"}, ResourceNames: []string{installation.Name + "-agent", installation.Name + "-controller"}, Verbs: []string{"get"}},
 			{APIGroups: []string{""}, Resources: []string{"persistentvolumes"}, Verbs: []string{"get"}},
 			{APIGroups: []string{""}, Resources: []string{"persistentvolumeclaims"}, Verbs: []string{"get"}},
 			{APIGroups: []string{""}, Resources: []string{"pods/eviction"}, Verbs: []string{"create"}},
@@ -277,7 +280,7 @@ func controllerService(installation *kubeneuronv1alpha1.KubeNeuron) *corev1.Serv
 					Name:       "http",
 					Protocol:   corev1.ProtocolTCP,
 					Port:       controllerPort,
-					TargetPort: intstr.FromString("http"),
+					TargetPort: intstr.FromString(controllerServiceAPITarget(installation)),
 				},
 				{
 					Name:       "agent-mtls",
@@ -292,6 +295,17 @@ func controllerService(installation *kubeneuronv1alpha1.KubeNeuron) *corev1.Serv
 		service.Spec.Ports = append(service.Spec.Ports, corev1.ServicePort{Name: "training-https", Protocol: corev1.ProtocolTCP, Port: trainingReportPort, TargetPort: intstr.FromString("training-https")})
 	}
 	return service
+}
+
+// controllerServiceAPITarget is the Pod port the Service sends API requests
+// to. On PostgreSQL it is the api port, which the standby carries to the
+// leader, while probes and metrics stay on http on every replica. A single
+// SQLite replica has no standby and serves the API on http.
+func controllerServiceAPITarget(installation *kubeneuronv1alpha1.KubeNeuron) string {
+	if installation.Spec.WorkflowStore.Type == "Postgres" {
+		return "api"
+	}
+	return "http"
 }
 
 func sqliteStorageQuantity(store kubeneuronv1alpha1.WorkflowStoreSpec) (resource.Quantity, error) {
@@ -667,12 +681,18 @@ func controllerDeployment(installation *kubeneuronv1alpha1.KubeNeuron, snapshot 
 	case "Postgres":
 		// No PVC: PostgreSQL owns durability. The DSN never appears in argv;
 		// the controller reads it from the mounted Secret file. A stateless
-		// controller runs active/standby: two replicas, Lease election, and
-		// readiness that follows leadership so Services reach one writer.
+		// controller runs active/standby: two replicas and Lease election.
+		// Both are ready and take traffic; the standby carries its API,
+		// agent and training ports to the leader's pair port, proving itself
+		// with a token of its own audience and verifying the leader against
+		// the server CA, so one writer serves every request.
 		args = append(args,
 			"--store=postgres",
 			"--postgres-dsn-file=/var/run/secrets/kube-neuron/postgres-dsn/dsn",
 			"--leader-elect")
+		container.Ports = append(container.Ports,
+			corev1.ContainerPort{Name: "api", ContainerPort: controllerAPIPort, Protocol: corev1.ProtocolTCP},
+			corev1.ContainerPort{Name: "pair", ContainerPort: controllerPairPort, Protocol: corev1.ProtocolTCP})
 		container.Args = args
 		container.Env = append(container.Env,
 			corev1.EnvVar{Name: "POD_NAMESPACE", ValueFrom: &corev1.EnvVarSource{
@@ -681,14 +701,47 @@ func controllerDeployment(installation *kubeneuronv1alpha1.KubeNeuron, snapshot 
 			corev1.EnvVar{Name: "POD_NAME", ValueFrom: &corev1.EnvVarSource{
 				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
 			}},
+			// Environment, not flags: a controller image older than this
+			// operator ignores them and keeps running, where it would exit
+			// on an unknown flag.
+			corev1.EnvVar{Name: "KUBENEURON_API_LISTEN", Value: fmt.Sprintf(":%d", controllerAPIPort)},
+			corev1.EnvVar{Name: "KUBENEURON_PAIR_LISTEN", Value: fmt.Sprintf(":%d", controllerPairPort)},
+			corev1.EnvVar{Name: "KUBENEURON_PAIR_TOKEN_FILE", Value: "/var/run/secrets/kube-neuron/pair/token"},
+			corev1.EnvVar{Name: "KUBENEURON_PAIR_SERVER_CA_FILE", Value: "/var/run/secrets/kube-neuron/server-ca/ca.crt"},
 		)
+		// The standby is ready while its store answers, which /readyz
+		// checks within two seconds.
 		container.ReadinessProbe = defaultHTTPProbe("/readyz", "http")
+		container.ReadinessProbe.TimeoutSeconds = 3
 		if installation.Spec.TLS.PublicServerSecretRef != nil {
 			container.ReadinessProbe.HTTPGet.Scheme = corev1.URISchemeHTTPS
 		}
-		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
-			Name: "postgres-dsn", MountPath: "/var/run/secrets/kube-neuron/postgres-dsn", ReadOnly: true,
-		})
+		container.VolumeMounts = append(container.VolumeMounts,
+			corev1.VolumeMount{Name: "postgres-dsn", MountPath: "/var/run/secrets/kube-neuron/postgres-dsn", ReadOnly: true},
+			corev1.VolumeMount{Name: "pair-token", MountPath: "/var/run/secrets/kube-neuron/pair", ReadOnly: true},
+			corev1.VolumeMount{Name: "server-ca", MountPath: "/var/run/secrets/kube-neuron/server-ca", ReadOnly: true},
+		)
+		volumes = append(volumes,
+			corev1.Volume{
+				Name: "pair-token",
+				VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+					DefaultMode: ptr.To(int32(defaultSecretMode)),
+					Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+						Audience:          pairTokenAudience,
+						ExpirationSeconds: ptr.To(agentTokenExpirationSeconds),
+						Path:              "token",
+					}}},
+				}},
+			},
+			corev1.Volume{
+				Name: "server-ca",
+				VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+					SecretName:  installation.Spec.TLS.ServerCASecretRef.Name,
+					DefaultMode: ptr.To(int32(defaultSecretMode)),
+					Items:       []corev1.KeyToPath{{Key: caSecretKey(installation.Spec.TLS.ServerCASecretRef), Path: "ca.crt"}},
+				}},
+			},
+		)
 		volumes = append(volumes, corev1.Volume{
 			Name: "postgres-dsn",
 			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{

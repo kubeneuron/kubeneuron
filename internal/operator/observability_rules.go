@@ -176,8 +176,10 @@ func rulesNetworkPolicy(installation *kubeneuronv1alpha1.KubeNeuron) *networking
 				To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: resourceLabels(installation, storeComponent)}}},
 				Ports: []networkingv1.NetworkPolicyPort{tcpPort(storePort)},
 			}, {
-				To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: resourceLabels(installation, "controller")}}},
-				Ports: []networkingv1.NetworkPolicyPort{tcpPort(controllerPort)},
+				To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: resourceLabels(installation, "controller")}}},
+				// The controller Service sends this port to the API port
+				// of a Pod; the policy matches the port after translation.
+				Ports: []networkingv1.NetworkPolicyPort{tcpPort(controllerPort), tcpPort(controllerAPIPort)},
 			}},
 		},
 	}

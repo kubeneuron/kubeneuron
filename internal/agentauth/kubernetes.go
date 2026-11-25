@@ -6,6 +6,7 @@
 package agentauth
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
@@ -214,19 +215,26 @@ func (a *Authenticator) principal(r *http.Request, binding reviewedBinding) (htt
 }
 
 func (a *Authenticator) reviewBinding(r *http.Request, token string) (reviewedBinding, error) {
-	review, err := a.client.AuthenticationV1().TokenReviews().Create(r.Context(), &authenticationv1.TokenReview{
+	return reviewToken(r.Context(), a.client, token, "agent", a.cfg.Audience, a.cfg.Namespace, a.cfg.ServiceAccount)
+}
+
+// reviewToken asks the API who token belongs to and returns the Pod binding
+// of the expected ServiceAccount. purpose names the audience in errors; the
+// token itself never appears in one.
+func reviewToken(ctx context.Context, client kubernetes.Interface, token, purpose, audience, namespace, serviceAccount string) (reviewedBinding, error) {
+	review, err := client.AuthenticationV1().TokenReviews().Create(ctx, &authenticationv1.TokenReview{
 		Spec: authenticationv1.TokenReviewSpec{
 			Token:     token,
-			Audiences: []string{a.cfg.Audience},
+			Audiences: []string{audience},
 		},
 	}, metav1.CreateOptions{})
 	if err != nil {
 		return reviewedBinding{}, unavailable("TokenReview failed", err)
 	}
-	if !review.Status.Authenticated || !contains(review.Status.Audiences, a.cfg.Audience) {
-		return reviewedBinding{}, unauthorized("token is not authenticated for the agent audience")
+	if !review.Status.Authenticated || !contains(review.Status.Audiences, audience) {
+		return reviewedBinding{}, unauthorized("token is not authenticated for the " + purpose + " audience")
 	}
-	wantUsername := "system:serviceaccount:" + a.cfg.Namespace + ":" + a.cfg.ServiceAccount
+	wantUsername := "system:serviceaccount:" + namespace + ":" + serviceAccount
 	if review.Status.User.Username != wantUsername {
 		return reviewedBinding{}, forbidden("token belongs to an unexpected ServiceAccount")
 	}

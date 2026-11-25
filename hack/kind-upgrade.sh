@@ -417,6 +417,23 @@ grep -Fq "image: kubeneuron-operator:$head_tag" "$operator_manifest" || die "ope
 "$KUBECTL_BIN" -n "$NS" rollout status deployment/kubeneuron-operator \
 	--timeout="${TIMEOUT_SECONDS}s" >/dev/null
 
+# Between the two steps the new operator renders the controller for the
+# baseline image. That image must keep running and serving: a flag it does
+# not define would crash-loop it until step 2.
+note "between the steps: HEAD operator, $BASELINE controller image"
+sleep 30
+wait_controller
+controller_pod=$("$KUBECTL_BIN" -n "$NS" get pods -l app.kubernetes.io/component=controller -o json |
+	"$JQ_BIN" -c '[.items[] | select(.metadata.deletionTimestamp == null)][0]')
+[[ $("$JQ_BIN" -r '.spec.containers[0].image' <<<"$controller_pod") == "ghcr.io/kubeneuron/kubeneuron/controller:$BASELINE" ]] ||
+	die "the controller no longer runs the $BASELINE image before step 2"
+[[ $("$JQ_BIN" -r '[.status.containerStatuses[] | .restartCount] | add' <<<"$controller_pod") == 0 ]] ||
+	die "the $BASELINE controller restarted under the HEAD operator"
+start_port_forward
+between_code=$(api_curl -o /dev/null -w '%{http_code}' "http://127.0.0.1:${public_port}/api/v1/incidents/${incident_id}")
+[[ $between_code == 200 ]] || die "the API through the Service returned $between_code between the steps, want 200"
+note "between the steps: the $BASELINE controller runs without restarts and its API answers through the Service"
+
 note "upgrade step 2/2: controller/agent images on the root object"
 "$KUBECTL_BIN" patch kubeneuron "$ROOT_NAME" --type=merge -p "{
   \"spec\": {

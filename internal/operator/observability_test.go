@@ -1146,8 +1146,10 @@ func TestManagedAlertingRules(t *testing.T) {
 	if len(policy.Spec.Ingress) != 0 || len(policy.Spec.Egress) != 3 ||
 		policy.Spec.Egress[1].To[0].PodSelector.MatchLabels["app.kubernetes.io/component"] != storeComponent ||
 		policy.Spec.Egress[2].To[0].PodSelector.MatchLabels["app.kubernetes.io/component"] != "controller" ||
-		policy.Spec.Egress[2].Ports[0].Port.IntValue() != controllerPort {
-		t.Errorf("rules NetworkPolicy = %#v, want no ingress and egress to DNS, the store and the controller", policy.Spec)
+		len(policy.Spec.Egress[2].Ports) != 2 ||
+		policy.Spec.Egress[2].Ports[0].Port.IntValue() != controllerPort ||
+		policy.Spec.Egress[2].Ports[1].Port.IntValue() != controllerAPIPort {
+		t.Errorf("rules NetworkPolicy = %#v, want no ingress and egress to DNS, the store and the controller's http and API ports", policy.Spec)
 	}
 
 	// Behind the controller's own TLS the notifier speaks https and, when

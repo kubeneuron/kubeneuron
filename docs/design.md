@@ -580,9 +580,9 @@ The target is roughly 10 to 500+ nodes without changing the incident model.
 
 - SQLite is the single-replica default; **PostgreSQL is an implemented,
   conformance-tested HA store** (shared `sqlcore` engine, advisory-locked
-  migrations, no-double-lease semantics) with Lease-based leader election and
-  readiness-follows-leadership, so an active/standby pair keeps exactly one
-  writer. Failover loses only in-memory projections that are rebuilt from
+  migrations, no-double-lease semantics) with Lease-based leader election, so
+  an active/standby pair keeps exactly one writer; the standby passes the
+  connections it receives on to the leader. Failover loses only in-memory projections that are rebuilt from
   durable state (gate occupancy, evidence pins).
 - The design avoids requiring a message broker: Alertmanager retry, the
   durable agent spool, and the controller-side event outbox cover their
