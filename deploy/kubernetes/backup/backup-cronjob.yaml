@@ -72,8 +72,13 @@ spec:
                   value: http                 # https with publicServerSecretRef
                 - name: KEEP
                   value: "14"                 # dated copies to retain
-                # One download attempt may take MAX_TIME seconds and is
-                # repeated up to RETRIES times on a timeout or a 5xx; keep
+                # One attempt, the snapshot and its download, may take
+                # MAX_TIME seconds. curl repeats it up to RETRIES times on a
+                # timeout or a 5xx; after a 503 (another backup is in
+                # progress) it waits as long as the Retry-After header says.
+                # The controller ends a download that makes no progress for
+                # 30 seconds. For a store that needs longer, raise MAX_TIME
+                # and activeDeadlineSeconds together: keep
                 # (RETRIES + 1) * MAX_TIME under activeDeadlineSeconds.
                 - name: MAX_TIME
                   value: "200"
@@ -115,17 +120,20 @@ spec:
                     --max-time "$MAX_TIME" --retry "$RETRIES" \
                     -H "Authorization: Bearer $OPERATOR_TOKEN" \
                     "$SCHEME://$INSTALLATION-controller:8080/api/v1/backup" \
-                    -o "$part" -w '%{size_download} %header{content-length}') ||
+                    -o "$part" -w '%{size_download} %{time_starttransfer} %{time_total} %header{content-length}') ||
                     { echo "download failed; existing copies are unchanged" >&2; exit 1; }
                   # For https, add: --cacert /etc/kubeneuron-ca/ca.crt
                   # The byte count decides, not curl's status alone: curl 8.14
                   # exits 0 when --retry gives up on a refused connection.
-                  # shellcheck disable=SC2086 # two numbers
+                  # The content length comes last: without a response it is
+                  # empty.
+                  # shellcheck disable=SC2086 # four numbers
                   set -- $got
-                  if [ $# -ne 2 ] || [ "$1" != "$2" ]; then
-                    echo "download failed or incomplete: ${1:-0} of ${2:-unknown} bytes; existing copies are unchanged" >&2
+                  if [ $# -ne 4 ] || [ "$1" != "$4" ]; then
+                    echo "download failed or incomplete: ${1:-0} of ${4:-unknown} bytes; existing copies are unchanged" >&2
                     exit 1
                   fi
+                  echo "downloaded $1 bytes in $3 s, the first byte after $2 s (MAX_TIME is $MAX_TIME s)"
                   whole_db "$part" ||
                     { echo "download is not a complete SQLite database; existing copies are unchanged" >&2; exit 1; }
                   mv "$part" "$out"
