@@ -502,6 +502,20 @@ jobs:
           hc = helm_dep['spec']['template']['spec']['containers'][0]
           kc = kust_dep['spec']['template']['spec']['containers'][0]
           assert hc['args'] == kc['args'] and hc['image'] == kc['image'], 'Deployment diverges'
+          # The operator tests check Pod Security "restricted" and the
+          # read-only root on the kustomize Pod; every Pod of the chart,
+          # the uninstall check included, carries the same settings.
+          kp = kust_dep['spec']['template']['spec']
+          pods = [d for d in helm_docs if d and 'template' in d.get('spec', {})]
+          assert sorted(d['kind'] for d in pods) == ['Deployment', 'Job'], [d['kind'] for d in pods]
+          for d in pods:
+              name, pod = d['metadata']['name'], d['spec']['template']['spec']
+              assert pod.get('securityContext') == kp['securityContext'], name + ': Pod securityContext diverges'
+              for c in pod['containers']:
+                  assert c.get('securityContext') == kc['securityContext'], name + ': container securityContext diverges'
+                  assert not any('hostPort' in p for p in c.get('ports', [])), name + ': hostPort'
+              extra = {'volumes', 'initContainers', 'hostNetwork', 'hostPID', 'hostIPC'} & set(pod)
+              assert not extra, f'{name}: {sorted(extra)} not checked against restricted'
           print('chart matches kustomize manifests')
 
       - name: Chart enables node-level actions only on opt-in
