@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
@@ -67,4 +68,22 @@ func (c *Controller) StoreRetention(ctx context.Context) store.Retention {
 	}
 }
 
-type configuredRetention struct{ events, incidents time.Duration }
+// RecordRetentionPass keeps how the last retention pass stands, for status.
+func (c *Controller) RecordRetentionPass(pass store.RetentionPass) {
+	c.retention.lastPass.Store(&pass)
+}
+
+// LastRetentionPass reports the last retention pass this controller ran;
+// false before its first.
+func (c *Controller) LastRetentionPass() (store.RetentionPass, bool) {
+	pass := c.retention.lastPass.Load()
+	if pass == nil {
+		return store.RetentionPass{}, false
+	}
+	return *pass, true
+}
+
+type configuredRetention struct {
+	events, incidents time.Duration
+	lastPass          atomic.Pointer[store.RetentionPass]
+}

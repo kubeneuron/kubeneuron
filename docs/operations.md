@@ -680,12 +680,18 @@ it:
 store retention:
   incidents: 72h (raised from 24h: policy gpu-repair has nodeCooldown 72h)
   events: 2160h
+  last pass: finished 2026-11-25T09:15:00Z
 ```
 
-`GET /api/v1/store-retention` returns the same. The `StoreRetention` condition
-of the KubeNeuron resource shows what is configured. A change of `incidents`
-records an `IncidentRetentionChanged` Event on the resource, a Warning when
-the new period deletes records the old one kept: when it is set for the first
+`GET /api/v1/store-retention` returns the same. The first pass after you set
+or shorten a period deletes everything older than it and can take much longer
+than later passes; the store keeps answering meanwhile. `kubeneuronctl status`
+shows when the last pass finished. A pass that stops on an error is shown as
+failed and logged at error level; the records it had already deleted stay
+deleted, and the next pass tries again. The `StoreRetention` condition of the
+KubeNeuron resource shows what is configured. A change of `incidents` records
+an `IncidentRetentionChanged` Event on the resource, a Warning when the new
+period deletes records the old one kept: when it is set for the first
 time or gets shorter.
 
 Deletion cannot be undone. It does not reach copies outside the store:

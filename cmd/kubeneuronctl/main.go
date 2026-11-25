@@ -229,8 +229,8 @@ func cmdStatus() *cobra.Command {
 }
 
 // storeRetentionLines says how long the store keeps incidents and events, as
-// the next retention pass applies it. A window the controller raised names
-// the configured one and what raised it.
+// the next retention pass applies it, and how the last pass stands. A window
+// the controller raised names the configured one and what raised it.
 func storeRetentionLines(c *client) string {
 	var info httpapi.StoreRetentionInfo
 	if err := c.do("GET", httpapi.StoreRetentionPath, nil, &info); err != nil {
@@ -250,7 +250,43 @@ func storeRetentionLines(c *client) string {
 		}
 		return line
 	}
-	return "store retention:\n  incidents: " + window(info.Incidents) + "\n  events: " + window(info.Events) + "\n"
+	lines := "store retention:\n  incidents: " + window(info.Incidents) + "\n  events: " + window(info.Events) + "\n"
+	if pass := lastPassLine(info); pass != "" {
+		lines += "  last pass: " + pass + "\n"
+	}
+	return lines
+}
+
+// lastPassLine says how the controller's last retention pass stands; "" when
+// it does not say, as a standby does. A pass that finished with other windows
+// than the ones that apply now says so: the next pass applies these.
+func lastPassLine(info httpapi.StoreRetentionInfo) string {
+	pass := info.LastPass
+	if pass == nil {
+		return ""
+	}
+	at := ""
+	if pass.At != nil {
+		at = pass.At.UTC().Format(time.RFC3339)
+	}
+	switch pass.State {
+	case "running":
+		return "running since " + at + "; records older than these periods are still being deleted"
+	case "interrupted":
+		return "interrupted at " + at + "; it continues within the hour"
+	case "failed":
+		return "failed at " + at + "; the next pass, within the hour, tries again. If it keeps failing, see the controller log"
+	case "finished":
+		if pass.EventsSeconds == info.Events.AppliedSeconds && pass.IncidentsSeconds == info.Incidents.AppliedSeconds {
+			return "finished " + at
+		}
+		return "finished " + at + " with earlier periods; the next pass, within the hour, applies the periods above"
+	case "none":
+		return "none yet since this controller became the leader"
+	default:
+		// A state this CLI does not know, from a newer controller.
+		return strings.TrimSpace(pass.State + " " + at)
+	}
 }
 
 // unloadedConfigThreshold is how long a published configuration may stay

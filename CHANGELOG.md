@@ -63,6 +63,18 @@ API is `v1alpha1`.
 
 - Backups: on a large SQLite store, the backup endpoint `GET /api/v1/backup` failed when making and sending the copy took longer than 30 seconds, and agent reports and API requests waited while the copy was made. The copy took the store's only connection; it is now made on a read-only connection of its own, so agent reports and API requests no longer wait for it. Making the copy has no time limit, and the controller ends a download only when it makes no progress for 30 seconds. One backup runs at a time: a second request meanwhile is answered with HTTP 503 and `Retry-After: 30`, and the backup CronJob waits that long before it retries. The CronJob log says how long the download took.
 
+- Store retention: on a large SQLite store, agent reports and API requests
+  waited while the hourly retention pass deleted old records, because it
+  deleted them in one transaction. A pass that did not finish within 10
+  minutes was stopped and its unfinished transaction undone, so on a store
+  with much to delete the pass could fail every hour. The pass now deletes in
+  batches, and the store keeps answering between them. A closed incident is
+  deleted in one batch with its audit trail, approvals, impact previews and
+  actions. A pass that a restart or a change of leader stops keeps what it
+  deleted, and the next pass continues. The controller logs how much a pass
+  deleted and whether it finished, and `kubeneuronctl status` and
+  `GET /api/v1/store-retention` show how the last pass stands.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading

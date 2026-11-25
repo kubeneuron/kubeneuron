@@ -439,7 +439,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 	// -store-audit-retention. A window shorter than the controller's history
 	// floor is raised to it.
 	if storeRetention > 0 || auditRetention > 0 {
-		pass := &retentionPass{retention: ctrl.StoreRetention, prune: st.Prune, log: log}
+		pass := &retentionPass{retention: ctrl.StoreRetention, prune: st.Prune, record: ctrl.RecordRetentionPass, log: log}
 		go func() {
 			tick := time.NewTicker(time.Hour)
 			defer tick.Stop()
@@ -1061,10 +1061,13 @@ func splitNonEmpty(s, sep string) []string {
 
 // retentionPass prunes the store with the retention the controller reports:
 // the configured windows, each raised to the history floor when it is
-// shorter. A change in what applies is logged once.
+// shorter. A change in what applies is logged once. A pass runs until it has
+// deleted all the windows no longer keep or ctx ends, when this replica stops
+// or no longer leads; record learns how it stands.
 type retentionPass struct {
 	retention func(context.Context) store.Retention
 	prune     func(ctx context.Context, events, incidents time.Duration) (sqlcore.PruneStats, error)
+	record    func(store.RetentionPass)
 	log       *slog.Logger
 	applied   store.Retention
 }
@@ -1083,17 +1086,31 @@ func (p *retentionPass) run(ctx context.Context) {
 		}
 		p.applied = r
 	}
-	pruneCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	stats, err := p.prune(pruneCtx, r.Events, r.Incidents)
-	cancel()
-	if err != nil {
-		p.log.Warn("store retention pass failed", "err", err)
-	} else if stats != (sqlcore.PruneStats{}) {
-		p.log.Info("store retention pass",
-			"events", stats.Events, "outbox", stats.Outbox, "actions", stats.Actions,
-			"incidents", stats.Incidents, "audit", stats.Audit, "approvals", stats.Approvals,
-			"impact_previews", stats.ImpactPreviews)
+	pass := store.RetentionPass{State: store.RetentionPassRunning, At: time.Now(), Events: r.Events, Incidents: r.Incidents}
+	p.record(pass)
+	stats, err := p.prune(ctx, r.Events, r.Incidents)
+	deleted := []any{
+		"events", stats.Events, "outbox", stats.Outbox, "actions", stats.Actions,
+		"incidents", stats.Incidents, "audit", stats.Audit, "approvals", stats.Approvals,
+		"impact_previews", stats.ImpactPreviews, "operational_resources", stats.OperationalResources,
+		"idempotency_keys", stats.OperationalIdempotency, "operational_audit", stats.OperationalAudit,
+		"took", time.Since(pass.At).Round(time.Millisecond).String(),
 	}
+	pass.State, pass.At = store.RetentionPassFinished, time.Now()
+	// What a pass deleted stays deleted; the next pass deletes the rest. One
+	// that ctx stopped continues on the leader. One that failed tries again,
+	// and fails again until someone looks at why.
+	switch {
+	case err != nil && ctx.Err() != nil:
+		pass.State = store.RetentionPassInterrupted
+		p.log.Warn("store retention pass interrupted", append(deleted, "err", err)...)
+	case err != nil:
+		pass.State = store.RetentionPassFailed
+		p.log.Error("store retention pass failed", append(deleted, "err", err)...)
+	case stats != (sqlcore.PruneStats{}):
+		p.log.Info("store retention pass finished", deleted...)
+	}
+	p.record(pass)
 }
 
 // runRetention runs prune on every tick while this replica leads.

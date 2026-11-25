@@ -46,3 +46,24 @@ type Retention struct {
 func (r Retention) Raised() bool {
 	return r.Events != r.ConfiguredEvents || r.Incidents != r.ConfiguredIncidents
 }
+
+// RetentionPass is how a controller's last retention pass stands: running
+// since At, or finished, interrupted or failed at At. Events and Incidents are
+// the windows it applies.
+type RetentionPass struct {
+	State             RetentionPassState
+	At                time.Time
+	Events, Incidents time.Duration
+}
+
+// RetentionPassState says whether a retention pass is running, finished, or
+// ended before it deleted all it was to delete: interrupted when the replica
+// stopped or no longer led, failed when a statement failed.
+type RetentionPassState string
+
+const (
+	RetentionPassRunning     RetentionPassState = "running"
+	RetentionPassFinished    RetentionPassState = "finished"
+	RetentionPassInterrupted RetentionPassState = "interrupted"
+	RetentionPassFailed      RetentionPassState = "failed"
+)

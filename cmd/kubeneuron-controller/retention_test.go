@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -86,7 +88,8 @@ func TestRetentionPassPrunesWithTheAppliedWindowsAndLogsAChangeOnce(t *testing.T
 			pruned = append(pruned, [2]time.Duration{events, incidents})
 			return sqlcore.PruneStats{}, nil
 		},
-		log: slog.New(slog.NewTextHandler(&logs, nil)),
+		record: func(store.RetentionPass) {},
+		log:    slog.New(slog.NewTextHandler(&logs, nil)),
 	}
 	ctx := context.Background()
 	pass.run(ctx)
@@ -110,5 +113,79 @@ func TestRetentionPassPrunesWithTheAppliedWindowsAndLogsAChangeOnce(t *testing.T
 	}
 	if n := strings.Count(out, "store retention back to the configured windows"); n != 1 {
 		t.Fatalf("back-to-configured lines = %d, want one:\n%s", n, out)
+	}
+}
+
+// A pass records that it runs with the windows it applies and then how it
+// ended, and has no deadline of its own: it runs until it is done or ctx ends.
+// One that deleted something says how much and how long it took. One that ctx
+// stopped says so as well, and why; one that failed on its own says so at
+// error level, since the next pass is likely to fail the same way.
+func TestRetentionPassRecordsHowItEndedAndLogsWhatItDeleted(t *testing.T) {
+	refused := errors.New("prune audit history: FOREIGN KEY constraint failed")
+	for name, tc := range map[string]struct {
+		stats sqlcore.PruneStats
+		stop  bool
+		err   error
+		state store.RetentionPassState
+		log   []string
+	}{
+		"nothing to delete": {sqlcore.PruneStats{}, false, nil, store.RetentionPassFinished, nil},
+		"deleted": {sqlcore.PruneStats{Events: 5000, Incidents: 3, Audit: 40}, false, nil, store.RetentionPassFinished,
+			[]string{"level=INFO", `msg="store retention pass finished"`, "events=5000", "incidents=3", "audit=40", "took="}},
+		"stopped": {sqlcore.PruneStats{Events: 10000}, true, fmt.Errorf("prune operational data: %w", context.Canceled), store.RetentionPassInterrupted,
+			[]string{"level=WARN", `msg="store retention pass interrupted"`, "events=10000", "incidents=0", "took=", `err="prune operational data: context canceled"`}},
+		"failed": {sqlcore.PruneStats{Events: 10000, Incidents: 500}, false, refused, store.RetentionPassFailed,
+			[]string{"level=ERROR", `msg="store retention pass failed"`, "events=10000", "incidents=500", "took=", `err="prune audit history: FOREIGN KEY constraint failed"`}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			var recorded []store.RetentionPass
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			pass := &retentionPass{
+				retention: func(context.Context) store.Retention {
+					return store.Retention{ConfiguredEvents: 2160 * time.Hour, Events: 2160 * time.Hour,
+						ConfiguredIncidents: 72 * time.Hour, Incidents: 72 * time.Hour}
+				},
+				prune: func(ctx context.Context, _, _ time.Duration) (sqlcore.PruneStats, error) {
+					if deadline, ok := ctx.Deadline(); ok {
+						t.Errorf("the pass must end by %v", deadline)
+					}
+					if len(recorded) != 1 || recorded[0].State != store.RetentionPassRunning {
+						t.Errorf("pruning with %+v recorded, want a running pass", recorded)
+					}
+					if tc.stop {
+						cancel()
+					}
+					return tc.stats, tc.err
+				},
+				record: func(p store.RetentionPass) { recorded = append(recorded, p) },
+				log:    slog.New(slog.NewTextHandler(&logs, nil)),
+			}
+			before := time.Now()
+			pass.run(ctx)
+
+			if len(recorded) != 2 || recorded[1].State != tc.state {
+				t.Fatalf("recorded %+v, want a running pass and then a %s one", recorded, tc.state)
+			}
+			for _, p := range recorded {
+				if p.Events != 2160*time.Hour || p.Incidents != 72*time.Hour || p.At.Before(before) {
+					t.Fatalf("recorded %+v, want the applied windows and a time of this pass", p)
+				}
+			}
+			if recorded[1].At.Before(recorded[0].At) {
+				t.Fatalf("recorded %+v, want the end after the start", recorded)
+			}
+			out := logs.String()
+			if tc.log == nil && strings.Contains(out, "store retention pass") {
+				t.Fatalf("logged a pass that deleted nothing:\n%s", out)
+			}
+			for _, want := range tc.log {
+				if !strings.Contains(out, want) {
+					t.Fatalf("log lacks %s:\n%s", want, out)
+				}
+			}
+		})
 	}
 }
