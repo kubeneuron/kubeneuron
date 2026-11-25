@@ -8,6 +8,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
@@ -68,17 +69,24 @@ func passedIncidentRetention(deployment *appsv1.Deployment) string {
 }
 
 // incidentRetentionChange says what a new incidents window does to the
-// store: the controller deletes by it from its next retention pass.
-func incidentRetentionChange(before, after string) string {
-	const deletes = ": the controller deletes terminal incidents (RESOLVED, EXPIRED, SUPERSEDED) with their audit trail, approvals and actions once their last change is older than %s, from its next retention pass. Deletion cannot be undone. kubeneuronctl status shows the period that applies."
+// store: the controller deletes by it from its next retention pass. A first
+// window, or one shorter than the window before, is a Warning, since that pass
+// deletes incidents the store kept until now.
+func incidentRetentionChange(before, after string) (eventType, message string) {
+	const deletes = ": the controller deletes terminal incidents (RESOLVED, EXPIRED, SUPERSEDED) with their audit trail, approvals and actions once their last change is older than %s, from its next retention pass. Deletion cannot be undone. To see the period that applies, run: kubeneuronctl status"
 	switch {
 	case after == "":
-		return "spec.workflowStore.retention.incidents removed (was " + before + "): the controller keeps terminal incidents until the store is deleted. Incidents it already deleted are not restored."
+		return corev1.EventTypeNormal, "spec.workflowStore.retention.incidents removed (was " + before + "): the controller keeps terminal incidents until the store is deleted. Incidents it already deleted are not restored."
 	case before == "":
-		return "spec.workflowStore.retention.incidents set to " + after + fmt.Sprintf(deletes, after)
-	default:
-		return "spec.workflowStore.retention.incidents changed from " + before + " to " + after + fmt.Sprintf(deletes, after)
+		return corev1.EventTypeWarning, "spec.workflowStore.retention.incidents set to " + after + fmt.Sprintf(deletes, after)
 	}
+	eventType = corev1.EventTypeNormal
+	if b, err := time.ParseDuration(before); err == nil {
+		if a, err := time.ParseDuration(after); err == nil && a < b {
+			eventType = corev1.EventTypeWarning
+		}
+	}
+	return eventType, "spec.workflowStore.retention.incidents changed from " + before + " to " + after + fmt.Sprintf(deletes, after)
 }
 
 // storeRetentionCondition shows the retention the operator passes to the
@@ -97,10 +105,13 @@ func storeRetentionCondition(installation *kubeneuronv1alpha1.KubeNeuron) metav1
 			events, reason = retention.Events, "Configured"
 		}
 	}
+	message := "incidents " + incidents + ", events " + events + ". "
+	if reason == "Configured" {
+		message += "A longer period can apply (nodeCooldown of an Automatic policy). "
+	}
 	return metav1.Condition{
 		Type: "StoreRetention", Status: metav1.ConditionTrue, Reason: reason,
-		Message: "configured: incidents " + incidents + ", events " + events +
-			". The period that applies is never shorter than 24h or the longest nodeCooldown of an Automatic policy; kubeneuronctl status shows it.",
+		Message:            message + "To see the period that applies, run: kubeneuronctl status",
 		ObservedGeneration: installation.Generation, LastTransitionTime: metav1.Now(),
 	}
 }

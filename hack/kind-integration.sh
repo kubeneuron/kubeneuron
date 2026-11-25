@@ -12,8 +12,8 @@ usage() {
 	cat <<'EOF'
 Usage: hack/kind-integration.sh
 
-Creates a dedicated, digest-pinned kind cluster by default, runs the 85-case
-CEL admission matrix, installs locally built KubeNeuron images and the
+Creates a dedicated, digest-pinned kind cluster by default, runs the CEL
+admission matrix, installs locally built KubeNeuron images and the
 operator, and verifies mTLS/token node identity, readiness, ownership
 collisions, non-adoption, recovery, ordered certificate rotation/rollback,
 no-churn reconciliation, and the live read-only device topology classifier
@@ -4523,7 +4523,7 @@ for crd in "${crd_names[@]}"; do
 		--timeout="${TIMEOUT_SECONDS}s" >/dev/null
 done
 
-note "running the 99-case CEL admission matrix"
+note "running the CEL admission matrix"
 CEL_ALLOW_CLUSTER_MUTATION=1 KUBECTL_BIN="$KUBECTL_BIN" JQ_BIN="$JQ_BIN" bash "$CEL_SCRIPT"
 
 if ((BUILD_IMAGES)); then

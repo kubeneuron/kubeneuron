@@ -318,7 +318,9 @@ func TestGeneratedKubeNeuronCRDCheckpointCoordinationIsOptInAllowlistedAndBounde
 }
 
 // Both retention windows are optional, have no default (the controller keeps
-// its own), and are durations of at least a day.
+// its own), and are durations of at least a day. A value that is not a
+// duration in hours, such as the days the VictoriaMetrics retention takes,
+// gets the hint and not the minimum.
 func TestGeneratedKubeNeuronCRDStoreRetentionIsOptionalAndAtLeastADay(t *testing.T) {
 	data, err := os.ReadFile("../../config/crd/bases/kubeneuron.io_kubeneurons.yaml")
 	if err != nil {
@@ -339,6 +341,10 @@ func TestGeneratedKubeNeuronCRDStoreRetentionIsOptionalAndAtLeastADay(t *testing
 	if _, ok := retention["required"]; ok {
 		t.Errorf("retention must have no required field, got required=%v", retention["required"])
 	}
+	if rules := xValidations(t, retention); len(rules) != 0 {
+		t.Errorf("retention has x-kubernetes-validations %v, want them on its windows", slices.Sorted(maps.Keys(rules)))
+	}
+	const hours = `self.matches('^([0-9]+([.][0-9]+)?(ms|s|m|h))+$')`
 	for _, field := range []string{"incidents", "events"} {
 		window := schemaProperty(t, retention, field)
 		if window["type"] != "string" || window["pattern"] != `^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$` {
@@ -347,18 +353,18 @@ func TestGeneratedKubeNeuronCRDStoreRetentionIsOptionalAndAtLeastADay(t *testing
 		if _, ok := window["default"]; ok {
 			t.Errorf("%s must have no default: an omitted window keeps the controller's", field)
 		}
-	}
-	rules := xValidations(t, retention)
-	for rule, message := range map[string]string{
-		"!has(self.incidents) || duration(self.incidents) >= duration('24h')": "incidents must be at least 24h",
-		"!has(self.events) || duration(self.events) >= duration('24h')":       "events must be at least 24h",
-	} {
-		if got, ok := rules[rule]; !ok || got != message {
-			t.Errorf("retention rule %q has message %q (present %t), want %q", rule, got, ok, message)
+		rules := xValidations(t, window)
+		for rule, message := range map[string]string{
+			hours: "use hours, for example 720h for 30 days",
+			"!" + hours + " || duration(self) >= duration('24h')": field + " must be at least 24h",
+		} {
+			if got, ok := rules[rule]; !ok || got != message {
+				t.Errorf("%s rule %q has message %q (present %t), want %q", field, rule, got, ok, message)
+			}
 		}
-	}
-	if len(rules) != 2 {
-		t.Errorf("retention has %d x-kubernetes-validations, want 2: %v", len(rules), slices.Sorted(maps.Keys(rules)))
+		if len(rules) != 2 {
+			t.Errorf("%s has %d x-kubernetes-validations, want 2: %v", field, len(rules), slices.Sorted(maps.Keys(rules)))
+		}
 	}
 }
 

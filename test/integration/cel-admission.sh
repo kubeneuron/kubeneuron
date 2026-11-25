@@ -84,6 +84,7 @@ check_root() {
 	local label=$1
 	local expected=$2
 	local filter=$3
+	local unwanted=${4:-}
 	local document output rc
 	document=$("$JQ_BIN" -c "$filter" <<<"$BASE")
 	set +e
@@ -98,6 +99,9 @@ check_root() {
 	((rc != 0)) || fail "$label unexpectedly accepted"
 	grep -Fq "$expected" <<<"$output" || \
 		fail "$label rejected without expected message '$expected': $output"
+	if [[ -n $unwanted ]] && grep -Fq "$unwanted" <<<"$output"; then
+		fail "$label rejected with '$unwanted' beside '$expected': $output"
+	fi
 	pass "$label rejected: $expected"
 }
 
@@ -176,7 +180,8 @@ check_root "Postgres store without a DSN secret" \
 check_root "cross-namespace Postgres DSN secret" \
 	"the Postgres DSN Secret must omit namespace" \
 	'.metadata.name="cel-postgres-ns" | .spec.workflowStore={type:"Postgres",secretRef:{name:"pg",namespace:"other"}}'
-# Store retention: each window is optional and a duration of at least 24h.
+# Store retention: each window is optional and a duration of at least 24h; a
+# value in days gets a hint in hours, not the 24h minimum.
 check_root "store retention of a day and of 90 days" "" \
 	'.metadata.name="cel-retention" | .spec.workflowStore.retention={incidents: "24h", events: "2160h"}'
 check_root "Postgres store retention of a year" "" \
@@ -191,8 +196,9 @@ check_root "incidents retention of a bare zero" \
 	"should match" \
 	'.metadata.name="cel-retention-zero" | .spec.workflowStore.retention={incidents: "0"}'
 check_root "events retention in days" \
-	"should match" \
-	'.metadata.name="cel-retention-days" | .spec.workflowStore.retention={events: "90d"}'
+	"use hours, for example 720h for 30 days" \
+	'.metadata.name="cel-retention-days" | .spec.workflowStore.retention={events: "90d"}' \
+	"must be at least 24h"
 check_root "negative incidents retention" \
 	"should match" \
 	'.metadata.name="cel-retention-negative" | .spec.workflowStore.retention={incidents: "-1h"}'

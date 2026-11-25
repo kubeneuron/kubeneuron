@@ -113,8 +113,8 @@ v1.33.12; multi-node kind needs raised inotify limits
 (`fs.inotify.max_user_instances=512`, `max_user_watches=524288`). The harness
 builds static local images and creates a digest-pinned Kubernetes v1.33.12
 kind cluster with one control plane and two workers (`WORKER_NODES`
-configurable), runs the 85-case CEL admission matrix, and checks operator
-readiness, all 11 ownership references, collision failure/non-adoption,
+configurable), runs the CEL admission matrix, and checks operator readiness,
+all 11 ownership references, collision failure/non-adoption,
 recovery, least-privilege RBAC, durable registration-readiness loss/recovery,
 an acknowledged no-op reconciliation, and preservation of the unowned TLS
 input Secrets. It also tests the mTLS/identity boundary with valid and invalid

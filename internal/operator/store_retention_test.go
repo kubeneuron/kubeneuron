@@ -93,9 +93,11 @@ func TestStoreRetentionUnder24hFailsTheConfiguration(t *testing.T) {
 }
 
 // The incidents window is announced on each change of what the Deployment
-// passes: first set, changed and removed. A pass that changes nothing, or
-// changes only the events window, announces nothing; an invalid window leaves
-// the Deployment and its window alone. The condition says what is configured.
+// passes: first set, changed and removed, as a Warning when it deletes
+// incidents the window before kept, that is when first set or shorter. A pass
+// that changes nothing, or changes only the events window, announces nothing;
+// an invalid window leaves the Deployment and its window alone. The condition
+// says what is configured.
 func TestReconcileAnnouncesIncidentRetention(t *testing.T) {
 	ctx := context.Background()
 	scheme := newOperatorScheme(t)
@@ -118,8 +120,12 @@ func TestReconcileAnnouncesIncidentRetention(t *testing.T) {
 	reconciler := &KubeNeuronReconciler{Client: fakeClient, Scheme: scheme, Recorder: recorder}
 	request := ctrl.Request{NamespacedName: types.NamespacedName{Name: installation.Name}}
 
-	const applies = ". The period that applies is never shorter than 24h or the longest nodeCooldown of an Automatic policy; kubeneuronctl status shows it."
-	const deletes = ": the controller deletes terminal incidents (RESOLVED, EXPIRED, SUPERSEDED) with their audit trail, approvals and actions once their last change is older than "
+	const (
+		longer  = ". A longer period can apply (nodeCooldown of an Automatic policy)"
+		run     = ". To see the period that applies, run: kubeneuronctl status"
+		deletes = ": the controller deletes terminal incidents (RESOLVED, EXPIRED, SUPERSEDED) with their audit trail, approvals and actions once their last change is older than "
+		pass    = ", from its next retention pass. Deletion cannot be undone" + run
+	)
 	for _, step := range []struct {
 		name      string
 		retention *kubeneuronv1alpha1.WorkflowStoreRetentionSpec
@@ -129,22 +135,25 @@ func TestReconcileAnnouncesIncidentRetention(t *testing.T) {
 		passed    string
 	}{
 		{"install without a window", nil, "",
-			"Defaults", "configured: incidents not set (kept until the store is deleted), events not set (2160h)" + applies, ""},
+			"Defaults", "incidents not set (kept until the store is deleted), events not set (2160h)" + run, ""},
 		{"first window", &kubeneuronv1alpha1.WorkflowStoreRetentionSpec{Incidents: "8760h"},
-			"Normal IncidentRetentionChanged spec.workflowStore.retention.incidents set to 8760h" + deletes + "8760h, from its next retention pass. Deletion cannot be undone. kubeneuronctl status shows the period that applies.",
-			"Configured", "configured: incidents 8760h, events not set (2160h)" + applies, "8760h"},
+			"Warning IncidentRetentionChanged spec.workflowStore.retention.incidents set to 8760h" + deletes + "8760h" + pass,
+			"Configured", "incidents 8760h, events not set (2160h)" + longer + run, "8760h"},
 		{"the same window again", &kubeneuronv1alpha1.WorkflowStoreRetentionSpec{Incidents: "8760h"}, "",
-			"Configured", "configured: incidents 8760h, events not set (2160h)" + applies, "8760h"},
+			"Configured", "incidents 8760h, events not set (2160h)" + longer + run, "8760h"},
 		{"a shorter window", &kubeneuronv1alpha1.WorkflowStoreRetentionSpec{Incidents: "720h"},
-			"Normal IncidentRetentionChanged spec.workflowStore.retention.incidents changed from 8760h to 720h" + deletes + "720h, from its next retention pass. Deletion cannot be undone. kubeneuronctl status shows the period that applies.",
-			"Configured", "configured: incidents 720h, events not set (2160h)" + applies, "720h"},
-		{"the events window only", &kubeneuronv1alpha1.WorkflowStoreRetentionSpec{Incidents: "720h", Events: "720h"}, "",
-			"Configured", "configured: incidents 720h, events 720h" + applies, "720h"},
+			"Warning IncidentRetentionChanged spec.workflowStore.retention.incidents changed from 8760h to 720h" + deletes + "720h" + pass,
+			"Configured", "incidents 720h, events not set (2160h)" + longer + run, "720h"},
+		{"a longer window", &kubeneuronv1alpha1.WorkflowStoreRetentionSpec{Incidents: "2160h"},
+			"Normal IncidentRetentionChanged spec.workflowStore.retention.incidents changed from 720h to 2160h" + deletes + "2160h" + pass,
+			"Configured", "incidents 2160h, events not set (2160h)" + longer + run, "2160h"},
+		{"the events window only", &kubeneuronv1alpha1.WorkflowStoreRetentionSpec{Incidents: "2160h", Events: "720h"}, "",
+			"Configured", "incidents 2160h, events 720h" + longer + run, "2160h"},
 		{"an invalid window", &kubeneuronv1alpha1.WorkflowStoreRetentionSpec{Incidents: "1h", Events: "720h"}, "",
-			"Configured", "configured: incidents 720h, events 720h" + applies, "720h"},
+			"Configured", "incidents 2160h, events 720h" + longer + run, "2160h"},
 		{"window removed", &kubeneuronv1alpha1.WorkflowStoreRetentionSpec{Events: "720h"},
-			"Normal IncidentRetentionChanged spec.workflowStore.retention.incidents removed (was 720h): the controller keeps terminal incidents until the store is deleted. Incidents it already deleted are not restored.",
-			"Configured", "configured: incidents not set (kept until the store is deleted), events 720h" + applies, ""},
+			"Normal IncidentRetentionChanged spec.workflowStore.retention.incidents removed (was 2160h): the controller keeps terminal incidents until the store is deleted. Incidents it already deleted are not restored.",
+			"Configured", "incidents not set (kept until the store is deleted), events 720h" + longer + run, ""},
 	} {
 		var current kubeneuronv1alpha1.KubeNeuron
 		if err := fakeClient.Get(ctx, request.NamespacedName, &current); err != nil {

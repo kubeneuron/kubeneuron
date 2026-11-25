@@ -1278,7 +1278,8 @@ func (r *KubeNeuronReconciler) reportIncidentRetention(installation *kubeneuronv
 	if before == after {
 		return
 	}
-	r.event(installation, corev1.EventTypeNormal, "IncidentRetentionChanged", incidentRetentionChange(before, after))
+	eventType, message := incidentRetentionChange(before, after)
+	r.event(installation, eventType, "IncidentRetentionChanged", message)
 }
 
 func (r *KubeNeuronReconciler) ensureDaemonSet(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted *appsv1.DaemonSet) error {
