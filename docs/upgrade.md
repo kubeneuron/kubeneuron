@@ -91,10 +91,10 @@ with the capacity of the volume
 kubelet metrics, read `kubelet_volume_stats_available_bytes` for that claim.
 With too little space the controller does not start the migration: it stops
 with a message that names the space it needs and the space the volume has,
-which `kubectl describe pod` shows, and restarts until there is enough. The
-store is unchanged. Enlarge the volume (`spec.workflowStore.sqlite.size`, if
-your storage class allows expansion), or set the previous images again; no
-restore is needed.
+which the Ready condition of the KubeNeuron object and `kubectl describe pod`
+show, and restarts until there is enough. The store is unchanged. Enlarge the
+volume (`spec.workflowStore.sqlite.size`, if your storage class allows
+expansion), or set the previous images again; no restore is needed.
 
 `spec.workflowStore.retention` needs this release's KubeNeuron CRD, which step 1
 of the [upgrade order](#upgrade-order) applies. Helm does not update CRDs that

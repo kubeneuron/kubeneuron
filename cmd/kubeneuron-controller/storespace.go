@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -23,6 +24,19 @@ func recordTermination(path, why string) {
 	}
 	defer func() { _ = f.Close() }()
 	_, _ = f.WriteString(why)
+}
+
+// storeOpenFailure returns why the SQLite store did not open, for the
+// termination message, and the error the controller ends with. For want of
+// space both are the sizes and what to do; otherwise the message says it in
+// a sentence and the error keeps its prefix in the log.
+func storeOpenFailure(err error) (string, error) {
+	var short *sqlite.NotEnoughSpaceError
+	if errors.As(err, &short) {
+		why := notEnoughSpace(short)
+		return why, errors.New(why)
+	}
+	return "could not open the workflow store: " + err.Error(), fmt.Errorf("opening store: %w", err)
 }
 
 // notEnoughSpace says what a store refused for want of free space needs.

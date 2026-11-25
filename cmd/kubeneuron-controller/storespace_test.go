@@ -3,6 +3,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,5 +45,20 @@ func TestNotEnoughSpaceSaysWhatTheMigrationNeeds(t *testing.T) {
 	recordTermination(missing, "why")
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {
 		t.Fatalf("outside a Pod nothing is written, got %v", err)
+	}
+}
+
+// The termination message says in a sentence why the store did not open;
+// the log keeps the error as the controller returns it.
+func TestStoreOpenFailureSaysWhyInASentence(t *testing.T) {
+	why, err := storeOpenFailure(errors.New("migration migrations/0042_retention_indexes.sql: disk I/O error (6410)"))
+	if why != "could not open the workflow store: migration migrations/0042_retention_indexes.sql: disk I/O error (6410)" ||
+		err.Error() != "opening store: migration migrations/0042_retention_indexes.sql: disk I/O error (6410)" {
+		t.Fatalf("termination message %q, error %q", why, err)
+	}
+	short := &sqlite.NotEnoughSpaceError{Need: 5 << 29, Free: 1 << 30}
+	why, err = storeOpenFailure(fmt.Errorf("migrate: %w", short))
+	if why != notEnoughSpace(short) || err.Error() != why {
+		t.Fatalf("for want of space: termination message %q, error %q; want the sizes in both", why, err)
 	}
 }

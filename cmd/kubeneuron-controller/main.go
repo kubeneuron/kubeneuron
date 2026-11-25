@@ -9,7 +9,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -294,15 +293,12 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		s, err := sqlite.Open(dbPath)
 		if err != nil {
 			// The kubelet restarts the controller, and kubectl describe pod
-			// says why it ended: a migration refused for want of space, or
-			// one that failed, as when the volume filled up during it.
-			err = fmt.Errorf("opening store: %w", err)
-			var short *sqlite.NotEnoughSpaceError
-			if errors.As(err, &short) {
-				err = errors.New(notEnoughSpace(short))
-			}
-			recordTermination(terminationLog, err.Error())
-			return err
+			// and the Ready condition of the KubeNeuron object say why it
+			// ended: a migration refused for want of space, or one that
+			// failed, as when the volume filled up during it.
+			why, failure := storeOpenFailure(err)
+			recordTermination(terminationLog, why)
+			return failure
 		}
 		st, sqliteBackup = s, s
 	case "postgres":
