@@ -1,0 +1,6 @@
+# Paths the public listener of the kubeneuron-controller binary of v1.0.0-rc.2
+# answers once it serves, from its routes. "always" answers 200 on every
+# replica. "leader" answers 200 on the replica that leads, which without
+# -leader-elect is every replica, and 503 on a standby.
+/healthz always
+/readyz leader

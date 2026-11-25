@@ -7,6 +7,7 @@ import (
 	"maps"
 	"path/filepath"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -456,8 +457,11 @@ func controllerDeployment(installation *kubeneuronv1alpha1.KubeNeuron, snapshot 
 			{Name: "http", ContainerPort: controllerPort, Protocol: corev1.ProtocolTCP},
 			{Name: "agent-mtls", ContainerPort: agentIngressPort, Protocol: corev1.ProtocolTCP},
 		},
-		ReadinessProbe:           defaultHTTPProbe("/healthz", "http"),
+		// Ready once the controller serves: until then /readyz is refused
+		// while /healthz answers, however long the store takes to open.
+		ReadinessProbe:           defaultHTTPProbe("/readyz", "http"),
 		LivenessProbe:            defaultHTTPProbe("/healthz", "http"),
+		StartupProbe:             controllerStartupProbe(),
 		TerminationMessagePath:   corev1.TerminationMessagePathDefault,
 		TerminationMessagePolicy: corev1.TerminationMessageReadFile,
 		VolumeMounts: []corev1.VolumeMount{
@@ -498,6 +502,7 @@ func controllerDeployment(installation *kubeneuronv1alpha1.KubeNeuron, snapshot 
 		// Probes must speak the listener's protocol once it serves TLS.
 		container.ReadinessProbe.HTTPGet.Scheme = corev1.URISchemeHTTPS
 		container.LivenessProbe.HTTPGet.Scheme = corev1.URISchemeHTTPS
+		container.StartupProbe.HTTPGet.Scheme = corev1.URISchemeHTTPS
 	}
 	volumes := []corev1.Volume{
 		{
@@ -1284,6 +1289,22 @@ func defaultHTTPProbe(path, port string) *corev1.Probe {
 		SuccessThreshold: 1,
 		FailureThreshold: 3,
 	}
+}
+
+// controllerStartupBudget is how long the controller may take to start before
+// liveness applies. This release answers liveness while it opens and migrates
+// its store, so no migration counts against the budget; an earlier image
+// serves nothing until its store is open, and a restart rolls a migration
+// back. The budget is many times an index build on a full default volume.
+const controllerStartupBudget = 30 * time.Minute
+
+// controllerStartupProbe holds off liveness for controllerStartupBudget while
+// the controller starts. It asks what liveness asks, so it changes nothing for
+// an image that starts quickly.
+func controllerStartupProbe() *corev1.Probe {
+	probe := defaultHTTPProbe("/healthz", "http")
+	probe.FailureThreshold = int32(controllerStartupBudget / (time.Duration(probe.PeriodSeconds) * time.Second))
+	return probe
 }
 
 func defaultReadinessHTTPProbe(path, port string) *corev1.Probe {

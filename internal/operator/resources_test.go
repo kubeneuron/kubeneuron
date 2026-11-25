@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -923,8 +924,45 @@ func TestControllerDeploymentPublicTLS(t *testing.T) {
 		t.Fatalf("public TLS mount = %#v, want read-only", mount)
 	}
 	if container.ReadinessProbe.HTTPGet.Scheme != corev1.URISchemeHTTPS ||
-		container.LivenessProbe.HTTPGet.Scheme != corev1.URISchemeHTTPS {
+		container.LivenessProbe.HTTPGet.Scheme != corev1.URISchemeHTTPS ||
+		container.StartupProbe.HTTPGet.Scheme != corev1.URISchemeHTTPS {
 		t.Fatal("probes must use HTTPS when the public listener serves TLS")
+	}
+}
+
+// Liveness waits for a start that migrates a large store: a restart rolls the
+// migration back, and the next start builds its indexes again from the
+// beginning. The startup probe allows at least 30 minutes, many times an
+// index build on a full default volume, and asks what liveness asks, so an
+// image that passes liveness, an earlier release's included, passes it too.
+func TestControllerStartupProbeOutlastsAStoreMigration(t *testing.T) {
+	postgres := testKubeNeuron()
+	postgres.Spec.WorkflowStore = kubeneuronv1alpha1.WorkflowStoreSpec{
+		Type:      "Postgres",
+		SecretRef: &kubeneuronv1alpha1.SecretReference{Name: "fleet-postgres-dsn"},
+	}
+	withTLS := testKubeNeuron()
+	withTLS.Spec.TLS.PublicServerSecretRef = &kubeneuronv1alpha1.SecretReference{Name: "fleet-public-tls"}
+	for name, installation := range map[string]*kubeneuronv1alpha1.KubeNeuron{
+		"sqlite": testKubeNeuron(), "postgres": postgres, "public TLS": withTLS,
+	} {
+		t.Run(name, func(t *testing.T) {
+			deployment, err := controllerDeployment(installation, &Snapshot{Digest: "d"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			container := deployment.Spec.Template.Spec.Containers[0]
+			startup, liveness := container.StartupProbe, container.LivenessProbe
+			if startup == nil || liveness == nil {
+				t.Fatalf("startup probe %#v, liveness probe %#v", startup, liveness)
+			}
+			if !reflect.DeepEqual(startup.ProbeHandler, liveness.ProbeHandler) || startup.TimeoutSeconds != liveness.TimeoutSeconds {
+				t.Fatalf("startup probe %#v asks other than liveness %#v", startup, liveness)
+			}
+			if budget := time.Duration(startup.FailureThreshold*startup.PeriodSeconds) * time.Second; budget < 30*time.Minute {
+				t.Fatalf("startup probe allows %v, want at least 30m", budget)
+			}
+		})
 	}
 }
 

@@ -277,6 +277,15 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		return fmt.Errorf("building playbook engine: %w", err)
 	}
 
+	// The public listener answers before the store opens; see startingHandler.
+	starting := newStartingHandler(storeMigrationInProgress)
+	publicServer, publicDone, err := listenPublic(listenAddr, publicTLSCert, publicTLSKey, starting)
+	if err != nil {
+		return err
+	}
+
+	opening := time.Now()
+	log.Info("opening the workflow store", "store", storeKind)
 	var st runtimeStore
 	var sqliteBackup *sqlite.Store
 	switch storeKind {
@@ -303,6 +312,8 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		return fmt.Errorf("unsupported store %q: use sqlite or postgres", storeKind)
 	}
 	defer func() { _ = st.Close() }()
+	log.Info("workflow store open", "store", storeKind, "took", time.Since(opening).Round(time.Millisecond).String())
+	starting.starting(controllerStarting)
 
 	var plat platform.Platform
 	var kubePlatform *kubernetes.Platform
@@ -651,17 +662,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		return fmt.Errorf("public and agent listen addresses must differ")
 	}
 
-	publicServer := &http.Server{
-		Addr:              listenAddr,
-		Handler:           api.Routes(),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       serverReadTimeout,
-		WriteTimeout:      serverWriteTimeout,
-		IdleTimeout:       serverIdleTimeout,
-		MaxHeaderBytes:    serverMaxHeaders,
-	}
 	if publicTLSCert != "" {
-		publicServer.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13}
 		if certPEM, err := os.ReadFile(publicTLSCert); err == nil {
 			metrics.RecordCertBundleExpiry("public-server-leaf", certPEM)
 		}
@@ -745,16 +746,13 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		"platform", plat.Name(), "dry_run", gate.DryRun(),
 		"playbooks", len(books), "policies", len(policies))
 
-	// Each public port listens before any server starts, so a port that
-	// cannot be bound fails the start instead of leaving a replica that
-	// serves only some of them.
+	// The public port serves since before the store opened. Each other port
+	// listens before any of their servers starts, so a port that cannot be
+	// bound fails the start instead of leaving a replica that serves only
+	// some of them.
 	listen := net.Listen
 	if pairing != nil {
 		listen = func(_, addr string) (net.Listener, error) { return pairing.listen(addr) }
-	}
-	publicListener, err := net.Listen("tcp", listenAddr)
-	if err != nil {
-		return fmt.Errorf("public listener: %w", err)
 	}
 	var apiListener net.Listener
 	if election.apiListen != "" {
@@ -793,7 +791,11 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 			stop()
 		}()
 	}
-	go servePublic("public", publicListener)
+	starting.serve(api.Routes())
+	go func() {
+		serverErr <- <-publicDone
+		stop()
+	}()
 	if apiListener != nil {
 		go servePublic("public API", apiListener)
 	}
