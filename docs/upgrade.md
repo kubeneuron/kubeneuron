@@ -65,28 +65,29 @@ restart, and agents keep reporting. Once the images are updated, both
 controller Pods become Ready and the API answers again. A SQLite installation
 is not affected.
 
-The last migration (SQLite 0042, PostgreSQL 0033) adds the indexes by which
-the hourly retention pass finds the records it deletes. The controller builds
-them before it starts serving, so the first start after the upgrade takes
-longer on a large store. Until the build finishes the controller Pod is not
-Ready: the controller Service has no endpoint and requests through it are
-refused, and a request sent to the Pod itself is answered with 503
-"store migration in progress". The Pod is not restarted, however long the
-build takes. If you start the controller yourself, point its readiness probe
-at `/readyz` and its liveness probe at `/healthz`: `/healthz` answers while the
-store is migrated, so the build is not interrupted, and `/readyz` answers only
-when the controller serves. With a SQLite store, also set `SQLITE_TMPDIR` to
-the directory of the store, so that the build writes its temporary files on
-the volume whose free space the controller checks, and not to `/var/tmp` or
-`/tmp`.
+This release has one store migration (SQLite 0042, PostgreSQL 0033). It adds
+the indexes by which the hourly retention pass finds the records it deletes.
+The controller builds them before it starts serving, so the first start after
+the upgrade takes longer on a large store. Until the build finishes the
+controller Pod is not Ready: the controller Service has no endpoint and
+requests through it are refused, and a request sent to the Pod itself is
+answered with 503 "store migration in progress". The Pod is not restarted,
+however long the build takes. If you start the controller yourself, point its
+readiness probe at `/readyz` and its liveness probe at `/healthz`: `/healthz`
+answers while the store is migrated, so the build is not interrupted, and
+`/readyz` answers only when the controller serves. With a SQLite store, also
+set `SQLITE_TMPDIR` to the directory of the store, so that the build writes its
+temporary files on the volume whose free space the controller checks, and not
+to `/var/tmp` or `/tmp`.
 
 With a SQLite store, make sure the controller's volume has enough free space
 before you upgrade. While the controller builds the indexes the store grows,
-and the volume needs free space of about half the size of the store. The
-backup in [step 1](#before-any-upgrade) tells you: the controller writes that
-copy on the same volume, so if the backup succeeded, there was room for the
-migration at that time. You can also compare the size of the downloaded backup
-with the capacity of the volume
+and the volume needs free space of about half the size of the store. If you
+made the backup in [step 1](#before-any-upgrade) through the controller (the
+backup endpoint or the backup CronJob), it tells you: the controller writes
+that copy on the same volume, so if the backup succeeded, there was room for
+the migration at that time. A VolumeSnapshot does not tell you this. You can
+also compare the size of the downloaded backup with the capacity of the volume
 (`kubectl -n <namespace> get pvc <name>-controller-state`), or, if you collect
 kubelet metrics, read `kubelet_volume_stats_available_bytes` for that claim.
 With too little space the controller does not start the migration: it stops
