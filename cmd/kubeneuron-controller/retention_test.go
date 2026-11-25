@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kubeneuron/kubeneuron/internal/controller"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlcore"
 )
 
@@ -74,14 +74,14 @@ func TestRetentionPrunesOnlyWhileLeading(t *testing.T) {
 // the floor raises them and once when it no longer does.
 func TestRetentionPassPrunesWithTheAppliedWindowsAndLogsAChangeOnce(t *testing.T) {
 	var logs bytes.Buffer
-	current := controller.StoreRetention{
+	current := store.Retention{
 		ConfiguredEvents: 24 * time.Hour, ConfiguredIncidents: 24 * time.Hour,
 		Events: 72 * time.Hour, Incidents: 72 * time.Hour,
-		Floor: controller.HistoryFloor{Window: 72 * time.Hour, Reason: "policy gpu-repair has nodeCooldown 72h"},
+		Floor: 72 * time.Hour, FloorReason: "policy gpu-repair has nodeCooldown 72h",
 	}
 	var pruned [][2]time.Duration
 	pass := &retentionPass{
-		retention: func(context.Context) controller.StoreRetention { return current },
+		retention: func(context.Context) store.Retention { return current },
 		prune: func(_ context.Context, events, incidents time.Duration) (sqlcore.PruneStats, error) {
 			pruned = append(pruned, [2]time.Duration{events, incidents})
 			return sqlcore.PruneStats{}, nil
@@ -91,10 +91,10 @@ func TestRetentionPassPrunesWithTheAppliedWindowsAndLogsAChangeOnce(t *testing.T
 	ctx := context.Background()
 	pass.run(ctx)
 	pass.run(ctx)
-	current = controller.StoreRetention{
+	current = store.Retention{
 		ConfiguredEvents: 2160 * time.Hour, ConfiguredIncidents: 2160 * time.Hour,
 		Events: 2160 * time.Hour, Incidents: 2160 * time.Hour,
-		Floor: controller.HistoryFloor{Window: 72 * time.Hour, Reason: "policy gpu-repair has nodeCooldown 72h"},
+		Floor: 72 * time.Hour, FloorReason: "policy gpu-repair has nodeCooldown 72h",
 	}
 	pass.run(ctx)
 	pass.run(ctx)

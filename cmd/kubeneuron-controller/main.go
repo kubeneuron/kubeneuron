@@ -557,8 +557,9 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		// The recovery report reaches the API through an optional interface,
 		// so a signature drift would degrade to a permanent 503 instead of a
 		// build failure. Assert the wiring here, where both packages are in
-		// scope.
+		// scope. The store retention does too.
 		var _ httpapi.RecoveryReportBackend = ctrl
+		var _ httpapi.StoreRetentionReporter = ctrl
 		api.EnableOperatorAPI(ctrl, token)
 		api.SetOperatorTokenProvider(newCachedTokenFile(apiTokenFile, token, log).get)
 		if auth.usersDir != "" {
@@ -1039,10 +1040,10 @@ func splitNonEmpty(s, sep string) []string {
 // the configured windows, each raised to the history floor when it is
 // shorter. A change in what applies is logged once.
 type retentionPass struct {
-	retention func(context.Context) controller.StoreRetention
+	retention func(context.Context) store.Retention
 	prune     func(ctx context.Context, events, incidents time.Duration) (sqlcore.PruneStats, error)
 	log       *slog.Logger
-	applied   controller.StoreRetention
+	applied   store.Retention
 }
 
 func (p *retentionPass) run(ctx context.Context) {
@@ -1052,7 +1053,7 @@ func (p *retentionPass) run(ctx context.Context) {
 			p.log.Warn("store retention raised to the history floor",
 				"events", r.Events.String(), "incidents", r.Incidents.String(),
 				"configured_events", r.ConfiguredEvents.String(), "configured_incidents", r.ConfiguredIncidents.String(),
-				"reason", r.Floor.Reason)
+				"reason", r.FloorReason)
 		} else if p.applied.Raised() {
 			p.log.Info("store retention back to the configured windows",
 				"events", r.Events.String(), "incidents", r.Incidents.String())

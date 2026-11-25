@@ -427,6 +427,12 @@ func TestStatusInventoryGolden(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(map[string]bool{"paused": false})
 				case "/api/v1/inventory-summary":
 					_ = json.NewEncoder(w).Encode(summary.Data())
+				case "/api/v1/store-retention":
+					if tc.name == "legacy" {
+						http.NotFound(w, r)
+						return
+					}
+					_, _ = io.WriteString(w, `{"incidents":{"configured_seconds":0,"applied_seconds":0},"events":{"configured_seconds":7776000,"applied_seconds":7776000},"floor_seconds":86400,"floor_reason":"training reports go to the incidents of the last 24h"}`)
 				default:
 					http.NotFound(w, r)
 				}

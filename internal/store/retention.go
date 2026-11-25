@@ -28,3 +28,21 @@ const (
 func InHours(d time.Duration) string {
 	return strconv.FormatFloat(d.Hours(), 'f', -1, 64) + "h"
 }
+
+// Retention is the retention a pass applies. Events covers the raw events,
+// outbox, finished actions, idempotency keys and operational summaries;
+// Incidents covers the terminal incidents with their history. Each applied
+// window is the configured one, raised to Floor when it is shorter: Floor is
+// the history the controller reads back, and FloorReason says what sets it.
+// Zero keeps records until the store is deleted.
+type Retention struct {
+	ConfiguredEvents, ConfiguredIncidents time.Duration
+	Events, Incidents                     time.Duration
+	Floor                                 time.Duration
+	FloorReason                           string
+}
+
+// Raised reports whether the floor lengthened either window.
+func (r Retention) Raised() bool {
+	return r.Events != r.ConfiguredEvents || r.Incidents != r.ConfiguredIncidents
+}

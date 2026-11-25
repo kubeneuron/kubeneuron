@@ -22,7 +22,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/term"
 
+	"github.com/kubeneuron/kubeneuron/internal/httpapi"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -194,6 +196,7 @@ func cmdStatus() *cobra.Command {
 				_, _ = fmt.Fprintf(out, "  %-18s %d\n", state, n)
 			}
 		}
+		_, _ = fmt.Fprint(out, storeRetentionLines(c))
 		var data map[string]string
 		if err := c.do("GET", "/api/v1/inventory-summary", nil, &data); err != nil {
 			_, _ = fmt.Fprintln(out, "GPU inventory unknown: controller summary unavailable")
@@ -223,6 +226,31 @@ func cmdStatus() *cobra.Command {
 
 		return nil
 	}}
+}
+
+// storeRetentionLines says how long the store keeps incidents and events, as
+// the next retention pass applies it. A window the controller raised names
+// the configured one and what raised it.
+func storeRetentionLines(c *client) string {
+	var info httpapi.StoreRetentionInfo
+	if err := c.do("GET", httpapi.StoreRetentionPath, nil, &info); err != nil {
+		var response *responseError
+		if errors.As(err, &response) && response.code == http.StatusNotFound {
+			return "store retention: not reported (this controller is from a release that does not report it)\n"
+		}
+		return "store retention unknown: " + err.Error() + "\n"
+	}
+	window := func(w httpapi.RetentionWindowInfo) string {
+		if w.AppliedSeconds == 0 {
+			return "kept until the store is deleted"
+		}
+		line := store.InHours(time.Duration(w.AppliedSeconds) * time.Second)
+		if w.ConfiguredSeconds != w.AppliedSeconds {
+			line += " (raised from " + store.InHours(time.Duration(w.ConfiguredSeconds)*time.Second) + ": " + info.FloorReason + ")"
+		}
+		return line
+	}
+	return "store retention:\n  incidents: " + window(info.Incidents) + "\n  events: " + window(info.Events) + "\n"
 }
 
 // unloadedConfigThreshold is how long a published configuration may stay

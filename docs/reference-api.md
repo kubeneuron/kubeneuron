@@ -181,6 +181,7 @@ replaces a node without approval only when the fault location is
 | Route | Purpose |
 |---|---|
 | `GET /api/v1/version` | responding leader's build version as `{"version":"<tag>"}`; requires operator authentication, returns 503 on standby |
+| `GET /api/v1/store-retention` | how long the workflow store keeps records: for `incidents` and `events`, the period configured and the period the next retention pass applies (`configured_seconds`, `applied_seconds`; `0` keeps records until the store is deleted), and the history that raises a shorter period (`floor_seconds`, `floor_reason`); requires operator authentication |
 | `GET /api/v1/pause` | current global pause state |
 | `POST /api/v1/pause` | pause all automated remediation (big red button) |
 | `DELETE /api/v1/pause` | resume |

@@ -45,23 +45,6 @@ func (c *Controller) HistoryFloor(ctx context.Context) HistoryFloor {
 	return floor
 }
 
-// StoreRetention is the retention a pass applies. Events covers the raw
-// events, outbox, finished actions, idempotency keys and operational
-// summaries; Incidents covers the terminal incidents with their history.
-// Zero keeps them forever.
-type StoreRetention struct {
-	ConfiguredEvents, ConfiguredIncidents time.Duration
-	// Events and Incidents are the configured windows, each raised to the
-	// floor when it is shorter.
-	Events, Incidents time.Duration
-	Floor             HistoryFloor
-}
-
-// Raised reports whether the floor lengthened either window.
-func (r StoreRetention) Raised() bool {
-	return r.Events != r.ConfiguredEvents || r.Incidents != r.ConfiguredIncidents
-}
-
 // ConfigureStoreRetention records the retention the store was started with,
 // so the retention pass and the status answer from the same values.
 func (c *Controller) ConfigureStoreRetention(events, incidents time.Duration) {
@@ -69,7 +52,7 @@ func (c *Controller) ConfigureStoreRetention(events, incidents time.Duration) {
 }
 
 // StoreRetention reports the retention the next pass applies.
-func (c *Controller) StoreRetention(ctx context.Context) StoreRetention {
+func (c *Controller) StoreRetention(ctx context.Context) store.Retention {
 	floor := c.HistoryFloor(ctx)
 	raise := func(d time.Duration) time.Duration {
 		if d > 0 && d < floor.Window {
@@ -77,10 +60,10 @@ func (c *Controller) StoreRetention(ctx context.Context) StoreRetention {
 		}
 		return d
 	}
-	return StoreRetention{
+	return store.Retention{
 		ConfiguredEvents: c.retention.events, ConfiguredIncidents: c.retention.incidents,
 		Events: raise(c.retention.events), Incidents: raise(c.retention.incidents),
-		Floor: floor,
+		Floor: floor.Window, FloorReason: floor.Reason,
 	}
 }
 
