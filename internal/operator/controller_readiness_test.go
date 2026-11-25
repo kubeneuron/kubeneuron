@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -280,6 +281,96 @@ func TestSQLiteControllerReadinessIsAvailability(t *testing.T) {
 	deployment.Status.AvailableReplicas, deployment.Status.UnavailableReplicas = 1, 0
 	if ready, message := controllerReplicasReadyFor(t, installation, deployment, readinessNow); !ready {
 		t.Fatalf("available SQLite replica: not ready: %s", message)
+	}
+}
+
+// A SQLite controller that cannot open its store says why in its termination
+// message, and the Ready condition carries it. While the controller runs, as
+// during a migration after the volume was enlarged, an earlier message is
+// not repeated.
+func TestSQLiteControllerNotReadySaysWhyItExited(t *testing.T) {
+	installation := postgresInstallation()
+	installation.Spec.WorkflowStore.Type = "SQLite"
+	deployment := controllerPairDeployment(0)
+	deployment.Spec.Replicas = ptr.To(int32(1))
+	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, UnavailableReplicas: 1}
+	const why = "not enough free space to migrate the workflow store: the migration needs about 1.3 GiB, the volume has 0.8 GiB free. " +
+		"The store is unchanged. Enlarge the volume (spec.workflowStore.sqlite.size) or set the previous images again"
+	refused := func(s *corev1.ContainerStatus) {
+		crashLooping(s)
+		s.LastTerminationState.Terminated.Message = why + "\n"
+	}
+	const plain = "controller deployment is not fully available at its current generation"
+	for _, tc := range []struct {
+		name string
+		pod  *corev1.Pod
+		want string
+	}{{
+		name: "crash-looping",
+		pod:  controllerPod("kn-controller-a", false, refused),
+		want: plain + ". Controller pod kn-controller-a stopped: " + why,
+	}, {
+		name: "just exited",
+		pod: controllerPod("kn-controller-a", false, func(s *corev1.ContainerStatus) {
+			s.State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Message: why}}
+		}),
+		want: plain + ". Controller pod kn-controller-a stopped: " + why,
+	}, {
+		name: "migrating after the cause was fixed",
+		pod: controllerPod("kn-controller-a", false, func(s *corev1.ContainerStatus) {
+			refused(s)
+			s.State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(readinessNow.Add(-time.Minute))}}
+		}),
+		want: plain,
+	}, {
+		name: "older image without a message",
+		pod:  controllerPod("kn-controller-a", false, crashLooping),
+		want: plain,
+	}, {
+		name: "message from another container",
+		pod: func() *corev1.Pod {
+			p := controllerPod("kn-controller-a", false, refused)
+			p.Status.ContainerStatuses[0].Name = "sidecar"
+			return p
+		}(),
+		want: plain,
+	}, {
+		name: "long message",
+		pod: controllerPod("kn-controller-a", false, func(s *corev1.ContainerStatus) {
+			crashLooping(s)
+			s.LastTerminationState.Terminated.Message = strings.Repeat("é", 600)
+		}),
+		want: plain + ". Controller pod kn-controller-a stopped: " + strings.Repeat("é", 510) + "…",
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ready, message := controllerReplicasReadyFor(t, installation, deployment, readinessNow, tc.pod)
+			if ready || message != tc.want {
+				t.Fatalf("ready=%v message %q, want not ready with %q", ready, message, tc.want)
+			}
+		})
+	}
+	// Without a selector no Pod is read: an empty one matches every Pod in
+	// the namespace.
+	deployment.Spec.Selector = nil
+	if ready, message := controllerReplicasReadyFor(t, installation, deployment, readinessNow, controllerPod("kn-controller-a", false, refused)); ready || message != plain {
+		t.Fatalf("without a selector: ready=%v message %q, want not ready with %q", ready, message, plain)
+	}
+}
+
+func TestCutMessageKeepsWholeCharacters(t *testing.T) {
+	for _, tc := range []struct{ message, want string }{
+		{"stopped", "stopped"},
+		{"0123456789", "0123456789"},
+		{"0123456789a", "0123456…"},
+		// "é" is two bytes: the cut moves back to the start of one.
+		{"012345ééé", "012345…"},
+		{"01234éé", "01234éé"},
+		{"0123éééé", "0123é…"},
+	} {
+		got := cutMessage(tc.message, 10)
+		if got != tc.want || len(got) > 10 || !utf8.ValidString(got) {
+			t.Errorf("cutMessage(%q, 10) = %q, want %q", tc.message, got, tc.want)
+		}
 	}
 }
 

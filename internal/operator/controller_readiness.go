@@ -6,7 +6,9 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -43,7 +45,7 @@ func (r *KubeNeuronReconciler) controllerReplicasReady(ctx context.Context, inst
 			deployment.Status.Replicas != desiredReplicas ||
 			deployment.Status.AvailableReplicas < desiredReplicas ||
 			deployment.Status.UnavailableReplicas != 0 {
-			return false, "controller deployment is not fully available at its current generation", nil
+			return false, "controller deployment is not fully available at its current generation" + r.controllerExit(ctx, deployment), nil
 		}
 		return true, "", nil
 	}
@@ -56,28 +58,13 @@ func (r *KubeNeuronReconciler) controllerReplicasReady(ctx context.Context, inst
 	if deployment.Spec.Selector == nil || len(deployment.Spec.Selector.MatchLabels) == 0 {
 		return false, "controller deployment has no pod selector", nil
 	}
-	reader := client.Reader(r.Client)
-	if r.APIReader != nil {
-		reader = r.APIReader
-	}
-	var pods corev1.PodList
-	if err := reader.List(ctx, &pods, client.InNamespace(deployment.Namespace),
-		client.MatchingLabels(deployment.Spec.Selector.MatchLabels)); err != nil {
+	active, err := r.controllerPods(ctx, deployment)
+	if err != nil {
 		return false, "controller pods could not be listed", err
-	}
-	// A Pod that has failed or succeeded for good, such as one the kubelet
-	// evicted, stays in the API until it is garbage-collected, but its
-	// ReplicaSet has already replaced it: it is neither counted nor checked.
-	active := pods.Items[:0]
-	for _, pod := range pods.Items {
-		if pod.Status.Phase != corev1.PodFailed && pod.Status.Phase != corev1.PodSucceeded {
-			active = append(active, pod)
-		}
 	}
 	if int32(len(active)) != desiredReplicas {
 		return false, fmt.Sprintf("the controller deployment has %d of %d pods", len(active), desiredReplicas), nil
 	}
-	sort.Slice(active, func(i, j int) bool { return active[i].Name < active[j].Name })
 	for i := range active {
 		if problem := controllerPodProblem(&active[i], now); problem != "" {
 			return false, "controller pod " + active[i].Name + " " + problem, nil
@@ -106,6 +93,78 @@ func (r *KubeNeuronReconciler) controllerReplicasReady(ctx context.Context, inst
 			deployment.Status.ReadyReplicas, desiredReplicas, standby, deployment.Namespace, standby), nil
 	}
 	return true, "", nil
+}
+
+// controllerPods lists the Pods of the controller Deployment, by name. A Pod
+// that has failed or succeeded for good, such as one the kubelet evicted,
+// stays in the API until it is garbage-collected, but its ReplicaSet has
+// already replaced it: it is left out.
+func (r *KubeNeuronReconciler) controllerPods(ctx context.Context, deployment *appsv1.Deployment) ([]corev1.Pod, error) {
+	reader := client.Reader(r.Client)
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
+	var pods corev1.PodList
+	if err := reader.List(ctx, &pods, client.InNamespace(deployment.Namespace),
+		client.MatchingLabels(deployment.Spec.Selector.MatchLabels)); err != nil {
+		return nil, err
+	}
+	active := pods.Items[:0]
+	for _, pod := range pods.Items {
+		if pod.Status.Phase != corev1.PodFailed && pod.Status.Phase != corev1.PodSucceeded {
+			active = append(active, pod)
+		}
+	}
+	sort.Slice(active, func(i, j int) bool { return active[i].Name < active[j].Name })
+	return active, nil
+}
+
+// controllerExitMessageLimit bounds the termination message the Ready
+// condition carries. The controller writes one line; a longer message is
+// cut.
+const controllerExitMessageLimit = 1024
+
+// controllerExit says why the SQLite controller last stopped, from the
+// termination message it writes when it cannot open its store, as for a
+// migration refused for want of space. It says nothing while the controller
+// runs, as during a migration after the cause was fixed, or when it wrote no
+// message, as an older image does not.
+func (r *KubeNeuronReconciler) controllerExit(ctx context.Context, deployment *appsv1.Deployment) string {
+	if deployment.Spec.Selector == nil || len(deployment.Spec.Selector.MatchLabels) == 0 {
+		return ""
+	}
+	pods, err := r.controllerPods(ctx, deployment)
+	if err != nil {
+		return ""
+	}
+	for _, pod := range pods {
+		for _, container := range pod.Status.ContainerStatuses {
+			exited := container.State.Terminated
+			if exited == nil && container.State.Running == nil {
+				exited = container.LastTerminationState.Terminated
+			}
+			// Only the controller's own container: a sidecar another
+			// admission webhook adds may put its log in its message.
+			if container.Name != "controller" || exited == nil || strings.TrimSpace(exited.Message) == "" {
+				continue
+			}
+			return ". Controller pod " + pod.Name + " stopped: " + cutMessage(strings.TrimSpace(exited.Message), controllerExitMessageLimit)
+		}
+	}
+	return ""
+}
+
+// cutMessage returns message cut to at most limit bytes on a character
+// boundary, ending with "…" when it was cut.
+func cutMessage(message string, limit int) string {
+	if len(message) <= limit {
+		return message
+	}
+	cut := limit - len("…")
+	for cut > 0 && !utf8.RuneStart(message[cut]) {
+		cut--
+	}
+	return message[:cut] + "…"
 }
 
 // controllerPodProblem says what keeps a controller Pod from counting as
