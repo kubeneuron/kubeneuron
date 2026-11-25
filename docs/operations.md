@@ -339,6 +339,20 @@ curl --fail -H "Authorization: Bearer $OPERATOR_TOKEN" \
   -o kubeneuron-$(date +%F).db
 ```
 
+The copy holds the store as it was when the copy began. The controller makes it
+on a read-only connection of its own, so agent reports, webhooks and API
+requests do not wait for it; what they write meanwhile goes into the next
+backup. The copy is written next to the database, on the same volume, and
+deleted once it has been sent, so the volume needs room for one more copy of
+the store while a backup runs. One backup runs at a time: a request while one
+is in progress is answered with HTTP 503 and `Retry-After: 30`. Making the copy
+has no time limit; it stops when the client disconnects or when the controller
+stops or loses its leadership. Sending it has no overall limit either: the
+controller ends a download that makes no progress for 30 seconds. While the
+copy is made, SQLite cannot shorten its write-ahead log (the `-wal` file next
+to the database), so that file grows with what is written meanwhile; the hourly
+[store retention](#store-retention) pass shortens it again.
+
 With `spec.tls.publicServerSecretRef` set, use `https://` and the serving
 CA. Alternatively snapshot the PVC with your CSI driver's VolumeSnapshot —
 take the snapshot while the controller is scaled to zero, or accept that WAL
@@ -580,10 +594,11 @@ download attempt in seconds and `RETRIES` sets how often a timeout or a 5xx is
 retried; keep `(RETRIES + 1) × MAX_TIME` under the Job's
 `activeDeadlineSeconds`.
 
-The backup endpoint has 30 seconds to make the copy and send it. While the
-copy is being made, other requests to the SQLite workflow store wait. If the
-scheduled Job starts to fail as the store grows, back up the volume with a
-VolumeSnapshot as described above.
+`MAX_TIME` limits one attempt: making the copy and downloading it. The Job log
+says how long the download took and when its first byte arrived, which is about
+how long the copy took to make. If the Job starts to fail as the store grows,
+raise `MAX_TIME` and `activeDeadlineSeconds` together, or back up the volume
+with a VolumeSnapshot as described above.
 
 A fresh installer run selects the cloud recovery pack. See [Recovery policies](install.md#recovery-policies-installed-by-the-script) for ladder selection and the node-level alpha option.
 

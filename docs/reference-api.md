@@ -642,7 +642,7 @@ Responses present `requirements.min_duration` as a duration string.
 | Route | Purpose |
 |---|---|
 | `GET /api/v1/audit-events` | globally ordered, opaque-cursor-paged append-only audit events; filters `kind`, `resource_id`, `tenant`, `cluster`, `actor`, `request_id`, `decision_id`, `action`, `since`, `until` |
-| `GET /api/v1/backup` | streams a transactionally consistent SQLite snapshot (`VACUUM INTO`); see [operations](operations.md#sqlite-workflow-store-backup-and-restore) |
+| `GET /api/v1/backup` | streams a transactionally consistent SQLite snapshot (`VACUUM INTO`); one at a time: while one is in progress, `503` with `Retry-After: 30`; see [operations](operations.md#sqlite-workflow-store-backup-and-restore) |
 
 Operational audit events form a per-resource SHA-256 chain (`prev_hash`,
 `hash`) and are stored separately from raw diagnostic payloads. The API never

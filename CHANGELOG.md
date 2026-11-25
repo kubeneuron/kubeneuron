@@ -46,6 +46,8 @@ API is `v1alpha1`.
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.
 
+- Backups: on a large SQLite store, the backup endpoint `GET /api/v1/backup` failed when making and sending the copy took longer than 30 seconds, and agent reports and API requests waited while the copy was made. The copy took the store's only connection; it is now made on a read-only connection of its own, so agent reports and API requests no longer wait for it. Making the copy has no time limit, and the controller ends a download only when it makes no progress for 30 seconds. One backup runs at a time: a second request meanwhile is answered with HTTP 503 and `Retry-After: 30`, and the backup CronJob waits that long before it retries. The CronJob log says how long the download took.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading
