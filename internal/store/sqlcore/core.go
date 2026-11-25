@@ -325,8 +325,13 @@ func (c *Core) Prune(ctx context.Context, dataRetention, auditRetention time.Dur
 
 	if auditRetention > 0 {
 		cutoff := ts(now.Add(-auditRetention))
-		const terminalOld = `SELECT id FROM incidents
-			WHERE state IN ('RESOLVED','EXPIRED','SUPERSEDED') AND updated_at < ?`
+		// A terminal incident whose replacement is still open is not history
+		// yet: the successor and remove-first sweeps find the operation only
+		// through this row, and without it a new instance or a pool size is
+		// left that nobody settles. It ages out once the record ends.
+		const terminalOldWhere = `state IN ('RESOLVED','EXPIRED','SUPERSEDED') AND updated_at < ?
+			AND successor_open=0 AND remove_first_open=0`
+		const terminalOld = `SELECT id FROM incidents WHERE ` + terminalOldWhere
 		err := c.WithTx(ctx, func(tx store.Tx) error {
 			q := tx.(*Queries)
 			var err error
@@ -358,7 +363,7 @@ func (c *Core) Prune(ctx context.Context, dataRetention, auditRetention time.Dur
 			}
 			stats.Actions += prunedActions
 			if stats.Incidents, err = q.execCount(ctx,
-				`DELETE FROM incidents WHERE state IN ('RESOLVED','EXPIRED','SUPERSEDED') AND updated_at < ?`, cutoff); err != nil {
+				`DELETE FROM incidents WHERE `+terminalOldWhere, cutoff); err != nil {
 				return err
 			}
 			// Never cut the middle out of a hash chain. A whole operational

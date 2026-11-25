@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -298,6 +299,79 @@ func TestPruneAndSchemaCeiling(t *testing.T) {
 	}
 	if _, err := s.SQL.Exec(`DELETE FROM schema_version WHERE version = 9999`); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A terminal incident whose replacement is still open is not history yet: the
+// successor and remove-first sweeps find the operation only through this row.
+// Pruning it would leave a new instance or a pool size nobody settles. Its
+// audit stays with it, and once the record ends it ages out like any other.
+func TestPruneKeepsTerminalIncidentWithOpenReplacement(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, tc := range []struct {
+		name      string
+		open, end func(*types.Incident)
+	}{
+		{"successor", func(inc *types.Incident) {
+			inc.Successor = &types.SuccessorRecord{Successor: cloud.Successor{Operation: "op", Instance: "i-old", Pool: "gpu",
+				Phase: cloud.SuccessorCreated, RequestedAt: now, ProviderID: "aws:///z/i-new"}}
+		}, func(inc *types.Incident) {
+			inc.Successor.Outcome, inc.Successor.EndedAt = types.SuccessorReplaced, &now
+		}},
+		{"remove-first", func(inc *types.Incident) {
+			inc.RemoveFirst = &types.RemoveFirstRecord{RemoveFirstPlan: cloud.RemoveFirstPlan{Operation: "op", Instance: "p/z/i-old", Pool: "gpu",
+				Phase: cloud.RemoveFirstDeleting, PlannedAt: now, Restore: "resize", State: map[string]string{"size": "3"}}}
+		}, func(inc *types.Incident) {
+			inc.RemoveFirst.Outcome, inc.RemoveFirst.EndedAt = types.RemoveFirstRestored, &now
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openTestStore(t)
+			ctx := context.Background()
+
+			inc := testIncident("inc-replacing")
+			inc.State = types.StateResolved
+			tc.open(inc)
+			if err := s.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Time: now, FromState: types.StateOpen, ToState: inc.State, Actor: "system", Action: "resolve"}); err != nil {
+				t.Fatal(err)
+			}
+			old := now.Add(-48 * time.Hour).Format(time.RFC3339Nano)
+			if _, err := s.SQL.Exec(`UPDATE incidents SET updated_at=$1`, old); err != nil {
+				t.Fatal(err)
+			}
+
+			stats, err := s.Prune(ctx, 0, 24*time.Hour)
+			if err != nil {
+				t.Fatalf("Prune: %v", err)
+			}
+			if stats.Incidents != 0 || stats.Audit != 0 {
+				t.Fatalf("prune stats = %+v, want the incident with an open %s record and its audit kept", stats, tc.name)
+			}
+			got, err := s.GetIncident(ctx, inc.ID)
+			if err != nil {
+				t.Fatalf("incident with an open %s record was pruned: %v", tc.name, err)
+			}
+			if !got.Successor.Open() && !got.RemoveFirst.Open() {
+				t.Fatalf("kept incident lost its open record: %+v", got)
+			}
+
+			tc.end(got)
+			if err := s.UpdateIncident(ctx, got); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.SQL.Exec(`UPDATE incidents SET updated_at=$1`, old); err != nil {
+				t.Fatal(err)
+			}
+			if stats, err = s.Prune(ctx, 0, 24*time.Hour); err != nil {
+				t.Fatalf("Prune: %v", err)
+			}
+			if stats.Incidents != 1 || stats.Audit != 1 {
+				t.Fatalf("prune stats = %+v, want the incident and its audit row gone once the %s record ended", stats, tc.name)
+			}
+		})
 	}
 }
 
