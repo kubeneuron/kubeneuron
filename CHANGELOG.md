@@ -9,6 +9,29 @@ API is `v1alpha1`.
 
 ## [Unreleased]
 
+### Added
+
+- `spec.workflowStore.retention` in the KubeNeuron resource sets how long the
+  workflow store keeps records, on SQLite and PostgreSQL. Until now only the
+  controller flags `-store-audit-retention` and `-store-retention` set it, and
+  an installation through the operator could not pass them. `incidents` is
+  how long a terminal incident (RESOLVED, EXPIRED or SUPERSEDED) is kept
+  after its last change, with its audit trail, approvals and impact previews;
+  without it, incidents are kept until the store is deleted, as before.
+  `events` is how long the raw events from the agents, outbox entries and
+  finished queue actions are kept; without it, 2160h (90 days), as before.
+  Each is a duration in hours of at least 24h. Deletion cannot be undone, and
+  backups and notifications already sent keep their copies. Open incidents, a
+  closed incident that a node replacement or repair in progress depends on,
+  and circuit-breaker trips are not deleted by age, and the period that
+  applies is never shorter than the longest `nodeCooldown` of an Automatic
+  policy. `kubeneuronctl status` and `GET /api/v1/store-retention` show the
+  period that applies, and the `StoreRetention` condition what is configured.
+  A change of `incidents` records an `IncidentRetentionChanged` Event, a
+  Warning when the new period deletes records the old one kept: when it is set
+  for the first time or gets shorter. Changing a period restarts the
+  controller.
+
 ### Changed
 
 - The controller now exits with status 1 when it stops on a failure while it is the leader: a failed configuration reload, a store error, or an error in its run loop. Before, it exited with status 0. Losing leadership to the other replica still exits with status 0, so a failover does not count as a failure.

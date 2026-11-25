@@ -65,6 +65,24 @@ restart, and agents keep reporting. Once the images are updated, both
 controller Pods become Ready and the API answers again. A SQLite installation
 is not affected.
 
+`spec.workflowStore.retention` needs this release's KubeNeuron CRD, which step 1
+of the [upgrade order](#upgrade-order) applies. Helm does not update CRDs that
+are already installed: with Helm, apply the chart's `crds/` directory with
+`kubectl apply -f` first. With an earlier CRD the API server drops the field
+without an error, the controller keeps its default retention, and the
+`StoreRetention` condition shows both periods as not set.
+
+To return to rc.2, stop writes and restore the pre-upgrade store backup before
+starting the rc.2 controller. It refuses databases with a newer schema.
+Restoring the backup also discards workflow changes made after the backup.
+The rc.2 controller keeps the default retention whatever
+`spec.workflowStore.retention` says.
+A machine deleted after the backup stays deleted in the cloud, even if the
+restored store shows its removal as pending or has no record of it. Before
+restoring, let open replacements finish or pause remediation and check the
+outcome of any cloud calls already in flight. Compare each affected pool’s
+actual size with its planned size before resuming remediation.
+
 For the Service port, returning to rc.2 needs no extra step: the rc.2
 operator sends the Service back to the http port.
 

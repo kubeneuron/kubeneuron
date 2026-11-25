@@ -607,20 +607,81 @@ never deleted by the installer.
 Directly deleting a root with `kubectl delete` still garbage-collects its owned
 PVC. Deleting the runtime namespace also deletes retained PVCs. Use backups
 and a `Retain` reclaim policy for production. The claim can
-grow (`workflowStore.sqlite.size`) but never shrink. High-volume operational
-tables (events, outbox, completed actions) are pruned hourly with a 90-day
-default (`-store-retention`). Candidate, preview, health-check,
-simulation, autonomy-plan, rollout, and effect summaries follow the same data
-retention window only after they are terminal and expired. Idempotency records
-expire after their retry window. Operational audit chains are different: a
-chain is deleted only as a whole, after its summary is gone and its newest
-event is older than `-store-audit-retention`; no pruning operation removes the
-middle of a retained hash chain. Audit rows and their incidents are append-only
-by default; budget roughly a few KB per incident step, or opt in to
-`-store-audit-retention` to prune *terminal* incidents with their audit and
-approval history after a window you choose. The operator does not yet expose
-this flag; in an operator-managed installation these records are kept until
-you delete the store.
+grow (`workflowStore.sqlite.size`) but never shrink. Incidents and their audit
+are kept until the store is deleted unless you set a
+[retention period](#store-retention); budget roughly a few KB per incident
+step.
+
+## Store retention
+
+Once an hour the controller deletes old records from the workflow store, on
+SQLite and on PostgreSQL. Two periods in the KubeNeuron resource set what it
+keeps:
+
+```yaml
+spec:
+  workflowStore:
+    retention:
+      incidents: 8760h # 365 days
+      events: 2160h    # 90 days, the default
+```
+
+- `incidents` is how long the store keeps a terminal incident, one that is
+  RESOLVED, EXPIRED or SUPERSEDED, after its last change, with its audit
+  trail, approvals and the names of who approved, impact previews and
+  actions. Finished operational audit records are deleted after the same
+  period: a chain of them is deleted only as a whole, after its summary is
+  gone and its newest record is older than the period, so no deletion removes
+  the middle of a retained hash chain. Without `incidents`, incidents are kept
+  until the store is deleted.
+- `events` is how long the store keeps the raw events from the agents,
+  including the text of kernel errors, with delivered and failed outbox
+  entries and finished queue actions. Idempotency keys, and candidate,
+  preview, health-check, simulation, autonomy-plan, rollout and effect
+  summaries once they are terminal, are deleted when they expired longer ago
+  than the same period. Without `events`, these are kept 2160h (90 days).
+
+Each period is a duration in hours of at least 24h: 720h, 2160h and 8760h are
+30, 90 and 365 days. The API server rejects a value in days, such as `30d`,
+with `use hours, for example 720h for 30 days`.
+
+The period counts from an incident's last change, not from when it closed: a
+change to a closed incident, such as the end of a node replacement it started,
+moves its deletion later. These are not deleted by age:
+
+- open incidents, including those waiting for a person (NEEDS_HUMAN);
+- a closed incident that a node replacement or repair still in progress
+  depends on, until that ends;
+- circuit-breaker trips, which are kept until the store is deleted. Each
+  records the policy, its revision, the incident and the reason, and names no
+  person.
+
+The controller reads recent history for its own decisions, so the period that
+applies is never shorter than the longest `nodeCooldown` of your Automatic
+policies. `kubeneuronctl status` shows the period that applies and what raised
+it:
+
+```text
+store retention:
+  incidents: 72h (raised from 24h: policy gpu-repair has nodeCooldown 72h)
+  events: 2160h
+```
+
+`GET /api/v1/store-retention` returns the same. The `StoreRetention` condition
+of the KubeNeuron resource shows what is configured. A change of `incidents`
+records an `IncidentRetentionChanged` Event on the resource, a Warning when
+the new period deletes records the old one kept: when it is set for the first
+time or gets shorter.
+
+Deletion cannot be undone. It does not reach copies outside the store:
+backups, and notifications already sent to a webhook, Slack or PagerDuty, keep
+theirs. Node records and the files the agent keeps on the nodes are not
+deleted by these periods; see [Data and privacy](data-and-privacy.md).
+`kubeneuronctl report` counts only the incidents the store still holds, so a
+report window longer than `incidents` leaves out the deleted ones.
+
+Changing a retention period restarts the controller; its API is unavailable
+until the new Pod is Ready.
 
 ## Remediation intelligence and autonomy
 
@@ -891,8 +952,8 @@ operator (CloudNativePG, RDS, …) and own its HA, backups, and PITR there:
 - Point-in-time recovery: enable WAL archiving in your PostgreSQL
   deployment; KubeNeuron's schema carries a `schema_version` table, and an
   older controller binary refuses a newer schema after a careless restore.
-- Retention inside the store (`-store-retention`, `-store-audit-retention`)
-  works identically to SQLite and runs on the leader only.
+- [Store retention](#store-retention) (`spec.workflowStore.retention`) works
+  as on SQLite and runs on the leader only.
 
 ## Monitoring KubeNeuron itself
 
