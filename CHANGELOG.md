@@ -9,6 +9,14 @@ API is `v1alpha1`.
 
 ## [Unreleased]
 
+### Changed
+
+- The controller now exits with status 1 when it stops on a failure while it is the leader: a failed configuration reload, a store error, or an error in its run loop. Before, it exited with status 0. Losing leadership to the other replica still exits with status 0, so a failover does not count as a failure.
+
+### Fixed
+
+- With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answers readiness, so the controller Deployment never reports Available. Ready is now True when the leader is Ready, both Pods are running, and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading

@@ -462,18 +462,8 @@ func (r *KubeNeuronReconciler) workloadsReady(ctx context.Context, installation 
 	if deployment.Status.ObservedGeneration < deployment.Generation {
 		return false, "controller deployment has not observed its current generation", nil
 	}
-	desiredReplicas := int32(1)
-	if deployment.Spec.Replicas != nil {
-		desiredReplicas = *deployment.Spec.Replicas
-	}
-	if desiredReplicas <= 0 {
-		return false, "controller deployment has no desired replicas", nil
-	}
-	if deployment.Status.UpdatedReplicas != desiredReplicas ||
-		deployment.Status.Replicas != desiredReplicas ||
-		deployment.Status.AvailableReplicas < desiredReplicas ||
-		deployment.Status.UnavailableReplicas != 0 {
-		return false, "controller deployment is not fully available at its current generation", nil
+	if ready, message, err := r.controllerReplicasReady(ctx, installation, &deployment, time.Now()); !ready || err != nil {
+		return false, message, err
 	}
 	// Every agent DaemonSet must be fully available. A journal variant may
 	// have no node to run on; the fleet as a whole must have one agent.

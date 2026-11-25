@@ -748,6 +748,8 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 			LockConfig: resourcelock.ResourceLockConfig{Identity: identity},
 		}
 		log.Info("waiting for leadership", "lease", leaseName, "identity", identity)
+		term := newTermFailure(stop)
+		failed := term.fail
 		leaderelection.RunOrDie(ctx, leaderelection.LeaderElectionConfig{
 			Lock:            lock,
 			LeaseDuration:   15 * time.Second,
@@ -764,12 +766,12 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 					// leader may have written since this process started.
 					if err := gate.RestoreAndPersist(leadCtx, st, log); err != nil {
 						log.Error("reload gate state on leadership", "err", err)
-						stop()
+						failed(leadCtx, fmt.Errorf("reload gate state on leadership: %w", err))
 						return
 					}
 					if err := flap.RestoreAndPersist(leadCtx, st, log); err != nil {
 						log.Error("reload flap state on leadership", "err", err)
-						stop()
+						failed(leadCtx, fmt.Errorf("reload flap state on leadership: %w", err))
 						return
 					}
 					// This is the only path by which an HA replica writes the
@@ -778,13 +780,13 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 					// becomes Ready or starts a reconcile walk.
 					if err := applyRuntimeConfigWithNodePauses(leadCtx, ctrl, api, paths, log, true); err != nil {
 						log.Error("reload runtime configuration on leadership", "err", err)
-						stop()
+						failed(leadCtx, fmt.Errorf("reload runtime configuration on leadership: %w", err))
 						return
 					}
 					if generation != nil {
 						if err := checkStoreGeneration(leadCtx, generation, ctrl, log); err != nil {
 							log.Error("check the workflow store generation on leadership", "err", err)
-							stop()
+							failed(leadCtx, fmt.Errorf("check the workflow store generation on leadership: %w", err))
 							return
 						}
 						go advanceStoreGeneration(leadCtx, generation, log, storeGenerationInterval)
@@ -803,7 +805,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 						// today, so this is unreachable; the invariant is one
 						// edit away from being false and the cost is a line.
 						log.Error("controller run; releasing leadership", "err", err)
-						stop()
+						failed(leadCtx, fmt.Errorf("controller run: %w", err))
 					}
 				},
 				OnStoppedLeading: func() {
@@ -815,6 +817,9 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 				},
 			},
 		})
+		if err := term.err(); err != nil {
+			return err
+		}
 	} else {
 		if generation != nil {
 			if err := checkStoreGeneration(ctx, generation, ctrl, log); err != nil {
@@ -979,5 +984,41 @@ func runRetention(ctx context.Context, firstJanitorPass <-chan struct{}, tick <-
 			return
 		case <-tick:
 		}
+	}
+}
+
+// termFailure ends a leader's term for an error, which the process then exits
+// with (status 1). Losing the Lease alone exits 0: the operator does not count
+// that restart against the pair's readiness. An error that arrives once the
+// term's context has ended only reports that loss and is not kept.
+type termFailure struct {
+	first chan error
+	stop  func()
+}
+
+func newTermFailure(stop func()) *termFailure {
+	return &termFailure{first: make(chan error, 1), stop: stop}
+}
+
+// fail keeps the term's first error, unless the term had already ended, and
+// stops the replica.
+func (t *termFailure) fail(leadCtx context.Context, err error) {
+	if leadCtx.Err() == nil {
+		select {
+		case t.first <- err:
+		default:
+		}
+	}
+	t.stop()
+}
+
+// err is the error the term ended with, or nil when it ended by losing the
+// Lease.
+func (t *termFailure) err() error {
+	select {
+	case err := <-t.first:
+		return err
+	default:
+		return nil
 	}
 }
