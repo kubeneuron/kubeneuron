@@ -524,6 +524,11 @@ jobs:
       - name: Rehearsal simulators keep the cloud provider contract
         run: make test-replacement-conformance
 
+      - name: Workload-safe examples pass their offline check, the local trainer and sidecar run included
+        # The sidecar finds the trainer through /proc, so the local run happens
+        # only on Linux; on macOS the script skips it. No cluster, no network.
+        run: make verify-workload-safe-examples
+
       - name: Alert rule unit tests (vmalert-tool, pinned by digest)
         run: make test-alert-rules
 
