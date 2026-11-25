@@ -33,6 +33,9 @@ func TestRenderedFlagsAreAcceptedByTheOlderImages(t *testing.T) {
 			}
 			k.Spec.TrainingReports = true
 		},
+		"store retention": func(k *kubeneuronv1alpha1.KubeNeuron) {
+			k.Spec.WorkflowStore.Retention = &kubeneuronv1alpha1.WorkflowStoreRetentionSpec{Incidents: "8760h", Events: "720h"}
+		},
 		"paused": func(k *kubeneuronv1alpha1.KubeNeuron) {
 			k.Spec.Safety.ExecutionMode = kubeneuronv1alpha1.ExecutionModePaused
 		},
