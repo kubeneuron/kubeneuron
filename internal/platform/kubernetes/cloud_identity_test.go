@@ -86,6 +86,36 @@ func TestCloudNodeTellsANodeThatDoesNotExist(t *testing.T) {
 	}
 }
 
+// The live read also says whether Kubernetes is deleting the Node it found:
+// the Node has a deletion timestamp and waits only for its finalizers.
+func TestCloudNodeDeletingTellsANodeBeingDeleted(t *testing.T) {
+	ctx := context.Background()
+	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "uid"}, Spec: corev1.NodeSpec{ProviderID: "cloud:///zone/instance"},
+		Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{BootID: "boot"},
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}}
+	client := fake.NewSimpleClientset(n)
+	p := &Platform{client: client, recycler: &fakeRecycler{}}
+	ref, deleting, err := p.CloudNodeDeleting(ctx, n.Name)
+	if err != nil || deleting || !ref.Ready || ref.Identity.NodeUID != "uid" {
+		t.Fatalf("read %+v, deleting %v, %v: want the Ready Node, not being deleted", ref, deleting, err)
+	}
+	now := metav1.Now()
+	n.DeletionTimestamp, n.Finalizers = &now, []string{"example.com/hold"}
+	if _, err := client.CoreV1().Nodes().Update(ctx, n, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	ref, deleting, err = p.CloudNodeDeleting(ctx, n.Name)
+	if err != nil || !deleting || !ref.Ready || ref.Identity.NodeUID != "uid" {
+		t.Fatalf("read %+v, deleting %v, %v: want the same Node, being deleted", ref, deleting, err)
+	}
+	if got, err := p.CloudNode(ctx, n.Name); err != nil || got.Identity != ref.Identity || !got.Ready {
+		t.Fatalf("CloudNode read %+v, %v: want what CloudNodeDeleting read", got, err)
+	}
+	if _, deleting, err := p.CloudNodeDeleting(ctx, "gone"); !errors.Is(err, platform.ErrNodeNotFound) || deleting {
+		t.Fatalf("read of a missing Node: deleting %v, %v", deleting, err)
+	}
+}
+
 func TestMatchCloudNodeUID(t *testing.T) {
 	for _, tc := range []struct {
 		name, uid, providerID string

@@ -22,13 +22,24 @@ import (
 // took the machine's place either: it is recorded the same way and does not
 // fail the verification. An alert rule that looks back over a window goes on
 // reporting the machine after its Node is deleted; while no Node of the name
-// exists, that is recorded the same way. Once that incident waits for a
-// person or has ended, the signal is taken as before.
+// exists, that is recorded the same way. For replacedNodeSignalWindow after
+// that incident went to a person or ended, a signal is recorded on it only
+// while no Node of the name exists or the Node is still the removed machine's
+// and out of service: a Ready one may be a machine the cloud did not stop,
+// and what it reports is its own.
 const replacedNodeSignalAction = "replaced-node-signal"
 
+// replacedNodeSignalWindow is how long after an incident that removed a
+// machine went to a person or ended the signals of its node may still be the
+// machine's. Alert rules that look back over a window go on firing for the
+// machine once it is gone: the longest window of the rules KubeNeuron ships
+// is the hour of GpuPcieReplayHigh, and as long again leaves room for a
+// rule's evaluation, the alert's grouping and its delivery.
+const replacedNodeSignalWindow = 2 * time.Hour
+
 // replacingStates are the states of an incident automation is still working
-// on. Only then does an incident that removed a machine take the signals of
-// its node.
+// on. In them, an incident that removed a machine takes the signals of its
+// node while the Node is still the machine's, Ready or not.
 var replacingStates = []types.IncidentState{
 	types.StateOpen, types.StateObserving, types.StateEvaluating,
 	types.StateAwaitingApproval, types.StateExecuting, types.StateVerifying,
@@ -82,18 +93,56 @@ func fromRemovedMachine(inc *types.Incident, sig types.Signal, node signalNode) 
 		removed.Node == node.identity.Node && removed.NodeUID == node.identity.NodeUID
 }
 
+// fromMachineRemovedBefore reports whether inc, which went to a person or
+// ended within replacedNodeSignalWindow of now, removed the machine that sent
+// sig: no Node of its name exists any more, or node is still that machine's
+// Node and out of service. A signal a person raised never is.
+func fromMachineRemovedBefore(inc *types.Incident, sig types.Signal, node signalNode, now time.Time) bool {
+	if sig.Source == types.SourceManual || inc.State != types.StateNeedsHuman && !inc.State.Terminal() ||
+		now.Sub(stoppedAt(inc)) > replacedNodeSignalWindow {
+		return false
+	}
+	removed := removedMachine(inc)
+	if removed == nil {
+		return false
+	}
+	if node.deleted {
+		return removed.Node == sig.Target.Node
+	}
+	return node.outOfService && node.identity != nil && node.identity.NodeUID != "" &&
+		removed.Node == node.identity.Node && removed.NodeUID == node.identity.NodeUID
+}
+
+// stoppedAt is when automation stopped working on inc, which waits for a
+// person or ended, as the incident list filters it: its resolution, or the
+// transition to the state it is in.
+func stoppedAt(inc *types.Incident) time.Time {
+	if inc.ResolvedAt != nil {
+		return *inc.ResolvedAt
+	}
+	return firstSetTime(inc.StateChangedAt, inc.UpdatedAt)
+}
+
 // replacingIncidentTx is the incident that removed the machine behind sig's
-// node, for a signal that names no incident of its own.
+// node, for a signal that names no incident of its own: one still worked on,
+// or else the latest one that went to a person or ended within
+// replacedNodeSignalWindow.
 func replacingIncidentTx(ctx context.Context, tx store.Tx, sig types.Signal, node signalNode) (*types.Incident, error) {
 	if sig.Source == types.SourceManual || !node.deleted && (node.identity == nil || node.identity.NodeUID == "") {
 		return nil, nil
 	}
-	open, err := tx.ListIncidents(ctx, store.IncidentFilter{Node: sig.Target.Node, States: replacingStates})
+	now := time.Now()
+	recent, err := tx.ListIncidents(ctx, store.IncidentFilter{Node: sig.Target.Node, ActiveSince: now.Add(-replacedNodeSignalWindow)})
 	if err != nil {
 		return nil, err
 	}
-	for _, inc := range open {
+	for _, inc := range recent {
 		if fromRemovedMachine(inc, sig, node) {
+			return inc, nil
+		}
+	}
+	for _, inc := range recent {
+		if fromMachineRemovedBefore(inc, sig, node, now) {
 			return inc, nil
 		}
 	}
@@ -104,7 +153,8 @@ func replacingIncidentTx(ctx context.Context, tx store.Tx, sig types.Signal, nod
 // the sources repeat a signal while it holds (vmalert on every evaluation,
 // node health on every read), and a repeat adds nothing. Only the audit trail
 // changes: the incident's signal count, its last signal and its timestamps
-// stay as they are, so the signal neither delays nor fails its verification.
+// stay as they are, so the signal neither delays nor fails its verification,
+// and retention deletes an ended incident when it would have without it.
 // The signal_ params name the signal beside its evidence, whose own keys
 // (node health's gpu_uuid, for one) describe what the source observed:
 // signal_node_uid is the UID of the Node read for sig, and signal_node is

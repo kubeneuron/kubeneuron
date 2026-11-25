@@ -29,6 +29,15 @@ type CloudNodeObserver interface {
 	CloudNode(context.Context, string) (cloud.NodeRef, error)
 }
 
+// NodeDeletionObserver is a CloudNodeObserver whose live read also says
+// whether Kubernetes is deleting the Node: it has a deletion timestamp and
+// waits only for its finalizers. cloud.NodeRef, a published contract, has no
+// field for it.
+type NodeDeletionObserver interface {
+	CloudNodeObserver
+	CloudNodeDeleting(context.Context, string) (ref cloud.NodeRef, deleting bool, err error)
+}
+
 // ErrNodeNotFound is in the chain of a CloudNode error when the Kubernetes
 // API answered the live read that no Node of the name exists. Any other
 // error says nothing about whether the Node exists.

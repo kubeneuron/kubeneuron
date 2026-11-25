@@ -694,6 +694,12 @@ fault coming back. This does not cover a remove-first replacement on a GKE node
 pool under the cluster autoscaler yet: it keeps no record of the machine it
 deleted, so a report from that machine still counts as the fault coming back.
 
+For two hours after the incident ended or went to NEEDS_HUMAN, such a report is
+still recorded on it and opens no incident of its own, as long as the Node is
+gone, or is still the removed machine's and is either not Ready or being
+deleted. After that, or when that Node is Ready and is not being deleted, the
+report opens an incident as usual.
+
 The new node must be Ready and schedulable, and offer at least the
 accelerators the incident covered. When the incident recorded none, because
 the old node's agent does not inventory its vendor's devices, a remove-first

@@ -61,7 +61,8 @@ removed_machine_alert() {
 }
 # An alert rule that looks back over a window, NVLink errors of the last
 # fifteen minutes for one, still fires for node $1 after its Node is deleted.
-# The replacing incident records the alert, and no incident opens for it.
+# The incident that removed the machine records the alert, while it replaces
+# the node and for a while after it ended, and no incident opens for it.
 deleted_node_alert() {
   test -z "$("${k[@]}" get node "$1" --ignore-not-found -o name)"
   jq -nc --arg node "$1" '[{labels: {alertname: "GpuNvlinkCrcErrors", severity: "warning", node: $node, gpu: "0"},
@@ -142,6 +143,8 @@ remove_machine "$worker" "$INITIAL_ID"
 removed_machine_fault
 "${k[@]}" delete node "$worker"
 resolved "$successor" successor
+deleted_node_alert "$worker"
+audit_matches 'any(.audit[]; .action=="replaced-node-signal" and .params.signal_class=="nvlink" and .from_state=="RESOLVED")'
 "${k[@]}" patch gpuremediationpolicy rehearsal-cloud-fell-off-bus --type merge -p '{"spec":{"replacement":{"strategy":"RemoveFirst"}}}'
 audit="$EVIDENCE_DIR/B.json"
 wait_until pool_ready mixed

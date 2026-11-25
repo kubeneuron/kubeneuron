@@ -17,21 +17,30 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 )
 
+var _ platform.NodeDeletionObserver = (*Platform)(nil)
+
 // CloudNode takes all fields from one live Node read, not an inventory cache.
 func (p *Platform) CloudNode(ctx context.Context, name string) (cloud.NodeRef, error) {
+	ref, _, err := p.CloudNodeDeleting(ctx, name)
+	return ref, err
+}
+
+// CloudNodeDeleting is CloudNode, and whether the Node it read has a deletion
+// timestamp.
+func (p *Platform) CloudNodeDeleting(ctx context.Context, name string) (cloud.NodeRef, bool, error) {
 	if p.recycler == nil {
-		return cloud.NodeRef{}, fmt.Errorf("no cloud provider is configured")
+		return cloud.NodeRef{}, false, fmt.Errorf("no cloud provider is configured")
 	}
 	n, err := p.client.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return cloud.NodeRef{}, nodeNotFound{err}
+		return cloud.NodeRef{}, false, nodeNotFound{err}
 	}
 	if err != nil {
-		return cloud.NodeRef{}, err
+		return cloud.NodeRef{}, false, err
 	}
 	identity, err := p.nodeIdentity(n)
 	if err != nil {
-		return cloud.NodeRef{}, err
+		return cloud.NodeRef{}, false, err
 	}
 	ref := cloud.NodeRef{Identity: identity, Labels: maps.Clone(n.Labels), Annotations: maps.Clone(n.Annotations)}
 	for _, condition := range n.Status.Conditions {
@@ -42,7 +51,7 @@ func (p *Platform) CloudNode(ctx context.Context, name string) (cloud.NodeRef, e
 	if aware, ok := p.recycler.(cloud.NodeEventsAware); ok {
 		ref.Events, ref.EventsKnown = p.nodeEvents(ctx, n.Name, aware.NodeEventSources())
 	}
-	return ref, nil
+	return ref, n.DeletionTimestamp != nil, nil
 }
 
 // nodeNotFound is the Kubernetes API's NotFound for a live Node read. It keeps

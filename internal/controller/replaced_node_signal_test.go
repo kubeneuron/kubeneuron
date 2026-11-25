@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -25,26 +26,35 @@ import (
 
 // machines answers for the machine behind each node with one live read: a
 // node without an entry has no Node, which the read reports as the Kubernetes
-// API's NotFound, and err fails every read. reads counts the reads.
+// API's NotFound, and err fails every read. A Node is Ready unless notReady
+// names it, and Kubernetes is deleting those deleting names. reads counts the
+// reads.
 type machines struct {
-	mmu   sync.Mutex
-	uids  map[string]string
-	err   error
-	reads int
+	mmu      sync.Mutex
+	uids     map[string]string
+	notReady map[string]bool
+	deleting map[string]bool
+	err      error
+	reads    int
 }
 
-func (m *machines) CloudNode(_ context.Context, node string) (cloud.NodeRef, error) {
+func (m *machines) CloudNode(ctx context.Context, node string) (cloud.NodeRef, error) {
+	ref, _, err := m.CloudNodeDeleting(ctx, node)
+	return ref, err
+}
+
+func (m *machines) CloudNodeDeleting(_ context.Context, node string) (cloud.NodeRef, bool, error) {
 	m.mmu.Lock()
 	defer m.mmu.Unlock()
 	m.reads++
 	if m.err != nil {
-		return cloud.NodeRef{}, m.err
+		return cloud.NodeRef{}, false, m.err
 	}
 	uid, ok := m.uids[node]
 	if !ok {
-		return cloud.NodeRef{}, fmt.Errorf("nodes %q not found: %w", node, platform.ErrNodeNotFound)
+		return cloud.NodeRef{}, false, fmt.Errorf("nodes %q not found: %w", node, platform.ErrNodeNotFound)
 	}
-	return cloud.NodeRef{Identity: machineOf(node, uid)}, nil
+	return cloud.NodeRef{Identity: machineOf(node, uid), Ready: !m.notReady[node]}, m.deleting[node], nil
 }
 
 func machineOf(node, uid string) cloud.NodeIdentity {
@@ -211,10 +221,29 @@ func TestSignalOfARemovedMachineIsRecordedOnItsReplacement(t *testing.T) {
 	}
 }
 
+// endIncident has the incident id go to state d ago: to a person, or to its
+// end.
+func endIncident(t *testing.T, st *sqlite.Store, id string, state types.IncidentState, d time.Duration) *types.Incident {
+	t.Helper()
+	inc := mustIncident(t, st, id)
+	at := time.Now().Add(-d)
+	inc.State, inc.UpdatedAt, inc.StateChangedAt, inc.ResolvedAt = state, at, at, nil
+	if state == types.StateResolved {
+		inc.ResolvedAt = &at
+	}
+	if err := st.UpdateIncident(context.Background(), inc); err != nil {
+		t.Fatal(err)
+	}
+	return mustIncident(t, st, id)
+}
+
 // A signal opens its incident as before unless the incident on its node has
-// removed that very machine and is still being worked on.
+// removed that very machine and is still being worked on, or went to a person
+// or ended a short while ago while no Node of the name exists or the Node is
+// the machine's and out of service.
 func TestSignalOpensAsBeforeUnlessItsMachineWasRemoved(t *testing.T) {
 	pin := machineOf("node-a", "uid-a")
+	manual := types.Signal{Target: types.Target{Node: "node-a"}, Class: types.ClassAgentDown, Severity: types.SeverityWarning, Source: types.SourceManual}
 	cases := []struct {
 		name       string
 		inc        *types.Incident
@@ -222,9 +251,33 @@ func TestSignalOpensAsBeforeUnlessItsMachineWasRemoved(t *testing.T) {
 		readErr    error
 		noObserver bool
 		sig        types.Signal
+		// end and ago move the incident to end, entered ago, before the signal.
+		end types.IncidentState
+		ago time.Duration
+		// notReady and deleting describe node-a; noDeletionRead reads it
+		// without telling whether Kubernetes is deleting it.
+		notReady, deleting, noDeletionRead bool
 	}{
-		{name: "the replacement waits for a person", inc: replacing(types.StateNeedsHuman, types.SuccessorReplaced)},
-		{name: "the replacement ended", inc: replacing(types.StateResolved, types.SuccessorReplaced)},
+		{name: "the replacement waits for a person, its Node Ready", inc: replacing(types.StateVerifying, types.SuccessorReplaced), end: types.StateNeedsHuman, ago: time.Hour},
+		{name: "the replacement ended, its Node Ready", inc: replacing(types.StateVerifying, types.SuccessorReplaced), end: types.StateResolved, ago: 30 * time.Minute},
+		{name: "the replacement ended longer ago than the window", inc: replacing(types.StateVerifying, types.SuccessorReplaced), uids: map[string]string{},
+			end: types.StateResolved, ago: replacedNodeSignalWindow + time.Minute},
+		{name: "the replacement waits for a person for longer than the window", inc: replacing(types.StateVerifying, types.SuccessorReplaced), uids: map[string]string{},
+			end: types.StateNeedsHuman, ago: replacedNodeSignalWindow + time.Minute},
+		{name: "the replacement ended, a new machine has the name", inc: replacing(types.StateVerifying, types.SuccessorReplaced), uids: map[string]string{"node-a": "uid-new"},
+			notReady: true, end: types.StateResolved, ago: 30 * time.Minute},
+		{name: "the replacement ended, the Node cannot be read", inc: replacing(types.StateVerifying, types.SuccessorReplaced), readErr: errors.New("context deadline exceeded"),
+			end: types.StateResolved, ago: 30 * time.Minute},
+		{name: "the replacement ended, no live read of Nodes", inc: replacing(types.StateVerifying, types.SuccessorReplaced), noObserver: true,
+			end: types.StateResolved, ago: 30 * time.Minute},
+		{name: "the replacement ended, a person raised it after the Node was deleted", inc: replacing(types.StateVerifying, types.SuccessorReplaced), uids: map[string]string{},
+			sig: manual, end: types.StateResolved, ago: 30 * time.Minute},
+		{name: "the replacement waits for a person, a person raised it", inc: replacing(types.StateVerifying, types.SuccessorReplaced), notReady: true,
+			sig: manual, end: types.StateNeedsHuman, ago: time.Hour},
+		{name: "an ended incident removed no machine", inc: replacing(types.StateVerifying, ""), uids: map[string]string{},
+			end: types.StateResolved, ago: 30 * time.Minute},
+		{name: "the replacement ended, the read cannot tell a deletion", inc: replacing(types.StateVerifying, types.SuccessorReplaced),
+			deleting: true, noDeletionRead: true, end: types.StateResolved, ago: 30 * time.Minute},
 		{name: "the successor is not in yet", inc: replacing(types.StateExecuting, "")},
 		{name: "the successor was released", inc: replacing(types.StateEvaluating, types.SuccessorReleased)},
 		{name: "no successor was created", inc: replacing(types.StateEvaluating, types.SuccessorNotCreated)},
@@ -243,20 +296,29 @@ func TestSignalOpensAsBeforeUnlessItsMachineWasRemoved(t *testing.T) {
 		{name: "the cloud does not find the instance", inc: replacing(types.StateVerifying, types.SuccessorReplaced), readErr: errors.New("instance i-uid-a not found")},
 		{name: "no live read of Nodes", inc: replacing(types.StateVerifying, types.SuccessorReplaced), noObserver: true},
 		{name: "another node", inc: replacing(types.StateVerifying, types.SuccessorReplaced), sig: agentDown("node-b")},
-		{name: "a person raised it", inc: replacing(types.StateVerifying, types.SuccessorReplaced), sig: types.Signal{
-			Target: types.Target{Node: "node-a"}, Class: types.ClassAgentDown, Severity: types.SeverityWarning, Source: types.SourceManual}},
-		{name: "a person raised it after the Node was deleted", inc: replacing(types.StateVerifying, types.SuccessorReplaced), uids: map[string]string{}, sig: types.Signal{
-			Target: types.Target{Node: "node-a"}, Class: types.ClassAgentDown, Severity: types.SeverityWarning, Source: types.SourceManual}},
+		{name: "a person raised it", inc: replacing(types.StateVerifying, types.SuccessorReplaced), sig: manual},
+		{name: "a person raised it after the Node was deleted", inc: replacing(types.StateVerifying, types.SuccessorReplaced), uids: map[string]string{}, sig: manual},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c, st, rec, m := replacedNodeFixture(t, tc.inc)
+			if tc.end != "" {
+				endIncident(t, st, tc.inc.ID, tc.end, tc.ago)
+			}
 			if tc.uids != nil {
 				m.uids = tc.uids
 			}
 			m.err = tc.readErr
-			if tc.noObserver {
+			m.notReady = map[string]bool{"node-a": tc.notReady}
+			m.deleting = map[string]bool{"node-a": tc.deleting}
+			switch {
+			case tc.noObserver:
 				c.platform = &basePlatform{}
+			case tc.noDeletionRead:
+				c.platform = &struct {
+					basePlatform
+					platform.CloudNodeObserver
+				}{CloudNodeObserver: m}
 			}
 			sig := tc.sig
 			if sig.Class == "" {
@@ -316,7 +378,8 @@ func TestUnallocatableOfARemovedMachineIsRecordedOnItsReplacement(t *testing.T) 
 		t.Fatalf("recorded %+v, want accelerator-unallocatable once", got)
 	}
 
-	// The replacement is handed to a person: the next read opens it as before.
+	// The replacement is handed to a person while the Node is Ready: the next
+	// read opens it as before.
 	inc, err := st.GetIncident(ctx, inc.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -487,8 +550,7 @@ func TestSignalAfterTheNodeWasDeletedIsRecordedOnItsReplacement(t *testing.T) {
 	inc := verifyingFor(replacing(types.StateVerifying, types.SuccessorReplaced), time.Minute)
 	c, st, rec, m := replacedNodeFixture(t, inc)
 	ctx := context.Background()
-	nvlink, _ := detect.SignalFromAlert(detect.Alert{Status: "firing", StartsAt: time.Now(),
-		Labels: map[string]string{"alertname": "GpuNvlinkCrcErrors", "node": "node-a", "UUID": "GPU-1", "gpu": "0"}})
+	nvlink := nvlinkAlert("node-a", "GPU-1")
 	before := mustIncident(t, st, inc.ID)
 	if err := c.ingest(ctx, eccAlert("node-a", "GPU-1")); err != nil {
 		t.Fatal(err)
@@ -820,5 +882,342 @@ func TestSignalWhoseIncidentEndedDuringIngestIsRecordedOnItsReplacement(t *testi
 	}
 	if runs != 2 || m.reads != 1 {
 		t.Fatalf("%d transactions, %d reads of the Node: want the skipped read made once the transaction stopped", runs, m.reads)
+	}
+}
+
+// nvlinkAlert is what vmalert sends for NVLink errors of gpu on node over the
+// last fifteen minutes.
+func nvlinkAlert(node, gpu string) types.Signal {
+	sig, _ := detect.SignalFromAlert(detect.Alert{Status: "firing", StartsAt: time.Now(),
+		Labels: map[string]string{"alertname": "GpuNvlinkCrcErrors", "node": node, "UUID": gpu, "gpu": "0"}})
+	return sig
+}
+
+// unchanged reports whether after, read from the store, is still the incident
+// before: a recorded signal changes only its audit trail.
+func unchanged(before, after *types.Incident) bool {
+	resolved := before.ResolvedAt == nil && after.ResolvedAt == nil ||
+		before.ResolvedAt != nil && after.ResolvedAt != nil && before.ResolvedAt.Equal(*after.ResolvedAt)
+	return resolved && after.Version == before.Version && after.State == before.State && after.SignalSeen == before.SignalSeen &&
+		after.UpdatedAt.Equal(before.UpdatedAt) && after.StateChangedAt.Equal(before.StateChangedAt) && after.LastSignalAt.Equal(before.LastSignalAt)
+}
+
+// The removed machine goes on reporting after its incident went to a person
+// or ended: alert rules that look back over a window, after the cloud deleted
+// its Node, and whatever reads the Node until then. For
+// replacedNodeSignalWindow, while no Node of the name exists or the Node is
+// still the machine's and not Ready or being deleted, each class and device
+// it reports is recorded once on that incident, which stays as it was.
+// Nothing opens and nobody is notified.
+func TestSignalOfAMachineRemovedBeforeIsRecordedOnItsIncident(t *testing.T) {
+	removals := map[string]func() *types.Incident{
+		"add-first": func() *types.Incident { return replacing(types.StateVerifying, types.SuccessorReplaced) },
+		"targeted delete": func() *types.Incident {
+			return removingFirst(types.StateVerifying, 1, cloud.RemoveFirstDone, types.RemoveFirstDeleteConfirmed, machineOf("node-a", "uid-a"), "i-uid-a")
+		},
+		"GKE plan": func() *types.Incident {
+			return removingFirst(types.StateVerifying, 0, cloud.RemoveFirstDone, types.RemoveFirstRestored, cloud.NodeIdentity{}, "i-uid-a")
+		},
+	}
+	ends := []struct {
+		state types.IncidentState
+		ago   time.Duration
+	}{
+		{types.StateNeedsHuman, replacedNodeSignalWindow - time.Minute},
+		{types.StateResolved, time.Minute},
+		{types.StateResolved, replacedNodeSignalWindow - time.Minute},
+		{types.StateExpired, 30 * time.Minute},
+		{types.StateSuperseded, 30 * time.Minute},
+	}
+	nodes := []struct {
+		name    string
+		set     func(*machines)
+		deleted bool
+	}{
+		{"Node deleted", func(m *machines) { m.uids = map[string]string{} }, true},
+		{"Node not Ready", func(m *machines) { m.notReady = map[string]bool{"node-a": true} }, false},
+		{"Node being deleted", func(m *machines) { m.deleting = map[string]bool{"node-a": true} }, false},
+	}
+	for removal, incident := range removals {
+		for _, end := range ends {
+			for _, n := range nodes {
+				t.Run(fmt.Sprintf("%s, %s %s ago, %s", removal, end.state, end.ago, n.name), func(t *testing.T) {
+					inc := incident()
+					c, st, rec, m := replacedNodeFixture(t, inc)
+					before := endIncident(t, st, inc.ID, end.state, end.ago)
+					n.set(m)
+					ctx := context.Background()
+					for _, sig := range []types.Signal{agentDown("node-a"), agentDown("node-a"), nvlinkAlert("node-a", "GPU-1"), nvlinkAlert("node-a", "GPU-1")} {
+						if err := c.ingest(ctx, sig); err != nil {
+							t.Fatal(err)
+						}
+					}
+
+					if all := incidentsOn(t, st); len(all) != 1 {
+						t.Fatalf("%d incidents, want only the replacement: %+v", len(all), all)
+					}
+					if len(rec.events) != 0 {
+						t.Fatalf("notified %+v, want nothing", rec.events)
+					}
+					got := replacedNodeSignals(t, st, inc.ID)
+					if len(got) != 2 {
+						t.Fatalf("%d recorded signals, want agent-down and nvlink once each: %+v", len(got), got)
+					}
+					uid, node, deleted := "uid-a", "", ""
+					if n.deleted {
+						uid, node, deleted = "", "deleted", " and the cloud deleted its Node"
+					}
+					for i, class := range []types.ProblemClass{types.ClassAgentDown, types.ClassNVLink} {
+						e := got[i]
+						if e.Params["signal_class"] != string(class) || e.Params["signal_node_uid"] != uid || e.Params["signal_node"] != node ||
+							e.FromState != end.state || e.ToState != end.state || e.Actor != "system" {
+							t.Errorf("%s recorded as %+v", class, e)
+						}
+						if want := string(class) + " was reported for node-a after this incident removed its machine" + deleted + ". It is recorded here and no separate incident was opened"; e.Result != want {
+							t.Errorf("result %q, want %q", e.Result, want)
+						}
+					}
+					if after := mustIncident(t, st, inc.ID); !unchanged(before, after) {
+						t.Errorf("the incident changed from %+v to %+v", before, after)
+					}
+				})
+			}
+		}
+	}
+}
+
+// The removed machine reports the incident's fault again after the incident
+// ended. There is no verification left for it to fail, and it opens no
+// incident of its own, down either path of ingest. An incident that waits
+// for a person takes its fault as it always has.
+func TestFaultOfAMachineRemovedBeforeOpensNothing(t *testing.T) {
+	for path, ingest := range faultPaths {
+		for _, deleted := range []bool{false, true} {
+			name := path + ", Node not Ready"
+			if deleted {
+				name = path + ", Node deleted"
+			}
+			t.Run(name, func(t *testing.T) {
+				inc := replacing(types.StateVerifying, types.SuccessorReplaced)
+				inc.Target = types.Target{Node: "node-a", GPUUUID: "GPU-1"}
+				c, st, rec, m := replacedNodeFixture(t, inc)
+				before := endIncident(t, st, inc.ID, types.StateResolved, 10*time.Minute)
+				m.notReady = map[string]bool{"node-a": true}
+				uid, node, how := "uid-a", "", ""
+				if deleted {
+					m.uids = map[string]string{}
+					uid, node, how = "", "deleted", " and the cloud deleted its Node"
+				}
+				for range 2 {
+					if err := ingest(c); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				if all := incidentsOn(t, st); len(all) != 1 {
+					t.Fatalf("%d incidents, want only the replacement: %+v", len(all), all)
+				}
+				if len(rec.events) != 0 {
+					t.Fatalf("notified %+v, want nothing", rec.events)
+				}
+				got := replacedNodeSignals(t, st, inc.ID)
+				if len(got) != 1 || got[0].Params["signal_class"] != string(types.ClassFellOffBus) || got[0].Params["signal_source"] != string(types.SourceAgentEvent) ||
+					got[0].Params["signal_gpu_uuid"] != "GPU-1" || got[0].Params["signal_node_uid"] != uid || got[0].Params["signal_node"] != node {
+					t.Fatalf("recorded %+v, want the fault once", got)
+				}
+				if want := string(types.ClassFellOffBus) + " was reported for node-a after this incident removed its machine" + how + ". It is recorded here and no separate incident was opened"; got[0].Result != want {
+					t.Errorf("result %q, want %q", got[0].Result, want)
+				}
+				if after := mustIncident(t, st, inc.ID); !unchanged(before, after) {
+					t.Errorf("the incident changed from %+v to %+v", before, after)
+				}
+			})
+		}
+	}
+
+	t.Run("waiting for a person", func(t *testing.T) {
+		inc := replacing(types.StateVerifying, types.SuccessorReplaced)
+		inc.Target = types.Target{Node: "node-a", GPUUUID: "GPU-1"}
+		c, st, _, m := replacedNodeFixture(t, inc)
+		before := endIncident(t, st, inc.ID, types.StateNeedsHuman, 10*time.Minute)
+		m.notReady = map[string]bool{"node-a": true}
+		if err := c.ingest(context.Background(), signal(types.ClassFellOffBus, "node-a", "GPU-1")); err != nil {
+			t.Fatal(err)
+		}
+		after := mustIncident(t, st, inc.ID)
+		if after.State != types.StateNeedsHuman || after.SignalSeen != before.SignalSeen+1 || len(incidentsOn(t, st)) != 1 {
+			t.Fatalf("state %s, %d signals after %d: want the fault taken by the incident as before", after.State, after.SignalSeen, before.SignalSeen)
+		}
+		if got := replacedNodeSignals(t, st, inc.ID); len(got) != 0 {
+			t.Errorf("recorded %+v, want the fault taken as before", got)
+		}
+	})
+}
+
+// The replacement removes the machine and ends after ingest skipped the read
+// of the Node for its fault, and before the transaction. The transaction
+// stops for the Node, and the fault is recorded on the ended replacement. The
+// transaction applies the rule of the state it finds: a Node read Ready while
+// the replacement was worked on is taken as before once it has ended.
+func TestSignalWhoseReplacementEndedDuringIngestIsTakenByTheEndedRule(t *testing.T) {
+	for path, ingest := range faultPaths {
+		t.Run(path, func(t *testing.T) {
+			inc := verifyingFor(replacing(types.StateExecuting, ""), time.Minute)
+			inc.Target = types.Target{Node: "node-a", GPUUUID: "GPU-1"}
+			c, st, rec, m := replacedNodeFixture(t, inc)
+			runs := 0
+			c.signalNodeRead = func() {
+				runs++
+				if runs > 1 {
+					return
+				}
+				ended := mustIncident(t, st, inc.ID)
+				now := time.Now()
+				ended.State, ended.Successor.Outcome = types.StateResolved, types.SuccessorReplaced
+				ended.UpdatedAt, ended.StateChangedAt, ended.ResolvedAt = now, now, &now
+				if err := st.UpdateIncident(context.Background(), ended); err != nil {
+					t.Fatal(err)
+				}
+				m.mmu.Lock()
+				defer m.mmu.Unlock()
+				m.uids = map[string]string{}
+			}
+			if err := ingest(c); err != nil {
+				t.Fatal(err)
+			}
+
+			if all := incidentsOn(t, st); len(all) != 1 {
+				t.Fatalf("%d incidents, want no new one: %+v", len(all), all)
+			}
+			got := replacedNodeSignals(t, st, inc.ID)
+			if len(got) != 1 || got[0].Params["signal_node"] != "deleted" || got[0].FromState != types.StateResolved {
+				t.Fatalf("recorded %+v, want the fault once on the ended replacement", got)
+			}
+			if len(rec.events) != 0 {
+				t.Errorf("notified %+v, want nothing", rec.events)
+			}
+			if runs != 2 || m.reads != 1 {
+				t.Fatalf("%d transactions, %d reads of the Node: want the skipped read made once the transaction stopped", runs, m.reads)
+			}
+		})
+	}
+
+	t.Run("a Node read Ready while it verified", func(t *testing.T) {
+		inc := verifyingFor(replacing(types.StateVerifying, types.SuccessorReplaced), time.Minute)
+		c, st, rec, _ := replacedNodeFixture(t, inc)
+		ended := false
+		c.signalNodeRead = func() {
+			if !ended {
+				ended = true
+				endIncident(t, st, inc.ID, types.StateResolved, 0)
+			}
+		}
+		ctx := context.Background()
+		if err := c.ingest(ctx, agentDown("node-a")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.GetOpenIncident(ctx, types.Target{Node: "node-a"}, types.ClassAgentDown); err != nil {
+			t.Fatalf("no incident opened for agent-down: %v", err)
+		}
+		if got := replacedNodeSignals(t, st, inc.ID); len(got) != 0 {
+			t.Errorf("recorded on the ended replacement: %+v", got)
+		}
+		if !rec.hasMessage("incident opened: agent-down on node-a") {
+			t.Errorf("no notification, got %+v", rec.events)
+		}
+	})
+}
+
+// A signal recorded on an ended incident changes nothing that is read from
+// it: the incident, the recovery report, the evidence of its repair, when the
+// node that replaced it was verified and whether recovery was available stay
+// as they were. Retention deletes the incident, the record with it, when it
+// would have without the record.
+func TestSignalRecordedAfterTheEndShiftsNothing(t *testing.T) {
+	now := time.Now()
+	inc := replacing(types.StateVerifying, types.SuccessorReplaced)
+	inc.OpenedAt, inc.LastSignalAt = now.Add(-3*time.Hour), now.Add(-3*time.Hour)
+	c, st, _, m := replacedNodeFixture(t, inc)
+	ctx := context.Background()
+	for _, e := range []*types.AuditEntry{
+		{Time: now.Add(-150 * time.Minute), FromState: types.StateEvaluating, ToState: types.StateEvaluating, Actor: "system", Action: "recovery-available",
+			Result: "the policy allows a replacement"},
+		{Time: now.Add(-2 * time.Hour), FromState: types.StateEvaluating, ToState: types.StateExecuting, Actor: "system", Action: "execute-step",
+			Result: "step-outcome: executing platform.replace_node"},
+		{Time: now.Add(-30 * time.Minute), FromState: types.StateVerifying, ToState: types.StateResolved, Actor: "system", Action: "resolve",
+			Params: map[string]string{"infrastructure_evidence": "verified_replacement_node", "replacement_node": "node-new",
+				"replacement_node_uid": "uid-new", "replacement_correlation": "successor"}},
+	} {
+		e.IncidentID = inc.ID
+		if err := st.AppendAudit(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := endIncident(t, st, inc.ID, types.StateResolved, 30*time.Minute)
+	report := func() *types.RecoveryReport {
+		t.Helper()
+		r, err := c.RecoveryReport(ctx, 24*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.From, r.To = time.Time{}, time.Time{}
+		return r
+	}
+	beforeReport := report()
+	if beforeReport.Recovered != 1 {
+		t.Fatalf("the report counts %d recovered, want the replacement: %+v", beforeReport.Recovered, beforeReport)
+	}
+	beforeSteps, err := st.VerifiedStepResults(ctx, []string{inc.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeTrail := trail(t, st, inc.ID)
+	if types.VerifiedInfrastructureTime(beforeTrail) == nil || types.RecoveryAvailabilityFromAudit(beforeTrail) == nil {
+		t.Fatalf("the trail has no verified replacement or no recovery availability to compare%s", dump(beforeTrail))
+	}
+
+	m.uids = map[string]string{}
+	if err := c.ingest(ctx, nvlinkAlert("node-a", "GPU-1")); err != nil {
+		t.Fatal(err)
+	}
+	afterTrail := trail(t, st, inc.ID)
+	if len(afterTrail) != len(beforeTrail)+1 || afterTrail[len(afterTrail)-1].Action != replacedNodeSignalAction {
+		t.Fatalf("want the signal recorded last%s", dump(afterTrail))
+	}
+
+	if after := mustIncident(t, st, inc.ID); !unchanged(before, after) {
+		t.Errorf("the incident changed from %+v to %+v", before, after)
+	}
+	if got := report(); !reflect.DeepEqual(got, beforeReport) {
+		t.Errorf("the report changed from %+v to %+v", beforeReport, got)
+	}
+	if got, err := st.VerifiedStepResults(ctx, []string{inc.ID}); err != nil || !reflect.DeepEqual(got, beforeSteps) {
+		t.Errorf("the evidence of the repair changed from %v to %v (%v)", beforeSteps, got, err)
+	}
+	if got, want := types.VerifiedInfrastructureTime(afterTrail), types.VerifiedInfrastructureTime(beforeTrail); got == nil || !got.Equal(*want) {
+		t.Errorf("the node that replaced it was verified at %v, before the record at %v", got, want)
+	}
+	if got, want := types.RecoveryAvailabilityFromAudit(afterTrail), types.RecoveryAvailabilityFromAudit(beforeTrail); !reflect.DeepEqual(got, want) {
+		t.Errorf("recovery availability changed from %+v to %+v", want, got)
+	}
+
+	// Retention counts from the incident's last change, which the record is
+	// not: forty minutes keep the incident that ended thirty minutes ago,
+	// twenty delete it with the record.
+	if _, err := st.Prune(ctx, 0, 40*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetIncident(ctx, inc.ID); err != nil {
+		t.Fatalf("a retention of forty minutes deleted the incident: %v", err)
+	}
+	stats, err := st.Prune(ctx, 0, 20*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetIncident(ctx, inc.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a retention of twenty minutes kept the incident: %v", err)
+	}
+	if stats.Incidents != 1 || stats.Audit != int64(len(afterTrail)) {
+		t.Errorf("pruned %d incidents and %d audit entries, want the incident and its %d entries", stats.Incidents, stats.Audit, len(afterTrail))
 	}
 }

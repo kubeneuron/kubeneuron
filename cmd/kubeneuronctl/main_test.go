@@ -282,6 +282,11 @@ func TestReplacementLineNamesTheNewNode(t *testing.T) {
 	if got, want := replacementLine([]*types.AuditEntry{resolve("resize-diff")}), "replaced:  node n9 (uid uid-n9), the only instance that joined the pool during the resize"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
+	// A signal recorded on the incident once it ended is no transition.
+	recorded := &types.AuditEntry{FromState: types.StateResolved, ToState: types.StateResolved, Actor: "system", Action: "replaced-node-signal"}
+	if got, want := replacementLine([]*types.AuditEntry{resolve("successor"), recorded}), "replaced:  node n9 (uid uid-n9), named by the cloud operation"; got != want {
+		t.Fatalf("got %q after a recorded signal, want %q", got, want)
+	}
 	reopened := &types.AuditEntry{FromState: types.StateResolved, ToState: types.StateOpen, Action: "reopen"}
 	if got := replacementLine([]*types.AuditEntry{resolve("pool"), reopened}); got != "" {
 		t.Fatalf("a later transition must hide the line, got %q", got)

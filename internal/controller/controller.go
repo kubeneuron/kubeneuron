@@ -815,6 +815,9 @@ type signalNode struct {
 	read bool
 	// identity is the Node the read found, nil when it found none or failed.
 	identity *cloud.NodeIdentity
+	// outOfService says the Node found is not Ready or is being deleted, as
+	// the Node of a machine the cloud removed is until it is gone.
+	outOfService bool
 	// deleted says the Kubernetes API answered that no Node of the name
 	// exists.
 	deleted bool
@@ -1116,12 +1119,19 @@ func (c *Controller) captureCloudIdentity(ctx context.Context, sig types.Signal,
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	ref, err := observer.CloudNode(readCtx, sig.Target.Node)
+	var ref cloud.NodeRef
+	var deleting bool
+	var err error
+	if d, ok := observer.(platform.NodeDeletionObserver); ok {
+		ref, deleting, err = d.CloudNodeDeleting(readCtx, sig.Target.Node)
+	} else {
+		ref, err = observer.CloudNode(readCtx, sig.Target.Node)
+	}
 	if err != nil {
 		return signalNode{read: true, deleted: errors.Is(err, platform.ErrNodeNotFound)}
 	}
 	if err := ref.Identity.Validate(); err != nil {
 		return signalNode{read: true}
 	}
-	return signalNode{read: true, identity: &ref.Identity}
+	return signalNode{read: true, identity: &ref.Identity, outOfService: !ref.Ready || deleting}
 }

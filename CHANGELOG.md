@@ -75,6 +75,8 @@ API is `v1alpha1`.
   deleted and whether it finished, and `kubeneuronctl status` and
   `GET /api/v1/store-retention` show how the last pass stands.
 
+- After a replacement ended or went to NEEDS_HUMAN, a report from the removed machine (an alert rule that looks back over a window, or the old Node before the cloud deleted it) opened a new incident with its own notifications. Such a report is now recorded in the audit trail of the incident that replaced the node, for two hours after that incident ended or went to NEEDS_HUMAN.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading
