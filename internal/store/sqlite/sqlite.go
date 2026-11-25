@@ -12,10 +12,12 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"path"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -28,6 +30,11 @@ import (
 type Store struct {
 	*sqlcore.Core
 	sqlDB *sql.DB
+	path  string
+	// snapshotMu orders the backups in progress, counted in snapshots,
+	// against the checkpoint after a prune.
+	snapshotMu sync.Mutex
+	snapshots  int
 }
 
 // PruneStats re-exports the shared retention statistics type.
@@ -49,11 +56,35 @@ var _ store.ApprovalNotificationStore = (*Store)(nil)
 // sqlcore.
 func ts(t time.Time) string { return sqlcore.TS(t) }
 
-func sqliteCheckpoint(ctx context.Context, db *sql.DB) error {
-	if _, err := db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+// checkpoint runs after a prune. A TRUNCATE checkpoint waits for every
+// reader, and a backup reads the database for as long as its snapshot takes,
+// while the checkpoint holds the store's only connection. So while a backup
+// is in progress the checkpoint is PASSIVE: it copies back what it can
+// without waiting, and the next prune truncates the WAL.
+func (s *Store) checkpoint(ctx context.Context, db *sql.DB) error {
+	s.snapshotMu.Lock()
+	defer s.snapshotMu.Unlock()
+	mode := "TRUNCATE"
+	if s.snapshots > 0 {
+		mode = "PASSIVE"
+	}
+	if _, err := db.ExecContext(ctx, `PRAGMA wal_checkpoint(`+mode+`)`); err != nil {
 		return fmt.Errorf("checkpoint WAL after prune: %w", err)
 	}
 	return nil
+}
+
+// sqliteURI is the file: URI that opens the database at path with query.
+// SQLite decodes %XX escapes in a URI's path and ends the path at the first
+// '?' or '#', so the path is escaped: a store whose path holds one of them,
+// or a space, opens at that path. An absolute path gets an empty authority,
+// file:///path; a relative path and ":memory:" stay as they are.
+func sqliteURI(path, query string) string {
+	escaped := (&url.URL{Path: path}).EscapedPath()
+	if strings.HasPrefix(escaped, "/") {
+		escaped = "//" + escaped
+	}
+	return "file:" + escaped + "?" + query
 }
 
 //go:embed migrations
@@ -65,7 +96,7 @@ func Open(path string) (*Store, error) {
 	// synchronous(FULL) is explicit, not left to driver defaults: this store
 	// is the durable authority for incidents, audit, and action leases, and
 	// its crash-safety claims assume fsync-on-commit.
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)", path)
+	dsn := sqliteURI(path, "_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -81,7 +112,8 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("synchronous pragma is %d, want FULL (2)", syncMode)
 	}
-	s := &Store{Core: sqlcore.NewCore(db, nil, sqliteCheckpoint), sqlDB: db}
+	s := &Store{sqlDB: db, path: path}
+	s.Core = sqlcore.NewCore(db, nil, s.checkpoint)
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -188,10 +220,41 @@ func migrationVersion(name string) (int, error) {
 func (s *Store) Close() error { return s.sqlDB.Close() }
 
 // BackupTo writes a transactionally consistent snapshot of the database to
-// destPath via VACUUM INTO (safe against concurrent writers in WAL mode).
-// destPath must not exist; the caller owns cleanup of the produced file.
+// destPath via VACUUM INTO: the database as it was when the snapshot began.
+// The snapshot reads on a connection of its own, so the store's only
+// connection stays free for the writes that arrive meanwhile; in WAL mode a
+// reader does not hold them up. destPath must not exist; the caller owns
+// cleanup of the produced file. Ending ctx interrupts the snapshot.
 func (s *Store) BackupTo(ctx context.Context, destPath string) error {
-	if _, err := s.sqlDB.ExecContext(ctx, `VACUUM INTO ?`, destPath); err != nil {
+	if s.path == ":memory:" {
+		// Another connection would open a database of its own.
+		return vacuumInto(ctx, s.sqlDB, destPath)
+	}
+	s.snapshotMu.Lock()
+	s.snapshots++
+	s.snapshotMu.Unlock()
+	defer func() {
+		s.snapshotMu.Lock()
+		s.snapshots--
+		s.snapshotMu.Unlock()
+	}()
+	return snapshotInto(ctx, s.path, destPath)
+}
+
+// snapshotInto runs VACUUM INTO on a read-only connection to the database
+// at path, opened for this snapshot alone.
+func snapshotInto(ctx context.Context, path, destPath string) error {
+	db, err := sql.Open("sqlite", sqliteURI(path, "mode=ro&_pragma=busy_timeout(5000)"))
+	if err != nil {
+		return fmt.Errorf("open the snapshot connection: %w", err)
+	}
+	defer func() { _ = db.Close() }()
+	db.SetMaxOpenConns(1)
+	return vacuumInto(ctx, db, destPath)
+}
+
+func vacuumInto(ctx context.Context, db *sql.DB, destPath string) error {
+	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, destPath); err != nil {
 		return fmt.Errorf("vacuum into backup: %w", err)
 	}
 	return nil
