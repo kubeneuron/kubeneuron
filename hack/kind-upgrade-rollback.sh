@@ -60,8 +60,9 @@ set -Eeuo pipefail
 #      incident with its audit, an empty qualification list (the rows HEAD
 #      wrote after the snapshot are gone, which is what a restore means),
 #      both coverage routes, and a read-only role on pods; HEAD's two
-#      namespaced Roles remain and the controller's ClusterRole no longer
-#      reads persistent volume claims or volumes;
+#      namespaced Roles remain and the controller's ClusterRole reads
+#      persistent volume claims and volumes exactly as the BASELINE
+#      operator granted at install;
 #   6. upgrade to HEAD again on the restored store, prove the migration runs
 #      again (the baseline incident is still served, the list is still
 #      empty), prove the controller paused automation because the restored
@@ -745,9 +746,11 @@ assert_pause() {
 
 # assert_rollback_rbac checks what the BASELINE operator leaves of HEAD's
 # access: the two namespaced Roles HEAD added remain, and the controller's
-# ClusterRole no longer reads persistent volume claims or persistent volumes.
+# ClusterRole reads persistent volume claims and persistent volumes exactly as
+# the BASELINE operator granted at install. A v1.0.0-rc.1 baseline grants
+# neither; from v1.0.0-rc.2 on the controller gets both.
 assert_rollback_rbac() {
-	local store=$1 root ns role
+	local store=$1 root ns role got
 	root=$(root_name "$store")
 	ns=$(store_ns "$store")
 	for role in "$root-runtime-reader" "$root-agent-auth-reader"; do
@@ -756,11 +759,17 @@ assert_rollback_rbac() {
 		"$KUBECTL_BIN" -n "$ns" get rolebinding "$role" >/dev/null 2>&1 ||
 			die "[$store] RoleBinding $role is gone after the rollback, want it kept"
 	done
-	if "$KUBECTL_BIN" get clusterrole "$root-controller" -o json |
-		"$JQ_BIN" -e '[.rules[]?.resources[]?] | any(. == "persistentvolumeclaims" or . == "persistentvolumes")' >/dev/null; then
-		die "[$store] ClusterRole $root-controller still reads persistent volume claims or volumes after the rollback"
-	fi
-	note "[$store] after the rollback: Roles $root-runtime-reader and $root-agent-auth-reader kept, no volume read in ClusterRole $root-controller"
+	got=$(volume_rules "$store")
+	[[ $got == "${baseline_volume_rules[$store]}" ]] ||
+		die "[$store] ClusterRole $root-controller volume rules after the rollback are $got, the $BASELINE operator granted ${baseline_volume_rules[$store]}"
+	note "[$store] after the rollback: Roles $root-runtime-reader and $root-agent-auth-reader kept, ClusterRole $root-controller volume rules as the $BASELINE operator granted them: $got"
+}
+
+# volume_rules prints the rules of the controller's ClusterRole that name
+# persistent volume claims or persistent volumes, in a stable order.
+volume_rules() {
+	"$KUBECTL_BIN" get clusterrole "$(root_name "$1")-controller" -o json |
+		"$JQ_BIN" -c '[.rules[]? | select(any(.resources[]?; . == "persistentvolumeclaims" or . == "persistentvolumes")) | {apiGroups, resources, verbs}] | sort_by(.resources)'
 }
 
 coverage_url() { printf 'http://127.0.0.1:%s/api/v1/nodes/%s/runtime-contract?vendor=nvidia' "$public_port" "$1"; }
@@ -905,6 +914,13 @@ for store in $STORES; do
 done
 for store in $STORES; do
 	wait_converged "$store" "baseline install" "${BASELINE_REGISTRY}/controller:${BASELINE}" "${BASELINE_REGISTRY}/agent:${BASELINE}"
+done
+# The volume access the BASELINE operator grants the controller, which the
+# rollback below must leave exactly as it was.
+declare -A baseline_volume_rules=()
+for store in $STORES; do
+	baseline_volume_rules[$store]=$(volume_rules "$store")
+	note "[$store] baseline ClusterRole $(root_name "$store")-controller volume rules: ${baseline_volume_rules[$store]}"
 done
 
 declare -A incident_id=() incident_audit=()
