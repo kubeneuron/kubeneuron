@@ -1,15 +1,21 @@
 name: Docs lint
 
 # Mechanical guard against documentation rot: forbidden stale-status claims
-# (hack/stale-claims.txt) and derived facts (store migration heads). Runs on
-# every doc-touching push — the main CI deliberately ignores doc paths, so
-# this cheap seconds-long job is the one that would have caught five docs
-# claiming "Enabled is rejected" two releases late.
+# (hack/stale-claims.txt), derived facts (store migration heads) and the
+# strict site build (a broken link, a link out of docs/, a page missing from
+# the nav). Runs on every doc-touching push — the main CI deliberately
+# ignores doc paths, so this cheap job is the one that would have caught five
+# docs claiming "Enabled is rejected" two releases late, and a docs-only
+# change that breaks the site build.
 on:
   push:
     branches: [main]
     paths:
       - "**.md"
+      - "docs/**"
+      - "mkdocs.yml"
+      - "Makefile"
+      - "hack/docs-requirements.txt"
       - "hack/stale-claims.txt"
       - "hack/verify-docs.sh"
       - "hack/*kubectl-docs.*"
@@ -21,6 +27,10 @@ on:
   pull_request:
     paths:
       - "**.md"
+      - "docs/**"
+      - "mkdocs.yml"
+      - "Makefile"
+      - "hack/docs-requirements.txt"
       - "hack/stale-claims.txt"
       - "hack/verify-docs.sh"
       - "hack/*kubectl-docs.*"
@@ -34,7 +44,11 @@ permissions:
 jobs:
   verify-docs:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: bash hack/verify-docs.sh
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -r hack/docs-requirements.txt
+      - run: make verify-docs

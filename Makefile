@@ -49,6 +49,10 @@ test:
 	$(GO) test ./...
 	@for m in $(NESTED_MODULES); do (cd $$m && $(GO) test ./...) || exit 1; done
 
+# The version range of the site's build tool is kept in one list,
+# hack/docs-requirements.txt, for local runs and CI alike.
+MKDOCS_MISSING = { echo "mkdocs is not installed; install it with: pip install -r hack/docs-requirements.txt" >&2; exit 1; }
+
 # --- gates -------------------------------------------------------------------
 #
 # The gate set used to live only as CI job steps and as prose in a checkpoint
@@ -109,8 +113,12 @@ gates-full: gates
 	@echo "note: the GPU observability fixture is a separate CPU-only kind validation"
 	@echo "      with fabricated DCGM series; it is not a hardware result and not G2."
 
+# The docs check also builds the site: with --strict a broken link, a link
+# out of docs/ or a page missing from the nav fails it (see mkdocs.yml).
 verify-docs:
 	bash hack/verify-docs.sh
+	@command -v mkdocs >/dev/null || $(MKDOCS_MISSING)
+	@site=$$(mktemp -d) && trap 'rm -rf "$$site"' EXIT && mkdocs build --strict --site-dir "$$site"
 
 test-alert-rules:
 	bash hack/test-alert-rules.sh
@@ -429,7 +437,7 @@ web:
 	@echo "panel v1 is a zero-dependency static file (web/dist/index.html); no build step required"
 
 docs:
-	@command -v mkdocs >/dev/null || { echo "install mkdocs-material first: pip install mkdocs-material" >&2; exit 1; }
+	@command -v mkdocs >/dev/null || $(MKDOCS_MISSING)
 	mkdocs build --strict
 
 docs-serve:

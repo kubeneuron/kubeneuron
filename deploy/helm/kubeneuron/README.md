@@ -41,7 +41,9 @@ of them that exists; after you create one, run `helm upgrade` again.
 DCGM is not bundled in the agent image. The agent uses the narrower
 `nvidia-smi` health source unless a working `dcgmi` client is provided.
 Without DCGM runtime attestation, accelerator readiness stays degraded and
-destructive actions remain blocked. Client delivery is managed separately.
+destructive actions remain blocked. KubeNeuron does not install the client:
+install it on the node yourself and set `spec.agent.hostTooling.dcgmiPath` of
+the KubeNeuron installation to its path.
 
 ## CRDs and upgrades
 

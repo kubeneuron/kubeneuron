@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# The documentation site's build tool, the one list for `make docs`,
+# `make verify-docs` and the CI jobs that build the site:
+#   pip install -r hack/docs-requirements.txt
+mkdocs-material==9.*

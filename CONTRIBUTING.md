@@ -49,6 +49,11 @@ make gates        # minutes: generate, build, lint, race tests, docs
 make gates-full   # + Docker and a cluster: published images, kind integration
 ```
 
+The docs check in `make gates`, `make verify-docs`, also builds the site with
+`mkdocs build --strict`, so it needs mkdocs. Its version range is kept in one
+list; install it once, for example in a virtual environment:
+`pip install -r hack/docs-requirements.txt`.
+
 Run `make gates` before every commit. `make lint` inside it also runs
 actionlint (and, through it, shellcheck on every inline workflow script),
 pinned to the version CI uses — workflow YAML is the one place a defect cannot

@@ -23,6 +23,17 @@ markdown_extensions:
       permalink: true
   - pymdownx.superfences
 
+# With --strict these fail the build: a page missing from nav, a link to a
+# path outside docs/ (it is left as is and breaks on the site; link the
+# repository URL instead), an absolute link, or an anchor no heading has.
+validation:
+  nav:
+    omitted_files: warn
+  links:
+    unrecognized_links: warn
+    absolute_links: warn
+    anchors: warn
+
 nav:
   - Home: index.md
   - Getting started:
@@ -58,5 +69,6 @@ nav:
       - REST API: reference-api.md
       - kubeneuronctl: reference-cli.md
       - Metrics and alerts: reference-metrics.md
+      - GPU metric catalog: reference-gpu-metrics.md
       - Capability matrix (per vendor): reference-capabilities.md
       - Design document: design.md

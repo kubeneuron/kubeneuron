@@ -616,7 +616,7 @@ jobs:
 
       - name: Build docs (strict)
         run: |
-          pip install "mkdocs-material==9.*"
+          pip install -r hack/docs-requirements.txt
           mkdocs build --strict
 
   helm:

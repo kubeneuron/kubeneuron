@@ -155,7 +155,7 @@ Alertmanager declarations only. `Managed` remains an API-reserved value but is
 rejected until upstream-resource discovery and readiness exist. ClickHouse may
 only be omitted or explicitly disabled. KubeNeuron never creates these
 dependencies; the version-pinned reference profile under
-[`deploy/kubernetes/dependencies`](../deploy/kubernetes/dependencies/) is an
+[`deploy/kubernetes/dependencies`](https://github.com/kubeneuron/kubeneuron/tree/main/deploy/kubernetes/dependencies) is an
 independent cluster-administrator workflow.
 
 After verifying the separately owned dependencies, the KubeNeuron preview
@@ -167,8 +167,8 @@ kubectl apply -k config/default
 kubectl apply -k config/samples
 ```
 
-[`config/default`](../config/default/) installs the generated CRDs, RBAC, and
-operator deployment. [`config/samples`](../config/samples/) contains a
+[`config/default`](https://github.com/kubeneuron/kubeneuron/tree/main/config/default) installs the generated CRDs, RBAC, and
+operator deployment. [`config/samples`](https://github.com/kubeneuron/kubeneuron/tree/main/config/samples) contains a
 development root/configuration set. Samples and image references must be
 reviewed before use; installation success is not a production-readiness
 signal.
