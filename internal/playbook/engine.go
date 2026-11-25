@@ -4,6 +4,7 @@ package playbook
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
@@ -102,6 +103,9 @@ func (e *Engine) PolicyFor(class types.ProblemClass, vendor types.AcceleratorVen
 	}
 	return Policy{}, false
 }
+
+// Policies lists the configured policies in order.
+func (e *Engine) Policies() []Policy { return slices.Clone(e.policies) }
 
 // PolicyClasses lists each configured class once in policy order.
 func (e *Engine) PolicyClasses() []types.ProblemClass {

@@ -15,8 +15,12 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-// RecordTrainingReport routes an authenticated report to matching incident snapshots.
-// Keep accepting reports for a day after resolution so a replacement worker can resume.
+// trainingReportWindow is how long after its resolution an incident still
+// takes training reports, so a replacement worker can resume.
+const trainingReportWindow = 24 * time.Hour
+
+// RecordTrainingReport routes an authenticated report to matching incident
+// snapshots, until trainingReportWindow after their resolution.
 func (c *Controller) RecordTrainingReport(ctx context.Context, pod *corev1.Pod, owner types.TrainingOwner, report checkpoint.TrainingReport, received time.Time) error {
 	writer, ok := c.store.(interface {
 		RecordAffectedJobReport(context.Context, string, string, string, string, checkpoint.TrainingReport, time.Time) (bool, error)
@@ -29,7 +33,7 @@ func (c *Controller) RecordTrainingReport(ctx context.Context, pod *corev1.Pod, 
 		return err
 	}
 	for _, inc := range routes[trainingJobKey{pod.Namespace, owner.UID}] {
-		if inc.ResolvedAt != nil && inc.ResolvedAt.Before(received.Add(-24*time.Hour)) {
+		if inc.ResolvedAt != nil && inc.ResolvedAt.Before(received.Add(-trainingReportWindow)) {
 			continue
 		}
 		_, err := writer.RecordAffectedJobReport(ctx, inc.ID, pod.Namespace, owner.UID, string(pod.UID), report, received)
@@ -57,7 +61,7 @@ func (c *Controller) trainingDestinations(ctx context.Context, received time.Tim
 		return cache.routes, nil
 	}
 	routes := make(map[trainingJobKey][]*types.Incident)
-	cutoff := received.Add(-24 * time.Hour)
+	cutoff := received.Add(-trainingReportWindow)
 	incidents, err := c.store.ListIncidents(ctx, store.IncidentFilter{ActiveSince: cutoff})
 	if err != nil {
 		return nil, err

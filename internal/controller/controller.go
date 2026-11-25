@@ -183,6 +183,7 @@ type Controller struct {
 	runtimeClassDiagnostic func(context.Context) (string, int, error)
 	firstAlert             firstAlertRecord
 	published              publishedConfig
+	retention              configuredRetention
 }
 
 // SetSignalCatalog installs the declarative signal-override catalog.

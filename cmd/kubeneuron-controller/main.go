@@ -127,8 +127,8 @@ func main() {
 		storeKind              = flag.String("store", "sqlite", "workflow store backend: sqlite | postgres")
 		postgresDSNFile        = flag.String("postgres-dsn-file", "", "file containing the PostgreSQL DSN (never pass a DSN via argv)")
 		dbPath                 = flag.String("db", "kubeneuron.db", "SQLite database path")
-		storeRetention         = flag.Duration("store-retention", 90*24*time.Hour, "retention for archived events, acknowledged outbox entries, and completed queue actions; 0 keeps them forever")
-		auditRetention         = flag.Duration("store-audit-retention", 0, "opt-in retention for terminal incidents with their audit/approval history; 0 (default) keeps the audit trail forever")
+		storeRetention         = flag.Duration("store-retention", 90*24*time.Hour, "retention for archived events, acknowledged outbox entries, and completed queue actions; 0 keeps them forever; a shorter value than the history floor (24h, or the longest nodeCooldown of an automatic policy) is raised to it")
+		auditRetention         = flag.Duration("store-audit-retention", 0, "opt-in retention for terminal incidents with their audit/approval history; 0 (default) keeps the audit trail forever; a shorter value than the history floor (24h, or the longest nodeCooldown of an automatic policy) is raised to it")
 		leaderElect            = flag.Bool("leader-elect", false, "enable Lease-based leader election; standbys stay unready so Services route to the single leader")
 		leaderElectionNS       = flag.String("leader-election-namespace", os.Getenv("POD_NAMESPACE"), "namespace for the leader-election Lease (default: POD_NAMESPACE)")
 		leaderElectionName     = flag.String("leader-election-name", "", "Lease name (default: <installation-name>-controller)")
@@ -407,27 +407,18 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		addAsync("pagerduty", pagerduty.New(key))
 	}
 	ctrl := controller.New(st, st, engine, gate, flap, plat, act, notifier, log)
+	ctrl.ConfigureStoreRetention(storeRetention, auditRetention)
 
 	// Hourly retention pass: the store must not grow without bound. Audit
 	// history is only pruned when the operator opted in via
-	// -store-audit-retention.
+	// -store-audit-retention. A window shorter than the controller's history
+	// floor is raised to it.
 	if storeRetention > 0 || auditRetention > 0 {
+		pass := &retentionPass{retention: ctrl.StoreRetention, prune: st.Prune, log: log}
 		go func() {
 			tick := time.NewTicker(time.Hour)
 			defer tick.Stop()
-			runRetention(ctx, ctrl.FirstJanitorPass(), tick.C, leading.Load, func(ctx context.Context) {
-				pruneCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-				stats, err := st.Prune(pruneCtx, storeRetention, auditRetention)
-				cancel()
-				if err != nil {
-					log.Warn("store retention pass failed", "err", err)
-				} else if stats != (sqlcore.PruneStats{}) {
-					log.Info("store retention pass",
-						"events", stats.Events, "outbox", stats.Outbox, "actions", stats.Actions,
-						"incidents", stats.Incidents, "audit", stats.Audit, "approvals", stats.Approvals,
-						"impact_previews", stats.ImpactPreviews)
-				}
-			})
+			runRetention(ctx, ctrl.FirstJanitorPass(), tick.C, leading.Load, pass.run)
 		}()
 	}
 
@@ -1042,6 +1033,43 @@ func splitNonEmpty(s, sep string) []string {
 		}
 	}
 	return out
+}
+
+// retentionPass prunes the store with the retention the controller reports:
+// the configured windows, each raised to the history floor when it is
+// shorter. A change in what applies is logged once.
+type retentionPass struct {
+	retention func(context.Context) controller.StoreRetention
+	prune     func(ctx context.Context, events, incidents time.Duration) (sqlcore.PruneStats, error)
+	log       *slog.Logger
+	applied   controller.StoreRetention
+}
+
+func (p *retentionPass) run(ctx context.Context) {
+	r := p.retention(ctx)
+	if r != p.applied {
+		if r.Raised() {
+			p.log.Warn("store retention raised to the history floor",
+				"events", r.Events.String(), "incidents", r.Incidents.String(),
+				"configured_events", r.ConfiguredEvents.String(), "configured_incidents", r.ConfiguredIncidents.String(),
+				"reason", r.Floor.Reason)
+		} else if p.applied.Raised() {
+			p.log.Info("store retention back to the configured windows",
+				"events", r.Events.String(), "incidents", r.Incidents.String())
+		}
+		p.applied = r
+	}
+	pruneCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	stats, err := p.prune(pruneCtx, r.Events, r.Incidents)
+	cancel()
+	if err != nil {
+		p.log.Warn("store retention pass failed", "err", err)
+	} else if stats != (sqlcore.PruneStats{}) {
+		p.log.Info("store retention pass",
+			"events", stats.Events, "outbox", stats.Outbox, "actions", stats.Actions,
+			"incidents", stats.Incidents, "audit", stats.Audit, "approvals", stats.Approvals,
+			"impact_previews", stats.ImpactPreviews)
+	}
 }
 
 // runRetention runs prune on every tick while this replica leads.
