@@ -49,6 +49,6 @@ advisory, the preview with its contexts, the request, every acknowledgement
 and that no Kueue or Ray object was written. `--verify`
 (`make verify-workload-safe-examples`) is its offline half: it renders the
 manifests, runs the trainer and sidecar locally through an advisory and a
-request, and proves its own assertions fail on deliberate defects. The
+request (on Linux only; elsewhere it skips that step and says so), and proves its own assertions fail on deliberate defects. The
 offline kind gate (`make test-integration-kind`) exercises the same protocol
 on bare Pods without these images.

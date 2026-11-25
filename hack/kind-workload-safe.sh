@@ -57,7 +57,8 @@ CRDs are missing, and asserts, on one worker node:
   --verify     offline checks only: bash -n and shellcheck of this script
                and the example scripts, manifest rendering and shape, lock
                pins, README disclaimers, the trainer and sidecar run locally
-               through an advisory and a request, and every preview,
+               through an advisory and a request (Linux only: skipped, and
+               said so, where there is no /proc), and every preview,
                annotation and audit assertion shown to FAIL on deliberate
                defects; no cluster, no docker, no network
 
@@ -437,54 +438,63 @@ PY
 	grep -rEq 'image: [^@]*:(latest|main|master)\b' "$EXAMPLES_DIR" && ok=1
 	check "no example names a mutable image tag" $ok
 
-	note "trainer and sidecar, locally, through an advisory and a request"
-	local work="$tmp/local" tpid spid deadline
-	mkdir -p "$work/ckpt"
-	: >"$work/annotations"
-	cp "$EXAMPLES_DIR/scripts/trainer.sh" "$work/trainer.sh"
-	cp "$EXAMPLES_DIR/scripts/sidecar.sh" "$work/sidecar.sh"
-	CKPT_DIR="$work/ckpt" STEPS=600 CHECKPOINT_EVERY=1000 sh "$work/trainer.sh" >"$work/trainer.log" 2>&1 &
-	tpid=$!
-	ANNOTATIONS="$work/annotations" CKPT_DIR="$work/ckpt" POLL=1 TRAINER_SCRIPT="$work/trainer.sh" \
-		sh "$work/sidecar.sh" >"$work/sidecar.log" 2>&1 &
-	spid=$!
-	local_cleanup() { kill "$tpid" "$spid" >/dev/null 2>&1 || true; }
-	wait_log() {
-		# wait_log <file> <pattern> <seconds>
-		local end=$((SECONDS + $3))
-		while ((SECONDS < end)); do
-			grep -q -- "$2" "$1" 2>/dev/null && return 0
-			sleep 1
-		done
-		return 1
-	}
-	sleep 2
-	[[ ! -f "$work/ckpt/step" ]] || { check "the trainer checkpoints only when told (no checkpoint before the advisory)" 1; }
-	printf '%s\n' 'kubeneuron.io/checkpoint="true"' 'kubeneuron.io/checkpoint-advisory="true"' \
-		'kubeneuron.io/checkpoint-advisory-incident="inc-local-1"' 'kubeneuron.io/checkpoint-advisory-round="1"' \
-		'kubeneuron.io/checkpoint-advisory-next-action="platform.drain"' >"$work/annotations"
-	assert_true "sidecar logs the advisory (incident, round) and signals the trainer" wait_log "$work/sidecar.log" 'sidecar: advisory for incident inc-local-1 round 1' 10
-	assert_true "trainer checkpoints on the advisory (not a periodic one) and keeps running" wait_log "$work/trainer.log" 'trainer: checkpoint at step [0-9]* (advisory)' 10
-	assert_true "trainer is still alive after the advisory" kill -0 "$tpid"
-	# A request without a deadline is not a request: the sidecar must ignore it.
-	printf '%s\n' 'kubeneuron.io/checkpoint="true"' 'kubeneuron.io/checkpoint-incident="inc-local-1"' >"$work/annotations"
-	sleep 3
-	assert_true "sidecar ignores a checkpoint-incident key without a deadline" test_fails grep -q 'sidecar: request for' "$work/sidecar.log"
-	assert_true "trainer is still alive after the deadline-less key" kill -0 "$tpid"
-	printf '%s\n' 'kubeneuron.io/checkpoint="true"' 'kubeneuron.io/checkpoint-incident="inc-local-1"' \
-		'kubeneuron.io/checkpoint-deadline-at="2026-01-01T00:03:00Z"' 'kubeneuron.io/checkpoint-next-action="platform.drain"' >"$work/annotations"
-	assert_true "sidecar logs the request and signals the trainer" wait_log "$work/sidecar.log" 'sidecar: request for incident inc-local-1' 10
-	local trc=0 src=0
-	deadline=$((SECONDS + 15))
-	while ((SECONDS < deadline)) && kill -0 "$tpid" 2>/dev/null; do sleep 1; done
-	wait "$tpid" || trc=$?
-	assert_true "trainer exits 75 after the requested checkpoint (got $trc)" test "$trc" -eq 75
-	assert_true "trainer wrote checkpoint.done and its step" test -f "$work/ckpt/checkpoint.done" -a -s "$work/ckpt/step"
-	deadline=$((SECONDS + 15))
-	while ((SECONDS < deadline)) && kill -0 "$spid" 2>/dev/null; do sleep 1; done
-	wait "$spid" || src=$?
-	assert_true "sidecar exits 0 once the checkpoint is written (got $src)" test "$src" -eq 0
-	local_cleanup
+	# The sidecar finds the trainer through /proc, so the local run needs Linux.
+	# Elsewhere it would wait out the trainer's ten minutes and fail; skip it
+	# and say so. CI runs it on Linux.
+	local local_run="local trainer/sidecar run"
+	if [[ ! -r /proc/self/cmdline ]]; then
+		note "trainer and sidecar, locally: SKIPPED, the sidecar finds the trainer through /proc and this $(uname -s) host has none; it runs on Linux, as in CI"
+		local_run="local trainer/sidecar run SKIPPED (no /proc)"
+	else
+		note "trainer and sidecar, locally, through an advisory and a request"
+		local work="$tmp/local" tpid spid deadline
+		mkdir -p "$work/ckpt"
+		: >"$work/annotations"
+		cp "$EXAMPLES_DIR/scripts/trainer.sh" "$work/trainer.sh"
+		cp "$EXAMPLES_DIR/scripts/sidecar.sh" "$work/sidecar.sh"
+		CKPT_DIR="$work/ckpt" STEPS=600 CHECKPOINT_EVERY=1000 sh "$work/trainer.sh" >"$work/trainer.log" 2>&1 &
+		tpid=$!
+		ANNOTATIONS="$work/annotations" CKPT_DIR="$work/ckpt" POLL=1 TRAINER_SCRIPT="$work/trainer.sh" \
+			sh "$work/sidecar.sh" >"$work/sidecar.log" 2>&1 &
+		spid=$!
+		local_cleanup() { kill "$tpid" "$spid" >/dev/null 2>&1 || true; }
+		wait_log() {
+			# wait_log <file> <pattern> <seconds>
+			local end=$((SECONDS + $3))
+			while ((SECONDS < end)); do
+				grep -q -- "$2" "$1" 2>/dev/null && return 0
+				sleep 1
+			done
+			return 1
+		}
+		sleep 2
+		[[ ! -f "$work/ckpt/step" ]] || { check "the trainer checkpoints only when told (no checkpoint before the advisory)" 1; }
+		printf '%s\n' 'kubeneuron.io/checkpoint="true"' 'kubeneuron.io/checkpoint-advisory="true"' \
+			'kubeneuron.io/checkpoint-advisory-incident="inc-local-1"' 'kubeneuron.io/checkpoint-advisory-round="1"' \
+			'kubeneuron.io/checkpoint-advisory-next-action="platform.drain"' >"$work/annotations"
+		assert_true "sidecar logs the advisory (incident, round) and signals the trainer" wait_log "$work/sidecar.log" 'sidecar: advisory for incident inc-local-1 round 1' 10
+		assert_true "trainer checkpoints on the advisory (not a periodic one) and keeps running" wait_log "$work/trainer.log" 'trainer: checkpoint at step [0-9]* (advisory)' 10
+		assert_true "trainer is still alive after the advisory" kill -0 "$tpid"
+		# A request without a deadline is not a request: the sidecar must ignore it.
+		printf '%s\n' 'kubeneuron.io/checkpoint="true"' 'kubeneuron.io/checkpoint-incident="inc-local-1"' >"$work/annotations"
+		sleep 3
+		assert_true "sidecar ignores a checkpoint-incident key without a deadline" test_fails grep -q 'sidecar: request for' "$work/sidecar.log"
+		assert_true "trainer is still alive after the deadline-less key" kill -0 "$tpid"
+		printf '%s\n' 'kubeneuron.io/checkpoint="true"' 'kubeneuron.io/checkpoint-incident="inc-local-1"' \
+			'kubeneuron.io/checkpoint-deadline-at="2026-01-01T00:03:00Z"' 'kubeneuron.io/checkpoint-next-action="platform.drain"' >"$work/annotations"
+		assert_true "sidecar logs the request and signals the trainer" wait_log "$work/sidecar.log" 'sidecar: request for incident inc-local-1' 10
+		local trc=0 src=0
+		deadline=$((SECONDS + 15))
+		while ((SECONDS < deadline)) && kill -0 "$tpid" 2>/dev/null; do sleep 1; done
+		wait "$tpid" || trc=$?
+		assert_true "trainer exits 75 after the requested checkpoint (got $trc)" test "$trc" -eq 75
+		assert_true "trainer wrote checkpoint.done and its step" test -f "$work/ckpt/checkpoint.done" -a -s "$work/ckpt/step"
+		deadline=$((SECONDS + 15))
+		while ((SECONDS < deadline)) && kill -0 "$spid" 2>/dev/null; do sleep 1; done
+		wait "$spid" || src=$?
+		assert_true "sidecar exits 0 once the checkpoint is written (got $src)" test "$src" -eq 0
+		local_cleanup
+	fi
 
 	note "assertion self-check: fixtures with deliberate defects must FAIL"
 	local good="$tmp/preview.json" adv="$tmp/adv.json" req="$tmp/req.json" audit="$tmp/audit.txt" obj="$tmp/obj.json"
@@ -598,7 +608,7 @@ JSON
 	if ((failures > 0)); then
 		fail "$failures check(s) failed"
 	fi
-	note "verify OK: static checks, pins, manifests, local trainer/sidecar run, $mutations mutation self-checks"
+	note "verify OK: static checks, pins, manifests, $local_run, $mutations mutation self-checks"
 }
 
 # ---------------------------------------------------------------------------
