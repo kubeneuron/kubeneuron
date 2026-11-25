@@ -328,9 +328,18 @@ func (c *Core) Prune(ctx context.Context, dataRetention, auditRetention time.Dur
 		// A terminal incident whose replacement is still open is not history
 		// yet: the successor and remove-first sweeps find the operation only
 		// through this row, and without it a new instance or a pool size is
-		// left that nobody settles. It ages out once the record ends.
+		// left that nobody settles. Nor is the owner of a node repair that a
+		// follower still waits on: the follower checks the owner's outcome,
+		// and the delete would drop its link, so the follower would claim
+		// the node as its own repair. Either ages out once the record or the
+		// follower ends.
 		const terminalOldWhere = `state IN ('RESOLVED','EXPIRED','SUPERSEDED') AND updated_at < ?
-			AND successor_open=0 AND remove_first_open=0`
+			AND successor_open=0 AND remove_first_open=0
+			AND NOT EXISTS (
+				SELECT 1 FROM node_remediation_followers AS follower
+				JOIN incidents AS waiting ON waiting.id=follower.incident_id
+				WHERE follower.owner_id=incidents.id
+				  AND waiting.state NOT IN ('RESOLVED','EXPIRED','SUPERSEDED'))`
 		const terminalOld = `SELECT id FROM incidents WHERE ` + terminalOldWhere
 		err := c.WithTx(ctx, func(tx store.Tx) error {
 			q := tx.(*Queries)

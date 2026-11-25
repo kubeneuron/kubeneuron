@@ -1141,6 +1141,79 @@ func TestFollowerRemembersReleasedOwnerAfterRestart(t *testing.T) {
 	}
 }
 
+// A follower of a node repair checks the owner's outcome, in the owner's
+// record and audit, after the owner ended. Audit retention keeps a terminal
+// owner while a follower that has not ended links to it: pruning the owner
+// drops the link with it, and the follower then claims the node as its own
+// repair. Once the follower ends, the owner ages out like any other incident.
+func TestPruneKeepsRepairOwnerWhileFollowerWaits(t *testing.T) {
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	ctx := t.Context()
+	claim := func(id string) string {
+		t.Helper()
+		var owner string
+		if err := s.WithTx(ctx, func(tx store.Tx) error {
+			var err error
+			owner, err = tx.ClaimNodeRemediation(ctx, "node-a", "uid-a", id, time.Now())
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return owner
+	}
+	for _, id := range []string{"owner", "follower"} {
+		inc := testIncident(id, time.Now())
+		if id == "owner" {
+			inc.Target.GPUUUID = ""
+		}
+		if err := s.CreateIncident(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+		if got := claim(id); got != "owner" {
+			t.Fatalf("initial owner for %s = %q", id, got)
+		}
+	}
+	// The owner ended its repair two days ago; the follower still waits.
+	if err := s.WithTx(ctx, func(tx store.Tx) error { return tx.ReleaseNodeRemediation(ctx, "owner") }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendAudit(ctx, &types.AuditEntry{IncidentID: "owner", Time: time.Now(), FromState: types.StateVerifying, ToState: types.StateResolved, Actor: "system", Action: "resolve"}); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339Nano)
+	if _, err := s.sqlDB.Exec(`UPDATE incidents SET state='RESOLVED', updated_at=? WHERE id='owner'`, old); err != nil {
+		t.Fatal(err)
+	}
+
+	stats, err := s.Prune(ctx, 0, 24*time.Hour)
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if stats.Incidents != 0 || stats.Audit != 0 {
+		t.Fatalf("prune stats = %+v, want the owner and its audit kept while the follower waits", stats)
+	}
+	if got := claim("follower"); got != "owner" {
+		t.Fatalf("owner after prune = %q, want the follower still linked to the owner", got)
+	}
+
+	if _, err := s.sqlDB.Exec(`UPDATE incidents SET state='RESOLVED' WHERE id='follower'`); err != nil {
+		t.Fatal(err)
+	}
+	if stats, err = s.Prune(ctx, 0, 24*time.Hour); err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if stats.Incidents != 1 || stats.Audit != 1 {
+		t.Fatalf("prune stats = %+v, want the owner and its audit row gone once the follower ended", stats)
+	}
+	if _, err := s.GetIncident(ctx, "owner"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("owner after the follower ended: %v, want ErrNotFound", err)
+	}
+}
+
 func TestRepairStepExclusion(t *testing.T) {
 	s, err := Open(":memory:")
 	if err != nil {
