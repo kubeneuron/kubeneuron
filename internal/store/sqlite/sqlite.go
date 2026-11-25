@@ -10,10 +10,13 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -91,8 +94,58 @@ func sqliteURI(path, query string) string {
 var migrationsFS embed.FS
 
 // Open opens (creating if needed) the SQLite database at path and applies
-// pending migrations. Use ":memory:" for tests.
-func Open(path string) (*Store, error) {
+// pending migrations. Use ":memory:" for tests. When a pending migration
+// needs more free space than the volume has, Open returns a
+// *NotEnoughSpaceError and applies none.
+func Open(path string) (*Store, error) { return open(path, volumeFreeSpace) }
+
+// indexBuilds are the migrations that index tables a store has long been
+// filling. The pages of the new indexes go to the WAL and are then copied
+// into the database file, so until the WAL is truncated the store takes
+// twice the space of the indexes: up to half of what it holds. Free pages in
+// the database file take some of them. A sort that spills to temporary
+// files, on the same volume when SQLITE_TMPDIR points there, frees them as
+// each index is built, before the store is at its largest.
+var indexBuilds = map[int]bool{42: true}
+
+// NotEnoughSpaceError says that the volume of the database has less free
+// space than a pending migration needs. Nothing has been migrated.
+type NotEnoughSpaceError struct {
+	// Need and Free are in bytes.
+	Need, Free uint64
+}
+
+func (e *NotEnoughSpaceError) Error() string {
+	return fmt.Sprintf("not enough free space to migrate the store: the migration needs about %d bytes, the volume has %d free", e.Need, e.Free)
+}
+
+// checkFreeSpace returns a *NotEnoughSpaceError when the volume of the
+// database at dbPath has less free space than an index build needs: half of
+// what the store holds, the database with its WAL less the reusable bytes of
+// its free pages. A volume whose free space cannot be read is not checked.
+func checkFreeSpace(dbPath string, reusable uint64, free func(dir string) (uint64, error)) error {
+	var size uint64
+	for _, name := range []string{dbPath, dbPath + "-wal"} {
+		info, err := os.Stat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		size += uint64(info.Size())
+	}
+	available, err := free(filepath.Dir(dbPath))
+	if err != nil {
+		return nil
+	}
+	if need := (size - min(reusable, size)) / 2; available < need {
+		return &NotEnoughSpaceError{Need: need, Free: available}
+	}
+	return nil
+}
+
+func open(path string, free func(dir string) (uint64, error)) (*Store, error) {
 	// synchronous(FULL) is explicit, not left to driver defaults: this store
 	// is the durable authority for incidents, audit, and action leases, and
 	// its crash-safety claims assume fsync-on-commit.
@@ -114,7 +167,7 @@ func Open(path string) (*Store, error) {
 	}
 	s := &Store{sqlDB: db, path: path}
 	s.Core = sqlcore.NewCore(db, nil, s.checkpoint)
-	if err := s.migrate(); err != nil {
+	if err := s.migrate(free); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -125,8 +178,10 @@ func Open(path string) (*Store, error) {
 // schema version. Each migration runs in its own transaction and is recorded
 // in schema_version, so statements are executed exactly once per database —
 // future ALTER TABLE migrations must not be re-run against an up-to-date
-// schema.
-func (s *Store) migrate() error {
+// schema. When one of them builds indexes, the free space on the volume is
+// checked before any is applied, so a store refused for want of it stays at
+// the version the previous release reads.
+func (s *Store) migrate(free func(dir string) (uint64, error)) error {
 	if _, err := s.sqlDB.Exec(`CREATE TABLE IF NOT EXISTS schema_version (
 		version    INTEGER PRIMARY KEY,
 		applied_at TEXT NOT NULL
@@ -167,6 +222,28 @@ func (s *Store) migrate() error {
 		}
 		if current > newest {
 			return fmt.Errorf("database schema version %d is newer than this binary's %d; upgrade the binary instead of downgrading the store", current, newest)
+		}
+	}
+	// A new database has no rows to index.
+	if current > 0 && s.path != ":memory:" {
+		for _, name := range names {
+			version, err := migrationVersion(name)
+			if err != nil {
+				return err
+			}
+			if version > current && indexBuilds[version] {
+				var pages, pageSize uint64
+				if err := s.sqlDB.QueryRow(`PRAGMA freelist_count`).Scan(&pages); err != nil {
+					return err
+				}
+				if err := s.sqlDB.QueryRow(`PRAGMA page_size`).Scan(&pageSize); err != nil {
+					return err
+				}
+				if err := checkFreeSpace(s.path, pages*pageSize, free); err != nil {
+					return err
+				}
+				break
+			}
 		}
 	}
 	for _, name := range names {

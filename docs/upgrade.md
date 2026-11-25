@@ -75,7 +75,26 @@ refused, and a request sent to the Pod itself is answered with 503
 build takes. If you start the controller yourself, point its readiness probe
 at `/readyz` and its liveness probe at `/healthz`: `/healthz` answers while the
 store is migrated, so the build is not interrupted, and `/readyz` answers only
-when the controller serves.
+when the controller serves. With a SQLite store, also set `SQLITE_TMPDIR` to
+the directory of the store, so that the build writes its temporary files on
+the volume whose free space the controller checks, and not to `/var/tmp` or
+`/tmp`.
+
+With a SQLite store, make sure the controller's volume has enough free space
+before you upgrade. While the controller builds the indexes the store grows,
+and the volume needs free space of about half the size of the store. The
+backup in [step 1](#before-any-upgrade) tells you: the controller writes that
+copy on the same volume, so if the backup succeeded, there was room for the
+migration at that time. You can also compare the size of the downloaded backup
+with the capacity of the volume
+(`kubectl -n <namespace> get pvc <name>-controller-state`), or, if you collect
+kubelet metrics, read `kubelet_volume_stats_available_bytes` for that claim.
+With too little space the controller does not start the migration: it stops
+with a message that names the space it needs and the space the volume has,
+which `kubectl describe pod` shows, and restarts until there is enough. The
+store is unchanged. Enlarge the volume (`spec.workflowStore.sqlite.size`, if
+your storage class allows expansion), or set the previous images again; no
+restore is needed.
 
 `spec.workflowStore.retention` needs this release's KubeNeuron CRD, which step 1
 of the [upgrade order](#upgrade-order) applies. Helm does not update CRDs that
@@ -95,8 +114,12 @@ stop the controller and rename the existing store file to the path given in
 before you start this version. Otherwise the controller starts with a new,
 empty store, and the earlier file stays under its old name.
 
-To return to rc.2, stop writes and restore the pre-upgrade store backup before
-starting the rc.2 controller. It refuses databases with a newer schema.
+To return to rc.2 after the controller has migrated the store (SQLite 0042,
+PostgreSQL 0033), stop writes and restore the pre-upgrade store backup before
+starting the rc.2 controller: it refuses databases with a newer schema. If the
+controller stopped before or during the migration, for want of space or
+because its Pod was removed, the store is still at the rc.2 schema and needs
+no restore.
 Restoring the backup also discards workflow changes made after the backup.
 The rc.2 controller keeps the default retention whatever
 `spec.workflowStore.retention` says.

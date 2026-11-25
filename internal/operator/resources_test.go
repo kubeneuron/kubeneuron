@@ -966,6 +966,40 @@ func TestControllerStartupProbeOutlastsAStoreMigration(t *testing.T) {
 	}
 }
 
+// A migration that builds an index on a large SQLite store sorts in temporary
+// files. They go in the directory of the store, whose volume the controller
+// checks for space first, whatever the image has at /var/tmp or /tmp.
+func TestControllerSortsOnTheStoreVolume(t *testing.T) {
+	deployment, err := controllerDeployment(testKubeNeuron(), &Snapshot{Digest: "d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	container := deployment.Spec.Template.Spec.Containers[0]
+	tmp, _ := envValue(container.Env, "SQLITE_TMPDIR")
+	var db string
+	for _, arg := range container.Args {
+		if value, ok := strings.CutPrefix(arg, "--db="); ok {
+			db = value
+		}
+	}
+	if tmp.Value == "" || tmp.Value != filepath.Dir(db) {
+		t.Fatalf("SQLITE_TMPDIR = %q, want the directory of the store %q", tmp.Value, db)
+	}
+
+	postgres := testKubeNeuron()
+	postgres.Spec.WorkflowStore = kubeneuronv1alpha1.WorkflowStoreSpec{
+		Type:      "Postgres",
+		SecretRef: &kubeneuronv1alpha1.SecretReference{Name: "fleet-postgres-dsn"},
+	}
+	deployment, err = controllerDeployment(postgres, &Snapshot{Digest: "d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tmp, i := envValue(deployment.Spec.Template.Spec.Containers[0].Env, "SQLITE_TMPDIR"); i >= 0 {
+		t.Fatalf("PostgreSQL controller sets %v", tmp)
+	}
+}
+
 func TestTLSRevisionRollsControllerAndAgents(t *testing.T) {
 	installation := testKubeNeuron()
 	revision := "tls-material-digest"

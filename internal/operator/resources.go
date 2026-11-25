@@ -682,6 +682,12 @@ func controllerDeployment(installation *kubeneuronv1alpha1.KubeNeuron, snapshot 
 		args = append(args, "--db=/var/lib/kube-neuron/kubeneuron.db")
 		container.Args = args
 		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: "state", MountPath: "/var/lib/kube-neuron"})
+		// What a sort cannot hold in memory, as when a migration builds an
+		// index, SQLite writes to temporary files. They go on the store's
+		// volume, whose free space the controller checks before such a
+		// migration, and not to /var/tmp or /tmp, which an image may lack
+		// or have read-only.
+		container.Env = append(container.Env, corev1.EnvVar{Name: "SQLITE_TMPDIR", Value: "/var/lib/kube-neuron"})
 		volumes = append(volumes, corev1.Volume{
 			Name: "state",
 			VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{

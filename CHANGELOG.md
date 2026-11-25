@@ -17,6 +17,11 @@ API is `v1alpha1`.
   takes longer on a large store. See
   [Upgrading from v1.0.0-rc.2](docs/upgrade.md#upgrading-from-v100-rc2).
 
+- With a SQLite store, make sure the controller's volume has enough free space
+  before you upgrade. While the controller builds the indexes the store grows,
+  and the volume needs free space of about half the size of the store. See
+  [Upgrading from v1.0.0-rc.2](docs/upgrade.md#upgrading-from-v100-rc2).
+
 ### Added
 
 - `spec.workflowStore.retention` in the KubeNeuron resource sets how long the
