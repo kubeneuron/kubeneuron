@@ -140,7 +140,8 @@ Every external build and test input is immutable: GitHub Actions by full commit
 SHA (the version in a trailing comment), container images by multi-arch
 digest (`name:tag@sha256:...`). `make lint` and CI run `hack/verify-pins.sh`,
 which fails on an unpinned `uses:` or an image tag without a digest in
-`.github/workflows/`, `build/Dockerfile` and `hack/*.sh`. It checks BusyBox
+`.github/workflows/`, the composite actions in `.github/actions/`,
+`build/Dockerfile` and `hack/*.sh`. It checks BusyBox
 in every tracked file: only the Docker Hub image, as
 `busybox:<version>@sha256:<digest>`, and one such image in what a user applies
 (`README.md`, `config/`, `configs/`, `deploy/`, `docs/`, `examples/`).

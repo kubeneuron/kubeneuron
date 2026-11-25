@@ -6,11 +6,12 @@
 # digest. A tag can be moved to different content after it was reviewed; a
 # digest or a commit SHA cannot.
 #
-# Checked: .github/workflows/*, build/Dockerfile, hack/*.sh. Images this
-# repository builds or releases itself (kubeneuron-*, ghcr.io/kubeneuron/*,
-# local fixtures) and shell variables are not external inputs and are not
-# checked. BusyBox is checked wherever the tree names it, the manifests,
-# examples and docs a user applies included. Update procedure:
+# Checked: .github/workflows/*, the composite actions under .github/actions
+# (their steps run inside the workflows that call them), build/Dockerfile,
+# hack/*.sh. Images this repository builds or releases itself (kubeneuron-*,
+# ghcr.io/kubeneuron/*, local fixtures) and shell variables are not external
+# inputs and are not checked. BusyBox is checked wherever the tree names it,
+# the manifests, examples and docs a user applies included. Update procedure:
 # docs/release-checklist.md, "Pinned inputs".
 set -euo pipefail
 
@@ -21,10 +22,16 @@ bad() {
 	fail=1
 }
 
-# Actions: owner/repo[/path]@<40 hex> (a local ./ workflow is fine).
+# The workflows and the composite actions they call.
+workflows=(.github/workflows/*.y*ml)
+while IFS= read -r f; do
+	workflows+=("$f")
+done < <(find .github/actions -type f -name 'action.y*ml' 2>/dev/null | sort)
+
+# Actions: owner/repo[/path]@<40 hex> (a local ./ action or workflow is fine).
 while IFS= read -r hit; do
 	bad "unpinned action (use a full commit SHA with the version in a comment): $hit"
-done < <(grep -nE '^\s*-?\s*uses:\s*[^.[:space:]]' .github/workflows/*.y*ml | grep -vE 'uses:\s*[^@[:space:]]+@[0-9a-f]{40}(\s|$)' || true)
+done < <(grep -HnE '^\s*-?\s*uses:\s*[^.[:space:]]' "${workflows[@]}" | grep -vE 'uses:\s*[^@[:space:]]+@[0-9a-f]{40}(\s|$)' || true)
 
 # Images: image: / --image= / FROM / docker run|pull <ref> with a tag and no digest.
 ref='[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+'
@@ -32,8 +39,8 @@ while IFS= read -r hit; do
 	line=${hit#*:*:}
 	[[ $line =~ ^[[:space:]]*# ]] && continue
 	bad "image without a digest (pin name:tag@sha256:...): $hit"
-done < <(grep -nE "(image:[[:space:]]*|--image[= ]|^FROM[[:space:]]+(--platform=[^[:space:]]+[[:space:]]+)?|docker (run|pull) (--rm )?)${ref}([[:space:]\"']|$)" \
-	.github/workflows/*.y*ml build/Dockerfile hack/*.sh |
+done < <(grep -HnE "(image:[[:space:]]*|--image[= ]|^FROM[[:space:]]+(--platform=[^[:space:]]+[[:space:]]+)?|docker (run|pull) (--rm )?)${ref}([[:space:]\"']|$)" \
+	"${workflows[@]}" build/Dockerfile hack/*.sh |
 	grep -vE "${ref}@sha256:[0-9a-f]{64}" |
 	grep -vE '(kubeneuron-[a-z]+|ghcr\.io/kubeneuron/|dcgm-fixture|kindest/node:[^@]*\$)' || true)
 

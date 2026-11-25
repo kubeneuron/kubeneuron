@@ -466,6 +466,10 @@ test-install-upgrade:
 test-verify-dco:
 	bash hack/test-verify-dco.sh
 
+.PHONY: test-verify-pins
+test-verify-pins:
+	bash hack/test-verify-pins.sh
+
 .PHONY: test-cloud-pack-render
 test-cloud-pack-render:
 	bash hack/test-cloud-pack-render.sh

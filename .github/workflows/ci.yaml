@@ -500,6 +500,9 @@ jobs:
       - name: Inputs pinned (actions by commit SHA, images by digest)
         run: bash hack/verify-pins.sh
 
+      - name: Pin check fails on unpinned actions and images, composite actions included
+        run: make test-verify-pins
+
       - name: Compare installer cloud pack with the shipped manifests
         run: make test-cloud-pack-render
 
