@@ -35,7 +35,7 @@ func openTestStore(t *testing.T) *Store {
 	for _, table := range []string{
 		"event_outbox", "events", "audit_log", "approvals", "impact_previews", "actions",
 		"accelerator_reports", "safety_state", "incidents", "nodes",
-		"operational_audit_heads", "operational_audit", "operational_resources",
+		"operational_audit_heads", "operational_audit", "operational_resources", "operational_idempotency",
 	} {
 		if _, err := s.SQL.Exec("TRUNCATE TABLE " + table + " CASCADE"); err != nil {
 			t.Fatalf("truncate %s: %v", table, err)

@@ -9,6 +9,14 @@ API is `v1alpha1`.
 
 ## [Unreleased]
 
+### Read before upgrading
+
+- The last migration (SQLite 0042, PostgreSQL 0033) adds the indexes by which
+  the hourly retention pass finds the records it deletes. The controller
+  builds them before it starts serving, so the first start after the upgrade
+  takes longer on a large store. See
+  [Upgrading from v1.0.0-rc.2](docs/upgrade.md#upgrading-from-v100-rc2).
+
 ### Added
 
 - `spec.workflowStore.retention` in the KubeNeuron resource sets how long the

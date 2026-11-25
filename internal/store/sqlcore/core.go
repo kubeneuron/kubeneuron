@@ -64,10 +64,12 @@ type Core struct {
 	rebind     func(string) string
 	Checkpoint func(ctx context.Context, db *sql.DB) error
 	// SkipLocked is the dialect's row-locking clause appended to the
-	// event-outbox candidate select: " FOR UPDATE SKIP LOCKED" on PostgreSQL,
-	// empty on SQLite (whose single writer connection already serializes
-	// claimers). It lets concurrent outbox workers lock and claim distinct rows
-	// in parallel instead of all contending on the single oldest row. It is
+	// event-outbox candidate select and to the picks of a retention pass:
+	// " FOR UPDATE SKIP LOCKED" on PostgreSQL, empty on SQLite (whose single
+	// writer connection already serializes claimers). It lets concurrent
+	// outbox workers lock and claim distinct rows in parallel instead of all
+	// contending on the single oldest row, and a retention pass leave a row a
+	// writer holds for later instead of waiting for it. It is
 	// deliberately NOT used for the action queue, whose "at most one unexpired
 	// lease per node" invariant requires every claimer to converge on the same
 	// row rather than fan out to sibling actions of the same node.
@@ -81,6 +83,8 @@ type Core struct {
 	// claim) both saw no lease and both won. Serializing claims per node makes
 	// the second one see the first one's committed lease.
 	NodeLock string
+	// PruneBatches sizes the batches of a retention pass.
+	PruneBatches PruneBatches
 }
 
 // MaxActionAttempts caps how many leases one action may be issued before it is
@@ -244,177 +248,6 @@ func (c *Core) LoadSafetyState(ctx context.Context, kind string) ([]byte, error)
 		return nil, err
 	}
 	return []byte(payload), nil
-}
-
-type PruneStats struct {
-	Events                 int64
-	Outbox                 int64
-	Actions                int64
-	Incidents              int64
-	Audit                  int64
-	Approvals              int64
-	ImpactPreviews         int64
-	OperationalResources   int64
-	OperationalIdempotency int64
-	OperationalAudit       int64
-	OperationalAuditHeads  int64
-}
-
-func (c *Core) Prune(ctx context.Context, dataRetention, auditRetention time.Duration) (PruneStats, error) {
-	var stats PruneStats
-	now := time.Now()
-
-	if dataRetention > 0 {
-		cutoff := ts(now.Add(-dataRetention))
-		err := c.WithTx(ctx, func(tx store.Tx) error {
-			q := tx.(*Queries)
-			var err error
-			// Order respects the event_outbox -> events foreign key.
-			//
-			// BOTH terminal states, for the same reason the actions prune takes
-			// all three of its own — and this queue got the dead-letter
-			// mechanism in the same round as that one and not the prune.
-			//
-			// The cost here is worse than accumulation. The events delete below
-			// spares any row still referenced by the outbox, so every dead
-			// outbox row pins its raw event past the configured retention
-			// FOREVER: kernel fault text that was promised to age out does not.
-			if stats.Outbox, err = q.execCount(ctx,
-				`DELETE FROM event_outbox WHERE state IN `+terminalEventStates+` AND updated_at < ?`, cutoff); err != nil {
-				return err
-			}
-			if stats.Events, err = q.execCount(ctx,
-				`DELETE FROM events WHERE timestamp < ?
-				 AND id NOT IN (SELECT event_row_id FROM event_outbox)`, cutoff); err != nil {
-				return err
-			}
-			// Terminal actions are prunable: 'done' completed, 'dead' exhausted its
-			// attempt budget, 'cancelled' was tombstoned when its incident
-			// terminalized. Leaving 'dead'/'cancelled' rows unpruned let them
-			// accumulate forever.
-			if stats.Actions, err = q.execCount(ctx,
-				`DELETE FROM actions WHERE state IN `+terminalActionStates+` AND updated_at < ?`, cutoff); err != nil {
-				return err
-			}
-			// Idempotency keys are a retry boundary, not permanent user data.
-			// Once their explicit expiry passes they no longer protect a client
-			// retry, so retaining them would grow the write-key table forever.
-			if stats.OperationalIdempotency, err = q.execCount(ctx,
-				`DELETE FROM operational_idempotency WHERE expires_at < ?`, cutoff); err != nil {
-				return err
-			}
-			// Expired terminal summaries can be pruned without deleting their
-			// audit chain. Active plans/runs are deliberately excluded even if a
-			// buggy worker left an expiry in the past: reconcile must first make
-			// their terminal outcome visible to an operator. 'Invalidated' and
-			// 'Expired' are the terminal states of a runtime contract
-			// qualification; its 'Observing' and 'ReadyForApproval' rows stay
-			// until an Observe records their expiry.
-			if stats.OperationalResources, err = q.execCount(ctx, `
-					DELETE FROM operational_resources
-					WHERE expires_at IS NOT NULL AND expires_at < ?
-					  AND state IN ('captured','uploaded','revoked','complete','completed','blocked','cancelled','failed','timed_out','permitted','incident-created','accepted','simulation-only','RolledBack','Expired','Invalidated')`, cutoff); err != nil {
-				return err
-			}
-			return nil
-		})
-		if err != nil {
-			return stats, fmt.Errorf("prune operational data: %w", err)
-		}
-	}
-
-	if auditRetention > 0 {
-		cutoff := ts(now.Add(-auditRetention))
-		// A terminal incident whose replacement is still open is not history
-		// yet: the successor and remove-first sweeps find the operation only
-		// through this row, and without it a new instance or a pool size is
-		// left that nobody settles. Nor is the owner of a node repair that a
-		// follower still waits on: the follower checks the owner's outcome,
-		// and the delete would drop its link, so the follower would claim
-		// the node as its own repair. Either ages out once the record or the
-		// follower ends.
-		const terminalOldWhere = `state IN ('RESOLVED','EXPIRED','SUPERSEDED') AND updated_at < ?
-			AND successor_open=0 AND remove_first_open=0
-			AND NOT EXISTS (
-				SELECT 1 FROM node_remediation_followers AS follower
-				JOIN incidents AS waiting ON waiting.id=follower.incident_id
-				WHERE follower.owner_id=incidents.id
-				  AND waiting.state NOT IN ('RESOLVED','EXPIRED','SUPERSEDED'))`
-		const terminalOld = `SELECT id FROM incidents WHERE ` + terminalOldWhere
-		err := c.WithTx(ctx, func(tx store.Tx) error {
-			q := tx.(*Queries)
-			var err error
-			if stats.Approvals, err = q.execCount(ctx,
-				`DELETE FROM approvals WHERE incident_id IN (`+terminalOld+`)`, cutoff); err != nil {
-				return err
-			}
-			if stats.ImpactPreviews, err = q.execCount(ctx,
-				`DELETE FROM impact_previews WHERE incident_id IN (`+terminalOld+`)`, cutoff); err != nil {
-				return err
-			}
-			if stats.Audit, err = q.execCount(ctx,
-				`DELETE FROM audit_log WHERE incident_id IN (`+terminalOld+`)`, cutoff); err != nil {
-				return err
-			}
-			// Delete any actions still stamped with an incident being pruned, in
-			// the SAME transaction, BEFORE the incident row disappears. The
-			// terminal-incident claim guard in ClaimNextAction (NOT EXISTS ...
-			// incidents ... terminal) only keeps a spared expired-lease action out
-			// of the pool WHILE its incident row exists; once Prune removes the
-			// incident the join is vacuously satisfied and a stale gpu_reset/reboot
-			// becomes claimable again. Actions with no matching pruned incident
-			// (incident_id='' or a janitor stamp) are not in the terminalOld set and
-			// stay untouched.
-			var prunedActions int64
-			if prunedActions, err = q.execCount(ctx,
-				`DELETE FROM actions WHERE incident_id IN (`+terminalOld+`)`, cutoff); err != nil {
-				return err
-			}
-			stats.Actions += prunedActions
-			if stats.Incidents, err = q.execCount(ctx,
-				`DELETE FROM incidents WHERE `+terminalOldWhere, cutoff); err != nil {
-				return err
-			}
-			// Never cut the middle out of a hash chain. A whole operational
-			// chain becomes eligible only after its resource summary was pruned
-			// and its newest event predates the audit-retention boundary. That
-			// leaves every retained chain independently verifiable.
-			//
-			// A recovery policy's chain is kept whatever its age. It records
-			// circuit-breaker trips, and a trip holds the policy out of
-			// automatic until a person changes the policy; nothing is appended
-			// meanwhile, so an age rule would return the policy to automatic
-			// by itself.
-			if stats.OperationalAudit, err = q.execCount(ctx, `
-				DELETE FROM operational_audit AS event
-				WHERE event.kind <> ? AND NOT EXISTS (
-					SELECT 1 FROM operational_resources AS resource
-					WHERE resource.kind=event.kind AND resource.id=event.resource_id
-				) AND NOT EXISTS (
-					SELECT 1 FROM operational_audit AS newer
-					WHERE newer.kind=event.kind AND newer.resource_id=event.resource_id AND newer.time >= ?
-				)`, string(types.ResourceRecoveryPolicy), now.Add(-auditRetention).UTC().Format(time.RFC3339Nano)); err != nil {
-				return err
-			}
-			if stats.OperationalAuditHeads, err = q.execCount(ctx, `
-				DELETE FROM operational_audit_heads AS head
-				WHERE NOT EXISTS (
-					SELECT 1 FROM operational_audit AS event
-					WHERE event.kind=head.kind AND event.resource_id=head.resource_id
-				)`); err != nil {
-				return err
-			}
-			return nil
-		})
-		if err != nil {
-			return stats, fmt.Errorf("prune audit history: %w", err)
-		}
-	}
-
-	if err := c.Checkpoint(ctx, c.SQL); err != nil {
-		return stats, err
-	}
-	return stats, nil
 }
 
 func (q *Queries) execCount(ctx context.Context, query string, args ...any) (int64, error) {

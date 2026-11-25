@@ -65,6 +65,18 @@ restart, and agents keep reporting. Once the images are updated, both
 controller Pods become Ready and the API answers again. A SQLite installation
 is not affected.
 
+The last migration (SQLite 0042, PostgreSQL 0033) adds the indexes by which
+the hourly retention pass finds the records it deletes. The controller builds
+them before it starts serving, so the first start after the upgrade takes
+longer on a large store. Until the build finishes the controller Pod is not
+Ready: the controller Service has no endpoint and requests through it are
+refused, and a request sent to the Pod itself is answered with 503
+"store migration in progress". The Pod is not restarted, however long the
+build takes. If you start the controller yourself, point its readiness probe
+at `/readyz` and its liveness probe at `/healthz`: `/healthz` answers while the
+store is migrated, so the build is not interrupted, and `/readyz` answers only
+when the controller serves.
+
 `spec.workflowStore.retention` needs this release's KubeNeuron CRD, which step 1
 of the [upgrade order](#upgrade-order) applies. Helm does not update CRDs that
 are already installed: with Helm, apply the chart's `crds/` directory with
