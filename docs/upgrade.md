@@ -72,6 +72,17 @@ are already installed: with Helm, apply the chart's `crds/` directory with
 without an error, the controller keeps its default retention, and the
 `StoreRetention` condition shows both periods as not set.
 
+The controller now opens the SQLite store at exactly the path given in `-db`.
+Before, a path that contains `?`, `#` or a percent sequence such as `%41` was
+read as a URI, and the store file was created under a different name: the path
+cut at the `?` or `#`, or with the sequence decoded. This affects only a
+controller that you start yourself with such a path; an installation through
+the operator always uses `/var/lib/kube-neuron/kubeneuron.db`. If you run one,
+stop the controller and rename the existing store file to the path given in
+`-db`, together with its `-wal`, `-shm` and `-journal` files if they exist,
+before you start this version. Otherwise the controller starts with a new,
+empty store, and the earlier file stays under its old name.
+
 To return to rc.2, stop writes and restore the pre-upgrade store backup before
 starting the rc.2 controller. It refuses databases with a newer schema.
 Restoring the backup also discards workflow changes made after the backup.

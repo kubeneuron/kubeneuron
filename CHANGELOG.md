@@ -42,6 +42,8 @@ API is `v1alpha1`.
 
 - With a PostgreSQL store, draining the node of the leading controller Pod now completes: the Pod is evicted and the standby takes over. Before, the drain waited. With a SQLite store it still waits, as documented.
 
+- The controller now opens the SQLite store at exactly the path given in `-db`. Before, a path that contains `?`, `#` or a percent sequence such as `%41` was read as a URI, and the store file was created under a different name: the path cut at the `?` or `#`, or with the sequence decoded. This affects only a controller that you start yourself with such a path; an installation through the operator always uses `/var/lib/kube-neuron/kubeneuron.db`. If you run one, stop the controller and rename the existing store file to the path given in `-db`, together with its `-wal`, `-shm` and `-journal` files if they exist, before you start this version. Otherwise the controller starts with a new, empty store, and the earlier file stays under its old name.
+
 ### Fixed
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.
