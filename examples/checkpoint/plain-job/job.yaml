@@ -52,7 +52,7 @@ spec:
             defaultMode: 0555
       containers:
         - name: trainer
-          image: busybox:1.37
+          image: busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
           command: ["/bin/sh", "/scripts/trainer.sh"]
           env:
             - name: CKPT_DIR
@@ -65,7 +65,7 @@ spec:
           resources:
             requests: { cpu: 50m, memory: 32Mi }
         - name: checkpoint-sidecar
-          image: busybox:1.37
+          image: busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
           command: ["/bin/sh", "/scripts/sidecar.sh"]
           env:
             - name: ANNOTATIONS

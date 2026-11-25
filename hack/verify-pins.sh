@@ -9,7 +9,9 @@
 # Checked: .github/workflows/*, build/Dockerfile, hack/*.sh. Images this
 # repository builds or releases itself (kubeneuron-*, ghcr.io/kubeneuron/*,
 # local fixtures) and shell variables are not external inputs and are not
-# checked. Update procedure: docs/release-checklist.md, "Pinned inputs".
+# checked. BusyBox is checked wherever the tree names it, the manifests,
+# examples and docs a user applies included. Update procedure:
+# docs/release-checklist.md, "Pinned inputs".
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -35,8 +37,25 @@ done < <(grep -nE "(image:[[:space:]]*|--image[= ]|^FROM[[:space:]]+(--platform=
 	grep -vE "${ref}@sha256:[0-9a-f]{64}" |
 	grep -vE '(kubeneuron-[a-z]+|ghcr\.io/kubeneuron/|dcgm-fixture|kindest/node:[^@]*\$)' || true)
 
+# BusyBox: only the Docker Hub official image, by version tag and digest,
+# never a mirror, a tag alone or no tag at all. What a user applies names one
+# image, so an update cannot miss a copy.
+busybox_refs() {
+	git grep -nIoE '[A-Za-z0-9._/-]*busybox[:@][A-Za-z0-9._:@-]+' -- "$@" ':!hack/verify-pins.sh' || true
+}
+while IFS= read -r hit; do
+	bad "BusyBox not as the official image by tag and digest (busybox:<version>@sha256:<digest>): $hit"
+done < <(busybox_refs . | grep -vE ':(docker\.io/library/)?busybox:[0-9][A-Za-z0-9._-]*@sha256:[0-9a-f]{64}$' || true)
+while IFS= read -r hit; do
+	bad "BusyBox without a tag and digest (busybox:<version>@sha256:<digest>): $hit"
+done < <(git grep -nIE "(image:[[:space:]]*[\"']?|\"image\":[[:space:]]*\"|--image[= ]|^FROM[[:space:]]+|docker (run|pull) (--rm )?)[A-Za-z0-9._/-]*busybox([[:space:]\"']|\$)" -- . ':!hack/verify-pins.sh' || true)
+shipped=$(busybox_refs README.md config configs deploy docs examples | sed 's/^[^:]*:[0-9]*://' | sort -u)
+if (($(grep -c . <<<"$shipped" || true) > 1)); then
+	bad "the manifests, examples and docs name more than one BusyBox image: $(tr '\n' ' ' <<<"$shipped")"
+fi
+
 if ((fail)); then
 	echo "verify-pins: FAILED" >&2
 	exit 1
 fi
-echo "verify-pins: OK (actions pinned by commit SHA, images by digest)"
+echo "verify-pins: OK (actions pinned by commit SHA, images and BusyBox by digest)"

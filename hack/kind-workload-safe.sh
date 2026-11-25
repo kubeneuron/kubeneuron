@@ -380,7 +380,7 @@ names = {c["name"]: c for c in tpl["spec"]["containers"]}
 assert set(names) == {"trainer", "checkpoint-sidecar"}, sorted(names)
 assert {m["name"] for m in names["checkpoint-sidecar"]["volumeMounts"]} >= {"podinfo", "ckpt", "scripts"}
 for c in names.values():
-    assert c["image"] == "busybox:1.37", c["image"]
+    assert c["image"] == "busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec", c["image"]
 if kueue:
     assert job["metadata"]["labels"]["kueue.x-k8s.io/queue-name"] == "team-a"
     assert job["spec"]["suspend"] is True, "Kueue admits a suspended Job"

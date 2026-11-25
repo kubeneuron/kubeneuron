@@ -140,7 +140,10 @@ Every external build and test input is immutable: GitHub Actions by full commit
 SHA (the version in a trailing comment), container images by multi-arch
 digest (`name:tag@sha256:...`). `make lint` and CI run `hack/verify-pins.sh`,
 which fails on an unpinned `uses:` or an image tag without a digest in
-`.github/workflows/`, `build/Dockerfile` and `hack/*.sh`.
+`.github/workflows/`, `build/Dockerfile` and `hack/*.sh`. It checks BusyBox
+in every tracked file: only the Docker Hub image, as
+`busybox:<version>@sha256:<digest>`, and one such image in what a user applies
+(`README.md`, `config/`, `configs/`, `deploy/`, `docs/`, `examples/`).
 
 To update a pin:
 
@@ -150,6 +153,10 @@ To update a pin:
   the version comment together.
 - Image: `docker buildx imagetools inspect NAME:TAG` and copy the index
   `Digest:`; keep the tag in front of the digest so the version stays readable.
+- BusyBox: change every copy in `deploy/`, `docs/` and `examples/`, and the
+  example check in `hack/kind-workload-safe.sh`, in one commit
+  (`git grep -n 'busybox[:@]'`), to an index that lists `linux/amd64` and
+  `linux/arm64`.
 - Distroless base image: after changing its digest, run
   `python3 -I hack/base-image-packages.py` and commit
   `build/licenses/base-image-packages.txt` (the packages, licences and Debian
