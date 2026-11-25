@@ -164,6 +164,11 @@ type Server struct {
 	backupStore       BackupStore
 	backupDir         string
 	backupTaken       func(context.Context)
+	// backupStop ends a backup in progress; backupSlot admits one at a time.
+	backupStop context.Context
+	backupSlot chan struct{}
+	// backupIdle is how long one chunk of a download may take to send.
+	backupIdle time.Duration
 	// leaderCheck is installed by the controller when leader election is on.
 	// It protects direct Pod access and port-forwarding from creating a
 	// second writer on a standby.
@@ -183,10 +188,33 @@ type BackupStore interface {
 
 // SetBackupStore enables GET /api/v1/backup: a consistent workflow-store
 // snapshot streamed to authenticated operators. dir must be writable and on
-// a volume with room for one extra copy of the database.
-func (s *Server) SetBackupStore(store BackupStore, dir string) {
+// a volume with room for one extra copy of the database. A backup in
+// progress ends when stop does: the controller is stopping or lost its
+// leadership. WaitBackup lets it remove its temporary copy.
+func (s *Server) SetBackupStore(stop context.Context, store BackupStore, dir string) {
 	s.backupStore = store
 	s.backupDir = dir
+	s.backupStop = stop
+	s.backupSlot = make(chan struct{}, 1)
+	s.backupIdle = backupWriteIdle
+}
+
+// WaitBackup waits up to timeout for a backup in progress to end and keeps
+// any other from starting. Call it after the context given to SetBackupStore
+// has ended, before the process exits, so an interrupted snapshot removes
+// its temporary copy. It reports whether no backup was left running.
+func (s *Server) WaitBackup(timeout time.Duration) bool {
+	if s.backupSlot == nil {
+		return true
+	}
+	wait := time.NewTimer(timeout)
+	defer wait.Stop()
+	select {
+	case s.backupSlot <- struct{}{}:
+		return true
+	case <-wait.C:
+		return false
+	}
 }
 
 // SetBackupTaken registers a call made after each snapshot is written.

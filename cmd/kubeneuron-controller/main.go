@@ -79,6 +79,10 @@ const (
 	serverWriteTimeout = 30 * time.Second
 	serverIdleTimeout  = 60 * time.Second
 	serverMaxHeaders   = 1 << 20
+	// backupStopTimeout is how long the controller waits at exit for a
+	// backup to end. An interrupted snapshot ends at once; a download stuck
+	// on its client leaves nothing behind.
+	backupStopTimeout = 5 * time.Second
 )
 
 func main() {
@@ -455,8 +459,15 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 	api.TrustProxyHeaders(publicTLSCert == "")
 	if sqliteBackup != nil && dbPath != ":memory:" {
 		// The snapshot endpoint is SQLite-only; PostgreSQL backups use
-		// pg_dump/PITR (see operations).
-		api.SetBackupStore(sqliteBackup, filepath.Dir(dbPath))
+		// pg_dump/PITR (see operations). A backup in progress ends with ctx,
+		// and the store stays open until it has removed its temporary copy.
+		api.SetBackupStore(ctx, sqliteBackup, filepath.Dir(dbPath))
+		defer func() {
+			stop()
+			if !api.WaitBackup(backupStopTimeout) {
+				log.Warn("a backup download was still in progress at exit")
+			}
+		}()
 	}
 	// The store generation and its copy on the controller's Lease tell a
 	// store older than the one this controller last used.

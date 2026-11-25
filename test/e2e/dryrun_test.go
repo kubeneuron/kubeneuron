@@ -109,7 +109,7 @@ func newHarness(t *testing.T) *harness {
 	// The dry-run harness posts to the webhook without a token; the webhook now
 	// fails closed by default, so opt into the development-only insecure mode.
 	api.AllowInsecureWebhook()
-	api.SetBackupStore(st, t.TempDir())
+	api.SetBackupStore(t.Context(), st, t.TempDir())
 	metricsStore.Store(st)
 	metricsOnce.Do(func() {
 		metrics.RegisterIncidentStates(func() map[types.IncidentState]int {

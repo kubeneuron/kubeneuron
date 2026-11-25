@@ -692,7 +692,7 @@ func TestBackupRaisesTheGenerationAfterTheSnapshot(t *testing.T) {
 		if fail {
 			store = nopBackupStore{}
 		}
-		s.SetBackupStore(store, t.TempDir())
+		s.SetBackupStore(t.Context(), store, t.TempDir())
 		s.SetBackupTaken(func(context.Context) { calls = append(calls, "advance") })
 		rec := httptest.NewRecorder()
 		s.Routes().ServeHTTP(rec, operatorRequest("GET", "/api/v1/backup", "secret", ""))

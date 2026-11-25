@@ -260,7 +260,9 @@ func TestStoreGenerationPostgres(t *testing.T) {
 }
 
 // A snapshot from the backup endpoint, restored as the database file, is
-// recognised: the endpoint raises the generation after writing it.
+// recognised: the endpoint raises the generation after writing it. The
+// snapshot holds the store as it was when it began, so a write in progress
+// meanwhile is not in it and leaves the generation it carries as it was.
 func TestStoreGenerationSQLiteSnapshot(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -272,8 +274,26 @@ func TestStoreGenerationSQLiteSnapshot(t *testing.T) {
 	client, notifier := fake.NewClientset(), &countingNotifier{}
 	start(t, st, client, notifier)
 	snapshot := filepath.Join(dir, "snapshot.db")
-	if err := st.BackupTo(ctx, snapshot); err != nil {
-		t.Fatal(err)
+	now := time.Now()
+	during := &types.Incident{
+		ID:             "inc-during-snapshot",
+		Target:         types.Target{Node: "node-a", GPUIndex: -1, PCIAddr: "0000:3b:00"},
+		Class:          types.ClassFellOffBus,
+		State:          types.StateOpen,
+		SignalSeen:     1,
+		OpenedAt:       now,
+		UpdatedAt:      now,
+		StateChangedAt: now,
+	}
+	if err := st.WithTx(ctx, func(tx store.Tx) error {
+		if err := tx.CreateIncident(ctx, during); err != nil {
+			return err
+		}
+		snapshotCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return st.BackupTo(snapshotCtx, snapshot)
+	}); err != nil {
+		t.Fatalf("a snapshot during a write: %v", err)
 	}
 	if err := storegen.New(st, client.CoordinationV1().Leases(testLeaseNamespace), testLease, nil).Advance(ctx); err != nil {
 		t.Fatal(err)
@@ -287,5 +307,14 @@ func TestStoreGenerationSQLiteSnapshot(t *testing.T) {
 	t.Cleanup(func() { _ = restored.Close() })
 	if gate := start(t, restored, client, notifier); !gate.PausedForOlderStore() || notifier.storeOlder() != 1 {
 		t.Fatalf("restored snapshot: older=%v notices=%d", gate.PausedForOlderStore(), notifier.storeOlder())
+	}
+	incidents, err := restored.ListIncidents(ctx, store.IncidentFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, inc := range incidents {
+		if inc.ID == during.ID {
+			t.Fatal("the snapshot holds a write committed after it began")
+		}
 	}
 }

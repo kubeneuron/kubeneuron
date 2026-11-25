@@ -476,26 +476,65 @@ func (s *Server) registerOperatorRoutes(mux routeMux) {
 	}
 }
 
+// backupWriteIdle bounds a backup download by its progress instead of its
+// length: each chunk of backupChunk bytes must be sent within it. The public
+// server's write timeout counts from the request, so it also counted the
+// snapshot and cut off any store too large to snapshot and send within it.
+const (
+	backupWriteIdle = 30 * time.Second
+	backupChunk     = 256 << 10
+)
+
 // handleBackup streams a transactionally consistent snapshot of the workflow
 // store. The snapshot is produced with VACUUM INTO next to the live database
 // (same volume, so no cross-device copies) and removed after streaming; the
-// distroless controller image needs no sqlite3 binary for this.
+// distroless controller image needs no sqlite3 binary for this. One backup
+// runs at a time, so the volume holds at most one extra copy.
 func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
-	stamp := time.Now().UTC().Format("20060102T150405Z")
+	select {
+	case s.backupSlot <- struct{}{}:
+		defer func() { <-s.backupSlot }()
+	default:
+		w.Header().Set("Retry-After", "30")
+		http.Error(w, "another backup is in progress; retry later", http.StatusServiceUnavailable)
+		return
+	}
+	// The snapshot sends nothing, so it has no write deadline: it ends when
+	// it is done, when the client goes away, or when the controller stops.
+	deadline := &backupDeadline{rc: http.NewResponseController(w), served: r.Context().Value(http.ServerContextKey) != nil}
+	deadline.set(time.Time{})
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	if s.backupStop != nil {
+		defer context.AfterFunc(s.backupStop, cancel)()
+	}
+
+	// A copy left by a controller that was killed during a snapshot, with the
+	// rollback journal SQLite keeps beside the copy while it writes it: none
+	// is in progress, this request holds the slot.
+	for _, pattern := range []string{".backup-*.db", ".backup-*.db-journal"} {
+		stale, _ := filepath.Glob(filepath.Join(s.backupDir, pattern))
+		for _, path := range stale {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				slog.Warn("removing a stale backup temp file failed", "path", path, "err", err)
+			}
+		}
+	}
+	started := time.Now()
+	stamp := started.UTC().Format("20060102T150405Z")
 	tmpPath := filepath.Join(s.backupDir, fmt.Sprintf(".backup-%s-%d.db", stamp, os.Getpid()))
 	defer func() {
 		if err := os.Remove(tmpPath); err != nil && !os.IsNotExist(err) {
-			// The next backup uses a fresh name; a leftover file only costs
-			// space, so log-and-continue is deliberate.
+			// The next backup removes it; until then it only costs space.
 			slog.Warn("removing backup temp file failed", "path", tmpPath, "err", err)
 		}
 	}()
-	if err := s.backupStore.BackupTo(r.Context(), tmpPath); err != nil {
+	if err := s.backupStore.BackupTo(ctx, tmpPath); err != nil {
 		http.Error(w, "backup failed: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	if s.backupTaken != nil {
-		s.backupTaken(r.Context())
+		s.backupTaken(ctx)
 	}
 	f, err := os.Open(tmpPath)
 	if err != nil {
@@ -508,11 +547,65 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "backup failed: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// The open file stays readable without its name, and nothing is left
+	// behind should the controller stop during the download.
+	_ = os.Remove(tmpPath)
+	snapshot := time.Since(started)
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", "kubeneuron-"+stamp+".db"))
-	if _, err := io.Copy(w, f); err != nil {
-		slog.Warn("streaming backup interrupted", "err", err)
+	sent, err := s.sendBackup(ctx, deadline, w, f)
+	if err != nil {
+		slog.Warn("streaming backup interrupted", "err", err, "sent_bytes", sent, "size_bytes", info.Size())
+		return
+	}
+	slog.Info("backup sent", "size_bytes", info.Size(),
+		"snapshot", snapshot.Round(time.Millisecond).String(),
+		"download", (time.Since(started) - snapshot).Round(time.Millisecond).String())
+}
+
+// backupDeadline sets the write deadlines of one backup. A writer that hides
+// them, as a middleware's wrapper without Unwrap does, leaves the server's
+// write timeout on the whole backup, so a large store's backup is cut off
+// again; the first failure in a request is logged. A writer outside a
+// server, as in tests, has no deadlines to set.
+type backupDeadline struct {
+	rc     *http.ResponseController
+	served bool
+	warned bool
+}
+
+func (d *backupDeadline) set(deadline time.Time) {
+	if err := d.rc.SetWriteDeadline(deadline); err != nil && d.served && !d.warned {
+		d.warned = true
+		slog.Warn("setting the backup write deadline failed", "err", err)
+	}
+}
+
+// sendBackup copies the snapshot to the client a chunk at a time, each
+// under a deadline of its own, and stops when ctx ends.
+func (s *Server) sendBackup(ctx context.Context, deadline *backupDeadline, w io.Writer, snapshot io.Reader) (int64, error) {
+	buf := make([]byte, backupChunk)
+	var sent int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return sent, err
+		}
+		n, readErr := snapshot.Read(buf)
+		if n > 0 {
+			deadline.set(time.Now().Add(s.backupIdle))
+			written, err := w.Write(buf[:n])
+			sent += int64(written)
+			if err != nil {
+				return sent, err
+			}
+		}
+		if readErr == io.EOF {
+			return sent, nil
+		}
+		if readErr != nil {
+			return sent, readErr
+		}
 	}
 }
 

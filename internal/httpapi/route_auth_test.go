@@ -43,7 +43,7 @@ func publicRoutes(t *testing.T) []recordedRoute {
 	s, _, _ := basicAuthServer(t)
 	s.SetMetricsHandler(http.NotFoundHandler())
 	s.ui = http.NotFoundHandler()
-	s.SetBackupStore(nopBackupStore{}, t.TempDir())
+	s.SetBackupStore(t.Context(), nopBackupStore{}, t.TempDir())
 	rec := &routeRecorder{}
 	s.registerPublicRoutes(rec)
 	if len(rec.routes) < 60 {
