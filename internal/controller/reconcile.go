@@ -460,6 +460,8 @@ func ownerFoundInstance(owner *types.Incident, trail []*types.AuditEntry, provid
 
 // verifyAfterOwnersReplacement lets the follower begin its own quiet window
 // only after the pinned owner's live replacement passed inventory verification.
+// A follower whose machine that replacement removed is superseded instead:
+// nothing it opened on is left to verify.
 func (c *Controller) verifyAfterOwnersReplacement(ctx context.Context, inc *types.Incident, ownerID string) error {
 	owner, err := c.store.GetIncident(ctx, ownerID)
 	if err != nil {
@@ -468,6 +470,14 @@ func (c *Controller) verifyAfterOwnersReplacement(ctx context.Context, inc *type
 	if owner.State != types.StateResolved || owner.DryRun || cloudOperationUnsettled(owner) {
 		return nil
 	}
+	entries, err := c.store.AuditTrail(ctx, ownerID)
+	if err != nil {
+		return err
+	}
+	entry := verifiedResolution(entries)
+	if entry != nil && removedThisMachine(inc, replacedMachine(owner, entries)) {
+		return c.supersedeByOwner(ctx, inc, ownerID, entry.Params["replacement_node"])
+	}
 	if !sameRepairNode(inc, owner) {
 		return c.quarantine(ctx, inc, handover{
 			What:    fmt.Sprintf("Incident %s finished its repair of node %s, but KubeNeuron cannot confirm that both incidents concern the same machine.", ownerID, owner.Target.Node),
@@ -475,60 +485,44 @@ func (c *Controller) verifyAfterOwnersReplacement(ctx context.Context, inc *type
 			Command: "kubeneuronctl resolve " + inc.ID,
 		})
 	}
-	entries, err := c.store.AuditTrail(ctx, ownerID)
-	if err != nil {
-		return err
+	if entry == nil {
+		return nil
 	}
-	replaced := false
-	for _, entry := range entries {
-		if entry.DryRun {
-			continue
-		}
-		if entry.Result == auditStepOutcomeResult("platform.replace_node", false, true) {
-			replaced = true
-		}
-		if replaced && entry.FromState == types.StateVerifying && entry.ToState == types.StateResolved &&
-			entry.Action == "resolve" {
-			proof := map[string]string{"owner_id": ownerID}
-			switch entry.Params["infrastructure_evidence"] {
-			case "verified_replacement_node":
-				if entry.Params["replacement_correlation"] == replacementByResizeDiff {
-					id := entry.Params["replacement_provider_id"]
-					if id == "" || entry.Params["replacement_node"] == "" || entry.Params["replacement_node_uid"] == "" || !ownerFoundInstance(owner, entries, id) {
-						return c.quarantine(ctx, inc, handover{
-							What:    fmt.Sprintf("Incident %s replaced the node and verified the replacement, but KubeNeuron cannot confirm which machine the pool's resize added.", ownerID),
-							Check:   "Check that the pool has its planned number of nodes and that the new node is healthy. Then run",
-							Command: "kubeneuronctl resolve " + inc.ID,
-						})
-					}
-					proof["replacement_node"] = entry.Params["replacement_node"]
-					proof["replacement_node_uid"] = entry.Params["replacement_node_uid"]
-					proof["replacement_provider_id"] = id
-					proof["replacement_correlation"] = replacementByResizeDiff
-					break
-				}
-				s := owner.Successor
-				if entry.Params["replacement_correlation"] != "successor" || s == nil || s.Outcome != types.SuccessorReplaced ||
-					s.ReadyAt == nil || s.Node == "" || s.NodeUID == "" || s.Node != entry.Params["replacement_node"] || s.NodeUID != entry.Params["replacement_node_uid"] {
-					return c.quarantine(ctx, inc, handover{
-						What:    fmt.Sprintf("Incident %s replaced a node and verified the replacement, but KubeNeuron cannot confirm that the replacement is the successor of the node in this incident.", ownerID),
-						Check:   fmt.Sprintf("Check that node %s was replaced and that the new node is healthy. Then run", inc.Target.Node),
-						Command: "kubeneuronctl resolve " + inc.ID,
-					})
-				}
-				proof["replacement_node"] = s.Node
-				proof["replacement_node_uid"] = s.NodeUID
-				proof["replacement_correlation"] = "successor"
-			case "verified_recycle_inventory":
-				// Older resolutions record the inventory evidence without successor fields.
-			default:
-				continue
+	proof := map[string]string{"owner_id": ownerID}
+	switch entry.Params["infrastructure_evidence"] {
+	case "verified_replacement_node":
+		if entry.Params["replacement_correlation"] == replacementByResizeDiff {
+			id := entry.Params["replacement_provider_id"]
+			if id == "" || entry.Params["replacement_node"] == "" || entry.Params["replacement_node_uid"] == "" || !ownerFoundInstance(owner, entries, id) {
+				return c.quarantine(ctx, inc, handover{
+					What:    fmt.Sprintf("Incident %s replaced the node and verified the replacement, but KubeNeuron cannot confirm which machine the pool's resize added.", ownerID),
+					Check:   "Check that the pool has its planned number of nodes and that the new node is healthy. Then run",
+					Command: "kubeneuronctl resolve " + inc.ID,
+				})
 			}
-			return c.transition(ctx, inc, types.StateVerifying, "system", "verify-owner-replacement",
-				"checking this incident after the owning incident verified replacement", proof)
+			proof["replacement_node"] = entry.Params["replacement_node"]
+			proof["replacement_node_uid"] = entry.Params["replacement_node_uid"]
+			proof["replacement_provider_id"] = id
+			proof["replacement_correlation"] = replacementByResizeDiff
+			break
 		}
+		s := owner.Successor
+		if entry.Params["replacement_correlation"] != "successor" || s == nil || s.Outcome != types.SuccessorReplaced ||
+			s.ReadyAt == nil || s.Node == "" || s.NodeUID == "" || s.Node != entry.Params["replacement_node"] || s.NodeUID != entry.Params["replacement_node_uid"] {
+			return c.quarantine(ctx, inc, handover{
+				What:    fmt.Sprintf("Incident %s replaced a node and verified the replacement, but KubeNeuron cannot confirm that the replacement is the successor of the node in this incident.", ownerID),
+				Check:   fmt.Sprintf("Check that node %s was replaced and that the new node is healthy. Then run", inc.Target.Node),
+				Command: "kubeneuronctl resolve " + inc.ID,
+			})
+		}
+		proof["replacement_node"] = s.Node
+		proof["replacement_node_uid"] = s.NodeUID
+		proof["replacement_correlation"] = "successor"
+	case "verified_recycle_inventory":
+		// Older resolutions record the inventory evidence without successor fields.
 	}
-	return nil
+	return c.transition(ctx, inc, types.StateVerifying, "system", "verify-owner-replacement",
+		"checking this incident after the owning incident verified replacement", proof)
 }
 
 // parkForApproval parks (or re-parks) the incident for a human decision as

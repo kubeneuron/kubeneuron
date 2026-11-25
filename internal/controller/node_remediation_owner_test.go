@@ -4,6 +4,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -85,14 +86,10 @@ func TestRepairFollowerDoesNotCordonOrRequestApproval(t *testing.T) {
 		map[string]string{"infrastructure_evidence": "verified_recycle_inventory"}); err != nil {
 		t.Fatal(err)
 	}
-	waitSettled(t, c, st, follower.ID, func(i *types.Incident) bool { return i.State == types.StateVerifying })
-	checkCalls()
-	if err := c.IngestSignal(ctx, followerSignal); err != nil {
-		t.Fatal(err)
-	}
-	got := step(t, c, st, follower.ID, 20)
-	if got.State != types.StateNeedsHuman || !auditHas(trail(t, st, follower.ID), "quarantine", first.ID) {
-		t.Fatalf("recurring follower signal: state=%s audit=%s", got.State, dump(trail(t, st, follower.ID)))
+	// The owner's replacement removed the machine the follower opened on.
+	got := waitSettled(t, c, st, follower.ID, func(i *types.Incident) bool { return i.State.Halted() })
+	if got.State != types.StateSuperseded || !auditHas(trail(t, st, follower.ID), machineReplacedAction, first.ID) {
+		t.Fatalf("follower after the owner's replacement: state=%s audit=%s", got.State, dump(trail(t, st, follower.ID)))
 	}
 	checkCalls()
 }
@@ -165,20 +162,28 @@ func TestAutomaticRepairFollowerDoesNotRepeatReplacement(t *testing.T) {
 		t.Fatalf("cordon owners=%v drains=%v replacements=%v approvals=%d", owners, p.drained, p.plain, len(notifier.approvals))
 	}
 	p.mu.Unlock()
-	// An operator closing the owner does not verify replacement for the follower.
+	// An operator closing the owner does not verify replacement for the
+	// follower: the machine is gone, so the follower goes to a person.
 	if err := c.ResolveIncident(ctx, owner, "alice", "closed manually"); err != nil {
 		t.Fatal(err)
 	}
-	waitSettled(t, c, st, follower.ID, func(i *types.Incident) bool { return i.StepIndex > 0 })
-	if !auditHas(trail(t, st, follower.ID), "node-repair-released", "closed manually") {
-		t.Fatal("follower advanced without an audited release")
+	askProviderAgain(c, follower.ID)
+	got := waitSettled(t, c, st, follower.ID, func(i *types.Incident) bool { return i.State.Halted() })
+	entries := trail(t, st, follower.ID)
+	if got.State != types.StateNeedsHuman || got.StepIndex != 0 || !auditHas(entries, "node-repair-released", "closed manually") ||
+		!auditHas(entries, "quarantine", "Incident "+owner+" was replacing this node and ended as RESOLVED without a verified replacement") {
+		t.Fatalf("follower reached %s step %d%s", got.State, got.StepIndex, dump(entries))
 	}
-	for _, entry := range trail(t, st, follower.ID) {
+	for _, entry := range entries {
 		if entry.Action == "verify-owner-replacement" {
 			t.Fatal("manual closure used as verified replacement evidence")
 		}
 	}
-
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.plain) != 1 || len(p.drained) != 1 {
+		t.Fatalf("replacements=%v drains=%v, want one of each", p.plain, p.drained)
+	}
 }
 
 func TestInventoryNodeUIDSharesRepairApprovalWithoutCloudIdentity(t *testing.T) {
@@ -312,45 +317,77 @@ func (s missingRepairInventory) GetNode(ctx context.Context, node string) (*type
 	return s.Store.GetNode(ctx, node)
 }
 
-func TestInventoryFollowerVerifiesAfterOriginalNodeDisappears(t *testing.T) {
-	c, st, _ := walkFixture(t, false)
-	ctx := t.Context()
-	target := types.Target{Node: "n1"}
-	if err := st.WithTx(ctx, func(tx store.Tx) error {
-		for _, id := range []string{"owner", "follower"} {
-			inc := &types.Incident{ID: id, Target: target, RepairNodeUID: "original", Class: types.ClassFellOffBus, State: types.StateEvaluating, Playbook: "fell-off-bus"}
-			if id == "owner" {
-				inc.CloudIdentity = &cloud.NodeIdentity{NodeUID: "original"}
-				inc.Class = types.ClassAcceleratorFault
-				now := time.Now()
-				inc.Successor = &types.SuccessorRecord{Node: "new-worker", NodeUID: "new-uid", ReadyAt: &now, Outcome: types.SuccessorReplaced}
-				inc.State = types.StateResolved
+// A follower without a pinned instance still ends with its original owner
+// after the node is gone from the inventory: by the Node UID both recorded,
+// the owner's replacement removed the machine it opened on. An owner pin that
+// does not name the node proves nothing about that machine, and the follower
+// verifies on its own as before: a signal that comes back goes to a person.
+func TestInventoryFollowerEndsWithItsOwnerAfterOriginalNodeDisappears(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pin  cloud.NodeIdentity
+	}{
+		{"removed machine", cloud.NodeIdentity{Node: "n1", NodeUID: "original", ProviderID: "aws:///zone/i-original", InstanceID: "i-original", BootID: "boot"}},
+		{"unnamed machine", cloud.NodeIdentity{NodeUID: "original"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, st, _ := walkFixture(t, false)
+			ctx := t.Context()
+			target := types.Target{Node: "n1"}
+			if err := st.WithTx(ctx, func(tx store.Tx) error {
+				for _, id := range []string{"owner", "follower"} {
+					inc := &types.Incident{ID: id, Target: target, RepairNodeUID: "original", Class: types.ClassFellOffBus, State: types.StateEvaluating, Playbook: "fell-off-bus"}
+					if id == "owner" {
+						pin := tc.pin
+						inc.CloudIdentity = &pin
+						inc.Class = types.ClassAcceleratorFault
+						now := time.Now()
+						inc.Successor = &types.SuccessorRecord{Node: "new-worker", NodeUID: "new-uid", ReadyAt: &now, Outcome: types.SuccessorReplaced}
+						inc.State = types.StateResolved
+					}
+					if err := tx.CreateIncident(ctx, inc); err != nil {
+						return err
+					}
+					if _, err := tx.ClaimNodeRemediation(ctx, target.Node, inc.RepairNodeUID, id, time.Now()); err != nil {
+						return err
+					}
+				}
+				if err := tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: "owner", Result: auditStepOutcomeResult("platform.replace_node", false, true)}); err != nil {
+					return err
+				}
+				if err := tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: "owner", Action: "resolve", FromState: types.StateVerifying, ToState: types.StateResolved, Params: map[string]string{"infrastructure_evidence": "verified_replacement_node", "replacement_correlation": "successor", "replacement_node": "new-worker", "replacement_node_uid": "new-uid"}}); err != nil {
+					return err
+				}
+				return tx.ReleaseNodeRemediation(ctx, "owner")
+			}); err != nil {
+				t.Fatal(err)
 			}
-			if err := tx.CreateIncident(ctx, inc); err != nil {
-				return err
+			c.store = missingRepairInventory{st, "n1"}
+			got := waitSettled(t, c, st, "follower", func(i *types.Incident) bool { return i.State == types.StateVerifying || i.State.Halted() })
+			entries := trail(t, st, "follower")
+			if tc.pin.Node != "" {
+				if got.State != types.StateSuperseded || !slices.ContainsFunc(entries, func(e *types.AuditEntry) bool {
+					return e.Action == machineReplacedAction && e.Params["owner_id"] == "owner" && e.Params["replacement_node"] == "new-worker"
+				}) {
+					t.Fatalf("follower did not end with its original owner: %s%s", got.State, dump(entries))
+				}
+				return
 			}
-			if _, err := tx.ClaimNodeRemediation(ctx, target.Node, inc.RepairNodeUID, id, time.Now()); err != nil {
-				return err
+			if got.State != types.StateVerifying || !slices.ContainsFunc(entries, func(e *types.AuditEntry) bool {
+				return e.Action == "verify-owner-replacement" && e.Params["owner_id"] == "owner" && e.Params["replacement_node_uid"] == "new-uid" && e.Params["replacement_node"] == "new-worker"
+			}) {
+				t.Fatalf("missing verification transition linked to original owner: %s%s", got.State, dump(entries))
 			}
-		}
-		if err := tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: "owner", Result: auditStepOutcomeResult("platform.replace_node", false, true)}); err != nil {
-			return err
-		}
-		if err := tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: "owner", Action: "resolve", FromState: types.StateVerifying, ToState: types.StateResolved, Params: map[string]string{"infrastructure_evidence": "verified_replacement_node", "replacement_correlation": "successor", "replacement_node": "new-worker", "replacement_node_uid": "new-uid"}}); err != nil {
-			return err
-		}
-		return tx.ReleaseNodeRemediation(ctx, "owner")
-	}); err != nil {
-		t.Fatal(err)
+			if err := c.IngestSignal(ctx, signal(types.ClassFellOffBus, "n1", "")); err != nil {
+				t.Fatal(err)
+			}
+			got = waitSettled(t, c, st, "follower", func(i *types.Incident) bool { return i.State.Halted() })
+			if entries := trail(t, st, "follower"); got.State != types.StateNeedsHuman ||
+				!auditHas(entries, "quarantine", "The same signal came back on n1 while KubeNeuron was verifying the replacement made by incident owner.") {
+				t.Fatalf("recurring follower signal: %s%s", got.State, dump(entries))
+			}
+		})
 	}
-	c.store = missingRepairInventory{st, "n1"}
-	waitSettled(t, c, st, "follower", func(i *types.Incident) bool { return i.State == types.StateVerifying })
-	for _, entry := range trail(t, st, "follower") {
-		if entry.Action == "verify-owner-replacement" && entry.Params["owner_id"] == "owner" && entry.Params["replacement_node_uid"] == "new-uid" && entry.Params["replacement_node"] == "new-worker" {
-			return
-		}
-	}
-	t.Fatal("missing verification transition linked to original owner")
 }
 
 func TestSameRepairNodeUsesRecordedInventoryUID(t *testing.T) {

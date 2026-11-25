@@ -639,8 +639,15 @@ A confirmed live change of the pinned Node UID, provider/instance identity, or
 boot ends the old incident as `SUPERSEDED` ("target changed; recovery
 unverified"). This terminal state permits a new signal to open a fresh incident.
 Missing Nodes, incomplete evidence, and read errors remain holds, not proof of
-a changed target. Superseded incidents have a separate count and degraded
-GPU-hours category in the report; they never count as recovered or enter MTTR.
+a changed target. The exception is a machine that another incident's
+replacement removed, matched by Node UID and instance: the incident opened on
+it ends with that incident (audit action `machine-replaced-by-incident`). If
+the other incident resolved after verifying its replacement, this one ends as
+`SUPERSEDED` and sends the closing notification for the one it sent at open.
+If the other incident ended any other way, this one goes to `NEEDS_HUMAN`.
+Until the other incident ends, this one holds. Superseded incidents have a
+separate count and degraded GPU-hours category in the report; they never count
+as recovered or enter MTTR.
 
 Our own guarded recycle may update the pin only after the same Node and instance
 return Ready with a new boot. The verified operation result, new pin, and audit

@@ -811,11 +811,14 @@ func (c *Controller) sweepSuccessors(ctx context.Context) {
 }
 
 // sweepSuccessor releases one abandoned successor within a bounded time, so a
-// cloud API that does not answer cannot stall the reconcile pass.
+// cloud API that does not answer cannot stall the reconcile pass. A plan
+// nothing was requested for has no successor to keep, so it ends as not
+// created whether or not the node it was to replace is still there.
 func (c *Controller) sweepSuccessor(ctx context.Context, inc *types.Incident, why string) {
 	ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 	defer cancel()
-	if presence, ok := c.platform.(platform.NodePresence); ok && inc.CloudIdentity != nil {
+	requested := inc.Successor.Phase != "" && !inc.Successor.UnrequestedPlan()
+	if presence, ok := c.platform.(platform.NodePresence); ok && requested && inc.CloudIdentity != nil {
 		exists, err := presence.NodeExists(ctx, inc.CloudIdentity.Node)
 		if err != nil {
 			return

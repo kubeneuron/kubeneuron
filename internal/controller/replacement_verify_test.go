@@ -51,22 +51,50 @@ func (p *poolPlatform) ReplacePinnedNodeNamed(ctx context.Context, pin cloud.Nod
 	return p.named, nil
 }
 
-func (p *poolPlatform) CloudNode(ctx context.Context, node string) (cloud.NodeRef, error) {
-	ref, err := p.successorPlatform.CloudNode(ctx, node)
-	ref.Labels = map[string]string{"eks.amazonaws.com/nodegroup": "train"}
+// recreated reports whether node is the target recreated under its name.
+func (p *poolPlatform) recreated(node string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.removed && p.sameName && node == "n1" {
+	return p.removed && p.sameName && node == "n1"
+}
+
+func (p *poolPlatform) CloudNode(ctx context.Context, node string) (cloud.NodeRef, error) {
+	var ref cloud.NodeRef
+	var err error
+	if p.recreated(node) {
+		ref, err = p.autoCloudPlatform.CloudNode(ctx, node)
 		ref.Identity.NodeUID, ref.Identity.InstanceID, ref.Identity.BootID = "uid-n1-new", "i-n1-new", "boot-n1-new"
 		ref.Identity.ProviderID = "aws:///zone/i-n1-new"
+	} else if ref, err = p.successorPlatform.CloudNode(ctx, node); err != nil {
+		return ref, err
 	}
+	ref.Labels = map[string]string{"eks.amazonaws.com/nodegroup": "train"}
 	return ref, err
 }
 
-func (p *poolPlatform) NodeExists(_ context.Context, node string) (bool, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return node != "n1" || !p.removed || p.sameName, nil
+// RecoveryEligibility reads the Node as the Kubernetes platform does: none of
+// the name, or one that is no longer the pinned machine, ends the check.
+func (p *poolPlatform) RecoveryEligibility(ctx context.Context, pin cloud.NodeIdentity) (cloud.RecoveryEligibility, error) {
+	ref, err := p.CloudNode(ctx, pin.Node)
+	if err != nil {
+		return cloud.RecoveryEligibility{Identity: pin, Mode: cloud.RepairUnknown, Reason: "live node identity unavailable"}, err
+	}
+	if err := pin.Match(ref.Identity); err != nil {
+		return cloud.RecoveryEligibility{Identity: pin, Mode: cloud.RepairUnknown, Reason: err.Error()}, err
+	}
+	return p.autoCloudPlatform.RecoveryEligibility(ctx, pin)
+}
+
+func (p *poolPlatform) MatchCloudNodeUID(ctx context.Context, node, uid string) (cloud.NodeIdentity, error) {
+	ref, err := p.CloudNode(ctx, node)
+	return matchUID(ref, err, uid)
+}
+
+func (p *poolPlatform) NodeExists(ctx context.Context, node string) (bool, error) {
+	if p.recreated(node) {
+		return true, nil
+	}
+	return p.successorPlatform.NodeExists(ctx, node)
 }
 
 func (p *poolPlatform) ReplacePinnedNode(ctx context.Context, pin cloud.NodeIdentity) error {

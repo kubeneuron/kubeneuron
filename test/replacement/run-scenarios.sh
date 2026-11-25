@@ -92,6 +92,41 @@ fault_condition() {
 removed_machine_fault() {
   wait_until audit_matches 'any(.audit[]; .action=="replaced-node-signal" and .from_state=="VERIFYING" and .params.signal_source=="node-health" and .params.signal_class=="fell-off-bus")'
 }
+# The fault is also reported as a lost GPU, as the AKS Node Problem Detector
+# writes it on node $1: a second incident, of another class, opens on the node
+# the first one replaces.
+gpu_missing() {
+  local now
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  "${k[@]}" patch node "$1" --subresource=status --type=strategic -p "$(jq -nc --arg now "$now" '{status: {conditions: [{type: "GPUMissing",
+    status: "True", reason: "GPUMissing", lastHeartbeatTime: $now, lastTransitionTime: $now}]}}')" >/dev/null
+  wait_until second_opened "$1"
+}
+second_opened() {
+  second=$(api incidents | jq -er --arg node "$1" '[.[]|select(.target.node==$node and .class=="gpu-lost")] | select(length==1) | first.id')
+}
+# The second incident never holds for a person. $owner is the incident that
+# replaces its node.
+second_matches() {
+  api "incidents/$second" >"$second_audit" || return 1
+  if jq -e '.incident.state=="NEEDS_HUMAN" or .incident.state=="AWAITING_APPROVAL"' "$second_audit" >/dev/null; then
+    echo "Unexpected hold for $second; see $second_audit" >&2; exit 1
+  fi
+  jq -e --arg owner "$id" "$1" "$second_audit" >/dev/null
+}
+# Once the incident that replaced its machine resolved, the second incident
+# ends superseded by it and names node $1, the node that took its place. Each
+# of the two closes the notification it sent when it opened, and the report
+# counts one recovery for each of the $2 replacements so far.
+superseded() {
+  wait_until second_matches '.incident.state=="SUPERSEDED"'
+  jq -e --arg owner "$id" --arg node "$1" 'any(.audit[]; .action=="machine-replaced-by-incident" and .params.owner_id==$owner and .params.replacement_node==$node)' "$second_audit" >/dev/null
+  "${k[@]}" -n rehearsal logs deploy/rehearsal-controller >"$EVIDENCE_DIR/notifications-$2.log"
+  jq -sRe --arg owner "$id" --arg second "$second" '[split("\n")[] | fromjson? | select(.msg=="incident notification")] as $sent |
+    all($owner, $second; . as $incident | [$sent[] | select(.incident==$incident) | .kind] | any(.=="opened") and any(.=="resolved"))' "$EVIDENCE_DIR/notifications-$2.log" >/dev/null
+  api "report/recovery?window=6h" >"$EVIDENCE_DIR/report-$2.json"
+  jq -e --argjson n "$2" '.incidents==2*$n and .recovered==$n and .superseded==$n' "$EVIDENCE_DIR/report-$2.json" >/dev/null
+}
 policy_loaded() {
   digest=$("${k[@]}" -n rehearsal get cm rehearsal-runtime -o json |
     jq -er --arg marker "$1" 'select(.data["policies.yaml"]|contains($marker)) | .data["config-digest"]') || return 1
@@ -130,6 +165,11 @@ fi
 inject "$worker" 124c:3b:00
 fault_condition "$worker"
 wait_until audit_matches '(.incident.successor.provider_id | strings | length)>0 and any(.audit[];.action=="successor-created")'
+second_audit="$EVIDENCE_DIR/A-second.json"
+gpu_missing "$worker"
+# It waits for the repair the first incident owns: one replacement for both.
+# shellcheck disable=SC2016 # $owner is a jq variable
+wait_until second_matches 'any(.audit[]; .action=="wait-for-node-repair" and .params.owner_id==$owner)'
 successor_id=$(jq -er '.incident.successor.provider_id' "$audit")
 case ${REPLACEMENT_PROVIDER:-aws} in
   aws) test "$successor_id" = aws:///az/i-new ;;
@@ -143,6 +183,7 @@ remove_machine "$worker" "$INITIAL_ID"
 removed_machine_fault
 "${k[@]}" delete node "$worker"
 resolved "$successor" successor
+superseded "$successor" 1
 deleted_node_alert "$worker"
 audit_matches 'any(.audit[]; .action=="replaced-node-signal" and .params.signal_class=="nvlink" and .from_state=="RESOLVED")'
 "${k[@]}" patch gpuremediationpolicy rehearsal-cloud-fell-off-bus --type merge -p '{"spec":{"replacement":{"strategy":"RemoveFirst"}}}'
@@ -156,6 +197,9 @@ if [[ -n ${RESTART_SCENARIO:-} ]]; then
   exit 0
 fi
 fault_condition "$successor"
+second_audit="$EVIDENCE_DIR/B-second.json"
+wait_until audit_matches 'any(.audit[]; .action=="cordon")'
+gpu_missing "$successor"
 if [[ ${REPLACEMENT_PROVIDER:-aws} == gke ]]; then
   wait_until audit_matches '.incident.remove_first.phase=="done" and .incident.remove_first.state.size=="1" and (.incident.remove_first.state.resize_diff|strings|length)>0 and any(.audit[];.action=="remove-first-planned")'
   final_id=$(jq -er '.incident.remove_first.state.resize_diff' "$audit")
@@ -183,6 +227,7 @@ deleted_node_alert "$successor"
 ./join-worker.sh "$final" "$final_id"
 wait_until report_ready "$final"
 resolved "$final" "$correlation"
+superseded "$final" 2
 # Each replacement is one incident: no alert opened one of its own.
 api incidents | jq -e 'all(.[]; .class != "agent-down" and .class != "nvlink")' >/dev/null
 if [[ ${REPLACEMENT_PROVIDER:-aws} == gke ]]; then

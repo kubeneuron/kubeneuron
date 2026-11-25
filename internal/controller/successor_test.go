@@ -10,6 +10,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -69,6 +70,15 @@ type successorPlatform struct {
 	released   []cloud.Successor
 	replacedBy []cloud.Successor
 	plain      []string // ReplacePinnedNode: remove-first
+
+	// gate, when set, holds each replacement until it is closed; held counts
+	// the replacements it held. readErr fails the live reads of a Node.
+	gate    chan struct{}
+	held    int
+	readErr error
+	// lostReply fails a remove-first replacement after it removed the
+	// machine, as a call whose answer was lost does.
+	lostReply error
 }
 
 func newSuccessorPlatform() *successorPlatform {
@@ -149,7 +159,21 @@ func (p *successorPlatform) ReleaseSuccessor(_ context.Context, s cloud.Successo
 	return nil
 }
 
+// holdReplacement waits for the gate, when one is set.
+func (p *successorPlatform) holdReplacement() {
+	p.mu.Lock()
+	gate := p.gate
+	if gate != nil {
+		p.held++
+	}
+	p.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+}
+
 func (p *successorPlatform) ReplacePinnedNodeWithSuccessor(_ context.Context, pin cloud.NodeIdentity, s cloud.Successor) error {
+	p.holdReplacement()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if s.Instance != pin.InstanceID {
@@ -164,10 +188,11 @@ func (p *successorPlatform) ReplacePinnedNodeWithSuccessor(_ context.Context, pi
 }
 
 func (p *successorPlatform) ReplacePinnedNode(_ context.Context, pin cloud.NodeIdentity) error {
+	p.holdReplacement()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.plain = append(p.plain, pin.InstanceID)
-	return nil
+	return p.lostReply
 }
 
 func (p *successorPlatform) NodeResources(_ context.Context, node string) (topology.Resources, bool, error) {
@@ -180,7 +205,66 @@ func (p *successorPlatform) NodeResources(_ context.Context, node string) (topol
 	return topology.Resources{Capacity: map[string]int64{topology.ResourceWholeGPU: n}, Allocatable: map[string]int64{topology.ResourceWholeGPU: n}}, true, nil
 }
 
-func (p *successorPlatform) NodeExists(context.Context, string) (bool, error) { return true, nil }
+// machineRemoved reports whether a replacement removed the machine of the
+// node: the cloud then deletes its Node, so the live reads find no Node of the
+// name and the provider cannot read the pin's live identity, as the
+// Kubernetes platform answers once the replaced instance is gone.
+func (p *successorPlatform) machineRemoved(node string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	instance := "i-" + node
+	for _, s := range p.replacedBy {
+		if s.Instance == instance {
+			return true
+		}
+	}
+	return slices.Contains(p.plain, instance)
+}
+
+func nodeNotFound(node string) error {
+	return fmt.Errorf("nodes %q not found: %w", node, platform.ErrNodeNotFound)
+}
+
+func (p *successorPlatform) CloudNode(ctx context.Context, node string) (cloud.NodeRef, error) {
+	p.mu.Lock()
+	err := p.readErr
+	p.mu.Unlock()
+	if err != nil {
+		return cloud.NodeRef{}, err
+	}
+	if p.machineRemoved(node) {
+		return cloud.NodeRef{}, nodeNotFound(node)
+	}
+	return p.autoCloudPlatform.CloudNode(ctx, node)
+}
+
+// matchUID answers MatchCloudNodeUID from a live read of the Node, as the
+// Kubernetes platform does.
+func matchUID(ref cloud.NodeRef, err error, uid string) (cloud.NodeIdentity, error) {
+	if err != nil {
+		return cloud.NodeIdentity{}, err
+	}
+	if ref.Identity.NodeUID != uid {
+		return cloud.NodeIdentity{}, cloud.ErrIdentityChanged
+	}
+	return ref.Identity, nil
+}
+
+func (p *successorPlatform) MatchCloudNodeUID(ctx context.Context, node, uid string) (cloud.NodeIdentity, error) {
+	ref, err := p.CloudNode(ctx, node)
+	return matchUID(ref, err, uid)
+}
+
+func (p *successorPlatform) RecoveryEligibility(ctx context.Context, pin cloud.NodeIdentity) (cloud.RecoveryEligibility, error) {
+	if _, err := p.CloudNode(ctx, pin.Node); err != nil {
+		return cloud.RecoveryEligibility{Identity: pin, Mode: cloud.RepairUnknown, Reason: "live node identity unavailable"}, err
+	}
+	return p.autoCloudPlatform.RecoveryEligibility(ctx, pin)
+}
+
+func (p *successorPlatform) NodeExists(_ context.Context, node string) (bool, error) {
+	return !p.machineRemoved(node), nil
+}
 
 func (p *successorPlatform) CordonForOwner(_ context.Context, node, owner, _ string) error {
 	p.mu.Lock()

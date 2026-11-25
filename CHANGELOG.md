@@ -81,6 +81,8 @@ API is `v1alpha1`.
 
 - After a step that repaired a machine in place, such as a reboot, node health reported the fault again from the condition the node's detector had written before the step, and the verification failed: the incident ran the next playbook of its ladder or went to NEEDS_HUMAN. A condition whose heartbeat is earlier than the time the incident began verifying is now recorded in the audit trail of the incident as `signal-before-step` and does not count as a recurrence; once the detector renews the condition with the fault, it does.
 
+- When one fault opened two incidents of different classes on a node and one of them replaced the node, the other stayed in EVALUATING after the replacement, with no further notification, until someone closed it. It now ends as SUPERSEDED once the incident that replaced the node resolves after verifying the new node: its audit trail names that incident and the new node, it sends the closing notification for the one it sent when it opened, and the recovery report counts one recovery. If the incident that replaced the node ends without a verified replacement, for example closed manually, the other incident goes to NEEDS_HUMAN with the command to close it. A Node registered later under the same name is not taken for the replaced machine. An add-first replacement plan for which nothing was requested from the cloud no longer asks an operator to settle a cloud operation when its node is gone. Tested with simulated providers only.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading

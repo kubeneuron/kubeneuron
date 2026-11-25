@@ -172,22 +172,35 @@ ID with the same command to inspect the active step and its approvals.
 The incident detail panel also shows the owner in **Recovery eligibility**.
 
 The owner resolves by itself once its replacement is verified on the new
-node. If the cloud operation named that node (`replacement_correlation:
-successor`, add-first), the waiting incident then starts its own
-verification on the same node and asks for no second replacement. The same
-holds when a remove-first replacement found exactly one new instance in its
-pool's resize (`resize-diff`). If the node was found only as the one that
-joined the pool (`pool`), the waiting incident goes to an operator
-(`NEEDS_HUMAN`). Closing the owner manually
-supplies no replacement evidence. The waiting incident's audit retains the
-owner ID so an operator can trace both histories.
+node. That replacement removed the machine the waiting incident opened on,
+so the waiting incident then ends as `SUPERSEDED` and asks for no second
+replacement, however the owner found the new node
+(`replacement_correlation` `successor`, `resize-diff` or `pool`). Its audit
+entry `machine-replaced-by-incident` names the owner and, when it is known,
+the new node. It sends the usual closing notification, so no alert stays
+open for a node that no longer exists. The recovery report counts it as
+superseded, not as a recovery of its own. An incident that opened on the
+node before the replacement but never waited for the owner ends the same
+way once it finds no Node of that name. KubeNeuron matches the machine by
+Node UID and instance: a Node registered later under the same name is
+another machine.
+
+If the owner ends any other way, for example closed manually, or its
+replacement failed after the machine was gone, the waiting incident goes to
+an operator (`NEEDS_HUMAN`) once the owner has ended and the Node no longer
+exists. The handover names the owner and the state it ended in. Check that
+the pool has the node you expect, then run `kubeneuronctl resolve
+<incident-id>`. Closing the owner manually supplies no replacement evidence.
+The waiting incident's audit retains the owner ID so an operator can trace
+both histories. An incident whose Node was deleted while no incident was
+replacing it still holds.
 
 When an owner reaches `RESOLVED`, `EXPIRED`, or `SUPERSEDED` with no
 unsettled cloud operation, it releases the node even if a step already ran.
-Followers keep their link for independent verification after a confirmed
-replacement. An operator rejecting the first approval before execution also
-releases the node when there is no unsettled cloud operation. In the other
-release cases, waiting incidents record `node-repair-released`
+Followers keep their link after a confirmed replacement and end with the
+owner, as described above. An operator rejecting the first approval before
+execution also releases the node when there is no unsettled cloud operation.
+In the other release cases, waiting incidents record `node-repair-released`
 and retry under their own policies. An incident whose step requires approval
 requests its own approval.
 

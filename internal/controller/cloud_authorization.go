@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -85,6 +86,13 @@ func (c *Controller) assessUnavailableCloudRecovery(ctx context.Context, inc *ty
 	if err == nil && inc.CloudIdentity != nil {
 		if mismatch := inc.CloudIdentity.Match(verdict.Identity); errors.Is(mismatch, cloud.ErrIdentityChanged) {
 			return true, "", c.supersedeCloudTarget(ctx, inc, mismatch)
+		}
+	}
+	// No Node of the name: the machine may be one another incident's
+	// replacement removed, and this incident then ends with that one.
+	if errors.Is(err, platform.ErrNodeNotFound) || c.unpinnedNodeGone(ctx, inc, matchReason) {
+		if ended, err := c.endWithRemovedMachine(ctx, inc); ended || err != nil {
+			return true, "", err
 		}
 	}
 	// A recycle the provider refuses on a node it would let us replace is

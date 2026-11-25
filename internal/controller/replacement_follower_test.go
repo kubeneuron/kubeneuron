@@ -4,9 +4,13 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/resizediff"
+	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
@@ -14,81 +18,217 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-// A second incident on a node that another incident is replacing waits, then
-// takes the owner's verified successor as its own evidence: it is checked on
-// the new node and does not ask for a second replacement.
-func TestFollowerTakesTheOwnersVerifiedSuccessor(t *testing.T) {
-	c, st, p, owner, follower := followOwnerReplacement(t, recoverymode.AddFirst, successorNodeName, "")
-	target := follower.Target
-	inc := untilState(t, c, st, follower.ID, func(inc *types.Incident) bool {
-		return inc.State == types.StateVerifying || inc.State.Halted()
-	})
-	if inc.State != types.StateVerifying {
-		t.Fatalf("follower state = %s%s", inc.State, dump(trail(t, st, follower.ID)))
-	}
-	var proof map[string]string
-	for _, e := range trail(t, st, follower.ID) {
-		if e.Action == "verify-owner-replacement" {
-			proof = e.Params
+// followerReplacements are the replacements an owner incident makes of the
+// node a second incident is on: by an add-first successor, by a node that
+// joined the pool after a remove-first replacement, or by the instance the
+// pool's resize named.
+var followerReplacements = []struct {
+	name     string
+	strategy recoverymode.Strategy
+	newNode  string
+	named    string
+}{
+	{"add-first", recoverymode.AddFirst, successorNodeName, ""},
+	{"remove-first pool", recoverymode.RemoveFirst, poolNodeName, ""},
+	{"remove-first resize diff", recoverymode.RemoveFirst, poolNodeName, "aws:///zone/i-n10"},
+}
+
+// followerEntries are how the second incident meets the replacement. It
+// waits for the owner's repair before the machine goes, then checks the
+// owner's result itself or asks the provider again once the owner ended and
+// finds no Node. Or it opens while the machine is being replaced and is
+// first assessed once the machine is gone.
+var followerEntries = []struct {
+	name             string
+	claimed, recheck bool
+}{
+	{"follower", true, false},
+	{"follower asking the provider", true, true},
+	{"before following", false, true},
+}
+
+// A second incident on a node whose machine another incident replaced and
+// verified ends superseded by that incident, however it met the replacement:
+// its fault was on the removed machine. It closes what it announced, leaves
+// no planned operation behind, and the report counts one recovery.
+func TestFollowerOfAReplacedMachineIsSuperseded(t *testing.T) {
+	for _, r := range followerReplacements {
+		for _, e := range followerEntries {
+			t.Run(r.name+"/"+e.name, func(t *testing.T) {
+				c, st, p, notifier, owner, follower := replaceUnderFollower(t, r.strategy, r.named, e.claimed, false)
+				verifyOwnerReplacement(t, c, st, owner, r.newNode)
+				if e.recheck {
+					askProviderAgain(c, follower.ID)
+				}
+				inc := untilState(t, c, st, follower.ID, func(inc *types.Incident) bool { return inc.State.Halted() })
+				checkSuperseded(t, c, st, p, notifier, owner, inc, r.newNode)
+			})
 		}
-	}
-	if proof["owner_id"] != owner || proof["replacement_node"] != successorNodeName ||
-		proof["replacement_node_uid"] != "uid-"+successorNodeName || proof["replacement_correlation"] != "successor" {
-		t.Fatalf("follower's verification = %v", proof)
-	}
-	if inc.Target != target {
-		t.Fatalf("follower target changed from %+v to %+v", target, inc.Target)
-	}
-	step(t, c, st, follower.ID, 10)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if n := len(p.replacedBy) + len(p.plain); n != 1 {
-		t.Fatalf("%d replacements for two incidents on one node, want 1", n)
 	}
 }
 
-// A node found only as the one that joined the pool is not proof enough for
-// a second incident: it goes to an operator, without a second replacement.
-func TestFollowerOfAPoolReplacementGoesToAnOperator(t *testing.T) {
-	c, st, p, _, follower := followOwnerReplacement(t, recoverymode.RemoveFirst, poolNodeName, "")
-	inc := untilState(t, c, st, follower.ID, func(inc *types.Incident) bool {
-		return inc.State == types.StateVerifying || inc.State.Halted()
-	})
-	if inc.State != types.StateNeedsHuman {
-		t.Fatalf("follower state = %s%s", inc.State, dump(trail(t, st, follower.ID)))
+// A second incident opened while the Node could not be read has no pinned
+// instance: the Node UID it recorded at open names the machine, and it ends
+// superseded once the Node is gone and the owner verified its replacement.
+func TestUnpinnedFollowerOfAReplacedMachineIsSuperseded(t *testing.T) {
+	c, st, p, notifier, owner, follower := replaceUnderFollower(t, recoverymode.RemoveFirst, "", false, true)
+	if follower.CloudIdentity != nil || follower.RepairNodeUID != "uid-n1" {
+		t.Fatalf("follower identity = %+v, node UID %q, want none and uid-n1", follower.CloudIdentity, follower.RepairNodeUID)
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if n := len(p.replacedBy) + len(p.plain); n != 1 {
-		t.Fatalf("%d replacements for two incidents on one node, want 1", n)
+	// While the owner verifies, the second incident waits for its instance.
+	untilState(t, c, st, follower.ID, func(*types.Incident) bool {
+		return auditHas(trail(t, st, follower.ID), "provider-recovery-unavailable", waitingForCloudIdentity)
+	})
+	verifyOwnerReplacement(t, c, st, owner, poolNodeName)
+	askProviderAgain(c, follower.ID)
+	inc := untilState(t, c, st, follower.ID, func(inc *types.Incident) bool { return inc.State.Halted() })
+	checkSuperseded(t, c, st, p, notifier, owner, inc, poolNodeName)
+}
+
+// A second incident on a node whose machine another incident removed, when
+// that incident ended without a verified replacement, goes to a person: only
+// once that incident ended, and with nothing left to settle afterwards.
+func TestFollowerOfAnUnverifiedReplacementGoesToAPerson(t *testing.T) {
+	for _, r := range followerReplacements[:2] {
+		for _, e := range followerEntries {
+			if !e.recheck {
+				continue
+			}
+			t.Run(r.name+"/"+e.name, func(t *testing.T) {
+				ctx := context.Background()
+				c, st, p, notifier, owner, follower := replaceUnderFollower(t, r.strategy, r.named, e.claimed, false)
+				askProviderAgain(c, follower.ID)
+				if inc := step(t, c, st, follower.ID, 5); inc.State.Halted() {
+					t.Fatalf("follower ended %s while its owner was still verifying%s", inc.State, dump(trail(t, st, follower.ID)))
+				}
+				if err := c.ResolveIncident(ctx, owner, "alice", "closed manually"); err != nil {
+					t.Fatal(err)
+				}
+				askProviderAgain(c, follower.ID)
+				inc := untilState(t, c, st, follower.ID, func(inc *types.Incident) bool { return inc.State.Halted() })
+				entries := trail(t, st, follower.ID)
+				want := fmt.Sprintf("Incident %s was replacing this node and ended as RESOLVED without a verified replacement; the Node no longer exists. Check that the pool has the node you expect, then run kubeneuronctl resolve %s", owner, inc.ID)
+				end := entries[len(entries)-1]
+				for _, entry := range entries {
+					if entry.ToState == types.StateNeedsHuman {
+						end = entry
+					}
+				}
+				if inc.State != types.StateNeedsHuman || end.Action != "quarantine" || end.Result != want ||
+					end.Params["owner_id"] != owner || end.Params["cause"] != "" {
+					t.Fatalf("follower state = %s, want NEEDS_HUMAN with %q%s", inc.State, want, dump(entries))
+				}
+				if n := notifications(notifier, inc.ID, notify.EventNeedsHuman, want); n != 1 {
+					t.Fatalf("%d notifications of the handover, want 1", n)
+				}
+				if n := replacements(p); n != 1 {
+					t.Fatalf("%d replacements for two incidents on one node, want 1", n)
+				}
+				inc = waitSettled(t, c, st, inc.ID, func(inc *types.Incident) bool { return !cloudOperationUnsettled(inc) })
+				if s := inc.Successor; s != nil && s.Outcome != types.SuccessorNotCreated {
+					t.Fatalf("follower's planned successor ended %s, want %s", s.Outcome, types.SuccessorNotCreated)
+				}
+				if err := c.ResolveIncident(ctx, inc.ID, "bob", "checked the pool"); err != nil {
+					t.Fatal(err)
+				}
+				if got := mustIncident(t, st, inc.ID); got.State != types.StateResolved || got.CloudSettlementHint() != "" {
+					t.Fatalf("after resolve: state %s, cloud operation hint %q", got.State, got.CloudSettlementHint())
+				}
+			})
+		}
 	}
 }
 
-// The instance the pool's resize added, verified as the owner's
-// replacement, is the follower's evidence too: it is checked on that node.
-func TestFollowerTakesTheOwnersResizeDiffReplacement(t *testing.T) {
-	const named = "aws:///zone/i-n10"
-	c, st, p, owner, follower := followOwnerReplacement(t, recoverymode.RemoveFirst, poolNodeName, named)
-	inc := untilState(t, c, st, follower.ID, func(inc *types.Incident) bool {
-		return inc.State == types.StateVerifying || inc.State.Halted()
-	})
-	if inc.State != types.StateVerifying {
-		t.Fatalf("follower state = %s%s", inc.State, dump(trail(t, st, follower.ID)))
+// A second incident on a node whose machine another incident's replacement
+// removed without recording it, the reply to the cloud call lost, goes to a
+// person once that incident ended: nothing else would end it.
+func TestFollowerOfAFailedReplacementGoesToAPerson(t *testing.T) {
+	for _, e := range followerEntries[1:] {
+		t.Run(e.name, func(t *testing.T) {
+			ctx := context.Background()
+			c, st, p, notifier := followerFixture(t, recoverymode.RemoveFirst, "")
+			p.lostReply = errors.New("terminating the instance: connection reset by peer")
+			owner, follower := removeUnderFollower(t, c, st, p, e.claimed, false)
+			ownerInc := untilState(t, c, st, owner, func(inc *types.Incident) bool { return inc.State.Halted() })
+			askProviderAgain(c, follower.ID)
+			if inc := step(t, c, st, follower.ID, 5); inc.State.Halted() {
+				t.Fatalf("follower ended %s while its owner was %s%s", inc.State, ownerInc.State, dump(trail(t, st, follower.ID)))
+			}
+			if ownerInc.State != types.StateResolved {
+				if err := c.ResolveIncident(ctx, owner, "alice", "checked: the instance is gone"); err != nil {
+					t.Fatal(err)
+				}
+				ownerInc = mustIncident(t, st, owner)
+			}
+			askProviderAgain(c, follower.ID)
+			inc := untilState(t, c, st, follower.ID, func(inc *types.Incident) bool { return inc.State.Halted() })
+			entries := trail(t, st, follower.ID)
+			want := fmt.Sprintf("Incident %s was replacing this node and ended as %s without a verified replacement; the Node no longer exists. Check that the pool has the node you expect, then run kubeneuronctl resolve %s", owner, ownerInc.State, inc.ID)
+			if inc.State != types.StateNeedsHuman || !auditHas(entries, "quarantine", want) {
+				t.Fatalf("follower state = %s, want NEEDS_HUMAN with %q%s", inc.State, want, dump(entries))
+			}
+			if n := notifications(notifier, inc.ID, notify.EventNeedsHuman, want); n != 1 {
+				t.Fatalf("%d notifications of the handover, want 1", n)
+			}
+			if n := replacements(p); n != 1 {
+				t.Fatalf("%d replacements for two incidents on one node, want 1", n)
+			}
+		})
 	}
-	var proof map[string]string
-	for _, e := range trail(t, st, follower.ID) {
-		if e.Action == "verify-owner-replacement" {
-			proof = e.Params
-		}
-	}
-	if proof["owner_id"] != owner || proof["replacement_node"] != poolNodeName || proof["replacement_node_uid"] != "uid-"+poolNodeName ||
-		proof["replacement_correlation"] != replacementByResizeDiff || proof["replacement_provider_id"] != named {
-		t.Fatalf("follower's verification = %v", proof)
+}
+
+// An incident whose Node is gone, when no incident removed its machine,
+// holds as before: nothing proves what happened to the machine.
+func TestIncidentHoldsWhenNoIncidentRemovedItsMachine(t *testing.T) {
+	p := newSuccessorPlatform()
+	c, st, _ := successorFixture(t, recoverymode.Automatic, p, recoverymode.RemoveFirst)
+	id := openOn(t, c, "n1")
+	if inc := mustIncident(t, st, id); inc.CloudIdentity == nil {
+		t.Fatal("the incident pinned no instance")
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if n := len(p.replacedBy) + len(p.plain); n != 1 {
-		t.Fatalf("%d replacements for two incidents on one node, want 1", n)
+	p.plain = append(p.plain, "i-n1") // as if a person replaced the machine
+	p.mu.Unlock()
+	inc := step(t, c, st, id, 5)
+	if inc.State != types.StateEvaluating || !auditHas(trail(t, st, id), "provider-recovery-unavailable", "live node identity unavailable") {
+		t.Fatalf("state %s, want a provider hold%s", inc.State, dump(trail(t, st, id)))
+	}
+}
+
+// Only the machine an incident opened on is the one another incident's
+// replacement removed: the same Node object, and the same instance when the
+// incident pinned one. A Node created later under the name never is.
+func TestRemovedThisMachineNeedsTheSameNodeAndInstance(t *testing.T) {
+	removed := &cloud.NodeIdentity{Node: "n1", NodeUID: "uid-n1", ProviderID: "aws:///zone/i-n1", InstanceID: "i-n1", BootID: "boot-1"}
+	pinned := func(change func(*cloud.NodeIdentity)) *types.Incident {
+		pin := *removed
+		change(&pin)
+		return &types.Incident{Target: types.Target{Node: "n1"}, CloudIdentity: &pin, RepairNodeUID: pin.NodeUID}
+	}
+	unpinned := func(uid string) *types.Incident {
+		return &types.Incident{Target: types.Target{Node: "n1"}, RepairNodeUID: uid}
+	}
+	for _, tc := range []struct {
+		name    string
+		inc     *types.Incident
+		removed *cloud.NodeIdentity
+		want    bool
+	}{
+		{"same machine", pinned(func(*cloud.NodeIdentity) {}), removed, true},
+		{"same machine after a reboot", pinned(func(p *cloud.NodeIdentity) { p.BootID = "boot-2" }), removed, true},
+		{"new Node under the name", pinned(func(p *cloud.NodeIdentity) {
+			p.NodeUID, p.InstanceID, p.ProviderID = "uid-n1-new", "i-n1-new", "aws:///zone/i-n1-new"
+		}), removed, false},
+		{"same Node object, other instance", pinned(func(p *cloud.NodeIdentity) { p.InstanceID = "i-other" }), removed, false},
+		{"unpinned, same Node object", unpinned("uid-n1"), removed, true},
+		{"unpinned, new Node under the name", unpinned("uid-n1-new"), removed, false},
+		{"unpinned, no Node UID", unpinned(""), removed, false},
+		{"nothing removed", pinned(func(*cloud.NodeIdentity) {}), nil, false},
+		{"machine of another node", &types.Incident{Target: types.Target{Node: "n2"}, RepairNodeUID: "uid-n1"}, removed, false},
+	} {
+		if got := removedThisMachine(tc.inc, tc.removed); got != tc.want {
+			t.Errorf("%s: removedThisMachine = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -119,14 +259,33 @@ func TestFollowerRefusesAnUnrecordedResizeDiffInstance(t *testing.T) {
 	}
 }
 
-// followOwnerReplacement opens an owner incident and, once it runs, a second
-// one on the same node, then brings the owner to RESOLVED on newNode. named
-// is the instance the owner's replacement reports its pool's resize added.
-func followOwnerReplacement(t *testing.T, strategy recoverymode.Strategy, newNode, named string) (*Controller, *sqlite.Store, *poolPlatform, string, *types.Incident) {
+// replaceUnderFollower opens an owner incident and, while the owner's
+// replacement of n1's machine waits, a second incident of another class on
+// n1, then runs the owner to VERIFYING. named is the instance the owner's
+// replacement reports its pool's resize added. claimed has the second
+// incident wait for the owner's repair before the machine goes; otherwise it
+// is first assessed once the machine is gone. unpinned opens it while the
+// Node cannot be read.
+func replaceUnderFollower(t *testing.T, strategy recoverymode.Strategy, named string, claimed, unpinned bool) (*Controller, *sqlite.Store, *poolPlatform, *recordingNotifier, string, *types.Incident) {
+	t.Helper()
+	c, st, p, notifier := followerFixture(t, strategy, named)
+	owner, follower := removeUnderFollower(t, c, st, p, claimed, unpinned)
+	untilState(t, c, st, owner, func(inc *types.Incident) bool { return inc.State == types.StateVerifying })
+	if waited := auditHas(trail(t, st, follower.ID), "wait-for-node-repair", ""); waited != claimed {
+		t.Fatalf("follower waited for the owner's repair: %v, want %v%s", waited, claimed, dump(trail(t, st, follower.ID)))
+	}
+	return c, st, p, notifier, owner, follower
+}
+
+// followerFixture replaces nodes by strategy for incidents of two classes.
+// named is the instance a remove-first replacement reports its pool's resize
+// added. Each replacement waits for the platform's gate.
+func followerFixture(t *testing.T, strategy recoverymode.Strategy, named string) (*Controller, *sqlite.Store, *poolPlatform, *recordingNotifier) {
 	t.Helper()
 	ctx := context.Background()
 	p := &poolPlatform{successorPlatform: newSuccessorPlatform(), named: named}
-	c, st, _ := successorFixture(t, recoverymode.Automatic, p.successorPlatform, strategy)
+	p.gate = make(chan struct{})
+	c, st, notifier := successorFixture(t, recoverymode.Automatic, p.successorPlatform, strategy)
 	c.platform = p
 	engine := c.runtimeConfig(ctx).Engine
 	book, _ := engine.Playbook("cloud-replace")
@@ -140,20 +299,56 @@ func followOwnerReplacement(t *testing.T, strategy recoverymode.Strategy, newNod
 	c.SetEngine(engine)
 	registerSuccessorAgent(t, st, 8)
 	registerOldNode(t, st, 8, types.AcceleratorVendorNVIDIA)
+	return c, st, p, notifier
+}
 
+// removeUnderFollower opens the owner incident and the second incident, as
+// replaceUnderFollower describes, and lets the owner's replacement remove
+// n1's machine.
+func removeUnderFollower(t *testing.T, c *Controller, st *sqlite.Store, p *poolPlatform, claimed, unpinned bool) (string, *types.Incident) {
+	t.Helper()
+	ctx := context.Background()
 	owner := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
-	untilState(t, c, st, owner, func(inc *types.Incident) bool { return inc.State == types.StateExecuting })
+	untilState(t, c, st, owner, func(*types.Incident) bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.held > 0
+	})
+	if unpinned {
+		p.mu.Lock()
+		p.readErr = errors.New("connection refused")
+		p.mu.Unlock()
+	}
 	if err := c.ingest(ctx, signal(types.ClassAcceleratorFault, "n1", "")); err != nil {
 		t.Fatal(err)
 	}
+	p.mu.Lock()
+	p.readErr = nil
+	p.mu.Unlock()
 	follower, err := st.GetOpenIncident(ctx, types.Target{Node: "n1"}, types.ClassAcceleratorFault)
 	if err != nil {
 		t.Fatal(err)
 	}
-	untilState(t, c, st, follower.ID, func(*types.Incident) bool {
-		return auditHas(trail(t, st, follower.ID), "wait-for-node-repair", "")
-	})
-	untilState(t, c, st, owner, func(inc *types.Incident) bool { return inc.State == types.StateVerifying })
+	if claimed {
+		untilState(t, c, st, follower.ID, func(*types.Incident) bool {
+			return auditHas(trail(t, st, follower.ID), "wait-for-node-repair", "")
+		})
+	}
+	close(p.gate)
+	deadline := time.Now().Add(10 * time.Second)
+	for !p.machineRemoved("n1") {
+		if time.Now().After(deadline) {
+			t.Fatal("the owner's replacement did not remove the machine")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return owner, follower
+}
+
+// verifyOwnerReplacement has newNode report its accelerators ready and the
+// owner resolve on it.
+func verifyOwnerReplacement(t *testing.T, c *Controller, st *sqlite.Store, owner, newNode string) {
+	t.Helper()
 	if newNode != successorNodeName {
 		registerAgentAs(t, st, newNode, "uid-"+newNode)
 	}
@@ -161,5 +356,78 @@ func followOwnerReplacement(t *testing.T, strategy recoverymode.Strategy, newNod
 	if inc := untilState(t, c, st, owner, func(inc *types.Incident) bool { return inc.State != types.StateVerifying }); inc.State != types.StateResolved {
 		t.Fatalf("owner state = %s%s", inc.State, dump(trail(t, st, owner)))
 	}
-	return c, st, p, owner, follower
+}
+
+// checkSuperseded checks that inc ended superseded by owner, which replaced
+// its machine with newNode.
+func checkSuperseded(t *testing.T, c *Controller, st *sqlite.Store, p *poolPlatform, notifier *recordingNotifier, owner string, inc *types.Incident, newNode string) {
+	t.Helper()
+	entries := trail(t, st, inc.ID)
+	want := fmt.Sprintf("Incident %s replaced the machine of this node and resolved. This incident ends without a recovery of its own: its fault was on the removed machine. Replacement node: %s", owner, newNode)
+	var end *types.AuditEntry
+	for _, entry := range entries {
+		if entry.ToState == types.StateSuperseded {
+			end = entry
+		}
+	}
+	if inc.State != types.StateSuperseded || end == nil || end.Action != machineReplacedAction || end.Result != want ||
+		end.Params["owner_id"] != owner || end.Params["replacement_node"] != newNode {
+		t.Fatalf("follower state = %s, want SUPERSEDED with %q%s", inc.State, want, dump(entries))
+	}
+	if inc.Target != (types.Target{Node: "n1"}) {
+		t.Fatalf("follower target changed to %+v", inc.Target)
+	}
+	for _, id := range []string{owner, inc.ID} {
+		if opened, closed := notifications(notifier, id, notify.EventOpened, ""), notifications(notifier, id, notify.EventResolved, ""); opened != 1 || closed != 1 {
+			t.Fatalf("%s: %d opened and %d closing notifications, want 1 and 1", id, opened, closed)
+		}
+	}
+	if n := notifications(notifier, inc.ID, notify.EventResolved, want); n != 1 {
+		t.Fatalf("the closing notification does not say %q", want)
+	}
+	if n := replacements(p); n != 1 {
+		t.Fatalf("%d replacements for two incidents on one node, want 1", n)
+	}
+	inc = waitSettled(t, c, st, inc.ID, func(inc *types.Incident) bool { return !cloudOperationUnsettled(inc) })
+	if s := inc.Successor; s != nil && s.Outcome != types.SuccessorNotCreated {
+		t.Fatalf("follower's planned successor ended %s, want %s", s.Outcome, types.SuccessorNotCreated)
+	}
+	report, err := c.RecoveryReport(context.Background(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Incidents != 2 || report.Recovered != 1 || report.Superseded != 1 {
+		t.Fatalf("report: %d incidents, %d recovered, %d superseded; want 2, 1 and 1", report.Incidents, report.Recovered, report.Superseded)
+	}
+}
+
+// askProviderAgain ends the minute for which the controller keeps the
+// provider's answer about id, so the next pass asks again.
+func askProviderAgain(c *Controller, id string) {
+	c.cloudAssessmentMu.Lock()
+	defer c.cloudAssessmentMu.Unlock()
+	if a := c.cloudAssessments[id]; a != nil {
+		a.at = time.Now().Add(-time.Minute)
+	}
+}
+
+// notifications counts the notifications of kind about id whose message is
+// message, or any message when it is empty.
+func notifications(r *recordingNotifier, id string, kind notify.EventKind, message string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, ev := range r.events {
+		if ev.Incident != nil && ev.Incident.ID == id && ev.Kind == kind && (message == "" || ev.Message == message) {
+			n++
+		}
+	}
+	return n
+}
+
+// replacements counts the replacements the platform was asked for.
+func replacements(p *poolPlatform) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.replacedBy) + len(p.plain)
 }
