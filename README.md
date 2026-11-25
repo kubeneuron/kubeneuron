@@ -90,8 +90,10 @@ The API is `v1alpha1` and may change without compatibility guarantees.
 
 ## Build and local checks
 
-Go 1.26 or newer is required (the module sets `toolchain go1.27.4`; a Go 1.25
-install with the default `GOTOOLCHAIN=auto` downloads it).
+CI and the release images build with Go 1.27.4 (the `toolchain` line in
+`go.mod`). With the default `GOTOOLCHAIN=auto`, a Go from 1.21 up to 1.27.3
+downloads Go 1.27.4 and builds with it. With `GOTOOLCHAIN=local`, the module
+builds with Go 1.26.0 or newer (the `go` line in `go.mod`).
 
 ```sh
 make build
