@@ -75,6 +75,9 @@ type Observation struct {
 	DeviceUUID string
 	// Since is when the signal last changed, when the Node says so.
 	Since time.Time
+	// Heartbeat is when the signal's source last renewed it, when the Node
+	// says so: a condition's heartbeat time.
+	Heartbeat time.Time
 	// Why says why a signal is unknown.
 	Why string
 	// Reads and Hold are how long the signal must be seen before it counts:
@@ -372,7 +375,7 @@ func (p Profile) evaluate(snap types.NodeHealthSnapshot, devices []types.DeviceC
 
 func (p Profile) readCondition(rule conditionRule, cond types.NodeHealthCondition, readAt time.Time) Observation {
 	o := Observation{Profile: p.Name, Rule: rule.id, Key: "condition:" + cond.Type, Reason: cond.Reason,
-		Since: cond.LastTransitionTime, Reads: confirmReads}
+		Since: cond.LastTransitionTime, Heartbeat: cond.LastHeartbeatTime, Reads: confirmReads}
 	healthyStatus := "False"
 	if rule.faultStatus == "False" {
 		healthyStatus = "True"

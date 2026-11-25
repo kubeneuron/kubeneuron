@@ -199,7 +199,9 @@ func TestNodeHealthReportsAgainOnlyWhenUnresolved(t *testing.T) {
 		t.Fatalf("incident %+v, want one signal", inc)
 	}
 
-	inc.State = types.StateVerifying
+	// The detector last renewed the condition after the incident began
+	// verifying.
+	inc.State, inc.StateChangedAt = types.StateVerifying, clock.Now().Add(-5*time.Minute)
 	if err := st.UpdateIncident(ctx, inc); err != nil {
 		t.Fatal(err)
 	}

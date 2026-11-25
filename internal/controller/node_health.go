@@ -380,6 +380,9 @@ func healthSignal(source string, n nodehealth.NodeHealth, o nodehealth.Observati
 	if !o.Since.IsZero() {
 		evidence["since"] = o.Since.UTC().Format(time.RFC3339)
 	}
+	if !o.Heartbeat.IsZero() {
+		evidence["heartbeat"] = o.Heartbeat.UTC().Format(time.RFC3339)
+	}
 	if len(n.OtherRepairers) > 0 {
 		evidence["other_repairer"] = strings.Join(n.OtherRepairers, ",")
 	}

@@ -42,9 +42,15 @@ unrelated to the AWS Neuron SDK.
   after a remove-first replacement on a GKE node pool under the cluster
   autoscaler (see
   [Verification after a replacement](playbook-authoring.md#verification-after-a-replacement)).
+- A step that repairs the machine in place, such as a reboot, leaves on the
+  Node the condition its detector wrote before the step, until the detector
+  renews it. A condition whose heartbeat is earlier than the second the
+  incident began verifying is therefore recorded on the incident as
+  `signal-before-step`, and the verification does not fail. Once the
+  detector renews the condition with the fault, the verification fails.
 - The incident records the profile, its version, the rule, the condition
-  type, the condition's reason, and when the condition last changed. The
-  condition's message is not read.
+  type, the condition's reason, when the condition last changed, and its
+  heartbeat. The condition's message is not read.
 
 The incident's target is the node. When the agent has already opened the
 same class for one of the node's devices, the node's signal is recorded on

@@ -77,6 +77,8 @@ API is `v1alpha1`.
 
 - After a replacement ended or went to NEEDS_HUMAN, a report from the removed machine (an alert rule that looks back over a window, or the old Node before the cloud deleted it) opened a new incident with its own notifications. Such a report is now recorded in the audit trail of the incident that replaced the node, for two hours after that incident ended or went to NEEDS_HUMAN.
 
+- After a step that repaired a machine in place, such as a reboot, node health reported the fault again from the condition the node's detector had written before the step, and the verification failed: the incident ran the next playbook of its ladder. A condition whose heartbeat is earlier than the second the incident began verifying is now recorded in the audit trail of the incident as `signal-before-step` and does not count as a recurrence; once the detector renews the condition with the fault, it does.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading

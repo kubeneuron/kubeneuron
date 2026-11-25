@@ -884,6 +884,9 @@ func (c *Controller) ingestTx(ctx context.Context, tx store.Tx, sig types.Signal
 	if fromRemovedMachine(inc, sig, node) {
 		return ingestOutcome{}, recordReplacedNodeSignal(ctx, tx, inc, sig, node, true)
 	}
+	if renewedBeforeStep(inc, sig) {
+		return ingestOutcome{}, recordSignalBeforeStep(ctx, tx, inc, sig)
+	}
 	var outcome ingestOutcome
 	if inc.Target.PCIAddr != "" && inc.Target.IsUnattributed() && sig.Target.IsGPU() {
 		// The store returned this incident as a PROMOTION candidate: it was

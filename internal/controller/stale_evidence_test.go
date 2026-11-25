@@ -9,13 +9,18 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/detect"
+	"github.com/kubeneuron/kubeneuron/internal/nodehealth"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-// The tests below reproduce evidence older than a repair counting as the
-// fault coming back while the repair is verified. They pin what happens
-// today: the verification fails and the ladder climbs to the next playbook.
+// The tests below cover evidence older than a repair while the incident
+// verifies it. Node health's report of a condition its source last renewed
+// before the incident began verifying is recorded and does not fail the
+// verification. An alert is taken as before: one that became active before
+// the step still fails the verification, and the ladder climbs to the next
+// playbook.
 
 // ladder is a playbook name running step whose verification, when it fails,
 // escalates to the playbook next, running nextStep.
@@ -103,70 +108,341 @@ func TestAlertActiveSinceBeforeTheResetFailsItsVerification(t *testing.T) {
 	}
 }
 
-// A node problem detector renews its condition every few minutes, and node
-// health takes the condition as current for ten minutes after the last
-// renewal. The node reboots to repair the fault; until the detector on the
-// rebooted node renews the condition, the Node keeps what it wrote before
-// the reboot. Node health reports that fault again while the incident
-// verifies the reboot: the verification fails, and the ladder climbs to the
-// replacement, although the condition was last renewed before the reboot. A
-// condition renewed after the reboot with the fault is the fault coming back,
-// and one not renewed for ten minutes is not read as a fault.
-func TestConditionRenewedBeforeTheRebootFailsItsVerification(t *testing.T) {
+// healthRoute is how node health's report reaches an incident that verifies
+// a step: as the node's own incident, or as the incident the agent opened
+// for one of the node's devices.
+type healthRoute struct {
+	// incident verifies its step since verifying.
+	incident func(verifying time.Time) *types.Incident
+	// node is the Node whose detector last renewed the fault at renewed.
+	node func(renewed time.Time) types.NodeHealthSnapshot
+	// playbook runs step; when its verification fails, the ladder climbs to
+	// next, running nextStep.
+	playbook, step, next, nextStep string
+}
+
+var healthRoutes = map[string]healthRoute{
+	"node incident": {
+		incident: func(verifying time.Time) *types.Incident {
+			opened := verifying.Add(-20 * time.Minute)
+			return &types.Incident{ID: "trn", Target: types.Target{Node: "trn-1"}, Class: types.ClassAcceleratorFault,
+				State: types.StateVerifying, Playbook: "reboot", Attempt: 1, SignalSeen: 1,
+				OpenedAt: opened, UpdatedAt: verifying, StateChangedAt: verifying, LastSignalAt: opened}
+		},
+		node: func(renewed time.Time) types.NodeHealthSnapshot {
+			return types.NodeHealthSnapshot{Node: "trn-1", UID: "uid-trn-1",
+				Devices: []types.DeviceCount{{Resource: "aws.amazon.com/neuron", Capacity: 1, Allocatable: 1, Unit: types.DeviceUnitAWSDevice}},
+				Conditions: []types.NodeHealthCondition{{Type: "NeuronHealth", Status: "True", Reason: neuronDMA,
+					LastHeartbeatTime: renewed, LastTransitionTime: renewed.Add(-time.Hour)}}}
+		},
+		playbook: "reboot", step: "agent.reboot", next: "replace", nextStep: "platform.replace_node",
+	},
+	"device incident": {
+		incident: func(verifying time.Time) *types.Incident {
+			opened := verifying.Add(-20 * time.Minute)
+			return &types.Incident{ID: "dbe", Target: types.Target{Node: "gpu-1", GPUUUID: "GPU-abc", GPUIndex: 2}, Class: types.ClassECCDBE,
+				State: types.StateVerifying, Playbook: "reset", Attempt: 1, SignalSeen: 1,
+				OpenedAt: opened, UpdatedAt: verifying, StateChangedAt: verifying, LastSignalAt: opened}
+		},
+		node: func(renewed time.Time) types.NodeHealthSnapshot {
+			return types.NodeHealthSnapshot{Node: "gpu-1", UID: "uid-gpu-1",
+				Devices: []types.DeviceCount{{Resource: "nvidia.com/gpu", Capacity: 8, Allocatable: 8}},
+				Conditions: []types.NodeHealthCondition{{Type: "AcceleratedHardwareReady", Status: "False", Reason: "NvidiaDoubleBitError",
+					LastHeartbeatTime: renewed, LastTransitionTime: renewed.Add(-time.Hour)}}}
+		},
+		playbook: "reset", step: "agent.gpu_reset", next: "reboot", nextStep: "agent.reboot",
+	},
+}
+
+// verifyingHealthFixture is a controller reading node health, with route's
+// incident verifying its step since a minute before now, half a second into
+// that second.
+func verifyingHealthFixture(t *testing.T, route healthRoute) (*Controller, store.Store, *healthPlatform, *fakeClock, *types.Incident) {
+	t.Helper()
+	c, st, plat, clock := healthFixture(t)
+	// One timeline: node health reads with the fake clock, and the
+	// verification and the audit trail with time.Now.
+	clock.Advance(time.Since(clock.Now()))
+	c.SetEngine(ladder(t, route.playbook, route.step, route.next, route.nextStep))
+	inc := route.incident(clock.Now().Truncate(time.Second).Add(-time.Minute + 500*time.Millisecond))
+	if err := st.CreateIncident(context.Background(), inc); err != nil {
+		t.Fatal(err)
+	}
+	return c, st, plat, clock, inc
+}
+
+// pollAndVerify reads node health polls times, ten seconds apart, and then
+// takes the incident on.
+func pollAndVerify(t *testing.T, c *Controller, st store.Store, clock *fakeClock, id string, polls int) (*types.Incident, []*types.AuditEntry) {
+	t.Helper()
+	ctx := context.Background()
+	for range polls {
+		c.pollNodeHealth(ctx)
+		clock.Advance(10 * time.Second)
+	}
+	current, err := st.GetIncident(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.advance(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	after, err := st.GetIncident(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := st.AuditTrail(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return after, entries
+}
+
+func signalsBeforeStep(entries []*types.AuditEntry) []*types.AuditEntry {
+	var out []*types.AuditEntry
+	for _, e := range entries {
+		if e.Action == signalBeforeStepAction {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// untouched reports whether after is the incident before, as far as signals
+// go: nothing counted, and no time moved.
+func untouched(before, after *types.Incident) bool {
+	return after.State == before.State && after.SignalSeen == before.SignalSeen && after.LastSignalAt.Equal(before.LastSignalAt) &&
+		after.UpdatedAt.Equal(before.UpdatedAt) && after.StateChangedAt.Equal(before.StateChangedAt)
+}
+
+// After a reboot, or a GPU reset, the Node keeps the condition its detector
+// wrote before the step until the detector renews it, and node health
+// reports the fault again while the incident verifies the step. A condition
+// last renewed before the incident began verifying is recorded on the
+// incident once and changes nothing else. Kubernetes keeps a heartbeat to
+// the second, so one renewed in the second the step ended counts as after
+// it: that, and a condition renewed after the step, is the fault coming
+// back. A condition not renewed for ten minutes is unknown and reports
+// nothing.
+func TestConditionRenewedBeforeTheStepIsNoRecurrence(t *testing.T) {
+	const (
+		recorded = "recorded"
+		recurred = "recurred"
+		nothing  = "nothing"
+	)
 	cases := []struct {
 		name string
-		// renewed is how long before the reboot ended the detector last
-		// renewed the condition; negative is after.
-		renewed  time.Duration
-		escalate bool
+		// renewed is when the detector last renewed the condition, from when
+		// the incident began verifying.
+		renewed time.Duration
+		want    string
 	}{
-		{"renewed before the reboot", 3 * time.Minute, true},
-		{"renewed after the reboot", -30 * time.Second, true},
-		{"not renewed for ten minutes", 10 * time.Minute, false},
+		{"renewed minutes before the step", -3 * time.Minute, recorded},
+		{"renewed in the second before the step", -1500 * time.Millisecond, recorded},
+		{"renewed earlier in the second the step ended", -400 * time.Millisecond, recurred},
+		{"renewed after the step", 30 * time.Second, recurred},
+		{"not renewed for ten minutes", -10 * time.Minute, nothing},
+	}
+	for route, r := range healthRoutes {
+		for _, tc := range cases {
+			t.Run(route+", "+tc.name, func(t *testing.T) {
+				c, st, plat, clock, inc := verifyingHealthFixture(t, r)
+				renewed := inc.StateChangedAt.Add(tc.renewed)
+				plat.set(r.node(renewed))
+				after, entries := pollAndVerify(t, c, st, clock, inc.ID, 6)
+
+				got := signalsBeforeStep(entries)
+				if tc.want == recurred {
+					if after.State != types.StateEvaluating || after.Playbook != r.next || after.Attempt != 2 ||
+						!escalatedOnRecurrence(entries, r.playbook, r.next) || len(got) != 0 {
+						t.Fatalf("state %s, playbook %s, attempt %d: want the verification failed and %s next%s",
+							after.State, after.Playbook, after.Attempt, r.next, dump(entries))
+					}
+					return
+				}
+				if !untouched(inc, after) {
+					t.Fatalf("state %s, signals %d, last signal %v, updated %v: the report counted as the fault coming back%s",
+						after.State, after.SignalSeen, after.LastSignalAt, after.UpdatedAt, dump(entries))
+				}
+				if tc.want == nothing {
+					if len(got) != 0 {
+						t.Fatalf("recorded %+v for a condition that is unknown", got[0].Params)
+					}
+					return
+				}
+				if len(got) != 1 {
+					t.Fatalf("recorded %d times, want once%s", len(got), dump(entries))
+				}
+				p := got[0].Params
+				if p["heartbeat"] != renewed.UTC().Format(time.RFC3339) || p["verifying_since"] != inc.StateChangedAt.UTC().Format(time.RFC3339) ||
+					p["signal_source"] != string(types.SourceNodeHealth) || p["signal_class"] != string(inc.Class) ||
+					p["signal_gpu_uuid"] != inc.Target.GPUUUID || got[0].FromState != types.StateVerifying || got[0].ToState != types.StateVerifying ||
+					!strings.HasSuffix(got[0].Result, "It is recorded here and does not count as a recurrence") {
+					t.Fatalf("recorded %+v: %s", p, got[0].Result)
+				}
+				all, err := st.ListIncidents(context.Background(), store.IncidentFilter{Node: inc.Target.Node})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(all) != 1 {
+					t.Fatalf("%d incidents on %s, want the one verifying", len(all), inc.Target.Node)
+				}
+			})
+		}
+	}
+}
+
+// A condition renewed before the step is recorded; once the detector on
+// the repaired machine renews it with the fault, the verification fails. The
+// report before it does not hide the fault coming back.
+func TestConditionRenewedWithTheFaultAfterTheStepIsARecurrence(t *testing.T) {
+	for route, r := range healthRoutes {
+		t.Run(route, func(t *testing.T) {
+			c, st, plat, clock, inc := verifyingHealthFixture(t, r)
+			plat.set(r.node(inc.StateChangedAt.Add(-3 * time.Minute)))
+			after, entries := pollAndVerify(t, c, st, clock, inc.ID, 3)
+			if !untouched(inc, after) || len(signalsBeforeStep(entries)) != 1 {
+				t.Fatalf("state %s, signals %d: want the condition from before the step recorded once%s", after.State, after.SignalSeen, dump(entries))
+			}
+
+			plat.set(r.node(clock.Now()))
+			after, entries = pollAndVerify(t, c, st, clock, inc.ID, 1)
+			if after.State != types.StateEvaluating || after.Playbook != r.next || after.Attempt != 2 || !escalatedOnRecurrence(entries, r.playbook, r.next) {
+				t.Fatalf("state %s, playbook %s, attempt %d: want the verification failed on the renewed condition%s",
+					after.State, after.Playbook, after.Attempt, dump(entries))
+			}
+		})
+	}
+}
+
+// Only a verification is compared with the heartbeat: while the step runs,
+// node health's report joins the incident as it always has.
+func TestConditionRenewedBeforeTheStepJoinsAnIncidentNotVerifying(t *testing.T) {
+	r := healthRoutes["node incident"]
+	c, st, plat, clock, inc := verifyingHealthFixture(t, r)
+	ctx := context.Background()
+	running, err := st.GetIncident(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running.State = types.StateExecuting
+	if err := st.UpdateIncident(ctx, running); err != nil {
+		t.Fatal(err)
+	}
+	plat.set(r.node(inc.StateChangedAt.Add(-3 * time.Minute)))
+	for range 3 {
+		c.pollNodeHealth(ctx)
+		clock.Advance(10 * time.Second)
+	}
+	after, err := st.GetIncident(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := st.AuditTrail(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.SignalSeen != inc.SignalSeen+1 || len(signalsBeforeStep(entries)) != 0 {
+		t.Fatalf("signals %d: want the report joined as before%s", after.SignalSeen, dump(entries))
+	}
+}
+
+// Node health reports the condition on every read until the detector renews
+// it: it is recorded once while the incident verifies one step, and once
+// more when the incident verifies the next.
+func TestSignalBeforeStepIsRecordedOncePerVerification(t *testing.T) {
+	r := healthRoutes["node incident"]
+	c, st, plat, clock, inc := verifyingHealthFixture(t, r)
+	ctx := context.Background()
+	plat.set(r.node(inc.StateChangedAt.Add(-3 * time.Minute)))
+	if _, entries := pollAndVerify(t, c, st, clock, inc.ID, 6); len(signalsBeforeStep(entries)) != 1 {
+		t.Fatalf("want one record while the step verifies%s", dump(entries))
+	}
+
+	next, err := st.GetIncident(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.StateChangedAt = time.Now()
+	next.UpdatedAt = next.StateChangedAt
+	if err := st.UpdateIncident(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	after, entries := pollAndVerify(t, c, st, clock, inc.ID, 6)
+	got := signalsBeforeStep(entries)
+	if after.State != types.StateVerifying || len(got) != 2 || got[1].Params["verifying_since"] != next.StateChangedAt.UTC().Format(time.RFC3339) {
+		t.Fatalf("state %s, %d records: want one more for the next step%s", after.State, len(got), dump(entries))
+	}
+}
+
+// A report without its condition's heartbeat, one whose heartbeat cannot be
+// read, and a signal from another source count as they always have: while
+// the incident verifies the step, each fails the verification. That holds
+// down either path of ingest: a signal straight from its source, and an
+// agent event through the outbox.
+func TestSignalWithoutTheConditionsHeartbeatIsARecurrence(t *testing.T) {
+	verifying := time.Now().Add(-time.Minute)
+	before := verifying.Add(-3 * time.Minute)
+	nodeHealth := func(source string, heartbeat time.Time, evidence string) func(*Controller) error {
+		return func(c *Controller) error {
+			sig := healthSignal(source, nodehealth.NodeHealth{Node: "node-a"}, nodehealth.Observation{Profile: "nvidia",
+				Rule: "eks-node-monitoring", State: nodehealth.StateFault, Class: types.ClassECCDBE,
+				Key: "condition:AcceleratedHardwareReady=False", Reason: "NvidiaDoubleBitError", Heartbeat: heartbeat}, time.Now())
+			sig.Target = types.Target{Node: "node-a", GPUUUID: "GPU-1"}
+			if evidence != "" {
+				sig.Evidence["heartbeat"] = evidence
+			}
+			return c.ingest(context.Background(), sig)
+		}
+	}
+	cases := []struct {
+		name   string
+		class  types.ProblemClass
+		ingest func(*Controller) error
+		// recorded is the one report taken as from before the step.
+		recorded bool
+	}{
+		{"node health renewed before the step", types.ClassECCDBE, nodeHealth("kubernetes-node", before, ""), true},
+		{"node health without a heartbeat", types.ClassECCDBE, nodeHealth("cloud-monitoring", time.Time{}, ""), false},
+		{"node health whose heartbeat cannot be read", types.ClassECCDBE, nodeHealth("kubernetes-node", time.Time{}, "four minutes ago"), false},
+		{"an alert naming a heartbeat", types.ClassECCDBE, func(c *Controller) error {
+			sig, _ := detect.SignalFromAlert(detect.Alert{Status: "firing", StartsAt: verifying.Add(time.Second),
+				Labels:      map[string]string{"alertname": "GpuDoubleBitEccVolatile", "node": "node-a", "UUID": "GPU-1", "gpu": "0"},
+				Annotations: map[string]string{"heartbeat": before.UTC().Format(time.RFC3339)}})
+			return c.ingest(context.Background(), sig)
+		}, false},
+		{"an agent event through the outbox", types.ClassFellOffBus, sendXID79, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c, st, plat, clock := healthFixture(t)
+			c, st, _ := miniController(t, ladder(t, "reset", "agent.gpu_reset", "reboot", "agent.reboot"))
 			ctx := context.Background()
-			// One timeline: node health reads with the fake clock, and the
-			// incident's times come from time.Now.
-			clock.Advance(time.Since(clock.Now()))
-			c.SetEngine(ladder(t, "reboot", "agent.reboot", "replace", "platform.replace_node"))
-			reboot := clock.Now().Add(-time.Minute)
-			opened := reboot.Add(-20 * time.Minute)
-			inc := &types.Incident{ID: "trn", Target: types.Target{Node: "trn-1"}, Class: types.ClassAcceleratorFault,
-				State: types.StateVerifying, Playbook: "reboot", Attempt: 1, SignalSeen: 1,
-				OpenedAt: opened, UpdatedAt: reboot, StateChangedAt: reboot, LastSignalAt: opened}
+			opened := verifying.Add(-20 * time.Minute)
+			inc := &types.Incident{ID: "inc", Target: types.Target{Node: "node-a", GPUUUID: "GPU-1"}, Class: tc.class,
+				State: types.StateVerifying, Playbook: "reset", Attempt: 1, SignalSeen: 1,
+				OpenedAt: opened, UpdatedAt: verifying, StateChangedAt: verifying, LastSignalAt: opened}
 			if err := st.CreateIncident(ctx, inc); err != nil {
 				t.Fatal(err)
 			}
-			node := neuronNode(clock, "True", neuronDMA)
-			node.Conditions[0].LastHeartbeatTime = reboot.Add(-tc.renewed)
-			plat.set(node)
-			for range 6 {
-				c.pollNodeHealth(ctx)
-				clock.Advance(10 * time.Second)
-			}
-			current, err := st.GetIncident(ctx, inc.ID)
-			if err != nil {
+			if err := tc.ingest(c); err != nil {
 				t.Fatal(err)
 			}
-			if err := c.advance(ctx, current); err != nil {
+			if err := c.advance(ctx, mustIncident(t, st, inc.ID)); err != nil {
 				t.Fatal(err)
 			}
 
-			after, err := st.GetIncident(ctx, inc.ID)
-			if err != nil {
-				t.Fatal(err)
+			after := mustIncident(t, st, inc.ID)
+			entries := trail(t, st, inc.ID)
+			if tc.recorded {
+				if !untouched(inc, after) || len(signalsBeforeStep(entries)) != 1 {
+					t.Fatalf("state %s, signals %d: want the report recorded%s", after.State, after.SignalSeen, dump(entries))
+				}
+				return
 			}
-			entries, err := st.AuditTrail(ctx, inc.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			escalated := after.State == types.StateEvaluating && after.Playbook == "replace" && after.Attempt == 2 &&
-				escalatedOnRecurrence(entries, "reboot", "replace")
-			if escalated != tc.escalate || !tc.escalate && after.State != types.StateVerifying {
-				t.Fatalf("state %s, playbook %s, attempt %d: want escalated %v%s", after.State, after.Playbook, after.Attempt, tc.escalate, dump(entries))
+			if after.State != types.StateEvaluating || after.Playbook != "reboot" || after.Attempt != 2 ||
+				!escalatedOnRecurrence(entries, "reset", "reboot") || len(signalsBeforeStep(entries)) != 0 {
+				t.Fatalf("state %s, playbook %s, attempt %d: want the verification failed as before%s",
+					after.State, after.Playbook, after.Attempt, dump(entries))
 			}
 		})
 	}
