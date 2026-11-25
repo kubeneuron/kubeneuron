@@ -370,15 +370,21 @@ func (c *Core) Prune(ctx context.Context, dataRetention, auditRetention time.Dur
 			// chain becomes eligible only after its resource summary was pruned
 			// and its newest event predates the audit-retention boundary. That
 			// leaves every retained chain independently verifiable.
+			//
+			// A recovery policy's chain is kept whatever its age. It records
+			// circuit-breaker trips, and a trip holds the policy out of
+			// automatic until a person changes the policy; nothing is appended
+			// meanwhile, so an age rule would return the policy to automatic
+			// by itself.
 			if stats.OperationalAudit, err = q.execCount(ctx, `
 				DELETE FROM operational_audit AS event
-				WHERE NOT EXISTS (
+				WHERE event.kind <> ? AND NOT EXISTS (
 					SELECT 1 FROM operational_resources AS resource
 					WHERE resource.kind=event.kind AND resource.id=event.resource_id
 				) AND NOT EXISTS (
 					SELECT 1 FROM operational_audit AS newer
 					WHERE newer.kind=event.kind AND newer.resource_id=event.resource_id AND newer.time >= ?
-				)`, now.Add(-auditRetention).UTC().Format(time.RFC3339Nano)); err != nil {
+				)`, string(types.ResourceRecoveryPolicy), now.Add(-auditRetention).UTC().Format(time.RFC3339Nano)); err != nil {
 				return err
 			}
 			if stats.OperationalAuditHeads, err = q.execCount(ctx, `

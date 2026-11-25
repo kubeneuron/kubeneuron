@@ -35,6 +35,7 @@ func openTestStore(t *testing.T) *Store {
 	for _, table := range []string{
 		"event_outbox", "events", "audit_log", "approvals", "impact_previews", "actions",
 		"accelerator_reports", "safety_state", "incidents", "nodes",
+		"operational_audit_heads", "operational_audit", "operational_resources",
 	} {
 		if _, err := s.SQL.Exec("TRUNCATE TABLE " + table + " CASCADE"); err != nil {
 			t.Fatalf("truncate %s: %v", table, err)
@@ -372,6 +373,41 @@ func TestPruneKeepsTerminalIncidentWithOpenReplacement(t *testing.T) {
 				t.Fatalf("prune stats = %+v, want the incident and its audit row gone once the %s record ended", stats, tc.name)
 			}
 		})
+	}
+}
+
+// A tripped circuit breaker holds its policy out of automatic until a person
+// changes the policy, and nothing is appended to the policy's chain meanwhile.
+// Audit retention keeps that chain whatever its age, while an old chain of
+// another kind with no summary still goes.
+func TestPruneKeepsCircuitBreakerTrips(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	longAgo := time.Now().Add(-72 * time.Hour).UTC()
+	for _, event := range []*types.OperationalAuditEvent{
+		{Kind: types.ResourceRecoveryPolicy, ResourceID: "gpu-repair", Actor: "system", Action: "circuit-breaker-tripped", Time: longAgo,
+			Params: map[string]string{"revision": "generation=3 enabled_at=2026-11-01T00:00:00Z", "incident": "inc-1"}},
+		{Kind: types.ResourceIncidentOperation, ResourceID: "inc-1", Actor: "alice", Action: "acknowledge", Time: longAgo},
+	} {
+		if err := s.AppendOperationalAudit(ctx, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stats, err := s.Prune(ctx, 0, 24*time.Hour)
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if stats.OperationalAudit != 1 || stats.OperationalAuditHeads != 1 {
+		t.Fatalf("audit prune stats = %+v, want only the incident-operation chain and its head", stats)
+	}
+	trips, err := s.ListOperationalAudit(ctx, types.ResourceRecoveryPolicy, "gpu-repair", 0)
+	if err != nil || len(trips) != 1 || trips[0].Params["revision"] != "generation=3 enabled_at=2026-11-01T00:00:00Z" {
+		t.Fatalf("breaker trips after audit prune = (%#v, %v), want the trip kept", trips, err)
+	}
+	if others, err := s.ListOperationalAudit(ctx, types.ResourceIncidentOperation, "inc-1", 0); err != nil || len(others) != 0 {
+		t.Fatalf("old incident-operation chain after audit prune = (%d, %v), want it gone", len(others), err)
 	}
 }
 
