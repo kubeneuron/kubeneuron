@@ -4,10 +4,10 @@ package controller
 
 import (
 	"context"
-	"strconv"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 )
 
 // HistoryFloor is the shortest store retention that keeps what the controller
@@ -26,10 +26,10 @@ type HistoryFloor struct {
 // HistoryFloor reports the floor for the runtime configuration in use now.
 func (c *Controller) HistoryFloor(ctx context.Context) HistoryFloor {
 	floor := HistoryFloor{Window: trainingReportWindow,
-		Reason: "training reports go to the incidents of the last " + inHours(trainingReportWindow)}
+		Reason: "training reports go to the incidents of the last " + store.InHours(trainingReportWindow)}
 	if neuronHeldFor > floor.Window {
 		floor = HistoryFloor{Window: neuronHeldFor,
-			Reason: "the Neuron health view reads back the faults of the last " + inHours(neuronHeldFor)}
+			Reason: "the Neuron health view reads back the faults of the last " + store.InHours(neuronHeldFor)}
 	}
 	engine := c.runtimeConfig(ctx).Engine
 	if engine == nil {
@@ -40,7 +40,7 @@ func (c *Controller) HistoryFloor(ctx context.Context) HistoryFloor {
 			continue
 		}
 		floor = HistoryFloor{Window: pol.Automatic.NodeCooldown,
-			Reason: "policy " + pol.Name + " has nodeCooldown " + inHours(pol.Automatic.NodeCooldown)}
+			Reason: "policy " + pol.Name + " has nodeCooldown " + store.InHours(pol.Automatic.NodeCooldown)}
 	}
 	return floor
 }
@@ -85,8 +85,3 @@ func (c *Controller) StoreRetention(ctx context.Context) StoreRetention {
 }
 
 type configuredRetention struct{ events, incidents time.Duration }
-
-// inHours writes a window as the CR writes it, in hours.
-func inHours(d time.Duration) string {
-	return strconv.FormatFloat(d.Hours(), 'f', -1, 64) + "h"
-}

@@ -317,6 +317,51 @@ func TestGeneratedKubeNeuronCRDCheckpointCoordinationIsOptInAllowlistedAndBounde
 	}
 }
 
+// Both retention windows are optional, have no default (the controller keeps
+// its own), and are durations of at least a day.
+func TestGeneratedKubeNeuronCRDStoreRetentionIsOptionalAndAtLeastADay(t *testing.T) {
+	data, err := os.ReadFile("../../config/crd/bases/kubeneuron.io_kubeneurons.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crd map[string]any
+	if err := sigyaml.Unmarshal(data, &crd); err != nil {
+		t.Fatalf("parse generated CRD: %v", err)
+	}
+	store := schemaProperty(t, servedSchema(t, crd), "spec", "workflowStore")
+	if required, _ := store["required"].([]any); slices.Contains(required, any("retention")) {
+		t.Fatal("spec.workflowStore must not require retention")
+	}
+	retention := schemaProperty(t, store, "retention")
+	if retention["type"] != "object" {
+		t.Fatalf("retention type = %v, want object", retention["type"])
+	}
+	if _, ok := retention["required"]; ok {
+		t.Errorf("retention must have no required field, got required=%v", retention["required"])
+	}
+	for _, field := range []string{"incidents", "events"} {
+		window := schemaProperty(t, retention, field)
+		if window["type"] != "string" || window["pattern"] != `^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$` {
+			t.Errorf("%s: type=%v pattern=%v, want a duration string", field, window["type"], window["pattern"])
+		}
+		if _, ok := window["default"]; ok {
+			t.Errorf("%s must have no default: an omitted window keeps the controller's", field)
+		}
+	}
+	rules := xValidations(t, retention)
+	for rule, message := range map[string]string{
+		"!has(self.incidents) || duration(self.incidents) >= duration('24h')": "incidents must be at least 24h",
+		"!has(self.events) || duration(self.events) >= duration('24h')":       "events must be at least 24h",
+	} {
+		if got, ok := rules[rule]; !ok || got != message {
+			t.Errorf("retention rule %q has message %q (present %t), want %q", rule, got, ok, message)
+		}
+	}
+	if len(rules) != 2 {
+		t.Errorf("retention has %d x-kubernetes-validations, want 2: %v", len(rules), slices.Sorted(maps.Keys(rules)))
+	}
+}
+
 // servedSchema returns the openAPIV3Schema of the single served version of a
 // parsed CRD document.
 func servedSchema(t *testing.T, crd map[string]any) map[string]any {

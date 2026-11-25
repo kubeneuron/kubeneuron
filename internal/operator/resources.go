@@ -666,6 +666,11 @@ func controllerDeployment(installation *kubeneuronv1alpha1.KubeNeuron, snapshot 
 			}},
 		})
 	}
+	retention, err := storeRetentionArgs(installation.Spec.WorkflowStore)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, retention...)
 
 	switch installation.Spec.WorkflowStore.Type {
 	case "SQLite":

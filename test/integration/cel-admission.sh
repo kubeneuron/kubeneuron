@@ -176,6 +176,26 @@ check_root "Postgres store without a DSN secret" \
 check_root "cross-namespace Postgres DSN secret" \
 	"the Postgres DSN Secret must omit namespace" \
 	'.metadata.name="cel-postgres-ns" | .spec.workflowStore={type:"Postgres",secretRef:{name:"pg",namespace:"other"}}'
+# Store retention: each window is optional and a duration of at least 24h.
+check_root "store retention of a day and of 90 days" "" \
+	'.metadata.name="cel-retention" | .spec.workflowStore.retention={incidents: "24h", events: "2160h"}'
+check_root "Postgres store retention of a year" "" \
+	'.metadata.name="cel-retention-postgres" | .spec.workflowStore={type:"Postgres",secretRef:{name:"pg"},retention:{incidents:"8760h"}}'
+check_root "incidents retention under a day" \
+	"incidents must be at least 24h" \
+	'.metadata.name="cel-retention-short" | .spec.workflowStore.retention={incidents: "23h"}'
+check_root "events retention of zero hours" \
+	"events must be at least 24h" \
+	'.metadata.name="cel-retention-zero-hours" | .spec.workflowStore.retention={events: "0h"}'
+check_root "incidents retention of a bare zero" \
+	"should match" \
+	'.metadata.name="cel-retention-zero" | .spec.workflowStore.retention={incidents: "0"}'
+check_root "events retention in days" \
+	"should match" \
+	'.metadata.name="cel-retention-days" | .spec.workflowStore.retention={events: "90d"}'
+check_root "negative incidents retention" \
+	"should match" \
+	'.metadata.name="cel-retention-negative" | .spec.workflowStore.retention={incidents: "-1h"}'
 check_root "missing TLS configuration" \
 	"tls: Required value" \
 	'.metadata.name="cel-no-tls" | del(.spec.tls)'
@@ -499,5 +519,5 @@ if "$KUBECTL_BIN" get kubeneuron "$FIXTURE_NAME" >/dev/null 2>&1; then
 fi
 pass "persisted CEL fixture cleaned up"
 
-((passed == 99)) || fail "internal check count is $passed, want 99"
+((passed == 106)) || fail "internal check count is $passed, want 106"
 log "admission matrix complete: $passed checks passed on server $server_version"

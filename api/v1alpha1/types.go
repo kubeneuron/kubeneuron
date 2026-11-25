@@ -960,6 +960,45 @@ type WorkflowStoreSpec struct {
 	SecretRef *SecretReference `json:"secretRef,omitempty"`
 	Database  string           `json:"database,omitempty"`
 	SQLite    *SQLiteStoreSpec `json:"sqlite,omitempty"`
+	// Retention sets how long the store keeps closed incidents and raw events
+	// before it deletes them, for either store type. Deletion cannot be
+	// undone. It does not reach copies outside the store: backups, and
+	// notifications already sent to a webhook, Slack or PagerDuty, keep
+	// theirs. Node records and the files the agent keeps on the nodes are not
+	// deleted by it. Each window is a duration of at least 24h: 720h, 2160h
+	// and 8760h are 30, 90 and 365 days. The period that applies is never
+	// shorter than 24h or the longest nodeCooldown of an Automatic policy;
+	// kubeneuronctl status shows it.
+	// +optional
+	Retention *WorkflowStoreRetentionSpec `json:"retention,omitempty"`
+}
+
+// WorkflowStoreRetentionSpec sets how long the workflow store keeps records;
+// see WorkflowStoreSpec.Retention.
+// +kubebuilder:validation:XValidation:rule="!has(self.incidents) || duration(self.incidents) >= duration('24h')",message="incidents must be at least 24h"
+// +kubebuilder:validation:XValidation:rule="!has(self.events) || duration(self.events) >= duration('24h')",message="events must be at least 24h"
+type WorkflowStoreRetentionSpec struct {
+	// Incidents is how long the store keeps a terminal incident (RESOLVED,
+	// EXPIRED or SUPERSEDED) after its last change, with its audit trail,
+	// approvals and the names of who approved, impact previews and actions.
+	// The same window deletes finished operational audit records. Deletion
+	// cannot be undone. Open incidents, including those waiting for a person
+	// (NEEDS_HUMAN), are never deleted. A closed incident that a node
+	// replacement or repair still in progress depends on is kept until that
+	// ends. Circuit-breaker trips are kept until the store is deleted: each
+	// records the policy, its revision, the incident and the reason, and
+	// names no person. Omit it to keep incidents until the store is deleted.
+	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$`
+	// +optional
+	Incidents string `json:"incidents,omitempty"`
+	// Events is how long the store keeps the raw events from the agents,
+	// including the text of kernel errors, with delivered and failed outbox
+	// entries, finished queue actions, expired idempotency keys and expired
+	// operational summaries. Deletion cannot be undone. Omit it to keep them
+	// 2160h (90 days).
+	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$`
+	// +optional
+	Events string `json:"events,omitempty"`
 }
 
 // DependencySpec describes a dependency managed by its own upstream operator

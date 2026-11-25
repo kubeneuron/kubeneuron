@@ -294,9 +294,11 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 	if err != nil {
 		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, err)
 	}
-	if err := r.ensureDeployment(ctx, &installation, deployment); err != nil {
+	replaced, err := r.replaceDeployment(ctx, &installation, deployment)
+	if err != nil {
 		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile controller Deployment: %w", err))
 	}
+	r.reportIncidentRetention(&installation, replaced, deployment)
 	for _, agents := range agentDaemonSets(&installation, snapshot, pkiResult.Revisions.Agent) {
 		if err := r.ensureDaemonSet(ctx, &installation, agents); err != nil {
 			return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile agent DaemonSet %s: %w", agents.Name, err))
@@ -571,6 +573,7 @@ func (r *KubeNeuronReconciler) updateStatus(ctx context.Context, installation *k
 			ObservedGeneration: installation.Generation,
 			LastTransitionTime: metav1.Now(),
 		})
+		meta.SetStatusCondition(&installation.Status.Conditions, storeRetentionCondition(installation))
 		status := metav1.ConditionFalse
 		reason := "RuntimeUnavailable"
 		message := runtimeMessage
@@ -1238,17 +1241,44 @@ func reconcilePersistentVolumeClaimSpec(actual, wanted *corev1.PersistentVolumeC
 }
 
 func (r *KubeNeuronReconciler) ensureDeployment(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted *appsv1.Deployment) error {
+	_, err := r.replaceDeployment(ctx, installation, wanted)
+	return err
+}
+
+// replaceDeployment applies wanted and returns the Deployment it replaced, as
+// read for the write, or nil when it created one. The write is conditional on
+// that read, so a success means nothing changed the Deployment in between.
+func (r *KubeNeuronReconciler) replaceDeployment(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted *appsv1.Deployment) (*appsv1.Deployment, error) {
 	actual := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: wanted.Name, Namespace: wanted.Namespace}}
+	var replaced *appsv1.Deployment
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, actual, func() error {
 		if err := ensureControlledBy(installation, actual, "Deployment"); err != nil {
 			return err
+		}
+		if actual.ResourceVersion != "" {
+			replaced = actual.DeepCopy()
 		}
 		actual.Labels = copyStringMap(wanted.Labels)
 		actual.Annotations = annotationsPreservingPrefixes(actual.Annotations, wanted.Annotations, deploymentSystemAnnotationPrefix)
 		actual.Spec = *wanted.Spec.DeepCopy()
 		return setOwner(r.Scheme, installation, actual)
 	})
-	return err
+	if err != nil {
+		return nil, err
+	}
+	return replaced, nil
+}
+
+// reportIncidentRetention records an Event when the controller Deployment
+// changes the incidents window it passes, a first window and a removed one
+// included: the controller deletes by it from its next retention pass, and a
+// deletion cannot be undone.
+func (r *KubeNeuronReconciler) reportIncidentRetention(installation *kubeneuronv1alpha1.KubeNeuron, replaced, applied *appsv1.Deployment) {
+	before, after := passedIncidentRetention(replaced), passedIncidentRetention(applied)
+	if before == after {
+		return
+	}
+	r.event(installation, corev1.EventTypeNormal, "IncidentRetentionChanged", incidentRetentionChange(before, after))
 }
 
 func (r *KubeNeuronReconciler) ensureDaemonSet(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted *appsv1.DaemonSet) error {

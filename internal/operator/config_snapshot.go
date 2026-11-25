@@ -371,6 +371,9 @@ func validateInstallation(s *kubeneuronv1alpha1.KubeNeuron) error {
 			return err
 		}
 	}
+	if _, err := storeRetentionArgs(s.Spec.WorkflowStore); err != nil {
+		return err
+	}
 	return nil
 }
 
