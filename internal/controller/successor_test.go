@@ -92,9 +92,10 @@ type successorPlatform struct {
 	finishErr error
 	// removedOutside are the machines someone else removed: the cluster
 	// autoscaler or a person. presenceErr fails the reads of whether a Node
-	// exists.
-	removedOutside []string
-	presenceErr    error
+	// exists; failedPresenceReads counts them.
+	removedOutside      []string
+	presenceErr         error
+	failedPresenceReads int
 }
 
 func newSuccessorPlatform() *successorPlatform {
@@ -342,6 +343,9 @@ func (p *successorPlatform) RecoveryEligibility(ctx context.Context, pin cloud.N
 func (p *successorPlatform) NodeExists(_ context.Context, node string) (bool, error) {
 	p.mu.Lock()
 	err := p.presenceErr
+	if err != nil {
+		p.failedPresenceReads++
+	}
 	p.mu.Unlock()
 	if err != nil {
 		return false, err

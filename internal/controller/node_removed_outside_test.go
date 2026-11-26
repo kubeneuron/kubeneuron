@@ -425,3 +425,101 @@ func TestLastKnownPoolIsOfTheNodeTheIncidentOpenedOn(t *testing.T) {
 		t.Fatalf("pool = %q, the pool of a later Node of the name; want none", pool)
 	}
 }
+
+// An add-first successor not ready within the timeout is kept when the node
+// it was to replace is gone: the cluster autoscaler or a person deleted it
+// while the successor came up, and removing the successor would leave the
+// pool a node short. The incident goes to a person once, and the janitor
+// leaves it there: the successor is its own cloud work.
+func TestAddFirstTimeoutKeepsTheSuccessorOfANodeSomeoneElseDeleted(t *testing.T) {
+	ctx := context.Background()
+	p := newSuccessorPlatform()
+	p.nodeReady = false // never ready
+	c, st, notifier := successorFixtureTimeout(t, recoverymode.Automatic, p, "", 200*time.Millisecond)
+	id := openOn(t, c, "n1")
+	waitSettled(t, c, st, id, func(inc *types.Incident) bool {
+		return inc.Successor != nil && inc.Successor.Phase == cloud.SuccessorCreated
+	})
+	p.removeOutside("n1", false)
+	inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.State == types.StateNeedsHuman && !c.isInFlight(id) })
+	const want = "no replacement was ready within 200ms; the node it was to replace is gone, so the successor is kept"
+	if _, released, replaced, plain, drained := p.counts(); released != 0 || replaced+plain+drained != 0 || p.cordonedNode(successorNodeName) ||
+		inc.Successor.Outcome != types.SuccessorHandedOver || inc.Successor.Reason != want {
+		t.Fatalf("released=%d, successor %+v; want the successor kept with %q%s", released, inc.Successor, want, dump(trail(t, st, id)))
+	}
+	if n := notifications(notifier, id, notify.EventNeedsHuman, ""); n != 1 {
+		t.Fatalf("%d handovers, want one%s", n, dump(trail(t, st, id)))
+	}
+	confirmNodeGoneAfter(t, 0)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	if inc := mustIncident(t, st, id); inc.State != types.StateNeedsHuman {
+		t.Fatalf("state = %s, want the incident left with a person%s", inc.State, dump(trail(t, st, id)))
+	}
+}
+
+// While whether the node is still there cannot be read, a successor not
+// ready within the timeout is not removed. Once the node is read, and it is
+// there, the successor is removed as before.
+func TestAddFirstTimeoutRemovesNothingWhileTheNodeCannotBeRead(t *testing.T) {
+	p := newSuccessorPlatform()
+	p.nodeReady = false // never ready
+	c, st, _ := successorFixtureTimeout(t, recoverymode.Automatic, p, "", 50*time.Millisecond)
+	id := openOn(t, c, "n1")
+	waitSettled(t, c, st, id, func(inc *types.Incident) bool {
+		return inc.Successor != nil && inc.Successor.Phase == cloud.SuccessorCreated
+	})
+	p.mu.Lock()
+	p.presenceErr = errors.New("the API server timed out")
+	p.mu.Unlock()
+	waitSettled(t, c, st, id, func(*types.Incident) bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.failedPresenceReads >= 3
+	})
+	if _, released, _, _, _ := p.counts(); released != 0 || !mustIncident(t, st, id).Successor.Open() {
+		t.Fatalf("released=%d; want nothing removed while the node cannot be read%s", released, dump(trail(t, st, id)))
+	}
+	p.mu.Lock()
+	p.presenceErr = nil
+	p.mu.Unlock()
+	inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return !inc.Successor.Open() })
+	if _, released, _, _, _ := p.counts(); released != 1 || inc.Successor.Outcome != types.SuccessorReleased {
+		t.Fatalf("released=%d outcome=%s, want the idle successor removed%s", released, inc.Successor.Outcome, dump(trail(t, st, id)))
+	}
+}
+
+// The sweep of an ended incident's successor keeps it the same way while the
+// node it was to replace is gone, and removes nothing while the node cannot
+// be read.
+func TestSweepKeepsTheSuccessorOfANodeThatIsGone(t *testing.T) {
+	ctx := context.Background()
+	p := newSuccessorPlatform()
+	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
+	now := time.Now()
+	inc := &types.Incident{ID: "ended", Target: types.Target{Node: "n1"}, Class: types.ClassFellOffBus, State: types.StateResolved,
+		Playbook: "cloud-replace", OpenedAt: now, UpdatedAt: now, StateChangedAt: now,
+		CloudIdentity: &cloud.NodeIdentity{Node: "n1", NodeUID: "uid-n1", InstanceID: "i-n1", ProviderID: "aws:///zone/i-n1"},
+		Successor: &types.SuccessorRecord{Successor: cloud.Successor{Operation: "op-1", Instance: "i-n1", Pool: "train",
+			Phase: cloud.SuccessorRequested, RequestedAt: now}}}
+	if err := st.CreateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	p.removeOutside("n1", false)
+	p.mu.Lock()
+	p.presenceErr = errors.New("the API server timed out")
+	p.mu.Unlock()
+	c.sweepSuccessors(ctx)
+	if got := mustIncident(t, st, inc.ID); !got.Successor.Open() {
+		t.Fatalf("successor %+v, want it open while the node cannot be read", got.Successor)
+	}
+	p.mu.Lock()
+	p.presenceErr = nil
+	p.mu.Unlock()
+	c.sweepSuccessors(ctx)
+	got := mustIncident(t, st, inc.ID)
+	const want = "the incident ended RESOLVED before the replacement finished; the node it was to replace is gone, so the successor is kept"
+	if _, released, _, _, _ := p.counts(); released != 0 || got.Successor.Outcome != types.SuccessorHandedOver || got.Successor.Reason != want {
+		t.Fatalf("released=%d, successor %+v; want it kept with %q", released, got.Successor, want)
+	}
+}

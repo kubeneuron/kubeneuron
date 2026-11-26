@@ -431,7 +431,8 @@ func (c *Controller) saveSuccessor(ctx context.Context, inc *types.Incident, rec
 // returns an error, and leaves the node alone, when there is no capacity, when
 // the provider cannot tie a new instance to the operation, or when the
 // successor is not ready within the policy's timeout; a successor created by
-// then is removed if nothing runs on it.
+// then is removed if nothing runs on it, unless the node it was to replace is
+// gone.
 func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident) error {
 	plat, ok := c.platform.(platform.SuccessorNodeRecycler)
 	if !ok || inc.CloudIdentity == nil {
@@ -452,10 +453,26 @@ func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident) er
 		}
 		if !rec.RequestedAt.IsZero() && time.Since(rec.RequestedAt) > timeout {
 			why := fmt.Sprintf("no replacement was ready within %s", timeout)
-			if err := c.releaseSuccessor(ctx, inc, why); err != nil {
-				return fmt.Errorf("add-first replacement: %s; removing the successor failed and is retried: %w", why, err)
+			gone, err := c.keepSuccessorOfGoneNode(ctx, inc, why)
+			switch {
+			case gone && err != nil:
+				return fmt.Errorf("add-first replacement: %s and the node it was to replace is gone; recording that the successor is kept failed and is retried: %w", why, err)
+			case gone:
+				return fmt.Errorf("add-first replacement: %s", inc.Successor.Reason)
+			case err == nil:
+				if err := c.releaseSuccessor(ctx, inc, why); err != nil {
+					return fmt.Errorf("add-first replacement: %s; removing the successor failed and is retried: %w", why, err)
+				}
+				return fmt.Errorf("add-first replacement: %s; %s was not cordoned or drained (%s)", why, inc.Target.Node, inc.Successor.Reason)
 			}
-			return fmt.Errorf("add-first replacement: %s; %s was not cordoned or drained (%s)", why, inc.Target.Node, inc.Successor.Reason)
+			// Whether the node is still there is unknown, so nothing is
+			// removed on this pass; the node is read again.
+			c.log.Warn("add-first replacement: reading whether the node to replace exists failed; retrying",
+				"incident", inc.ID, "operation", rec.Operation, "err", err)
+			if !c.pause(ctx) {
+				return fmt.Errorf("add-first replacement: waiting for the successor: %w", ctx.Err())
+			}
+			continue
 		}
 		if err := c.advanceSuccessor(ctx, inc, plat, pin, rec); err != nil {
 			if successorStops(ctx, err) {
@@ -834,23 +851,34 @@ func (c *Controller) sweepSuccessors(ctx context.Context) {
 func (c *Controller) sweepSuccessor(ctx context.Context, inc *types.Incident, why string) {
 	ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 	defer cancel()
-	requested := inc.Successor.Phase != "" && !inc.Successor.UnrequestedPlan()
-	if presence, ok := c.platform.(platform.NodePresence); ok && requested && inc.CloudIdentity != nil {
-		exists, err := presence.NodeExists(ctx, inc.CloudIdentity.Node)
-		if err != nil {
-			return
+	if gone, err := c.keepSuccessorOfGoneNode(ctx, inc, why); gone || err != nil {
+		if gone && err != nil {
+			c.log.Error("recording a kept successor failed", "incident", inc.ID, "err", err)
 		}
-		if !exists {
-			if err := c.endSuccessor(ctx, inc, types.SuccessorHandedOver,
-				why+"; the node it was to replace is gone, so the successor is kept"); err != nil {
-				c.log.Error("recording a kept successor failed", "incident", inc.ID, "err", err)
-			}
-			return
-		}
+		return
 	}
 	if err := c.releaseSuccessor(ctx, inc, why); err != nil {
 		c.log.Warn("removing an abandoned successor failed; retrying", "incident", inc.ID, "operation", inc.Successor.Operation, "err", err)
 	}
+}
+
+// keepSuccessorOfGoneNode ends inc's requested successor operation handed
+// over, with the successor kept, when a live read finds no Node of the name
+// it was to replace: the successor may then be all that is left of the
+// pool's capacity, and removing it would leave the pool a node short. gone
+// reports that the node is gone, and err a failed read or record. Unless
+// both are clear, the successor must not be removed.
+func (c *Controller) keepSuccessorOfGoneNode(ctx context.Context, inc *types.Incident, why string) (gone bool, err error) {
+	presence, ok := c.platform.(platform.NodePresence)
+	requested := inc.Successor.Phase != "" && !inc.Successor.UnrequestedPlan()
+	if !ok || !requested || inc.CloudIdentity == nil {
+		return false, nil
+	}
+	exists, err := presence.NodeExists(ctx, inc.CloudIdentity.Node)
+	if err != nil || exists {
+		return false, err
+	}
+	return true, c.endSuccessor(ctx, inc, types.SuccessorHandedOver, why+"; the node it was to replace is gone, so the successor is kept")
 }
 
 // successorAbandoned says why the incident's open successor is no longer
