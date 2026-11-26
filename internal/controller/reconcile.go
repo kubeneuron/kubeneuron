@@ -288,7 +288,7 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 			// Only a holder refusal counts as protection: it prevents disruption to
 			// processes using the device. An infeasible reset provides no such protection.
 			c.deferPlaybook(ctx, inc, metrics.DeferDeviceHolders)
-			return c.escalate(ctx, inc, err.Error())
+			return c.escalate(ctx, inc, errorFailure(fmt.Sprintf("playbook %s resets a GPU, which cannot succeed on node %s while processes use it", inc.Playbook, inc.Target.Node), err, ""))
 		}
 		// Same principle for the arming boundary: if any rung of this playbook
 		// is agent-destructive and the node's agent has definitively declared
@@ -307,7 +307,7 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 					c.deferStep(inc, &book.Steps[i], metrics.DeferUnarmedAgent)
 					c.log.Info("playbook needs an armed agent the node does not have",
 						"incident", inc.ID, "playbook", inc.Playbook, "reason", reason)
-					return c.escalate(ctx, inc, reason)
+					return c.escalate(ctx, inc, ownFailure(reason))
 				}
 			}
 		}
@@ -403,7 +403,7 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 		return nil
 	} else if verdict == armingRefuse {
 		c.deferStep(inc, step, metrics.DeferUnarmedAgent)
-		return c.escalate(ctx, inc, reason)
+		return c.escalate(ctx, inc, ownFailure(reason))
 	}
 	return c.authorizeAndStartStep(ctx, inc, step)
 }
@@ -440,8 +440,8 @@ func (c *Controller) repairOwnedByAnother(ctx context.Context, inc *types.Incide
 func (c *Controller) holdForRepairOwner(ctx context.Context, inc *types.Incident, step *playbook.Step) (bool, error) {
 	if uid := c.repairClaimUID(ctx, inc, step); uid != "" {
 		var owner string
-		missing := errors.New("node no longer exists in inventory")
-		changed := errors.New("node identity changed since the incident opened")
+		const missingText, changedText = "node no longer exists in inventory", "node identity changed since the incident opened"
+		missing, changed := errors.New(missingText), errors.New(changedText)
 		err := c.store.WithTx(ctx, func(tx store.Tx) error {
 			var err error
 			owner, err = tx.ClaimNodeRemediation(ctx, inc.Target.Node, uid, inc.ID, time.Now())
@@ -460,8 +460,11 @@ func (c *Controller) holdForRepairOwner(ctx context.Context, inc *types.Incident
 			}
 			return err
 		})
-		if errors.Is(err, missing) || errors.Is(err, changed) {
-			return true, c.escalate(ctx, inc, err.Error())
+		if errors.Is(err, missing) {
+			return true, c.escalate(ctx, inc, ownFailure(missingText))
+		}
+		if errors.Is(err, changed) {
+			return true, c.escalate(ctx, inc, ownFailure(changedText))
 		}
 		if err != nil {
 			return true, err
@@ -953,7 +956,7 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 			}
 			break
 		}
-		return c.escalate(ctx, inc, "verification failed: signal recurred during quiet window")
+		return c.escalate(ctx, inc, ownFailure("verification failed: signal recurred during quiet window"))
 	}
 	if time.Since(inc.StateChangedAt) < c.runtimeConfig(ctx).VerifyQuiet {
 		return nil

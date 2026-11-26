@@ -171,7 +171,7 @@ func TestEscalationCapFailsClosedToNeedsHuman(t *testing.T) {
 		if cur.State == types.StateNeedsHuman {
 			break
 		}
-		if err := c.escalate(ctx, cur, "persistent fault"); err != nil {
+		if err := c.escalate(ctx, cur, ownFailure("persistent fault")); err != nil {
 			t.Fatalf("escalate iteration %d: %v", i, err)
 		}
 	}

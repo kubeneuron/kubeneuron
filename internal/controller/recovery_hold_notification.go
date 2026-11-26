@@ -15,9 +15,11 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-// notifyAddFirstHold records the intent before dispatch. A crash after Notify
-// but before its acknowledgement can repeat the notification on the next tick.
-func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident, step, reason, action string) error {
+// notifyAddFirstHold records the hold reason in the audit and sends msg, the
+// text the channels get, once while the node is held. It records the intent before
+// dispatch. A crash after Notify but before its acknowledgement can repeat
+// the notification on the next tick.
+func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident, step, reason, msg string) error {
 	// A concurrent tick can retry once this incident's dispatch has finished.
 	if _, busy := c.holdDispatches.LoadOrStore(inc.ID, struct{}{}); busy {
 		return nil
@@ -49,23 +51,30 @@ func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident
 			if err := appendRow("recovery-unavailable", result); err != nil {
 				return err
 			}
-		} else {
-			for i := len(trail) - 1; i >= start; i-- {
-				e := trail[i]
-				if e.Result != reason {
-					continue
-				}
-				switch e.Action {
-				case "notified":
-					return nil
-				case "notify-pending":
-					send = true
-					return nil
-				}
+		}
+		// A new reason that reads the same in the channels as the last
+		// notification is not sent again while the node stays held: the
+		// operator would get the same text with nothing new in it. The audit
+		// has the new reason above.
+		for i := len(trail) - 1; i >= 0; i-- {
+			e := trail[i]
+			if e.Action == "recovery-available" || e.Action == "recovery-available-again" {
+				break
 			}
+			if e.Action != "notified" && e.Action != "notify-pending" {
+				continue
+			}
+			if e.Result != msg {
+				break // the channels were last told something else
+			}
+			if e.Action == "notified" {
+				return nil
+			}
+			send = true
+			return nil
 		}
 		send = true
-		return appendRow("notify-pending", reason)
+		return appendRow("notify-pending", msg)
 	})
 	if err == nil {
 		delete(c.policyAssessed, inc.ID)
@@ -80,11 +89,10 @@ func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident
 	if !send {
 		return nil
 	}
-	msg := holdNotificationMessage(reason, action)
 	if err := c.notify(ctx, notify.NotifyEvent{Incident: inc, Kind: notify.EventNeedsHuman, Message: msg}); err != nil {
 		return err
 	}
-	return c.appendAudit(ctx, inc, "system", "notified", reason)
+	return c.appendAudit(ctx, inc, "system", "notified", msg)
 }
 
 func holdNotificationMessage(reason, action string) string {

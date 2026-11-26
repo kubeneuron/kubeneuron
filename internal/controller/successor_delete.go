@@ -98,7 +98,7 @@ func (c *Controller) unsentSuccessorDelete(ctx context.Context, inc *types.Incid
 	if errors.Is(err, cloud.ErrNeedsOperator) {
 		// The old instance may be gone: the successor stays, and nothing
 		// more is changed automatically.
-		if serr := c.endSuccessor(ctx, inc, types.SuccessorHandedOver, err.Error()); serr != nil {
+		if serr := c.handOverSuccessor(ctx, inc, err); serr != nil {
 			return fmt.Errorf("platform.replace_node: %w; recording the hand-over failed: %v", err, serr)
 		}
 	}

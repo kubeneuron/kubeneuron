@@ -119,7 +119,10 @@ func (c *Controller) rungAddsFirst(ctx context.Context, inc *types.Incident, pol
 	return true
 }
 
-// addFirstHold is why the step must wait under an add-first policy, or "".
+// addFirstHold is why the step must wait under an add-first policy, or "",
+// and the notification for the operator when they can make the pool ready,
+// or "". The hold is kept in the audit; the notification carries no error
+// text of the cloud.
 func (c *Controller) addFirstHold(ctx context.Context, inc *types.Incident, step *playbook.Step) (string, string) {
 	if successorReady(inc) {
 		return "", ""
@@ -136,17 +139,18 @@ func (c *Controller) addFirstHold(ctx context.Context, inc *types.Incident, step
 		return "recovery unavailable: " + addFirstUnavailable + "; the node is not cordoned or drained", ""
 	}
 	if err := c.addFirstAvailable(ctx, inc); err != nil {
-		reason := addFirstReason(err)
-		var action string
+		const notDisrupted = "; the node is not cordoned or drained"
 		var refusal *cloud.PoolRefusal
 		switch {
 		case errors.As(err, &refusal):
-			reason = refusal.Reason
-			action = poolRefusalAction(refusal)
+			hold := "recovery unavailable: " + refusal.Reason + notDisrupted
+			return hold, holdNotificationMessage(hold, poolRefusalAction(refusal))
 		case errors.Is(err, cloud.ErrAddFirstUnavailable):
-			action = "Make this pool eligible for add-first, or set RemoveFirst in the remediation policy that applies to these nodes."
+			said := "recovery unavailable: " + errorKind(err) + notDisrupted
+			return "recovery unavailable: " + addFirstReason(err) + notDisrupted,
+				holdNotificationMessage(said, "Make this pool eligible for add-first, or set RemoveFirst in the remediation policy that applies to these nodes.") + " " + detailsHint(inc.ID)
 		}
-		return "recovery unavailable: " + reason + "; the node is not cordoned or drained", action
+		return "recovery unavailable: " + addFirstReason(err) + notDisrupted, ""
 	}
 	return "", ""
 }
@@ -540,7 +544,7 @@ func (c *Controller) advanceSuccessor(ctx context.Context, inc *types.Incident, 
 		}
 		return fmt.Errorf("add-first replacement: replacement capacity unavailable: %w: %s Node %s was not cordoned or drained", cloud.ErrReplacementCapacity, why, inc.Target.Node)
 	case errors.Is(err, cloud.ErrNeedsOperator):
-		if serr := c.endSuccessor(ctx, inc, types.SuccessorHandedOver, err.Error()); serr != nil {
+		if serr := c.handOverSuccessor(ctx, inc, err); serr != nil {
 			return serr
 		}
 		return fmt.Errorf("add-first replacement: %w; %s was not cordoned or drained", err, inc.Target.Node)
@@ -667,15 +671,26 @@ func (c *Controller) successorNotReady(ctx context.Context, inc *types.Incident,
 // endSuccessor closes the operation with an outcome and records how long two
 // nodes ran.
 func (c *Controller) endSuccessor(ctx context.Context, inc *types.Incident, outcome, reason string) error {
+	return c.endSuccessorFor(ctx, inc, outcome, ownFailure(reason))
+}
+
+// handOverSuccessor ends the operation for an operator because of err. The
+// record keeps KubeNeuron's sentence, which the webhook sends with the
+// incident; the audit keeps the error.
+func (c *Controller) handOverSuccessor(ctx context.Context, inc *types.Incident, err error) error {
+	return c.endSuccessorFor(ctx, inc, types.SuccessorHandedOver, errorFailure("the replacement was handed to an operator", err, ""))
+}
+
+func (c *Controller) endSuccessorFor(ctx context.Context, inc *types.Incident, outcome string, reason failure) error {
 	rec := inc.Successor.Clone()
 	if rec == nil || !rec.Open() {
 		return nil
 	}
 	now := time.Now().UTC()
-	rec.Outcome, rec.Reason, rec.EndedAt = outcome, reason, &now
+	rec.Outcome, rec.Reason, rec.EndedAt = outcome, reason.said, &now
 	result := fmt.Sprintf("operation %s ended %s", rec.Operation, outcome)
-	if reason != "" {
-		result += ": " + reason
+	if reason.full != "" {
+		result += ": " + reason.full
 	}
 	if err := c.saveSuccessor(ctx, inc, rec, "successor-"+outcome, result); err != nil {
 		return err

@@ -398,27 +398,27 @@ func playbookCooldownAction(name string) types.ActionType {
 // wants); a transient lookup failure changes nothing — RecycleNode re-checks
 // before issuing the stop, so the worst case is the old crisp step failure,
 // never a blind stop.
-func (c *Controller) refuseUnrecyclableNode(ctx context.Context, inc *types.Incident, step *playbook.Step) (string, bool) {
+func (c *Controller) refuseUnrecyclableNode(ctx context.Context, inc *types.Incident, step *playbook.Step) (failure, bool) {
 	// Registry fact, not a wire-string match: any action that reinitializes the
 	// instance in place needs the same per-instance viability verdict.
 	def, ok := action.ByWire(step.Action)
 	if c.simulating(ctx, inc) || !ok || def.CloudPrimitive != action.CloudPrimitiveReinitializeInPlace {
-		return "", false
+		return failure{}, false
 	}
 	recycler, ok := c.platform.(platform.NodeRecycler)
 	if !ok || !recycler.CloudRecyclingConfigured() {
-		return "", false // recycleNodeStep owns the no-provider failure path
+		return failure{}, false // recycleNodeStep owns the no-provider failure path
 	}
 	err := recycler.CheckRecycleNode(ctx, inc.Target.Node)
 	if err == nil {
-		return "", false
+		return failure{}, false
 	}
 	if errors.Is(err, cloud.ErrRecycleNotViable) {
-		return "refusing recycle_node before requesting approval: " + err.Error(), true
+		return errorFailure("refusing recycle_node before requesting approval", err, cloudMachine(inc, step.Action)), true
 	}
 	c.log.Debug("recycle viability could not be established; proceeding (RecycleNode re-checks before stopping)",
 		"incident", inc.ID, "node", inc.Target.Node, "err", err)
-	return "", false
+	return failure{}, false
 }
 
 // armingAdmission is refuseUnarmedAgent's verdict on one step.

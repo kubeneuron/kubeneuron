@@ -77,14 +77,14 @@ const (
 
 // policyRecoveryPreflight returns a hold reason or a skip reason for the
 // step, or neither.
-func (c *Controller) policyRecoveryPreflight(ctx context.Context, inc *types.Incident, step *playbook.Step) (hold, skip string, notifyAction string) {
+func (c *Controller) policyRecoveryPreflight(ctx context.Context, inc *types.Incident, step *playbook.Step) (hold, skip string, notice string) {
 	pol := c.incidentPolicy(ctx, inc)
 	addFirst := pol.ReplacementStrategy.Effective() == recoverymode.AddFirst
 	switch step.Action {
 	case "platform.replace_node":
 		if addFirst {
-			if hold, notifyAction := c.addFirstHold(ctx, inc, step); hold != "" {
-				return hold, "", notifyAction
+			if hold, notice := c.addFirstHold(ctx, inc, step); hold != "" {
+				return hold, "", notice
 			}
 		} else if hold := c.removeFirstHold(ctx, inc, step); hold != "" {
 			return hold, "", ""
@@ -102,8 +102,8 @@ func (c *Controller) policyRecoveryPreflight(ctx context.Context, inc *types.Inc
 			// path may disrupt the node until a successor is ready or the
 			// policy names remove-first. Only a rung that replaces the node
 			// itself prepares a successor.
-			if hold, notifyAction := c.addFirstHold(ctx, inc, step); hold != "" {
-				return hold, "", notifyAction
+			if hold, notice := c.addFirstHold(ctx, inc, step); hold != "" {
+				return hold, "", notice
 			}
 		case path.replace:
 			// The same for remove-first: a provider that cannot replace this
@@ -124,11 +124,11 @@ func (c *Controller) policyRecoveryPreflight(ctx context.Context, inc *types.Inc
 // holdOrSkipByPolicy applies the preflight at the authorization boundary.
 // It reports whether it handled the step.
 func (c *Controller) holdOrSkipByPolicy(ctx context.Context, inc *types.Incident, step *playbook.Step) (bool, error) {
-	hold, skip, notifyAction := c.policyRecoveryPreflight(ctx, inc, step)
+	hold, skip, notice := c.policyRecoveryPreflight(ctx, inc, step)
 	if hold != "" {
 		c.deferStep(inc, step, metrics.DeferRecoveryUnavailable)
-		if notifyAction != "" && !c.simulating(ctx, inc) {
-			return true, c.notifyAddFirstHold(ctx, inc, step.Name, hold, notifyAction)
+		if notice != "" && !c.simulating(ctx, inc) {
+			return true, c.notifyAddFirstHold(ctx, inc, step.Name, hold, notice)
 		}
 		c.logOnceStepUnavailable(inc, step, hold)
 		return true, nil
@@ -204,7 +204,7 @@ func (c *Controller) skipRecycle(ctx context.Context, inc *types.Incident, step 
 			return c.holdRecycle(inc, step, reason+"; whether the rung already started cannot be read")
 		}
 		if started {
-			return c.escalate(ctx, inc, "recycle not applicable after the rung started: "+reason)
+			return c.escalate(ctx, inc, ownFailure("recycle not applicable after the rung started: "+reason))
 		}
 		seen := map[string]bool{inc.Playbook: true}
 		name := inc.Playbook
@@ -232,7 +232,7 @@ func (c *Controller) skipRecycle(ctx context.Context, inc *types.Incident, step 
 		return c.transition(ctx, inc, types.StateEvaluating, "system", "recycle-skipped",
 			fmt.Sprintf("recycle skipped: %s; continuing with step %s of %s", reason, book.Steps[inc.StepIndex].Name, inc.Playbook), nil)
 	}
-	return c.escalate(ctx, inc, "recycle not applicable after the rung started: "+reason)
+	return c.escalate(ctx, inc, ownFailure("recycle not applicable after the rung started: "+reason))
 }
 
 // rungStarted reports whether any step of the incident's current rung has

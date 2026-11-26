@@ -22,6 +22,14 @@ API is `v1alpha1`.
   and the volume needs free space of about half the size of the store. See
   [Upgrading from v1.0.0-rc.2](docs/upgrade.md#upgrading-from-v100-rc2).
 
+- If you parse the `message` of notifications: after `step <name> failed` an
+  escalation no longer carries the error of the step, a step that succeeded
+  sends `step <name> done` without its output, and a hold of an add-first
+  replacement no longer carries the error of the cloud. In the webhook
+  payload, `incident.successor.reason` of a replacement handed to an operator
+  no longer carries the error of the cloud either. Read the error and the
+  output in `kubeneuronctl incidents show <id>`.
+
 ### Added
 
 - `spec.workflowStore.retention` in the KubeNeuron resource sets how long the
@@ -60,6 +68,8 @@ API is `v1alpha1`.
 - The restore helper (`deploy/kubernetes/backup/restore-helper.yaml`), the backup reader Pod in the operations guide and the checkpoint examples now run BusyBox 1.37 pinned by digest. The restore helper and the reader used BusyBox 1.36 by tag before. If your cluster pulls images through a mirror or an allowlist, add the new image before you use them.
 
 - An incident that waited while another incident replaced its node now ends as SUPERSEDED once that replacement is verified. Before, it verified the new node itself and ended as RESOLVED, or went to NEEDS_HUMAN when the new node was found only as the one that joined the pool. The recovery report counts such an incident as superseded, not as a recovery, and it does not enter MTTR: one replaced node is one recovery. If you compare reports across versions, expect fewer recoveries for the same faults.
+
+- Notifications: an escalation, a step that succeeded and a hold of an add-first replacement no longer carry the text of the cloud or of the node's agent, which can name a cloud account, a role, a full provider ID or a GPU serial. They name the step, say in KubeNeuron's words what kind of failure it was, give the short name of the machine when the step acts on it through the cloud, and point to `kubeneuronctl incidents show <id>`. The same holds for the reason recorded when a replacement is handed to an operator, which the webhook sends with the incident. The full error and the step's output stay in the incident's audit. A hold whose new reason reads the same in the channels is not sent again.
 
 ### Fixed
 

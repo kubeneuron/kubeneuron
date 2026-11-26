@@ -107,6 +107,28 @@ func TestSuccessorLinesShowTheOverlap(t *testing.T) {
 	}
 }
 
+// A notification points to incidents show for what it leaves out: the show
+// prints the record's own reason and the full error the audit keeps.
+func TestIncidentShowPrintsTheCauseANotificationLeavesOut(t *testing.T) {
+	const cause = "operation on aws:///us-east-1a/i-0abc failed: the replacement needs an operator"
+	s := &types.SuccessorRecord{Node: "gpu-7", Outcome: types.SuccessorHandedOver, Reason: "the replacement was handed to an operator: the cloud left the replacement in a state that KubeNeuron does not change on its own"}
+	s.Operation, s.Pool = "inc-a0", "train"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"incident": types.Incident{ID: "inc", State: types.StateNeedsHuman, Successor: s}, "audit": []types.AuditEntry{
+			{Action: "escalate", Result: "step replace failed: " + cause + "; escalating a -> b (attempt 1)"},
+			{Action: "successor-" + types.SuccessorHandedOver, Result: "operation inc-a0 ended needs-operator: the replacement was handed to an operator: " + cause},
+		}})
+	}))
+	defer server.Close()
+	out, err := runCommand(t, server.URL, "incidents", "show", "inc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "why:       "+s.Reason) || strings.Count(out, cause) != 2 {
+		t.Fatalf("incidents show:\n%s", out)
+	}
+}
+
 func TestIncidentShowPolicyHoldAndRecovery(t *testing.T) {
 	const reason = "node group spans several zones; use a single-zone node group, or set RemoveFirst in the remediation policy that applies to these nodes"
 	for _, tc := range []struct {

@@ -44,6 +44,7 @@ type successorPlatform struct {
 	unavailable          error
 	capacity             error
 	ambiguous            bool
+	ambiguousErr         error
 	createAfter          int
 	polls                int
 	requests             int
@@ -141,6 +142,9 @@ func (p *successorPlatform) PrepareSuccessor(_ context.Context, pin cloud.NodeId
 		if p.prepareErrs > 0 {
 			p.prepareErrs--
 			return s, errors.New("the cloud API timed out")
+		}
+		if p.ambiguousErr != nil {
+			return s, p.ambiguousErr
 		}
 		if p.ambiguous {
 			return s, fmt.Errorf("two new instances in pool train: %w", cloud.ErrNeedsOperator)
@@ -753,13 +757,20 @@ func TestAddFirstUnavailablePoolHoldsWithTheReason(t *testing.T) {
 		t.Fatalf("the hold does not carry the provider's reason%s", dump(entries))
 	}
 
-	notifications := 0
-	for _, event := range notifier.events {
-		if strings.Contains(event.Message, "maximum size") {
-			notifications++
+	// The channels get our own sentence; the provider's words stay in the audit.
+	holdNotices := func() int {
+		n := 0
+		for _, event := range notifier.events {
+			if strings.Contains(event.Message, "maximum size") || strings.Contains(event.Message, "several zones") {
+				t.Fatalf("a notification carries the provider's reason: %q", event.Message)
+			}
+			if strings.Contains(event.Message, "the node's pool cannot add a replacement first") {
+				n++
+			}
 		}
+		return n
 	}
-	if notifications != 1 {
+	if notifications := holdNotices(); notifications != 1 {
 		t.Fatalf("got %d pool hold notifications after 20 passes", notifications)
 	}
 	for _, action := range []string{"notify-pending", "notified"} {
@@ -785,13 +796,11 @@ func TestAddFirstUnavailablePoolHoldsWithTheReason(t *testing.T) {
 	p.unavailable = fmt.Errorf("%w: node group spans several zones", cloud.ErrAddFirstUnavailable)
 	expireCheck()
 	step(t, c, st, id, 10)
-	notices := 0
-	for _, event := range notifier.events {
-		if strings.Contains(event.Message, "several zones") {
-			notices++
-		}
+	if !auditHas(trail(t, st, id), "recovery-unavailable", "several zones") {
+		t.Fatalf("the changed hold does not carry the provider's reason%s", dump(trail(t, st, id)))
 	}
-	if notices != 1 || p.cordonedNode("n1") {
+	// It reads the same in the channels, so the operator is not told again.
+	if notices := holdNotices() - 1; notices != 0 || p.cordonedNode("n1") {
 		t.Fatalf("changed reason: notices=%d cordoned=%v", notices, p.cordonedNode("n1"))
 	}
 	if requests, released, replaced, plain, drained := p.counts(); requests+released+replaced+plain+drained != 0 {
@@ -1154,7 +1163,7 @@ func TestReportIncludesHeldAddFirstIncidentAfterManualClosure(t *testing.T) {
 	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
 	id := openOn(t, c, "n1")
 	step(t, c, st, id, 10)
-	if !auditHas(trail(t, st, id), "notified", "no room below maxSize") {
+	if !auditHas(trail(t, st, id), "recovery-unavailable", "no room below maxSize") || !auditHas(trail(t, st, id), "notified", "") {
 		t.Fatal("hold was not established")
 	}
 	readReport := func() *types.RecoveryReport {

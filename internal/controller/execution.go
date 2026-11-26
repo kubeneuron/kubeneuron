@@ -117,10 +117,10 @@ func (c *Controller) startStepThen(ctx context.Context, inc *types.Incident, ste
 	// the incident is superseded whatever the policy would have said.
 	// A step the policy would skip is not started either: skipping is the
 	// boundary's move, here it holds.
-	if hold, skip, notifyAction := c.policyRecoveryPreflight(ctx, inc, step); hold != "" || skip != "" {
+	if hold, skip, notice := c.policyRecoveryPreflight(ctx, inc, step); hold != "" || skip != "" {
 		c.deferStep(inc, step, metrics.DeferRecoveryUnavailable)
-		if notifyAction != "" && !c.simulating(ctx, inc) {
-			return c.notifyAddFirstHold(ctx, inc, step.Name, hold, notifyAction)
+		if notice != "" && !c.simulating(ctx, inc) {
+			return c.notifyAddFirstHold(ctx, inc, step.Name, hold, notice)
 		}
 		c.logOnceStepUnavailable(inc, step, firstNonBlank(hold, "recovery unavailable: "+skip))
 		return nil
@@ -399,7 +399,7 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		// Transport failures leave the reservation in place.
 		device, guarded := repairStepScope(step.Action)
 		completed := device && guarded && result != nil
-		if escErr := c.escalateAfterStep(ctx, inc, fmt.Sprintf("step %s failed: %v", step.Name, err), completed); escErr != nil {
+		if escErr := c.escalateAfterStep(ctx, inc, errorFailure("step "+step.Name+" failed", err, cloudMachine(inc, step.Action)), completed); escErr != nil {
 			c.log.Error("escalation failed", "incident", inc.ID, "err", escErr)
 		}
 		return
@@ -426,9 +426,11 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		c.log.Error("post-step transition failed", "incident", inc.ID, "err", err)
 		return
 	}
+	// What the step reported comes from the node's agent or the cloud: it
+	// stays in the audit with the transition above.
 	if notifyErr := c.notify(ctx, notify.NotifyEvent{
 		Kind: notify.EventActionTaken, Incident: inc,
-		Message: fmt.Sprintf("step %s: %s", step.Name, firstNonBlank(output, "done")),
+		Message: stepDoneMessage(step.Name, output != "", inc.ID),
 	}); notifyErr != nil {
 		c.log.Warn("notification failed", "incident", inc.ID, "err", notifyErr)
 	}
@@ -915,18 +917,20 @@ func (c *Controller) executeAgentStep(ctx context.Context, inc *types.Incident, 
 		return nil, err
 	}
 	if !result.OK {
-		return result, fmt.Errorf("agent.%s failed: %s", op, firstNonBlank(result.Error, "no detail"))
+		return result, agentStepError{op: op, detail: firstNonBlank(result.Error, "no detail")}
 	}
 	return result, nil
 }
 
 // escalate switches the incident to the failure-escalation playbook, or
 // quarantines it when the ladder is exhausted.
-func (c *Controller) escalate(ctx context.Context, inc *types.Incident, reason string) error {
+func (c *Controller) escalate(ctx context.Context, inc *types.Incident, reason failure) error {
 	return c.escalateAfterStep(ctx, inc, reason, false)
 }
 
-func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident, reason string, completed bool) error {
+// escalateAfterStep keeps the full reason in the audit; the channels get only
+// its own sentence.
+func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident, reason failure, completed bool) error {
 	c.cancelPendingActions(ctx, inc)
 	if inc.Attempt >= maxEscalationAttempts {
 		// The ladder has climbed as far as it is allowed to on its own. Fail
@@ -936,7 +940,7 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 				What:        fmt.Sprintf("KubeNeuron stopped automatic repair after %d attempts.", inc.Attempt),
 				Check:       "Review the steps recorded in this incident and check whether the affected node still needs repair. Then run",
 				Command:     "kubeneuronctl resolve " + inc.ID,
-				auditParams: map[string]string{"cause": reason},
+				auditParams: map[string]string{"cause": reason.full},
 			}, completed)
 	}
 	next, ok := c.runtimeConfig(ctx).Engine.Escalation(inc.Playbook)
@@ -945,7 +949,7 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 			What:        fmt.Sprintf("KubeNeuron could not continue the repair: no next playbook is configured after playbook %s.", inc.Playbook),
 			Check:       "Review the last step in the incident and check whether the affected node needs further repair. Then run",
 			Command:     "kubeneuronctl resolve " + inc.ID,
-			auditParams: map[string]string{"cause": reason},
+			auditParams: map[string]string{"cause": reason.full},
 		}, completed)
 	}
 	metrics.EscalationsTotal.Inc()
@@ -954,12 +958,12 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 	inc.StepIndex = 0
 	inc.Attempt++
 	if err := c.transitionWithRepairStep(ctx, inc, types.StateEvaluating, "system", "escalate",
-		fmt.Sprintf("%s; escalating %s -> %s (attempt %d)", reason, previous, next.Name, inc.Attempt), nil, "", completed); err != nil {
+		fmt.Sprintf("%s; escalating %s -> %s (attempt %d)", reason.full, previous, next.Name, inc.Attempt), nil, "", completed); err != nil {
 		return err
 	}
 	return c.notify(ctx, notify.NotifyEvent{
 		Kind: notify.EventActionTaken, Incident: inc,
-		Message: fmt.Sprintf("escalated to playbook %s: %s", next.Name, reason),
+		Message: fmt.Sprintf("escalated to playbook %s: %s", next.Name, reason.withDetails(inc.ID)),
 	})
 }
 

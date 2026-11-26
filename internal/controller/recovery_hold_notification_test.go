@@ -35,22 +35,22 @@ func TestPendingHoldNotificationAfterControllerRestart(t *testing.T) {
 			inc := mustIncident(t, st, openOn(t, c, "n1"))
 			interrupted := interruptedHoldNotifier{n, tc.afterDispatch}
 			c.notifier = interrupted
-			const reason = "node group spans several zones"
+			const reason, msg = "node group spans several zones", "recovery unavailable. Use a single-zone pool."
 			func() {
 				defer func() {
 					if got := recover(); got != interrupted {
 						t.Fatalf("interruption = %v", got)
 					}
 				}()
-				_ = c.notifyAddFirstHold(t.Context(), inc, "cordon", reason, "use a single-zone pool")
+				_ = c.notifyAddFirstHold(t.Context(), inc, "cordon", reason, msg)
 			}()
 			entries := trail(t, st, inc.ID)
-			if !auditHas(entries, "recovery-unavailable", reason) || !auditHas(entries, "notify-pending", reason) || auditHas(entries, "notified", reason) {
+			if !auditHas(entries, "recovery-unavailable", reason) || !auditHas(entries, "notify-pending", msg) || auditHas(entries, "notified", msg) {
 				t.Fatal("interruption did not leave an unacknowledged intent")
 			}
 			restarted := &Controller{store: st, notifier: n}
 			for range 3 {
-				if err := restarted.notifyAddFirstHold(t.Context(), inc, "cordon", reason, "use a single-zone pool"); err != nil {
+				if err := restarted.notifyAddFirstHold(t.Context(), inc, "cordon", reason, msg); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -60,19 +60,22 @@ func TestPendingHoldNotificationAfterControllerRestart(t *testing.T) {
 					count++
 				}
 			}
-			if count != tc.calls || !auditHas(trail(t, st, inc.ID), "notified", reason) {
+			if count != tc.calls || !auditHas(trail(t, st, inc.ID), "notified", msg) {
 				t.Fatalf("got %d dispatches, want %d and a persisted acknowledgement", count, tc.calls)
 			}
 		})
 	}
 }
 
+// A hold is notified again when its text in the channels changes, or when
+// recovery was available in between; a new reason that reads the same in
+// the channels is only audited.
 func TestHoldNotificationEpisodes(t *testing.T) {
-	for _, middle := range []string{"B", "available"} {
+	said := map[string]string{"A": "held: A", "A2": "held: A", "B": "held: B"}
+	for _, middle := range []string{"B", "A2", "available"} {
 		t.Run(middle, func(t *testing.T) {
 			c, st, n := successorFixture(t, recoverymode.Automatic, newSuccessorPlatform(), "")
 			inc := mustIncident(t, st, openOn(t, c, "n1"))
-			want := 0
 			for _, reason := range []string{"A", middle, "A"} {
 				if reason == "available" {
 					if err := c.recordRecoveryAvailable(t.Context(), inc); err != nil {
@@ -80,13 +83,13 @@ func TestHoldNotificationEpisodes(t *testing.T) {
 					}
 					continue
 				}
-				want++
 				for range 2 {
-					if err := c.notifyAddFirstHold(t.Context(), inc, "cordon", reason, "use a single-zone pool"); err != nil {
+					if err := c.notifyAddFirstHold(t.Context(), inc, "cordon", reason, said[reason]); err != nil {
 						t.Fatal(err)
 					}
 				}
 			}
+			want := map[string]int{"B": 3, "A2": 1, "available": 2}[middle]
 			got := 0
 			for _, ev := range n.events {
 				if ev.Kind == notify.EventNeedsHuman {
@@ -95,6 +98,9 @@ func TestHoldNotificationEpisodes(t *testing.T) {
 			}
 			if got != want {
 				t.Fatalf("got %d notifications, want %d", got, want)
+			}
+			if middle == "A2" && !auditHas(trail(t, st, inc.ID), "recovery-unavailable", "A2") {
+				t.Fatal("the new reason is not in the audit")
 			}
 		})
 	}
