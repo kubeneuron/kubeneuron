@@ -104,6 +104,8 @@ API is `v1alpha1`.
   Removing the `token` key stops sending a token; a key that is empty or cannot
   be read keeps the value read before it.
 
+- `kubeneuronctl incidents show` prints its approve and reject commands, and the hint of `kubeneuronctl approve` without `--impact-digest` prints its approve command, with the `--server` you gave when it is not the default, so that a copy reaches the same controller.
+
 ### Fixed
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.

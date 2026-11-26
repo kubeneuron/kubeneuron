@@ -505,10 +505,10 @@ func cmdIncidents() *cobra.Command {
 				digest = ""
 			}
 			approve, reject := notify.ApprovalCommands(inc.ID, inc.ApprovalEpoch, digest)
-			if _, err := fmt.Fprintln(out, approve); err != nil {
+			if _, err := fmt.Fprintln(out, printedCommand(cmd, approve)); err != nil {
 				return err
 			}
-			if _, err := fmt.Fprintln(out, reject); err != nil {
+			if _, err := fmt.Fprintln(out, printedCommand(cmd, reject)); err != nil {
 				return err
 			}
 		}
@@ -823,8 +823,8 @@ func decisionCommand(use, short, route string, withRound bool) *cobra.Command {
 				if err := cl.do("GET", impactPreviewPath(args[0], round), nil, &preview); err == nil {
 					if d, _ := preview["digest"].(string); d != "" && preview["unavailable"] == nil {
 						printImpactPreview(cmd.OutOrStdout(), preview)
-						return fmt.Errorf("round %d of %s has impact preview %s; read it above and approve exactly that with:\n  kubeneuronctl approve %s --round %d --impact-digest %s",
-							round, args[0], d, args[0], round, d)
+						return fmt.Errorf("round %d of %s has impact preview %s; read it above and approve exactly that with:\n  %s",
+							round, args[0], d, printedCommand(cmd, fmt.Sprintf("kubeneuronctl approve %s --round %d --impact-digest %s", args[0], round, d)))
 					}
 				}
 			}
@@ -855,6 +855,29 @@ func decisionCommand(use, short, route string, withRound bool) *cobra.Command {
 		c.Flags().String("impact-digest", "", "digest of the impact preview that was read (from the notification or 'incidents impact'); with --round and a computed preview an approve without it prints the preview and stops")
 	}
 	return c
+}
+
+// printedCommand is a kubeneuronctl command as this invocation prints it for
+// a person to copy: with the --server it was given, when that is not the
+// default, so the copy reaches the same controller. URL credentials are left
+// out.
+func printedCommand(cmd *cobra.Command, command string) string {
+	server := cmd.Flags().Lookup("server")
+	rest, ok := strings.CutPrefix(command, "kubeneuronctl ")
+	if !ok || server == nil || server.Value.String() == server.DefValue {
+		return command
+	}
+	return "kubeneuronctl --server " + shellWord(redactURL(server.Value.String())) + " " + rest
+}
+
+// shellWord quotes s for a POSIX shell unless every character is one a shell
+// takes literally.
+func shellWord(s string) string {
+	const literal = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@%+=:,./_-"
+	if s != "" && !strings.ContainsFunc(s, func(r rune) bool { return !strings.ContainsRune(literal, r) }) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func cmdApprove() *cobra.Command {
