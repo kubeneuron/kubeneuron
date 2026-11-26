@@ -370,7 +370,7 @@ func (c *Controller) holdSuccessorRequest(ctx context.Context, inc *types.Incide
 }
 
 // markerChecker reads the markers of a pool through its representative node;
-// nil without a cloud provider.
+// nil without a cloud provider or with one that marks no pool.
 func (c *Controller) markerChecker(ctx context.Context) func(types.Node) (*leftMarker, string) {
 	if p, ok := c.platform.(interface{ CloudRecyclingConfigured() bool }); ok && !p.CloudRecyclingConfigured() {
 		return nil
@@ -379,7 +379,7 @@ func (c *Controller) markerChecker(ctx context.Context) func(types.Node) (*leftM
 		platform.CloudNodeObserver
 		platform.PoolMarkerReader
 	})
-	if !ok {
+	if !ok || !reader.MarksPools() {
 		return nil
 	}
 	return func(n types.Node) (*leftMarker, string) {

@@ -437,6 +437,21 @@ func TestPoolsRemoveTheTagOfAFinishedAddFirst(t *testing.T) {
 	}
 }
 
+// A provider that writes no pool markers, as on EKS and GKE, is not asked
+// for them, so the pools table reads no node for them.
+func TestPoolsReadNoMarkersOfAProviderWithout(t *testing.T) {
+	p := newSuccessorPlatform()
+	c, _, _ := successorFixture(t, recoverymode.Automatic, p, "")
+	p.unmarked = true
+	if c.markerChecker(context.Background()) != nil {
+		t.Fatal("a provider that marks no pool is asked for its markers")
+	}
+	p.unmarked = false
+	if c.markerChecker(context.Background()) == nil {
+		t.Fatal("a provider that marks its pools is not asked")
+	}
+}
+
 // No other tag is removed: one no record names, the replacing tag of a
 // remove-first replacement, the tag of an operation that recorded no delete
 // or that an operator settled, and none while the pool does not show the

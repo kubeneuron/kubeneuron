@@ -10,6 +10,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
 // The cloud and the node spell the successor's providerID in different
@@ -50,5 +53,32 @@ func TestPoolNodesReadsOnePool(t *testing.T) {
 	}
 	if got, err := p.PoolNodes(context.Background(), "eks.amazonaws.com/nodegroup", ""); err != nil || got != nil {
 		t.Fatalf("PoolNodes without a pool = %+v, %v; want none", got, err)
+	}
+}
+
+type markingRecycler struct {
+	fakeRecycler
+	asked string
+}
+
+func (r *markingRecycler) PoolMarkers(_ context.Context, id string) ([]poolmarker.Marker, error) {
+	r.asked = id
+	return []poolmarker.Marker{{Pool: "gpu", Tag: "kubeneuron-successor", Value: "kn-0123456789abcdef:3"}}, nil
+}
+
+// Only a provider that implements poolmarker.Reader marks its pools and is
+// asked for their markers.
+func TestOnlyAProviderThatMarksPoolsIsAsked(t *testing.T) {
+	pin := cloud.NodeIdentity{Node: "worker", NodeUID: "uid-old", ProviderID: "cloud:///zone/i-old", InstanceID: "i-old", BootID: "boot-old"}
+	for _, p := range []*Platform{{}, {recycler: &fakeRecycler{}}} {
+		if markers, err := p.PoolMarkers(context.Background(), pin); p.MarksPools() || markers != nil || err != nil {
+			t.Fatalf("a provider without markers: marks %v, markers %+v, %v", p.MarksPools(), markers, err)
+		}
+	}
+	rec := &markingRecycler{}
+	p := &Platform{recycler: rec}
+	markers, err := p.PoolMarkers(context.Background(), pin)
+	if !p.MarksPools() || len(markers) != 1 || err != nil || rec.asked != "i-old" {
+		t.Fatalf("a provider with markers: marks %v, markers %+v, %v, asked %q", p.MarksPools(), markers, err, rec.asked)
 	}
 }

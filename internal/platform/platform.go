@@ -902,6 +902,9 @@ type RemoveFirstChecker interface {
 // PoolMarkerReader reads the tags a provider writes on a pool while a
 // replacement runs in it (see poolmarker.Reader).
 type PoolMarkerReader interface {
+	// MarksPools reports whether the provider writes markers at all; the
+	// pools of one that does not are not read for them.
+	MarksPools() bool
 	// PoolMarkers reads the markers of the pinned node's pool; a provider
 	// that writes none answers none. It never writes.
 	PoolMarkers(ctx context.Context, pin cloud.NodeIdentity) ([]poolmarker.Marker, error)

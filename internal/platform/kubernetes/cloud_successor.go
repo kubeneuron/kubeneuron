@@ -141,6 +141,12 @@ func (p *Platform) RemoveFirstAvailable(ctx context.Context, pin cloud.NodeIdent
 
 var _ platform.PoolMarkerReader = (*Platform)(nil)
 
+// MarksPools reports whether the provider implements poolmarker.Reader.
+func (p *Platform) MarksPools() bool {
+	_, ok := p.recycler.(poolmarker.Reader)
+	return ok
+}
+
 // PoolMarkers asks a provider that implements poolmarker.Reader; any other
 // marks no pool.
 func (p *Platform) PoolMarkers(ctx context.Context, pin cloud.NodeIdentity) ([]poolmarker.Marker, error) {

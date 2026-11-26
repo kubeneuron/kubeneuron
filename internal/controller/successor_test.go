@@ -113,6 +113,8 @@ type successorPlatform struct {
 	markerErr   error
 	markerReads int
 	leaveMarker *poolmarker.Marker
+	// unmarked is a provider that writes no markers, as on EKS and GKE.
+	unmarked bool
 }
 
 func newSuccessorPlatform() *successorPlatform {
@@ -131,6 +133,8 @@ func (p *successorPlatform) AddFirstAvailable(context.Context, cloud.NodeIdentit
 func (p *successorPlatform) RemoveFirstAvailable(context.Context, cloud.NodeIdentity) error {
 	return p.removeFirstRefusal
 }
+
+func (p *successorPlatform) MarksPools() bool { return !p.unmarked }
 
 func (p *successorPlatform) PoolMarkers(context.Context, cloud.NodeIdentity) ([]poolmarker.Marker, error) {
 	p.mu.Lock()
