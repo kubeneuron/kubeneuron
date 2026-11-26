@@ -56,6 +56,11 @@ type honestCloud struct {
 	hang     bool              // a delete, once made, answers only when its context ends
 	applied  chan struct{}     // closed once the first delete is made
 	once     sync.Once
+	// leaving is how many replace calls after the delete still find the
+	// old instance a member of its group, Terminating. The AWS provider
+	// sends no second terminate then, and answers that the group, back to
+	// its size, no longer confirms the successor.
+	leaving int
 	// lateAllocatable is how many reads of the Ready successor still find no
 	// allocatable accelerators: its device plugin registers after the Node
 	// is Ready.
@@ -228,10 +233,16 @@ func (h *honestCloud) ReplacePinnedNodeWithSuccessor(ctx context.Context, pin cl
 	}
 	h.live.Lock()
 	done := h.removed[pin.InstanceID]
-	if done {
+	leaving := done && h.leaving > 0
+	if leaving {
+		h.leaving--
+	} else if done {
 		h.resumed++
 	}
 	h.live.Unlock()
+	if leaving {
+		return fmt.Errorf("%w: scaled ASG identity, zone or desired capacity differs from the plan", cloud.ErrNeedsOperator)
+	}
 	if done {
 		return nil
 	}

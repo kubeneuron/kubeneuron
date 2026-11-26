@@ -32,3 +32,30 @@ func TestStubFidelityAddFirstRestartAfterTheNodeIsGone(t *testing.T) {
 		t.Fatalf("successor = %+v", s)
 	}
 }
+
+// EKS: the controller restarts after the delete was made, and the old
+// instance is still a member of its group, Terminating, while its Node
+// lingers. The provider sends no second terminate in that window. The
+// restarted controller ends the replacement once the instance has left its
+// group, and hands nothing over to a person.
+func TestStubFidelityAddFirstRestartWhileTheOldInstanceTerminates(t *testing.T) {
+	h := newHonestCloud(nodeLingers)
+	h.hang = true
+	h.leaving = 2
+	c, st := honestFixture(t, h)
+	registerSuccessorAgent(t, st, 8)
+	id := openOn(t, c, "n1")
+	crashWhen(t, c, st, id, func(*types.Incident) bool { return h.deleteMade() })
+	h.setHang(false)
+	c = restartWith(t, c, st, h)
+	inc, entries := reconcileUntil(t, c, st, id, endedOrHeld)
+	if inc.State != types.StateResolved {
+		t.Fatalf("state = %s, want RESOLVED once the old instance left its group%s", inc.State, dump(entries))
+	}
+	if _, released, replaced, _, _ := h.counts(); replaced != 1 || released != 0 {
+		t.Fatalf("replaced=%d released=%d, want the one delete and the successor kept", replaced, released)
+	}
+	if s := inc.Successor; s == nil || s.Outcome != types.SuccessorReplaced {
+		t.Fatalf("successor = %+v, want Replaced", s)
+	}
+}
