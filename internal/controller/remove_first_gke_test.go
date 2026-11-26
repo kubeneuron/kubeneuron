@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -26,7 +27,9 @@ import (
 // refused delete changes nothing. The record is read as the provider reads
 // it: listed while the machine is still a running member of its pool and its
 // Node keeps its UID, unknown otherwise, never deleted. A listed delete is
-// not sent again: the provider has no delete of a listed machine.
+// not sent again: the provider has no delete of a listed machine. The
+// autoscaler may delete the machine itself, as it deletes a drained node it
+// no longer needs.
 type gkePool struct {
 	*honestPool
 
@@ -44,6 +47,14 @@ type gkePool struct {
 	retries int // deletes the sweep asked to send again
 	// newMachine has a new machine join under n1's name.
 	newMachine bool
+	// busy is why the provider cannot exclude a repair of the node now: a
+	// GKE operation runs on the pool, or the instance's group acts on the
+	// instance. busyAfterDrain becomes busy once n1 is drained.
+	busy, busyAfterDrain string
+	// takenFirst has the cluster autoscaler delete n1's machine itself
+	// after the checks, before the provider looks for it; goneMeanwhile,
+	// after the record, before the delete, which refuse then answers.
+	takenFirst, goneMeanwhile bool
 }
 
 type gkeHold int
@@ -118,7 +129,55 @@ func (g *gkePool) ContinueRemoveFirst(_ context.Context, _ cloud.NodeIdentity, p
 	return plan, errors.New("a node pool under the cluster autoscaler has no plan")
 }
 
+// autoscalerRemoves has the cluster autoscaler delete n1's machine itself, as
+// it deletes a drained node it no longer needs, and add a node for the pods
+// that node held. The pool changes as on a removal; the controller sent no
+// delete.
+func (g *gkePool) autoscalerRemoves(ctx context.Context) {
+	_ = g.ReplacePinnedNode(ctx, cloud.NodeIdentity{Node: "n1", InstanceID: "i-n1"})
+}
+
+// RecoveryEligibility is the Kubernetes platform's with the GCP provider:
+// while busy, the cloud's repair cannot be excluded, and once n1's machine is
+// gone, the provider cannot read its pool's repair policy.
+func (g *gkePool) RecoveryEligibility(ctx context.Context, pin cloud.NodeIdentity) (cloud.RecoveryEligibility, error) {
+	v, err := g.honestPool.RecoveryEligibility(ctx, pin)
+	if err != nil {
+		return v, err
+	}
+	if pin.InstanceID == "i-n1" && g.machineGone() {
+		return cloud.RecoveryEligibility{Identity: pin, Mode: cloud.RepairUnknown, Reason: "native-repair policy unavailable"}, errors.New("the instance no longer exists")
+	}
+	g.gmu.Lock()
+	busy := g.busy
+	g.gmu.Unlock()
+	if busy != "" {
+		v.ReplaceAllowed, v.RecycleAllowed = false, false
+		v.Reason = "cloud repair is active, changed the target, or cannot be excluded: " + busy
+	}
+	return v, nil
+}
+
+func (g *gkePool) Drain(ctx context.Context, node string, opts platform.DrainOptions) error {
+	if err := g.honestPool.Drain(ctx, node, opts); err != nil {
+		return err
+	}
+	g.set(func(g *gkePool) {
+		if g.busyAfterDrain != "" {
+			g.busy, g.busyAfterDrain = g.busyAfterDrain, ""
+		}
+	})
+	return nil
+}
+
 func (g *gkePool) ReplacePinnedNodeWithIntent(ctx context.Context, pin cloud.NodeIdentity, record func(pool, machine, successor string) error) (string, error) {
+	g.gmu.Lock()
+	takenFirst := g.takenFirst
+	g.takenFirst = false
+	g.gmu.Unlock()
+	if takenFirst {
+		g.autoscalerRemoves(ctx)
+	}
 	if g.machineGone() {
 		return "", nil
 	}
@@ -133,9 +192,12 @@ func (g *gkePool) ReplacePinnedNodeWithIntent(ctx context.Context, pin cloud.Nod
 	}
 	g.gmu.Lock()
 	g.deletes++
-	refuse := g.refuse
-	g.refuse = nil
+	refuse, gone := g.refuse, g.goneMeanwhile
+	g.refuse, g.goneMeanwhile = nil, false
 	g.gmu.Unlock()
+	if gone {
+		g.autoscalerRemoves(ctx)
+	}
 	if refuse != nil {
 		return "", fmt.Errorf("gcp: deleting instance %s from node pool train: %w", pin.InstanceID, refuse)
 	}
@@ -434,6 +496,115 @@ func TestGKEAutoscaledPoolNewMachineUnderTheOldName(t *testing.T) {
 	}
 	if len(all) != 2 || len(replacedNodeSignals(t, st, id)) != 0 {
 		t.Fatalf("%d incidents on n1, want the new machine's own besides the replacement%s", len(all), dump(trail(t, st, id)))
+	}
+}
+
+// The same pool: once n1 is drained, a GKE operation runs on the pool, or the
+// instance's group acts on the instance. The provider cannot exclude a repair
+// of the node then, and says why. The replacement waits, however often it
+// asks, without a failed step, an escalation or a person; once the pool is
+// quiet, the machine is recorded and deleted once.
+func TestGKEAutoscaledPoolWaitsWhileThePoolOrItsGroupActs(t *testing.T) {
+	for _, tc := range []struct{ name, busy string }{
+		{"a GKE operation on the pool", "node pool train has GKE operation operation-1 running (UPGRADE_NODES)"},
+		{"its group acting on the instance", "node pool train: its instance group is acting on instance i-n1 (REFRESHING)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGKEPool()
+			g.busyAfterDrain = tc.busy
+			c, st := gkeFixture(t, g)
+			id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+			inc, entries := waitAsking(t, c, st, id, 10)
+			held := lastEntry(entries, "provider-recovery-unavailable")
+			if deletes, _ := g.sent(); inc.State != types.StateEvaluating || held == nil || !strings.HasSuffix(held.Result, "cannot be excluded: "+tc.busy) || deletes != 0 || inc.RemoveFirst != nil {
+				t.Fatalf("state = %s, deletes = %d, record %+v; want the replacement waiting%s", inc.State, deletes, inc.RemoveFirst, dump(entries))
+			}
+			g.set(func(g *gkePool) { g.busy = "" })
+			askProviderAgain(c, id)
+			_, entries = untilVerifiedAndResolved(t, c, st, g, id)
+			if deletes, _ := g.sent(); deletes != 1 || deleteIntents(entries) != 1 || auditHas(entries, "escalate", "") || auditHas(entries, "replace", "FAILED") {
+				t.Fatalf("deletes = %d, records = %d; want one of each, no step failed%s", deletes, deleteIntents(entries), dump(entries))
+			}
+		})
+	}
+}
+
+// waitAsking runs passes passes, each asking the provider again.
+func waitAsking(t *testing.T, c *Controller, st *sqlite.Store, id string, passes int) (*types.Incident, []*types.AuditEntry) {
+	t.Helper()
+	return reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool {
+		passes--
+		askProviderAgain(c, id)
+		return inc.State.Halted() || passes == 0
+	})
+}
+
+// The same pool: the cluster autoscaler deletes n1's machine itself while the
+// replacement waits, as it deletes a drained node it no longer needs, for
+// one awaiting approval longer than its scale-down delay. The replacement
+// waits while the group deletes it. Once the machine and its Node are gone,
+// it waits on: nothing was recorded or deleted, and no incident replaced the
+// machine, so nothing ends the incident.
+func TestGKEAutoscaledPoolMachineTheAutoscalerDeletesWhileTheReplacementWaits(t *testing.T) {
+	const deleting = "node pool train: its instance group is acting on instance i-n1 (DELETING)"
+	g := newGKEPool()
+	g.busyAfterDrain = deleting
+	c, st := gkeFixture(t, g)
+	id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+	inc, entries := waitAsking(t, c, st, id, 10)
+	if inc.State != types.StateEvaluating || !auditHas(entries, "provider-recovery-unavailable", deleting) {
+		t.Fatalf("state = %s; want the replacement waiting while the group deletes the machine%s", inc.State, dump(entries))
+	}
+	g.autoscalerRemoves(context.Background())
+	g.set(func(g *gkePool) { g.busy = "" })
+	inc, entries = waitAsking(t, c, st, id, 30)
+	held := lastEntry(entries, "provider-recovery-unavailable")
+	if deletes, _ := g.sent(); inc.State != types.StateEvaluating || held == nil || held.Result != "live node identity unavailable" ||
+		deletes != 0 || deleteIntents(entries) != 0 || auditHas(entries, "escalate", "") {
+		t.Fatalf("state = %s, deletes = %d; want the replacement waiting on, nothing recorded or deleted%s", inc.State, deletes, dump(entries))
+	}
+}
+
+// The same pool: the cluster autoscaler deletes n1's machine itself after
+// the checks, and the provider finds it gone: a finished replacement, with
+// nothing recorded. What the machine reports afterwards is taken as new, as
+// with a provider that records nothing.
+func TestGKEAutoscaledPoolMachineTheAutoscalerDeletedFirst(t *testing.T) {
+	unrecordedRemovalSignals(t, func(t *testing.T) (*Controller, *sqlite.Store, *honestPool) {
+		g := &gkePool{honestPool: newHonestPool(true, recordsBeforeDelete), held: make(chan struct{}), takenFirst: true}
+		c, st := gkeFixture(t, g)
+		t.Cleanup(func() {
+			if deletes, _ := g.sent(); deletes != 0 {
+				t.Errorf("deletes = %d, want none: the machine was gone", deletes)
+			}
+		})
+		return c, st, g.honestPool
+	})
+}
+
+// The same pool: the cluster autoscaler finishes deleting the machine itself
+// after the record, and Compute Engine refuses the delete of a machine it no
+// longer has. The read does not say the machine is deleted, so the record
+// stays open, though the machine is gone: the failed step goes to a person,
+// and an hour after the record the incident says the removal could not be
+// confirmed.
+func TestGKEAutoscaledPoolDeleteOfAMachineGoneMeanwhile(t *testing.T) {
+	g := newGKEPool()
+	g.goneMeanwhile = true
+	g.refuse = fmt.Errorf("%w: googleapi: Error 404: The resource was not found", removefirst.ErrRefused)
+	c, st := gkeFixture(t, g)
+	id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+	inc, entries := reconcileUntil(t, c, st, id, endedOrHeld)
+	if deletes, _ := g.sent(); inc.State != types.StateNeedsHuman || !inc.RemoveFirst.Open() || !g.machineGone() || deletes != 1 || deleteIntents(entries) != 1 {
+		t.Fatalf("state = %s, record %+v, deletes = %d; want the record open with a person%s", inc.State, inc.RemoveFirst, deletes, dump(entries))
+	}
+	inc.RemoveFirst.PlannedAt = time.Now().Add(-removeFirstDeadline)
+	if err := st.UpdateIncident(context.Background(), inc); err != nil {
+		t.Fatal(err)
+	}
+	inc, entries = reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool { return !inc.RemoveFirst.Open() })
+	if rec := inc.RemoveFirst; rec.Outcome != types.RemoveFirstNeedsOperator || !strings.Contains(rec.Reason, "The removal of machine i-n1 from pool train was started more than an hour ago, and KubeNeuron could not confirm that it completed.") {
+		t.Fatalf("record %+v%s", rec, dump(entries))
 	}
 }
 

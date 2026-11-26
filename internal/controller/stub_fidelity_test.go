@@ -860,13 +860,23 @@ func TestStubFidelityRemoveFirstAutoscaledPoolAgentDownWhileVerifying(t *testing
 }
 
 // A provider without ReplaceNamedWithIntent records nothing of the machine
-// it deletes, so what that machine reports afterwards is taken as new: its
-// fault again while the replacement is verified is a recurrence, and its
-// agent-down opens an incident of its own.
+// it deletes, so what that machine reports afterwards is taken as new.
 func TestStubFidelityRemoveFirstWithoutARecord(t *testing.T) {
-	t.Run("the same fault again", func(t *testing.T) {
+	unrecordedRemovalSignals(t, func(t *testing.T) (*Controller, *sqlite.Store, *honestPool) {
 		h := newHonestPool(true, recordsNothing)
 		c, st := honestPoolFixture(t, h)
+		return c, st, h
+	})
+}
+
+// unrecordedRemovalSignals replaces n1 remove-first on the installation
+// fixture builds, which records nothing of the machine that leaves the pool.
+// What that machine reports afterwards is taken as new: its fault again while
+// the replacement is verified is a recurrence, and its agent-down opens an
+// incident of its own.
+func unrecordedRemovalSignals(t *testing.T, fixture func(*testing.T) (*Controller, *sqlite.Store, *honestPool)) {
+	t.Run("the same fault again", func(t *testing.T) {
+		c, st, _ := fixture(t)
 		id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
 		inc, entries := reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool {
 			return inc.State.Halted() || inc.State == types.StateVerifying
@@ -885,13 +895,12 @@ func TestStubFidelityRemoveFirstWithoutARecord(t *testing.T) {
 		if e := lastEntry(entries, "quarantine"); inc.State != types.StateNeedsHuman || e == nil || e.Params["cause"] != "verification failed: signal recurred during quiet window" {
 			t.Fatalf("state = %s, want the fault again taken as a recurrence%s", inc.State, dump(entries))
 		}
-		if len(replacedNodeSignals(t, st, id)) != 0 {
+		if len(replacedNodeSignals(t, st, id)) != 0 || deleteIntents(entries) != 0 {
 			t.Fatalf("recorded on the replacement%s", dump(entries))
 		}
 	})
 	t.Run("agent-down", func(t *testing.T) {
-		h := newHonestPool(true, recordsNothing)
-		c, st := honestPoolFixture(t, h)
+		c, st, h := fixture(t)
 		rec := c.notifier.(*recordingNotifier)
 		id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
 		inc, entries := reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool {
