@@ -259,7 +259,8 @@ func (c *Controller) recordReplacementInstance(ctx context.Context, inc *types.I
 
 // replacedByStep reports whether e records that inc's replacement step of this
 // attempt removed the machine: the step's own outcome or, when a restart lost
-// that outcome, the end of the cloud operation the step recorded.
+// that outcome or the step ended before its delete did, the end of the cloud
+// operation the step recorded.
 func replacedByStep(inc *types.Incident, e *types.AuditEntry) bool {
 	if e.DryRun {
 		return false
@@ -274,6 +275,12 @@ func replacedByStep(inc *types.Incident, e *types.AuditEntry) bool {
 		// A GKE plan of this attempt that ended restored replaced the node.
 		rec := inc.RemoveFirst
 		return rec != nil && rec.Version == 0 && rec.Outcome == types.RemoveFirstRestored &&
+			rec.Operation == successorOperation(inc) && e.Params["operation"] == rec.Operation &&
+			inc.CloudIdentity != nil && rec.Instance == inc.CloudIdentity.InstanceID
+	case "successor-" + types.SuccessorReplaced:
+		// So did an add-first delete of this attempt that the pool confirmed.
+		rec := inc.Successor
+		return rec != nil && rec.Outcome == types.SuccessorReplaced && rec.DeleteIntentAt != nil &&
 			rec.Operation == successorOperation(inc) && e.Params["operation"] == rec.Operation &&
 			inc.CloudIdentity != nil && rec.Instance == inc.CloudIdentity.InstanceID
 	}

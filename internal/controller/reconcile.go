@@ -348,6 +348,27 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 				"original machine removal confirmed after restart", nil, "", true)
 		}
 	}
+	// So does an add-first delete this step recorded: the sweep follows it
+	// from the pool, without the pinned node. Ended replaced, the step is
+	// done.
+	if rec := inc.Successor; step.Action == "platform.replace_node" && rec != nil && rec.DeleteIntentAt != nil &&
+		rec.Operation == successorOperation(inc) && rec.DeleteActionID == actionID(inc) &&
+		inc.CloudIdentity != nil && rec.Instance == inc.CloudIdentity.InstanceID {
+		if rec.Open() {
+			return nil
+		}
+		if rec.Outcome == types.SuccessorReplaced {
+			inc.StepIndex++
+			next := types.StateEvaluating
+			if _, finished, err := c.runtimeConfig(ctx).Engine.NextStep(inc); err != nil {
+				return err
+			} else if finished {
+				next = types.StateVerifying
+			}
+			return c.transitionWithRepairStep(ctx, inc, next, "system", "recover-confirmed-replacement",
+				fmt.Sprintf("removal of the original machine confirmed; successor %s took over (operation %s)", rec.Node, rec.Operation), nil, "", true)
+		}
+	}
 	// A GKE plan of this attempt past the delete is the sweep's: its node is
 	// gone and is not admitted again. Ended restored, the step is done.
 	if rec := inc.RemoveFirst; step.Action == "platform.replace_node" && rec != nil && rec.Version == 0 &&

@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
+	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+// An add-first replacement records on its successor operation that it may
+// delete the pinned instance before the provider is asked, as remove-first
+// does. From then on the delete may have reached the cloud whatever the step
+// learns of it: the successor is never released, and the step does not run
+// again. The reconcile pass reads from the pool how far the delete got, not
+// from the pinned node, which the cloud may remove with its instance: it ends
+// the replacement once the instance is gone, waits while it goes, sends the
+// delete again as a new mutation once the pool has shown it untouched for a
+// while, and leaves the replacement to an operator past removeFirstDeadline.
+// A provider that cannot read its pool leaves it to an operator then.
+
+const successorDeleteIntentAction = "add-first-delete-intent"
+
+// untouchedBeforeRepeat is how long the pool must keep showing the pinned
+// instance untouched before its delete is sent again: a delete the cloud has
+// accepted may not show at once. Each repeat after it waits twice as long.
+const untouchedBeforeRepeat = time.Minute
+
+// untouchedDelete is what this controller has read of a recorded delete.
+type untouchedDelete struct {
+	since   time.Time // the first reading untouched since any other reading or repeat
+	repeats int       // the repeats this controller sent
+}
+
+// errSuccessorDeletePending is a step whose recorded delete did not answer
+// with its end: the incident waits while the reconcile pass confirms it.
+var errSuccessorDeletePending = errors.New("the removal of the original machine is not confirmed yet")
+
+// replaceRecordingDelete is the step's replacement through a platform that
+// records the delete first. Once it is recorded, the step ends only with
+// what the pool confirms.
+func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Incident, plat platform.SuccessorDeleteRecorder, pin cloud.NodeIdentity) (*types.ActionResult, error) {
+	rec := inc.Successor
+	recorded := false
+	err := plat.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, rec.Successor, func() error {
+		if err := c.claimSuccessorDelete(ctx, inc, pin); err != nil {
+			return err
+		}
+		recorded = true
+		return nil
+	})
+	if err != nil && !recorded {
+		return nil, c.unsentSuccessorDelete(ctx, inc, err)
+	}
+	if err != nil && ctx.Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		// The controller stops: the next one follows the delete from the pool.
+		return nil, fmt.Errorf("platform.replace_node: %w: %w", errSuccessorDeletePending, err)
+	}
+	// The call may have ended with the step's time: what is left of it is
+	// bounded as the reconcile pass bounds its own.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), successorSweepTimeout)
+	defer cancel()
+	done := okResult(inc, fmt.Sprintf("removed the instance behind %s; successor %s took over (operation %s)", pin.Node, rec.Node, rec.Operation))
+	if err == nil {
+		if err := c.endSuccessor(ctx, inc, types.SuccessorReplaced, ""); err != nil {
+			return nil, fmt.Errorf("recording the replacement of %s: %w: %w", pin.Node, errSuccessorDeletePending, err)
+		}
+		return done, nil
+	}
+	observed, oerr := c.observeSuccessorDelete(ctx, inc)
+	switch {
+	case oerr == nil && observed == addfirst.Settled:
+		if ferr := c.finishSuccessorDelete(ctx, inc); ferr != nil {
+			return nil, fmt.Errorf("platform.replace_node: %w: %w", errSuccessorDeletePending, errors.Join(err, ferr))
+		}
+		return done, nil
+	case oerr == nil && observed == addfirst.Unknown && errors.Is(err, cloud.ErrNeedsOperator):
+		// Refused, and a pool the operation does not explain: the successor
+		// stays, and nothing more is changed automatically. A pool that
+		// shows the instance untouched may not show an accepted delete yet,
+		// and is followed like one that shows it going.
+		return nil, c.unsentSuccessorDelete(ctx, inc, err)
+	}
+	return nil, fmt.Errorf("platform.replace_node: %w: %w", errSuccessorDeletePending, err)
+}
+
+// unsentSuccessorDelete is the step's error for a replacement that ended
+// without a delete to follow.
+func (c *Controller) unsentSuccessorDelete(ctx context.Context, inc *types.Incident, err error) error {
+	if errors.Is(err, cloud.ErrNeedsOperator) {
+		// The old instance may be gone: the successor stays, and nothing
+		// more is changed automatically.
+		if serr := c.endSuccessor(ctx, inc, types.SuccessorHandedOver, err.Error()); serr != nil {
+			return fmt.Errorf("platform.replace_node: %w; recording the hand-over failed: %v", err, serr)
+		}
+	}
+	return fmt.Errorf("platform.replace_node: %w", err)
+}
+
+// claimSuccessorDelete records, before the delete is sent, that the step may
+// delete the pinned instance of the incident's open operation. A repeat
+// keeps the time of the first.
+func (c *Controller) claimSuccessorDelete(ctx context.Context, inc *types.Incident, pin cloud.NodeIdentity) error {
+	rec := inc.Successor.Clone()
+	if !rec.Open() || rec.Instance != pin.InstanceID {
+		return fmt.Errorf("successor operation %s does not replace %s", rec.Operation, pin.InstanceID)
+	}
+	rec.DeleteActionID = actionID(inc)
+	if rec.DeleteIntentAt == nil {
+		now := time.Now().UTC()
+		rec.DeleteIntentAt = &now
+	}
+	return c.saveSuccessor(ctx, inc, rec, successorDeleteIntentAction,
+		fmt.Sprintf("Deleting the old machine %s of node %s. The new node %s stays in the pool", pin.InstanceID, pin.Node, rec.Node))
+}
+
+// observeSuccessorDelete asks the provider how far the recorded delete got.
+func (c *Controller) observeSuccessorDelete(ctx context.Context, inc *types.Incident) (addfirst.Observation, error) {
+	plat, ok := c.platform.(platform.SuccessorDeleteRecorder)
+	if !ok {
+		return addfirst.Unknown, nil
+	}
+	readCtx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
+	defer cancel()
+	return plat.ObserveSuccessorReplacement(readCtx, inc.Successor.Successor)
+}
+
+// finishSuccessorDelete ends a replacement whose pinned instance the pool
+// shows gone: the provider closes the operation, on AKS by dropping the
+// pool's tag, and the successor serves in the old node's place.
+func (c *Controller) finishSuccessorDelete(ctx context.Context, inc *types.Incident) error {
+	plat, ok := c.platform.(platform.SuccessorDeleteRecorder)
+	if !ok {
+		return errors.New("the platform cannot close an add-first replacement")
+	}
+	callCtx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
+	err := plat.FinishSuccessorReplacement(callCtx, inc.Successor.Successor)
+	cancel()
+	if err != nil {
+		return err
+	}
+	return c.endSuccessor(ctx, inc, types.SuccessorReplaced, "the pool shows the original machine gone")
+}
+
+// sweepSuccessorDelete follows one recorded delete from the pool, within a
+// bounded time.
+func (c *Controller) sweepSuccessorDelete(ctx context.Context, inc *types.Incident) {
+	ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
+	defer cancel()
+	operation := inc.Successor.Operation
+	err := c.followSuccessorDelete(ctx, inc)
+	if !inc.Successor.Open() {
+		c.untouched.Delete(inc.ID + "/" + operation)
+	}
+	// Once per reason: nothing is sent again until it changes.
+	if err != nil && c.logOnce.first("add-first-delete/"+inc.ID+"/"+err.Error()) {
+		c.log.Warn("checking a recorded add-first delete failed", "incident", inc.ID, "operation", operation, "err", err)
+	}
+}
+
+func (c *Controller) followSuccessorDelete(ctx context.Context, inc *types.Incident) error {
+	rec := inc.Successor
+	observed, err := c.observeSuccessorDelete(ctx, inc)
+	key := inc.ID + "/" + rec.Operation
+	read, _ := c.untouched.Load(key)
+	seen, _ := read.(untouchedDelete)
+	if err != nil || observed != addfirst.Untouched {
+		seen.since = time.Time{}
+	} else if seen.since.IsZero() {
+		seen.since = time.Now()
+	}
+	c.untouched.Store(key, seen)
+	overdue := time.Since(*rec.DeleteIntentAt) > removeFirstDeadline
+	switch {
+	case err == nil && observed == addfirst.Settled:
+		ferr := c.finishSuccessorDelete(ctx, inc)
+		if ferr == nil || !overdue {
+			return ferr
+		}
+		c.log.Warn("closing an add-first replacement whose original machine is gone failed", "incident", inc.ID, "operation", rec.Operation, "err", ferr)
+		return c.handOverSuccessorCleanup(ctx, inc, oldMachineGoneHandover(inc))
+	case overdue:
+		return c.handOverSuccessorCleanup(ctx, inc, unconfirmedDeleteHandover(inc))
+	case err != nil:
+		return err
+	case observed != addfirst.Untouched || time.Since(seen.since) < untouchedBeforeRepeat<<seen.repeats:
+		// Going, a pool the operation does not explain yet, or untouched
+		// for too short a time: read again.
+		return nil
+	}
+	// A held repeat is not one: it is sent on the first pass the hold is
+	// gone, the pool still showing the instance untouched.
+	tried, err := c.repeatSuccessorDelete(ctx, inc)
+	if tried {
+		c.untouched.Store(key, untouchedDelete{repeats: seen.repeats + 1})
+	}
+	return err
+}
+
+// repeatSuccessorDelete sends the delete again as a new mutation, under
+// every guard of its step: the step that was allowed to send it no longer
+// runs, so its approval alone does not allow it again. It reports whether
+// the platform was asked.
+func (c *Controller) repeatSuccessorDelete(ctx context.Context, inc *types.Incident) (bool, error) {
+	rec := inc.Successor
+	plat, ok := c.platform.(platform.SuccessorDeleteRecorder)
+	if !ok || rec.DeleteActionID != actionID(inc) || inc.CloudIdentity == nil {
+		return false, nil
+	}
+	c.runtimeMu.RLock()
+	defer c.runtimeMu.RUnlock()
+	pinned := rec.Instance == inc.CloudIdentity.InstanceID
+	hold, err := c.mutationRepeatHold(ctx, inc, pinned, rec.Operation, recoverymode.AddFirst, types.StateExecuting, types.StateEvaluating)
+	if err != nil {
+		return false, err
+	}
+	pin := *inc.CloudIdentity
+	if hold.kind == "" {
+		var owner string
+		if err := c.store.WithTx(ctx, func(tx store.Tx) (err error) {
+			owner, err = tx.NodeRemediationOwner(ctx, inc.Target.Node, pin.NodeUID)
+			return err
+		}); err != nil {
+			return false, err
+		}
+		if owner != inc.ID {
+			hold = repeatHold{kind: holdOther, why: "the incident no longer handles the original node"}
+		}
+	}
+	if hold.kind != "" {
+		why := hold.why
+		if why == "" {
+			why = hold.kind
+		}
+		if c.logOnce.first("add-first-held/" + inc.ID + "/" + why) {
+			c.log.Info("add-first delete not sent again", "incident", inc.ID, "operation", rec.Operation, "reason", why)
+		}
+		return false, nil
+	}
+	if err := plat.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, rec.Successor, func() error { return c.claimSuccessorDelete(ctx, inc, pin) }); err != nil {
+		// Followed from the pool again on the next pass.
+		return true, err
+	}
+	return true, c.endSuccessor(ctx, inc, types.SuccessorReplaced, "")
+}
+
+// unconfirmedDeleteHandover is a recorded delete the pool did not show done
+// within removeFirstDeadline.
+func unconfirmedDeleteHandover(inc *types.Incident) handover {
+	rec := inc.Successor
+	return handover{
+		What:    fmt.Sprintf("The controller asked the cloud to delete the old machine of node %s and could not confirm in 1 hour whether it was deleted. The new node %s was kept.", inc.Target.Node, rec.Node),
+		Check:   fmt.Sprintf("Check that pool %s has the machines you expect, then run", rec.Pool),
+		Command: settlementCommand(inc.ID),
+	}
+}
+
+// oldMachineGoneHandover is a replacement that did not end, though the old
+// machine is gone and the successor serves in its place.
+func oldMachineGoneHandover(inc *types.Incident) handover {
+	rec := inc.Successor
+	return handover{
+		What:    fmt.Sprintf("The replacement failed after the old machine of node %s was deleted. The new node %s was kept, and pool %s has the planned number of nodes.", inc.Target.Node, rec.Node, rec.Pool),
+		Check:   "Check that the new node is Ready, then run",
+		Command: "kubeneuronctl resolve " + inc.ID,
+	}
+}

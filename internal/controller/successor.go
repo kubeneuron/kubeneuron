@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/impact"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
@@ -401,6 +402,10 @@ func (c *Controller) saveSuccessor(ctx context.Context, inc *types.Incident, rec
 		if fresh.Successor != nil && fresh.Successor.Operation != rec.Operation && (fresh.Successor.Open() || fresh.Successor.Outcome == types.SuccessorHandedOver) {
 			return store.ErrConflict
 		}
+		if action == successorDeleteIntentAction && (!fresh.Successor.Open() || fresh.Successor.Operation != rec.Operation || fresh.State.Halted()) {
+			// Ended meanwhile, the successor may be gone: no delete.
+			return store.ErrConflict
+		}
 		fresh.Successor = rec.Clone()
 		fresh.UpdatedAt = now
 		if err := tx.UpdateIncident(ctx, fresh); err != nil {
@@ -685,6 +690,9 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 	if !rec.Open() {
 		return nil
 	}
+	if rec.DeleteIntentAt != nil {
+		return fmt.Errorf("the removal of %s was recorded for operation %s, so its successor is not removed", rec.Instance, rec.Operation)
+	}
 	if rec.Phase == "" || rec.UnrequestedPlan() {
 		// Nothing was asked of the cloud: the request time is recorded
 		// before the request.
@@ -746,6 +754,9 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 				return rerr
 			}
 		}
+		if errors.Is(err, addfirst.ErrOldInstanceGone) {
+			return c.handOverSuccessorCleanup(ctx, inc, oldMachineGoneHandover(inc))
+		}
 		return c.handOverSuccessorCleanup(ctx, inc, unconfirmedSuccessorHandover(inc.Target.Node, rec.Pool, inc.ID))
 	}
 	if err != nil {
@@ -760,7 +771,7 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 const busySuccessorCheck = "Check its workloads and the size of the pool, and remove the extra node when it is safe. Then run"
 
 func unconfirmedSuccessorHandover(node, pool, id string) handover {
-	return handover{What: fmt.Sprintf("KubeNeuron could not confirm that the replacement node for %s was removed from pool %s. The pool may have one node more than planned, and that node is billed.", node, pool), Check: fmt.Sprintf("Check which machines remain in pool %s and its size. Then run", pool), Command: settlementCommand(id)}
+	return handover{What: fmt.Sprintf("KubeNeuron could not confirm that the replacement node for %s was removed from pool %s. The pool may not have the planned number of nodes; a node more than planned is billed.", node, pool), Check: fmt.Sprintf("Check which machines remain in pool %s and its size, then run", pool), Command: settlementCommand(id)}
 }
 
 func (c *Controller) handOverSuccessorCleanup(ctx context.Context, inc *types.Incident, h handover) error {
@@ -800,6 +811,12 @@ func (c *Controller) sweepSuccessors(ctx context.Context) {
 	}
 	for _, inc := range open {
 		if c.isInFlight(inc.ID) {
+			continue
+		}
+		if inc.Successor.DeleteIntentAt != nil {
+			// The delete may have reached the cloud: the successor may be
+			// all that is left of the old node, and is never released.
+			c.sweepSuccessorDelete(ctx, inc)
 			continue
 		}
 		why := c.successorAbandoned(ctx, inc)

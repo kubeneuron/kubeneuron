@@ -333,7 +333,9 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		}
 		return
 	}
-	if errors.Is(err, errCloudRecoveryUnavailable) {
+	// A recorded add-first delete is confirmed from the pool, by the
+	// reconcile pass, and its step is not run again.
+	if errors.Is(err, errCloudRecoveryUnavailable) || errors.Is(err, errSuccessorDeletePending) {
 		if holdErr := c.transition(ctx, inc, types.StateEvaluating, "system", step.Name, err.Error(), step.Params); holdErr != nil {
 			c.log.Error("cloud recovery hold transition failed", "incident", inc.ID, "err", holdErr)
 		}

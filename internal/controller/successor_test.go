@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
@@ -82,6 +83,13 @@ type successorPlatform struct {
 	// nodeLingers keeps the Node of a removed machine, as EKS does for
 	// minutes after the instance is terminated.
 	nodeLingers bool
+	// observe, when set, answers the reads of the pool after a recorded
+	// delete, under mu; otherwise the pinned instance is gone once a
+	// replacement removed it, and untouched before. finished counts the
+	// replacements closed from the pool; finishErr fails them.
+	observe   func() (addfirst.Observation, error)
+	finished  int
+	finishErr error
 }
 
 func newSuccessorPlatform() *successorPlatform {
@@ -188,6 +196,52 @@ func (p *successorPlatform) ReplacePinnedNodeWithSuccessor(_ context.Context, pi
 	}
 	p.replacedBy = append(p.replacedBy, s)
 	return p.lostReply
+}
+
+var _ platform.SuccessorDeleteRecorder = (*successorPlatform)(nil)
+
+// ReplacePinnedNodeWithSuccessorIntent records the delete, then replaces as
+// ReplacePinnedNodeWithSuccessor does.
+func (p *successorPlatform) ReplacePinnedNodeWithSuccessorIntent(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor, record func() error) error {
+	if s.Instance != pin.InstanceID {
+		return errors.New("wrong instance")
+	}
+	if record != nil {
+		if err := record(); err != nil {
+			return err
+		}
+	}
+	return p.ReplacePinnedNodeWithSuccessor(ctx, pin, s)
+}
+
+func (p *successorPlatform) ObserveSuccessorReplacement(_ context.Context, s cloud.Successor) (addfirst.Observation, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.observe != nil {
+		return p.observe()
+	}
+	for _, r := range p.replacedBy {
+		if r.Instance == s.Instance {
+			return addfirst.Settled, nil
+		}
+	}
+	return addfirst.Untouched, nil
+}
+
+// FinishSuccessorReplacement closes the operation while the pool shows its
+// instance gone, as the Kubernetes platform does.
+func (p *successorPlatform) FinishSuccessorReplacement(ctx context.Context, s cloud.Successor) error {
+	observed, err := p.ObserveSuccessorReplacement(ctx, s)
+	if err != nil {
+		return err
+	}
+	if observed != addfirst.Settled {
+		return fmt.Errorf("the pool does not show instance %s gone", s.Instance)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.finished++
+	return p.finishErr
 }
 
 func (p *successorPlatform) ReplacePinnedNode(_ context.Context, pin cloud.NodeIdentity) error {
@@ -920,6 +974,7 @@ func TestAddFirstNeedsAllocatableDevicesWhenOnlyTheAgentCountIsKnown(t *testing.
 func TestAddFirstUnknownDeleteKeepsTheSuccessor(t *testing.T) {
 	p := newSuccessorPlatform()
 	p.replaceErr = fmt.Errorf("deleting the old machine: the result is unknown: %w", cloud.ErrNeedsOperator)
+	p.observe = func() (addfirst.Observation, error) { return addfirst.Unknown, nil }
 	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
 	configureRepairClasses(t, c)
 	registerSuccessorAgent(t, st, 8)

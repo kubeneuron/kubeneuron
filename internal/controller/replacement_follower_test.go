@@ -455,24 +455,30 @@ func replaceUnderFollower(t *testing.T, strategy recoverymode.Strategy, named st
 // added. Each replacement waits for the platform's gate.
 func followerFixture(t *testing.T, strategy recoverymode.Strategy, named string) (*Controller, *sqlite.Store, *poolPlatform, *recordingNotifier) {
 	t.Helper()
-	ctx := context.Background()
 	p := &poolPlatform{successorPlatform: newSuccessorPlatform(), named: named}
 	p.gate = make(chan struct{})
 	c, st, notifier := successorFixture(t, recoverymode.Automatic, p.successorPlatform, strategy)
 	c.platform = p
-	engine := c.runtimeConfig(ctx).Engine
+	acceptFollowers(t, c)
+	registerSuccessorAgent(t, st, 8)
+	registerOldNode(t, st, 8, types.AcceleratorVendorNVIDIA)
+	return c, st, p, notifier
+}
+
+// acceptFollowers has c repair incidents of class accelerator-fault as it
+// repairs those of fell-off-bus.
+func acceptFollowers(t *testing.T, c *Controller) {
+	t.Helper()
+	engine := c.runtimeConfig(context.Background()).Engine
 	book, _ := engine.Playbook("cloud-replace")
 	a, _ := engine.PolicyFor(types.ClassFellOffBus, "")
 	b := a
-	b.Name, b.Class, b.ReplacementStrategy = "accelerator-fault", types.ClassAcceleratorFault, strategy
+	b.Name, b.Class = "accelerator-fault", types.ClassAcceleratorFault
 	engine, err := playbook.NewEngine(map[string]*playbook.Playbook{book.Name: book}, []playbook.Policy{a, b})
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.SetEngine(engine)
-	registerSuccessorAgent(t, st, 8)
-	registerOldNode(t, st, 8, types.AcceleratorVendorNVIDIA)
-	return c, st, p, notifier
 }
 
 // removeUnderFollower opens the owner incident and the second incident, as

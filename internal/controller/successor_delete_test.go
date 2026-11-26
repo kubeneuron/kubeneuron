@@ -1,0 +1,446 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+// crashPoint is where an add-first replacement stands when the controller
+// running it ends. Between the delete and its end is honestCloud's hang.
+type crashPoint int
+
+const (
+	beforeIntent crashPoint = iota // nothing recorded, nothing sent
+	afterIntent                    // the delete recorded, not sent
+	afterRecord                    // the delete made, and its end recorded
+)
+
+// crashingCloud is honestCloud whose first replacement stops at a point and
+// stays there until the controller running it ends.
+type crashingCloud struct {
+	*honestCloud
+	at      crashPoint
+	armed   atomic.Bool
+	reached chan struct{}
+}
+
+func newCrashingCloud(timing oldNodeTiming, at crashPoint) *crashingCloud {
+	cc := &crashingCloud{honestCloud: newHonestCloud(timing), at: at, reached: make(chan struct{})}
+	cc.armed.Store(true)
+	return cc
+}
+
+// stopped reports whether the replacement reached its point.
+func (cc *crashingCloud) stopped() bool {
+	select {
+	case <-cc.reached:
+		return true
+	default:
+		return false
+	}
+}
+
+func (cc *crashingCloud) ReplacePinnedNodeWithSuccessorIntent(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor, record func() error) error {
+	if !cc.armed.CompareAndSwap(true, false) {
+		return cc.honestCloud.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, s, record)
+	}
+	stop := func() {
+		close(cc.reached)
+		<-ctx.Done()
+	}
+	switch cc.at {
+	case beforeIntent:
+		stop()
+		return ctx.Err()
+	case afterIntent:
+		return cc.honestCloud.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, s, func() error {
+			if err := record(); err != nil {
+				return err
+			}
+			stop()
+			return ctx.Err()
+		})
+	}
+	err := cc.honestCloud.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, s, record)
+	stop()
+	return err
+}
+
+// crashingFixture is honestFixture run on cc, with the successor's agent
+// reporting.
+func crashingFixture(t *testing.T, cc *crashingCloud) (*Controller, *sqlite.Store) {
+	t.Helper()
+	c, st, _ := successorFixture(t, recoverymode.Automatic, cc.successorPlatform, "")
+	registerSuccessorAgent(t, st, 8)
+	return restartWith(t, c, st, cc), st
+}
+
+// untouchedFor has the controller have read the pool showing the incident's
+// recorded delete untouched for d.
+func untouchedFor(c *Controller, inc *types.Incident, d time.Duration) {
+	c.untouched.Store(inc.ID+"/"+inc.Successor.Operation, untouchedDelete{since: time.Now().Add(-d)})
+}
+
+// recordedBefore moves the incident's recorded delete d into the past.
+func recordedBefore(t *testing.T, st *sqlite.Store, id string, d time.Duration) {
+	t.Helper()
+	inc := mustIncident(t, st, id)
+	at := inc.Successor.DeleteIntentAt.Add(-d)
+	inc.Successor.DeleteIntentAt = &at
+	if err := st.UpdateIncident(t.Context(), inc); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// passes runs n reconcile passes.
+func passes(c *Controller, n int) {
+	for range n {
+		c.reconcile(context.Background())
+	}
+}
+
+func intents(entries []*types.AuditEntry) int {
+	n := 0
+	for _, e := range entries {
+		if e.Action == successorDeleteIntentAction {
+			n++
+		}
+	}
+	return n
+}
+
+// handedOver is the reason of the incident's handover to a person.
+func handedOver(entries []*types.AuditEntry) string {
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].ToState == types.StateNeedsHuman {
+			return entries[i].Result
+		}
+	}
+	return ""
+}
+
+// resolvedReplaced fails the test unless the incident resolved with its
+// successor in the old node's place, the old machine deleted once.
+func resolvedReplaced(t *testing.T, h *honestCloud, inc *types.Incident, entries []*types.AuditEntry) {
+	t.Helper()
+	if inc.State != types.StateResolved {
+		t.Fatalf("state = %s, want RESOLVED%s", inc.State, dump(entries))
+	}
+	if s := inc.Successor; s == nil || s.Outcome != types.SuccessorReplaced {
+		t.Fatalf("successor = %+v, want it replaced", s)
+	}
+	if _, released, replaced, _, _ := h.counts(); replaced != 1 || released != 0 || h.resumedCalls() != 0 {
+		t.Fatalf("replaced=%d released=%d resumed=%d, want the one delete%s", replaced, released, h.resumedCalls(), dump(entries))
+	}
+}
+
+func unconfirmedDeleteText(id string) string {
+	return `The controller asked the cloud to delete the old machine of node n1 and could not confirm in 1 hour whether it was deleted. The new node n9 was kept. Check that pool train has the machines you expect, then run kubeneuronctl resolve ` + id + ` --cloud-operation-settled --reason "<what you found>"`
+}
+
+// A controller that ends during an add-first replacement, at each point of
+// it, with the old Node still listed or gone. The restarted controller sends
+// the delete only while nothing shows that it reached the cloud, and the
+// pool is never left a node short. Between the delete and its end are the
+// stub fidelity tests: AddFirstRestartAfterTheNodeIsGone,
+// AddFirstRestartWhileTheNodeLingers and
+// AddFirstRestartWhileTheOldInstanceTerminates.
+func TestAddFirstRestartAtEachPointOfTheReplacement(t *testing.T) {
+	restarted := func(t *testing.T, at crashPoint, timing oldNodeTiming, nodeGone bool) (*crashingCloud, *Controller, *sqlite.Store, string) {
+		t.Helper()
+		cc := newCrashingCloud(timing, at)
+		c, st := crashingFixture(t, cc)
+		id := openOn(t, c, "n1")
+		crashWhen(t, c, st, id, func(*types.Incident) bool { return cc.stopped() })
+		if nodeGone {
+			// Gone while no controller runs, its machine still in the pool.
+			cc.deleteNode("n1")
+		}
+		return cc, restartWith(t, c, st, cc), st, id
+	}
+	t.Run("before the intent, Node listed", func(t *testing.T) {
+		cc, c, st, id := restarted(t, beforeIntent, nodeLingers, false)
+		if inc := mustIncident(t, st, id); inc.Successor.DeleteIntentAt != nil {
+			t.Fatalf("delete recorded before the crash: %+v", inc.Successor)
+		}
+		inc, entries := reconcileUntil(t, c, st, id, endedOrHeld)
+		resolvedReplaced(t, cc.honestCloud, inc, entries)
+		if n := intents(entries); n != 1 {
+			t.Fatalf("%d recorded deletes, want the one of the step run again%s", n, dump(entries))
+		}
+	})
+	t.Run("before the intent, Node gone", func(t *testing.T) {
+		cc, c, st, id := restarted(t, beforeIntent, nodeLingers, true)
+		reconcileUntil(t, c, st, id, endedOrHeld)
+		passes(c, 5)
+		inc, entries := mustIncident(t, st, id), trail(t, st, id)
+		if _, released, replaced, _, _ := cc.counts(); replaced != 0 || released != 0 || intents(entries) != 0 {
+			t.Fatalf("replaced=%d released=%d intents=%d, want nothing sent for a Node the controller cannot read%s",
+				replaced, released, intents(entries), dump(entries))
+		}
+		if !inc.Successor.Open() {
+			t.Fatalf("successor = %+v, want it kept", inc.Successor)
+		}
+	})
+	t.Run("after the intent, Node listed", func(t *testing.T) {
+		cc, c, st, id := restarted(t, afterIntent, nodeLingers, false)
+		if inc := mustIncident(t, st, id); inc.Successor.DeleteIntentAt == nil || cc.deleteMade() {
+			t.Fatalf("successor = %+v, delete made %t: want the delete recorded and not sent", inc.Successor, cc.deleteMade())
+		}
+		passes(c, 5)
+		inc, entries := mustIncident(t, st, id), trail(t, st, id)
+		if cc.deleteMade() || inc.State != types.StateEvaluating {
+			// The pool showing the instance untouched at once may not show
+			// an accepted delete yet.
+			t.Fatalf("state = %s, delete made %t: want it waiting before the delete is sent again%s", inc.State, cc.deleteMade(), dump(entries))
+		}
+		untouchedFor(c, inc, 2*untouchedBeforeRepeat)
+		inc, entries = reconcileUntil(t, c, st, id, endedOrHeld)
+		resolvedReplaced(t, cc.honestCloud, inc, entries)
+		if n := intents(entries); n != 2 {
+			t.Fatalf("%d recorded deletes, want the step's and the repeat's%s", n, dump(entries))
+		}
+	})
+	t.Run("after the intent, Node gone", func(t *testing.T) {
+		cc, c, st, id := restarted(t, afterIntent, nodeLingers, true)
+		passes(c, 5)
+		untouchedFor(c, mustIncident(t, st, id), 2*untouchedBeforeRepeat)
+		passes(c, 5)
+		if inc := mustIncident(t, st, id); cc.deleteMade() || inc.State != types.StateEvaluating || !inc.Successor.Open() {
+			t.Fatalf("state = %s, delete made %t, successor %+v: want no delete for a Node the controller cannot read, and the successor kept",
+				inc.State, cc.deleteMade(), inc.Successor)
+		}
+		recordedBefore(t, st, id, removeFirstDeadline+time.Minute)
+		passes(c, 2)
+		inc, entries := mustIncident(t, st, id), trail(t, st, id)
+		if inc.State != types.StateNeedsHuman || handedOver(entries) != unconfirmedDeleteText(id) {
+			t.Fatalf("state = %s, handover %q, want NEEDS_HUMAN with %q%s", inc.State, handedOver(entries), unconfirmedDeleteText(id), dump(entries))
+		}
+		if s := inc.Successor; s.Outcome != types.SuccessorHandedOver {
+			t.Fatalf("successor = %+v, want it handed over", s)
+		}
+		if _, released, replaced, _, _ := cc.counts(); replaced != 0 || released != 0 {
+			t.Fatalf("replaced=%d released=%d, want nothing removed", replaced, released)
+		}
+	})
+	for _, tc := range []struct {
+		name   string
+		timing oldNodeTiming
+	}{
+		{"after the record, Node listed", nodeLingers},
+		{"after the record, Node gone", nodeGoneBeforeAnswer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cc, c, st, id := restarted(t, afterRecord, tc.timing, false)
+			if inc := mustIncident(t, st, id); inc.Successor.Outcome != types.SuccessorReplaced {
+				t.Fatalf("successor = %+v, want its replacement recorded before the crash", inc.Successor)
+			}
+			inc, entries := reconcileUntil(t, c, st, id, endedOrHeld)
+			resolvedReplaced(t, cc.honestCloud, inc, entries)
+			if !auditHas(entries, "recover-confirmed-replacement", "") || intents(entries) != 1 {
+				t.Fatalf("want the step ended from its record, without another delete%s", dump(entries))
+			}
+		})
+	}
+}
+
+// The incident that waited for an add-first replacement whose result a
+// restart lost ends superseded by it once the pool confirmed the delete and
+// the successor was verified, with the old Node listed or gone: it is not
+// released to a repair of its own, and no person is asked.
+func TestFollowerOfAnAddFirstReplacementARestartInterruptedIsSuperseded(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		timing oldNodeTiming
+	}{
+		{"Node listed", nodeLingers},
+		{"Node gone", nodeGoneBeforeAnswer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cc := newCrashingCloud(tc.timing, afterRecord)
+			c, st := crashingFixture(t, cc)
+			acceptFollowers(t, c)
+			id := openOn(t, c, "n1")
+			var follower string
+			crashWhen(t, c, st, id, func(inc *types.Incident) bool {
+				if follower == "" && inc.State == types.StateExecuting {
+					if err := c.ingest(context.Background(), signal(types.ClassAcceleratorFault, "n1", "")); err != nil {
+						t.Fatal(err)
+					}
+					opened, err := st.GetOpenIncident(context.Background(), types.Target{Node: "n1"}, types.ClassAcceleratorFault)
+					if err != nil {
+						t.Fatal(err)
+					}
+					follower = opened.ID
+				}
+				return follower != "" && cc.stopped() && auditHas(trail(t, st, follower), "wait-for-node-repair", "")
+			})
+			r := restartWith(t, c, st, cc)
+			inc, entries := reconcileUntil(t, r, st, id, endedOrHeld)
+			resolvedReplaced(t, cc.honestCloud, inc, entries)
+			got, followed := reconcileUntil(t, r, st, follower, func(inc *types.Incident, _ []*types.AuditEntry) bool { return inc.State.Halted() })
+			if got.State != types.StateSuperseded || !auditHasParam(followed, machineReplacedAction, "replacement_node", successorNodeName) ||
+				auditHas(followed, "node-repair-released", "") {
+				t.Fatalf("follower state = %s, want SUPERSEDED by %s on %s, never released%s", got.State, id, successorNodeName, dump(followed))
+			}
+			if _, released, replaced, _, _ := cc.counts(); replaced != 1 || released != 0 {
+				t.Fatalf("replaced=%d released=%d, want the one delete for two incidents", replaced, released)
+			}
+		})
+	}
+}
+
+// A delete that outlasts the call that sent it, the provider answering that
+// its result is unknown, as the AWS and Azure providers do once the step's
+// time runs out, ends replaced once the pool shows the old machine gone, gone
+// already or still going, and hands nothing to a person.
+func TestAddFirstDeleteThatOutlastsItsCallEndsWithoutAPerson(t *testing.T) {
+	for _, timing := range []oldNodeTiming{nodeGoneBeforeAnswer, nodeLingers} {
+		for _, going := range []bool{false, true} {
+			t.Run(fmt.Sprintf("node gone %t, still going %t", timing == nodeGoneBeforeAnswer, going), func(t *testing.T) {
+				h := newHonestCloud(timing)
+				h.answer = fmt.Errorf("deleting the old machine: the result is unknown: %w: %w", cloud.ErrNeedsOperator, context.DeadlineExceeded)
+				if going {
+					h.leaving = 1
+				}
+				c, st := honestFixture(t, h)
+				registerSuccessorAgent(t, st, 8)
+				id := openOn(t, c, "n1")
+				inc, entries := reconcileUntil(t, c, st, id, endedOrHeld)
+				resolvedReplaced(t, h, inc, entries)
+				if auditHas(entries, "successor-"+types.SuccessorHandedOver, "") || intents(entries) != 1 {
+					t.Fatalf("want the replacement ended from the pool, with the one delete%s", dump(entries))
+				}
+			})
+		}
+	}
+}
+
+// The repeat of a delete the pool shows untouched is a new mutation: a pause
+// holds it, and it is sent once the pause ends.
+func TestAddFirstRepeatOfTheDeleteWaitsForThePause(t *testing.T) {
+	cc := newCrashingCloud(nodeLingers, afterIntent)
+	c, st := crashingFixture(t, cc)
+	id := openOn(t, c, "n1")
+	crashWhen(t, c, st, id, func(*types.Incident) bool { return cc.stopped() })
+	c = restartWith(t, c, st, cc)
+	c.gate.Pause()
+	passes(c, 3)
+	untouchedFor(c, mustIncident(t, st, id), 2*untouchedBeforeRepeat)
+	passes(c, 5)
+	if inc := mustIncident(t, st, id); cc.deleteMade() || inc.State.Halted() {
+		t.Fatalf("state = %s, delete made %t, want the repeat held by the pause%s", inc.State, cc.deleteMade(), dump(trail(t, st, id)))
+	}
+	c.gate.Resume()
+	inc, entries := reconcileUntil(t, c, st, id, endedOrHeld)
+	resolvedReplaced(t, cc.honestCloud, inc, entries)
+}
+
+// A provider that cannot read its pool, as one with no add-first observer:
+// a delete whose answer was lost, or one a restart left unanswered, is not
+// sent again and goes to a person an hour after it was recorded, the
+// successor kept. Neither the provider's message nor its error reaches the
+// handover.
+func TestAddFirstDeleteNoPoolReadConfirmsGoesToAPersonAfterAnHour(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart %t", restart), func(t *testing.T) {
+			h := newHonestCloud(nodeGoneBeforeAnswer)
+			h.blind = true
+			c, st := honestFixture(t, h)
+			registerSuccessorAgent(t, st, 8)
+			id := openOn(t, c, "n1")
+			if restart {
+				h.hang = true
+				crashWhen(t, c, st, id, func(*types.Incident) bool { return h.deleteMade() })
+				h.setHang(false)
+				c = restartWith(t, c, st, h)
+			} else {
+				h.answer = errors.New("connection reset by peer")
+			}
+			reconcileUntil(t, c, st, id, func(inc *types.Incident, entries []*types.AuditEntry) bool {
+				return inc.State == types.StateEvaluating && inc.Successor != nil && inc.Successor.DeleteIntentAt != nil
+			})
+			passes(c, 5)
+			if inc := mustIncident(t, st, id); inc.State != types.StateEvaluating || !inc.Successor.Open() {
+				t.Fatalf("state = %s, successor %+v, want it followed for an hour%s", inc.State, inc.Successor, dump(trail(t, st, id)))
+			}
+			recordedBefore(t, st, id, removeFirstDeadline+time.Minute)
+			passes(c, 2)
+			inc, entries := mustIncident(t, st, id), trail(t, st, id)
+			if inc.State != types.StateNeedsHuman || handedOver(entries) != unconfirmedDeleteText(id) {
+				t.Fatalf("state = %s, handover %q, want NEEDS_HUMAN with %q%s", inc.State, handedOver(entries), unconfirmedDeleteText(id), dump(entries))
+			}
+			if s := inc.Successor; s.Outcome != types.SuccessorHandedOver || strings.Contains(s.Reason, "connection reset") {
+				t.Fatalf("successor = %+v, want it handed over with the handover's text", s)
+			}
+			if _, released, replaced, _, _ := h.counts(); replaced != 1 || released != 0 || h.resumedCalls() != 0 {
+				t.Fatalf("replaced=%d released=%d resumed=%d, want the one delete and the successor kept", replaced, released, h.resumedCalls())
+			}
+		})
+	}
+}
+
+// The successor of a delete that may have reached the cloud is never
+// removed: it may be all that is left of the pool's capacity.
+func TestAddFirstSuccessorOfARecordedDeleteIsNotReleased(t *testing.T) {
+	cc := newCrashingCloud(nodeLingers, afterIntent)
+	c, st := crashingFixture(t, cc)
+	id := openOn(t, c, "n1")
+	crashWhen(t, c, st, id, func(*types.Incident) bool { return cc.stopped() })
+	c = restartWith(t, c, st, cc)
+	inc := mustIncident(t, st, id)
+	if err := c.releaseSuccessor(t.Context(), inc, "the incident ended"); err == nil {
+		t.Fatal("released the successor of a recorded delete")
+	}
+	if _, released, _, _, _ := cc.counts(); released != 0 || !mustIncident(t, st, id).Successor.Open() {
+		t.Fatalf("released=%d, want the successor kept", released)
+	}
+}
+
+// A successor whose release the provider refuses because the old machine is
+// gone, and the successor serves in its place, goes to a person with the
+// text for it; the provider's message is not in it.
+func TestReleaseRefusedOnceTheOldMachineIsGoneSaysThePoolHasItsNodes(t *testing.T) {
+	p := newSuccessorPlatform()
+	p.releaseErr = fmt.Errorf("azure: machine aks-train-1 of operation op was deleted from agent pool train, and successor azure:///n9 serves in its place: %w: %w",
+		cloud.ErrNeedsOperator, addfirst.ErrOldInstanceGone)
+	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
+	id := openOn(t, c, "n1")
+	inc := mustIncident(t, st, id)
+	inc.CloudIdentity = &cloud.NodeIdentity{InstanceID: "i-old"}
+	rec := &types.SuccessorRecord{Successor: cloud.Successor{Operation: successorOperation(inc), Instance: "i-old", Pool: "train",
+		Phase: cloud.SuccessorRequested, RequestedAt: time.Now()}}
+	rec.Node = successorNodeName
+	if err := c.saveSuccessor(t.Context(), inc, rec, "successor-requested", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.releaseSuccessor(t.Context(), inc, "cancelled"); err != nil {
+		t.Fatal(err)
+	}
+	got, entries := mustIncident(t, st, id), trail(t, st, id)
+	want := "The replacement failed after the old machine of node n1 was deleted. The new node n9 was kept, and pool train has the planned number of nodes. Check that the new node is Ready, then run kubeneuronctl resolve " + id
+	if got.Successor.Outcome != types.SuccessorHandedOver || got.Successor.Reason != want {
+		t.Fatalf("successor = %+v, want it handed over with %q", got.Successor, want)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Result, "azure:") || strings.Contains(fmt.Sprint(e.Params), "azure:") {
+			t.Fatalf("the provider's message reached the audit trail: %+v", e)
+		}
+	}
+	if _, released, _, _, _ := p.counts(); released != 0 {
+		t.Fatalf("released=%d, want the successor kept", released)
+	}
+}

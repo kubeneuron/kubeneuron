@@ -165,6 +165,9 @@ func (c *Controller) replaceWithSuccessor(ctx context.Context, inc *types.Incide
 	if !ok || !successorReady(inc) {
 		return nil, fmt.Errorf("platform.replace_node: no prepared replacement is ready for %s, and the policy does not name remove-first", pin.Node)
 	}
+	if recorder, ok := c.platform.(platform.SuccessorDeleteRecorder); ok {
+		return c.replaceRecordingDelete(ctx, inc, recorder, pin)
+	}
 	rec := inc.Successor
 	if err := succ.ReplacePinnedNodeWithSuccessor(ctx, pin, rec.Successor); err != nil {
 		if errors.Is(err, cloud.ErrNeedsOperator) {

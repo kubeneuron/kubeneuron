@@ -43,6 +43,14 @@ type repeatHold struct {
 // holds runtimeMu for reading until the repeat is sent.
 func (c *Controller) repeatHold(ctx context.Context, inc *types.Incident, states ...types.IncidentState) (repeatHold, error) {
 	rec := inc.RemoveFirst
+	pinned := inc.CloudIdentity != nil && (rec.DeleteTarget == nil && rec.Instance == inc.CloudIdentity.InstanceID ||
+		rec.DeleteTarget != nil && *inc.CloudIdentity == *rec.DeleteTarget)
+	return c.mutationRepeatHold(ctx, inc, pinned, rec.Operation, recoverymode.RemoveFirst, states...)
+}
+
+// mutationRepeatHold is repeatHold for a record of strategy that pins the
+// incident's cloud node or not, of operation.
+func (c *Controller) mutationRepeatHold(ctx context.Context, inc *types.Incident, pinned bool, operation string, strategy recoverymode.Strategy, states ...types.IncidentState) (repeatHold, error) {
 	config := c.runtimeConfig(ctx)
 	if config != c.runtime.Load() || config.Engine == nil {
 		return repeatHold{kind: holdOther, why: "the runtime configuration is being replaced"}, nil
@@ -61,12 +69,10 @@ func (c *Controller) repeatHold(ctx context.Context, inc *types.Incident, states
 	if ok && pol.Mode.Effective() == recoverymode.DryRun {
 		return repeatHold{kind: holdDryRun, policy: pol.Name}, nil
 	}
-	pinned := inc.CloudIdentity != nil && (rec.DeleteTarget == nil && rec.Instance == inc.CloudIdentity.InstanceID ||
-		rec.DeleteTarget != nil && *inc.CloudIdentity == *rec.DeleteTarget)
 	if !pinned {
 		return repeatHold{kind: holdOther, why: "the record does not pin the incident's cloud node"}, nil
 	}
-	if rec.Operation != successorOperation(inc) {
+	if operation != successorOperation(inc) {
 		return repeatHold{kind: holdOther, why: "the record belongs to another attempt"}, nil
 	}
 	if ok && pol.Mode.Effective() == recoverymode.Approval {
@@ -85,8 +91,8 @@ func (c *Controller) repeatHold(ctx context.Context, inc *types.Incident, states
 		return repeatHold{kind: holdOther, why: "the incident's next step is not the node replacement"}, err
 	}
 	pol, ok = c.automaticPolicyFor(ctx, inc)
-	if !ok || pol.ReplacementStrategy.Effective() != recoverymode.RemoveFirst {
-		return repeatHold{kind: holdOther, why: "no automatic remove-first policy applies"}, nil
+	if !ok || pol.ReplacementStrategy.Effective() != strategy {
+		return repeatHold{kind: holdOther, why: "no automatic " + string(strategy) + " policy applies"}, nil
 	}
 	if verdict, reason := c.authorizeByPolicy(ctx, inc, step, pol); verdict != policyRun {
 		return repeatHold{kind: holdOther, why: "policy " + pol.Name + " does not run the step now: " + reason}, nil

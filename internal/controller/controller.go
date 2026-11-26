@@ -69,9 +69,13 @@ type Controller struct {
 	// the write of a new one.
 	removeFirstPools sync.Mutex
 	// held are the notes of remove-first resizes held in each pool.
-	held             heldResizeNotes
-	successorPoll    time.Duration // zero: defaultSuccessorPoll
-	holdDispatches   sync.Map      // incident IDs with a notification assessment or dispatch in progress
+	held           heldResizeNotes
+	successorPoll  time.Duration // zero: defaultSuccessorPoll
+	holdDispatches sync.Map      // incident IDs with a notification assessment or dispatch in progress
+	// untouched is when the pool first showed the recorded add-first delete
+	// of an incident's operation untouched, without a reading since that
+	// did not.
+	untouched        sync.Map
 	policyAssessedMu sync.Mutex
 	policyAssessed   map[string]string
 

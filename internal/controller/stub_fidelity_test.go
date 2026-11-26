@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -41,7 +42,8 @@ const (
 // identity of its own. The guarded replace reads the live Node before it
 // calls the provider, as the Kubernetes platform does, and the provider
 // answers a delete it made on an earlier call as done, as the AWS, GCP and
-// Azure providers do once the machine has left its pool.
+// Azure providers do once the machine has left its pool. Its pool reads show
+// the old machine untouched until the delete is made, and gone after it.
 type honestCloud struct {
 	*successorPlatform
 	timing oldNodeTiming
@@ -56,11 +58,15 @@ type honestCloud struct {
 	hang     bool              // a delete, once made, answers only when its context ends
 	applied  chan struct{}     // closed once the first delete is made
 	once     sync.Once
-	// leaving is how many replace calls after the delete still find the
-	// old instance a member of its group, Terminating. The AWS provider
-	// sends no second terminate then, and answers that the group, back to
-	// its size, no longer confirms the successor.
+	// leaving is how many replace calls and pool reads after the delete
+	// still find the old instance a member of its group, Terminating. The
+	// AWS provider sends no second terminate then, and answers that the
+	// group, back to its size, no longer confirms the successor; its pool
+	// reads show the delete going.
 	leaving int
+	// blind: the provider cannot read its pool, and answers every read as
+	// unknown.
+	blind bool
 	// lateAllocatable is how many reads of the Ready successor still find no
 	// allocatable accelerators: its device plugin registers after the Node
 	// is Ready.
@@ -221,15 +227,25 @@ func (h *honestCloud) SuccessorNode(ctx context.Context, providerID string) (pla
 	return n, nil
 }
 
-// ReplacePinnedNodeWithSuccessor checks the pin against the live Node, as the
-// Kubernetes platform does, before the provider deletes the machine.
 func (h *honestCloud) ReplacePinnedNodeWithSuccessor(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor) error {
+	return h.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, s, nil)
+}
+
+// ReplacePinnedNodeWithSuccessorIntent checks the pin against the live Node,
+// as the Kubernetes platform does, and records the delete before the
+// provider deletes the machine.
+func (h *honestCloud) ReplacePinnedNodeWithSuccessorIntent(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor, record func() error) error {
 	v, err := h.RecoveryEligibility(ctx, pin)
 	if err != nil {
 		return err
 	}
 	if !v.ReplaceAllowed {
 		return fmt.Errorf("cloud replacement unavailable: %s", v.Reason)
+	}
+	if record != nil {
+		if err := record(); err != nil {
+			return err
+		}
 	}
 	h.live.Lock()
 	done := h.removed[pin.InstanceID]
@@ -264,6 +280,32 @@ func (h *honestCloud) ReplacePinnedNodeWithSuccessor(ctx context.Context, pin cl
 		return ctx.Err()
 	}
 	return answer
+}
+
+func (h *honestCloud) ObserveSuccessorReplacement(_ context.Context, s cloud.Successor) (addfirst.Observation, error) {
+	h.live.Lock()
+	defer h.live.Unlock()
+	switch {
+	case h.blind:
+		return addfirst.Unknown, nil
+	case !h.removed[s.Instance]:
+		return addfirst.Untouched, nil
+	case h.leaving > 0:
+		h.leaving--
+		return addfirst.Deleting, nil
+	}
+	return addfirst.Settled, nil
+}
+
+func (h *honestCloud) FinishSuccessorReplacement(ctx context.Context, s cloud.Successor) error {
+	observed, err := h.ObserveSuccessorReplacement(ctx, s)
+	if err != nil {
+		return err
+	}
+	if observed != addfirst.Settled {
+		return fmt.Errorf("the pool does not show instance %s gone", s.Instance)
+	}
+	return h.successorPlatform.FinishSuccessorReplacement(ctx, s)
 }
 
 // honestFixture is successorFixture's add-first installation, run by a
@@ -375,28 +417,38 @@ func TestStubFidelityAddFirstSuccessorAdvertisesAfterReady(t *testing.T) {
 	}
 }
 
-// AKS: the delete's answer is lost after the old Node is gone. The incident
-// goes to a person with the successor kept; nothing more is changed in the
-// cloud.
+// AKS: the delete's answer is lost after the old Node is gone. The pool
+// shows the old machine gone, and the replacement ends without a person.
+// A provider that cannot read its pool leaves the incident to a person, the
+// successor kept. Nothing more is deleted in the cloud.
 func TestStubFidelityAddFirstUnknownDeleteAfterTheNodeIsGone(t *testing.T) {
-	h := newHonestCloud(nodeGoneBeforeAnswer)
-	h.answer = fmt.Errorf("deleting the old machine: the result is unknown: %w", cloud.ErrNeedsOperator)
-	c, st := honestFixture(t, h)
-	registerSuccessorAgent(t, st, 8)
-	id := openOn(t, c, "n1")
-	reconcileUntil(t, c, st, id, endedOrHeld)
-	for range 5 {
-		c.reconcile(context.Background())
-	}
-	inc, entries := mustIncident(t, st, id), trail(t, st, id)
-	if inc.State != types.StateNeedsHuman {
-		t.Fatalf("state = %s, want NEEDS_HUMAN%s", inc.State, dump(entries))
-	}
-	if s := inc.Successor; s == nil || s.Outcome != types.SuccessorHandedOver {
-		t.Fatalf("successor = %+v, want it kept for an operator", s)
-	}
-	if _, released, replaced, _, _ := h.counts(); replaced != 1 || released != 0 || h.resumedCalls() != 0 {
-		t.Fatalf("replaced=%d released=%d resumed=%d, want the one delete and nothing after it", replaced, released, h.resumedCalls())
+	for _, blind := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pool unread %v", blind), func(t *testing.T) {
+			h := newHonestCloud(nodeGoneBeforeAnswer)
+			h.answer = fmt.Errorf("deleting the old machine: the result is unknown: %w", cloud.ErrNeedsOperator)
+			h.blind = blind
+			c, st := honestFixture(t, h)
+			registerSuccessorAgent(t, st, 8)
+			id := openOn(t, c, "n1")
+			reconcileUntil(t, c, st, id, endedOrHeld)
+			for range 5 {
+				c.reconcile(context.Background())
+			}
+			inc, entries := mustIncident(t, st, id), trail(t, st, id)
+			state, outcome := types.StateResolved, types.SuccessorReplaced
+			if blind {
+				state, outcome = types.StateNeedsHuman, types.SuccessorHandedOver
+			}
+			if inc.State != state {
+				t.Fatalf("state = %s, want %s%s", inc.State, state, dump(entries))
+			}
+			if s := inc.Successor; s == nil || s.Outcome != outcome {
+				t.Fatalf("successor = %+v, want it %s", s, outcome)
+			}
+			if _, released, replaced, _, _ := h.counts(); replaced != 1 || released != 0 || h.resumedCalls() != 0 {
+				t.Fatalf("replaced=%d released=%d resumed=%d, want the one delete and nothing after it", replaced, released, h.resumedCalls())
+			}
+		})
 	}
 }
 
