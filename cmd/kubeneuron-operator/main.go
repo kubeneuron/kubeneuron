@@ -106,6 +106,9 @@ func main() {
 		LeaderElectionNamespace: *leaderNamespace,
 		Metrics:                 metricsserver.Options{BindAddress: *metricsAddr},
 		HealthProbeBindAddress:  *probeAddr,
+		// The cache holds the operator's own objects and no Secret.
+		Cache:  operator.CacheOptions(),
+		Client: client.Options{Cache: &client.CacheOptions{DisableFor: operator.UncachedObjects()}},
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "creating manager:", err)

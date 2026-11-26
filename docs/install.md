@@ -372,9 +372,11 @@ Agent↔controller traffic requires TLS 1.3 mTLS plus a projected Pod-bound
 ServiceAccount token. By default (`spec.tls.issuer: Operator`) the
 operator issues and auto-renews all TLS material itself — no cert-manager,
 service mesh, or manual Secrets are required. Foreign material in the
-managed Secrets is only watched and warned about, never overwritten, and
+managed Secrets is only read and warned about, never overwritten, and
 per-workload TLS revisions roll exactly the consumers that mount changed
-material.
+material. The operator reads these Secrets each time it reconciles the
+installation, every 3 minutes when nothing else changes, and does not watch
+them, so a Secret that is replaced or deleted is not acted on at once.
 
 To bring your own PKI instead, you (or an offline issuer) create the
 material once, as four Secrets:

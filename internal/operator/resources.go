@@ -47,10 +47,10 @@ const (
 
 func resourceLabels(installation *kubeneuronv1alpha1.KubeNeuron, component string) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":       "kube-neuron",
-		"app.kubernetes.io/instance":   installation.Name,
-		"app.kubernetes.io/component":  component,
-		"app.kubernetes.io/managed-by": "kubeneuron-operator",
+		"app.kubernetes.io/name":      "kube-neuron",
+		"app.kubernetes.io/instance":  installation.Name,
+		"app.kubernetes.io/component": component,
+		managedByLabel:                managedBy,
 	}
 }
 

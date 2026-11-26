@@ -64,10 +64,9 @@ kubectl -n "$NAMESPACE" get secret kubeneuron-client-ca -o jsonpath='{.data.ca\.
 ```
 
 **Renewal:** cert-manager rotates the leaf Secrets in place (35 days before
-expiry — ahead of the 30-day `KubeNeuronTLSCertExpiringSoon` alert). The
-controller and agents load certificates at startup: schedule
-`kubectl -n $NAMESPACE rollout restart deploy/${NAME}-controller ds/${NAME}-agent`
-after a renewal, or annotate the workloads for Reloader/Wave.
+expiry — ahead of the 30-day `KubeNeuronTLSCertExpiringSoon` alert). No
+restart is needed: the operator rolls the workloads that mount the Secret at
+its next reconcile.
 
 **CA rotation**, a new CA key, stays a deliberate, human-driven event:
 follow the expand-trust → switch-leaf → contract-trust procedure exercised by

@@ -141,7 +141,7 @@ narrow-payload agent from posting to a legacy full-node registration endpoint;
 coordinated rolling-upgrade behavior is not implemented. Reconciliation
 failures overwrite stale Ready state. The reconciler wires the authenticated
 agent ingress described below, issues and renews the installation's TLS
-material when `spec.tls.issuer: Operator` (foreign material is watched and
+material when `spec.tls.issuer: Operator` (foreign material is read and
 warned about, never replaced; per-workload TLS revisions roll exactly the
 consumers that mount changed material), and publishes generation-bound Ready
 status on every selected child configuration kind. External dependency

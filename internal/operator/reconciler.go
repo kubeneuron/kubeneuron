@@ -15,7 +15,6 @@ import (
 	"gopkg.in/yaml.v3"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -26,7 +25,6 @@ import (
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -1077,7 +1075,7 @@ func sha256Hex(data []byte) string {
 
 func (r *KubeNeuronReconciler) ensureConfigMap(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted *corev1.ConfigMap) error {
 	actual := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: wanted.Name, Namespace: wanted.Namespace}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, actual, func() error {
+	_, err := r.createOrUpdate(ctx, actual, func() error {
 		if err := ensureControlledBy(installation, actual, "ConfigMap"); err != nil {
 			return err
 		}
@@ -1090,7 +1088,7 @@ func (r *KubeNeuronReconciler) ensureConfigMap(ctx context.Context, installation
 
 func (r *KubeNeuronReconciler) ensureServiceAccount(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted *corev1.ServiceAccount) error {
 	actual := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: wanted.Name, Namespace: wanted.Namespace}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, actual, func() error {
+	_, err := r.createOrUpdate(ctx, actual, func() error {
 		if err := ensureControlledBy(installation, actual, "ServiceAccount"); err != nil {
 			return err
 		}
@@ -1114,7 +1112,7 @@ func (r *KubeNeuronReconciler) ensureServiceAccount(ctx context.Context, install
 
 func (r *KubeNeuronReconciler) ensureClusterRole(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted *rbacv1.ClusterRole) error {
 	actual := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: wanted.Name}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, actual, func() error {
+	_, err := r.createOrUpdate(ctx, actual, func() error {
 		if err := ensureControlledBy(installation, actual, "ClusterRole"); err != nil {
 			return err
 		}
@@ -1127,7 +1125,7 @@ func (r *KubeNeuronReconciler) ensureClusterRole(ctx context.Context, installati
 
 func (r *KubeNeuronReconciler) ensureClusterRoleBinding(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted *rbacv1.ClusterRoleBinding) error {
 	actual := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: wanted.Name}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, actual, func() error {
+	_, err := r.createOrUpdate(ctx, actual, func() error {
 		if err := ensureControlledBy(installation, actual, "ClusterRoleBinding"); err != nil {
 			return err
 		}
@@ -1141,7 +1139,7 @@ func (r *KubeNeuronReconciler) ensureClusterRoleBinding(ctx context.Context, ins
 
 func (r *KubeNeuronReconciler) ensureService(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted *corev1.Service) error {
 	actual := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: wanted.Name, Namespace: wanted.Namespace}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, actual, func() error {
+	_, err := r.createOrUpdate(ctx, actual, func() error {
 		if err := ensureControlledBy(installation, actual, "Service"); err != nil {
 			return err
 		}
@@ -1155,7 +1153,7 @@ func (r *KubeNeuronReconciler) ensureService(ctx context.Context, installation *
 
 func (r *KubeNeuronReconciler) ensurePersistentVolumeClaim(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted *corev1.PersistentVolumeClaim) error {
 	actual := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: wanted.Name, Namespace: wanted.Namespace}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, actual, func() error {
+	_, err := r.createOrUpdate(ctx, actual, func() error {
 		if actual.DeletionTimestamp != nil {
 			return fmt.Errorf("PVC %s is being deleted; cannot retain or adopt its state", actual.Name)
 		}
@@ -1251,7 +1249,7 @@ func (r *KubeNeuronReconciler) ensureDeployment(ctx context.Context, installatio
 func (r *KubeNeuronReconciler) replaceDeployment(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted *appsv1.Deployment) (*appsv1.Deployment, error) {
 	actual := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: wanted.Name, Namespace: wanted.Namespace}}
 	var replaced *appsv1.Deployment
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, actual, func() error {
+	_, err := r.createOrUpdate(ctx, actual, func() error {
 		if err := ensureControlledBy(installation, actual, "Deployment"); err != nil {
 			return err
 		}
@@ -1284,7 +1282,7 @@ func (r *KubeNeuronReconciler) reportIncidentRetention(installation *kubeneuronv
 
 func (r *KubeNeuronReconciler) ensureDaemonSet(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted *appsv1.DaemonSet) error {
 	actual := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: wanted.Name, Namespace: wanted.Namespace}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, actual, func() error {
+	_, err := r.createOrUpdate(ctx, actual, func() error {
 		if err := ensureControlledBy(installation, actual, "DaemonSet"); err != nil {
 			return err
 		}
@@ -1298,7 +1296,8 @@ func (r *KubeNeuronReconciler) ensureDaemonSet(ctx context.Context, installation
 
 // removeOwnedDaemonSet deletes a DaemonSet this installation controls, and
 // only then: an unowned object with the same name is reported, never deleted.
-// Absence is success.
+// Absence is success. Like removeOwned, it does not see a DaemonSet without
+// the managed-by label.
 func (r *KubeNeuronReconciler) removeOwnedDaemonSet(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, name string) error {
 	var actual appsv1.DaemonSet
 	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: installation.Spec.Namespace}, &actual)
@@ -1316,7 +1315,7 @@ func (r *KubeNeuronReconciler) removeOwnedDaemonSet(ctx context.Context, install
 
 func (r *KubeNeuronReconciler) ensurePDB(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted *policyv1.PodDisruptionBudget) error {
 	actual := &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Name: wanted.Name, Namespace: wanted.Namespace}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, actual, func() error {
+	_, err := r.createOrUpdate(ctx, actual, func() error {
 		if err := ensureControlledBy(installation, actual, "PodDisruptionBudget"); err != nil {
 			return err
 		}
@@ -1377,62 +1376,30 @@ func (r *KubeNeuronReconciler) mapConfigurationToKubeNeuron(_ context.Context, o
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: kubeNeuronRef}}}
 }
 
-// mapTLSSecretToKubeNeuron promptly rolls workloads when any mounted TLS
-// Secret changes, including material managed by cert-manager or another issuer.
-// Owner references only cover operator-issued Secrets, so Owns alone is not
-// sufficient here.
-func (r *KubeNeuronReconciler) mapTLSSecretToKubeNeuron(ctx context.Context, object client.Object) []reconcile.Request {
-	secret, ok := object.(*corev1.Secret)
-	if !ok {
-		return nil
-	}
-	var installations kubeneuronv1alpha1.KubeNeuronList
-	if err := r.List(ctx, &installations); err != nil {
-		return nil
-	}
-	var requests []reconcile.Request
-	for i := range installations.Items {
-		installation := &installations.Items[i]
-		if installation.Spec.Namespace != secret.Namespace {
-			continue
-		}
-		if _, used := tlsSecretNames(installation)[secret.Name]; used {
-			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: installation.Name}})
-		}
-	}
-	return requests
-}
-
 // SetupWithManager registers the root reconciler and maps configuration CR
 // changes back to the referenced KubeNeuron installation.
+//
+// Secrets, cluster roles and their bindings are not watched (see
+// UncachedObjects): a TLS Secret deleted or replaced, by cert-manager for
+// example, is seen at the next reconcile, at the latest at the periodic one.
 func (r *KubeNeuronReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
-		For(&kubeneuronv1alpha1.KubeNeuron{}).
-		Owns(&corev1.ConfigMap{}).
-		// The operator issues TLS material, so it has to notice that material
-		// being deleted or replaced. Without this a certificate could vanish and
-		// nothing would put it back until some unrelated change happened to
-		// trigger a reconcile.
-		Owns(&corev1.Secret{}).
-		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.mapTLSSecretToKubeNeuron)).
-		Owns(&corev1.Service{}).
-		Owns(&corev1.ServiceAccount{}).
-		Owns(&corev1.PersistentVolumeClaim{}).
-		Owns(&rbacv1.Role{}).
-		Owns(&rbacv1.RoleBinding{}).
-		Owns(&rbacv1.ClusterRole{}).
-		Owns(&rbacv1.ClusterRoleBinding{}).
-		Owns(&appsv1.Deployment{}).
-		Owns(&appsv1.DaemonSet{}).
-		Owns(&policyv1.PodDisruptionBudget{}).
-		Owns(&networkingv1.NetworkPolicy{}).
-		Watches(&kubeneuronv1alpha1.GPURemediationPolicy{}, handler.EnqueueRequestsFromMapFunc(r.mapConfigurationToKubeNeuron)).
-		Watches(&kubeneuronv1alpha1.GPUPlaybook{}, handler.EnqueueRequestsFromMapFunc(r.mapConfigurationToKubeNeuron)).
-		Watches(&kubeneuronv1alpha1.GPUSignalMapping{}, handler.EnqueueRequestsFromMapFunc(r.mapConfigurationToKubeNeuron)).
-		Watches(&kubeneuronv1alpha1.GPUMaintenanceWindow{}, handler.EnqueueRequestsFromMapFunc(r.mapConfigurationToKubeNeuron)).
-		Watches(&kubeneuronv1alpha1.GPUNodeConfig{}, handler.EnqueueRequestsFromMapFunc(r.mapConfigurationToKubeNeuron)).
-		Watches(&kubeneuronv1alpha1.AcceleratorRuntimeProfile{}, handler.EnqueueRequestsFromMapFunc(r.mapConfigurationToKubeNeuron)).
-		Complete(r)
+	watches := ctrl.NewControllerManagedBy(mgr).For(&kubeneuronv1alpha1.KubeNeuron{})
+	for _, object := range ownedObjects() {
+		watches = watches.Owns(object)
+	}
+	for _, object := range configurationObjects() {
+		watches = watches.Watches(object, handler.EnqueueRequestsFromMapFunc(r.mapConfigurationToKubeNeuron))
+	}
+	return watches.Complete(r)
+}
+
+// configurationObjects are the kinds that name an installation in
+// spec.kubeNeuronRef; a change to one reconciles that installation.
+func configurationObjects() []client.Object {
+	return []client.Object{
+		&kubeneuronv1alpha1.GPURemediationPolicy{}, &kubeneuronv1alpha1.GPUPlaybook{}, &kubeneuronv1alpha1.GPUSignalMapping{},
+		&kubeneuronv1alpha1.GPUMaintenanceWindow{}, &kubeneuronv1alpha1.GPUNodeConfig{}, &kubeneuronv1alpha1.AcceleratorRuntimeProfile{},
+	}
 }
 
 var _ reconcile.Reconciler = (*KubeNeuronReconciler)(nil)

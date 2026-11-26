@@ -9,7 +9,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 // nodeEventsNamespace is where Kubernetes records events about nodes.
@@ -42,7 +41,7 @@ func (r *KubeNeuronReconciler) ensureNodeEventsAccess(ctx context.Context, insta
 		}
 	}
 	role := &rbacv1.Role{ObjectMeta: meta}
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, role, func() error {
+	if _, err := r.createOrUpdate(ctx, role, func() error {
 		if err := ensureControlledBy(installation, role, "Role"); err != nil {
 			return err
 		}
@@ -53,7 +52,7 @@ func (r *KubeNeuronReconciler) ensureNodeEventsAccess(ctx context.Context, insta
 		return err
 	}
 	binding := &rbacv1.RoleBinding{ObjectMeta: meta}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, binding, func() error {
+	_, err := r.createOrUpdate(ctx, binding, func() error {
 		if err := ensureControlledBy(installation, binding, "RoleBinding"); err != nil {
 			return err
 		}

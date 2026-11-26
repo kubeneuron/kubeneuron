@@ -16,10 +16,9 @@
 # CA references point at the leaf Secrets (key ca.crt) — the operator
 # mounts only that key and no CA private key ever reaches a workload.
 #
-# Renewal: cert-manager rotates the Secrets in place; the controller and
-# agents load certificates at startup, so schedule a rollout after renewal
-# (kubectl rollout restart, or annotate the workloads for Reloader/Wave).
-# renewBefore is set five days ahead of the 30-day
+# Renewal: cert-manager rotates the Secrets in place. No restart is needed:
+# the operator rolls the workloads that mount the Secret at its next
+# reconcile. renewBefore is set five days ahead of the 30-day
 # KubeNeuronTLSCertExpiringSoon alert: if automation stalls, the alert
 # still fires with time to act.
 apiVersion: cert-manager.io/v1

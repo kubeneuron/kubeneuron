@@ -14,7 +14,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
 )
@@ -261,7 +260,10 @@ func (r *KubeNeuronReconciler) removeStore(ctx context.Context, installation *ku
 
 // removeOwned deletes the named object in the installation namespace when
 // this installation controls it. An object someone else owns is left alone
-// and reported; absence is success.
+// and reported; absence is success. It reads the cache, which holds only
+// objects with the managed-by label: an object without it is not seen and is
+// left alone without a report, whoever owns it. One of the installation's own
+// goes when the KubeNeuron resource is deleted.
 func (r *KubeNeuronReconciler) removeOwned(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, object client.Object, name string) error {
 	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: installation.Spec.Namespace}, object)
 	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
@@ -278,7 +280,7 @@ func (r *KubeNeuronReconciler) removeOwned(ctx context.Context, installation *ku
 
 func (r *KubeNeuronReconciler) ensureNetworkPolicy(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted *networkingv1.NetworkPolicy) error {
 	actual := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: wanted.Name, Namespace: wanted.Namespace}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, actual, func() error {
+	_, err := r.createOrUpdate(ctx, actual, func() error {
 		if err := ensureControlledBy(installation, actual, "NetworkPolicy"); err != nil {
 			return err
 		}
@@ -296,7 +298,7 @@ func (r *KubeNeuronReconciler) ensureNetworkPolicy(ctx context.Context, installa
 // removed by hand. It is recognised as this installation's by its labels.
 func (r *KubeNeuronReconciler) ensureStoreClaim(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted *corev1.PersistentVolumeClaim) error {
 	actual := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: wanted.Name, Namespace: wanted.Namespace}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, actual, func() error {
+	_, err := r.createOrUpdate(ctx, actual, func() error {
 		if actual.DeletionTimestamp != nil {
 			return fmt.Errorf("PersistentVolumeClaim %s is being deleted", actual.Name)
 		}

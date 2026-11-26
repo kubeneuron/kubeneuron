@@ -15,13 +15,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 func (r *KubeNeuronReconciler) ensureInventorySummary(ctx context.Context, installation *api.KubeNeuron) error {
 	meta := metav1.ObjectMeta{Name: installation.Name + inventory.Suffix, Namespace: installation.Spec.Namespace}
 	cm := &corev1.ConfigMap{ObjectMeta: meta}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, cm, func() error {
+	_, err := r.createOrUpdate(ctx, cm, func() error {
 		if err := ensureControlledBy(installation, cm, "ConfigMap"); err != nil {
 			return err
 		}
@@ -81,7 +80,7 @@ func (r *KubeNeuronReconciler) ensureAgentAuthAccess(ctx context.Context, instal
 
 func (r *KubeNeuronReconciler) ensureControllerRoleAccess(ctx context.Context, installation *api.KubeNeuron, meta metav1.ObjectMeta, component string, rules []rbacv1.PolicyRule) error {
 	role := &rbacv1.Role{ObjectMeta: meta}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, role, func() error {
+	_, err := r.createOrUpdate(ctx, role, func() error {
 		if err := ensureControlledBy(installation, role, "Role"); err != nil {
 			return err
 		}
@@ -93,7 +92,7 @@ func (r *KubeNeuronReconciler) ensureControllerRoleAccess(ctx context.Context, i
 		return err
 	}
 	binding := &rbacv1.RoleBinding{ObjectMeta: meta}
-	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, binding, func() error {
+	_, err = r.createOrUpdate(ctx, binding, func() error {
 		if err := ensureControlledBy(installation, binding, "RoleBinding"); err != nil {
 			return err
 		}

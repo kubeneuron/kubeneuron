@@ -16,7 +16,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
 	"github.com/kubeneuron/kubeneuron/internal/pki"
@@ -272,7 +271,7 @@ func (r *KubeNeuronReconciler) ensurePKISecret(
 	ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted *corev1.Secret,
 ) error {
 	actual := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: wanted.Name, Namespace: wanted.Namespace}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, actual, func() error {
+	_, err := r.createOrUpdate(ctx, actual, func() error {
 		if err := ensureControlledBy(installation, actual, "Secret"); err != nil {
 			return err
 		}
@@ -500,26 +499,6 @@ func pkiSecretNames(installation *kubeneuronv1alpha1.KubeNeuron) (map[PKIRole]st
 		names[role] = ref.Name
 	}
 	return names, true
-}
-
-// tlsSecretNames returns every Secret mounted as TLS material, including the
-// optional public listener key pair. It is used for watch routing only and
-// therefore tolerates an incomplete TLS block while admission reports it.
-func tlsSecretNames(installation *kubeneuronv1alpha1.KubeNeuron) map[string]struct{} {
-	refs := []*kubeneuronv1alpha1.SecretReference{
-		installation.Spec.TLS.ServerSecretRef,
-		installation.Spec.TLS.ServerCASecretRef,
-		installation.Spec.TLS.ClientSecretRef,
-		installation.Spec.TLS.ClientCASecretRef,
-		installation.Spec.TLS.PublicServerSecretRef,
-	}
-	names := make(map[string]struct{}, len(refs))
-	for _, ref := range refs {
-		if ref != nil && ref.Name != "" {
-			names[ref.Name] = struct{}{}
-		}
-	}
-	return names
 }
 
 // caPrivateKeyKey holds the authority's signing key beside its certificate. It

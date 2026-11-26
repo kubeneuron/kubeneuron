@@ -116,6 +116,8 @@ API is `v1alpha1`.
 
 - `kubeneuronctl incidents show` says `Node conditions: node not found in the cluster` when the controller did not find the incident's node, instead of `node no longer exists`: it cannot tell a deleted node from one that never existed, such as the quickstart's `quickstart-demo`. It no longer prints an empty `gpu:` line for an incident that names no GPU.
 
+- The operator's cache holds only the objects it makes for an installation, selected by their `app.kubernetes.io/managed-by=kubeneuron-operator` label, and no Secret, ClusterRole or ClusterRoleBinding: it reads those from the API server when it reconciles an installation. Before, it held every Secret, ConfigMap, Service, ServiceAccount, PersistentVolumeClaim, Role, RoleBinding, ClusterRole, ClusterRoleBinding, Deployment, DaemonSet, PodDisruptionBudget and NetworkPolicy of the cluster in memory. A TLS Secret that is replaced or deleted is now acted on at the operator's next reconcile, which runs every 3 minutes when nothing else changes, instead of at once. The operator's permissions are unchanged: it can still read and change objects of these kinds in the whole cluster.
+
 ### Fixed
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.
