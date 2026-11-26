@@ -129,6 +129,36 @@ func TestIncidentShowPrintsTheCauseANotificationLeavesOut(t *testing.T) {
 	}
 }
 
+// The controller cannot tell a node that was deleted from one that never
+// existed, such as the quickstart's, and a node-scoped incident has no GPU
+// to show.
+func TestIncidentShowNodeNotFoundInTheCluster(t *testing.T) {
+	for _, tc := range []struct {
+		target types.Target
+		gpu    string
+	}{
+		{types.Target{Node: "quickstart-demo"}, ""},
+		{types.Target{Node: "gpu-node-1", GPUUUID: "GPU-1"}, "gpu:       GPU-1\n"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"incident": types.Incident{ID: "inc-1", State: types.StateObserving, Class: types.ClassXIDApp, Target: tc.target,
+					Playbook: "observe", OpenedAt: time.Date(2026, 11, 20, 15, 40, 0, 0, time.UTC)},
+				"node_conditions_unavailable": "NodeNotFound",
+			})
+		}))
+		out, err := runCommand(t, server.URL, "incidents", "show", "inc-1")
+		server.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "id:        inc-1\nstate:     OBSERVING\nclass:     xid-app\nnode:      " + tc.target.Node + "\n" + tc.gpu + "playbook:  observe"
+		if !strings.HasPrefix(out, want) || !strings.Contains(out, "\nNode conditions: node not found in the cluster\n") {
+			t.Fatalf("incidents show:\n%s\nwant it to start with:\n%s", out, want)
+		}
+	}
+}
+
 func TestIncidentShowPolicyHoldAndRecovery(t *testing.T) {
 	const reason = "node group spans several zones; use a single-zone node group, or set RemoveFirst in the remediation policy that applies to these nodes"
 	for _, tc := range []struct {

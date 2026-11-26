@@ -2,7 +2,6 @@ id:        inc-resize
 state:     RESOLVED
 class:     xid-79
 node:      gke-training-gpu-a-0001
-gpu:       
 playbook:  gpu-replace (step 0, attempt 0)
 dry-run:   false
 signals:   0

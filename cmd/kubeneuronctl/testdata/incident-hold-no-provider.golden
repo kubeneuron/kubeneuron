@@ -2,7 +2,6 @@ id:        inc-held
 state:     EVALUATING
 class:     xid-79
 node:      gpu-node-1
-gpu:       
 playbook:  gpu-replace (step 0, attempt 0)
 dry-run:   false
 signals:   0

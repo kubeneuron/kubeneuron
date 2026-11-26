@@ -460,8 +460,11 @@ func cmdIncidents() *cobra.Command {
 		if gpu == "" && (inc.Vendor != "" || inc.Target.PCIAddr != "") {
 			gpu = "-"
 		}
-		_, _ = fmt.Fprintf(out, "id:        %s\nstate:     %s\nclass:     %s\nnode:      %s\ngpu:       %s\n",
-			inc.ID, inc.State, inc.Class, inc.Target.Node, gpu)
+		_, _ = fmt.Fprintf(out, "id:        %s\nstate:     %s\nclass:     %s\nnode:      %s\n", inc.ID, inc.State, inc.Class, inc.Target.Node)
+		// A node-scoped incident names no device.
+		if gpu != "" {
+			_, _ = fmt.Fprintf(out, "gpu:       %s\n", gpu)
+		}
 		if inc.Target.GPUUUID == "" {
 			if inc.Vendor != "" {
 				_, _ = fmt.Fprintf(out, "vendor:    %s\n", inc.Vendor)
@@ -531,7 +534,9 @@ func cmdIncidents() *cobra.Command {
 				_, _ = fmt.Fprintf(out, "  %s: %s\n", condition.Type, condition.Status)
 			}
 		} else if detail.NodeConditionsUnavailable == "NodeNotFound" {
-			_, _ = fmt.Fprintln(out, "Node conditions: node no longer exists")
+			// The controller cannot tell a deleted node from one that never
+			// existed, such as the quickstart's.
+			_, _ = fmt.Fprintln(out, "Node conditions: node not found in the cluster")
 		} else if detail.NodeConditionsUnavailable != "" {
 			_, _ = fmt.Fprintf(out, "Node conditions unavailable (%s)\n", detail.NodeConditionsUnavailable)
 		}
