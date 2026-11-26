@@ -14,12 +14,24 @@ d=test/replacement
 # shellcheck source=test/replacement/provider.sh
 source "$d/provider.sh"
 mkdir -p "$EVIDENCE_DIR"
+# The rehearsal waits on wall-clock deadlines; a Mac that sleeps during the
+# run fails it. Keep the Mac awake, for example with caffeinate on mains power.
+if [[ $(uname) == Darwin ]] && ! pgrep -x caffeinate >/dev/null; then
+  echo "warning: caffeinate is not running; if this Mac sleeps, the rehearsal fails" >&2
+fi
 clusters=$(kind get clusters)
 if grep -Fxq "$CLUSTER_NAME" <<<"$clusters"; then echo "Cluster already exists: $CLUSTER_NAME" >&2; exit 1; fi
 created=0
 pf=
 cleanup() {
+  local status=$?
   if [[ -n $pf ]]; then kill "$pf" 2>/dev/null || true; fi
+  # A failed rehearsal keeps the controller's pods and log with its evidence.
+  if [[ $status != 0 && $created == 1 ]]; then
+    local kc=(kubectl --context "kind-$CLUSTER_NAME" -n rehearsal)
+    "${kc[@]}" get pods -o wide >"$EVIDENCE_DIR/pods.txt" 2>&1 || true
+    "${kc[@]}" logs deploy/rehearsal-controller --tail=-1 >"$EVIDENCE_DIR/controller.log" 2>&1 || true
+  fi
   if [[ $created == 1 && ${KEEP_CLUSTER:-0} != 1 ]]; then kind delete cluster --name "$CLUSTER_NAME"; fi
   rm -f "$work/header" "$work/webhook-header"
 }
