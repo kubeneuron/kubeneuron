@@ -15,6 +15,9 @@ func TestKindSimulatorConformance(t *testing.T) {
 		Instance: "i-pinned",
 		New: func(t *testing.T) (cloud.SuccessorProvider, cloudtest.SuccessorCloud) {
 			ec, scaling, eks := simaws.NewClients("training")
+			// The contract is about what the provider decides, not how long
+			// the group takes: the old member leaves at once.
+			scaling.SetTiming(simaws.Timing{})
 			return &managedProvider{
 				Recycler:   NewWithAPI(ec),
 				updater:    eks,

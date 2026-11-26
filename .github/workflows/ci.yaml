@@ -472,6 +472,9 @@ jobs:
       - name: Replacement rehearsal assertions accept and reject recorded incidents
         run: make test-replacement-assertions
 
+      - name: Rehearsal simulators keep the cloud provider contract
+        run: make test-replacement-conformance
+
       - name: Alert rule unit tests (vmalert-tool, pinned by digest)
         run: make test-alert-rules
 

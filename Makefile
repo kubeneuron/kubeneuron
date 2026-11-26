@@ -75,8 +75,9 @@ gates:
 	$(MAKE) verify-tls-scripts
 	$(MAKE) verify-workload-safe-examples
 	$(MAKE) test-replacement-assertions
+	$(MAKE) test-replacement-conformance
 	@echo
-	@echo "gates: OK (generate, build, lint, race tests, docs, hw-e2e sweep, hw-e2e observability, TLS helpers, workload-safe examples, replacement assertions)"
+	@echo "gates: OK (generate, build, lint, race tests, docs, hw-e2e sweep, hw-e2e observability, TLS helpers, workload-safe examples, replacement assertions, simulator conformance)"
 	@echo "note: the PostgreSQL conformance suite and the kind/image/release"
 	@echo "      gates are in 'make gates-full' — this tier proves the code,"
 	@echo "      not the artifact."
@@ -395,6 +396,12 @@ test-replacement-restart-kind:
 .PHONY: test-replacement-assertions
 test-replacement-assertions:
 	bash test/replacement/test-assertions.sh
+
+# The rehearsal simulators swap in for the cloud clients only under this
+# overlay, so ./... never checks that they still keep the provider contract.
+.PHONY: test-replacement-conformance
+test-replacement-conformance:
+	$(GO) test -count=1 -overlay=test/replacement/conformance.json -run TestKindSimulatorConformance ./internal/cloud/aws/ ./internal/cloud/azure/ ./internal/cloud/gcp/
 
 kind-clean:
 	$(KIND) delete cluster --name "$(KIND_CLUSTER_NAME)"
