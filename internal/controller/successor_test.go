@@ -85,8 +85,9 @@ type successorPlatform struct {
 	nodeLingers bool
 	// observe, when set, answers the reads of the pool after a recorded
 	// delete, under mu; otherwise the pinned instance is gone once a
-	// replacement removed it, and untouched before. finished counts the
-	// replacements closed from the pool; finishErr fails them.
+	// replacement or someone else removed it, and untouched before.
+	// finished counts the replacements closed from the pool; finishErr
+	// fails them.
 	observe   func() (addfirst.Observation, error)
 	finished  int
 	finishErr error
@@ -234,6 +235,9 @@ func (p *successorPlatform) ObserveSuccessorReplacement(_ context.Context, s clo
 		if r.Instance == s.Instance {
 			return addfirst.Settled, nil
 		}
+	}
+	if slices.Contains(p.removedOutside, s.Instance) {
+		return addfirst.Settled, nil
 	}
 	return addfirst.Untouched, nil
 }

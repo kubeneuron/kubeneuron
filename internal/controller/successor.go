@@ -819,7 +819,9 @@ func runningWork(workloads []platform.Workload) string {
 // more: the incident ended or moved to another attempt, or it waits outside
 // a step while its successor is still not ready past the timeout. While the
 // node being replaced is gone, nothing is removed: the successor may be all
-// that is left of the pool's capacity.
+// that is left of the pool's capacity. An accepted successor whose incident
+// waits for its replace step is followed from the pool once someone else
+// removed that node (followKeptSuccessor).
 func (c *Controller) sweepSuccessors(ctx context.Context) {
 	open, err := c.store.ListIncidents(ctx, store.IncidentFilter{OpenSuccessor: true})
 	if err != nil {
@@ -834,6 +836,10 @@ func (c *Controller) sweepSuccessors(ctx context.Context) {
 			// The delete may have reached the cloud: the successor may be
 			// all that is left of the old node, and is never released.
 			c.sweepSuccessorDelete(ctx, inc)
+			continue
+		}
+		if keptSuccessor(inc) {
+			c.followKeptSuccessor(ctx, inc)
 			continue
 		}
 		why := c.successorAbandoned(ctx, inc)

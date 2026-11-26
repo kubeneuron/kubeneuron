@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
@@ -794,6 +795,348 @@ func TestChangedIdentityEndsAsRegisteredAgainOnlyForAnotherObject(t *testing.T) 
 			}
 			if n := notifications(notifier, inc.ID, notify.EventResolved, ""); n != want {
 				t.Fatalf("%d closing notifications, want %d", n, want)
+			}
+		})
+	}
+}
+
+const (
+	// keptNotFound records the first read that found no Node n1 of an
+	// incident whose successor n9 in pool train is ready; keptEnded and
+	// keptEndedAwaitingApproval end it.
+	keptNotFound              = "KubeNeuron found no Node n1. If it is still missing a minute from now, KubeNeuron checks whether its machine is still in pool train; node n9, which KubeNeuron added as its replacement, stays"
+	keptEnded                 = "Node n1 no longer exists and KubeNeuron did not remove it: the cluster autoscaler or a person deleted it. KubeNeuron had already added node n9 to pool train as its replacement, and that node stays. This incident ends without further steps; check that pool train has the number of nodes you need"
+	keptEndedAwaitingApproval = "Node n1 no longer exists and KubeNeuron did not remove it: the cluster autoscaler or a person deleted it. KubeNeuron had already added node n9 to pool train as its replacement, and that node stays. This incident ends without further steps, and its approval request no longer applies; check that pool train has the number of nodes you need"
+	// machineStillInPool and machineRemovalUnconfirmed hand such an incident
+	// to a person, before its command.
+	machineStillInPool        = "Node n1 was deleted from the cluster, not by KubeNeuron, but its machine is still in pool train, and KubeNeuron had already added node n9 as its replacement. The pool has one machine more than planned. KubeNeuron deletes neither of them; decide which one to keep, then remove the other. Then run"
+	machineRemovalUnconfirmed = "Node n1 was deleted from the cluster, not by KubeNeuron, and KubeNeuron had already added node n9 to pool train as its replacement. KubeNeuron could not confirm within an hour whether the machine of node n1 left the pool, so it deletes neither machine. Check that pool train has the machines you expect, then run"
+)
+
+// successorReadyAtReplace is an approval-mode installation adding first
+// whose incident on n1 waits for approval of its replace step: n1 is
+// drained, and its successor n9 in pool train is ready.
+func successorReadyAtReplace(t *testing.T) (*Controller, *sqlite.Store, *successorPlatform, *recordingNotifier, string) {
+	t.Helper()
+	p := newSuccessorPlatform()
+	c, st, notifier := successorFixture(t, recoverymode.Approval, p, recoverymode.AddFirst)
+	registerOldNode(t, st, 8, types.AcceleratorVendorNVIDIA)
+	registerSuccessorAgent(t, st, 8)
+	id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+	if inc := parkedAt(t, c, st, id, "replace"); !keptSuccessor(inc) {
+		t.Fatalf("successor %+v; want it ready while the replace step waits%s", inc.Successor, dump(trail(t, st, id)))
+	}
+	return c, st, p, notifier, id
+}
+
+// successorOfANodeGoneWhileRequested is an automatic installation adding
+// first whose incident on n1 loses its node to someone else while its
+// successor is requested. The janitor leaves the incident to its step
+// meanwhile. The successor is created and accepted after, and the step that
+// was to cordon n1 then holds without it.
+func successorOfANodeGoneWhileRequested(t *testing.T) (*Controller, *sqlite.Store, *successorPlatform, *recordingNotifier, string) {
+	t.Helper()
+	ctx := context.Background()
+	p := newSuccessorPlatform()
+	p.createAfter = 1 << 30
+	c, st, notifier := successorFixture(t, recoverymode.Automatic, p, recoverymode.AddFirst)
+	registerOldNode(t, st, 8, types.AcceleratorVendorNVIDIA)
+	id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+	waitSettled(t, c, st, id, func(inc *types.Incident) bool {
+		return inc.Successor != nil && inc.Successor.Phase == cloud.SuccessorRequested && c.isInFlight(id)
+	})
+	p.removeOutside("n1", false)
+	confirmNodeGoneAfter(t, 0)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	c.sweepSuccessors(ctx)
+	if inc, entries := mustIncident(t, st, id), trail(t, st, id); !inc.Successor.Open() || auditHas(entries, nodeNotFoundAction, "") {
+		t.Fatalf("successor %+v; want the request left to its step%s", inc.Successor, dump(entries))
+	}
+	confirmNodeGoneAfter(t, time.Minute)
+	p.mu.Lock()
+	p.createAfter = 0
+	p.mu.Unlock()
+	registerSuccessorAgent(t, st, 8)
+	waitSettled(t, c, st, id, func(inc *types.Incident) bool { return keptSuccessor(inc) && !c.isInFlight(id) })
+	return c, st, p, notifier, id
+}
+
+// An incident adding first loses the node its successor was to replace to
+// someone else before its replace step: the cluster autoscaler scales the
+// drained node down while the step waits for approval, or the node goes
+// while the successor is still requested, and the step holds once the
+// successor is ready. The janitor records the first read that finds no Node
+// and ends nothing itself. A read a minute later, on the reconcile pass,
+// that finds none either reads the pool: without the machine, the operation
+// closes as a replacement and the incident ends superseded, naming the
+// successor that stays. Nothing is released or deleted, so the pool keeps
+// the size it had before the request. The incident frees its slot, notifies
+// once and counts as superseded, and nothing changes afterwards.
+func TestIncidentWhoseNodeSomeoneElseDeletedAfterItsSuccessorEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T) (*Controller, *sqlite.Store, *successorPlatform, *recordingNotifier, string)
+		from  types.IncidentState
+		want  string
+	}{
+		{"awaiting approval of the replace step", func(t *testing.T) (*Controller, *sqlite.Store, *successorPlatform, *recordingNotifier, string) {
+			c, st, p, notifier, id := successorReadyAtReplace(t)
+			p.removeOutside("n1", false)
+			return c, st, p, notifier, id
+		}, types.StateAwaitingApproval, keptEndedAwaitingApproval},
+		{"gone while the successor was requested", successorOfANodeGoneWhileRequested, types.StateEvaluating, keptEnded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			c, st, p, notifier, id := tc.setup(t)
+			before := mustIncident(t, st, id)
+			c.sweepSuccessors(ctx)
+			c.resolveIncidentsOnVanishedNodes(ctx)
+			c.resolveIncidentsOnVanishedNodes(ctx)
+			c.sweepSuccessors(ctx)
+			inc, entries := mustIncident(t, st, id), trail(t, st, id)
+			first := lastEntry(entries, nodeNotFoundAction)
+			if inc.State != tc.from || !inc.Successor.Open() || countActions(entries, nodeNotFoundAction) != 1 || first.Result != keptNotFound || first.Params["pool"] != "train" {
+				t.Fatalf("state = %s, successor %+v; want the incident waiting and the first read recorded once%s", inc.State, inc.Successor, dump(entries))
+			}
+
+			confirmNodeGoneAfter(t, 0)
+			c.resolveIncidentsOnVanishedNodes(ctx)
+			if inc := mustIncident(t, st, id); inc.State != tc.from || !inc.Successor.Open() {
+				t.Fatalf("state = %s, successor %+v; want the janitor to end nothing itself", inc.State, inc.Successor)
+			}
+			c.sweepSuccessors(ctx)
+			inc, entries = mustIncident(t, st, id), trail(t, st, id)
+			end := lastEntry(entries, nodeRemovedOutsideAction)
+			if inc.State != types.StateSuperseded || end == nil || end.FromState != tc.from || end.Result != tc.want || end.Params["pool"] != "train" || inc.RemediationSlotHeld {
+				t.Fatalf("state = %s, slot held: %v; want SUPERSEDED with %q%s", inc.State, inc.RemediationSlotHeld, tc.want, dump(entries))
+			}
+			if s := inc.Successor; s.Outcome != types.SuccessorReplaced || s.Reason != "the pool shows the original machine gone" || s.Node != successorNodeName {
+				t.Fatalf("successor %+v; want it kept as the replacement", s)
+			}
+			check := func() {
+				t.Helper()
+				if n, all := notifications(notifier, id, notify.EventResolved, tc.want), notifications(notifier, id, notify.EventResolved, ""); n != 1 || all != 1 {
+					t.Fatalf("%d closing notifications, %d saying %q; want one", all, n, tc.want)
+				}
+				if n := notifications(notifier, id, notify.EventNeedsHuman, ""); n != 0 {
+					t.Fatalf("%d handovers, want none", n)
+				}
+				p.mu.Lock()
+				finished := p.finished
+				p.mu.Unlock()
+				if _, released, replaced, plain, _ := p.counts(); released != 0 || replaced+plain != 0 || finished != 1 || p.cordonedNode(successorNodeName) {
+					t.Fatalf("released=%d replacements=%d removals=%d closed=%d; want the successor kept and nothing deleted", released, replaced, plain, finished)
+				}
+			}
+			check()
+			report, err := c.RecoveryReport(ctx, time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.Superseded != 1 || report.Recovered != 0 {
+				t.Fatalf("report: %d superseded, %d recovered; want 1 and 0", report.Superseded, report.Recovered)
+			}
+			if tc.from == types.StateAwaitingApproval {
+				if err := c.DecideApproval(ctx, id, "bob", "test", types.ApprovalApproved, before.ApprovalEpoch, "ok", ""); err == nil {
+					t.Fatal("a decision on the ended incident was recorded")
+				}
+			}
+			for range 3 {
+				c.reconcile(ctx)
+				c.resolveIncidentsOnVanishedNodes(ctx)
+			}
+			if inc := mustIncident(t, st, id); inc.State != types.StateSuperseded {
+				t.Fatalf("state = %s; want the ended incident left as it is", inc.State)
+			}
+			check()
+		})
+	}
+}
+
+// The pool can show otherwise. With the machine still serving in it, only
+// its Node was deleted: the pool has a machine more than planned, and the
+// incident goes to a person at once. While the pool shows the machine going,
+// is in a state the operation does not explain, cannot be read, or shows the
+// machine gone but the operation does not close, the incident waits, and
+// goes to a person once removeFirstDeadline has passed since the first read.
+// Either way the successor is kept and nothing is deleted, and the janitor
+// leaves the incident with the person.
+func TestKeptSuccessorOfANodeSomeoneElseDeletedFollowsThePool(t *testing.T) {
+	unreadable := errors.New("the cloud API timed out")
+	for _, tc := range []struct {
+		name     string
+		observed addfirst.Observation
+		err      error
+		finish   error
+		waits    bool
+		want     func(id string) string
+	}{
+		{"machine still in the pool", addfirst.Untouched, nil, nil, false, func(id string) string { return machineStillInPool + " " + settlementCommand(id) }},
+		{"machine going", addfirst.Deleting, nil, nil, true, func(id string) string { return machineRemovalUnconfirmed + " " + settlementCommand(id) }},
+		{"pool not explained", addfirst.Unknown, nil, nil, true, func(id string) string { return machineRemovalUnconfirmed + " " + settlementCommand(id) }},
+		{"pool unreadable", addfirst.Unknown, unreadable, nil, true, func(id string) string { return machineRemovalUnconfirmed + " " + settlementCommand(id) }},
+		{"operation does not close", addfirst.Settled, nil, errors.New("the pool tag could not be removed"), true, func(id string) string {
+			return "Node n1 was deleted from the cluster, not by KubeNeuron, and its machine has left pool train. The new node n9 was kept, and the pool has the planned number of nodes, but KubeNeuron could not close its replacement operation within an hour. Check that the new node is Ready, then run kubeneuronctl resolve " + id
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			c, st, p, notifier, id := successorReadyAtReplace(t)
+			p.mu.Lock()
+			p.observe = func() (addfirst.Observation, error) { return tc.observed, tc.err }
+			p.finishErr = tc.finish
+			p.mu.Unlock()
+			p.removeOutside("n1", false)
+			c.resolveIncidentsOnVanishedNodes(ctx)
+			confirmNodeGoneAfter(t, 0)
+			c.sweepSuccessors(ctx)
+			if tc.waits {
+				if inc := mustIncident(t, st, id); inc.State != types.StateAwaitingApproval || !inc.Successor.Open() {
+					t.Fatalf("state = %s, successor %+v; want the incident waiting%s", inc.State, inc.Successor, dump(trail(t, st, id)))
+				}
+				removeFirstDeadline = 0
+				t.Cleanup(func() { removeFirstDeadline = time.Hour })
+				c.sweepSuccessors(ctx)
+			}
+			want := tc.want(id)
+			inc, entries := mustIncident(t, st, id), trail(t, st, id)
+			if s := inc.Successor; inc.State != types.StateNeedsHuman || s.Outcome != types.SuccessorHandedOver || s.Reason != want {
+				t.Fatalf("state = %s, successor %+v; want it with a person, saying %q%s", inc.State, s, want, dump(entries))
+			}
+			for range 2 {
+				c.sweepSuccessors(ctx)
+				c.resolveIncidentsOnVanishedNodes(ctx)
+			}
+			if inc := mustIncident(t, st, id); inc.State != types.StateNeedsHuman {
+				t.Fatalf("state = %s; want the incident left with a person%s", inc.State, dump(trail(t, st, id)))
+			}
+			if n, all := notifications(notifier, id, notify.EventNeedsHuman, want), notifications(notifier, id, notify.EventNeedsHuman, ""); n != 1 || all != 1 {
+				t.Fatalf("%d handovers, %d saying %q; want one", all, n, want)
+			}
+			if n := notifications(notifier, id, notify.EventResolved, ""); n != 0 {
+				t.Fatalf("%d closing notifications, want none", n)
+			}
+			if _, released, replaced, plain, _ := p.counts(); released != 0 || replaced+plain != 0 || p.cordonedNode(successorNodeName) {
+				t.Fatalf("released=%d replacements=%d removals=%d; want the successor kept and nothing deleted", released, replaced, plain)
+			}
+		})
+	}
+}
+
+// A second read that fails ends nothing, and neither does a Node found again
+// before the second read: the janitor records it, the count starts over, and
+// the incident waits for its step as before, its successor open.
+func TestKeptSuccessorOfANodeFoundAgainWaitsAsBefore(t *testing.T) {
+	ctx := context.Background()
+	c, st, p, notifier, id := successorReadyAtReplace(t)
+	p.removeOutside("n1", false)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	confirmNodeGoneAfter(t, 0)
+	removeFirstDeadline = 0
+	t.Cleanup(func() { removeFirstDeadline = time.Hour })
+	p.mu.Lock()
+	p.presenceErr = errors.New("the API server timed out")
+	p.mu.Unlock()
+	c.sweepSuccessors(ctx)
+	if inc := mustIncident(t, st, id); inc.State != types.StateAwaitingApproval || !inc.Successor.Open() {
+		t.Fatalf("state = %s, successor %+v; want a failed read to end nothing%s", inc.State, inc.Successor, dump(trail(t, st, id)))
+	}
+	p.mu.Lock()
+	p.presenceErr = nil
+	p.mu.Unlock()
+	p.removeOutside("n1", true)
+	c.sweepSuccessors(ctx)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	c.sweepSuccessors(ctx)
+	inc, entries := mustIncident(t, st, id), trail(t, st, id)
+	if inc.State != types.StateAwaitingApproval || !inc.Successor.Open() || countActions(entries, nodeFoundAction) != 1 {
+		t.Fatalf("state = %s, successor %+v; want the incident waiting with its successor and the Node found again recorded%s", inc.State, inc.Successor, dump(entries))
+	}
+	if n := notifications(notifier, id, notify.EventResolved, "") + notifications(notifier, id, notify.EventNeedsHuman, ""); n != 0 {
+		t.Fatalf("%d closing notifications or handovers; want none", n)
+	}
+}
+
+// keptSuccessor holds only for an incident that waits, held or for
+// approval, with the accepted successor of its current attempt open, and
+// nothing recorded that could delete the node it was to replace.
+func TestKeptSuccessor(t *testing.T) {
+	now := time.Now()
+	kept := func(change func(*types.Incident)) *types.Incident {
+		inc := &types.Incident{ID: "inc", State: types.StateEvaluating, Successor: &types.SuccessorRecord{
+			Successor: cloud.Successor{Operation: "inc-a0", Phase: cloud.SuccessorCreated}, Node: successorNodeName, ReadyAt: &now}}
+		if change != nil {
+			change(inc)
+		}
+		return inc
+	}
+	for _, tc := range []struct {
+		name string
+		inc  *types.Incident
+		kept bool
+	}{
+		{"held", kept(nil), true},
+		{"awaiting approval", kept(func(inc *types.Incident) { inc.State = types.StateAwaitingApproval }), true},
+		{"executing", kept(func(inc *types.Incident) { inc.State = types.StateExecuting }), false},
+		{"with a person", kept(func(inc *types.Incident) { inc.State = types.StateNeedsHuman }), false},
+		{"not ready", kept(func(inc *types.Incident) { inc.Successor.ReadyAt = nil }), false},
+		{"delete recorded", kept(func(inc *types.Incident) { inc.Successor.DeleteIntentAt = &now }), false},
+		{"ended", kept(func(inc *types.Incident) { inc.Successor.Outcome = types.SuccessorReplaced }), false},
+		{"earlier attempt", kept(func(inc *types.Incident) { inc.Attempt = 1 }), false},
+		{"remove-first record", kept(func(inc *types.Incident) { inc.RemoveFirst = &types.RemoveFirstRecord{} }), false},
+		{"no successor", kept(func(inc *types.Incident) { inc.Successor = nil }), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := keptSuccessor(tc.inc); got != tc.kept {
+				t.Fatalf("kept = %v, want %v", got, tc.kept)
+			}
+		})
+	}
+}
+
+// A recycle or replace step of the incident's own that started may have
+// acted on the machine, so the incident is left to that step's outcome:
+// started before the first read, the janitor records none, and started after
+// it, the reconcile pass ends nothing.
+func TestKeptSuccessorAfterItsOwnCloudStepStartedIsLeftToIt(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		beforeFirst bool
+	}{
+		{"started before the first read", true},
+		{"started after the first read", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			c, st, p, notifier, id := successorReadyAtReplace(t)
+			started := func() {
+				inc := mustIncident(t, st, id)
+				if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: time.Now(), FromState: inc.State, ToState: inc.State,
+					Actor: "system", Action: "replace", Result: auditStepStartResult("platform.replace_node")}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.beforeFirst {
+				started()
+			}
+			p.removeOutside("n1", false)
+			c.resolveIncidentsOnVanishedNodes(ctx)
+			if !tc.beforeFirst {
+				started()
+			}
+			confirmNodeGoneAfter(t, 0)
+			removeFirstDeadline = 0
+			t.Cleanup(func() { removeFirstDeadline = time.Hour })
+			c.sweepSuccessors(ctx)
+			c.resolveIncidentsOnVanishedNodes(ctx)
+			c.sweepSuccessors(ctx)
+			inc, entries := mustIncident(t, st, id), trail(t, st, id)
+			if inc.State != types.StateAwaitingApproval || !inc.Successor.Open() || auditHas(entries, nodeNotFoundAction, "") == tc.beforeFirst {
+				t.Fatalf("state = %s, successor %+v; want the incident left to its step%s", inc.State, inc.Successor, dump(entries))
+			}
+			if n := notifications(notifier, id, notify.EventResolved, "") + notifications(notifier, id, notify.EventNeedsHuman, ""); n != 0 {
+				t.Fatalf("%d closing notifications or handovers; want none", n)
 			}
 		})
 	}

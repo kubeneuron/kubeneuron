@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -106,14 +107,17 @@ func (c *Controller) nodeFoundAgain(ctx context.Context, inc *types.Incident) {
 // cloud work of its own started and no other incident replaced its machine.
 // An incident with cloud work of its own is left to its recovery
 // verification, and one whose machine another incident replaced ends with
-// that one.
+// that one. One that waits with a kept successor (keptSuccessor) has only its
+// first read recorded here: the reconcile pass ends it from what the pool
+// shows (followKeptSuccessor).
 func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Incident) {
 	trail, err := c.store.AuditTrail(ctx, inc.ID)
 	if err != nil {
 		c.log.Warn("reading the history of an incident whose node is gone failed", "incident", inc.ID, "err", err)
 		return
 	}
-	if ownCloudOperation(inc, trail) {
+	kept := keptSuccessor(inc) && !cloudStepStarted(trail)
+	if !kept && ownCloudOperation(inc, trail) {
 		c.log.Info("node disappeared; awaiting cloud recovery confirmation", "incident", inc.ID)
 		return
 	}
@@ -123,10 +127,13 @@ func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Inc
 	mark := lastNodeMark(trail)
 	if mark.notFound.IsZero() {
 		pool := c.lastKnownPool(ctx, inc)
+		result := fmt.Sprintf("KubeNeuron found no Node %s. If it is still missing a minute from now, this incident ends: the node was removed outside KubeNeuron", inc.Target.Node)
+		if kept {
+			pool, result = inc.Successor.Pool, keptNodeNotFoundMessage(inc)
+		}
 		entry := &types.AuditEntry{
 			IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
-			Actor: "system", Action: nodeNotFoundAction, DryRun: inc.DryRun,
-			Result: fmt.Sprintf("KubeNeuron found no Node %s. If it is still missing a minute from now, this incident ends: the node was removed outside KubeNeuron", inc.Target.Node),
+			Actor: "system", Action: nodeNotFoundAction, DryRun: inc.DryRun, Result: result,
 		}
 		if pool != "" {
 			entry.Params = map[string]string{"pool": pool}
@@ -139,7 +146,7 @@ func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Inc
 		return
 	}
 	c.nodeMarks.Store(inc.ID, mark)
-	if time.Since(mark.notFound) < nodeGoneConfirmation {
+	if kept || time.Since(mark.notFound) < nodeGoneConfirmation {
 		return
 	}
 	pool := mark.pool
@@ -280,6 +287,12 @@ func ownCloudOperation(inc *types.Incident, trail []*types.AuditEntry) bool {
 			return true
 		}
 	}
+	return cloudStepStarted(trail)
+}
+
+// cloudStepStarted reports whether trail records a recycle or replace step
+// that started, outside a simulation.
+func cloudStepStarted(trail []*types.AuditEntry) bool {
 	for _, entry := range trail {
 		if entry.DryRun {
 			continue
@@ -293,4 +306,141 @@ func ownCloudOperation(inc *types.Incident, trail []*types.AuditEntry) bool {
 		}
 	}
 	return false
+}
+
+// An add-first successor is accepted before the node it is to replace is
+// cordoned, and that node is deleted only by the replace step. While the
+// incident waits before that step, held or for approval, the cluster
+// autoscaler can scale the cordoned node down, or a person can delete it.
+// The successor then serves in its place and stays: nothing is released or
+// deleted. Once a live read at least nodeGoneConfirmation after the recorded
+// first still finds no Node, the pool says how the incident ends. Without
+// the machine, the operation closes as a replacement and the incident ends
+// superseded. With the machine still serving, only its Node was deleted, and
+// the pool has a machine more than planned: a person decides which one
+// stays. A pool that does not show the machine gone within
+// removeFirstDeadline of the first read goes to a person too.
+
+// keptSuccessor reports whether inc waits, held or for approval, with the
+// accepted successor of its current attempt open, and with nothing recorded
+// that could delete the node it was to replace.
+func keptSuccessor(inc *types.Incident) bool {
+	s := inc.Successor
+	return (inc.State == types.StateEvaluating || inc.State == types.StateAwaitingApproval) && inc.RemoveFirst == nil &&
+		s.Open() && s.Operation == successorOperation(inc) && s.ReadyAt != nil && s.DeleteIntentAt == nil
+}
+
+// followKeptSuccessor ends inc, which keptSuccessor holds for, from what the
+// pool shows, once its Node is confirmed gone: the janitor recorded the first
+// read that found none, which it does only when no other incident's
+// replacement removed the machine, this read finds none either, and no
+// recycle or replace step of inc's started. It runs on the reconcile pass,
+// which starts inc's steps, so no step starts meanwhile.
+func (c *Controller) followKeptSuccessor(ctx context.Context, inc *types.Incident) {
+	ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
+	defer cancel()
+	presence, ok := c.platform.(platform.NodePresence)
+	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	if !ok || err != nil || cloudStepStarted(trail) {
+		return
+	}
+	mark := lastNodeMark(trail)
+	if mark.notFound.IsZero() || time.Since(mark.notFound) < nodeGoneConfirmation {
+		return
+	}
+	// A Node found again is the janitor's to record; a failed read neither
+	// ends inc nor starts the count over.
+	if exists, err := presence.NodeExists(ctx, inc.Target.Node); err != nil || exists {
+		return
+	}
+	observed, err := c.observeSuccessorDelete(ctx, inc)
+	overdue := time.Since(mark.notFound) > removeFirstDeadline
+	switch {
+	case err == nil && observed == addfirst.Settled:
+		if err = c.finishSuccessorDelete(ctx, inc); err == nil {
+			c.endWithKeptSuccessor(ctx, inc)
+			return
+		}
+		if overdue {
+			c.log.Warn("closing an add-first replacement whose original machine is gone failed", "incident", inc.ID, "operation", inc.Successor.Operation, "err", err)
+			err = c.handOverSuccessorCleanup(ctx, inc, keptSuccessorNotClosedHandover(inc))
+		}
+	case err == nil && observed == addfirst.Untouched:
+		err = c.handOverSuccessorCleanup(ctx, inc, machineStillInPoolHandover(inc))
+	case overdue:
+		err = c.handOverSuccessorCleanup(ctx, inc, unconfirmedMachineRemovalHandover(inc))
+	}
+	// Going, a pool the operation does not explain or one not read: read
+	// again on the next pass. Logged once per reason.
+	if err != nil && c.logOnce.first("kept-successor/"+inc.ID+"/"+err.Error()) {
+		c.log.Warn("following the successor of a node removed outside KubeNeuron failed", "incident", inc.ID, "operation", inc.Successor.Operation, "err", err)
+	}
+}
+
+// endWithKeptSuccessor ends inc, whose operation closed with its successor
+// serving in place of the machine someone else removed, superseded.
+func (c *Controller) endWithKeptSuccessor(ctx context.Context, inc *types.Incident) {
+	message := keptSuccessorMessage(inc)
+	c.log.Info("closing an incident whose node was removed outside KubeNeuron after its successor was added", "incident", inc.ID, "node", inc.Target.Node, "successor", inc.Successor.Node)
+	if err := c.transition(ctx, inc, types.StateSuperseded, "system", nodeRemovedOutsideAction, message, map[string]string{"pool": inc.Successor.Pool}); err != nil {
+		c.log.Warn("closing an incident whose node was removed outside KubeNeuron failed", "incident", inc.ID, "err", err)
+		return
+	}
+	c.nodeMarks.Delete(inc.ID)
+	if err := c.notify(ctx, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: message}); err != nil {
+		c.log.Warn("notifying the end of an incident whose node was removed outside KubeNeuron failed", "incident", inc.ID, "err", err)
+	}
+}
+
+// keptNodeNotFoundMessage records the first read that found no Node of an
+// incident with a kept successor.
+func keptNodeNotFoundMessage(inc *types.Incident) string {
+	s := inc.Successor
+	return fmt.Sprintf("KubeNeuron found no Node %s. If it is still missing a minute from now, KubeNeuron checks whether its machine is still in pool %s; node %s, which KubeNeuron added as its replacement, stays", inc.Target.Node, s.Pool, s.Node)
+}
+
+// keptSuccessorMessage says that inc ends because someone else deleted its
+// Node after KubeNeuron had added its successor, which stays.
+func keptSuccessorMessage(inc *types.Incident) string {
+	s := inc.Successor
+	message := fmt.Sprintf("Node %s no longer exists and KubeNeuron did not remove it: the cluster autoscaler or a person deleted it. KubeNeuron had already added node %s to pool %s as its replacement, and that node stays. This incident ends without further steps", inc.Target.Node, s.Node, s.Pool)
+	if inc.State == types.StateAwaitingApproval {
+		message += ", and its approval request no longer applies"
+	}
+	return message + fmt.Sprintf("; check that pool %s has the number of nodes you need", s.Pool)
+}
+
+// machineStillInPoolHandover is a kept successor whose original machine the
+// pool still serves: only its Node was deleted.
+func machineStillInPoolHandover(inc *types.Incident) handover {
+	s := inc.Successor
+	return handover{
+		What:    fmt.Sprintf("Node %s was deleted from the cluster, not by KubeNeuron, but its machine is still in pool %s, and KubeNeuron had already added node %s as its replacement. The pool has one machine more than planned.", inc.Target.Node, s.Pool, s.Node),
+		Check:   "KubeNeuron deletes neither of them; decide which one to keep, then remove the other. Then run",
+		Command: settlementCommand(inc.ID),
+	}
+}
+
+// keptSuccessorNotClosedHandover is a kept successor whose original machine
+// left the pool, but whose operation did not close within
+// removeFirstDeadline of the first read that found no Node.
+func keptSuccessorNotClosedHandover(inc *types.Incident) handover {
+	s := inc.Successor
+	return handover{
+		What:    fmt.Sprintf("Node %s was deleted from the cluster, not by KubeNeuron, and its machine has left pool %s. The new node %s was kept, and the pool has the planned number of nodes, but KubeNeuron could not close its replacement operation within an hour.", inc.Target.Node, s.Pool, s.Node),
+		Check:   "Check that the new node is Ready, then run",
+		Command: "kubeneuronctl resolve " + inc.ID,
+	}
+}
+
+// unconfirmedMachineRemovalHandover is a kept successor whose original
+// machine the pool did not show gone within removeFirstDeadline of the first
+// read that found no Node.
+func unconfirmedMachineRemovalHandover(inc *types.Incident) handover {
+	s := inc.Successor
+	return handover{
+		What:    fmt.Sprintf("Node %s was deleted from the cluster, not by KubeNeuron, and KubeNeuron had already added node %s to pool %s as its replacement. KubeNeuron could not confirm within an hour whether the machine of node %s left the pool, so it deletes neither machine.", inc.Target.Node, s.Node, s.Pool, inc.Target.Node),
+		Check:   fmt.Sprintf("Check that pool %s has the machines you expect, then run", s.Pool),
+		Command: settlementCommand(inc.ID),
+	}
 }
