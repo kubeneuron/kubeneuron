@@ -95,3 +95,5 @@ minute later without a person, sends one closing notification and frees its
 remediation slot: only then does the first step of the next incident start.
 An approve sent for the ended incident's round is refused with HTTP 409. The
 recovery report counts both incidents as superseded and none as recovered.
+CI runs this case on every pull request, next to the three providers' main
+rehearsal.
