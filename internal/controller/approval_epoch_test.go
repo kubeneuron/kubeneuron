@@ -8,6 +8,7 @@ package controller
 // comparison; and rounds without request records fail closed.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -477,6 +478,43 @@ func TestDegradedGPUsCountsWhatTheCounterCannot(t *testing.T) {
 	// and must be visible here.
 	if got[metrics.DegradedKey{Class: string(types.ClassECCDBE), Owner: "human"}] == 0 {
 		t.Fatal("an incident parked in NEEDS_HUMAN is degrading the fleet and must be counted somewhere")
+	}
+}
+
+// The gauge counts the open incidents on every scrape. One on a node with no
+// GPU inventory is said once, as open; when it closes, that is said.
+func TestDegradedGPUsSaysOnceThatAnOpenIncidentHasNoGPUInventory(t *testing.T) {
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := context.Background()
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	c := New(st, st, nil, nil, nil, nil, nil, &notify.Log{Logger: log}, log)
+	if err := st.UpsertNode(ctx, &types.Node{Name: "cpu-1", UID: "cpu-1-uid"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	inc := &types.Incident{ID: "inc-cpu", Target: types.Target{Node: "cpu-1"}, Class: types.ClassXIDApp, State: types.StateEvaluating,
+		OpenedAt: now, UpdatedAt: now, StateChangedAt: now}
+	if err := st.CreateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		got, err := c.DegradedGPUs(ctx)
+		if err != nil || got[metrics.DegradedKey{Class: string(types.ClassXIDApp), Owner: "automation"}] != 1 {
+			t.Fatalf("degraded = %+v, %v", got, err)
+		}
+	}
+	open := "an open node-scoped incident is on a node with no registered GPU inventory; the degraded GPU gauge counts it as one GPU"
+	if n := strings.Count(logs.String(), open); n != 1 || strings.Contains(logs.String(), "closed") {
+		t.Fatalf("said %d times:\n%s", n, logs.String())
+	}
+	closed := "a node-scoped incident closed on a node with no registered GPU inventory; charging it one GPU"
+	if n := c.affectedGPUs(ctx, inc, false); n != 1 || strings.Count(logs.String(), closed) != 1 {
+		t.Fatalf("closing charged %d:\n%s", n, logs.String())
 	}
 }
 

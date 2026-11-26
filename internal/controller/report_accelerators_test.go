@@ -196,7 +196,7 @@ func TestIncidentRecordsItsDevicesAndIsNoGPU(t *testing.T) {
 	if !reflect.DeepEqual(inc.Accelerators, want) {
 		t.Fatalf("accelerators %+v", inc.Accelerators)
 	}
-	if n := c.affectedGPUs(ctx, inc); n != 0 {
+	if n := c.affectedGPUs(ctx, inc, false); n != 0 {
 		t.Fatalf("a TPU incident charged %d GPUs", n)
 	}
 }

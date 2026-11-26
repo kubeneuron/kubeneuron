@@ -166,6 +166,8 @@ API is `v1alpha1`.
 
 - The generic notification webhook now sends the `token` key of its Secret (`spec.notifications.webhook`) as an `Authorization: Bearer` header, as documented. Before, the operator mounted the Secret but did not pass the token to the controller, so a receiver that requires the token rejected every notification, including approval requests. A Secret without the `token` key still sends no header.
 
+- The controller logged `a node-scoped incident closed on a node with no registered GPU inventory; charging it one GPU` for an incident that was still open, every time the metrics were scraped. For an open incident it now logs once that the degraded GPU gauge counts it as one GPU; the line about a closed incident is logged when the incident closes.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading

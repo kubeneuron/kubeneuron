@@ -1556,7 +1556,7 @@ func (c *Controller) recordRecoveryOutcome(ctx context.Context, inc *types.Incid
 		}
 	}
 	metrics.DegradedGPUSeconds.WithLabelValues(class, outcome).
-		Add(duration * float64(c.affectedGPUs(ctx, inc)))
+		Add(duration * float64(c.affectedGPUs(ctx, inc, false)))
 	if len(inc.Accelerators) == 0 {
 		metrics.DegradedNodeSecondsDeviceCountUnknown.WithLabelValues(class, outcome).Add(duration)
 	}
@@ -1605,7 +1605,7 @@ func (c *Controller) DegradedGPUs(ctx context.Context) (map[metrics.DegradedKey]
 			if inc.State == types.StateNeedsHuman {
 				owner = "human"
 			}
-			out[metrics.DegradedKey{Class: string(inc.Class), Owner: owner}] += c.affectedGPUs(ctx, inc)
+			out[metrics.DegradedKey{Class: string(inc.Class), Owner: owner}] += c.affectedGPUs(ctx, inc, true)
 		}
 	}
 	return out, nil
@@ -1624,8 +1624,10 @@ func (c *Controller) DegradedGPUs(ctx context.Context) (map[metrics.DegradedKey]
 // up in front of whoever pays for the fleet; if that is happening because the
 // store could not be read, somebody has to be able to find out why. The
 // reporting-side twin of this fallback is Report.AssumedSingleGPU, which
-// counts how often it was taken.
-func (c *Controller) affectedGPUs(ctx context.Context, inc *types.Incident) int {
+// counts how often it was taken. open is true for the degraded GPU gauge,
+// which counts the open incidents on every scrape: it says so, once per
+// incident.
+func (c *Controller) affectedGPUs(ctx context.Context, inc *types.Incident, open bool) int {
 	// GPUs only: an incident that recorded TPU chips or AWS Neuron devices
 	// is no GPU.
 	if n, ok := recordedGPUs(inc); ok {
@@ -1641,12 +1643,22 @@ func (c *Controller) affectedGPUs(ctx context.Context, inc *types.Incident) int 
 	case err == nil && node != nil && !coversGPU(inc, map[string]*types.Node{node.Name: node}):
 		return 0
 	case err != nil:
-		c.log.Warn("cannot read a node's GPU inventory; charging its incident one GPU, so recovered capacity is understated",
-			"node", inc.Target.Node, "incident", inc.ID, "err", err)
+		if !open {
+			c.log.Warn("cannot read a node's GPU inventory; charging its incident one GPU, so recovered capacity is understated",
+				"node", inc.Target.Node, "incident", inc.ID, "err", err)
+		} else if c.logOnce.first("degraded-gpus-read/" + inc.ID + "/" + err.Error()) {
+			c.log.Warn("cannot read a node's GPU inventory; the degraded GPU gauge counts its open incident as one GPU",
+				"node", inc.Target.Node, "incident", inc.ID, "err", err)
+		}
 		return 1
 	case node == nil || len(node.GPUs) == 0:
-		c.log.Info("a node-scoped incident closed on a node with no registered GPU inventory; charging it one GPU",
-			"node", inc.Target.Node, "incident", inc.ID)
+		if !open {
+			c.log.Info("a node-scoped incident closed on a node with no registered GPU inventory; charging it one GPU",
+				"node", inc.Target.Node, "incident", inc.ID)
+		} else if c.logOnce.first("degraded-gpus-inventory/" + inc.ID) {
+			c.log.Info("an open node-scoped incident is on a node with no registered GPU inventory; the degraded GPU gauge counts it as one GPU",
+				"node", inc.Target.Node, "incident", inc.ID)
+		}
 		return 1
 	}
 	return len(node.GPUs)
