@@ -410,6 +410,96 @@ func TestAddFirstSuccessorOfARecordedDeleteIsNotReleased(t *testing.T) {
 	}
 }
 
+// poolShowsGone has the pool read the old machine gone from now on, deleted
+// by the cloud or by hand, in the reads that close the operation too.
+func (h *honestCloud) poolShowsGone(instance string) {
+	h.live.Lock()
+	h.removed[instance], h.leaving = true, 0
+	h.live.Unlock()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.observe = func() (addfirst.Observation, error) { return addfirst.Settled, nil }
+}
+
+// finishes is how many replacements the provider closed from the pool, on
+// AKS by removing the pool's tag.
+func (p *successorPlatform) finishes() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.finished
+}
+
+// An operator who resolves the incident while its recorded delete is open
+// leaves that delete to the reconcile pass: it is not sent again, and the
+// replacement ends, on AKS with the pool's tag removed, once the pool shows
+// the old machine gone. A pool that does not show it within the hour hands
+// the operation over, and the incident stays resolved.
+func TestAddFirstDeleteOfAnIncidentResolvedByHandIsFollowedNotSentAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		sent, gone bool
+	}{
+		{"delete going, then gone", true, true},
+		{"delete not sent, machine removed by hand", false, true},
+		{"delete not sent, pool unchanged for an hour", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var h *honestCloud
+			var c *Controller
+			var st *sqlite.Store
+			var id string
+			if tc.sent {
+				h = newHonestCloud(nodeLingers)
+				h.answer = fmt.Errorf("deleting the old machine: the result is unknown: %w: %w", cloud.ErrNeedsOperator, context.DeadlineExceeded)
+				h.leaving = 1 << 20
+				c, st = honestFixture(t, h)
+				registerSuccessorAgent(t, st, 8)
+				id = openOn(t, c, "n1")
+			} else {
+				cc := newCrashingCloud(nodeLingers, afterIntent)
+				c, st = crashingFixture(t, cc)
+				id = openOn(t, c, "n1")
+				crashWhen(t, c, st, id, func(*types.Incident) bool { return cc.stopped() })
+				c, h = restartWith(t, c, st, cc), cc.honestCloud
+			}
+			reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool {
+				return inc.State == types.StateEvaluating && inc.Successor.Open() && inc.Successor.DeleteIntentAt != nil
+			})
+			if err := c.ResolveIncident(t.Context(), id, "operator", "checked the pool"); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.sent {
+				// Untouched for long enough that a waiting incident would send
+				// the delete again.
+				untouchedFor(c, mustIncident(t, st, id), 2*untouchedBeforeRepeat)
+			}
+			passes(c, 5)
+			if inc := mustIncident(t, st, id); inc.State != types.StateResolved || !inc.Successor.Open() {
+				t.Fatalf("state = %s, successor %+v, want it resolved and its delete followed%s", inc.State, inc.Successor, dump(trail(t, st, id)))
+			}
+			want, finished, replaced := types.SuccessorHandedOver, 0, 0
+			if tc.gone {
+				h.poolShowsGone(mustIncident(t, st, id).Successor.Instance)
+				want, finished = types.SuccessorReplaced, 1
+			} else {
+				recordedBefore(t, st, id, removeFirstDeadline+time.Minute)
+			}
+			if tc.sent {
+				replaced = 1
+			}
+			passes(c, 2)
+			inc, entries := mustIncident(t, st, id), trail(t, st, id)
+			if inc.State != types.StateResolved || inc.Successor.Outcome != want || handedOver(entries) != "" || intents(entries) != 1 {
+				t.Fatalf("state = %s, successor %+v, want it resolved and the operation %s%s", inc.State, inc.Successor, want, dump(entries))
+			}
+			if _, released, n, _, _ := h.counts(); n != replaced || released != 0 || h.resumedCalls() != 0 || h.finishes() != finished {
+				t.Fatalf("replaced=%d released=%d resumed=%d finished=%d, want %d deletes and %d closed from the pool",
+					n, released, h.resumedCalls(), h.finishes(), replaced, finished)
+			}
+		})
+	}
+}
+
 // A successor whose release the provider refuses because the old machine is
 // gone, and the successor serves in its place, goes to a person with the
 // text for it; the provider's message is not in it.
