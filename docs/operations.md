@@ -56,13 +56,43 @@ kubectl create clusterrolebinding kubeneuron-operators \
 kubeneuronctl --token "$(kubectl create token sre-bot -n ops)" ...
 ```
 
-**Rotation:** update the token Secret in place
-(`kubectl -n <ns> create secret generic <name> --from-literal=token="$(openssl rand -hex 32)" --dry-run=client -o yaml | kubectl apply -f -`).
-The kubelet refreshes the mounted file within a minute or two and the
-controller re-reads it every 10 seconds — no restart. Rotate immediately
-if `kubeneuron_auth_failures_total` spikes. Repeated failed attempts from
-one source are throttled (20 failures/minute → `429`), and every failure
-is logged with the source address.
+**Rotating the operator API token or the Alertmanager webhook token.** The
+same steps rotate both, without a restart. Rotate at once if
+`kubeneuron_auth_failures_total` spikes; every failure is logged with the
+source address.
+
+1. Write the new token into the Secret in place, with `kubectl replace`:
+
+    ```sh
+    kubectl -n <ns> create secret generic <name>-operator-api-token \
+      --from-literal=token="$(openssl rand -hex 32)" \
+      --dry-run=client -o yaml | kubectl replace -f -
+    ```
+
+    For the Alertmanager webhook token, use `<name>-webhook-token`. If the
+    dependency profile's Alertmanager sends it, copy the Secret into its
+    namespace again, as in [Tokens and notifications](install.md#4-tokens-and-notifications).
+    Until both copies are updated, the controller refuses Alertmanager's
+    deliveries with `401`.
+    With managed observability, vmalert reads the new token by itself; until
+    both it and the controller have read it, the controller can refuse its
+    notifications with `401`. vmalert sends a firing alert again at its next
+    evaluation.
+
+2. Wait a minute or two. The old token keeps working until the kubelet has
+   updated the mounted Secret and the controller has read it again, which it
+   does every 10 seconds. From then on only the new token is accepted.
+
+3. While you wait, do not try the new token more often than every few
+   seconds. Each refused attempt counts as a failure, and 20 failures in a
+   minute from one address are answered with `429` for a minute.
+
+Use `kubectl replace`, not `kubectl apply`, for these Secrets and for the
+notification Secrets. The installer creates them with `kubectl create`, so
+`kubectl apply` warns that the `kubectl.kubernetes.io/last-applied-configuration`
+annotation is missing. `kubectl apply` also never removes a key that you
+leave out, such as the `token` key of the `spec.notifications.webhook` Secret;
+`kubectl replace` leaves exactly the keys you give.
 
 ## Notification delivery guarantees
 
