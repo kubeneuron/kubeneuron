@@ -51,6 +51,9 @@ func cmdPools() *cobra.Command {
 				for _, note := range row.ReplacementHeld {
 					replacement += " — " + note
 				}
+				if row.ReplacementRunning != "" {
+					replacement += " — " + row.ReplacementRunning
+				}
 				status := "not required"
 				switch {
 				case row.ReplacementPolicy == "RemoveFirst":

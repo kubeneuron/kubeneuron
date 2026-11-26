@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
+	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/safety"
+	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+// leftTag puts the tag of an earlier replacement in pool train, handed over
+// to an operator, and that incident's record when recorded.
+func leftTag(t *testing.T, st *sqlite.Store, replacing, recorded bool) poolmarker.Marker {
+	t.Helper()
+	old := &types.Incident{ID: "old", Target: types.Target{Node: "n3"}, Class: types.ClassFellOffBus, State: types.StateNeedsHuman, Attempt: 1}
+	m := poolmarker.Marker{Pool: "train"}
+	if replacing {
+		m.Tag, m.Value, m.Machine = "kubeneuron-replacing", "aks-train-3:4", "aks-train-3"
+		old.RemoveFirst = &types.RemoveFirstRecord{Version: 1, Outcome: types.RemoveFirstNeedsOperator, MachineName: m.Machine,
+			RemoveFirstPlan: cloud.RemoveFirstPlan{Operation: "old-a1", Pool: "train", State: map[string]string{stateMarker: m.Value}}}
+	} else {
+		m.Tag, m.Successor = "kubeneuron-successor", poolmarker.SuccessorToken("old-a1")
+		m.Value = m.Successor + ":4"
+		old.Successor = &types.SuccessorRecord{Successor: cloud.Successor{Operation: "old-a1", Pool: "train"}, Outcome: types.SuccessorHandedOver}
+	}
+	if recorded {
+		if err := st.CreateIncident(context.Background(), old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return m
+}
+
+// expireMarkerCheck lets the next pass read the pool's tags again.
+func expireMarkerCheck(c *Controller) {
+	c.poolMarks.mu.Lock()
+	defer c.poolMarks.mu.Unlock()
+	for k, e := range c.poolMarks.checks {
+		e.at = time.Now().Add(-2 * addFirstCheckTTL)
+		c.poolMarks.checks[k] = e
+	}
+}
+
+func notices(n *recordingNotifier, text string) int {
+	count := 0
+	for _, e := range n.events {
+		if strings.Contains(e.Message, text) {
+			count++
+		}
+	}
+	return count
+}
+
+// A tag an earlier replacement left on the pool holds the next replacement
+// there before its node is cordoned, in either order. One notification says
+// which tag to remove, the hold takes no remediation slot, and the
+// replacement continues on its own once the tag is gone.
+func TestALeftPoolTagHoldsTheNextReplacementBeforeCordon(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		strategy            recoverymode.Strategy
+		replacing, recorded bool
+		reason, action      string
+	}{
+		{"add-first, successor tag of a handed-over operation", "", false, true,
+			"agent pool train carries the kubeneuron-successor tag of add-first operation old-a1 (incident old, NEEDS_HUMAN), which ended without removing it; no replacement starts in this pool while the tag is there",
+			"Check the pool's size and machines against incident old, then remove the tag"},
+		{"add-first, successor tag without a record", "", false, false,
+			"agent pool train carries the kubeneuron-successor tag " + poolmarker.SuccessorToken("old-a1") + ":4 of an add-first operation this controller has no record of; no replacement starts in this pool while the tag is there",
+			"Check the pool's size and machines, then remove the tag"},
+		{"add-first, replacing tag", "", true, true,
+			"agent pool train carries the kubeneuron-replacing tag aks-train-3:4 of the remove-first replacement of incident old (NEEDS_HUMAN), which ended without removing it; no replacement starts in this pool while the tag is there",
+			"Check the pool's size and machines against incident old, then remove the tag"},
+		{"remove-first, replacing tag of a handed-over replacement", recoverymode.RemoveFirst, true, true,
+			"agent pool train carries the kubeneuron-replacing tag aks-train-3:4 of the remove-first replacement of incident old (NEEDS_HUMAN), which ended without removing it; no replacement starts in this pool while the tag is there",
+			"Check the pool's size and machines against incident old, then remove the tag"},
+		{"remove-first, replacing tag without a record", recoverymode.RemoveFirst, true, false,
+			"agent pool train carries the kubeneuron-replacing tag aks-train-3:4 of a remove-first replacement this controller has no record of; no replacement starts in this pool while the tag is there",
+			"Check the pool's size and machines, then remove the tag"},
+		{"remove-first, successor tag", recoverymode.RemoveFirst, false, true,
+			"agent pool train carries the kubeneuron-successor tag of add-first operation old-a1 (incident old, NEEDS_HUMAN), which ended without removing it; no replacement starts in this pool while the tag is there",
+			"Check the pool's size and machines against incident old, then remove the tag"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newSuccessorPlatform()
+			c, st, notifier := successorFixture(t, recoverymode.Automatic, p, tc.strategy)
+			p.markers = []poolmarker.Marker{leftTag(t, st, tc.replacing, tc.recorded)}
+			id := openOn(t, c, "n1")
+			inc := step(t, c, st, id, 20)
+			entries := trail(t, st, id)
+			hold := "recovery unavailable: " + tc.reason + "; the node is not cordoned or drained"
+			if inc.State != types.StateEvaluating || inc.StepIndex != 0 || inc.Successor != nil || inc.RemediationSlotHeld || p.cordonedNode("n1") || !auditHas(entries, "recovery-unavailable", hold) {
+				t.Fatalf("state=%s step=%d slot=%v, want held before the cordon with %q%s", inc.State, inc.StepIndex, inc.RemediationSlotHeld, hold, dump(entries))
+			}
+			action := "This replacement continues once the tag is gone; KubeNeuron checks again every minute. " + tc.action +
+				` as described under "When a pool needs an operator" in docs/cloud-azure.md.`
+			if got := notices(notifier, hold+". "+action); got != 1 {
+				t.Fatalf("got %d notifications with the reason and the action %q: %+v", got, action, notifier.events)
+			}
+			// A cap of one still admits another node: the hold took no slot.
+			c.gate.ApplyLimits(safety.Limits{MaxConcurrentRemediations: 1, MaxConcurrentReboots: 1})
+			if err := c.gate.Allow(types.Target{Node: "n2"}, types.ActionType("platform.cordon")); err != nil {
+				t.Fatalf("the held replacement takes a remediation slot: %v", err)
+			}
+			c.gate.ReleaseRemediation(types.Target{Node: "n2"})
+			c.gate.ApplyLimits(safety.Limits{MaxConcurrentRemediations: 8, MaxConcurrentReboots: 8})
+
+			// Read again every minute, without another notification.
+			reads := p.markerReads
+			for range 3 {
+				expireMarkerCheck(c)
+				step(t, c, st, id, 5)
+			}
+			if p.markerReads <= reads || notices(notifier, tc.reason) != 1 {
+				t.Fatalf("reads %d -> %d, %d notifications, want the tag read again and still one notification", reads, p.markerReads, notices(notifier, tc.reason))
+			}
+			if requests, released, replaced, plain, drained := p.counts(); requests+released+replaced+plain+drained != 0 {
+				t.Fatal("provider acted during the hold")
+			}
+
+			p.mu.Lock()
+			p.markers = nil
+			p.mu.Unlock()
+			expireMarkerCheck(c)
+			registerSuccessorAgent(t, st, 8)
+			inc = waitSettled(t, c, st, id, func(i *types.Incident) bool { return i.State.Halted() || i.State == types.StateVerifying })
+			_, _, replaced, plain, _ := p.counts()
+			if inc.State.Halted() && inc.State != types.StateResolved || replaced+plain != 1 || !auditHas(trail(t, st, id), "recovery-available-again", "") {
+				t.Fatalf("state=%s replaced=%d plain=%d, want the replacement to continue once the tag is gone%s", inc.State, replaced, plain, dump(trail(t, st, id)))
+			}
+		})
+	}
+}
+
+// The tag of a replacement still running is not left: the next replacement
+// goes on as before, and the provider makes it wait.
+func TestTheTagOfARunningReplacementHoldsNothing(t *testing.T) {
+	p := newSuccessorPlatform()
+	c, st, notifier := successorFixture(t, recoverymode.Automatic, p, "")
+	running := &types.Incident{ID: "running", Target: types.Target{Node: "n3"}, Class: types.ClassFellOffBus, State: types.StateExecuting, Attempt: 1,
+		Successor: &types.SuccessorRecord{Successor: cloud.Successor{Operation: "running-a1", Pool: "train", Phase: cloud.SuccessorRequested}}}
+	if err := st.CreateIncident(context.Background(), running); err != nil {
+		t.Fatal(err)
+	}
+	token := poolmarker.SuccessorToken("running-a1")
+	p.markers = []poolmarker.Marker{{Pool: "train", Tag: "kubeneuron-successor", Value: token + ":4", Successor: token}}
+	id := openOn(t, c, "n1")
+	inc := step(t, c, st, id, 20)
+	entries := trail(t, st, id)
+	if auditHas(entries, "recovery-unavailable", "") || notices(notifier, "carries") != 0 || inc.Successor == nil || !auditHas(entries, "successor-retrying", "another replacement") {
+		t.Fatalf("state=%s, want the replacement to wait at its request%s", inc.State, dump(entries))
+	}
+	if p.cordonedNode("n1") {
+		t.Fatal("the node was cordoned while it waits for a successor")
+	}
+}
+
+// A tag left after the preflight stops the request at once: nothing was
+// asked of the cloud, so the plan is unrequested again and neither the
+// successor's timeout nor the sweep runs during the hold that follows.
+func TestALeftTagAtTheRequestHoldsWithoutTheTimeout(t *testing.T) {
+	p := newSuccessorPlatform()
+	c, st, notifier := successorFixture(t, recoverymode.Automatic, p, "")
+	left := leftTag(t, st, false, true)
+	p.leaveMarker = &left
+	id := openOn(t, c, "n1")
+	inc := step(t, c, st, id, 20)
+	entries := trail(t, st, id)
+	if inc.State != types.StateEvaluating || p.cordonedNode("n1") || !inc.Successor.Open() || inc.Successor.Phase != cloud.SuccessorPlanned || !inc.Successor.RequestedAt.IsZero() {
+		t.Fatalf("state=%s successor=%+v, want an unrequested plan before the cordon%s", inc.State, inc.Successor, dump(entries))
+	}
+	if !auditHas(entries, "successor-not-requested", "carries the kubeneuron-successor tag of add-first operation old-a1") || notices(notifier, "carries the kubeneuron-successor tag") != 1 {
+		t.Fatalf("want the stopped request and one notification%s", dump(entries))
+	}
+	if why := c.successorAbandoned(context.Background(), inc); why != "" {
+		t.Fatalf("the held plan is abandoned: %s", why)
+	}
+	if requests, released, _, _, _ := p.counts(); requests != 0 || released != 0 {
+		t.Fatalf("requests=%d released=%d during the hold", requests, released)
+	}
+
+	p.mu.Lock()
+	p.markers = nil
+	p.mu.Unlock()
+	expireMarkerCheck(c)
+	registerSuccessorAgent(t, st, 8)
+	inc = waitSettled(t, c, st, id, func(i *types.Incident) bool { return i.State.Halted() || i.State == types.StateVerifying })
+	if inc.State.Halted() && inc.State != types.StateResolved || inc.Successor.Outcome != types.SuccessorReplaced || inc.Successor.Operation != successorOperation(inc) {
+		t.Fatalf("state=%s successor=%+v, want the same operation to go on once the tag is gone%s", inc.State, inc.Successor, dump(trail(t, st, id)))
+	}
+}
+
+// A pool whose tags cannot be read holds nothing: the provider still refuses
+// a replacement while another one's tag is there.
+func TestUnreadablePoolTagsHoldNothing(t *testing.T) {
+	p := newSuccessorPlatform()
+	p.markerErr = context.DeadlineExceeded
+	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
+	id := openOn(t, c, "n1")
+	registerSuccessorAgent(t, st, 8)
+	inc := waitSettled(t, c, st, id, func(i *types.Incident) bool { return i.State.Halted() || i.State == types.StateVerifying })
+	if inc.State.Halted() && inc.State != types.StateResolved || auditHas(trail(t, st, id), "recovery-unavailable", "") {
+		t.Fatalf("state=%s%s", inc.State, dump(trail(t, st, id)))
+	}
+}
+
+// The incident that left a tag is found among every record, newest first,
+// and named with the state it has now.
+func TestTheOwnerOfALeftTagIsReadAgain(t *testing.T) {
+	p := newSuccessorPlatform()
+	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
+	ctx := context.Background()
+	m := leftTag(t, st, false, true)
+	p.markers = []poolmarker.Marker{m}
+	pin := cloud.NodeIdentity{Node: "n1", NodeUID: "uid-n1", ProviderID: "aws:///zone/i-n1", InstanceID: "i-n1"}
+	marking, err := c.poolMarking(ctx, pin)
+	if err != nil || marking.left == nil || marking.left.owner.ID != "old" || marking.running != nil {
+		t.Fatalf("marking = %+v, %v", marking, err)
+	}
+	old, err := st.GetIncident(ctx, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.State = types.StateResolved
+	if err := st.UpdateIncident(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	marking, err = c.poolMarking(ctx, pin)
+	if err != nil || marking.left == nil || !strings.Contains(marking.left.reason(), "(incident old, RESOLVED)") {
+		t.Fatalf("marking = %+v, %v, want the owner's state now", marking, err)
+	}
+	// Gone between the two reads: its replacement removed it.
+	p.mu.Lock()
+	p.markers = nil
+	p.mu.Unlock()
+	if marking, err := c.markingOf(ctx, pin, []poolmarker.Marker{m}); err != nil || marking.left != nil {
+		t.Fatalf("marking = %+v, %v, want a tag gone at the second read not to count", marking, err)
+	}
+}
+
+func TestLeftTagTexts(t *testing.T) {
+	const section = `remove the tag as described under "When a pool needs an operator" in docs/cloud-azure.md`
+	owner := &types.Incident{ID: "inc-7", State: types.StateNeedsHuman, Successor: &types.SuccessorRecord{Successor: cloud.Successor{Operation: "inc-7-a1"}}}
+	token := poolmarker.SuccessorToken("inc-7-a1")
+	successor := poolmarker.Marker{Pool: "gpu", Tag: "kubeneuron-successor", Value: token + ":3", Successor: token}
+	replacing := poolmarker.Marker{Pool: "gpu", Tag: "kubeneuron-replacing", Value: "aks-gpu-1:3", Machine: "aks-gpu-1"}
+	for _, tc := range []struct {
+		left                        leftMarker
+		code, reason, pool, holding string
+	}{
+		{leftMarker{successor, owner}, successorTagLeft,
+			"agent pool gpu carries the kubeneuron-successor tag of add-first operation inc-7-a1 (incident inc-7, NEEDS_HUMAN), which ended without removing it; no replacement starts in this pool while the tag is there",
+			"check the pool's size and machines against that incident, then " + section,
+			"This replacement continues once the tag is gone; KubeNeuron checks again every minute. Check the pool's size and machines against incident inc-7, then " + section},
+		{leftMarker{successor, nil}, successorTagLeft,
+			"agent pool gpu carries the kubeneuron-successor tag " + token + ":3 of an add-first operation this controller has no record of; no replacement starts in this pool while the tag is there",
+			"check the pool's size and machines, then " + section,
+			"This replacement continues once the tag is gone; KubeNeuron checks again every minute. Check the pool's size and machines, then " + section},
+		{leftMarker{replacing, owner}, replacingTagLeft,
+			"agent pool gpu carries the kubeneuron-replacing tag aks-gpu-1:3 of the remove-first replacement of incident inc-7 (NEEDS_HUMAN), which ended without removing it; no replacement starts in this pool while the tag is there",
+			"check the pool's size and machines against that incident, then " + section,
+			"This replacement continues once the tag is gone; KubeNeuron checks again every minute. Check the pool's size and machines against incident inc-7, then " + section},
+		{leftMarker{replacing, nil}, replacingTagLeft,
+			"agent pool gpu carries the kubeneuron-replacing tag aks-gpu-1:3 of a remove-first replacement this controller has no record of; no replacement starts in this pool while the tag is there",
+			"check the pool's size and machines, then " + section,
+			"This replacement continues once the tag is gone; KubeNeuron checks again every minute. Check the pool's size and machines, then " + section},
+	} {
+		if got := tc.left.code(); got != tc.code {
+			t.Errorf("code = %q, want %q", got, tc.code)
+		}
+		if got := tc.left.reason(); got != tc.reason {
+			t.Errorf("reason = %q\nwant %q", got, tc.reason)
+		}
+		if got := tc.left.poolAction(); got != tc.pool {
+			t.Errorf("pool action = %q\nwant %q", got, tc.pool)
+		}
+		if got := tc.left.holdAction(); got != tc.holding {
+			t.Errorf("hold action = %q\nwant %q", got, tc.holding)
+		}
+	}
+	running := poolMarking{running: owner}
+	if got, want := running.runningNote(), "a replacement for incident inc-7 is running in this pool; the next one waits for it"; got != want {
+		t.Errorf("note = %q, want %q", got, want)
+	}
+}
+
+// A pool that carries a tag no running replacement owns is unavailable for
+// every replacement, in either order; the tag of a running one is a note.
+func TestPoolsShowAPoolTag(t *testing.T) {
+	allowed := cloud.RecoveryEligibility{Mode: cloud.RepairOff, ReplaceAllowed: true}
+	token := poolmarker.SuccessorToken("old-a1")
+	left := &leftMarker{marker: poolmarker.Marker{Pool: "gpu", Tag: "kubeneuron-successor", Value: token + ":3", Successor: token},
+		owner: &types.Incident{ID: "old", State: types.StateNeedsHuman, Successor: &types.SuccessorRecord{Successor: cloud.Successor{Operation: "old-a1"}}}}
+	running := "a replacement for incident inc-2 is running in this pool; the next one waits for it"
+	for _, tc := range []struct {
+		name        string
+		order       recoverymode.Strategy
+		left        *leftMarker
+		note        string
+		replacement string
+		addFirst    string
+		checked     bool
+	}{
+		{"add-first, left", recoverymode.AddFirst, left, "", "unavailable", "unavailable", false},
+		{"remove-first, left", recoverymode.RemoveFirst, left, "", "unavailable", "", false},
+		{"add-first, running", recoverymode.AddFirst, nil, running, "available", "available", true},
+		{"add-first, none", recoverymode.AddFirst, nil, "", "available", "available", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c Controller
+			nodes := []types.Node{{Name: "n1", UID: "uid-1", Labels: map[string]string{"kubernetes.azure.com/agentpool": "gpu"}, Devices: tpuDevices}}
+			checked := false
+			check := func(types.Node, bool, recoverymode.SuccessorZone, *[]string) error { checked = true; return nil }
+			replacement := func(types.Node) (cloud.RecoveryEligibility, *cloud.RecoveryHold, error) { return allowed, nil, nil }
+			markers := func(types.Node) (*leftMarker, string) { return tc.left, tc.note }
+			c.inventory.recordPools(nodes, nil, &RuntimeConfig{Engine: poolOrderEngine(t, tc.order)}, time.Now().UTC(), check, replacement, markers)
+			row := c.PoolAvailability().Pools[0]
+			if row.ReplacementStatus != tc.replacement || row.Status != tc.addFirst || checked != tc.checked || row.ReplacementRunning != tc.note {
+				t.Fatalf("replacement %q, add-first %q, checked %v: %+v", row.ReplacementStatus, row.Status, checked, row)
+			}
+			if tc.left == nil {
+				return
+			}
+			if row.ReplacementReasonCode != successorTagLeft || row.ReplacementReason != left.reason() || row.ReplacementAction != left.poolAction() {
+				t.Fatalf("replacement reason: %+v", row)
+			}
+			if tc.order == recoverymode.AddFirst && (row.ReasonCode != successorTagLeft || row.Reason != row.ReplacementReason) {
+				t.Fatalf("add-first does not point at REPLACEMENT: %+v", row)
+			}
+		})
+	}
+}

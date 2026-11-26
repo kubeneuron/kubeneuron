@@ -66,6 +66,7 @@ type Controller struct {
 	// exact without reading the trail on every tick.
 	addFirst    addFirstChecks
 	removeFirst addFirstChecks
+	poolMarks   poolMarks
 	// removeFirstPools serializes the check for an open plan on a pool with
 	// the write of a new one.
 	removeFirstPools sync.Mutex

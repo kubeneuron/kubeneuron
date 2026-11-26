@@ -62,7 +62,7 @@ func TestPoolSaysWhetherAnyReplacementIsPossible(t *testing.T) {
 			replacement := func(types.Node) (cloud.RecoveryEligibility, *cloud.RecoveryHold, error) {
 				return tc.verdict, tc.hold, tc.err
 			}
-			c.inventory.recordPools(nodes, nil, &RuntimeConfig{Engine: poolOrderEngine(t, tc.order)}, time.Now().UTC(), check, replacement)
+			c.inventory.recordPools(nodes, nil, &RuntimeConfig{Engine: poolOrderEngine(t, tc.order)}, time.Now().UTC(), check, replacement, nil)
 			row := c.PoolAvailability().Pools[0]
 			if row.ReplacementStatus != tc.replacement || row.ReplacementReasonCode != tc.code || row.CheckedAt == nil {
 				t.Fatalf("replacement %q/%q, want %q/%q: %+v", row.ReplacementStatus, row.ReplacementReasonCode, tc.replacement, tc.code, row)
@@ -98,7 +98,7 @@ func TestRemoveFirstPoolsShareTheCheckBudget(t *testing.T) {
 		calls++
 		return cloud.RecoveryEligibility{Mode: cloud.RepairOff, ReplaceAllowed: true}, nil, nil
 	}
-	c.inventory.recordPools(nodes, nil, &RuntimeConfig{Engine: poolOrderEngine(t, recoverymode.RemoveFirst)}, time.Now().UTC(), func(types.Node, bool, recoverymode.SuccessorZone, *[]string) error { return nil }, replacement)
+	c.inventory.recordPools(nodes, nil, &RuntimeConfig{Engine: poolOrderEngine(t, recoverymode.RemoveFirst)}, time.Now().UTC(), func(types.Node, bool, recoverymode.SuccessorZone, *[]string) error { return nil }, replacement, nil)
 	if calls != 4 {
 		t.Fatalf("checked %d pools, want the budget of 4", calls)
 	}
@@ -107,7 +107,7 @@ func TestRemoveFirstPoolsShareTheCheckBudget(t *testing.T) {
 func TestRemoveFirstPoolWithoutProvider(t *testing.T) {
 	var c Controller
 	nodes := []types.Node{{Name: "n1", Labels: map[string]string{"cloud.google.com/gke-nodepool": "p"}, Devices: tpuDevices}}
-	c.inventory.recordPools(nodes, nil, &RuntimeConfig{Engine: poolOrderEngine(t, recoverymode.RemoveFirst)}, time.Now().UTC(), nil, nil)
+	c.inventory.recordPools(nodes, nil, &RuntimeConfig{Engine: poolOrderEngine(t, recoverymode.RemoveFirst)}, time.Now().UTC(), nil, nil, nil)
 	row := c.PoolAvailability().Pools[0]
 	if row.ReplacementStatus != "unknown" || row.ReplacementReason != "no cloud provider configured" || row.Status != "" {
 		t.Fatal(row)
@@ -122,7 +122,7 @@ func TestGKEPoolReportsMultiZoneRefusalForAddFirstPolicy(t *testing.T) {
 	replacement := func(types.Node) (cloud.RecoveryEligibility, *cloud.RecoveryHold, error) {
 		return cloud.RecoveryEligibility{Mode: cloud.RepairOff, ReplaceAllowed: true}, nil, nil
 	}
-	c.inventory.recordPools(nodes, nil, &RuntimeConfig{Engine: poolOrderEngine(t, recoverymode.AddFirst)}, time.Now(), check, replacement)
+	c.inventory.recordPools(nodes, nil, &RuntimeConfig{Engine: poolOrderEngine(t, recoverymode.AddFirst)}, time.Now(), check, replacement, nil)
 	row := c.PoolAvailability().Pools[0]
 	if row.ReplacementStatus != "available" || row.Status != "unavailable" || row.ReasonCode != refusal.Code || row.Reason != refusal.Reason || row.Action != refusal.Action {
 		t.Fatalf("replacement assessment: %+v", row)
@@ -152,7 +152,7 @@ func TestPoolRechecksWhenSuccessorZoneChanges(t *testing.T) {
 				return &cloud.PoolRefusal{Code: cloud.PoolMultiZone, Reason: "two zones"}
 			}
 			return nil
-		}, nil)
+		}, nil, nil)
 		row := c.PoolAvailability().Pools[0]
 		if called != (i != 1) || (row.Status == "available") != (zone == recoverymode.AnyPoolZone) {
 			t.Fatalf("called=%v row=%+v", called, row)
@@ -170,7 +170,7 @@ func TestPoolsReportMissingProfileBeforeAnIncident(t *testing.T) {
 		if present {
 			rc.AcceleratorProfiles = []config.AcceleratorRuntimeProfile{{Name: autoProfile}}
 		}
-		c.inventory.recordPools(nodes, nil, rc, now, nil, nil)
+		c.inventory.recordPools(nodes, nil, rc, now, nil, nil, nil)
 		row := c.PoolAvailability().Pools[0]
 		if present && len(row.MissingQualifiedProfiles) != 0 || !present && !slices.Equal(row.MissingQualifiedProfiles, []string{autoProfile}) {
 			t.Fatalf("profile present=%v: %+v", present, row)
@@ -202,7 +202,7 @@ func TestPoolQualificationUsesNodeLabelsAndVendor(t *testing.T) {
 			var c Controller
 			rc := &RuntimeConfig{Engine: modeEngine(t, recoverymode.Automatic, autoSettings()), AcceleratorProfiles: tc.profiles}
 			nodes := []types.Node{{Name: "n1", UID: "uid-1", Labels: map[string]string{"pool": "train", "eks.amazonaws.com/nodegroup": "gpu"}, Devices: []types.DeviceCount{{Resource: "nvidia.com/gpu", Capacity: 1}}}}
-			c.inventory.recordPools(nodes, nil, rc, time.Now(), nil, nil)
+			c.inventory.recordPools(nodes, nil, rc, time.Now(), nil, nil, nil)
 			got := c.PoolAvailability().Pools[0].AutomaticQualificationReasons
 			var want []string
 			if tc.want != "" {
@@ -215,7 +215,7 @@ func TestPoolQualificationUsesNodeLabelsAndVendor(t *testing.T) {
 				second := nodes[0]
 				second.Name, second.UID = "n2", "uid-2"
 				second.Labels = map[string]string{"pool": "elsewhere", "eks.amazonaws.com/nodegroup": "gpu"}
-				c.inventory.recordPools(append(nodes, second), nil, rc, time.Now(), nil, nil)
+				c.inventory.recordPools(append(nodes, second), nil, rc, time.Now(), nil, nil, nil)
 				mixed := c.PoolAvailability().Pools[0].AutomaticQualificationReasons
 				if !slices.Equal(mixed, []string{"for some of this pool's nodes: no AcceleratorRuntimeProfile selects the node"}) {
 					t.Fatalf("mixed pool: %v", mixed)

@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
@@ -136,6 +137,21 @@ func (p *Platform) RemoveFirstAvailable(ctx context.Context, pin cloud.NodeIdent
 		return err
 	}
 	return checker.CheckRemoveFirst(ctx, pin.InstanceID)
+}
+
+var _ platform.PoolMarkerReader = (*Platform)(nil)
+
+// PoolMarkers asks a provider that implements poolmarker.Reader; any other
+// marks no pool.
+func (p *Platform) PoolMarkers(ctx context.Context, pin cloud.NodeIdentity) ([]poolmarker.Marker, error) {
+	reader, ok := p.recycler.(poolmarker.Reader)
+	if !ok {
+		return nil, nil
+	}
+	if err := pin.Validate(); err != nil {
+		return nil, err
+	}
+	return reader.PoolMarkers(ctx, pin.InstanceID)
 }
 
 func (p *Platform) PrepareSuccessor(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor) (cloud.Successor, error) {

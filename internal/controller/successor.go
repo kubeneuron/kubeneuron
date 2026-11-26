@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
 	"github.com/kubeneuron/kubeneuron/internal/impact"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
@@ -142,6 +143,9 @@ func (c *Controller) addFirstHold(ctx context.Context, inc *types.Incident, step
 	if !c.successorStep(ctx, inc, step) {
 		return "recovery unavailable: " + addFirstUnavailable + "; the node is not cordoned or drained", ""
 	}
+	if left := c.leftMarkerOf(ctx, inc); left != nil {
+		return "recovery unavailable: " + left.reason() + "; the node is not cordoned or drained", left.holdAction()
+	}
 	if err := c.addFirstAvailable(ctx, inc); err != nil {
 		const notDisrupted = "; the node is not cordoned or drained"
 		var refusal *cloud.PoolRefusal
@@ -216,12 +220,21 @@ func (c *Controller) addFirstAvailable(ctx context.Context, inc *types.Incident)
 }
 
 // removeFirstHold is why a remove-first replacement must wait before the
-// node is disrupted, or "". The provider's answer is reused for a minute per
-// attempt, as for add-first.
-func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, step *playbook.Step) string {
+// node is disrupted, or "", and what the operator is asked to do about it.
+// The provider's answer is reused for a minute per attempt, as for add-first.
+func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, step *playbook.Step) (string, string) {
 	plat, ok := c.platform.(platform.RemoveFirstChecker)
 	if !ok || inc.CloudIdentity == nil {
-		return ""
+		return "", ""
+	}
+	// Normally this answers before the cordon; a pool that changed since is
+	// refused at the replacement, which removes nothing.
+	suffix := "; the node is not cordoned or drained"
+	if step.Action == "platform.replace_node" {
+		suffix = "; nothing is removed"
+	}
+	if left := c.leftMarkerOf(ctx, inc); left != nil {
+		return "recovery unavailable: " + left.reason() + suffix, left.holdAction()
 	}
 	key := successorOperation(inc)
 	c.removeFirst.mu.Lock()
@@ -243,18 +256,12 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 		c.removeFirst.mu.Unlock()
 	}
 	if err == nil {
-		return ""
-	}
-	// Normally this answers before the cordon; a pool that changed since is
-	// refused at the replacement, which removes nothing.
-	suffix := "; the node is not cordoned or drained"
-	if step.Action == "platform.replace_node" {
-		suffix = "; nothing is removed"
+		return "", ""
 	}
 	if errors.Is(err, cloud.ErrRemoveFirstUnavailable) {
-		return "recovery unavailable: " + err.Error() + suffix
+		return "recovery unavailable: " + err.Error() + suffix, ""
 	}
-	return "recovery unavailable: whether the node can be replaced by removing it first could not be read: " + err.Error() + suffix
+	return "recovery unavailable: whether the node can be replaced by removing it first could not be read: " + err.Error() + suffix, ""
 }
 
 // stepNeedsApproval is step.NeedsApproval, and also true for the step that
@@ -485,6 +492,14 @@ func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident) er
 		if err := c.advanceSuccessor(ctx, inc, plat, pin, rec); err != nil {
 			if successorStops(ctx, err) {
 				return err
+			}
+			// Refused for another replacement's marker: waited for while
+			// that one runs, held for an operator once it has ended.
+			var refused *poolmarker.Refused
+			if errors.As(err, &refused) && inc.Successor.Open() && inc.Successor.Phase == cloud.SuccessorPlanned {
+				if marking, merr := c.markingOf(ctx, pin, []poolmarker.Marker{refused.Marker}); merr == nil && marking.left != nil {
+					return c.holdSuccessorRequest(ctx, inc, marking.left)
+				}
 			}
 			// A failed cloud or cluster read is retried until the timeout:
 			// the request may already have been accepted.

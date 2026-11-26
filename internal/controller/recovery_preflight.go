@@ -86,8 +86,8 @@ func (c *Controller) policyRecoveryPreflight(ctx context.Context, inc *types.Inc
 			if hold, notice := c.addFirstHold(ctx, inc, step); hold != "" {
 				return hold, "", notice
 			}
-		} else if hold := c.removeFirstHold(ctx, inc, step); hold != "" {
-			return hold, "", ""
+		} else if hold, notifyAction := c.removeFirstHold(ctx, inc, step); hold != "" {
+			return hold, "", notifyAction
 		}
 	case "platform.recycle_node":
 		if !pol.RecycleEnabled {
@@ -108,8 +108,8 @@ func (c *Controller) policyRecoveryPreflight(ctx context.Context, inc *types.Inc
 		case path.replace:
 			// The same for remove-first: a provider that cannot replace this
 			// node by removing it first says so before the node is disrupted.
-			if hold := c.removeFirstHold(ctx, inc, step); hold != "" {
-				return hold, "", ""
+			if hold, notifyAction := c.removeFirstHold(ctx, inc, step); hold != "" {
+				return hold, "", notifyAction
 			}
 		case path.recycle && !path.replace && !pol.RecycleEnabled:
 			return "recovery unavailable: " + recycleNotEnabled + ", and the path has no replace step; the node is not cordoned or drained", "", ""

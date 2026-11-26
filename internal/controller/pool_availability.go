@@ -21,7 +21,7 @@ import (
 
 // recordPools uses the same complete Kubernetes node list as inventory sync.
 // Reading the operator endpoint does not trigger another Kubernetes list.
-func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAcceleratorReport, rc *RuntimeConfig, now time.Time, check func(n types.Node, permissionChecked bool, zone recoverymode.SuccessorZone, zones *[]string) error, replacement func(types.Node) (cloud.RecoveryEligibility, *cloud.RecoveryHold, error)) {
+func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAcceleratorReport, rc *RuntimeConfig, now time.Time, check func(n types.Node, permissionChecked bool, zone recoverymode.SuccessorZone, zones *[]string) error, replacement func(types.Node) (cloud.RecoveryEligibility, *cloud.RecoveryHold, error), markers func(types.Node) (*leftMarker, string)) {
 	engine := rc.Engine
 	type poolKey struct{ cloud, name string }
 	s.mu.Lock()
@@ -138,6 +138,16 @@ func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAc
 				// The eligibility check already asked the cloud for the
 				// replace permissions; add-first does not ask again.
 				permissionChecked = err == nil && v.ReplaceAllowed
+			}
+			if markers != nil {
+				// A tag no running replacement owns refuses every
+				// replacement in the pool, in either order.
+				left, running := markers(representatives[key])
+				if left != nil && row.ReplacementStatus != "unavailable" {
+					row.ReplacementStatus, row.ReplacementReasonCode = "unavailable", left.code()
+					row.ReplacementReason, row.ReplacementAction = left.reason(), left.poolAction()
+				}
+				row.ReplacementRunning = running
 			}
 			if removeFirst {
 				break

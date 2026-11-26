@@ -205,6 +205,12 @@ the tag is there, KubeNeuron starts no other replacement in that pool. Remove
 it only after the pool is in the state you want; a tag removed earlier lets
 the next replacement grow the pool again.
 
+While either tag is there and no open replacement owns it,
+`kubeneuronctl pools` shows the pool as unavailable and names the operation
+and incident that left it, or says the controller has no record of it. A
+replacement of another node in that pool waits before the node is cordoned,
+sends one notification and continues once the tag is removed.
+
 While remediation is paused, KubeNeuron still removes its own
 `kubeneuron-replacing` tag from an AKS pool when a replacement that had
 already removed its machine is confirmed finished. It does not change the

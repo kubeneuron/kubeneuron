@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
@@ -104,6 +105,14 @@ type successorPlatform struct {
 	// their name, with when: another object on the same machine and boot,
 	// as the kubelet registers again after kubectl delete node.
 	registeredAgain map[string]time.Time
+
+	// markers are the pool's tags, which refuse the request of another
+	// operation; markerErr fails their read. leaveMarker is put on the
+	// pool by the next request, as a tag that came after the preflight.
+	markers     []poolmarker.Marker
+	markerErr   error
+	markerReads int
+	leaveMarker *poolmarker.Marker
 }
 
 func newSuccessorPlatform() *successorPlatform {
@@ -123,6 +132,13 @@ func (p *successorPlatform) RemoveFirstAvailable(context.Context, cloud.NodeIden
 	return p.removeFirstRefusal
 }
 
+func (p *successorPlatform) PoolMarkers(context.Context, cloud.NodeIdentity) ([]poolmarker.Marker, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.markerReads++
+	return slices.Clone(p.markers), p.markerErr
+}
+
 func (p *successorPlatform) PrepareSuccessor(_ context.Context, pin cloud.NodeIdentity, s cloud.Successor) (cloud.Successor, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -135,6 +151,14 @@ func (p *successorPlatform) PrepareSuccessor(_ context.Context, pin cloud.NodeId
 			p.oldGPUs = 0
 		}
 	case cloud.SuccessorPlanned:
+		if p.leaveMarker != nil {
+			p.markers, p.leaveMarker = append(p.markers, *p.leaveMarker), nil
+		}
+		for _, m := range p.markers {
+			if m.Successor != poolmarker.SuccessorToken(s.Operation) {
+				return s, &poolmarker.Refused{Marker: m, Refusal: "pool train carries the tag of another replacement; waiting"}
+			}
+		}
 		p.requests++
 		if p.capacity != nil {
 			return s, p.capacity

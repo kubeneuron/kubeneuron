@@ -41,6 +41,9 @@ type PoolAvailability struct {
 	// ReplacementHeld are the notes of open remove-first replacements in
 	// the pool whose size is not set back yet, from their incident records.
 	ReplacementHeld []string `json:"replacement_held,omitempty"`
+	// ReplacementRunning notes a replacement running in the pool, whose
+	// pool tag the next replacement waits for.
+	ReplacementRunning string `json:"replacement_running,omitempty"`
 }
 
 // MissingProfileMessage describes unresolved Automatic policy references.

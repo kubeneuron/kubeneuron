@@ -4,8 +4,6 @@ package azure
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"maps"
 	"slices"
@@ -13,16 +11,18 @@ import (
 	"strings"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
 // successorTag marks a fixed-size pool grown by one for an add-first
-// operation: "<operation token>:<count before>". The token is a hash of the
-// operation, which names the incident and so the node: the tag is visible
-// to anyone who can read the pool. It is written in the same request
-// as the new size, so the pool shows whether the request reached AKS, and a
-// retry after a lost answer finds it instead of growing the pool again.
+// operation: "<operation token>:<count before>". The token is the
+// operation's poolmarker.SuccessorToken: the operation names the incident and
+// so the node, and the tag is visible to anyone who can read the pool. It is
+// written in the same request as the new size, so the pool shows whether the
+// request reached AKS, and a retry after a lost answer finds it instead of
+// growing the pool again.
 const successorTag = "kubeneuron-successor"
 
 // State keys of an Azure successor operation, recorded at the plan.
@@ -96,14 +96,14 @@ func (p *Provider) PrepareSuccessor(ctx context.Context, s cloud.Successor) (clo
 	case "":
 		return p.planSuccessor(s, t, machines, pl)
 	case cloud.SuccessorPlanned:
-		if op == operationToken(s.Operation) {
+		if op == poolmarker.SuccessorToken(s.Operation) {
 			// The request reached AKS; its answer was lost.
 			s.Phase = cloud.SuccessorRequested
 			return s, nil
 		}
-		return p.requestSuccessor(ctx, s, t, machines, pl, op)
+		return p.requestSuccessor(ctx, s, t, machines, pl)
 	case cloud.SuccessorRequested:
-		if op != operationToken(s.Operation) {
+		if op != poolmarker.SuccessorToken(s.Operation) {
 			return s, fmt.Errorf("azure: agent pool %s no longer carries the %s tag of operation %s: %w", t.pool, successorTag, s.Operation, cloud.ErrNeedsOperator)
 		}
 		return settleSuccessor(s, t, machines, pl, before)
@@ -142,12 +142,9 @@ func (p *Provider) planSuccessor(s cloud.Successor, t target, machines []machine
 
 // requestSuccessor grows the pool by one, with the operation's tag, if it is
 // still as planned. One replacement runs per pool at a time.
-func (p *Provider) requestSuccessor(ctx context.Context, s cloud.Successor, t target, machines []machine, pl pool, other string) (cloud.Successor, error) {
-	if other != "" {
-		return s, fmt.Errorf("azure: agent pool %s is preparing a successor for another operation (tag %s); waiting, one replacement per pool at a time", t.pool, other)
-	}
-	if marked, _, _ := parseMarker(pl.Tags); marked != "" {
-		return s, fmt.Errorf("azure: agent pool %s is replacing %s; waiting, one replacement per pool at a time", t.pool, marked)
+func (p *Provider) requestSuccessor(ctx context.Context, s cloud.Successor, t target, machines []machine, pl pool) (cloud.Successor, error) {
+	if refusal := markedPool(t.pool, pl.Tags, ""); refusal != nil {
+		return s, refusal
 	}
 	if err := addFirstRefusal(t.pool, pl, recoverymode.SuccessorZone(s.State["successor_zone"])); err != nil {
 		return s, err
@@ -167,7 +164,7 @@ func (p *Provider) requestSuccessor(ctx context.Context, s cloud.Successor, t ta
 	if tags == nil {
 		tags = map[string]string{}
 	}
-	tags[successorTag] = operationToken(s.Operation) + ":" + strconv.Itoa(int(before))
+	tags[successorTag] = poolmarker.SuccessorToken(s.Operation) + ":" + strconv.Itoa(int(before))
 	if err := p.api.WritePool(ctx, t.pool, pl, before+1, tags); err != nil {
 		err = fmt.Errorf("azure: growing agent pool %s for a successor of %s: %w", t.pool, t.machine, err)
 		if failure := capacityFailure(err); failure != nil {
@@ -230,7 +227,7 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 			return fmt.Errorf("azure: agent pool %s may be deleting machine %s of operation %s (state %q, %d nodes), so successor %s stays: %w", t.pool, s.State[stateMachine], s.Operation, pl.ProvisioningState, pl.Count, s.ProviderID, cloud.ErrNeedsOperator)
 		}
 	}
-	if op != operationToken(s.Operation) {
+	if op != poolmarker.SuccessorToken(s.Operation) {
 		if s.Phase == cloud.SuccessorPlanned {
 			return nil // the tag goes with the new size: nothing reached AKS
 		}
@@ -286,7 +283,7 @@ func (p *Provider) ReplaceWithSuccessor(ctx context.Context, s cloud.Successor) 
 	if err != nil {
 		return fmt.Errorf("azure: agent pool %s: %w: %w", t.pool, cloud.ErrNeedsOperator, err)
 	}
-	if op != operationToken(s.Operation) {
+	if op != poolmarker.SuccessorToken(s.Operation) {
 		if t.machine == "" {
 			return nil // replaced and closed on an earlier call
 		}
@@ -382,12 +379,6 @@ func machineByProviderID(machines []machine, providerID string) (machine, bool) 
 		}
 	}
 	return machine{}, false
-}
-
-// operationToken is how an operation appears in the pool's tag.
-func operationToken(operation string) string {
-	sum := sha256.Sum256([]byte(operation))
-	return "kn-" + hex.EncodeToString(sum[:8])
 }
 
 // parseSuccessorTag reads the successor tag: the operation token and the pool's

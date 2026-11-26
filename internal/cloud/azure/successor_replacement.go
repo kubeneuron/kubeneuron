@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
@@ -42,7 +43,7 @@ func replacementObservation(s cloud.Successor, t target, machines []machine, pl 
 		return addfirst.Unknown
 	}
 	op, _, err := parseSuccessorTag(pl.Tags)
-	ours := err == nil && op == operationToken(s.Operation)
+	ours := err == nil && op == poolmarker.SuccessorToken(s.Operation)
 	succeeded := strings.EqualFold(pl.ProvisioningState, "Succeeded")
 	busy := !succeeded && !strings.EqualFold(pl.ProvisioningState, "Failed")
 	names, grown := machineNames(machines), append(slices.Clone(members), strings.ToLower(successor.Name))

@@ -19,6 +19,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/checkpoint"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
 	"github.com/kubeneuron/kubeneuron/internal/topology"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -896,6 +897,14 @@ type RemoveFirstChecker interface {
 	// remove-first, or an error wrapping cloud.ErrRemoveFirstUnavailable with
 	// why.
 	RemoveFirstAvailable(ctx context.Context, pin cloud.NodeIdentity) error
+}
+
+// PoolMarkerReader reads the tags a provider writes on a pool while a
+// replacement runs in it (see poolmarker.Reader).
+type PoolMarkerReader interface {
+	// PoolMarkers reads the markers of the pinned node's pool; a provider
+	// that writes none answers none. It never writes.
+	PoolMarkers(ctx context.Context, pin cloud.NodeIdentity) ([]poolmarker.Marker, error)
 }
 
 // PlannedRemoveFirstRecycler replaces a pinned node by removing it first on a
