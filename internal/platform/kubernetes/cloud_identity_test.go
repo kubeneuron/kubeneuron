@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 	"testing"
+	"time"
 )
 
 func TestCloudNodeReadsLiveIdentity(t *testing.T) {
@@ -137,5 +138,32 @@ func TestMatchCloudNodeUID(t *testing.T) {
 				t.Fatalf("actions=%v", actions)
 			}
 		})
+	}
+}
+
+// LiveNodeCreated says which object the Node of a name is, and when the API
+// server created it, from one read of the API: no Node is no object, and a
+// failed read says nothing. It needs no cloud provider.
+func TestLiveNodeCreatedReadsTheNodeObject(t *testing.T) {
+	ctx := context.Background()
+	created := metav1.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
+	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "uid", CreationTimestamp: created}}
+	client := fake.NewSimpleClientset(n)
+	p := &Platform{client: client}
+	uid, at, found, err := p.LiveNodeCreated(ctx, n.Name)
+	if err != nil || !found || uid != "uid" || !at.Equal(created.Time) {
+		t.Fatalf("read uid %q created %v found %v, %v; want the Node's", uid, at, found, err)
+	}
+	if actions := client.Actions(); len(actions) != 1 || !actions[0].Matches("get", "nodes") {
+		t.Fatalf("actions=%v, want one read of the Node", actions)
+	}
+	if uid, at, found, err := p.LiveNodeCreated(ctx, "gone"); err != nil || found || uid != "" || !at.IsZero() {
+		t.Fatalf("read of a missing Node: uid %q created %v found %v, %v", uid, at, found, err)
+	}
+	client.PrependReactor("get", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("connection refused")
+	})
+	if _, _, found, err := p.LiveNodeCreated(ctx, n.Name); err == nil || found {
+		t.Fatalf("failed read: found %v, %v; want an error", found, err)
 	}
 }

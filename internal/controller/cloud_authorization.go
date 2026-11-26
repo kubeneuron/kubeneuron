@@ -76,6 +76,13 @@ func (c *Controller) assessUnavailableCloudRecovery(ctx context.Context, inc *ty
 	if err != nil {
 		return true, "", err
 	}
+	// The Node of the name is not the object inc opened on: it ends when the
+	// object was created after inc opened.
+	if matchReason == recreatedCloudNodeReason(inc.ID) {
+		if ended, err := c.endIfNodeRecreated(ctx, inc); ended {
+			return true, "", err
+		}
+	}
 	verdict, err := c.cloudRecoveryEligibility(ctx, inc)
 	if matchReason != "" {
 		verdict.Reason = matchReason

@@ -334,6 +334,14 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 		}
 		if exists {
 			c.nodeFoundAgain(ctx, inc)
+			// The walk does not look at an incident waiting for a person:
+			// one whose Node was registered again as another object ends
+			// here.
+			if inc.State == types.StateNeedsHuman && c.playbookHasCloudStep(ctx, inc) {
+				if _, err := c.endIfNodeRecreated(ctx, inc); err != nil {
+					c.log.Warn("closing an incident whose node was registered again failed", "incident", inc.ID, "err", err)
+				}
+			}
 			continue
 		}
 		if pending, err := c.cloudRecoveryNeedsConfirmation(ctx, inc); err != nil || pending {
@@ -492,17 +500,8 @@ func (c *Controller) forgetCordonReported(node, incidentID string) {
 // a controller crash may leave the cloud request's outcome unknown. Historical
 // audit records keep this protection when a playbook is changed or removed.
 func (c *Controller) cloudRecoveryNeedsConfirmation(ctx context.Context, inc *types.Incident) (bool, error) {
-	if inc.Playbook != "" {
-		engine := c.runtimeConfig(ctx).Engine
-		if engine != nil {
-			if book, ok := engine.Playbook(inc.Playbook); ok {
-				for _, step := range book.Steps {
-					if cloudRecoveryAction(step.Action) {
-						return true, nil
-					}
-				}
-			}
-		}
+	if c.playbookHasCloudStep(ctx, inc) {
+		return true, nil
 	}
 	trail, err := c.store.AuditTrail(ctx, inc.ID)
 	if err != nil {
@@ -519,6 +518,25 @@ func (c *Controller) cloudRecoveryNeedsConfirmation(ctx context.Context, inc *ty
 		}
 	}
 	return false, nil
+}
+
+// playbookHasCloudStep reports whether inc's playbook, as configured now, has
+// a cloud recycle or replace step.
+func (c *Controller) playbookHasCloudStep(ctx context.Context, inc *types.Incident) bool {
+	engine := c.runtimeConfig(ctx).Engine
+	if inc.Playbook == "" || engine == nil {
+		return false
+	}
+	book, ok := engine.Playbook(inc.Playbook)
+	if !ok {
+		return false
+	}
+	for _, step := range book.Steps {
+		if cloudRecoveryAction(step.Action) {
+			return true
+		}
+	}
+	return false
 }
 
 func cloudRecoveryAction(wire string) bool {

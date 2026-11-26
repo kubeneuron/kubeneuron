@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/notify"
+	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/safety"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
@@ -521,5 +522,279 @@ func TestSweepKeepsTheSuccessorOfANodeThatIsGone(t *testing.T) {
 	const want = "the incident ended RESOLVED before the replacement finished; the node it was to replace is gone, so the successor is kept"
 	if _, released, _, _, _ := p.counts(); released != 0 || got.Successor.Outcome != types.SuccessorHandedOver || got.Successor.Reason != want {
 		t.Fatalf("released=%d, successor %+v; want it kept with %q", released, got.Successor, want)
+	}
+}
+
+const (
+	// registeredAgain ends an incident on n1 whose Node was registered again;
+	// registeredAgainAwaitingApproval one whose step waited for approval.
+	registeredAgain                 = "Node n1 was deleted and registered again as a new Node object; KubeNeuron did not remove it. This incident ends without a recovery. If the fault is reported again, a new incident opens for the new Node"
+	registeredAgainAwaitingApproval = "Node n1 was deleted and registered again as a new Node object; KubeNeuron did not remove it. This incident ends without a recovery, and its approval request no longer applies. If the fault is reported again, a new incident opens for the new Node"
+)
+
+// An incident pinned to its Node ends at once when the Node is deleted and
+// registered again, as the kubelet registers after kubectl delete node:
+// the walk finds another object under the name, nothing of the incident's
+// own started in the cloud, and no other incident replaced the machine. It
+// says so, frees its slot and notifies once; it ends neither as recovered
+// nor as a resolution the next fault on the name would count as a
+// recurrence. The next signal opens a new incident on the new Node, which
+// runs as any other.
+func TestIncidentWhoseNodeWasRegisteredAgainEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode recoverymode.Mode
+		want string
+	}{
+		{"approval", recoverymode.Approval, registeredAgainAwaitingApproval},
+		{"automatic", recoverymode.Automatic, registeredAgain},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			p := newSuccessorPlatform()
+			if tc.mode == recoverymode.Automatic {
+				p.ineligible = "the cloud's own repair is on for the pool"
+			}
+			c, st, notifier := successorFixture(t, tc.mode, p, recoverymode.RemoveFirst)
+			registerOldNode(t, st, 8, types.AcceleratorVendorNVIDIA)
+			c.flap = safety.NewFlapDetector(1, time.Hour)
+			id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+			var parked *types.Incident
+			if tc.mode == recoverymode.Approval {
+				parked = parkedAt(t, c, st, id, "drain")
+			} else {
+				parked = waitSettled(t, c, st, id, func(inc *types.Incident) bool {
+					return inc.State == types.StateEvaluating && auditHas(trail(t, st, id), "provider-recovery-unavailable", "")
+				})
+			}
+			if parked.CloudIdentity == nil || parked.CloudIdentity.NodeUID != "uid-n1" {
+				t.Fatalf("pin %+v, want the Node the incident opened on", parked.CloudIdentity)
+			}
+
+			p.registerAgain("n1")
+			askProviderAgain(c, id)
+			c.reconcile(ctx)
+			inc, entries := mustIncident(t, st, id), trail(t, st, id)
+			end := lastEntry(entries, nodeRecreatedOutsideAction)
+			if inc.State != types.StateSuperseded || end == nil || end.FromState != parked.State || end.Result != tc.want ||
+				inc.RemediationSlotHeld || auditHas(entries, "cloud-target-changed", "") {
+				t.Fatalf("state = %s, slot held: %v; want SUPERSEDED with %q%s", inc.State, inc.RemediationSlotHeld, tc.want, dump(entries))
+			}
+			if n, all := notifications(notifier, id, notify.EventResolved, tc.want), notifications(notifier, id, notify.EventResolved, ""); n != 1 || all != 1 {
+				t.Fatalf("%d closing notifications, %d saying %q; want one", all, n, tc.want)
+			}
+			report, err := c.RecoveryReport(ctx, time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.Superseded != 1 || report.Recovered != 0 {
+				t.Fatalf("report: %d superseded, %d recovered; want 1 and 0", report.Superseded, report.Recovered)
+			}
+			if tc.mode == recoverymode.Approval {
+				if err := c.DecideApproval(ctx, id, "bob", "test", types.ApprovalApproved, parked.ApprovalEpoch, "ok", ""); err == nil {
+					t.Fatal("a decision on the ended incident was recorded")
+				}
+			}
+
+			next := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+			if next == id || mustIncident(t, st, id).SignalSeen != inc.SignalSeen {
+				t.Fatalf("the signal joined the ended incident %s", id)
+			}
+			if pin := mustIncident(t, st, next).CloudIdentity; pin == nil || pin.NodeUID != againUID("n1") {
+				t.Fatalf("new incident pinned to %+v, want the new Node", pin)
+			}
+			if tc.mode == recoverymode.Approval {
+				parkedAt(t, c, st, next, "drain")
+			} else {
+				step(t, c, st, next, 5)
+			}
+			if got, entries := mustIncident(t, st, next), trail(t, st, next); got.State.Halted() || auditHas(entries, nodeRecreatedOutsideAction, "") {
+				t.Fatalf("new incident state = %s; want it worked on as any other%s", got.State, dump(entries))
+			}
+		})
+	}
+}
+
+// An incident opened before its cloud instance could be matched names its
+// Node by the UID the inventory had when it opened. That can be the UID of
+// a Node deleted before then, whose agent has not registered from the new
+// Node yet, so the new Node may be the one the fault was seen on: the
+// incident ends only when the Node it finds was created after it opened, and
+// waits for a person otherwise.
+func TestIncidentWithoutAPinEndsOnlyForANodeRegisteredAfterItOpened(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		before bool
+	}{
+		{"registered again after the incident opened", false},
+		{"registered again before, the inventory still names the earlier Node", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			p := newSuccessorPlatform()
+			c, st, notifier := successorFixture(t, recoverymode.Approval, p, recoverymode.RemoveFirst)
+			registerOldNode(t, st, 8, types.AcceleratorVendorNVIDIA)
+			if tc.before {
+				p.registerAgain("n1")
+			}
+			p.mu.Lock()
+			p.readErr = errors.New("connection refused")
+			p.mu.Unlock()
+			id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+			p.mu.Lock()
+			p.readErr = nil
+			p.mu.Unlock()
+			if inc := mustIncident(t, st, id); inc.CloudIdentity != nil || inc.RepairNodeUID != "uid-n1" {
+				t.Fatalf("pin %+v, UID %q; want no pin and the inventory's UID", inc.CloudIdentity, inc.RepairNodeUID)
+			}
+			if !tc.before {
+				p.registerAgain("n1")
+			}
+			for range 3 {
+				askProviderAgain(c, id)
+				c.reconcile(ctx)
+			}
+			inc, entries := mustIncident(t, st, id), trail(t, st, id)
+			if tc.before {
+				if inc.State != types.StateEvaluating || !auditHas(entries, "provider-recovery-unavailable", recreatedCloudNodeReason(id)) ||
+					auditHas(entries, nodeRecreatedOutsideAction, "") || notifications(notifier, id, notify.EventResolved, "") != 0 {
+					t.Fatalf("state = %s; want the incident held for a person%s", inc.State, dump(entries))
+				}
+				return
+			}
+			if end := lastEntry(entries, nodeRecreatedOutsideAction); inc.State != types.StateSuperseded || end == nil ||
+				end.FromState != types.StateEvaluating || end.Result != registeredAgain {
+				t.Fatalf("state = %s; want SUPERSEDED with %q%s", inc.State, registeredAgain, dump(entries))
+			}
+			if n := notifications(notifier, id, notify.EventResolved, registeredAgain); n != 1 {
+				t.Fatalf("%d closing notifications, want one", n)
+			}
+		})
+	}
+}
+
+// An incident waiting for a person, with nothing of its own started in the
+// cloud, ends the same way once its Node is registered again: the janitor
+// finds the other object. One whose playbook has no cloud step goes on.
+func TestIncidentWithAPersonWhoseNodeWasRegisteredAgainEnds(t *testing.T) {
+	for _, cloudStep := range []bool{true, false} {
+		t.Run(map[bool]string{true: "cloud step", false: "no cloud step"}[cloudStep], func(t *testing.T) {
+			ctx := context.Background()
+			c, st, p, notifier, id := awaitingDrain(t)
+			inc := mustIncident(t, st, id)
+			if err := c.DecideApproval(ctx, id, "bob", "test", types.ApprovalRejected, inc.ApprovalEpoch, "not now", ""); err != nil {
+				t.Fatal(err)
+			}
+			waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.State == types.StateNeedsHuman })
+			if !cloudStep {
+				engine, err := playbook.NewEngine(map[string]*playbook.Playbook{"cloud-replace": {Name: "cloud-replace", Target: "node", Steps: []playbook.Step{
+					{Name: "cordon", Action: "platform.cordon"},
+					{Name: "drain", Action: "platform.drain", Approval: "required"},
+				}}}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.SetEngine(engine)
+			}
+			p.registerAgain("n1")
+			c.resolveIncidentsOnVanishedNodes(ctx)
+			c.resolveIncidentsOnVanishedNodes(ctx)
+			inc, entries := mustIncident(t, st, id), trail(t, st, id)
+			if !cloudStep {
+				if inc.State != types.StateNeedsHuman || auditHas(entries, nodeRecreatedOutsideAction, "") {
+					t.Fatalf("state = %s; want the incident left with a person%s", inc.State, dump(entries))
+				}
+				return
+			}
+			if end := lastEntry(entries, nodeRecreatedOutsideAction); inc.State != types.StateSuperseded || end == nil ||
+				end.FromState != types.StateNeedsHuman || end.Result != registeredAgain {
+				t.Fatalf("state = %s; want SUPERSEDED with %q%s", inc.State, registeredAgain, dump(entries))
+			}
+			if n, all := notifications(notifier, id, notify.EventResolved, registeredAgain), notifications(notifier, id, notify.EventResolved, ""); n != 1 || all != 1 {
+				t.Fatalf("%d closing notifications, %d saying %q; want one", all, n, registeredAgain)
+			}
+		})
+	}
+}
+
+// nodeObjectPlatform answers the live read of which object the Node is.
+type nodeObjectPlatform struct {
+	changingEligibilityPlatform
+	uid     string
+	created time.Time
+	found   bool
+	readErr error
+}
+
+func (p *nodeObjectPlatform) LiveNodeCreated(context.Context, string) (string, time.Time, bool, error) {
+	return p.uid, p.created, p.found, p.readErr
+}
+
+// A changed identity ends an incident as registered again only when a live
+// read finds another object under the name, and nothing of the incident's
+// own or of another incident may have removed the machine; otherwise it ends
+// as a changed target, as before. The pin was read live, so when the Node
+// says it was created does not matter.
+func TestChangedIdentityEndsAsRegisteredAgainOnlyForAnotherObject(t *testing.T) {
+	pin := cloud.NodeIdentity{Node: "node-a", NodeUID: "uid", ProviderID: "aws:///zone/i-1", InstanceID: "i-1", BootID: "boot"}
+	for _, tc := range []struct {
+		name  string
+		setup func(*nodeObjectPlatform, *sqlite.Store, *types.Incident)
+		want  string
+	}{
+		{"another object", func(*nodeObjectPlatform, *sqlite.Store, *types.Incident) {}, nodeRecreatedOutsideAction},
+		{"the same object, booted again", func(p *nodeObjectPlatform, _ *sqlite.Store, _ *types.Incident) {
+			p.uid = pin.NodeUID
+		}, "cloud-target-changed"},
+		{"no Node", func(p *nodeObjectPlatform, _ *sqlite.Store, _ *types.Incident) { p.uid, p.found = "", false }, "cloud-target-changed"},
+		{"unreadable", func(p *nodeObjectPlatform, _ *sqlite.Store, _ *types.Incident) {
+			p.readErr = errors.New("connection refused")
+		}, "cloud-target-changed"},
+		{"its own replacement started", func(_ *nodeObjectPlatform, st *sqlite.Store, inc *types.Incident) {
+			if err := st.AppendAudit(context.Background(), &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
+				Actor: "system", Action: "replace", Result: auditStepStartResult("platform.replace_node")}); err != nil {
+				t.Fatal(err)
+			}
+		}, "cloud-target-changed"},
+		{"another incident replaced the machine", func(_ *nodeObjectPlatform, st *sqlite.Store, inc *types.Incident) {
+			now := time.Now()
+			owner := &types.Incident{ID: "owner", Target: inc.Target, Class: types.ClassFellOffBus, State: types.StateResolved,
+				OpenedAt: now, UpdatedAt: now, StateChangedAt: now, CloudIdentity: &pin,
+				Successor: &types.SuccessorRecord{Successor: cloud.Successor{Operation: "op-1", Instance: pin.InstanceID}, Outcome: types.SuccessorReplaced}}
+			if err := st.CreateIncident(context.Background(), owner); err != nil {
+				t.Fatal(err)
+			}
+		}, "cloud-target-changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &nodeObjectPlatform{uid: "other", found: true, created: time.Now().Add(-time.Hour)}
+			p.verdict = cloud.RecoveryEligibility{Identity: pin, Mode: cloud.RepairOff, ReplaceAllowed: true}
+			p.err = cloud.ErrIdentityChanged
+			c, st := stackTestController(t, p)
+			notifier := &recordingNotifier{}
+			c.notifier = notifier
+			ctx := context.Background()
+			now := time.Now()
+			inc := &types.Incident{ID: "target", State: types.StateEvaluating, Target: types.Target{Node: pin.Node}, CloudIdentity: &pin,
+				OpenedAt: now, UpdatedAt: now, StateChangedAt: now}
+			if err := st.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(p, st, inc)
+			if err := c.authorizeAndStartStep(ctx, inc, &playbook.Step{Action: "platform.replace_node"}); err != nil {
+				t.Fatal(err)
+			}
+			got, entries := mustIncident(t, st, inc.ID), trail(t, st, inc.ID)
+			if got.State != types.StateSuperseded || entries[len(entries)-1].Action != tc.want {
+				t.Fatalf("state = %s; want SUPERSEDED by %s%s", got.State, tc.want, dump(entries))
+			}
+			want := 0
+			if tc.want == nodeRecreatedOutsideAction {
+				want = 1
+			}
+			if n := notifications(notifier, inc.ID, notify.EventResolved, ""); n != want {
+				t.Fatalf("%d closing notifications, want %d", n, want)
+			}
+		})
 	}
 }

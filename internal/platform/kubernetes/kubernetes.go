@@ -461,6 +461,21 @@ func (p *Platform) LiveNodeUID(ctx context.Context, node string) (string, bool, 
 	return string(n.UID), true, nil
 }
 
+var _ platform.NodeCreationObserver = (*Platform)(nil)
+
+// LiveNodeCreated bypasses the informer cache, as LiveNodeUID does, and adds
+// when the API server created the Node.
+func (p *Platform) LiveNodeCreated(ctx context.Context, node string) (string, time.Time, bool, error) {
+	n, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", time.Time{}, false, nil
+	}
+	if err != nil {
+		return "", time.Time{}, false, err
+	}
+	return string(n.UID), n.CreationTimestamp.Time, true, nil
+}
+
 // WatchNodes streams GPU node inventory changes.
 func (p *Platform) WatchNodes(ctx context.Context) (<-chan platform.NodeEvent, error) {
 	w, err := p.client.CoreV1().Nodes().Watch(ctx, metav1.ListOptions{})

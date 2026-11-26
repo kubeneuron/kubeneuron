@@ -96,6 +96,10 @@ type successorPlatform struct {
 	removedOutside      []string
 	presenceErr         error
 	failedPresenceReads int
+	// registeredAgain are the Nodes deleted and registered again under
+	// their name, with when: another object on the same machine and boot,
+	// as the kubelet registers again after kubectl delete node.
+	registeredAgain map[string]time.Time
 }
 
 func newSuccessorPlatform() *successorPlatform {
@@ -299,6 +303,19 @@ func (p *successorPlatform) removeOutside(node string, back bool) {
 	}
 }
 
+// registerAgain has node's Node deleted and registered again now.
+func (p *successorPlatform) registerAgain(node string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.registeredAgain == nil {
+		p.registeredAgain = map[string]time.Time{}
+	}
+	p.registeredAgain[node] = time.Now()
+}
+
+// againUID is the UID of node's Node once registered again.
+func againUID(node string) string { return "uid-" + node + "-again" }
+
 func nodeNotFound(node string) error {
 	return fmt.Errorf("nodes %q not found: %w", node, platform.ErrNodeNotFound)
 }
@@ -306,6 +323,7 @@ func nodeNotFound(node string) error {
 func (p *successorPlatform) CloudNode(ctx context.Context, node string) (cloud.NodeRef, error) {
 	p.mu.Lock()
 	err := p.readErr
+	_, again := p.registeredAgain[node]
 	p.mu.Unlock()
 	if err != nil {
 		return cloud.NodeRef{}, err
@@ -313,7 +331,29 @@ func (p *successorPlatform) CloudNode(ctx context.Context, node string) (cloud.N
 	if p.machineRemoved(node) {
 		return cloud.NodeRef{}, nodeNotFound(node)
 	}
-	return p.autoCloudPlatform.CloudNode(ctx, node)
+	ref, err := p.autoCloudPlatform.CloudNode(ctx, node)
+	if again {
+		ref.Identity.NodeUID = againUID(node)
+	}
+	return ref, err
+}
+
+// LiveNodeCreated answers from the live state CloudNode reads: a Node
+// registered again was created then, the others long before.
+func (p *successorPlatform) LiveNodeCreated(_ context.Context, node string) (string, time.Time, bool, error) {
+	p.mu.Lock()
+	err := p.readErr
+	at, again := p.registeredAgain[node]
+	p.mu.Unlock()
+	switch {
+	case err != nil:
+		return "", time.Time{}, false, err
+	case p.machineRemoved(node):
+		return "", time.Time{}, false, nil
+	case again:
+		return againUID(node), at, true, nil
+	}
+	return "uid-" + node, time.Now().Add(-24 * time.Hour), true, nil
 }
 
 // matchUID answers MatchCloudNodeUID from a live read of the Node, as the
@@ -333,9 +373,15 @@ func (p *successorPlatform) MatchCloudNodeUID(ctx context.Context, node, uid str
 	return matchUID(ref, err, uid)
 }
 
+// RecoveryEligibility checks the pin against the live identity, as the
+// Kubernetes platform does.
 func (p *successorPlatform) RecoveryEligibility(ctx context.Context, pin cloud.NodeIdentity) (cloud.RecoveryEligibility, error) {
-	if _, err := p.CloudNode(ctx, pin.Node); err != nil {
+	ref, err := p.CloudNode(ctx, pin.Node)
+	if err != nil {
 		return cloud.RecoveryEligibility{Identity: pin, Mode: cloud.RepairUnknown, Reason: "live node identity unavailable"}, err
+	}
+	if err := pin.Match(ref.Identity); err != nil {
+		return cloud.RecoveryEligibility{Identity: pin, Mode: cloud.RepairUnknown, Reason: err.Error()}, err
 	}
 	return p.autoCloudPlatform.RecoveryEligibility(ctx, pin)
 }

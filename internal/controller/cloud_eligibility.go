@@ -80,8 +80,13 @@ func (c *Controller) requireCloudRecovery(ctx context.Context, inc *types.Incide
 
 // supersedeCloudTarget closes only a positively identified changed target. It
 // deliberately does not uncordon: a same-UID reboot retains the existing hold.
+// A Node registered again as another object, which nothing of inc's own may
+// have removed, ends inc as one KubeNeuron did not remove.
 func (c *Controller) supersedeCloudTarget(ctx context.Context, inc *types.Incident, err error) error {
 	if !errors.Is(err, cloud.ErrIdentityChanged) {
+		return err
+	}
+	if ended, err := c.endIfNodeRecreated(ctx, inc); ended {
 		return err
 	}
 	return c.transition(ctx, inc, types.StateSuperseded, "system", "cloud-target-changed",

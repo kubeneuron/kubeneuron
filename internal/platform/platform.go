@@ -597,6 +597,15 @@ type NodePresence interface {
 	NodeExists(ctx context.Context, node string) (bool, error)
 }
 
+// NodeCreationObserver is implemented by platforms that can read, live and
+// not from a cache, which object the Node of a name is: its UID and when the
+// API server created it. found is false when no Node of the name exists. A
+// Node deleted and registered again keeps its name but not its UID, and the
+// inventory can keep the earlier UID until the node's agent registers.
+type NodeCreationObserver interface {
+	LiveNodeCreated(ctx context.Context, node string) (uid string, created time.Time, found bool, err error)
+}
+
 // AcceleratorInventory is implemented by platforms that can list the node
 // objects themselves, so a node without kubeneuron-agent is still known.
 // NodeInventory returns every node, with Name, UID, Labels and the whole

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/notify"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -177,6 +178,70 @@ func nodeRemovedOutsideMessage(inc *types.Incident, pool string) string {
 		message += ", so check that the pool has the capacity you need"
 	}
 	return message
+}
+
+// A Node deleted and registered again under its name is another object, with
+// another UID: the kubelet registers again after kubectl delete node, or the
+// cloud brings the machine back under the same name. An incident opened on
+// the earlier object ends at once when no cloud work of its own started and
+// no other incident's replacement removed its machine: a live read saw the
+// other object.
+const nodeRecreatedOutsideAction = "node-recreated-outside"
+
+// endIfNodeRecreated ends inc superseded when a live read finds the Node of
+// its name to be another object than the one inc opened on, and reports
+// whether it took inc; err is then that of ending it. Without a pinned
+// identity, inc names that object by the UID the inventory had when inc
+// opened, which can be the UID of a Node deleted before then: only a Node
+// created after inc opened is another object then. A failed read, the same
+// object or none, cloud work of inc's own and another incident's replacement
+// leave inc to the caller.
+func (c *Controller) endIfNodeRecreated(ctx context.Context, inc *types.Incident) (bool, error) {
+	live, ok := c.platform.(platform.NodeCreationObserver)
+	opened := repairNodeUID(inc)
+	if !ok || opened == "" {
+		return false, nil
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	uid, created, found, err := live.LiveNodeCreated(readCtx, inc.Target.Node)
+	cancel()
+	if err != nil {
+		c.log.Warn("reading which object an incident's node is failed", "incident", inc.ID, "node", inc.Target.Node, "err", err)
+		return false, nil
+	}
+	if !found || uid == "" || uid == opened || inc.CloudIdentity == nil && !created.After(inc.OpenedAt) {
+		return false, nil
+	}
+	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	if err != nil {
+		c.log.Warn("reading the history of an incident whose node was registered again failed", "incident", inc.ID, "err", err)
+		return false, nil
+	}
+	if ownCloudOperation(inc, trail) {
+		return false, nil
+	}
+	if owner, _, err := c.machineReplacer(ctx, inc); err != nil || owner != nil {
+		return false, nil
+	}
+	message := nodeRecreatedMessage(inc)
+	c.log.Info("closing an incident whose node was registered again as another object", "incident", inc.ID, "node", inc.Target.Node)
+	if err := c.transition(ctx, inc, types.StateSuperseded, "system", nodeRecreatedOutsideAction, message, nil); err != nil {
+		return true, err
+	}
+	if err := c.notify(ctx, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: message}); err != nil {
+		c.log.Warn("notifying the end of an incident whose node was registered again failed", "incident", inc.ID, "err", err)
+	}
+	return true, nil
+}
+
+// nodeRecreatedMessage says that inc ends because its Node is another object
+// now.
+func nodeRecreatedMessage(inc *types.Incident) string {
+	message := fmt.Sprintf("Node %s was deleted and registered again as a new Node object; KubeNeuron did not remove it. This incident ends without a recovery", inc.Target.Node)
+	if inc.State == types.StateAwaitingApproval {
+		message += ", and its approval request no longer applies"
+	}
+	return message + ". If the fault is reported again, a new incident opens for the new Node"
 }
 
 // lastKnownPool is the pool the store's labels of inc's Node name say, while
