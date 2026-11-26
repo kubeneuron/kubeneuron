@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/checkpoint"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/topology"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -919,6 +920,25 @@ type SuccessorNodeRecycler interface {
 	// ReplacePinnedNodeWithSuccessor removes the pinned node once its
 	// successor has taken over, under the same guard as ReplacePinnedNode.
 	ReplacePinnedNodeWithSuccessor(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor) error
+}
+
+// SuccessorDeleteRecorder is a SuccessorNodeRecycler whose delete of the
+// pinned instance is recorded before it is sent, and followed afterwards
+// from the pool: the cloud may remove the pinned node with its instance
+// before the delete answers.
+type SuccessorDeleteRecorder interface {
+	// ReplacePinnedNodeWithSuccessorIntent is ReplacePinnedNodeWithSuccessor
+	// with record called once every guard has passed, right before the
+	// provider is asked to delete. Nothing is sent unless record returns
+	// nil.
+	ReplacePinnedNodeWithSuccessorIntent(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor, record func() error) error
+	// ObserveSuccessorReplacement reads how far the delete got, without a
+	// write (see addfirst.Observer). A provider that cannot tell answers
+	// addfirst.Unknown.
+	ObserveSuccessorReplacement(ctx context.Context, s cloud.Successor) (addfirst.Observation, error)
+	// FinishSuccessorReplacement closes a replacement whose pinned instance
+	// the pool shows gone. It needs no pinned node and deletes nothing.
+	FinishSuccessorReplacement(ctx context.Context, s cloud.Successor) error
 }
 
 // PoolNodeLister lists the Kubernetes nodes of a node pool: after a

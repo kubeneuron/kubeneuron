@@ -465,6 +465,13 @@ type SuccessorRecord struct {
 	// accelerators allocatable and reported by an agent registered after the
 	// request. Two nodes run from here.
 	ReadyAt *time.Time `json:"ready_at,omitempty"`
+	// DeleteIntentAt is when the replacement step first recorded that it
+	// may delete the pinned instance, and DeleteActionID is that step's
+	// action. From then on the delete may have reached the cloud: the
+	// successor is never released, and how far the delete got is read from
+	// the pool, not from the pinned node.
+	DeleteIntentAt *time.Time `json:"delete_intent_at,omitempty"`
+	DeleteActionID string     `json:"delete_action_id,omitempty"`
 	// EndedAt is when the operation closed with Outcome.
 	EndedAt *time.Time `json:"ended_at,omitempty"`
 	Outcome string     `json:"outcome,omitempty"`
@@ -496,6 +503,10 @@ func (s *SuccessorRecord) Clone() *SuccessorRecord {
 	if s.ReadyAt != nil {
 		t := *s.ReadyAt
 		c.ReadyAt = &t
+	}
+	if s.DeleteIntentAt != nil {
+		t := *s.DeleteIntentAt
+		c.DeleteIntentAt = &t
 	}
 	if s.EndedAt != nil {
 		t := *s.EndedAt

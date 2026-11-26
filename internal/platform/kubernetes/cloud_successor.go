@@ -12,14 +12,16 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
 var (
-	_ platform.SuccessorNodeRecycler = (*Platform)(nil)
-	_ platform.PoolNodeLister        = (*Platform)(nil)
+	_ platform.SuccessorNodeRecycler   = (*Platform)(nil)
+	_ platform.SuccessorDeleteRecorder = (*Platform)(nil)
+	_ platform.PoolNodeLister          = (*Platform)(nil)
 )
 
 func (p *Platform) successorProvider() (cloud.SuccessorProvider, error) {
@@ -247,6 +249,13 @@ func (p *Platform) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 }
 
 func (p *Platform) ReplacePinnedNodeWithSuccessor(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor) error {
+	return p.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, s, nil)
+}
+
+// ReplacePinnedNodeWithSuccessorIntent calls record once the pinned node has
+// passed the identity and eligibility checks, right before the provider is
+// asked to delete its instance.
+func (p *Platform) ReplacePinnedNodeWithSuccessorIntent(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor, record func() error) error {
 	if p.recycler == nil {
 		return fmt.Errorf("no cloud provider is configured")
 	}
@@ -263,6 +272,39 @@ func (p *Platform) ReplacePinnedNodeWithSuccessor(ctx context.Context, pin cloud
 	}
 	if !v.ReplaceAllowed {
 		return fmt.Errorf("cloud replacement unavailable: %s", v.Reason)
+	}
+	if record != nil {
+		if err := record(); err != nil {
+			return err
+		}
+	}
+	return provider.ReplaceWithSuccessor(ctx, s)
+}
+
+// ObserveSuccessorReplacement asks a provider that can read how far the
+// delete got; any other cannot tell.
+func (p *Platform) ObserveSuccessorReplacement(ctx context.Context, s cloud.Successor) (addfirst.Observation, error) {
+	observer, ok := p.recycler.(addfirst.Observer)
+	if !ok {
+		return addfirst.Unknown, nil
+	}
+	return observer.ObserveSuccessorReplacement(ctx, s)
+}
+
+// FinishSuccessorReplacement reads the pool again and lets the provider
+// close the operation only while the pool shows the pinned instance gone:
+// continued from there, the replacement deletes nothing.
+func (p *Platform) FinishSuccessorReplacement(ctx context.Context, s cloud.Successor) error {
+	provider, err := p.successorProvider()
+	if err != nil {
+		return err
+	}
+	observed, err := p.ObserveSuccessorReplacement(ctx, s)
+	if err != nil {
+		return err
+	}
+	if observed != addfirst.Settled {
+		return fmt.Errorf("successor operation %s: the pool does not show instance %s gone", s.Operation, s.Instance)
 	}
 	return provider.ReplaceWithSuccessor(ctx, s)
 }
