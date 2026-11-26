@@ -25,8 +25,8 @@ const (
 	firstNodeNotFound = "KubeNeuron found no Node n1. If it is still missing a minute from now, this incident ends: the node was removed outside KubeNeuron"
 	// removedOutsideInPool ends an incident on n1 of pool train;
 	// removedOutsideAwaitingApproval one whose step waited for approval.
-	removedOutsideInPool           = "Node n1 no longer exists and KubeNeuron did not remove it: the cluster autoscaler or a person deleted it. This incident ends without a recovery; KubeNeuron did not replace the node, so check that pool train has the capacity you need"
-	removedOutsideAwaitingApproval = "Node n1 no longer exists and KubeNeuron did not remove it: the cluster autoscaler or a person deleted it. This incident ends without a recovery, and its approval request no longer applies; KubeNeuron did not replace the node, so check that pool train has the capacity you need"
+	removedOutsideInPool           = "Node n1 no longer exists and KubeNeuron did not remove it; the cluster autoscaler, the cloud provider or a person may have. This incident ends without a recovery; KubeNeuron did not replace the node, so check that pool train has the capacity you need"
+	removedOutsideAwaitingApproval = "Node n1 no longer exists and KubeNeuron did not remove it; the cluster autoscaler, the cloud provider or a person may have. This incident ends without a recovery, and its approval request no longer applies; KubeNeuron did not replace the node, so check that pool train has the capacity you need"
 )
 
 // confirmNodeGoneAfter sets how long after the recorded first read a read
@@ -869,8 +869,8 @@ const (
 	// incident whose successor n9 in pool train is ready; keptEnded and
 	// keptEndedAwaitingApproval end it.
 	keptNotFound              = "KubeNeuron found no Node n1. If it is still missing a minute from now, KubeNeuron checks whether its machine is still in pool train; node n9, which KubeNeuron added as its replacement, stays"
-	keptEnded                 = "Node n1 no longer exists and KubeNeuron did not remove it: the cluster autoscaler or a person deleted it. KubeNeuron had already added node n9 to pool train as its replacement, and that node stays. This incident ends without further steps; check that pool train has the number of nodes you need"
-	keptEndedAwaitingApproval = "Node n1 no longer exists and KubeNeuron did not remove it: the cluster autoscaler or a person deleted it. KubeNeuron had already added node n9 to pool train as its replacement, and that node stays. This incident ends without further steps, and its approval request no longer applies; check that pool train has the number of nodes you need"
+	keptEnded                 = "Node n1 no longer exists and KubeNeuron did not remove it; the cluster autoscaler, the cloud provider or a person may have. KubeNeuron had already added node n9 to pool train as its replacement, and that node stays. This incident ends without further steps; check that pool train has the number of nodes you need"
+	keptEndedAwaitingApproval = "Node n1 no longer exists and KubeNeuron did not remove it; the cluster autoscaler, the cloud provider or a person may have. KubeNeuron had already added node n9 to pool train as its replacement, and that node stays. This incident ends without further steps, and its approval request no longer applies; check that pool train has the number of nodes you need"
 	// machineStillInPool and machineRemovalUnconfirmed hand such an incident
 	// to a person, before its command.
 	machineStillInPool        = "Node n1 was deleted from the cluster, not by KubeNeuron, but its machine is still in pool train, and KubeNeuron had already added node n9 as its replacement. The pool has one machine more than planned. KubeNeuron deletes neither of them; decide which one to keep, then remove the other. Then run"

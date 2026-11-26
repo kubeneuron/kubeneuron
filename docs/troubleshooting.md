@@ -15,7 +15,7 @@ A successful match to that same UID appears in the audit as
 `cloud-instance-matched`; the boot ID is recorded at match time. The incident
 continues under its original policy. If the node was re-created under the same
 name after the incident opened, the incident ends by itself as `SUPERSEDED`
-(audit action `node-recreated-outside`), and the next fault opens a new one.
+(audit action `node-recreated-outside`), and a fault reported again opens a new incident.
 If the reason instead names the resolve command (for example, the opening UID
 is missing), correct the configuration and run that command so the next fault
 starts a fresh lookup.

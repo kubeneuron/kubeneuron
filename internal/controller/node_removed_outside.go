@@ -172,7 +172,7 @@ func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Inc
 // nodeRemovedOutsideMessage says that inc ends because someone else deleted
 // its Node; pool is "" when unknown.
 func nodeRemovedOutsideMessage(inc *types.Incident, pool string) string {
-	message := fmt.Sprintf("Node %s no longer exists and KubeNeuron did not remove it: the cluster autoscaler or a person deleted it. This incident ends without a recovery", inc.Target.Node)
+	message := fmt.Sprintf("Node %s no longer exists and KubeNeuron did not remove it; the cluster autoscaler, the cloud provider or a person may have. This incident ends without a recovery", inc.Target.Node)
 	approval := inc.State == types.StateAwaitingApproval
 	if approval {
 		message += ", and its approval request no longer applies"
@@ -403,7 +403,7 @@ func keptNodeNotFoundMessage(inc *types.Incident) string {
 // Node after KubeNeuron had added its successor, which stays.
 func keptSuccessorMessage(inc *types.Incident) string {
 	s := inc.Successor
-	message := fmt.Sprintf("Node %s no longer exists and KubeNeuron did not remove it: the cluster autoscaler or a person deleted it. KubeNeuron had already added node %s to pool %s as its replacement, and that node stays. This incident ends without further steps", inc.Target.Node, s.Node, s.Pool)
+	message := fmt.Sprintf("Node %s no longer exists and KubeNeuron did not remove it; the cluster autoscaler, the cloud provider or a person may have. KubeNeuron had already added node %s to pool %s as its replacement, and that node stays. This incident ends without further steps", inc.Target.Node, s.Node, s.Pool)
 	if inc.State == types.StateAwaitingApproval {
 		message += ", and its approval request no longer applies"
 	}

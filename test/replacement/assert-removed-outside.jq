@@ -9,7 +9,7 @@
 # ended.
 def entries($action): [.audit[] | select(.action == $action)];
 def seconds: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
-("Node " + $node + " no longer exists and KubeNeuron did not remove it: the cluster autoscaler or a person deleted it. This incident ends without a recovery"
+("Node " + $node + " no longer exists and KubeNeuron did not remove it; the cluster autoscaler, the cloud provider or a person may have. This incident ends without a recovery"
   + (if $from == "AWAITING_APPROVAL" then ", and its approval request no longer applies" else "" end)
   + "; KubeNeuron did not replace the node, so check that pool " + $pool + " has the capacity you need") as $ended
 | entries("node-not-found") as $first

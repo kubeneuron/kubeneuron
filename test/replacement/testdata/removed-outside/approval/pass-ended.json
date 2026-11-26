@@ -209,7 +209,7 @@
         "node_conditions_unavailable": "NodeNotFound",
         "pool": "gpu"
       },
-      "result": "Node replacement-test-second no longer exists and KubeNeuron did not remove it: the cluster autoscaler or a person deleted it. This incident ends without a recovery, and its approval request no longer applies; KubeNeuron did not replace the node, so check that pool gpu has the capacity you need",
+      "result": "Node replacement-test-second no longer exists and KubeNeuron did not remove it; the cluster autoscaler, the cloud provider or a person may have. This incident ends without a recovery, and its approval request no longer applies; KubeNeuron did not replace the node, so check that pool gpu has the capacity you need",
       "dry_run": false
     }
   ],
