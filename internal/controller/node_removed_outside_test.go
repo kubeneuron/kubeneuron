@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -431,8 +432,9 @@ func TestLastKnownPoolIsOfTheNodeTheIncidentOpenedOn(t *testing.T) {
 // An add-first successor not ready within the timeout is kept when the node
 // it was to replace is gone: the cluster autoscaler or a person deleted it
 // while the successor came up, and removing the successor would leave the
-// pool a node short. The incident goes to a person once, and the janitor
-// leaves it there: the successor is its own cloud work.
+// pool a node short. The incident goes to a person once, with a handover
+// that names the successor, and the janitor leaves it there: the successor
+// is its own cloud work.
 func TestAddFirstTimeoutKeepsTheSuccessorOfANodeSomeoneElseDeleted(t *testing.T) {
 	ctx := context.Background()
 	p := newSuccessorPlatform()
@@ -449,14 +451,76 @@ func TestAddFirstTimeoutKeepsTheSuccessorOfANodeSomeoneElseDeleted(t *testing.T)
 		inc.Successor.Outcome != types.SuccessorHandedOver || inc.Successor.Reason != want {
 		t.Fatalf("released=%d, successor %+v; want the successor kept with %q%s", released, inc.Successor, want, dump(trail(t, st, id)))
 	}
-	if n := notifications(notifier, id, notify.EventNeedsHuman, ""); n != 1 {
-		t.Fatalf("%d handovers, want one%s", n, dump(trail(t, st, id)))
+	handover := "Node n1 was deleted from the cluster, not by KubeNeuron, while KubeNeuron was adding its replacement to pool train. The new node n9 was not ready within 200ms. " +
+		"KubeNeuron kept it, because removing it could leave the pool a node short; it is a running machine that your cloud bills. " +
+		"Check node n9 and whether pool train needs it, and remove the node if it does not. Then run " + settlementCommand(id)
+	if n, all := notifications(notifier, id, notify.EventNeedsHuman, handover), notifications(notifier, id, notify.EventNeedsHuman, ""); n != 1 || all != 1 {
+		t.Fatalf("%d handovers that name the successor of %d, want one: %q%s", n, all, handover, dump(trail(t, st, id)))
 	}
 	confirmNodeGoneAfter(t, 0)
 	c.resolveIncidentsOnVanishedNodes(ctx)
 	c.resolveIncidentsOnVanishedNodes(ctx)
 	if inc := mustIncident(t, st, id); inc.State != types.StateNeedsHuman {
 		t.Fatalf("state = %s, want the incident left with a person%s", inc.State, dump(trail(t, st, id)))
+	}
+}
+
+// The handover of a kept late successor names what is known of it: its
+// node once registered, its machine once created, or else the request. It
+// never carries the providerID, which can name the cloud account.
+func TestLateSuccessorKeptHandoverNamesTheSuccessor(t *testing.T) {
+	const scaleSet = "azure:///subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachineScaleSets/aks-train-1-vmss/virtualMachines/3"
+	for _, tc := range []struct {
+		name       string
+		successor  types.SuccessorRecord
+		what, then string
+	}{
+		{"registered", types.SuccessorRecord{Successor: cloud.Successor{Pool: "train", ProviderID: "aws:///zone/i-n9"}, Node: "n9"},
+			"The new node n9 was not ready within 20m0s. KubeNeuron kept it, because removing it could leave the pool a node short; it is a running machine that your cloud bills.",
+			"Check node n9 and whether pool train needs it, and remove the node if it does not. Then run"},
+		{"created", types.SuccessorRecord{Successor: cloud.Successor{Pool: "train", ProviderID: "aws:///zone/i-n9"}},
+			"The new machine i-n9 did not join the cluster as a node within 20m0s. KubeNeuron kept it, because removing it could leave the pool a node short; it is a running machine that your cloud bills.",
+			"Check machine i-n9 in pool train and whether the pool needs it, and remove the machine if it does not. Then run"},
+		{"created in a scale set", types.SuccessorRecord{Successor: cloud.Successor{Pool: "train", ProviderID: scaleSet}},
+			"The new machine aks-train-1-vmss_3 did not join the cluster as a node within 20m0s. KubeNeuron kept it, because removing it could leave the pool a node short; it is a running machine that your cloud bills.",
+			"Check machine aks-train-1-vmss_3 in pool train and whether the pool needs it, and remove the machine if it does not. Then run"},
+		{"created without a name", types.SuccessorRecord{Successor: cloud.Successor{Pool: "train", ProviderID: "aws:///zone/"}},
+			"A new machine in pool train did not join the cluster as a node within 20m0s. KubeNeuron kept it, because removing it could leave the pool a node short; it is a running machine that your cloud bills.",
+			"Check the machines of pool train and whether the pool needs the new one, and remove the new machine if it does not. Then run"},
+		{"requested", types.SuccessorRecord{Successor: cloud.Successor{Pool: "train"}},
+			"Pool train had not created the new machine within 20m0s. KubeNeuron did not take back its request, because that could leave the pool a node short; a machine the pool creates for it is billed by your cloud.",
+			"Check the machines and the size of pool train, and remove the extra machine if the pool does not need it. Then run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inc := &types.Incident{ID: "inc-1", Target: types.Target{Node: "n1"}, Successor: &tc.successor}
+			h := lateSuccessorKeptHandover(inc, 20*time.Minute)
+			const gone = "Node n1 was deleted from the cluster, not by KubeNeuron, while KubeNeuron was adding its replacement to pool train. "
+			if h.What != gone+tc.what || h.Check != tc.then || h.Command != settlementCommand("inc-1") {
+				t.Fatalf("handover %+v, want %q, %q", h, gone+tc.what, tc.then)
+			}
+			if err := h.validate("inc-1"); err != nil {
+				t.Fatal(err)
+			}
+			if id := tc.successor.ProviderID; id != "" && strings.Contains(h.message(), id) {
+				t.Fatalf("handover %q carries the providerID", h.message())
+			}
+		})
+	}
+}
+
+func TestMachineNameIsTheShortNameOfAProviderID(t *testing.T) {
+	for providerID, want := range map[string]string{
+		"aws:///zone/i-n9":                     "i-n9",
+		"gce://project/zone/gke-train-pool-n9": "gke-train-pool-n9",
+		"azure:///subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachineScaleSets/aks-train-1-vmss/virtualMachines/3": "aks-train-1-vmss_3",
+		"azure:///subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/train-vm-n9":                                "train-vm-n9",
+		"kind://docker/kind/kind-worker": "kind-worker",
+		"aws:///zone/":                   "",
+		"":                               "",
+	} {
+		if got := machineName(providerID); got != want {
+			t.Errorf("machineName(%q) = %q, want %q", providerID, got, want)
+		}
 	}
 }
 

@@ -458,7 +458,7 @@ func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident) er
 			case gone && err != nil:
 				return fmt.Errorf("add-first replacement: %s and the node it was to replace is gone; recording that the successor is kept failed and is retried: %w", why, err)
 			case gone:
-				return fmt.Errorf("add-first replacement: %s", inc.Successor.Reason)
+				return keptLateSuccessor{handover: lateSuccessorKeptHandover(inc, timeout), err: fmt.Errorf("add-first replacement: %s", inc.Successor.Reason)}
 			case err == nil:
 				if err := c.releaseSuccessor(ctx, inc, why); err != nil {
 					return fmt.Errorf("add-first replacement: %s; removing the successor failed and is retried: %w", why, err)
@@ -885,6 +885,63 @@ func (c *Controller) keepSuccessorOfGoneNode(ctx context.Context, inc *types.Inc
 		return false, err
 	}
 	return true, c.endSuccessor(ctx, inc, types.SuccessorHandedOver, why+"; the node it was to replace is gone, so the successor is kept")
+}
+
+// keptLateSuccessor fails an add-first step whose successor was not ready
+// within the timeout and was kept because the node it was to replace is
+// gone. The step goes to a person with a handover that names the successor:
+// another playbook cannot repair a node that is gone, and only a person can
+// tell whether the pool needs the machine.
+type keptLateSuccessor struct {
+	handover
+	err error
+}
+
+func (e keptLateSuccessor) Error() string { return e.err.Error() }
+func (e keptLateSuccessor) Unwrap() error { return e.err }
+
+// lateSuccessorKeptHandover names what is known of inc's kept successor: its
+// node once registered, its machine once created, or else the request. A
+// handover goes to Slack, PagerDuty and webhooks, so a machine is named by
+// its short name, never by its providerID.
+func lateSuccessorKeptHandover(inc *types.Incident, timeout time.Duration) handover {
+	s := inc.Successor
+	what := fmt.Sprintf("Node %s was deleted from the cluster, not by KubeNeuron, while KubeNeuron was adding its replacement to pool %s. ", inc.Target.Node, s.Pool)
+	const kept = " KubeNeuron kept it, because removing it could leave the pool a node short; it is a running machine that your cloud bills."
+	var check string
+	switch machine := machineName(s.ProviderID); {
+	case s.Node != "":
+		what += fmt.Sprintf("The new node %s was not ready within %s.", s.Node, timeout) + kept
+		check = fmt.Sprintf("Check node %s and whether pool %s needs it, and remove the node if it does not. Then run", s.Node, s.Pool)
+	case machine != "":
+		what += fmt.Sprintf("The new machine %s did not join the cluster as a node within %s.", machine, timeout) + kept
+		check = fmt.Sprintf("Check machine %s in pool %s and whether the pool needs it, and remove the machine if it does not. Then run", machine, s.Pool)
+	case s.ProviderID != "":
+		what += fmt.Sprintf("A new machine in pool %s did not join the cluster as a node within %s.", s.Pool, timeout) + kept
+		check = fmt.Sprintf("Check the machines of pool %s and whether the pool needs the new one, and remove the new machine if it does not. Then run", s.Pool)
+	default:
+		what += fmt.Sprintf("Pool %s had not created the new machine within %s. KubeNeuron did not take back its request, because that could leave the pool a node short; a machine the pool creates for it is billed by your cloud.", s.Pool, timeout)
+		check = fmt.Sprintf("Check the machines and the size of pool %s, and remove the extra machine if the pool does not need it. Then run", s.Pool)
+	}
+	return handover{What: what, Check: check, Command: settlementCommand(inc.ID)}
+}
+
+// machineName is the short name of the machine behind a providerID, which
+// can carry the cloud account (an Azure subscription, a GCP project): the
+// last segment of its path, such as an EC2 instance ID or a GCE instance
+// name. An Azure scale-set instance, whose last segment is only its index,
+// is named <scale set>_<index>, as Azure names it. "" when there is none.
+func machineName(providerID string) string {
+	if _, path, ok := strings.Cut(providerID, "://"); ok {
+		providerID = path
+	}
+	segments := strings.Split(providerID, "/")
+	n := len(segments)
+	if n >= 4 && strings.EqualFold(segments[n-4], "virtualMachineScaleSets") && strings.EqualFold(segments[n-2], "virtualMachines") &&
+		segments[n-3] != "" && segments[n-1] != "" {
+		return segments[n-3] + "_" + segments[n-1]
+	}
+	return segments[n-1]
 }
 
 // successorAbandoned says why the incident's open successor is no longer

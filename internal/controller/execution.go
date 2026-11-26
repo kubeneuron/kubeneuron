@@ -354,6 +354,13 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		if auditErr := c.appendAudit(ctx, inc, "system", step.Name, "FAILED: "+err.Error()); auditErr != nil {
 			c.log.Error("audit append failed", "incident", inc.ID, "err", auditErr)
 		}
+		var kept keptLateSuccessor
+		if errors.As(err, &kept) {
+			if qErr := c.quarantine(ctx, inc, kept.handover); qErr != nil {
+				c.log.Error("handing over a kept successor failed", "incident", inc.ID, "err", qErr)
+			}
+			return
+		}
 		if errors.Is(err, errDeviceOutcomeUnknown) {
 			if qErr := c.quarantine(ctx, inc, handover{
 				What:        fmt.Sprintf("KubeNeuron requested %s on a device of node %s but cannot confirm whether it ran.", step.Action, inc.Target.Node),
