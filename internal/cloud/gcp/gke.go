@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 )
 
 // cluster is what this package reads from a GKE cluster.
@@ -300,9 +301,27 @@ func (a *sdkAPI) DeleteInstances(ctx context.Context, g groupRef, names []string
 		InstanceGroupManagersDeleteInstancesRequestResource: &computepb.InstanceGroupManagersDeleteInstancesRequest{Instances: urls},
 	})
 	if err != nil {
-		return err
+		return refused(err)
 	}
 	return op.Wait(ctx)
+}
+
+// refusal is the answer to a request Compute Engine did not accept. It reads
+// as the answer, and is removefirst.ErrRefused as well.
+type refusal struct{ err error }
+
+func (r refusal) Error() string   { return r.err.Error() }
+func (r refusal) Unwrap() []error { return []error{removefirst.ErrRefused, r.err} }
+
+// refused marks the answer to a request that Compute Engine refused: a 4xx
+// other than a timeout, so nothing it asked for will happen. Any other error,
+// a 5xx, a timeout or a lost connection, leaves open whether it was accepted.
+func refused(err error) error {
+	var ge *googleapi.Error
+	if errors.As(err, &ge) && ge.Code >= 400 && ge.Code < 500 && ge.Code != http.StatusRequestTimeout {
+		return refusal{err}
+	}
+	return err
 }
 
 func (a *sdkAPI) Permissions(ctx context.Context, permissions []string) ([]string, error) {

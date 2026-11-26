@@ -62,28 +62,48 @@ func (p *Provider) CheckRemoveFirst(ctx context.Context, instanceID string) erro
 // refuses it before any change. An
 // instance already gone is a finished replacement.
 func (p *Provider) Replace(ctx context.Context, instanceID string) error {
+	_, err := p.ReplaceNamedWithIntent(ctx, instanceID, nil)
+	return err
+}
+
+// ReplaceNamedWithIntent is Replace that calls record with the node pool and
+// the instance after its checks and immediately before the delete, so the
+// controller keeps which machine it removes. Where Replace changes nothing,
+// nothing is recorded. It names no successor: that is the autoscaler's.
+func (p *Provider) ReplaceNamedWithIntent(ctx context.Context, instanceID string, record func(pool, machine, successor string) error) (string, error) {
 	t, c, err := p.resolve(ctx, instanceID)
 	if errors.Is(err, errGone) {
-		return nil
+		return "", nil
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	if c.Autopilot {
-		return fmt.Errorf("gcp: GKE Autopilot manages its nodes; KubeNeuron only observes them")
+		return "", fmt.Errorf("gcp: GKE Autopilot manages its nodes; KubeNeuron only observes them")
 	}
 	if !t.pool.Autoscaling {
-		return fmt.Errorf("gcp: node pool %s: %w", t.pool.Name, errFixedPoolRemoveFirst)
+		return "", fmt.Errorf("gcp: node pool %s: %w", t.pool.Name, errFixedPoolRemoveFirst)
 	}
 	ops, err := p.api.Operations(ctx)
 	if err != nil {
-		return fmt.Errorf("gcp: listing GKE operations: %w", err)
+		return "", fmt.Errorf("gcp: listing GKE operations: %w", err)
 	}
 	if op, ok := p.running(ops, t.pool.Name); ok {
-		return fmt.Errorf("gcp: node pool %s has GKE operation %s running (%s); waiting", t.pool.Name, op.Name, op.Type)
+		return "", fmt.Errorf("gcp: node pool %s has GKE operation %s running (%s); waiting", t.pool.Name, op.Name, op.Type)
+	}
+	// One its group already deletes, as the cluster autoscaler does with a
+	// node it no longer needs, or changes otherwise, is not deleted again: a
+	// delete refused then could not be told from one that runs.
+	if m, _ := memberNamed(t.members, t.name); m.Action != "NONE" {
+		return "", fmt.Errorf("gcp: node pool %s: its instance group is acting on instance %s (%s); waiting", t.pool.Name, t.name, m.Action)
+	}
+	if record != nil {
+		if err := record(t.pool.Name, t.name, ""); err != nil {
+			return "", err
+		}
 	}
 	if err := p.api.DeleteInstances(ctx, t.group, []string{t.name}, requestID("replace", t.id())); err != nil {
-		return fmt.Errorf("gcp: deleting instance %s from node pool %s: %w", t.name, t.pool.Name, err)
+		return "", fmt.Errorf("gcp: deleting instance %s from node pool %s: %w", t.name, t.pool.Name, err)
 	}
-	return nil
+	return "", nil
 }

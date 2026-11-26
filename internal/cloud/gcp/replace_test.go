@@ -4,10 +4,15 @@ package gcp
 
 import (
 	"errors"
-
-	"github.com/kubeneuron/kubeneuron/pkg/cloud"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
+
+	"google.golang.org/api/googleapi"
+
+	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
 func autoscaled(n int, zones ...string) *fakeGKE {
@@ -77,5 +82,87 @@ func TestCheckRemoveFirst(t *testing.T) {
 		if !errors.Is(err, cloud.ErrRemoveFirstUnavailable) || len(f.calls) != 0 {
 			t.Fatalf("%s: %v, calls %q", name, err, f.calls)
 		}
+	}
+}
+
+// The instance is recorded with its node pool after every check and
+// immediately before the delete. A record that cannot be kept stops the
+// delete.
+func TestReplaceRecordsTheInstanceBeforeTheDelete(t *testing.T) {
+	f := autoscaled(3)
+	named, err := testProvider(f).ReplaceNamedWithIntent(t.Context(), testInstance(1), func(pool, machine, successor string) error {
+		f.calls = append(f.calls, "record "+pool+" "+machine+" "+successor)
+		return nil
+	})
+	want := []string{"record " + testPool + " " + testName(testZone, 1) + " ", "delete " + testZone + " " + testName(testZone, 1)}
+	if err != nil || named != "" || !slices.Equal(f.calls, want) {
+		t.Fatalf("named %q, %v, calls %q", named, err, f.calls)
+	}
+	f = autoscaled(3)
+	unkept := errors.New("the store is unavailable")
+	if _, err := testProvider(f).ReplaceNamedWithIntent(t.Context(), testInstance(1), func(string, string, string) error { return unkept }); !errors.Is(err, unkept) || len(f.calls) != 0 {
+		t.Fatalf("%v, calls %q", err, f.calls)
+	}
+}
+
+// Where Replace changes nothing, nothing is recorded: an instance already
+// gone, Autopilot, a fixed-size pool, a GKE operation running on the pool,
+// or an instance its group already deletes, as the cluster autoscaler does,
+// or recreates.
+func TestReplaceRecordsNothingWithoutADelete(t *testing.T) {
+	for name, setup := range map[string]func(*fakeGKE){
+		"gone":            func(f *fakeGKE) { f.deleted = append(f.deleted, testName(testZone, 0)) },
+		"autopilot":       func(f *fakeGKE) { f.autopilot = true },
+		"fixed-size pool": func(f *fakeGKE) { f.autoscaling = false },
+		"pool operation":  func(f *fakeGKE) { f.addOp("UPGRADE_NODES", "RUNNING", poolLink(testPool)) },
+		"cluster autorepair": func(f *fakeGKE) {
+			f.addOp(opAutoRepair, "PENDING", strings.TrimSuffix(poolLink(testPool), "/nodePools/gpu"))
+		},
+		"deleted by its group":   func(f *fakeGKE) { f.groups[0].members[0].Action = "DELETING" },
+		"recreated by its group": func(f *fakeGKE) { f.groups[0].members[0].Action = "RECREATING" },
+	} {
+		f := autoscaled(2, testZone, "us-central1-b")
+		setup(f)
+		recorded := 0
+		_, err := testProvider(f).ReplaceNamedWithIntent(t.Context(), testInstance(0), func(string, string, string) error { recorded++; return nil })
+		if (err == nil) != (name == "gone") || recorded != 0 || len(f.calls) != 0 {
+			t.Fatalf("%s: %v, recorded %d, calls %q", name, err, recorded, f.calls)
+		}
+	}
+}
+
+// A delete Compute Engine refused comes back after the record as a refusal,
+// and the instance reads as still in its pool: the record can end with the
+// delete not started. A delete whose answer was lost is no refusal, and the
+// read of an instance being deleted says nothing.
+func TestReplaceAfterTheRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		setup   func(*fakeGKE)
+		refused bool
+		read    removefirst.Observation
+	}{
+		{"refused", func(f *fakeGKE) {
+			f.deleteErr = refused(&googleapi.Error{Code: http.StatusForbidden, Message: "Required 'compute.instanceGroupManagers.update' permission"})
+		}, true, removefirst.Listed},
+		{"refused under a rate limit", func(f *fakeGKE) {
+			f.deleteErr = refused(&googleapi.Error{Code: http.StatusTooManyRequests, Message: "Rate Limit Exceeded"})
+		}, true, removefirst.Listed},
+		{"answer lost", func(f *fakeGKE) { f.slowDelete = true }, false, removefirst.Unknown},
+		{"connection reset", func(f *fakeGKE) { f.deleteErr = errors.New("connection reset by peer") }, false, removefirst.Listed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := autoscaled(3)
+			tc.setup(f)
+			p := testProvider(f)
+			recorded := 0
+			_, err := p.ReplaceNamedWithIntent(t.Context(), testInstance(1), func(string, string, string) error { recorded++; return nil })
+			if recorded != 1 || err == nil || errors.Is(err, removefirst.ErrRefused) != tc.refused {
+				t.Fatalf("recorded %d, %v; want refused %t", recorded, err, tc.refused)
+			}
+			if got, err := p.ObserveRemoveFirstDelete(t.Context(), testInstance(1), testPool, testName(testZone, 1)); err != nil || got != tc.read {
+				t.Fatalf("read %q, %v; want %q", got, err, tc.read)
+			}
+		})
 	}
 }
