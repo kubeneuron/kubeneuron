@@ -230,6 +230,48 @@ func TestIncidentHoldsWhenNoIncidentRemovedItsMachine(t *testing.T) {
 	}
 }
 
+// When no incident recorded removing the machine, of two incidents pinned to
+// it that started a live replacement step, the newer is the one that may have
+// removed it, though the older was created first and has the smaller ID.
+func TestMachineReplacerIsTheNewerIncidentThatStartedAReplacement(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	pin := &cloud.NodeIdentity{Node: "n1", NodeUID: "uid-n1", ProviderID: "aws:///zone/i-n1", InstanceID: "i-n1"}
+	opened := time.Now().UTC().Add(-time.Hour)
+	for i, id := range []string{"inc-a", "inc-b", "inc-c"} {
+		at := opened.Add(time.Duration(i) * time.Minute)
+		inc := &types.Incident{ID: id, Target: types.Target{Node: "n1"}, Class: types.ClassFellOffBus, State: types.StateResolved,
+			CloudIdentity: pin, RepairNodeUID: pin.NodeUID, OpenedAt: at, UpdatedAt: at, StateChangedAt: at}
+		if id == "inc-c" {
+			inc.State = types.StateEvaluating
+		}
+		if err := st.CreateIncident(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+		if id == "inc-c" {
+			continue
+		}
+		start := &types.AuditEntry{IncidentID: id, Time: at, FromState: types.StateEvaluating, ToState: types.StateExecuting,
+			Actor: "system", Action: "replace", Result: auditStepStartResult("platform.replace_node")}
+		if err := st.AppendAudit(ctx, start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := Controller{store: st}
+	follower := mustIncident(t, st, "inc-c")
+	owner, entries, err := c.machineReplacer(ctx, follower)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner == nil || owner.ID != "inc-b" || len(entries) != 1 || entries[0].IncidentID != "inc-b" {
+		t.Fatalf("machine replacer = %+v with %d entries, want inc-b with its own", owner, len(entries))
+	}
+}
+
 // Only the machine an incident opened on is the one another incident's
 // replacement removed: the same Node object, and the same instance when the
 // incident pinned one. A Node created later under the name never is.
