@@ -130,4 +130,5 @@ the updates work again and no other replacement runs: at the pools table's next
 read the controller removes the tag itself, as the record of the delete and the
 pool show the operation finished. The audit trail of the handed-over incident
 records `successor-tag-removed`, the incident stays with the operator, and the
-pools table shows the pool available again.
+pools table shows the pool available again. CI runs both cases on every pull
+request, next to the three providers' main rehearsal.
