@@ -69,17 +69,24 @@ func (c *Controller) noAccelerator(node string) bool {
 
 // reconcileJournalLabels sets kubeneuron.io/journal-dir on accelerator nodes
 // the agent runs on, from the OS image table or an override, and removes it
-// from the other nodes the agent's node selector matches. A configuration without the agent_journal block leaves
-// the label alone. A failed read changes nothing. It also records, for the
-// health view, the nodes whose agent found no accelerator.
+// from the other nodes the agent's node selector matches. A configuration
+// without the agent_journal block leaves the label alone. A failed read
+// changes nothing. It also records, for the health view, the nodes whose
+// agent found no accelerator, with or without the journal.
 func (c *Controller) reconcileJournalLabels(ctx context.Context) {
-	rc := c.runtimeConfig(ctx)
 	labeler, ok := c.platform.(platform.JournalLabeler)
-	if rc == nil || rc.AgentJournal == nil || !ok {
+	if !ok {
 		return
 	}
-	cfg := rc.AgentJournal
-	nodes, err := labeler.JournalNodes(ctx, cfg.Namespace, cfg.Installation)
+	var cfg *config.AgentJournal
+	if rc := c.runtimeConfig(ctx); rc != nil {
+		cfg = rc.AgentJournal
+	}
+	var namespace, installation string
+	if cfg != nil {
+		namespace, installation = cfg.Namespace, cfg.Installation
+	}
+	nodes, err := labeler.JournalNodes(ctx, namespace, installation)
 	if err != nil {
 		if c.logOnce.first("journal-nodes/" + err.Error()) {
 			c.log.Warn("could not read nodes for the journal label", "err", err)
@@ -113,13 +120,16 @@ func (c *Controller) reconcileJournalLabels(ctx context.Context) {
 		n := &nodes[i]
 		uid, reported := accelerators[n.Name]
 		accelerator := n.Accelerator || reported && (n.UID == "" || uid == n.UID)
+		if uid, ok := registered[n.Name]; ok && (n.UID == "" || uid == "" || uid == n.UID) && !accelerator &&
+			reportsRead && !reports[n.Name] && (cfg == nil || labelsMatchSelector(cfg.AgentNodeSelector, n.Labels)) {
+			bare[n.Name] = true
+		}
+		if cfg == nil {
+			continue
+		}
 		dir, reason := c.journal.want(cfg, n, accelerator, now)
 		if accelerator && reason != "" && !cfg.KernelMessages {
 			reasons[n.Name] = reason
-		}
-		if uid, ok := registered[n.Name]; ok && (n.UID == "" || uid == "" || uid == n.UID) && !accelerator &&
-			reportsRead && !reports[n.Name] && labelsMatchSelector(cfg.AgentNodeSelector, n.Labels) {
-			bare[n.Name] = true
 		}
 		if dir == n.Dir {
 			continue
@@ -133,12 +143,14 @@ func (c *Controller) reconcileJournalLabels(ctx context.Context) {
 		c.log.Info("journal label changed", "node", n.Name, "from", n.Dir, "to", dir, "reason", reason)
 	}
 	c.journal.mu.Lock()
-	c.journal.reasons = reasons
 	c.journal.bare = bare
-	for name := range c.journal.failed {
-		if _, ok := reasons[name]; !ok {
-			// Gone, or labelled again: the node names are not a bounded set.
-			delete(c.journal.failed, name)
+	if cfg != nil {
+		c.journal.reasons = reasons
+		for name := range c.journal.failed {
+			if _, ok := reasons[name]; !ok {
+				// Gone, or labelled again: the node names are not a bounded set.
+				delete(c.journal.failed, name)
+			}
 		}
 	}
 	c.journal.mu.Unlock()

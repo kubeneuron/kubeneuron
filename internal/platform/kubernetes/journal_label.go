@@ -23,25 +23,28 @@ var _ platform.JournalLabeler = (*Platform)(nil)
 var journalVariantComponents = []string{"agent-detect-journal-var", "agent-detect-journal-run"}
 
 // JournalNodes implements platform.JournalLabeler. The Pods are read with
-// one label-selected list in the installation's namespace.
+// one label-selected list in the installation's namespace, and not at all
+// without an installation.
 func (p *Platform) JournalNodes(ctx context.Context, namespace, installation string) ([]platform.JournalNode, error) {
 	nodes, err := p.allNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
-	selector := labels.SelectorFromSet(labels.Set{
-		"app.kubernetes.io/name":     "kube-neuron",
-		"app.kubernetes.io/instance": installation,
-	}).String() + ",app.kubernetes.io/component in (" + journalVariantComponents[0] + "," + journalVariantComponents[1] + ")"
-	pods, err := p.client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
-	if err != nil {
-		return nil, err
-	}
 	waiting := map[string]time.Time{}
-	for i := range pods.Items {
-		pod := &pods.Items[i]
-		if since, ok := podWaitingToStart(pod); ok && pod.Spec.NodeName != "" {
-			waiting[pod.Spec.NodeName] = since
+	if installation != "" {
+		selector := labels.SelectorFromSet(labels.Set{
+			"app.kubernetes.io/name":     "kube-neuron",
+			"app.kubernetes.io/instance": installation,
+		}).String() + ",app.kubernetes.io/component in (" + journalVariantComponents[0] + "," + journalVariantComponents[1] + ")"
+		pods, err := p.client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+		if err != nil {
+			return nil, err
+		}
+		for i := range pods.Items {
+			pod := &pods.Items[i]
+			if since, ok := podWaitingToStart(pod); ok && pod.Spec.NodeName != "" {
+				waiting[pod.Spec.NodeName] = since
+			}
 		}
 	}
 	out := make([]platform.JournalNode, 0, len(nodes))

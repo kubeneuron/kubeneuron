@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/nodehealth"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
@@ -341,5 +342,56 @@ func TestAcceleratorHealthNodeWithoutAnAccelerator(t *testing.T) {
 		if r.Rule == "nvidia-dcgm" && r.Why != "the agent cannot read this source" {
 			t.Errorf("dcgm row %+v", r)
 		}
+	}
+}
+
+// The journal turned off, or a configuration from before agent_journal, does
+// not bring back a row for each source on a node without an accelerator. The
+// Node's resources are read on Kubernetes only: on bare metal KubeNeuron cannot
+// tell that a node has no accelerator.
+func TestAcceleratorHealthNodeWithoutAnAcceleratorWithoutTheJournal(t *testing.T) {
+	disabled := journalConfig()
+	disabled.Enabled = false
+	for _, tc := range []struct {
+		name   string
+		cfg    *config.AgentJournal
+		reason string
+	}{
+		{"journal disabled", disabled, JournalReasonDisabled},
+		{"no agent_journal", nil, kernelLogUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			c, st, p := journalFixture(t, tc.cfg,
+				platform.JournalNode{Name: "cpu", UID: "cpu-uid", OSImage: "Ubuntu 24.04"},
+				platform.JournalNode{Name: "gpu", UID: "gpu-uid", OSImage: "Ubuntu 24.04", Accelerator: true, Dir: "var"},
+			)
+			now := time.Now().UTC().Truncate(time.Second)
+			for _, node := range []string{"cpu", "gpu"} {
+				if err := st.UpsertNode(ctx, &types.Node{Name: node, UID: node + "-uid", Platform: "kubernetes", AgentLastSeen: now}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.reconcileJournalLabels(ctx)
+			for _, node := range []string{"cpu", "gpu"} {
+				c.RecordAgentSignalSources(node, []types.AgentSignalSource{
+					{Node: node, Source: "nvidia-kmsg", Class: types.ClassXIDApp, Reason: kernelLogUnavailable, ReadAt: now},
+					{Node: node, Source: "amd-kmsg", Class: types.ClassPCIe, Reason: kernelLogUnavailable, ReadAt: now},
+				})
+			}
+			byNode := map[string][]types.AcceleratorHealthRow{}
+			for _, r := range healthRowsOf(c.AcceleratorHealth(ctx, ""), agentHealthSource) {
+				byNode[r.Node] = append(byNode[r.Node], r)
+			}
+			if rows := byNode["cpu"]; len(rows) != 1 || rows[0].State != types.HealthRowNoAccelerator {
+				t.Fatalf("cpu rows %+v", rows)
+			}
+			if rows := byNode["gpu"]; len(rows) != 2 || rows[0].Reason != tc.reason || rows[1].Reason != tc.reason {
+				t.Fatalf("gpu rows %+v, want reason %q", rows, tc.reason)
+			}
+			if tc.cfg == nil && (p.writes != 0 || p.dir("gpu") != "var") {
+				t.Fatalf("a configuration without agent_journal changed the label: %q, %d writes", p.dir("gpu"), p.writes)
+			}
+		})
 	}
 }

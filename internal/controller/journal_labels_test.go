@@ -35,7 +35,8 @@ func (p *journalPlatform) JournalNodes(_ context.Context, namespace, installatio
 	if p.readErr != nil {
 		return nil, p.readErr
 	}
-	if namespace != "kube-neuron-system" || installation != "fleet" {
+	// Without agent_journal the controller names no installation.
+	if (namespace != "kube-neuron-system" || installation != "fleet") && (namespace != "" || installation != "") {
 		return nil, errors.New("unexpected installation")
 	}
 	var out []platform.JournalNode

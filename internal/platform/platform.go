@@ -518,7 +518,7 @@ type JournalLabeler interface {
 	// JournalNodes reads every node with what the journal label needs: its
 	// OS image, labels, current label value, and whether a journal-variant
 	// agent Pod of the installation in namespace has waited on it without
-	// starting its container.
+	// starting its container. Without an installation it reads no Pod.
 	JournalNodes(ctx context.Context, namespace, installation string) ([]JournalNode, error)
 	// SetJournalDir sets the label to dir, or removes it when dir is empty.
 	SetJournalDir(ctx context.Context, node, dir string) error

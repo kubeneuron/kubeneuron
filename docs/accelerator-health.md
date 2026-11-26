@@ -397,7 +397,10 @@ nothing new and changes nothing.
   after the table as one line: `<node>: the agent found no accelerator on
   this node, so it reads no accelerator sources here`. The agent found no
   accelerator when the Node advertises no accelerator resource, the agent
-  registered no GPU and it sent no accelerator report.
+  registered no GPU and it sent no accelerator report, whether the journal is
+  on or off. On bare metal, where there are no Node objects, KubeNeuron
+  cannot tell that a node has no accelerator, so each of its sources keeps
+  its row.
 - **Held steps.** A source not yet read in this term has one row with the
   state `not-read-this-term`: it is the reason every step that takes a node
   out of service is held on every node (see [Before the first read](#when-kubeneuron-only-observes)).

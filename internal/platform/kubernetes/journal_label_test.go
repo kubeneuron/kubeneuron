@@ -67,6 +67,27 @@ func TestJournalNodesReadsWaitingVariantPods(t *testing.T) {
 	if nodes[byName["cpu"]].Accelerator {
 		t.Error("cpu node is an accelerator node")
 	}
+
+	// Without an installation the nodes are read and no Pod is.
+	client := p.client.(*fake.Clientset)
+	client.ClearActions()
+	nodes, err = p.JournalNodes(context.Background(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 4 {
+		t.Fatalf("read %d nodes without an installation", len(nodes))
+	}
+	for _, n := range nodes {
+		if !n.WaitingSince.IsZero() {
+			t.Errorf("%s waits since %v without an installation", n.Name, n.WaitingSince)
+		}
+	}
+	for _, a := range client.Actions() {
+		if a.GetResource().Resource == "pods" {
+			t.Fatalf("read Pods without an installation: %v", a)
+		}
+	}
 }
 
 func TestPodWaitingToStartIgnoresAnImagePull(t *testing.T) {
