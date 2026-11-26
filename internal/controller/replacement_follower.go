@@ -100,15 +100,15 @@ func (c *Controller) machineReplacer(ctx context.Context, inc *types.Incident) (
 	return started, startedTrail, nil
 }
 
-// verifiedResolution is the entry of an incident's trail that resolved it
-// after the verification of its live replacement, or nil.
-func verifiedResolution(trail []*types.AuditEntry) *types.AuditEntry {
+// verifiedResolution is the entry of owner's trail that resolved it after the
+// verification of its live replacement, or nil.
+func verifiedResolution(owner *types.Incident, trail []*types.AuditEntry) *types.AuditEntry {
 	replaced := false
 	for _, entry := range trail {
 		if entry.DryRun {
 			continue
 		}
-		if entry.Result == auditStepOutcomeResult("platform.replace_node", false, true) {
+		if replacedByStep(owner, entry) {
 			replaced = true
 		}
 		if replaced && entry.FromState == types.StateVerifying && entry.ToState == types.StateResolved && entry.Action == "resolve" {
@@ -147,7 +147,7 @@ func (c *Controller) endWithRemovedMachine(ctx context.Context, inc *types.Incid
 	if !owner.State.Terminal() || cloudOperationUnsettled(owner) {
 		return false, nil
 	}
-	if resolution := verifiedResolution(trail); owner.State == types.StateResolved && resolution != nil &&
+	if resolution := verifiedResolution(owner, trail); owner.State == types.StateResolved && resolution != nil &&
 		removedThisMachine(inc, replacedMachine(owner, trail)) {
 		return true, c.supersedeByOwner(ctx, inc, owner.ID, resolution.Params["replacement_node"])
 	}

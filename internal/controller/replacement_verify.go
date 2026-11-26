@@ -257,6 +257,29 @@ func (c *Controller) recordReplacementInstance(ctx context.Context, inc *types.I
 	})
 }
 
+// replacedByStep reports whether e records that inc's replacement step of this
+// attempt removed the machine: the step's own outcome or, when a restart lost
+// that outcome, the end of the cloud operation the step recorded.
+func replacedByStep(inc *types.Incident, e *types.AuditEntry) bool {
+	if e.DryRun {
+		return false
+	}
+	switch e.Action {
+	case "remove-first-" + types.RemoveFirstDeleteConfirmed:
+		rec := inc.RemoveFirst
+		return rec != nil && rec.Version == 1 && rec.Outcome == types.RemoveFirstDeleteConfirmed &&
+			rec.Operation == successorOperation(inc) && e.Params["operation"] == rec.Operation &&
+			rec.DeleteTarget != nil && inc.CloudIdentity != nil && *rec.DeleteTarget == *inc.CloudIdentity
+	case "remove-first-" + types.RemoveFirstRestored:
+		// A GKE plan of this attempt that ended restored replaced the node.
+		rec := inc.RemoveFirst
+		return rec != nil && rec.Version == 0 && rec.Outcome == types.RemoveFirstRestored &&
+			rec.Operation == successorOperation(inc) && e.Params["operation"] == rec.Operation &&
+			inc.CloudIdentity != nil && rec.Instance == inc.CloudIdentity.InstanceID
+	}
+	return e.Result == auditStepOutcomeResult("platform.replace_node", false, true)
+}
+
 // findCloudReplacement reads whether the incident's last cloud step replaced
 // the target and succeeded. A replacement whose result is not known yet is
 // not one: it is left to the recycle check, which holds it.
@@ -279,24 +302,8 @@ func (c *Controller) findCloudReplacement(ctx context.Context, inc *types.Incide
 			if e.Result == auditStepStartResult("platform.recycle_node") {
 				pool = nil
 			}
-		case e.Result == auditStepOutcomeResult(replace, false, true):
+		case replacedByStep(inc, e):
 			found = &cloudReplacement{since: e.Time}
-		case e.Action == "remove-first-"+types.RemoveFirstDeleteConfirmed:
-			rec := inc.RemoveFirst
-			if rec != nil && rec.Version == 1 && rec.Outcome == types.RemoveFirstDeleteConfirmed &&
-				rec.Operation == successorOperation(inc) && e.Params["operation"] == rec.Operation &&
-				rec.DeleteTarget != nil && inc.CloudIdentity != nil && *rec.DeleteTarget == *inc.CloudIdentity {
-				found = &cloudReplacement{since: e.Time}
-			}
-		case e.Action == "remove-first-"+types.RemoveFirstRestored:
-			// A GKE plan of this attempt that ended restored replaced the
-			// node even when the step's own outcome was lost in a restart.
-			rec := inc.RemoveFirst
-			if rec != nil && rec.Version == 0 && rec.Outcome == types.RemoveFirstRestored &&
-				rec.Operation == successorOperation(inc) && e.Params["operation"] == rec.Operation &&
-				inc.CloudIdentity != nil && rec.Instance == inc.CloudIdentity.InstanceID {
-				found = &cloudReplacement{since: e.Time}
-			}
 		case e.Action == replacementPoolAction:
 			pool = e
 		case e.Action == replacementInstanceAction:

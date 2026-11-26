@@ -498,7 +498,7 @@ func (c *Controller) verifyAfterOwnersReplacement(ctx context.Context, inc *type
 	if err != nil {
 		return err
 	}
-	entry := verifiedResolution(entries)
+	entry := verifiedResolution(owner, entries)
 	if entry != nil && removedThisMachine(inc, replacedMachine(owner, entries)) {
 		return c.supersedeByOwner(ctx, inc, ownerID, entry.Params["replacement_node"])
 	}
@@ -1390,7 +1390,7 @@ func (c *Controller) transitionWithRepairStep(ctx context.Context, inc *types.In
 					return err
 				}
 				for _, entry := range entries {
-					if !entry.DryRun && entry.Result == auditStepOutcomeResult("platform.replace_node", false, true) {
+					if replacedByStep(inc, entry) {
 						releaseFollowers = false
 						break
 					}

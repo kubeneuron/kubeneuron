@@ -13,6 +13,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -207,6 +208,101 @@ func TestFollowerOfAFailedReplacementGoesToAPerson(t *testing.T) {
 			}
 			if n := replacements(p); n != 1 {
 				t.Fatalf("%d replacements for two incidents on one node, want 1", n)
+			}
+		})
+	}
+}
+
+// An owner whose step outcome a restart lost, the end of its cloud operation
+// recording that it removed the machine, replaced it as one whose step
+// returned: the incidents that waited for its repair are not released to a
+// repair of their own, and end superseded by it, with their Node read or
+// gone.
+func TestFollowerOfAReplacementWhoseOutcomeARestartLostIsSuperseded(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		end      func(t *testing.T, c *Controller, p *plannedPlatform, inc *types.Incident)
+		recovery string
+	}{
+		{"pinned delete", func(t *testing.T, c *Controller, _ *plannedPlatform, inc *types.Incident) {
+			if err := c.claimDeleteIntent(t.Context(), inc, *inc.CloudIdentity, "train", "machine", ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.endRemoveFirst(t.Context(), inc, types.RemoveFirstDeleteConfirmed, ""); err != nil {
+				t.Fatal(err)
+			}
+		}, "recover-confirmed-delete"},
+		{"GKE plan", func(t *testing.T, c *Controller, p *plannedPlatform, inc *types.Incident) {
+			plan, err := p.PlanRemoveFirst(t.Context(), *inc.CloudIdentity, successorOperation(inc))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.claimRemoveFirst(t.Context(), inc, plan); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.endRemoveFirst(t.Context(), inc, types.RemoveFirstRestored, finalStateEvidence); err != nil {
+				t.Fatal(err)
+			}
+		}, "recover-restored-plan"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			p := newPlannedPlatform()
+			c, st := plannedFixture(t, p)
+			id := openOn(t, c, "n1")
+			inc := mustIncident(t, st, id)
+			inc.Playbook, inc.StepIndex, inc.State = "cloud-replace", 2, types.StateEvaluating
+			if err := st.UpdateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			followers := map[string]types.ProblemClass{"node-read": types.ClassAcceleratorFault, "node-gone": types.ClassGPULost}
+			if err := st.WithTx(ctx, func(tx store.Tx) error {
+				if _, err := tx.ClaimNodeRemediation(ctx, "n1", inc.RepairNodeUID, id, time.Now()); err != nil {
+					return err
+				}
+				for f, class := range followers {
+					now := time.Now()
+					follower := &types.Incident{ID: f, Target: types.Target{Node: "n1"}, Class: class, State: types.StateEvaluating,
+						CloudIdentity: inc.CloudIdentity, RepairNodeUID: inc.RepairNodeUID, OpenedAt: now, UpdatedAt: now, StateChangedAt: now}
+					if err := tx.CreateIncident(ctx, follower); err != nil {
+						return err
+					}
+					if owner, err := tx.ClaimNodeRemediation(ctx, "n1", inc.RepairNodeUID, f, now); err != nil || owner != id {
+						return fmt.Errorf("repair owner of %s = %q: %v", f, owner, err)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			tc.end(t, c, p, mustIncident(t, st, id))
+			r := restartWith(t, c, st, p)
+			if err := r.advanceEvaluating(ctx, mustIncident(t, st, id)); err != nil {
+				t.Fatal(err)
+			}
+			if got := mustIncident(t, st, id); got.State != types.StateVerifying || !auditHas(trail(t, st, id), tc.recovery, "") {
+				t.Fatalf("owner state = %s, want VERIFYING after %s%s", got.State, tc.recovery, dump(trail(t, st, id)))
+			}
+			if err := r.transition(ctx, mustIncident(t, st, id), types.StateResolved, "system", "resolve", "verified the replacement",
+				map[string]string{"infrastructure_evidence": "verified_replacement_node", "replacement_node": "n2"}); err != nil {
+				t.Fatal(err)
+			}
+			for f := range followers {
+				if entries := trail(t, st, f); auditHas(entries, "node-repair-released", "") {
+					t.Fatalf("%s was released to a repair of its own%s", f, dump(entries))
+				}
+			}
+			if err := r.verifyAfterOwnersReplacement(ctx, mustIncident(t, st, "node-read"), id); err != nil {
+				t.Fatal(err)
+			}
+			if ended, err := r.endWithRemovedMachine(ctx, mustIncident(t, st, "node-gone")); err != nil || !ended {
+				t.Fatalf("node-gone ended %t: %v", ended, err)
+			}
+			for f := range followers {
+				got, entries := mustIncident(t, st, f), trail(t, st, f)
+				if got.State != types.StateSuperseded || !auditHasParam(entries, machineReplacedAction, "replacement_node", "n2") {
+					t.Fatalf("%s state = %s, want SUPERSEDED by %s on n2%s", f, got.State, id, dump(entries))
+				}
 			}
 		})
 	}
