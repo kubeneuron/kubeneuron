@@ -104,3 +104,33 @@ func TestStoreOlderNoticeIsTheMessage(t *testing.T) {
 		t.Fatalf("text = %q, want %q", got, want)
 	}
 }
+
+// WebhookURLSource is read for each delivery, and the URL it gives is the one
+// kept out of a delivery error.
+func TestWebhookURLSourceIsReadForEachDelivery(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+	}))
+	defer server.Close()
+	url := server.URL + "/services/a"
+	n := New("unused")
+	n.WebhookURLSource = func() string { return url }
+	inc := &types.Incident{ID: "inc-1"}
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventOpened, Incident: inc}); err != nil {
+		t.Fatal(err)
+	}
+	url = server.URL + "/services/b"
+	if err := n.RequestApproval(context.Background(), inc, "cordon"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(paths, " ") != "/services/a /services/b" {
+		t.Fatalf("paths = %v, want /services/a then /services/b", paths)
+	}
+
+	url = "http://127.0.0.1:1/services/rotated-secret"
+	err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventOpened, Incident: inc})
+	if err == nil || strings.Contains(err.Error(), "rotated-secret") {
+		t.Fatalf("error = %v; want a delivery error without the URL path", err)
+	}
+}

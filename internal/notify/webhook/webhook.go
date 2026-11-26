@@ -50,6 +50,10 @@ type ImpactContext struct {
 type Notifier struct {
 	URL   string
 	Token string
+	// URLSource and TokenSource, when set, are read for each delivery
+	// instead of URL and Token, so a key changed in the Secret is used
+	// without a restart.
+	URLSource, TokenSource func() string
 	// HTTPClient may be overridden in tests; nil uses a 5s-timeout client.
 	HTTPClient *http.Client
 }
@@ -106,21 +110,28 @@ func (n *Notifier) RequestApprovalWithContext(ctx context.Context, inc *types.In
 // post delivers payload. Its error never carries the endpoint URL or the
 // token: either may be the credential (notify.RedactError).
 func (n *Notifier) post(ctx context.Context, payload Payload) error {
-	return notify.RedactError(n.send(ctx, payload), n.URL, n.Token)
+	url, token := n.URL, n.Token
+	if n.URLSource != nil {
+		url = n.URLSource()
+	}
+	if n.TokenSource != nil {
+		token = n.TokenSource()
+	}
+	return notify.RedactError(n.send(ctx, url, token, payload), url, token)
 }
 
-func (n *Notifier) send(ctx context.Context, payload Payload) error {
+func (n *Notifier) send(ctx context.Context, url, token string, payload Payload) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("webhook: encode payload: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.URL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("webhook: build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if n.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+n.Token)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	client := n.HTTPClient
 	if client == nil {

@@ -37,11 +37,13 @@ kubectl get kubeneuron <name> -o jsonpath='{range .status.conditions[*]}{.type}=
   no resize in flight — check `kubectl -n <ns> describe pvc`.
 - `Ready=False/RuntimeUnavailable` and the controller Pod is in
   `CrashLoopBackOff`, with a controller log that says the notification webhook
-  token file is empty: the Secret named in `spec.notifications.webhook` has a
-  `token` key with no value. Put the token into the key, or remove the key if
-  the receiver requires no token. No restart command is needed: the controller
-  starts at its next restart, which Kubernetes delays with growing pauses of up
-  to five minutes.
+  token file is empty when the controller starts: the Secret named in
+  `spec.notifications.webhook` has a `token` key with no value. Put the token
+  into the key, or remove the key if the receiver requires no token. No restart
+  command is needed: the controller starts at its next restart, which
+  Kubernetes delays with growing pauses of up to five minutes. If the key is
+  emptied while the controller runs, it keeps sending the token it read before
+  and logs a warning.
 
 ## Agent pods are Running but not Ready
 

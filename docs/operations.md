@@ -29,14 +29,13 @@ every operator-managed installation. Without `-api-token-file` the operator
 API and panel are disabled (fail closed); the API token is mandatory for
 `Paused` mode so an authenticated operator can resume it.
 
-The controller reads the notification Secrets once, when it starts. After you
-change a key in one of them, or add the `token` key, restart the controller for
-the change to take effect. Pointing the KubeNeuron resource at a Secret with
-another name restarts the controller by itself.
-
-```sh
-kubectl -n <namespace> rollout restart deployment/<name>-controller
-```
+The controller reads the keys of the notification Secrets again every 10
+seconds, so a URL, token or routing key that you change in its Secret is used
+without a restart. The change takes effect once the kubelet has updated the
+mounted Secret, within a minute or two. Removing the `token` key stops
+sending a token. A key that is empty or cannot be read keeps the value read
+before it, and the controller logs a warning. Pointing the KubeNeuron resource at a Secret with another name
+restarts the controller by itself.
 
 **Prefer per-person credentials over the shared token.** Managed
 installations also accept any Kubernetes bearer token on the operator API

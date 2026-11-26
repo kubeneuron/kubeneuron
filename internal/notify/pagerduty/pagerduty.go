@@ -31,6 +31,9 @@ const (
 // service and is a credential: pass it via a file, never argv.
 type Notifier struct {
 	RoutingKey string
+	// RoutingKeySource, when set, is read for each delivery instead of
+	// RoutingKey, so a key changed in its Secret is used without a restart.
+	RoutingKeySource func() string
 	// Endpoint may be overridden for tests or PagerDuty EU; empty uses
 	// DefaultEndpoint.
 	Endpoint string
@@ -78,7 +81,7 @@ func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 			summary = summary[:1024]
 		}
 		return n.post(ctx, event{
-			RoutingKey: n.RoutingKey, EventAction: "trigger", DedupKey: "store-older",
+			EventAction: "trigger", DedupKey: "store-older",
 			Payload: &payload{Summary: summary, Source: "kubeneuron-controller", Severity: eventSeverity[ev.Kind]},
 		})
 	}
@@ -88,7 +91,7 @@ func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 			summary = summary[:1024]
 		}
 		return n.post(ctx, event{
-			RoutingKey: n.RoutingKey, EventAction: "trigger", DedupKey: "node-kept/" + ev.Node + "/" + ev.IncidentID,
+			EventAction: "trigger", DedupKey: "node-kept/" + ev.Node + "/" + ev.IncidentID,
 			Payload: &payload{
 				Summary: summary, Source: ev.Node, Severity: eventSeverity[ev.Kind],
 				CustomDetails: map[string]any{"incident_id": ev.IncidentID},
@@ -119,7 +122,7 @@ func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 	}
 	if ev.Kind == notify.EventResolved {
 		return n.post(ctx, event{
-			RoutingKey: n.RoutingKey, EventAction: "resolve", DedupKey: ev.Incident.ID,
+			EventAction: "resolve", DedupKey: ev.Incident.ID,
 		})
 	}
 	severity := eventSeverity[ev.Kind]
@@ -127,7 +130,7 @@ func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 		severity = "info"
 	}
 	return n.post(ctx, event{
-		RoutingKey: n.RoutingKey, EventAction: "trigger", DedupKey: ev.Incident.ID,
+		EventAction: "trigger", DedupKey: ev.Incident.ID,
 		Payload: n.eventPayload(ev.Incident, severity,
 			fmt.Sprintf("KubeNeuron %s: %s on %s (%s)", ev.Kind, ev.Incident.Class, ev.Incident.Target.Node, ev.Message)),
 	})
@@ -158,7 +161,7 @@ func (n *Notifier) RequestApprovalWithContext(ctx context.Context, inc *types.In
 		p.CustomDetails["impact"] = ac.ImpactSummary
 		p.CustomDetails["impact_digest"] = ac.ImpactDigest
 	}
-	return n.post(ctx, event{RoutingKey: n.RoutingKey, EventAction: "trigger", DedupKey: inc.ID, Payload: p})
+	return n.post(ctx, event{EventAction: "trigger", DedupKey: inc.ID, Payload: p})
 }
 
 func (n *Notifier) eventPayload(inc *types.Incident, severity, summary string) *payload {
@@ -200,7 +203,11 @@ func (n *Notifier) eventPayload(inc *types.Incident, severity, summary string) *
 // post delivers ev. Its error never carries the routing key or the path
 // and query of a custom endpoint (notify.RedactError).
 func (n *Notifier) post(ctx context.Context, ev event) error {
-	return notify.RedactError(n.send(ctx, ev), n.Endpoint, n.RoutingKey)
+	ev.RoutingKey = n.RoutingKey
+	if n.RoutingKeySource != nil {
+		ev.RoutingKey = n.RoutingKeySource()
+	}
+	return notify.RedactError(n.send(ctx, ev), n.Endpoint, ev.RoutingKey)
 }
 
 func (n *Notifier) send(ctx context.Context, ev event) error {

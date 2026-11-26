@@ -407,10 +407,12 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		if err != nil {
 			return fmt.Errorf("slack webhook: %w", err)
 		}
-		addAsync("slack", slack.New(webhookURL))
+		n := slack.New(webhookURL)
+		n.WebhookURLSource = newCachedNotifyFile(notifyCfg.slackWebhook, webhookURL, "slack", "webhook-url", false, log).get
+		addAsync("slack", n)
 	}
 	if notifyCfg.webhookURL != "" {
-		n, err := newWebhookNotifier(notifyCfg.webhookURL, notifyCfg.webhookToken)
+		n, err := newWebhookNotifier(notifyCfg.webhookURL, notifyCfg.webhookToken, log)
 		if err != nil {
 			return err
 		}
@@ -421,7 +423,9 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		if err != nil {
 			return fmt.Errorf("pagerduty routing key: %w", err)
 		}
-		addAsync("pagerduty", pagerduty.New(key))
+		n := pagerduty.New(key)
+		n.RoutingKeySource = newCachedNotifyFile(notifyCfg.pagerdutyRoutingKey, key, "pagerduty", "routing-key", false, log).get
+		addAsync("pagerduty", n)
 	}
 	ctrl := controller.New(st, st, engine, gate, flap, plat, act, notifier, log)
 	ctrl.ConfigureStoreRetention(storeRetention, auditRetention)
@@ -971,6 +975,12 @@ func configureAlertmanagerWebhook(api *httpapi.Server, tokenFile string, allowIn
 type cachedTokenFile struct {
 	path string
 	ttl  time.Duration
+	// optional makes a missing file an empty value, for a Secret key that
+	// may be removed; an empty file still keeps the previous value.
+	optional bool
+	changed  string // the log message when the value changes
+	failed   string // the log message when a read fails
+	attrs    []any  // log attributes that name the value, never the value
 
 	mu     sync.Mutex
 	value  string
@@ -978,8 +988,26 @@ type cachedTokenFile struct {
 	log    *slog.Logger
 }
 
+// tokenFileTTL is how long a value read from a token file is used before the
+// file is read again.
+var tokenFileTTL = 10 * time.Second
+
 func newCachedTokenFile(path, initial string, log *slog.Logger) *cachedTokenFile {
-	return &cachedTokenFile{path: path, ttl: 10 * time.Second, value: initial, readAt: time.Now(), log: log}
+	return &cachedTokenFile{path: path, ttl: tokenFileTTL, value: initial, readAt: time.Now(), log: log,
+		changed: "token rotated", failed: "re-reading token file failed; keeping the previous token"}
+}
+
+// newCachedNotifyFile re-reads a key of a notification Secret, so a URL,
+// token or routing key changed in place is used without a restart.
+// channel and key name the Secret, spec.notifications.<channel>, and its key
+// in the log.
+func newCachedNotifyFile(path, initial, channel, key string, optional bool, log *slog.Logger) *cachedTokenFile {
+	c := newCachedTokenFile(path, initial, log)
+	c.optional = optional
+	c.changed = "notification Secret key changed"
+	c.failed = "notification Secret key cannot be read; keeping the value read before"
+	c.attrs = []any{"secret", "spec.notifications." + channel, "key", key}
+	return c
 }
 
 func (c *cachedTokenFile) get() string {
@@ -989,13 +1017,17 @@ func (c *cachedTokenFile) get() string {
 		return c.value
 	}
 	c.readAt = time.Now()
-	token, err := readTokenFile(c.path)
+	read := readTokenFile
+	if c.optional {
+		read = readOptionalTokenFile
+	}
+	token, err := read(c.path)
 	if err != nil {
-		c.log.Warn("re-reading token file failed; keeping the previous token", "path", c.path, "err", err)
+		c.log.Warn(c.failed, append(c.attrs, "path", c.path, "err", err)...)
 		return c.value
 	}
 	if token != c.value {
-		c.log.Info("token rotated", "path", c.path)
+		c.log.Info(c.changed, append(c.attrs, "path", c.path)...)
 		c.value = token
 	}
 	return c.value
@@ -1014,8 +1046,8 @@ func readTokenFile(path string) (string, error) {
 }
 
 // newWebhookNotifier builds the generic webhook notifier from its URL file
-// and its optional token file.
-func newWebhookNotifier(urlFile, tokenFile string) (*webhook.Notifier, error) {
+// and its optional token file, and re-reads both for later deliveries.
+func newWebhookNotifier(urlFile, tokenFile string, log *slog.Logger) (*webhook.Notifier, error) {
 	url, err := readTokenFile(urlFile)
 	if err != nil {
 		return nil, fmt.Errorf("notification webhook URL: %w", err)
@@ -1026,7 +1058,12 @@ func newWebhookNotifier(urlFile, tokenFile string) (*webhook.Notifier, error) {
 			return nil, fmt.Errorf("notification webhook token: %w", err)
 		}
 	}
-	return webhook.New(url, token), nil
+	n := webhook.New(url, token)
+	n.URLSource = newCachedNotifyFile(urlFile, url, "webhook", "url", false, log).get
+	if tokenFile != "" {
+		n.TokenSource = newCachedNotifyFile(tokenFile, token, "webhook", "token", true, log).get
+	}
+	return n, nil
 }
 
 // readOptionalTokenFile is readTokenFile for a Secret key that may be absent:

@@ -231,3 +231,42 @@ func TestWithdrawalNoticeJoinsTheRequestAlert(t *testing.T) {
 		t.Fatalf("events = %+v", got)
 	}
 }
+
+// RoutingKeySource is read for each event of every kind, and the key it gives
+// is the one kept out of a delivery error.
+func TestRoutingKeySourceIsReadForEachEvent(t *testing.T) {
+	n, got, done := capture(t)
+	defer done()
+	key := "rk-first"
+	n.RoutingKeySource = func() string { return key }
+	inc := &types.Incident{ID: "inc-1", State: types.StateOpen}
+	ctx := context.Background()
+	for i, ev := range []notify.NotifyEvent{
+		{Kind: notify.EventOpened, Incident: inc},
+		{Kind: notify.EventResolved, Incident: inc},
+		{Kind: notify.EventStoreOlder, Message: "older"},
+		{Kind: notify.EventNodeKept, Node: "n1"},
+		{}, // the approval request
+	} {
+		key = fmt.Sprintf("rk-%d", i)
+		var err error
+		if ev.Kind == "" {
+			err = n.RequestApproval(ctx, inc, "cordon")
+		} else {
+			err = n.Notify(ctx, ev)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.RoutingKey != key {
+			t.Fatalf("%q: routing key = %q, want the source's %q", ev.Kind, got.RoutingKey, key)
+		}
+	}
+
+	n.Endpoint = "http://127.0.0.1:1/unreachable"
+	key = "rk-rotated-secret"
+	err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventOpened, Incident: inc})
+	if err == nil || strings.Contains(err.Error(), key) {
+		t.Fatalf("error = %v; want a delivery error without the routing key", err)
+	}
+}

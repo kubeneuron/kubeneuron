@@ -26,6 +26,9 @@ const postTimeout = 5 * time.Second
 // destination channel and is a credential: pass it via a file, never argv.
 type Notifier struct {
 	WebhookURL string
+	// WebhookURLSource, when set, is read for each delivery instead of
+	// WebhookURL, so a URL changed in its Secret is used without a restart.
+	WebhookURLSource func() string
 	// HTTPClient may be overridden in tests; nil uses a 5s-timeout client.
 	HTTPClient *http.Client
 }
@@ -94,17 +97,21 @@ func (n *Notifier) RequestApprovalWithContext(ctx context.Context, inc *types.In
 // post delivers text. Its error never carries the webhook URL: the URL is
 // the credential (notify.RedactError).
 func (n *Notifier) post(ctx context.Context, text string) error {
-	return notify.RedactError(n.send(ctx, text), n.WebhookURL)
+	url := n.WebhookURL
+	if n.WebhookURLSource != nil {
+		url = n.WebhookURLSource()
+	}
+	return notify.RedactError(n.send(ctx, url, text), url)
 }
 
-func (n *Notifier) send(ctx context.Context, text string) error {
+func (n *Notifier) send(ctx context.Context, url, text string) error {
 	payload, err := json.Marshal(map[string]string{"text": text})
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, postTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.WebhookURL, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
