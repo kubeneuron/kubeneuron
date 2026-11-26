@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -529,14 +530,12 @@ func TestStubFidelityAddFirstNewMachineUnderTheOldName(t *testing.T) {
 // remove-first. The new node joins the pool some reads after the removal,
 // NotReady at first. The old Node goes at once, as on GKE, or stays NotReady
 // with its machine's identity until the test deletes it, as on EKS, where
-// the new node joins while it is still there. With intent the provider
-// records the machine before it deletes it, as the AWS and Azure providers
-// do; without, it only deletes the instance, as the GCP provider does in a
-// node pool under the cluster autoscaler.
+// the new node joins while it is still there. The provider records the
+// machine it deletes as recording says.
 type honestPool struct {
 	*poolPlatform
-	lingers bool
-	intent  bool
+	lingers   bool
+	recording poolRecording
 	// joinAfter is how many reads of the pool after the removal do not find
 	// the new node yet, and notReady how many more find it NotReady.
 	joinAfter, notReady int
@@ -546,9 +545,27 @@ type honestPool struct {
 	deleted bool // the old Node is deleted
 }
 
-func newHonestPool(lingers, intent bool) *honestPool {
+// poolRecording is how a provider records the machine it removes
+// remove-first.
+type poolRecording int
+
+const (
+	// recordsNothing: it only deletes the instance, as a provider without
+	// ReplaceNamedWithIntent does.
+	recordsNothing poolRecording = iota
+	// recordsFirst: it records the instance before anything else and leaves
+	// the pool to the controller, as the AWS provider does.
+	recordsFirst
+	// recordsBeforeDelete: it records the pool and the instance after its
+	// checks, immediately before the delete, as the GCP provider does in a
+	// node pool under the cluster autoscaler. A machine already gone is a
+	// finished replacement, with nothing recorded.
+	recordsBeforeDelete
+)
+
+func newHonestPool(lingers bool, recording poolRecording) *honestPool {
 	return &honestPool{poolPlatform: &poolPlatform{successorPlatform: newSuccessorPlatform()},
-		lingers: lingers, intent: intent, joinAfter: 3, notReady: 2}
+		lingers: lingers, recording: recording, joinAfter: 3, notReady: 2}
 }
 
 func (h *honestPool) machineGone() bool {
@@ -618,12 +635,18 @@ func (h *honestPool) NodeReady(ctx context.Context, node string) (bool, error) {
 	return h.poolPlatform.NodeReady(ctx, node)
 }
 
-func (h *honestPool) SupportsDeleteIntent() bool { return h.intent }
+func (h *honestPool) SupportsDeleteIntent() bool { return h.recording != recordsNothing }
 
-// ReplacePinnedNodeWithIntent records the machine, then deletes it, as the
-// AWS provider does: the pool is the one the controller recorded.
+// ReplacePinnedNodeWithIntent records the machine, then deletes it.
 func (h *honestPool) ReplacePinnedNodeWithIntent(ctx context.Context, pin cloud.NodeIdentity, record func(pool, machine, successor string) error) (string, error) {
-	if err := record("", pin.InstanceID, ""); err != nil {
+	pool := "" // the one the controller recorded
+	if h.recording == recordsBeforeDelete {
+		if h.machineGone() {
+			return "", nil
+		}
+		pool = "train"
+	}
+	if err := record(pool, pin.InstanceID, ""); err != nil {
 		return "", err
 	}
 	return h.ReplacePinnedNodeNamed(ctx, pin)
@@ -698,14 +721,15 @@ func resolvedOnTheNewNode(t *testing.T, h *honestPool, inc *types.Incident, entr
 // resolves on it.
 func TestStubFidelityRemoveFirstNewNodeJoinsLater(t *testing.T) {
 	for _, tc := range []struct {
-		name            string
-		lingers, intent bool
+		name      string
+		lingers   bool
+		recording poolRecording
 	}{
-		{name: "GKE order, the old Node gone first"},
-		{name: "EKS order, the old Node still there", lingers: true, intent: true},
+		{name: "GKE order, the old Node gone first", recording: recordsBeforeDelete},
+		{name: "EKS order, the old Node still there", lingers: true, recording: recordsFirst},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHonestPool(tc.lingers, tc.intent)
+			h := newHonestPool(tc.lingers, tc.recording)
 			c, st := honestPoolFixture(t, h)
 			id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
 			inc, entries := reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool {
@@ -733,9 +757,9 @@ func TestStubFidelityRemoveFirstNewNodeJoinsLater(t *testing.T) {
 // deleted the agent-down alert fires for its name. What it reports is
 // recorded on the incident that removed the machine, and fails no
 // verification.
-func oldNodeReportsWhileVerifying(t *testing.T, intent bool) {
+func oldNodeReportsWhileVerifying(t *testing.T, recording poolRecording) {
 	t.Helper()
-	h := newHonestPool(true, intent)
+	h := newHonestPool(true, recording)
 	c, st := honestPoolFixture(t, h)
 	id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
 	inc, entries := reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool {
@@ -784,5 +808,106 @@ func oldNodeReportsWhileVerifying(t *testing.T, intent bool) {
 
 // EKS: the provider records the machine before it deletes it.
 func TestStubFidelityRemoveFirstOldNodeReportsWhileVerifying(t *testing.T) {
-	oldNodeReportsWhileVerifying(t, true)
+	oldNodeReportsWhileVerifying(t, recordsFirst)
+}
+
+// GKE, a node pool under the cluster autoscaler: the provider records the
+// machine after its checks, immediately before the delete. The old Node
+// stays a while after the removal, NotReady, and its machine goes on
+// reporting while the replacement is verified. What it reports is recorded
+// on the incident, as on EKS.
+func TestStubFidelityRemoveFirstAutoscaledPoolOldNodeReportsWhileVerifying(t *testing.T) {
+	oldNodeReportsWhileVerifying(t, recordsBeforeDelete)
+}
+
+// The same pool: once the old Node is gone, the agent of the removed machine
+// no longer answers, and vmalert reports agent-down for it while the
+// replacement is verified. That opens no incident and notifies nobody: it is
+// recorded on the incident that removed the machine.
+func TestStubFidelityRemoveFirstAutoscaledPoolAgentDownWhileVerifying(t *testing.T) {
+	h := newHonestPool(true, recordsBeforeDelete)
+	c, st := honestPoolFixture(t, h)
+	rec := c.notifier.(*recordingNotifier)
+	id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+	inc, entries := reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool {
+		return inc.State.Halted() || inc.State == types.StateVerifying && h.newNodeReady()
+	})
+	if inc.State != types.StateVerifying {
+		t.Fatalf("state = %s, want VERIFYING%s", inc.State, dump(entries))
+	}
+	h.deleteOld()
+	ctx := context.Background()
+	down := agentDown("n1")
+	if err := c.ingest(ctx, down); err != nil {
+		t.Fatal(err)
+	}
+	if opened, err := st.GetOpenIncident(ctx, down.Target, down.Class); err == nil {
+		t.Fatalf("agent-down from the removed machine opened incident %s (%s), notified %+v; want it recorded on %s", opened.ID, opened.State, rec.events, id)
+	}
+	if rec.hasMessage("agent-down on n1") {
+		t.Fatalf("notified %+v, want nothing for the removed machine", rec.events)
+	}
+	newNodeReports(t, st)
+	inc, entries = reconcileUntil(t, c, st, id, endedOrHeld)
+	resolvedOnTheNewNode(t, h, inc, entries)
+	var recorded []string
+	for _, e := range replacedNodeSignals(t, st, id) {
+		recorded = append(recorded, e.Params["signal_class"]+" "+e.Params["signal_node"])
+	}
+	if !slices.Equal(recorded, []string{"agent-down deleted"}) {
+		t.Fatalf("recorded %q, want agent-down once the Node was deleted%s", recorded, dump(entries))
+	}
+}
+
+// A provider without ReplaceNamedWithIntent records nothing of the machine
+// it deletes, so what that machine reports afterwards is taken as new: its
+// fault again while the replacement is verified is a recurrence, and its
+// agent-down opens an incident of its own.
+func TestStubFidelityRemoveFirstWithoutARecord(t *testing.T) {
+	t.Run("the same fault again", func(t *testing.T) {
+		h := newHonestPool(true, recordsNothing)
+		c, st := honestPoolFixture(t, h)
+		id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+		inc, entries := reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool {
+			return inc.State.Halted() || inc.State == types.StateVerifying
+		})
+		if inc.State != types.StateVerifying {
+			t.Fatalf("state = %s, want VERIFYING%s", inc.State, dump(entries))
+		}
+		fault := signal(types.ClassFellOffBus, "n1", "")
+		fault.Source, fault.Evidence = types.SourceNodeHealth, map[string]string{"condition": "GPUFellOffBus"}
+		if err := c.ingest(context.Background(), fault); err != nil {
+			t.Fatal(err)
+		}
+		inc, entries = reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool {
+			return inc.State != types.StateVerifying
+		})
+		if e := lastEntry(entries, "quarantine"); inc.State != types.StateNeedsHuman || e == nil || e.Params["cause"] != "verification failed: signal recurred during quiet window" {
+			t.Fatalf("state = %s, want the fault again taken as a recurrence%s", inc.State, dump(entries))
+		}
+		if len(replacedNodeSignals(t, st, id)) != 0 {
+			t.Fatalf("recorded on the replacement%s", dump(entries))
+		}
+	})
+	t.Run("agent-down", func(t *testing.T) {
+		h := newHonestPool(true, recordsNothing)
+		c, st := honestPoolFixture(t, h)
+		rec := c.notifier.(*recordingNotifier)
+		id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+		inc, entries := reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool {
+			return inc.State.Halted() || inc.State == types.StateVerifying && h.newNodeReady()
+		})
+		if inc.State != types.StateVerifying {
+			t.Fatalf("state = %s, want VERIFYING%s", inc.State, dump(entries))
+		}
+		h.deleteOld()
+		ctx := context.Background()
+		down := agentDown("n1")
+		if err := c.ingest(ctx, down); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.GetOpenIncident(ctx, down.Target, down.Class); err != nil || !rec.hasMessage("agent-down on n1") {
+			t.Fatalf("agent-down from the removed machine: %v, notified %+v; want an incident of its own", err, rec.events)
+		}
+	})
 }
