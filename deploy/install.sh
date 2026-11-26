@@ -537,7 +537,7 @@ if ((UNINSTALL)); then
 		done <<<"$objects"
 	done
 	kubectl -n "$NS" delete secret \
-		"$NAME-operator-api-token" "$NAME-webhook-token" "$NAME-panel-users" \
+		"$NAME-operator-api-token" "$NAME-webhook-token" "$NAME-panel-users" "$NAME-panel-admin" \
 		"$NAME-controller-tls" "$NAME-controller-server-ca" \
 		"$NAME-agent-tls" "$NAME-agent-client-ca" --ignore-not-found
 	if ((DELETE_DATA)); then
@@ -655,6 +655,10 @@ if [[ $previous_permission == true && $(operator_permission <<<"$current_args") 
 fi
 kubectl -n kube-neuron rollout status deployment/kubeneuron-operator --timeout=180s >/dev/null
 say "generating operational secrets"
+# The generated credentials stay out of the terminal and out of CI logs, also
+# under bash -x: tracing is off while they are made and stored.
+xtrace=${-//[^x]/}
+{ set +x; } 2>/dev/null
 api_token=$(kubectl -n "$NS" get secret "$NAME-operator-api-token" --ignore-not-found -o jsonpath='{.data.token}' | base64 --decode)
 if [[ -z $api_token ]]; then
 	api_token=$(openssl rand -hex 32)
@@ -666,9 +670,9 @@ if [[ -z $(kubectl -n "$NS" get secret "$NAME-webhook-token" --ignore-not-found 
 		--from-literal=token="$(openssl rand -hex 32)" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 fi
 
-admin_password=""
 auth_block=""
 panel_users_kept=0
+panel_admin_written=0
 if [[ -n $(kubectl -n "$NS" get secret "$NAME-panel-users" --ignore-not-found -o name) ]]; then
 	panel_users_kept=1
 	auth_block=$'  auth:\n    users:\n      name: '"$NAME-panel-users"
@@ -683,15 +687,23 @@ elif [[ -n $ADMIN_USER && -z $existing_cr ]]; then
 		hash=$(printf '%s' "$admin_password" | "$repo_root/bin/kubeneuronctl" passwd)
 	fi
 	if [[ -n $hash ]]; then
+		# The generated password in clear text, for the person who signs in
+		# to read once; KubeNeuron does not use it. It is written before the
+		# account, so an account made here always has it, and it goes to
+		# kubectl on stdin, not on a command line.
+		printf '%s' "$admin_password" | kubectl -n "$NS" create secret generic "$NAME-panel-admin" \
+			--from-file=password=/dev/stdin --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 		kubectl -n "$NS" create secret generic "$NAME-panel-users" \
 			--from-literal="$ADMIN_USER=$hash" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 		auth_block=$'  auth:\n    users:\n      name: '"$NAME-panel-users"
+		panel_admin_written=1
 	else
-		admin_password=""
 		echo "  NOTE: neither htpasswd nor kubeneuronctl found — panel password sign-in skipped" >&2
 		echo "        (add it later: kubeneuronctl passwd + a $NAME-panel-users Secret + spec.auth.users)" >&2
 	fi
 fi
+unset api_token admin_password hash
+[[ -z $xtrace ]] || set -x
 
 say "applying the starter configuration and root object"
 image_repo=ghcr.io/kubeneuron/kubeneuron
@@ -1465,10 +1477,11 @@ $(printf '\033[1;32m✓ KubeNeuron is Ready.\033[0m')
 
   Panel / API   http://127.0.0.1:8080
 EOF
-if [[ -n $admin_password ]]; then
+if ((panel_admin_written)); then
 	cat <<EOF
-  Sign in       $ADMIN_USER / $admin_password
-                (change it: kubeneuronctl passwd → update the $NAME-panel-users Secret)
+  Sign in       $ADMIN_USER; the generated password is in Secret $NAME-panel-admin:
+                kubectl -n $NS get secret $NAME-panel-admin -o jsonpath='{.data.password}' | base64 -d
+                KubeNeuron does not use this Secret. After your first sign-in, change the password (kubeneuronctl passwd → update the $NAME-panel-users Secret), then delete this Secret.
 EOF
 elif ((panel_users_kept)); then
 	cat <<EOF

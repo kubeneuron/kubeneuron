@@ -108,6 +108,8 @@ API is `v1alpha1`.
 
 - The installer prints its next steps under a `Next steps` heading. After the CLI download it prints a step that puts the CLI on your `PATH` for the terminal session, and the commands after it, like those in the quickstart, run `kubeneuronctl` instead of `"$cli_dir/kubeneuronctl"`. The API token line names the Secret and says that the status command loads the token from it.
 
+- The installer's `Sign in` line no longer shows the panel admin password it generates, as `admin / <password>`. It names the `<name>-panel-admin` Secret (key `password`), which holds the password in clear text, and prints the command that reads it. KubeNeuron does not use this Secret: after your first sign-in, change the password, then delete the Secret. `--uninstall` removes it.
+
 ### Fixed
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.

@@ -30,8 +30,10 @@ fail() { echo "installer retention FAIL: $*" >&2; exit 1; }
 install() {
 	# CRDs/operator are installed by the parent harness. Reapplying only its
 	# namespace avoids replacing its candidate Deployment with a release tag.
-	bash "$REPO_ROOT/deploy/install.sh" --name "$name" --namespace "$namespace" \
-		--manifest "${installer_manifest:-$REPO_ROOT/config/default/namespace.yaml}" "$@" --admin '' \
+	# There is no panel account unless panel_admin names one; install_trace
+	# runs the installer under bash -x.
+	bash ${install_trace:+-x} "$REPO_ROOT/deploy/install.sh" --name "$name" --namespace "$namespace" \
+		--manifest "${installer_manifest:-$REPO_ROOT/config/default/namespace.yaml}" "$@" --admin "${panel_admin-}" \
 		--controller-image "$CONTROLLER_IMAGE" --agent-image "$AGENT_IMAGE" >"$work/install.log" 2>&1 || {
 		# Installer log contains generated credentials: do not print it.
 		"$KUBECTL_BIN" get kubeneuron "$name" -o jsonpath='{.status.conditions}' >&2 || true
@@ -306,4 +308,73 @@ assert_alpha_allowed
 uninstall --delete-data --yes
 "$KUBECTL_BIN" apply -f "$installer_manifest" >/dev/null
 "$KUBECTL_BIN" -n kube-neuron rollout status deployment/kubeneuron-operator --timeout=180s >/dev/null
-echo 'installer retention PASS: confirmation, state/PVC identity, reinstall, legacy scoping, foreign resources, metrics claim scoping and explicit deletion'
+unset installer_manifest
+
+# The generated panel password goes to a Secret for the person who signs in,
+# never to the installer's output: not under bash -x, not when the
+# installation fails, not on a re-run.
+umask 077
+panel_admin='admin'
+install_trace=1
+panel_password() {
+	"$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-admin" -o jsonpath='{.data.password}' | base64 --decode >"$work/panel-password"
+	[[ -s $work/panel-password ]] || fail "no generated password in Secret $name-panel-admin"
+}
+not_printed() {
+	if grep -Fq -f "$work/panel-password" "$work/install.log"; then fail "installer printed the panel password $1"; fi
+}
+mkdir "$work/failing-bin"
+cat >"$work/failing-bin/kubectl" <<SH
+#!/usr/bin/env bash
+# The panel account is not written, as when the API connection drops.
+if [[ " \$* " == *" create secret generic $name-panel-users "* ]]; then
+	echo "simulated failure: $name-panel-users not written" >&2
+	exit 1
+fi
+exec $(printf '%q' "$(command -v "$KUBECTL_BIN")") "\$@"
+SH
+chmod +x "$work/failing-bin/kubectl"
+if (export PATH="$work/failing-bin:$PATH"; install) >/dev/null 2>&1; then fail "installation passed without the panel account"; fi
+[[ -z $("$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-users" --ignore-not-found -o name) ]] || fail "the failing write made the panel account"
+panel_password
+not_printed "when the installation failed"
+install
+panel_password
+not_printed "under bash -x"
+grep -Fxq "  Sign in       admin; the generated password is in Secret $name-panel-admin:" "$work/install.log" || fail "missing panel sign-in line"
+grep -Fxq "                KubeNeuron does not use this Secret. After your first sign-in, change the password (kubeneuronctl passwd → update the $name-panel-users Secret), then delete this Secret." "$work/install.log" ||
+	fail "missing advice on the panel password Secret"
+awk -v command="                kubectl -n $namespace get secret $name-panel-admin -o jsonpath='{.data.password}' | base64 -d" \
+	'$0 == command {print substr($0, 17); n++} END {exit n != 1}' "$work/install.log" >"$work/panel-command" || fail "missing panel password command"
+bash "$work/panel-command" | cmp -s - "$work/panel-password" || fail "the printed command does not read the generated password"
+connect_api
+jq -n --rawfile password "$work/panel-password" '{username: "admin", password: $password}' >"$work/login.json"
+curl --silent --show-error --fail --noproxy '*' --connect-timeout 5 --max-time 30 -H 'Content-Type: application/json' \
+	--data-binary "@$work/login.json" "http://127.0.0.1:$port/api/v1/login" | jq -e '.actor == "user:admin"' >/dev/null ||
+	fail "the generated password does not sign in"
+panel_version=$("$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-admin" -o jsonpath='{.metadata.resourceVersion}')
+install
+[[ $("$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-admin" -o jsonpath='{.metadata.resourceVersion}') == "$panel_version" ]] ||
+	fail "a re-run rewrote the panel password Secret"
+grep -Fxq "  Sign in       unchanged: the $name-panel-users Secret was kept" "$work/install.log" || fail "a re-run did not keep the panel account"
+not_printed "on a re-run"
+# No service account of the installation can read the Secret, through a
+# wildcard or otherwise, and no Pod mounts it. The operator, in its own
+# namespace, is the known exception: its ClusterRole reads Secrets in every
+# namespace (docs/data-and-privacy.md), which is to be narrowed separately.
+accounts=$("$KUBECTL_BIN" -n "$namespace" get serviceaccounts -o jsonpath='{.items[*].metadata.name}')
+[[ " $accounts " == *" $name-controller "* && " $accounts " == *" $name-agent "* ]] || fail "missing installation service accounts: $accounts"
+for account in $accounts; do
+	as=(-n "$namespace" --as="system:serviceaccount:$namespace:$account")
+	for check in "get secret/$name-panel-admin" "list secrets" "watch secrets"; do
+		# shellcheck disable=SC2086 # verb and resource are two words
+		[[ $("$KUBECTL_BIN" auth can-i $check "${as[@]}" 2>/dev/null) == no* ]] || fail "service account $account can $check"
+	done
+done
+"$KUBECTL_BIN" get pods --all-namespaces -o json | jq -e --arg secret "$name-panel-admin" '
+	[.items[].spec | (.volumes[]? | .secret.secretName, (.projected.sources[]? | .secret.name)),
+	 ((.containers + (.initContainers // []) + (.ephemeralContainers // []))[] | (.env[]? | .valueFrom.secretKeyRef.name), (.envFrom[]? | .secretRef.name))]
+	| all(. != $secret)' >/dev/null || fail "a Pod mounts the panel password Secret"
+uninstall --delete-data --yes
+[[ -z $("$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-admin" --ignore-not-found -o name) ]] || fail "uninstall left the panel password Secret"
+echo 'installer retention PASS: confirmation, state/PVC identity, reinstall, legacy scoping, foreign resources, metrics claim scoping, explicit deletion and the panel password Secret'
