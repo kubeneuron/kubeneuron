@@ -20,6 +20,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/platform/kubernetes"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
 // apiServer is a Kubernetes API that serves one Node, which a test may
@@ -174,6 +175,51 @@ func TestPlatformHoldsWhileThePoolOrTheGroupActs(t *testing.T) {
 			recorded := 0
 			if _, err := plat.ReplacePinnedNodeWithIntent(ctx, pin, func(string, string, string) error { recorded++; return nil }); err == nil || recorded != 0 || len(f.calls) != 0 {
 				t.Fatalf("delete with intent: %v, recorded %d, calls %q", err, recorded, f.calls)
+			}
+		})
+	}
+}
+
+// Add-first on a fixed-size pool, through the Kubernetes platform. Once the
+// successor is created, its group may still act on it, as Compute Engine
+// does while it creates and verifies a new instance. Only the pinned
+// instance is asked about, and its group does not act on it: the old
+// instance is replaced, and only it is deleted.
+func TestPlatformAddFirstWhileTheGroupStillActsOnTheSuccessor(t *testing.T) {
+	for _, action := range []string{"CREATING", "VERIFYING"} {
+		t.Run(action, func(t *testing.T) {
+			f := newFakeGKE(3)
+			plat := kubePlatform(t, &apiServer{node: readyNode(1)})
+			plat.SetInstanceRecycler(testProvider(f))
+			ctx := t.Context()
+			ref, err := plat.CloudNode(ctx, testName(testZone, 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pin := ref.Identity
+			s := newOperation()
+			for i := 0; s.Phase != cloud.SuccessorCreated; i++ {
+				if i == 3 {
+					t.Fatalf("phase %q after three steps", s.Phase)
+				}
+				if s, err = plat.PrepareSuccessor(ctx, pin, s); err != nil {
+					t.Fatalf("prepare: %v", err)
+				}
+				if s.UnrequestedPlan() {
+					s.RequestedAt = fakeStartTime
+				}
+			}
+			members := f.groups[0].members
+			if successor := members[len(members)-1]; "gce://"+testProject+"/"+testZone+"/"+successor.Name != s.ProviderID {
+				t.Fatalf("the last member %q is not the successor %q", successor.Name, s.ProviderID)
+			}
+			members[len(members)-1].Action = action
+			if v, err := plat.RecoveryEligibility(ctx, pin); err != nil || !v.ReplaceAllowed {
+				t.Fatalf("%+v, %v; want the old instance replaceable", v, err)
+			}
+			f.calls = nil
+			if err := plat.ReplacePinnedNodeWithSuccessor(ctx, pin, s); err != nil || !slices.Equal(f.calls, []string{"delete " + testZone + " " + testName(testZone, 1)}) {
+				t.Fatalf("%v, calls %q", err, f.calls)
 			}
 		})
 	}
