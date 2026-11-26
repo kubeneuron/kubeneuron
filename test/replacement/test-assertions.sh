@@ -43,4 +43,19 @@ for f in testdata/restart/*/*.json; do
     failed=1
   fi
 done
+for f in testdata/removed-outside/*/*.json; do
+  name=$(basename "$f" .json)
+  mode=$(basename "$(dirname "$f")")
+  case $mode in
+    automatic) node=replacement-test-worker from=EVALUATING ;;
+    approval) node=replacement-test-second from=AWAITING_APPROVAL ;;
+  esac
+  rc=0
+  jq -e --arg node "$node" --arg pool gpu --arg from "$from" -f assert-removed-outside.jq "$f" >/dev/null || rc=$?
+  case $rc in 0) got=pass ;; 1) got=fail ;; *) got="jq error $rc" ;; esac
+  if [[ $name != "$got"-* ]]; then
+    echo "assert-removed-outside.jq: $mode/$name: got $got" >&2
+    failed=1
+  fi
+done
 exit "$failed"

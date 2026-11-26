@@ -76,3 +76,22 @@ controller while that instance is still terminating in the group
 new controller must wait until the group shows the instance gone, with no
 second decrement and no person: the incident resolves on the successor, and
 once the old Node is deleted the second incident ends superseded by it.
+
+## Node deleted by someone else
+
+```sh
+REMOVED_OUTSIDE=1 make test-replacement-kind
+```
+
+With the AWS simulator only, and an installation that allows one remediation
+at a time. The runner deletes a worker's machine and Node, as the cluster
+autoscaler or a person would, before a replace step of the incident's own
+started. Under Automatic, with remove-first, a disruption budget holds the
+drain meanwhile; once Kubernetes collects the pod of the deleted node, the
+drain ends and the replace step cannot start. Under Approval, the drain is
+approved and the replace step waits for approval. In both cases the incident
+records the first read that found no Node, ends as SUPERSEDED at least a
+minute later without a person, sends one closing notification and frees its
+remediation slot: only then does the first step of the next incident start.
+An approve sent for the ended incident's round is refused with HTTP 409. The
+recovery report counts both incidents as superseded and none as recovered.

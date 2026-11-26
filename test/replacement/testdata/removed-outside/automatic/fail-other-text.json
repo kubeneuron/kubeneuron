@@ -1,0 +1,171 @@
+{
+  "incident": {
+    "id": "inc-automatic",
+    "state": "SUPERSEDED",
+    "class": "fell-off-bus",
+    "target": {
+      "node": "replacement-test-worker",
+      "gpu_index": -1,
+      "pci_addr": "124c:3b:00"
+    }
+  },
+  "audit": [
+    {
+      "id": 1,
+      "incident_id": "inc-automatic",
+      "time": "2026-11-26T18:51:09.527891863Z",
+      "from_state": "OPEN",
+      "to_state": "OPEN",
+      "actor": "system",
+      "action": "open",
+      "dry_run": false
+    },
+    {
+      "id": 2,
+      "incident_id": "inc-automatic",
+      "time": "2026-11-26T18:51:09.53199608Z",
+      "from_state": "OPEN",
+      "to_state": "OPEN",
+      "actor": "system",
+      "action": "node-context",
+      "dry_run": false
+    },
+    {
+      "id": 3,
+      "incident_id": "inc-automatic",
+      "time": "2026-11-26T18:51:09.538890761Z",
+      "from_state": "OPEN",
+      "to_state": "OPEN",
+      "actor": "system",
+      "action": "evidence",
+      "dry_run": false
+    },
+    {
+      "id": 4,
+      "incident_id": "inc-automatic",
+      "time": "2026-11-26T18:51:12.591742248Z",
+      "from_state": "OPEN",
+      "to_state": "EVALUATING",
+      "actor": "system",
+      "action": "evaluate",
+      "dry_run": false
+    },
+    {
+      "id": 5,
+      "incident_id": "inc-automatic",
+      "time": "2026-11-26T18:51:22.601642122Z",
+      "from_state": "EVALUATING",
+      "to_state": "EXECUTING",
+      "actor": "system",
+      "action": "cordon",
+      "result": "step-start: platform.cordon",
+      "dry_run": false
+    },
+    {
+      "id": 6,
+      "incident_id": "inc-automatic",
+      "time": "2026-11-26T18:51:22.635282692Z",
+      "from_state": "EXECUTING",
+      "to_state": "EXECUTING",
+      "actor": "system",
+      "action": "cordon",
+      "result": "step-outcome: executing platform.cordon",
+      "dry_run": false
+    },
+    {
+      "id": 7,
+      "incident_id": "inc-automatic",
+      "time": "2026-11-26T18:51:22.638251449Z",
+      "from_state": "EXECUTING",
+      "to_state": "EVALUATING",
+      "actor": "system",
+      "action": "cordon",
+      "result": "cordoned replacement-test-worker",
+      "dry_run": false
+    },
+    {
+      "id": 8,
+      "incident_id": "inc-automatic",
+      "time": "2026-11-26T18:51:32.591030994Z",
+      "from_state": "EVALUATING",
+      "to_state": "EXECUTING",
+      "actor": "policy:rehearsal-cloud-fell-off-bus",
+      "action": "drain",
+      "result": "step-start: platform.drain",
+      "dry_run": false
+    },
+    {
+      "id": 9,
+      "incident_id": "inc-automatic",
+      "time": "2026-11-26T18:51:32.59702984Z",
+      "from_state": "EXECUTING",
+      "to_state": "EXECUTING",
+      "actor": "policy:rehearsal-cloud-fell-off-bus",
+      "action": "policy-authorised",
+      "result": "authorised by policy rehearsal-cloud-fell-off-bus: automatic mode declared enabled by kind rehearsal at 2026-11-26T18:49:43Z in generation 3, observed at 2026-11-26T18:51:32Z: drain",
+      "dry_run": false
+    },
+    {
+      "id": 10,
+      "incident_id": "inc-automatic",
+      "time": "2026-11-26T18:52:32.679421424Z",
+      "from_state": "EXECUTING",
+      "to_state": "EXECUTING",
+      "actor": "system",
+      "action": "drain",
+      "result": "step-outcome: executing platform.drain",
+      "dry_run": false
+    },
+    {
+      "id": 11,
+      "incident_id": "inc-automatic",
+      "time": "2026-11-26T18:52:32.68351393Z",
+      "from_state": "EXECUTING",
+      "to_state": "EVALUATING",
+      "actor": "system",
+      "action": "drain",
+      "result": "drained replacement-test-worker",
+      "dry_run": false
+    },
+    {
+      "id": 12,
+      "incident_id": "inc-automatic",
+      "time": "2026-11-26T18:52:42.588847188Z",
+      "from_state": "EVALUATING",
+      "to_state": "EVALUATING",
+      "actor": "system",
+      "action": "node-not-found",
+      "params": {
+        "pool": "gpu"
+      },
+      "result": "KubeNeuron found no Node replacement-test-worker. If it is still missing a minute from now, this incident ends: the node was removed outside KubeNeuron",
+      "dry_run": false
+    },
+    {
+      "id": 13,
+      "incident_id": "inc-automatic",
+      "time": "2026-11-26T18:52:42.597702284Z",
+      "from_state": "EVALUATING",
+      "to_state": "EVALUATING",
+      "actor": "system",
+      "action": "provider-recovery-unavailable",
+      "result": "live node identity unavailable",
+      "dry_run": false
+    },
+    {
+      "id": 14,
+      "incident_id": "inc-automatic",
+      "time": "2026-11-26T18:53:42.624995351Z",
+      "from_state": "EVALUATING",
+      "to_state": "SUPERSEDED",
+      "actor": "system",
+      "action": "node-removed-outside",
+      "params": {
+        "node_conditions_unavailable": "NodeNotFound",
+        "pool": "gpu"
+      },
+      "result": "Node replacement-test-worker no longer exists and KubeNeuron did not remove it: the cluster autoscaler or a person deleted it. This incident ends without a recovery, and its approval request no longer applies; KubeNeuron did not replace the node, so check that pool gpu has the capacity you need",
+      "dry_run": false
+    }
+  ]
+}

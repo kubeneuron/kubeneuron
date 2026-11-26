@@ -1,0 +1,220 @@
+{
+  "incident": {
+    "id": "inc-approval",
+    "state": "SUPERSEDED",
+    "class": "fell-off-bus",
+    "target": {
+      "node": "replacement-test-second",
+      "gpu_index": -1,
+      "pci_addr": "124d:3b:00"
+    },
+    "approval_epoch": 2
+  },
+  "audit": [
+    {
+      "id": 15,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:55:53.56987467Z",
+      "from_state": "OPEN",
+      "to_state": "OPEN",
+      "actor": "system",
+      "action": "open",
+      "dry_run": false
+    },
+    {
+      "id": 16,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:55:53.574525602Z",
+      "from_state": "OPEN",
+      "to_state": "OPEN",
+      "actor": "system",
+      "action": "node-context",
+      "dry_run": false
+    },
+    {
+      "id": 17,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:55:53.584002174Z",
+      "from_state": "OPEN",
+      "to_state": "OPEN",
+      "actor": "system",
+      "action": "evidence",
+      "dry_run": false
+    },
+    {
+      "id": 18,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:56:02.595364771Z",
+      "from_state": "OPEN",
+      "to_state": "EVALUATING",
+      "actor": "system",
+      "action": "evaluate",
+      "dry_run": false
+    },
+    {
+      "id": 19,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:56:12.592689274Z",
+      "from_state": "EVALUATING",
+      "to_state": "EXECUTING",
+      "actor": "system",
+      "action": "cordon",
+      "result": "step-start: platform.cordon",
+      "dry_run": false
+    },
+    {
+      "id": 20,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:56:12.621080824Z",
+      "from_state": "EXECUTING",
+      "to_state": "EXECUTING",
+      "actor": "system",
+      "action": "cordon",
+      "result": "step-outcome: executing platform.cordon",
+      "dry_run": false
+    },
+    {
+      "id": 21,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:56:12.623918916Z",
+      "from_state": "EXECUTING",
+      "to_state": "EVALUATING",
+      "actor": "system",
+      "action": "cordon",
+      "result": "cordoned replacement-test-second",
+      "dry_run": false
+    },
+    {
+      "id": 22,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:56:22.584628969Z",
+      "from_state": "EVALUATING",
+      "to_state": "AWAITING_APPROVAL",
+      "actor": "system",
+      "action": "drain",
+      "result": "step requires human approval",
+      "dry_run": false
+    },
+    {
+      "id": 23,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:56:22.611033178Z",
+      "from_state": "AWAITING_APPROVAL",
+      "to_state": "AWAITING_APPROVAL",
+      "actor": "system",
+      "action": "impact-preview-computed",
+      "result": "round 1: computed at park sha256:4d4be1ff77aad0020ffb9ed5f5ba51b0ad636a807b70cf3bd0e1aa0af7858421; 3 workload(s), 0 GPU holder(s), 0 eligible for checkpoint, topology whole-device/refused; warnings DeviceActionsRefused",
+      "dry_run": false
+    },
+    {
+      "id": 24,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:56:22.706053274Z",
+      "from_state": "AWAITING_APPROVAL",
+      "to_state": "AWAITING_APPROVAL",
+      "actor": "token:rehearsal",
+      "action": "approval-approved",
+      "result": "the rehearsal decides the parked step",
+      "dry_run": false
+    },
+    {
+      "id": 25,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:56:32.592847591Z",
+      "from_state": "AWAITING_APPROVAL",
+      "to_state": "EXECUTING",
+      "actor": "token:rehearsal",
+      "action": "drain",
+      "result": "step-start: platform.drain",
+      "dry_run": false
+    },
+    {
+      "id": 26,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:56:32.605846465Z",
+      "from_state": "EXECUTING",
+      "to_state": "EXECUTING",
+      "actor": "system",
+      "action": "drain",
+      "result": "step-outcome: executing platform.drain",
+      "dry_run": false
+    },
+    {
+      "id": 27,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:56:32.609243851Z",
+      "from_state": "EXECUTING",
+      "to_state": "EVALUATING",
+      "actor": "system",
+      "action": "drain",
+      "result": "drained replacement-test-second",
+      "dry_run": false
+    },
+    {
+      "id": 28,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:56:42.59932461Z",
+      "from_state": "EVALUATING",
+      "to_state": "AWAITING_APPROVAL",
+      "actor": "system",
+      "action": "replace",
+      "result": "step requires human approval",
+      "dry_run": false
+    },
+    {
+      "id": 29,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:56:42.617106498Z",
+      "from_state": "AWAITING_APPROVAL",
+      "to_state": "AWAITING_APPROVAL",
+      "actor": "system",
+      "action": "impact-preview-computed",
+      "result": "round 2: computed at park sha256:24a291b78efaf76dd51a9ce92680a176b28a60cf5b6239f6bd1a4b586f3e89e9; 3 workload(s), 0 GPU holder(s), 0 eligible for checkpoint, topology whole-device/refused; warnings DeviceActionsRefused",
+      "dry_run": false
+    },
+    {
+      "id": 30,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:56:52.580596154Z",
+      "from_state": "AWAITING_APPROVAL",
+      "to_state": "AWAITING_APPROVAL",
+      "actor": "system",
+      "action": "provider-recovery-unavailable",
+      "result": "live node identity unavailable",
+      "dry_run": false
+    },
+    {
+      "id": 31,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:56:52.591438687Z",
+      "from_state": "AWAITING_APPROVAL",
+      "to_state": "AWAITING_APPROVAL",
+      "actor": "system",
+      "action": "node-not-found",
+      "params": {
+        "pool": "gpu"
+      },
+      "result": "KubeNeuron found no Node replacement-test-second. If it is still missing a minute from now, this incident ends: the node was removed outside KubeNeuron",
+      "dry_run": false
+    },
+    {
+      "id": 32,
+      "incident_id": "inc-approval",
+      "time": "2026-11-26T18:58:02.590197518Z",
+      "from_state": "AWAITING_APPROVAL",
+      "to_state": "SUPERSEDED",
+      "actor": "system",
+      "action": "node-removed-outside",
+      "params": {
+        "node_conditions_unavailable": "NodeNotFound",
+        "pool": "gpu"
+      },
+      "result": "Node replacement-test-second no longer exists and KubeNeuron did not remove it: the cluster autoscaler or a person deleted it. This incident ends without a recovery, and its approval request no longer applies; KubeNeuron did not replace the node, so check that pool gpu has the capacity you need",
+      "dry_run": false
+    }
+  ],
+  "refusal": {
+    "status": 409,
+    "body": "incident inc-approval round 2 was already decided\n"
+  }
+}

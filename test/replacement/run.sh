@@ -77,8 +77,11 @@ if [[ -n ${ZONE_SCENARIO:-} ]]; then
 fi
 "${k[@]}" cordon "$worker"
 "${k[@]}" taint node "$CLUSTER_NAME-control-plane" node-role.kubernetes.io/control-plane:NoSchedule-
-sed "s|POOL_LABEL|$POOL_LABEL|g" "$d/installation.json" | jq --argjson cloud "$CLOUD_CONFIG" --arg agent "$AGENT_IMAGE" --arg controller "$control" '
-  .spec.cloud=$cloud | .spec.agent.image=$agent | .spec.controller.image=$controller' | "${k[@]}" apply -f -
+# With one remediation at a time, the next incident starts only once the one
+# before it freed its slot.
+sed "s|POOL_LABEL|$POOL_LABEL|g" "$d/installation.json" | jq --argjson cloud "$CLOUD_CONFIG" --arg agent "$AGENT_IMAGE" --arg controller "$control" --arg outside "${REMOVED_OUTSIDE:-}" '
+  .spec.cloud=$cloud | .spec.agent.image=$agent | .spec.controller.image=$controller |
+  if $outside != "" then .spec.safety.maxConcurrentRemediations=1 else . end' | "${k[@]}" apply -f -
 "${k[@]}" kustomize config/cloud-policies | sed -e 's/kubeneuron-cloud-/rehearsal-cloud-/g' -e 's/kubeNeuronRef: kubeneuron$/kubeNeuronRef: rehearsal/' | "${k[@]}" apply -f -
 "${k[@]}" -n rehearsal wait --for=create deploy/rehearsal-controller --timeout=2m
 "${k[@]}" -n rehearsal rollout status deploy/rehearsal-controller --timeout=3m

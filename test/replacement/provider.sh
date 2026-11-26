@@ -32,4 +32,7 @@ case ${ZONE_SCENARIO:-} in
     ;;
   *) echo "Unknown ZONE_SCENARIO: $ZONE_SCENARIO" >&2; exit 1 ;;
 esac
+if [[ -n ${REMOVED_OUTSIDE:-} && ( ${REPLACEMENT_PROVIDER:-aws} != aws || -n ${ZONE_SCENARIO:-} || -n ${RESTART_SCENARIO:-} ) ]]; then
+  echo "REMOVED_OUTSIDE requires the AWS simulator and no other scenario" >&2; exit 1
+fi
 export INITIAL_ID POOL_LABEL CLOUD_CONFIG
