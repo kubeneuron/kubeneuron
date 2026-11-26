@@ -59,6 +59,8 @@ API is `v1alpha1`.
 
 - The restore helper (`deploy/kubernetes/backup/restore-helper.yaml`), the backup reader Pod in the operations guide and the checkpoint examples now run BusyBox 1.37 pinned by digest. The restore helper and the reader used BusyBox 1.36 by tag before. If your cluster pulls images through a mirror or an allowlist, add the new image before you use them.
 
+- An incident that waited while another incident replaced its node now ends as SUPERSEDED once that replacement is verified. Before, it verified the new node itself and ended as RESOLVED, or went to NEEDS_HUMAN when the new node was found only as the one that joined the pool. The recovery report counts such an incident as superseded, not as a recovery, and it does not enter MTTR: one replaced node is one recovery. If you compare reports across versions, expect fewer recoveries for the same faults.
+
 ### Fixed
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.
