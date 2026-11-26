@@ -191,9 +191,10 @@ fetch_manifest() { # $1=version $2=dest
 
 # check_open_incidents reads the incident list through the controller API and
 # prints, as JSON, "unfinished": the incidents whose cloud replacement is in
-# progress or waits for the operator, with the kind and pool of each record.
-# An incident ID it would print must be plain, and a pool name that is not is
-# left out.
+# progress or waits for the operator, with the kind and pool of each record;
+# and "replaced": the machines an incident's replacement deleted, as the
+# controller tells them, each with the identity its Node had. An incident ID
+# it would print must be plain, and a pool name that is not is left out.
 check_open_incidents() (
 	umask 077
 	local dir pid="" root auth key tls port="" deadline host bearer
@@ -225,14 +226,27 @@ check_open_incidents() (
 		transport+=(--resolve "$NAME-controller.$NS.svc:$port:127.0.0.1")
 		[[ ! -s $dir/ca ]] || transport+=(--cacert "$dir/ca")
 	fi
+	# removed_machine is the controller's removedMachine: the machine behind a
+	# successor that took over, a confirmed targeted delete, or a GKE resize
+	# plan past its delete.
 	curl --disable --noproxy '*' -fsS --max-time 30 ${transport[@]+"${transport[@]}"} -H "@$dir/header" "$host/api/v1/incidents" |
 		jq -ce 'def plain: type == "string" and test("^[a-zA-Z0-9._-]+$");
 			def unfinished: . != null and ((.outcome // "") == "" or .outcome == "needs-operator");
 			def record(kind): {kind: kind, pool: (.pool | if plain then . else null end)};
+			def removed_machine: .remove_first as $r |
+				if .successor.outcome == "replaced" then .cloud_identity
+				elif $r == null then null
+				elif ($r.version // 0) == 1 then (if $r.outcome == "delete-confirmed" then $r.delete_target else null end)
+				elif ($r.version // 0) == 0 and ($r.outcome == "restored" or (($r.outcome // "") == "" and ($r.phase == "resizing" or $r.phase == "done"))) and
+					.cloud_identity.instance_id == $r.instance then .cloud_identity
+				else null end;
 			if type != "array" then error("invalid incident list") else . end |
 			{unfinished: [.[] | select(any(.successor, .remove_first; unfinished)) |
 				if .id | plain then . else error("invalid incident ID") end |
-				{id, records: [(.successor | select(unfinished) | record("add-first")), (.remove_first | select(unfinished) | record("remove-first"))]}]}' || return 1
+				{id, records: [(.successor | select(unfinished) | record("add-first")), (.remove_first | select(unfinished) | record("remove-first"))]}],
+			 replaced: [.[] | select(.id | plain) | .id as $id | removed_machine |
+				select(.node | plain) | select(all(.node_uid, .provider_id, .boot_id; type == "string" and . != "")) |
+				{incident: $id, node, node_uid, provider_id, boot_id}]}' || return 1
 )
 
 restore_gpu_labels() {
@@ -358,7 +372,7 @@ if ((UNINSTALL)); then
 		[[ -n $operator_names ]] || die "Uninstall stopped: the KubeNeuron operator is not installed, so it cannot confirm that the stored data is kept. Nothing was removed. Install the operator again (release manifest or Helm chart) and repeat the uninstall, or, to delete the installation and its managed volume claims, repeat with --delete-data"
 	fi
 	# What the check found; without it, nothing is known.
-	incident_check='{"unfinished":[]}'
+	incident_check='{"unfinished":[],"replaced":[]}'
 	if [[ -n $root_uid ]]; then
 		# This snapshot cannot prevent new repairs before the controller stops.
 		# With --skip-open-incident-check it still runs, and only warns.
@@ -555,15 +569,27 @@ if ((UNINSTALL)); then
 		done < <(jq -c '.items[] | select(.metadata.annotations["karpenter.sh/do-not-disrupt"] == "true" and
 			(.metadata.annotations | has("kubeneuron.io/cordon-restore") or has("kubeneuron.io/cordon-owners") or has("kubeneuron.io/cordon-reason")))' <<<"$nodes")
 	fi
-	node_commands=$(jq -r '.items[] | .metadata.name as $n |
-		(if .spec.unschedulable and (.metadata.annotations["kubeneuron.io/cordon-owners"] or .metadata.annotations["kubeneuron.io/cordon-reason"])
-		 then "kubectl uncordon " + $n else empty end),
-		(if any(.spec.taints[]?; .key == "kubeneuron.io/degraded")
-		 then "kubectl taint nodes " + $n + " kubeneuron.io/degraded-" else empty end)' <<<"$nodes")
+	# A Node with the whole identity of a machine an incident's replacement
+	# deleted is still that machine's: it goes with the machine and gets no
+	# command to return it to service.
+	# shellcheck disable=SC2016 # $node and $machines are jq variables
+	node_marks='def cordoned: .spec.unschedulable and (.metadata.annotations["kubeneuron.io/cordon-owners"] or .metadata.annotations["kubeneuron.io/cordon-reason"]);
+		def tainted: any(.spec.taints[]?; .key == "kubeneuron.io/degraded");
+		def replaced_by($machines): . as $node | first($machines[] | select(.node == $node.metadata.name and .node_uid == $node.metadata.uid and
+			.provider_id == $node.spec.providerID and .boot_id == $node.status.nodeInfo.bootID)) // null;'
+	replaced_machines=$(jq -c '.replaced' <<<"$incident_check")
+	node_commands=$(jq -r --argjson machines "$replaced_machines" "$node_marks"'
+		.items[] | select(replaced_by($machines) == null) | .metadata.name as $n |
+		(if cordoned then "kubectl uncordon " + $n else empty end),
+		(if tainted then "kubectl taint nodes " + $n + " kubeneuron.io/degraded-" else empty end)' <<<"$nodes")
 	if [[ -n $node_commands ]]; then
 		say "These nodes still have a KubeNeuron cordon or taint. Check each node before returning it to service:"
 		printf '%s\n' "$node_commands"
 	fi
+	replaced_nodes=$(jq -r --argjson machines "$replaced_machines" "$node_marks"'
+		[.items[] | select(cordoned or tainted) | .metadata.name as $n | replaced_by($machines) | select(. != null) |
+		 $n + " (incident " + .incident + ")"] | join(", ")' <<<"$nodes")
+	[[ -z $replaced_nodes ]] || say "These nodes still have a KubeNeuron cordon or taint, but an incident's replacement deleted their machines, so their Nodes should disappear on their own: $replaced_nodes. If one of them stays, check its machine with your cloud provider before returning it to service."
 	# Include legacy objects without the new installation label, but never
 	# delete one unless its actual reference names this installation.
 	for resource in gpuplaybooks gpuremediationpolicies; do

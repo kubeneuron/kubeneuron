@@ -144,7 +144,7 @@ API is `v1alpha1`.
 
 - The operator's cache holds only the objects it makes for an installation, selected by their `app.kubernetes.io/managed-by=kubeneuron-operator` label, and no Secret, ClusterRole or ClusterRoleBinding: it reads those from the API server when it reconciles an installation. Before, it held every Secret, ConfigMap, Service, ServiceAccount, PersistentVolumeClaim, Role, RoleBinding, ClusterRole, ClusterRoleBinding, Deployment, DaemonSet, PodDisruptionBudget and NetworkPolicy of the cluster in memory. A TLS Secret that is replaced or deleted is now acted on at the operator's next reconcile, which runs every 3 minutes when nothing else changes, instead of at once.
 
-- `install.sh --uninstall --skip-open-incident-check` still checks for open incidents and no longer skips them in silence: a warning lists each incident with a cloud replacement in progress or waiting for the operator, with its pool and what the pool can be left with, or says that the check could not run and points to the provider check in docs/uninstall.md. The uninstall goes on as before.
+- `install.sh --uninstall --skip-open-incident-check` still checks for open incidents and no longer skips them in silence: a warning lists each incident with a cloud replacement in progress or waiting for the operator, with its pool and what the pool can be left with, or says that the check could not run and points to the provider check in docs/uninstall.md. The uninstall goes on as before. For a node whose machine an incident's replacement deleted, the uninstall no longer prints `kubectl uncordon` or the taint removal command; it says that the Node should disappear on its own.
 
 ### Fixed
 

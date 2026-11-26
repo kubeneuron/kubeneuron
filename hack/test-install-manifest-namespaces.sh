@@ -216,6 +216,27 @@ echo '[{"id":"inc-43","remove_first":{"pool":"gpu-b"}}]' >"$INCIDENT_LIST"
 PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --skip-open-incident-check >"$tmp/skipped" 2>"$tmp/skipped.err"
 grep -Fq 'waiting for the operator: inc-43 (remove-first, pool gpu-b).' "$tmp/skipped.err"
 if grep -Fq 'kubeneuron-successor' "$tmp/skipped.err"; then exit 1; fi
+
+# A Node with the whole identity of a machine an incident's replacement
+# deleted gets no command to return it to service; one that changed does.
+jq -n '[{id:"inc-50", remove_first:{version:1, outcome:"delete-confirmed", delete_target:{node:"gone", node_uid:"u-gone", provider_id:"p-gone", instance_id:"i-gone", boot_id:"b-gone"}}},
+	{id:"inc-51", remove_first:{version:1, outcome:"delete-confirmed", delete_target:{node:"rejoined", node_uid:"u-old", provider_id:"p-rejoined", instance_id:"i-rejoined", boot_id:"b-rejoined"}}},
+	{id:"inc-52", remove_first:{version:1, outcome:"delete-confirmed", delete_target:{node:"rebooted", node_uid:"u-rebooted", provider_id:"p-rebooted", instance_id:"i-rebooted", boot_id:"b-old"}}},
+	{id:"inc-53", cloud_identity:{node:"drained", node_uid:"u-drained", provider_id:"p-drained", instance_id:"i-drained", boot_id:"b-drained"}, successor:{outcome:"replaced"}},
+	{id:"inc-54", cloud_identity:{node:"resized", node_uid:"u-resized", provider_id:"p-resized", instance_id:"i-resized", boot_id:"b-resized"}, remove_first:{instance:"i-resized", outcome:"restored"}},
+	{id:"inc-55", remove_first:{version:1, outcome:"restored", delete_target:{node:"restored", node_uid:"u-restored", provider_id:"p-restored", instance_id:"i-restored", boot_id:"b-restored"}}}]' >"$INCIDENT_LIST"
+jq -n '{items: ([["gone","u-gone","b-gone"], ["rejoined","u-new","b-rejoined"], ["rebooted","u-rebooted","b-new"], ["drained","u-drained","b-drained"],
+	["resized","u-resized","b-resized"], ["restored","u-restored","b-restored"]] | map({metadata:{name:.[0], uid:.[1], annotations:{"kubeneuron.io/cordon-owners":"incident"}},
+	spec:{unschedulable:true, providerID:("p-" + .[0]), taints:[{key:"kubeneuron.io/degraded", effect:"NoSchedule"}]}, status:{nodeInfo:{bootID:.[2]}}}))}' >"$tmp/replaced-nodes"
+NODE_LIST="$tmp/replaced-nodes" PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall >"$tmp/replaced"
+grep -Fq 'replacement deleted their machines, so their Nodes should disappear on their own: gone (incident inc-50), drained (incident inc-53), resized (incident inc-54). If one of them stays, check its machine with your cloud provider before returning it to service.' "$tmp/replaced"
+[[ $(grep '^kubectl uncordon \|^kubectl taint nodes ' "$tmp/replaced") == "kubectl uncordon rejoined
+kubectl taint nodes rejoined kubeneuron.io/degraded-
+kubectl uncordon rebooted
+kubectl taint nodes rebooted kubeneuron.io/degraded-
+kubectl uncordon restored
+kubectl taint nodes restored kubeneuron.io/degraded-" ]]
+
 # The runs below find no open incident.
 echo '[]' >"$INCIDENT_LIST"
 
