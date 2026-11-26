@@ -32,6 +32,15 @@ func (c *Controller) authorizeAndStartStep(ctx context.Context, inc *types.Incid
 	if held, err := c.holdInterruptionStep(ctx, inc, step); held || err != nil {
 		return err
 	}
+	// The repair of a node another incident owns is that incident's: this
+	// one waits for it before it asks the provider for a recovery of its
+	// own, which the owner's may have left no room for.
+	if owned, err := c.repairOwnedByAnother(ctx, inc, step); err != nil || owned {
+		if err == nil {
+			_, err = c.holdForRepairOwner(ctx, inc, step)
+		}
+		return err
+	}
 	assess := step
 	if recycle := c.rungRecycle(ctx, inc); recycle != nil {
 		assess = recycle

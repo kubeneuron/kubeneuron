@@ -387,13 +387,37 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 	return c.authorizeAndStartStep(ctx, inc, step)
 }
 
-func (c *Controller) holdForRepairOwner(ctx context.Context, inc *types.Incident, step *playbook.Step) (bool, error) {
-	// Serialize disruptive repair steps against the incarnation pinned at open.
-	// The notice-only ladder uses its own cordon ownership accounting.
+// repairClaimUID is the Node UID whose repair the step is serialized on, or
+// "" for a step that takes no part. Disruptive repair steps are serialized
+// against the incarnation pinned at open; the notice-only ladder uses its own
+// cordon ownership accounting.
+func (c *Controller) repairClaimUID(ctx context.Context, inc *types.Incident, step *playbook.Step) string {
 	def, registered := action.ByWire(step.Action)
 	uid := repairNodeUID(inc)
 	if registered && def.Scope == action.ScopeNode && (def.Destructive || def.AgentDestructive) &&
 		uid != "" && inc.Class != types.ClassCloudInterruption && !c.simulating(ctx, inc) {
+		return uid
+	}
+	return ""
+}
+
+// repairOwnedByAnother reports whether another incident already owns the
+// repair of the node the step would disrupt.
+func (c *Controller) repairOwnedByAnother(ctx context.Context, inc *types.Incident, step *playbook.Step) (bool, error) {
+	uid := c.repairClaimUID(ctx, inc, step)
+	if uid == "" {
+		return false, nil
+	}
+	var owner string
+	err := c.store.WithTx(ctx, func(tx store.Tx) (err error) {
+		owner, err = tx.NodeRemediationOwner(ctx, inc.Target.Node, uid)
+		return err
+	})
+	return err == nil && owner != "" && owner != inc.ID, err
+}
+
+func (c *Controller) holdForRepairOwner(ctx context.Context, inc *types.Incident, step *playbook.Step) (bool, error) {
+	if uid := c.repairClaimUID(ctx, inc, step); uid != "" {
 		var owner string
 		missing := errors.New("node no longer exists in inventory")
 		changed := errors.New("node identity changed since the incident opened")

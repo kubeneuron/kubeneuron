@@ -67,6 +67,41 @@ func TestFollowerOfAReplacedMachineIsSuperseded(t *testing.T) {
 	}
 }
 
+// The owner's successor took the last place below the pool's maximum. A
+// second incident on the node waits for the owner's repair before it asks
+// the provider for a recovery of its own, for which the pool has no room:
+// it announces no hold, and ends superseded by the owner.
+func TestFollowerInAFullPoolWaitsForTheOwner(t *testing.T) {
+	ctx := context.Background()
+	c, st, p, notifier := followerFixture(t, recoverymode.AddFirst, "")
+	owner := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+	untilState(t, c, st, owner, func(*types.Incident) bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.held > 0
+	})
+	p.mu.Lock()
+	p.unavailable = fmt.Errorf("no room below maxSize: %w", cloud.ErrAddFirstUnavailable)
+	p.mu.Unlock()
+	if err := c.ingest(ctx, signal(types.ClassAcceleratorFault, "n1", "")); err != nil {
+		t.Fatal(err)
+	}
+	follower, err := st.GetOpenIncident(ctx, types.Target{Node: "n1"}, types.ClassAcceleratorFault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	untilState(t, c, st, follower.ID, func(*types.Incident) bool {
+		return auditHasParam(trail(t, st, follower.ID), "wait-for-node-repair", "owner_id", owner)
+	})
+	if entries := trail(t, st, follower.ID); auditHas(entries, "recovery-unavailable", "") {
+		t.Fatalf("the follower announced the owner's full pool as its own hold%s", dump(entries))
+	}
+	close(p.gate)
+	verifyOwnerReplacement(t, c, st, owner, successorNodeName)
+	inc := untilState(t, c, st, follower.ID, func(inc *types.Incident) bool { return inc.State.Halted() })
+	checkSuperseded(t, c, st, p, notifier, owner, inc, successorNodeName)
+}
+
 // A second incident opened while the Node could not be read has no pinned
 // instance: the Node UID it recorded at open names the machine, and it ends
 // superseded once the Node is gone and the owner verified its replacement.
@@ -75,9 +110,9 @@ func TestUnpinnedFollowerOfAReplacedMachineIsSuperseded(t *testing.T) {
 	if follower.CloudIdentity != nil || follower.RepairNodeUID != "uid-n1" {
 		t.Fatalf("follower identity = %+v, node UID %q, want none and uid-n1", follower.CloudIdentity, follower.RepairNodeUID)
 	}
-	// While the owner verifies, the second incident waits for its instance.
+	// While the owner verifies, the second incident waits for it.
 	untilState(t, c, st, follower.ID, func(*types.Incident) bool {
-		return auditHas(trail(t, st, follower.ID), "provider-recovery-unavailable", waitingForCloudIdentity)
+		return auditHasParam(trail(t, st, follower.ID), "wait-for-node-repair", "owner_id", owner)
 	})
 	verifyOwnerReplacement(t, c, st, owner, poolNodeName)
 	askProviderAgain(c, follower.ID)
