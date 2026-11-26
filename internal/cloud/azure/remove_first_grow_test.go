@@ -14,45 +14,53 @@ import (
 // The grow is handed to the caller before it is sent, with the size read
 // and the absolute target; a failed record sends nothing.
 func TestReplaceRecordsTheGrowBeforeSendingIt(t *testing.T) {
-	f := newFakeAKS(3)
-	target := testMachine(1)
-	var got []removefirst.Grow
-	wantErr := errors.New("record failed")
-	_, err := testProvider(f).ReplaceWithIntents(t.Context(), testInstance(1), removefirst.Intents{
-		Grow:   func(g removefirst.Grow) error { got = append(got, g); return wantErr },
-		Delete: func(string, string, string) error { t.Fatal("delete intent before the grow"); return nil },
-	})
-	want := removefirst.Grow{Pool: testPool, Machine: target.Name, Before: 3, Target: 4, Marker: target.Name + ":3"}
-	if !errors.Is(err, wantErr) || len(got) != 1 || got[0] != want || len(f.calls) != 0 || f.count != 3 {
-		t.Fatalf("err=%v grows=%+v calls=%v count=%d", err, got, f.calls, f.count)
-	}
+	inModes(t, func(t *testing.T, newFake func(int) *fakeAKS) {
+		f := newFake(3)
+		target := testMachine(1)
+		var got []removefirst.Grow
+		wantErr := errors.New("record failed")
+		_, err := testProvider(f).ReplaceWithIntents(t.Context(), testInstance(1), removefirst.Intents{
+			Grow:   func(g removefirst.Grow) error { got = append(got, g); return wantErr },
+			Delete: func(string, string, string) error { t.Fatal("delete intent before the grow"); return nil },
+		})
+		want := removefirst.Grow{Pool: testPool, Machine: target.Name, Before: 3, Target: 4, Marker: target.Name + ":3"}
+		if !errors.Is(err, wantErr) || len(got) != 1 || got[0] != want || len(f.calls) != 0 || f.count != 3 {
+			t.Fatalf("err=%v grows=%+v calls=%v count=%d", err, got, f.calls, f.count)
+		}
 
-	// Recorded, the grow is sent and the delete intent follows.
-	var deletes int
-	_, err = testProvider(f).ReplaceWithIntents(t.Context(), testInstance(1), removefirst.Intents{
-		Grow:   func(removefirst.Grow) error { return nil },
-		Delete: func(string, string, string) error { deletes++; return nil },
+		// Recorded, the grow is sent and the delete intent follows.
+		var deletes int
+		_, err = testProvider(f).ReplaceWithIntents(t.Context(), testInstance(1), removefirst.Intents{
+			Grow:   func(removefirst.Grow) error { return nil },
+			Delete: func(string, string, string) error { deletes++; return nil },
+		})
+		if err != nil || deletes != 1 || f.count != 3 || slices.Contains(f.machines, target) {
+			t.Fatalf("err=%v deletes=%d count=%d machines=%v", err, deletes, f.count, f.machines)
+		}
 	})
-	if err != nil || deletes != 1 || f.count != 3 || slices.Contains(f.machines, target) {
-		t.Fatalf("err=%v deletes=%d count=%d machines=%v", err, deletes, f.count, f.machines)
-	}
 }
 
-// A retry of a pool already grown for the machine records no second grow.
+// A retry of a pool already grown for the machine records no second grow,
+// also while the grow still runs.
 func TestReplaceRecordsNoGrowForAPoolAlreadyGrown(t *testing.T) {
-	f := newFakeAKS(2)
-	f.LoseNextAnswer()
-	p := testProvider(f)
-	if err := p.Replace(t.Context(), testInstance(0)); err == nil {
-		t.Fatal("lost answer reported success")
-	}
-	_, err := p.ReplaceWithIntents(t.Context(), testInstance(0), removefirst.Intents{
-		Grow:   func(removefirst.Grow) error { t.Fatal("recorded a second grow"); return nil },
-		Delete: func(string, string, string) error { return nil },
+	inModes(t, func(t *testing.T, newFake func(int) *fakeAKS) {
+		f := newFake(2)
+		f.LoseNextAnswer()
+		p := testProvider(f)
+		if err := p.Replace(t.Context(), testInstance(0)); err == nil {
+			t.Fatal("lost answer reported success")
+		}
+		err := whileBusy(f, func() error {
+			_, err := p.ReplaceWithIntents(t.Context(), testInstance(0), removefirst.Intents{
+				Grow:   func(removefirst.Grow) error { t.Fatal("recorded a second grow"); return nil },
+				Delete: func(string, string, string) error { return nil },
+			})
+			return err
+		})
+		if err != nil || f.requests != 1 || f.count != 2 {
+			t.Fatalf("err=%v grow requests=%d count=%d", err, f.requests, f.count)
+		}
 	})
-	if err != nil || f.requests != 1 || f.count != 2 {
-		t.Fatalf("err=%v grow requests=%d count=%d", err, f.requests, f.count)
-	}
 }
 
 func TestObserveRemoveFirstGrow(t *testing.T) {
@@ -93,32 +101,34 @@ func grow(f *fakeAKS, value string) {
 }
 
 func TestSettleGrownPool(t *testing.T) {
-	old := testMachine(0)
-	t.Run("back to size", func(t *testing.T) {
-		f := newFakeAKS(2)
-		grow(f, old.Name+":2")
-		f.machines, f.count = f.machines[1:], 2
-		res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name)
-		if _, tagged := f.tags[replacingTag]; err != nil || tagged || res.Extra || !res.Untagged || f.tags["team"] != "ml" {
-			t.Fatalf("res=%+v err=%v tags=%v", res, err, f.tags)
-		}
-	})
-	t.Run("one node more", func(t *testing.T) {
-		f := newFakeAKS(2)
-		grow(f, old.Name+":2")
-		f.machines = f.machines[1:]
-		res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name)
-		if !errors.Is(err, cloud.ErrNeedsOperator) || !res.Extra || res.Size != 3 || len(f.calls) != 0 {
-			t.Fatalf("res=%+v err=%v calls=%v", res, err, f.calls)
-		}
-	})
-	t.Run("another machine's tag", func(t *testing.T) {
-		f := newFakeAKS(2)
-		grow(f, testMachine(1).Name+":2")
-		res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name)
-		if err != nil || res != (removefirst.SettleResult{}) || len(f.calls) != 0 {
-			t.Fatalf("res=%+v err=%v calls=%v", res, err, f.calls)
-		}
+	inModes(t, func(t *testing.T, newFake func(int) *fakeAKS) {
+		old := testMachine(0)
+		t.Run("back to size", func(t *testing.T) {
+			f := newFake(2)
+			grow(f, old.Name+":2")
+			f.machines, f.count = f.machines[1:], 2
+			res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name)
+			if _, tagged := f.tags[replacingTag]; err != nil || tagged || res.Extra || !res.Untagged || f.tags["team"] != "ml" {
+				t.Fatalf("res=%+v err=%v tags=%v", res, err, f.tags)
+			}
+		})
+		t.Run("one node more", func(t *testing.T) {
+			f := newFake(2)
+			grow(f, old.Name+":2")
+			f.machines = f.machines[1:]
+			res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name)
+			if !errors.Is(err, cloud.ErrNeedsOperator) || !res.Extra || res.Size != 3 || len(f.calls) != 0 {
+				t.Fatalf("res=%+v err=%v calls=%v", res, err, f.calls)
+			}
+		})
+		t.Run("another machine's tag", func(t *testing.T) {
+			f := newFake(2)
+			grow(f, testMachine(1).Name+":2")
+			res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name)
+			if err != nil || res != (removefirst.SettleResult{}) || len(f.calls) != 0 {
+				t.Fatalf("res=%+v err=%v calls=%v", res, err, f.calls)
+			}
+		})
 	})
 }
 
