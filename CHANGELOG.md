@@ -144,6 +144,8 @@ API is `v1alpha1`.
 
 - The operator's cache holds only the objects it makes for an installation, selected by their `app.kubernetes.io/managed-by=kubeneuron-operator` label, and no Secret, ClusterRole or ClusterRoleBinding: it reads those from the API server when it reconciles an installation. Before, it held every Secret, ConfigMap, Service, ServiceAccount, PersistentVolumeClaim, Role, RoleBinding, ClusterRole, ClusterRoleBinding, Deployment, DaemonSet, PodDisruptionBudget and NetworkPolicy of the cluster in memory. A TLS Secret that is replaced or deleted is now acted on at the operator's next reconcile, which runs every 3 minutes when nothing else changes, instead of at once.
 
+- `install.sh --uninstall --skip-open-incident-check` still checks for open incidents and no longer skips them in silence: a warning lists each incident with a cloud replacement in progress or waiting for the operator, with its pool and what the pool can be left with, or says that the check could not run and points to the provider check in docs/uninstall.md. The uninstall goes on as before.
+
 ### Fixed
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.

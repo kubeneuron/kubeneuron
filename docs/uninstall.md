@@ -30,7 +30,10 @@ kubectl get kubeneurons -o custom-columns='NAME:.metadata.name,RUNTIME-NAMESPACE
    The script checks a snapshot of incidents before deleting the root.
    If it cannot read the list, restore API access and try again. Use
    `--skip-open-incident-check` only after checking outstanding operations
-   with the provider. See the [AWS](cloud-aws.md), [Azure](cloud-azure.md)
+   with the provider. With this flag the script still runs the check and
+   does not stop: a warning lists the incidents with a replacement in
+   progress or waiting for the operator, with their pools, or says that the
+   check could not run. See the [AWS](cloud-aws.md), [Azure](cloud-azure.md)
    and [GKE](cloud-gcp.md) replacement procedures.
 2. If you plan to reinstall KubeNeuron or to restore a backup of its store later,
    note which nodes KubeNeuron has cordoned before you uninstall; afterwards check them and cordon them again where needed. Use

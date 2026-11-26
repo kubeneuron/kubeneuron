@@ -90,7 +90,8 @@ Flags:
                          cloud.google.com/gke-accelerator, kubernetes.azure.com/accelerator
                          or eks.amazonaws.com/instance-gpu-count
                          (spec.controller.allowGPUNodes). A re-run keeps it
-  --skip-open-incident-check   uninstall without checking for unfinished cloud replacements
+  --skip-open-incident-check   uninstall even with unfinished cloud replacements; the check
+                         still runs and lists them as a warning
   --yes                  confirm --delete-data without an interactive prompt
 USAGE
 }
@@ -119,6 +120,7 @@ done
 
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
+warn() { printf '\033[1;33mWARNING:\033[0m %s\n' "$*" >&2; }
 
 ((SKIP_INCIDENT_CHECK == 0 || UNINSTALL == 1)) || die "--skip-open-incident-check requires --uninstall"
 ((DELETE_DATA == 0 || UNINSTALL == 1)) || die "--delete-data requires --uninstall"
@@ -187,7 +189,12 @@ fetch_manifest() { # $1=version $2=dest
 	[[ -s $2 ]] || die "could not download the $1 install manifest"
 }
 
-unfinished_cloud_incidents() (
+# check_open_incidents reads the incident list through the controller API and
+# prints, as JSON, "unfinished": the incidents whose cloud replacement is in
+# progress or waits for the operator, with the kind and pool of each record.
+# An incident ID it would print must be plain, and a pool name that is not is
+# left out.
+check_open_incidents() (
 	umask 077
 	local dir pid="" root auth key tls port="" deadline host bearer
 	local -a transport=()
@@ -219,9 +226,13 @@ unfinished_cloud_incidents() (
 		[[ ! -s $dir/ca ]] || transport+=(--cacert "$dir/ca")
 	fi
 	curl --disable --noproxy '*' -fsS --max-time 30 ${transport[@]+"${transport[@]}"} -H "@$dir/header" "$host/api/v1/incidents" |
-		jq -er 'if type != "array" then error("invalid incident list") else
-			[.[] | select(any(.successor, .remove_first; . != null and ((.outcome // "") == "" or .outcome == "needs-operator"))) |
-			 .id | if type == "string" and test("^[a-zA-Z0-9._-]+$") then . else error("invalid incident ID") end] | join(", ") end' || return 1
+		jq -ce 'def plain: type == "string" and test("^[a-zA-Z0-9._-]+$");
+			def unfinished: . != null and ((.outcome // "") == "" or .outcome == "needs-operator");
+			def record(kind): {kind: kind, pool: (.pool | if plain then . else null end)};
+			if type != "array" then error("invalid incident list") else . end |
+			{unfinished: [.[] | select(any(.successor, .remove_first; unfinished)) |
+				if .id | plain then . else error("invalid incident ID") end |
+				{id, records: [(.successor | select(unfinished) | record("add-first")), (.remove_first | select(unfinished) | record("remove-first"))]}]}' || return 1
 )
 
 restore_gpu_labels() {
@@ -346,20 +357,44 @@ if ((UNINSTALL)); then
 		operator_names=$(operator_namespaces) || die "Uninstall stopped: could not check for the operator Deployment. Check that your kubectl account can list Deployments across namespaces."
 		[[ -n $operator_names ]] || die "Uninstall stopped: the KubeNeuron operator is not installed, so it cannot confirm that the stored data is kept. Nothing was removed. Install the operator again (release manifest or Helm chart) and repeat the uninstall, or, to delete the installation and its managed volume claims, repeat with --delete-data"
 	fi
-	if [[ -n $root_uid ]] && ((SKIP_INCIDENT_CHECK == 0)); then
+	# What the check found; without it, nothing is known.
+	incident_check='{"unfinished":[]}'
+	if [[ -n $root_uid ]]; then
 		# This snapshot cannot prevent new repairs before the controller stops.
-		if check_output=$(unfinished_cloud_incidents 2>/dev/null); then
-			risky_incidents=$check_output
+		# With --skip-open-incident-check it still runs, and only warns.
+		if check_output=$(check_open_incidents 2>/dev/null); then
+			incident_check=$check_output
 		else
-			case $? in
-			20) die "Uninstall stopped: this installation has no operator API token, so open incidents cannot be checked. Check with your cloud provider that no node replacement is in progress for this cluster, then repeat with --skip-open-incident-check" ;;
-			21) secret_name=$check_output
-				die "Uninstall stopped: KubeNeuron could not check for open incidents: the API token Secret '$secret_name' in namespace '$NS' could not be read. Check that your kubectl account can read it and try again, or repeat with --skip-open-incident-check" ;;
-			22) die "Uninstall stopped: KubeNeuron could not check for open incidents: no connection to Service '$NAME-controller' in namespace '$NS' could be opened. Check that the controller Pod is running and try again, or repeat with --skip-open-incident-check" ;;
-			*) die "Uninstall stopped: KubeNeuron could not check for open incidents: the controller API did not return the incident list. Check the controller's logs and try again, or repeat with --skip-open-incident-check" ;;
-			esac
+			check_status=$?
+			if ((SKIP_INCIDENT_CHECK)); then
+				case $check_status in
+				20) reason="this installation has no operator API token" ;;
+				21) reason="the API token Secret '$check_output' in namespace '$NS' could not be read" ;;
+				22) reason="no connection to Service '$NAME-controller' in namespace '$NS' could be opened" ;;
+				*) reason="the controller API did not return the incident list" ;;
+				esac
+				warn "Open incidents were not checked: $reason. If a node replacement is in progress, this uninstall leaves its cloud changes without a record. Check with your cloud provider, as described in step 1 of \"Remove an installation and keep its data\" in docs/uninstall.md."
+			else
+				case $check_status in
+				20) die "Uninstall stopped: this installation has no operator API token, so open incidents cannot be checked. Check with your cloud provider that no node replacement is in progress for this cluster, then repeat with --skip-open-incident-check" ;;
+				21) secret_name=$check_output
+					die "Uninstall stopped: KubeNeuron could not check for open incidents: the API token Secret '$secret_name' in namespace '$NS' could not be read. Check that your kubectl account can read it and try again, or repeat with --skip-open-incident-check" ;;
+				22) die "Uninstall stopped: KubeNeuron could not check for open incidents: no connection to Service '$NAME-controller' in namespace '$NS' could be opened. Check that the controller Pod is running and try again, or repeat with --skip-open-incident-check" ;;
+				*) die "Uninstall stopped: KubeNeuron could not check for open incidents: the controller API did not return the incident list. Check the controller's logs and try again, or repeat with --skip-open-incident-check" ;;
+				esac
+			fi
 		fi
-		[[ -z $risky_incidents ]] || die "Uninstall stopped: these incidents have a cloud replacement in progress or waiting for the operator: $risky_incidents. Uninstalling now leaves their cloud changes (for example a resized pool or tags) without a record. Wait for a replacement in progress to finish. For one that waits for the operator, check the pool and run kubeneuronctl resolve <id> --cloud-operation-settled --reason \"<what you found>\". Then repeat the uninstall, or skip this check with --skip-open-incident-check"
+		risky_incidents=$(jq -r '[.unfinished[].id] | join(", ")' <<<"$incident_check")
+		if [[ -n $risky_incidents ]]; then
+			((SKIP_INCIDENT_CHECK)) || die "Uninstall stopped: these incidents have a cloud replacement in progress or waiting for the operator: $risky_incidents. Uninstalling now leaves their cloud changes (for example a resized pool or tags) without a record. Wait for a replacement in progress to finish. For one that waits for the operator, check the pool and run kubeneuronctl resolve <id> --cloud-operation-settled --reason \"<what you found>\". Then repeat the uninstall, or skip this check with --skip-open-incident-check"
+			warn "$(jq -r '[.unfinished[] | .id + " (" + ([.records[] | .kind + (if .pool then ", pool " + .pool else "" end)] | join("; ")) + ")"] as $list |
+				[.unfinished[].records[].kind] as $kinds |
+				"These incidents have a cloud replacement in progress or waiting for the operator: " + ($list | join(", ")) +
+				". This uninstall leaves their cloud changes without a record." +
+				(if any($kinds[]; . == "add-first") then " After add-first the pool can still have the successor, an extra node that is billed, and on AKS the kubeneuron-successor tag." else "" end) +
+				(if any($kinds[]; . == "remove-first") then " After remove-first the pool can be a node larger or smaller than before, and on AKS keep the kubeneuron-replacing tag." else "" end) +
+				" Check each of these pools with your cloud provider, as described in step 1 of \"Remove an installation and keep its data\" in docs/uninstall.md."' <<<"$incident_check")"
+		fi
 	fi
 	claim_uid=$(kubectl -n "$NS" get pvc "$claim" --ignore-not-found -o jsonpath='{.metadata.uid}')
 	if [[ -n $claim_uid ]]; then

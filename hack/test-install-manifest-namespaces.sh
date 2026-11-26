@@ -186,6 +186,39 @@ for stage in token secret tunnel; do
 	esac
 done
 
+# With --skip-open-incident-check the check still runs: what it finds, or that
+# it could not run, is one warning, and the uninstall goes on.
+for stage in token secret tunnel list; do
+	: >"$UNINSTALL_MUTATIONS"
+	FAIL_AT=$stage PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --skip-open-incident-check >"$tmp/skipped" 2>"$tmp/skipped.err"
+	[[ -s $UNINSTALL_MUTATIONS && $(grep -c 'WARNING' "$tmp/skipped.err") == 1 ]]
+	grep -Fq 'this uninstall leaves its cloud changes without a record. Check with your cloud provider, as described in step 1 of "Remove an installation and keep its data" in docs/uninstall.md.' "$tmp/skipped.err"
+	case "$stage" in
+	token) grep -Fq 'Open incidents were not checked: this installation has no operator API token.' "$tmp/skipped.err" ;;
+	secret) grep -Fq "Open incidents were not checked: the API token Secret 'operator-test' in namespace 'kube-neuron' could not be read." "$tmp/skipped.err" ;;
+	tunnel) grep -Fq "Open incidents were not checked: no connection to Service 'kubeneuron-controller' in namespace 'kube-neuron' could be opened." "$tmp/skipped.err" ;;
+	list) grep -Fq 'Open incidents were not checked: the controller API did not return the incident list.' "$tmp/skipped.err" ;;
+	esac
+	if grep -Fq 'Uninstall stopped' "$tmp/skipped.err"; then exit 1; fi
+done
+jq -n '[{id:"inc-42", successor:{pool:"gpu", phase:"requested", provider_id:"azure:///subscriptions/sub-1/resourceGroups/rg/vm-1"}},
+	{id:"inc-43", remove_first:{pool:"gpu-b", outcome:"needs-operator", restore:"az aks nodepool scale --subscription sub-1",
+		delete_target:{node:"old", provider_id:"azure:///subscriptions/sub-1/resourceGroups/rg/vm-2"}}},
+	{id:"inc-44", successor:{pool:"gpu b; rm -rf /"}}, {id:"inc-45", successor:{outcome:"replaced"}}]' >"$INCIDENT_LIST"
+: >"$UNINSTALL_MUTATIONS"
+PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --skip-open-incident-check >"$tmp/skipped" 2>"$tmp/skipped.err"
+[[ -s $UNINSTALL_MUTATIONS && $(grep -c 'WARNING' "$tmp/skipped.err") == 1 ]]
+grep -Fq 'waiting for the operator: inc-42 (add-first, pool gpu), inc-43 (remove-first, pool gpu-b), inc-44 (add-first). This uninstall leaves their cloud changes without a record.' "$tmp/skipped.err"
+grep -Fq 'the successor, an extra node that is billed, and on AKS the kubeneuron-successor tag.' "$tmp/skipped.err"
+grep -Fq 'on AKS keep the kubeneuron-replacing tag. Check each of these pools with your cloud provider, as described in step 1 of "Remove an installation and keep its data" in docs/uninstall.md.' "$tmp/skipped.err"
+if grep -Eq 'sub-1|rm -rf|az aks|inc-45' "$tmp/skipped" "$tmp/skipped.err"; then exit 1; fi
+echo '[{"id":"inc-43","remove_first":{"pool":"gpu-b"}}]' >"$INCIDENT_LIST"
+PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --skip-open-incident-check >"$tmp/skipped" 2>"$tmp/skipped.err"
+grep -Fq 'waiting for the operator: inc-43 (remove-first, pool gpu-b).' "$tmp/skipped.err"
+if grep -Fq 'kubeneuron-successor' "$tmp/skipped.err"; then exit 1; fi
+# The runs below find no open incident.
+echo '[]' >"$INCIDENT_LIST"
+
 export NODE_LIST="$tmp/nodes"
 jq -n '{items: (["ours", "prior", "unknown", "changed"] | map(. as $name |
 	{metadata: {name: $name, resourceVersion: "1", annotations: {
