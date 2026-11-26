@@ -49,15 +49,27 @@ resolved() {
   wait_until audit_matches '.incident.state=="RESOLVED"'
   jq -e --arg node "$1" --arg correlation "$2" -f assert-resolution.jq "$audit"
 }
-# The machine behind node $1 is removed and its Node is not deleted yet: until
-# the cloud deletes it, which can take minutes, vmalert reports the agent down.
-# The alert, sent as vmalert does, is recorded on the incident that removed
-# the machine.
+# The machine behind node $1 is removed, and vmalert reports its agent down.
+# On AWS and GKE its Node is not deleted yet, as the cloud can take minutes,
+# and the alert, sent as vmalert does, is recorded on the incident that
+# removed the machine. On AKS the Node is gone before the delete answers; the
+# managed rule, an agent seen in the last hour and not since, still fires for
+# it, and the controller ignores an alert for a node that no longer exists.
 removed_machine_alert() {
   jq -nc --arg node "$1" '[{labels: {alertname: "KubeNeuronAgentDown", severity: "warning", job: "kubeneuron-agent", node: $node},
     annotations: {summary: ("kubeneuron-agent down on " + $node)}, startsAt: (now | todate)}]' |
     curl -fsS --max-time 5 -H "@$WEBHOOK_HEADER" -H 'Content-Type: application/json' -d @- "$API_URL/webhooks/vmalert/api/v2/alerts" >/dev/null
-  wait_until audit_matches 'any(.audit[]; .action=="replaced-node-signal" and .params.signal_class=="agent-down" and .params.alertname=="KubeNeuronAgentDown")'
+  if aks_order; then
+    wait_until agent_down_ignored "$1"
+    audit_matches 'all(.audit[]; .params.signal_class != "agent-down")'
+  else
+    wait_until audit_matches 'any(.audit[]; .action=="replaced-node-signal" and .params.signal_class=="agent-down" and .params.alertname=="KubeNeuronAgentDown")'
+  fi
+}
+agent_down_ignored() {
+  "${k[@]}" -n rehearsal logs deploy/rehearsal-controller >"$EVIDENCE_DIR/agent-down-controller.log" &&
+    jq -sRe --arg node "$1" '[split("\n")[] | fromjson? | select(.msg=="ignoring an observe-only signal for a node that no longer exists" and .class=="agent-down" and .node==$node)] | length>0' \
+      "$EVIDENCE_DIR/agent-down-controller.log" >/dev/null
 }
 # An alert rule that looks back over a window, NVLink errors of the last
 # fifteen minutes for one, still fires for node $1 after its Node is deleted.
@@ -102,6 +114,45 @@ advertise() {
   "${k[@]}" patch node "$1" --subresource=status --type=merge -p '{"status":{"capacity":{"nvidia.com/gpu":"1"},"allocatable":{"nvidia.com/gpu":"1"}}}'
 }
 eks_order() { [[ ${REPLACEMENT_PROVIDER:-aws} == aws ]]; }
+# On AKS, outside the restart cases, the simulated pool answers in the order
+# the live AKS runs showed (run.sh sets AKS_ORDER=1). It shows each change in
+# the gate directory on the controller's state volume and waits there for the
+# runner: for the Node of a machine it created to join, for the Node of one it
+# deleted to go. See README.md.
+aks_order() { [[ ${AKS_ORDER:-0} == 1 ]]; }
+gate_locate() {
+  local selector pod claim pv
+  selector=$("${k[@]}" -n rehearsal get deploy rehearsal-controller -o json |
+    jq -er '.spec.selector.matchLabels | to_entries | map(.key + "=" + .value) | join(",")')
+  pod=$("${k[@]}" -n rehearsal get pod -l "$selector" -o json | jq -er '.items | select(length==1) | first')
+  gate_host=$(jq -er '.spec.nodeName' <<<"$pod")
+  claim=$(jq -er '.spec.volumes[]|select(.name=="state").persistentVolumeClaim.claimName' <<<"$pod")
+  pv=$("${k[@]}" -n rehearsal get pvc "$claim" -o jsonpath='{.spec.volumeName}')
+  gate=$("${k[@]}" get pv "$pv" -o json | jq -er '.spec.hostPath.path // .spec.local.path')/aks
+}
+gate_seen() { docker exec "$gate_host" test -e "$gate/$1"; }
+gate_read() { docker exec "$gate_host" cat "$gate/$1"; }
+gate_open() { docker exec "$gate_host" touch "$gate/$1"; }
+# The simulator reads the file named $1 on every call; it is replaced whole.
+gate_set() { docker exec "$gate_host" sh -c 'printf %s "$2" >"$1.new" && mv "$1.new" "$1"' sh "$gate/$1" "$2"; }
+pool_seen() { gate_read pool.json >"$EVIDENCE_DIR/aks-pool.json" && jq -e "$@" "$EVIDENCE_DIR/aks-pool.json" >/dev/null; }
+# The pool lists the machine it grows by, and its Node $1 joins while the grow
+# runs: the grow answers only later.
+join_created() {
+  wait_until gate_seen "created-$1"
+  ./join-worker.sh "$1" "$(gate_read "created-$1")"
+  gate_open "joined-$1"
+}
+# The machine behind Node $1, provider ID $2, goes and then its Node, while the
+# delete runs: the incident must not record the jq condition $3, the delete's
+# answer, before the Node is gone.
+delete_gone() {
+  wait_until gate_seen "deleted-$1"
+  remove_worker "$1" "$2"
+  api "incidents/$id" >"$audit"
+  if jq -e "$3" "$audit" >/dev/null; then echo "The delete of $1 answered before its Node went; see $audit" >&2; exit 1; fi
+  gate_open "gone-$1"
+}
 # Node health reads the condition again while the incident verifies the
 # replacement. The replacing incident records it, and it is no recurrence.
 removed_machine_fault() {
@@ -159,6 +210,7 @@ if [[ -n ${REMOVED_OUTSIDE:-} ]]; then
   source ./removed-outside.sh
   exit 0
 fi
+if aks_order; then gate_locate; fi
 if [[ ${ZONE_SCENARIO:-} == AnyPoolZone ]]; then
   # shellcheck source=test/replacement/any-pool-zone.sh
   source ./any-pool-zone.sh
@@ -184,28 +236,39 @@ if [[ ${ZONE_SCENARIO:-} == SameZone ]]; then
 fi
 inject "$worker" 124c:3b:00
 fault_condition "$worker"
-wait_until audit_matches '(.incident.successor.provider_id | strings | length)>0 and any(.audit[];.action=="successor-created")'
+successor_created='(.incident.successor.provider_id | strings | length)>0 and any(.audit[];.action=="successor-created")'
+if aks_order; then wait_until gate_seen created-aks-gpu-12345678-vmss000001; else wait_until audit_matches "$successor_created"; fi
 second_audit="$EVIDENCE_DIR/A-second.json"
 gpu_missing "$worker"
 # It waits for the repair the first incident owns: one replacement for both.
 # shellcheck disable=SC2016 # $owner is a jq variable
 wait_until second_matches 'any(.audit[]; .action=="wait-for-node-repair" and .params.owner_id==$owner)'
+if aks_order; then
+  # The successor's Node joins while the grow runs, before it answers.
+  join_created aks-gpu-12345678-vmss000001
+  wait_until audit_matches "$successor_created"
+fi
 successor_id=$(jq -er '.incident.successor.provider_id' "$audit")
 case ${REPLACEMENT_PROVIDER:-aws} in
   aws) test "$successor_id" = aws:///az/i-new ;;
   aks) test "${successor_id##*/}" = 1; successor=aks-gpu-12345678-vmss000001 ;;
   gke) successor=${successor_id##*/} ;;
 esac
-./join-worker.sh "$successor" "$successor_id"
+if aks_order; then
+  test "$("${k[@]}" get node "$successor" -o jsonpath='{.spec.providerID}')" = "$successor_id"
+else
+  ./join-worker.sh "$successor" "$successor_id"
+fi
 if [[ ${RESTART_SCENARIO:-} == add-first-delete || ${RESTART_SCENARIO:-} == terminating ]]; then
   # shellcheck source=test/replacement/restart-controller.sh
   source ./restart-controller.sh
   exit 0
 fi
+if aks_order; then delete_gone "$worker" "$INITIAL_ID" 'any(.audit[];.action=="successor-replaced")'; fi
 wait_until audit_matches 'any(.audit[];.action=="successor-replaced")'
 removed_machine_alert "$worker"
-remove_machine "$worker" "$INITIAL_ID"
 if eks_order; then
+  remove_machine "$worker" "$INITIAL_ID"
   # The old Node stays, unreachable, while the incident verifies and after
   # it resolved; node health reads its condition again in both states.
   # The second incident holds while that Node exists and ends with the
@@ -219,7 +282,13 @@ if eks_order; then
   second_matches '.incident.state=="EVALUATING"'
   "${k[@]}" delete node "$worker"
   superseded "$successor" 1
+elif aks_order; then
+  # The old Node went before the delete answered: node health has no
+  # condition of it to read while the incident verifies.
+  resolved "$successor" successor
+  superseded "$successor" 1
 else
+  remove_machine "$worker" "$INITIAL_ID"
   removed_machine_fault
   "${k[@]}" delete node "$worker"
   resolved "$successor" successor
@@ -241,6 +310,12 @@ fault_condition "$successor"
 second_audit="$EVIDENCE_DIR/B-second.json"
 wait_until audit_matches 'any(.audit[]; .action=="cordon")'
 gpu_missing "$successor"
+if aks_order; then
+  # The pool grows first: the final Node joins before the delete is sent,
+  # and the successor's Node goes before the delete answers.
+  join_created aks-gpu-12345678-vmss000002
+  delete_gone "$successor" "$successor_id" 'any(.audit[];.action=="replace" and (.result//""|startswith("terminated the instance behind ")))'
+fi
 if [[ ${REPLACEMENT_PROVIDER:-aws} == gke ]]; then
   wait_until audit_matches '.incident.remove_first.phase=="done" and .incident.remove_first.state.size=="1" and (.incident.remove_first.state.resize_diff|strings|length)>0 and any(.audit[];.action=="remove-first-planned")'
   final_id=$(jq -er '.incident.remove_first.state.resize_diff' "$audit")
@@ -267,8 +342,8 @@ if eks_order; then
 fi
 wait_until audit_matches '.incident.remove_first.phase=="done"'
 removed_machine_alert "$successor"
-remove_machine "$successor" "$successor_id"
 if eks_order; then
+  remove_machine "$successor" "$successor_id"
   node_unreachable "$successor"
   removed_machine_fault
   advertise "$final"
@@ -278,7 +353,13 @@ if eks_order; then
   "${k[@]}" delete node "$successor"
   superseded "$final" 2
   deleted_node_alert "$successor"
+elif aks_order; then
+  deleted_node_alert "$successor"
+  wait_until report_ready "$final"
+  resolved "$final" "$correlation"
+  superseded "$final" 2
 else
+  remove_machine "$successor" "$successor_id"
   removed_machine_fault
   "${k[@]}" delete node "$successor"
   deleted_node_alert "$successor"
@@ -303,6 +384,9 @@ if [[ ${REPLACEMENT_PROVIDER:-aws} == aks ]]; then
   jq -e '[.audit[] | select(.action=="provider-recovery-unavailable") | .result] |
     all(.[]; (contains("management.azure.com") or contains("/subscriptions/")) | not)' "$audit"
   jq -e 'all(.audit[]; .action!="policy-authorised" and .action!="approval-approved")' "$audit"
+  # No request reached the pool while an operation ran on it, and the tags
+  # were never touched from outside.
+  if aks_order; then pool_seen '.refused==0 and .tag_updates_failed==0 and .tags_removed==0'; fi
   exit 0
 fi
 

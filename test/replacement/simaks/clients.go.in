@@ -5,10 +5,15 @@ package azure
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/kubeneuron/kubeneuron/test/replacement/restartsim"
+	"maps"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // The kind controller reads inventory concurrently with replacement operations.
@@ -17,6 +22,9 @@ type rehearsalClient struct {
 	fixture  *fakeAKS
 	path     string
 	snapshot deleteSnapshot
+	// order runs each request in the order of a live AKS replacement; nil
+	// applies it at once.
+	order *aksOrder
 }
 
 type deleteSnapshot struct {
@@ -30,6 +38,78 @@ type deleteSnapshot struct {
 	Version, Next int
 }
 
+// aksOrder is the pool as the live AKS runs showed it change, with the
+// runner taking the cloud's part for the Nodes through files in dir
+// (REHEARSAL_AKS_GATE). The SDK's poll answers each request only once it
+// has ended, and the pool shows each step meanwhile:
+//
+//   - A grow shows its size and tags at once and the pool Scaling, then its
+//     machine: the simulator writes created-<machine>, its provider ID, and
+//     waits for joined-<machine>, its Node joined. The pool is Succeeded
+//     Grow later, and the grow answers.
+//   - A delete keeps the pool Updating with the machine listed, then the
+//     machine goes: the simulator writes deleted-<machine> and waits for
+//     gone-<machine>, its Node deleted. Delete later the pool shrinks, then
+//     it is Succeeded, and the delete answers.
+//   - An update of the tags alone keeps the pool Updating for a step.
+//
+// The runner sets the tags with a file named tags: "fail" fails every update
+// of the tags alone, as a lost update does; "remove" removes the replacement
+// tags once, as a person does, and updates work again. pool.json shows the
+// pool, and what the files did, to the runner. A request sent while an
+// operation runs is refused and counted there: no live run sent one.
+type aksOrder struct {
+	dir     string
+	timing  aksTiming
+	running bool
+	status  poolStatus
+}
+
+// aksTiming is how long a grow goes on once its Node joined, and a delete
+// once its Node is gone.
+type aksTiming struct {
+	Grow, Delete time.Duration
+}
+
+// defaultAKSTiming keeps the delete answering over a minute after its Node
+// went, as on AKS, where it answered about 75 seconds later; the controller
+// confirms a Node gone after a minute. The live grows answered over a minute
+// after their Node joined; half a minute keeps the rehearsal short.
+var defaultAKSTiming = aksTiming{Grow: 30 * time.Second, Delete: 75 * time.Second}
+
+// aksStep is how long each other step of an operation shows.
+var aksStep = 5 * time.Second
+
+// poolStatus is what pool.json shows.
+type poolStatus struct {
+	Count    int32             `json:"count"`
+	State    string            `json:"state"`
+	Tags     map[string]string `json:"tags"`
+	Machines []string          `json:"machines"`
+	// TagUpdatesFailed counts the updates of the tags alone that "fail"
+	// failed; TagsRemoved the times "remove" removed the replacement tags.
+	TagUpdatesFailed int `json:"tag_updates_failed"`
+	TagsRemoved      int `json:"tags_removed"`
+	Refused          int `json:"refused"`
+	failTags         bool
+}
+
+func aksTimingFromEnv() (aksTiming, error) {
+	t := defaultAKSTiming
+	for name, d := range map[string]*time.Duration{"REHEARSAL_AKS_GROW": &t.Grow, "REHEARSAL_AKS_DELETE": &t.Delete} {
+		value := os.Getenv(name)
+		if value == "" {
+			continue
+		}
+		parsed, err := time.ParseDuration(value)
+		if err != nil || parsed < 0 {
+			return aksTiming{}, fmt.Errorf("%s: want a non-negative duration, got %q", name, value)
+		}
+		*d = parsed
+	}
+	return t, nil
+}
+
 func newSDKAPI(_ settings) (aksAPI, error) {
 	f := newFakeAKS(1)
 	if first := os.Getenv("REHEARSAL_FIRST_NODE"); first != "" {
@@ -37,6 +117,20 @@ func newSDKAPI(_ settings) (aksAPI, error) {
 	}
 	f.permissions = []permission{{Actions: []string{"*"}}}
 	c := &rehearsalClient{fixture: f, path: os.Getenv("REHEARSAL_DELETE_SNAPSHOT")}
+	if dir := os.Getenv("REHEARSAL_AKS_GATE"); dir != "" {
+		if c.path != "" {
+			return nil, errors.New("REHEARSAL_AKS_GATE does not run with REHEARSAL_DELETE_SNAPSHOT")
+		}
+		timing, err := aksTimingFromEnv()
+		if err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
+		c.order = &aksOrder{dir: dir, timing: timing}
+		c.publish()
+	}
 	if c.path != "" {
 		found, err := restartsim.Load(c.path, &c.snapshot)
 		if err != nil {
@@ -62,12 +156,14 @@ func (c *rehearsalClient) NodeResourceGroup(ctx context.Context) (string, error)
 func (c *rehearsalClient) Pool(ctx context.Context, name string) (pool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.control()
 	return c.fixture.Pool(ctx, name)
 }
 
 func (c *rehearsalClient) Machines(ctx context.Context, pool string) ([]machine, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.control()
 	return c.fixture.Machines(ctx, pool)
 }
 
@@ -75,6 +171,9 @@ func (c *rehearsalClient) Machines(ctx context.Context, pool string) ([]machine,
 // replacement tag dropped and the size after it. With REHEARSAL_LOSE=grow
 // the first grow is applied and its answer never returns.
 func (c *rehearsalClient) WritePool(ctx context.Context, name string, p pool, count int32, tags map[string]string) error {
+	if c.order != nil {
+		return c.writeInOrder(ctx, name, p, count, tags)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	f := c.fixture
@@ -119,6 +218,9 @@ func deleteTarget() string {
 }
 
 func (c *rehearsalClient) DeleteMachines(ctx context.Context, pool string, names []string) error {
+	if c.order != nil {
+		return c.deleteInOrder(ctx, pool, names)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	before := len(c.fixture.machines)
@@ -144,16 +246,234 @@ func (c *rehearsalClient) DeleteMachines(ctx context.Context, pool string, names
 		}
 		return nil
 	}
-	// Once the second replacement has deleted its named machine, model
-	// loss of permission to inspect access for the following incident.
-	if err == nil && len(names) == 1 && names[0] == testMachine(1).Name && os.Getenv("REHEARSAL_FIRST_NODE") != "" {
-		c.fixture.permissionsErr = armDenied()
+	if err == nil {
+		c.denyAfter(names)
 	}
 	return err
+}
+
+// denyAfter models loss of permission to inspect access for the incident
+// that follows, once the second replacement has deleted its named machine.
+// The caller holds c.mu.
+func (c *rehearsalClient) denyAfter(names []string) {
+	if len(names) == 1 && names[0] == testMachine(1).Name && os.Getenv("REHEARSAL_FIRST_NODE") != "" {
+		c.fixture.permissionsErr = armDenied()
+	}
 }
 
 func (c *rehearsalClient) Permissions(ctx context.Context, scope string) ([]permission, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.fixture.Permissions(ctx, scope)
+}
+
+// writeInOrder is WritePool in the order of a live AKS replacement.
+func (c *rehearsalClient) writeInOrder(ctx context.Context, name string, p pool, count int32, tags map[string]string) error {
+	c.mu.Lock()
+	f, status := c.fixture, &c.order.status
+	c.control()
+	if err := c.refuseWhileRunning(); err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	if status.failTags {
+		f.closeErr = errors.New("rehearsal: the update of the agent pool's tags was lost")
+	}
+	// A held grow leaves its machines and the pool's Succeeded to this
+	// operation; the fake applies any other write at once.
+	grows := count > f.count
+	f.hold = grows
+	err := f.WritePool(ctx, name, p, count, tags)
+	op := f.running
+	if status.failTags && f.closeErr == nil {
+		status.TagUpdatesFailed++
+		c.publish()
+	}
+	f.hold, f.running, f.closeErr = false, nil, nil
+	if err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	if !grows {
+		op = &operation{steps: []func(){func() { f.state = "Succeeded"; f.version++ }}}
+		f.state = "Updating"
+	}
+	return c.run(ctx, func() {
+		if grows {
+			c.grow(op)
+		} else {
+			time.Sleep(aksStep)
+		}
+		c.mu.Lock()
+		op.steps[len(op.steps)-1]()
+		c.mu.Unlock()
+	})
+}
+
+// grow lists the grown machines once a step has shown the pool Scaling,
+// and waits for their Nodes and then for Grow.
+func (c *rehearsalClient) grow(op *operation) {
+	time.Sleep(aksStep)
+	c.mu.Lock()
+	f := c.fixture
+	before := len(f.machines)
+	for _, step := range op.steps[:len(op.steps)-1] {
+		step()
+	}
+	added := slices.Clone(f.machines[before:])
+	c.publish()
+	c.mu.Unlock()
+	for _, m := range added {
+		c.order.signal("created-"+m.Name, m.providerID())
+	}
+	for _, m := range added {
+		c.order.await("joined-" + m.Name)
+	}
+	time.Sleep(c.order.timing.Grow)
+}
+
+// deleteInOrder is DeleteMachines in the order of a live AKS replacement.
+func (c *rehearsalClient) deleteInOrder(ctx context.Context, pool string, names []string) error {
+	c.mu.Lock()
+	f := c.fixture
+	c.control()
+	if err := c.refuseWhileRunning(); err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	if pool != testPool {
+		c.mu.Unlock()
+		return errors.New("no such pool")
+	}
+	var listed []string
+	for _, m := range f.machines {
+		if slices.Contains(names, m.Name) {
+			listed = append(listed, m.Name)
+		}
+	}
+	if len(listed) == 0 {
+		c.mu.Unlock()
+		return nil
+	}
+	f.state = "Updating"
+	f.version++
+	return c.run(ctx, func() {
+		time.Sleep(aksStep)
+		c.mu.Lock()
+		f.machines = slices.DeleteFunc(f.machines, func(m machine) bool { return slices.Contains(listed, m.Name) })
+		f.version++
+		c.publish()
+		c.mu.Unlock()
+		for _, name := range listed {
+			c.order.signal("deleted-"+name, "")
+		}
+		for _, name := range listed {
+			c.order.await("gone-" + name)
+		}
+		time.Sleep(c.order.timing.Delete)
+		c.mu.Lock()
+		f.count -= int32(len(listed))
+		f.version++
+		c.publish()
+		c.mu.Unlock()
+		time.Sleep(aksStep)
+		c.mu.Lock()
+		f.state = "Succeeded"
+		f.version++
+		c.denyAfter(names)
+		c.mu.Unlock()
+	})
+}
+
+// run runs the rest of an operation started under c.mu, which it releases,
+// and answers once the operation has ended, as the SDK's poll does. An
+// operation whose caller stops waiting runs on.
+func (c *rehearsalClient) run(ctx context.Context, rest func()) error {
+	c.order.running = true
+	c.publish()
+	c.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		rest()
+		c.mu.Lock()
+		c.order.running = false
+		c.publish()
+		c.mu.Unlock()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// refuseWhileRunning refuses a request sent while an operation runs on the
+// pool. The caller holds c.mu.
+func (c *rehearsalClient) refuseWhileRunning() error {
+	if !c.order.running {
+		return nil
+	}
+	c.order.status.Refused++
+	c.publish()
+	return errors.New("rehearsal: a request while an operation runs on the agent pool; the live AKS runs showed no answer to model")
+}
+
+// control applies the runner's tags file. The caller holds c.mu.
+func (c *rehearsalClient) control() {
+	if c.order == nil {
+		return
+	}
+	file := filepath.Join(c.order.dir, "tags")
+	data, err := os.ReadFile(file)
+	want := strings.TrimSpace(string(data))
+	status := &c.order.status
+	status.failTags = err == nil && want == "fail"
+	if err != nil || want != "remove" {
+		return
+	}
+	f := c.fixture
+	f.tags = maps.Clone(f.tags)
+	delete(f.tags, successorTag)
+	delete(f.tags, replacingTag)
+	f.version++
+	status.TagsRemoved++
+	if err := os.Remove(file); err != nil {
+		panic(fmt.Sprintf("simulated AKS: %v", err))
+	}
+	c.publish()
+}
+
+// publish writes pool.json. The caller holds c.mu, or is the constructor.
+func (c *rehearsalClient) publish() {
+	if c.order == nil {
+		return
+	}
+	f, status := c.fixture, &c.order.status
+	status.Count, status.State, status.Tags, status.Machines = f.count, f.state, maps.Clone(f.tags), nil
+	for _, m := range f.machines {
+		status.Machines = append(status.Machines, m.Name)
+	}
+	if err := restartsim.Save(filepath.Join(c.order.dir, "pool.json"), status); err != nil {
+		panic(fmt.Sprintf("simulated AKS: %v", err))
+	}
+}
+
+// signal writes the runner's file name. A simulator that cannot leaves the
+// runner waiting, so it fails the controller instead.
+func (o *aksOrder) signal(name, content string) {
+	if err := os.WriteFile(filepath.Join(o.dir, name), []byte(content), 0o644); err != nil {
+		panic(fmt.Sprintf("simulated AKS: %v", err))
+	}
+}
+
+// await waits for the runner's file name.
+func (o *aksOrder) await(name string) {
+	for {
+		if _, err := os.Stat(filepath.Join(o.dir, name)); err == nil {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 }

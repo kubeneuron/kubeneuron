@@ -4,9 +4,9 @@ Run `make test-replacement-kind` with Docker, kind, kubectl, Go and jq.
 Set `REPLACEMENT_PROVIDER` to `aws` (default), `gke` or `aks` to select the simulated cloud API.
 The controller runs its provider logic against the simulator. The agent reports a synthetic Tesla T4.
 Two injected journal faults exercise add-first and remove-first in one pool and workflow store.
-After each replacement removes a machine, and before the runner deletes its Node, a `KubeNeuronAgentDown` alert for that node goes through the vmalert webhook: the replacing incident must record it, and no `agent-down` incident may open.
+After each replacement removes a machine, a `KubeNeuronAgentDown` alert for that node goes through the vmalert webhook, and no `agent-down` incident may open: on AWS and GKE it is sent before the runner deletes the Node, and the replacing incident must record it; on AKS it is sent once the delete answered, for a node that no longer exists, and the controller must ignore it.
 Each of the two faults is also written on its Node as the EKS node monitoring agent writes it: `AcceleratedHardwareReady=False` with reason `NvidiaXID79Error`.
-The runner stops the removed machine and deletes its Node only after node health has reported the fault again while the incident verifies the replacement: the incident must record that report and must not count it as a recurrence.
+On AWS and GKE the runner stops the removed machine and deletes its Node only after node health has reported the fault again while the incident verifies the replacement: the incident must record that report and must not count it as a recurrence.
 Before each replacement removes a machine, the fault is also written on its Node as the AKS Node Problem Detector writes it, `GPUMissing=True`, and opens a second incident, of class `gpu-lost`: once the replacing incident resolves, the second must end as SUPERSEDED by it, naming the new node, without a person. Each of the two must send a closing notification for the one it sent when it opened, and the recovery report must count one recovery for each replacement.
 After the remove-first replacement, a `GpuNvlinkCrcErrors` alert for the node whose Node is deleted goes through the webhook, as an alert rule with a fifteen-minute window still sends it: the replacing incident must record it, and no `nvlink` incident may open.
 In the AWS scenario, three more faults check policy qualification and configuration reload before drain, under Automatic and after a change to Approval.
@@ -19,7 +19,14 @@ After a remove-first termination the group launches the final worker while the o
 The removed machine's Node stays, unreachable, while the incident verifies the replacement and, after add-first, after it resolved; node health reads its condition in both states, and neither opens an incident. An incident opened on that machine before it was removed holds while the Node exists and ends as superseded once it is deleted.
 In remove-first the final worker's Node joins before the old Node is deleted and advertises its GPU later, as a node does before its device plugin registers.
 The GKE scenario keeps the GKE order: the old Node goes first and the final worker joins after.
-The AKS scenario does not yet model a Node that goes before the delete call answers.
+The AKS scenario follows the order of the live AKS replacements.
+The simulated pool answers a grow or a delete only once it has ended, as the SDK's poll does, and shows each step meanwhile: a grow shows the new size and tags at once with the pool `Scaling`, then the new machine; a delete keeps the pool `Updating` with the machine listed until it goes; an update of the tags alone keeps it `Updating` for a step.
+The new machine's Node joins while the grow runs, and the old machine and then its Node go while the delete runs: the grow answers `REHEARSAL_AKS_GROW` (default `30s`) after the Node joined, and the delete `REHEARSAL_AKS_DELETE` (default `75s`) after the Node went, as on AKS, where it answered over a minute later.
+Node health then has no condition of the old Node to read while the incident verifies, and an agent-down alert for the old node names a node that no longer exists.
+The simulator refuses a request sent while an operation runs on the pool, which no live run sent, and the rehearsal requires none.
+The runner takes the cloud's part through files in `REHEARSAL_AKS_GATE`, `aks` on the controller's state volume: the simulator writes `created-<machine>`, the new machine's provider ID, and waits for `joined-<machine>`; it writes `deleted-<machine>` and waits for `gone-<machine>`; and it shows the pool in `pool.json`.
+A file named `tags` that holds `fail` fails every update of the pool's tags alone, as a lost update does; one that holds `remove` removes the replacement tags once, as a person does.
+The restart cases below keep the simulator answering at once.
 `make test-replacement-assertions` checks the reload assertion against recorded incidents without a cluster.
 Live AWS, GKE and AKS behavior, physical GPU health and CUDA execution require separate validation.
 The runner builds images locally, loads them into kind and never publishes them.

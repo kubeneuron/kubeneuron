@@ -42,6 +42,14 @@ snapshot=
 reuse=0
 lose=
 aws_leave=${REHEARSAL_AWS_LEAVE:-}
+# On AKS the simulated pool answers in the order of the live AKS runs, except
+# in the restart cases, which lose an answer at a fixed point instead.
+aks_gate=
+aks_grow=${REHEARSAL_AKS_GROW:-}
+aks_delete=${REHEARSAL_AKS_DELETE:-}
+if [[ ${REPLACEMENT_PROVIDER:-aws} == aks && -z ${RESTART_SCENARIO:-} ]]; then aks_gate=/var/lib/kube-neuron/aks; fi
+export AKS_ORDER=0
+if [[ -n $aks_gate ]]; then AKS_ORDER=1; fi
 case ${RESTART_SCENARIO:-} in
   "") ;;
   terminating) [[ ${REPLACEMENT_PROVIDER:-aws} == aws ]] || exit 2
@@ -57,7 +65,9 @@ case ${RESTART_SCENARIO:-} in
     snapshot=/var/lib/kube-neuron/delete-snapshot.json; lose=add-first-delete ;;
   *) echo "Unknown restart scenario" >&2; exit 2 ;;
 esac
-docker build --build-arg REHEARSAL_DELETE_SNAPSHOT="$snapshot" --build-arg REHEARSAL_REUSE_MACHINE="$reuse" --build-arg REHEARSAL_LOSE="$lose" --build-arg REHEARSAL_AWS_LEAVE="$aws_leave" --build-arg REHEARSAL_AWS_LAUNCH="${REHEARSAL_AWS_LAUNCH:-}" --build-arg REHEARSAL_FIRST_NODE="$CLUSTER_NAME-worker" -f "$d/Dockerfile" -t "$control" .
+docker build --build-arg REHEARSAL_DELETE_SNAPSHOT="$snapshot" --build-arg REHEARSAL_REUSE_MACHINE="$reuse" --build-arg REHEARSAL_LOSE="$lose" --build-arg REHEARSAL_AWS_LEAVE="$aws_leave" --build-arg REHEARSAL_AWS_LAUNCH="${REHEARSAL_AWS_LAUNCH:-}" --build-arg REHEARSAL_FIRST_NODE="$CLUSTER_NAME-worker" \
+  --build-arg REHEARSAL_AKS_GATE="$aks_gate" --build-arg REHEARSAL_AKS_GROW="$aks_grow" --build-arg REHEARSAL_AKS_DELETE="$aks_delete" \
+  -f "$d/Dockerfile" -t "$control" .
 arch=$(docker image inspect "$base" --format '{{.Architecture}}')
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$work/nvidia-smi" "./$d/smi"
 docker build --build-arg AGENT_IMAGE="$base" -f "$d/smi/Dockerfile" -t "$AGENT_IMAGE" "$work"
