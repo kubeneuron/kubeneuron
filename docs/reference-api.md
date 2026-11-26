@@ -135,6 +135,12 @@ Fault location, per class:
   node has, pods cannot see a device that may well be healthy: that is shown
   as a software state and the location is `unknown`;
 - an application XID, a silent agent or exporter, any other class: `unknown`.
+- an incident opened by a manual signal (`kubeneuronctl remediate` or a
+  simulation) whose class would place the fault on this node: `unknown`,
+  with the rule `a manual signal names the class but does not locate a fault
+  on the node`. The evidence is recorded when the incident opens, so a
+  detector signal that joins it later does not change the location; a manual signal that joins an incident a
+  detector opened does not change it either.
 
 Vendor software is `ok` only when every accelerator resource is fully
 allocatable, a device plugin pod is recognised on the node and running, and

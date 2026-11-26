@@ -263,12 +263,22 @@ func Locate(id string, class types.ProblemClass, node string, at time.Time, peer
 	return types.LocationEvidence{Location: types.LocationUnknown, Rule: "no rule places this class on the node"}
 }
 
-// Build assembles the evidence block for an incident.
-func Build(inc *types.Incident, n *Node, peers []Peer, now time.Time) types.IncidentEvidence {
+// manualRule is the rule of an incident a manual signal opened: an operator
+// or a simulation named the class, and nothing on the node reported it.
+const manualRule = "a manual signal names the class but does not locate a fault on the node"
+
+// Build assembles the evidence block for an incident that a signal from
+// source opened. A manual signal never places the fault on the node: the
+// class it names is what someone asked for, not what the node reported.
+func Build(inc *types.Incident, source types.SignalSource, n *Node, peers []Peer, now time.Time) types.IncidentEvidence {
 	sw := Software(n)
+	location := Locate(inc.ID, inc.Class, inc.Target.Node, inc.OpenedAt, peers, sw)
+	if source == types.SourceManual && location.Location == types.LocationThisNode {
+		location = types.LocationEvidence{Location: types.LocationUnknown, Rule: manualRule}
+	}
 	return types.IncidentEvidence{
 		ObservedAt: now.UTC(),
-		Location:   Locate(inc.ID, inc.Class, inc.Target.Node, inc.OpenedAt, peers, sw),
+		Location:   location,
 		Software:   sw,
 		Network:    Network(n),
 	}

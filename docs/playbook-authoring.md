@@ -441,7 +441,11 @@ carries the limits:
   here and the incident's [evidence](reference-api.md#incident-evidence)
   locates the fault on this node (`this-node`). With an empty list, a node on
   an unlisted or unknown profile, or a fault that is `shared` or `unknown`,
-  the replacement waits for approval and the incident states the reason; the
+  the replacement waits for approval and the incident states the reason. An
+  incident opened by a manual signal (`kubeneuronctl remediate` or a
+  simulation) has the location `unknown` where a detector's signal would give
+  `this-node`, and a detector signal that joins it later does not change it;
+  the
   policy's `AutomaticReplacement` condition is `False` with reason `NoQualifiedProfiles` when the list is empty.
   With RemoveFirst, cordon needs no approval and can run before the profile
   check; the step that first needs authorisation (drain in the supplied

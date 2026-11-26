@@ -83,6 +83,8 @@ API is `v1alpha1`.
 
 - Notifications: an escalation, a step that succeeded and a hold of an add-first replacement no longer carry the text of the cloud or of the node's agent, which can name a cloud account, a role, a full provider ID or a GPU serial. They name the step, say in KubeNeuron's words what kind of failure it was, give the short name of the machine when the step acts on it through the cloud, and point to `kubeneuronctl incidents show <id>`. The same holds for the reason recorded when a replacement is handed to an operator, which the webhook sends with the incident. The full error and the step's output stay in the incident's audit. A hold whose new reason reads the same in the channels is not sent again.
 
+- An Automatic policy no longer replaces a node for an incident opened by a manual signal or a simulation: the replacement waits for approval. An incident opened by a detector, which a manual signal joins later, is unchanged.
+
 ### Fixed
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.
@@ -128,6 +130,8 @@ API is `v1alpha1`.
 - On AKS, `kubeneuronctl pools` and `GET /api/v1/pools` could show an outdated row for a pool for up to ten minutes in four cases: after a replacement left its tag on the pool for an operator, after KubeNeuron removed its own `kubeneuron-successor` tag, after the next replacement in the pool was held by a tag, and after that replacement went on once the tag was removed. The leader now checks the pool at its next pass after each of these. While the table shows a tag no replacement owns, the leader checks the pool again a minute after its last check, or ten minutes after a check that could not read the pool, as for every other pool. A pass still checks at most four pools. Tested with simulated providers only.
 
 - On AKS, a row of `kubeneuronctl pools` whose last check could not read the pool's tags showed no tag, as if the pool had none. It now shows `tags: unknown` and why in REPLACEMENT until the next check, and `GET /api/v1/pools` gives `tags_read: false` with `tags_unread_reason` `read-failed` or `node-machine-unknown`. When the check could not find the cloud machine of the pool's node, the controller now logs that too. Tested with simulated providers only.
+
+- A manual signal (kubeneuronctl remediate, or a simulation) with a device-fault class or gpu-lost no longer counts as a fault located on the node. Before, its evidence said that the node's accelerator reported a device fault, and an Automatic policy with a qualified profile could replace the node without an approval.
 
 ## [v1.0.0-rc.2] - 2026-11-27
 

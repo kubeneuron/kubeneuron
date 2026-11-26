@@ -201,8 +201,35 @@ func TestLocateGroupsTheSameClassOnSeveralNodes(t *testing.T) {
 
 func TestBuildUnreadNodeIsUnknown(t *testing.T) {
 	inc := &types.Incident{ID: "i1", Class: types.ClassGPULost, Target: types.Target{Node: "n1"}, OpenedAt: t0}
-	ev := Build(inc, nil, nil, t0)
+	ev := Build(inc, types.SourceAgentEvent, nil, nil, t0)
 	if ev.Software.State != types.EvidenceUnknown || ev.Network.State != types.EvidenceUnknown || ev.Location.Location != types.LocationUnknown || ev.ObservedAt.IsZero() {
 		t.Fatalf("%+v", ev)
+	}
+}
+
+func TestBuildManualSignalDoesNotLocateTheFault(t *testing.T) {
+	inc := &types.Incident{ID: "i1", Class: types.ClassFellOffBus, Target: types.Target{Node: "n1"}, OpenedAt: t0}
+	detected := Build(inc, types.SourceAgentEvent, nil, nil, t0)
+	if detected.Location.Location != types.LocationThisNode {
+		t.Fatalf("detector: %+v", detected.Location)
+	}
+	manual := Build(inc, types.SourceManual, nil, nil, t0)
+	if manual.Location.Location != types.LocationUnknown || manual.Location.Rule != manualRule {
+		t.Fatalf("manual: %+v", manual.Location)
+	}
+	// The same class on another node is still shared: the group does not
+	// depend on who opened the incident.
+	peers := []Peer{{ID: "i2", Node: "n2", Class: types.ClassFellOffBus, OpenedAt: t0}}
+	if shared := Build(inc, types.SourceManual, nil, peers, t0); shared.Location.Location != types.LocationShared {
+		t.Fatalf("manual, shared: %+v", shared.Location)
+	}
+	// gpu-lost is located on the node only while the vendor software is ok;
+	// a manual signal does not locate it either.
+	lost := &types.Incident{ID: "i3", Class: types.ClassGPULost, Target: types.Target{Node: "n1"}, OpenedAt: t0}
+	if ev := Build(lost, types.SourceAgentEvent, healthyNode(), nil, t0); ev.Software.State != types.EvidenceOK || ev.Location.Location != types.LocationThisNode {
+		t.Fatalf("detector, gpu-lost: software=%s %+v", ev.Software.State, ev.Location)
+	}
+	if ev := Build(lost, types.SourceManual, healthyNode(), nil, t0); ev.Location.Location != types.LocationUnknown || ev.Location.Rule != manualRule {
+		t.Fatalf("manual, gpu-lost: %+v", ev.Location)
 	}
 }

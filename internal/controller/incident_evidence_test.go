@@ -11,6 +11,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/evidence"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -254,3 +255,71 @@ func TestParkedAutomaticAddFirstRequestsNoSuccessor(t *testing.T) {
 		})
 	}
 }
+
+func manualSignal(class types.ProblemClass, node string) types.Signal {
+	sig := signal(class, node, "GPU-"+node)
+	sig.Source = types.SourceManual
+	sig.Evidence = map[string]string{"actor": "alice", "trigger": "manual"}
+	return sig
+}
+
+// A manual signal names the class but does not locate a fault on the node:
+// an Automatic policy waits for approval, also when a detector reports the
+// fault later. A detector-opened incident that a manual signal joins keeps
+// its location and runs as before.
+func TestManualSignalDoesNotLocateTheFault(t *testing.T) {
+	ctx := context.Background()
+	t.Run("manual", func(t *testing.T) {
+		c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 4)
+		if err := c.ingest(ctx, manualSignal(types.ClassFellOffBus, "n1")); err != nil {
+			t.Fatal(err)
+		}
+		id := incidentOn(t, st, "n1")
+		if loc := firstEvidence(t, st, id).Location; loc.Location != types.LocationUnknown || loc.Rule != manualRule {
+			t.Fatalf("location=%+v, want unknown by the manual rule", loc)
+		}
+		if inc := step(t, c, st, id, 50); inc.State != types.StateAwaitingApproval || !strings.Contains(parkReason(t, st, id), "the fault location is unknown (rule: "+manualRule+")") {
+			t.Fatalf("state=%s audit=%s, want a park naming the manual rule", inc.State, parkReason(t, st, id))
+		}
+	})
+	t.Run("manual then detector", func(t *testing.T) {
+		c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 4)
+		if err := c.ingest(ctx, manualSignal(types.ClassFellOffBus, "n1")); err != nil {
+			t.Fatal(err)
+		}
+		id := incidentOn(t, st, "n1")
+		if err := c.ingest(ctx, signal(types.ClassFellOffBus, "n1", "GPU-n1")); err != nil {
+			t.Fatal(err)
+		}
+		if again := incidentOn(t, st, "n1"); again != id {
+			t.Fatalf("the detector signal opened %s, want it to join %s", again, id)
+		}
+		if inc := step(t, c, st, id, 50); inc.State != types.StateAwaitingApproval || !strings.Contains(parkReason(t, st, id), "the fault location is unknown") {
+			t.Fatalf("state=%s audit=%s, want a park naming the location", inc.State, parkReason(t, st, id))
+		}
+	})
+	t.Run("detector then manual", func(t *testing.T) {
+		c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 4)
+		id := openOn(t, c, "n1")
+		if err := c.ingest(ctx, manualSignal(types.ClassFellOffBus, "n1")); err != nil {
+			t.Fatal(err)
+		}
+		if loc := firstEvidence(t, st, id).Location; loc.Location != types.LocationThisNode {
+			t.Fatalf("location=%+v, want this-node", loc)
+		}
+		if inc := step(t, c, st, id, 50); inc.State != types.StateResolved {
+			t.Fatalf("state=%s audit=%s, want RESOLVED", inc.State, parkReason(t, st, id))
+		}
+	})
+}
+
+func incidentOn(t *testing.T, st *sqlite.Store, node string) string {
+	t.Helper()
+	incidents, err := st.ListIncidents(context.Background(), store.IncidentFilter{Node: node})
+	if err != nil || len(incidents) != 1 {
+		t.Fatalf("incidents on %s: %d, %v; want one", node, len(incidents), err)
+	}
+	return incidents[0].ID
+}
+
+const manualRule = "a manual signal names the class but does not locate a fault on the node"
