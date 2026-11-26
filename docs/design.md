@@ -441,7 +441,12 @@ cordon the old node. When the old node's agent reported no devices (a vendor
 it does not inventory), the successor is ready when it is Ready, has at least
 the old node's allocatable accelerator resources and its agent has registered
 since the request; the health of the successor's devices is not checked then; `ReplaceWithSuccessor` removes the old instance and
-restores the pool's size. An abandoned operation — timeout, rejection,
+restores the pool's size. The controller records that delete on the incident
+before it sends it. If the call does not answer, even across a restart, it
+keeps the successor and reads from the pool how far the delete got; with a
+provider that cannot read its pool, the replacement goes to an operator no
+later than an hour after the record.
+An abandoned operation — timeout, rejection,
 resolution, a new attempt — is released: a successor running only DaemonSet
 pods is removed; anything else, and any pool change the provider cannot
 attribute (`ErrNeedsOperator`), is handed to an operator and never changed
