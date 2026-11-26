@@ -71,9 +71,11 @@ func (p *Provider) RepairPolicy(ctx context.Context, ref cloud.NodeRef) (cloud.R
 }
 
 // OpenRepair is Known only for a Ready node without host maintenance, in a
-// pool with no GKE operation running: an auto-repair of the pool, or of the
-// cluster, is a repair under way; any other operation on the pool may change
-// it under the replacement.
+// pool with no GKE operation running, whose instance its group is not acting
+// on: an auto-repair of the pool, or of the cluster, is a repair under way;
+// any other operation on the pool may change it under the replacement, and
+// so may the group, which deletes the instance when the cluster autoscaler
+// no longer needs the node, or recreates it.
 func (p *Provider) OpenRepair(ctx context.Context, ref cloud.NodeRef) (cloud.RepairObservation, error) {
 	t, _, err := p.member(ctx, ref)
 	if err != nil {
@@ -103,6 +105,9 @@ func (p *Provider) OpenRepair(ctx context.Context, ref cloud.NodeRef) (cloud.Rep
 	}
 	if op, ok := p.running(ops, t.pool.Name); ok {
 		return cloud.RepairObservation{Reason: fmt.Sprintf("node pool %s has GKE operation %s running (%s)", t.pool.Name, op.Name, op.Type)}, nil
+	}
+	if a := t.member.Action; a != "NONE" {
+		return cloud.RepairObservation{Reason: fmt.Sprintf("node pool %s: its instance group is acting on instance %s (%s)", t.pool.Name, t.name, a)}, nil
 	}
 	return cloud.RepairObservation{Known: true, Reason: "node Ready, no host maintenance, no GKE operation running on the node pool"}, nil
 }

@@ -168,8 +168,10 @@ type target struct {
 	instance
 	pool  nodePool
 	group groupRef
-	// members are the group's managed instances, read in the same lookup.
+	// members are the group's managed instances, read in the same lookup,
+	// and member is the instance's own entry among them.
 	members []member
+	member  member
 }
 
 // errGone is a target instance that no longer exists.
@@ -217,9 +219,11 @@ func (p *Provider) resolve(ctx context.Context, instanceID string) (target, clus
 	if t.members, err = p.api.Members(ctx, t.group); err != nil {
 		return t, c, fmt.Errorf("gcp: listing instance group %s: %w", t.group.name, err)
 	}
-	if _, ok := memberNamed(t.members, in.name); !ok {
+	m, ok := memberNamed(t.members, in.name)
+	if !ok {
 		return t, c, fmt.Errorf("gcp: instance %s is not a member of node pool %s", instanceID, pl.Name)
 	}
+	t.member = m
 	return t, c, nil
 }
 

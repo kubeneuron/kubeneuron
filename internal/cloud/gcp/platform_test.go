@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -88,15 +89,7 @@ current-context: test
 func TestPlatformRecordsTheDeleteFromAnAutoscaledPool(t *testing.T) {
 	f := autoscaled(3)
 	name := testName(testZone, 1)
-	api := &apiServer{node: corev1.Node{
-		TypeMeta:   metav1.TypeMeta{Kind: "Node", APIVersion: "v1"},
-		ObjectMeta: metav1.ObjectMeta{Name: name, UID: "uid-1"},
-		Spec:       corev1.NodeSpec{ProviderID: "gce://" + testInstance(1)},
-		Status: corev1.NodeStatus{
-			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
-			NodeInfo:   corev1.NodeSystemInfo{BootID: "boot-1"},
-		},
-	}}
+	api := &apiServer{node: readyNode(1)}
 	plat := kubePlatform(t, api)
 	plat.SetInstanceRecycler(testProvider(f))
 	if !plat.SupportsDeleteIntent() {
@@ -129,5 +122,59 @@ func TestPlatformRecordsTheDeleteFromAnAutoscaledPool(t *testing.T) {
 	}
 	if got, err := plat.ObservePinnedDelete(ctx, pin, testPool, name); err != nil || got != removefirst.Unknown {
 		t.Fatalf("after the delete: %q, %v", got, err)
+	}
+}
+
+// readyNode is the Ready Node of instance i, with UID uid-1.
+func readyNode(i int) corev1.Node {
+	return corev1.Node{
+		TypeMeta:   metav1.TypeMeta{Kind: "Node", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: testName(testZone, i), UID: "uid-1"},
+		Spec:       corev1.NodeSpec{ProviderID: "gce://" + testInstance(i)},
+		Status: corev1.NodeStatus{
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+			NodeInfo:   corev1.NodeSystemInfo{BootID: "boot-1"},
+		},
+	}
+}
+
+// The Kubernetes platform does not allow the replacement while the
+// instance's group acts on it, as the cluster autoscaler has it delete a
+// node it no longer needs, for the same reason it does not while a GKE
+// operation runs on the pool: whether the cloud repairs the node cannot be
+// excluded. The controller holds the step on that answer; a delete with
+// intent asked meanwhile records nothing and deletes nothing.
+func TestPlatformHoldsWhileThePoolOrTheGroupActs(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		setup  func(*fakeGKE)
+		reason string
+	}{
+		{"a GKE operation on the pool", func(f *fakeGKE) { f.addOp("UPGRADE_NODES", "RUNNING", poolLink(testPool)) }, "has GKE operation"},
+		{"its group deleting the instance", func(f *fakeGKE) { f.groups[0].members[1].Action = "DELETING" }, "its instance group is acting on instance " + testName(testZone, 1) + " (DELETING)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := autoscaled(3)
+			plat := kubePlatform(t, &apiServer{node: readyNode(1)})
+			plat.SetInstanceRecycler(testProvider(f))
+			ctx := t.Context()
+			ref, err := plat.CloudNode(ctx, testName(testZone, 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pin := ref.Identity
+			if v, err := plat.RecoveryEligibility(ctx, pin); err != nil || !v.ReplaceAllowed {
+				t.Fatalf("quiet pool: %+v, %v", v, err)
+			}
+			tc.setup(f)
+			v, err := plat.RecoveryEligibility(ctx, pin)
+			if err != nil || v.ReplaceAllowed || !strings.Contains(v.Reason, "cannot be excluded: ") || !strings.Contains(v.Reason, tc.reason) {
+				t.Fatalf("%+v, %v; want the replacement not allowed: %s", v, err, tc.reason)
+			}
+			recorded := 0
+			if _, err := plat.ReplacePinnedNodeWithIntent(ctx, pin, func(string, string, string) error { recorded++; return nil }); err == nil || recorded != 0 || len(f.calls) != 0 {
+				t.Fatalf("delete with intent: %v, recorded %d, calls %q", err, recorded, f.calls)
+			}
+		})
 	}
 }

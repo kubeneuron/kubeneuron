@@ -151,6 +151,24 @@ func TestOpenRepairIsUnknownWhileThePoolChanges(t *testing.T) {
 	}
 }
 
+// The instance's group may change it under the replacement too: it deletes
+// it when the cluster autoscaler no longer needs the node, and recreates it.
+// That is unknown as a GKE operation on the pool is, whatever the group does
+// with the pool's other instances.
+func TestOpenRepairIsUnknownWhileItsGroupActsOnTheInstance(t *testing.T) {
+	for _, action := range []string{"DELETING", "RECREATING", "ABANDONING"} {
+		f := newFakeGKE(2)
+		f.groups[0].members[1].Action = action
+		obs, err := testProvider(f).OpenRepair(t.Context(), testRef(1))
+		if err != nil || obs.Known || !strings.Contains(obs.Reason, "its instance group is acting on instance "+testName(testZone, 1)+" ("+action+")") {
+			t.Fatalf("%s: %+v, %v", action, obs, err)
+		}
+		if obs, err := testProvider(f).OpenRepair(t.Context(), testRef(0)); err != nil || !obs.Known {
+			t.Fatalf("%s, another instance: %+v, %v", action, obs, err)
+		}
+	}
+}
+
 // Host maintenance is recorded, and no recovery starts.
 func TestOpenRepairHoldsForHostMaintenance(t *testing.T) {
 	labelled := testRef(1)

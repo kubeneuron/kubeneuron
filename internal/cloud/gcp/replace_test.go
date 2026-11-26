@@ -106,27 +106,34 @@ func TestReplaceRecordsTheInstanceBeforeTheDelete(t *testing.T) {
 }
 
 // Where Replace changes nothing, nothing is recorded: an instance already
-// gone, Autopilot, a fixed-size pool, a GKE operation running on the pool,
-// or an instance its group already deletes, as the cluster autoscaler does,
-// or recreates.
+// gone, an instance its group does not list, Autopilot, a fixed-size pool, a
+// GKE operation running on the pool, or an instance its group already
+// deletes, as the cluster autoscaler does, or recreates. Only the instance
+// already gone is a finished replacement. One its group does not list still
+// runs, and may not be a node of the pool any more: it is refused as such.
 func TestReplaceRecordsNothingWithoutADelete(t *testing.T) {
-	for name, setup := range map[string]func(*fakeGKE){
-		"gone":            func(f *fakeGKE) { f.deleted = append(f.deleted, testName(testZone, 0)) },
-		"autopilot":       func(f *fakeGKE) { f.autopilot = true },
-		"fixed-size pool": func(f *fakeGKE) { f.autoscaling = false },
-		"pool operation":  func(f *fakeGKE) { f.addOp("UPGRADE_NODES", "RUNNING", poolLink(testPool)) },
-		"cluster autorepair": func(f *fakeGKE) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*fakeGKE)
+		err   string // what the refusal says
+	}{
+		{"gone", func(f *fakeGKE) { f.deleted = append(f.deleted, testName(testZone, 0)) }, ""},
+		{"not listed by its group", func(f *fakeGKE) { f.groups[0].members = f.groups[0].members[1:] }, "is not a member of node pool " + testPool},
+		{"autopilot", func(f *fakeGKE) { f.autopilot = true }, "Autopilot"},
+		{"fixed-size pool", func(f *fakeGKE) { f.autoscaling = false }, "fixed-size"},
+		{"pool operation", func(f *fakeGKE) { f.addOp("UPGRADE_NODES", "RUNNING", poolLink(testPool)) }, "has GKE operation"},
+		{"cluster autorepair", func(f *fakeGKE) {
 			f.addOp(opAutoRepair, "PENDING", strings.TrimSuffix(poolLink(testPool), "/nodePools/gpu"))
-		},
-		"deleted by its group":   func(f *fakeGKE) { f.groups[0].members[0].Action = "DELETING" },
-		"recreated by its group": func(f *fakeGKE) { f.groups[0].members[0].Action = "RECREATING" },
+		}, "has GKE operation"},
+		{"deleted by its group", func(f *fakeGKE) { f.groups[0].members[0].Action = "DELETING" }, "is acting on instance " + testName(testZone, 0) + " (DELETING)"},
+		{"recreated by its group", func(f *fakeGKE) { f.groups[0].members[0].Action = "RECREATING" }, "is acting on instance " + testName(testZone, 0) + " (RECREATING)"},
 	} {
 		f := autoscaled(2, testZone, "us-central1-b")
-		setup(f)
+		tc.setup(f)
 		recorded := 0
 		_, err := testProvider(f).ReplaceNamedWithIntent(t.Context(), testInstance(0), func(string, string, string) error { recorded++; return nil })
-		if (err == nil) != (name == "gone") || recorded != 0 || len(f.calls) != 0 {
-			t.Fatalf("%s: %v, recorded %d, calls %q", name, err, recorded, f.calls)
+		if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) || recorded != 0 || len(f.calls) != 0 {
+			t.Fatalf("%s: %v, recorded %d, calls %q; want %q", tc.name, err, recorded, f.calls, tc.err)
 		}
 	}
 }
@@ -134,29 +141,48 @@ func TestReplaceRecordsNothingWithoutADelete(t *testing.T) {
 // A delete Compute Engine refused comes back after the record as a refusal,
 // and the instance reads as still in its pool: the record can end with the
 // delete not started. A delete whose answer was lost is no refusal, and the
-// read of an instance being deleted says nothing.
+// read of an instance being deleted says nothing. Nor does the read of one
+// the group deleted itself after the checks, as the cluster autoscaler does,
+// whose delete Compute Engine then refused: it is not read as deleted.
 func TestReplaceAfterTheRecord(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		setup   func(*fakeGKE)
 		refused bool
 		read    removefirst.Observation
+		// meanwhile is what changes between the checks and the delete.
+		meanwhile func(*fakeGKE)
 	}{
 		{"refused", func(f *fakeGKE) {
 			f.deleteErr = refused(&googleapi.Error{Code: http.StatusForbidden, Message: "Required 'compute.instanceGroupManagers.update' permission"})
-		}, true, removefirst.Listed},
+		}, true, removefirst.Listed, nil},
 		{"refused under a rate limit", func(f *fakeGKE) {
 			f.deleteErr = refused(&googleapi.Error{Code: http.StatusTooManyRequests, Message: "Rate Limit Exceeded"})
-		}, true, removefirst.Listed},
-		{"answer lost", func(f *fakeGKE) { f.slowDelete = true }, false, removefirst.Unknown},
-		{"connection reset", func(f *fakeGKE) { f.deleteErr = errors.New("connection reset by peer") }, false, removefirst.Listed},
+		}, true, removefirst.Listed, nil},
+		{"answer lost", func(f *fakeGKE) { f.slowDelete = true }, false, removefirst.Unknown, nil},
+		{"connection reset", func(f *fakeGKE) { f.deleteErr = errors.New("connection reset by peer") }, false, removefirst.Listed, nil},
+		{"deleted by its group meanwhile", func(f *fakeGKE) {
+			f.deleteErr = refused(&googleapi.Error{Code: http.StatusBadRequest, Message: "The instance is already being deleted"})
+		}, true, removefirst.Unknown, func(f *fakeGKE) { f.groups[0].members[1].Action = "DELETING" }},
+		{"gone meanwhile", func(f *fakeGKE) {
+			f.deleteErr = refused(&googleapi.Error{Code: http.StatusNotFound, Message: "The resource was not found"})
+		}, true, removefirst.Unknown, func(f *fakeGKE) {
+			f.groups[0].members = slices.Delete(f.groups[0].members, 1, 2)
+			f.deleted = append(f.deleted, testName(testZone, 1))
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := autoscaled(3)
 			tc.setup(f)
 			p := testProvider(f)
 			recorded := 0
-			_, err := p.ReplaceNamedWithIntent(t.Context(), testInstance(1), func(string, string, string) error { recorded++; return nil })
+			_, err := p.ReplaceNamedWithIntent(t.Context(), testInstance(1), func(string, string, string) error {
+				recorded++
+				if tc.meanwhile != nil {
+					tc.meanwhile(f)
+				}
+				return nil
+			})
 			if recorded != 1 || err == nil || errors.Is(err, removefirst.ErrRefused) != tc.refused {
 				t.Fatalf("recorded %d, %v; want refused %t", recorded, err, tc.refused)
 			}

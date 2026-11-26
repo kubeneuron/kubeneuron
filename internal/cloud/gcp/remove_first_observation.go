@@ -27,8 +27,7 @@ func (p *Provider) ObserveRemoveFirstDelete(ctx context.Context, instanceID, poo
 	if err != nil {
 		return removefirst.Unknown, err
 	}
-	m, _ := memberNamed(t.members, t.name)
-	if t.pool.Name != pool || t.name != machine || m.Action != "NONE" || m.Status != "RUNNING" {
+	if t.pool.Name != pool || t.name != machine || t.member.Action != "NONE" || t.member.Status != "RUNNING" {
 		return removefirst.Unknown, nil
 	}
 	return removefirst.Listed, nil

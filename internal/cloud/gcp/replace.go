@@ -93,9 +93,11 @@ func (p *Provider) ReplaceNamedWithIntent(ctx context.Context, instanceID string
 	}
 	// One its group already deletes, as the cluster autoscaler does with a
 	// node it no longer needs, or changes otherwise, is not deleted again: a
-	// delete refused then could not be told from one that runs.
-	if m, _ := memberNamed(t.members, t.name); m.Action != "NONE" {
-		return "", fmt.Errorf("gcp: node pool %s: its instance group is acting on instance %s (%s); waiting", t.pool.Name, t.name, m.Action)
+	// delete refused then could not be told from one that runs. OpenRepair
+	// holds the step for it before; this is the check at the delete. One its
+	// group does not list, resolve has refused.
+	if a := t.member.Action; a != "NONE" {
+		return "", fmt.Errorf("gcp: node pool %s: its instance group is acting on instance %s (%s); waiting", t.pool.Name, t.name, a)
 	}
 	if record != nil {
 		if err := record(t.pool.Name, t.name, ""); err != nil {
