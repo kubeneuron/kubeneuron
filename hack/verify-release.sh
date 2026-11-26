@@ -241,7 +241,7 @@ verify_image_licenses() (
 	platform=$(docker buildx imagetools inspect --raw "$image" | jq -er --arg arch "$arch" \
 		'[.manifests[]? | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest] | if length == 1 then .[0] else error("no single linux/\($arch) manifest") end') || exit 1
 	container=$(docker create --platform "linux/$arch" "${image%@*}@$platform") || exit 1
-	trap 'docker rm "$container" >/dev/null' EXIT
+	trap 'docker rm -v "$container" >/dev/null' EXIT
 	for file in LICENSE NOTICE THIRD_PARTY_LICENSES; do
 		docker cp "$container:/licenses/$file" "$work/image-$file" || exit 1
 		cmp "$work/tag-$file" "$work/image-$file" || exit 1

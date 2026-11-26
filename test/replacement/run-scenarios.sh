@@ -39,7 +39,7 @@ inject() {
 remove_machine() {
   test "$("${k[@]}" get node "$1" -o jsonpath='{.spec.providerID}')" = "$2"
   test "$(docker inspect -f '{{index .Config.Labels "io.x-k8s.kind.cluster"}}' "$1")" = "$CLUSTER_NAME"
-  docker rm -f "$1"
+  docker rm -f -v "$1"
 }
 remove_worker() {
   remove_machine "$1" "$2"
