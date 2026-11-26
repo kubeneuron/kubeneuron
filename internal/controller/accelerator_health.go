@@ -27,6 +27,10 @@ var maxHealthRows = 5000
 // have to be shown; anything else is not repeated.
 var agentSourceToken = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
+// kernelLogUnavailable is the reason of a kernel log source the agent reads
+// neither from /dev/kmsg nor from a journal.
+const kernelLogUnavailable = "kernel-log-unavailable"
+
 // AcceleratorHealth is the last read of every accelerator health source,
 // for every node or for the one named exactly. It reads only what this
 // controller holds in memory and changes nothing. Rows are sorted by node,
@@ -92,7 +96,29 @@ func (c *Controller) AcceleratorHealth(ctx context.Context, node string) types.A
 		read = c.agentSignalSources
 	}
 	sourcesFromAgents := read(node)
+	// A node whose agent found no accelerator and reads none of its sources
+	// has one row instead of one for each source.
+	bare := map[string]bool{}
+	latest := map[string]time.Time{}
 	for _, source := range sourcesFromAgents {
+		if _, seen := bare[source.Node]; !seen {
+			bare[source.Node] = source.Node != "" && c.noAccelerator(source.Node)
+		}
+		bare[source.Node] = bare[source.Node] && !source.Available
+		if source.ReadAt.After(latest[source.Node]) {
+			latest[source.Node] = source.ReadAt
+		}
+	}
+	for n, none := range bare {
+		if none {
+			rows = append(rows, types.AcceleratorHealthRow{Node: n, Source: agentHealthSource, State: types.HealthRowNoAccelerator,
+				Why: "the agent found no accelerator on this node, so it reads no accelerator sources here", ReadAt: latest[n]})
+		}
+	}
+	for _, source := range sourcesFromAgents {
+		if bare[source.Node] {
+			continue
+		}
 		profiles := profilesByNode[source.Node]
 		if len(profiles) > 0 {
 			if strings.HasPrefix(source.Source, "nvidia-") && !slices.Contains(profiles, "nvidia") {
@@ -171,7 +197,7 @@ func (c *Controller) AgentSignalSources(node string) []types.AgentSignalSource {
 	c.health.mu.Unlock()
 	for i := range rows {
 		r := &rows[i]
-		if r.Available || r.Reason != "kernel-log-unavailable" || (r.Source != "nvidia-kmsg" && r.Source != "amd-kmsg") {
+		if r.Available || r.Reason != kernelLogUnavailable || (r.Source != "nvidia-kmsg" && r.Source != "amd-kmsg") {
 			continue
 		}
 		if why := c.JournalReason(r.Node); why != "" {
@@ -240,6 +266,10 @@ func agentHealthRows(node string, sources []types.AgentSignalSource, asked bool)
 			row.Why = "the agent cannot read this source"
 			if agentSourceToken.MatchString(s.Reason) {
 				row.Reason = s.Reason
+			}
+			if s.Reason == kernelLogUnavailable {
+				row.Why = `the agent cannot read the kernel log on this node: /dev/kmsg is not readable and the journal is not set up; ` +
+					`see "Kernel log from the node's journal" in docs/install.md`
 			}
 		}
 		rows = append(rows, row)

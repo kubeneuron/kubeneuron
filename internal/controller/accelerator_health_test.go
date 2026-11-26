@@ -12,6 +12,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/nodehealth"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -264,5 +265,81 @@ func TestAcceleratorHealthAgentKernelSourceVia(t *testing.T) {
 	if rows := agentHealthRows("gpu-1", old, true); len(rows) != 1 ||
 		rows[0].Why != "the agent reads this source; a fault it reads opens an incident, and none read is not health" {
 		t.Fatalf("older agent rows %+v", rows)
+	}
+}
+
+// A node whose agent found no accelerator has one agent row instead of one
+// for each source it cannot read. A node it found one on, or may have, keeps
+// its rows, and a kernel log it cannot read says why.
+func TestAcceleratorHealthNodeWithoutAnAccelerator(t *testing.T) {
+	ctx := context.Background()
+	image := "Amazon Linux 2023.12.20261112"
+	c, st, _ := journalFixture(t, journalConfig(),
+		platform.JournalNode{Name: "cpu", UID: "cpu-uid", OSImage: image},
+		platform.JournalNode{Name: "gpu", UID: "gpu-uid", OSImage: image, Accelerator: true},
+		// Its agent found AMD hardware; the Node advertises none.
+		platform.JournalNode{Name: "amd", UID: "amd-uid", OSImage: image},
+		// Its agent reads /dev/kmsg.
+		platform.JournalNode{Name: "kmsg", UID: "kmsg-uid", OSImage: image},
+		platform.JournalNode{Name: "unregistered", UID: "unregistered-uid", OSImage: image},
+		// Its agent has not registered since the node was created again.
+		platform.JournalNode{Name: "recreated", UID: "recreated-uid-2", OSImage: image},
+	)
+	now := time.Now().UTC().Truncate(time.Second)
+	for name, uid := range map[string]string{"cpu": "cpu-uid", "gpu": "gpu-uid", "amd": "amd-uid", "kmsg": "kmsg-uid", "recreated": "recreated-uid-1"} {
+		if err := st.UpsertNode(ctx, &types.Node{Name: name, UID: uid, Platform: "kubernetes", AgentLastSeen: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.UpsertAcceleratorReport(ctx, &types.AgentAcceleratorReport{
+		Node: "amd", NodeUID: "amd-uid", Vendor: types.AcceleratorVendorAMD, Readiness: types.AcceleratorReadinessReady, ObservedAt: now,
+		TopologySafety: types.AcceleratorTopologyVerifiedUnpartitioned, DriverVersion: "6.8.5", RuntimeVersion: "amd-smi 24.6.2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c.reconcileJournalLabels(ctx)
+	for _, node := range []string{"cpu", "gpu", "amd", "unregistered", "recreated"} {
+		c.RecordAgentSignalSources(node, []types.AgentSignalSource{
+			{Node: node, Source: "nvidia-kmsg", Class: types.ClassXIDApp, Reason: kernelLogUnavailable, ReadAt: now.Add(-time.Second)},
+			{Node: node, Source: "amd-kmsg", Class: types.ClassPCIe, Reason: kernelLogUnavailable, ReadAt: now},
+		})
+	}
+	c.RecordAgentSignalSources("kmsg", []types.AgentSignalSource{
+		{Node: "kmsg", Source: "nvidia-kmsg", Class: types.ClassXIDApp, Available: true, Via: "kmsg", ReadAt: now},
+		{Node: "kmsg", Source: "nvidia-dcgm", Class: types.ClassXIDApp, Reason: "xid-field-unavailable", ReadAt: now},
+	})
+
+	byNode := map[string][]types.AcceleratorHealthRow{}
+	for _, r := range healthRowsOf(c.AcceleratorHealth(ctx, ""), agentHealthSource) {
+		byNode[r.Node] = append(byNode[r.Node], r)
+	}
+	none := types.AcceleratorHealthRow{Node: "cpu", Source: agentHealthSource, State: types.HealthRowNoAccelerator,
+		Why: "the agent found no accelerator on this node, so it reads no accelerator sources here", ReadAt: now}
+	if rows := byNode["cpu"]; len(rows) != 1 || rows[0] != none {
+		t.Fatalf("cpu rows %+v, want %+v", rows, none)
+	}
+	if rows := healthRowsOf(c.AcceleratorHealth(ctx, "cpu"), agentHealthSource); len(rows) != 1 || rows[0] != none {
+		t.Fatalf("cpu rows asked by name %+v", rows)
+	}
+	kernelLog := `the agent cannot read the kernel log on this node: /dev/kmsg is not readable and the journal is not set up; ` +
+		`see "Kernel log from the node's journal" in docs/install.md`
+	for _, node := range []string{"gpu", "amd", "unregistered", "recreated"} {
+		rows := byNode[node]
+		if len(rows) != 2 {
+			t.Fatalf("%s rows %+v", node, rows)
+		}
+		for _, r := range rows {
+			if r.State != string(nodehealth.StateUnknown) || r.Reason != kernelLogUnavailable || r.Why != kernelLog {
+				t.Errorf("%s row %+v", node, r)
+			}
+		}
+	}
+	if rows := byNode["kmsg"]; len(rows) != 2 {
+		t.Fatalf("kmsg rows %+v", rows)
+	}
+	for _, r := range byNode["kmsg"] {
+		if r.Rule == "nvidia-dcgm" && r.Why != "the agent cannot read this source" {
+			t.Errorf("dcgm row %+v", r)
+		}
 	}
 }

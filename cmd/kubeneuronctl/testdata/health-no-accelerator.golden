@@ -1,0 +1,4 @@
+NODE   SOURCE  PROFILE  RULE         CLASS    DEVICE  STATE    REASON                  READ  WHY
+gpu-1  agent   -        nvidia-kmsg  xid-app  -       unknown  kernel-log-unavailable  -     the agent cannot read the kernel log on this node: /dev/kmsg is not readable and the journal is not set up; see "Kernel log from the node's journal" in docs/install.md
+cpu-1: the agent found no accelerator on this node, so it reads no accelerator sources here
+cpu-2: the agent found no accelerator on this node, so it reads no accelerator sources here

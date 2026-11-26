@@ -383,10 +383,21 @@ nothing new and changes nothing.
   cannot read, with its reason, and `available` one it reads: a fault it reads
   opens an incident, and none read is not health. For the kernel log sources
   (`nvidia-kmsg`, `amd-kmsg`) the `available` row also says whether the agent
-  reads the node's journal or `/dev/kmsg`; an older agent does not say. Agents send a full report at registration heartbeats. Reports expire two minutes
+  reads the node's journal or `/dev/kmsg`; an older agent does not say. The
+  reason `kernel-log-unavailable` means that the agent can read neither
+  `/dev/kmsg` nor a journal on the node; see
+  [Kernel log from the node's journal](install.md#kernel-log-from-the-nodes-journal).
+  Agents send a full report at registration heartbeats. Reports expire two minutes
   after receipt. A node
   asked for by name whose agent reports none (an older agent, or no agent) has
   one `agent` row `unknown` saying there is no data.
+- **Nodes without an accelerator.** A node whose agent found no accelerator
+  on it and reads none of its sources there has one `agent` row instead of a
+  row for each source, with the state `no-accelerator`. The command prints it
+  after the table as one line: `<node>: the agent found no accelerator on
+  this node, so it reads no accelerator sources here`. The agent found no
+  accelerator when the Node advertises no accelerator resource, the agent
+  registered no GPU and it sent no accelerator report.
 - **Held steps.** A source not yet read in this term has one row with the
   state `not-read-this-term`: it is the reason every step that takes a node
   out of service is held on every node (see [Before the first read](#when-kubeneuron-only-observes)).

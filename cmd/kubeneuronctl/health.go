@@ -55,9 +55,30 @@ func printHealth(out io.Writer, view types.AcceleratorHealthView) {
 		_, _ = fmt.Fprintln(out, "No accelerator health read yet.")
 		return
 	}
+	// A node without an accelerator is one line after the table.
+	var table, bare []types.AcceleratorHealthRow
+	for _, r := range view.Rows {
+		if r.State == types.HealthRowNoAccelerator {
+			bare = append(bare, r)
+		} else {
+			table = append(table, r)
+		}
+	}
+	if len(table) != 0 {
+		printHealthTable(out, table)
+	}
+	for _, r := range bare {
+		_, _ = fmt.Fprintf(out, "%s: %s\n", r.Node, r.Why)
+	}
+	if view.Truncated {
+		_, _ = fmt.Fprintf(out, "Truncated at %d %s; use --node to see one node.\n", len(view.Rows), inventory.Plural(len(view.Rows), "row", "rows"))
+	}
+}
+
+func printHealthTable(out io.Writer, rows []types.AcceleratorHealthRow) {
 	w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "NODE\tSOURCE\tPROFILE\tRULE\tCLASS\tDEVICE\tSTATE\tREASON\tREAD\tWHY")
-	for _, r := range view.Rows {
+	for _, r := range rows {
 		read := "-"
 		if !r.ReadAt.IsZero() {
 			read = r.ReadAt.UTC().Format(time.RFC3339)
@@ -74,9 +95,6 @@ func printHealth(out io.Writer, view types.AcceleratorHealthView) {
 			node, r.Source, dash(r.Profile), dash(r.Rule), dash(string(r.Class)), dash(r.Device), r.State, dash(r.Reason), read, dash(why))
 	}
 	_ = w.Flush()
-	if view.Truncated {
-		_, _ = fmt.Fprintf(out, "Truncated at %d %s; use --node to see one node.\n", len(view.Rows), inventory.Plural(len(view.Rows), "row", "rows"))
-	}
 }
 
 func dash(s string) string {

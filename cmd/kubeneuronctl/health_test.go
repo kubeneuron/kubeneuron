@@ -74,3 +74,46 @@ func TestHealthCommand(t *testing.T) {
 		t.Fatalf("json %+v %v %q", view, err, query)
 	}
 }
+
+// A node whose agent found no accelerator is one line after the table, and
+// a view of such nodes only has no table.
+func TestHealthNodeWithoutAnAccelerator(t *testing.T) {
+	none := "the agent found no accelerator on this node, so it reads no accelerator sources here"
+	rows := []types.AcceleratorHealthRow{
+		{Node: "cpu-1", Source: "agent", State: types.HealthRowNoAccelerator, Why: none},
+		{Node: "cpu-2", Source: "agent", State: types.HealthRowNoAccelerator, Why: none},
+		{Node: "gpu-1", Source: "agent", Rule: "nvidia-kmsg", Class: types.ClassXIDApp, State: "unknown", Reason: "kernel-log-unavailable",
+			Why: `the agent cannot read the kernel log on this node: /dev/kmsg is not readable and the journal is not set up; see "Kernel log from the node's journal" in docs/install.md`},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		view := types.AcceleratorHealthView{ProfileVersion: "v1", Rows: rows}
+		if r.URL.Query().Get("node") == "cpu-1" {
+			view.Rows = rows[:1]
+		}
+		_ = json.NewEncoder(w).Encode(view)
+	}))
+	defer server.Close()
+	run := func(args ...string) string {
+		t.Helper()
+		root := &cobra.Command{Use: "kubeneuronctl", SilenceUsage: true, SilenceErrors: true}
+		root.PersistentFlags().String("server", server.URL, "")
+		root.PersistentFlags().String("token", "test-token", "")
+		root.PersistentFlags().String("token-file", "", "")
+		root.AddCommand(cmdHealth())
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetArgs(args)
+		if err := root.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	checkGolden(t, "health-no-accelerator.golden", []byte(run("health")))
+	if got, want := run("health", "--node", "cpu-1"), "cpu-1: "+none+"\n"; got != want {
+		t.Fatalf("one node without an accelerator:\n%s\nwant:\n%s", got, want)
+	}
+	var view types.AcceleratorHealthView
+	if err := json.Unmarshal([]byte(run("health", "--json")), &view); err != nil || len(view.Rows) != 3 || view.Rows[0].State != types.HealthRowNoAccelerator {
+		t.Fatalf("json %+v %v", view, err)
+	}
+}

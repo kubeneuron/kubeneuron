@@ -112,6 +112,8 @@ API is `v1alpha1`.
 
 - When `kubeneuronctl incidents impact` finds no impact preview, it says why and prints the command to run next: there is no such incident, the incident has not waited for approval, or no preview is recorded for that round. Before, it printed the controller's `404 Not Found` answer, `no impact preview for this round`, in each case.
 
+- `kubeneuronctl health` shows a node whose agent found no accelerator as one line after the table, `<node>: the agent found no accelerator on this node, so it reads no accelerator sources here`. Before, it showed an `unknown` row for each source of the agent, such as `kernel-log-unavailable` for the kernel log. In the view (`GET /api/v1/accelerator-health`, `--json`), such a node has one `agent` row with the state `no-accelerator`. On another node, the reason `kernel-log-unavailable` now says why: the agent can read neither `/dev/kmsg` nor the journal there. The `KernelLogSource` condition lists it among the reasons.
+
 ### Fixed
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.

@@ -21,6 +21,10 @@ const (
 	// HealthRowAvailable: the agent reads the source on the node. A fault it
 	// reads opens an incident; no fault read is not health.
 	HealthRowAvailable = "available"
+	// HealthRowNoAccelerator: the agent found no accelerator on the node and
+	// reads none of its sources there. The node has this one agent row
+	// instead of a row for each source.
+	HealthRowNoAccelerator = "no-accelerator"
 )
 
 // AcceleratorHealthView is the controller's last read of every accelerator

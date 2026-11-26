@@ -529,7 +529,7 @@ func (r *KubeNeuronReconciler) updateStatus(ctx context.Context, installation *k
 	case journalMounted(installation):
 		kernelLog.Status = metav1.ConditionUnknown
 		kernelLog.Reason = "JournalAccessUnverified"
-		kernelLog.Message = "The agent reads kernel entries from the node's systemd journal on accelerator nodes with a recognised OS image. The operator has no confirmation that the agent can read it. kubeneuronctl health shows each node's kernel log source and, when it is unavailable, why: disabled, os-image-not-recognized, journal-mount-failed or journal-unreadable."
+		kernelLog.Message = "The agent reads kernel entries from the node's systemd journal on accelerator nodes with a recognised OS image. The operator has no confirmation that the agent can read it. kubeneuronctl health shows each node's kernel log source and, when it is unavailable, why: disabled, os-image-not-recognized, journal-mount-failed, journal-unreadable or kernel-log-unavailable."
 	default:
 		kernelLog.Reason = "KernelLogDisabled"
 		kernelLog.Message = "spec.agent.kernelLog.journal.enabled is false. " + kernelLog.Message
