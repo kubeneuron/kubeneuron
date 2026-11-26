@@ -85,6 +85,14 @@ API is `v1alpha1`.
 
 - When one fault opened two incidents of different classes on a node and one of them replaced the node, the other stayed in EVALUATING after the replacement, with no further notification, until someone closed it. It now ends as SUPERSEDED once the incident that replaced the node resolves after verifying the new node: its audit trail names that incident and the new node, it sends the closing notification for the one it sent when it opened, and the recovery report counts one recovery. If the incident that replaced the node ends without a verified replacement, for example closed manually, the other incident goes to NEEDS_HUMAN with the command to close it. A Node registered later under the same name is not taken for the replaced machine. An add-first replacement plan for which nothing was requested from the cloud no longer asks an operator to settle a cloud operation when its node is gone. Tested with simulated providers only.
 
+- An add-first replacement now survives a controller restart while the old machine is being deleted. The controller records the delete before it sends it, and after a restart reads from the pool whether the machine is gone: the incident then resolves on the new node, and on AKS the `kubeneuron-successor` tag is removed. Before, when the Node of the old machine was already gone, the incident stayed in EVALUATING without a notification and held a remediation slot, and on AKS the tag kept further replacements in the pool from running.
+
+- An add-first replacement that failed after the old machine was deleted could remove the new node as well and leave the pool one node short. The new node is now kept on AKS and GKE too, as it was on EKS.
+
+- An add-first replacement on EKS or AKS could go to NEEDS_HUMAN although it succeeded: on AKS when the delete of the old machine took longer than the replacement step, on EKS when the controller restarted while the old instance was still terminating, and on both when the answer to the delete was lost. The controller now waits until the pool shows the delete. With a provider that cannot read its pool, the incident goes to NEEDS_HUMAN no later than an hour after the delete was recorded.
+
+- On AKS, the message of an unconfirmed add-first replacement said that the pool may have one node more than planned when it had one node less. It now says that the pool may not have the planned number of nodes.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading
