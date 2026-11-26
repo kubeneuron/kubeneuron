@@ -40,6 +40,11 @@ API is `v1alpha1`.
   `successor-kept/<incident>/<operation>`, which is not resolved
   automatically. If you route webhook notices by `kind`, add a route for it.
 
+- After the upgrade the controller sends the `token` key of the
+  `spec.notifications.webhook` Secret to the webhook URL. Before you upgrade,
+  check that the value there is the one this receiver expects, and remove the
+  key if you do not want a token sent.
+
 ### Security
 
 - In v1.0.0-rc.1 and v1.0.0-rc.2, an alert alone, genuine or sent by anyone who has the webhook token, could lead an Automatic policy to replace a node without confirmation by the agent. An Automatic policy no longer replaces a node for an incident that only metric alerts reported: the replacement waits for approval, and the incident says what to check. When the agent or the node's health profile reports the same class on that node, the approval request is withdrawn and the policy re-evaluates the step. If you relied on a replacement from an alert alone, for example where the agent does not report that class, approve those steps or expect them to wait.
@@ -138,6 +143,8 @@ API is `v1alpha1`.
 - On AKS, a row of `kubeneuronctl pools` whose last check could not read the pool's tags showed no tag, as if the pool had none. It now shows `tags: unknown` and why in REPLACEMENT until the next check, and `GET /api/v1/pools` gives `tags_read: false` with `tags_unread_reason` `read-failed` or `node-machine-unknown`. When the check could not find the cloud machine of the pool's node, the controller now logs that too. Tested with simulated providers only.
 
 - A manual signal (kubeneuronctl remediate, or a simulation) with a device-fault class or gpu-lost no longer counts as a fault located on the node. Before, its evidence said that the node's accelerator reported a device fault, and an Automatic policy with a qualified profile could replace the node without an approval.
+
+- The generic notification webhook now sends the `token` key of its Secret (`spec.notifications.webhook`) as an `Authorization: Bearer` header, as documented. Before, the operator mounted the Secret but did not pass the token to the controller, so a receiver that requires the token rejected every notification, including approval requests. A Secret without the `token` key still sends no header.
 
 ## [v1.0.0-rc.2] - 2026-11-27
 

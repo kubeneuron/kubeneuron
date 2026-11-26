@@ -9,8 +9,10 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -110,7 +112,7 @@ func main() {
 		installationUID        = flag.String("installation-uid", "", "KubeNeuron installation UID used for certificate identity")
 		slackWebhookFile       = flag.String("slack-webhook-file", "", "file with a Slack incoming-webhook URL; empty disables Slack notifications")
 		notifyWebhookURLFile   = flag.String("notify-webhook-url-file", "", "file with a generic notification webhook URL; empty disables the generic webhook")
-		notifyWebhookTokenFile = flag.String("notify-webhook-token-file", "", "file with the bearer token for the generic notification webhook (optional)")
+		notifyWebhookTokenFile = flag.String("notify-webhook-token-file", "", "file with the bearer token for the generic notification webhook; a missing file sends no token")
 		pagerdutyKeyFile       = flag.String("pagerduty-routing-key-file", "", "file with a PagerDuty Events v2 routing key; empty disables PagerDuty")
 		startPaused            = flag.Bool("start-paused", false, "start with automated remediation paused; resume via the operator API")
 		apiTokenFile           = flag.String("api-token-file", "", "file with the operator API bearer token; empty disables the operator API")
@@ -408,17 +410,11 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		addAsync("slack", slack.New(webhookURL))
 	}
 	if notifyCfg.webhookURL != "" {
-		url, err := readTokenFile(notifyCfg.webhookURL)
+		n, err := newWebhookNotifier(notifyCfg.webhookURL, notifyCfg.webhookToken)
 		if err != nil {
-			return fmt.Errorf("notification webhook URL: %w", err)
+			return err
 		}
-		token := ""
-		if notifyCfg.webhookToken != "" {
-			if token, err = readTokenFile(notifyCfg.webhookToken); err != nil {
-				return fmt.Errorf("notification webhook token: %w", err)
-			}
-		}
-		addAsync("webhook", webhook.New(url, token))
+		addAsync("webhook", n)
 	}
 	if notifyCfg.pagerdutyRoutingKey != "" {
 		key, err := readTokenFile(notifyCfg.pagerdutyRoutingKey)
@@ -1015,6 +1011,32 @@ func readTokenFile(path string) (string, error) {
 		return "", fmt.Errorf("%s: token file is empty", path)
 	}
 	return token, nil
+}
+
+// newWebhookNotifier builds the generic webhook notifier from its URL file
+// and its optional token file.
+func newWebhookNotifier(urlFile, tokenFile string) (*webhook.Notifier, error) {
+	url, err := readTokenFile(urlFile)
+	if err != nil {
+		return nil, fmt.Errorf("notification webhook URL: %w", err)
+	}
+	token := ""
+	if tokenFile != "" {
+		if token, err = readOptionalTokenFile(tokenFile); err != nil {
+			return nil, fmt.Errorf("notification webhook token: %w", err)
+		}
+	}
+	return webhook.New(url, token), nil
+}
+
+// readOptionalTokenFile is readTokenFile for a Secret key that may be absent:
+// a missing file gives an empty token, and an empty file is still an error.
+func readOptionalTokenFile(path string) (string, error) {
+	token, err := readTokenFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	return token, err
 }
 
 func loadAgentTLSConfig(clientCAFile string) (*tls.Config, error) {

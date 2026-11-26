@@ -612,7 +612,8 @@ func controllerDeployment(installation *kubeneuronv1alpha1.KubeNeuron, snapshot 
 		// Secret is mounted and the token flag is always passed — the
 		// controller treats a missing token file as "no bearer credential".
 		args = append(args,
-			"--notify-webhook-url-file=/var/run/secrets/kube-neuron/notifications-webhook/url")
+			"--notify-webhook-url-file=/var/run/secrets/kube-neuron/notifications-webhook/url",
+			"--notify-webhook-token-file=/var/run/secrets/kube-neuron/notifications-webhook/token")
 		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 			Name: "notifications-webhook", MountPath: "/var/run/secrets/kube-neuron/notifications-webhook", ReadOnly: true,
 		})

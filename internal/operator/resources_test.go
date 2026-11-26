@@ -1222,6 +1222,7 @@ func TestControllerDeploymentNotificationChannelWiring(t *testing.T) {
 	joined := strings.Join(container.Args, "\n")
 	for _, want := range []string{
 		"--notify-webhook-url-file=/var/run/secrets/kube-neuron/notifications-webhook/url",
+		"--notify-webhook-token-file=/var/run/secrets/kube-neuron/notifications-webhook/token",
 		"--pagerduty-routing-key-file=/var/run/secrets/kube-neuron/notifications-pagerduty/routing-key",
 	} {
 		if !strings.Contains(joined, want) {

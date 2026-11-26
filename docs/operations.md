@@ -111,11 +111,9 @@ The generic webhook receives `POST` JSON
 A `node_kept` notice has no `incident` object; it carries
 `{"version":1,"kind":"node_kept","message","node","incident_id?"}`, with
 `incident_id` absent when the taint records no incident. A `store_older`
-notice carries only `{"version":1,"kind":"store_older","message"}`. The Secret's `token` key is
-meant to be sent as an `Authorization: Bearer` header. In this release it is
-not sent, so a receiver that requires it rejects every notification, including
-approval requests. Restrict on the network who can reach the receiver, or use
-Slack or PagerDuty.
+notice carries only `{"version":1,"kind":"store_older","message"}`. The request has an
+optional `Authorization: Bearer` header from the Secret's `token` key.
+With an `http://` URL the token crosses the network unencrypted; use `https://`.
 For an approval request, the message includes the approve and reject commands for its round, the decision deadline when available, and the effect of rejecting the step. When the notification includes an impact digest, the approve command carries it. Consumers must ignore unknown fields.
 
 ## Pausing automation
