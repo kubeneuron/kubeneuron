@@ -1475,7 +1475,7 @@ elif ((panel_users_kept)); then
   Sign in       unchanged: the $NAME-panel-users Secret was kept
 EOF
 fi
-printf '  API token     stored in the %s-operator-api-token Secret\n' "$NAME"
+printf '  API token     stored in Secret %s-operator-api-token; the status command below loads it.\n' "$NAME"
 execution_mode=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.spec.safety.executionMode}')
 if [[ $execution_mode == DryRun ]]; then
 	echo "  Mode          DryRun — detection, workflows, approvals, audit; no node is touched."
@@ -1497,6 +1497,8 @@ cat <<EOF
 
   TLS           issued and renewed by the operator; to bring your own,
                 follow docs/install.md §3 or deploy/cert-manager/.
+
+Next steps
 EOF
 
 release_page="https://github.com/kubeneuron/kubeneuron/releases"
@@ -1514,22 +1516,22 @@ esac
 # shellcheck disable=SC2016
 if [[ -z $cli_os || -z $cli_arch || -z $VERSION || $VERSION == latest || $REPO_SLUG != kubeneuron/kubeneuron ]]; then
 	printf '  CLI downloads: %s\n' "$release_page"
-	cli_command=kubeneuronctl
 else
 	bundle="kubeneuronctl-$VERSION-$cli_os-$cli_arch"
 	archive="$bundle.tar.gz"
 	base="$release_page/download/$VERSION"
 	echo '  In this terminal, download the CLI for the installed release and verify its checksum.'
 	printf '  cli_dir=$(mktemp -d) && (cd "$cli_dir" && curl -fsSLO %q && curl -fsSLO %q && awk -v file=%q '\''$2 == file {print; found++} END {exit found != 1}'\'' %q > cli.sha256 && %s cli.sha256 && tar -xzf %q %q && mv %q kubeneuronctl)\n' "$base/$archive" "$base/checksums-$VERSION.txt" "$archive" "checksums-$VERSION.txt" "$checksum" "$archive" "$bundle" "$bundle"
-	cli_command='"$cli_dir/kubeneuronctl"'
+	echo '  Put the CLI on your PATH for this terminal session, so that the commands KubeNeuron prints work as they are.'
+	echo '  export PATH="$cli_dir:$PATH"'
 fi
 echo '  In a second terminal, start port forwarding to the controller and leave it running.'
 printf '  kubectl -n %q port-forward service/%q-controller 8080:8080\n' "$NS" "$NAME"
 echo "  Back in the first terminal, load the API token from the Kubernetes Secret and check the controller's status."
 # shellcheck disable=SC2016
-printf '  KUBENEURONCTL_TOKEN=$(kubectl -n %q get secret %q -o jsonpath='\''{.data.token}'\'' | base64 -d) && export KUBENEURONCTL_TOKEN && %s --server http://127.0.0.1:8080 status\n' "$NS" "$NAME-operator-api-token" "$cli_command"
+printf '  KUBENEURONCTL_TOKEN=$(kubectl -n %q get secret %q -o jsonpath='\''{.data.token}'\'' | base64 -d) && export KUBENEURONCTL_TOKEN && kubeneuronctl --server http://127.0.0.1:8080 status\n' "$NS" "$NAME-operator-api-token"
 if [[ $execution_mode == DryRun ]]; then
 	echo '  In the first terminal, open a DryRun incident for the fictitious node quickstart-demo.'
-	printf '  %s --server http://127.0.0.1:8080 remediate quickstart-demo --class xid-app\n' "$cli_command"
+	echo '  kubeneuronctl --server http://127.0.0.1:8080 remediate quickstart-demo --class xid-app'
 	echo '  KubeNeuron records the incident and shows what it would do. It performs no node actions.'
 fi

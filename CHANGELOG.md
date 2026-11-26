@@ -106,6 +106,8 @@ API is `v1alpha1`.
 
 - `kubeneuronctl incidents show` prints its approve and reject commands, and the hint of `kubeneuronctl approve` without `--impact-digest` prints its approve command, with the `--server` you gave when it is not the default, so that a copy reaches the same controller.
 
+- The installer prints its next steps under a `Next steps` heading. After the CLI download it prints a step that puts the CLI on your `PATH` for the terminal session, and the commands after it, like those in the quickstart, run `kubeneuronctl` instead of `"$cli_dir/kubeneuronctl"`. The API token line names the Secret and says that the status command loads the token from it.
+
 ### Fixed
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.

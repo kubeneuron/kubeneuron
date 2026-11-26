@@ -121,15 +121,21 @@ operator_args() {
         awk -v prefix="  $1" 'index($0,prefix)==1 {print substr($0,3); n++} END {exit n!=1}' "$work/install.log"
     }
     printed 'cli_dir=' > "$work/download"
+    # shellcheck disable=SC2016
+    printed 'export PATH="$cli_dir:$PATH"' > "$work/path"
+    # The steps come under their own heading, after a blank line.
+    awk '/^Next steps$/ {found = 1; ok = previous == "" && n == 0; exit} {previous = $0} /^  (CLI downloads|In this terminal)/ {n++} END {exit !(found && ok)}' "$work/install.log" ||
+        fail "steps without the Next steps heading"
     awk '/^  kubectl -n .* port-forward service\/.*-controller 8080:8080$/ {print substr($0,3); n++} END {exit n!=1}' "$work/install.log" > "$work/forward-command"
     printed 'KUBENEURONCTL_TOKEN=' > "$work/status-command"
-    # shellcheck disable=SC2016
-    printed '"$cli_dir/kubeneuronctl" --server' > "$work/demo-command"
+    printed 'kubeneuronctl --server' > "$work/demo-command"
     unset KUBENEURONCTL_TOKEN
     export HOME="$work/clean-home" TMPDIR="$work/downloads"
     cd "$HOME"
     # shellcheck disable=SC1091
     source "$work/download"
+    # shellcheck disable=SC1091
+    source "$work/path"
     bash "$work/forward-command" >"$work/forward-command.log" 2>&1 &
     forward_pid=$!
     trap 'kill "$forward_pid" 2>/dev/null || true; wait "$forward_pid" 2>/dev/null || true' EXIT
@@ -194,7 +200,7 @@ if grep -Fq 'remediate quickstart-demo' "$work/install.log"; then fail "paused i
 if grep -Fq -f <("$KUBECTL_BIN" -n "$namespace" get secret "$name-operator-api-token" -o jsonpath='{.data.token}' | base64 -d) "$work/install.log"; then
 	fail "installer printed the API token"
 fi
-grep -Fq "API token     stored in the $name-operator-api-token Secret" "$work/install.log" || fail "missing token Secret location"
+grep -Fxq "  API token     stored in Secret $name-operator-api-token; the status command below loads it." "$work/install.log" || fail "missing token Secret location"
 "$KUBECTL_BIN" patch kubeneuron "$name" --type merge -p '{"spec":{"safety":{"executionMode":"DryRun"}}}' >/dev/null
 [[ $("$KUBECTL_BIN" get kubeneuron "$name" -o jsonpath='{.spec.observability.store.mode}/{.spec.observability.store.endpoint}/{.spec.observability.grafana.mode}') == External/http://metrics.example.invalid:8428/opentelemetry/Disabled ]] ||
 	fail "a re-run without --observability changed the installation's metrics path"
