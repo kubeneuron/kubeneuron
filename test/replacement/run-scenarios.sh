@@ -211,6 +211,11 @@ if [[ -n ${REMOVED_OUTSIDE:-} ]]; then
   exit 0
 fi
 if aks_order; then gate_locate; fi
+if [[ -n ${TAG_SCENARIO:-} ]]; then
+  # shellcheck source=test/replacement/successor-tag.sh
+  source ./successor-tag.sh
+  exit 0
+fi
 if [[ ${ZONE_SCENARIO:-} == AnyPoolZone ]]; then
   # shellcheck source=test/replacement/any-pool-zone.sh
   source ./any-pool-zone.sh

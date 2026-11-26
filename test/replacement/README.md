@@ -104,3 +104,30 @@ An approve sent for the ended incident's round is refused with HTTP 409. The
 recovery report counts both incidents as superseded and none as recovered.
 CI runs this case on every pull request, next to the three providers' main
 rehearsal.
+
+## A pool tag left by a handed-over add-first
+
+```sh
+REPLACEMENT_PROVIDER=aks TAG_SCENARIO=successor-tag-left make test-replacement-kind
+REPLACEMENT_PROVIDER=aks TAG_SCENARIO=successor-tag-removed make test-replacement-kind
+```
+
+The controller's remove-first deadline is a minute here, and the pool's delays
+default to `10s` and `20s`: only the rehearsal build reads
+`REHEARSAL_REMOVE_FIRST_DEADLINE`, and it logs the deadline it runs with; the
+runner checks that line. The add-first replacement of the worker deletes its
+machine, and from then on every update of the pool's tags alone fails: the
+`kubeneuron-successor` tag stays, and past the deadline the replacement is left
+for an operator, with the successor kept. The controller removes such a tag
+when it next reads the pool's tags: for the pools table, in the API and in
+`kubeneuronctl pools`, which reads them again ten minutes after it last did, or
+for the next replacement in the pool. While the updates fail the tag stays.
+In `successor-tag-left` the next replacement in the pool holds before its node
+is cordoned and sends one notification, and from its next read the pools table
+shows replacement unavailable with `successor-tag-left`. Once a person removes
+the tag, the held replacement goes on and resolves. In `successor-tag-removed`
+the updates work again and no other replacement runs: at the pools table's next
+read the controller removes the tag itself, as the record of the delete and the
+pool show the operation finished. The audit trail of the handed-over incident
+records `successor-tag-removed`, the incident stays with the operator, and the
+pools table shows the pool available again.

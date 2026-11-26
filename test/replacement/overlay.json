@@ -4,6 +4,7 @@
     "internal/cloud/gcp/clients.go": "test/replacement/simgke/clients.go.in",
     "internal/cloud/gcp/rehearsal_fixture.go": "internal/cloud/gcp/fake_test.go",
     "internal/cloud/azure/clients.go": "test/replacement/simaks/clients.go.in",
-    "internal/cloud/azure/rehearsal_fixture.go": "internal/cloud/azure/fake_test.go"
+    "internal/cloud/azure/rehearsal_fixture.go": "internal/cloud/azure/fake_test.go",
+    "internal/controller/rehearsal_deadline.go": "test/replacement/overlay/deadline.go.in"
   }
 }

@@ -47,7 +47,16 @@ aws_leave=${REHEARSAL_AWS_LEAVE:-}
 aks_gate=
 aks_grow=${REHEARSAL_AKS_GROW:-}
 aks_delete=${REHEARSAL_AKS_DELETE:-}
+deadline=
 if [[ ${REPLACEMENT_PROVIDER:-aws} == aks && -z ${RESTART_SCENARIO:-} ]]; then aks_gate=/var/lib/kube-neuron/aks; fi
+case ${TAG_SCENARIO:-} in
+  "") ;;
+  successor-tag-left | successor-tag-removed) [[ -n $aks_gate ]] || exit 2
+    deadline=1m; aks_grow=${aks_grow:-10s}; aks_delete=${aks_delete:-20s}
+    go build -trimpath -o "$work/kubeneuronctl" ./cmd/kubeneuronctl
+    export KUBENEURONCTL="$work/kubeneuronctl" ;;
+  *) echo "Unknown tag scenario" >&2; exit 2 ;;
+esac
 export AKS_ORDER=0
 if [[ -n $aks_gate ]]; then AKS_ORDER=1; fi
 case ${RESTART_SCENARIO:-} in
@@ -67,7 +76,7 @@ case ${RESTART_SCENARIO:-} in
 esac
 docker build --build-arg REHEARSAL_DELETE_SNAPSHOT="$snapshot" --build-arg REHEARSAL_REUSE_MACHINE="$reuse" --build-arg REHEARSAL_LOSE="$lose" --build-arg REHEARSAL_AWS_LEAVE="$aws_leave" --build-arg REHEARSAL_AWS_LAUNCH="${REHEARSAL_AWS_LAUNCH:-}" --build-arg REHEARSAL_FIRST_NODE="$CLUSTER_NAME-worker" \
   --build-arg REHEARSAL_AKS_GATE="$aks_gate" --build-arg REHEARSAL_AKS_GROW="$aks_grow" --build-arg REHEARSAL_AKS_DELETE="$aks_delete" \
-  -f "$d/Dockerfile" -t "$control" .
+  --build-arg REHEARSAL_REMOVE_FIRST_DEADLINE="$deadline" -f "$d/Dockerfile" -t "$control" .
 arch=$(docker image inspect "$base" --format '{{.Architecture}}')
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$work/nvidia-smi" "./$d/smi"
 docker build --build-arg AGENT_IMAGE="$base" -f "$d/smi/Dockerfile" -t "$AGENT_IMAGE" "$work"

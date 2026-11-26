@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"fmt"
+	"log/slog"
+	"os"
+	"time"
+)
+
+// The rehearsal build alone sets the deadline a replacement waits before it
+// goes to an operator: REHEARSAL_REMOVE_FIRST_DEADLINE, a positive duration,
+// shortens the hour so a scenario reaches the handover in minutes. The
+// controller logs the deadline it runs with, and the scenario checks that
+// line.
+func init() {
+	if value := os.Getenv("REHEARSAL_REMOVE_FIRST_DEADLINE"); value != "" {
+		d, err := time.ParseDuration(value)
+		if err != nil || d <= 0 {
+			panic(fmt.Sprintf("REHEARSAL_REMOVE_FIRST_DEADLINE: want a positive duration, got %q", value))
+		}
+		removeFirstDeadline = d
+	}
+	slog.New(slog.NewJSONHandler(os.Stderr, nil)).Info("rehearsal deadline", "remove_first_deadline", removeFirstDeadline.String())
+}
