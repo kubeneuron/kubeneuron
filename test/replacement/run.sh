@@ -38,6 +38,8 @@ case ${RESTART_SCENARIO:-} in
     snapshot=/var/lib/kube-neuron/delete-snapshot.json; lose=resize ;;
   identity-changed) [[ ${REPLACEMENT_PROVIDER:-aws} == aks ]] || exit 2
     snapshot=/var/lib/kube-neuron/delete-snapshot.json; reuse=1 ;;
+  add-first-delete) [[ ${REPLACEMENT_PROVIDER:-aws} == aks ]] || exit 2
+    snapshot=/var/lib/kube-neuron/delete-snapshot.json; lose=add-first-delete ;;
   *) echo "Unknown restart scenario" >&2; exit 2 ;;
 esac
 docker build --build-arg REHEARSAL_DELETE_SNAPSHOT="$snapshot" --build-arg REHEARSAL_REUSE_MACHINE="$reuse" --build-arg REHEARSAL_LOSE="$lose" --build-arg REHEARSAL_FIRST_NODE="$CLUSTER_NAME-worker" -f "$d/Dockerfile" -t "$control" .

@@ -177,6 +177,11 @@ case ${REPLACEMENT_PROVIDER:-aws} in
   gke) successor=${successor_id##*/} ;;
 esac
 ./join-worker.sh "$successor" "$successor_id"
+if [[ ${RESTART_SCENARIO:-} == add-first-delete ]]; then
+  # shellcheck source=test/replacement/restart-controller.sh
+  source ./restart-controller.sh
+  exit 0
+fi
 wait_until audit_matches 'any(.audit[];.action=="successor-replaced")'
 removed_machine_alert "$worker"
 remove_machine "$worker" "$INITIAL_ID"

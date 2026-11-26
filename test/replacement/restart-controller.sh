@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Sourced after B opens, before the original controller records the delete.
-: "${id:?}" "${audit:?}" "${successor:?}" "${successor_id:?}" "${worker:?}"
+# In add-first-delete it is sourced once A's successor has joined, before the
+# original controller deletes the old machine.
+: "${id:?}" "${audit:?}" "${second_audit:?}" "${successor:?}" "${successor_id:?}" "${worker:?}"
 k=(kubectl --context "kind-${CLUSTER_NAME:?}")
 selector=$("${k[@]}" -n rehearsal get deploy rehearsal-controller -o json |
   jq -er '.spec.selector.matchLabels | to_entries | map(.key + "=" + .value) | join(",")')
@@ -14,7 +16,8 @@ pv=$("${k[@]}" -n rehearsal get pvc "$claim" -o jsonpath='{.spec.volumeName}')
 dir=$("${k[@]}" get pv "$pv" -o json | jq -er '.spec.hostPath.path // .spec.local.path')
 # lost-grow: the first grow of the pool is applied and its answer lost; the
 # delete is sent only by the restarted controller. lost-resize: the resize
-# that sets the GKE pool back is applied and its answer lost.
+# that sets the GKE pool back is applied and its answer lost. add-first-delete:
+# the delete of the old machine is applied and its answer lost.
 case $RESTART_SCENARIO in
   lost-grow) accepted='.grow_calls==1 and .grow_effects==1 and .delete_calls==0' ;;
   lost-resize) accepted='.resize_calls==1' ;;
@@ -35,7 +38,10 @@ new_port() { port=$(sed -n 's/.*127\.0\.0\.1:\([0-9]*\) -> 8080.*/\1/p' "$EVIDEN
 wait_until new_port
 export API_URL="http://127.0.0.1:$port/api/v1"
 restart_outcome() { api "incidents/$id" >"$audit" && jq -e --arg scenario "$RESTART_SCENARIO" -f assert-restart.jq "$audit" >/dev/null; }
-if [[ $RESTART_SCENARIO != identity-changed ]]; then
+if [[ $RESTART_SCENARIO == add-first-delete ]]; then
+  # The old machine is gone, and its Node goes with it, as on AKS.
+  remove_worker "$worker" "$INITIAL_ID"
+elif [[ $RESTART_SCENARIO != identity-changed ]]; then
   if [[ $RESTART_SCENARIO == lost-grow ]]; then
     # Only the new controller deletes the machine; its Node goes with it,
     # as on AKS, not before.
@@ -64,6 +70,13 @@ if [[ $RESTART_SCENARIO == lost-resize ]]; then
   # One resize, never sent again, and every zone back at its size.
   size=$(jq -er '.incident.remove_first.state.size' "$audit")
   accepted='.resize_calls==1 and all(.groups[]; .target=='"$size"')'
+elif [[ $RESTART_SCENARIO == add-first-delete ]]; then
+  # The successor took the old node's place, and the pool is back at its
+  # size without the successor tag, so the next replacement in it does not
+  # wait.
+  jq -e --arg node "$successor" --arg correlation successor -f assert-resolution.jq "$audit" >/dev/null
+  before=$(jq -er '.incident.successor.state.count' "$audit")
+  accepted="$accepted"' and .Count=='"$before"' and (.Tags["kubeneuron-successor"]==null)'
 elif [[ ${REPLACEMENT_PROVIDER:-aws} == aks && $RESTART_SCENARIO != identity-changed ]]; then
   # One grow and one delete, and the pool back at its size without the
   # replacement tag, so the next replacement in it does not wait.
@@ -71,6 +84,15 @@ elif [[ ${REPLACEMENT_PROVIDER:-aws} == aks && $RESTART_SCENARIO != identity-cha
   accepted="$accepted"' and .grow_calls==1 and .grow_effects==1 and .Count=='"$before"' and (.Tags["kubeneuron-replacing"]==null)'
 fi
 snapshot
+if [[ $RESTART_SCENARIO == add-first-delete ]]; then
+  wait_until pool_ready AddFirst
+  # The second incident ends superseded by the first, naming the successor;
+  # the report counts the two and nothing more.
+  wait_until second_matches '.incident.state=="SUPERSEDED"'
+  jq -e --arg owner "$id" --arg node "$successor" 'any(.audit[]; .action=="machine-replaced-by-incident" and .params.owner_id==$owner and .params.replacement_node==$node)' "$second_audit" >/dev/null
+  api "report/recovery?window=6h" >"$EVIDENCE_DIR/report-1.json"
+  jq -e '.incidents==2 and .recovered==1 and .superseded==1' "$EVIDENCE_DIR/report-1.json" >/dev/null
+fi
 if [[ $RESTART_SCENARIO != identity-changed ]]; then
   docker exec "$host" sh -ec 'command -v sqlite3 >/dev/null || (apt-get update -qq && apt-get install -y --no-install-recommends sqlite3)' >/dev/null
   [[ $id =~ ^[a-zA-Z0-9_-]+$ ]]

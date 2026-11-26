@@ -41,3 +41,17 @@ machine. In `lost-resize` the GKE resize that sets the pool back is applied
 and its answer lost; the new controller sends no second resize and ends the
 plan on the pool's final state.
 Set `KIND_ARTIFACTS_DIR` to retain the simulator snapshot and incident audit.
+
+## Controller restart during the add-first delete
+
+```sh
+REPLACEMENT_PROVIDER=aks RESTART_SCENARIO=add-first-delete make test-replacement-restart-kind
+```
+
+Once the add-first successor has joined, the simulator applies the delete of
+the old machine and never answers it. The runner replaces the controller pod,
+then removes the old machine and its Node. The new controller must read from
+the pool that the delete was applied, with no second delete and no person:
+the incident resolves on the successor, the pool is back at its node count
+before the grow, without the `kubeneuron-successor` tag, and the second
+incident, which waited for the replacement, ends superseded by it.

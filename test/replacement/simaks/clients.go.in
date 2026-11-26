@@ -106,12 +106,24 @@ func (c *rehearsalClient) save() {
 	c.snapshot.Machines, c.snapshot.Count, c.snapshot.Tags, c.snapshot.Version, c.snapshot.Next = f.machines, f.count, f.tags, f.version, f.next
 }
 
+// deleteTarget is the machine whose deletes the restart scenarios count:
+// the one the remove-first replacement deletes, or with
+// REHEARSAL_LOSE=add-first-delete the first machine, which the add-first
+// replacement deletes. The first delete of it is applied and its answer
+// never returns, except in lost-grow.
+func deleteTarget() string {
+	if os.Getenv("REHEARSAL_LOSE") == "add-first-delete" {
+		return os.Getenv("REHEARSAL_FIRST_NODE")
+	}
+	return testMachine(1).Name
+}
+
 func (c *rehearsalClient) DeleteMachines(ctx context.Context, pool string, names []string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	before := len(c.fixture.machines)
 	err := c.fixture.DeleteMachines(ctx, pool, names)
-	if err == nil && c.path != "" && len(names) == 1 && names[0] == testMachine(1).Name {
+	if err == nil && c.path != "" && len(names) == 1 && names[0] == deleteTarget() {
 		f := c.fixture
 		c.snapshot.Calls++
 		c.snapshot.Effects += before - len(f.machines)

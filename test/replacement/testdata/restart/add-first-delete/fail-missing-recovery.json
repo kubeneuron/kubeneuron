@@ -1,0 +1,21 @@
+{
+  "incident": {
+    "state": "RESOLVED"
+  },
+  "audit": [
+    {
+      "id": 1,
+      "action": "add-first-delete-intent",
+      "params": {
+        "operation": "operation-a"
+      }
+    },
+    {
+      "id": 2,
+      "action": "successor-replaced",
+      "params": {
+        "operation": "operation-a"
+      }
+    }
+  ]
+}
