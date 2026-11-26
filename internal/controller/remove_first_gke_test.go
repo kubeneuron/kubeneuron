@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
+	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
@@ -544,24 +545,42 @@ func waitAsking(t *testing.T, c *Controller, st *sqlite.Store, id string, passes
 // one awaiting approval longer than its scale-down delay. The replacement
 // waits while the group deletes it. Once the machine and its Node are gone,
 // it waits on: nothing was recorded or deleted, and no incident replaced the
-// machine, so nothing ends the incident.
+// machine. The janitor records the first read that finds no Node, and one a
+// minute later ends the incident: the node was removed outside KubeNeuron.
 func TestGKEAutoscaledPoolMachineTheAutoscalerDeletesWhileTheReplacementWaits(t *testing.T) {
 	const deleting = "node pool train: its instance group is acting on instance i-n1 (DELETING)"
+	ctx := context.Background()
 	g := newGKEPool()
 	g.busyAfterDrain = deleting
 	c, st := gkeFixture(t, g)
+	inGKEPool(t, st)
 	id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
 	inc, entries := waitAsking(t, c, st, id, 10)
 	if inc.State != types.StateEvaluating || !auditHas(entries, "provider-recovery-unavailable", deleting) {
 		t.Fatalf("state = %s; want the replacement waiting while the group deletes the machine%s", inc.State, dump(entries))
 	}
-	g.autoscalerRemoves(context.Background())
+	g.autoscalerRemoves(ctx)
 	g.set(func(g *gkePool) { g.busy = "" })
 	inc, entries = waitAsking(t, c, st, id, 30)
 	held := lastEntry(entries, "provider-recovery-unavailable")
 	if deletes, _ := g.sent(); inc.State != types.StateEvaluating || held == nil || held.Result != "live node identity unavailable" ||
 		deletes != 0 || deleteIntents(entries) != 0 || auditHas(entries, "escalate", "") {
 		t.Fatalf("state = %s, deletes = %d; want the replacement waiting on, nothing recorded or deleted%s", inc.State, deletes, dump(entries))
+	}
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	if inc := mustIncident(t, st, id); inc.State != types.StateEvaluating {
+		t.Fatalf("state = %s, want the incident waiting after the first read%s", inc.State, dump(trail(t, st, id)))
+	}
+	confirmNodeGoneAfter(t, 0)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	inc, entries = mustIncident(t, st, id), trail(t, st, id)
+	end := lastEntry(entries, nodeRemovedOutsideAction)
+	if deletes, _ := g.sent(); inc.State != types.StateSuperseded || end == nil || end.FromState != types.StateEvaluating || end.Result != removedOutsideInPool ||
+		inc.RemediationSlotHeld || deletes != 0 || inc.RemoveFirst != nil {
+		t.Fatalf("state = %s, deletes = %d; want SUPERSEDED with %q, nothing deleted%s", inc.State, deletes, removedOutsideInPool, dump(entries))
+	}
+	if n := notifications(c.notifier.(*recordingNotifier), id, notify.EventResolved, removedOutsideInPool); n != 1 {
+		t.Fatalf("%d closing notifications, want one", n)
 	}
 }
 

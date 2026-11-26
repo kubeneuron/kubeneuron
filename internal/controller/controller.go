@@ -75,7 +75,10 @@ type Controller struct {
 	// untouched is when the pool first showed the recorded add-first delete
 	// of an incident's operation untouched, without a reading since that
 	// did not.
-	untouched        sync.Map
+	untouched sync.Map
+	// nodeMarks is, per open incident, the janitor's last record of a live
+	// read that found no Node of its name (see nodeMark).
+	nodeMarks        sync.Map
 	policyAssessedMu sync.Mutex
 	policyAssessed   map[string]string
 

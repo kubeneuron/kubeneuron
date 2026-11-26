@@ -1,0 +1,427 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/notify"
+	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/safety"
+	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+const (
+	gkePoolLabel = "cloud.google.com/gke-nodepool"
+
+	firstNodeNotFound = "KubeNeuron found no Node n1. If it is still missing a minute from now, this incident ends: the node was removed outside KubeNeuron"
+	// removedOutsideInPool ends an incident on n1 of pool train;
+	// removedOutsideAwaitingApproval one whose step waited for approval.
+	removedOutsideInPool           = "Node n1 no longer exists and KubeNeuron did not remove it: the cluster autoscaler or a person deleted it. This incident ends without a recovery; KubeNeuron did not replace the node, so check that pool train has the capacity you need"
+	removedOutsideAwaitingApproval = "Node n1 no longer exists and KubeNeuron did not remove it: the cluster autoscaler or a person deleted it. This incident ends without a recovery, and its approval request no longer applies; KubeNeuron did not replace the node, so check that pool train has the capacity you need"
+)
+
+// confirmNodeGoneAfter sets how long after the recorded first read a read
+// that finds no Node ends the incident, for the rest of the test.
+func confirmNodeGoneAfter(t *testing.T, d time.Duration) {
+	t.Helper()
+	was := nodeGoneConfirmation
+	nodeGoneConfirmation = d
+	t.Cleanup(func() { nodeGoneConfirmation = was })
+}
+
+// inGKEPool labels n1's inventory row with its GKE node pool, train, as well
+// as with the label the policies select it by.
+func inGKEPool(t *testing.T, st *sqlite.Store) {
+	t.Helper()
+	if err := st.UpdateNodeLabels(context.Background(), "n1", "uid-n1", map[string]string{"pool": "train", gkePoolLabel: "train"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// parkedAt reconciles id, approving the steps before step, until the
+// incident waits for approval of step.
+func parkedAt(t *testing.T, c *Controller, st *sqlite.Store, id, step string) *types.Incident {
+	t.Helper()
+	ctx := context.Background()
+	decided := 0
+	return waitSettled(t, c, st, id, func(inc *types.Incident) bool {
+		if inc.State != types.StateAwaitingApproval || inc.ApprovalEpoch == decided {
+			return false
+		}
+		request, err := st.GetApprovalRequest(ctx, id, inc.ApprovalEpoch)
+		if err != nil {
+			return false
+		}
+		if request.StepName == step {
+			return true
+		}
+		if err := c.DecideApproval(ctx, id, "bob", "test", types.ApprovalApproved, inc.ApprovalEpoch, "ok", ""); err != nil {
+			t.Fatal(err)
+		}
+		decided = inc.ApprovalEpoch
+		return false
+	})
+}
+
+// awaitingDrain is an approval-mode installation whose incident on n1, of
+// pool train, waits for approval of its drain: the node is cordoned, and no
+// cloud work started.
+func awaitingDrain(t *testing.T) (*Controller, *sqlite.Store, *successorPlatform, *recordingNotifier, string) {
+	t.Helper()
+	p := newSuccessorPlatform()
+	c, st, notifier := successorFixture(t, recoverymode.Approval, p, recoverymode.RemoveFirst)
+	registerOldNode(t, st, 8, types.AcceleratorVendorNVIDIA)
+	inGKEPool(t, st)
+	id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+	parkedAt(t, c, st, id, "drain")
+	return c, st, p, notifier, id
+}
+
+func countActions(entries []*types.AuditEntry, action string) int {
+	n := 0
+	for _, e := range entries {
+		if e.Action == action {
+			n++
+		}
+	}
+	return n
+}
+
+func approvalRequests(r *recordingNotifier) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.approvals)
+}
+
+// An incident whose cloud step waits for approval loses its Node to someone
+// else: the cluster autoscaler scales the cordoned node down, or a person
+// deletes it, before KubeNeuron started any cloud work for it. The first
+// live read that finds no Node is recorded and changes nothing, however often
+// the janitor looks within the minute. A read a minute later that finds none
+// ends the incident superseded: it names the pool to check and says the
+// approval request no longer applies. The incident frees its remediation
+// slot, notifies once, counts as superseded and neither as recovered nor as
+// resolved, and leaves nothing in the cloud: a successor planned for the
+// round ends as not created. A decision afterwards is refused, and the
+// request's expiry leaves the incident as it is.
+func TestIncidentAwaitingApprovalWhoseNodeSomeoneElseDeletedEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		strategy recoverymode.Strategy
+		step     string
+		drained  int
+	}{
+		{"add-first, before the successor", recoverymode.AddFirst, "cordon", 0},
+		{"remove-first, before the replacement", recoverymode.RemoveFirst, "replace", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			p := newSuccessorPlatform()
+			c, st, notifier := successorFixture(t, recoverymode.Approval, p, tc.strategy)
+			registerOldNode(t, st, 8, types.AcceleratorVendorNVIDIA)
+			inGKEPool(t, st)
+			c.flap = safety.NewFlapDetector(1, time.Hour)
+			id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+			parked := parkedAt(t, c, st, id, tc.step)
+			requests := approvalRequests(notifier)
+			p.removeOutside("n1", false)
+
+			c.resolveIncidentsOnVanishedNodes(ctx)
+			c.resolveIncidentsOnVanishedNodes(ctx)
+			inc, entries := mustIncident(t, st, id), trail(t, st, id)
+			first := lastEntry(entries, nodeNotFoundAction)
+			if inc.State != types.StateAwaitingApproval || countActions(entries, nodeNotFoundAction) != 1 || first.Result != firstNodeNotFound ||
+				first.Params["pool"] != "train" || notifications(notifier, id, notify.EventResolved, "") != 0 {
+				t.Fatalf("state = %s; want the incident waiting and the first read recorded once%s", inc.State, dump(entries))
+			}
+
+			confirmNodeGoneAfter(t, 0)
+			c.resolveIncidentsOnVanishedNodes(ctx)
+			inc, entries = mustIncident(t, st, id), trail(t, st, id)
+			end := lastEntry(entries, nodeRemovedOutsideAction)
+			if inc.State != types.StateSuperseded || end == nil || end.FromState != types.StateAwaitingApproval ||
+				end.Result != removedOutsideAwaitingApproval || end.Params["pool"] != "train" || inc.RemediationSlotHeld {
+				t.Fatalf("state = %s, slot held: %v; want SUPERSEDED with %q%s", inc.State, inc.RemediationSlotHeld, removedOutsideAwaitingApproval, dump(entries))
+			}
+			if n, all := notifications(notifier, id, notify.EventResolved, removedOutsideAwaitingApproval), notifications(notifier, id, notify.EventResolved, ""); n != 1 || all != 1 {
+				t.Fatalf("%d closing notifications, %d saying %q; want one", all, n, removedOutsideAwaitingApproval)
+			}
+			if c.flap.RecordReopen(inc.Target, inc.Class) {
+				t.Fatal("the end counted as a resolution, so the next fault on the name is taken as a recurrence")
+			}
+			report, err := c.RecoveryReport(ctx, time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.Incidents != 1 || report.Superseded != 1 || report.Recovered != 0 {
+				t.Fatalf("report: %d incidents, %d superseded, %d recovered; want 1, 1 and 0", report.Incidents, report.Superseded, report.Recovered)
+			}
+
+			if err := c.DecideApproval(ctx, id, "bob", "test", types.ApprovalApproved, parked.ApprovalEpoch, "ok", ""); err == nil {
+				t.Fatal("a decision on the ended incident was recorded")
+			}
+			c.SetTimings(time.Millisecond, time.Millisecond)
+			for range 5 {
+				c.reconcile(ctx)
+				c.sweepSuccessors(ctx)
+				c.resolveIncidentsOnVanishedNodes(ctx)
+				time.Sleep(2 * time.Millisecond)
+			}
+			inc, entries = mustIncident(t, st, id), trail(t, st, id)
+			if inc.State != types.StateSuperseded || auditHas(entries, "approval-expired", "") || approvalRequests(notifier) != requests ||
+				countActions(entries, nodeNotFoundAction) != 1 || notifications(notifier, id, notify.EventResolved, "") != 1 {
+				t.Fatalf("state = %s, %d approval requests, want %d; want the ended incident left as it is%s", inc.State, approvalRequests(notifier), requests, dump(entries))
+			}
+			if s := inc.Successor; tc.strategy == recoverymode.AddFirst && (s == nil || s.Outcome != types.SuccessorNotCreated) {
+				t.Fatalf("successor %+v, want the round's plan ended as not created", s)
+			}
+			if requested, released, replaced, removed, drained := p.counts(); requested != 0 || released != 0 || replaced != 0 || removed != 0 || drained != tc.drained {
+				t.Fatalf("requests=%d releases=%d replacements=%d removals=%d drains=%d; want nothing asked of the cloud", requested, released, replaced, removed, drained)
+			}
+		})
+	}
+}
+
+// A read that finds the Node again after one that found none is recorded,
+// once however often the janitor finds it: the next read that finds none is
+// a first one again, and only a read a minute after that ends the incident.
+func TestNodeFoundAgainStartsTheConfirmationOver(t *testing.T) {
+	ctx := context.Background()
+	c, st, p, _, id := awaitingDrain(t)
+	p.removeOutside("n1", false)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	p.removeOutside("n1", true)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	entries := trail(t, st, id)
+	if found := lastEntry(entries, nodeFoundAction); countActions(entries, nodeFoundAction) != 1 || found.Result != "Node n1 exists again, so this incident continues" {
+		t.Fatalf("want the Node found again recorded once%s", dump(entries))
+	}
+
+	confirmNodeGoneAfter(t, 0)
+	p.removeOutside("n1", false)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	inc, entries := mustIncident(t, st, id), trail(t, st, id)
+	if inc.State != types.StateAwaitingApproval || countActions(entries, nodeNotFoundAction) != 2 {
+		t.Fatalf("state = %s; want the read after the Node was found again recorded as a first one%s", inc.State, dump(entries))
+	}
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	if inc := mustIncident(t, st, id); inc.State != types.StateSuperseded {
+		t.Fatalf("state = %s, want SUPERSEDED%s", inc.State, dump(trail(t, st, id)))
+	}
+}
+
+// A read that fails says nothing about the Node: it neither ends the
+// incident nor starts the confirmation over.
+func TestUnreadableNodeNeitherEndsNorResetsTheConfirmation(t *testing.T) {
+	ctx := context.Background()
+	c, st, p, _, id := awaitingDrain(t)
+	p.removeOutside("n1", false)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	confirmNodeGoneAfter(t, 0)
+	p.mu.Lock()
+	p.presenceErr = errors.New("the API server timed out")
+	p.mu.Unlock()
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	inc, entries := mustIncident(t, st, id), trail(t, st, id)
+	if inc.State != types.StateAwaitingApproval || countActions(entries, nodeNotFoundAction) != 1 || auditHas(entries, nodeFoundAction, "") {
+		t.Fatalf("state = %s; want a failed read to change nothing%s", inc.State, dump(entries))
+	}
+	p.mu.Lock()
+	p.presenceErr = nil
+	p.mu.Unlock()
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	inc, entries = mustIncident(t, st, id), trail(t, st, id)
+	if inc.State != types.StateSuperseded || countActions(entries, nodeNotFoundAction) != 1 {
+		t.Fatalf("state = %s; want SUPERSEDED on the recorded first read%s", inc.State, dump(entries))
+	}
+}
+
+// The first read is recorded, so a controller restarted between the two
+// reads ends the incident a minute after the recorded one, not a minute
+// after its own start, and not at once.
+func TestRestartBetweenTheTwoReadsKeepsTheFirst(t *testing.T) {
+	ctx := context.Background()
+	c, st, p, _, id := awaitingDrain(t)
+	p.removeOutside("n1", false)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+
+	r := restartWith(t, c, st, p)
+	r.resolveIncidentsOnVanishedNodes(ctx)
+	inc, entries := mustIncident(t, st, id), trail(t, st, id)
+	if inc.State != types.StateAwaitingApproval || countActions(entries, nodeNotFoundAction) != 1 {
+		t.Fatalf("state = %s; want the incident waiting within the minute of the recorded read%s", inc.State, dump(entries))
+	}
+	confirmNodeGoneAfter(t, 0)
+	r.resolveIncidentsOnVanishedNodes(ctx)
+	inc, entries = mustIncident(t, st, id), trail(t, st, id)
+	if inc.State != types.StateSuperseded || countActions(entries, nodeNotFoundAction) != 1 {
+		t.Fatalf("state = %s; want SUPERSEDED on the recorded first read%s", inc.State, dump(entries))
+	}
+	if n := notifications(r.notifier.(*recordingNotifier), id, notify.EventResolved, removedOutsideAwaitingApproval); n != 1 {
+		t.Fatalf("%d closing notifications from the restarted controller, want one", n)
+	}
+}
+
+// An incident a person took over, with no cloud work of its own, ends the
+// same way once its Node is gone: here its drain was rejected.
+func TestIncidentWithAPersonWhoseNodeSomeoneElseDeletedEnds(t *testing.T) {
+	ctx := context.Background()
+	c, st, p, notifier, id := awaitingDrain(t)
+	inc := mustIncident(t, st, id)
+	if err := c.DecideApproval(ctx, id, "bob", "test", types.ApprovalRejected, inc.ApprovalEpoch, "not now", ""); err != nil {
+		t.Fatal(err)
+	}
+	if inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.State == types.StateNeedsHuman }); inc.RemediationSlotHeld {
+		t.Fatal("the incident with a person holds its slot")
+	}
+	p.removeOutside("n1", false)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	confirmNodeGoneAfter(t, 0)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	inc, entries := mustIncident(t, st, id), trail(t, st, id)
+	if end := lastEntry(entries, nodeRemovedOutsideAction); inc.State != types.StateSuperseded || end.FromState != types.StateNeedsHuman || end.Result != removedOutsideInPool {
+		t.Fatalf("state = %s; want SUPERSEDED with %q%s", inc.State, removedOutsideInPool, dump(entries))
+	}
+	if n := notifications(notifier, id, notify.EventResolved, removedOutsideInPool); n != 1 {
+		t.Fatalf("%d closing notifications, want one", n)
+	}
+}
+
+// An incident whose own replacement failed went to a person; that its Node
+// is gone afterwards may be its own doing, so the janitor leaves it there.
+func TestIncidentWhoseOwnReplacementFailedIsLeftToAPerson(t *testing.T) {
+	ctx := context.Background()
+	p := newSuccessorPlatform()
+	c, st, _ := successorFixture(t, recoverymode.Approval, p, recoverymode.RemoveFirst)
+	registerOldNode(t, st, 8, types.AcceleratorVendorNVIDIA)
+	p.mu.Lock()
+	p.lostReply = errors.New("the connection was reset")
+	p.mu.Unlock()
+	id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+	inc := untilState(t, c, st, id, func(inc *types.Incident) bool { return inc.State.Halted() || inc.State == types.StateNeedsHuman })
+	if inc.State != types.StateNeedsHuman || !p.machineRemoved("n1") {
+		t.Fatalf("state = %s; want the failed replacement with a person%s", inc.State, dump(trail(t, st, id)))
+	}
+	confirmNodeGoneAfter(t, 0)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	inc, entries := mustIncident(t, st, id), trail(t, st, id)
+	if inc.State != types.StateNeedsHuman || auditHas(entries, nodeNotFoundAction, "") || auditHas(entries, nodeRemovedOutsideAction, "") {
+		t.Fatalf("state = %s; want the incident left with a person%s", inc.State, dump(entries))
+	}
+}
+
+// A second incident on a node whose machine another incident replaced ends
+// with that incident, not as removed outside KubeNeuron.
+func TestFollowerOfAReplacedMachineIsLeftToItsOwner(t *testing.T) {
+	ctx := context.Background()
+	c, st, p, notifier, owner, follower := replaceUnderFollower(t, recoverymode.RemoveFirst, "", false, false)
+	confirmNodeGoneAfter(t, 0)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	if inc, entries := mustIncident(t, st, follower.ID), trail(t, st, follower.ID); inc.State.Halted() || auditHas(entries, nodeNotFoundAction, "") {
+		t.Fatalf("follower state = %s; want it left to its owner%s", inc.State, dump(entries))
+	}
+	verifyOwnerReplacement(t, c, st, owner, poolNodeName)
+	askProviderAgain(c, follower.ID)
+	inc := untilState(t, c, st, follower.ID, func(inc *types.Incident) bool { return inc.State.Halted() })
+	checkSuperseded(t, c, st, p, notifier, owner, inc, poolNodeName)
+}
+
+// Two incidents whose Nodes someone else deleted hold the two remediation
+// slots while they wait for approval; a third waits for a slot. Once both
+// end, the third starts.
+func TestIncidentsWhoseNodesSomeoneElseDeletedFreeTheirSlots(t *testing.T) {
+	ctx := context.Background()
+	p := newSuccessorPlatform()
+	c, st, _ := successorFixture(t, recoverymode.Approval, p, recoverymode.RemoveFirst)
+	c.gate.ApplyLimits(safety.Limits{MaxConcurrentRemediations: 2, MaxConcurrentReboots: 8})
+	ended := []string{openOn(t, c, "n1"), openOn(t, c, "n2")}
+	for _, id := range ended {
+		parkedAt(t, c, st, id, "drain")
+	}
+	third := openOn(t, c, "n3")
+	if inc := step(t, c, st, third, 10); inc.State == types.StateAwaitingApproval || p.cordonedNode("n3") {
+		t.Fatalf("third state = %s; want it waiting for a slot%s", inc.State, dump(trail(t, st, third)))
+	}
+	p.removeOutside("n1", false)
+	p.removeOutside("n2", false)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	confirmNodeGoneAfter(t, 0)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	for _, id := range ended {
+		if inc := mustIncident(t, st, id); inc.State != types.StateSuperseded {
+			t.Fatalf("%s state = %s, want SUPERSEDED%s", id, inc.State, dump(trail(t, st, id)))
+		}
+	}
+	parkedAt(t, c, st, third, "drain")
+	if !p.cordonedNode("n3") {
+		t.Fatal("the third remediation did not start")
+	}
+}
+
+// Cloud work of an incident's own may have removed its machine or may still
+// act on it; a successor planned for an approval round, a successor that
+// ended without one, and a step held before it started are none.
+func TestOwnCloudOperation(t *testing.T) {
+	requested := cloud.Successor{Operation: "op-1", Phase: cloud.SuccessorRequested, RequestedAt: time.Now()}
+	planned := cloud.Successor{Operation: "op-1", Phase: cloud.SuccessorPlanned}
+	for _, tc := range []struct {
+		name  string
+		inc   types.Incident
+		trail []*types.AuditEntry
+		own   bool
+	}{
+		{"nothing", types.Incident{}, nil, false},
+		{"remove-first record", types.Incident{RemoveFirst: &types.RemoveFirstRecord{}}, nil, true},
+		{"planned successor", types.Incident{Successor: &types.SuccessorRecord{Successor: planned}}, nil, false},
+		{"requested successor", types.Incident{Successor: &types.SuccessorRecord{Successor: requested}}, nil, true},
+		{"successor not created", types.Incident{Successor: &types.SuccessorRecord{Successor: requested, Outcome: types.SuccessorNotCreated}}, nil, false},
+		{"successor released", types.Incident{Successor: &types.SuccessorRecord{Successor: requested, Outcome: types.SuccessorReleased}}, nil, false},
+		{"successor denied capacity", types.Incident{Successor: &types.SuccessorRecord{Successor: requested, Outcome: types.SuccessorCapacityDenied}}, nil, false},
+		{"successor handed over", types.Incident{Successor: &types.SuccessorRecord{Successor: requested, Outcome: types.SuccessorHandedOver}}, nil, true},
+		{"replacement started", types.Incident{}, []*types.AuditEntry{{Result: auditStepStartResult("platform.replace_node")}}, true},
+		{"recycle of unknown outcome", types.Incident{}, []*types.AuditEntry{{Result: auditStepOutcomeResult("platform.recycle_node", false, false)}}, true},
+		{"simulated replacement", types.Incident{}, []*types.AuditEntry{{Result: auditStepStartResult("platform.replace_node"), DryRun: true}}, false},
+		{"drain started", types.Incident{}, []*types.AuditEntry{{Result: auditStepStartResult("platform.drain")}}, false},
+		{"replacement held", types.Incident{}, []*types.AuditEntry{{Action: "provider-recovery-unavailable", Result: "live node identity unavailable"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if own := ownCloudOperation(&tc.inc, tc.trail); own != tc.own {
+				t.Fatalf("own = %v, want %v", own, tc.own)
+			}
+		})
+	}
+}
+
+// The pool named is the one the inventory last recorded for the Node the
+// incident opened on, under each cloud's pool label; a row a later Node of
+// the name took over names none.
+func TestLastKnownPoolIsOfTheNodeTheIncidentOpenedOn(t *testing.T) {
+	ctx := context.Background()
+	c, st, _ := successorFixture(t, recoverymode.Approval, newSuccessorPlatform(), recoverymode.RemoveFirst)
+	registerOldNode(t, st, 8, types.AcceleratorVendorNVIDIA)
+	inc := &types.Incident{Target: types.Target{Node: "n1"}, CloudIdentity: &cloud.NodeIdentity{Node: "n1", NodeUID: "uid-n1"}}
+	for _, l := range poolLabels {
+		if err := st.UpdateNodeLabels(ctx, "n1", "uid-n1", map[string]string{"pool": "other", l.label: "train"}); err != nil {
+			t.Fatal(err)
+		}
+		if pool := c.lastKnownPool(ctx, inc); pool != "train" {
+			t.Fatalf("%s: pool = %q, want train", l.cloud, pool)
+		}
+	}
+	registerAgentAs(t, st, "n1", "uid-n1-new")
+	if err := st.UpdateNodeLabels(ctx, "n1", "uid-n1-new", map[string]string{gkePoolLabel: "infer"}); err != nil {
+		t.Fatal(err)
+	}
+	if pool := c.lastKnownPool(ctx, inc); pool != "" {
+		t.Fatalf("pool = %q, the pool of a later Node of the name; want none", pool)
+	}
+}

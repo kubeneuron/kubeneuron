@@ -90,6 +90,11 @@ type successorPlatform struct {
 	observe   func() (addfirst.Observation, error)
 	finished  int
 	finishErr error
+	// removedOutside are the machines someone else removed: the cluster
+	// autoscaler or a person. presenceErr fails the reads of whether a Node
+	// exists.
+	removedOutside []string
+	presenceErr    error
 }
 
 func newSuccessorPlatform() *successorPlatform {
@@ -278,7 +283,19 @@ func (p *successorPlatform) machineRemoved(node string) bool {
 			return true
 		}
 	}
-	return slices.Contains(p.plain, instance)
+	return slices.Contains(p.plain, instance) || slices.Contains(p.removedOutside, instance)
+}
+
+// removeOutside has someone else remove node's machine, as the cluster
+// autoscaler scales a node down or a person deletes it; back undoes it, as
+// when a Node of the name is found again.
+func (p *successorPlatform) removeOutside(node string, back bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.removedOutside = slices.DeleteFunc(p.removedOutside, func(instance string) bool { return instance == "i-"+node })
+	if !back {
+		p.removedOutside = append(p.removedOutside, "i-"+node)
+	}
 }
 
 func nodeNotFound(node string) error {
@@ -323,6 +340,12 @@ func (p *successorPlatform) RecoveryEligibility(ctx context.Context, pin cloud.N
 }
 
 func (p *successorPlatform) NodeExists(_ context.Context, node string) (bool, error) {
+	p.mu.Lock()
+	err := p.presenceErr
+	p.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
 	return !p.machineRemoved(node), nil
 }
 

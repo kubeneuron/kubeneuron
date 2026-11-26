@@ -291,7 +291,9 @@ func (c *Controller) markCordonHeld(ctx context.Context, janitor platform.Cordon
 
 // resolveIncidentsOnVanishedNodes closes non-cloud incidents whose node no
 // longer exists. Cloud recovery must instead verify the replacement: losing
-// the old node alone says nothing about restored accelerator capacity.
+// the old node alone says nothing about restored accelerator capacity. An
+// incident whose playbook has a cloud step but whose own cloud work never
+// started ends once the node is confirmed gone (endIfNodeRemovedOutside).
 func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 	presence, ok := c.platform.(platform.NodePresence)
 	if !ok {
@@ -314,6 +316,7 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	c.forgetNodeMarks(incidents)
 	for _, inc := range incidents {
 		if inc.Target.Node == "" {
 			continue
@@ -330,12 +333,18 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 			continue
 		}
 		if exists {
+			c.nodeFoundAgain(ctx, inc)
 			continue
 		}
 		if pending, err := c.cloudRecoveryNeedsConfirmation(ctx, inc); err != nil || pending {
 			// Deletion is not proof of a ready replacement. Leave the incident
-			// to recovery verification, including when history cannot be read.
-			c.log.Info("node disappeared; awaiting cloud recovery confirmation", "incident", inc.ID, "err", err)
+			// to recovery verification, including when history cannot be read,
+			// unless no cloud work of its own started.
+			if err != nil {
+				c.log.Info("node disappeared; awaiting cloud recovery confirmation", "incident", inc.ID, "err", err)
+				continue
+			}
+			c.endIfNodeRemovedOutside(ctx, inc)
 			continue
 		}
 		message := fmt.Sprintf("node %s no longer exists; the incident cannot be remediated and is closed as replaced", inc.Target.Node)
