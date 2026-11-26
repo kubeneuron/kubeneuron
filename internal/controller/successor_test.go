@@ -76,9 +76,12 @@ type successorPlatform struct {
 	gate    chan struct{}
 	held    int
 	readErr error
-	// lostReply fails a remove-first replacement after it removed the
-	// machine, as a call whose answer was lost does.
+	// lostReply fails a replacement after it removed the machine, as a call
+	// whose answer was lost does.
 	lostReply error
+	// nodeLingers keeps the Node of a removed machine, as EKS does for
+	// minutes after the instance is terminated.
+	nodeLingers bool
 }
 
 func newSuccessorPlatform() *successorPlatform {
@@ -184,7 +187,7 @@ func (p *successorPlatform) ReplacePinnedNodeWithSuccessor(_ context.Context, pi
 		return p.replaceErr
 	}
 	p.replacedBy = append(p.replacedBy, s)
-	return nil
+	return p.lostReply
 }
 
 func (p *successorPlatform) ReplacePinnedNode(_ context.Context, pin cloud.NodeIdentity) error {
@@ -212,6 +215,9 @@ func (p *successorPlatform) NodeResources(_ context.Context, node string) (topol
 func (p *successorPlatform) machineRemoved(node string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.nodeLingers {
+		return false
+	}
 	instance := "i-" + node
 	for _, s := range p.replacedBy {
 		if s.Instance == instance {
@@ -943,6 +949,41 @@ func TestAddFirstUnknownDeleteKeepsTheSuccessor(t *testing.T) {
 	defer p.mu.Unlock()
 	if p.replaceAttempts != 1 || len(p.drained) != 1 || len(p.plain) != 0 {
 		t.Fatalf("replace attempts=%d drains=%d remove-first calls=%d", p.replaceAttempts, len(p.drained), len(p.plain))
+	}
+}
+
+// A replacement whose delete went through, but whose call then failed with an
+// ordinary error, as when AKS cannot clear the pool's tag afterwards, has
+// already removed the old machine. The successor is the node in its place:
+// removing it as well would leave the pool a node short.
+func TestAddFirstReplacementThatFailedAfterTheDeleteKeepsTheSuccessor(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		lingers bool
+	}{
+		{"node gone", false},
+		{"node still listed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newSuccessorPlatform()
+			p.lostReply = errors.New("azure: clearing the kubeneuron-successor tag of agent pool train failed: connection reset by peer")
+			p.nodeLingers = tc.lingers
+			c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
+			registerSuccessorAgent(t, st, 8)
+			id := openOn(t, c, "n1")
+			waitSettled(t, c, st, id, func(*types.Incident) bool {
+				_, _, replaced, _, _ := p.counts()
+				return replaced > 0
+			})
+			for range 20 {
+				c.reconcile(context.Background())
+			}
+			inc := mustIncident(t, st, id)
+			if _, released, replaced, _, _ := p.counts(); released != 0 || replaced != 1 {
+				t.Fatalf("released=%d replaced=%d state=%s successor=%+v, want the successor kept%s",
+					released, replaced, inc.State, inc.Successor, dump(trail(t, st, id)))
+			}
+		})
 	}
 }
 

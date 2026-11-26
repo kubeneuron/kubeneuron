@@ -82,6 +82,29 @@ func TestAddFirstGrowsTheTaggedPoolAndRemovesTheOldMachine(t *testing.T) {
 	}
 }
 
+// A replacement whose tag could not be cleared after the delete has already
+// removed the old machine. Releasing the operation afterwards must not remove
+// the successor too: the pool would be left with neither.
+func TestReleaseAfterTheOldMachineWasDeletedKeepsTheSuccessor(t *testing.T) {
+	f := newFakeAKS(3)
+	p := testProvider(f)
+	s := prepare(t, p, newOperation(), cloud.SuccessorPlanned)
+	s = prepare(t, p, s, cloud.SuccessorRequested)
+	s = prepare(t, p, s, cloud.SuccessorCreated)
+	f.closeErr = errors.New("connection reset by peer")
+	if err := p.ReplaceWithSuccessor(t.Context(), s); err == nil || errors.Is(err, cloud.ErrNeedsOperator) {
+		t.Fatalf("replace = %v, want an ordinary error after the delete", err)
+	}
+	if slices.Contains(f.machines, testMachine(1)) || f.count != 3 {
+		t.Fatalf("count=%d machines=%v, want the old machine deleted", f.count, f.machines)
+	}
+	f.calls = nil
+	err := p.ReleaseSuccessor(t.Context(), s)
+	if f.count != 3 || !slices.ContainsFunc(f.machines, func(m machine) bool { return "azure://"+m.ResourceID == s.ProviderID }) {
+		t.Fatalf("release = %v; calls=%q count=%d machines=%v, want the successor kept", err, f.calls, f.count, f.machines)
+	}
+}
+
 func TestAddFirstIsUnavailableOnAnAutoscaledPool(t *testing.T) {
 	f := newFakeAKS(3)
 	f.autoscaling = true

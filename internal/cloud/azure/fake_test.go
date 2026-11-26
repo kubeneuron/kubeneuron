@@ -56,9 +56,12 @@ type fakeAKS struct {
 	hold, held, lose bool
 	requests         int
 	deleteErr        error
-	shrinkOnDelete   bool
-	permissions      []permission
-	permissionsErr   error
+	// closeErr fails the next write that keeps the pool's size, as a lost
+	// update of its tags does.
+	closeErr       error
+	shrinkOnDelete bool
+	permissions    []permission
+	permissionsErr error
 
 	calls []string
 }
@@ -95,6 +98,11 @@ func (f *fakeAKS) WritePool(_ context.Context, name string, p pool, count int32,
 	}
 	if tags["team"] != "ml" {
 		return errors.New("write dropped a tag it did not own")
+	}
+	if count == f.count && f.closeErr != nil {
+		err := f.closeErr
+		f.closeErr = nil
+		return err
 	}
 	if count > f.count {
 		f.requests++
