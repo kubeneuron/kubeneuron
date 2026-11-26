@@ -210,17 +210,29 @@ jobs:
           node_image: ${{ matrix.node_image }}
 
   kind-replacement:
-    name: kind-replacement (${{ matrix.provider }})
+    name: kind-replacement (${{ matrix.provider }}${{ matrix.restart && format(', restart {0}', matrix.restart) || '' }})
     strategy:
       fail-fast: false
       matrix:
         provider: [aws, gke, aks]
+        restart: [""]
         include:
           - name: kind-replacement
             runner: ubuntu-24.04
             arch: amd64
             suite: main
             target: test-replacement-kind
+            kind_sha256: 50030de23cf40a18505f20426f6a8506bedf13c6e509244bd1fa9463721b0f54
+            kubectl_sha256: fe80ae4133b44fa2077db4af144e80765eb1b3b2eede55fbff6933c4374d8c6e
+          # A controller restart while the old instance is still terminating
+          # in its Auto Scaling group.
+          - provider: aws
+            restart: terminating
+            name: kind-replacement
+            runner: ubuntu-24.04
+            arch: amd64
+            suite: main
+            target: test-replacement-restart-kind
             kind_sha256: 50030de23cf40a18505f20426f6a8506bedf13c6e509244bd1fa9463721b0f54
             kubectl_sha256: fe80ae4133b44fa2077db4af144e80765eb1b3b2eede55fbff6933c4374d8c6e
     runs-on: ${{ matrix.runner }}
@@ -288,6 +300,7 @@ jobs:
           KEEP_CLUSTER: "1"
           KEEP_RESOURCES: "1"
           REPLACEMENT_PROVIDER: ${{ matrix.provider }}
+          RESTART_SCENARIO: ${{ matrix.restart }}
           INTEGRATION_SUITE: ${{ matrix.suite }}
         run: make ${{ matrix.target || 'test-integration-kind' }}
 
@@ -331,7 +344,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.provider }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ matrix.provider }}${{ matrix.restart && format('-restart-{0}', matrix.restart) || '' }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.KIND_ARTIFACTS_DIR }}
           if-no-files-found: warn
           retention-days: 7
