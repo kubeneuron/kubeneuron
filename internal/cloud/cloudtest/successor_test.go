@@ -100,6 +100,9 @@ func (p *pool) ReleaseSuccessor(_ context.Context, s cloud.Successor) error {
 	if s.UnrequestedPlan() {
 		return nil
 	}
+	if s.Phase == cloud.SuccessorCreated && !slices.Contains(p.members, s.Instance) {
+		return fmt.Errorf("%w: the old instance is gone, and its successor stays", cloud.ErrNeedsOperator)
+	}
 	if p.marker != s.Operation {
 		return nil // nothing of this operation reached the cloud
 	}

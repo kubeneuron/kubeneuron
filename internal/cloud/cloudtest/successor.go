@@ -42,8 +42,9 @@ type SuccessorCase struct {
 // SuccessorConformance checks the parts of the successor contract a
 // provider must keep whatever its cloud: a request still in progress is
 // waited for, not an error; a retry after a lost answer does not grow the
-// pool again; and an operation whose request may still be in flight is not
-// undone on the evidence of unchanged members alone.
+// pool again; an operation whose request may still be in flight is not
+// undone on the evidence of unchanged members alone; and an operation whose
+// old instance is gone is not undone either: its successor stays.
 func SuccessorConformance(t *testing.T, c SuccessorCase) {
 	t.Helper()
 	ctx := context.Background()
@@ -147,6 +148,37 @@ func SuccessorConformance(t *testing.T, c SuccessorCase) {
 		}
 		if fake.Requests() != 0 || fake.Size() != size {
 			t.Fatalf("requests %d, size %d; want 0 and %d", fake.Requests(), fake.Size(), size)
+		}
+	})
+
+	t.Run("a release after the old instance was removed keeps the successor", func(t *testing.T) {
+		p, fake := c.New(t)
+		size := fake.Size()
+		s := plan(t, p, "op-replaced")
+		s.RequestedAt = time.Now().UTC()
+		for range 3 {
+			next, err := p.PrepareSuccessor(ctx, s)
+			if err != nil {
+				t.Fatalf("prepare from %q: %v", s.Phase, err)
+			}
+			if s = next; s.Phase == cloud.SuccessorCreated {
+				break
+			}
+		}
+		if s.Phase != cloud.SuccessorCreated {
+			t.Fatalf("phase %q, want %q", s.Phase, cloud.SuccessorCreated)
+		}
+		if err := p.ReplaceWithSuccessor(ctx, s); err != nil {
+			t.Fatalf("replace: %v", err)
+		}
+		// The caller could not record the replacement and took the operation
+		// for an abandoned one. The successor is what is left in the old
+		// instance's place: removing it too would leave the pool a node short.
+		if err := p.ReleaseSuccessor(ctx, s); !errors.Is(err, cloud.ErrNeedsOperator) {
+			t.Fatalf("release = %v, want ErrNeedsOperator", err)
+		}
+		if fake.Size() != size {
+			t.Fatalf("size after the release = %d, want %d with the successor kept", fake.Size(), size)
 		}
 	})
 }

@@ -259,6 +259,23 @@ func TestAddFirstUnknownDeleteNeedsAnOperator(t *testing.T) {
 	}
 }
 
+// A release while the old instance is still being deleted keeps the
+// successor: deleting it as well would leave the pool with neither.
+func TestAddFirstReleaseWhileTheOldInstanceIsDeletedKeepsTheSuccessor(t *testing.T) {
+	f := newFakeGKE(3)
+	p := testProvider(f)
+	s := created(t, p)
+	f.slowDelete = true
+	if err := p.ReplaceWithSuccessor(t.Context(), s); !errors.Is(err, cloud.ErrNeedsOperator) {
+		t.Fatalf("replace = %v, want needs-operator while the delete runs", err)
+	}
+	f.calls = nil
+	err := p.ReleaseSuccessor(t.Context(), s)
+	if !errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 || f.groups[0].target != 3 {
+		t.Fatalf("release = %v; calls=%q target=%d, want needs-operator and the successor kept", err, f.calls, f.groups[0].target)
+	}
+}
+
 func TestAddFirstReplaceWithoutTheSuccessorNeedsAnOperator(t *testing.T) {
 	f := newFakeGKE(3)
 	p := testProvider(f)

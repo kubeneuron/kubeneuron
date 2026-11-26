@@ -96,6 +96,41 @@ func TestEKSSuccessorConformance(t *testing.T) {
 	cloudtest.SuccessorConformance(t, cloudtest.SuccessorCase{Offline: &managedProvider{}, Instance: "i-pinned", New: newSuccessorLab})
 }
 
+// The pinned instance went with its decrement, so the desired capacity is
+// back at its size and nothing confirms the successor as an extra instance:
+// a release keeps it, whether the old instance is gone or still terminating.
+func TestReleaseAfterThePinnedInstanceWasTerminatedKeepsTheSuccessor(t *testing.T) {
+	for _, terminating := range []bool{false, true} {
+		provider, simulated := newSuccessorLab(t)
+		f := simulated.(*successorLab)
+		s, err := provider.PrepareSuccessor(t.Context(), cloud.Successor{Instance: "i-pinned", Operation: "replaced"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.RequestedAt = time.Now().UTC()
+		for range 3 {
+			if s, err = provider.PrepareSuccessor(t.Context(), s); err != nil || s.Phase == cloud.SuccessorCreated {
+				break
+			}
+		}
+		if err != nil || s.Phase != cloud.SuccessorCreated {
+			t.Fatalf("prepare = %+v, %v", s, err)
+		}
+		if err := provider.ReplaceWithSuccessor(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		g := &f.membershipFixture.group.AutoScalingGroups[0]
+		if terminating {
+			g.Instances = append(g.Instances, at.Instance{InstanceId: sdk.String("i-pinned"), AvailabilityZone: sdk.String("az"), LifecycleState: at.LifecycleStateTerminating})
+		}
+		err = provider.ReleaseSuccessor(t.Context(), s)
+		if !errors.Is(err, cloud.ErrNeedsOperator) || f.terminateFixture.calls != 1 || sdk.ToInt32(g.DesiredCapacity) != 1 {
+			t.Fatalf("terminating=%v: release = %v; terminations=%d desired=%d, want needs-operator and the successor kept",
+				terminating, err, f.terminateFixture.calls, sdk.ToInt32(g.DesiredCapacity))
+		}
+	}
+}
+
 // A lost response can precede visibility in either control plane. The
 // controller has already persisted RequestedAt when it sends the request.
 func TestReleaseAfterLostAnswerWithStaleCloudReads(t *testing.T) {
