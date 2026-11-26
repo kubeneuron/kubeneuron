@@ -192,8 +192,25 @@ exists. The handover names the owner and the state it ended in. Check that
 the pool has the node you expect, then run `kubeneuronctl resolve
 <incident-id>`. Closing the owner manually supplies no replacement evidence.
 The waiting incident's audit retains the owner ID so an operator can trace
-both histories. An incident whose Node was deleted while no incident was
-replacing it still holds.
+both histories.
+
+An incident whose Node someone else deleted, the cluster autoscaler or a
+person, while no incident was replacing it ends as `SUPERSEDED` without an
+operator when no cloud step of its own started. The first live read that
+finds no Node is recorded as `node-not-found`. A read at least a minute later
+that again finds none ends the incident (`node-removed-outside`); a read that
+finds the Node starts over (`node-found`), and a failed read changes nothing.
+The incident frees its remediation slot, and its closing notification says
+that KubeNeuron did not remove the node. An open approval request no longer
+applies: an approve sent for it is refused. A Node registered again under
+the same name as a new object ends the incident at once
+(`node-recreated-outside`). An incident with a cloud step of its own is left
+to recovery verification. If KubeNeuron had already added a ready successor,
+the successor stays: the incident ends once the pool shows the old machine
+gone, and goes to an operator if the old machine is still in the pool or if
+that is not settled within an hour. A successor that was not ready in time is
+kept, not deleted, when the Node it was to replace is gone, and the incident
+goes to an operator.
 
 When an owner reaches `RESOLVED`, `EXPIRED`, or `SUPERSEDED` with no
 unsettled cloud operation, it releases the node even if a step already ran.

@@ -642,11 +642,25 @@ signal -> OPEN -> EVALUATING -> EXECUTING -> VERIFYING -> RESOLVED
 
 A confirmed live change of the pinned Node UID, provider/instance identity, or
 boot ends the old incident as `SUPERSEDED` ("target changed; recovery
-unverified"). This terminal state permits a new signal to open a fresh incident.
-Missing Nodes, incomplete evidence, and read errors remain holds, not proof of
-a changed target. The exception is a machine that another incident's
-replacement removed, matched by Node UID and instance: the incident opened on
-it ends with that incident (audit action `machine-replaced-by-incident`). If
+unverified"). A changed Node UID while no cloud work of the incident's own has
+started means the Node was registered again as another object and KubeNeuron
+did not remove it: the incident ends as `SUPERSEDED` with audit action
+`node-recreated-outside` and sends the closing notification. This terminal
+state permits a new signal to open a fresh incident. Incomplete evidence and
+read errors remain holds, not proof of a changed target. A missing Node is
+proof only from two live reads at least a minute apart, and only while no
+cloud work of the incident's own has started: the first read that finds no
+Node is recorded (`node-not-found`), the second ends the incident as
+`SUPERSEDED` (`node-removed-outside`) with the closing notification, a read
+that finds the Node starts over (`node-found`), and a read error changes
+nothing. With cloud work of its own, the incident is left to recovery
+verification; when that work is a ready successor and nothing was deleted
+yet, the pool decides: the incident ends as `SUPERSEDED` and keeps the
+successor once the pool shows the old machine gone, and goes to
+`NEEDS_HUMAN` if the old machine is still in the pool or if that is not
+settled within an hour. A machine that another incident's replacement
+removed, matched by Node UID and instance, is different: the incident opened
+on it ends with that incident (audit action `machine-replaced-by-incident`). If
 the other incident resolved after verifying its replacement, this one ends as
 `SUPERSEDED` and sends the closing notification for the one it sent at open.
 If the other incident ended any other way, this one goes to `NEEDS_HUMAN`.

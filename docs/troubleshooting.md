@@ -13,9 +13,12 @@ and the controller's access to the Kubernetes Node. Before authorization, the co
 again every minute if it recorded the node UID when the incident opened.
 A successful match to that same UID appears in the audit as
 `cloud-instance-matched`; the boot ID is recorded at match time. The incident
-continues under its original policy. If the reason instead names the resolve
-command (for example, the opening UID is missing or the node was re-created),
-correct the configuration and run that command so the next fault starts a fresh lookup.
+continues under its original policy. If the node was re-created under the same
+name after the incident opened, the incident ends by itself as `SUPERSEDED`
+(audit action `node-recreated-outside`), and the next fault opens a new one.
+If the reason instead names the resolve command (for example, the opening UID
+is missing), correct the configuration and run that command so the next fault
+starts a fresh lookup.
 
 ## The root KubeNeuron is not Ready
 
