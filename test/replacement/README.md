@@ -10,6 +10,16 @@ The runner stops the removed machine and deletes its Node only after node health
 Before each replacement removes a machine, the fault is also written on its Node as the AKS Node Problem Detector writes it, `GPUMissing=True`, and opens a second incident, of class `gpu-lost`: once the replacing incident resolves, the second must end as SUPERSEDED by it, naming the new node, without a person. Each of the two must send a closing notification for the one it sent when it opened, and the recovery report must count one recovery for each replacement.
 After the remove-first replacement, a `GpuNvlinkCrcErrors` alert for the node whose Node is deleted goes through the webhook, as an alert rule with a fifteen-minute window still sends it: the replacing incident must record it, and no `nvlink` incident may open.
 In the AWS scenario, three more faults check policy qualification and configuration reload before drain, under Automatic and after a change to Approval.
+
+The AWS scenario follows the order of a live EKS replacement.
+In the simulated Auto Scaling group a terminated instance stays a member as `Terminating`, `Terminating:Wait` and `Terminating:Proceed`, and EC2 reports it `shutting-down` until it leaves; the termination activity is in progress until then.
+A decrement lowers the desired capacity at once.
+After a remove-first termination the group launches the final worker while the old member is still leaving: `Pending`, then `InService`.
+`REHEARSAL_AWS_LEAVE` (default `45s`) and `REHEARSAL_AWS_LAUNCH` (default `15s`) set the two delays as Go durations; `0` changes the membership at once.
+The removed machine's Node stays, unreachable, while the incident verifies the replacement and, after add-first, after it resolved; node health reads its condition in both states, and neither opens an incident. An incident opened on that machine before it was removed holds while the Node exists and ends as superseded once it is deleted.
+In remove-first the final worker's Node joins before the old Node is deleted and advertises its GPU later, as a node does before its device plugin registers.
+The GKE scenario keeps the GKE order: the old Node goes first and the final worker joins after.
+The AKS scenario does not yet model a Node that goes before the delete call answers.
 `make test-replacement-assertions` checks the reload assertion against recorded incidents without a cluster.
 Live AWS, GKE and AKS behavior, physical GPU health and CUDA execution require separate validation.
 The runner builds images locally, loads them into kind and never publishes them.
@@ -46,6 +56,7 @@ Set `KIND_ARTIFACTS_DIR` to retain the simulator snapshot and incident audit.
 
 ```sh
 REPLACEMENT_PROVIDER=aks RESTART_SCENARIO=add-first-delete make test-replacement-restart-kind
+REPLACEMENT_PROVIDER=aws RESTART_SCENARIO=terminating make test-replacement-restart-kind
 ```
 
 Once the add-first successor has joined, the simulator applies the delete of
@@ -55,3 +66,13 @@ the pool that the delete was applied, with no second delete and no person:
 the incident resolves on the successor, the pool is back at its node count
 before the grow, without the `kubeneuron-successor` tag, and the second
 incident, which waited for the replacement, ends superseded by it.
+
+In `terminating`, on EKS, the decrement that removes the old instance from its
+Auto Scaling group is applied and its answer lost, and the runner replaces the
+controller while that instance is still terminating in the group
+(`REHEARSAL_AWS_LEAVE` defaults to `2m` here); its Node stays, unreachable. The
+new controller must wait until the group shows the instance gone, with no
+second decrement and no person: the incident resolves on the successor, and
+once the old Node is deleted the second incident ends superseded by it. CI
+runs this case on every pull request, next to the three providers' main
+rehearsal.

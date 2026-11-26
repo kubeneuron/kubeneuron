@@ -29,8 +29,11 @@ docker build -f build/Dockerfile --target operator -t "$OPERATOR_IMAGE" .
 snapshot=
 reuse=0
 lose=
+aws_leave=${REHEARSAL_AWS_LEAVE:-}
 case ${RESTART_SCENARIO:-} in
   "") ;;
+  terminating) [[ ${REPLACEMENT_PROVIDER:-aws} == aws ]] || exit 2
+    snapshot=/var/lib/kube-neuron/delete-snapshot.json; lose=terminate; aws_leave=${aws_leave:-2m} ;;
   resolved) snapshot=/var/lib/kube-neuron/delete-snapshot.json ;;
   lost-grow) [[ ${REPLACEMENT_PROVIDER:-aws} == aks ]] || exit 2
     snapshot=/var/lib/kube-neuron/delete-snapshot.json; lose=grow ;;
@@ -42,7 +45,7 @@ case ${RESTART_SCENARIO:-} in
     snapshot=/var/lib/kube-neuron/delete-snapshot.json; lose=add-first-delete ;;
   *) echo "Unknown restart scenario" >&2; exit 2 ;;
 esac
-docker build --build-arg REHEARSAL_DELETE_SNAPSHOT="$snapshot" --build-arg REHEARSAL_REUSE_MACHINE="$reuse" --build-arg REHEARSAL_LOSE="$lose" --build-arg REHEARSAL_FIRST_NODE="$CLUSTER_NAME-worker" -f "$d/Dockerfile" -t "$control" .
+docker build --build-arg REHEARSAL_DELETE_SNAPSHOT="$snapshot" --build-arg REHEARSAL_REUSE_MACHINE="$reuse" --build-arg REHEARSAL_LOSE="$lose" --build-arg REHEARSAL_AWS_LEAVE="$aws_leave" --build-arg REHEARSAL_AWS_LAUNCH="${REHEARSAL_AWS_LAUNCH:-}" --build-arg REHEARSAL_FIRST_NODE="$CLUSTER_NAME-worker" -f "$d/Dockerfile" -t "$control" .
 arch=$(docker image inspect "$base" --format '{{.Architecture}}')
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$work/nvidia-smi" "./$d/smi"
 docker build --build-arg AGENT_IMAGE="$base" -f "$d/smi/Dockerfile" -t "$AGENT_IMAGE" "$work"

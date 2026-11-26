@@ -32,6 +32,9 @@ func newClients(cluster string, zones []string, launchZone string) (*Instances, 
 	ec := &Instances{Group: *group, States: map[string]ct.InstanceStateName{"i-pinned": ct.InstanceStateNameRunning}}
 	scaling := &Scaling{group: at.AutoScalingGroup{AutoScalingGroupName: group, AutoScalingGroupARN: aws.String("asg-1"), AvailabilityZones: zones, DesiredCapacity: aws.Int32(1), MaxSize: aws.Int32(2), Instances: []at.Instance{old}, Tags: []at.TagDescription{{Key: aws.String("eks:nodegroup-name"), Value: aws.String("gpu")}}}}
 	ec.scaling = scaling
+	scaling.ec = ec
+	scaling.now = time.Now
+	scaling.timing = DefaultTiming
 	eks := &EKS{scaling: scaling, Group: et.Nodegroup{ClusterName: aws.String(cluster), NodegroupName: aws.String("gpu"), NodegroupArn: aws.String("ng"), Status: et.NodegroupStatusActive, Tags: map[string]string{"kubeneuron.io/fixed-size": "true"}, Resources: &et.NodegroupResources{AutoScalingGroups: []et.AutoScalingGroup{{Name: group}}}}}
 	eks.Grow = func(size int32, now time.Time) error {
 		scaling.mu.Lock()

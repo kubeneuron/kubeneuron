@@ -87,6 +87,21 @@ fault_condition() {
   "${k[@]}" patch node "$1" --subresource=status --type=strategic -p "$(jq -nc --arg now "$now" '{status: {conditions: [{type: "AcceleratedHardwareReady",
     status: "False", reason: "NvidiaXID79Error", lastHeartbeatTime: $now, lastTransitionTime: $now}]}}')" >/dev/null
 }
+# On EKS a removed machine's Node stays for minutes: the node lifecycle
+# controller marks it unreachable once its kubelet stops reporting, and the
+# Node goes only when the cloud deletes it. Mark it at once instead of waiting
+# for the grace period.
+node_unreachable() {
+  local now
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  "${k[@]}" patch node "$1" --subresource=status --type=strategic -p "$(jq -nc --arg now "$now" '{status: {conditions: [{type: "Ready",
+    status: "Unknown", reason: "NodeStatusUnknown", message: "Kubelet stopped posting node status.", lastHeartbeatTime: $now, lastTransitionTime: $now}]}}')" >/dev/null
+}
+# The node's device plugin registers its GPU.
+advertise() {
+  "${k[@]}" patch node "$1" --subresource=status --type=merge -p '{"status":{"capacity":{"nvidia.com/gpu":"1"},"allocatable":{"nvidia.com/gpu":"1"}}}'
+}
+eks_order() { [[ ${REPLACEMENT_PROVIDER:-aws} == aws ]]; }
 # Node health reads the condition again while the incident verifies the
 # replacement. The replacing incident records it, and it is no recurrence.
 removed_machine_fault() {
@@ -177,7 +192,7 @@ case ${REPLACEMENT_PROVIDER:-aws} in
   gke) successor=${successor_id##*/} ;;
 esac
 ./join-worker.sh "$successor" "$successor_id"
-if [[ ${RESTART_SCENARIO:-} == add-first-delete ]]; then
+if [[ ${RESTART_SCENARIO:-} == add-first-delete || ${RESTART_SCENARIO:-} == terminating ]]; then
   # shellcheck source=test/replacement/restart-controller.sh
   source ./restart-controller.sh
   exit 0
@@ -185,10 +200,26 @@ fi
 wait_until audit_matches 'any(.audit[];.action=="successor-replaced")'
 removed_machine_alert "$worker"
 remove_machine "$worker" "$INITIAL_ID"
-removed_machine_fault
-"${k[@]}" delete node "$worker"
-resolved "$successor" successor
-superseded "$successor" 1
+if eks_order; then
+  # The old Node stays, unreachable, while the incident verifies and after
+  # it resolved; node health reads its condition again in both states.
+  # The second incident holds while that Node exists and ends with the
+  # first once it is deleted.
+  node_unreachable "$worker"
+  removed_machine_fault
+  resolved "$successor" successor
+  fault_condition "$worker"
+  wait_until audit_matches 'any(.audit[]; .action=="replaced-node-signal" and .from_state=="RESOLVED" and .params.signal_source=="node-health" and .params.signal_class=="fell-off-bus")'
+  api incidents | jq -e --arg node "$worker" --arg id "$id" --arg second "$second" 'all(.[]; .target.node != $node or .id == $id or .id == $second)' >/dev/null
+  second_matches '.incident.state=="EVALUATING"'
+  "${k[@]}" delete node "$worker"
+  superseded "$successor" 1
+else
+  removed_machine_fault
+  "${k[@]}" delete node "$worker"
+  resolved "$successor" successor
+  superseded "$successor" 1
+fi
 deleted_node_alert "$worker"
 audit_matches 'any(.audit[]; .action=="replaced-node-signal" and .params.signal_class=="nvlink" and .from_state=="RESOLVED")'
 "${k[@]}" patch gpuremediationpolicy rehearsal-cloud-fell-off-bus --type merge -p '{"spec":{"replacement":{"strategy":"RemoveFirst"}}}'
@@ -223,16 +254,34 @@ else
     correlation=pool
   fi
 fi
+if eks_order; then
+  # On EKS the group launches the final worker while the old one is still
+  # terminating, and its Node joins before the old Node is deleted. It
+  # advertises its GPU only later, so the incident verifies meanwhile.
+  JOIN_ADVERTISE=0 ./join-worker.sh "$final" "$final_id"
+fi
 wait_until audit_matches '.incident.remove_first.phase=="done"'
 removed_machine_alert "$successor"
 remove_machine "$successor" "$successor_id"
-removed_machine_fault
-"${k[@]}" delete node "$successor"
-deleted_node_alert "$successor"
-./join-worker.sh "$final" "$final_id"
-wait_until report_ready "$final"
-resolved "$final" "$correlation"
-superseded "$final" 2
+if eks_order; then
+  node_unreachable "$successor"
+  removed_machine_fault
+  advertise "$final"
+  wait_until report_ready "$final"
+  resolved "$final" "$correlation"
+  second_matches '.incident.state=="EVALUATING"'
+  "${k[@]}" delete node "$successor"
+  superseded "$final" 2
+  deleted_node_alert "$successor"
+else
+  removed_machine_fault
+  "${k[@]}" delete node "$successor"
+  deleted_node_alert "$successor"
+  ./join-worker.sh "$final" "$final_id"
+  wait_until report_ready "$final"
+  resolved "$final" "$correlation"
+  superseded "$final" 2
+fi
 # Each replacement is one incident: no alert opened one of its own.
 api incidents | jq -e 'all(.[]; .class != "agent-down" and .class != "nvlink")' >/dev/null
 if [[ ${REPLACEMENT_PROVIDER:-aws} == gke ]]; then

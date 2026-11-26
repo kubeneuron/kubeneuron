@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"slices"
+	"os"
 	"sync"
 
 	"github.com/kubeneuron/kubeneuron/test/replacement/restartsim"
@@ -32,10 +32,11 @@ type Instances struct {
 
 // deleteSnapshot records actual SDK calls separately from membership changes.
 type deleteSnapshot struct {
-	Calls   int                             `json:"delete_calls"`
-	Effects int                             `json:"delete_effects"`
-	States  map[string]et.InstanceStateName `json:"states"`
-	Group   at.AutoScalingGroup             `json:"group"`
+	Calls    int                             `json:"delete_calls"`
+	Effects  int                             `json:"delete_effects"`
+	States   map[string]et.InstanceStateName `json:"states"`
+	Group    at.AutoScalingGroup             `json:"group"`
+	Timeline timeline                        `json:"timeline"`
 }
 
 func (c *Instances) EnableLostResponse(path string) error {
@@ -50,6 +51,7 @@ func (c *Instances) EnableLostResponse(path string) error {
 		}
 		c.States = snapshot.States
 		c.scaling.group = snapshot.Group
+		c.scaling.timeline = snapshot.Timeline
 	}
 	c.snapshot = snapshot
 	c.snapshotPath = path
@@ -69,8 +71,7 @@ func (c *Instances) instance(ids []string) (et.Instance, error) {
 }
 
 func (c *Instances) DescribeInstances(_ context.Context, in *ec2.DescribeInstancesInput, _ ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.scaling.sync()()
 	i, err := c.instance(in.InstanceIds)
 	if err != nil {
 		return nil, err
@@ -79,8 +80,7 @@ func (c *Instances) DescribeInstances(_ context.Context, in *ec2.DescribeInstanc
 }
 
 func (c *Instances) DescribeInstanceStatus(_ context.Context, in *ec2.DescribeInstanceStatusInput, _ ...func(*ec2.Options)) (*ec2.DescribeInstanceStatusOutput, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.scaling.sync()()
 	i, err := c.instance(in.InstanceIds)
 	if err != nil {
 		return nil, err
@@ -92,10 +92,7 @@ func (c *Instances) TerminateInstances(ctx context.Context, in *ec2.TerminateIns
 	if c.scaling.traceMutations && !aws.ToBool(in.DryRun) {
 		log.Print("zone rehearsal: delete call")
 	}
-	c.scaling.mu.Lock()
-	defer c.scaling.mu.Unlock()
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.scaling.sync()()
 	i, err := c.instance(in.InstanceIds)
 	if err != nil {
 		return nil, err
@@ -103,35 +100,25 @@ func (c *Instances) TerminateInstances(ctx context.Context, in *ec2.TerminateIns
 	if aws.ToBool(in.DryRun) {
 		return nil, &smithy.GenericAPIError{Code: "DryRunOperation", Message: "simulated permission granted"}
 	}
-	changed := i.State.Name != et.InstanceStateNameTerminated
+	changed := i.State.Name == et.InstanceStateNameRunning
 	if changed {
-		// With unchanged desired capacity the group supplies the final worker.
-		members := c.scaling.group.Instances
-		idx := slices.IndexFunc(members, func(m at.Instance) bool { return aws.ToString(m.InstanceId) == *i.InstanceId })
+		// With unchanged desired capacity the group supplies the final
+		// worker. As on EKS, it launches while the terminated member is
+		// still leaving.
+		idx := c.scaling.member(*i.InstanceId)
 		if idx < 0 || *i.InstanceId != "i-new" {
 			return nil, fmt.Errorf("unexpected remove-first target %s", *i.InstanceId)
 		}
-		members[idx].InstanceId = aws.String("i-final")
-		c.States["i-final"] = et.InstanceStateNameRunning
-		c.States[*i.InstanceId] = et.InstanceStateNameTerminated
+		now := c.scaling.now()
+		c.scaling.replace("i-final", aws.ToString(c.scaling.group.Instances[idx].AvailabilityZone), now)
+		c.scaling.leave(*i.InstanceId, now)
 	}
-	if c.snapshotPath != "" {
-		c.snapshot.Calls++
-		if changed {
-			c.snapshot.Effects++
-		}
-		c.snapshot.States = c.States
-		c.snapshot.Group = c.scaling.group
-		if err := restartsim.Save(c.snapshotPath, c.snapshot); err != nil {
+	if c.snapshotPath != "" && os.Getenv("REHEARSAL_LOSE") != "terminate" {
+		if err := c.record(ctx, changed); err != nil {
 			return nil, err
 		}
-		if c.snapshot.Calls == 1 {
-			// The caller never receives the success response before the pod is replaced.
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}
 	}
-	return &ec2.TerminateInstancesOutput{TerminatingInstances: []et.InstanceStateChange{{InstanceId: i.InstanceId, PreviousState: i.State, CurrentState: &et.InstanceState{Name: et.InstanceStateNameTerminated}}}}, nil
+	return &ec2.TerminateInstancesOutput{TerminatingInstances: []et.InstanceStateChange{{InstanceId: i.InstanceId, PreviousState: i.State, CurrentState: &et.InstanceState{Name: c.States[*i.InstanceId]}}}}, nil
 }
 
 func (*Instances) StartInstances(context.Context, *ec2.StartInstancesInput, ...func(*ec2.Options)) (*ec2.StartInstancesOutput, error) {
@@ -140,4 +127,25 @@ func (*Instances) StartInstances(context.Context, *ec2.StartInstancesInput, ...f
 
 func (*Instances) StopInstances(context.Context, *ec2.StopInstancesInput, ...func(*ec2.Options)) (*ec2.StopInstancesOutput, error) {
 	return nil, errors.New("unexpected StopInstances during node replacement")
+}
+
+// record saves a delete call to the restart snapshot. The first call never
+// returns its answer before the pod is replaced. The caller holds the
+// scaling and EC2 locks.
+func (c *Instances) record(ctx context.Context, changed bool) error {
+	c.snapshot.Calls++
+	if changed {
+		c.snapshot.Effects++
+	}
+	c.snapshot.States = c.States
+	c.snapshot.Group = c.scaling.group
+	c.snapshot.Timeline = c.scaling.timeline
+	if err := restartsim.Save(c.snapshotPath, c.snapshot); err != nil {
+		return err
+	}
+	if c.snapshot.Calls == 1 {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
 }

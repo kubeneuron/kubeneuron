@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Sourced after B opens, before the original controller records the delete.
-# In add-first-delete it is sourced once A's successor has joined, before the
-# original controller deletes the old machine.
+# In add-first-delete and terminating it is sourced once A's successor has
+# joined, before the original controller deletes the old machine.
 : "${id:?}" "${audit:?}" "${second_audit:?}" "${successor:?}" "${successor_id:?}" "${worker:?}"
 k=(kubectl --context "kind-${CLUSTER_NAME:?}")
 selector=$("${k[@]}" -n rehearsal get deploy rehearsal-controller -o json |
@@ -17,7 +17,9 @@ dir=$("${k[@]}" get pv "$pv" -o json | jq -er '.spec.hostPath.path // .spec.loca
 # lost-grow: the first grow of the pool is applied and its answer lost; the
 # delete is sent only by the restarted controller. lost-resize: the resize
 # that sets the GKE pool back is applied and its answer lost. add-first-delete:
-# the delete of the old machine is applied and its answer lost.
+# the delete of the old machine is applied and its answer lost. terminating:
+# the add-first decrement on EKS is applied and its answer lost, and the old
+# instance is still terminating in its group when the new controller reads it.
 case $RESTART_SCENARIO in
   lost-grow) accepted='.grow_calls==1 and .grow_effects==1 and .delete_calls==0' ;;
   lost-resize) accepted='.resize_calls==1' ;;
@@ -25,6 +27,11 @@ case $RESTART_SCENARIO in
 esac
 snapshot() { docker exec "$host" cat "$dir/delete-snapshot.json" >"$EVIDENCE_DIR/delete.json" 2>/dev/null && jq -e "$accepted" "$EVIDENCE_DIR/delete.json" >/dev/null; }
 wait_until snapshot
+if [[ $RESTART_SCENARIO == terminating ]]; then
+  # The machine shuts down; its Node stays, unreachable, as on EKS.
+  remove_machine "$worker" "$INITIAL_ID"
+  node_unreachable "$worker"
+fi
 "${k[@]}" -n rehearsal delete pod "$old" --grace-period=0 --force
 "${k[@]}" -n rehearsal rollout status deploy/rehearsal-controller --timeout=3m
 new_ready() {
@@ -37,6 +44,21 @@ trap 'kill "$forward" 2>/dev/null || true' EXIT
 new_port() { port=$(sed -n 's/.*127\.0\.0\.1:\([0-9]*\) -> 8080.*/\1/p' "$EVIDENCE_DIR/restart-forward.log" | head -1); [[ -n $port ]]; }
 wait_until new_port
 export API_URL="http://127.0.0.1:$port/api/v1"
+if [[ $RESTART_SCENARIO == terminating ]]; then
+  # The new controller completes the replacement without a person and sends
+  # no second decrement.
+  resolved "$successor" successor
+  snapshot
+  # The second incident ends superseded by the first once the old Node is
+  # deleted; the report counts the two and nothing more. The notifications
+  # the original controller sent are not in the new controller's log.
+  "${k[@]}" delete node "$worker"
+  wait_until second_matches '.incident.state=="SUPERSEDED"'
+  jq -e --arg owner "$id" --arg node "$successor" 'any(.audit[]; .action=="machine-replaced-by-incident" and .params.owner_id==$owner and .params.replacement_node==$node)' "$second_audit" >/dev/null
+  api "report/recovery?window=6h" >"$EVIDENCE_DIR/report-1.json"
+  jq -e '.incidents==2 and .recovered==1 and .superseded==1' "$EVIDENCE_DIR/report-1.json" >/dev/null
+  return 0
+fi
 restart_outcome() { api "incidents/$id" >"$audit" && jq -e --arg scenario "$RESTART_SCENARIO" -f assert-restart.jq "$audit" >/dev/null; }
 if [[ $RESTART_SCENARIO == add-first-delete ]]; then
   # The old machine is gone, and its Node goes with it, as on AKS.

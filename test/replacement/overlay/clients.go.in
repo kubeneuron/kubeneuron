@@ -17,6 +17,11 @@ func newManagedProvider(_ context.Context, options cloud.Config) (*managedProvid
 		newClients = simaws.NewTwoZoneClients
 	}
 	ec, scaling, eks := newClients(cluster)
+	timing, err := simaws.TimingFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	scaling.SetTiming(timing)
 	if path := os.Getenv("REHEARSAL_DELETE_SNAPSHOT"); path != "" {
 		if err := ec.EnableLostResponse(path); err != nil {
 			return nil, err

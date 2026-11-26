@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -16,16 +17,20 @@ import (
 )
 
 // Scaling records membership and launch activities for a single backing group.
+// Terminations take effect over time; see Timing.
 type Scaling struct {
 	traceMutations bool
 	mu             sync.Mutex
 	group          at.AutoScalingGroup
 	activities     []at.Activity
+	timing         Timing
+	timeline       timeline
+	now            func() time.Time
+	ec             *Instances
 }
 
 func (s *Scaling) DescribeAutoScalingInstances(_ context.Context, in *autoscaling.DescribeAutoScalingInstancesInput, _ ...func(*autoscaling.Options)) (*autoscaling.DescribeAutoScalingInstancesOutput, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.sync()()
 	out := &autoscaling.DescribeAutoScalingInstancesOutput{}
 	for _, instance := range s.group.Instances {
 		if slices.Contains(in.InstanceIds, aws.ToString(instance.InstanceId)) {
@@ -38,8 +43,7 @@ func (s *Scaling) DescribeAutoScalingInstances(_ context.Context, in *autoscalin
 }
 
 func (s *Scaling) DescribeAutoScalingGroups(_ context.Context, in *autoscaling.DescribeAutoScalingGroupsInput, _ ...func(*autoscaling.Options)) (*autoscaling.DescribeAutoScalingGroupsOutput, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.sync()()
 	out := &autoscaling.DescribeAutoScalingGroupsOutput{}
 	if slices.Contains(in.AutoScalingGroupNames, aws.ToString(s.group.AutoScalingGroupName)) {
 		group := s.group
@@ -50,32 +54,52 @@ func (s *Scaling) DescribeAutoScalingGroups(_ context.Context, in *autoscaling.D
 }
 
 func (s *Scaling) DescribeScalingActivities(_ context.Context, in *autoscaling.DescribeScalingActivitiesInput, _ ...func(*autoscaling.Options)) (*autoscaling.DescribeScalingActivitiesOutput, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.sync()()
 	if aws.ToString(in.AutoScalingGroupName) != aws.ToString(s.group.AutoScalingGroupName) {
 		return nil, errors.New("unknown simulated Auto Scaling group")
 	}
 	return &autoscaling.DescribeScalingActivitiesOutput{Activities: slices.Clone(s.activities)}, nil
 }
 
-func (s *Scaling) TerminateInstanceInAutoScalingGroup(_ context.Context, in *autoscaling.TerminateInstanceInAutoScalingGroupInput, _ ...func(*autoscaling.Options)) (*autoscaling.TerminateInstanceInAutoScalingGroupOutput, error) {
+// With REHEARSAL_LOSE=terminate and a restart snapshot, the first
+// termination is applied and its answer lost, and every call is counted.
+func (s *Scaling) TerminateInstanceInAutoScalingGroup(ctx context.Context, in *autoscaling.TerminateInstanceInAutoScalingGroupInput, _ ...func(*autoscaling.Options)) (*autoscaling.TerminateInstanceInAutoScalingGroupOutput, error) {
 	if s.traceMutations {
 		log.Print("zone rehearsal: delete call")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.sync()()
+	out, err := s.terminate(in)
+	if s.ec.snapshotPath != "" && os.Getenv("REHEARSAL_LOSE") == "terminate" {
+		if err := s.ec.record(ctx, err == nil); err != nil {
+			return nil, err
+		}
+	}
+	return out, err
+}
+
+// terminate applies a termination. The caller holds the scaling and EC2 locks.
+func (s *Scaling) terminate(in *autoscaling.TerminateInstanceInAutoScalingGroupInput) (*autoscaling.TerminateInstanceInAutoScalingGroupOutput, error) {
 	if !aws.ToBool(in.ShouldDecrementDesiredCapacity) || aws.ToInt32(s.group.DesiredCapacity) < 2 {
 		return nil, errors.New("expected a decrement after the successor joined")
 	}
 	id := aws.ToString(in.InstanceId)
-	index := slices.IndexFunc(s.group.Instances, func(i at.Instance) bool { return aws.ToString(i.InstanceId) == id })
-	if index < 0 {
-		return nil, errors.New("instance is not a simulated group member")
+	index := s.member(id)
+	if index < 0 || s.group.Instances[index].LifecycleState != at.LifecycleStateInService {
+		return nil, errors.New("instance is not an InService simulated group member")
 	}
-	now := time.Now()
-	activity := at.Activity{ActivityId: aws.String("terminate-" + id), AutoScalingGroupName: s.group.AutoScalingGroupName, AutoScalingGroupARN: s.group.AutoScalingGroupARN, StartTime: &now, EndTime: &now, StatusCode: at.ScalingActivityStatusCodeSuccessful}
-	s.group.Instances = slices.Delete(s.group.Instances, index, index+1)
+	// As in Auto Scaling, the desired capacity drops at once and the member
+	// leaves later; the activity is in progress until it has.
+	now := s.now()
+	activity := at.Activity{ActivityId: aws.String("terminate-" + id), AutoScalingGroupName: s.group.AutoScalingGroupName, AutoScalingGroupARN: s.group.AutoScalingGroupARN, StartTime: &now, StatusCode: at.ScalingActivityStatusCodeInProgress}
 	s.group.DesiredCapacity = aws.Int32(*s.group.DesiredCapacity - 1)
 	s.activities = append([]at.Activity{activity}, s.activities...)
+	s.leave(id, now)
 	return &autoscaling.TerminateInstanceInAutoScalingGroupOutput{Activity: &activity}, nil
+}
+
+// SetTiming sets how long the group takes to act on a termination.
+func (s *Scaling) SetTiming(t Timing) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.timing = t
 }

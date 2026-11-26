@@ -16,6 +16,7 @@ import (
 func TestLostResponseRestoresDeleteEffect(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	ec, scaling, _ := NewClients("training")
+	scaling.SetTiming(Timing{})
 	if err := ec.EnableLostResponse(path); err != nil {
 		t.Fatal(err)
 	}
@@ -28,6 +29,7 @@ func TestLostResponseRestoresDeleteEffect(t *testing.T) {
 		t.Fatalf("response: %v", err)
 	}
 	restarted, group, _ := NewClients("training")
+	group.SetTiming(Timing{})
 	if err := restarted.EnableLostResponse(path); err != nil {
 		t.Fatal(err)
 	}
