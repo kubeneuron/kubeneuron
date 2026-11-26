@@ -27,7 +27,9 @@ Local image tags default to the kind cluster name. Set `REPLACEMENT_IMAGE_TAG` t
 
 ## Controller restart after remove-first
 
-Run the cases separately, one at a time, with simulated providers only.
+Run the cases separately, one at a time, with simulated providers only. CI
+runs every case in this section and in the next one on every pull request,
+next to the three providers' main rehearsal.
 
 ```sh
 REPLACEMENT_PROVIDER=aws make test-replacement-restart-kind
@@ -73,6 +75,4 @@ controller while that instance is still terminating in the group
 (`REHEARSAL_AWS_LEAVE` defaults to `2m` here); its Node stays, unreachable. The
 new controller must wait until the group shows the instance gone, with no
 second decrement and no person: the incident resolves on the successor, and
-once the old Node is deleted the second incident ends superseded by it. CI
-runs this case on every pull request, next to the three providers' main
-rehearsal.
+once the old Node is deleted the second incident ends superseded by it.
