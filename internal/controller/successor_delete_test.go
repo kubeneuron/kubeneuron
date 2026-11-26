@@ -500,6 +500,63 @@ func TestAddFirstDeleteOfAnIncidentResolvedByHandIsFollowedNotSentAgain(t *testi
 	}
 }
 
+// shrunkPool is an ASG someone else scaled in to its size before the
+// successor, the pinned instance still in service: the provider reads the
+// recorded delete as going, and, asked to send it, does not confirm the
+// successor and sends nothing.
+type shrunkPool struct{ *crashingCloud }
+
+func (shrunkPool) ObserveSuccessorReplacement(context.Context, cloud.Successor) (addfirst.Observation, error) {
+	return addfirst.Deleting, nil
+}
+
+func (shrunkPool) ReplacePinnedNodeWithSuccessorIntent(_ context.Context, _ cloud.NodeIdentity, _ cloud.Successor, record func() error) error {
+	if err := record(); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: current ASG launch does not confirm the persisted successor", cloud.ErrNeedsOperator)
+}
+
+// A pool that reads the recorded delete as going though no delete was sent,
+// as an ASG someone else scaled in reads, is followed as one going: the
+// delete is not sent again, and the replacement goes to a person an hour
+// after the record, the successor kept. The AWS provider cannot tell that
+// group from one whose termination it sent: this is the accepted bound.
+func TestAddFirstPoolScaledInByAnotherHandGoesToAPersonAfterAnHour(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart %t", restart), func(t *testing.T) {
+			cc := newCrashingCloud(nodeLingers, afterIntent)
+			c, st := crashingFixture(t, cc)
+			if !restart {
+				c = restartWith(t, c, st, shrunkPool{cc})
+			}
+			id := openOn(t, c, "n1")
+			if restart {
+				crashWhen(t, c, st, id, func(*types.Incident) bool { return cc.stopped() })
+				c = restartWith(t, c, st, shrunkPool{cc})
+			}
+			reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool {
+				return inc.State == types.StateEvaluating && inc.Successor.Open() && inc.Successor.DeleteIntentAt != nil
+			})
+			untouchedFor(c, mustIncident(t, st, id), 2*untouchedBeforeRepeat)
+			passes(c, 5)
+			if inc := mustIncident(t, st, id); inc.State != types.StateEvaluating || !inc.Successor.Open() {
+				t.Fatalf("state = %s, successor %+v, want it followed for an hour%s", inc.State, inc.Successor, dump(trail(t, st, id)))
+			}
+			recordedBefore(t, st, id, removeFirstDeadline+time.Minute)
+			passes(c, 2)
+			inc, entries := mustIncident(t, st, id), trail(t, st, id)
+			if inc.State != types.StateNeedsHuman || handedOver(entries) != unconfirmedDeleteText(id) {
+				t.Fatalf("state = %s, handover %q, want NEEDS_HUMAN with %q%s", inc.State, handedOver(entries), unconfirmedDeleteText(id), dump(entries))
+			}
+			if _, released, replaced, _, _ := cc.counts(); cc.deleteMade() || replaced != 0 || released != 0 || intents(entries) != 1 {
+				t.Fatalf("replaced=%d released=%d intents=%d, want the delete recorded once, never sent, and the successor kept%s",
+					replaced, released, intents(entries), dump(entries))
+			}
+		})
+	}
+}
+
 // A successor whose release the provider refuses because the old machine is
 // gone, and the successor serves in its place, goes to a person with the
 // text for it; the provider's message is not in it.

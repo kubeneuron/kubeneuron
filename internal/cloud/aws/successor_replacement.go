@@ -35,7 +35,9 @@ func (p *managedProvider) ObserveSuccessorReplacement(ctx context.Context, s clo
 // replacementObservation places the group between the grown pool and the
 // replaced one. The pinned instance is terminated with a decrement, so the
 // group back at its size before, with the pinned instance still listed, is
-// that termination under way.
+// that termination under way. A group someone else scaled in to that size
+// reads the same: the controller sends no second termination, and the
+// replacement goes to an operator once its deadline passes.
 func replacementObservation(s cloud.Successor, g at.AutoScalingGroup) addfirst.Observation {
 	if replacementSettled(s, g) {
 		return addfirst.Settled
