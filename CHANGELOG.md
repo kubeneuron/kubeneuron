@@ -110,6 +110,8 @@ API is `v1alpha1`.
 
 - The installer's `Sign in` line no longer shows the panel admin password it generates, as `admin / <password>`. It names the `<name>-panel-admin` Secret (key `password`), which holds the password in clear text, and prints the command that reads it. KubeNeuron does not use this Secret: after your first sign-in, change the password, then delete the Secret. `--uninstall` removes it.
 
+- When `kubeneuronctl incidents impact` finds no impact preview, it says why and prints the command to run next: there is no such incident, the incident has not waited for approval, or no preview is recorded for that round. Before, it printed the controller's `404 Not Found` answer, `no impact preview for this round`, in each case.
+
 ### Fixed
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.

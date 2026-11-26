@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 const impactDoc = `{"version":"impact-preview/v1","incident":"inc-1","round":2,"computed_at":"2026-11-05T10:00:00Z","digest":"sha256:cur",` +
@@ -78,6 +80,78 @@ func TestIncidentsImpactRendersTheSummaryAndJSON(t *testing.T) {
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(out), &doc); err != nil || doc["digest"] != "sha256:cur" {
 		t.Fatalf("--json output is not the document: %v\n%s", err, out)
+	}
+}
+
+// A preview read that finds nothing says why and what to run next. The
+// controller answers 404 for an incident it does not know and for a round
+// without a preview alike, so the CLI reads the incident to tell them apart.
+func TestIncidentsImpactSaysWhyThereIsNoPreview(t *testing.T) {
+	parked := &types.Incident{ID: "inc-1", State: types.StateAwaitingApproval, ApprovalEpoch: 2}
+	for _, tc := range []struct {
+		name     string
+		incident *types.Incident // nil: the controller has no such incident
+		args     []string
+		want     string
+	}{
+		{"no incident", nil, nil,
+			"No incident inc-1. To list incidents, run: kubeneuronctl incidents"},
+		{"never waited for approval", &types.Incident{ID: "inc-1", State: types.StateExecuting}, nil,
+			"Incident inc-1 has not waited for approval, so it has no impact preview. A preview is computed when a step waits for approval. To see the incident, run: kubeneuronctl incidents show inc-1"},
+		{"current round", parked, nil,
+			"No impact preview is recorded for round 2 of incident inc-1: either the preview is turned off or the incident has no such round. To see its rounds, run: kubeneuronctl incidents show inc-1"},
+		{"given round", parked, []string{"--round", "5"},
+			"No impact preview is recorded for round 5 of incident inc-1: either the preview is turned off or the incident has no such round. To see its rounds, run: kubeneuronctl incidents show inc-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var seen []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				seen = append(seen, r.URL.RequestURI())
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/impact-preview"):
+					http.Error(w, "no impact preview for this round", http.StatusNotFound)
+				case r.URL.Path == "/api/v1/incidents/inc-1" && tc.incident != nil:
+					_ = json.NewEncoder(w).Encode(map[string]any{"incident": tc.incident})
+				default:
+					http.Error(w, "incident not found", http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			_, err := runCommand(t, server.URL, append([]string{"incidents", "impact", "inc-1"}, tc.args...)...)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("error = %v\nwant    %s", err, tc.want)
+			}
+			if len(seen) != 2 || seen[1] != "/api/v1/incidents/inc-1" {
+				t.Fatalf("requests = %q, want the preview, then the incident", seen)
+			}
+
+			// The commands reach the controller this invocation reached.
+			_, err = runCommand(t, "http://localhost:8080", append([]string{"--server", server.URL, "incidents", "impact", "inc-1"}, tc.args...)...)
+			want := strings.Replace(tc.want, "run: kubeneuronctl ", "run: kubeneuronctl --server "+server.URL+" ", 1)
+			if err == nil || err.Error() != want {
+				t.Fatalf("with --server: error = %v\nwant    %s", err, want)
+			}
+		})
+	}
+}
+
+// A controller without the preview route answers 404 too; that is explained
+// as an older controller, and no incident is read to guess at a reason.
+func TestIncidentsImpactAgainstAControllerWithoutPreviews(t *testing.T) {
+	var seen []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	_, err := runCommand(t, server.URL, "incidents", "impact", "inc-1")
+	if err == nil || !strings.Contains(err.Error(), "it is from an older release") {
+		t.Fatalf("error = %v, want the older-controller explanation", err)
+	}
+	if len(seen) != 1 {
+		t.Fatalf("requests = %q, want only the preview read", seen)
 	}
 }
 

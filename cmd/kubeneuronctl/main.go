@@ -578,6 +578,9 @@ func cmdIncidentImpact() *cobra.Command {
 		round, _ := cmd.Flags().GetInt("round")
 		var preview map[string]any
 		if err := cl.do("GET", impactPreviewPath(args[0], round), nil, &preview); err != nil {
+			if handlerNotFound(err) {
+				return noImpactPreview(cmd, cl, args[0], round, err)
+			}
 			return err
 		}
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
@@ -589,6 +592,51 @@ func cmdIncidentImpact() *cobra.Command {
 	c.Flags().Int("round", 0, "approval round (default: the incident's current round)")
 	c.Flags().Bool("json", false, "print the full impact-preview/v1 document")
 	return c
+}
+
+// noImpactPreview says why a preview read found nothing and what to run
+// next. The controller answers 404 both for an incident it does not know and
+// for a round without a preview, so the incident is read to tell them apart.
+func noImpactPreview(cmd *cobra.Command, cl *client, id string, round int, notFound error) error {
+	var detail struct {
+		Incident *types.Incident `json:"incident"`
+	}
+	if err := cl.do("GET", "/api/v1/incidents/"+url.PathEscape(id), nil, &detail); err != nil {
+		if handlerNotFound(err) {
+			return guidanceError(fmt.Sprintf("No incident %s. To list incidents, run: %s", id, printedCommand(cmd, "kubeneuronctl incidents")))
+		}
+		return err
+	}
+	inc := detail.Incident
+	if inc == nil {
+		return notFound
+	}
+	show := printedCommand(cmd, "kubeneuronctl incidents show "+inc.ID)
+	if inc.ApprovalEpoch == 0 {
+		return guidanceError(fmt.Sprintf("Incident %s has not waited for approval, so it has no impact preview. A preview is computed when a step waits for approval. To see the incident, run: %s", inc.ID, show))
+	}
+	if round <= 0 {
+		round = inc.ApprovalEpoch
+	}
+	return guidanceError(fmt.Sprintf("No impact preview is recorded for round %d of incident %s: either the preview is turned off or the incident has no such round. To see its rounds, run: %s", round, inc.ID, show))
+}
+
+// guidanceError is a message for a person that ends with the command to run
+// next. It is printed as it stands, without the HTTP status that led to it.
+type guidanceError string
+
+func (e guidanceError) Error() string { return string(e) }
+
+// handlerNotFound reports a 404 from a handler that looked for something and
+// did not find it. A route the controller does not have also answers 404, and
+// that is already explained as an older controller.
+func handlerNotFound(err error) bool {
+	var response *responseError
+	if !errors.As(err, &response) || response.code != http.StatusNotFound {
+		return false
+	}
+	_, older := response.error.(*connectError)
+	return !older
 }
 
 func impactPreviewPath(id string, round int) string {
