@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/cloudtest"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
@@ -100,8 +101,88 @@ func TestReleaseAfterTheOldMachineWasDeletedKeepsTheSuccessor(t *testing.T) {
 	}
 	f.calls = nil
 	err := p.ReleaseSuccessor(t.Context(), s)
-	if f.count != 3 || !slices.ContainsFunc(f.machines, func(m machine) bool { return "azure://"+m.ResourceID == s.ProviderID }) {
-		t.Fatalf("release = %v; calls=%q count=%d machines=%v, want the successor kept", err, f.calls, f.count, f.machines)
+	if !errors.Is(err, cloud.ErrNeedsOperator) || !errors.Is(err, addfirst.ErrOldInstanceGone) || len(f.calls) != 0 ||
+		f.count != 3 || !slices.ContainsFunc(f.machines, func(m machine) bool { return "azure://"+m.ResourceID == s.ProviderID }) {
+		t.Fatalf("release = %v; calls=%q count=%d machines=%v, want the old machine gone and the successor kept", err, f.calls, f.count, f.machines)
+	}
+}
+
+// A delete of the pinned machine that may still run keeps the successor: a
+// release while it runs, or after it ended, changes nothing.
+func TestAddFirstReleaseWhileTheOldMachineIsDeletedKeepsTheSuccessor(t *testing.T) {
+	f := newFakeAKS(3)
+	p := testProvider(f)
+	s := prepare(t, p, newOperation(), cloud.SuccessorPlanned)
+	s = prepare(t, p, s, cloud.SuccessorRequested)
+	s = prepare(t, p, s, cloud.SuccessorCreated)
+	f.slowDelete = true
+	if err := p.ReplaceWithSuccessor(t.Context(), s); !errors.Is(err, cloud.ErrNeedsOperator) {
+		t.Fatalf("replace = %v, want needs-operator while the delete runs", err)
+	}
+	f.calls = nil
+	err := p.ReleaseSuccessor(t.Context(), s)
+	if !errors.Is(err, cloud.ErrNeedsOperator) || errors.Is(err, addfirst.ErrOldInstanceGone) || len(f.calls) != 0 {
+		t.Fatalf("release while deleting = %v; calls=%q, want needs-operator and no write", err, f.calls)
+	}
+	f.finishDeletes()
+	err = p.ReleaseSuccessor(t.Context(), s)
+	if !errors.Is(err, addfirst.ErrOldInstanceGone) || len(f.calls) != 0 || f.count != 3 {
+		t.Fatalf("release after the delete = %v; calls=%q count=%d, want the old machine gone and no write", err, f.calls, f.count)
+	}
+}
+
+// The observation follows the pool from the grown size to the replaced one,
+// without the pinned machine's Node and without a write.
+func TestObserveSuccessorReplacementFollowsTheDelete(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		shape func(t *testing.T, f *fakeAKS, p *Provider, s cloud.Successor)
+		want  addfirst.Observation
+	}{
+		{"grown, both listed", func(*testing.T, *fakeAKS, *Provider, cloud.Successor) {}, addfirst.Untouched},
+		{"delete running", func(t *testing.T, f *fakeAKS, p *Provider, s cloud.Successor) {
+			f.slowDelete = true
+			_ = p.ReplaceWithSuccessor(t.Context(), s)
+		}, addfirst.Deleting},
+		{"back at its size, the machine still listed", func(_ *testing.T, f *fakeAKS, _ *Provider, _ cloud.Successor) {
+			f.count--
+		}, addfirst.Deleting},
+		{"deleted, answer lost", func(t *testing.T, f *fakeAKS, p *Provider, s cloud.Successor) {
+			f.loseDelete = true
+			_ = p.ReplaceWithSuccessor(t.Context(), s)
+		}, addfirst.Settled},
+		{"deleted, tag left", func(t *testing.T, f *fakeAKS, p *Provider, s cloud.Successor) {
+			f.closeErr = errors.New("connection reset by peer")
+			_ = p.ReplaceWithSuccessor(t.Context(), s)
+		}, addfirst.Settled},
+		{"replaced", func(t *testing.T, f *fakeAKS, p *Provider, s cloud.Successor) {
+			if err := p.ReplaceWithSuccessor(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+		}, addfirst.Settled},
+		{"pool failed", func(_ *testing.T, f *fakeAKS, _ *Provider, _ cloud.Successor) {
+			f.state = "Failed"
+		}, addfirst.Unknown},
+		{"successor gone", func(_ *testing.T, f *fakeAKS, _ *Provider, _ cloud.Successor) {
+			f.machines = f.machines[:3]
+		}, addfirst.Unknown},
+		{"tag removed by hand", func(_ *testing.T, f *fakeAKS, _ *Provider, _ cloud.Successor) {
+			delete(f.tags, successorTag)
+		}, addfirst.Unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeAKS(3)
+			p := testProvider(f)
+			s := prepare(t, p, newOperation(), cloud.SuccessorPlanned)
+			s = prepare(t, p, s, cloud.SuccessorRequested)
+			s = prepare(t, p, s, cloud.SuccessorCreated)
+			tc.shape(t, f, p, s)
+			f.calls = nil
+			got, err := p.ObserveSuccessorReplacement(t.Context(), s)
+			if err != nil || got != tc.want || len(f.calls) != 0 {
+				t.Fatalf("observation = %q, %v, calls %q; want %q and no write", got, err, f.calls, tc.want)
+			}
+		})
 	}
 }
 

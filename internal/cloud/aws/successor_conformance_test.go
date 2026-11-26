@@ -13,6 +13,7 @@ import (
 	at "github.com/aws/aws-sdk-go-v2/service/autoscaling/types"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 	et "github.com/aws/aws-sdk-go-v2/service/eks/types"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/cloudtest"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
@@ -124,9 +125,9 @@ func TestReleaseAfterThePinnedInstanceWasTerminatedKeepsTheSuccessor(t *testing.
 			g.Instances = append(g.Instances, at.Instance{InstanceId: sdk.String("i-pinned"), AvailabilityZone: sdk.String("az"), LifecycleState: at.LifecycleStateTerminating})
 		}
 		err = provider.ReleaseSuccessor(t.Context(), s)
-		if !errors.Is(err, cloud.ErrNeedsOperator) || f.terminateFixture.calls != 1 || sdk.ToInt32(g.DesiredCapacity) != 1 {
-			t.Fatalf("terminating=%v: release = %v; terminations=%d desired=%d, want needs-operator and the successor kept",
-				terminating, err, f.terminateFixture.calls, sdk.ToInt32(g.DesiredCapacity))
+		if !errors.Is(err, cloud.ErrNeedsOperator) || errors.Is(err, addfirst.ErrOldInstanceGone) == terminating || f.calls != 1 || sdk.ToInt32(g.DesiredCapacity) != 1 {
+			t.Fatalf("terminating=%v: release = %v; terminations=%d desired=%d, want needs-operator, the old instance gone once terminated, and the successor kept",
+				terminating, err, f.calls, sdk.ToInt32(g.DesiredCapacity))
 		}
 	}
 }

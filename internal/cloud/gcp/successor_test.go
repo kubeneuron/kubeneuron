@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/cloudtest"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
@@ -271,8 +272,52 @@ func TestAddFirstReleaseWhileTheOldInstanceIsDeletedKeepsTheSuccessor(t *testing
 	}
 	f.calls = nil
 	err := p.ReleaseSuccessor(t.Context(), s)
-	if !errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 || f.groups[0].target != 3 {
-		t.Fatalf("release = %v; calls=%q target=%d, want needs-operator and the successor kept", err, f.calls, f.groups[0].target)
+	if !errors.Is(err, cloud.ErrNeedsOperator) || errors.Is(err, addfirst.ErrOldInstanceGone) || len(f.calls) != 0 || f.groups[0].target != 3 {
+		t.Fatalf("release = %v; calls=%q target=%d, want needs-operator while the delete runs and the successor kept", err, f.calls, f.groups[0].target)
+	}
+}
+
+// The observation follows the group from the grown pool to the replaced one,
+// without the pinned instance's Node and without a write.
+func TestObserveSuccessorReplacementFollowsTheDelete(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		shape func(t *testing.T, f *fakeGKE, p *Provider, s cloud.Successor)
+		want  addfirst.Observation
+	}{
+		{"grown, both running", func(*testing.T, *fakeGKE, *Provider, cloud.Successor) {}, addfirst.Untouched},
+		{"delete running", func(t *testing.T, f *fakeGKE, p *Provider, s cloud.Successor) {
+			f.slowDelete = true
+			_ = p.ReplaceWithSuccessor(t.Context(), s)
+		}, addfirst.Deleting},
+		{"delete accepted, member not marked yet", func(t *testing.T, f *fakeGKE, p *Provider, s cloud.Successor) {
+			f.acceptDelete = true
+			_ = p.ReplaceWithSuccessor(t.Context(), s)
+		}, addfirst.Deleting},
+		{"replaced", func(t *testing.T, f *fakeGKE, p *Provider, s cloud.Successor) {
+			if err := p.ReplaceWithSuccessor(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+		}, addfirst.Settled},
+		{"replaced, answer lost", func(t *testing.T, f *fakeGKE, p *Provider, s cloud.Successor) {
+			f.loseDelete = true
+			_ = p.ReplaceWithSuccessor(t.Context(), s)
+		}, addfirst.Settled},
+		{"successor gone", func(t *testing.T, f *fakeGKE, p *Provider, s cloud.Successor) {
+			f.groups[0].members = f.groups[0].members[:3]
+		}, addfirst.Unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeGKE(3)
+			p := testProvider(f)
+			s := created(t, p)
+			tc.shape(t, f, p, s)
+			f.calls = nil
+			got, err := p.ObserveSuccessorReplacement(t.Context(), s)
+			if err != nil || got != tc.want || len(f.calls) != 0 {
+				t.Fatalf("observation = %q, %v, calls %q; want %q and no write", got, err, f.calls, tc.want)
+			}
+		})
 	}
 }
 

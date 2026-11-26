@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/autoscaling"
 	et "github.com/aws/aws-sdk-go-v2/service/eks/types"
 	"github.com/aws/smithy-go"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
@@ -87,6 +88,12 @@ func (p *managedProvider) releaseCreatedSuccessor(ctx context.Context, s cloud.S
 		if settledMembership(s, group, strings.Split(s.State["members"], ",")) {
 			return nil
 		}
+		switch replacementObservation(s, group) {
+		case addfirst.Settled:
+			return fmt.Errorf("%w: %w: pinned instance %s was terminated, and successor %s serves in its place", cloud.ErrNeedsOperator, addfirst.ErrOldInstanceGone, s.Instance, s.ProviderID)
+		case addfirst.Deleting:
+			return fmt.Errorf("%w: pinned instance %s is terminating, and successor %s stays", cloud.ErrNeedsOperator, s.Instance, s.ProviderID)
+		}
 	}
 	if err := p.confirmCreatedSuccessor(ctx, s); err != nil {
 		return err
@@ -117,14 +124,7 @@ func (p *managedProvider) confirmCreatedSuccessor(ctx context.Context, s cloud.S
 
 // replacementSettled recognizes the exact post-decrement membership after restart.
 func replacementSettled(s cloud.Successor, g at.AutoScalingGroup) bool {
-	var newID string
-	for _, member := range g.Instances {
-		id := sdk.ToString(member.InstanceId)
-		if s.ProviderID == "aws:///"+sdk.ToString(member.AvailabilityZone)+"/"+id {
-			newID = id
-			break
-		}
-	}
+	newID := successorMember(s, g)
 	if newID == "" || newID == s.Instance {
 		return false
 	}
@@ -137,9 +137,27 @@ func replacementSettled(s cloud.Successor, g at.AutoScalingGroup) bool {
 	return settledMembership(s, g, expected)
 }
 
+// successorMember is the group's instance that the successor's providerID
+// names, or "".
+func successorMember(s cloud.Successor, g at.AutoScalingGroup) string {
+	for _, member := range g.Instances {
+		id := sdk.ToString(member.InstanceId)
+		if s.ProviderID == "aws:///"+sdk.ToString(member.AvailabilityZone)+"/"+id {
+			return id
+		}
+	}
+	return ""
+}
+
 func settledMembership(s cloud.Successor, g at.AutoScalingGroup, expected []string) bool {
+	return membershipAt(s, g, expected, s.State["before"])
+}
+
+// membershipAt is the planned group at the desired capacity, with exactly
+// the expected members, each in service in a zone of the plan.
+func membershipAt(s cloud.Successor, g at.AutoScalingGroup, expected []string, desired string) bool {
 	zones := plannedZones(s)
-	if !samePoolZones(zones, g.AvailabilityZones) || sdk.ToString(g.AutoScalingGroupName) != s.Pool || s.State["asg_arn"] == "" || sdk.ToString(g.AutoScalingGroupARN) != s.State["asg_arn"] || g.DesiredCapacity == nil || strconv.Itoa(int(*g.DesiredCapacity)) != s.State["before"] {
+	if !samePoolZones(zones, g.AvailabilityZones) || sdk.ToString(g.AutoScalingGroupName) != s.Pool || s.State["asg_arn"] == "" || sdk.ToString(g.AutoScalingGroupARN) != s.State["asg_arn"] || g.DesiredCapacity == nil || strconv.Itoa(int(*g.DesiredCapacity)) != desired {
 		return false
 	}
 	if len(expected) != int(*g.DesiredCapacity) || !slices.Contains(strings.Split(s.State["members"], ","), s.Instance) || s.Instance == "" {

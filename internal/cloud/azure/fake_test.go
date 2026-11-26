@@ -60,8 +60,13 @@ type fakeAKS struct {
 	// update of its tags does.
 	closeErr       error
 	shrinkOnDelete bool
-	permissions    []permission
-	permissionsErr error
+	// loseDelete applies the next delete and fails its answer; slowDelete
+	// leaves the next one running, the pool Updating and the machine listed,
+	// and fails its answer, as a poll that runs out of time does.
+	loseDelete, slowDelete bool
+	deleting               []string
+	permissions            []permission
+	permissionsErr         error
 
 	calls []string
 }
@@ -158,6 +163,27 @@ func (f *fakeAKS) DeleteMachines(_ context.Context, name string, names []string)
 	if f.deleteErr != nil {
 		return f.deleteErr
 	}
+	if f.slowDelete {
+		f.slowDelete = false
+		f.deleting, f.state = names, "Updating"
+		f.version++
+		return errors.New("context deadline exceeded")
+	}
+	f.remove(names)
+	if f.loseDelete {
+		f.loseDelete = false
+		return errors.New("context deadline exceeded")
+	}
+	return nil
+}
+
+// finishDeletes ends the delete left running by slowDelete.
+func (f *fakeAKS) finishDeletes() {
+	f.remove(f.deleting)
+	f.deleting, f.state = nil, "Succeeded"
+}
+
+func (f *fakeAKS) remove(names []string) {
 	for _, n := range names {
 		for i, m := range f.machines {
 			if m.Name == n {
@@ -170,7 +196,6 @@ func (f *fakeAKS) DeleteMachines(_ context.Context, name string, names []string)
 		}
 	}
 	f.version++
-	return nil
 }
 
 func (f *fakeAKS) Permissions(_ context.Context, scope string) ([]permission, error) {

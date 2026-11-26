@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
@@ -216,6 +217,18 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 	op, before, err := parseSuccessorTag(pl.Tags)
 	if err != nil {
 		return fmt.Errorf("azure: agent pool %s: %w: %w", t.pool, cloud.ErrNeedsOperator, err)
+	}
+	if s.Phase == cloud.SuccessorCreated {
+		// Once the pinned machine may be gone, the successor serves in its
+		// place: removing it could leave the pool without either.
+		switch obs := replacementObservation(s, t, machines, pl); {
+		case obs == addfirst.Settled:
+			return fmt.Errorf("azure: machine %s of operation %s was deleted from agent pool %s, and successor %s serves in its place: %w: %w", s.State[stateMachine], s.Operation, t.pool, s.ProviderID, cloud.ErrNeedsOperator, addfirst.ErrOldInstanceGone)
+		case t.machine == "":
+			return fmt.Errorf("azure: machine %s of operation %s is no longer in agent pool %s, so successor %s stays: %w", s.State[stateMachine], s.Operation, t.pool, s.ProviderID, cloud.ErrNeedsOperator)
+		case obs == addfirst.Deleting:
+			return fmt.Errorf("azure: agent pool %s may be deleting machine %s of operation %s (state %q, %d nodes), so successor %s stays: %w", t.pool, s.State[stateMachine], s.Operation, pl.ProvisioningState, pl.Count, s.ProviderID, cloud.ErrNeedsOperator)
+		}
 	}
 	if op != operationToken(s.Operation) {
 		if s.Phase == cloud.SuccessorPlanned {

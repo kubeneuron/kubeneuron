@@ -13,6 +13,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
@@ -235,6 +236,21 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 	}
 	if mine == "" {
 		return nil // nothing of this operation reached GKE
+	}
+	if s.Phase == cloud.SuccessorCreated {
+		// Once the pinned instance is gone, or going, the successor is what
+		// is left in its place: deleting it too would leave the pool short.
+		old, err := parseInstanceID(s.Instance)
+		if err != nil {
+			return err
+		}
+		_, listed := memberNamed(members, old.name)
+		switch obs := replacementObservation(s, g, gr, members); {
+		case obs == addfirst.Settled:
+			return fmt.Errorf("gcp: instance %s of operation %s was deleted from node pool %s, and successor %s serves in its place: %w: %w", old.name, s.Operation, pl.Name, s.ProviderID, cloud.ErrNeedsOperator, addfirst.ErrOldInstanceGone)
+		case obs == addfirst.Deleting || !listed:
+			return fmt.Errorf("gcp: instance %s of operation %s is gone or being deleted from node pool %s, so successor %s stays: %w", old.name, s.Operation, pl.Name, s.ProviderID, cloud.ErrNeedsOperator)
+		}
 	}
 	added, err := addedMembers(s, members)
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
@@ -174,8 +175,8 @@ func SuccessorConformance(t *testing.T, c SuccessorCase) {
 		// The caller could not record the replacement and took the operation
 		// for an abandoned one. The successor is what is left in the old
 		// instance's place: removing it too would leave the pool a node short.
-		if err := p.ReleaseSuccessor(ctx, s); !errors.Is(err, cloud.ErrNeedsOperator) {
-			t.Fatalf("release = %v, want ErrNeedsOperator", err)
+		if err := p.ReleaseSuccessor(ctx, s); !errors.Is(err, cloud.ErrNeedsOperator) || !errors.Is(err, addfirst.ErrOldInstanceGone) {
+			t.Fatalf("release = %v, want ErrNeedsOperator with ErrOldInstanceGone", err)
 		}
 		if fake.Size() != size {
 			t.Fatalf("size after the release = %d, want %d with the successor kept", fake.Size(), size)
