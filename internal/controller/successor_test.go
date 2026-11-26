@@ -289,6 +289,10 @@ func (p *successorPlatform) FinishSuccessorReplacement(ctx context.Context, s cl
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.finished++
+	if p.finishErr == nil {
+		// Closed: the operation's tag is off the pool.
+		p.markers = slices.DeleteFunc(p.markers, func(m poolmarker.Marker) bool { return m.Successor == poolmarker.SuccessorToken(s.Operation) })
+	}
 	return p.finishErr
 }
 

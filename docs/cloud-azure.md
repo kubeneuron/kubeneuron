@@ -211,6 +211,13 @@ and incident that left it, or says the controller has no record of it. A
 replacement of another node in that pool waits before the node is cordoned,
 sends one notification and continues once the tag is removed.
 
+KubeNeuron removes a `kubeneuron-successor` tag it left in one case only: the
+incident recorded the delete of the old machine, and the pool now shows that
+machine gone, the successor in the pool, and the pool in the Succeeded state
+with the node count written in the tag. It changes neither the pool's size
+nor its machines, records the removal on the incident's audit trail and
+leaves the incident's state as it is.
+
 While remediation is paused, KubeNeuron still removes its own
 `kubeneuron-replacing` tag from an AKS pool when a replacement that had
 already removed its machine is confirmed finished. It does not change the

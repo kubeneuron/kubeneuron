@@ -30,11 +30,11 @@ func (p *Provider) PoolMarkers(ctx context.Context, instanceID string) ([]poolma
 // those that parse: either keeps every other replacement out of the pool.
 func poolMarkers(name string, tags map[string]string) []poolmarker.Marker {
 	var out []poolmarker.Marker
-	if op, _, err := parseSuccessorTag(tags); err == nil && op != "" {
-		out = append(out, poolmarker.Marker{Pool: name, Tag: successorTag, Value: tags[successorTag], Successor: op})
+	if op, count, err := parseSuccessorTag(tags); err == nil && op != "" {
+		out = append(out, poolmarker.Marker{Pool: name, Tag: successorTag, Value: tags[successorTag], Successor: op, Count: count})
 	}
-	if machine, _, err := parseMarker(tags); err == nil && machine != "" {
-		out = append(out, poolmarker.Marker{Pool: name, Tag: replacingTag, Value: tags[replacingTag], Machine: machine})
+	if machine, count, err := parseMarker(tags); err == nil && machine != "" {
+		out = append(out, poolmarker.Marker{Pool: name, Tag: replacingTag, Value: tags[replacingTag], Machine: machine, Count: count})
 	}
 	return out
 }

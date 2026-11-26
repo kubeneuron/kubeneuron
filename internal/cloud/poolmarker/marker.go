@@ -30,6 +30,9 @@ type Marker struct {
 	// the marker; Machine is the machine a remove-first replacement
 	// replaces. A marker has one of them.
 	Successor, Machine string
+	// Count is the pool's node count the marker records: its size before
+	// the replacement grew it.
+	Count int32
 }
 
 // Reader is implemented by a provider that marks a pool while a replacement

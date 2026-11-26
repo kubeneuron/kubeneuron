@@ -26,13 +26,19 @@ import (
 // refuses every later replacement in the pool until someone removes it. The
 // controller tells such a tag from that of a replacement still running by
 // the incident records: the pool then shows why it is unavailable, and the
-// next replacement waits before its node is disrupted.
+// next replacement waits before its node is disrupted. It removes such a tag
+// itself in one case only, an add-first operation whose delete was recorded
+// and which the pool shows finished (removeFinishedSuccessorTag).
 
 // Reason codes of a pool that carries a tag no running replacement owns.
 const (
 	successorTagLeft = "successor-tag-left"
 	replacingTagLeft = "replacing-tag-left"
 )
+
+// successorTagRemovedAction is the audit row of the incident whose
+// kubeneuron-successor tag the controller removed after the hand-over.
+const successorTagRemovedAction = "successor-tag-removed"
 
 // markerOwnerTTL bounds how long the incident found for a left tag is reused
 // before every record is read again.
@@ -47,6 +53,9 @@ type poolMarks struct {
 	// owners are the incidents found for markers no open replacement
 	// owns, by marker.
 	owners map[string]markerOwner
+	// untag serializes the reread of left markers and their removal, so a
+	// tag is removed, and recorded, once.
+	untag sync.Mutex
 }
 
 type poolMarkCheck struct {
@@ -133,7 +142,8 @@ func (c *Controller) readPoolMarkers(ctx context.Context, pin cloud.NodeIdentity
 // markingOf names the replacements of markers read from the pinned node's
 // pool. A marker whose replacement has ended is read again before it counts
 // as left: that replacement removed it before its record ended, unless it
-// handed the pool over.
+// handed the pool over. A left marker the controller may remove is removed
+// instead (removeFinishedSuccessorTag).
 func (c *Controller) markingOf(ctx context.Context, pin cloud.NodeIdentity, markers []poolmarker.Marker) (poolMarking, error) {
 	var marking poolMarking
 	var left []*leftMarker
@@ -153,17 +163,66 @@ func (c *Controller) markingOf(ctx context.Context, pin cloud.NodeIdentity, mark
 	if len(left) == 0 {
 		return marking, nil
 	}
-	again, err := c.readPoolMarkers(ctx, pin)
+	c.poolMarks.untag.Lock()
+	defer c.poolMarks.untag.Unlock()
+	// Bounded, as the lock is held: a read that does not answer stops no
+	// other pool's check for longer.
+	readCtx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
+	again, err := c.readPoolMarkers(readCtx, pin)
+	cancel()
 	if err != nil {
 		return poolMarking{}, err
 	}
 	for _, l := range left {
-		if slices.Contains(again, l.marker) {
-			marking.left = l
-			break
+		if !slices.Contains(again, l.marker) || c.removeFinishedSuccessorTag(ctx, l) {
+			continue
 		}
+		marking.left = l
+		break
 	}
 	return marking, nil
+}
+
+// removeFinishedSuccessorTag removes the kubeneuron-successor tag a handed-over
+// add-first operation left, in one case only: the operation recorded the
+// delete of the old machine, and the pool shows that machine gone, the
+// successor in the pool and the pool Succeeded at the node count in the tag.
+// The provider closes the operation as at the end of its replacement, and
+// changes neither the pool's size nor its machines. The owner's audit trail
+// records the removal; its state and its record stay as they are. It reports
+// whether the tag was removed.
+func (c *Controller) removeFinishedSuccessorTag(ctx context.Context, l *leftMarker) bool {
+	owner, m := l.owner, l.marker
+	if owner == nil || m.Successor == "" {
+		return false
+	}
+	rec := owner.Successor
+	if rec == nil || rec.Outcome != types.SuccessorHandedOver || rec.DeleteIntentAt == nil || poolmarker.SuccessorToken(rec.Operation) != m.Successor {
+		return false
+	}
+	plat, ok := c.platform.(platform.SuccessorDeleteRecorder)
+	if !ok {
+		return false
+	}
+	// A write once asked for is not cut short by the caller's deadline: a
+	// removal the audit trail does not record would read as an operator's.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), successorSweepTimeout)
+	defer cancel()
+	if err := plat.FinishSuccessorReplacement(ctx, rec.Successor); err != nil {
+		if c.logOnce.first("successor-tag/" + owner.ID + "/" + err.Error()) {
+			c.log.Info("the tag of a handed-over add-first replacement stays on its pool", "incident", owner.ID, "operation", rec.Operation, "reason", err)
+		}
+		return false
+	}
+	result := fmt.Sprintf("the pool shows add-first operation %s finished (the old machine gone, the successor in the pool, and the pool back at the node count it had before it grew), so KubeNeuron removed its kubeneuron-successor tag", rec.Operation)
+	if err := c.store.AppendAudit(ctx, &types.AuditEntry{
+		IncidentID: owner.ID, Time: time.Now(), FromState: owner.State, ToState: owner.State,
+		Actor: "system", Action: successorTagRemovedAction, Result: result, DryRun: owner.DryRun,
+		Params: map[string]string{"operation": rec.Operation, "pool": m.Pool},
+	}); err != nil {
+		c.log.Error("recording the removal of a successor tag failed", "incident", owner.ID, "operation", rec.Operation, "err", err)
+	}
+	return true
 }
 
 // markerOwner finds the incident whose replacement wrote m, and whether that

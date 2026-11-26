@@ -4,10 +4,14 @@ package controller
 
 import (
 	"context"
+	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/safety"
@@ -21,7 +25,7 @@ import (
 func leftTag(t *testing.T, st *sqlite.Store, replacing, recorded bool) poolmarker.Marker {
 	t.Helper()
 	old := &types.Incident{ID: "old", Target: types.Target{Node: "n3"}, Class: types.ClassFellOffBus, State: types.StateNeedsHuman, Attempt: 1}
-	m := poolmarker.Marker{Pool: "train"}
+	m := poolmarker.Marker{Pool: "train", Count: 4}
 	if replacing {
 		m.Tag, m.Value, m.Machine = "kubeneuron-replacing", "aks-train-3:4", "aks-train-3"
 		old.RemoveFirst = &types.RemoveFirstRecord{Version: 1, Outcome: types.RemoveFirstNeedsOperator, MachineName: m.Machine,
@@ -334,6 +338,148 @@ func TestPoolsShowAPoolTag(t *testing.T) {
 			}
 			if tc.order == recoverymode.AddFirst && (row.ReasonCode != successorTagLeft || row.Reason != row.ReplacementReason) {
 				t.Fatalf("add-first does not point at REPLACEMENT: %+v", row)
+			}
+		})
+	}
+}
+
+// recordDelete makes the handed-over operation of incident old one that
+// recorded the delete of its old machine; shape changes it further.
+func recordDelete(t *testing.T, st *sqlite.Store, shape func(*types.SuccessorRecord)) {
+	t.Helper()
+	ctx := context.Background()
+	old, err := st.GetIncident(ctx, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-2 * time.Hour).UTC()
+	s := old.Successor
+	s.Instance, s.Phase, s.ProviderID, s.Node = "i-n3", cloud.SuccessorCreated, "aws:///zone/i-n9", "n9"
+	s.DeleteIntentAt, s.DeleteActionID = &at, "old-replace"
+	s.Reason = "KubeNeuron could not confirm that the old machine of node n3 was removed"
+	if shape != nil {
+		shape(s)
+	}
+	if err := st.UpdateIncident(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tagRemovals are the successor tag removals on incident old's audit trail.
+func tagRemovals(t *testing.T, st *sqlite.Store) []*types.AuditEntry {
+	t.Helper()
+	var out []*types.AuditEntry
+	for _, e := range trail(t, st, "old") {
+		if e.Action == successorTagRemovedAction {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (p *successorPlatform) poolTags() []poolmarker.Marker {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.markers)
+}
+
+// The kubeneuron-successor tag of a handed-over add-first operation that
+// recorded the delete of its old machine is removed once the pool shows that
+// replacement finished. The next replacement in the pool goes on, incident
+// old's audit trail records the removal, and that incident and its record
+// stay as they are.
+func TestTheTagOfAFinishedAddFirstIsRemoved(t *testing.T) {
+	p := newSuccessorPlatform()
+	c, st, notifier := successorFixture(t, recoverymode.Automatic, p, "")
+	ctx := context.Background()
+	p.markers = []poolmarker.Marker{leftTag(t, st, false, true)}
+	recordDelete(t, st, nil)
+	before, err := st.GetIncident(ctx, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.observe = func() (addfirst.Observation, error) { return addfirst.Settled, nil }
+	id := openOn(t, c, "n1")
+	inc := step(t, c, st, id, 20)
+	entries := trail(t, st, id)
+	if requests, _, _, _, _ := p.counts(); auditHas(entries, "recovery-unavailable", "") || notices(notifier, "carries") != 0 || requests != 1 {
+		t.Fatalf("state=%s requests=%d, want the replacement to go on%s", inc.State, requests, dump(entries))
+	}
+	removed := tagRemovals(t, st)
+	want := "the pool shows add-first operation old-a1 finished (the old machine gone, the successor in the pool, and the pool back at the node count it had before it grew), so KubeNeuron removed its kubeneuron-successor tag"
+	if len(removed) != 1 || removed[0].Result != want || removed[0].FromState != types.StateNeedsHuman || removed[0].ToState != types.StateNeedsHuman ||
+		removed[0].Params["operation"] != "old-a1" || removed[0].Params["pool"] != "train" {
+		t.Fatalf("want one removal on incident old: %q%s", want, dump(removed))
+	}
+	if p.finishes() != 1 || len(p.poolTags()) != 0 {
+		t.Fatalf("closed %d times, tags %+v; want the tag removed once", p.finishes(), p.poolTags())
+	}
+	after, err := st.GetIncident(ctx, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.State != before.State || !reflect.DeepEqual(after.Successor, before.Successor) || after.RemediationSlotHeld != before.RemediationSlotHeld {
+		t.Fatalf("incident old changed: %s %+v, was %s %+v", after.State, after.Successor, before.State, before.Successor)
+	}
+}
+
+// The pools table finds such a tag first, removes it and shows the pool
+// with nothing left on it.
+func TestPoolsRemoveTheTagOfAFinishedAddFirst(t *testing.T) {
+	p := newSuccessorPlatform()
+	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
+	p.markers = []poolmarker.Marker{leftTag(t, st, false, true)}
+	recordDelete(t, st, nil)
+	p.observe = func() (addfirst.Observation, error) { return addfirst.Settled, nil }
+	left, running := c.markerChecker(context.Background())(types.Node{Name: "n1", UID: "uid-n1"})
+	if left != nil || running != "" || p.finishes() != 1 || len(tagRemovals(t, st)) != 1 || len(p.poolTags()) != 0 {
+		t.Fatalf("left %+v, running %q, closed %d times, tags %+v%s", left, running, p.finishes(), p.poolTags(), dump(tagRemovals(t, st)))
+	}
+}
+
+// No other tag is removed: one no record names, the replacing tag of a
+// remove-first replacement, the tag of an operation that recorded no delete
+// or that an operator settled, and none while the pool does not show the
+// replacement finished: the old machine still there or going, another size
+// than the tag's, or a pool that cannot be read. The tag stays and holds
+// the pool.
+func TestALeftTagStaysUnlessItsAddFirstFinished(t *testing.T) {
+	otherSize := fmt.Errorf("azure: agent pool train has 5 nodes after operation old-a1, not 4; it was not shrunk: %w", cloud.ErrNeedsOperator)
+	for _, tc := range []struct {
+		name                         string
+		replacing, recorded, deleted bool
+		shape                        func(*types.SuccessorRecord)
+		observed                     addfirst.Observation
+		observeErr, finishErr        error
+		finishes                     int
+	}{
+		{name: "no record of the operation", observed: addfirst.Settled},
+		{name: "a remove-first replacing tag", replacing: true, recorded: true, observed: addfirst.Settled},
+		{name: "no recorded delete", recorded: true, observed: addfirst.Settled},
+		{name: "settled by an operator", recorded: true, deleted: true, observed: addfirst.Settled,
+			shape: func(s *types.SuccessorRecord) { s.Outcome = "settled-by-operator" }},
+		{name: "the old machine still there", recorded: true, deleted: true, observed: addfirst.Untouched},
+		{name: "the old machine going", recorded: true, deleted: true, observed: addfirst.Deleting},
+		{name: "a pool the operation does not explain", recorded: true, deleted: true, observed: addfirst.Unknown},
+		{name: "another size than the tag's", recorded: true, deleted: true, observed: addfirst.Settled, finishErr: otherSize, finishes: 1},
+		{name: "an unreadable pool", recorded: true, deleted: true, observeErr: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newSuccessorPlatform()
+			c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
+			m := leftTag(t, st, tc.replacing, tc.recorded)
+			if tc.deleted {
+				recordDelete(t, st, tc.shape)
+			}
+			p.markers, p.finishErr = []poolmarker.Marker{m}, tc.finishErr
+			p.observe = func() (addfirst.Observation, error) { return tc.observed, tc.observeErr }
+			pin := cloud.NodeIdentity{Node: "n1", NodeUID: "uid-n1", ProviderID: "aws:///zone/i-n1", InstanceID: "i-n1"}
+			marking, err := c.poolMarking(context.Background(), pin)
+			if err != nil || marking.left == nil || marking.left.marker != m {
+				t.Fatalf("marking = %+v, %v; want the tag left", marking, err)
+			}
+			if p.finishes() != tc.finishes || !slices.Equal(p.poolTags(), []poolmarker.Marker{m}) || tc.recorded && len(tagRemovals(t, st)) != 0 {
+				t.Fatalf("closed %d times, tags %+v; want the tag kept%s", p.finishes(), p.poolTags(), dump(trail(t, st, "old")))
 			}
 		})
 	}
