@@ -80,44 +80,55 @@ func (c *Controller) authorizeAndStartStep(ctx context.Context, inc *types.Incid
 			}
 			return c.parkForApproval(ctx, inc, step, note)
 		}
-		verdict, reason := c.authorizeByPolicy(ctx, inc, step, pol)
-		switch verdict {
-		case policyRun:
-			// Recorded once the step has started and before its goroutine
-			// runs, so every step the policy started names the policy, however
-			// fast the step finishes.
-			if held, err := c.holdForRepairOwner(ctx, inc, step); held || err != nil {
-				return err
-			}
-			params, _ := c.authorisedPool(ctx, inc, pol.Automatic)
-			if params == nil {
-				params = map[string]string{}
-			}
-			params["config_digest"] = c.runtimeConfig(ctx).SourceDigest
-			return c.startStepThen(ctx, inc, step, policyActor(pol.Name), func() {
-				now := time.Now()
-				if err := c.store.AppendAudit(ctx, &types.AuditEntry{
-					IncidentID: inc.ID, Time: now, FromState: inc.State, ToState: inc.State,
-					Actor: policyActor(pol.Name), Action: policyAuthorisedAction, Params: params,
-					Result: policyAuthorisationNote(pol, now) + ": " + step.Name, DryRun: inc.DryRun,
-				}); err != nil {
-					c.log.Error("policy authorisation audit append failed", "incident", inc.ID, "err", err)
-				}
-			})
-		case policyHold:
-			c.deferStep(inc, step, metrics.DeferAutomaticLimit)
-			c.logOnceStepHeld(inc, step, pol, reason)
-			return nil
-		default:
-			if held, err := c.holdForRepairOwner(ctx, inc, step); held || err != nil {
-				return err
-			}
-			return c.parkForApproval(ctx, inc, step,
-				fmt.Sprintf("automatic policy %s did not authorise this step: %s", pol.Name, reason))
-		}
+		return c.authorizeAutomatic(ctx, inc, step, pol)
 	}
 	if held, err := c.holdForRepairOwner(ctx, inc, step); held || err != nil {
 		return err
 	}
 	return c.startStep(ctx, inc, step, "system")
+}
+
+// authorizeAutomatic is the automatic gate of a step that needs approval:
+// the policy runs it, holds it at a limit, or hands it to a person.
+func (c *Controller) authorizeAutomatic(ctx context.Context, inc *types.Incident, step *playbook.Step, pol playbook.Policy) error {
+	verdict, reason := c.authorizeByPolicy(ctx, inc, step, pol)
+	switch verdict {
+	case policyRun:
+		// Recorded once the step has started and before its goroutine
+		// runs, so every step the policy started names the policy, however
+		// fast the step finishes.
+		if held, err := c.holdForRepairOwner(ctx, inc, step); held || err != nil {
+			return err
+		}
+		params, _ := c.authorisedPool(ctx, inc, pol.Automatic)
+		if params == nil {
+			params = map[string]string{}
+		}
+		params["config_digest"] = c.runtimeConfig(ctx).SourceDigest
+		return c.startStepThen(ctx, inc, step, policyActor(pol.Name), func() {
+			now := time.Now()
+			if err := c.store.AppendAudit(ctx, &types.AuditEntry{
+				IncidentID: inc.ID, Time: now, FromState: inc.State, ToState: inc.State,
+				Actor: policyActor(pol.Name), Action: policyAuthorisedAction, Params: params,
+				Result: policyAuthorisationNote(pol, now) + ": " + step.Name, DryRun: inc.DryRun,
+			}); err != nil {
+				c.log.Error("policy authorisation audit append failed", "incident", inc.ID, "err", err)
+			}
+		})
+	case policyHold:
+		c.deferStep(inc, step, metrics.DeferAutomaticLimit)
+		c.logOnceStepHeld(inc, step, pol, reason)
+		return nil
+	case policyParkUnconfirmed:
+		if held, err := c.holdForRepairOwner(ctx, inc, step); held || err != nil {
+			return err
+		}
+		return c.parkRound(ctx, inc, step, reason, map[string]string{parkKindParam: parkKindUnconfirmed})
+	default:
+		if held, err := c.holdForRepairOwner(ctx, inc, step); held || err != nil {
+			return err
+		}
+		return c.parkForApproval(ctx, inc, step,
+			fmt.Sprintf("automatic policy %s did not authorise this step: %s", pol.Name, reason))
+	}
 }

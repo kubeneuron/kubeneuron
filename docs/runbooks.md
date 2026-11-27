@@ -7,7 +7,8 @@ page. In DryRun mode every "playbook" reference below is a logged plan, not
 an executed action. An alert alone does not let an Automatic policy replace
 the node: until the agent or the node's health profile reports the same
 class on that node, the replacement waits for approval, and the incident
-says what to check.
+says what to check. When the agent confirms, the request is withdrawn and
+the policy re-evaluates the step.
 
 ## GPU signal alerts (feed the controller webhook)
 

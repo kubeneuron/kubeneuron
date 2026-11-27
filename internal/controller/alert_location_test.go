@@ -20,6 +20,10 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
+const unconfirmedParkText = "Automatic replacement did not run: only a metric alert reported this fault, and neither the agent nor the node's health profile has confirmed it on this node"
+
+var confirmer = map[types.SignalSource]string{types.SourceAgentEvent: "the agent", types.SourceNodeHealth: "the node's health profile"}
+
 const alertRule = "a metric alert alone does not place the fault on the node; neither the agent nor the node's health profile has reported this class there"
 
 // cloudPackReplaceClasses reads the classes the shipped cloud policy pack
@@ -55,14 +59,22 @@ func cloudPackReplaceClasses(t *testing.T) []types.ProblemClass {
 // platform whose node evidence reads healthy vendor software.
 func alertFixture(t *testing.T, class types.ProblemClass) (*Controller, *sqlite.Store, func(string) string) {
 	t.Helper()
-	c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 4)
+	c, st, _, run := alertFixtureWith(t, class, autoSettings())
+	return c, st, run
+}
+
+// alertFixtureWith is alertFixture under the given automatic settings, with
+// the notifier.
+func alertFixtureWith(t *testing.T, class types.ProblemClass, settings *recoverymode.Settings) (*Controller, *sqlite.Store, *recordingNotifier, func(string) string) {
+	t.Helper()
+	c, st, notifier := autoFixture(t, recoverymode.Automatic, settings, 4)
 	book := &playbook.Playbook{Name: "cloud-replace", Target: "node", Steps: []playbook.Step{
 		{Name: "cordon", Action: "platform.cordon"},
 		{Name: "drain", Action: "platform.drain", Approval: "required"},
 		{Name: "replace", Action: "platform.replace_node", Approval: "required"},
 	}}
 	engine, err := playbook.NewEngine(map[string]*playbook.Playbook{"cloud-replace": book}, []playbook.Policy{{
-		Name: autoPolicy, Class: class, Playbook: "cloud-replace", Mode: recoverymode.Automatic, Automatic: autoSettings(),
+		Name: autoPolicy, Class: class, Playbook: "cloud-replace", Mode: recoverymode.Automatic, Automatic: settings,
 		ReplacementStrategy: recoverymode.RemoveFirst,
 	}})
 	if err != nil {
@@ -70,7 +82,7 @@ func alertFixture(t *testing.T, class types.ProblemClass) (*Controller, *sqlite.
 	}
 	c.SetEngine(engine)
 	c.platform = &evidencePlatform{nodes: map[string]*evidence.Node{"n1": healthyEvidenceNode()}}
-	return c, st, func(id string) string {
+	return c, st, notifier, func(id string) string {
 		inc := step(t, c, st, id, 50)
 		if inc.State == types.StateAwaitingApproval {
 			return string(inc.State) + ": " + parkReason(t, st, id)
@@ -104,8 +116,8 @@ func TestAlertAloneDoesNotLocateTheFault(t *testing.T) {
 				if loc := firstEvidence(t, st, id).Location; loc.Location != types.LocationUnknown || loc.Rule != alertRule {
 					t.Fatalf("location=%+v, want unknown by the alert rule", loc)
 				}
-				if got := run(id); !strings.HasPrefix(got, string(types.StateAwaitingApproval)) || !strings.Contains(got, "the fault location is unknown (rule: "+alertRule+")") ||
-					!strings.Contains(got, "kubeneuronctl incidents show "+id+" lists the alert") {
+				if got := run(id); !strings.HasPrefix(got, string(types.StateAwaitingApproval)) || !strings.Contains(got, unconfirmedParkText+" (rule: "+alertRule+")") ||
+					!strings.HasSuffix(got, "run kubeneuronctl incidents show "+id) {
 					t.Fatalf("%s, want a park naming the alert rule", got)
 				}
 			})
@@ -128,7 +140,7 @@ func TestAlertAloneDoesNotLocateTheFault(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if loc := evidence.Latest(trail).Location; loc.Location != types.LocationThisNode || !strings.Contains(loc.Rule, string(source)) {
+					if loc := evidence.Latest(trail).Location; loc.Location != types.LocationThisNode || !strings.Contains(loc.Rule, confirmer[source]+" confirmed it") {
 						t.Fatalf("location=%+v, want this-node confirmed by %s", loc, source)
 					}
 					if got := run(id); got != string(types.StateResolved) {

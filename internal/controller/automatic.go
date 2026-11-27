@@ -41,6 +41,10 @@ const (
 	policyHold
 	// policyRun authorises the step.
 	policyRun
+	// policyParkUnconfirmed hands the step to a person because only a
+	// metric alert reported the fault. The round is withdrawn when the node
+	// confirms it (withdrawUnconfirmedRound).
+	policyParkUnconfirmed
 )
 
 // automaticPolicyFor returns the live policy of the incident when it is in
@@ -190,8 +194,8 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 	}
 	// Last, so the limits and the breaker above still answer first: a
 	// replacement needs the fault located on this node.
-	if reason := c.unlocatedFault(ctx, inc); replaces && reason != "" {
-		return policyPark, reason
+	if verdict, reason := c.unlocatedFault(ctx, inc); replaces && reason != "" {
+		return verdict, reason
 	}
 	return policyRun, ""
 }

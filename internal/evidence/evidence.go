@@ -415,13 +415,27 @@ func Latest(audit []*types.AuditEntry) *types.IncidentEvidence {
 	// the node, whichever came first: the row is written when the signal
 	// joins, the evidence when the incident opens.
 	if out != nil && out.Location.Rule == alertRule {
-		for _, entry := range audit {
-			if entry != nil && entry.Action == ConfirmAction {
-				out.Location = types.LocationEvidence{Location: types.LocationThisNode,
-					Rule: "evidence points to this node: a metric alert reported the class and the " + entry.Params["source"] + " signal of the node confirmed it, and no other node the same class"}
-				break
-			}
+		if _, who := Confirmer(audit); who != "" {
+			out.Location = types.LocationEvidence{Location: types.LocationThisNode,
+				Rule: "evidence points to this node: a metric alert reported the class and " + who + " confirmed it on the node, and no other node the same class"}
 		}
 	}
 	return out
+}
+
+// Confirmer returns the source of the node's own report of the class, and
+// who that is in the words of the documentation, or "" when the node has not
+// reported it.
+func Confirmer(audit []*types.AuditEntry) (source, who string) {
+	for _, entry := range audit {
+		if entry == nil || entry.Action != ConfirmAction {
+			continue
+		}
+		source = entry.Params["source"]
+		if source == string(types.SourceNodeHealth) {
+			return source, "the node's health profile"
+		}
+		return source, "the agent"
+	}
+	return "", ""
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -583,6 +584,12 @@ func (c *Controller) verifyAfterOwnersReplacement(ctx context.Context, inc *type
 // the approved action, and a re-park orphans every stale decision by
 // construction rather than by timestamp comparison.
 func (c *Controller) parkForApproval(ctx context.Context, inc *types.Incident, step *playbook.Step, note string) error {
+	return c.parkRound(ctx, inc, step, note, nil)
+}
+
+// parkRound is parkForApproval with params on the park's audit entry, which
+// also names the round when there are any.
+func (c *Controller) parkRound(ctx context.Context, inc *types.Incident, step *playbook.Step, note string, params map[string]string) error {
 	from := inc.State
 	if from != types.StateAwaitingApproval {
 		if err := playbook.Transition(inc, types.StateAwaitingApproval); err != nil {
@@ -611,10 +618,14 @@ func (c *Controller) parkForApproval(ctx context.Context, inc *types.Incident, s
 		if err := tx.UpdateIncident(ctx, inc); err != nil {
 			return err
 		}
+		if params != nil {
+			params = maps.Clone(params)
+			params[approvalRoundParam] = strconv.Itoa(inc.ApprovalEpoch)
+		}
 		if err := tx.AppendAudit(ctx, &types.AuditEntry{
 			IncidentID: inc.ID, Time: now,
 			FromState: from, ToState: types.StateAwaitingApproval,
-			Actor: "system", Action: step.Name, Result: note, DryRun: inc.DryRun,
+			Actor: "system", Action: step.Name, Result: note, Params: params, DryRun: inc.DryRun,
 		}); err != nil {
 			return err
 		}
@@ -706,14 +717,19 @@ func (c *Controller) resumeAwaitingApproval(ctx context.Context, inc *types.Inci
 			"incident", inc.ID, "round", inc.ApprovalEpoch, "actor", decision.Actor, "decided_at", decision.At)
 		decision = nil
 	}
+	if decision == nil && (ttl <= 0 || time.Since(inc.StateChangedAt) <= ttl) {
+		if decision, err = c.withdrawUnconfirmedRound(ctx, inc); err != nil {
+			return err
+		}
+	}
 	if decision != nil {
 		step, done, err := c.runtimeConfig(ctx).Engine.NextStep(inc)
-		// An approval is honoured under the configuration the operator
-		// published, not under one it has replaced: until that is loaded,
+		// An approval, or a withdrawal, is honoured under the configuration
+		// the operator published, not under one it has replaced: until that is loaded,
 		// nothing below may re-park the round or quarantine the incident
 		// because the loaded playbook no longer matches. A rejection does
 		// not wait.
-		if decision.Decision == types.ApprovalApproved {
+		if decision.Decision != types.ApprovalRejected {
 			held := step
 			if err != nil || done {
 				held = &playbook.Step{Name: firstNonBlank(decision.StepName, "the approved step")}
@@ -730,6 +746,8 @@ func (c *Controller) resumeAwaitingApproval(ctx context.Context, inc *types.Inci
 			})
 		}
 		switch decision.Decision {
+		case types.ApprovalWithdrawn:
+			return c.resumeWithdrawnRound(ctx, inc, step)
 		case types.ApprovalApproved:
 			// The decision is honored only for the exact step this round asked
 			// about. The round's request record ALWAYS exists and always carries

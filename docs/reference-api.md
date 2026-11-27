@@ -149,7 +149,14 @@ Fault location, per class:
   joins the incident, the location is `this-node`, whether it comes before or
   after the evidence is recorded; the audit trail then has a `node-confirmed`
   row. Further alerts do not change the location. An incident the agent
-  opened, which an alert joins later, is unchanged.
+  opened, which an alert joins later, is unchanged. If the step already waits
+  for approval only because of this rule, the request is withdrawn: the round
+  is closed with the decision `withdrawn` by `system`, the audit trail has an
+  `approval-withdrawn` row naming the source that confirmed, the channels
+  that received the request get a notice, and the policy re-evaluates the
+  step. A step that waits for any other reason stays with the person. Of a
+  withdrawal and a person's approve or reject, the first recorded closes the
+  round, and the other is answered that the round is already decided.
 
 Vendor software is `ok` only when every accelerator resource is fully
 allocatable, a device plugin pod is recognised on the node and running, and

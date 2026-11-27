@@ -1320,6 +1320,10 @@ type ApprovalDecision string
 const (
 	ApprovalApproved ApprovalDecision = "approved"
 	ApprovalRejected ApprovalDecision = "rejected"
+	// ApprovalWithdrawn is the controller's, not a person's: the round was
+	// asked only because a metric alert alone reported the fault, and the
+	// node has since confirmed it. Like a decision, it closes the round.
+	ApprovalWithdrawn ApprovalDecision = "withdrawn"
 	// ApprovalRequested is not a decision: it records, at the moment an
 	// incident parks for approval, the identity of the step the human is being
 	// asked to approve. A later decision binds to this requested identity — the

@@ -16,24 +16,24 @@ import (
 // unlocatedFault says why the recorded evidence does not let an automatic
 // policy replace the node, or "": only a fault located on this node does. A
 // shared or unknown location, or none recorded, waits for a person.
-func (c *Controller) unlocatedFault(ctx context.Context, inc *types.Incident) string {
+func (c *Controller) unlocatedFault(ctx context.Context, inc *types.Incident) (policyVerdict, string) {
 	trail, err := c.store.AuditTrail(ctx, inc.ID)
 	if err != nil {
-		return fmt.Sprintf("the incident's evidence cannot be read (%v)", err)
+		return policyPark, fmt.Sprintf("the incident's evidence cannot be read (%v)", err)
 	}
 	ev := evidence.Latest(trail)
 	if ev == nil {
-		return "automatic replacement needs the fault located on this node; no evidence is recorded"
+		return policyPark, "automatic replacement needs the fault located on this node; no evidence is recorded"
 	}
 	if evidence.AlertOnly(ev.Location) {
-		return fmt.Sprintf("automatic replacement needs the fault located on this node; the fault location is %s (rule: %s). "+
-			"Check whether the node's GPU has the fault: kubeneuronctl incidents show %s lists the alert and any report from the agent. "+
-			"If it does, approve this step; if not, reject it", ev.Location.Location, ev.Location.Rule, inc.ID)
+		return policyParkUnconfirmed, fmt.Sprintf("Automatic replacement did not run: only a metric alert reported this fault, and neither the agent nor the node's health profile has confirmed it on this node (rule: %s). "+
+			"Check whether the node's GPU has the fault: if it does, approve this step; if not, reject it. "+
+			"To see the alert and any report from the agent, run kubeneuronctl incidents show %s", ev.Location.Rule, inc.ID)
 	}
 	if ev.Location.Location != types.LocationThisNode {
-		return fmt.Sprintf("automatic replacement needs the fault located on this node; the fault location is %s (rule: %s)", ev.Location.Location, ev.Location.Rule)
+		return policyPark, fmt.Sprintf("automatic replacement needs the fault located on this node; the fault location is %s (rule: %s)", ev.Location.Location, ev.Location.Rule)
 	}
-	return ""
+	return policyRun, ""
 }
 
 // unqualifiedPair says why an automatic policy may not replace this

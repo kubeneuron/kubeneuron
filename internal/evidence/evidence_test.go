@@ -254,7 +254,7 @@ func TestAlertLocatesTheFaultOnlyWithTheNodesReport(t *testing.T) {
 		t.Fatalf("alert alone: %+v", loc)
 	}
 	for _, trail := range [][]*types.AuditEntry{{row, confirm}, {confirm, row}} {
-		if loc := Latest(trail).Location; loc.Location != types.LocationThisNode || !strings.Contains(loc.Rule, "agent-event") {
+		if loc := Latest(trail).Location; loc.Location != types.LocationThisNode || !strings.Contains(loc.Rule, "the agent confirmed it") {
 			t.Fatalf("confirmed: %+v", loc)
 		}
 	}

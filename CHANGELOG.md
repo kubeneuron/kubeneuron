@@ -40,6 +40,10 @@ API is `v1alpha1`.
   `successor-kept/<incident>/<operation>`, which is not resolved
   automatically. If you route webhook notices by `kind`, add a route for it.
 
+### Security
+
+- In v1.0.0-rc.1 and v1.0.0-rc.2, an alert alone, genuine or sent by anyone who has the webhook token, could lead an Automatic policy to replace a node without confirmation by the agent. An Automatic policy no longer replaces a node for an incident that only metric alerts reported: the replacement waits for approval, and the incident says what to check. When the agent or the node's health profile reports the same class on that node, the approval request is withdrawn and the policy re-evaluates the step. If you relied on a replacement from an alert alone, for example where the agent does not report that class, approve those steps or expect them to wait.
+
 ### Added
 
 - `spec.workflowStore.retention` in the KubeNeuron resource sets how long the
@@ -84,8 +88,6 @@ API is `v1alpha1`.
 - Notifications: an escalation, a step that succeeded and a hold of an add-first replacement no longer carry the text of the cloud or of the node's agent, which can name a cloud account, a role, a full provider ID or a GPU serial. They name the step, say in KubeNeuron's words what kind of failure it was, give the short name of the machine when the step acts on it through the cloud, and point to `kubeneuronctl incidents show <id>`. The same holds for the reason recorded when a replacement is handed to an operator, which the webhook sends with the incident. The full error and the step's output stay in the incident's audit. A hold whose new reason reads the same in the channels is not sent again.
 
 - An Automatic policy no longer replaces a node for an incident opened by a manual signal or a simulation: the replacement waits for approval. An incident opened by a detector, which a manual signal joins later, is unchanged.
-
-- An Automatic policy no longer replaces a node for an incident that only metric alerts reported: the replacement waits for approval, and the incident says what to check. Once the agent or the node's health profile reports the same class on that node, the policy runs as before. If you relied on a replacement from an alert alone, for example where the agent does not report that class, approve those steps or expect them to wait.
 
 - The evidence of a metric alert in the audit trail keeps only the `summary`, `description` and `runbook_url` annotations, each cut to 512 bytes. Before, it kept every annotation the alert carried.
 

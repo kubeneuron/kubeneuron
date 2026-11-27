@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/approval"
+	"github.com/kubeneuron/kubeneuron/internal/evidence"
+	"github.com/kubeneuron/kubeneuron/internal/notify"
+	"github.com/kubeneuron/kubeneuron/internal/playbook"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+const (
+	// parkKindParam names, on the audit entry of a park, why the round was
+	// asked when the reason is one the controller acts on itself.
+	parkKindParam = "park_kind"
+	// parkKindUnconfirmed: only a metric alert reported the fault.
+	parkKindUnconfirmed = "unconfirmed-alert"
+	// approvalRoundParam is the round a park or a withdrawal belongs to.
+	approvalRoundParam = "approval_round"
+	// withdrawnAction is the audit action of a withdrawn round.
+	withdrawnAction = "approval-withdrawn"
+)
+
+// unconfirmedPark says whether the incident's current round was asked only
+// because a metric alert alone reported the fault. A round asked for any
+// other reason, a limit, a cooldown or the node's profile among them, stays
+// with the person.
+func unconfirmedPark(trail []*types.AuditEntry, round int) bool {
+	for _, entry := range trail {
+		if entry.ToState == types.StateAwaitingApproval && entry.Params[parkKindParam] == parkKindUnconfirmed &&
+			entry.Params[approvalRoundParam] == strconv.Itoa(round) {
+			return true
+		}
+	}
+	return false
+}
+
+// withdrawUnconfirmedRound withdraws the undecided current round when it
+// was asked only because a metric alert alone reported the fault and the
+// node has since confirmed it. The withdrawal is the round's decision: of it
+// and a person's approve or reject, the one written first is final. It
+// returns that decision, or nil when the round is not withdrawn.
+func (c *Controller) withdrawUnconfirmedRound(ctx context.Context, inc *types.Incident) (*types.Approval, error) {
+	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !unconfirmedPark(trail, inc.ApprovalEpoch) {
+		return nil, nil
+	}
+	if ev := evidence.Latest(trail); ev == nil || ev.Location.Location != types.LocationThisNode {
+		return nil, nil
+	}
+	request, err := c.store.GetApprovalRequest(ctx, inc.ID, inc.ApprovalEpoch)
+	if err != nil {
+		return nil, nil // the resume below re-parks a round without a request
+	}
+	withdrawal := &types.Approval{
+		IncidentID: inc.ID, StepName: request.StepName, Decision: types.ApprovalWithdrawn,
+		Actor: "system", Channel: "system", At: time.Now(),
+		PlaybookName: request.PlaybookName, StepAction: request.StepAction, StepHash: request.StepHash,
+		ParkEpoch: inc.ApprovalEpoch,
+	}
+	var decided approval.AlreadyDecided
+	switch err := approval.Record(ctx, c.store, withdrawal); {
+	case errors.As(err, &decided):
+		return decided.Prior, nil
+	case err != nil:
+		return nil, err
+	}
+	return withdrawal, nil
+}
+
+// resumeWithdrawnRound records and announces the withdrawal once, then
+// passes the step through the whole automatic gate again: the policy runs
+// it, holds it at a limit, or asks a person in a new round for the reason
+// it gives now.
+func (c *Controller) resumeWithdrawnRound(ctx context.Context, inc *types.Incident, step *playbook.Step) error {
+	request, err := c.store.GetApprovalRequest(ctx, inc.ID, inc.ApprovalEpoch)
+	if err != nil {
+		return c.parkForApproval(ctx, inc, step,
+			"re-parking: this park predates approval rounds and has no request record; a fresh approval is required")
+	}
+	if err := c.announceWithdrawal(ctx, inc, request.StepName); err != nil {
+		return err
+	}
+	if reason := requestMismatch(request, inc.Playbook, step); reason != "" {
+		return c.parkForApproval(ctx, inc, step, "not executing the withdrawn round's step: "+reason)
+	}
+	pol, automatic := c.automaticPolicyFor(ctx, inc)
+	if !automatic {
+		return c.parkForApproval(ctx, inc, step, "step requires human approval")
+	}
+	return c.authorizeAutomatic(ctx, inc, step, pol)
+}
+
+// announceWithdrawal writes the withdrawal's audit entry and sends its
+// notice, once per round: a pass that restarts after either finds the entry.
+func (c *Controller) announceWithdrawal(ctx context.Context, inc *types.Incident, stepName string) error {
+	round := strconv.Itoa(inc.ApprovalEpoch)
+	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	if err != nil {
+		return err
+	}
+	for _, entry := range trail {
+		if entry.Action == withdrawnAction && entry.Params[approvalRoundParam] == round {
+			return nil
+		}
+	}
+	source, who := evidence.Confirmer(trail)
+	msg := fmt.Sprintf("The approval request for step %s of incident %s is withdrawn: %s confirmed the fault on node %s. The automatic policy re-evaluates the step.",
+		stepName, inc.ID, who, inc.Target.Node)
+	if err := c.store.AppendAudit(ctx, &types.AuditEntry{
+		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
+		Actor: "system", Action: withdrawnAction, DryRun: inc.DryRun, Result: msg,
+		Params: map[string]string{approvalRoundParam: round, "source": source},
+	}); err != nil {
+		return err
+	}
+	if err := c.notifier.Notify(ctx, notify.NotifyEvent{Kind: notify.EventActionTaken, Incident: inc, Message: msg}); err != nil {
+		c.log.Warn("withdrawal notice failed", "incident", inc.ID, "round", inc.ApprovalEpoch, "err", err)
+	}
+	return nil
+}

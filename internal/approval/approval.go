@@ -92,7 +92,7 @@ func (m *Manager) Decide(ctx context.Context, incidentID string, step StepIdenti
 	case !errors.Is(err, store.ErrNotFound):
 		return err
 	}
-	return m.store.RecordApproval(ctx, &types.Approval{
+	return Record(ctx, m.store, &types.Approval{
 		IncidentID:   incidentID,
 		StepName:     step.StepName,
 		Decision:     decision,
@@ -105,6 +105,24 @@ func (m *Manager) Decide(ctx context.Context, incidentID string, step StepIdenti
 		ParkEpoch:    step.ParkEpoch,
 		ImpactDigest: step.ImpactDigest,
 	})
+}
+
+// Record writes a decision for its round and reports whether it is the
+// round's first: of two decisions racing past the check in Decide, or a
+// decision and the controller's withdrawal of the round, the one written
+// first is final and the other gets AlreadyDecided.
+func Record(ctx context.Context, s store.Store, a *types.Approval) error {
+	if err := s.RecordApproval(ctx, a); err != nil {
+		return err
+	}
+	first, err := s.FirstApprovalDecision(ctx, a.IncidentID, a.ParkEpoch)
+	if err != nil {
+		return err
+	}
+	if first.Decision != a.Decision || first.Actor != a.Actor || first.Channel != a.Channel || !first.At.Equal(a.At) {
+		return AlreadyDecided{a.IncidentID, a.ParkEpoch, first}
+	}
+	return nil
 }
 
 // Expired reports whether an incident has been awaiting approval longer
