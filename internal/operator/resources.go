@@ -390,11 +390,15 @@ func controllerAffinity(installation *kubeneuronv1alpha1.KubeNeuron) *corev1.Aff
 					// reserves, and EKS Auto Mode may count this one as such.
 					// kubernetes.azure.com/accelerator is left out too, also as a
 					// preference: AKS node auto-provisioning makes no node for a
-					// Pod whose affinity names it.
+					// Pod whose affinity names it. karpenter.azure.com/sku-gpu-manufacturer
+					// is in, as the NodeClaim of AKS does not restrict its domain, and
+					// in our checks AKS and GKE node auto-provisioning and EKS Auto
+					// Mode made a node for a Pod that requires its absence.
 					MatchExpressions: []corev1.NodeSelectorRequirement{
 						{Key: gpuPresentLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"true"}},
 						{Key: gkeAcceleratorLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
 						{Key: eksAutoGPUCountLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
+						{Key: aksNAPGPUManufacturerLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
 					},
 				}},
 			},
@@ -408,14 +412,17 @@ const gpuPresentLabel = "nvidia.com/gpu.present"
 
 // GKE labels its GPU nodes itself, also where the node-feature-discovery
 // does not run, as with the drivers GKE installs. EKS Auto Mode labels a node
-// with GPUs, of any maker, with their count.
+// with GPUs, of any maker, with their count. The GPU nodes that AKS node
+// auto-provisioning made had the maker of their GPUs, and its nodes without
+// a GPU did not have that label.
 const (
-	gkeAcceleratorLabel  = "cloud.google.com/gke-accelerator"
-	eksAutoGPUCountLabel = "eks.amazonaws.com/instance-gpu-count"
+	gkeAcceleratorLabel        = "cloud.google.com/gke-accelerator"
+	eksAutoGPUCountLabel       = "eks.amazonaws.com/instance-gpu-count"
+	aksNAPGPUManufacturerLabel = "karpenter.azure.com/sku-gpu-manufacturer"
 )
 
 // gpuLabelsText names the labels of a GPU node in a condition's message.
-const gpuLabelsText = gpuPresentLabel + "=true, " + gkeAcceleratorLabel + " or " + eksAutoGPUCountLabel
+const gpuLabelsText = gpuPresentLabel + "=true, " + gkeAcceleratorLabel + ", " + eksAutoGPUCountLabel + " or " + aksNAPGPUManufacturerLabel
 
 func controllerDeployment(installation *kubeneuronv1alpha1.KubeNeuron, snapshot *Snapshot, tlsRevision ...string) (*appsv1.Deployment, error) {
 	if err := validateRuntimeSupport(installation); err != nil {

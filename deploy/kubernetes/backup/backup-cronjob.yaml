@@ -63,6 +63,8 @@ spec:
                         operator: DoesNotExist
                       - key: eks.amazonaws.com/instance-gpu-count
                         operator: DoesNotExist
+                      - key: karpenter.azure.com/sku-gpu-manufacturer
+                        operator: DoesNotExist
           # Fits the Pod Security "restricted" profile. The user is the curl
           # image's own (curl_user), so copies an earlier version of this
           # template wrote stay readable and removable by the retention below.

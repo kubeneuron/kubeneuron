@@ -26,13 +26,14 @@ case " $* " in
 	# a node's line is arch|OS image|driver label, from its entries
 	# kubernetes.io/arch, os-image (_ for a space) and nvidia.com/gpu.deploy.driver.
 	# With a jsonpath, as install.sh reads the taints of AKS GPU nodes, it is
-	# name, pool label and taints as key:effect, tab-separated, from the
-	# entries kubernetes.azure.com/agentpool and taints (_ between two taints).
-	selector= previous= output=
+	# the name, the value of each label the jsonpath names, in its order, and
+	# the taints as key:effect from the entry taints (_ between two taints),
+	# tab-separated.
+	selector= previous= output= jsonpath=
 	for arg; do
 		[[ $previous != -l ]] || selector=$arg
 		[[ $arg != go-template=* ]] || output=template
-		[[ $arg != jsonpath=* ]] || output=jsonpath
+		[[ $arg != jsonpath=* ]] || output=jsonpath jsonpath=$arg
 		previous=$arg
 	done
 	IFS=, read -ra terms <<<"$selector"
@@ -61,8 +62,14 @@ case " $* " in
 			image=$(value os-image Amazon_Linux_2023)
 			echo "$(value kubernetes.io/arch amd64)|${image//_/ }|$(value nvidia.com/gpu.deploy.driver '<no value>')" ;;
 		jsonpath)
+			row=${node%%:*} path=$jsonpath
+			while [[ $path == *'{.metadata.labels.'* ]]; do
+				path=${path#*'{.metadata.labels.'}
+				key=${path%%\}*}
+				row+=$'\t'$(value "${key//\\./.}" '')
+			done
 			effects=$(value taints '')
-			printf '%s\t%s\t%s\n' "${node%%:*}" "$(value kubernetes.azure.com/agentpool '')" "${effects//_/ }" ;;
+			printf '%s\t%s\n' "$row" "${effects//_/ }" ;;
 		*) echo "node/${node%%:*}" ;;
 		esac
 	done ;;
@@ -93,7 +100,7 @@ operator() { yq 'select(.kind == "Deployment" and .metadata.name == "kubeneuron-
 advice="Add a node without a GPU, or allow GPU nodes: run install.sh again with --allow-gpu-nodes"
 # A node with any one of these labels has a GPU.
 gpu_labels=(nvidia.com/gpu.present=true cloud.google.com/gke-accelerator=nvidia-tesla-t4
-	eks.amazonaws.com/instance-gpu-count=1)
+	eks.amazonaws.com/instance-gpu-count=1 karpenter.azure.com/sku-gpu-manufacturer=nvidia)
 gpu_cluster="a:nvidia.com/gpu.present=true b:eks.amazonaws.com/instance-gpu-count=1"
 mixed_cluster="a:nvidia.com/gpu.present=true b:nvidia.com/gpu.present=false,kubernetes.io/os=linux"
 
@@ -110,40 +117,110 @@ done
 # for a Pod that requires it. A taint keeps the Pods off such a node.
 NODES="a:nvidia.com/gpu.present=true b:kubernetes.azure.com/accelerator=nvidia" install ||
 	fail "the installer stopped on a cluster with a node the operator's affinity allows"
+# A CPU node of AKS node auto-provisioning has karpenter.azure.com/sku-gpu-count=0
+# and no maker of GPUs: the operator can run on it.
+NODES="a:nvidia.com/gpu.present=true b:karpenter.azure.com/sku-gpu-count=0,karpenter.sh/nodepool=cpu" install ||
+	fail "the installer stopped on a cluster whose node without a GPU is one of node auto-provisioning"
 
 # The installer warns about the AKS GPU nodes that no NoSchedule or NoExecute
-# taint keeps the operator's Pods off, by pool, and goes on. A node with
-# nvidia.com/gpu.present=true is left out: the affinity excludes it. A taint
-# that Kubernetes sets itself, as on a cordoned node, goes away again and
-# does not count.
+# taint keeps the operator's Pods off, by pool, and continues. The GPU nodes
+# of AKS node auto-provisioning have karpenter.azure.com/sku-gpu-name instead
+# of the AKS label, an empty pool label and their NodePool in
+# karpenter.sh/nodepool; they are listed by NodePool, and each kind of line
+# gets its own advice. Node auto-provisioning is named only when a NodePool is
+# listed. A node that the affinity excludes is left out: one with
+# nvidia.com/gpu.present=true, or with the maker of its GPUs in
+# karpenter.azure.com/sku-gpu-manufacturer, as the GPU nodes of node
+# auto-provisioning had. A taint that goes away again does not count: one
+# that Kubernetes or Karpenter set itself, as on a cordoned node, or
+# node.cilium.io/agent-not-ready, which a node has until Cilium runs on it.
 aks="kubernetes.azure.com/accelerator=nvidia,kubernetes.azure.com/agentpool"
+nap="karpenter.azure.com/sku-gpu-count=1,karpenter.azure.com/sku-gpu-name=T4,kubernetes.azure.com/agentpool=,karpenter.sh/nodepool"
+nap_maker="karpenter.azure.com/sku-gpu-manufacturer=nvidia,$nap"
 aks_cluster="a:kubernetes.io/os=linux g1:$aks=gpu1 g2:$aks=gpu1,taints=x:PreferNoSchedule
 	g3:$aks=gpu2,taints=sku:NoSchedule g4:$aks=gpu3,taints=y:NoExecute g5:$aks=gpu4,taints=x:PreferNoSchedule_sku:NoSchedule
 	g6:$aks=gpu5,nvidia.com/gpu.present=true g7:$aks=gpu6 g8:kubernetes.azure.com/accelerator=nvidia
 	g9:$aks=gpu7,taints=node.kubernetes.io/unschedulable:NoSchedule
 	g10:$aks=gpu1,taints=node.kubernetes.io/not-ready:NoSchedule_node.kubernetes.io/not-ready:NoExecute
 	g11:$aks=gpu8,taints=node.kubernetes.io/unschedulable:NoSchedule_sku:NoSchedule
-	g12:$aks=gpu9,taints=node.cloudprovider.kubernetes.io/uninitialized:NoSchedule"
+	g12:$aks=gpu9,taints=node.cloudprovider.kubernetes.io/uninitialized:NoSchedule
+	g13:$aks=gpu10,taints=node.cilium.io/agent-not-ready:NoSchedule g14:$aks=gpu11,taints=node.cilium.io/other:NoSchedule"
+nap_cluster="a:kubernetes.io/os=linux n1:$nap=gpunap
+	n2:$nap=gpunap,taints=node.cilium.io/agent-not-ready:NoSchedule_karpenter.sh/unregistered:NoExecute
+	n3:$nap=tainted,taints=sku:NoSchedule n4:$nap=both,kubernetes.azure.com/accelerator=nvidia
+	n5:karpenter.azure.com/sku-gpu-count=0,kubernetes.azure.com/agentpool=,karpenter.sh/nodepool=cpu
+	n6:$nap=present,nvidia.com/gpu.present=true n7:$nap=disrupted,taints=karpenter.sh/disrupted:NoSchedule
+	n8:$nap_maker=maker n9:$nap_maker=maker,kubernetes.azure.com/accelerator=nvidia"
 plain() { sed $'s/\e\\[[0-9;]*m//g' "$tmp/out"; }
-NODES=$aks_cluster install || fail "the installer stopped on a cluster with AKS GPU nodes without a taint"
-warning="WARNING: AKS GPU nodes (label kubernetes.azure.com/accelerator) without a NoSchedule or NoExecute taint:
-  pool gpu1: 3 node(s)
+# warning_text ON IN: the text after the list, for a taint on ON and a
+# toleration IN.
+warning_text() {
+	echo "The operator, the controller and the observability Pods can be scheduled on these nodes: KubeNeuron keeps them only off nodes labelled nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator, eks.amazonaws.com/instance-gpu-count or karpenter.azure.com/sku-gpu-manufacturer, and these nodes have none of those labels. Taints that Kubernetes or Karpenter set themselves, as on a cordoned node, and node.cilium.io/agent-not-ready, which a node has until Cilium runs on it, do not count. The kubelet of a node can read the Secrets of the Pods on it. To keep these Pods off, put a taint on $1 above. GPU workloads $2 then need a toleration for it; the agents installed by install.sh already tolerate every taint. install.sh sees only the nodes that exist now. A GPU pool that has no nodes at the moment needs the taint too, and a pool you add later needs it when you create it. Look at the taints the pool already has before you change them."
+}
+header="WARNING: AKS GPU nodes (label kubernetes.azure.com/accelerator) without a NoSchedule or NoExecute taint:"
+nap_header="WARNING: AKS GPU nodes without a NoSchedule or NoExecute taint (label kubernetes.azure.com/accelerator, or karpenter.azure.com/sku-gpu-name on nodes of node auto-provisioning):"
+node_pool_advice="For a NodePool of node auto-provisioning, add the taint in its spec.template.spec.taints; the nodes it creates from then on get it:
+  kubectl edit nodepool <name>"
+pool_advice="Microsoft documents this command for an existing pool, with sku=gpu:NoSchedule as an example:
+  az aks nodepool update --resource-group <group> --cluster-name <cluster> --name <pool> --node-taints sku=gpu:NoSchedule"
+pools="  pool gpu1: 3 node(s)
   pool gpu6: 1 node(s)
   node g8
   pool gpu7: 1 node(s)
   pool gpu9: 1 node(s)
-The operator, the controller and the observability Pods can be scheduled on these nodes: KubeNeuron keeps them only off nodes labelled nvidia.com/gpu.present=true or cloud.google.com/gke-accelerator or eks.amazonaws.com/instance-gpu-count, and these nodes have none of those labels. Taints that Kubernetes sets itself, as on a cordoned node, do not count. The kubelet of a node can read the Secrets of the Pods on it. To keep these Pods off, put a taint on each pool above. GPU workloads in the pool then need a toleration for it; the agents installed by install.sh already tolerate every taint. install.sh sees only the nodes that exist now. A GPU pool that has no nodes at the moment needs the taint too, and a pool you add later needs it when you create it. Look at the taints the pool already has before you change them. Microsoft documents this command for an existing pool, with sku=gpu:NoSchedule as an example:
-  az aks nodepool update --resource-group <group> --cluster-name <cluster> --name <pool> --node-taints sku=gpu:NoSchedule"
-[[ $(plain) == *"$warning"* ]] || fail "no warning, or another one, about the AKS GPU nodes without a taint"
+  pool gpu10: 1 node(s)"
+
+NODES=$aks_cluster install || fail "the installer stopped on a cluster with AKS GPU nodes without a taint"
+warning="$header
+$pools
+$(warning_text "each pool" "in the pool") $pool_advice"
+[[ $(plain) == *"$warning"$'\n'* ]] || fail "no warning, or another one, about the AKS GPU nodes without a taint"
+[[ $(plain) != *"node auto-provisioning"* ]] || fail "the warning speaks of node auto-provisioning on a cluster without its GPU nodes"
 [[ $(plain) == *"  pool gpu7: 1 node(s)"* ]] || fail "a cordoned AKS GPU node without a taint of its own is not listed"
+# A node without a pool label gets the advice for a pool too.
+NODES="a:kubernetes.io/os=linux g8:kubernetes.azure.com/accelerator=nvidia" install || fail "the installer stopped on a cluster with an AKS GPU node without a pool label"
+warning="$header
+  node g8
+$(warning_text "each pool" "in the pool") $pool_advice"
+[[ $(plain) == *"$warning"$'\n'* ]] || fail "no warning, or another one, about an AKS GPU node without a pool label"
+NODES="a:kubernetes.io/os=linux g8:kubernetes.azure.com/accelerator=nvidia n1:$nap=gpunap" install ||
+	fail "the installer stopped on a cluster with an AKS GPU node without a pool label and one of node auto-provisioning"
+warning="$nap_header
+  node g8
+  NodePool gpunap: 1 node(s)
+$(warning_text "each pool and NodePool" "in the pool or NodePool") $node_pool_advice
+For a pool, $pool_advice"
+[[ $(plain) == *"$warning"$'\n'* ]] || fail "no warning, or another one, about an AKS GPU node without a pool label next to a NodePool"
+
+NODES=$nap_cluster install || fail "the installer stopped on a cluster with GPU nodes of node auto-provisioning without a taint"
+warning="$nap_header
+  NodePool both: 1 node(s)
+  NodePool gpunap: 2 node(s)
+  NodePool disrupted: 1 node(s)
+$(warning_text "each NodePool" "in the NodePool") $node_pool_advice"
+[[ $(plain) == *"$warning"$'\n'* ]] || fail "no warning, or another one, about the GPU nodes of node auto-provisioning without a taint"
+[[ $(plain) != *"az aks nodepool update"* ]] || fail "advice for a pool on a cluster with only GPU nodes of node auto-provisioning"
+
+NODES="$aks_cluster ${nap_cluster#a:kubernetes.io/os=linux }" install || fail "the installer stopped on a cluster with both kinds of AKS GPU nodes"
+warning="$nap_header
+$pools
+  NodePool both: 1 node(s)
+  NodePool gpunap: 2 node(s)
+  NodePool disrupted: 1 node(s)
+$(warning_text "each pool and NodePool" "in the pool or NodePool") $node_pool_advice
+For a pool, $pool_advice"
+[[ $(plain) == *"$warning"$'\n'* ]] || fail "no warning, or another one, about both kinds of AKS GPU nodes without a taint"
+
 NODES="a:kubernetes.io/os=linux g3:$aks=gpu2,taints=sku:NoSchedule g4:$aks=gpu3,taints=y:NoExecute g6:$aks=gpu5,nvidia.com/gpu.present=true
-	g11:$aks=gpu8,taints=node.kubernetes.io/unschedulable:NoSchedule_sku:NoSchedule" install ||
+	g11:$aks=gpu8,taints=node.kubernetes.io/unschedulable:NoSchedule_sku:NoSchedule g14:$aks=gpu11,taints=node.cilium.io/other:NoSchedule
+	n3:$nap=tainted,taints=sku:NoSchedule n5:karpenter.azure.com/sku-gpu-count=0,kubernetes.azure.com/agentpool=,karpenter.sh/nodepool=cpu
+	n6:$nap=present,nvidia.com/gpu.present=true n8:$nap_maker=maker n9:$nap_maker=maker,kubernetes.azure.com/accelerator=nvidia" install ||
 	fail "install on a cluster with tainted AKS GPU nodes failed"
 if grep -q 'AKS GPU nodes' "$tmp/out"; then fail "a warning about AKS GPU nodes that have a taint"; fi
 # GPU nodes allowed, by the flag or by the installation: no warning.
-NODES=$aks_cluster install --allow-gpu-nodes || fail "install with --allow-gpu-nodes on AKS GPU nodes failed"
+NODES="$aks_cluster $nap_cluster" install --allow-gpu-nodes || fail "install with --allow-gpu-nodes on AKS GPU nodes failed"
 if grep -q 'AKS GPU nodes' "$tmp/out"; then fail "a warning about AKS GPU nodes with --allow-gpu-nodes"; fi
-ALLOWED=true NODES=$aks_cluster install || fail "a re-run after --allow-gpu-nodes on AKS GPU nodes failed"
+ALLOWED=true NODES="$aks_cluster $nap_cluster" install || fail "a re-run after --allow-gpu-nodes on AKS GPU nodes failed"
 if grep -q 'AKS GPU nodes' "$tmp/out"; then fail "a warning about AKS GPU nodes on a re-run after --allow-gpu-nodes"; fi
 
 # A node that a node provisioner made for the operator's affinity has
@@ -175,7 +252,7 @@ grep -Fq '"allowGPUNodes":true' "$tmp/patches" || fail "a re-run did not keep al
 # The operator cannot be scheduled, as on a cluster whose nodes without a GPU have taints.
 message="0/2 nodes are available: 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint {dedicated: system}."
 if ROLLOUT_RC=1 SCHEDULING=$message NODES=$mixed_cluster install; then fail "the installer went on without the operator"; fi
-grep -Fq "The operator Pod cannot be scheduled: $message By default the operator runs only on nodes without a GPU label (nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator or eks.amazonaws.com/instance-gpu-count), and no such node accepts it, for example because of taints. Add a node without a GPU that accepts the Pod, or allow GPU nodes: run install.sh again with --allow-gpu-nodes" "$tmp/out" ||
+grep -Fq "The operator Pod cannot be scheduled: $message By default the operator runs only on nodes without a GPU label (nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator, eks.amazonaws.com/instance-gpu-count or karpenter.azure.com/sku-gpu-manufacturer), and no such node accepts it, for example because of taints. Add a node without a GPU that accepts the Pod, or allow GPU nodes: run install.sh again with --allow-gpu-nodes" "$tmp/out" ||
 	fail "no explanation of the operator that cannot be scheduled"
 if ROLLOUT_RC=1 NODES=$mixed_cluster install; then fail "the installer went on without the operator"; fi
 grep -Fq "the operator did not become ready within 180s" "$tmp/out" || fail "no message for an operator that is not ready"

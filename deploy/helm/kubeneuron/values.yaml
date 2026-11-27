@@ -99,6 +99,8 @@ affinity:
               operator: DoesNotExist
             - key: eks.amazonaws.com/instance-gpu-count
               operator: DoesNotExist
+            - key: karpenter.azure.com/sku-gpu-manufacturer
+              operator: DoesNotExist
 
 # Extra labels merged into every chart-managed object.
 additionalLabels: {}

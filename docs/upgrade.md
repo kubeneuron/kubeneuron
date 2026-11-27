@@ -44,8 +44,8 @@ The remaining instructions apply to installations running v1.0.0-rc.1 or later.
 ## Upgrading from v1.0.0-rc.2
 
 The operator and the managed observability Pods no longer run on GPU nodes,
-labelled `nvidia.com/gpu.present=true`, `cloud.google.com/gke-accelerator` or `eks.amazonaws.com/instance-gpu-count`. The controller already stayed off nodes with the first
-label, and now stays off nodes with the other two as well. Otherwise the new
+labelled `nvidia.com/gpu.present=true`, `cloud.google.com/gke-accelerator`, `eks.amazonaws.com/instance-gpu-count` or `karpenter.azure.com/sku-gpu-manufacturer`. The controller already stayed off nodes with the first
+label, and now stays off nodes with the other three as well. Otherwise the new
 operator Pod stays `Pending` and the upgrade does not take effect. Before you
 upgrade a cluster where the nodes without these labels have taints the
 operator does not tolerate, give the operator a toleration for them in your

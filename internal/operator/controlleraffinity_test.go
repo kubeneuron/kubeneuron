@@ -30,12 +30,14 @@ func TestControllerIsKeptOffGPUNodesByDefault(t *testing.T) {
 	// should make that choice explicitly instead of inheriting the failure.
 	// One term, so a node is excluded by any of the labels: the one of
 	// NVIDIA's node-feature-discovery, the one GKE puts on its GPU nodes, as
-	// it did in our runs where the other was absent, and the GPU count of EKS
-	// Auto Mode.
+	// it did in our runs where the other was absent, the GPU count of EKS
+	// Auto Mode, and the GPU maker that the GPU nodes of AKS node
+	// auto-provisioning had in our run.
 	want := []corev1.NodeSelectorRequirement{
 		{Key: "nvidia.com/gpu.present", Operator: corev1.NodeSelectorOpNotIn, Values: []string{"true"}},
 		{Key: "cloud.google.com/gke-accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
 		{Key: "eks.amazonaws.com/instance-gpu-count", Operator: corev1.NodeSelectorOpDoesNotExist},
+		{Key: "karpenter.azure.com/sku-gpu-manufacturer", Operator: corev1.NodeSelectorOpDoesNotExist},
 	}
 	if got := required.NodeSelectorTerms[0].MatchExpressions; !reflect.DeepEqual(got, want) {
 		t.Fatalf("expressions = %+v, want %+v", got, want)
@@ -78,6 +80,10 @@ func TestControllerAffinityExcludesANodeWithAnyGPULabel(t *testing.T) {
 		{labels.Set{"nvidia.com/gpu.present": "true"}, true},
 		{labels.Set{"cloud.google.com/gke-accelerator": "nvidia-tesla-t4"}, true},
 		{labels.Set{"eks.amazonaws.com/instance-gpu-count": "1"}, true},
+		// A GPU node of AKS node auto-provisioning, and one without a GPU,
+		// as they were labelled in our run.
+		{labels.Set{"karpenter.azure.com/sku-gpu-count": "1", "karpenter.azure.com/sku-gpu-manufacturer": "nvidia", "karpenter.azure.com/sku-gpu-name": "T4"}, true},
+		{labels.Set{"karpenter.azure.com/sku-gpu-count": "0"}, false},
 		// Not excluded by the term: a taint keeps the Pods off such a node.
 		{labels.Set{"kubernetes.azure.com/accelerator": "nvidia"}, false},
 	} {

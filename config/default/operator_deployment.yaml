@@ -33,6 +33,8 @@ spec:
                     operator: DoesNotExist
                   - key: eks.amazonaws.com/instance-gpu-count
                     operator: DoesNotExist
+                  - key: karpenter.azure.com/sku-gpu-manufacturer
+                    operator: DoesNotExist
       securityContext:
         runAsNonRoot: true
         seccompProfile:
