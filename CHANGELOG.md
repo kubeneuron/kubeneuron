@@ -146,6 +146,8 @@ API is `v1alpha1`.
 
 - `install.sh --uninstall --skip-open-incident-check` still checks for open incidents and no longer skips them in silence: a warning lists each incident with a cloud replacement in progress or waiting for the operator, with its pool and what the pool can be left with, or says that the check could not run and points to the provider check in docs/uninstall.md. The uninstall goes on as before. For a node whose machine an incident's replacement deleted, the uninstall no longer prints `kubectl uncordon` or the taint removal command; it says that the Node should disappear on its own.
 
+- The agent image's `nsenter` is now built on Alpine 3.24 and statically linked against musl 1.2.6. It was built on Alpine 3.20, whose support ended on 1 April 2026, with musl 1.2.5. toybox stays at 0.8.13, and the agent calls `nsenter` as before. Upgrading needs no step.
+
 ### Fixed
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.
