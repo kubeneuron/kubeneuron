@@ -65,6 +65,9 @@ type IncidentFilter struct {
 	// OpenSuccessor keeps only incidents whose add-first successor operation
 	// has not ended.
 	OpenSuccessor bool
+	// SuccessorNotice keeps only incidents whose successor notice waits for
+	// a notification channel.
+	SuccessorNotice bool
 	// OpenRemoveFirst keeps only incidents whose planned remove-first
 	// replacement has not ended.
 	OpenRemoveFirst bool

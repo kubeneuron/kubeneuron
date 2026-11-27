@@ -38,13 +38,14 @@ func New(webhookURL string) *Notifier {
 }
 
 var eventEmoji = map[notify.EventKind]string{
-	notify.EventOpened:      ":rotating_light:",
-	notify.EventActionTaken: ":gear:",
-	notify.EventResolved:    ":white_check_mark:",
-	notify.EventNeedsHuman:  ":no_entry:",
-	notify.EventExpired:     ":hourglass:",
-	notify.EventNodeKept:    ":no_entry:",
-	notify.EventStoreOlder:  ":no_entry:",
+	notify.EventOpened:        ":rotating_light:",
+	notify.EventActionTaken:   ":gear:",
+	notify.EventResolved:      ":white_check_mark:",
+	notify.EventNeedsHuman:    ":no_entry:",
+	notify.EventExpired:       ":hourglass:",
+	notify.EventNodeKept:      ":no_entry:",
+	notify.EventSuccessorKept: ":no_entry:",
+	notify.EventStoreOlder:    ":no_entry:",
 }
 
 // Notify implements notify.Notifier.

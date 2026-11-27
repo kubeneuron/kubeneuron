@@ -682,12 +682,21 @@ func (c *Controller) handOverSuccessor(ctx context.Context, inc *types.Incident,
 }
 
 func (c *Controller) endSuccessorFor(ctx context.Context, inc *types.Incident, outcome string, reason failure) error {
+	return c.endSuccessorNoticed(ctx, inc, outcome, reason, "")
+}
+
+// endSuccessorNoticed ends the operation as endSuccessorFor does and, unless
+// notice is "", records with it the notice that sweepSuccessorNotices sends.
+func (c *Controller) endSuccessorNoticed(ctx context.Context, inc *types.Incident, outcome string, reason failure, notice string) error {
 	rec := inc.Successor.Clone()
 	if rec == nil || !rec.Open() {
 		return nil
 	}
 	now := time.Now().UTC()
 	rec.Outcome, rec.Reason, rec.EndedAt = outcome, reason.said, &now
+	if notice != "" {
+		rec.Notice, rec.NoticeState = notice, types.SuccessorNoticePending
+	}
 	result := fmt.Sprintf("operation %s ended %s", rec.Operation, outcome)
 	if reason.full != "" {
 		result += ": " + reason.full
@@ -742,7 +751,7 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 			if next.Operation != rec.Operation || next.Instance != rec.Instance || next.Pool != rec.Pool ||
 				(next.Phase != cloud.SuccessorRequested && next.Phase != cloud.SuccessorCreated) ||
 				(next.Phase == cloud.SuccessorCreated && next.ProviderID == "") {
-				return c.endSuccessor(ctx, inc, types.SuccessorHandedOver, why+"; cannot confirm successor identity during cleanup")
+				return c.handOverSuccessorCleanup(ctx, inc, unidentifiedSuccessorHandover(inc.Target.Node, rec.Pool, inc.ID))
 			}
 			if next.Phase == cloud.SuccessorCreated {
 				rec.Successor = next
@@ -802,19 +811,27 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 
 const busySuccessorCheck = "Check its workloads and the size of the pool, and remove the extra node when it is safe. Then run"
 
+// unidentifiedSuccessorHandover is for a successor whose identity the pool
+// no longer confirms during cleanup: nothing was removed.
+func unidentifiedSuccessorHandover(node, pool, id string) handover {
+	return handover{What: fmt.Sprintf("KubeNeuron could not confirm which machine in pool %s it added as a replacement for node %s, so it removed none. The pool may have one node more than planned, and that node is billed.", pool, node), Check: fmt.Sprintf("Check which machines remain in pool %s and its size, then run", pool), Command: settlementCommand(id)}
+}
+
 func unconfirmedSuccessorHandover(node, pool, id string) handover {
 	return handover{What: fmt.Sprintf("KubeNeuron could not confirm that the replacement node for %s was removed from pool %s. The pool may not have the planned number of nodes; a node more than planned is billed.", node, pool), Check: fmt.Sprintf("Check which machines remain in pool %s and its size, then run", pool), Command: settlementCommand(id)}
 }
 
+// handOverSuccessorCleanup ends the operation for an operator. The incident
+// goes to them with h while it waits for this operation; otherwise the
+// operation ends with a notice of h.
 func (c *Controller) handOverSuccessorCleanup(ctx context.Context, inc *types.Incident, h handover) error {
-	current := inc.Successor.Operation == successorOperation(inc)
+	if inc.Successor.Operation != successorOperation(inc) || inc.State.Halted() {
+		return c.endSuccessorNoticed(ctx, inc, types.SuccessorHandedOver, ownFailure(h.message()), keptSuccessorNotice(inc, h))
+	}
 	if err := c.endSuccessor(ctx, inc, types.SuccessorHandedOver, h.message()); err != nil {
 		return err
 	}
-	if current && !inc.State.Halted() {
-		return c.quarantineAfterStep(ctx, inc, h, false)
-	}
-	return nil
+	return c.quarantineAfterStep(ctx, inc, h, false)
 }
 
 // runningWork names a workload on the node that is neither infrastructure nor
@@ -872,9 +889,11 @@ func (c *Controller) sweepSuccessors(ctx context.Context) {
 func (c *Controller) sweepSuccessor(ctx context.Context, inc *types.Incident, why string) {
 	ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 	defer cancel()
-	if gone, err := c.keepSuccessorOfGoneNode(ctx, inc, why); gone || err != nil {
-		if gone && err != nil {
-			c.log.Error("recording a kept successor failed", "incident", inc.ID, "err", err)
+	if gone, err := c.successorNodeGone(ctx, inc); gone || err != nil {
+		if gone {
+			if err := c.keepSweptSuccessor(ctx, inc, why); err != nil {
+				c.log.Error("recording a kept successor failed", "incident", inc.ID, "err", err)
+			}
 		}
 		return
 	}
@@ -890,16 +909,41 @@ func (c *Controller) sweepSuccessor(ctx context.Context, inc *types.Incident, wh
 // reports that the node is gone, and err a failed read or record. Unless
 // both are clear, the successor must not be removed.
 func (c *Controller) keepSuccessorOfGoneNode(ctx context.Context, inc *types.Incident, why string) (gone bool, err error) {
+	if gone, err := c.successorNodeGone(ctx, inc); !gone || err != nil {
+		return false, err
+	}
+	return true, c.endSuccessor(ctx, inc, types.SuccessorHandedOver, why+goneNodeKept)
+}
+
+const goneNodeKept = "; the node it was to replace is gone, so the successor is kept"
+
+// successorNodeGone reports that a live read finds no Node of the name inc's
+// requested successor was to replace.
+func (c *Controller) successorNodeGone(ctx context.Context, inc *types.Incident) (bool, error) {
 	presence, ok := c.platform.(platform.NodePresence)
 	requested := inc.Successor.Phase != "" && !inc.Successor.UnrequestedPlan()
 	if !ok || !requested || inc.CloudIdentity == nil {
 		return false, nil
 	}
 	exists, err := presence.NodeExists(ctx, inc.CloudIdentity.Node)
-	if err != nil || exists {
-		return false, err
+	return err == nil && !exists, err
+}
+
+// keepSweptSuccessor ends an abandoned operation whose node is gone, with
+// the successor kept. An incident that waits outside a step for this
+// operation goes to an operator, with the handover of a step that timed out
+// on it; it is handed over before the operation ends, so a crash between
+// the two leaves a halted incident, whose notice the next sweep records.
+// Otherwise the operation ends with a notice.
+func (c *Controller) keepSweptSuccessor(ctx context.Context, inc *types.Incident, why string) error {
+	if inc.Successor.Operation == successorOperation(inc) && !inc.State.Halted() {
+		timeout := recoverymode.EffectiveSuccessorTimeout(c.incidentPolicy(ctx, inc).SuccessorTimeout)
+		if err := c.quarantine(ctx, inc, lateSuccessorKeptHandover(inc, timeout)); err != nil {
+			return err
+		}
+		return c.endSuccessor(ctx, inc, types.SuccessorHandedOver, why+goneNodeKept)
 	}
-	return true, c.endSuccessor(ctx, inc, types.SuccessorHandedOver, why+"; the node it was to replace is gone, so the successor is kept")
+	return c.endSuccessorNoticed(ctx, inc, types.SuccessorHandedOver, ownFailure(why+goneNodeKept), keptSuccessorNotice(inc, goneNodeSuccessorHandover(inc)))
 }
 
 // keptLateSuccessor fails an add-first step whose successor was not ready

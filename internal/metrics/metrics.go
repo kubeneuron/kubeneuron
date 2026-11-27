@@ -357,6 +357,13 @@ var (
 		Help: "Approval requests sent again because a notification channel had not accepted them.",
 	})
 
+	// SuccessorNoticeResends counts notices of a kept successor sent again
+	// because no notification channel had accepted them.
+	SuccessorNoticeResends = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "kubeneuron_successor_notice_resends_total",
+		Help: "Notices of a kept replacement machine sent again because no notification channel had accepted them.",
+	})
+
 	// ReconcileSeconds observes one full reconcile pass over the live
 	// incident set. A growing tail warns of store contention or an incident
 	// backlog long before signal-queue drops appear.

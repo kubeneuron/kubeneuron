@@ -101,7 +101,9 @@ func (a *Async) deliver(ctx context.Context, item asyncItem) {
 	for attempt := 1; attempt <= asyncMaxAttempts; attempt++ {
 		sendCtx, cancel := context.WithTimeout(context.Background(), asyncSendTimeout)
 		if item.event != nil {
-			err = a.inner.Notify(sendCtx, *item.event)
+			ev := *item.event
+			ev.Delivered = nil // reported below, once, after the attempt that succeeded
+			err = a.inner.Notify(sendCtx, ev)
 		} else if item.incident != nil {
 			ac := item.incident.context
 			ac.Delivered = nil // reported below, once, after the attempt that succeeded
@@ -110,6 +112,9 @@ func (a *Async) deliver(ctx context.Context, item asyncItem) {
 		}
 		cancel()
 		if err == nil {
+			if item.event != nil && item.event.Delivered != nil {
+				item.event.Delivered(a.ChannelName())
+			}
 			if item.incident != nil && item.incident.context.Delivered != nil {
 				item.incident.context.Delivered(a.ChannelName())
 			}
@@ -197,8 +202,8 @@ func (a *Async) ChannelName() string {
 	return channelName(a.inner)
 }
 
-// reportsDelivery marks Async as reporting an approval request's delivery
-// after its own attempts, not when it is queued.
+// reportsDelivery marks Async as reporting the delivery of an event or an
+// approval request after its own attempts, not when it is queued.
 func (a *Async) reportsDelivery() {}
 
 // RequestApprovalWithContext implements ContextualNotifier: the context rides

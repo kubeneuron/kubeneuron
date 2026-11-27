@@ -101,13 +101,15 @@ func (c *Controller) ResolveSettledCloudOperation(ctx context.Context, id, actor
 		if err := settleCloudOperation(inc, reason, now); err != nil {
 			return err
 		}
-		if from != types.StateResolved {
+		// An incident that expired or was superseded keeps its state: those
+		// end it as well, and a settlement records only the operation.
+		if !from.Terminal() {
 			if err := playbook.Transition(inc, types.StateResolved); err != nil {
 				return err
 			}
-			inc.ResolvedAt = &now
+			inc.ResolvedAt, inc.StateChangedAt = &now, now
 		}
-		inc.UpdatedAt, inc.StateChangedAt = now, now
+		inc.UpdatedAt = now
 		held, inc.RemediationSlotHeld = inc.RemediationSlotHeld, false
 		if err := tx.UpdateIncident(ctx, inc); err != nil {
 			return err
@@ -121,7 +123,7 @@ func (c *Controller) ResolveSettledCloudOperation(ctx context.Context, id, actor
 		if err := tx.ReleaseRepairStep(ctx, id); err != nil {
 			return err
 		}
-		return tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: now, FromState: from, ToState: types.StateResolved, Actor: actor, Action: "cloud-operation-settled", Result: reason})
+		return tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: now, FromState: from, ToState: inc.State, Actor: actor, Action: "cloud-operation-settled", Result: reason})
 	})
 	if err != nil {
 		return nil, false, err

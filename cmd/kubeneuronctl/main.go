@@ -912,6 +912,10 @@ func cmdResolve() *cobra.Command {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Recorded: the replacement node left by an earlier attempt of incident %s is settled. The incident stays open; its current attempt continues.\n", incident.ID)
 				return err
 			}
+			if settled && incident.State.Terminal() && incident.State != types.StateResolved {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Recorded: the cloud operation of incident %s is settled. The incident stays %s.\n", incident.ID, incident.State)
+				return err
+			}
 			if hint := incident.CloudSettlementHint(); hint != "" {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Incident %s is closed.\n%s\n", incident.ID, hint)
 				return err
@@ -1036,7 +1040,29 @@ func successorLines(s *types.SuccessorRecord, now time.Time) []string {
 	if s.Reason != "" {
 		lines = append(lines, "why:       "+s.Reason)
 	}
+	if notice := successorNotice(s); notice != "" {
+		lines = append(lines, "notice:    "+notice)
+	}
 	return lines
+}
+
+// successorNotice says what became of the notice of a kept successor.
+func successorNotice(s *types.SuccessorRecord) string {
+	at := ""
+	if s.NoticeAt != nil {
+		at = s.NoticeAt.Format(time.RFC3339)
+	}
+	switch s.NoticeState {
+	case types.SuccessorNoticePending:
+		return "pending"
+	case types.SuccessorNoticeSent:
+		return "sent " + at
+	case types.SuccessorNoticeSkipped:
+		return "not sent (no notification channel)"
+	case types.SuccessorNoticeDropped:
+		return "not sent (the operation was settled first)"
+	}
+	return ""
 }
 
 // replacementLine names the node that replaced the incident's target, from

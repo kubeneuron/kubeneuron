@@ -12,7 +12,7 @@ import (
 )
 
 // storeBeforeIndexBuild is a store at the version just before 0042, which
-// builds the retention indexes.
+// builds the retention indexes, and the migrations after it.
 func storeBeforeIndexBuild(t *testing.T) (path string, size uint64) {
 	t.Helper()
 	path = filepath.Join(t.TempDir(), "kubeneuron.db")
@@ -24,7 +24,8 @@ func storeBeforeIndexBuild(t *testing.T) (path string, size uint64) {
 		`DROP INDEX idx_events_timestamp`, `DROP INDEX idx_event_outbox_finished`,
 		`DROP INDEX idx_actions_finished`, `DROP INDEX idx_actions_incident`,
 		`DROP INDEX idx_incidents_ended`, `DROP INDEX idx_approvals_incident`,
-		`DELETE FROM schema_version WHERE version = 42`,
+		`ALTER TABLE incidents DROP COLUMN successor_notice_pending`,
+		`DELETE FROM schema_version WHERE version >= 42`,
 	} {
 		if _, err := s.sqlDB.Exec(stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -138,7 +139,7 @@ func TestOpenRefusesAnIndexBuildWithoutTheSpaceForIt(t *testing.T) {
 			if err := s.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if version, indexed := schemaAndIndex(t, path); version != 42 || !indexed {
+			if version, indexed := schemaAndIndex(t, path); version != latestSchema || !indexed {
 				t.Fatalf("schema %d, indexed %v; want the store migrated", version, indexed)
 			}
 		})
@@ -158,7 +159,7 @@ func TestOpenRefusesAnIndexBuildWithoutTheSpaceForIt(t *testing.T) {
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if version, indexed := schemaAndIndex(t, path); version != 42 || !indexed {
+		if version, indexed := schemaAndIndex(t, path); version != latestSchema || !indexed {
 			t.Fatalf("schema %d, indexed %v; want the store migrated", version, indexed)
 		}
 	})
@@ -170,3 +171,6 @@ func TestOpenRefusesAnIndexBuildWithoutTheSpaceForIt(t *testing.T) {
 		_ = s.Close()
 	})
 }
+
+// latestSchema is the version of the last migration.
+const latestSchema = 43

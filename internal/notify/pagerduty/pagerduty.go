@@ -61,12 +61,13 @@ type payload struct {
 }
 
 var eventSeverity = map[notify.EventKind]string{
-	notify.EventOpened:      "warning",
-	notify.EventActionTaken: "info",
-	notify.EventNeedsHuman:  "critical",
-	notify.EventExpired:     "critical",
-	notify.EventNodeKept:    "critical",
-	notify.EventStoreOlder:  "critical",
+	notify.EventOpened:        "warning",
+	notify.EventActionTaken:   "info",
+	notify.EventNeedsHuman:    "critical",
+	notify.EventExpired:       "critical",
+	notify.EventNodeKept:      "critical",
+	notify.EventSuccessorKept: "warning",
+	notify.EventStoreOlder:    "critical",
 }
 
 // Notify implements notify.Notifier.
@@ -96,6 +97,25 @@ func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 	}
 	if ev.Incident == nil {
 		return fmt.Errorf("pagerduty: notify event %q carries no incident", ev.Kind)
+	}
+	if ev.Kind == notify.EventSuccessorKept {
+		// Its own alert: the incident's may be resolved already, and a
+		// trigger on its key would open it again.
+		summary := fmt.Sprintf("KubeNeuron: a replacement machine of incident %s needs an operator: %s", ev.Incident.ID, ev.Message)
+		if len(summary) > 1024 { // Events v2 summary limit
+			summary = summary[:1024]
+		}
+		operation := ""
+		if ev.Incident.Successor != nil {
+			operation = ev.Incident.Successor.Operation
+		}
+		return n.post(ctx, event{
+			RoutingKey: n.RoutingKey, EventAction: "trigger", DedupKey: "successor-kept/" + ev.Incident.ID + "/" + operation,
+			Payload: &payload{
+				Summary: summary, Source: ev.Incident.Target.Node, Severity: eventSeverity[ev.Kind],
+				CustomDetails: map[string]any{"incident_id": ev.Incident.ID},
+			},
+		})
 	}
 	if ev.Kind == notify.EventResolved {
 		return n.post(ctx, event{

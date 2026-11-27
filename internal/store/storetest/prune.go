@@ -308,7 +308,7 @@ func seed(t *testing.T, c *sqlcore.Core) *fixture {
 	// and an action stamped with it: all go together or none.
 	incident := func(id, state string, when time.Time, goes, full bool, open string) {
 		group := []row{f.add("incidents", id, goes)}
-		f.exec(t, `INSERT INTO incidents (id, node, gpu_uuid, class, state, opened_at, updated_at, successor_open, remove_first_open)
+		f.exec(t, `INSERT INTO incidents (id, node, gpu_uuid, class, state, opened_at, updated_at, successor_open, remove_first_open, successor_notice_pending)
 			VALUES (%s, 'node-a', %s, %s, %s, %s, %s, %s)`,
 			lit(id), lit("GPU-"+id), lit(string(types.ClassECCDBE)), lit(state), at(when.Add(-time.Hour)), at(when), open)
 		for i := 1; i <= 2; i++ {
@@ -331,12 +331,13 @@ func seed(t *testing.T, c *sqlcore.Core) *fixture {
 		f.add("node_remediation_followers", follower, goes)
 		f.exec(t, `INSERT INTO node_remediation_followers (incident_id, owner_id) VALUES (%s, %s)`, lit(follower), lit(owner))
 	}
-	const closed = "0, 0"
+	const closed = "0, 0, 0"
 	for i, state := range []string{"RESOLVED", "EXPIRED", "SUPERSEDED", "RESOLVED", "EXPIRED"} {
 		incident(fmt.Sprintf("inc-old-%d", i+1), state, []time.Time{older, old}[i/3], true, true, closed)
 	}
-	incident("inc-successor-open", "RESOLVED", older, false, false, "1, 0")
-	incident("inc-remove-first-open", "EXPIRED", older, false, false, "0, 1")
+	incident("inc-successor-open", "RESOLVED", older, false, false, "1, 0, 0")
+	incident("inc-remove-first-open", "EXPIRED", older, false, false, "0, 1, 0")
+	incident("inc-successor-notice", "RESOLVED", older, false, false, "0, 0, 1")
 	incident("inc-owner", "RESOLVED", older, false, false, closed)
 	incident("inc-follower", "OPEN", fresh, false, false, closed)
 	follows("inc-follower", "inc-owner", false)

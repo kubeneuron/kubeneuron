@@ -65,9 +65,12 @@ restart, and agents keep reporting. Once the images are updated, both
 controller Pods become Ready and the API answers again. A SQLite installation
 is not affected.
 
-This release has one store migration (SQLite 0042, PostgreSQL 0033). It adds
-the indexes by which the hourly retention pass finds the records it deletes.
-The controller builds them before it starts serving, so the first start after
+This release has two store migrations, up to SQLite 0043 and PostgreSQL 0034.
+The first (SQLite 0042, PostgreSQL 0033) adds the indexes by which the hourly retention pass finds
+the records it deletes. The second adds a column with a constant default,
+which records whether the notice of a kept replacement machine waits for a
+notification channel; it rewrites no rows.
+The controller builds the indexes before it starts serving, so the first start after
 the upgrade takes longer on a large store. Until the build finishes the
 controller Pod is not Ready: the controller Service has no endpoint and
 requests through it are refused, and a request sent to the Pod itself is
@@ -115,8 +118,8 @@ stop the controller and rename the existing store file to the path given in
 before you start this version. Otherwise the controller starts with a new,
 empty store, and the earlier file stays under its old name.
 
-To return to rc.2 after the controller has migrated the store (SQLite 0042,
-PostgreSQL 0033), stop writes and restore the pre-upgrade store backup before
+To return to rc.2 after the controller has migrated the store (SQLite 0042
+or later, PostgreSQL 0033 or later), stop writes and restore the pre-upgrade store backup before
 starting the rc.2 controller: it refuses databases with a newer schema. If the
 controller stopped before or during the migration, for want of space or
 because its Pod was removed, the store is still at the rc.2 schema and needs

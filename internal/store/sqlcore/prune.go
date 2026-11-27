@@ -133,16 +133,17 @@ func (c *Core) pruneResources() string {
 	return c.batchDelete("operational_resources", "(kind, id)", pickResources)
 }
 
-// A terminal incident whose replacement is still open is not history
-// yet: the successor and remove-first sweeps find the operation only
-// through this row, and without it a new instance or a pool size is
+// A terminal incident whose replacement is still open, or whose notice
+// of a kept successor no channel has accepted yet, is not history yet:
+// the successor and remove-first sweeps find the operation only through
+// this row, and without it a new instance or a pool size is
 // left that nobody settles. Nor is the owner of a node repair that a
 // follower still waits on: the follower checks the owner's outcome,
 // and the delete would drop its link, so the follower would claim
 // the node as its own repair. Either ages out once the record or the
 // follower ends.
 const terminalOldWhere = `state IN ('RESOLVED','EXPIRED','SUPERSEDED') AND updated_at < ?
-	AND successor_open=0 AND remove_first_open=0
+	AND successor_open=0 AND successor_notice_pending=0 AND remove_first_open=0
 	AND NOT EXISTS (
 		SELECT 1 FROM node_remediation_followers AS follower
 		JOIN incidents AS waiting ON waiting.id=follower.incident_id

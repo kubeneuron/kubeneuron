@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kubeneuron/kubeneuron/internal/notify"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -177,6 +178,25 @@ func TestStoreOlderNoticePages(t *testing.T) {
 		t.Fatalf("event = %+v", got)
 	}
 	if p := got.Payload; p.Summary != notify.StoreOlderMessage || p.Source != "kubeneuron-controller" || p.Severity != "critical" || len(p.CustomDetails) != 0 {
+		t.Fatalf("payload = %+v", p)
+	}
+}
+
+// A kept successor is its own alert, at warning: the incident's alert may be
+// resolved already, and a trigger on its key would open it again.
+func TestSuccessorKeptNoticeIsItsOwnWarning(t *testing.T) {
+	n, got, done := capture(t)
+	defer done()
+	inc := &types.Incident{ID: "inc-1", Target: types.Target{Node: "n1"}, State: types.StateResolved,
+		Successor: &types.SuccessorRecord{Successor: cloud.Successor{Operation: "inc-1-a0"}}}
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventSuccessorKept, Incident: inc, Message: "KubeNeuron kept it"}); err != nil {
+		t.Fatal(err)
+	}
+	if got.EventAction != "trigger" || got.DedupKey != "successor-kept/inc-1/inc-1-a0" || got.Payload == nil {
+		t.Fatalf("event = %+v", got)
+	}
+	p := got.Payload
+	if p.Summary != "KubeNeuron: a replacement machine of incident inc-1 needs an operator: KubeNeuron kept it" || p.Source != "n1" || p.Severity != "warning" {
 		t.Fatalf("payload = %+v", p)
 	}
 }

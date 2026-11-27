@@ -477,10 +477,31 @@ type SuccessorRecord struct {
 	Outcome string     `json:"outcome,omitempty"`
 	// Reason is why it ended that way, or why it waits.
 	Reason string `json:"reason,omitempty"`
+	// Notice tells an operator about a successor that this operation left
+	// running when no handover of the incident did. NoticeState is pending
+	// until a notification channel accepts it, then sent at NoticeAt;
+	// skipped at NoticeAt when no channel is configured, or dropped when an
+	// operator settled the operation first.
+	Notice      string     `json:"notice,omitempty"`
+	NoticeState string     `json:"notice_state,omitempty"`
+	NoticeAt    *time.Time `json:"notice_at,omitempty"`
 }
+
+// States of SuccessorRecord.Notice.
+const (
+	SuccessorNoticePending = "pending"
+	SuccessorNoticeSent    = "sent"
+	SuccessorNoticeSkipped = "skipped"
+	SuccessorNoticeDropped = "dropped"
+)
 
 // Open reports whether the operation has not ended yet.
 func (s *SuccessorRecord) Open() bool { return s != nil && s.Outcome == "" }
+
+// NoticePending reports whether the record's notice waits for a channel.
+func (s *SuccessorRecord) NoticePending() bool {
+	return s != nil && s.NoticeState == SuccessorNoticePending
+}
 
 // Clone returns a deep copy.
 func (s *SuccessorRecord) Clone() *SuccessorRecord {
@@ -511,6 +532,10 @@ func (s *SuccessorRecord) Clone() *SuccessorRecord {
 	if s.EndedAt != nil {
 		t := *s.EndedAt
 		c.EndedAt = &t
+	}
+	if s.NoticeAt != nil {
+		t := *s.NoticeAt
+		c.NoticeAt = &t
 	}
 	return &c
 }

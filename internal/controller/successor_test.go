@@ -37,14 +37,16 @@ type successorPlatform struct {
 	mu sync.Mutex
 	// unavailable: CheckAddFirst's refusal; capacity / ambiguous: what the
 	// request answers; createAfter: polls before the successor appears.
-	zonePolicy           recoverymode.SuccessorZone
-	poolZones            string
-	constraintReads      int
-	constraintErr        error
-	unavailable          error
-	capacity             error
-	ambiguous            bool
-	ambiguousErr         error
+	zonePolicy      recoverymode.SuccessorZone
+	poolZones       string
+	constraintReads int
+	constraintErr   error
+	unavailable     error
+	capacity        error
+	ambiguous       bool
+	ambiguousErr    error
+	// nextPool, when set, is the pool a requested successor reports.
+	nextPool             string
 	createAfter          int
 	polls                int
 	requests             int
@@ -148,6 +150,10 @@ func (p *successorPlatform) PrepareSuccessor(_ context.Context, pin cloud.NodeId
 		}
 		if p.ambiguous {
 			return s, fmt.Errorf("two new instances in pool train: %w", cloud.ErrNeedsOperator)
+		}
+		if p.nextPool != "" {
+			s.Pool = p.nextPool
+			return s, nil
 		}
 		p.polls++
 		if p.polls > p.createAfter {

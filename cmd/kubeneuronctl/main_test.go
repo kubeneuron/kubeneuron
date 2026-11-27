@@ -629,3 +629,49 @@ func TestStatusSaysWhenVersionsDiffer(t *testing.T) {
 		})
 	}
 }
+
+// incidents show says what became of the notice of a kept successor.
+func TestIncidentShowPrintsTheSuccessorNotice(t *testing.T) {
+	at := time.Date(2026, 11, 26, 1, 2, 3, 0, time.UTC)
+	for _, tc := range []struct {
+		state string
+		at    *time.Time
+		want  string
+	}{
+		{types.SuccessorNoticePending, nil, "notice:    pending"},
+		{types.SuccessorNoticeSent, &at, "notice:    sent 2026-11-26T01:02:03Z"},
+		{types.SuccessorNoticeSkipped, &at, "notice:    not sent (no notification channel)"},
+		{types.SuccessorNoticeDropped, &at, "notice:    not sent (the operation was settled first)"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			s := &types.SuccessorRecord{Outcome: types.SuccessorHandedOver, Notice: "KubeNeuron kept it", NoticeState: tc.state, NoticeAt: tc.at}
+			s.Operation, s.Pool = "inc-a0", "train"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"incident": types.Incident{ID: "inc", State: types.StateResolved, Successor: s}, "audit": []types.AuditEntry{}})
+			}))
+			defer server.Close()
+			out, err := runCommand(t, server.URL, "incidents", "show", "inc")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out, tc.want+"\n") {
+				t.Fatalf("incidents show:\n%s\nwant %q", out, tc.want)
+			}
+		})
+	}
+}
+
+// A settlement of an incident that expired says the incident keeps its state.
+func TestResolveSettledOnAnExpiredIncident(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(types.Incident{ID: "inc", State: types.StateExpired})
+	}))
+	defer server.Close()
+	out, err := runCommand(t, server.URL, "resolve", "inc", "--cloud-operation-settled", "--reason", "removed the extra machine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Recorded: the cloud operation of incident inc is settled. The incident stays EXPIRED.\n"; out != want {
+		t.Fatalf("resolve printed %q, want %q", out, want)
+	}
+}

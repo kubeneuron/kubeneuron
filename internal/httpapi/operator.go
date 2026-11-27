@@ -1028,7 +1028,7 @@ func (s *Server) handleIdempotentResolve(w http.ResponseWriter, r *http.Request,
 		w.Header().Set("Idempotent-Replay", "true")
 	}
 	// Replays show the current state, including a later resolution of the incident.
-	if request.CloudOperationSettled && incident.State != types.StateResolved {
+	if request.CloudOperationSettled && !incident.State.Terminal() {
 		writeOperationalJSON(w, http.StatusOK, struct {
 			*types.Incident
 			EarlierSuccessorSettled bool `json:"earlier_successor_settled"`

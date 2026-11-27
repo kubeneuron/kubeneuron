@@ -100,6 +100,11 @@ is not resolved automatically. Resolve it in PagerDuty after you have checked
 the node. `store_older` pages at `critical` with `dedup_key` `store-older`
 when the controller paused automation because the workflow store is older
 than the one it last used; it is not resolved automatically either.
+`successor_kept` triggers at `warning` with `dedup_key`
+`successor-kept/<incident>/<operation>`: KubeNeuron kept a replacement
+machine that an incident which has ended or gone on to another attempt no
+longer uses (see [When two incidents need to repair the same node](#when-two-incidents-need-to-repair-the-same-node)).
+It is not resolved automatically.
 
 The generic webhook receives `POST` JSON
 `{"version":1,"kind":"<event|approval_required>","step?","message?","incident":{...}}`.
@@ -250,6 +255,19 @@ This records the actor, reason and time in the owner's audit, marks the plan
 settled and releases waiting incidents to retry under their own policies.
 If the operation is still running, the next incident can replace the node
 again, which can leave an extra billed node.
+
+When an add-first replacement is abandoned after its incident ended or went on
+to another attempt, KubeNeuron may keep the new machine: the node it was to
+replace is gone, the new node runs workloads, the pool no longer confirms
+which machine is the new one, or the cloud did not confirm a removal. The machine keeps running and is billed. KubeNeuron then sends one
+`successor_kept` notice with the machine's short name and pool, what to check,
+and the settlement command above for that incident. The notice is sent again,
+with pauses from 1 to 15 minutes, until a notification channel accepts it,
+also while automation is paused. `kubeneuronctl incidents show <id>` shows
+`notice: sent <time>`, `pending`, or `not sent (no notification channel)`.
+Without a notification channel, only the audit trail and
+`kubeneuronctl incidents show` record the kept machine. On an incident that is still open, the command settles only the
+earlier attempt's replacement; the incident goes on.
 
 ## Taking a node over from a remediation
 

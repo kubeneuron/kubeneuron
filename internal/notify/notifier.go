@@ -28,6 +28,10 @@ const (
 	// Incident, only Node and IncidentID: there is no incident to show, and a
 	// link to one would lead nowhere.
 	EventNodeKept EventKind = "node_kept"
+	// EventSuccessorKept says an ended repair left a replacement machine
+	// running that the pool may not need, and nobody else was told: the
+	// incident had ended or gone on to another attempt.
+	EventSuccessorKept EventKind = "successor_kept"
 	// EventStoreOlder says the controller paused automation because the
 	// workflow store is older than the one it last used. It carries only
 	// Message.
@@ -47,6 +51,9 @@ type NotifyEvent struct {
 	IncidentID string
 	// Message is a human-readable one-liner (action, result, denial reason).
 	Message string
+	// Delivered, when set, is called with a channel's name once that channel
+	// has accepted the event, as ApprovalContext.Delivered is for a request.
+	Delivered func(channel string) `json:"-"`
 }
 
 // Notifier delivers notifications and approval requests.
@@ -263,11 +270,27 @@ func (m Multi) reportsDelivery() {}
 func (m Multi) Notify(ctx context.Context, ev NotifyEvent) error {
 	var firstErr error
 	for _, n := range m {
-		if err := n.Notify(ctx, ev); err != nil && firstErr == nil {
+		if err := NotifyReported(ctx, n, ev); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	return firstErr
+}
+
+// NotifyReported sends ev through n and reports its delivery for a notifier
+// that delivers synchronously; one that reports later gets ev.Delivered.
+func NotifyReported(ctx context.Context, n Notifier, ev NotifyEvent) error {
+	_, later := n.(deliveryReporter)
+	_, isLog := n.(*Log)
+	report := ev.Delivered
+	if !later {
+		ev.Delivered = nil
+	}
+	err := n.Notify(ctx, ev)
+	if err == nil && !later && !isLog && report != nil {
+		report(channelName(n))
+	}
+	return err
 }
 
 // RequestApproval implements Notifier.

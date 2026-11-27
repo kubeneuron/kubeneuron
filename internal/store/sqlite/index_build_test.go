@@ -52,7 +52,7 @@ func TestIndexBuildSortsInSQLiteTmpdir(t *testing.T) {
 	if out, err := migrateInChild(path, "SQLITE_TMPDIR="+tmp).CombinedOutput(); err != nil {
 		t.Fatalf("migrating with SQLITE_TMPDIR set: %v\n%s", err, out)
 	}
-	if version, indexed := schemaAndIndex(t, path); version != 42 || !indexed {
+	if version, indexed := schemaAndIndex(t, path); version != latestSchema || !indexed {
 		t.Fatalf("schema %d, indexed %v; want the store migrated", version, indexed)
 	}
 	info, err := os.Stat(tmp)
@@ -123,7 +123,7 @@ func TestKilledIndexBuildLeavesTheStoreAsItWas(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if version, indexed := schemaAndIndex(t, path); version != 42 || !indexed {
+	if version, indexed := schemaAndIndex(t, path); version != latestSchema || !indexed {
 		t.Fatalf("next start: schema %d, indexed %v; want the store migrated", version, indexed)
 	}
 }

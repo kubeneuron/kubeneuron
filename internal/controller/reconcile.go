@@ -82,6 +82,7 @@ func (c *Controller) reconcile(ctx context.Context) {
 		metrics.ReconcileSeconds.Observe(time.Since(start).Seconds())
 	}(time.Now())
 	c.sweepSuccessors(ctx)
+	c.sweepSuccessorNotices(ctx)
 	c.sweepRemoveFirst(ctx)
 	incidents, err := c.store.ListIncidents(ctx, store.IncidentFilter{
 		States: []types.IncidentState{

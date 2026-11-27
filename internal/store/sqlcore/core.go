@@ -289,14 +289,14 @@ func (q *Queries) CreateIncident(ctx context.Context, inc *types.Incident) error
 		INSERT INTO incidents (id, node, gpu_uuid, gpu_index, pci_addr, class, state, playbook,
 		                       step_index, attempt, dry_run, signals_seen, remediation_slot_held, approval_epoch,
 		                       vendor, opened_at, updated_at, state_changed_at, version, cloud_identity,
-		                       successor, successor_open, remove_first, remove_first_open, accelerators, repair_node_uid, last_signal_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                       successor, successor_open, successor_notice_pending, remove_first, remove_first_open, accelerators, repair_node_uid, last_signal_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		inc.ID, inc.Target.Node, inc.Target.GPUUUID, inc.Target.GPUIndex,
 		types.NormalizePCIAddress(inc.Target.PCIAddr),
 		string(inc.Class), string(inc.State), inc.Playbook,
 		inc.StepIndex, inc.Attempt, b2i(inc.DryRun), inc.SignalSeen, b2i(inc.RemediationSlotHeld), inc.ApprovalEpoch,
 		string(inc.Vendor), ts(inc.OpenedAt), ts(inc.UpdatedAt), ts(stateChanged), inc.Version, string(identity),
-		string(successor), b2i(inc.Successor.Open()), string(removeFirst), b2i(inc.RemoveFirst.Open()), string(accelerators), inc.RepairNodeUID, ts(lastSignal))
+		string(successor), b2i(inc.Successor.Open()), b2i(inc.Successor.NoticePending()), string(removeFirst), b2i(inc.RemoveFirst.Open()), string(accelerators), inc.RepairNodeUID, ts(lastSignal))
 	return err
 }
 
@@ -333,14 +333,14 @@ func (q *Queries) UpdateIncident(ctx context.Context, inc *types.Incident) error
 	res, err := q.db.ExecContext(ctx, `
 		UPDATE incidents SET state=?, playbook=?, step_index=?, attempt=?, dry_run=?,
 		                     signals_seen=?, remediation_slot_held=?, approval_epoch=?, vendor=?, updated_at=?, state_changed_at=?, resolved_at=?,
-		                     version=version+1, cloud_identity=?, successor=?, successor_open=?,
+		                     version=version+1, cloud_identity=?, successor=?, successor_open=?, successor_notice_pending=?,
 		                     remove_first=?, remove_first_open=?,
 		                     last_signal_at=CASE WHEN ? = '' THEN last_signal_at ELSE ? END
 		WHERE id=? AND version=?`,
 		string(inc.State), inc.Playbook, inc.StepIndex, inc.Attempt, b2i(inc.DryRun),
 		inc.SignalSeen, b2i(inc.RemediationSlotHeld), inc.ApprovalEpoch, string(inc.Vendor),
 		ts(inc.UpdatedAt), ts(inc.StateChangedAt), resolved, string(identity),
-		string(successor), b2i(inc.Successor.Open()), string(removeFirst), b2i(inc.RemoveFirst.Open()), lastSignal, lastSignal, inc.ID, inc.Version)
+		string(successor), b2i(inc.Successor.Open()), b2i(inc.Successor.NoticePending()), string(removeFirst), b2i(inc.RemoveFirst.Open()), lastSignal, lastSignal, inc.ID, inc.Version)
 	if err != nil {
 		return err
 	}
@@ -606,6 +606,9 @@ func (q *Queries) ListIncidents(ctx context.Context, f store.IncidentFilter) ([]
 	}
 	if f.OpenSuccessor {
 		qs += ` AND successor_open=1`
+	}
+	if f.SuccessorNotice {
+		qs += ` AND successor_notice_pending=1`
 	}
 	if f.OpenRemoveFirst {
 		qs += ` AND remove_first_open=1`
