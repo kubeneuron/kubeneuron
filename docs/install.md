@@ -522,6 +522,17 @@ material the operator wires the volume mounts and reads the Secrets, to
 warn before a certificate expires and to roll the workloads that mount one
 that changed. It never owns, changes or generates their data.
 
+If the installation used operator-issued material before, the operator keeps
+the signing keys of those CAs in the Secrets `<CA Secret>-signing-key`, which
+no KubeNeuron Pod refers to, and no longer uses them. If a CA Secret it issued
+still holds its key, where v1.0.0-rc.2 and earlier kept it, the operator moves
+the key there and changes nothing else in that Secret. The condition
+`SigningKeysRetained` names these Secrets. They are deleted with the KubeNeuron
+resource. If you will not go back to issuer Operator with these CAs, delete
+them, for example `kubectl -n kube-neuron delete secret
+kubeneuron-controller-server-ca-signing-key
+kubeneuron-agent-client-ca-signing-key`.
+
 !!! note "Rotation"
     Operator-issued material renews automatically, and renewal rolls
     exactly the workloads that mount the changed material. For

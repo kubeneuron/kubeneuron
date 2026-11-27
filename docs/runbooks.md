@@ -421,7 +421,11 @@ surface. Either a misconfigured client (a rotated token that some caller
 did not pick up) or someone probing. The per-source-IP limiter throttles
 online brute force, so this is a signal to investigate, not an outage.
 Check the controller log lines `operator authentication failed` for the
-source, and verify the token Secrets match what callers hold.
+source, and verify the token Secrets match what callers hold. On the `agent`
+API, a node whose clock runs several minutes behind is another cause: agents'
+ServiceAccount tokens expire after 20 minutes, the kubelet of that node
+replaces a token late, and the agent presents it after it has expired. Check
+that the node's clock is synchronised.
 
 ### KubeNeuronActionQueueStuck
 

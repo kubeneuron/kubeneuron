@@ -188,6 +188,31 @@ stop the controller and rename the existing store file to the path given in
 before you start this version. Otherwise the controller starts with a new,
 empty store, and the earlier file stays under its old name.
 
+The operator now keeps the signing key of each CA it issued in a Secret of its
+own, `<CA Secret>-signing-key`, which no KubeNeuron Pod refers to: by default
+`kubeneuron-controller-server-ca-signing-key` and
+`kubeneuron-agent-client-ca-signing-key`. Until now the key was in the CA
+Secret itself. Agent and controller Pods refer to the CA Secrets, so the
+kubelet of a node running one of them could read a key. On its first reconcile
+after the upgrade, the operator copies each key into the new Secret and then
+removes it from the CA Secret. Moving the keys changes no certificate and
+restarts no Pod. The operator moves the keys under issuer External too, out of
+each CA Secret it issued itself before the switch, and changes nothing else in
+it. If a script of yours reads `ca.key` from a CA Secret, have it read
+`<CA Secret>-signing-key` instead.
+
+The upgrade moves the keys but does not change them. If you have reason to
+think that the kubelet credentials of a node running a KubeNeuron agent or
+controller were compromised before the upgrade, issue new CAs after it, as in
+[Issuing new CAs](operations.md#issuing-new-cas).
+
+If you back up or copy the Secrets of this namespace, the two new Secrets hold
+the CA keys; a CA Secret restored without its signing-key Secret gives
+`CARotationRequired`.
+
+Agents now get ServiceAccount tokens that expire after 20 minutes instead of
+an hour, so the upgrade rolls each agent DaemonSet once, node by node.
+
 To return to rc.2 after the controller has migrated the store (SQLite 0042
 or later, PostgreSQL 0033 or later), stop writes and restore the pre-upgrade store backup before
 starting the rc.2 controller: it refuses databases with a newer schema. If the
@@ -202,6 +227,29 @@ restored store shows its removal as pending or has no record of it. Before
 restoring, let open replacements finish or pause remediation and check the
 outcome of any cloud calls already in flight. Compare each affected pool’s
 actual size with its planned size before resuming remediation.
+
+To return to the rc.2 operator, put the signing key of each CA back into its
+CA Secret first, before you apply the rc.2 install manifest or Helm chart: the
+rc.2 operator reads the key only from the CA Secret. Do this if the Secrets
+`<CA Secret>-signing-key` exist, under either issuer:
+
+```sh
+for ca in kubeneuron-controller-server-ca kubeneuron-agent-client-ca; do
+  kubectl -n kube-neuron get secret "$ca-signing-key" -o go-template='{"data":{"ca.key":"{{index .data "ca.key"}}"}}' |
+    kubectl -n kube-neuron patch secret "$ca" --type=merge --patch-file=/dev/stdin
+done
+```
+
+Without this step, under issuer Operator the rc.2 operator reports
+`TLSMaterialValid=False` with reason `CARotationRequired` and changes nothing
+in the installation; the controller and agents keep running. Under issuer
+External it only sends Warning events `TLSCARotationRequired` and
+`TLSMaterialExpiring`, which say that the authority material is unreadable,
+and the installation stays Ready. After the step
+the CA Secrets hold the keys again, as in rc.2, so the kubelet of a node
+running a Pod that refers to a CA Secret can read its key again. The next
+upgrade moves the keys out again. The Secrets `<CA Secret>-signing-key` remain
+until you delete them or the KubeNeuron resource.
 
 For the Service port, returning to rc.2 needs no extra step: the rc.2
 operator sends the Service back to the http port.

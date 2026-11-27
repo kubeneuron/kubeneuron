@@ -1758,10 +1758,11 @@ and is never overwritten.
 !!! warning "A managed CA inside its renewal window blocks every other change"
     When a CA the operator issued approaches expiry, the reconcile stops before
     anything converges — no ConfigMap, no Deployment, no DaemonSet. That is
-    deliberate: replacing a trust root in place leaves a fleet that cannot
-    mutually authenticate, so it has to be the documented expand/activate/retire
-    procedure and not an automatic write. But it means configuration changes you
-    make during that window will not land, and the window is up to 45 days.
+    deliberate: while a new CA rolls out, agents cannot report to the
+    controller, so the operator does not replace a CA by itself. You issue new
+    CAs, as [Issuing new CAs](#issuing-new-cas) describes. But it means
+    configuration changes you make during that window will not land, and the
+    window is up to 45 days.
 
     **Alert on it.** The installation carries a condition naming exactly this,
     distinct from any other reconcile failure:
@@ -1771,9 +1772,43 @@ and is never overwritten.
       -o jsonpath='{.status.conditions[?(@.type=="TLSMaterialValid")]}'
     ```
 
-    `status: "False"` with `reason: CARotationRequired` means rotate now; the
-    message names the Secret. The condition is absent when the CA is healthy,
-    including immediately after a rotation you have completed.
+    `status: "False"` with `reason: CARotationRequired` means act now; the
+    message names the Secret, says what is wrong and what to do. The
+    condition is absent when the CA is healthy, including right after new CAs
+    are issued.
+
+The same condition, with the same effect, stands when the operator cannot use a
+CA it issued:
+
+- **The signing key is missing or does not match.** The operator keeps the
+  signing key of each CA it issued in a Secret of its own,
+  `<CA Secret>-signing-key`, which no KubeNeuron Pod refers to; the CA Secret
+  holds only the certificate. If the message names that Secret, it was deleted
+  or changed, or a CA Secret was restored without it. The controller and agents
+  keep working on their current certificates until those expire; the operator
+  renews none of them and changes nothing else in the installation. If you have
+  a copy of Secret `<CA Secret>-signing-key`, restore it. Otherwise issue new
+  CAs, as in [Issuing new CAs](#issuing-new-cas).
+- **The CA certificate cannot be read.** The controller and the agents read the
+  CA certificate once, when they start. Pods that are already running keep
+  working; a Pod that restarts may not start or connect until the Secret can be
+  read again. If you have a copy of the CA Secret, restore it. If its
+  `<CA Secret>-signing-key` is intact, deleting the CA Secret is enough, as
+  [Issuing new CAs](#issuing-new-cas) says.
+
+Under issuer External the operator issues nothing, but a CA Secret that it
+issued itself before the switch can still hold the CA's signing key, where
+v1.0.0-rc.2 and earlier kept it. The operator moves that key to
+`<CA Secret>-signing-key` and changes nothing else in the CA Secret. When it
+cannot, the condition `SigningKeyNotMoved` and a Warning Event of the same name
+say why and what to do: either the key does not match the certificate in the
+CA Secret, and the message gives the command that removes it, or a Secret named
+`<CA Secret>-signing-key` already exists and does not belong to the
+installation. In the second case, once you have deleted that Secret, the
+operator moves the key at its next reconcile, within a few minutes. The
+condition `SigningKeysRetained` names the signing-key Secrets an installation
+keeps from issuer Operator; the operator no longer reads them. Neither
+condition affects Ready.
 
 !!! warning "Installations created before this existed"
     `deploy/install.sh` used to generate the four Secrets with `openssl` and
@@ -1788,6 +1823,35 @@ and is never overwritten.
     ```
 
     The controller and agents reconnect once the new material rolls out.
+
+### Issuing new CAs
+
+For CAs that the operator issued, the only way to replace them is to delete
+both CA Secrets and both signing-key Secrets; the operator then issues new CAs
+and certificates. Until the rollout finishes, agents cannot report to the
+controller. `hack/tls-rotate.sh` does not take operator-issued material: it
+replaces one CA at a time without an interruption only for Secrets of your own
+under issuer External.
+
+If a CA Secret cannot be read and its `<CA Secret>-signing-key` is intact, you
+do not need new CAs: delete the CA Secret alone. The operator writes a deleted
+CA Secret again from its signing-key Secret at its next reconcile, within a few
+minutes, with the same CA certificate, so no certificate changes and no
+workload rolls out. A Pod that could not start while the CA Secret could not be
+read starts at its next restart.
+
+To issue new CAs, with issuer Operator:
+
+```sh
+kubectl -n kube-neuron delete secret \
+  kubeneuron-controller-server-ca kubeneuron-controller-server-ca-signing-key \
+  kubeneuron-agent-client-ca kubeneuron-agent-client-ca-signing-key
+```
+
+At its next reconcile, within a few minutes, the operator issues new CAs and new
+certificates and rolls the controller and the agents. While agents cannot
+report, the controller receives no faults from them: an agent keeps what it
+detects in its spool on the node and sends it once it reconnects.
 
 ## Remediation scripts on nodes
 

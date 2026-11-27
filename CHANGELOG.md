@@ -67,9 +67,33 @@ API is `v1alpha1`.
   copy. This concerns installations with the managed metrics store with
   `spec.notifications.webhookToken` set, and `spec.tls.publicServerSecretRef`
   naming a Secret that has a `ca.crt`, since v1.0.0-rc.1. Upgrading needs no
-  step; vmalert restarts once. The
-  upgrade does not change the key: if you have reason to think a node's
-  kubelet credentials were taken, replace the certificate.
+  step; vmalert restarts once. The upgrade does not change the key: if you
+  have reason to think a node's kubelet credentials were taken, replace the
+  certificate.
+
+- The operator keeps the signing key of each CA it issues in a Secret of its
+  own, `<CA Secret>-signing-key`, which no KubeNeuron Pod refers to. Before,
+  the key was in the CA Secret, which agent and controller Pods refer to, and
+  the kubelet of a node may read the whole of any Secret that a Pod on that
+  node refers to. Someone who had the kubelet credentials of a node that runs
+  an agent, and a position in the network between the agents and the
+  controller's Service, could present a certificate that the agents accept as
+  the controller's, receive the agents' reports and their access tokens, and
+  with the tokens report to the real controller as the agents of other nodes,
+  for example a fault that is not there; KubeNeuron would act on such a report
+  as its policies say, up to replacing the node under an Automatic policy.
+  With `spec.safety.nodeLevelActions` enabled, that party could also make an
+  agent run the actions the agent has. This concerns installations whose CAs
+  the operator issued (`spec.tls.issuer: Operator`, the default), since
+  v1.0.0-rc.1. On its first reconcile after the upgrade, the operator moves
+  each key out of its CA Secret, and does so under issuer External too, for
+  the CA Secrets it issued itself. The upgrade moves the keys but does not
+  change them: if you have reason to think a node's kubelet credentials were
+  taken, issue new CAs as
+  [Issuing new CAs](docs/operations.md#issuing-new-cas) describes. To return
+  to v1.0.0-rc.2, put the keys back first, as
+  [Upgrading from v1.0.0-rc.2](docs/upgrade.md#upgrading-from-v100-rc2)
+  shows.
 
 - The operator, the managed vmalert, Grafana, collector and metrics store, and the backup sample no longer run on nodes labelled `nvidia.com/gpu.present=true`, as the controller already did. None of them, the controller included, runs on nodes with the label `cloud.google.com/gke-accelerator`, which GKE puts on its GPU nodes, `eks.amazonaws.com/instance-gpu-count`, which EKS Auto Mode puts on its GPU nodes, as AWS documents, or `karpenter.azure.com/sku-gpu-manufacturer`. In our checks in November 2026, a GPU node created by AKS node auto-provisioning had this label but neither `kubernetes.azure.com/accelerator` nor `nvidia.com/gpu.present=true`, and no taint; a CPU node of node auto-provisioning did not have this label; and a Pod with the rule got a node from AKS node auto-provisioning, EKS Auto Mode and GKE node auto-provisioning. The label `kubernetes.azure.com/accelerator` is not part of the rule: in our checks on a live AKS cluster with node auto-provisioning in November 2026, a Pod that required or preferred the absence of this label got no node. A node with GPUs but without any of these labels is not excluded. On EKS outside Auto Mode this is any GPU node on which nothing has set `nvidia.com/gpu.present=true`, for example a node with AMD GPUs, or one with NVIDIA GPUs and without NVIDIA's GPU Operator. Keep these Pods off such nodes with a taint; AWS's convention is `nvidia.com/gpu` with effect `NoSchedule`. On AKS this is any GPU node of a node pool on which nothing has set `nvidia.com/gpu.present=true`. Keep these Pods off such nodes with a taint on the node pool; install.sh warns about the AKS GPU nodes with the label `kubernetes.azure.com/accelerator`, or `karpenter.azure.com/sku-gpu-name` on nodes of node auto-provisioning, that exist when it runs and have none. Agents then need a toleration for that taint in `spec.agent.tolerations`; install.sh sets one that tolerates every taint. See [Where KubeNeuron's Pods run](docs/data-and-privacy.md#where-kubeneurons-pods-run). Since v1.0.0-rc.1 they could run on any node, and the kubelet of a node can read the Secrets of the Pods on it and get the token of their ServiceAccount: on an untainted GPU node, the operator's rights, the operator API token, the Alertmanager webhook token and the Grafana admin password. After the upgrade the operator and these Pods move off nodes with these labels, unless you set your own `affinity` in the chart's values, which takes precedence over the default. A backup CronJob you applied before is unchanged: add the affinity to your copy. A metrics store whose volume is bound to a node with these labels, or to a zone with only such nodes, stays `Pending`: `ObservabilityStoreReady` is `False` with reason `Unschedulable` and says what to do; the installation's `Ready` does not depend on it. The upgrade does not change the tokens and passwords these Pods use: if you have reason to think the kubelet credentials of a GPU node were taken, replace the operator API token, the Alertmanager webhook token and the Grafana admin password, and the authorization keys of the collector, the metrics store and the Grafana datasource if you set them.
 
@@ -211,6 +235,8 @@ API is `v1alpha1`.
 - The generic notification webhook now sends the `token` key of its Secret (`spec.notifications.webhook`) as an `Authorization: Bearer` header, as documented. Before, the operator mounted the Secret but did not pass the token to the controller, so a receiver that requires the token rejected every notification, including approval requests. A Secret without the `token` key still sends no header.
 
 - The controller logged `a node-scoped incident closed on a node with no registered GPU inventory; charging it one GPU` for an incident that was still open, every time the metrics were scraped. For an open incident it now logs once that the degraded GPU gauge counts it as one GPU; the line about a closed incident is logged when the incident closes.
+
+- With issuer Operator, for a CA that expires within 45 days or has expired, or whose certificate cannot be read, the condition `TLSMaterialValid` with reason `CARotationRequired` said to follow the expand/activate/retire procedure. That procedure uses `hack/tls-rotate.sh`, which does not take material the operator issued. The condition and the Warning Event `TLSCARotationRequired` now say when the CA certificate expires or expired, or that it cannot be read, and point at [Issuing new CAs](docs/operations.md#issuing-new-cas). The CAs the operator issues are valid for 10 years. Present in v1.0.0-rc.1 and v1.0.0-rc.2.
 
 - Run again on an existing installation, install.sh printed `KubeNeuron is Ready` from the Ready condition the replaced operator had left, before the new operator had rolled out the new controller and agents, and named each policy of the cloud pack as changed (`Preserving changed …`) although nobody had changed it. It now waits for the Ready the new operator reports for the updated installation and for the operator and the controller to finish rolling out, and names only the policies someone changed.
 

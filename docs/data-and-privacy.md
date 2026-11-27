@@ -48,6 +48,8 @@ The managed metrics store keeps metrics in your cluster for 30 days by default. 
 
 Managed Grafana keeps its administrator account in your cluster. The installation generates its password in a Secret that is removed with the installation.
 
+With `spec.tls.issuer: Operator`, the default, the operator keeps the signing key of each CA it issued in the Secret `<CA Secret>-signing-key` in the installation namespace, which no KubeNeuron Pod refers to and which is deleted with the KubeNeuron resource; anyone who can get Secrets in that namespace can read it, and so can the operator.
+
 ## Connections
 
 - With the training report endpoint enabled, job pods send reports to the controller over HTTPS inside the cluster. The controller validates their tokens with the Kubernetes TokenReview API.
