@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"hash"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -174,6 +175,9 @@ func (r *KubeNeuronReconciler) ReconcilePKI(
 	if err := r.setSigningKeysRetained(ctx, installation, nil); err != nil {
 		return PKIReconcileResult{}, err
 	}
+	if err := r.setSigningKeyNotMoved(ctx, installation, nil); err != nil {
+		return PKIReconcileResult{}, err
+	}
 	plan, err := planPKI(installation, existing, now)
 	if err != nil {
 		var rotation *CARotationRequiredError
@@ -233,7 +237,11 @@ func (r *KubeNeuronReconciler) reconcileUnissuedPKI(
 	existing pkiInputs,
 	now time.Time,
 ) (PKIReconcileResult, error) {
-	if err := r.moveLegacySigningKeys(ctx, installation, names, existing); err != nil {
+	unmoved, err := r.moveLegacySigningKeys(ctx, installation, names, existing)
+	if err != nil {
+		return PKIReconcileResult{}, err
+	}
+	if err := r.setSigningKeyNotMoved(ctx, installation, unmoved); err != nil {
 		return PKIReconcileResult{}, err
 	}
 	retained, err := r.retainedSigningKeys(ctx, installation, names)
@@ -284,52 +292,61 @@ func (r *KubeNeuronReconciler) reconcileUnissuedPKI(
 // It moves only a key that matches the first certificate of a CA Secret the
 // operator labelled and this installation controls, in the two writes issuer
 // Operator makes, and leaves the rest of that Secret as it is. Only while it
-// moves a key does it read a signing-key Secret in full.
+// moves a key does it read a signing-key Secret in full. It returns what to do
+// about each key it left in such a CA Secret.
 func (r *KubeNeuronReconciler) moveLegacySigningKeys(
 	ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, names map[PKIRole]string, existing pkiInputs,
-) error {
+) ([]string, error) {
 	keys := pkiCAKeys(installation)
+	var unmoved []string
 	for _, role := range []PKIRole{RoleServerCA, RoleClientCA} {
 		secret := existing[role]
 		if !isManagedPKI(secret) || !metav1.IsControlledBy(secret, installation) ||
-			keys[role] == caPrivateKeyKey || secret.Data[caPrivateKeyKey] == nil {
+			keys[role] == caPrivateKeyKey || len(secret.Data[caPrivateKeyKey]) == 0 {
 			continue
 		}
-		writes := planLegacySigningKeyMove(installation, names[role]+signingKeySuffix, keys[role], secret)
-		if len(writes) == 0 {
+		signingName := names[role] + signingKeySuffix
+		writes, err := planLegacySigningKeyMove(installation, signingName, keys[role], secret)
+		switch {
+		case errors.Is(err, pki.ErrKeyMismatch):
+			unmoved = append(unmoved, mismatchedKeyMessage(installation, role, secret.Name))
+			continue
+		case err != nil:
+			// The CA certificate is unreadable, which planUnissued reports.
 			continue
 		}
 		signing := &metav1.PartialObjectMetadata{}
 		signing.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-		err := r.Get(ctx, client.ObjectKeyFromObject(writes[0]), signing)
+		err = r.Get(ctx, client.ObjectKeyFromObject(writes[0]), signing)
 		switch {
 		case apierrors.IsNotFound(err):
 		case err != nil:
-			return fmt.Errorf("reading the metadata of Secret %s: %w", writes[0].Name, err)
+			return nil, fmt.Errorf("reading the metadata of Secret %s: %w", writes[0].Name, err)
 		case !metav1.IsControlledBy(signing, installation):
 			// Not the installation's: there is nowhere to move the key.
+			unmoved = append(unmoved, foreignSigningKeyMessage(installation, role, secret.Name, signingName))
 			continue
 		}
 		for _, wanted := range writes {
 			if err := r.ensurePKISecret(ctx, installation, wanted); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		existing[role] = writes[1]
 	}
-	return nil
+	return unmoved, nil
 }
 
 // planLegacySigningKeyMove is what moving the signing key out of a CA Secret
 // writes, in order: the signing-key Secret, then the CA Secret without the
-// key. It is nothing when the key is not the one of the first certificate in
-// the CA Secret.
+// key. It fails with pki.ErrKeyMismatch when the key is not the one of the
+// first certificate in the CA Secret.
 func planLegacySigningKeyMove(
 	installation *kubeneuronv1alpha1.KubeNeuron, signingName, certKey string, secret *corev1.Secret,
-) []*corev1.Secret {
+) ([]*corev1.Secret, error) {
 	authority, err := pki.LoadAuthority(pki.Material{CertPEM: secret.Data[certKey], KeyPEM: secret.Data[caPrivateKeyKey]})
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	stripped := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: secret.Name, Namespace: secret.Namespace, Labels: copyStringMap(secret.Labels)},
@@ -341,7 +358,95 @@ func planLegacySigningKeyMove(
 			stripped.Data[key] = value
 		}
 	}
-	return []*corev1.Secret{signingKeySecret(installation, signingName, authority), stripped}
+	return []*corev1.Secret{signingKeySecret(installation, signingName, authority), stripped}, nil
+}
+
+// signingKeyNotMovedCondition says that a CA Secret the operator issued for an
+// installation that has since switched to issuer External still holds a key
+// in ca.key, which the operator did not move: the kubelet of each node that
+// runs a Pod referring to that Secret can read the key. It does not affect
+// Ready.
+const signingKeyNotMovedCondition = "SigningKeyNotMoved"
+
+// setSigningKeyNotMoved sets SigningKeyNotMoved to what to do about the keys
+// left in CA Secrets, one per line, with a Warning Event for each line it did
+// not hold before, and removes it when no key is left.
+func (r *KubeNeuronReconciler) setSigningKeyNotMoved(
+	ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, unmoved []string,
+) error {
+	current := meta.FindStatusCondition(installation.Status.Conditions, signingKeyNotMovedCondition)
+	before := installation.DeepCopy()
+	if len(unmoved) == 0 {
+		if current == nil {
+			return nil
+		}
+		meta.RemoveStatusCondition(&installation.Status.Conditions, signingKeyNotMovedCondition)
+		if err := r.Status().Patch(ctx, installation, client.MergeFrom(before)); err != nil {
+			return fmt.Errorf("clear condition %s: %w", signingKeyNotMovedCondition, err)
+		}
+		return nil
+	}
+	message := strings.Join(unmoved, "\n")
+	if current != nil && current.Message == message && current.ObservedGeneration == installation.Generation {
+		return nil
+	}
+	var said []string
+	if current != nil {
+		said = strings.Split(current.Message, "\n")
+	}
+	meta.SetStatusCondition(&installation.Status.Conditions, metav1.Condition{
+		Type:               signingKeyNotMovedCondition,
+		Status:             metav1.ConditionTrue,
+		Reason:             "IssuerExternal",
+		Message:            message,
+		ObservedGeneration: installation.Generation,
+	})
+	if err := r.Status().Patch(ctx, installation, client.MergeFrom(before)); err != nil {
+		return fmt.Errorf("set condition %s: %w", signingKeyNotMovedCondition, err)
+	}
+	for _, line := range unmoved {
+		if !slices.Contains(said, line) {
+			r.event(installation, corev1.EventTypeWarning, signingKeyNotMovedCondition, line)
+		}
+	}
+	return nil
+}
+
+// mismatchedKeyMessage is what to do about a key in the CA Secret bundle that
+// is not the key of its CA certificate.
+func mismatchedKeyMessage(installation *kubeneuronv1alpha1.KubeNeuron, role PKIRole, bundle string) string {
+	return fmt.Sprintf("CA Secret %s still holds a key in ca.key, and the operator did not move it: "+
+		"the key does not match the CA certificate in this Secret. "+
+		"%s refer to this Secret, so the kubelet of their nodes can read the key. "+
+		"If you still need that key, first save it somewhere no Pod refers to. Then remove it from this Secret: "+
+		`kubectl -n %s patch secret %s --type=json -p '[{"op":"remove","path":"/data/ca.key"}]'`,
+		bundle, caSecretReaders(installation, role), installation.Spec.Namespace, bundle)
+}
+
+// foreignSigningKeyMessage is what to do about the signing key in the CA
+// Secret bundle when a Secret the installation does not control already has
+// the name of its signing-key Secret.
+func foreignSigningKeyMessage(installation *kubeneuronv1alpha1.KubeNeuron, role PKIRole, bundle, signing string) string {
+	return fmt.Sprintf("CA Secret %s still holds its signing key in ca.key, and the operator did not move it: "+
+		"Secret %s already exists and does not belong to this installation. "+
+		"%s refer to the CA Secret, so the kubelet of their nodes can read the key. "+
+		"Delete your Secret %s, or re-create it under another name first; the operator then moves the key.",
+		bundle, signing, caSecretReaders(installation, role), signing)
+}
+
+// caSecretReaders names the Pods of the installation that refer to the CA
+// Secret of role: the controller verifies agents against the client CA, and
+// the agents, and with PostgreSQL each controller of the pair, verify the
+// controller against the server CA.
+func caSecretReaders(installation *kubeneuronv1alpha1.KubeNeuron, role PKIRole) string {
+	switch {
+	case role == RoleClientCA:
+		return "Controller Pods"
+	case installation.Spec.WorkflowStore.Type == "Postgres":
+		return "Agent and controller Pods"
+	default:
+		return "Agent Pods"
+	}
 }
 
 // signingKeysRetainedCondition says that an installation which no longer has

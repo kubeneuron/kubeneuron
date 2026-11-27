@@ -1980,8 +1980,8 @@ spec:
                       and reports how close they are to expiry so they cannot lapse silently.
                       The one exception is a CA Secret the operator issued itself that still
                       holds the CA's signing key, where v1.0.0-rc.2 and earlier kept it: the
-                      operator moves the key to Secret <CA Secret>-signing-key, which no Pod
-                      refers to, and changes nothing else in the CA Secret.
+                      operator moves the key to Secret <CA Secret>-signing-key, which no
+                      KubeNeuron Pod refers to, and changes nothing else in the CA Secret.
 
                       Operator means KubeNeuron issues and renews them itself — a long-lived
                       authority signing short-lived certificates that are replaced well before

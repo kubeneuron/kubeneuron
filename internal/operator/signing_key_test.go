@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -639,7 +640,8 @@ func TestSigningKeysRetainedClearsWhenTheOperatorIssuesAgain(t *testing.T) {
 // to. The operator moves it as issuer Operator would, in the same two writes,
 // and changes nothing else: the same certificates, so no workload rolls. It
 // moves no key it did not leave there itself, and none into a Secret that is
-// not the installation's. Only while it moves a key does it read a
+// not the installation's; of those, it names the keys left in a CA Secret it
+// issued for the installation. Only while it moves a key does it read a
 // signing-key Secret in full.
 func TestIssuerExternalMovesTheSigningKeyRC2KeptInACASecret(t *testing.T) {
 	now := time.Now()
@@ -652,6 +654,8 @@ func TestIssuerExternalMovesTheSigningKeyRC2KeptInACASecret(t *testing.T) {
 		// prepare changes, for both CAs, the material as rc.2 left it.
 		prepare func(ctx context.Context, t *testing.T, api client.Client, installation *kubeneuronv1alpha1.KubeNeuron, ca *corev1.Secret)
 		writes  int
+		// notMoved: the operator says it left a key in a CA Secret.
+		notMoved bool
 	}{
 		{name: "as v1.0.0-rc.2 left it", writes: 4},
 		{
@@ -697,6 +701,16 @@ func TestIssuerExternalMovesTheSigningKeyRC2KeptInACASecret(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
+			notMoved: true,
+		},
+		{
+			name: "an empty ca.key",
+			prepare: func(ctx context.Context, t *testing.T, api client.Client, _ *kubeneuronv1alpha1.KubeNeuron, ca *corev1.Secret) {
+				ca.Data["ca.key"] = []byte{}
+				if err := api.Update(ctx, ca); err != nil {
+					t.Fatal(err)
+				}
+			},
 		},
 		{
 			name: "a signing-key Secret the installation does not control",
@@ -706,6 +720,7 @@ func TestIssuerExternalMovesTheSigningKeyRC2KeptInACASecret(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
+			notMoved: true,
 		},
 	} {
 		t.Run(variant.name, func(t *testing.T) {
@@ -806,6 +821,10 @@ func TestIssuerExternalMovesTheSigningKeyRC2KeptInACASecret(t *testing.T) {
 			if condition := meta.FindStatusCondition(stored.Status.Conditions, signingKeysRetainedCondition); moved != (condition != nil) {
 				t.Fatalf("condition %s = %+v, want it to name the signing-key Secrets once the keys are in them", signingKeysRetainedCondition, condition)
 			}
+			if condition := meta.FindStatusCondition(stored.Status.Conditions, signingKeyNotMovedCondition); variant.notMoved != (condition != nil) {
+				t.Fatalf("condition %s = %+v, want it while a key is left in a CA Secret the operator issued for the installation, and only then",
+					signingKeyNotMovedCondition, condition)
+			}
 			if !moved && slices.ContainsFunc(reconcileReads, func(read string) bool { return read != "*v1.PartialObjectMetadata" }) {
 				t.Fatalf("reads of the signing-key Secrets = %v, want their metadata alone while no key is moved", reconcileReads)
 			}
@@ -819,6 +838,195 @@ func TestIssuerExternalMovesTheSigningKeyRC2KeptInACASecret(t *testing.T) {
 				t.Fatalf("again: reads of the signing-key Secrets = %v, want their metadata alone", reads)
 			}
 		})
+	}
+}
+
+// With issuer External, the operator says once of each key it left in a CA
+// Secret it issued, without blocking anything, which Pods let the kubelet
+// read it and what to do about it. Once the Secret in the way is gone, the
+// next reconcile moves the key. Once the key that is not the CA's is removed
+// with the command it gives, nothing is left to say, and the CA needs no
+// rotation.
+func TestIssuerExternalSaysWhichSigningKeyItDidNotMove(t *testing.T) {
+	now := time.Now()
+	other, err := pki.NewAuthority("another-ca", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, store := range []struct{ kind, serverCAReaders string }{
+		{kind: "SQLite", serverCAReaders: "Agent Pods"},
+		{kind: "Postgres", serverCAReaders: "Agent and controller Pods"},
+	} {
+		t.Run(store.kind, func(t *testing.T) {
+			ctx := context.Background()
+			installation := operatorIssued(testKubeNeuron())
+			installation.UID = "fleet-uid"
+			installation.Spec.WorkflowStore.Type = store.kind
+			rc2 := rc2Inputs(t, installation, now.Add(-time.Hour))
+			installation.Spec.TLS.Issuer = kubeneuronv1alpha1.TLSIssuerExternal
+			var secrets []*corev1.Secret
+			for _, secret := range rc2 {
+				secrets = append(secrets, secret)
+			}
+			var writes []string
+			write := func(obj client.Object, do func() error) error {
+				if _, ok := obj.(*corev1.Secret); ok {
+					writes = append(writes, obj.GetName())
+				}
+				return do()
+			}
+			api, scheme := pkiAPI(t, installation, interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					return write(obj, func() error { return c.Create(ctx, obj, opts...) })
+				},
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					return write(obj, func() error { return c.Update(ctx, obj, opts...) })
+				},
+			}, secrets...)
+			namespace := installation.Spec.Namespace
+			serverCA := storedSecret(ctx, t, api, namespace, "fleet-controller-server-ca")
+			serverCA.Data["ca.key"] = other.KeyPEM
+			if err := api.Update(ctx, serverCA); err != nil {
+				t.Fatal(err)
+			}
+			foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "fleet-agent-client-ca-signing-key"}}
+			if err := api.Create(ctx, foreign); err != nil {
+				t.Fatal(err)
+			}
+			recorder := record.NewFakeRecorder(100)
+			r := &KubeNeuronReconciler{Client: api, Scheme: scheme, Recorder: recorder}
+			revision, err := r.tlsRevision(ctx, installation, rc2, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reconcile := func(step string) *metav1.Condition {
+				t.Helper()
+				current := &kubeneuronv1alpha1.KubeNeuron{}
+				if err := api.Get(ctx, client.ObjectKey{Name: installation.Name}, current); err != nil {
+					t.Fatal(err)
+				}
+				writes = nil
+				result, err := r.ReconcilePKI(ctx, current, now)
+				if err != nil {
+					t.Fatalf("%s: ReconcilePKI() error = %v", step, err)
+				}
+				if result.Revisions != revision || result.Rotated {
+					t.Fatalf("%s: result = %+v, want the revisions of the material as it was, %+v: no workload may roll", step, result, revision)
+				}
+				stored := &kubeneuronv1alpha1.KubeNeuron{}
+				if err := api.Get(ctx, client.ObjectKey{Name: installation.Name}, stored); err != nil {
+					t.Fatal(err)
+				}
+				return meta.FindStatusCondition(stored.Status.Conditions, signingKeyNotMovedCondition)
+			}
+			events := func() []string {
+				var out []string
+				for {
+					select {
+					case event := <-recorder.Events:
+						out = append(out, event)
+					default:
+						return out
+					}
+				}
+			}
+
+			mismatched := "CA Secret fleet-controller-server-ca still holds a key in ca.key, and the operator did not move it: " +
+				"the key does not match the CA certificate in this Secret. " + store.serverCAReaders + " refer to this Secret, " +
+				"so the kubelet of their nodes can read the key. If you still need that key, first save it somewhere no Pod refers to. " +
+				"Then remove it from this Secret: " +
+				`kubectl -n kube-neuron-system patch secret fleet-controller-server-ca --type=json -p '[{"op":"remove","path":"/data/ca.key"}]'`
+			inTheWay := "CA Secret fleet-agent-client-ca still holds its signing key in ca.key, and the operator did not move it: " +
+				"Secret fleet-agent-client-ca-signing-key already exists and does not belong to this installation. " +
+				"Controller Pods refer to the CA Secret, so the kubelet of their nodes can read the key. " +
+				"Delete your Secret fleet-agent-client-ca-signing-key, or re-create it under another name first; the operator then moves the key."
+			condition := reconcile("both keys left")
+			if condition == nil || condition.Status != metav1.ConditionTrue || condition.Reason != "IssuerExternal" ||
+				condition.Message != mismatched+"\n"+inTheWay {
+				t.Fatalf("condition = %+v\nwant True, IssuerExternal, %q", condition, mismatched+"\n"+inTheWay)
+			}
+			if len(writes) != 0 {
+				t.Fatalf("writes = %v, want none: neither key can be moved", writes)
+			}
+			if got, want := events(), []string{"Warning SigningKeyNotMoved " + mismatched, "Warning SigningKeyNotMoved " + inTheWay}; !slices.Equal(got, want) {
+				t.Fatalf("events = %q\nwant %q: one Warning for each key left, and no other", got, want)
+			}
+			if condition := reconcile("again"); condition == nil || condition.Message != mismatched+"\n"+inTheWay || len(writes) != 0 {
+				t.Fatalf("again: %+v, writes %v; want the same condition and no write", condition, writes)
+			}
+			if got := events(); len(got) != 0 {
+				t.Fatalf("again: events = %q, want none: the Warnings are not repeated", got)
+			}
+
+			if err := api.Delete(ctx, foreign); err != nil {
+				t.Fatal(err)
+			}
+			if condition := reconcile("the Secret in the way deleted"); condition == nil || condition.Message != mismatched {
+				t.Fatalf("the Secret in the way deleted: condition = %+v\nwant %q", condition, mismatched)
+			}
+			if want := []string{"fleet-agent-client-ca-signing-key", "fleet-agent-client-ca"}; !slices.Equal(writes, want) {
+				t.Fatalf("the Secret in the way deleted: writes = %v, want %v: the next reconcile moves the key", writes, want)
+			}
+			signing := storedSecret(ctx, t, api, namespace, "fleet-agent-client-ca-signing-key")
+			if signing == nil || !metav1.IsControlledBy(signing, installation) || string(signing.Data["ca.key"]) != string(rc2[RoleClientCA].Data["ca.key"]) {
+				t.Fatal("the Secret in the way deleted: fleet-agent-client-ca-signing-key must hold the key fleet-agent-client-ca held, as the installation's")
+			}
+			if bundle := storedSecret(ctx, t, api, namespace, "fleet-agent-client-ca"); len(bundle.Data) != 1 || bundle.Data["ca.crt"] == nil {
+				t.Fatalf("the Secret in the way deleted: fleet-agent-client-ca holds %d keys, want ca.crt alone", len(bundle.Data))
+			}
+			if got := events(); slices.ContainsFunc(got, func(event string) bool { return strings.HasPrefix(event, "Warning ") }) {
+				t.Fatalf("the Secret in the way deleted: events = %q, want no Warning", got)
+			}
+
+			remove := client.RawPatch(types.JSONPatchType, []byte(`[{"op":"remove","path":"/data/ca.key"}]`))
+			if err := api.Patch(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "fleet-controller-server-ca"}}, remove); err != nil {
+				t.Fatal(err)
+			}
+			if condition := reconcile("the key that is not the CA's removed"); condition != nil {
+				t.Fatalf("the key that is not the CA's removed: condition = %+v, want it gone", condition)
+			}
+			if len(writes) != 0 {
+				t.Fatalf("the key that is not the CA's removed: writes = %v, want none", writes)
+			}
+			if got := events(); len(got) != 0 {
+				t.Fatalf("the key that is not the CA's removed: events = %q, want none, and no TLSCARotationRequired", got)
+			}
+			if bundle := storedSecret(ctx, t, api, namespace, "fleet-controller-server-ca"); len(bundle.Data) != 1 ||
+				string(bundle.Data["ca.crt"]) != string(rc2[RoleServerCA].Data["ca.crt"]) {
+				t.Fatal("the key that is not the CA's removed: fleet-controller-server-ca must hold its CA certificate alone")
+			}
+		})
+	}
+}
+
+// Back to issuer Operator, SigningKeyNotMoved goes: the operator moves a key
+// it finds in a CA Secret, or says that the CA has lost it.
+func TestIssuerOperatorClearsSigningKeyNotMoved(t *testing.T) {
+	ctx := context.Background()
+	installation := operatorIssued(testKubeNeuron())
+	installation.UID = "fleet-uid"
+	installation.Status.Conditions = []metav1.Condition{{
+		Type: signingKeyNotMovedCondition, Status: metav1.ConditionTrue, Reason: "IssuerExternal",
+		Message: "CA Secret fleet-agent-client-ca still holds a key in ca.key", LastTransitionTime: metav1.Now(),
+	}}
+	api, scheme := pkiAPI(t, installation, interceptor.Funcs{})
+	r := &KubeNeuronReconciler{Client: api, Scheme: scheme}
+	current := &kubeneuronv1alpha1.KubeNeuron{}
+	if err := api.Get(ctx, client.ObjectKey{Name: installation.Name}, current); err != nil {
+		t.Fatal(err)
+	}
+	if meta.FindStatusCondition(current.Status.Conditions, signingKeyNotMovedCondition) == nil {
+		t.Fatal("the condition the test starts from is not stored")
+	}
+	if _, err := r.ReconcilePKI(ctx, current, time.Now()); err != nil {
+		t.Fatalf("ReconcilePKI() error = %v", err)
+	}
+	stored := &kubeneuronv1alpha1.KubeNeuron{}
+	if err := api.Get(ctx, client.ObjectKey{Name: installation.Name}, stored); err != nil {
+		t.Fatal(err)
+	}
+	if condition := meta.FindStatusCondition(stored.Status.Conditions, signingKeyNotMovedCondition); condition != nil {
+		t.Fatalf("issuer Operator: %+v, want the condition gone", condition)
 	}
 }
 
