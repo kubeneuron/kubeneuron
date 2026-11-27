@@ -269,6 +269,26 @@ Without a notification channel, only the audit trail and
 `kubeneuronctl incidents show` record the kept machine. On an incident that is still open, the command settles only the
 earlier attempt's replacement; the incident goes on.
 
+### Kept machines
+
+A kept machine is a replacement machine that KubeNeuron added and did not
+remove, and left for an operator: by the incident's own handover, when the
+incident waits in NEEDS_HUMAN, or by a `successor_kept` notice. The cloud
+bills it for as long as it runs. To list all kept machines, run
+`kubeneuronctl incidents --kept-machines` (in the API,
+`GET /api/v1/incidents?kept_machines=true`, which cannot be combined with other
+filters). Each line names the incident and
+its state, the machine (its node, its machine name, or
+`machine not identified`, when KubeNeuron could not tell which machine of the
+pool is the new one: look for it among the pool's machines), the pool, since
+when the machine is kept, and its notice: `pending`, `sent <time>`,
+`not sent (no notification channel)`, or `in the incident (<state>)` when the
+incident itself hands the machine over. `kubeneuronctl incidents show <id>`
+says what to check. A machine leaves the list only when you settle the cloud
+operation with the command above, after you have removed the machine or
+decided to keep it. KubeNeuron does not notice by itself that you deleted the
+machine.
+
 ## Taking a node over from a remediation
 
 KubeNeuron cordons a node while it remediates it, and returns it to the

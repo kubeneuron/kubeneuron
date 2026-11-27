@@ -406,6 +406,9 @@ func cmdIncidents() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if kept, _ := cmd.Flags().GetBool("kept-machines"); kept {
+			return listKeptMachines(cmd, cl)
+		}
 		state, _ := cmd.Flags().GetString("state")
 		path := "/api/v1/incidents"
 		if state != "" {
@@ -425,6 +428,8 @@ func cmdIncidents() *cobra.Command {
 		return w.Flush()
 	}}
 	c.Flags().StringP("state", "s", "", "filter by state (comma-separated)")
+	c.Flags().Bool("kept-machines", false, "list the machines KubeNeuron added and left running for an operator; each is billed for as long as it runs, and stays in this list until you settle its incident")
+	c.MarkFlagsMutuallyExclusive("state", "kept-machines")
 
 	show := &cobra.Command{Use: "show <id>", Short: "Incident detail with audit trail", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient(cmd)
@@ -1044,6 +1049,46 @@ func successorLines(s *types.SuccessorRecord, now time.Time) []string {
 		lines = append(lines, "notice:    "+notice)
 	}
 	return lines
+}
+
+// listKeptMachines prints one line per machine that KubeNeuron left running
+// for an operator and that is not settled yet.
+func listKeptMachines(cmd *cobra.Command, cl *client) error {
+	var kept []types.KeptIncident
+	if err := cl.do("GET", "/api/v1/incidents?kept_machines=true", nil, &kept); err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	if len(kept) == 0 {
+		_, _ = fmt.Fprintln(out, "No kept machines.")
+		return nil
+	}
+	w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "INCIDENT\tSTATE\tMACHINE\tPOOL\tSINCE\tNOTICE")
+	for _, k := range kept {
+		m := k.KeptMachine
+		machine := "machine not identified"
+		switch {
+		case m.Node != "":
+			machine = "node " + m.Node
+		case m.Machine != "":
+			machine = "machine " + m.Machine
+		}
+		since := ""
+		if m.Since != nil {
+			since = m.Since.Format(time.RFC3339)
+		}
+		notice := successorNotice(&types.SuccessorRecord{NoticeState: m.Notice, NoticeAt: m.NoticeAt})
+		if notice == "" {
+			notice = fmt.Sprintf("in the incident (%s)", k.State)
+		}
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", k.Incident, k.State, machine, m.Pool, since, notice)
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintln(out, "To see what to do with a machine, run kubeneuronctl incidents show <id>")
+	return nil
 }
 
 // successorNotice says what became of the notice of a kept successor.

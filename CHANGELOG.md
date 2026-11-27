@@ -11,11 +11,13 @@ API is `v1alpha1`.
 
 ### Read before upgrading
 
-- This release has two store migrations, up to SQLite 0043 and PostgreSQL
-  0034. The first (SQLite 0042, PostgreSQL 0033) adds the indexes by which
+- This release has three store migrations, up to SQLite 0044 and PostgreSQL
+  0035. The first (SQLite 0042, PostgreSQL 0033) adds the indexes by which
   the hourly retention pass finds the records it deletes. The controller builds them before it
   starts serving, so the first start after the upgrade takes longer on a
-  large store. The second adds one column and rewrites no rows. See
+  large store. The second adds one column and rewrites no rows. The third
+  adds one column and rewrites only the incidents that keep a replacement
+  machine for an operator. See
   [Upgrading from v1.0.0-rc.2](docs/upgrade.md#upgrading-from-v100-rc2).
 
 - With a SQLite store, make sure the controller's volume has enough free space
@@ -60,6 +62,8 @@ API is `v1alpha1`.
   Warning when the new period deletes records the old one kept: when it is set
   for the first time or gets shorter. Changing a period restarts the
   controller.
+
+- `kubeneuronctl incidents --kept-machines` lists the replacement machines that KubeNeuron added and left running for an operator, and that are not settled yet: the incident and its state, the machine, its pool, since when it is kept, and whether its notice was sent. In the API, `GET /api/v1/incidents?kept_machines=true`. Such a machine is billed for as long as it runs, and stays in the list until an operator settles the incident's cloud operation.
 
 ### Changed
 
@@ -114,6 +118,8 @@ API is `v1alpha1`.
 - An incident whose Node something other than KubeNeuron deleted (the cluster autoscaler, the cloud provider or a person, for example) did not end when its playbook had a cloud step that had not started: it stayed in EVALUATING, AWAITING_APPROVAL or NEEDS_HUMAN until someone closed it. An approval decision was recorded but not acted on, and an approval request that expired did not end the incident. After its first step it also kept a remediation slot, so with `maxConcurrentRemediations` reached no other node was remediated. It now ends as SUPERSEDED without a person once two live reads of the Node, at least a minute apart, find none; the first is recorded in its audit trail, and a read that finds the Node starts over. It frees its remediation slot and sends a closing notification, which says that KubeNeuron did not remove the node. An approval request it had no longer applies: an approve is refused. A Node registered again under the same name as a new object ends the incident at once, and a fault reported again opens a new incident. An incident with a cloud operation of its own is still left to recovery verification, and one whose machine another incident replaced still ends with that incident. If KubeNeuron had already added a ready successor, the successor stays: the incident ends once the pool shows the old machine gone, and goes to NEEDS_HUMAN if the old machine is still in the pool or if that is not settled within an hour. A successor that was not ready in time is no longer deleted when the Node it was to replace is gone; the incident goes to NEEDS_HUMAN instead, and the handover names the successor. The recovery report counts such an incident as superseded, not as a recovery, and it does not enter MTTR. If you compare reports across versions, expect more superseded incidents for the same faults. Tested with simulated providers only.
 
 - When an add-first replacement was abandoned after its incident ended or went on to another attempt, and KubeNeuron kept the new machine (the node it was to replace was gone, the new node ran workloads, the pool no longer confirmed which machine was the new one, or the cloud did not confirm a removal), only the audit trail said so, and the machine stayed running and billed with no notification. KubeNeuron now sends one `successor_kept` notice that names the machine and its pool, what to check and the settlement command. It sends the notice again, with growing pauses, until a notification channel accepts it, also while automation is paused. Without a notification channel only the audit trail and `kubeneuronctl incidents show` record it (`notice: not sent (no notification channel)`). An incident that waited outside a step for that replacement now goes to NEEDS_HUMAN instead, and its approval request no longer applies. `kubeneuronctl resolve <id> --cloud-operation-settled` now also settles the replacement of an incident that expired or was superseded; before, it failed with an illegal state transition. Tested with simulated providers only.
+
+- With incident retention configured, the hourly retention pass could delete an ended incident whose replacement machine KubeNeuron had kept for an operator, before anyone settled it, and with it KubeNeuron's record of that machine. Such an incident is now kept until its cloud operation is settled.
 
 ## [v1.0.0-rc.2] - 2026-11-27
 

@@ -65,11 +65,14 @@ restart, and agents keep reporting. Once the images are updated, both
 controller Pods become Ready and the API answers again. A SQLite installation
 is not affected.
 
-This release has two store migrations, up to SQLite 0043 and PostgreSQL 0034.
+This release has three store migrations, up to SQLite 0044 and PostgreSQL 0035.
 The first (SQLite 0042, PostgreSQL 0033) adds the indexes by which the hourly retention pass finds
 the records it deletes. The second adds a column with a constant default,
 which records whether the notice of a kept replacement machine waits for a
-notification channel; it rewrites no rows.
+notification channel; it rewrites no rows. The third adds a column that
+records whether a replacement machine was left running for an operator and
+is not settled yet, and sets it on the incidents that have such a machine;
+it rewrites only those rows.
 The controller builds the indexes before it starts serving, so the first start after
 the upgrade takes longer on a large store. Until the build finishes the
 controller Pod is not Ready: the controller Service has no endpoint and

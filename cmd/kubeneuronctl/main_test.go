@@ -675,3 +675,45 @@ func TestResolveSettledOnAnExpiredIncident(t *testing.T) {
 		t.Fatalf("resolve printed %q, want %q", out, want)
 	}
 }
+
+// incidents --kept-machines prints one line per kept machine, what is known
+// of it and where the operator reads what to do, and says so when there is
+// none.
+func TestIncidentsListsKeptMachines(t *testing.T) {
+	since := time.Date(2026, 11, 26, 1, 2, 3, 0, time.UTC)
+	sent := since.Add(time.Minute)
+	var kept []types.KeptIncident
+	var query string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
+		_ = json.NewEncoder(w).Encode(kept)
+	}))
+	defer server.Close()
+	out, err := runCommand(t, server.URL, "incidents", "--kept-machines")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if query != "kept_machines=true" || out != "No kept machines.\n" {
+		t.Fatalf("query %q, printed %q", query, out)
+	}
+	kept = []types.KeptIncident{
+		{Incident: "inc-a", State: types.StateNeedsHuman, KeptMachine: types.KeptMachine{Node: "gpu-7", Pool: "train", Since: &since}},
+		{Incident: "inc-b", State: types.StateResolved, KeptMachine: types.KeptMachine{Machine: "i-0abc", Pool: "train", Since: &since, Notice: types.SuccessorNoticeSent, NoticeAt: &sent}},
+		{Incident: "inc-c", State: types.StateExpired, KeptMachine: types.KeptMachine{Pool: "infer", Since: &since, Notice: types.SuccessorNoticePending}},
+		{Incident: "inc-d", State: types.StateSuperseded, KeptMachine: types.KeptMachine{Node: "gpu-9", Pool: "infer", Since: &since, Notice: types.SuccessorNoticeSkipped, NoticeAt: &sent}},
+	}
+	out, err = runCommand(t, server.URL, "incidents", "--kept-machines")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `INCIDENT  STATE        MACHINE                 POOL   SINCE                 NOTICE
+inc-a     NEEDS_HUMAN  node gpu-7              train  2026-11-26T01:02:03Z  in the incident (NEEDS_HUMAN)
+inc-b     RESOLVED     machine i-0abc          train  2026-11-26T01:02:03Z  sent 2026-11-26T01:03:03Z
+inc-c     EXPIRED      machine not identified  infer  2026-11-26T01:02:03Z  pending
+inc-d     SUPERSEDED   node gpu-9              infer  2026-11-26T01:02:03Z  not sent (no notification channel)
+To see what to do with a machine, run kubeneuronctl incidents show <id>
+`
+	if out != want {
+		t.Fatalf("incidents --kept-machines:\n%s\nwant:\n%s", out, want)
+	}
+}

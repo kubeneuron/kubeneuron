@@ -82,6 +82,14 @@ type AcceleratorReportOperatorBackend interface {
 	AcceleratorReports(ctx context.Context, node string) ([]*types.AgentAcceleratorReport, error)
 }
 
+// KeptMachineBackend lists the machines KubeNeuron left running for an
+// operator. It is optional for the reason the accelerator reports are: a
+// controller that cannot list them answers 503, not an empty list that reads
+// as "nothing is billed".
+type KeptMachineBackend interface {
+	KeptMachines(ctx context.Context) ([]types.KeptIncident, error)
+}
+
 // AcceleratorHealthBackend serves the elected leader's last read of every
 // accelerator health source.
 type AcceleratorHealthBackend interface {
@@ -614,6 +622,21 @@ const maxStateFilter = 32
 
 func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	if v := q.Get("kept_machines"); v != "" {
+		if kept, err := strconv.ParseBool(v); err != nil {
+			http.Error(w, "bad kept_machines", http.StatusBadRequest)
+			return
+		} else if kept {
+			for key := range q {
+				if key != "kept_machines" {
+					http.Error(w, "kept_machines cannot be combined with other filters", http.StatusBadRequest)
+					return
+				}
+			}
+			s.listKeptMachines(w, r)
+			return
+		}
+	}
 	var states []string
 	if v := strings.TrimSpace(q.Get("state")); v != "" {
 		states = strings.Split(v, ",")
@@ -1097,6 +1120,22 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, node)
+}
+
+// listKeptMachines answers GET /api/v1/incidents?kept_machines=true: one
+// entry per incident, with what is known of the machine it keeps.
+func (s *Server) listKeptMachines(w http.ResponseWriter, r *http.Request) {
+	backend, ok := s.operator.(KeptMachineBackend)
+	if !ok {
+		http.Error(w, "the list of kept machines is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	kept, err := backend.KeptMachines(r.Context())
+	if err != nil {
+		http.Error(w, "listing kept machines failed", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, listOrEmpty(kept))
 }
 
 // handleAcceleratorReports exposes persisted current reports only behind the

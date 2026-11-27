@@ -498,6 +498,32 @@ const (
 // Open reports whether the operation has not ended yet.
 func (s *SuccessorRecord) Open() bool { return s != nil && s.Outcome == "" }
 
+// KeptIncident is an incident whose successor KubeNeuron left running for an
+// operator and that is not settled yet.
+type KeptIncident struct {
+	Incident    string        `json:"incident"`
+	State       IncidentState `json:"state"`
+	KeptMachine KeptMachine   `json:"kept_machine"`
+}
+
+// KeptMachine is what is known of a kept successor, and whether its notice
+// reached a notification channel. Node and Machine are both empty when the
+// machine could not be identified.
+type KeptMachine struct {
+	Node    string     `json:"node,omitempty"`
+	Machine string     `json:"machine,omitempty"`
+	Pool    string     `json:"pool,omitempty"`
+	Since   *time.Time `json:"since,omitempty"`
+	// Notice is the record's NoticeState: empty when the incident itself
+	// hands the machine over.
+	Notice   string     `json:"notice,omitempty"`
+	NoticeAt *time.Time `json:"notice_at,omitempty"`
+}
+
+// Kept reports whether the record's successor was left running for an
+// operator and is not settled yet.
+func (s *SuccessorRecord) Kept() bool { return s != nil && s.Outcome == SuccessorHandedOver }
+
 // NoticePending reports whether the record's notice waits for a channel.
 func (s *SuccessorRecord) NoticePending() bool {
 	return s != nil && s.NoticeState == SuccessorNoticePending

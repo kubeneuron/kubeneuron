@@ -143,7 +143,7 @@ func (c *Core) pruneResources() string {
 // the node as its own repair. Either ages out once the record or the
 // follower ends.
 const terminalOldWhere = `state IN ('RESOLVED','EXPIRED','SUPERSEDED') AND updated_at < ?
-	AND successor_open=0 AND successor_notice_pending=0 AND remove_first_open=0
+	AND successor_open=0 AND successor_notice_pending=0 AND successor_kept=0 AND remove_first_open=0
 	AND NOT EXISTS (
 		SELECT 1 FROM node_remediation_followers AS follower
 		JOIN incidents AS waiting ON waiting.id=follower.incident_id

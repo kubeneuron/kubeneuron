@@ -465,3 +465,31 @@ func TestKeptSuccessorNoticeAcceptedByOneOfTwoChannels(t *testing.T) {
 		t.Fatalf("notice %q, %d to slack, %d to webhook; want sent, one each", got.Successor.NoticeState, sent, refused)
 	}
 }
+
+// A kept successor is listed until an operator settles its operation.
+func TestKeptMachinesListsAKeptSuccessorUntilSettled(t *testing.T) {
+	ctx := context.Background()
+	p := newSuccessorPlatform()
+	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
+	p.removeOutside("n1", false)
+	inc := keptIncident(types.StateResolved, cloud.SuccessorRequested, "", "")
+	if err := st.CreateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	c.sweepSuccessors(ctx)
+	kept, err := c.KeptMachines(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := mustIncident(t, st, inc.ID).Successor
+	if len(kept) != 1 || kept[0].Incident != inc.ID || kept[0].State != types.StateResolved ||
+		kept[0].KeptMachine.Pool != s.Pool || kept[0].KeptMachine.Since == nil || kept[0].KeptMachine.Notice != s.NoticeState {
+		t.Fatalf("kept machines = %+v, want incident %s with pool %q and notice %q", kept, inc.ID, s.Pool, s.NoticeState)
+	}
+	if _, _, err := c.ResolveSettledCloudOperation(ctx, inc.ID, "bob", "removed the extra machine", 0, "settle"); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := c.KeptMachines(ctx); err != nil || len(kept) != 0 {
+		t.Fatalf("after settlement: %+v, %v; want none", kept, err)
+	}
+}

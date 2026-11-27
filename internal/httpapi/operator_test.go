@@ -705,3 +705,44 @@ func TestBackupRaisesTheGenerationAfterTheSnapshot(t *testing.T) {
 		}
 	}
 }
+
+type keptMachinesOperator struct {
+	*fakeOperator
+	kept []types.KeptIncident
+}
+
+func (k *keptMachinesOperator) KeptMachines(context.Context) ([]types.KeptIncident, error) {
+	return k.kept, nil
+}
+
+// kept_machines=true lists kept machines; a backend that cannot list them
+// says so instead of answering with an empty list.
+func TestListKeptMachines(t *testing.T) {
+	get := func(op OperatorBackend, query string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/incidents?"+query, nil)
+		req.Header.Set("Authorization", "Bearer secret")
+		rec := httptest.NewRecorder()
+		operatorServer(op, "secret").ServeHTTP(rec, req)
+		return rec
+	}
+	op := &keptMachinesOperator{fakeOperator: &fakeOperator{}}
+	if rec := get(op, "kept_machines=true"); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Fatalf("empty list: %d %q", rec.Code, rec.Body.String())
+	}
+	op.kept = []types.KeptIncident{{Incident: "inc-a", State: types.StateResolved, KeptMachine: types.KeptMachine{Node: "gpu-7", Pool: "train", Notice: types.SuccessorNoticeSent}}}
+	rec := get(op, "kept_machines=true")
+	if want := `[{"incident":"inc-a","state":"RESOLVED","kept_machine":{"node":"gpu-7","pool":"train","notice":"sent"}}]`; rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != want {
+		t.Fatalf("list: %d %s, want %s", rec.Code, rec.Body.String(), want)
+	}
+	if rec := get(&fakeOperator{}, "kept_machines=true"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("backend without the list: %d, want 503", rec.Code)
+	}
+	if rec := get(op, "kept_machines=true&state=RESOLVED"); rec.Code != http.StatusBadRequest ||
+		strings.TrimSpace(rec.Body.String()) != "kept_machines cannot be combined with other filters" {
+		t.Fatalf("with another filter: %d %q, want 400", rec.Code, rec.Body.String())
+	}
+	if rec := get(op, "kept_machines=maybe"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad value: %d, want 400", rec.Code)
+	}
+}

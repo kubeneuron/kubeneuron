@@ -33,6 +33,24 @@ func (c *Controller) ListIncidents(ctx context.Context, states []string, node st
 	return c.store.ListIncidents(ctx, f)
 }
 
+// KeptMachines lists the successors left running for an operator that are
+// not settled yet.
+func (c *Controller) KeptMachines(ctx context.Context) ([]types.KeptIncident, error) {
+	incidents, err := c.store.ListIncidents(ctx, store.IncidentFilter{KeptSuccessor: true})
+	if err != nil {
+		return nil, err
+	}
+	kept := make([]types.KeptIncident, 0, len(incidents))
+	for _, inc := range incidents {
+		s := inc.Successor
+		kept = append(kept, types.KeptIncident{Incident: inc.ID, State: inc.State, KeptMachine: types.KeptMachine{
+			Node: s.Node, Machine: machineName(s.ProviderID), Pool: s.Pool,
+			Since: s.EndedAt, Notice: s.NoticeState, NoticeAt: s.NoticeAt,
+		}})
+	}
+	return kept, nil
+}
+
 // IncidentDetail returns one incident with its audit trail.
 func (c *Controller) IncidentDetail(ctx context.Context, id string) (*types.Incident, []*types.AuditEntry, error) {
 	inc, err := c.store.GetIncident(ctx, id)
