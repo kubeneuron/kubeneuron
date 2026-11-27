@@ -969,6 +969,17 @@ KIND
 
 	note "vmalert loaded the shipped recording and shadow rules without errors"
 	local rules groups errored alerting shadow_named shadow_labelled alerting_in_recording alerting_files
+	# A group's first evaluation can run before vmsingle accepts connections
+	# (seen with v1.157.0: "connect: connection refused" on 6-7 rules), and
+	# lastError holds until that group's next evaluation 30s later. So wait
+	# up to three evaluation intervals for a clean pass, not one snapshot.
+	rules_without_error() {
+		local n
+		n=$(vm_proxy vmalert:http "/api/v1/rules" | "$JQ_BIN" -r '[.data.groups[].rules[] | select(.lastError != "" and .lastError != null)] | length') || return 1
+		printf '%s' "$n"
+		[[ $n == 0 ]]
+	}
+	wait_until "vmalert rules evaluate without lastError" 90 rules_without_error || true
 	rules=$(vm_proxy vmalert:http "/api/v1/rules")
 	groups=$("$JQ_BIN" -r '.data.groups | length' <<<"$rules")
 	errored=$("$JQ_BIN" -r '[.data.groups[].rules[] | select(.lastError != "" and .lastError != null)] | length' <<<"$rules")
@@ -979,6 +990,9 @@ KIND
 	alerting_files=$("$JQ_BIN" -r '[.data.groups[] | select(any(.rules[]; .type=="alerting")) | .file] | unique | join(",")' <<<"$rules")
 	assert_true "vmalert reports $groups rule groups (want >= 11)" test "$groups" -ge 11
 	assert_true "no rule reports lastError ($errored do)" test "$errored" -eq 0
+	if [[ $errored != 0 ]]; then
+		"$JQ_BIN" -r '.data.groups[] | .name as $g | .rules[] | select(.lastError != "" and .lastError != null) | "     \($g)/\(.name): \(.lastError)"' <<<"$rules"
+	fi
 	assert_eq "recording rule file holds no alerting rule" "$alerting_in_recording" 0
 	assert_eq "alerting rules loaded equal the shadow file's rule count" "$alerting" "$SHADOW_RULE_COUNT"
 	assert_eq "every alerting rule is named ShadowGpu*" "$shadow_named" "$alerting"
