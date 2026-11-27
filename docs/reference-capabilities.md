@@ -32,7 +32,7 @@ reviewed on 2026-11-19.
 |---|---|---|---|
 | Amazon Linux 2023 (EKS) | `/var/log/journal` | journal files readable by an unprivileged Pod, checked on a live node (AL2023.12.20261112, EKS v1.34.12); kernel record to incident through the agent not yet checked | [AL2023 journald](https://docs.aws.amazon.com/linux/al2023/ug/journald.html) |
 | Bottlerocket (EKS) | `/var/log/journal` | from documentation, not checked | [Bottlerocket restricted filesystem](https://bottlerocket.dev/en/os/1.50.x/concepts/restricted-filesystem/) |
-| Container-Optimized OS (GKE) | `/var/log/journal` | from documentation, not checked | [GKE node images](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/node-images) |
+| Container-Optimized OS (GKE) | `/var/log/journal` | journal files readable by an unprivileged Pod, and an injected kernel record read from the journal opened an incident through the agent, checked once on a live CPU node (Container-Optimized OS, kernel 6.12.105+, GKE v1.35.8-gke.1796000) | [GKE node images](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/node-images) |
 | Ubuntu (GKE, AKS) | `/var/log/journal` | from documentation, not checked | [GKE node images](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/node-images), [AKS kubelet logs](https://learn.microsoft.com/en-us/azure/aks/kubelet-logs) |
 | Azure Linux (AKS) | `/var/log/journal` | from documentation, not checked | [AKS kubelet logs](https://learn.microsoft.com/en-us/azure/aks/kubelet-logs) |
 | kind node image | `/run/log/journal` | checked on kind (Debian-based node image): the label, the mount and the move between agent DaemonSets (`hack/kind-journal.sh`) | [kind node image](https://kind.sigs.k8s.io/docs/design/node-image/) |

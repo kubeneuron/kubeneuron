@@ -46,8 +46,9 @@ var journalOSImages = []journalOSImage{
 		source: "https://bottlerocket.dev/en/os/1.50.x/concepts/restricted-filesystem/",
 	},
 	{
+		// Checked on a live node: Container-Optimized OS (kernel 6.12.105+), GKE v1.35.8-gke.1796000.
 		name: "Container-Optimized OS", matches: osImagePrefix("Container-Optimized OS"),
-		dir:    kubeneuronv1alpha1.JournalDirVar,
+		dir: kubeneuronv1alpha1.JournalDirVar, checked: true,
 		source: "https://docs.cloud.google.com/kubernetes-engine/docs/concepts/node-images",
 	},
 	{
