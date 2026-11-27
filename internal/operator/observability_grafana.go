@@ -31,7 +31,7 @@ import (
 // referenced by digest and pulled from Docker Hub (grafana/grafana): KubeNeuron
 // does not build, copy or redistribute it and loads no plugins into it.
 // --grafana-image overrides it for a mirror.
-const DefaultGrafanaImage = "grafana/grafana:12.4.13@sha256:41bbc1b5e04416f81891806076db2a2ff60a5d4da5f78d36a88b033a8c199185"
+const DefaultGrafanaImage = "grafana/grafana:12.4.16@sha256:982fa6bf18cc38280a30bf08c3b673486067d4805b25a9d4756688a689a993c7"
 
 const (
 	grafanaComponent        = "grafana"

@@ -28,7 +28,7 @@ No port-forward, every call bounded.
 | Grafana | `grafana.yaml`, `grafana-datasources.yaml`, `grafana-dashboards-provider.yaml` | `grafana/grafana` pinned by tag and digest in `versions.lock.yaml` (`images.grafana`, fixture-only). A file-provisioned Prometheus-API datasource (`uid: kubeneuron-vmsingle`) on vmsingle and a file provider over the five `deploy/grafana` boards. Anonymous Admin, no outbound calls (update checks, plugin preinstall, analytics and the news feed are off); no credential of any kind. |
 
 All VictoriaMetrics images use the `v1.147.0` tag, Alertmanager the
-`v0.32.1` tag and Grafana the `12.4.13` tag plus digest pinned in
+`v0.32.1` tag and Grafana the `12.4.16` tag plus digest pinned in
 `deploy/kubernetes/dependencies/versions.lock.yaml`; the offline verifier
 fails if a manifest drifts from the lock or names a mutable tag.
 

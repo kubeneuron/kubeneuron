@@ -107,12 +107,12 @@ images:
   # redistributed), also used by the kind GPU observability fixture
   # (test/integration/gpu-observability/grafana.yaml). Not installed by this
   # profile. Tag and the multi-arch index digest as published on Docker Hub
-  # (2026-10-13; the latest 12.4 patch when pinned on 2026-10-17). Move both
+  # (2026-11-24; the latest 12.4 patch when pinned on 2026-11-26). Move both
   # together.
   grafana:
     repository: grafana/grafana
-    tag: 12.4.13
-    digest: sha256:41bbc1b5e04416f81891806076db2a2ff60a5d4da5f78d36a88b033a8c199185
+    tag: 12.4.16
+    digest: sha256:982fa6bf18cc38280a30bf08c3b673486067d4805b25a9d4756688a689a993c7
   # The CPU-only Ray image the examples/checkpoint/kuberay-ray-train RayJob
   # runs, and hack/kind-workload-safe.sh pulls. Tag and the multi-arch index
   # digest as published on Docker Hub (2026-11-05). Move both together with
