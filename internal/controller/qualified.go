@@ -26,9 +26,10 @@ func (c *Controller) unlocatedFault(ctx context.Context, inc *types.Incident) (p
 		return policyPark, "automatic replacement needs the fault located on this node; no evidence is recorded"
 	}
 	if evidence.AlertOnly(ev.Location) {
-		return policyParkUnconfirmed, fmt.Sprintf("Automatic replacement did not run: only a metric alert reported this fault, and neither the agent nor the node's health profile has confirmed it on this node (rule: %s). "+
-			"Check whether the node's GPU has the fault: if it does, approve this step; if not, reject it. "+
-			"To see the alert and any report from the agent, run kubeneuronctl incidents show %s", ev.Location.Rule, inc.ID)
+		// The rule says the first sentence again; the evidence keeps it.
+		return policyParkUnconfirmed, "Automatic replacement did not run: only a metric alert reported this fault, and neither the agent nor the node's health profile has confirmed it on this node. " +
+			"Check whether the node's GPU has the fault: if it does, approve this step; if not, reject it. " +
+			"To see the alert and any report from the agent, run kubeneuronctl incidents show " + inc.ID
 	}
 	if ev.Location.Location != types.LocationThisNode {
 		return policyPark, fmt.Sprintf("automatic replacement needs the fault located on this node; the fault location is %s (rule: %s)", ev.Location.Location, ev.Location.Rule)

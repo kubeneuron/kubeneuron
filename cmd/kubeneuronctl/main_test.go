@@ -727,7 +727,7 @@ func TestShowWithdrawnRound(t *testing.T) {
 		ApprovalEpoch: 1, Playbook: "cloud-replace", StepIndex: 1, Target: types.Target{Node: "n1", GPUUUID: "GPU-n1", GPUIndex: -1}}
 	audit := []types.AuditEntry{
 		{Time: at, FromState: types.StateEvaluating, ToState: types.StateAwaitingApproval, Actor: "system", Action: "drain",
-			Result: "Automatic replacement did not run: only a metric alert reported this fault, and neither the agent nor the node's health profile has confirmed it on this node (rule: GpuAlert). Check whether the node's GPU has the fault: if it does, approve this step; if not, reject it. To see the alert and any report from the agent, run kubeneuronctl incidents show inc-alert"},
+			Result: "Automatic replacement did not run: only a metric alert reported this fault, and neither the agent nor the node's health profile has confirmed it on this node. Check whether the node's GPU has the fault: if it does, approve this step; if not, reject it. To see the alert and any report from the agent, run kubeneuronctl incidents show inc-alert"},
 		{Time: at.Add(time.Minute), FromState: types.StateAwaitingApproval, ToState: types.StateAwaitingApproval, Actor: "system", Action: "node-confirmed",
 			Result: "The node reported the class of this incident itself."},
 		{Time: at.Add(time.Minute), FromState: types.StateAwaitingApproval, ToState: types.StateAwaitingApproval, Actor: "system", Action: "approval-withdrawn",

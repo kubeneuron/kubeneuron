@@ -118,9 +118,9 @@ func TestAlertAloneDoesNotLocateTheFault(t *testing.T) {
 				if loc := firstEvidence(t, st, id).Location; loc.Location != types.LocationUnknown || loc.Rule != alertRule {
 					t.Fatalf("location=%+v, want unknown by the alert rule", loc)
 				}
-				if got := run(id); !strings.HasPrefix(got, string(types.StateAwaitingApproval)) || !strings.Contains(got, unconfirmedParkText+" (rule: "+alertRule+")") ||
+				if got := run(id); !strings.HasPrefix(got, string(types.StateAwaitingApproval)) || !strings.Contains(got, unconfirmedParkText+". Check whether the node's GPU has the fault") ||
 					!strings.HasSuffix(got, "run kubeneuronctl incidents show "+id) {
-					t.Fatalf("%s, want a park naming the alert rule", got)
+					t.Fatalf("%s, want the park of an unconfirmed alert, its command last", got)
 				}
 			})
 			for _, source := range []types.SignalSource{types.SourceAgentEvent, types.SourceNodeHealth} {
@@ -181,8 +181,15 @@ func TestAlertsDoNotConfirmEachOther(t *testing.T) {
 		}
 	}
 	id := incidentOn(t, st, "n1")
-	if got := run(id); !strings.Contains(got, alertRule) {
-		t.Fatalf("%s, want a park naming the alert rule", got)
+	if got := run(id); !strings.Contains(got, unconfirmedParkText) {
+		t.Fatalf("%s, want the park of an unconfirmed alert", got)
+	}
+	parked, err := st.AuditTrail(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loc := evidence.Latest(parked).Location; loc.Rule != alertRule {
+		t.Fatalf("evidence rule %q, want the alert rule kept", loc.Rule)
 	}
 	for range 3 {
 		if err := c.ingest(ctx, signal(types.ClassECCDBE, "n1", "GPU-n1")); err != nil {
@@ -232,8 +239,8 @@ func TestOneWebhookAlertDoesNotReplaceTheNode(t *testing.T) {
 				t.Fatal(err)
 			}
 			id := incidentOn(t, st, "n1")
-			if got := run(id); !strings.Contains(got, alertRule) {
-				t.Fatalf("%s, want a park naming the alert rule", got)
+			if got := run(id); !strings.Contains(got, unconfirmedParkText) {
+				t.Fatalf("%s, want the park of an unconfirmed alert", got)
 			}
 			trail, err := st.AuditTrail(ctx, id)
 			if err != nil {
