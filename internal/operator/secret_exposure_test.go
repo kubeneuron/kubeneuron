@@ -487,6 +487,23 @@ func TestNoPodLetsItsNodeReadMoreThanItUses(t *testing.T) {
 	}
 	controller := "Deployment " + namespace + "/fleet-controller"
 	agent := "DaemonSet " + namespace + "/fleet-agent"
+	// rc2 is an installation as v1.0.0-rc.2 issued it, with the issuer it has
+	// at the upgrade.
+	rc2 := func(t *testing.T, issuer kubeneuronv1alpha1.TLSIssuer) (*kubeneuronv1alpha1.KubeNeuron, []client.Object) {
+		kn := operatorIssued(testKubeNeuron())
+		kn.UID = "fleet-uid"
+		scheme := newOperatorScheme(t)
+		objects := owned()
+		for _, secret := range rc2Inputs(t, kn, now) {
+			secret = secret.DeepCopy()
+			if err := controllerutil.SetControllerReference(kn, secret, scheme); err != nil {
+				t.Fatal(err)
+			}
+			objects = append(objects, secret)
+		}
+		kn.Spec.TLS.Issuer = issuer
+		return kn, objects
+	}
 
 	for _, variant := range []struct {
 		name string
@@ -505,18 +522,14 @@ func TestNoPodLetsItsNodeReadMoreThanItUses(t *testing.T) {
 		{
 			name: "upgrade from v1.0.0-rc.2",
 			spec: func(t *testing.T) (*kubeneuronv1alpha1.KubeNeuron, []client.Object) {
-				kn := operatorIssued(testKubeNeuron())
-				kn.UID = "fleet-uid"
-				scheme := newOperatorScheme(t)
-				objects := owned()
-				for _, secret := range rc2Inputs(t, kn, now) {
-					secret = secret.DeepCopy()
-					if err := controllerutil.SetControllerReference(kn, secret, scheme); err != nil {
-						t.Fatal(err)
-					}
-					objects = append(objects, secret)
-				}
-				return kn, objects
+				return rc2(t, kubeneuronv1alpha1.TLSIssuerOperator)
+			},
+			pods: []string{controller, agent},
+		},
+		{
+			name: "upgrade from v1.0.0-rc.2 after a switch to issuer External",
+			spec: func(t *testing.T) (*kubeneuronv1alpha1.KubeNeuron, []client.Object) {
+				return rc2(t, kubeneuronv1alpha1.TLSIssuerExternal)
 			},
 			pods: []string{controller, agent},
 		},

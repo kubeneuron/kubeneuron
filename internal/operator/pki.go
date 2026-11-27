@@ -224,7 +224,8 @@ func (r *KubeNeuronReconciler) readPKISecrets(
 }
 
 // reconcileUnissuedPKI is ReconcilePKI for material someone else owns: it
-// reports what is aging and writes nothing.
+// reports what is aging, and writes only to move a signing key out of a CA
+// Secret the operator issued.
 func (r *KubeNeuronReconciler) reconcileUnissuedPKI(
 	ctx context.Context,
 	installation *kubeneuronv1alpha1.KubeNeuron,
@@ -232,6 +233,9 @@ func (r *KubeNeuronReconciler) reconcileUnissuedPKI(
 	existing pkiInputs,
 	now time.Time,
 ) (PKIReconcileResult, error) {
+	if err := r.moveLegacySigningKeys(ctx, installation, names, existing); err != nil {
+		return PKIReconcileResult{}, err
+	}
 	retained, err := r.retainedSigningKeys(ctx, installation, names)
 	if err != nil {
 		return PKIReconcileResult{}, err
@@ -271,6 +275,73 @@ func (r *KubeNeuronReconciler) reconcileUnissuedPKI(
 		return PKIReconcileResult{}, err
 	}
 	return PKIReconcileResult{Revisions: revision}, nil
+}
+
+// moveLegacySigningKeys moves the signing key of a CA the operator issued out
+// of its CA Secret, where v1.0.0-rc.2 and earlier kept it, although the
+// installation has since switched to issuer External: Pods still refer to
+// that Secret, so the kubelet of every node that runs one could read the key.
+// It moves only a key that matches the first certificate of a CA Secret the
+// operator labelled and this installation controls, in the two writes issuer
+// Operator makes, and leaves the rest of that Secret as it is. Only while it
+// moves a key does it read a signing-key Secret in full.
+func (r *KubeNeuronReconciler) moveLegacySigningKeys(
+	ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, names map[PKIRole]string, existing pkiInputs,
+) error {
+	keys := pkiCAKeys(installation)
+	for _, role := range []PKIRole{RoleServerCA, RoleClientCA} {
+		secret := existing[role]
+		if !isManagedPKI(secret) || !metav1.IsControlledBy(secret, installation) ||
+			keys[role] == caPrivateKeyKey || secret.Data[caPrivateKeyKey] == nil {
+			continue
+		}
+		writes := planLegacySigningKeyMove(installation, names[role]+signingKeySuffix, keys[role], secret)
+		if len(writes) == 0 {
+			continue
+		}
+		signing := &metav1.PartialObjectMetadata{}
+		signing.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
+		err := r.Get(ctx, client.ObjectKeyFromObject(writes[0]), signing)
+		switch {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			return fmt.Errorf("reading the metadata of Secret %s: %w", writes[0].Name, err)
+		case !metav1.IsControlledBy(signing, installation):
+			// Not the installation's: there is nowhere to move the key.
+			continue
+		}
+		for _, wanted := range writes {
+			if err := r.ensurePKISecret(ctx, installation, wanted); err != nil {
+				return err
+			}
+		}
+		existing[role] = writes[1]
+	}
+	return nil
+}
+
+// planLegacySigningKeyMove is what moving the signing key out of a CA Secret
+// writes, in order: the signing-key Secret, then the CA Secret without the
+// key. It is nothing when the key is not the one of the first certificate in
+// the CA Secret.
+func planLegacySigningKeyMove(
+	installation *kubeneuronv1alpha1.KubeNeuron, signingName, certKey string, secret *corev1.Secret,
+) []*corev1.Secret {
+	authority, err := pki.LoadAuthority(pki.Material{CertPEM: secret.Data[certKey], KeyPEM: secret.Data[caPrivateKeyKey]})
+	if err != nil {
+		return nil
+	}
+	stripped := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: secret.Name, Namespace: secret.Namespace, Labels: copyStringMap(secret.Labels)},
+		Type:       secret.Type,
+		Data:       make(map[string][]byte, len(secret.Data)),
+	}
+	for key, value := range secret.Data {
+		if key != caPrivateKeyKey {
+			stripped.Data[key] = value
+		}
+	}
+	return []*corev1.Secret{signingKeySecret(installation, signingName, authority), stripped}
 }
 
 // signingKeysRetainedCondition says that an installation which no longer has

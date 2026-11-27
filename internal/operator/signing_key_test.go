@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -630,4 +632,209 @@ func TestSigningKeysRetainedClearsWhenTheOperatorIssuesAgain(t *testing.T) {
 	if again := storedSecret(ctx, t, api, installation.Spec.Namespace, "fleet-agent-client-ca"); again.ResourceVersion != issued.ResourceVersion {
 		t.Fatal("issuer Operator again: the CA must be the one it had")
 	}
+}
+
+// An installation switched to issuer External on v1.0.0-rc.2 still has the
+// signing key of each CA the operator issued in the CA Secret that Pods refer
+// to. The operator moves it as issuer Operator would, in the same two writes,
+// and changes nothing else: the same certificates, so no workload rolls. It
+// moves no key it did not leave there itself, and none into a Secret that is
+// not the installation's. Only while it moves a key does it read a
+// signing-key Secret in full.
+func TestIssuerExternalMovesTheSigningKeyRC2KeptInACASecret(t *testing.T) {
+	now := time.Now()
+	other, err := pki.NewAuthority("another-ca", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, variant := range []struct {
+		name string
+		// prepare changes, for both CAs, the material as rc.2 left it.
+		prepare func(ctx context.Context, t *testing.T, api client.Client, installation *kubeneuronv1alpha1.KubeNeuron, ca *corev1.Secret)
+		writes  int
+	}{
+		{name: "as v1.0.0-rc.2 left it", writes: 4},
+		{
+			name: "after a move that stopped before the CA Secret",
+			prepare: func(ctx context.Context, t *testing.T, api client.Client, installation *kubeneuronv1alpha1.KubeNeuron, ca *corev1.Secret) {
+				authority, err := pki.LoadAuthority(pki.Material{CertPEM: ca.Data["ca.crt"], KeyPEM: ca.Data["ca.key"]})
+				if err != nil {
+					t.Fatal(err)
+				}
+				signing := signingKeySecret(installation, ca.Name+signingKeySuffix, authority)
+				if err := controllerutil.SetControllerReference(installation, signing, api.Scheme()); err != nil {
+					t.Fatal(err)
+				}
+				if err := api.Create(ctx, signing); err != nil {
+					t.Fatal(err)
+				}
+			},
+			writes: 2,
+		},
+		{
+			name: "a CA Secret without the operator's label",
+			prepare: func(ctx context.Context, t *testing.T, api client.Client, _ *kubeneuronv1alpha1.KubeNeuron, ca *corev1.Secret) {
+				delete(ca.Labels, managedPKILabel)
+				if err := api.Update(ctx, ca); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "a CA Secret the installation does not control",
+			prepare: func(ctx context.Context, t *testing.T, api client.Client, _ *kubeneuronv1alpha1.KubeNeuron, ca *corev1.Secret) {
+				ca.OwnerReferences = nil
+				if err := api.Update(ctx, ca); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "a key that is not the CA's",
+			prepare: func(ctx context.Context, t *testing.T, api client.Client, _ *kubeneuronv1alpha1.KubeNeuron, ca *corev1.Secret) {
+				ca.Data["ca.key"] = other.KeyPEM
+				if err := api.Update(ctx, ca); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "a signing-key Secret the installation does not control",
+			prepare: func(ctx context.Context, t *testing.T, api client.Client, _ *kubeneuronv1alpha1.KubeNeuron, ca *corev1.Secret) {
+				foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ca.Namespace, Name: ca.Name + signingKeySuffix}}
+				if err := api.Create(ctx, foreign); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			ctx := context.Background()
+			installation := operatorIssued(testKubeNeuron())
+			installation.UID = "fleet-uid"
+			rc2 := rc2Inputs(t, installation, now.Add(-time.Hour))
+			installation.Spec.TLS.Issuer = kubeneuronv1alpha1.TLSIssuerExternal
+			var secrets []*corev1.Secret
+			for _, secret := range rc2 {
+				secrets = append(secrets, secret)
+			}
+			var reads, writes []string
+			write := func(obj client.Object, do func() error) error {
+				if _, ok := obj.(*corev1.Secret); ok {
+					writes = append(writes, obj.GetName())
+				}
+				return do()
+			}
+			api, scheme := pkiAPI(t, installation, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if strings.HasSuffix(key.Name, signingKeySuffix) {
+						reads = append(reads, fmt.Sprintf("%T", obj))
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					return write(obj, func() error { return c.Create(ctx, obj, opts...) })
+				},
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					return write(obj, func() error { return c.Update(ctx, obj, opts...) })
+				},
+			}, secrets...)
+			names, _ := pkiSecretNames(installation)
+			if variant.prepare != nil {
+				for ca := range signingKeyRoles {
+					variant.prepare(ctx, t, api, installation, storedSecret(ctx, t, api, installation.Spec.Namespace, names[ca]))
+				}
+			}
+			before := map[string]*corev1.Secret{}
+			for _, name := range []string{names[RoleServerCA], names[RoleClientCA], names[RoleServerCA] + signingKeySuffix,
+				names[RoleClientCA] + signingKeySuffix, names[RoleServer], names[RoleClient]} {
+				before[name] = storedSecret(ctx, t, api, installation.Spec.Namespace, name)
+			}
+			r := &KubeNeuronReconciler{Client: api, Scheme: scheme, Recorder: record.NewFakeRecorder(100)}
+			current := &kubeneuronv1alpha1.KubeNeuron{}
+			if err := api.Get(ctx, client.ObjectKey{Name: installation.Name}, current); err != nil {
+				t.Fatal(err)
+			}
+			revision, err := r.tlsRevision(ctx, current, rc2, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reads, writes = nil, nil
+			result, err := r.ReconcilePKI(ctx, current, now)
+			if err != nil {
+				t.Fatalf("ReconcilePKI() error = %v", err)
+			}
+			reconcileReads := slices.Clone(reads)
+			if result.Revisions != revision || result.Rotated {
+				t.Fatalf("result = %+v, want the revisions of the material as it was, %+v: no workload may roll", result, revision)
+			}
+			if len(writes) != variant.writes {
+				t.Fatalf("writes = %v, want %d", writes, variant.writes)
+			}
+			moved := variant.writes > 0
+			for ca := range signingKeyRoles {
+				name := names[ca]
+				was, bundle := before[name], storedSecret(ctx, t, api, installation.Spec.Namespace, name)
+				signing := storedSecret(ctx, t, api, installation.Spec.Namespace, name+signingKeySuffix)
+				if !moved {
+					if bundle.ResourceVersion != was.ResourceVersion || !sameData(signing, before[name+signingKeySuffix]) {
+						t.Fatalf("%s or %s-signing-key changed; the operator must not move a key it did not leave there", name, name)
+					}
+					continue
+				}
+				if len(bundle.Data) != 1 || string(bundle.Data["ca.crt"]) != string(was.Data["ca.crt"]) ||
+					!maps.Equal(bundle.Labels, was.Labels) || !metav1.IsControlledBy(bundle, current) {
+					t.Fatalf("%s must keep its labels, its owner and its bundle, and lose only the key: %+v", name, bundle)
+				}
+				if signing == nil || !isManagedPKI(signing) || !metav1.IsControlledBy(signing, current) || len(signing.Data) != 2 ||
+					string(signing.Data["ca.crt"]) != string(was.Data["ca.crt"]) || string(signing.Data["ca.key"]) != string(was.Data["ca.key"]) {
+					t.Fatalf("%s-signing-key must hold the CA and the key %s held, as the installation's", name, name)
+				}
+				if slices.Index(writes, name+signingKeySuffix) > slices.Index(writes, name) {
+					t.Fatalf("writes = %v: the key leaves %s before it is in %s-signing-key", writes, name, name)
+				}
+			}
+			for _, leaf := range []PKIRole{RoleServer, RoleClient} {
+				if stored := storedSecret(ctx, t, api, installation.Spec.Namespace, names[leaf]); stored.ResourceVersion != before[names[leaf]].ResourceVersion {
+					t.Fatalf("%s changed; the move must reissue nothing", names[leaf])
+				}
+			}
+			stored := &kubeneuronv1alpha1.KubeNeuron{}
+			if err := api.Get(ctx, client.ObjectKey{Name: installation.Name}, stored); err != nil {
+				t.Fatal(err)
+			}
+			if condition := meta.FindStatusCondition(stored.Status.Conditions, signingKeysRetainedCondition); moved != (condition != nil) {
+				t.Fatalf("condition %s = %+v, want it to name the signing-key Secrets once the keys are in them", signingKeysRetainedCondition, condition)
+			}
+			if !moved && slices.ContainsFunc(reconcileReads, func(read string) bool { return read != "*v1.PartialObjectMetadata" }) {
+				t.Fatalf("reads of the signing-key Secrets = %v, want their metadata alone while no key is moved", reconcileReads)
+			}
+
+			reads, writes = nil, nil
+			again, err := r.ReconcilePKI(ctx, current, now)
+			if err != nil || again.Revisions != revision || len(writes) != 0 {
+				t.Fatalf("again: %+v, %v, writes %v; want nothing left to write, and the same revisions", again, err, writes)
+			}
+			if slices.ContainsFunc(reads, func(read string) bool { return read != "*v1.PartialObjectMetadata" }) {
+				t.Fatalf("again: reads of the signing-key Secrets = %v, want their metadata alone", reads)
+			}
+		})
+	}
+}
+
+// sameData reports whether two Secrets, either of which may be missing, hold
+// the same data.
+func sameData(a, b *corev1.Secret) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if len(a.Data) != len(b.Data) {
+		return false
+	}
+	for key, value := range a.Data {
+		if string(b.Data[key]) != string(value) {
+			return false
+		}
+	}
+	return true
 }
