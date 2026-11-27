@@ -144,7 +144,8 @@ func (c *Controller) addFirstHold(ctx context.Context, inc *types.Incident, step
 		return "recovery unavailable: " + addFirstUnavailable + "; the node is not cordoned or drained", ""
 	}
 	if left := c.leftMarkerOf(ctx, inc); left != nil {
-		return "recovery unavailable: " + left.reason() + "; the node is not cordoned or drained", left.holdAction()
+		hold := "recovery unavailable: " + left.reason() + "; the node is not cordoned or drained"
+		return hold, holdNotificationMessage(hold, left.holdAction())
 	}
 	if err := c.addFirstAvailable(ctx, inc); err != nil {
 		const notDisrupted = "; the node is not cordoned or drained"
@@ -234,7 +235,8 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 		suffix = "; nothing is removed"
 	}
 	if left := c.leftMarkerOf(ctx, inc); left != nil {
-		return "recovery unavailable: " + left.reason() + suffix, left.holdAction()
+		hold := "recovery unavailable: " + left.reason() + suffix
+		return hold, holdNotificationMessage(hold, left.holdAction())
 	}
 	key := successorOperation(inc)
 	c.removeFirst.mu.Lock()
