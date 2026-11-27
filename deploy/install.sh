@@ -1647,10 +1647,10 @@ say "waiting for the installation to become Ready"
 deadline=$((SECONDS + 300))
 ready="" generation="" observed="" pending=""
 while ((SECONDS < deadline)); do
+	pending=""
 	read -r generation observed ready < <(kubectl get kubeneuron "$NAME" \
 		-o jsonpath='{.metadata.generation} {.status.conditions[?(@.type=="Ready")].observedGeneration} {.status.conditions[?(@.type=="Ready")].status}{"\n"}' 2>/dev/null || true) || true
 	if [[ $ready == True && -n $generation && $observed == "$generation" ]]; then
-		pending=""
 		rolled_out kube-neuron kubeneuron-operator || pending="kube-neuron deployment/kubeneuron-operator"
 		[[ -n $pending ]] || rolled_out "$NS" "$NAME-controller" || pending="$NS deployment/$NAME-controller"
 		[[ -n $pending ]] || break
