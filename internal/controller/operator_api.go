@@ -64,8 +64,12 @@ func (c *Controller) IncidentDetail(ctx context.Context, id string) (*types.Inci
 	return inc, trail, nil
 }
 
-// PendingApproval reads the durable request that identifies this round.
+// PendingApproval reads the durable request that identifies this round. A
+// withdrawn round asks no one: it has no pending request.
 func (c *Controller) PendingApproval(ctx context.Context, inc *types.Incident) (string, time.Time, error) {
+	if decision, err := c.store.FirstApprovalDecision(ctx, inc.ID, inc.ApprovalEpoch); err == nil && decision.Decision == types.ApprovalWithdrawn {
+		return "", time.Time{}, store.ErrNotFound
+	}
 	req, err := c.store.GetApprovalRequest(ctx, inc.ID, inc.ApprovalEpoch)
 	if err != nil {
 		return "", time.Time{}, err
@@ -98,6 +102,9 @@ func (c *Controller) RoundDecision(ctx context.Context, id string, round int) (*
 // hot-swap or rewind that changes the action at this index is caught at resume
 // and the approval is not honored for an action the human never saw.
 func (c *Controller) DecideApproval(ctx context.Context, id, actor, channel string, decision types.ApprovalDecision, expectedEpoch int, reason, impactDigest string) error {
+	if decision != types.ApprovalApproved && decision != types.ApprovalRejected {
+		return approval.InvalidDecision(decision)
+	}
 	inc, err := c.store.GetIncident(ctx, id)
 	if err != nil {
 		return err
@@ -142,14 +149,15 @@ func (c *Controller) DecideApproval(ctx context.Context, id, actor, channel stri
 		return approval.RequestChanged(fmt.Errorf("the approval request for %s changed since it was displayed (you decided round %d; round %d is current) — re-read the incident and decide again",
 			id, expectedEpoch, inc.ApprovalEpoch))
 	}
-	if inc.State != types.StateAwaitingApproval {
-		prior, err := c.store.FirstApprovalDecision(ctx, id, inc.ApprovalEpoch)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
-		if prior != nil {
-			return approval.AlreadyDecided{IncidentID: id, Round: inc.ApprovalEpoch, Prior: prior}
-		}
+	// A decided round answers with its decision before anything else is
+	// checked, also while the incident still waits: a withdrawn round whose
+	// step waits at a limit.
+	prior, err := c.store.FirstApprovalDecision(ctx, id, inc.ApprovalEpoch)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if prior != nil {
+		return approval.AlreadyDecided{IncidentID: id, Round: inc.ApprovalEpoch, Prior: prior}
 	}
 	request, err := c.store.GetApprovalRequest(ctx, id, inc.ApprovalEpoch)
 	if err != nil {

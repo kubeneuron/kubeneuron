@@ -746,3 +746,30 @@ func TestListKeptMachines(t *testing.T) {
 		t.Fatalf("bad value: %d, want 400", rec.Code)
 	}
 }
+
+// Only approve and reject are a person's decisions: a withdrawal is refused
+// as a bad request, and there is no route that asks for one. A round the
+// controller withdrew answers a person's decision with a conflict that says
+// so.
+func TestPeopleDoNotWithdrawARound(t *testing.T) {
+	rec := httptest.NewRecorder()
+	operatorServer(&fakeOperator{decisionErr: approval.InvalidDecision(types.ApprovalWithdrawn)}, "secret").
+		ServeHTTP(rec, operatorRequest("POST", "/api/v1/incidents/inc/approve", "secret", `{"actor":"test"}`))
+	if rec.Code != http.StatusBadRequest || rec.Header().Get("X-Approval-Conflict") != "" {
+		t.Fatalf("invalid decision: %d %v", rec.Code, rec.Header())
+	}
+	op := &fakeOperator{}
+	rec = httptest.NewRecorder()
+	operatorServer(op, "secret").ServeHTTP(rec, operatorRequest("POST", "/api/v1/incidents/inc/withdraw", "secret", `{"actor":"test"}`))
+	if rec.Code < 400 || len(op.decisions) != 0 {
+		t.Fatalf("withdraw route: %d, decisions %v", rec.Code, op.decisions)
+	}
+	prior := &types.Approval{Decision: types.ApprovalWithdrawn, Actor: "system", Channel: "system", At: time.Now()}
+	rec = httptest.NewRecorder()
+	operatorServer(&fakeOperator{decisionErr: approval.AlreadyDecided{IncidentID: "inc", Round: 2, Prior: prior}}, "secret").
+		ServeHTTP(rec, operatorRequest("POST", "/api/v1/incidents/inc/approve", "secret", `{"actor":"test"}`))
+	if rec.Code != http.StatusConflict || rec.Header().Get("X-Approval-Decision") != "withdrawn" ||
+		!strings.Contains(rec.Body.String(), "approval round 2 of inc was withdrawn: the node confirmed the fault") {
+		t.Fatalf("withdrawn round: %d %v %q", rec.Code, rec.Header(), rec.Body.String())
+	}
+}

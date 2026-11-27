@@ -447,9 +447,10 @@ carries the limits:
   `this-node`, and a detector signal that joins it later does not change it.
   An incident opened by a metric alert has the location `unknown` too, until
   a signal of the agent or of the node's health profile for the same class
-  on the node joins it. When the agent confirms, the approval request is
-  withdrawn and the policy re-evaluates the step; the
-  policy's `AutomaticReplacement` condition is `False` with reason `NoQualifiedProfiles` when the list is empty.
+  on the node joins it. When the agent or the node's health profile
+  confirms, the approval request is withdrawn and the policy re-evaluates the
+  step. With an empty list, the policy's `AutomaticReplacement` condition is
+  `False` with reason `NoQualifiedProfiles`.
   With RemoveFirst, cordon needs no approval and can run before the profile
   check; the step that first needs authorisation (drain in the supplied
   playbook) is where an unqualified profile stops the incident, before drain

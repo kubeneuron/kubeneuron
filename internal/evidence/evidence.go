@@ -413,11 +413,12 @@ func Latest(audit []*types.AuditEntry) *types.IncidentEvidence {
 	}
 	// The node's own report places the fault of an alert-opened incident on
 	// the node, whichever came first: the row is written when the signal
-	// joins, the evidence when the incident opens.
+	// joins, the evidence when the incident opens. The other nodes are not
+	// read again then, so the rule does not speak of them.
 	if out != nil && out.Location.Rule == alertRule {
 		if _, who := Confirmer(audit); who != "" {
 			out.Location = types.LocationEvidence{Location: types.LocationThisNode,
-				Rule: "evidence points to this node: a metric alert reported the class and " + who + " confirmed it on the node, and no other node the same class"}
+				Rule: "evidence points to this node: a metric alert reported the class and " + who + " confirmed it on the node"}
 		}
 	}
 	return out

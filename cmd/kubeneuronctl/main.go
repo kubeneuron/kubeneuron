@@ -447,6 +447,7 @@ func cmdIncidents() *cobra.Command {
 			ApprovalDeadline          time.Time                    `json:"approval_deadline"`
 			ImpactPreviewDigest       string                       `json:"impact_preview_digest"`
 			ImpactPreviewUnavailable  string                       `json:"impact_preview_unavailable"`
+			Decision                  string                       `json:"decision"`
 			AffectedJobs              []types.AffectedJob          `json:"affected_jobs"`
 			ObserveOnly               string                       `json:"observe_only"`
 		}
@@ -478,7 +479,9 @@ func cmdIncidents() *cobra.Command {
 		// The controller records a preview, or why it could not compute one,
 		// for every round when previews are on, so a round with neither means
 		// they are off.
-		if inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 {
+		if inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 && detail.Decision == string(types.ApprovalWithdrawn) {
+			_, _ = fmt.Fprintf(out, "approval:  round %d withdrawn: the node confirmed the fault, so the Automatic policy decides the step again; no decision is needed\n", inc.ApprovalEpoch)
+		} else if inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 {
 			hint := "approve, reject and incidents impact"
 			switch {
 			case detail.ImpactPreviewDigest != "":

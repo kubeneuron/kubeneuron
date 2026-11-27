@@ -969,14 +969,21 @@ func (c *Controller) ingestTx(ctx context.Context, tx store.Tx, sig types.Signal
 // class joined the incident. For an incident a metric alert opened, it is
 // what places the fault on the node (evidence.Latest).
 func recordNodeConfirmation(ctx context.Context, tx store.Tx, inc *types.Incident, sig types.Signal) error {
-	trail, err := tx.AuditTrail(ctx, inc.ID)
+	// Only the evidence and an earlier confirmation are read, not the trail:
+	// the agent reports often, and most incidents are not an alert's.
+	entries, err := tx.AuditEntries(ctx, inc.ID, evidence.AuditAction, evidence.ConfirmAction)
 	if err != nil {
 		return err
 	}
-	for _, entry := range trail {
+	for _, entry := range entries {
 		if entry.Action == evidence.ConfirmAction {
 			return nil
 		}
+	}
+	// The evidence is recorded after the open commits: until it is, the
+	// report is recorded, as Latest reads it in either order.
+	if ev := evidence.Latest(entries); ev != nil && !evidence.AlertOnly(ev.Location) {
+		return nil // not an incident only an alert reported
 	}
 	return tx.AppendAudit(ctx, &types.AuditEntry{
 		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,

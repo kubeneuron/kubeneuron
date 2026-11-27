@@ -717,3 +717,32 @@ To see what to do with a machine, run kubeneuronctl incidents show <id>
 		t.Fatalf("incidents --kept-machines:\n%s\nwant:\n%s", out, want)
 	}
 }
+
+// A withdrawn round asks no one: show says so instead of the approve and
+// reject hint, and the trail names who confirmed the fault.
+func TestShowWithdrawnRound(t *testing.T) {
+	at := time.Date(2026, 11, 26, 3, 0, 0, 0, time.UTC)
+	inc := types.Incident{ID: "inc-alert", OpenedAt: at, SignalSeen: 2, Class: types.ClassECCDBE, State: types.StateAwaitingApproval,
+		ApprovalEpoch: 1, Playbook: "cloud-replace", StepIndex: 1, Target: types.Target{Node: "n1", GPUUUID: "GPU-n1", GPUIndex: -1}}
+	audit := []types.AuditEntry{
+		{Time: at, FromState: types.StateEvaluating, ToState: types.StateAwaitingApproval, Actor: "system", Action: "drain",
+			Result: "Automatic replacement did not run: only a metric alert reported this fault, and neither the agent nor the node's health profile has confirmed it on this node (rule: GpuAlert). Check whether the node's GPU has the fault: if it does, approve this step; if not, reject it. To see the alert and any report from the agent, run kubeneuronctl incidents show inc-alert"},
+		{Time: at.Add(time.Minute), FromState: types.StateAwaitingApproval, ToState: types.StateAwaitingApproval, Actor: "system", Action: "node-confirmed",
+			Result: "The node reported the class of this incident itself."},
+		{Time: at.Add(time.Minute), FromState: types.StateAwaitingApproval, ToState: types.StateAwaitingApproval, Actor: "system", Action: "approval-withdrawn",
+			Result: "The approval request for step drain of incident inc-alert is withdrawn: the agent confirmed the fault on node n1, so the Automatic policy decides the step again."},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/incidents/inc-alert" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"incident": inc, "audit": audit, "decision": "withdrawn"})
+	}))
+	defer server.Close()
+	out, err := runCommand(t, server.URL, "incidents", "show", inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkGolden(t, "incident-withdrawn-round.golden", []byte(out))
+}

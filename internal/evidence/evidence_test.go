@@ -5,7 +5,6 @@ package evidence
 import (
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -254,7 +253,7 @@ func TestAlertLocatesTheFaultOnlyWithTheNodesReport(t *testing.T) {
 		t.Fatalf("alert alone: %+v", loc)
 	}
 	for _, trail := range [][]*types.AuditEntry{{row, confirm}, {confirm, row}} {
-		if loc := Latest(trail).Location; loc.Location != types.LocationThisNode || !strings.Contains(loc.Rule, "the agent confirmed it") {
+		if loc := Latest(trail).Location; loc.Location != types.LocationThisNode || loc.Rule != "evidence points to this node: a metric alert reported the class and the agent confirmed it on the node" {
 			t.Fatalf("confirmed: %+v", loc)
 		}
 	}

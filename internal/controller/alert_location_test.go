@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"regexp"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/evidence"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -246,5 +248,65 @@ func TestOneWebhookAlertDoesNotReplaceTheNode(t *testing.T) {
 	}
 	if names == 0 {
 		t.Fatal("no alert name maps to a class the cloud pack replaces a node for")
+	}
+}
+
+// The node's report is recorded when it joins before the incident's
+// evidence, which is written after the open commits, and once only; an
+// incident whose evidence already places the fault records nothing.
+func TestNodeConfirmationBeforeTheEvidence(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	sig := signal(types.ClassECCDBE, "n1", "GPU-n1")
+	confirmations := func(inc *types.Incident) int {
+		t.Helper()
+		for range 2 {
+			if err := st.WithTx(ctx, func(tx store.Tx) error { return recordNodeConfirmation(ctx, tx, inc, sig) }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rows, err := st.AuditEntries(ctx, inc.ID, evidence.ConfirmAction)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(rows)
+	}
+	evidenceRow := func(id string, loc types.LocationEvidence) {
+		t.Helper()
+		data, err := json.Marshal(types.IncidentEvidence{ObservedAt: time.Now(), Location: loc})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: time.Now(), Actor: "system",
+			Action: evidence.AuditAction, Params: map[string]string{"incident_evidence": string(data)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		node string
+		loc  *types.LocationEvidence
+		want int
+	}{
+		"before the evidence": {"n1", nil, 1},
+		"after an alert's":    {"n2", &types.LocationEvidence{Location: types.LocationUnknown, Rule: alertRule}, 1},
+		"after the agent's":   {"n3", &types.LocationEvidence{Location: types.LocationThisNode, Rule: "evidence points to this node"}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inc := &types.Incident{ID: "inc-" + tc.node, Class: types.ClassECCDBE, State: types.StateEvaluating,
+				Target: types.Target{Node: tc.node}, OpenedAt: time.Now()}
+			if err := st.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			if tc.loc != nil {
+				evidenceRow(inc.ID, *tc.loc)
+			}
+			if got := confirmations(inc); got != tc.want {
+				t.Fatalf("%d confirmation rows, want %d", got, tc.want)
+			}
+		})
 	}
 }

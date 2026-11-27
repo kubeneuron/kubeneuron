@@ -156,7 +156,13 @@ Fault location, per class:
   that received the request get a notice, and the policy re-evaluates the
   step. A step that waits for any other reason stays with the person. Of a
   withdrawal and a person's approve or reject, the first recorded closes the
-  round, and the other is answered that the round is already decided.
+  round, and the other is answered that the round is already decided. When
+  the policy then holds the step at one of its limits, the incident stays
+  `AWAITING_APPROVAL` with the withdrawn round until the limit clears: it
+  shows no pending request, the approval TTL does not expire it, and approve
+  or reject is answered `409` saying that the round was withdrawn. Only
+  approve and reject are a person's decisions; another decision is answered
+  `400`.
 
 Vendor software is `ok` only when every accelerator resource is fully
 allocatable, a device plugin pod is recognised on the node and running, and

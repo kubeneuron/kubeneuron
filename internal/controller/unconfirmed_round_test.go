@@ -7,8 +7,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/approval"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -266,5 +268,111 @@ func TestWithdrawalFinishesAfterARestart(t *testing.T) {
 				t.Fatalf("%d withdrawal rows, %d notices; want 1 and 1", rows, notices)
 			}
 		})
+	}
+}
+
+// A withdrawn round whose step the policy holds at a limit waits for the
+// limit, not for a person: the request is gone from the incident, approve and
+// reject answer that the round was withdrawn, the approval TTL neither
+// expires it nor sends the request again, and once the limit clears the
+// policy runs the step, with still one withdrawal row and one notice.
+func TestWithdrawnRoundWaitsAtALimit(t *testing.T) {
+	ctx := context.Background()
+	settings := autoSettings()
+	settings.MaxConcurrentNodes = 1
+	c, st, notifier, run := alertFixtureWith(t, types.ClassECCDBE, settings)
+	id := parkedOnAlert(t, c, st, run)
+
+	// Another node the policy is recovering takes the only slot.
+	setNodePaused(t, st, "n2", true)
+	busy := openOn(t, c, "n2")
+	if err := st.AppendAudit(ctx, &types.AuditEntry{
+		IncidentID: busy, Time: time.Now(), FromState: types.StateEvaluating, ToState: types.StateExecuting,
+		Actor: policyActor(autoPolicy), Action: "cordon", Result: "step-start: platform.cordon",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The round is withdrawn just before its TTL ends.
+	ttl := c.runtimeConfig(ctx).ApprovalTTL
+	inc := incidentState(t, st, id)
+	inc.StateChangedAt = time.Now().Add(-ttl + 300*time.Millisecond)
+	if err := st.UpdateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	notifier.mu.Lock()
+	requests := len(notifier.approvals)
+	notifier.mu.Unlock()
+
+	confirmOn(t, c, types.SourceAgentEvent)
+	passes := func() {
+		for range 5 {
+			c.reconcile(ctx)
+		}
+	}
+	waiting := func(when string) {
+		t.Helper()
+		if got := incidentState(t, st, id); got.State != types.StateAwaitingApproval || got.ApprovalEpoch != inc.ApprovalEpoch {
+			t.Fatalf("%s: state %s round %d, want the withdrawn round %d to wait", when, got.State, got.ApprovalEpoch, inc.ApprovalEpoch)
+		}
+		if decision, err := st.FirstApprovalDecision(ctx, id, inc.ApprovalEpoch); err != nil || decision.Decision != types.ApprovalWithdrawn {
+			t.Fatalf("%s: round decision = %+v, %v", when, decision, err)
+		}
+		if rows, notices := withdrawals(t, st, notifier, id); rows != 1 || notices != 1 || policyRan(t, st, id) {
+			t.Fatalf("%s: %d withdrawal rows, %d notices, policy ran %v; want 1, 1, false", when, rows, notices, policyRan(t, st, id))
+		}
+		if step, _, err := c.PendingApproval(ctx, incidentState(t, st, id)); err == nil {
+			t.Fatalf("%s: the incident still shows a request for step %s", when, step)
+		}
+		for _, decision := range []types.ApprovalDecision{types.ApprovalApproved, types.ApprovalRejected} {
+			err := c.DecideApproval(ctx, id, "alice", "cli", decision, inc.ApprovalEpoch, "", "")
+			var decided approval.AlreadyDecided
+			if !errors.As(err, &decided) || !strings.Contains(err.Error(), "was withdrawn: the node confirmed the fault") {
+				t.Fatalf("%s: %s = %v, want the withdrawn round named", when, decision, err)
+			}
+		}
+		notifier.mu.Lock()
+		defer notifier.mu.Unlock()
+		if len(notifier.approvals) != requests {
+			t.Fatalf("%s: the request was sent again", when)
+		}
+		for _, ev := range notifier.events {
+			if strings.Contains(ev.Message, "expired") {
+				t.Fatalf("%s: %s notice %q", when, ev.Kind, ev.Message)
+			}
+		}
+	}
+	passes()
+	waiting("at the limit")
+	time.Sleep(400 * time.Millisecond)
+	passes()
+	waiting("after the approval TTL")
+
+	if err := c.ResolveIncident(ctx, busy, "alice", "repaired"); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(id); got != string(types.StateResolved) {
+		t.Fatalf("%s, want RESOLVED once the limit clears", got)
+	}
+	if rows, notices := withdrawals(t, st, notifier, id); rows != 1 || notices != 1 || !policyRan(t, st, id) {
+		t.Fatalf("%d withdrawal rows, %d notices, policy ran %v; want 1, 1, true", rows, notices, policyRan(t, st, id))
+	}
+}
+
+// A person cannot record a withdrawal: the decision is refused and the round
+// stays undecided.
+func TestAPersonCannotWithdrawARound(t *testing.T) {
+	ctx := context.Background()
+	c, st, _, run := alertFixtureWith(t, types.ClassECCDBE, autoSettings())
+	id := parkedOnAlert(t, c, st, run)
+	round := incidentState(t, st, id).ApprovalEpoch
+	var invalid approval.InvalidDecision
+	if err := c.DecideApproval(ctx, id, "alice", "cli", types.ApprovalWithdrawn, round, "", ""); !errors.As(err, &invalid) {
+		t.Fatalf("withdrawal by a person = %v, want it refused", err)
+	}
+	if err := approval.New(st, time.Hour).Decide(ctx, id, approval.StepIdentity{ParkEpoch: round}, "alice", "cli", types.ApprovalWithdrawn); !errors.As(err, &invalid) {
+		t.Fatalf("Decide = %v, want it refused", err)
+	}
+	if decision, err := st.FirstApprovalDecision(ctx, id, round); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("round decision = %+v, %v; want none", decision, err)
 	}
 }

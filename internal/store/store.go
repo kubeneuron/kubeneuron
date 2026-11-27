@@ -139,6 +139,9 @@ type Tx interface {
 	// seconds after the fault.
 	PromoteIncidentTarget(ctx context.Context, inc *types.Incident, to types.Target) error
 	AuditTrail(ctx context.Context, incidentID string) ([]*types.AuditEntry, error)
+	// AuditEntries is AuditTrail limited to the entries with the given
+	// actions, for a check that does not need the whole trail.
+	AuditEntries(ctx context.Context, incidentID string, actions ...string) ([]*types.AuditEntry, error)
 	AppendAudit(ctx context.Context, e *types.AuditEntry) error
 	RecordApproval(ctx context.Context, a *types.Approval) error
 }
@@ -206,6 +209,13 @@ type Store interface {
 	// final; later rows of the same round are ignored. Decisions of earlier
 	// epochs are invisible by construction.
 	FirstApprovalDecision(ctx context.Context, incidentID string, epoch int) (*types.Approval, error)
+	// DecideApprovalRound records a decision of a round, a person's or the
+	// controller's withdrawal, only while the round has none. It returns
+	// the round's decision and whether that is a: recorded is false when
+	// another decision was recorded first. The check and the write are one
+	// step on every store, so of concurrent decisions exactly one is
+	// recorded.
+	DecideApprovalRound(ctx context.Context, a *types.Approval) (first *types.Approval, recorded bool, err error)
 
 	// Action queue (controller -> agent dispatch). EnqueueAction is
 	// idempotent on Action.ID; the owning incident is Action.IncidentID

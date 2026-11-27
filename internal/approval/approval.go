@@ -26,6 +26,14 @@ func ExpiredRequest(id string) error {
 	return fmt.Errorf("The approval request for %s has already expired, so this decision was not recorded. See the incident's current state with kubeneuronctl incidents show %s", id, id)
 }
 
+// InvalidDecision is a decision a person cannot make: only approve and
+// reject. A withdrawal is the controller's.
+type InvalidDecision types.ApprovalDecision
+
+func (e InvalidDecision) Error() string {
+	return fmt.Sprintf("%q is not a decision a person can record: approve or reject", string(e))
+}
+
 type AlreadyDecided struct {
 	IncidentID string
 	Round      int
@@ -33,6 +41,9 @@ type AlreadyDecided struct {
 }
 
 func (e AlreadyDecided) Error() string {
+	if e.Prior.Decision == types.ApprovalWithdrawn {
+		return fmt.Sprintf("approval round %d of %s was withdrawn: the node confirmed the fault, so the Automatic policy decides the step again; this decision was not recorded and none is needed. To follow the incident, run kubeneuronctl incidents show %s", e.Round, e.IncidentID, e.IncidentID)
+	}
 	return fmt.Sprintf("approval round %d of %s is already decided (%s by %s); the first decision is final", e.Round, e.IncidentID, e.Prior.Decision, e.Prior.Actor)
 }
 
@@ -74,6 +85,9 @@ type StepIdentity struct {
 // later approve. A request older than the TTL is refused too — it is expired
 // even if the reconcile walk has not moved it to EXPIRED yet.
 func (m *Manager) Decide(ctx context.Context, incidentID string, step StepIdentity, actor, channel string, decision types.ApprovalDecision) error {
+	if decision != types.ApprovalApproved && decision != types.ApprovalRejected {
+		return InvalidDecision(decision)
+	}
 	inc, err := m.store.GetIncident(ctx, incidentID)
 	if err != nil {
 		return err
@@ -81,16 +95,18 @@ func (m *Manager) Decide(ctx context.Context, incidentID string, step StepIdenti
 	if inc.State != types.StateAwaitingApproval {
 		return fmt.Errorf("incident %s is in state %s, not awaiting approval", incidentID, inc.State)
 	}
-	now := time.Now()
-	if m.expiredAt(inc, now) {
-		return ExpiredRequest(incidentID)
-	}
+	// A decided round says so even after its TTL: a withdrawn round whose
+	// step waits at a limit is not an expired request.
 	prior, err := m.store.FirstApprovalDecision(ctx, incidentID, step.ParkEpoch)
 	switch {
 	case err == nil:
 		return AlreadyDecided{incidentID, step.ParkEpoch, prior}
 	case !errors.Is(err, store.ErrNotFound):
 		return err
+	}
+	now := time.Now()
+	if m.expiredAt(inc, now) {
+		return ExpiredRequest(incidentID)
 	}
 	return Record(ctx, m.store, &types.Approval{
 		IncidentID:   incidentID,
@@ -112,14 +128,11 @@ func (m *Manager) Decide(ctx context.Context, incidentID string, step StepIdenti
 // decision and the controller's withdrawal of the round, the one written
 // first is final and the other gets AlreadyDecided.
 func Record(ctx context.Context, s store.Store, a *types.Approval) error {
-	if err := s.RecordApproval(ctx, a); err != nil {
-		return err
-	}
-	first, err := s.FirstApprovalDecision(ctx, a.IncidentID, a.ParkEpoch)
+	first, recorded, err := s.DecideApprovalRound(ctx, a)
 	if err != nil {
 		return err
 	}
-	if first.Decision != a.Decision || first.Actor != a.Actor || first.Channel != a.Channel || !first.At.Equal(a.At) {
+	if !recorded {
 		return AlreadyDecided{a.IncidentID, a.ParkEpoch, first}
 	}
 	return nil

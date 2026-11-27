@@ -200,3 +200,34 @@ func TestSuccessorKeptNoticeIsItsOwnWarning(t *testing.T) {
 		t.Fatalf("payload = %+v", p)
 	}
 }
+
+// A withdrawn approval request is announced on the alert the request opened:
+// the same dedup key, so PagerDuty adds it to that alert instead of paging
+// again. The alert stays open until the incident resolves, as after an
+// approval by a person.
+func TestWithdrawalNoticeJoinsTheRequestAlert(t *testing.T) {
+	var got []event
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var ev event
+		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
+			t.Errorf("decode: %v", err)
+		}
+		got = append(got, ev)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+	n := New("rk-123")
+	n.Endpoint = server.URL
+	inc := &types.Incident{ID: "inc-2", ApprovalEpoch: 1, Target: types.Target{Node: "n1"}}
+	if err := n.RequestApproval(context.Background(), inc, "replace"); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventActionTaken, Incident: inc,
+		Message: "The approval request for step replace of incident inc-2 is withdrawn"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].DedupKey != "inc-2" || got[1].DedupKey != "inc-2" || got[1].EventAction != "trigger" ||
+		got[1].Payload == nil || !strings.Contains(got[1].Payload.Summary, "is withdrawn") {
+		t.Fatalf("events = %+v", got)
+	}
+}

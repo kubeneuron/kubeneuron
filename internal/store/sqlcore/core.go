@@ -760,9 +760,29 @@ func (q *Queries) AppendAudit(ctx context.Context, e *types.AuditEntry) error {
 }
 
 func (q *Queries) AuditTrail(ctx context.Context, incidentID string) ([]*types.AuditEntry, error) {
-	rows, err := q.db.QueryContext(ctx, `
+	return q.auditEntries(ctx, incidentID, nil)
+}
+
+// AuditEntries implements store.Tx.
+func (q *Queries) AuditEntries(ctx context.Context, incidentID string, actions ...string) ([]*types.AuditEntry, error) {
+	if len(actions) == 0 {
+		return nil, nil
+	}
+	return q.auditEntries(ctx, incidentID, actions)
+}
+
+func (q *Queries) auditEntries(ctx context.Context, incidentID string, actions []string) ([]*types.AuditEntry, error) {
+	query := `
 		SELECT id, incident_id, time, from_state, to_state, actor, action, params, result, dry_run
-		FROM audit_log WHERE incident_id=? ORDER BY id`, incidentID)
+		FROM audit_log WHERE incident_id=?`
+	args := []any{incidentID}
+	if len(actions) > 0 {
+		query += ` AND action IN (?` + strings.Repeat(`, ?`, len(actions)-1) + `)`
+		for _, action := range actions {
+			args = append(args, action)
+		}
+	}
+	rows, err := q.db.QueryContext(ctx, query+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -914,6 +934,41 @@ func (q *Queries) FirstApprovalDecision(ctx context.Context, incidentID string, 
 		approvalRoundSelect+` AND decision<>? ORDER BY id ASC LIMIT 1`,
 		incidentID, epoch, string(types.ApprovalRequested))
 	return scanApproval(row)
+}
+
+// DecideApprovalRound: see store.Store. On PostgreSQL the round is locked
+// for the transaction, so a second decision waits and then reads the first;
+// SQLite's single writer connection serializes the transaction already.
+func (c *Core) DecideApprovalRound(ctx context.Context, a *types.Approval) (*types.Approval, bool, error) {
+	if a.Decision == types.ApprovalRequested {
+		return nil, false, fmt.Errorf("decide approval round: %q is not a decision", a.Decision)
+	}
+	tx, err := c.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, fmt.Errorf("decide approval round: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	w := c.wrap(tx)
+	if c.NodeLock != "" {
+		if _, err := w.ExecContext(ctx, c.NodeLock, fmt.Sprintf("approval-round/%s/%d", a.IncidentID, a.ParkEpoch)); err != nil {
+			return nil, false, fmt.Errorf("decide approval round: lock: %w", err)
+		}
+	}
+	q := Queries{db: w}
+	first, err := q.FirstApprovalDecision(ctx, a.IncidentID, a.ParkEpoch)
+	switch {
+	case err == nil:
+		return first, false, nil
+	case !errors.Is(err, store.ErrNotFound):
+		return nil, false, err
+	}
+	if err := q.RecordApproval(ctx, a); err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, fmt.Errorf("decide approval round: commit: %w", err)
+	}
+	return a, true, nil
 }
 
 func scanApproval(row *sql.Row) (*types.Approval, error) {

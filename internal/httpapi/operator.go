@@ -960,7 +960,11 @@ func (s *Server) handleDecision(decision types.ApprovalDecision) http.HandlerFun
 		if err := s.operator.DecideApproval(r.Context(), r.PathValue("id"), actor, "api", decision, req.ParkEpoch, req.Reason, req.ImpactDigest); err != nil {
 			var decided approval.AlreadyDecided
 			var changed approval.ChangedRequest
+			var invalid approval.InvalidDecision
 			switch {
+			case errors.As(err, &invalid):
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
 			case errors.As(err, &decided):
 				w.Header().Set("X-Approval-Conflict", "already-decided")
 				w.Header().Set("X-Approval-Decision", string(decided.Prior.Decision))

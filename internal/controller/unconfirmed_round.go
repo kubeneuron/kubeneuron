@@ -115,8 +115,9 @@ func (c *Controller) announceWithdrawal(ctx context.Context, inc *types.Incident
 		}
 	}
 	source, who := evidence.Confirmer(trail)
-	msg := fmt.Sprintf("The approval request for step %s of incident %s is withdrawn: %s confirmed the fault on node %s. The automatic policy re-evaluates the step.",
+	msg := fmt.Sprintf("The approval request for step %s of incident %s is withdrawn: %s confirmed the fault on node %s, so the Automatic policy decides the step again.",
 		stepName, inc.ID, who, inc.Target.Node)
+	notice := msg + " You do not need to answer the request; if the policy still needs a person, a new request follows. To follow the incident, run kubeneuronctl incidents show " + inc.ID
 	if err := c.store.AppendAudit(ctx, &types.AuditEntry{
 		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
 		Actor: "system", Action: withdrawnAction, DryRun: inc.DryRun, Result: msg,
@@ -124,7 +125,7 @@ func (c *Controller) announceWithdrawal(ctx context.Context, inc *types.Incident
 	}); err != nil {
 		return err
 	}
-	if err := c.notifier.Notify(ctx, notify.NotifyEvent{Kind: notify.EventActionTaken, Incident: inc, Message: msg}); err != nil {
+	if err := c.notifier.Notify(ctx, notify.NotifyEvent{Kind: notify.EventActionTaken, Incident: inc, Message: notice}); err != nil {
 		c.log.Warn("withdrawal notice failed", "incident", inc.ID, "round", inc.ApprovalEpoch, "err", err)
 	}
 	return nil
