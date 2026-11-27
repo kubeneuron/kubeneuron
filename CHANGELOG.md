@@ -91,7 +91,7 @@ API is `v1alpha1`.
   change them: if you have reason to think a node's kubelet credentials were
   taken, issue new CAs as
   [Issuing new CAs](docs/operations.md#issuing-new-cas) describes. To return
-  to v1.0.0-rc.2, put the keys back first, as
+  to v1.0.0-rc.2, put the keys back once the rc.2 operator runs, as
   [Upgrading from v1.0.0-rc.2](docs/upgrade.md#upgrading-from-v100-rc2)
   shows.
 

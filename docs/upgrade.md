@@ -228,19 +228,21 @@ restoring, let open replacements finish or pause remediation and check the
 outcome of any cloud calls already in flight. Compare each affected pool’s
 actual size with its planned size before resuming remediation.
 
-To return to the rc.2 operator, put the signing key of each CA back into its
-CA Secret first, before you apply the rc.2 install manifest or Helm chart: the
-rc.2 operator reads the key only from the CA Secret. Do this if the Secrets
-`<CA Secret>-signing-key` exist, under either issuer:
+To return to the rc.2 operator, apply the rc.2 install manifest or Helm chart
+and wait for the rollout. Then put the signing key of each CA back into its CA
+Secret: the rc.2 operator reads the key only from the CA Secret, and this
+release's operator, while it runs, removes it from there again. Do this if the
+Secrets `<CA Secret>-signing-key` exist, under either issuer:
 
 ```sh
+kubectl -n kube-neuron rollout status deployment/kubeneuron-operator
 for ca in kubeneuron-controller-server-ca kubeneuron-agent-client-ca; do
   kubectl -n kube-neuron get secret "$ca-signing-key" -o go-template='{"data":{"ca.key":"{{index .data "ca.key"}}"}}' |
     kubectl -n kube-neuron patch secret "$ca" --type=merge --patch-file=/dev/stdin
 done
 ```
 
-Without this step, under issuer Operator the rc.2 operator reports
+Until this step, under issuer Operator the rc.2 operator reports
 `TLSMaterialValid=False` with reason `CARotationRequired` and changes nothing
 in the installation; the controller and agents keep running. Under issuer
 External it only sends Warning events `TLSCARotationRequired` and
