@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 GO        ?= go
+# The toolchain of go.mod, as in CI, unless GOTOOLCHAIN is set: a newer local
+# Go would otherwise build, test and run the licence gate with itself.
+GOTOOLCHAIN ?= $(shell sed -n 's/^toolchain //p' go.mod)
+export GOTOOLCHAIN
 BIN_DIR   := bin
 VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS   := -s -w -X main.version=$(VERSION)

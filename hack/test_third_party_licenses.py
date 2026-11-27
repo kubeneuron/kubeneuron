@@ -135,6 +135,19 @@ class GateTest(unittest.TestCase):
         self.assertTrue(collector.problems('modernc.org/memory@v1.11.0',
                                            {'LICENSE': ['BSD-3-Clause'], 'LICENSE-OTHER': ['UNKNOWN']}))
 
+    def test_go_without_license_in_goroot_is_named(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stdlib = Path(temporary)
+            (stdlib / 'PATENTS').write_text('Additional IP Rights Grant (Patents)\n')
+            def fake_go(*args, env=None):
+                return str(stdlib) if args == ('env', 'GOROOT') else ''
+
+            with patch.object(collector, 'go', side_effect=fake_go):
+                with self.assertRaises(SystemExit) as stop:
+                    collector.generate()
+        self.assertIn('has no LICENSE file', str(stop.exception.code))
+        self.assertIn('toolchain of go.mod', str(stop.exception.code))
+
     def test_gate_stops_the_build_with_the_module_name(self):
         inventory = json.dumps([{'module': 'example.org/gpl@v1', 'review': ['GPL-family is not an allowed licence']}])
         with patch.object(collector, 'generate', return_value={'third-party-inventory.json': inventory}), \
