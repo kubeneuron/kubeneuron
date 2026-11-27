@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# The installer run again on an existing installation: it reports Ready only
+# once the operator has reported on the installation's current spec, not the
+# Ready the replaced operator left, and it names a policy of the cloud pack as
+# changed only when someone changed it, not for the defaults the API server
+# added. Runs the installer against a kubectl stand-in, without a cluster.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/bin"
+cat >"$tmp/bin/kubectl" <<'MOCK'
+#!/usr/bin/env bash
+# The kind and name of a manifest in a file, and a digest of its spec on stdin
+# or in a file.
+ref() { awk '/^kind: / { k=tolower($2) } /^  name: / && !n { n=$2 } END { print k ".kubeneuron.io/" n }' "$1"; }
+spec() { sed -n '/^spec:/,$p' "${1:-/dev/stdin}" | cksum | cut -d' ' -f1; }
+case " $* " in
+*" version -o json "*) echo '{"serverVersion":{"minor":"33"}}' ;;
+*" get kubeneuron kubeneuron --ignore-not-found -o name "*) echo kubeneuron.kubeneuron.io/kubeneuron ;;
+*" get kubeneuron.kubeneuron.io/kubeneuron -o jsonpath={.metadata.labels.kubeneuron\.io/policy-pack} "*) echo cloud ;;
+*" get nodes -o name "*) printf 'node/a\nnode/b\n' ;;
+*" get nodes -l "*) echo node/b ;;
+*" create --dry-run=client -f "*" -o name "*)
+	# The installed object: the bundled spec as the API server stored it.
+	r=$(ref "$4")
+	spec "$4" >"$T/spec-${r##*/}"
+	echo "$r" ;;
+# The API server adds the CRD's defaults; a client-side rendering has none.
+*" create --dry-run=server -f - -o jsonpath={.spec} "*) echo "$(spec) defaults" ;;
+*" create --dry-run=client -f "*" -o jsonpath={.spec} "*) spec "$4" ;;
+*" get "*".kubeneuron.io/"*" --ignore-not-found -o jsonpath={.spec} "*)
+	n=${2##*/}
+	if [[ $n == "${CHANGED:-}" ]]; then echo edited; else echo "$(cat "$T/spec-$n") defaults"; fi ;;
+*" get "*".kubeneuron.io/"*"policy-pack-version"*) echo 1 ;;
+*" apply -f - "*) cat >/dev/null ;;
+*" rollout status "*) ;;
+*"range \$i,\$c := "*) printf 0 ;;
+*'(@.type=="Ready")'*)
+	# The replaced operator's Ready, then the new operator's.
+	polls=$(($(cat "$T/polls" 2>/dev/null || echo 0) + 1))
+	echo "$polls" >"$T/polls"
+	if ((polls < 2)); then echo "2 1 True"; else echo "2 2 True"; fi ;;
+*" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
+esac
+exit 0
+MOCK
+chmod +x "$tmp/bin/kubectl"
+export T=$tmp
+
+upgrade() {
+	rm -f "$tmp/polls"
+	PATH="$tmp/bin:$PATH" bash deploy/install.sh >"$tmp/out" 2>&1
+}
+fail() { echo "$1" >&2; cat "$tmp/out" >&2; exit 1; }
+
+upgrade || fail "the upgrade failed"
+[[ $(cat "$tmp/polls") == 2 ]] || fail "Ready was taken from the replaced operator, after $(cat "$tmp/polls") read(s)"
+grep -Fq "KubeNeuron is Ready" "$tmp/out" || fail "no Ready after the new operator reported"
+if grep -q "Preserving changed" "$tmp/out"; then fail "a policy nobody changed is named as changed"; fi
+
+CHANGED=kubeneuron-cloud-ecc-dbe upgrade || fail "the upgrade with a changed policy failed"
+grep -Fq "Preserving changed gpuremediationpolicy.kubeneuron.io/kubeneuron-cloud-ecc-dbe (installed label: 1; bundled version: 1)." "$tmp/out" ||
+	fail "the changed policy is not named"
+[[ $(grep -c "Preserving changed" "$tmp/out") == 1 ]] || fail "policies nobody changed are named as changed"
+echo "install upgrade: OK"

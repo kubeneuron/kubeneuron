@@ -196,6 +196,8 @@ API is `v1alpha1`.
 
 - The controller logged `a node-scoped incident closed on a node with no registered GPU inventory; charging it one GPU` for an incident that was still open, every time the metrics were scraped. For an open incident it now logs once that the degraded GPU gauge counts it as one GPU; the line about a closed incident is logged when the incident closes.
 
+- Run again on an existing installation, install.sh printed `KubeNeuron is Ready` from the Ready condition the replaced operator had left, before the new operator had rolled out the new controller and agents, and named each policy of the cloud pack as changed (`Preserving changed …`) although nobody had changed it. It now waits for the Ready the new operator reports for the updated installation, and names only the policies someone changed.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading

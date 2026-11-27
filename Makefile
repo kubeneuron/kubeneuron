@@ -452,6 +452,10 @@ test-install-latest:
 test-install-gpu-nodes:
 	bash hack/test-install-gpu-nodes.sh
 
+.PHONY: test-install-upgrade
+test-install-upgrade:
+	bash hack/test-install-upgrade.sh
+
 .PHONY: test-verify-dco
 test-verify-dco:
 	bash hack/test-verify-dco.sh

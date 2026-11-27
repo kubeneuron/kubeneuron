@@ -43,7 +43,7 @@ case " $* " in
 *"range \$i,\$c := "*) printf 0 ;;
 *" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
 *" patch kubeneuron "*) echo "$*" >>"$T/patches" ;;
-*'(@.type=="Ready")'*) echo True ;;
+*'(@.type=="Ready")'*) echo '1 1 True' ;;
 esac
 exit 0
 MOCK

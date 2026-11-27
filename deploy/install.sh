@@ -1034,6 +1034,9 @@ EOF
 }
 
 # Compare only pack-owned fields. kubectl serializes spec maps in key order.
+# The bundled spec is read back from a server-side dry run, under a name no
+# object has, so it carries the defaults the API server added to the installed
+# one; a client-side rendering lacks them and reads as a change.
 report_cloud_pack_changes() {
   local dir="$work/cloud-pack-review" file ref expected observed version
   mkdir -p "$dir"
@@ -1049,7 +1052,9 @@ report_cloud_pack_changes() {
       say "Missing $ref (pack version 1); preserving deletion."
       continue
     fi
-    expected=$(kubectl create --dry-run=client -f "$file" -o jsonpath='{.spec}')
+    expected=$(awk '!done && /^  name: / { print "  name: kubeneuron-install-review"; done=1; next } { print }' "$file" |
+      kubectl create --dry-run=server -f - -o jsonpath='{.spec}' 2>/dev/null) ||
+      expected=$(kubectl create --dry-run=client -f "$file" -o jsonpath='{.spec}')
     version=$(kubectl get "$ref" -o jsonpath='{.metadata.labels.kubeneuron\.io/policy-pack-version}')
     if [[ $expected != "$observed" || $version != 1 ]]; then
       say "Preserving changed $ref (installed label: ${version:-missing}; bundled version: 1)."
@@ -1623,16 +1628,24 @@ fi
 # anything. Create the four Secrets before this runs and the operator will leave
 # them alone, reporting their expiry rather than replacing them.
 
+# Only a Ready the operator wrote for the current spec counts. On an upgrade
+# the installation still carries the Ready of the operator it replaced until
+# the new one has rolled out the controller and agents of the images patched
+# above, which raised the generation.
 say "waiting for the installation to become Ready"
 deadline=$((SECONDS + 300))
-ready=""
+ready="" generation="" observed=""
 while ((SECONDS < deadline)); do
-	ready=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
-	[[ $ready == True ]] && break
+	read -r generation observed ready < <(kubectl get kubeneuron "$NAME" \
+		-o jsonpath='{.metadata.generation} {.status.conditions[?(@.type=="Ready")].observedGeneration} {.status.conditions[?(@.type=="Ready")].status}{"\n"}' 2>/dev/null || true) || true
+	[[ $ready == True && -n $generation && $observed == "$generation" ]] && break
 	sleep 5
 done
-if [[ $ready != True ]]; then
+if [[ $ready != True || -z $generation || $observed != "$generation" ]]; then
 	kubectl get kubeneuron "$NAME" -o jsonpath='{.status.conditions}' || true; echo
+	if [[ $ready == True ]]; then
+		die "the operator did not report on the current spec of the installation in 5 minutes: its Ready is for generation ${observed:-unknown}, the installation is at generation ${generation:-unknown} (conditions above)"
+	fi
 	die "installation did not become Ready in 5 minutes (conditions above)"
 fi
 
