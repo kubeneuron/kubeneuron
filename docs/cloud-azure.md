@@ -218,8 +218,13 @@ pool. It checks a pool at its next pass after a replacement there ends, and
 when a replacement there finds a tag the table does not show or no longer
 finds one it shows. A pass starts every ten seconds and checks at most four
 pools; a pool beyond those four waits for a later pass. If a check could not
-read the pool's tags, the row shows no tag until the next check, even if the
-pool has one.
+read the pool's tags, REPLACEMENT shows `tags: unknown` and why, until the
+next check. In JSON the row then has `tags_read: false`, and
+`tags_unread_reason` is `read-failed` when the check could not read the tags
+from Azure, or `node-machine-unknown` when it could not find the cloud machine
+of the pool's node, through which it reads them. If the mark stays after the
+next check, the controller's log has the error:
+`kubectl -n <ns> logs deploy/<name>-controller`
 
 KubeNeuron removes a `kubeneuron-successor` tag it left in one case only: the
 incident recorded the delete of the old machine, and the pool now shows that

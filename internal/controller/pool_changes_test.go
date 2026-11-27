@@ -213,13 +213,13 @@ func TestChangedPoolsKeepToTheChecksOfAPass(t *testing.T) {
 	read := map[string]int{}
 	var during string
 	check := func(types.Node, bool, recoverymode.SuccessorZone, *[]string) error { return nil }
-	markers := func(n types.Node) (*leftMarker, string) {
+	markers := func(n types.Node) (*leftMarker, string, string) {
 		pool := n.Labels["kubernetes.azure.com/agentpool"]
 		read[pool]++
 		if pool == during {
 			c.inventory.poolChanged(pool)
 		}
-		return nil, ""
+		return nil, "", ""
 	}
 	engine := poolOrderEngine(t, recoverymode.AddFirst)
 	pass := func() int {
@@ -291,7 +291,7 @@ func TestAPoolWithATagLeftIsReadAgainAfterAMinute(t *testing.T) {
 				}
 				return cloud.RecoveryEligibility{Mode: cloud.RepairOff, ReplaceAllowed: true}, nil, tc.readErr
 			}
-			markers := func(types.Node) (*leftMarker, string) { reads++; return tag, "" }
+			markers := func(types.Node) (*leftMarker, string, string) { reads++; return tag, "", "" }
 			engine := poolOrderEngine(t, recoverymode.AddFirst)
 			at := time.Now().UTC()
 			pass := func(after time.Duration) int {

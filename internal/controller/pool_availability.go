@@ -22,7 +22,7 @@ import (
 
 // recordPools uses the same complete Kubernetes node list as inventory sync.
 // Reading the operator endpoint does not trigger another Kubernetes list.
-func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAcceleratorReport, rc *RuntimeConfig, now time.Time, check func(n types.Node, permissionChecked bool, zone recoverymode.SuccessorZone, zones *[]string) error, replacement func(types.Node) (cloud.RecoveryEligibility, *cloud.RecoveryHold, error), markers func(types.Node) (*leftMarker, string)) {
+func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAcceleratorReport, rc *RuntimeConfig, now time.Time, check func(n types.Node, permissionChecked bool, zone recoverymode.SuccessorZone, zones *[]string) error, replacement func(types.Node) (cloud.RecoveryEligibility, *cloud.RecoveryHold, error), markers func(types.Node) (*leftMarker, string, string)) {
 	engine := rc.Engine
 	type poolKey struct{ cloud, name string }
 	s.mu.Lock()
@@ -172,13 +172,17 @@ func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAc
 			if markers != nil {
 				// A tag no running replacement owns refuses every
 				// replacement in the pool, in either order.
-				left, running := markers(representatives[key])
+				left, running, unread := markers(representatives[key])
 				if left != nil && row.ReplacementStatus != "unavailable" {
 					row.ReplacementStatus, row.ReplacementReasonCode = "unavailable", left.code()
 					row.ReplacementReason, row.ReplacementAction = left.reason(), left.poolAction()
 					tagLeft[key.name] = !readFailed
 				}
 				row.ReplacementRunning = running
+				// A pool whose tags were not read says so, rather than show
+				// none.
+				read := unread == ""
+				row.TagsRead, row.TagsUnreadReason = &read, unread
 			}
 			if removeFirst {
 				break

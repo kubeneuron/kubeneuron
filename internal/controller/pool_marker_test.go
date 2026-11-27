@@ -3,8 +3,11 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -324,7 +327,7 @@ func TestPoolsShowAPoolTag(t *testing.T) {
 			checked := false
 			check := func(types.Node, bool, recoverymode.SuccessorZone, *[]string) error { checked = true; return nil }
 			replacement := func(types.Node) (cloud.RecoveryEligibility, *cloud.RecoveryHold, error) { return allowed, nil, nil }
-			markers := func(types.Node) (*leftMarker, string) { return tc.left, tc.note }
+			markers := func(types.Node) (*leftMarker, string, string) { return tc.left, tc.note, "" }
 			c.inventory.recordPools(nodes, nil, &RuntimeConfig{Engine: poolOrderEngine(t, tc.order)}, time.Now().UTC(), check, replacement, markers)
 			row := c.PoolAvailability().Pools[0]
 			if row.ReplacementStatus != tc.replacement || row.Status != tc.addFirst || checked != tc.checked || row.ReplacementRunning != tc.note {
@@ -431,9 +434,9 @@ func TestPoolsRemoveTheTagOfAFinishedAddFirst(t *testing.T) {
 	p.markers = []poolmarker.Marker{leftTag(t, st, false, true)}
 	recordDelete(t, st, nil)
 	p.observe = func() (addfirst.Observation, error) { return addfirst.Settled, nil }
-	left, running := c.markerChecker(context.Background())(types.Node{Name: "n1", UID: "uid-n1"})
-	if left != nil || running != "" || p.finishes() != 1 || len(tagRemovals(t, st)) != 1 || len(p.poolTags()) != 0 {
-		t.Fatalf("left %+v, running %q, closed %d times, tags %+v%s", left, running, p.finishes(), p.poolTags(), dump(tagRemovals(t, st)))
+	left, running, unread := c.markerChecker(context.Background())(types.Node{Name: "n1", UID: "uid-n1"})
+	if left != nil || running != "" || unread != "" || p.finishes() != 1 || len(tagRemovals(t, st)) != 1 || len(p.poolTags()) != 0 {
+		t.Fatalf("left %+v, running %q, unread %q, closed %d times, tags %+v%s", left, running, unread, p.finishes(), p.poolTags(), dump(tagRemovals(t, st)))
 	}
 }
 
@@ -449,6 +452,69 @@ func TestPoolsReadNoMarkersOfAProviderWithout(t *testing.T) {
 	p.unmarked = false
 	if c.markerChecker(context.Background()) == nil {
 		t.Fatal("a provider that marks its pools is not asked")
+	}
+}
+
+// A check that cannot find the cloud machine of a pool's node, or cannot read
+// the pool's tags, says which; the controller logs why once.
+func TestPoolTagsNotReadSayWhy(t *testing.T) {
+	for _, tc := range []struct {
+		name, unread, log string
+		shape             func(*successorPlatform)
+	}{
+		{"read", "", "", func(*successorPlatform) {}},
+		{"tags not read", types.PoolTagsReadFailed, "could not read the replacement tags of a pool",
+			func(p *successorPlatform) { p.markerErr = errors.New("azure: AuthorizationFailed") }},
+		{"node not read", types.PoolTagsMachineUnknown, "could not find the cloud machine of a node",
+			func(p *successorPlatform) { p.readErr = errors.New("the API server did not answer") }},
+		{"node registered again", types.PoolTagsMachineUnknown, "pool node identity changed",
+			func(p *successorPlatform) { p.registerAgain("n1") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newSuccessorPlatform()
+			c, _, _ := successorFixture(t, recoverymode.Automatic, p, "")
+			var logs bytes.Buffer
+			c.log = slog.New(slog.NewTextHandler(&logs, nil))
+			tc.shape(p)
+			markers := c.markerChecker(context.Background())
+			for range 2 {
+				if left, running, unread := markers(types.Node{Name: "n1", UID: "uid-n1"}); left != nil || running != "" || unread != tc.unread {
+					t.Fatalf("left %+v, running %q, unread %q, want %q", left, running, unread, tc.unread)
+				}
+			}
+			warned := strings.Count(logs.String(), "level=WARN")
+			if tc.log == "" && warned != 0 || tc.log != "" && (warned != 1 || !strings.Contains(logs.String(), tc.log)) {
+				t.Fatalf("want %q logged once:\n%s", tc.log, logs.String())
+			}
+		})
+	}
+}
+
+// A pool's row says whether its last check read the pool's tags, and why
+// not, until the next check; a provider that tags no pool says nothing.
+func TestPoolsSayWhetherTheirTagsWereRead(t *testing.T) {
+	allowed := cloud.RecoveryEligibility{Mode: cloud.RepairOff, ReplaceAllowed: true}
+	nodes := []types.Node{{Name: "n1", UID: "uid-1", Labels: map[string]string{"kubernetes.azure.com/agentpool": "gpu"}, Devices: tpuDevices}}
+	check := func(types.Node, bool, recoverymode.SuccessorZone, *[]string) error { return nil }
+	replacement := func(types.Node) (cloud.RecoveryEligibility, *cloud.RecoveryHold, error) { return allowed, nil, nil }
+	rc := &RuntimeConfig{Engine: poolOrderEngine(t, recoverymode.AddFirst)}
+	for _, unread := range []string{"", types.PoolTagsReadFailed, types.PoolTagsMachineUnknown} {
+		var c Controller
+		reads := 0
+		markers := func(types.Node) (*leftMarker, string, string) { reads++; return nil, "", unread }
+		at := time.Now().UTC()
+		for _, after := range []time.Duration{0, time.Minute} {
+			c.inventory.recordPools(nodes, nil, rc, at.Add(after), check, replacement, markers)
+			row := c.PoolAvailability().Pools[0]
+			if row.TagsRead == nil || *row.TagsRead != (unread == "") || row.TagsUnreadReason != unread || reads != 1 {
+				t.Fatalf("unread %q, after %s: tags read %v, reason %q, %d reads", unread, after, row.TagsRead, row.TagsUnreadReason, reads)
+			}
+		}
+	}
+	var c Controller
+	c.inventory.recordPools(nodes, nil, rc, time.Now().UTC(), check, replacement, nil)
+	if row := c.PoolAvailability().Pools[0]; row.TagsRead != nil || row.TagsUnreadReason != "" {
+		t.Fatalf("a provider that tags no pool: tags read %v, reason %q", row.TagsRead, row.TagsUnreadReason)
 	}
 }
 

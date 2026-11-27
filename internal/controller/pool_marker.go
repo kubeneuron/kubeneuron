@@ -407,8 +407,10 @@ func (c *Controller) holdSuccessorRequest(ctx context.Context, inc *types.Incide
 }
 
 // markerChecker reads the markers of a pool through its representative node;
-// nil without a cloud provider or with one that marks no pool.
-func (c *Controller) markerChecker(ctx context.Context) func(types.Node) (*leftMarker, string) {
+// nil without a cloud provider or with one that marks no pool. Besides the
+// marker no replacement owns and the note of a running one, it says why it
+// did not read the markers: "" when it did, else a types.PoolTags reason.
+func (c *Controller) markerChecker(ctx context.Context) func(types.Node) (*leftMarker, string, string) {
 	if p, ok := c.platform.(interface{ CloudRecyclingConfigured() bool }); ok && !p.CloudRecyclingConfigured() {
 		return nil
 	}
@@ -419,20 +421,26 @@ func (c *Controller) markerChecker(ctx context.Context) func(types.Node) (*leftM
 	if !ok || !reader.MarksPools() {
 		return nil
 	}
-	return func(n types.Node) (*leftMarker, string) {
+	return func(n types.Node) (*leftMarker, string, string) {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		ref, err := reader.CloudNode(ctx, n.Name)
-		if err != nil || n.UID == "" || ref.Identity.NodeUID != n.UID {
-			return nil, ""
+		if err == nil && (n.UID == "" || ref.Identity.NodeUID != n.UID) {
+			err = errors.New("pool node identity changed")
+		}
+		if err != nil {
+			if c.logOnce.first("pool-markers-node/" + n.Name + "/" + err.Error()) {
+				c.log.Warn("could not find the cloud machine of a node, so the replacement tags of its pool were not read", "node", n.Name, "err", err)
+			}
+			return nil, "", types.PoolTagsMachineUnknown
 		}
 		marking, err := c.poolMarking(ctx, ref.Identity)
 		if err != nil {
 			if c.logOnce.first("pool-markers/" + n.Name + "/" + err.Error()) {
 				c.log.Warn("could not read the replacement tags of a pool", "node", n.Name, "err", err)
 			}
-			return nil, ""
+			return nil, "", types.PoolTagsReadFailed
 		}
-		return marking.left, marking.runningNote()
+		return marking.left, marking.runningNote(), ""
 	}
 }

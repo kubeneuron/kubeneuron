@@ -44,7 +44,25 @@ type PoolAvailability struct {
 	// ReplacementRunning notes a replacement running in the pool, whose
 	// pool tag the next replacement waits for.
 	ReplacementRunning string `json:"replacement_running,omitempty"`
+	// TagsRead says whether the last check read the pool's replacement tags.
+	// It is absent where KubeNeuron reads none: on a cloud whose pools it does
+	// not tag, for a pool no remediation policy replaces, and before the first
+	// check.
+	TagsRead *bool `json:"tags_read,omitempty"`
+	// TagsUnreadReason says why the last check did not read them, one of
+	// PoolTagsMachineUnknown and PoolTagsReadFailed.
+	TagsUnreadReason string `json:"tags_unread_reason,omitempty"`
 }
+
+// Why the last check of a pool did not read its replacement tags.
+const (
+	// PoolTagsMachineUnknown: the check could not find the cloud machine of
+	// the pool's node, through which it reads the pool's tags.
+	PoolTagsMachineUnknown = "node-machine-unknown"
+	// PoolTagsReadFailed: the check could not read the pool's tags from the
+	// cloud.
+	PoolTagsReadFailed = "read-failed"
+)
 
 // MissingProfileMessage describes unresolved Automatic policy references.
 func MissingProfileMessage(names []string) string {

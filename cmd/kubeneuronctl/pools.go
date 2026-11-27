@@ -54,6 +54,9 @@ func cmdPools() *cobra.Command {
 				if row.ReplacementRunning != "" {
 					replacement += " — " + row.ReplacementRunning
 				}
+				if row.TagsRead != nil && !*row.TagsRead {
+					replacement += " — " + poolTagsUnknown(row.TagsUnreadReason)
+				}
 				status := "not required"
 				switch {
 				case row.ReplacementPolicy == "RemoveFirst":
@@ -74,6 +77,15 @@ func cmdPools() *cobra.Command {
 	}
 	cmd.Flags().Bool("json", false, "print the pool assessments as JSON")
 	return cmd
+}
+
+// poolTagsUnknown says that the last check did not read the pool's tags, and
+// why.
+func poolTagsUnknown(reason string) string {
+	if reason == types.PoolTagsMachineUnknown {
+		return "tags: unknown, the last check could not find the cloud machine of the pool's node"
+	}
+	return "tags: unknown, the last check could not read them"
 }
 
 // poolCell is a status with its reason and action; an unknown status that was

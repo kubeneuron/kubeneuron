@@ -127,6 +127,8 @@ API is `v1alpha1`.
 
 - On AKS, `kubeneuronctl pools` and `GET /api/v1/pools` could show an outdated row for a pool for up to ten minutes in four cases: after a replacement left its tag on the pool for an operator, after KubeNeuron removed its own `kubeneuron-successor` tag, after the next replacement in the pool was held by a tag, and after that replacement went on once the tag was removed. The leader now checks the pool at its next pass after each of these. While the table shows a tag no replacement owns, the leader checks the pool again a minute after its last check, or ten minutes after a check that could not read the pool, as for every other pool. A pass still checks at most four pools. Tested with simulated providers only.
 
+- On AKS, a row of `kubeneuronctl pools` whose last check could not read the pool's tags showed no tag, as if the pool had none. It now shows `tags: unknown` and why in REPLACEMENT until the next check, and `GET /api/v1/pools` gives `tags_read: false` with `tags_unread_reason` `read-failed` or `node-machine-unknown`. When the check could not find the cloud machine of the pool's node, the controller now logs that too. Tested with simulated providers only.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading
