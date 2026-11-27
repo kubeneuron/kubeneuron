@@ -61,8 +61,6 @@ spec:
                         values: ["true"]
                       - key: cloud.google.com/gke-accelerator
                         operator: DoesNotExist
-                      - key: kubernetes.azure.com/accelerator
-                        operator: DoesNotExist
                       - key: eks.amazonaws.com/instance-gpu-count
                         operator: DoesNotExist
           # Fits the Pod Security "restricted" profile. The user is the curl

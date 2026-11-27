@@ -117,14 +117,14 @@ func TestObservabilityConditionSaysWhenThePodIsKeptOffGPUNodes(t *testing.T) {
 	// The scheduler's two messages, as it writes them.
 	const nodeAffinity = "0/3 nodes are available: 3 node(s) didn't match Pod's node affinity/selector. preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling."
 	const volumeAffinity = "0/3 nodes are available: 1 node(s) had volume node affinity conflict, 2 node(s) didn't match Pod's node affinity/selector. preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling."
-	store := "the metrics store deployment is not available. The Pod cannot be scheduled: it runs only on nodes without a GPU label (nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator, kubernetes.azure.com/accelerator or eks.amazonaws.com/instance-gpu-count), and no such node fits. If its volume is bound to a GPU node or to a zone with only GPU nodes, set spec.controller.allowGPUNodes: true or move the volume"
+	store := "the metrics store deployment is not available. The Pod cannot be scheduled: it runs only on nodes without a GPU label (nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator or eks.amazonaws.com/instance-gpu-count), and no such node fits. If its volume is bound to a GPU node or to a zone with only GPU nodes, set spec.controller.allowGPUNodes: true or move the volume"
 	for _, tc := range []struct {
 		name, deployment, what, scheduler, want string
 	}{
 		{"store with a volume bound elsewhere", "fleet-metrics-store", "metrics store", volumeAffinity, store},
 		{"store without a node", "fleet-metrics-store", "metrics store", nodeAffinity, store},
 		{"grafana", "fleet-grafana", "grafana", nodeAffinity,
-			"the grafana deployment is not available. The Pod cannot be scheduled: it runs only on nodes without a GPU label (nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator, kubernetes.azure.com/accelerator or eks.amazonaws.com/instance-gpu-count), and no such node fits. If every node of the cluster has a GPU, set spec.controller.allowGPUNodes: true"},
+			"the grafana deployment is not available. The Pod cannot be scheduled: it runs only on nodes without a GPU label (nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator or eks.amazonaws.com/instance-gpu-count), and no such node fits. If every node of the cluster has a GPU, set spec.controller.allowGPUNodes: true"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kn := managedObservability(testKubeNeuron())

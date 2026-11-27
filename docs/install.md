@@ -50,7 +50,7 @@ GPU label. With the chart or the manifest, set
 `--set affinity=null`, or remove the `affinity` from the operator Deployment
 of the install manifest. Otherwise the operator, the controller and the
 managed observability Pods stay `Pending`: they do not run on GPU nodes,
-labelled `nvidia.com/gpu.present=true`, `cloud.google.com/gke-accelerator`, `kubernetes.azure.com/accelerator` or `eks.amazonaws.com/instance-gpu-count`, only the agent does. The installation is not
+labelled `nvidia.com/gpu.present=true`, `cloud.google.com/gke-accelerator` or `eks.amazonaws.com/instance-gpu-count`, only the agent does. The installation is not
 `Ready` while the controller Pod is `Pending`, and an observability
 condition such as `ObservabilityStoreReady` is `False` with reason
 `Unschedulable` and says what to set.
@@ -62,6 +62,19 @@ its rights, see
 If the operator Pod cannot be scheduled, for example because the nodes
 without a GPU have taints it does not tolerate, install.sh prints the
 scheduler's message instead of waiting without one.
+
+On AKS, a GPU node on which nothing has set `nvidia.com/gpu.present=true` is
+not excluded. install.sh warns about the AKS GPU nodes with the label
+`kubernetes.azure.com/accelerator` that exist when it runs and have no
+`NoSchedule` or `NoExecute` taint, and continues; a GPU node without that
+label is not listed. Taints that Kubernetes sets itself, such as that of a
+cordoned node, do not count. Put a taint on your GPU node pools. For an
+existing pool, Microsoft documents `az aks nodepool update` with
+`--node-taints`, for example `sku=gpu:NoSchedule`, in
+[Use node taints in an Azure Kubernetes Service (AKS) cluster](https://learn.microsoft.com/en-us/azure/aks/use-node-taints).
+GPU workloads in the pool then need a toleration for that taint, and so do
+the agents, in `spec.agent.tolerations`; install.sh sets one that tolerates
+every taint.
 
 ## Kernel log from the node's journal
 

@@ -87,8 +87,7 @@ Flags:
                          The action journal exists only on the node; copy it first if you need the record.
   --allow-gpu-nodes      for a cluster where every node has a GPU: let the operator and
                          the controller run on GPU nodes, labelled nvidia.com/gpu.present=true,
-                         cloud.google.com/gke-accelerator, kubernetes.azure.com/accelerator
-                         or eks.amazonaws.com/instance-gpu-count
+                         cloud.google.com/gke-accelerator or eks.amazonaws.com/instance-gpu-count
                          (spec.controller.allowGPUNodes). A re-run keeps it
   --skip-open-incident-check   uninstall even with unfinished cloud replacements; the check
                          still runs and lists them as a warning
@@ -694,11 +693,11 @@ previous_args=$(operator_args)
 previous_permission=$(operator_permission <<<"$previous_args")
 
 # The operator and the controller stay off GPU nodes, labelled
-# nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator,
-# kubernetes.azure.com/accelerator or eks.amazonaws.com/instance-gpu-count:
-# the kubelet of a node can get the token of the Pods on it. --allow-gpu-nodes
-# is for a cluster where every node has a GPU; a KubeNeuron with
-# spec.controller.allowGPUNodes is how a re-run remembers it.
+# nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator or
+# eks.amazonaws.com/instance-gpu-count: the kubelet of a node can get the
+# token of the Pods on it. --allow-gpu-nodes is for a cluster where every
+# node has a GPU; a KubeNeuron with spec.controller.allowGPUNodes is how a
+# re-run remembers it.
 gpu_nodes_advice="Add a node without a GPU, or allow GPU nodes: run install.sh again with --allow-gpu-nodes"
 if ((ALLOW_GPU_NODES == 0)) && kubectl get kubeneurons -o jsonpath='{range .items[*]}{.spec.controller.allowGPUNodes}{"\n"}{end}' 2>/dev/null | grep -qx true; then
 	say "GPU nodes stay allowed for the operator and the controller: a KubeNeuron has spec.controller.allowGPUNodes: true"
@@ -706,9 +705,41 @@ if ((ALLOW_GPU_NODES == 0)) && kubectl get kubeneurons -o jsonpath='{range .item
 fi
 if ((ALLOW_GPU_NODES == 0)); then
 	all_nodes=$(kubectl get nodes -o name | wc -l)
-	off_gpu_nodes=$(kubectl get nodes -l 'nvidia.com/gpu.present!=true,!cloud.google.com/gke-accelerator,!kubernetes.azure.com/accelerator,!eks.amazonaws.com/instance-gpu-count' -o name | wc -l)
+	off_gpu_nodes=$(kubectl get nodes -l 'nvidia.com/gpu.present!=true,!cloud.google.com/gke-accelerator,!eks.amazonaws.com/instance-gpu-count' -o name | wc -l)
 	if ((all_nodes > 0 && off_gpu_nodes == 0)); then
 		die "Every node of this cluster has a GPU, and the operator and the controller do not run on GPU nodes by default. $gpu_nodes_advice"
+	fi
+	# The label AKS puts on its GPU nodes is not in the operator's affinity,
+	# and AKS does not taint these nodes itself. A NoSchedule or NoExecute
+	# taint keeps the Pods off, unless Kubernetes set it itself, as on a
+	# cordoned node or one that is not ready: such a taint goes away again.
+	untainted_aks_gpu_nodes=$(kubectl get nodes -l 'kubernetes.azure.com/accelerator,nvidia.com/gpu.present!=true,!cloud.google.com/gke-accelerator,!eks.amazonaws.com/instance-gpu-count' \
+		-o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.labels.kubernetes\.azure\.com/agentpool}{"\t"}{range .spec.taints[*]}{.key}:{.effect} {end}{"\n"}{end}' |
+		awk -F '\t' '
+			{
+				tainted = 0
+				n = split($3, taints, " ")
+				for (i = 1; i <= n; i++) {
+					split(taints[i], taint, ":")
+					if (taint[1] ~ /^node\.(cloudprovider\.)?kubernetes\.io\//) continue
+					if (taint[2] == "NoSchedule" || taint[2] == "NoExecute") tainted = 1
+				}
+				if (tainted) next
+				if ($2 == "") { lines[++count] = "  node " $1; next }
+				if (!($2 in nodes)) pools[$2] = ++count
+				nodes[$2]++
+			}
+			END {
+				for (pool in pools) lines[pools[pool]] = "  pool " pool ": " nodes[pool] " node(s)"
+				for (i = 1; i <= count; i++) print lines[i]
+			}
+		')
+	if [[ -n $untainted_aks_gpu_nodes ]]; then
+		warn "$(printf '%s\n' \
+			"AKS GPU nodes (label kubernetes.azure.com/accelerator) without a NoSchedule or NoExecute taint:" \
+			"$untainted_aks_gpu_nodes" \
+			"The operator, the controller and the observability Pods can be scheduled on these nodes: KubeNeuron keeps them only off nodes labelled nvidia.com/gpu.present=true or cloud.google.com/gke-accelerator or eks.amazonaws.com/instance-gpu-count, and these nodes have none of those labels. Taints that Kubernetes sets itself, as on a cordoned node, do not count. The kubelet of a node can read the Secrets of the Pods on it. To keep these Pods off, put a taint on each pool above. GPU workloads in the pool then need a toleration for it; the agents installed by install.sh already tolerate every taint. install.sh sees only the nodes that exist now. A GPU pool that has no nodes at the moment needs the taint too, and a pool you add later needs it when you create it. Look at the taints the pool already has before you change them. Microsoft documents this command for an existing pool, with sku=gpu:NoSchedule as an example:" \
+			"  az aks nodepool update --resource-group <group> --cluster-name <cluster> --name <pool> --node-taints sku=gpu:NoSchedule")"
 	fi
 fi
 # Applies a manifest file: with --allow-gpu-nodes, the operator Deployment
@@ -871,7 +902,7 @@ if ! kubectl -n kube-neuron rollout status deployment/kubeneuron-operator --time
 	unschedulable=$(kubectl -n kube-neuron get pods -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator \
 		-o jsonpath='{range .items[*]}{range .status.conditions[?(@.reason=="Unschedulable")]}{.message}{"\n"}{end}{end}' | head -n 1)
 	if [[ -n $unschedulable ]]; then
-		die "The operator Pod cannot be scheduled: ${unschedulable%.}. By default the operator runs only on nodes without a GPU label (nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator, kubernetes.azure.com/accelerator or eks.amazonaws.com/instance-gpu-count), and no such node accepts it, for example because of taints. Add a node without a GPU that accepts the Pod, or allow GPU nodes: run install.sh again with --allow-gpu-nodes"
+		die "The operator Pod cannot be scheduled: ${unschedulable%.}. By default the operator runs only on nodes without a GPU label (nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator or eks.amazonaws.com/instance-gpu-count), and no such node accepts it, for example because of taints. Add a node without a GPU that accepts the Pod, or allow GPU nodes: run install.sh again with --allow-gpu-nodes"
 	fi
 	die "the operator did not become ready within 180s; see kubectl -n kube-neuron describe deployment kubeneuron-operator"
 fi

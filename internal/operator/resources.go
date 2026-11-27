@@ -388,10 +388,12 @@ func controllerAffinity(installation *kubeneuronv1alpha1.KubeNeuron) *corev1.Aff
 					// karpenter.k8s.aws/instance-gpu-count is left out: Karpenter
 					// ignores a Pod that requires an unknown label of a domain it
 					// reserves, and EKS Auto Mode may count this one as such.
+					// kubernetes.azure.com/accelerator is left out too, also as a
+					// preference: AKS node auto-provisioning makes no node for a
+					// Pod whose affinity names it.
 					MatchExpressions: []corev1.NodeSelectorRequirement{
 						{Key: gpuPresentLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"true"}},
 						{Key: gkeAcceleratorLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
-						{Key: aksAcceleratorLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
 						{Key: eksAutoGPUCountLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
 					},
 				}},
@@ -404,17 +406,16 @@ func controllerAffinity(installation *kubeneuronv1alpha1.KubeNeuron) *corev1.Aff
 // has a GPU.
 const gpuPresentLabel = "nvidia.com/gpu.present"
 
-// GKE and AKS label their GPU nodes themselves, also where the
-// node-feature-discovery does not run, as with the drivers GKE installs.
-// EKS Auto Mode labels a node with GPUs, of any maker, with their count.
+// GKE labels its GPU nodes itself, also where the node-feature-discovery
+// does not run, as with the drivers GKE installs. EKS Auto Mode labels a node
+// with GPUs, of any maker, with their count.
 const (
 	gkeAcceleratorLabel  = "cloud.google.com/gke-accelerator"
-	aksAcceleratorLabel  = "kubernetes.azure.com/accelerator"
 	eksAutoGPUCountLabel = "eks.amazonaws.com/instance-gpu-count"
 )
 
 // gpuLabelsText names the labels of a GPU node in a condition's message.
-const gpuLabelsText = gpuPresentLabel + "=true, " + gkeAcceleratorLabel + ", " + aksAcceleratorLabel + " or " + eksAutoGPUCountLabel
+const gpuLabelsText = gpuPresentLabel + "=true, " + gkeAcceleratorLabel + " or " + eksAutoGPUCountLabel
 
 func controllerDeployment(installation *kubeneuronv1alpha1.KubeNeuron, snapshot *Snapshot, tlsRevision ...string) (*appsv1.Deployment, error) {
 	if err := validateRuntimeSupport(installation); err != nil {

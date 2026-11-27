@@ -29,17 +29,21 @@ func TestControllerIsKeptOffGPUNodesByDefault(t *testing.T) {
 	// Required rather than preferred: a cluster where every node has a GPU
 	// should make that choice explicitly instead of inheriting the failure.
 	// One term, so a node is excluded by any of the labels: the one of
-	// NVIDIA's node-feature-discovery, those GKE and AKS put on their GPU
-	// nodes, as they did in our runs where the other was absent, and the GPU
-	// count of EKS Auto Mode.
+	// NVIDIA's node-feature-discovery, the one GKE puts on its GPU nodes, as
+	// it did in our runs where the other was absent, and the GPU count of EKS
+	// Auto Mode.
 	want := []corev1.NodeSelectorRequirement{
 		{Key: "nvidia.com/gpu.present", Operator: corev1.NodeSelectorOpNotIn, Values: []string{"true"}},
 		{Key: "cloud.google.com/gke-accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
-		{Key: "kubernetes.azure.com/accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
 		{Key: "eks.amazonaws.com/instance-gpu-count", Operator: corev1.NodeSelectorOpDoesNotExist},
 	}
 	if got := required.NodeSelectorTerms[0].MatchExpressions; !reflect.DeepEqual(got, want) {
 		t.Fatalf("expressions = %+v, want %+v", got, want)
+	}
+	// No preferred term either: AKS node auto-provisioning makes no node for
+	// a Pod that prefers nodes without its GPU label.
+	if preferred := affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution; preferred != nil {
+		t.Fatalf("preferred terms = %+v, want none", preferred)
 	}
 }
 
@@ -68,10 +72,14 @@ func TestControllerAffinityExcludesANodeWithAnyGPULabel(t *testing.T) {
 	}{
 		{labels.Set{}, false},
 		{labels.Set{"nvidia.com/gpu.present": "false"}, false},
+		// A node provisioner that makes a node for this term gives the node
+		// a value of its own for the NotIn, as AKS node auto-provisioning did.
+		{labels.Set{"nvidia.com/gpu.present": "8418458133146279445"}, false},
 		{labels.Set{"nvidia.com/gpu.present": "true"}, true},
 		{labels.Set{"cloud.google.com/gke-accelerator": "nvidia-tesla-t4"}, true},
-		{labels.Set{"kubernetes.azure.com/accelerator": "nvidia"}, true},
 		{labels.Set{"eks.amazonaws.com/instance-gpu-count": "1"}, true},
+		// Not excluded by the term: a taint keeps the Pods off such a node.
+		{labels.Set{"kubernetes.azure.com/accelerator": "nvidia"}, false},
 	} {
 		if got := !selector.Matches(tc.node); got != tc.excluded {
 			t.Errorf("node %v: excluded = %v, want %v", tc.node, got, tc.excluded)
