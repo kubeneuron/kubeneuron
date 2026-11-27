@@ -1850,8 +1850,9 @@ kubectl -n kube-neuron delete secret \
 
 At its next reconcile, within a few minutes, the operator issues new CAs and new
 certificates and rolls the controller and the agents. While agents cannot
-report, the controller receives no faults from them: an agent keeps what it
-detects in its spool on the node and sends it once it reconnects.
+report, the controller receives no faults from them: an agent keeps the events
+it detects in its spool on the node, at most the last 10,000, and sends them
+once it reconnects.
 
 ## Remediation scripts on nodes
 
