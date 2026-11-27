@@ -197,7 +197,7 @@ spec:
           annotations:
             runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneurontlscertexpiringsoon"
             summary: "KubeNeuron TLS artifact {{ $labels.certificate }} expires in under 30 days"
-            description: "Rotate with hack/tls-rotate.sh before expiry; the fleet leaf has a hard 100-day ceiling and there is no auto-renewal."
+            description: "A TLS certificate that KubeNeuron loaded expires in under 30 days. The operator renews the certificates it issued, and the alert clears once the Pods have restarted; it does not renew a CA, and with issuer External nothing is renewed for you. The runbook says what to do for each certificate."
 
         - alert: KubeNeuronAuthFailureBurst
           expr: increase(kubeneuron_auth_failures_total[5m]) > 10

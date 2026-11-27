@@ -1111,7 +1111,7 @@ operator (CloudNativePG, RDS, …) and own its HA, backups, and PITR there:
   `KubeNeuronIncidentNeedsHuman`, `KubeNeuronSignalsDropped`,
   `KubeNeuronNotificationsDropped`, `KubeNeuronAgentSpoolBacklog`, and
   `KubeNeuronTLSCertExpiringSoon` (30 days before any loaded certificate
-  expires — the fleet leaf has a hard 100-day ceiling and no auto-renewal).
+  expires — the fleet leaf has a hard 100-day ceiling).
 - Agent health: DaemonSet readiness *is* the durable-registration signal
   (stale after 90 s without a controller acknowledgment); the
   `KubeNeuronAgentDown` rule fires on an unreachable agent metrics endpoint.

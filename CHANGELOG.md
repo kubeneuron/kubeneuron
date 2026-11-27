@@ -84,10 +84,10 @@ API is `v1alpha1`.
   as its policies say, up to replacing the node under an Automatic policy.
   With `spec.safety.nodeLevelActions` enabled, that party could also make an
   agent run the actions the agent has. This concerns installations whose CAs
-  the operator issued (`spec.tls.issuer: Operator`, the default), since
-  v1.0.0-rc.1. On its first reconcile after the upgrade, the operator moves
-  each key out of its CA Secret, and does so under issuer External too, for
-  the CA Secrets it issued itself. The upgrade moves the keys but does not
+  the operator issued (`spec.tls.issuer: Operator`, which install.sh sets),
+  since v1.0.0-rc.1. On its first reconcile after the upgrade, the operator
+  moves each key out of its CA Secret, and does so under issuer External too,
+  for the CA Secrets it issued itself. The upgrade moves the keys but does not
   change them: if you have reason to think a node's kubelet credentials were
   taken, issue new CAs as
   [Issuing new CAs](docs/operations.md#issuing-new-cas) describes. To return
@@ -237,6 +237,8 @@ API is `v1alpha1`.
 - The controller logged `a node-scoped incident closed on a node with no registered GPU inventory; charging it one GPU` for an incident that was still open, every time the metrics were scraped. For an open incident it now logs once that the degraded GPU gauge counts it as one GPU; the line about a closed incident is logged when the incident closes.
 
 - With issuer Operator, for a CA that expires within 45 days or has expired, or whose certificate cannot be read, the condition `TLSMaterialValid` with reason `CARotationRequired` said to follow the expand/activate/retire procedure. That procedure uses `hack/tls-rotate.sh`, which does not take material the operator issued. The condition and the Warning Event `TLSCARotationRequired` now say when the CA certificate expires or expired, or that it cannot be read, and point at [Issuing new CAs](docs/operations.md#issuing-new-cas). The CAs the operator issues are valid for 10 years. Present in v1.0.0-rc.1 and v1.0.0-rc.2.
+
+- The description of the alert `KubeNeuronTLSCertExpiringSoon` said to rotate with `hack/tls-rotate.sh` and that there is no automatic renewal, and its runbook sent every certificate to `hack/tls-rotate.sh`. For the certificates the operator issued, that was wrong: the operator renews them, and `hack/tls-rotate.sh` does not take material the operator issued. The description now says that the operator renews the certificates it issued but not a CA, and that with issuer External nothing is renewed for you, and the runbook says what to do for each certificate. Present in v1.0.0-rc.1 and v1.0.0-rc.2.
 
 - Run again on an existing installation, install.sh printed `KubeNeuron is Ready` from the Ready condition the replaced operator had left, before the new operator had rolled out the new controller and agents, and named each policy of the cloud pack as changed (`Preserving changed …`) although nobody had changed it. It now waits for the Ready the new operator reports for the updated installation and for the operator and the controller to finish rolling out, and names only the policies someone changed.
 

@@ -344,11 +344,24 @@ the controller Service on :8443.
 
 ### KubeNeuronTLSCertExpiringSoon
 
-A loaded TLS artifact expires in under 30 days. **Do not wait**: rotation
-is manual and phased. Follow the rotation procedure with
-`hack/tls-rotate.sh` (server and client directions separately). The fleet
-client leaf has a hard 100-day ceiling; an expired leaf takes agent
-transport down fleet-wide.
+A loaded TLS artifact expires in under 30 days; the `certificate` label
+names it. An expired certificate takes agent transport down fleet-wide.
+
+- Issuer Operator, `agent-client-ca` or `controller-server-ca`: the
+  operator does not renew CAs. Follow
+  [Issuing new CAs](operations.md#issuing-new-cas).
+- Issuer Operator, `controller-server-leaf` or `fleet-client-leaf`: the
+  operator renews these certificates when a third of their 90 days is left
+  and rolls the controller and the agents. The alert can fire while they
+  roll out and clears once each Pod has restarted. If it stays after the
+  rollout, check the conditions and events of the KubeNeuron resource.
+- `public-server-leaf` is the certificate in
+  `spec.tls.publicServerSecretRef`, under either issuer: renew it where it
+  was issued.
+- With issuer External, do not wait: rotation is manual and phased. Follow
+  the rotation procedure with `hack/tls-rotate.sh` (server and client
+  directions separately). The fleet client leaf has a hard 100-day
+  ceiling.
 
 ### KubeNeuronIncidentExpired
 

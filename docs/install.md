@@ -534,9 +534,11 @@ kubeneuron-controller-server-ca-signing-key
 kubeneuron-agent-client-ca-signing-key`.
 
 !!! note "Rotation"
-    Operator-issued material renews automatically, and renewal rolls
-    exactly the workloads that mount the changed material. For
-    bring-your-own material, issuance, renewal, and revocation are manual
+    Operator-issued certificates renew automatically. Renewal rolls exactly
+    the workloads that mount the changed material. The CAs the operator
+    issues are valid for 10 years and are not renewed: see
+    [Issuing new CAs](operations.md#issuing-new-cas). For bring-your-own
+    material, issuance, renewal, and revocation are manual
     and certificate changes require coordinated workload restarts. The
     kind harness tests an immutable-versioned rotation procedure end to
     end — follow that pattern (new versioned Secrets → expand trust →
