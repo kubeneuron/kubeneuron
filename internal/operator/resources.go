@@ -362,7 +362,9 @@ func sqliteStorageClassIntent(store kubeneuronv1alpha1.WorkflowStoreSpec) string
 	return "explicit:" + *store.SQLite.StorageClassName
 }
 
-// controllerAffinity keeps the controller off the GPU nodes it remediates.
+// controllerAffinity keeps the controller off the GPU nodes it remediates,
+// and the managed observability Pods with it: the kubelet of a node can read
+// every Secret a Pod on it refers to, and GPU nodes often have no taint.
 //
 // It is not a preference. On a hardware run a reboot playbook rebooted the very
 // node the controller was running on: the reboot itself succeeded and the

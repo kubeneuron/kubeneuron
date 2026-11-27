@@ -5,6 +5,7 @@ package operator
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -392,7 +393,43 @@ func (r *KubeNeuronReconciler) deploymentCondition(ctx context.Context, installa
 	}
 	if deployment.Status.ObservedGeneration < deployment.Generation ||
 		deployment.Status.UpdatedReplicas < 1 || deployment.Status.AvailableReplicas < 1 {
+		unschedulable, err := r.offGPUUnschedulable(ctx, &deployment)
+		if err != nil {
+			return nil, err
+		}
+		if unschedulable != "" {
+			return notReady("Unschedulable", "the "+what+" deployment is not available. "+unschedulable), nil
+		}
 		return notReady("NotReady", "the "+what+" deployment is not available at its current generation"), nil
 	}
 	return &metav1.Condition{Status: metav1.ConditionTrue, Reason: "Available", Message: "the " + what + " is available"}, nil
+}
+
+// offGPUUnschedulable says what to do when a Pod of the deployment cannot be
+// scheduled because it is kept off GPU nodes, or "". After an upgrade that
+// added the rule, a Pod with a volume bound to a GPU node or its zone is one.
+func (r *KubeNeuronReconciler) offGPUUnschedulable(ctx context.Context, deployment *appsv1.Deployment) (string, error) {
+	if deployment.Spec.Template.Spec.Affinity == nil {
+		return "", nil
+	}
+	pods, err := r.controllerPods(ctx, deployment)
+	if err != nil {
+		return "", err
+	}
+	for _, pod := range pods {
+		for _, condition := range pod.Status.Conditions {
+			if condition.Type != corev1.PodScheduled || condition.Status != corev1.ConditionFalse ||
+				condition.Reason != corev1.PodReasonUnschedulable || !strings.Contains(condition.Message, "affinity") {
+				continue
+			}
+			message := "The Pod cannot be scheduled: it runs only on nodes without the label " + gpuPresentLabel + "=true, and no such node fits. "
+			for _, volume := range deployment.Spec.Template.Spec.Volumes {
+				if volume.PersistentVolumeClaim != nil {
+					return message + "If its volume is bound to a GPU node or to a zone with only GPU nodes, set spec.controller.allowGPUNodes: true or move the volume", nil
+				}
+			}
+			return message + "If every node of the cluster has a GPU, set spec.controller.allowGPUNodes: true", nil
+		}
+	}
+	return "", nil
 }

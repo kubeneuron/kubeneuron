@@ -82,6 +82,8 @@ devices is not checked.
 
 ## Permissions and preflight
 
+The node that runs the controller holds its cloud role: the kubelet of that node can get a token for the controller's ServiceAccount. Run the controller in a node pool for system workloads; see [Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run).
+
 The read-only preflight checks the managed node group and its backing Auto Scaling group. Write permissions are first exercised when requesting growth and terminating an instance.
 
 For AWS installations the operator creates a Role and RoleBinding in

@@ -694,11 +694,13 @@ spec:
                 properties:
                   allowGPUNodes:
                     description: |-
-                      AllowGPUNodes lets the controller be scheduled onto GPU nodes.
+                      AllowGPUNodes lets the controller, and the managed vmalert, Grafana,
+                      collector and metrics store, be scheduled onto GPU nodes.
 
                       Off by default, and worth leaving off: a reboot playbook has been
                       observed rebooting the node its own controller was running on, which cut
-                      the playbook off mid-step and left the node cordoned. Enable it only on
+                      the playbook off mid-step and left the node cordoned. The kubelet of a
+                      node can also read the Secrets of the Pods on it. Enable it only on
                       clusters where every node has a GPU, and accept that a node reboot will
                       interrupt whatever the controller was doing.
                     type: boolean

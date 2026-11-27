@@ -35,6 +35,21 @@ objects. On a fresh installation, `--policy-pack bare-metal-alpha` explicitly
 selects the node-level pack (Alpha, not validated on real hardware). See [Bare metal (alpha)](bare-metal.md) for its
 prerequisites and hardware validation status.
 
+## Nodes without GPUs for the operator and the controller
+
+The operator, the controller and the managed observability Pods do not run
+on nodes labelled `nvidia.com/gpu.present=true`; the agent does. The cluster
+needs at least one node without a GPU for them, best a node pool for system
+workloads: the node that runs a Pod holds its rights, see
+[Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run).
+On a cluster where every node has a GPU, set
+`spec.controller.allowGPUNodes: true` and install the chart with
+`--set affinity=null`, or remove the `affinity` from the operator Deployment
+of the install manifest. Without that, the Pods stay `Pending`: the
+installation is not `Ready` while the controller Pod is `Pending`, and an observability
+condition such as `ObservabilityStoreReady` is `False` with reason
+`Unschedulable` and says what to set.
+
 ## Kernel log from the node's journal
 
 With node-level actions disabled, the agent has no access to `/dev/kmsg`.

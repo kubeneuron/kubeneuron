@@ -140,7 +140,7 @@ cluster.
    [Azure Workload Identity](https://learn.microsoft.com/azure/aks/workload-identity-overview).
    The cluster needs the OIDC issuer and workload identity enabled. Without
    them the controller still runs, but refuses every replacement and names
-   the missing workload identity as the reason.
+   the missing workload identity as the reason. The node that runs the controller holds its cloud role: the kubelet of that node can get a token for the controller's ServiceAccount. Run the controller in a node pool for system workloads; see [Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run).
 2. Create a custom role with exactly these actions and assign it to the
    identity, scoped to the AKS cluster resource:
 

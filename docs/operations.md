@@ -689,6 +689,9 @@ kubectl -n <ns> create job kubeneuron-backup-first --from=cronjob/kubeneuron-bac
 kubectl -n <ns> wait --for=condition=complete job/kubeneuron-backup-first --timeout=15m
 ```
 
+The Job does not run on nodes labelled `nvidia.com/gpu.present=true`: the
+kubelet of its node can read the operator API token. On a cluster where every
+node has a GPU, remove the `affinity` from the template.
 The Job needs only the operator-token Secret (`<name>-operator-api-token`)
 and network reach to the controller Service — no `pods/exec` RBAC and nothing extra in the distroless
 image. The kind integration suite includes a SQLite backup, wipe and restore scenario.

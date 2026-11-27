@@ -275,9 +275,11 @@ func grafanaDeployment(installation *kubeneuronv1alpha1.KubeNeuron, image, confi
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{"kubeneuron.io/config-digest": configDigest}},
 				Spec: corev1.PodSpec{
-					ServiceAccountName:            grafanaName(installation),
-					DeprecatedServiceAccount:      grafanaName(installation),
-					AutomountServiceAccountToken:  ptr.To(false),
+					ServiceAccountName:           grafanaName(installation),
+					DeprecatedServiceAccount:     grafanaName(installation),
+					AutomountServiceAccountToken: ptr.To(false),
+					// The kubelet of the node reads the Secrets this Pod refers to.
+					Affinity:                      controllerAffinity(installation),
 					RestartPolicy:                 corev1.RestartPolicyAlways,
 					TerminationGracePeriodSeconds: ptr.To(int64(defaultTerminationGrace)),
 					DNSPolicy:                     corev1.DNSClusterFirst,

@@ -83,7 +83,18 @@ agentAdapters: []
 
 nodeSelector: {}
 tolerations: []
-affinity: {}
+# The operator stays off GPU nodes: the kubelet of the node it runs on can
+# get the token of its ServiceAccount, and with it the operator's rights. Put
+# it on nodes for system workloads. On a cluster where every node has a GPU,
+# install with --set affinity=null.
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: nvidia.com/gpu.present
+              operator: NotIn
+              values: ["true"]
 
 # Extra labels merged into every chart-managed object.
 additionalLabels: {}

@@ -296,9 +296,11 @@ func collectorDeployment(installation *kubeneuronv1alpha1.KubeNeuron, image, con
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{"kubeneuron.io/config-digest": configDigest}},
 				Spec: corev1.PodSpec{
-					ServiceAccountName:            collectorName(installation),
-					DeprecatedServiceAccount:      collectorName(installation),
-					AutomountServiceAccountToken:  ptr.To(false),
+					ServiceAccountName:           collectorName(installation),
+					DeprecatedServiceAccount:     collectorName(installation),
+					AutomountServiceAccountToken: ptr.To(false),
+					// The kubelet of the node reads the Secrets this Pod refers to.
+					Affinity:                      controllerAffinity(installation),
 					RestartPolicy:                 corev1.RestartPolicyAlways,
 					TerminationGracePeriodSeconds: ptr.To(int64(defaultTerminationGrace)),
 					DNSPolicy:                     corev1.DNSClusterFirst,
@@ -500,9 +502,11 @@ func storeDeployment(installation *kubeneuronv1alpha1.KubeNeuron, image string) 
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
 				Spec: corev1.PodSpec{
-					ServiceAccountName:            storeName(installation),
-					DeprecatedServiceAccount:      storeName(installation),
-					AutomountServiceAccountToken:  ptr.To(false),
+					ServiceAccountName:           storeName(installation),
+					DeprecatedServiceAccount:     storeName(installation),
+					AutomountServiceAccountToken: ptr.To(false),
+					// The kubelet of the node reads the Secrets this Pod refers to.
+					Affinity:                      controllerAffinity(installation),
 					RestartPolicy:                 corev1.RestartPolicyAlways,
 					TerminationGracePeriodSeconds: ptr.To(int64(defaultTerminationGrace)),
 					DNSPolicy:                     corev1.DNSClusterFirst,

@@ -19,6 +19,16 @@ spec:
         app.kubernetes.io/component: operator
     spec:
       serviceAccountName: kubeneuron-operator
+      # Off GPU nodes: the kubelet of the node can get the token of this
+      # ServiceAccount. On a cluster where every node has a GPU, remove it.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: nvidia.com/gpu.present
+                    operator: NotIn
+                    values: ["true"]
       securityContext:
         runAsNonRoot: true
         seccompProfile:

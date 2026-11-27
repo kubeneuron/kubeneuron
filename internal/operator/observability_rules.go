@@ -164,9 +164,11 @@ func rulesDeployment(installation *kubeneuronv1alpha1.KubeNeuron, image, rulesDi
 				// The digest rolls vmalert when the rule file changes.
 				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{"kubeneuron.io/config-digest": rulesDigest}},
 				Spec: corev1.PodSpec{
-					ServiceAccountName:            rulesName(installation),
-					DeprecatedServiceAccount:      rulesName(installation),
-					AutomountServiceAccountToken:  ptr.To(false),
+					ServiceAccountName:           rulesName(installation),
+					DeprecatedServiceAccount:     rulesName(installation),
+					AutomountServiceAccountToken: ptr.To(false),
+					// The kubelet of the node reads the Secrets this Pod refers to.
+					Affinity:                      controllerAffinity(installation),
 					RestartPolicy:                 corev1.RestartPolicyAlways,
 					TerminationGracePeriodSeconds: ptr.To(int64(defaultTerminationGrace)),
 					DNSPolicy:                     corev1.DNSClusterFirst,

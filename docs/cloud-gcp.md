@@ -219,7 +219,10 @@ the VM), the incident records it and no recovery step starts.
    Application Default Credentials only, which on GKE are its federated
    token from the metadata server. Do not give it a service account key.
    Without credentials the controller still runs, but refuses every
-   replacement and names the cause.
+   replacement and names the cause. The node that runs the controller holds
+   its cloud role: the kubelet of that node can get a token for the
+   controller's ServiceAccount. Run the controller in a node pool for system
+   workloads; see [Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run).
 2. Enable, in the cluster's project, the Google APIs the controller calls:
 
     ```sh

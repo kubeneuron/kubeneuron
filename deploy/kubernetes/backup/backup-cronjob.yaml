@@ -48,6 +48,17 @@ spec:
       template:
         spec:
           restartPolicy: Never
+          # Off GPU nodes: the kubelet of the node can read the operator API
+          # token this Job refers to. On a cluster where every node has a
+          # GPU, remove the affinity.
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: nvidia.com/gpu.present
+                        operator: NotIn
+                        values: ["true"]
           # Fits the Pod Security "restricted" profile. The user is the curl
           # image's own (curl_user), so copies an earlier version of this
           # template wrote stay readable and removable by the retention below.

@@ -16,6 +16,12 @@ When /dev/kmsg is readable, the agent reads kernel messages from it. The operato
 
 The agent runs privileged and shares the host PID namespace only when both the operator and installation permit node-level actions. This also applies in DryRun, which controls execution of recovery steps.
 
+## Where KubeNeuron's Pods run
+
+The kubelet of a node can read every Secret that a Pod on that node refers to, and can get a token for the ServiceAccount of any Pod on it. The node where a Pod runs therefore holds that Pod's rights. The node that runs the operator holds the operator's rights. The node that runs the controller holds the controller's rights and its cloud role, which can add and remove machines in the node pools. Run both on nodes whose kubelet you trust as much as those rights, for example a node pool for system workloads.
+
+By default the operator, the controller, the managed vmalert, Grafana, collector and metrics store, and the backup sample in `deploy/kubernetes/backup/` do not run on nodes with the label `nvidia.com/gpu.present=true`. Only the agent runs on GPU nodes. A node with GPUs but without that label, for example one without NVIDIA's node feature discovery, is not excluded; keep these Pods off it with your own taints or node selectors. On a cluster where every node has a GPU, `spec.controller.allowGPUNodes: true` lets the controller and the observability Pods run on GPU nodes. For the operator, install the chart with `--set affinity=null`, or remove the `affinity` from the install manifest's Deployment.
+
 ## What is stored
 
 The controller keeps a generation number of the workflow store in the store and a copy of it in the annotation `kubeneuron.io/store-generation` on its Lease `<installation>-controller` in the installation namespace. It is a counter only. The Lease is owned by the installation and is deleted with it.
