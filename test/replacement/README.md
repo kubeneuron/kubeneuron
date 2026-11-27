@@ -132,3 +132,19 @@ pool show the operation finished. The audit trail of the handed-over incident
 records `successor-tag-removed`, the incident stays with the operator, and the
 pools table shows the pool available again. CI runs both cases on every pull
 request, next to the three providers' main rehearsal.
+
+## A metric alert alone
+
+```sh
+ALERT_SCENARIO=alert-location make test-replacement-kind
+```
+
+The `ecc-dbe` policy runs under the rehearsal's Automatic settings, and a
+double-bit ECC alert is sent as vmalert sends it. First the alert opens the
+incident and the replacement waits for approval with the reason; the agent
+then reports XID 48 for the same GPU, the request is withdrawn with one notice
+and the policy replaces the node by add-first, without a person. Then, under
+remove-first, the agent reports first and the alert joins its incident: no
+approval is asked and the policy replaces the node. Last, an alert that
+nothing confirms keeps the step waiting for a person for three minutes, with
+no replacement.

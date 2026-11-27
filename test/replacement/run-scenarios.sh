@@ -216,6 +216,11 @@ if [[ -n ${TAG_SCENARIO:-} ]]; then
   source ./successor-tag.sh
   exit 0
 fi
+if [[ ${ALERT_SCENARIO:-} == alert-location ]]; then
+  # shellcheck source=test/replacement/alert-location.sh
+  source ./alert-location.sh
+  exit 0
+fi
 if [[ ${ZONE_SCENARIO:-} == AnyPoolZone ]]; then
   # shellcheck source=test/replacement/any-pool-zone.sh
   source ./any-pool-zone.sh
