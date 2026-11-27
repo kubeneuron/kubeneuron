@@ -37,12 +37,16 @@ prerequisites and hardware validation status.
 
 ## Nodes without GPUs for the operator and the controller
 
-On a cluster where every node has a GPU, set
+On a cluster where every node has a GPU, run install.sh with
+`--allow-gpu-nodes`. It applies the operator without its `affinity` and sets
+`spec.controller.allowGPUNodes: true`, and a later run keeps both. Without
+the flag, install.sh stops before it applies anything when every node has a
+GPU label. With the chart or the manifest, set
 `spec.controller.allowGPUNodes: true` and install the chart with
 `--set affinity=null`, or remove the `affinity` from the operator Deployment
 of the install manifest. Otherwise the operator, the controller and the
-managed observability Pods stay `Pending`: they do not run on nodes labelled
-`nvidia.com/gpu.present=true`, only the agent does. The installation is not
+managed observability Pods stay `Pending`: they do not run on GPU nodes,
+labelled `nvidia.com/gpu.present=true`, `cloud.google.com/gke-accelerator` or `kubernetes.azure.com/accelerator`, only the agent does. The installation is not
 `Ready` while the controller Pod is `Pending`, and an observability
 condition such as `ObservabilityStoreReady` is `False` with reason
 `Unschedulable` and says what to set.
@@ -51,6 +55,9 @@ Elsewhere the cluster needs at least one node without a GPU for them,
 preferably a node pool for system workloads: the node that runs a Pod holds
 its rights, see
 [Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run).
+If the operator Pod cannot be scheduled, for example because the nodes
+without a GPU have taints it does not tolerate, install.sh prints the
+scheduler's message instead of waiting without one.
 
 ## Kernel log from the node's journal
 

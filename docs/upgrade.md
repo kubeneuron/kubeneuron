@@ -43,6 +43,21 @@ The remaining instructions apply to installations running v1.0.0-rc.1 or later.
 
 ## Upgrading from v1.0.0-rc.2
 
+The operator and the managed observability Pods no longer run on GPU nodes,
+labelled `nvidia.com/gpu.present=true`, `cloud.google.com/gke-accelerator` or `kubernetes.azure.com/accelerator`. The controller already stayed off nodes with the first
+label, and now stays off nodes with the other two as well. Before you upgrade a
+cluster where every node has one of these labels, or where the nodes without them have
+taints the operator does not tolerate, allow GPU nodes, or the new operator
+Pod stays `Pending` and the upgrade does not take effect:
+
+- with install.sh, run this release's install.sh with `--allow-gpu-nodes`;
+- with the chart, upgrade with `--set affinity=null` and set
+  `spec.controller.allowGPUNodes: true`;
+- with the install manifest, remove the `affinity` from its operator
+  Deployment and set `spec.controller.allowGPUNodes: true`.
+
+See [Nodes without GPUs for the operator and the controller](install.md#nodes-without-gpus-for-the-operator-and-the-controller).
+
 The operator now manages KubeNeuron installations only in the namespaces of
 its `--installation-namespaces` flag, with the RoleBinding
 `kubeneuron-operator-namespace` in each. The install manifest gives it

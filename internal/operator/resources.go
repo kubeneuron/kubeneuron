@@ -385,11 +385,11 @@ func controllerAffinity(installation *kubeneuronv1alpha1.KubeNeuron) *corev1.Aff
 		NodeAffinity: &corev1.NodeAffinity{
 			RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
 				NodeSelectorTerms: []corev1.NodeSelectorTerm{{
-					MatchExpressions: []corev1.NodeSelectorRequirement{{
-						Key:      gpuPresentLabel,
-						Operator: corev1.NodeSelectorOpNotIn,
-						Values:   []string{"true"},
-					}},
+					MatchExpressions: []corev1.NodeSelectorRequirement{
+						{Key: gpuPresentLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"true"}},
+						{Key: gkeAcceleratorLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
+						{Key: aksAcceleratorLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
+					},
 				}},
 			},
 		},
@@ -399,6 +399,16 @@ func controllerAffinity(installation *kubeneuronv1alpha1.KubeNeuron) *corev1.Aff
 // gpuPresentLabel is set by NVIDIA's node-feature-discovery on every node that
 // has a GPU.
 const gpuPresentLabel = "nvidia.com/gpu.present"
+
+// GKE and AKS label their GPU nodes themselves, also where the
+// node-feature-discovery does not run, as with the drivers GKE installs.
+const (
+	gkeAcceleratorLabel = "cloud.google.com/gke-accelerator"
+	aksAcceleratorLabel = "kubernetes.azure.com/accelerator"
+)
+
+// gpuLabelsText names the labels of a GPU node in a condition's message.
+const gpuLabelsText = gpuPresentLabel + "=true, " + gkeAcceleratorLabel + " or " + aksAcceleratorLabel
 
 func controllerDeployment(installation *kubeneuronv1alpha1.KubeNeuron, snapshot *Snapshot, tlsRevision ...string) (*appsv1.Deployment, error) {
 	if err := validateRuntimeSupport(installation); err != nil {

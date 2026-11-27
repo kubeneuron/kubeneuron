@@ -59,6 +59,10 @@ spec:
                       - key: nvidia.com/gpu.present
                         operator: NotIn
                         values: ["true"]
+                      - key: cloud.google.com/gke-accelerator
+                        operator: DoesNotExist
+                      - key: kubernetes.azure.com/accelerator
+                        operator: DoesNotExist
           # Fits the Pod Security "restricted" profile. The user is the curl
           # image's own (curl_user), so copies an earlier version of this
           # template wrote stay readable and removable by the retention below.

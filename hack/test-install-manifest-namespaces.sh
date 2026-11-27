@@ -239,6 +239,8 @@ case " $* " in
 " version -o json ") echo '{"serverVersion": {"major": "1", "minor": "33"}}' ;;
 *" get crd kubeneurons.kubeneuron.io "*) echo kubeneurons.kubeneuron.io/v1 ;;
 *" get storageclass -o json "*) echo '{"metadata": {"annotations": {"storageclass.kubernetes.io/is-default-class": "true"}}}' ;;
+*"{.spec.controller.allowGPUNodes}"*) ;;
+" get nodes -o name "|" get nodes -l "*) echo node/system ;;
 *" get deployment kubeneuron-operator "*"range .args"*)
 	if [[ -e $s/applied ]]; then cat "$s/manifest-args"; else cat "$s/previous-args"; fi ;;
 *" get deployment kubeneuron-operator "*'range $i,$c'*) echo 0 ;;

@@ -57,6 +57,7 @@ SKIP_INCIDENT_CHECK=0
 OBSERVABILITY=""
 CONTROLLER_IMAGE=""
 AGENT_IMAGE=""
+ALLOW_GPU_NODES=0
 
 usage() {
 	cat <<'USAGE'
@@ -84,6 +85,10 @@ Flags:
                          data and the Managed metrics store's PVC. For the last installation,
                          also clear /var/lib/kube-neuron on nodes, including diagnostic bundles.
                          The action journal exists only on the node; copy it first if you need the record.
+  --allow-gpu-nodes      for a cluster where every node has a GPU: let the operator and
+                         the controller run on GPU nodes, labelled nvidia.com/gpu.present=true,
+                         cloud.google.com/gke-accelerator or kubernetes.azure.com/accelerator
+                         (spec.controller.allowGPUNodes). A re-run keeps it
   --skip-open-incident-check   uninstall without checking for unfinished cloud replacements
   --yes                  confirm --delete-data without an interactive prompt
 USAGE
@@ -102,6 +107,7 @@ while (($#)); do
 	--agent-image) AGENT_IMAGE=$2; shift 2 ;;
 	--observability) OBSERVABILITY=${2:?missing observability mode}; shift 2 ;;
 	--skip-open-incident-check) SKIP_INCIDENT_CHECK=1; shift ;;
+	--allow-gpu-nodes) ALLOW_GPU_NODES=1; shift ;;
 	--uninstall) UNINSTALL=1; shift ;;
 	--delete-data) DELETE_DATA=1; shift ;;
 	--yes) ASSUME_YES=1; shift ;;
@@ -624,19 +630,59 @@ operator_permission() {
 }
 previous_args=$(operator_args)
 previous_permission=$(operator_permission <<<"$previous_args")
+
+# The operator and the controller stay off GPU nodes, labelled
+# nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator or
+# kubernetes.azure.com/accelerator: the kubelet of a node can get the token
+# of the Pods on it. --allow-gpu-nodes is for a cluster where every node has a GPU;
+# a KubeNeuron with spec.controller.allowGPUNodes is how a re-run remembers it.
+gpu_nodes_advice="Add a node without a GPU, or allow GPU nodes: run install.sh again with --allow-gpu-nodes"
+if ((ALLOW_GPU_NODES == 0)) && kubectl get kubeneurons -o jsonpath='{range .items[*]}{.spec.controller.allowGPUNodes}{"\n"}{end}' 2>/dev/null | grep -qx true; then
+	say "GPU nodes stay allowed for the operator and the controller: a KubeNeuron has spec.controller.allowGPUNodes: true"
+	ALLOW_GPU_NODES=1
+fi
+if ((ALLOW_GPU_NODES == 0)); then
+	all_nodes=$(kubectl get nodes -o name | wc -l)
+	off_gpu_nodes=$(kubectl get nodes -l 'nvidia.com/gpu.present!=true,!cloud.google.com/gke-accelerator,!kubernetes.azure.com/accelerator' -o name | wc -l)
+	if ((all_nodes > 0 && off_gpu_nodes == 0)); then
+		die "Every node of this cluster has a GPU, and the operator and the controller do not run on GPU nodes by default. $gpu_nodes_advice"
+	fi
+fi
+# Applies a manifest file: with --allow-gpu-nodes, the operator Deployment
+# loses its affinity before it is applied, so no Pod that cannot be
+# scheduled is rolled out first, and the next apply removes nothing.
+apply_operator_manifest() { # $1 = file
+	if ((ALLOW_GPU_NODES == 0)); then
+		kubectl apply -f "$1" >/dev/null
+		return
+	fi
+	awk '
+		/^---/ { deployment = 0; operator = 0; skip = -1 }
+		/^kind: Deployment$/ { deployment = 1 }
+		/^  name: kubeneuron-operator$/ { operator = 1 }
+		skip >= 0 {
+			if ($0 ~ /^[[:space:]]*$/) next
+			match($0, /^ */)
+			if (RLENGTH > skip) next
+			skip = -1
+		}
+		deployment && operator && /^ *affinity:$/ { match($0, /^ */); skip = RLENGTH; next }
+		{ print }
+	' "$1" | kubectl apply -f - >/dev/null
+}
 say "installing CRDs and the operator"
 if [[ -n $MANIFEST ]]; then
-	kubectl apply -f "$MANIFEST" >/dev/null
+	apply_operator_manifest "$MANIFEST"
 elif [[ -n $VERSION ]]; then
 	[[ $VERSION == latest ]] && VERSION=$(resolve_latest)
 	say "using release $VERSION"
 	fetch_manifest "$VERSION" "$work/install.yaml"
-	kubectl apply -f "$work/install.yaml" >/dev/null
+	apply_operator_manifest "$work/install.yaml"
 elif [[ -n $repo_root ]]; then
 	kubectl apply -k "$repo_root/config/crd" >/dev/null
 	kubectl apply -f "$repo_root/config/default/namespace.yaml" >/dev/null
 	kubectl apply -k "$repo_root/config/rbac" >/dev/null
-	kubectl apply -f "$repo_root/config/default/operator_deployment.yaml" >/dev/null
+	apply_operator_manifest "$repo_root/config/default/operator_deployment.yaml"
 else
 	die "not in a repo checkout — pass --version vX.Y.Z (or latest), or --manifest FILE"
 fi
@@ -758,7 +804,14 @@ if [[ -n $patch ]]; then
  kubectl -n kube-neuron patch deployment kubeneuron-operator --type=json \
    -p "[{\"op\":\"test\",\"path\":\"$path/name\",\"value\":\"operator\"}$patch]" >/dev/null
 fi
-kubectl -n kube-neuron rollout status deployment/kubeneuron-operator --timeout=180s >/dev/null
+if ! kubectl -n kube-neuron rollout status deployment/kubeneuron-operator --timeout=180s >/dev/null; then
+	unschedulable=$(kubectl -n kube-neuron get pods -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator \
+		-o jsonpath='{range .items[*]}{range .status.conditions[?(@.reason=="Unschedulable")]}{.message}{"\n"}{end}{end}' | head -n 1)
+	if [[ -n $unschedulable ]]; then
+		die "The operator Pod cannot be scheduled: $unschedulable The operator does not run on GPU nodes by default, labelled nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator or kubernetes.azure.com/accelerator, and no other node fits, for example because of its taints. $gpu_nodes_advice"
+	fi
+	die "the operator did not become ready within 180s; see kubectl -n kube-neuron describe deployment kubeneuron-operator"
+fi
 say "generating operational secrets"
 # The generated credentials stay out of the terminal and out of CI logs, also
 # under bash -x: tracing is off while they are made and stored.
@@ -1504,10 +1557,15 @@ if [[ $observability_mode == Managed ]]; then
 	say "Installing third-party components, unmodified, pulled from their publishers: OpenTelemetry Collector, VictoriaMetrics, vmalert (Apache-2.0) and Grafana (AGPL-3.0). Use --observability disabled to skip them."
 fi
 
+allow_gpu_json="" allow_gpu_yaml=""
+if ((ALLOW_GPU_NODES)); then
+	allow_gpu_json=',"allowGPUNodes":true'
+	allow_gpu_yaml=$'\n    allowGPUNodes: true'
+fi
 if [[ -n $existing_cr ]]; then
 	say "updating the images of the existing installation $NAME; the rest of its spec is kept"
 	kubectl patch kubeneuron "$NAME" --type merge >/dev/null \
-		-p "{\"spec\":{\"controller\":{\"image\":\"$controller_image\"},\"agent\":{\"image\":\"$agent_image\"}}}"
+		-p "{\"spec\":{\"controller\":{\"image\":\"$controller_image\"$allow_gpu_json},\"agent\":{\"image\":\"$agent_image\"}}}"
 	if [[ -n $observability_mode ]]; then
 		# The whole block: a mode change drops the endpoints of the old one.
 		kubectl patch kubeneuron "$NAME" --type json >/dev/null \
@@ -1523,7 +1581,7 @@ $pack_label
 spec:
   namespace: $NS
   controller:
-    image: $controller_image
+    image: $controller_image$allow_gpu_yaml
   agent:
     image: $agent_image
 $agent_profile_yaml

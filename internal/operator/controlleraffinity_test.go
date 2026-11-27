@@ -3,6 +3,7 @@
 package operator
 
 import (
+	"reflect"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -23,18 +24,18 @@ func TestControllerIsKeptOffGPUNodesByDefault(t *testing.T) {
 	if required == nil || len(required.NodeSelectorTerms) != 1 {
 		t.Fatalf("affinity = %+v, want one required term", affinity.NodeAffinity)
 	}
-	expressions := required.NodeSelectorTerms[0].MatchExpressions
-	if len(expressions) != 1 {
-		t.Fatalf("expressions = %+v", expressions)
-	}
-	got := expressions[0]
-	if got.Key != gpuPresentLabel || got.Operator != corev1.NodeSelectorOpNotIn {
-		t.Fatalf("expression = %+v, want %s NotIn true", got, gpuPresentLabel)
-	}
 	// Required rather than preferred: a cluster where every node has a GPU
 	// should make that choice explicitly instead of inheriting the failure.
-	if len(got.Values) != 1 || got.Values[0] != "true" {
-		t.Fatalf("values = %v", got.Values)
+	// One term, so a node is excluded by any of the labels: the one of
+	// NVIDIA's node-feature-discovery, and those GKE and AKS put on their
+	// GPU nodes, as they did in our runs where the other was absent.
+	want := []corev1.NodeSelectorRequirement{
+		{Key: "nvidia.com/gpu.present", Operator: corev1.NodeSelectorOpNotIn, Values: []string{"true"}},
+		{Key: "cloud.google.com/gke-accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
+		{Key: "kubernetes.azure.com/accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
+	}
+	if got := required.NodeSelectorTerms[0].MatchExpressions; !reflect.DeepEqual(got, want) {
+		t.Fatalf("expressions = %+v, want %+v", got, want)
 	}
 }
 

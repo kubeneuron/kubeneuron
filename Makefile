@@ -448,6 +448,10 @@ test-install-manifest-namespaces:
 test-install-latest:
 	bash hack/test-install-latest.sh
 
+.PHONY: test-install-gpu-nodes
+test-install-gpu-nodes:
+	bash hack/test-install-gpu-nodes.sh
+
 .PHONY: test-verify-dco
 test-verify-dco:
 	bash hack/test-verify-dco.sh

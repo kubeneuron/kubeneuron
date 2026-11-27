@@ -29,6 +29,10 @@ spec:
                   - key: nvidia.com/gpu.present
                     operator: NotIn
                     values: ["true"]
+                  - key: cloud.google.com/gke-accelerator
+                    operator: DoesNotExist
+                  - key: kubernetes.azure.com/accelerator
+                    operator: DoesNotExist
       securityContext:
         runAsNonRoot: true
         seccompProfile:

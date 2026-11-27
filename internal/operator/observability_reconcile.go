@@ -416,13 +416,18 @@ func (r *KubeNeuronReconciler) offGPUUnschedulable(ctx context.Context, deployme
 	if err != nil {
 		return "", err
 	}
+	// The scheduler's message names the rule in either of its two forms:
+	// "node(s) didn't match Pod's node affinity/selector" when no node has
+	// the label the rule asks for, and "node(s) had volume node affinity
+	// conflict" when the volume is bound where no such node is. The text is
+	// the scheduler's, so the test holds both lines as it writes them.
 	for _, pod := range pods {
 		for _, condition := range pod.Status.Conditions {
 			if condition.Type != corev1.PodScheduled || condition.Status != corev1.ConditionFalse ||
 				condition.Reason != corev1.PodReasonUnschedulable || !strings.Contains(condition.Message, "affinity") {
 				continue
 			}
-			message := "The Pod cannot be scheduled: it runs only on nodes without the label " + gpuPresentLabel + "=true, and no such node fits. "
+			message := "The Pod cannot be scheduled: it runs only on nodes without a GPU label (" + gpuLabelsText + "), and no such node fits. "
 			for _, volume := range deployment.Spec.Template.Spec.Volumes {
 				if volume.PersistentVolumeClaim != nil {
 					return message + "If its volume is bound to a GPU node or to a zone with only GPU nodes, set spec.controller.allowGPUNodes: true or move the volume", nil

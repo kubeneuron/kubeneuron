@@ -502,6 +502,9 @@ jobs:
       - name: Installer explains a repository with no stable release
         run: make test-install-latest
 
+      - name: Installer on a cluster where every node has a GPU
+        run: make test-install-gpu-nodes
+
       - name: DCO check accepts a signed-off root commit
         run: make test-verify-dco
 
@@ -615,7 +618,9 @@ jobs:
           kc = kust_dep['spec']['template']['spec']['containers'][0]
           assert hc['args'] == kc['args'] and hc['image'] == kc['image'], 'Deployment diverges'
           off_gpu = {'nodeAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': {'nodeSelectorTerms': [
-              {'matchExpressions': [{'key': 'nvidia.com/gpu.present', 'operator': 'NotIn', 'values': ['true']}]}]}}}
+              {'matchExpressions': [{'key': 'nvidia.com/gpu.present', 'operator': 'NotIn', 'values': ['true']},
+                                    {'key': 'cloud.google.com/gke-accelerator', 'operator': 'DoesNotExist'},
+                                    {'key': 'kubernetes.azure.com/accelerator', 'operator': 'DoesNotExist'}]}]}}}
           # The operator tests check Pod Security "restricted" and the
           # read-only root on the kustomize Pod; every Pod of the chart,
           # the uninstall check included, carries the same settings.
