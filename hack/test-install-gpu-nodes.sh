@@ -44,6 +44,7 @@ case " $* " in
 *" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
 *" patch kubeneuron "*) echo "$*" >>"$T/patches" ;;
 *'(@.type=="Ready")'*) echo '1 1 True' ;;
+*"{.status.availableReplicas}"*) echo '1 1 1 1 1 1' ;;
 esac
 exit 0
 MOCK

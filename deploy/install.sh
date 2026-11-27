@@ -1036,7 +1036,8 @@ EOF
 # Compare only pack-owned fields. kubectl serializes spec maps in key order.
 # The bundled spec is read back from a server-side dry run, under a name no
 # object has, so it carries the defaults the API server added to the installed
-# one; a client-side rendering lacks them and reads as a change.
+# one. Without a dry run only the version label is compared: a client-side
+# rendering lacks those defaults and would name every policy as changed.
 report_cloud_pack_changes() {
   local dir="$work/cloud-pack-review" file ref expected observed version
   mkdir -p "$dir"
@@ -1053,8 +1054,7 @@ report_cloud_pack_changes() {
       continue
     fi
     expected=$(awk '!done && /^  name: / { print "  name: kubeneuron-install-review"; done=1; next } { print }' "$file" |
-      kubectl create --dry-run=server -f - -o jsonpath='{.spec}' 2>/dev/null) ||
-      expected=$(kubectl create --dry-run=client -f "$file" -o jsonpath='{.spec}')
+      kubectl create --dry-run=server -f - -o jsonpath='{.spec}' 2>/dev/null) || expected=$observed
     version=$(kubectl get "$ref" -o jsonpath='{.metadata.labels.kubeneuron\.io/policy-pack-version}')
     if [[ $expected != "$observed" || $version != 1 ]]; then
       say "Preserving changed $ref (installed label: ${version:-missing}; bundled version: 1)."
@@ -1628,23 +1628,42 @@ fi
 # anything. Create the four Secrets before this runs and the operator will leave
 # them alone, reporting their expiry rather than replacing them.
 
+# Whether a Deployment has rolled out its current spec: every replica updated
+# and available, and none of the replaced ones left.
+rolled_out() {
+	local generation observed want have updated available
+	read -r generation observed want have updated available < <(kubectl -n "$1" get deployment "$2" \
+		-o jsonpath='{.metadata.generation} {.status.observedGeneration} {.spec.replicas} {.status.replicas} {.status.updatedReplicas} {.status.availableReplicas}{"\n"}' 2>/dev/null || true) || true
+	[[ -n $generation && $observed == "$generation" && -n $want && $have == "$want" && $updated == "$want" && $available == "$want" ]]
+}
+
 # Only a Ready the operator wrote for the current spec counts. On an upgrade
 # the installation still carries the Ready of the operator it replaced until
-# the new one has rolled out the controller and agents of the images patched
-# above, which raised the generation.
+# the new one has reconciled the images patched above, which raised the
+# generation. A new operator can also change the controller's Deployment
+# without a change to the installation, so the Ready counts only once the
+# operator and the controller have rolled out.
 say "waiting for the installation to become Ready"
 deadline=$((SECONDS + 300))
-ready="" generation="" observed=""
+ready="" generation="" observed="" pending=""
 while ((SECONDS < deadline)); do
 	read -r generation observed ready < <(kubectl get kubeneuron "$NAME" \
 		-o jsonpath='{.metadata.generation} {.status.conditions[?(@.type=="Ready")].observedGeneration} {.status.conditions[?(@.type=="Ready")].status}{"\n"}' 2>/dev/null || true) || true
-	[[ $ready == True && -n $generation && $observed == "$generation" ]] && break
+	if [[ $ready == True && -n $generation && $observed == "$generation" ]]; then
+		pending=""
+		rolled_out kube-neuron kubeneuron-operator || pending="kube-neuron deployment/kubeneuron-operator"
+		[[ -n $pending ]] || rolled_out "$NS" "$NAME-controller" || pending="$NS deployment/$NAME-controller"
+		[[ -n $pending ]] || break
+	fi
 	sleep 5
 done
-if [[ $ready != True || -z $generation || $observed != "$generation" ]]; then
+if [[ $ready != True || -z $generation || $observed != "$generation" || -n $pending ]]; then
 	kubectl get kubeneuron "$NAME" -o jsonpath='{.status.conditions}' || true; echo
+	if [[ -n $pending ]]; then
+		die "The installation is Ready, but ${pending#* } has not finished rolling out in 5 minutes. The conditions of the installation are printed above. To see what the rollout waits for, run kubectl -n ${pending%% *} rollout status ${pending#* }"
+	fi
 	if [[ $ready == True ]]; then
-		die "the operator did not report on the current spec of the installation in 5 minutes: its Ready is for generation ${observed:-unknown}, the installation is at generation ${generation:-unknown} (conditions above)"
+		die "The operator has not reconciled the latest change to the installation in 5 minutes: its Ready condition is for generation ${observed:-unknown}, and the installation is at generation ${generation:-unknown}. The conditions are printed above. To see what the operator is doing, run kubectl -n kube-neuron logs deployment/kubeneuron-operator --tail=50"
 	fi
 	die "installation did not become Ready in 5 minutes (conditions above)"
 fi

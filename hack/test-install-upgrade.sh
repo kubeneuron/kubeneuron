@@ -28,7 +28,9 @@ case " $* " in
 	spec "$4" >"$T/spec-${r##*/}"
 	echo "$r" ;;
 # The API server adds the CRD's defaults; a client-side rendering has none.
-*" create --dry-run=server -f - -o jsonpath={.spec} "*) echo "$(spec) defaults" ;;
+*" create --dry-run=server -f - -o jsonpath={.spec} "*)
+	[[ -z ${NO_DRY_RUN:-} ]] || exit 1
+	echo "$(spec) defaults" ;;
 *" create --dry-run=client -f "*" -o jsonpath={.spec} "*) spec "$4" ;;
 *" get "*".kubeneuron.io/"*" --ignore-not-found -o jsonpath={.spec} "*)
 	n=${2##*/}
@@ -41,7 +43,14 @@ case " $* " in
 	# The replaced operator's Ready, then the new operator's.
 	polls=$(($(cat "$T/polls" 2>/dev/null || echo 0) + 1))
 	echo "$polls" >"$T/polls"
-	if ((polls < 2)); then echo "2 1 True"; else echo "2 2 True"; fi ;;
+	if ((polls < 2)) && [[ -z ${SAME_GENERATION:-} ]]; then echo "2 1 True"; else echo "2 2 True"; fi ;;
+*" get deployment kubeneuron-controller "*"{.status.availableReplicas}"*)
+	# A new operator that changed only the controller's Deployment: its
+	# rollout, then the rolled-out Deployment.
+	rollouts=$(($(cat "$T/rollouts" 2>/dev/null || echo 0) + 1))
+	echo "$rollouts" >"$T/rollouts"
+	if ((rollouts < 2)) && [[ -n ${SAME_GENERATION:-} ]]; then echo "3 3 1 2 1 1"; else echo "3 3 1 1 1 1"; fi ;;
+*" get deployment kubeneuron-operator "*"{.status.availableReplicas}"*) echo "2 2 1 1 1 1" ;;
 *" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
 esac
 exit 0
@@ -50,7 +59,7 @@ chmod +x "$tmp/bin/kubectl"
 export T=$tmp
 
 upgrade() {
-	rm -f "$tmp/polls"
+	rm -f "$tmp/polls" "$tmp/rollouts"
 	PATH="$tmp/bin:$PATH" bash deploy/install.sh >"$tmp/out" 2>&1
 }
 fail() { echo "$1" >&2; cat "$tmp/out" >&2; exit 1; }
@@ -64,4 +73,13 @@ CHANGED=kubeneuron-cloud-ecc-dbe upgrade || fail "the upgrade with a changed pol
 grep -Fq "Preserving changed gpuremediationpolicy.kubeneuron.io/kubeneuron-cloud-ecc-dbe (installed label: 1; bundled version: 1)." "$tmp/out" ||
 	fail "the changed policy is not named"
 [[ $(grep -c "Preserving changed" "$tmp/out") == 1 ]] || fail "policies nobody changed are named as changed"
+
+# Without a server-side dry run a policy is named only for its version label.
+NO_DRY_RUN=1 upgrade || fail "the upgrade without a server-side dry run failed"
+if grep -q "Preserving changed" "$tmp/out"; then fail "a policy is named as changed without a dry run to compare with"; fi
+
+# The installation's generation stays, the controller's Deployment rolls out.
+SAME_GENERATION=1 upgrade || fail "the upgrade that rolls out only the controller failed"
+[[ $(cat "$tmp/rollouts") == 2 ]] || fail "Ready was reported while the controller rolled out, after $(cat "$tmp/rollouts") read(s)"
+grep -Fq "KubeNeuron is Ready" "$tmp/out" || fail "no Ready after the controller rolled out"
 echo "install upgrade: OK"
