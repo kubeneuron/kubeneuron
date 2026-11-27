@@ -5,6 +5,7 @@ package operator
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -24,11 +25,15 @@ const legacyControllerRoleCondition = "LegacyControllerRole"
 // own namespace and binds it to the base cluster role and to the role of each
 // feature the installation enables. A binding to a role the installation no
 // longer needs loses its subject; nothing is made for a role it never needed.
-func (r *KubeNeuronReconciler) ensureControllerAccess(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron) error {
+// It returns the roles the installation needs that do not exist, as when the
+// install manifest was applied only in part: RBAC lets the operator bind a
+// role that does not exist, and the binding gives the controller nothing.
+func (r *KubeNeuronReconciler) ensureControllerAccess(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron) ([]string, error) {
 	role := metav1.ObjectMeta{Name: installation.Name + "-controller", Namespace: installation.Spec.Namespace}
 	if err := r.ensureControllerRoleAccess(ctx, installation, role, "controller", controllerRoleRules(installation)); err != nil {
-		return fmt.Errorf("reconcile controller Role: %w", err)
+		return nil, fmt.Errorf("reconcile controller Role: %w", err)
 	}
+	var missing []string
 	for _, clusterRole := range controllerClusterRoles {
 		needed := clusterRole.needed(installation)
 		binding := controllerClusterRoleBinding(installation, clusterRole, needed)
@@ -38,14 +43,39 @@ func (r *KubeNeuronReconciler) ensureControllerAccess(ctx context.Context, insta
 				continue
 			}
 			if err != nil {
-				return fmt.Errorf("read controller ClusterRoleBinding %s: %w", binding.Name, err)
+				return nil, fmt.Errorf("read controller ClusterRoleBinding %s: %w", binding.Name, err)
 			}
 		}
 		if err := r.ensureClusterRoleBinding(ctx, installation, binding); err != nil {
-			return fmt.Errorf("reconcile controller ClusterRoleBinding %s: %w", binding.Name, err)
+			return nil, fmt.Errorf("reconcile controller ClusterRoleBinding %s: %w", binding.Name, err)
+		}
+		if !needed {
+			continue
+		}
+		err := r.Get(ctx, client.ObjectKey{Name: clusterRole.name()}, &rbacv1.ClusterRole{})
+		if apierrors.IsNotFound(err) {
+			missing = append(missing, clusterRole.name())
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read controller ClusterRole %s: %w", clusterRole.name(), err)
 		}
 	}
-	return nil
+	return missing, nil
+}
+
+// missingControllerClusterRolesMessage is the Ready message of an
+// installation whose controller is bound to the cluster roles names, which do
+// not exist.
+func missingControllerClusterRolesMessage(names []string) string {
+	if len(names) == 1 {
+		return fmt.Sprintf("The ClusterRole %s, to which the operator binds the controller, does not exist, so the binding gives the controller nothing. "+
+			"It comes with the install manifest and the Helm chart: with install.sh, run it again as for an upgrade; with Helm, run helm upgrade; "+
+			"with the install manifest, apply it again.", names[0])
+	}
+	return fmt.Sprintf("The ClusterRoles %s and %s, to which the operator binds the controller, do not exist, so the bindings give the controller nothing. "+
+		"They come with the install manifest and the Helm chart: with install.sh, run it again as for an upgrade; with Helm, run helm upgrade; "+
+		"with the install manifest, apply it again.", strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
 }
 
 // setLegacyControllerRole sets LegacyControllerRole while the cluster role
@@ -53,15 +83,21 @@ func (r *KubeNeuronReconciler) ensureControllerAccess(ctx context.Context, insta
 // installation exists, with an Event when it first does, and removes it
 // otherwise. That binding still gives the controller the cluster role
 // <name>-controller, with the rules of that release, and this operator may
-// neither change nor delete either. Ready does not depend on it.
-func (r *KubeNeuronReconciler) setLegacyControllerRole(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron) error {
+// neither change nor delete either. The condition names the command that
+// deletes both, so it is set only once this reconcile has bound the
+// controller to the cluster roles of this release and each one the
+// installation needs exists, with bound true. Ready does not depend on it.
+func (r *KubeNeuronReconciler) setLegacyControllerRole(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, bound bool) error {
 	name := installation.Name + "-controller"
-	var binding rbacv1.ClusterRoleBinding
-	err := r.Get(ctx, client.ObjectKey{Name: name}, &binding)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("read ClusterRoleBinding %s: %w", name, err)
+	legacy := false
+	if bound {
+		var binding rbacv1.ClusterRoleBinding
+		err := r.Get(ctx, client.ObjectKey{Name: name}, &binding)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("read ClusterRoleBinding %s: %w", name, err)
+		}
+		legacy = err == nil && metav1.IsControlledBy(&binding, installation)
 	}
-	legacy := err == nil && metav1.IsControlledBy(&binding, installation)
 	current := meta.FindStatusCondition(installation.Status.Conditions, legacyControllerRoleCondition)
 	before := installation.DeepCopy()
 	if !legacy {

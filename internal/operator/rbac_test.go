@@ -319,7 +319,12 @@ func TestStaticRBACAllowsWhatTheOperatorDoes(t *testing.T) {
 			kn := operatorIssued(managedObservability(everyOptIn()))
 			kn.Spec.Observability.Grafana = &kubeneuronv1alpha1.GrafanaSpec{Mode: kubeneuronv1alpha1.IntegrationModeManaged}
 			kn.Spec.Cloud = &kubeneuronv1alpha1.CloudSpec{Provider: provider}
-			api, fixture := reconcileObservabilityFixture(t, kn, dcgmFixtureObjects("gpu-operator", "gpu-ng")...)
+			objects := dcgmFixtureObjects("gpu-operator", "gpu-ng")
+			// The install manifest makes the controller's cluster roles.
+			for _, role := range staticControllerClusterRoles(t) {
+				objects = append(objects, role)
+			}
+			api, fixture := reconcileObservabilityFixture(t, kn, objects...)
 			namespaces := []string{kn.Spec.Namespace}
 			var denied []string
 			authorized := authorizedClient{Client: api, rbac: loadOperatorRBAC(t, namespaces, fixture.DCGMExporterNamespaces), denied: &denied}
@@ -493,7 +498,8 @@ func scrapes(t *testing.T, api client.Client, kn *kubeneuronv1alpha1.KubeNeuron)
 
 // checkGrants fails for a Role on the API server with a rule the operator may
 // not grant, for a ClusterRoleBinding to a role it may not bind, and for a
-// ClusterRole, as the operator makes none.
+// ClusterRole other than the controller's, which come with the install
+// manifest, as the operator makes none.
 func checkGrants(t *testing.T, api client.Client, rbac operatorRBAC) {
 	t.Helper()
 	var roles rbacv1.RoleList
@@ -515,7 +521,9 @@ func checkGrants(t *testing.T, api client.Client, rbac operatorRBAC) {
 		}
 	}
 	for _, role := range clusterRoles.Items {
-		t.Errorf("ClusterRole %s: the operator makes no cluster role", role.Name)
+		if !slices.ContainsFunc(controllerClusterRoles, func(controller controllerClusterRole) bool { return controller.name() == role.Name }) {
+			t.Errorf("ClusterRole %s: the operator makes no cluster role", role.Name)
+		}
 	}
 	for _, binding := range bindings.Items {
 		if binding.RoleRef.Kind != "ClusterRole" || !rbac.allows("", rbacv1.GroupName, "clusterroles", "bind", binding.RoleRef.Name) {
@@ -561,12 +569,15 @@ func TestOperatorClusterPermissionsAreTheListedOnes(t *testing.T) {
 			want = append(want, verb+" "+resource)
 		}
 	}
-	// The controller's cluster roles, by name, to bind them.
+	// The controller's cluster roles, by name, to see that they exist and to
+	// bind them.
 	var bindable []string
 	for _, role := range controllerClusterRoles {
 		bindable = append(bindable, role.name())
 	}
-	want = append(want, "bind rbac.authorization.k8s.io/clusterroles "+strings.Join(bindable, ","))
+	for _, verb := range []string{"bind", "get"} {
+		want = append(want, verb+" rbac.authorization.k8s.io/clusterroles "+strings.Join(bindable, ","))
+	}
 	sort.Strings(want)
 	got := permissions(loadOperatorRBAC(t, nil, nil).cluster)
 	if !slices.Equal(got, want) {

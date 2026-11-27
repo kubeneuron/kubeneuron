@@ -690,7 +690,7 @@ func TestEnsureManagedResourcesRejectsUnownedCollisions(t *testing.T) {
 	if err := reconciler.ensurePersistentVolumeClaim(ctx, installation, claim); err == nil || !strings.Contains(err.Error(), "not controlled") {
 		t.Fatalf("ensurePersistentVolumeClaim() error = %v, want ownership conflict", err)
 	}
-	if err := reconciler.ensureControllerAccess(ctx, installation); err == nil || !strings.Contains(err.Error(), "not controlled") {
+	if _, err := reconciler.ensureControllerAccess(ctx, installation); err == nil || !strings.Contains(err.Error(), "not controlled") {
 		t.Fatalf("ensureControllerAccess() error = %v, want ownership conflict", err)
 	}
 

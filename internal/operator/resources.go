@@ -177,8 +177,8 @@ func agentServiceAccount(installation *kubeneuronv1alpha1.KubeNeuron) *corev1.Se
 // controllerClusterRolePrefix begins the name of each of the controller's
 // cluster roles. The chart and the install manifest make them, with the rules
 // of controllerClusterRoles, and a test holds config/rbac and the chart to
-// those. The operator holds none of their rules: it may bind these roles, by
-// name, and nothing else. A name ends in the role's suffix, never in
+// those. The operator holds none of their rules: it may read and bind these
+// roles, by name, and nothing else. A name ends in the role's suffix, never in
 // "-controller", so that no role is the cluster role <name>-controller an
 // earlier operator made for an installation.
 const controllerClusterRolePrefix = "kubeneuron-controller-"

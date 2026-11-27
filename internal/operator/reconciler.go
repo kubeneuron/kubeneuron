@@ -293,10 +293,11 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 	if err := r.ensureServiceAccount(ctx, &installation, agentServiceAccount(&installation)); err != nil {
 		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile agent ServiceAccount: %w", err))
 	}
-	if err := r.ensureControllerAccess(ctx, &installation); err != nil {
+	missingRoles, err := r.ensureControllerAccess(ctx, &installation)
+	if err != nil {
 		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, err)
 	}
-	if err := r.setLegacyControllerRole(ctx, &installation); err != nil {
+	if err := r.setLegacyControllerRole(ctx, &installation, len(missingRoles) == 0); err != nil {
 		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, err)
 	}
 	if err := r.ensureNodeEventsAccess(ctx, &installation); err != nil {
@@ -351,6 +352,9 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 	ready, readinessMessage, err := r.runtimeReady(ctx, &installation)
 	if err != nil {
 		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("check runtime readiness: %w", err))
+	}
+	if len(missingRoles) > 0 {
+		ready, readinessMessage = false, missingControllerClusterRolesMessage(missingRoles)
 	}
 	if err := r.updateStatus(ctx, &installation, snapshot, nil, ready, readinessMessage, observability...); err != nil {
 		return ctrl.Result{}, err

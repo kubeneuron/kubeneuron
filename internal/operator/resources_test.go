@@ -196,8 +196,8 @@ func TestOperatorRBACCanReconcilePVCAndBindControllerRoles(t *testing.T) {
 	rbac := loadOperatorRBAC(t, []string{installation.Spec.Namespace}, nil)
 
 	// The operator binds the controller to the cluster roles that come with
-	// the install manifest and the chart: it may bind them, by name, and holds
-	// none of their rules. RBAC escalation prevention lets it make a Role only
+	// the install manifest and the chart: it may read and bind them, by name,
+	// and holds none of their rules. RBAC escalation prevention lets it make a Role only
 	// with rules it holds, so it holds those of the controller's Role, in the
 	// installation namespace.
 	for _, role := range controllerClusterRoles {
@@ -237,7 +237,7 @@ func TestOperatorRBACCanReconcilePVCAndBindControllerRoles(t *testing.T) {
 			}
 			if containsString(rule.Verbs, "bind") {
 				onlyTheControllers := document.Kind == "ClusterRole" && document.Metadata.Name == "kubeneuron-operator" &&
-					reflect.DeepEqual(rule.Verbs, []string{"bind"}) && reflect.DeepEqual(rule.Resources, []string{"clusterroles"}) &&
+					reflect.DeepEqual(rule.Verbs, []string{"bind", "get"}) && reflect.DeepEqual(rule.Resources, []string{"clusterroles"}) &&
 					reflect.DeepEqual(rule.ResourceNames, bindable)
 				if !onlyTheControllers {
 					t.Errorf("%s %s may bind more than the controller's cluster roles: %#v", document.Kind, document.Metadata.Name, rule)

@@ -125,17 +125,19 @@ name, is in the Role `<name>-controller` in the installation namespace.
 The ClusterRole and ClusterRoleBinding `<name>-controller` that the rc.2
 operator made remain after the upgrade and still give the controller the
 access of rc.2: this release's operator may neither change nor delete them.
-While the binding exists, the installation's `LegacyControllerRole` condition
-is True and names the command that deletes both; the installation stays
-Ready.
+Once the operator has bound the controller to the new roles, and while the
+binding exists, the installation's `LegacyControllerRole` condition is True
+and names the command that deletes both; the installation stays Ready. While
+a new role that the installation needs does not exist, the operator does not
+set the condition, and Ready is False and names the role.
 
 - With install.sh, run this release's install.sh as for any upgrade. Once the
-  operator has bound the controller to the new roles, it deletes the two of
-  the installation it upgrades.
+  condition is True, it deletes the two of the installation it upgrades.
 - With Helm or the install manifest, and for any other installation, delete
-  them after the upgrade:
+  them once the first command prints True:
 
   ```sh
+  kubectl get kubeneuron <name> -o jsonpath='{.status.conditions[?(@.type=="LegacyControllerRole")].status}'
   kubectl delete clusterrolebinding,clusterrole <name>-controller --ignore-not-found
   ```
 
@@ -297,8 +299,10 @@ kubectl get kubeneuron <name> -o jsonpath='{.status.conditions[?(@.type=="Ready"
 When the rc.2 operator runs, it makes the ClusterRole and ClusterRoleBinding
 `<name>-controller` again. Applying the rc.2 install manifest deletes nothing
 that is not in it, so the ClusterRoles of this release stay, and the bindings
-`<name>-controller-<role>` keep giving the controller their access. With the
-install manifest or install.sh, delete those ClusterRoles once
+`<name>-controller-<role>` keep giving the controller their access. Nothing
+stops working if they stay, but the controller keeps that access too, also
+for a feature that you turn off on rc.2. With the install manifest or
+install.sh, delete those ClusterRoles once
 `kubectl get clusterrolebinding <name>-controller` finds the binding of each
 installation again:
 

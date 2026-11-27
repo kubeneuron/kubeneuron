@@ -69,8 +69,8 @@ rules:
       - selfsubjectaccessreviews
     verbs:
       - create
-  # The controller's cluster roles may be bound, and nothing else: the
-  # operator holds none of their rules.
+  # The controller's cluster roles may be read, to see that they exist, and
+  # bound, and nothing else: the operator holds none of their rules.
   - apiGroups:
       - rbac.authorization.k8s.io
     resources:
@@ -84,6 +84,7 @@ rules:
       - kubeneuron-controller-context-ray
     verbs:
       - bind
+      - get
   # The controller's bindings to them, read by name: the operator neither
   # caches nor lists them, and may not delete them. RBAC lets it make or
   # change a binding only to a role it may bind, or to one whose every rule
@@ -121,8 +122,8 @@ subjects:
 ---
 # Mirrors config/rbac/controller_roles.yaml — keep the two in lockstep.
 # The cluster roles of the controller of every KubeNeuron installation. The
-# operator holds none of these rules: it may only bind these roles, by name,
-# and binds an installation's controller with the ClusterRoleBinding
+# operator holds none of these rules: it may only read and bind these roles,
+# by name, and binds an installation's controller with the ClusterRoleBinding
 # <name>-controller-<suffix> to the base role and to the role of each feature
 # the installation enables. A test holds these rules to the operator's
 # (internal/operator/resources.go) and the chart to this file.

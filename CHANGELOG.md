@@ -49,7 +49,7 @@ API is `v1alpha1`.
 
 - A Managed collector finds dcgm-exporter only in the namespaces of the operator's new flag `--dcgm-exporter-namespaces` (Helm value `dcgmExporterNamespaces`, by default `gpu-operator`), each with the RoleBinding `kubeneuron-operator-dcgm-exporter`. Before, it looked in the whole cluster. install.sh adds each namespace where it finds a dcgm-exporter Service and makes the binding there. The Helm chart makes the binding in each namespace of the value that exists. The install manifest has none: create it yourself, as `docs/install.md` shows.
 
-- The operator no longer makes a ClusterRole for each installation. It binds the controller of each installation to the ClusterRole `kubeneuron-controller-base` and to one more for each feature that needs more access; the install manifest and the Helm chart bring these roles. The ClusterRole and ClusterRoleBinding `<name>-controller` of the earlier operator remain and still give the controller its earlier access; the condition `LegacyControllerRole` says so and names the command that deletes them. install.sh deletes them by itself. With Helm or the install manifest, delete them after the upgrade, and before you return to v1.0.0-rc.2 read the step for these roles: see [Upgrading from v1.0.0-rc.2](docs/upgrade.md#upgrading-from-v100-rc2).
+- The operator no longer makes a ClusterRole for each installation. It binds the controller of each installation to the ClusterRole `kubeneuron-controller-base` and to one more for each feature that needs more access; the install manifest and the Helm chart bring these roles. The ClusterRole and ClusterRoleBinding `<name>-controller` of the earlier operator remain and still give the controller its earlier access; the condition `LegacyControllerRole` says so and names the command that deletes them. install.sh deletes them by itself. With Helm or the install manifest, delete them once that condition is True, and before you return to v1.0.0-rc.2 read the step for these roles: see [Upgrading from v1.0.0-rc.2](docs/upgrade.md#upgrading-from-v100-rc2).
 
 - On a cluster where every node has the label `nvidia.com/gpu.present=true`, `cloud.google.com/gke-accelerator`, `eks.amazonaws.com/instance-gpu-count` or `karpenter.azure.com/sku-gpu-manufacturer`, the operator stays `Pending` after this upgrade unless, before you upgrade, you run install.sh with the new flag `--allow-gpu-nodes`, or install the chart with `--set affinity=null` (or remove the `affinity` from the install manifest's Deployment) and set `spec.controller.allowGPUNodes: true`. The same holds where the operator now runs on a node with one of these labels and the nodes without them have taints it does not tolerate. See [Nodes without GPUs for the operator and the controller](docs/install.md#nodes-without-gpus-for-the-operator-and-the-controller).
 
@@ -98,8 +98,8 @@ API is `v1alpha1`.
   shows.
 
 - The operator's permissions and its cache no longer cover the whole
-  cluster, a known limitation of v1.0.0-rc.2. In that release its
-  ClusterRole allowed it, in every namespace, to create, get, list, update
+  cluster, a known limitation of v1.0.0-rc.1 and v1.0.0-rc.2. In those
+  releases its ClusterRole allowed it, in every namespace, to create, get, list, update
   and watch Secrets and to change the objects KubeNeuron makes; to get,
   list, watch and patch every Node and Pod and evict Pods; and to create,
   get, list, update and watch ClusterRoles and ClusterRoleBindings. Its
@@ -107,14 +107,18 @@ API is `v1alpha1`.
   token gave all of this access. Now it holds its rights on the objects of
   an installation only in the namespaces where it manages installations,
   caches only the objects it made, and no longer holds the access it gives
-  an installation's controller. In the whole cluster it may still read
-  Namespaces, list Nodes, create, get and update ClusterRoleBindings, and
-  bind the six ClusterRoles of the controller that the install manifest and
-  the Helm chart bring. It may bind those roles to any subject, itself
-  included, which gives that subject the controller's access; each such
-  grant is a ClusterRoleBinding that can be seen in the cluster and in the
-  API server's audit log where it is enabled. The operator entries under
-  Changed say more, and
+  an installation's controller. In the whole cluster it may still get
+  Namespaces by name, list Nodes, create, get and update
+  ClusterRoleBindings, and get and bind the six ClusterRoles of the
+  controller that the install manifest and the Helm chart bring. It may bind
+  those roles to any subject, itself included, which gives that subject the
+  controller's access; each such grant is a ClusterRoleBinding that can be
+  seen in the cluster and in the API server's audit log where it is
+  enabled. The upgrade does not remove the ClusterRole and
+  ClusterRoleBinding `<name>-controller` that the earlier operator made for
+  an installation: until they are deleted, they give its controller the
+  access of the earlier release, as Read before upgrading says. The
+  operator entries under Changed say more, and
   [Data and privacy](docs/data-and-privacy.md) lists what the operator may
   do.
 
@@ -195,7 +199,7 @@ API is `v1alpha1`.
 
 - The operator's cache holds only the objects it makes for an installation, selected by their `app.kubernetes.io/managed-by=kubeneuron-operator` label, and no Secret, ClusterRole or ClusterRoleBinding: it reads those from the API server when it reconciles an installation. Before, it held every Secret, ConfigMap, Service, ServiceAccount, PersistentVolumeClaim, Role, RoleBinding, ClusterRole, ClusterRoleBinding, Deployment, DaemonSet, PodDisruptionBudget and NetworkPolicy of the cluster in memory. A TLS Secret that is replaced or deleted is now acted on at the operator's next reconcile, which runs every 3 minutes when nothing else changes, instead of at once.
 
-- The operator no longer holds, in the whole cluster, the access it gives an installation's controller, such as reading and patching Nodes and Pods, and may no longer create or change ClusterRoles. The controller's ClusterRoles come with the install manifest and the Helm chart: `kubeneuron-controller-base`, and `kubeneuron-controller-checkpoint`, `kubeneuron-controller-dra`, `kubeneuron-controller-context-batch`, `kubeneuron-controller-context-kueue` and `kubeneuron-controller-context-ray` for the features that need more access. The operator may bind these six and no other ClusterRole. It binds the controller of each installation to the base role and to the role of each feature the installation enables, with the ClusterRoleBindings `<name>-controller-<role>`; when a feature is turned off, that binding no longer names the controller. The controller's access to the ServiceAccounts, the agent DaemonSets and the Lease of its installation, by name, is now in the Role `<name>-controller` in the installation namespace, and no longer in every namespace.
+- The operator no longer holds, in the whole cluster, the access it gives an installation's controller, such as reading and patching Nodes and Pods, and may no longer create or change ClusterRoles. The controller's ClusterRoles come with the install manifest and the Helm chart: `kubeneuron-controller-base`, and `kubeneuron-controller-checkpoint`, `kubeneuron-controller-dra`, `kubeneuron-controller-context-batch`, `kubeneuron-controller-context-kueue` and `kubeneuron-controller-context-ray` for the features that need more access. The operator may read and bind these six and no other ClusterRole; while one that an installation needs does not exist, that installation is not Ready. It binds the controller of each installation to the base role and to the role of each feature the installation enables, with the ClusterRoleBindings `<name>-controller-<role>`; when a feature is turned off, that binding no longer names the controller. The controller's access to the ServiceAccounts, the agent DaemonSets and the Lease of its installation, by name, is now in the Role `<name>-controller` in the installation namespace, and no longer in every namespace.
 
 - Agents get ServiceAccount tokens that expire after 20 minutes instead of an hour, so a copy of an agent's token is of use for a shorter time. The kubelet renews the token before it expires, and the agent reads it again for every request. The controller asks the Kubernetes API to review an agent's token about once a minute, as before. Upgrading needs no step; the new lifetime rolls the agent DaemonSets once, node by node. The pair token of the standby controller keeps an hour, since the leader also checks that a pair connection comes from the Pod the token is bound to.
 
