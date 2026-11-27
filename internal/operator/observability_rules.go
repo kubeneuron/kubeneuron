@@ -4,6 +4,7 @@ package operator
 
 import (
 	"context"
+	"encoding/pem"
 	"fmt"
 	"strconv"
 	"time"
@@ -58,6 +59,21 @@ func (r *KubeNeuronReconciler) metricsRulesImage() string {
 	return DefaultMetricsRulesImage
 }
 
+// rulesCAName is the ConfigMap that holds the CA certificate of the
+// controller's public TLS for vmalert. vmalert refers to it rather than to
+// the TLS Secret: the kubelet of a node may read the whole of a Secret that
+// a Pod on that node refers to, and that Secret holds the private key.
+func rulesCAName(installation *kubeneuronv1alpha1.KubeNeuron) string {
+	return rulesName(installation) + "-ca"
+}
+
+func rulesCAConfigMap(installation *kubeneuronv1alpha1.KubeNeuron, ca string) *corev1.ConfigMap {
+	return &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: rulesCAName(installation), Namespace: installation.Spec.Namespace, Labels: resourceLabels(installation, rulesComponent)},
+		Data:       map[string]string{"ca.crt": ca},
+	}
+}
+
 func rulesConfigMap(installation *kubeneuronv1alpha1.KubeNeuron) *corev1.ConfigMap {
 	return &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: rulesName(installation), Namespace: installation.Spec.Namespace, Labels: resourceLabels(installation, rulesComponent)},
@@ -76,8 +92,9 @@ func notifierURL(installation *kubeneuronv1alpha1.KubeNeuron) string {
 		strconv.Itoa(controllerPort) + vmalertWebhookPath
 }
 
-// rulesDeployment runs vmalert. notifierCA mounts the ca.crt of the
-// controller's public TLS Secret, when it has one, to verify the controller.
+// rulesDeployment runs vmalert. notifierCA mounts the copy of the ca.crt of
+// the controller's public TLS Secret, when it has one, to verify the
+// controller.
 func rulesDeployment(installation *kubeneuronv1alpha1.KubeNeuron, image, rulesDigest string, notifierCA bool) *appsv1.Deployment {
 	labels := resourceLabels(installation, rulesComponent)
 	store := serviceURL(installation, storeName(installation), storePort)
@@ -126,13 +143,13 @@ func rulesDeployment(installation *kubeneuronv1alpha1.KubeNeuron, image, rulesDi
 			DefaultMode: ptr.To(int32(defaultSecretMode)),
 			Items:       []corev1.KeyToPath{{Key: tokenSecretKey(ref), Path: "token"}},
 		}}})
-		if tls := installation.Spec.TLS.PublicServerSecretRef; tls != nil && notifierCA {
+		if installation.Spec.TLS.PublicServerSecretRef != nil && notifierCA {
 			container.Args = append(container.Args, "-notifier.tlsCAFile="+notifierCADir+"/ca.crt")
 			container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: "notifier-ca", MountPath: notifierCADir, ReadOnly: true})
-			volumes = append(volumes, corev1.Volume{Name: "notifier-ca", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-				SecretName:  tls.Name,
-				DefaultMode: ptr.To(int32(defaultSecretMode)),
-				Items:       []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}},
+			volumes = append(volumes, corev1.Volume{Name: "notifier-ca", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: rulesCAName(installation)},
+				DefaultMode:          ptr.To(corev1.ConfigMapVolumeSourceDefaultMode),
+				Items:                []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}},
 			}}})
 		}
 	}
@@ -196,13 +213,29 @@ func (r *KubeNeuronReconciler) ensureRules(ctx context.Context, installation *ku
 	if err := r.ensureNetworkPolicy(ctx, installation, rulesNetworkPolicy(installation)); err != nil {
 		return false, fmt.Errorf("reconcile metrics rules NetworkPolicy: %w", err)
 	}
-	notifierCA, err = r.publicServerHasCA(ctx, installation)
+	ca, err := r.publicServerCA(ctx, installation)
 	if err != nil {
 		return false, err
 	}
 	digest := sha256Hex([]byte(configMap.Data[rulesKey] + "\x00" + configMap.Data[alertingKey]))
+	notifierCA = ca != ""
+	if notifierCA {
+		if err := r.ensureConfigMap(ctx, installation, rulesCAConfigMap(installation, ca)); err != nil {
+			return false, fmt.Errorf("reconcile metrics rules CA ConfigMap: %w", err)
+		}
+		// A new CA rolls vmalert, so it does not depend on vmalert
+		// reading the file again.
+		digest = sha256Hex([]byte(digest + "\x00" + ca))
+	}
 	if err := r.ensureDeployment(ctx, installation, rulesDeployment(installation, r.metricsRulesImage(), digest, notifierCA)); err != nil {
 		return false, fmt.Errorf("reconcile metrics rules Deployment: %w", err)
+	}
+	// vmalert stops mounting the CA before it goes, so no Pod waits for
+	// a ConfigMap that is not there.
+	if !notifierCA {
+		if err := r.removeOwned(ctx, installation, &corev1.ConfigMap{}, rulesCAName(installation)); err != nil {
+			return false, fmt.Errorf("remove metrics rules CA ConfigMap: %w", err)
+		}
 	}
 	return notifierCA, nil
 }
@@ -214,26 +247,46 @@ func (r *KubeNeuronReconciler) removeRules(ctx context.Context, installation *ku
 			return fmt.Errorf("remove metrics rules: %w", err)
 		}
 	}
+	if err := r.removeOwned(ctx, installation, &corev1.ConfigMap{}, rulesCAName(installation)); err != nil {
+		return fmt.Errorf("remove metrics rules: %w", err)
+	}
 	return nil
 }
 
-// publicServerHasCA reports whether the controller's public TLS Secret
-// carries a ca.crt for vmalert to verify the controller with. Without one
-// vmalert trusts the system roots.
-func (r *KubeNeuronReconciler) publicServerHasCA(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron) (bool, error) {
+// publicServerCA returns the certificates in the ca.crt of the controller's
+// public TLS Secret for vmalert to verify the controller with, or "" when it
+// has none; then vmalert trusts the system roots. Only CERTIFICATE blocks are
+// copied, so a key put there by mistake does not reach the ConfigMap.
+func (r *KubeNeuronReconciler) publicServerCA(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron) (string, error) {
 	ref := installation.Spec.TLS.PublicServerSecretRef
 	if ref == nil {
-		return false, nil
+		return "", nil
 	}
 	var secret corev1.Secret
 	err := r.Get(ctx, types.NamespacedName{Name: ref.Name, Namespace: installation.Spec.Namespace}, &secret)
 	if apierrors.IsNotFound(err) {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read the controller's public TLS Secret: %w", err)
+		return "", fmt.Errorf("read the controller's public TLS Secret: %w", err)
 	}
-	return len(secret.Data["ca.crt"]) > 0, nil
+	return certificatesOnly(secret.Data["ca.crt"]), nil
+}
+
+// certificatesOnly returns the CERTIFICATE PEM blocks of data, or "" when it
+// has none.
+func certificatesOnly(data []byte) string {
+	var out []byte
+	for {
+		var block *pem.Block
+		block, data = pem.Decode(data)
+		if block == nil {
+			return string(out)
+		}
+		if block.Type == "CERTIFICATE" {
+			out = append(out, pem.EncodeToMemory(&pem.Block{Type: block.Type, Bytes: block.Bytes})...)
+		}
+	}
 }
 
 // firstAlertAccepted reads when the controller first accepted a metric

@@ -185,7 +185,11 @@ operator; see [Metrics path](#metrics-path-specobservability).
   labels never reach an alert, also with `keepWorkloadLabels: true`.
   vmalert reaches nothing but the store and the controller's port 8080;
   with `tls.publicServerSecretRef` it speaks https and verifies the
-  controller with that Secret's `ca.crt`. Without a `ca.crt` there,
+  controller with that Secret's `ca.crt`. The operator copies the PEM
+  certificates in `ca.crt`, and nothing else, into the ConfigMap
+  `<name>-metrics-rules-ca`, and vmalert reads only that copy, not the
+  Secret, which also holds the private key; a new `ca.crt` restarts vmalert.
+  Without a certificate in `ca.crt` there,
   `AlertDetectionConfigured` is `False` with reason
   `NotifierCAUnavailable`: add the CA that signed `tls.crt` under that key.
   Otherwise it is `True` once vmalert is available.

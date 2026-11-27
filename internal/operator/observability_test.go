@@ -4,8 +4,10 @@ package operator
 
 import (
 	"context"
+	"encoding/pem"
 	"fmt"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -25,6 +27,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	sigsyaml "sigs.k8s.io/yaml"
 
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
@@ -1436,3 +1439,127 @@ func TestManagedGrafanaOnAnExternalStore(t *testing.T) {
 		t.Errorf("egress = %#v, want the datasource port", policy.Spec.Egress)
 	}
 }
+
+// vmalert verifies the controller with a copy of the public CA in a
+// ConfigMap: the kubelet of its node may read the whole of any Secret the
+// Pod refers to, and the public TLS Secret holds the private key. The copy
+// follows the Secret and holds only its certificates, a new CA rolls vmalert,
+// and without a certificate in ca.crt vmalert stops mounting the copy before
+// it goes.
+func TestRulesVerifyTheControllerWithACopyOfThePublicCA(t *testing.T) {
+	ctx := t.Context()
+	scheme := newOperatorScheme(t)
+	kn := managedObservability(testKubeNeuron())
+	kn.Spec.Notifications.WebhookToken = &kubeneuronv1alpha1.SecretReference{Name: "webhook-token"}
+	kn.Spec.TLS.PublicServerSecretRef = &kubeneuronv1alpha1.SecretReference{Name: "public-tls"}
+	public := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "public-tls", Namespace: kn.Spec.Namespace},
+		Data:       map[string][]byte{"tls.crt": []byte("leaf"), "tls.key": []byte("private"), "ca.crt": []byte(ca1)},
+	}
+	// The vmalert of an earlier release, which mounted the TLS Secret.
+	earlier := rulesDeployment(kn, DefaultMetricsRulesImage, "d", true)
+	earlier.Spec.Template.Spec.Volumes[len(earlier.Spec.Template.Spec.Volumes)-1].VolumeSource = corev1.VolumeSource{
+		Secret: &corev1.SecretVolumeSource{SecretName: "public-tls", Items: []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}}},
+	}
+	if err := setOwner(scheme, kn, earlier); err != nil {
+		t.Fatal(err)
+	}
+	var writes []string
+	r := &KubeNeuronReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(kn, public, earlier).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Update: func(ctx context.Context, c client.WithWatch, object client.Object, opts ...client.UpdateOption) error {
+				writes = append(writes, fmt.Sprintf("update %T", object))
+				return c.Update(ctx, object, opts...)
+			},
+			Delete: func(ctx context.Context, c client.WithWatch, object client.Object, opts ...client.DeleteOption) error {
+				writes = append(writes, fmt.Sprintf("delete %T", object))
+				return c.Delete(ctx, object, opts...)
+			},
+		}).Build(), Scheme: scheme}
+
+	reconcileRules := func(want string) *appsv1.Deployment {
+		t.Helper()
+		notifierCA, err := r.ensureRules(ctx, kn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if notifierCA != (want != "") {
+			t.Fatalf("notifierCA = %v with ca.crt %q", notifierCA, want)
+		}
+		var copied corev1.ConfigMap
+		err = r.Get(ctx, client.ObjectKey{Namespace: kn.Spec.Namespace, Name: "fleet-metrics-rules-ca"}, &copied)
+		switch {
+		case want == "" && !apierrors.IsNotFound(err):
+			t.Fatalf("CA ConfigMap without a ca.crt: %v %v", copied.Data, err)
+		case want != "" && (err != nil || copied.Data["ca.crt"] != want || len(copied.Data) != 1):
+			t.Fatalf("CA ConfigMap = %v (%v), want only ca.crt %q", copied.Data, err, want)
+		}
+		var deployment appsv1.Deployment
+		if err := r.Get(ctx, client.ObjectKey{Namespace: kn.Spec.Namespace, Name: rulesName(kn)}, &deployment); err != nil {
+			t.Fatal(err)
+		}
+		mounted := false
+		for _, volume := range deployment.Spec.Template.Spec.Volumes {
+			mounted = mounted || volume.Name == "notifier-ca"
+			if volume.Secret != nil && volume.Secret.SecretName != "webhook-token" {
+				t.Fatalf("vmalert refers to Secret %s", volume.Secret.SecretName)
+			}
+			if volume.Name == "notifier-ca" && (want == "" || volume.ConfigMap == nil || volume.ConfigMap.Name != "fleet-metrics-rules-ca") {
+				t.Fatalf("notifier CA volume = %+v with ca.crt %q", volume.VolumeSource, want)
+			}
+		}
+		if mounted != (want != "") {
+			t.Fatalf("notifier CA mounted = %v with ca.crt %q", mounted, want)
+		}
+		return &deployment
+	}
+
+	setCA := func(ca string) {
+		t.Helper()
+		public.Data["ca.crt"] = []byte(ca)
+		if err := r.Update(ctx, public); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	first := reconcileRules(ca1).Spec.Template.Annotations["kubeneuron.io/config-digest"]
+	if again := reconcileRules(ca1).Spec.Template.Annotations["kubeneuron.io/config-digest"]; again != first {
+		t.Fatalf("an unchanged CA changed the digest: %s -> %s", first, again)
+	}
+	setCA(ca1 + ca2)
+	if rotated := reconcileRules(ca1 + ca2).Spec.Template.Annotations["kubeneuron.io/config-digest"]; rotated == first {
+		t.Fatal("a new CA did not roll vmalert")
+	}
+	// A private key next to the certificate stays in the Secret.
+	setCA(ca1 + caKey)
+	reconcileRules(ca1)
+
+	for _, ca := range []string{"not a certificate", caKey} {
+		setCA(ca)
+		writes = nil
+		reconcileRules("")
+		if want := []string{"update *v1.Deployment", "delete *v1.ConfigMap"}; !reflect.DeepEqual(writes, want) {
+			t.Fatalf("writes with ca.crt %q = %v, want %v", ca, writes, want)
+		}
+		if c := alertDetection(kn, &metav1.Condition{Status: metav1.ConditionTrue}, false, nil); c.Reason != "NotifierCAUnavailable" {
+			t.Fatalf("alert detection with ca.crt %q = %+v", ca, c)
+		}
+		setCA(ca1)
+		reconcileRules(ca1)
+	}
+	delete(public.Data, "ca.crt")
+	if err := r.Update(ctx, public); err != nil {
+		t.Fatal(err)
+	}
+	reconcileRules("")
+}
+
+func pemBlock(kind, body string) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: []byte(body)}))
+}
+
+var (
+	ca1   = pemBlock("CERTIFICATE", "ca-1")
+	ca2   = pemBlock("CERTIFICATE", "ca-2")
+	caKey = pemBlock("PRIVATE KEY", "private")
+)

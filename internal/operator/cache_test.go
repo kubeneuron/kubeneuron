@@ -508,3 +508,46 @@ func TestReconcileRollsTheWorkloadsWhenTheirTLSMaterialIsRenewedInPlace(t *testi
 		controller, agent = renewedController, renewedAgent
 	}
 }
+
+// The copy of the public CA carries the managed-by label, so the operator's
+// cache sees the ConfigMap it wrote: the next reconcile updates it in place,
+// and removes it when ca.crt goes.
+func TestOperatorCachesTheCopyOfThePublicCA(t *testing.T) {
+	ctx := context.Background()
+	kn := operatorIssued(managedObservability(testKubeNeuron()))
+	kn.Spec.Notifications.WebhookToken = &kubeneuronv1alpha1.SecretReference{Name: "webhook-token"}
+	kn.Spec.TLS.PublicServerSecretRef = &kubeneuronv1alpha1.SecretReference{Name: "fleet-public-tls"}
+	public := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "fleet-public-tls", Namespace: "kube-neuron-system"},
+		Type: corev1.SecretTypeTLS, Data: map[string][]byte{corev1.TLSCertKey: []byte("cert"), corev1.TLSPrivateKeyKey: []byte("key"), "ca.crt": []byte(ca1)}}
+	token := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "webhook-token", Namespace: "kube-neuron-system"},
+		Data: map[string][]byte{"token": []byte("t")}}
+	api, start, _ := cachedFixture(t, kn, public, token)
+	operator := start()
+	copied := func() (*corev1.ConfigMap, error) {
+		var cm corev1.ConfigMap
+		err := operator.Get(ctx, client.ObjectKey{Namespace: "kube-neuron-system", Name: "fleet-metrics-rules-ca"}, &cm)
+		return &cm, err
+	}
+	for _, ca := range []string{ca1, ca1 + ca2} {
+		public.Data["ca.crt"] = []byte(ca)
+		if err := api.Update(ctx, public); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := operator.Reconcile(ctx, fleetRequest); err != nil {
+			t.Fatalf("Reconcile() with ca.crt %q error = %v", ca, err)
+		}
+		if cm, err := copied(); err != nil || cm.Data["ca.crt"] != ca {
+			t.Fatalf("cached CA copy = %v (%v), want %q", cm.Data, err, ca)
+		}
+	}
+	delete(public.Data, "ca.crt")
+	if err := api.Update(ctx, public); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := operator.Reconcile(ctx, fleetRequest); err != nil {
+		t.Fatalf("Reconcile() without ca.crt error = %v", err)
+	}
+	if _, err := copied(); !apierrors.IsNotFound(err) {
+		t.Fatalf("the CA copy is still there without ca.crt: %v", err)
+	}
+}

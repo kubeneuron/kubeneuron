@@ -53,6 +53,22 @@ API is `v1alpha1`.
 
 - In v1.0.0-rc.1 and v1.0.0-rc.2, an alert alone, genuine or sent by anyone who has the webhook token, could lead an Automatic policy to replace a node without confirmation by the agent. An Automatic policy no longer replaces a node for an incident that only metric alerts reported: the replacement waits for approval, and the incident says what to check. When the agent or the node's health profile reports the same class on that node, the approval request is withdrawn and the policy re-evaluates the step. If you relied on a replacement from an alert alone, for example where the agent does not report that class, approve those steps or expect them to wait.
 
+- vmalert no longer refers to the controller's public TLS Secret, which also
+  holds the private key of that certificate. The kubelet of a node may read
+  the whole of any Secret that a Pod on that node refers to, so the kubelet
+  credentials of the node that runs vmalert, which can be any node, could
+  read that key. With that key and a position in the network, someone can
+  pose as the controller's public endpoint and receive what clients send to
+  it, such as operator API tokens. The operator now copies the certificates
+  in the Secret's `ca.crt`, and only those, into the ConfigMap
+  `<name>-metrics-rules-ca`, and vmalert verifies the controller with that
+  copy. This concerns installations with the managed metrics store with
+  `spec.notifications.webhookToken` set, and `spec.tls.publicServerSecretRef`
+  naming a Secret that has a `ca.crt`, since v1.0.0-rc.1. Upgrading needs no
+  step; vmalert restarts once. The
+  upgrade does not change the key: if you have reason to think a node's
+  kubelet credentials were taken, replace the certificate.
+
 ### Added
 
 - `spec.workflowStore.retention` in the KubeNeuron resource sets how long the
