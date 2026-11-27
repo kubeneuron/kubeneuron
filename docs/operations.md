@@ -633,7 +633,8 @@ kubectl get nodes -o custom-columns='NODE:.metadata.name,OWNERS:.metadata.annota
 ```
 
 For each owner ID, run `kubeneuronctl incidents show <id>` and compare the
-restored step with the node's cordon. A cordon placed after the backup can still be present even
+restored step with the node's cordon. An owner `successor-release/<id>` is the
+cordon KubeNeuron places on a replacement it removes for incident `<id>`. A cordon placed after the backup can still be present even
 when its incident is back at the approval step. Inspect the node before
 deciding whether it can return to service.
 

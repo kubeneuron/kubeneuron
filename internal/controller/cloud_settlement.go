@@ -13,6 +13,9 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
+// settledByOperator is the outcome of a cloud operation an operator settled.
+const settledByOperator = "settled-by-operator"
+
 // An operation handed to an operator is closed to automatic reconciliation,
 // but still needs an explicit account of its outcome before repair can resume.
 func cloudOperationUnsettled(inc *types.Incident) bool {
@@ -26,11 +29,11 @@ func settleCloudOperation(inc *types.Incident, reason string, at time.Time) erro
 	}
 	settled := false
 	if s := inc.Successor; s != nil && (s.Open() || s.Outcome == types.SuccessorHandedOver) {
-		s.Outcome, s.Reason, s.EndedAt = "settled-by-operator", reason, &at
+		s.Outcome, s.Reason, s.EndedAt = settledByOperator, reason, &at
 		settled = true
 	}
 	if r := inc.RemoveFirst; r != nil && (r.Open() || r.Outcome == types.RemoveFirstNeedsOperator) {
-		r.Outcome, r.Reason, r.EndedAt = "settled-by-operator", reason, &at
+		r.Outcome, r.Reason, r.EndedAt = settledByOperator, reason, &at
 		settled = true
 	}
 	if !settled {
@@ -79,7 +82,7 @@ func (c *Controller) ResolveSettledCloudOperation(ctx context.Context, id, actor
 		}
 		if !from.Halted() && s != nil && s.Outcome == types.SuccessorHandedOver {
 			if s.Operation != "" && s.Operation != successorOperation(inc) {
-				s.Outcome, s.Reason, s.EndedAt = "settled-by-operator", reason, &now
+				s.Outcome, s.Reason, s.EndedAt = settledByOperator, reason, &now
 				inc.UpdatedAt = now
 				if err := tx.UpdateIncident(ctx, inc); err != nil {
 					return err

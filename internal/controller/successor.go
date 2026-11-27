@@ -46,6 +46,10 @@ const addFirstCheckTTL = time.Minute
 
 const successorReleaseOwnerPrefix = "successor-release/"
 
+// successorReleaseOwner is the cordon owner releaseSuccessor holds the
+// successor of incident id under while it removes it.
+func successorReleaseOwner(id string) string { return successorReleaseOwnerPrefix + id }
+
 // addFirstChecks caches CheckAddFirst answers per incident attempt.
 type addFirstChecks struct {
 	mu      sync.Mutex
@@ -763,7 +767,7 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 			return err
 		}
 	}
-	owner := successorReleaseOwnerPrefix + inc.ID
+	owner := successorReleaseOwner(inc.ID)
 	cordoned := ""
 	if rec.Phase == cloud.SuccessorCreated {
 		node, err := plat.SuccessorNode(ctx, rec.ProviderID)

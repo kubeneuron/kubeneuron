@@ -607,7 +607,11 @@ but DaemonSet pods (`successor-released`); if other work has already been
 scheduled on it, it is uncordoned and kept, and the incident records that the
 pool is one node larger. KubeNeuron never evicts work to clean up. The same
 release runs when the incident is resolved, rejected or abandoned during the
-overlap. While the old node is gone, a replacement is never removed.
+overlap. While the old node is gone, a replacement is never removed. A
+replacement KubeNeuron keeps returns to service, also when an earlier attempt
+to remove it had cordoned it. If the node of a replacement is still registered
+ten minutes after the cloud accepted the removal of its machine, KubeNeuron
+keeps it cordoned and tells an operator.
 
 **Restarts and later approvals.** Under `Approval`, a controller restart
 while the replacement is prepared returns the step to a new approval round.

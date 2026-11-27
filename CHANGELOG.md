@@ -121,6 +121,8 @@ API is `v1alpha1`.
 
 - With incident retention configured, the hourly retention pass could delete an ended incident whose replacement machine KubeNeuron had kept for an operator, before anyone settled it, and with it KubeNeuron's record of that machine. Such an incident is now kept until its cloud operation is settled.
 
+- When KubeNeuron removed an unused add-first replacement (its incident was resolved, rejected or abandoned during the overlap, or the new node was not ready in time), an operator could get a `node_kept` notice for the new node. It said that the store had no record of incident `successor-release/<id>`, for example after a reinstall or a restore, and gave a `kubectl uncordon` command for a node whose machine KubeNeuron was removing. The cordon janitor now reads that cordon as part of the removal and leaves it alone while the removal runs. It returns the node to service when the new node stays in the pool: when it took over, when KubeNeuron kept it for an operator, or when an operator settled the replacement with `kubeneuronctl resolve <id> --cloud-operation-settled`. Before, a new node that KubeNeuron kept after a failed removal could stay cordoned until someone uncordoned it. If the new node is still registered ten minutes after the cloud accepted the removal of its machine, KubeNeuron keeps it cordoned and sends one `needs_human` notice for the incident, again after a controller restart. Tested with simulated providers only.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading

@@ -194,7 +194,7 @@ func (p *Platform) WatchNodes(ctx context.Context) (<-chan platform.NodeEvent, e
 // unownedCordonOwner is the holder recorded for a Cordon that named no owner.
 // It is a real entry in the set, so an unowned cordon cannot be released by an
 // incident's own release and vice versa.
-const unownedCordonOwner = "kubeneuron:unowned"
+const unownedCordonOwner = platform.UnownedCordonOwner
 
 // Cordon marks the node cordoned (KubeNeuron-internal) and runs the cordon
 // hook when configured. Prefer CordonForOwner; this one holds the node under a

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
@@ -27,18 +28,49 @@ func cordonReason(inc *types.Incident) string {
 	return fmt.Sprintf("%s%s (%s)", cordonReasonPrefix, inc.Class, inc.ID)
 }
 
-// incidentFromCordonOwner extracts the incident ID from one entry of a node's
-// cordon owner set.
+// cordonOwnerKind says what took one hold of a node's cordon.
+type cordonOwnerKind int
+
+const (
+	// ownerIncident is an incident's cordon step; the entry is the incident ID.
+	ownerIncident cordonOwnerKind = iota + 1
+	// ownerLegacy stands for a cordon placed before owner sets existed, which
+	// identified itself only by its reason.
+	ownerLegacy
+	// ownerSuccessorRelease is releaseSuccessor's hold on the successor it
+	// removes.
+	ownerSuccessorRelease
+	// ownerUnowned is the bare-metal Cordon's hold, which names no incident.
+	ownerUnowned
+)
+
+// cordonOwner is one entry of a node's cordon owner set, parsed.
+type cordonOwner struct {
+	kind cordonOwnerKind
+	// incident is the incident the hold is for; "" for ownerUnowned.
+	incident string
+}
+
+// cordonOwnerOf parses one entry of a node's cordon owner set. ok is false for
+// an entry that names no incident it can read.
 //
 // An ordinary entry IS the incident ID: the executor writes inc.ID when it takes
-// the node's cordon. A legacy entry stands in for a cordon placed before owner
-// sets existed, which identified itself only by its reason, so that one is
-// parsed the old way.
-func incidentFromCordonOwner(owner string) (string, bool) {
+// the node's cordon. Every other entry KubeNeuron writes has a form of its own,
+// and TestEveryCordonOwnerHasAJanitorBranch keeps them all here: one read as an
+// incident ID tells an operator that the store has no record of an incident
+// that never existed.
+func cordonOwnerOf(owner string) (cordonOwner, bool) {
 	if reason, legacy := strings.CutPrefix(owner, platform.LegacyCordonOwnerPrefix); legacy {
-		return incidentFromCordonReason(reason)
+		id, ok := incidentFromCordonReason(reason)
+		return cordonOwner{kind: ownerLegacy, incident: id}, ok
 	}
-	return owner, owner != ""
+	if id, release := strings.CutPrefix(owner, successorReleaseOwnerPrefix); release {
+		return cordonOwner{kind: ownerSuccessorRelease, incident: id}, id != ""
+	}
+	if owner == platform.UnownedCordonOwner {
+		return cordonOwner{kind: ownerUnowned}, true
+	}
+	return cordonOwner{kind: ownerIncident, incident: owner}, owner != ""
 }
 
 // incidentFromCordonReason extracts the incident ID from a recorded reason.
@@ -85,8 +117,8 @@ func (c *Controller) reconcileCordonedNodes(ctx context.Context) bool {
 	var ids []string
 	for _, node := range nodes {
 		for _, owner := range node.Holds() {
-			if id, ok := incidentFromCordonOwner(owner); ok {
-				ids = append(ids, id)
+			if o, ok := cordonOwnerOf(owner); ok && (o.kind == ownerIncident || o.kind == ownerLegacy) {
+				ids = append(ids, o.incident)
 			}
 		}
 	}
@@ -115,8 +147,17 @@ func (c *Controller) reconcileCordonedNodes(ctx context.Context) bool {
 		// unfolding that rule here keeps this loop, the held-mark verdict and the
 		// release path agreeing about the same node.
 		for _, owner := range node.Holds() {
-			if id, _ := incidentFromCordonOwner(owner); !active[id] {
-				c.reconcileCordonOwner(ctx, janitor, node, owner)
+			o, ok := cordonOwnerOf(owner)
+			switch {
+			case !ok:
+				// Cordoned by something else wearing our annotation.
+			case o.kind == ownerUnowned:
+				// No incident stands behind it, so no verdict about one
+				// applies; the bare-metal Uncordon releases it.
+			case o.kind == ownerSuccessorRelease:
+				c.reconcileSuccessorRelease(ctx, janitor, node, owner, o.incident)
+			case !active[o.incident]:
+				c.reconcileCordonOwner(ctx, janitor, node, owner, o.incident)
 			}
 		}
 	}
@@ -125,11 +166,7 @@ func (c *Controller) reconcileCordonedNodes(ctx context.Context) bool {
 
 // reconcileCordonOwner decides what to do about ONE remediation's hold on a
 // cordoned node: leave it alone, release it, or record that a human owns it.
-func (c *Controller) reconcileCordonOwner(ctx context.Context, janitor platform.CordonJanitor, node platform.CordonedNode, owner string) {
-	incidentID, parsed := incidentFromCordonOwner(owner)
-	if !parsed {
-		return // cordoned by something else wearing our annotation
-	}
+func (c *Controller) reconcileCordonOwner(ctx context.Context, janitor platform.CordonJanitor, node platform.CordonedNode, owner, incidentID string) {
 	inc, err := c.store.GetIncident(ctx, incidentID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		// A store outage is not proof that the remediation has gone away.
@@ -186,6 +223,112 @@ func (c *Controller) reconcileCordonOwner(ctx context.Context, janitor platform.
 		c.markCordonHeld(ctx, janitor, node, owner)
 	}
 	c.reportStuckCordon(ctx, node.Name, inc)
+}
+
+// releasedSuccessorNodeGrace is how long the Node of a successor may stay after
+// the cloud accepted the removal of its machine before an operator is told.
+// The cloud deletes the machine within minutes, and its node lifecycle
+// controller deletes the Node once it has gone NotReady, about a minute after
+// its machine.
+const releasedSuccessorNodeGrace = 10 * time.Minute
+
+// reconcileSuccessorRelease decides about the hold releaseSuccessor takes on
+// the successor it removes. That hold is part of the successor operation, not
+// a verdict about a node, so the operation's outcome decides it, whatever the
+// incident's state:
+//
+//   - While the operation is open, the removal is under way: the hold is left
+//     alone and nothing is said.
+//   - Once the successor stays in the pool, the hold is released, as
+//     releaseSuccessor's own handovers release it. The person who decides
+//     about the successor was told with its handover, and a node kept for the
+//     pool but left cordoned is capacity nobody can use.
+//   - Once the cloud accepted the removal of its machine, the Node leaves the
+//     cluster with the machine. A Node still there releasedSuccessorNodeGrace
+//     later keeps the cordon and is reported once; the hold is marked held,
+//     so that a pruned incident row does not make it the cordon of an
+//     unknown incident.
+func (c *Controller) reconcileSuccessorRelease(ctx context.Context, janitor platform.CordonJanitor, node platform.CordonedNode, owner, incidentID string) {
+	inc, err := c.store.GetIncident(ctx, incidentID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		c.log.Warn("reading the incident of a replacement's removal failed, keeping the node cordoned", "node", node.Name, "incident", incidentID, "err", err)
+		return
+	}
+	if errors.Is(err, store.ErrNotFound) || inc == nil {
+		// As for an incident's own hold: the store never held the incident,
+		// or retention pruned it before this hold was decided.
+		if !node.HeldBy(owner) {
+			c.keepUnknownCordon(ctx, janitor, node, owner, incidentID)
+		}
+		return
+	}
+	s := inc.Successor
+	if s.Open() {
+		return
+	}
+	stays, known := false, false
+	if s != nil {
+		stays, known = successorStays(s.Outcome)
+	}
+	switch {
+	case !known:
+		c.log.Warn("keeping the cordon of a replacement whose operation ended in an unknown way", "node", node.Name, "incident", incidentID)
+	case stays:
+		c.uncordonAbandoned(ctx, node, owner, incidentID, "the replacement it was removing stays in the pool")
+	case s.EndedAt != nil && time.Since(*s.EndedAt) < releasedSuccessorNodeGrace:
+		// The Node is on its way out with its machine.
+	default:
+		if !node.HeldBy(owner) {
+			c.markCordonHeld(ctx, janitor, node, owner)
+		}
+		c.reportRemovedSuccessorNode(ctx, node.Name, inc)
+	}
+}
+
+// successorStays reports whether the successor of an operation that ended
+// with outcome stays in the pool. known is false for an outcome it was not
+// told about; TestEverySuccessorOutcomeIsKnownToTheJanitor keeps it told.
+func successorStays(outcome string) (stays, known bool) {
+	switch outcome {
+	case types.SuccessorReplaced, types.SuccessorHandedOver, settledByOperator:
+		// It took over from the old node, or it was left to a person.
+		return true, true
+	case types.SuccessorReleased, types.SuccessorCapacityDenied, types.SuccessorNotCreated:
+		// The cloud accepted the removal of its machine, or none was created.
+		return false, true
+	}
+	return false, false
+}
+
+// reportRemovedSuccessorNode tells an operator once that the Node of a
+// successor is still there after the cloud accepted the removal of its
+// machine. Once is kept in memory, as for reportStuckCordon.
+func (c *Controller) reportRemovedSuccessorNode(ctx context.Context, node string, inc *types.Incident) {
+	key := successorReleaseOwner(inc.ID)
+	if c.notifier == nil || !c.markCordonReported(node, key) {
+		return
+	}
+	c.log.Warn("the node of a replacement is still registered after the cloud accepted the removal of its machine", "node", node, "incident", inc.ID)
+	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+		Kind: notify.EventNeedsHuman, Incident: inc, Message: removedSuccessorNodeMessage(node, inc),
+	}); err != nil {
+		c.log.Warn("reporting the still registered node of a replacement failed", "node", node, "err", err)
+		c.forgetCordonReported(node, key)
+	}
+}
+
+// removedSuccessorNodeMessage is the notice of reportRemovedSuccessorNode.
+func removedSuccessorNodeMessage(node string, inc *types.Incident) string {
+	s := inc.Successor
+	removed := ""
+	if s.EndedAt != nil {
+		removed = " at " + s.EndedAt.UTC().Format(time.RFC3339)
+	}
+	return fmt.Sprintf("Node %s is still registered, although the cloud accepted the removal of its machine from pool %s%s. "+
+		"The node was a replacement for node %s, and incident %s did not need it in the end; KubeNeuron keeps it cordoned. "+
+		"Check that the machine is gone from pool %s: if it still runs, your cloud bills it, so remove it from the pool. "+
+		"Then run kubectl delete node %s",
+		node, s.Pool, removed, inc.Target.Node, inc.ID, s.Pool, node)
 }
 
 // keepUnknownCordon keeps a cordon whose incident this store has no record of,

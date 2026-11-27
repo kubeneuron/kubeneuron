@@ -797,8 +797,10 @@ func (c *Controller) expireApproval(ctx context.Context, inc *types.Incident) er
 			}
 			for _, node := range nodes {
 				for _, owner := range node.Holds() {
-					id, valid := incidentFromCordonOwner(owner)
-					if valid && id == inc.ID {
+					// Only a cordon step's hold: the removal of a successor
+					// changes another node than the one this incident is about.
+					o, valid := cordonOwnerOf(owner)
+					if valid && (o.kind == ownerIncident || o.kind == ownerLegacy) && o.incident == inc.ID {
 						changed = true
 					}
 				}

@@ -333,6 +333,10 @@ const LegacyCordonOwnerPrefix = "legacy-reason:"
 // LegacyCordonOwner names the pre-upgrade holder of a cordon by its reason.
 func LegacyCordonOwner(reason string) string { return LegacyCordonOwnerPrefix + reason }
 
+// UnownedCordonOwner is the owner-set entry of a cordon taken without naming
+// an owner, as the bare-metal Cordon does. No incident stands behind it.
+const UnownedCordonOwner = "kubeneuron:unowned"
+
 // CordonJanitor is implemented by platforms that can report the nodes this
 // product cordoned.
 //
