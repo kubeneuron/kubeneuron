@@ -715,7 +715,7 @@ func TestAgentDaemonSetReportsRegistrationReadiness(t *testing.T) {
 	}
 	projection := identity.Projected.Sources[0].ServiceAccountToken
 	if projection.Audience != agentTokenAudience || projection.Path != "token" ||
-		projection.ExpirationSeconds == nil || *projection.ExpirationSeconds != agentTokenExpirationSeconds {
+		projection.ExpirationSeconds == nil || *projection.ExpirationSeconds != 1200 {
 		t.Fatalf("identity token projection = %#v", projection)
 	}
 	if identity.Projected.DefaultMode == nil || *identity.Projected.DefaultMode != defaultSecretMode {
@@ -1131,7 +1131,8 @@ func TestControllerDeploymentPostgresStore(t *testing.T) {
 	token := findVolume(deployment.Spec.Template.Spec.Volumes, "pair-token")
 	if token == nil || token.Projected == nil || len(token.Projected.Sources) != 1 ||
 		token.Projected.Sources[0].ServiceAccountToken == nil ||
-		token.Projected.Sources[0].ServiceAccountToken.Audience != "kubeneuron-controller-pair" {
+		token.Projected.Sources[0].ServiceAccountToken.Audience != "kubeneuron-controller-pair" ||
+		!reflect.DeepEqual(token.Projected.Sources[0].ServiceAccountToken.ExpirationSeconds, ptr.To(int64(3600))) {
 		t.Fatalf("pair token volume = %#v", token)
 	}
 	serverCA := findVolume(deployment.Spec.Template.Spec.Volumes, "server-ca")

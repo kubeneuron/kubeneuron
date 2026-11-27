@@ -34,7 +34,6 @@ const (
 	agentIngressPort             = 8443
 	agentPort                    = 9402
 	agentTokenAudience           = "kubeneuron-controller"
-	agentTokenExpirationSeconds  = int64(3600)
 	defaultSQLiteStorageSize     = "5Gi"
 	defaultRevisionHistoryLimit  = 10
 	defaultProgressDeadline      = 600
@@ -44,6 +43,18 @@ const (
 	storageRequestAnnotation     = "kubeneuron.io/storage-request"
 	storageClassIntentAnnotation = "kubeneuron.io/storage-class-intent"
 )
+
+// An agent token lives twenty minutes, so a copy of it is of use only
+// briefly. The kubelet renews it by its own clock once 80% of that has passed,
+// and the agent reads the file again for every request. Ten minutes, the least
+// the API allows, would leave too little of that margin for a node whose clock
+// runs behind the API server's.
+const agentTokenExpirationSeconds = int64(1200)
+
+// The pair token keeps an hour: the leader also checks that a pair connection
+// comes from the Pod the token is bound to, and the longer lifetime leaves the
+// kubelet more time to renew it.
+const pairTokenExpirationSeconds = int64(3600)
 
 func resourceLabels(installation *kubeneuronv1alpha1.KubeNeuron, component string) map[string]string {
 	return map[string]string{
@@ -776,7 +787,7 @@ func controllerDeployment(installation *kubeneuronv1alpha1.KubeNeuron, snapshot 
 					DefaultMode: ptr.To(int32(defaultSecretMode)),
 					Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
 						Audience:          pairTokenAudience,
-						ExpirationSeconds: ptr.To(agentTokenExpirationSeconds),
+						ExpirationSeconds: ptr.To(pairTokenExpirationSeconds),
 						Path:              "token",
 					}}},
 				}},

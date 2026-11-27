@@ -246,7 +246,7 @@ workloads start. The kind harness performs exactly this bootstrap with
 ephemeral local CAs.
 
 The shared fleet leaf proves installation membership only. Node authorization
-comes from a second proof on every request: a one-hour projected,
+comes from a second proof on every request: a twenty-minute projected,
 Pod-bound ServiceAccount token with audience `kubeneuron-controller`. The
 agent rereads the token file for every request. The controller reuses a
 successful token review for up to 60 seconds and never past the token's
