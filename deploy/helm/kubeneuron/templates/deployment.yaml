@@ -29,6 +29,8 @@ spec:
             - --leader-election-namespace=$(POD_NAMESPACE)
             - --metrics-bind-address=:8080
             - --health-probe-bind-address=:8081
+            - --installation-namespaces={{ join "," (.Values.installationNamespaces | default (list .Release.Namespace)) }}
+            - --dcgm-exporter-namespaces={{ join "," .Values.dcgmExporterNamespaces }}
             {{- if .Values.operator.allowNodeLevelActions }}
             - --allow-node-level-actions=true
             {{- end }}

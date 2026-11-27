@@ -5,7 +5,14 @@ resources:
   - service_account.yaml
   - operator_role.yaml
   - operator_role_binding.yaml
+  - operator_namespace_role.yaml
+  - operator_namespace_role_binding.yaml
+  - operator_dcgm_exporter_role.yaml
   - leader_election_role.yaml
   - leader_election_role_binding.yaml
   - root_events_role.yaml
   - root_events_role_binding.yaml
+  - node_events_role.yaml
+  - node_events_role_binding.yaml
+  - autoscaler_status_role.yaml
+  - autoscaler_status_role_binding.yaml

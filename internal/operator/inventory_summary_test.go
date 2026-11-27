@@ -157,14 +157,27 @@ func TestAutoscalerStatusAccess(t *testing.T) {
 	if err := r.Get(ctx, key, &binding); err != nil || binding.RoleRef.Name != role.Name || !reflect.DeepEqual(binding.Subjects, subjects) {
 		t.Fatalf("binding %v: %+v", err, binding)
 	}
+	// Off AWS the grant is emptied, not deleted: the operator may not delete
+	// Roles in kube-system, and the Role goes with the installation.
 	root.Spec.Cloud = nil
 	if err := r.ensureAutoscalerStatusAccess(ctx, root); err != nil {
 		t.Fatal(err)
 	}
-	for _, obj := range []client.Object{&role, &binding} {
-		if err := r.Get(ctx, key, obj); !apierrors.IsNotFound(err) {
-			t.Fatalf("expected removal of %T: %v", obj, err)
-		}
+	if err := r.Get(ctx, key, &role); err != nil || len(role.Rules) != 0 || !metav1.IsControlledBy(&role, root) {
+		t.Fatalf("role off AWS %v: %+v", err, role)
+	}
+	if err := r.Get(ctx, key, &binding); err != nil || !metav1.IsControlledBy(&binding, root) {
+		t.Fatalf("binding off AWS %v: %+v", err, binding)
+	}
+
+	// An installation that was never on AWS gets nothing in kube-system.
+	other := testKubeNeuron()
+	other.Name, other.UID = "other", "installation-b"
+	if err := r.ensureAutoscalerStatusAccess(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: "kube-system", Name: "other-autoscaler-status"}, &rbacv1.Role{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("role of an installation never on AWS: %v", err)
 	}
 }
 

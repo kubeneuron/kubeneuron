@@ -108,15 +108,24 @@ load_image "$postgres_ref"
 "$KUBECTL_BIN" apply -k "$SOURCE_ROOT/config/crd" >/dev/null
 "$KUBECTL_BIN" apply -f "$SOURCE_ROOT/config/default/namespace.yaml" >/dev/null
 "$KUBECTL_BIN" apply -k "$SOURCE_ROOT/config/rbac" >/dev/null
-sed -E "s|image: ghcr\.io/kubeneuron/kubeneuron/operator[:@][A-Za-z0-9._:-]+|image: kubeneuron-operator:$tag|" \
+sed -E -e "s|image: ghcr\.io/kubeneuron/kubeneuron/operator[:@][A-Za-z0-9._:-]+|image: kubeneuron-operator:$tag|" \
+	-e "s|--installation-namespaces=kube-neuron\$|--installation-namespaces=kube-neuron,$NS|" \
 	"$SOURCE_ROOT/config/default/operator_deployment.yaml" >"$work_dir/operator.yaml"
 grep -Fq "image: kubeneuron-operator:$tag" "$work_dir/operator.yaml" || die "operator image substitution"
+# An operator with --installation-namespaces manages installations only in
+# them, with its RoleBinding in each, there when it starts; an earlier one
+# works in every namespace.
+"$KUBECTL_BIN" create namespace "$NS" >/dev/null
+if grep -Fq -- '--installation-namespaces=' "$work_dir/operator.yaml"; then
+	grep -Fq -- "--installation-namespaces=kube-neuron,$NS" "$work_dir/operator.yaml" || die "operator namespace substitution"
+	"$KUBECTL_BIN" -n "$NS" create rolebinding kubeneuron-operator-namespace \
+		--clusterrole=kubeneuron-operator-namespace --serviceaccount="$OPERATOR_NS:kubeneuron-operator" >/dev/null
+fi
 "$KUBECTL_BIN" apply -f "$work_dir/operator.yaml" >/dev/null
 "$KUBECTL_BIN" -n "$OPERATOR_NS" patch deployment kubeneuron-operator --type=strategic \
 	-p '{"spec":{"template":{"spec":{"containers":[{"name":"operator","imagePullPolicy":"Never"}]}}}}' >/dev/null
 "$KUBECTL_BIN" -n "$OPERATOR_NS" rollout status deployment/kubeneuron-operator --timeout="${TIMEOUT_SECONDS}s" >/dev/null
 
-"$KUBECTL_BIN" create namespace "$NS" >/dev/null
 "$KUBECTL_BIN" -n "$NS" create secret generic "$ROOT-operator-api-token" --from-literal=token="$TOKEN" >/dev/null
 "$KUBECTL_BIN" -n "$NS" create secret generic "$ROOT-webhook-token" --from-literal=token=pair-failover-webhook >/dev/null
 cat >"$work_dir/postgres.yaml" <<EOF

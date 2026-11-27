@@ -31,6 +31,8 @@ spec:
             - --leader-election-namespace=$(POD_NAMESPACE)
             - --metrics-bind-address=:8080
             - --health-probe-bind-address=:8081
+            - --installation-namespaces=kube-neuron
+            - --dcgm-exporter-namespaces=gpu-operator
           env:
             - name: POD_NAMESPACE
               valueFrom:

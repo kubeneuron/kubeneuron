@@ -1122,7 +1122,10 @@ type DCGMExporterScrapeSpec struct {
 	// +kubebuilder:validation:Pattern=`^[a-z]([-a-z0-9]*[a-z0-9])?$`
 	// +optional
 	ServiceName string `json:"serviceName,omitempty"`
-	// Namespace of the Service. Empty searches every namespace.
+	// Namespace of the Service. Empty searches each namespace where the
+	// operator may look for dcgm-exporter: those of its
+	// --dcgm-exporter-namespaces, the Helm value dcgmExporterNamespaces.
+	// A namespace outside them is not searched.
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +optional

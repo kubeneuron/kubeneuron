@@ -202,8 +202,40 @@ operator; see [Metrics path](#metrics-path-specobservability).
   installs. **KubeNeuron does not install dcgm-exporter**; without one there
   are no GPU metrics. The operator looks for the Service
   `collector.dcgmExporter.serviceName` (default `nvidia-dcgm-exporter`) in
-  `collector.dcgmExporter.namespace`; with no namespace it takes every
-  match in the cluster. It scrapes the Ready pods behind the Service's
+  `collector.dcgmExporter.namespace` or, with no namespace, in each
+  namespace of its `--dcgm-exporter-namespaces` flag (Helm value
+  `dcgmExporterNamespaces`), by default `gpu-operator`. It looks nowhere
+  else. In each of them it needs the RoleBinding
+  `kubeneuron-operator-dcgm-exporter`, which lets it read Services and Pods
+  there, and nothing else. install.sh adds each namespace where it finds a
+  dcgm-exporter Service and makes the binding there. The Helm chart makes
+  the binding in each namespace of the value that exists when you run
+  `helm install` or `helm upgrade`. The install manifest has none, as the
+  namespace may not exist yet: create it once dcgm-exporter runs.
+
+  ```sh
+  kubectl -n gpu-operator create rolebinding kubeneuron-operator-dcgm-exporter \
+    --clusterrole=kubeneuron-operator-dcgm-exporter --serviceaccount=kube-neuron:kubeneuron-operator
+  ```
+
+  For dcgm-exporter in another namespace, create the binding there too and
+  set the flag to all the namespaces, comma-separated, here for
+  `monitoring`:
+
+  ```sh
+  kubectl -n monitoring create rolebinding kubeneuron-operator-dcgm-exporter \
+    --clusterrole=kubeneuron-operator-dcgm-exporter --serviceaccount=kube-neuron:kubeneuron-operator
+  kubectl -n kube-neuron patch deployment kubeneuron-operator --type=json -p '[
+    {"op": "test", "path": "/spec/template/spec/containers/0/args/5", "value": "--dcgm-exporter-namespaces=gpu-operator"},
+    {"op": "replace", "path": "/spec/template/spec/containers/0/args/5", "value": "--dcgm-exporter-namespaces=gpu-operator,monitoring"}]'
+  ```
+
+  The patch changes nothing and fails unless the flag is
+  `--dcgm-exporter-namespaces=gpu-operator`, as the manifest sets it; if you
+  changed it before, put its value in the `test` line. Applying the manifest
+  again sets the flag back to `gpu-operator`.
+
+  It scrapes the Ready pods behind the Service's
   `gpu-metrics` port (job `dcgm-exporter`, every 30 seconds, 10-second
   timeout, at most 5000 samples a pod per scrape); a host-network exporter
   is scraped on its node's address. The series travel over OTLP, so in the
@@ -223,7 +255,10 @@ operator; see [Metrics path](#metrics-path-specobservability).
   of your workloads. Any other label you enable in dcgm-exporter itself is
   stored as the exporter sends it; KubeNeuron does not filter it.
 - `ObservabilityGPUMetricsReady` reports what is scraped, `NotFound` when
-  there is no such Service and `NoReadyPods` when it has no Ready pods.
+  there is no such Service where the operator looked, `NoReadyPods` when it
+  has no Ready pods, and `NamespaceNotPermitted` when
+  `collector.dcgmExporter.namespace` is not one of the namespaces where the
+  operator may look.
   `dcgmExporter.scrape: false` turns scraping off. **If you already scrape
   dcgm-exporter into the store you point KubeNeuron at, set
   `scrape: false`**, or every GPU series is stored twice.
@@ -356,7 +391,33 @@ kubectl -n kube-neuron get deployment kubeneuron-operator
 ## 2. Namespace and root object
 
 Create the runtime namespace yourself (the operator deliberately never
-creates or owns it), then the root `KubeNeuron`. Start from
+creates or owns it). The operator manages an installation only in a
+namespace of its `--installation-namespaces` flag, with the RoleBinding
+`kubeneuron-operator-namespace` there. The manifest gives it `kube-neuron`,
+with the binding. For another namespace, create the binding there and set
+the flag to all the namespaces, comma-separated, here for `research`:
+
+```sh
+kubectl -n research create rolebinding kubeneuron-operator-namespace \
+  --clusterrole=kubeneuron-operator-namespace --serviceaccount=kube-neuron:kubeneuron-operator
+kubectl -n kube-neuron patch deployment kubeneuron-operator --type=json -p '[
+  {"op": "test", "path": "/spec/template/spec/containers/0/args/4", "value": "--installation-namespaces=kube-neuron"},
+  {"op": "replace", "path": "/spec/template/spec/containers/0/args/4", "value": "--installation-namespaces=kube-neuron,research"}]'
+```
+
+The patch changes nothing and fails unless the flag is
+`--installation-namespaces=kube-neuron`, as the manifest sets it; if you
+changed it before, put its value in the `test` line. Applying the manifest
+again sets the flag back to `kube-neuron`.
+
+install.sh does both for its `--namespace`. With Helm, list the namespaces
+in the value `installationNamespaces`. Otherwise the operator changes
+nothing in the namespace, and the installation's Ready condition is False
+with reason `NamespaceNotPermitted`. The operator checks its namespaces
+when it starts and every minute; when the ones it may work in change, it
+stops, and Kubernetes starts it again with them.
+
+Then create the root `KubeNeuron`. Start from
 [`config/samples/`](https://github.com/kubeneuron/kubeneuron/tree/main/config/samples)
 and review every image and endpoint. Keep `executionMode: DryRun`.
 

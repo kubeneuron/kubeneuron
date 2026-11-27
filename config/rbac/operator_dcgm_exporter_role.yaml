@@ -1,0 +1,24 @@
+# What the operator may read where dcgm-exporter runs, to find the exporter
+# pods a Managed collector scrapes: Services and Pods, nothing else, and no
+# change. install.sh binds it in each namespace where it finds dcgm-exporter;
+# the operator looks there only (--dcgm-exporter-namespaces).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeneuron-operator-dcgm-exporter
+  labels:
+    app.kubernetes.io/name: kube-neuron
+    app.kubernetes.io/component: operator
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - services
+    verbs:
+      - get
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - list

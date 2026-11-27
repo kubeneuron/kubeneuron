@@ -5,9 +5,13 @@ import re
 import sys
 from pathlib import Path
 
-# External components used in examples, scoped to their namespace and resource.
+# External components used in examples, and the example namespaces given to
+# the operator, scoped to their namespace and resource.
 EXTERNAL_OBJECTS = {
-    "gpu-operator": (("ds/nvidia-dcgm-exporter",), ("daemonset/nvidia-dcgm-exporter",)),
+    "gpu-operator": (("ds/nvidia-dcgm-exporter",), ("daemonset/nvidia-dcgm-exporter",),
+                     ("create", "rolebinding", "kubeneuron-operator-dcgm-exporter")),
+    "monitoring": (("create", "rolebinding", "kubeneuron-operator-dcgm-exporter"),),
+    "research": (("create", "rolebinding", "kubeneuron-operator-namespace"),),
     "kubeneuron-monitoring": (("vmagent", "kubeneuron"),),
     "ops": (("create", "token", "sre-bot"),),
     "kube-system": (("deployment/coredns",),),

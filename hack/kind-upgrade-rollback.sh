@@ -989,10 +989,23 @@ upgrade_to_head() {
 	"$KUBECTL_BIN" apply -k "$REPO_ROOT/config/rbac" >/dev/null
 	rewrite_operator_image "$REPO_ROOT/config/default/operator_deployment.yaml" \
 		"kubeneuron-operator:$head_tag" "$work_dir/operator-head.yaml"
-	"$KUBECTL_BIN" apply -f "$work_dir/operator-head.yaml" >/dev/null
+	# The operator manages installations only in the namespaces of
+	# --installation-namespaces, with its RoleBinding in each: docs/upgrade.md
+	# has a manifest upgrade add those of the root objects.
+	local store namespaces=kube-neuron
+	for store in $STORES; do
+		namespaces+=",$(store_ns "$store")"
+		"$KUBECTL_BIN" -n "$(store_ns "$store")" create rolebinding kubeneuron-operator-namespace \
+			--clusterrole=kubeneuron-operator-namespace --serviceaccount="$OPERATOR_NS:kubeneuron-operator" \
+			--dry-run=client -o yaml | "$KUBECTL_BIN" apply -f - >/dev/null
+	done
+	sed "s|--installation-namespaces=kube-neuron\$|--installation-namespaces=$namespaces|" \
+		"$work_dir/operator-head.yaml" >"$work_dir/operator-head-namespaces.yaml"
+	grep -Fq -- "--installation-namespaces=$namespaces" "$work_dir/operator-head-namespaces.yaml" || \
+		die "operator manifest has no --installation-namespaces=kube-neuron to add the root objects' namespaces to"
+	"$KUBECTL_BIN" apply -f "$work_dir/operator-head-namespaces.yaml" >/dev/null
 	pin_operator_pull_policy
 	note "$label step 2/2: controller/agent images on every root object"
-	local store
 	for store in $STORES; do
 		"$KUBECTL_BIN" patch kubeneuron "$(root_name "$store")" --type=merge -p "{
   \"spec\": {

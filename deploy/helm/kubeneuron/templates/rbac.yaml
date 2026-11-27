@@ -7,6 +7,12 @@ metadata:
     {{- include "kubeneuron.labels" . | nindent 4 }}
 ---
 # Mirrors config/rbac/operator_role.yaml — keep the two in lockstep.
+# What the operator may do in the whole cluster. Objects of a namespace that
+# it makes for an installation are in kubeneuron-operator-namespace, bound in
+# each installation namespace; this role holds only the KubeNeuron resources,
+# the namespace an installation names, the controller's cluster role and its
+# binding, and the rules the operator grants the controller of an
+# installation.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -14,7 +20,8 @@ metadata:
   labels:
     {{- include "kubeneuron.labels" . | nindent 4 }}
 rules:
-  - apiGroups: ["kubeneuron.io"]
+  - apiGroups:
+      - kubeneuron.io
     resources:
       - kubeneurons
       - gpuremediationpolicies
@@ -24,8 +31,12 @@ rules:
       - gpunodeconfigs
       - acceleratorruntimeprofiles
       - gpuautonomyplans
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["kubeneuron.io"]
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - kubeneuron.io
     resources:
       - kubeneurons/status
       - gpuremediationpolicies/status
@@ -35,57 +46,54 @@ rules:
       - acceleratorruntimeprofiles/status
       - gpusignalmappings/status
       - gpuautonomyplans/status
-    verbs: ["get", "patch", "update"]
-  - apiGroups: ["kubeneuron.io"]
-    resources: ["kubeneurons/finalizers"]
-    verbs: ["update"]
-  - apiGroups: [""]
-    resources: ["namespaces"]
-    verbs: ["get"]
-  - apiGroups: [""]
-    resources: ["configmaps", "serviceaccounts", "services"]
-    verbs: ["create", "get", "list", "update", "watch"]
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["patch"]
-  - apiGroups: [""]
-    resources: ["persistentvolumeclaims"]
-    verbs: ["create", "get", "list", "update", "watch"]
-  # Delegate read access for zone constraints on volumes bound to workloads.
-  - apiGroups: [""]
-    resources: ["persistentvolumes"]
-    verbs: ["get"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["create", "get", "list", "update", "watch"]
-  - apiGroups: ["apps"]
-    resources: ["daemonsets", "deployments"]
-    verbs: ["create", "get", "list", "update", "watch"]
-  - apiGroups: ["apps"]
-    resources: ["daemonsets", "deployments"]
-    verbs: ["delete"]
-  # Delete exists for the managed collector and metrics store: switching one
-  # away from Managed removes the objects this installation owns. The
-  # store's PersistentVolumeClaim is never deleted.
-  - apiGroups: [""]
-    resources: ["configmaps", "serviceaccounts", "services"]
-    verbs: ["delete"]
-  - apiGroups: ["networking.k8s.io"]
-    resources: ["networkpolicies"]
-    verbs: ["create", "delete", "get", "list", "update", "watch"]
-  - apiGroups: ["policy"]
-    resources: ["poddisruptionbudgets"]
-    verbs: ["create", "get", "list", "update", "watch"]
-  # Remove the autoscaler status reader and its binding when AWS is disabled.
-  - apiGroups: ["rbac.authorization.k8s.io"]
-    resources: ["roles", "rolebindings"]
-    verbs: ["delete"]
-  - apiGroups: ["rbac.authorization.k8s.io"]
-    resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
-    verbs: ["create", "get", "list", "update", "watch"]
-  - apiGroups: [""]
-    resources: ["nodes"]
-    verbs: ["get", "list", "watch", "patch"]
+    verbs:
+      - get
+      - patch
+      - update
+  - apiGroups:
+      - kubeneuron.io
+    resources:
+      - kubeneurons/finalizers
+    verbs:
+      - update
+  - apiGroups:
+      - ""
+    resources:
+      - namespaces
+    verbs:
+      - get
+  # Whether it may work in each installation namespace: it asks the API
+  # server about its own permissions there when it starts, and every minute.
+  - apiGroups:
+      - authorization.k8s.io
+    resources:
+      - selfsubjectaccessreviews
+    verbs:
+      - create
+  # The controller's ClusterRole and its binding, read by name: the operator
+  # neither caches nor lists them.
+  - apiGroups:
+      - rbac.authorization.k8s.io
+    resources:
+      - clusterroles
+      - clusterrolebindings
+    verbs:
+      - create
+      - get
+      - update
+  # Every rule below is held so the operator can grant it to an
+  # installation's controller: RBAC escalation prevention means it must hold
+  # a rule before it can grant one. It reads nodes itself, for the node pools
+  # of dcgm-exporter targets, and uses none of the others.
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
+      - patch
   # `patch` on pods exists so the operator can delegate it: the managed
   # controller ClusterRole carries it only when
   # spec.safety.checkpointCoordination is enabled, and RBAC escalation
@@ -94,48 +102,120 @@ rules:
   # not any installation currently asks for it. The operator itself never
   # patches a Pod; the controller's use is confined in code to the
   # kubeneuron.io/checkpoint-* request annotations on allowlisted namespaces.
-  - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["get", "list", "watch", "patch"]
-  - apiGroups: [""]
-    resources: ["pods/eviction"]
-    verbs: ["create"]
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+      - watch
+      - patch
+  - apiGroups:
+      - ""
+    resources:
+      - pods/eviction
+    verbs:
+      - create
+  # Delegate read access for zone constraints on volumes bound to workloads.
+  - apiGroups:
+      - ""
+    resources:
+      - persistentvolumes
+      - persistentvolumeclaims
+    verbs:
+      - get
+  # The controller reads its own and the agents' ServiceAccount and the agent
+  # DaemonSet, by name.
+  - apiGroups:
+      - ""
+    resources:
+      - serviceaccounts
+    verbs:
+      - get
+  - apiGroups:
+      - apps
+    resources:
+      - daemonsets
+    verbs:
+      - get
   # Read-only Dynamic Resource Allocation visibility, held so the operator can
   # delegate it: the managed controller ClusterRole carries this rule only
-  # while spec.safety.topologyClassifier.dra.enabled is true. The operator
-  # itself never reads these objects; no write verb on resource.k8s.io exists
-  # anywhere in KubeNeuron, and this is the ONLY resource in the group either
-  # role can read: ResourceClaim use is seen through the Pod specs the core
-  # pods rule already covers.
-  - apiGroups: ["resource.k8s.io"]
-    resources: ["resourceslices"]
-    verbs: ["get", "list", "watch"]
+  # while spec.safety.topologyClassifier.dra.enabled is true, and RBAC
+  # escalation prevention means the operator must hold a rule before it can
+  # grant one. The operator itself never reads these objects. No write verb
+  # on resource.k8s.io exists anywhere in KubeNeuron, and this is the ONLY
+  # resource in the group either role can read: ResourceClaim use is seen
+  # through the Pod specs the core pods rule already covers.
+  - apiGroups:
+      - resource.k8s.io
+    resources:
+      - resourceslices
+    verbs:
+      - get
+      - list
+      - watch
   # Read-only workload-context visibility for the impact preview, held so the
   # operator can delegate it: the managed controller ClusterRole carries each
-  # rule only while spec.safety.impactPreview is enabled and that resolver is
-  # selected. The operator never reads these objects; no write verb on batch,
-  # kueue.x-k8s.io or ray.io exists anywhere in KubeNeuron.
-  - apiGroups: ["batch"]
-    resources: ["jobs"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["kueue.x-k8s.io"]
-    resources: ["workloads", "localqueues", "clusterqueues"]
-    verbs: ["get", "list", "watch"]
+  # of these rules only while spec.safety.impactPreview is enabled AND the
+  # matching workloadContext resolver is selected. The operator itself never
+  # reads these objects. No write verb on batch, kueue.x-k8s.io or ray.io
+  # exists anywhere in KubeNeuron: the resolvers only say whose Pod a Pod is.
+  - apiGroups:
+      - batch
+    resources:
+      - jobs
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - kueue.x-k8s.io
+    resources:
+      - workloads
+      - localqueues
+      - clusterqueues
+    verbs:
+      - get
+      - list
+      - watch
   - apiGroups: ["jobset.x-k8s.io"]
     resources: ["jobsets"]
     verbs: ["get"]
-  - apiGroups: ["ray.io"]
-    resources: ["rayclusters", "rayjobs"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["authentication.k8s.io"]
-    resources: ["tokenreviews"]
-    verbs: ["create"]
-  - apiGroups: ["authorization.k8s.io"]
-    resources: ["subjectaccessreviews"]
-    verbs: ["create"]
-  - apiGroups: ["coordination.k8s.io"]
-    resources: ["leases"]
-    verbs: ["create", "get", "update"]
+  - apiGroups:
+      - ray.io
+    resources:
+      - rayclusters
+      - rayjobs
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - authentication.k8s.io
+    resources:
+      - tokenreviews
+    verbs:
+      - create
+  # Granted onward to the managed controller for operator-API authorization
+  # (SubjectAccessReview of authenticated callers against the KubeNeuron CR).
+  - apiGroups:
+      - authorization.k8s.io
+    resources:
+      - subjectaccessreviews
+    verbs:
+      - create
+  # Required to delegate leader-election Lease access to the managed
+  # controller role (RBAC escalation prevention: you cannot grant what you
+  # do not hold).
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - create
+      - get
+      - update
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -152,6 +232,182 @@ subjects:
     name: {{ .Values.serviceAccount.name }}
     namespace: {{ .Release.Namespace }}
 ---
+# Mirrors config/rbac/operator_namespace_role.yaml — keep the two in lockstep.
+# What the operator may do in an installation namespace: make and update the
+# objects of the installation there. It is bound by a RoleBinding in each
+# namespace of the operator's --installation-namespaces, so it applies there
+# and nowhere else. Secrets are read by name and never listed or watched:
+# the operator keeps none in its cache.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Values.serviceAccount.name }}-namespace
+  labels:
+    {{- include "kubeneuron.labels" . | nindent 4 }}
+rules:
+  # Delete exists for the managed collector and metrics store: switching one
+  # away from Managed removes the objects this installation owns. The
+  # store's PersistentVolumeClaim is never deleted.
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+      - serviceaccounts
+      - services
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - update
+      - watch
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["patch"]
+  - apiGroups:
+      - ""
+    resources:
+      - persistentvolumeclaims
+    verbs:
+      - create
+      - get
+      - list
+      - update
+      - watch
+  # The operator issues and renews the installation's own mTLS material.
+  # Deliberately no delete: nothing about certificate rotation requires
+  # removing a Secret, and not holding the verb means a bug here cannot destroy
+  # credentials an operator supplied.
+  - apiGroups:
+      - ""
+    resources:
+      - secrets
+    verbs:
+      - create
+      - get
+      - update
+  # The controller's Pods, to tell when it is ready.
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - list
+  - apiGroups:
+      - apps
+    resources:
+      - daemonsets
+      - deployments
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - update
+      - watch
+  - apiGroups:
+      - networking.k8s.io
+    resources:
+      - networkpolicies
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - update
+      - watch
+  - apiGroups:
+      - policy
+    resources:
+      - poddisruptionbudgets
+    verbs:
+      - create
+      - get
+      - list
+      - update
+      - watch
+  # The controller's Role that lets it list the agents' ServiceAccounts and
+  # DaemonSets in this namespace, and its binding.
+  - apiGroups:
+      - rbac.authorization.k8s.io
+    resources:
+      - roles
+      - rolebindings
+    verbs:
+      - create
+      - get
+      - list
+      - update
+      - watch
+---
+{{- range (.Values.installationNamespaces | default (list .Release.Namespace)) }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $.Values.serviceAccount.name }}-namespace
+  namespace: {{ . }}
+  labels:
+    {{- include "kubeneuron.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $.Values.serviceAccount.name }}-namespace
+subjects:
+  - kind: ServiceAccount
+    name: {{ $.Values.serviceAccount.name }}
+    namespace: {{ $.Release.Namespace }}
+---
+{{- end }}
+# Mirrors config/rbac/operator_dcgm_exporter_role.yaml — keep the two in lockstep.
+# What the operator may read where dcgm-exporter runs, to find the exporter
+# pods a Managed collector scrapes: Services and Pods, nothing else, and no
+# change. install.sh binds it in each namespace where it finds dcgm-exporter;
+# the operator looks there only (--dcgm-exporter-namespaces).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Values.serviceAccount.name }}-dcgm-exporter
+  labels:
+    {{- include "kubeneuron.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - services
+    verbs:
+      - get
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - list
+---
+{{- /* A RoleBinding needs its namespace, so one is made only where the
+namespace exists. Without a cluster to look in (helm template) every one is
+rendered. */}}
+{{- $cluster := lookup "v1" "Namespace" "" "kube-system" }}
+{{- range .Values.dcgmExporterNamespaces }}
+{{- if or (not $cluster) (lookup "v1" "Namespace" "" .) }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $.Values.serviceAccount.name }}-dcgm-exporter
+  namespace: {{ . }}
+  labels:
+    {{- include "kubeneuron.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $.Values.serviceAccount.name }}-dcgm-exporter
+subjects:
+  - kind: ServiceAccount
+    name: {{ $.Values.serviceAccount.name }}
+    namespace: {{ $.Release.Namespace }}
+---
+{{- end }}
+{{- end }}
+# Mirrors config/rbac/leader_election_role.yaml — keep the two in lockstep.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -160,9 +416,21 @@ metadata:
   labels:
     {{- include "kubeneuron.labels" . | nindent 4 }}
 rules:
-  - apiGroups: ["coordination.k8s.io"]
-    resources: ["leases"]
-    verbs: ["create", "get", "update"]
+  - apiGroups:
+      - ""
+    resources:
+      - events
+    verbs:
+      - create
+      - patch
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - create
+      - get
+      - update
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -180,9 +448,11 @@ subjects:
     name: {{ .Values.serviceAccount.name }}
     namespace: {{ .Release.Namespace }}
 ---
+# Mirrors config/rbac/root_events_role.yaml — keep the two in lockstep.
 # Events for the cluster-scoped KubeNeuron object land in the "default"
-# namespace; the grant is scoped to exactly that namespace. list is there so
-# the operator can grant the controller list on node events on Azure.
+# namespace (client-go records an event in the involved object's namespace,
+# and a cluster-scoped object has none). Scoping the grant to exactly that
+# namespace keeps the operator unable to write events anywhere else.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -191,9 +461,13 @@ metadata:
   labels:
     {{- include "kubeneuron.labels" . | nindent 4 }}
 rules:
-  - apiGroups: [""]
-    resources: ["events"]
-    verbs: ["create", "patch", "list"]
+  - apiGroups:
+      - ""
+    resources:
+      - events
+    verbs:
+      - create
+      - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -206,6 +480,101 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ .Values.serviceAccount.name }}-root-events
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.serviceAccount.name }}
+    namespace: {{ .Release.Namespace }}
+---
+# Mirrors config/rbac/node_events_role.yaml — keep the two in lockstep.
+# On Azure the operator lets an installation's controller list node events,
+# which are in default. It may grant that list and keep the controller's Role
+# and RoleBinding there, and nothing else in default.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Values.serviceAccount.name }}-node-events
+  namespace: default
+  labels:
+    {{- include "kubeneuron.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - events
+    verbs:
+      - list
+  - apiGroups:
+      - rbac.authorization.k8s.io
+    resources:
+      - roles
+      - rolebindings
+    verbs:
+      - create
+      - get
+      - list
+      - update
+      - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Values.serviceAccount.name }}-node-events
+  namespace: default
+  labels:
+    {{- include "kubeneuron.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Values.serviceAccount.name }}-node-events
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.serviceAccount.name }}
+    namespace: {{ .Release.Namespace }}
+---
+# Mirrors config/rbac/autoscaler_status_role.yaml — keep the two in lockstep.
+# On AWS the operator lets an installation's controller read the cluster
+# autoscaler's status ConfigMap, which is in kube-system. It may grant that
+# read and keep the controller's Role and RoleBinding there, and nothing
+# else in kube-system.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Values.serviceAccount.name }}-autoscaler-status
+  namespace: kube-system
+  labels:
+    {{- include "kubeneuron.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    resourceNames:
+      - cluster-autoscaler-status
+    verbs:
+      - get
+  - apiGroups:
+      - rbac.authorization.k8s.io
+    resources:
+      - roles
+      - rolebindings
+    verbs:
+      - create
+      - get
+      - list
+      - update
+      - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Values.serviceAccount.name }}-autoscaler-status
+  namespace: kube-system
+  labels:
+    {{- include "kubeneuron.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Values.serviceAccount.name }}-autoscaler-status
 subjects:
   - kind: ServiceAccount
     name: {{ .Values.serviceAccount.name }}

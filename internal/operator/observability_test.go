@@ -407,11 +407,9 @@ func reconcileObservabilityFixture(t *testing.T, kn *kubeneuronv1alpha1.KubeNeur
 		WithScheme(scheme).
 		WithStatusSubresource(&kubeneuronv1alpha1.KubeNeuron{}, &kubeneuronv1alpha1.GPUPlaybook{}, &kubeneuronv1alpha1.GPURemediationPolicy{}, &appsv1.Deployment{}, &appsv1.DaemonSet{}).
 		WithObjects(append([]client.Object{kn, namespace, playbook, policy}, extra...)...).
-		// The API server answers a metadata.name field selector itself; the
-		// fake client needs it as an index.
-		WithIndex(&corev1.Service{}, "metadata.name", func(o client.Object) []string { return []string{o.GetName()} }).
 		Build()
-	return fakeClient, &KubeNeuronReconciler{Client: fakeClient, Scheme: scheme, OperatorNamespace: "kubeneuron-operator"}
+	return fakeClient, &KubeNeuronReconciler{Client: fakeClient, Scheme: scheme, OperatorNamespace: "kubeneuron-operator",
+		DCGMExporterNamespaces: []string{"a-gpu", "gpu-operator", "z-gpu"}}
 }
 
 func TestReconcileManagedObservabilityAndSwitchAway(t *testing.T) {
@@ -819,23 +817,6 @@ func TestNoDCGMExporterIsAConditionNotAnError(t *testing.T) {
 	var targets corev1.ConfigMap
 	if err := fakeClient.Get(ctx, types.NamespacedName{Name: "fleet-otel-collector-targets", Namespace: kn.Spec.Namespace}, &targets); err != nil || targets.Data[dcgmTargetsKey] != "[]" {
 		t.Errorf("targets = %v (%v), want an empty list for the collector to read", targets.Data, err)
-	}
-}
-
-func TestDCGMExporterNamespaceIsHonoured(t *testing.T) {
-	ctx := context.Background()
-	kn := managedObservability(testKubeNeuron())
-	kn.Spec.Observability.Collector.DCGMExporter = &kubeneuronv1alpha1.DCGMExporterScrapeSpec{Namespace: "elsewhere"}
-	fakeClient, reconciler := reconcileObservabilityFixture(t, kn, dcgmFixtureObjects("gpu-operator", "ng")...)
-	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "fleet"}}); err != nil {
-		t.Fatal(err)
-	}
-	var got kubeneuronv1alpha1.KubeNeuron
-	if err := fakeClient.Get(ctx, types.NamespacedName{Name: "fleet"}, &got); err != nil {
-		t.Fatal(err)
-	}
-	if c := meta.FindStatusCondition(got.Status.Conditions, gpuMetricsCondition); c == nil || c.Reason != "NotFound" || !strings.Contains(c.Message, "in namespace elsewhere") {
-		t.Errorf("condition = %#v, want NotFound in the configured namespace", c)
 	}
 }
 

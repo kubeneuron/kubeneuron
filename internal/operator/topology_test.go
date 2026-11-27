@@ -224,7 +224,7 @@ func TestDRAGrantsAreReadOnlyEverywhere(t *testing.T) {
 		}
 	}
 	// The chart's rules blocks are plain YAML by construction (see
-	// TestHelmOperatorRoleMirrorsStaticRBAC); parse every one of them.
+	// TestHelmRolesMirrorStaticRBAC); parse every one of them.
 	for _, doc := range strings.Split(string(helm), "\n---\n") {
 		idx := strings.Index(doc, "\nrules:\n")
 		if idx < 0 {
@@ -420,22 +420,11 @@ func TestContextGrantsAreReadOnlyEverywhere(t *testing.T) {
 			t.Errorf("operator ClusterRole cannot delegate %#v", wanted)
 		}
 	}
-	helm, err := os.ReadFile("../../deploy/helm/kubeneuron/templates/rbac.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, group := range []string{`apiGroups: ["batch"]`, `apiGroups: ["kueue.x-k8s.io"]`, `apiGroups: ["ray.io"]`} {
-		if !strings.Contains(string(helm), group) {
-			t.Errorf("helm rbac.yaml lacks the delegation rule for %s", group)
-		}
-	}
-	for _, forbidden := range []string{`apiGroups: ["batch"]
-    resources: ["jobs"]
-    verbs: ["get", "list", "watch", "patch"]`, `apiGroups: ["kueue.x-k8s.io"]
-    resources: ["workloads", "localqueues", "clusterqueues"]
-    verbs: ["get", "list", "watch", "patch"]`} {
-		if strings.Contains(string(helm), forbidden) {
-			t.Errorf("helm rbac.yaml grants a write verb on a context group")
+	chart := helmRoleRules(t)["ClusterRole kubeneuron-operator"]
+	assertReadOnly(t, "deploy/helm/kubeneuron/templates/rbac.yaml", chart)
+	for _, wanted := range contextRules(enabled.Rules) {
+		if !rulesCover(chart, wanted) {
+			t.Errorf("helm rbac.yaml cannot delegate %#v", wanted)
 		}
 	}
 }

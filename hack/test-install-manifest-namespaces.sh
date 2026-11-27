@@ -33,6 +33,21 @@ for kind in Role RoleBinding; do
 done
 echo "install manifest namespaces: OK"
 
+# docs/install.md and docs/upgrade.md set the operator's namespace flags with
+# a JSON patch that first tests the flag as the manifest sets it: each must
+# apply to the operator Deployment of the manifest.
+yq 'select(.kind == "Deployment" and .metadata.name == "kubeneuron-operator")' "$tmp/manifest.yaml" >"$tmp/operator.yaml"
+awk -v q="'" '
+	index($0, "patch deployment kubeneuron-operator --type=json -p " q "[") { patch = "["; next }
+	patch != "" { patch = patch $0; if (substr($0, length($0)) == q) { print substr(patch, 1, length(patch) - 1); patch = "" } }
+' docs/install.md docs/upgrade.md >"$tmp/patches"
+[[ $(wc -l <"$tmp/patches") -eq 3 ]] || { echo "want 3 JSON patches of the operator Deployment in the docs, found $(wc -l <"$tmp/patches")" >&2; exit 1; }
+while IFS= read -r patch; do
+	kubectl patch --local -f "$tmp/operator.yaml" --type=json -p "$patch" -o name >/dev/null ||
+		{ echo "a JSON patch in the docs does not apply to the install manifest: $patch" >&2; exit 1; }
+done <"$tmp/patches"
+echo "docs patches of the operator flags: OK"
+
 # Exercise the actual uninstall output without connecting to a cluster.
 mkdir "$tmp/bin"
 cat >"$tmp/bin/kubectl" <<'MOCK'
@@ -211,3 +226,93 @@ grep -Fq 'Agent data in /var/lib/kube-neuron will be emptied on these nodes: bus
 grep -Fq 'while reading the node list' "$tmp/interrupted.err"
 grep -Fq 'not confirmed on: busy, ready, timeout.' "$tmp/interrupted.err"
 grep -Fq 'If the installation still exists, repeat the uninstall. If it was already removed, after verifying no installation uses the directory, run on each of these nodes: sudo rm -rf -- /var/lib/kube-neuron' "$tmp/interrupted.err"
+
+# The operator's namespaces: install.sh merges what the operator had, the
+# manifest's, --namespace, the namespace of every KubeNeuron and where
+# dcgm-exporter runs, makes the RoleBindings, and sets both flags in one
+# patch. A re-run with the same namespaces sets the same values.
+cat >"$tmp/bin/kubectl" <<'MOCK'
+#!/usr/bin/env bash
+s=$NS_STATE
+case " $* " in
+" version ") ;;
+" version -o json ") echo '{"serverVersion": {"major": "1", "minor": "33"}}' ;;
+*" get crd kubeneurons.kubeneuron.io "*) echo kubeneurons.kubeneuron.io/v1 ;;
+*" get storageclass -o json "*) echo '{"metadata": {"annotations": {"storageclass.kubernetes.io/is-default-class": "true"}}}' ;;
+*" get deployment kubeneuron-operator "*"range .args"*)
+	if [[ -e $s/applied ]]; then cat "$s/manifest-args"; else cat "$s/previous-args"; fi ;;
+*" get deployment kubeneuron-operator "*'range $i,$c'*) echo 0 ;;
+*" apply -f - "*) cat >>"$s/rolebindings" ;;
+*" apply -f "*) touch "$s/applied" ;;
+" get namespace "*) grep -Fxq -- "$3" "$s/namespaces" ;;
+" create namespace "*) echo "$3" >>"$s/namespaces" ;;
+" wait "*) ;;
+" get kubeneuron "*" -o name ") echo "kubeneuron.kubeneuron.io/$3" ;;
+" get namespaces -o "*) cat "$s/namespaces" ;;
+*"{.spec.namespace}"*) cat "$s/cr-namespaces" ;;
+*"{.spec.observability.collector.dcgmExporter.serviceName}"*) cat "$s/cr-services" ;;
+*"{.spec.observability.collector.dcgmExporter.namespace}"*) cat "$s/cr-dcgm-namespaces" ;;
+" get services --all-namespaces --field-selector "*) cat "$s/services-${5#metadata.name=}" 2>/dev/null || true ;;
+*" create rolebinding "*) printf '%s %s\n' "$2" "$5" ;;
+" label --local "*) cat ;;
+*" patch deployment kubeneuron-operator "*) printf '%s\n' "${*: -1}" >>"$s/patches" ;;
+*" rollout status "*) ;;
+*" get secret "*) exit 3 ;;
+*) echo "unexpected: kubectl $*" >&2; exit 9 ;;
+esac
+MOCK
+export NS_STATE="$tmp/namespaces-state"
+manifest_args=$'--health-probe-bind-address=:8081\n--installation-namespaces=kube-neuron\n--dcgm-exporter-namespaces=gpu-operator'
+# install_with PREVIOUS_ARGS [install.sh flags]: the patch, then the
+# RoleBindings, as "namespace name" lines.
+install_with() {
+	local previous=$1
+	shift
+	rm -f "$NS_STATE/applied" "$NS_STATE/patches" "$NS_STATE/rolebindings"
+	printf '%s\n' "$previous" >"$NS_STATE/previous-args"
+	if PATH="$tmp/bin:$PATH" bash deploy/install.sh --manifest "$tmp/manifest.yaml" "$@" >"$tmp/install.out" 2>"$tmp/install.err"; then
+		echo "the installer went on past the secrets the mock refuses" >&2
+		exit 1
+	fi
+	if grep -F 'unexpected: kubectl' "$tmp/install.err" >&2; then exit 1; fi
+	cat "$NS_STATE/patches" 2>/dev/null || true
+	LC_ALL=C sort "$NS_STATE/rolebindings" 2>/dev/null || true
+}
+mkdir "$NS_STATE"
+printf '%s\n' "$manifest_args" >"$NS_STATE/manifest-args"
+printf '%s\n' default gpu-operator kube-neuron kube-system monitoring research >"$NS_STATE/namespaces"
+printf '%s\n' kube-neuron research >"$NS_STATE/cr-namespaces"
+printf '%s\n' "" custom-dcgm >"$NS_STATE/cr-services"
+printf '%s\n' "" not-yet >"$NS_STATE/cr-dcgm-namespaces"
+echo gpu-operator >"$NS_STATE/services-nvidia-dcgm-exporter"
+echo monitoring >"$NS_STATE/services-custom-dcgm"
+
+# An upgrade from an operator that worked in every namespace, with an
+# installation in research, and a new one in training.
+rc2_args=$'--health-probe-bind-address=:8081\n--leader-elect'
+merged='[{"op":"test","path":"/spec/template/spec/containers/0/name","value":"operator"},'\
+'{"op":"test","path":"/spec/template/spec/containers/0/args/1","value":"--installation-namespaces=kube-neuron"},'\
+'{"op":"replace","path":"/spec/template/spec/containers/0/args/1","value":"--installation-namespaces=kube-neuron,research,training"},'\
+'{"op":"test","path":"/spec/template/spec/containers/0/args/2","value":"--dcgm-exporter-namespaces=gpu-operator"},'\
+'{"op":"replace","path":"/spec/template/spec/containers/0/args/2","value":"--dcgm-exporter-namespaces=gpu-operator,monitoring,not-yet"}]'
+bindings=$'gpu-operator kubeneuron-operator-dcgm-exporter\nmonitoring kubeneuron-operator-dcgm-exporter\nresearch kubeneuron-operator-namespace\ntraining kubeneuron-operator-namespace'
+diff -u <(printf '%s\n%s\n' "$merged" "$bindings") <(install_with "$rc2_args" --namespace training)
+grep -Fq 'the operator manages installations in: kube-neuron, research, training' "$tmp/install.out"
+grep -Fq 'it looks for dcgm-exporter in: gpu-operator, monitoring, not-yet' "$tmp/install.out"
+
+# The re-run: the operator has the merged values, the manifest its own.
+merged_args=$'--health-probe-bind-address=:8081\n--installation-namespaces=kube-neuron,research,training\n--dcgm-exporter-namespaces=gpu-operator,monitoring,not-yet'
+diff -u <(printf '%s\n%s\n' "$merged" "$bindings") <(install_with "$merged_args" --namespace training)
+
+# research was deleted with its installation: it is left out.
+printf '%s\n' default gpu-operator kube-neuron kube-system monitoring training >"$NS_STATE/namespaces"
+echo kube-neuron >"$NS_STATE/cr-namespaces"
+got=$(install_with "$merged_args")
+grep -Fq '"value":"--installation-namespaces=kube-neuron,training"' <<<"$got" || { echo "a deleted namespace was kept: $got" >&2; exit 1; }
+
+# The manifest of an earlier release has neither flag: the arguments and the
+# bindings are left as they are.
+printf '%s\n' "$rc2_args" >"$NS_STATE/manifest-args"
+got=$(install_with "$merged_args" --namespace training)
+[[ -z $got ]] || { echo "an operator of an earlier release was changed: $got" >&2; exit 1; }
+echo "install.sh operator namespaces: OK"

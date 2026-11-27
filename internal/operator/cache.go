@@ -5,6 +5,7 @@ package operator
 import (
 	"context"
 	"errors"
+	"maps"
 	"reflect"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -47,16 +48,38 @@ func UncachedObjects() []client.Object {
 }
 
 // CacheOptions keep in the operator's cache the objects it made, by their
-// managed-by label, and the KubeNeuron resources. A cached read of a kind it
-// does not watch fails instead of starting an informer for every object of
-// that kind in the cluster.
-func CacheOptions() cache.Options {
+// managed-by label, and the KubeNeuron resources. Objects of a namespace are
+// watched in the installation namespaces only, where its permissions are,
+// and Roles and RoleBindings also in grantNamespaces, those of kube-system
+// and default where it may list them, where it makes the controller's grants
+// for the autoscaler status and node events. No installation namespaces, as
+// in tests, watches every namespace. A cached read of a kind it does not
+// watch fails instead of starting an informer for every object of that kind
+// in the cluster.
+func CacheOptions(installationNamespaces, grantNamespaces []string) cache.Options {
 	selector := labels.SelectorFromSet(labels.Set{managedByLabel: managedBy})
-	byObject := map[client.Object]cache.ByObject{}
-	for _, object := range ownedObjects() {
-		byObject[object] = cache.ByObject{Label: selector}
+	options := cache.Options{ByObject: map[client.Object]cache.ByObject{}, ReaderFailOnMissingInformer: true}
+	var roleNamespaces map[string]cache.Config
+	if len(installationNamespaces) > 0 {
+		options.DefaultNamespaces = map[string]cache.Config{}
+		roleNamespaces = map[string]cache.Config{}
+		for _, namespace := range grantNamespaces {
+			roleNamespaces[namespace] = cache.Config{}
+		}
+		for _, namespace := range installationNamespaces {
+			options.DefaultNamespaces[namespace] = cache.Config{}
+			roleNamespaces[namespace] = cache.Config{}
+		}
 	}
-	return cache.Options{ByObject: byObject, ReaderFailOnMissingInformer: true}
+	for _, object := range ownedObjects() {
+		config := cache.ByObject{Label: selector}
+		switch object.(type) {
+		case *rbacv1.Role, *rbacv1.RoleBinding:
+			config.Namespaces = maps.Clone(roleNamespaces)
+		}
+		options.ByObject[object] = config
+	}
+	return options
 }
 
 // createOrUpdate is controllerutil.CreateOrUpdate on the label-selected

@@ -148,15 +148,26 @@ for node in "${workers[@]}"; do
 done
 
 # deploy_operator applies a tree's CRDs, RBAC and operator Deployment with
-# that tree's local image.
+# that tree's local image. An operator with --installation-namespaces manages
+# installations only in them, with its RoleBinding in each, there when it
+# starts: $NS is added, as install.sh adds its --namespace. An earlier one
+# works in every namespace.
 deploy_operator() {
 	local tree=$1 which=$2
 	"$KUBECTL_BIN" apply -k "$tree/config/crd" >/dev/null
 	"$KUBECTL_BIN" apply -f "$tree/config/default/namespace.yaml" >/dev/null
 	"$KUBECTL_BIN" apply -k "$tree/config/rbac" >/dev/null
-	sed -E "s|image: [A-Za-z0-9._/-]+/operator:[A-Za-z0-9._-]+(@sha256:[a-f0-9]+)?|image: kubeneuron-operator:$which-$tag|" \
+	sed -E -e "s|image: [A-Za-z0-9._/-]+/operator:[A-Za-z0-9._-]+(@sha256:[a-f0-9]+)?|image: kubeneuron-operator:$which-$tag|" \
+		-e "s|--installation-namespaces=kube-neuron\$|--installation-namespaces=kube-neuron,$NS|" \
 		"$tree/config/default/operator_deployment.yaml" >"$work/operator.yaml"
 	grep -Fq "image: kubeneuron-operator:$which-$tag" "$work/operator.yaml" || die "operator image substitution failed"
+	if grep -Fq -- '--installation-namespaces=' "$work/operator.yaml"; then
+		grep -Fq -- "--installation-namespaces=kube-neuron,$NS" "$work/operator.yaml" || die "operator namespace substitution failed"
+		"$KUBECTL_BIN" create namespace "$NS" --dry-run=client -o yaml | "$KUBECTL_BIN" apply -f - >/dev/null
+		"$KUBECTL_BIN" -n "$NS" create rolebinding kubeneuron-operator-namespace \
+			--clusterrole=kubeneuron-operator-namespace --serviceaccount=kube-neuron:kubeneuron-operator \
+			--dry-run=client -o yaml | "$KUBECTL_BIN" apply -f - >/dev/null
+	fi
 	"$KUBECTL_BIN" apply -f "$work/operator.yaml" >/dev/null
 	"$KUBECTL_BIN" -n kube-neuron patch deployment kubeneuron-operator --type=strategic \
 		-p '{"spec":{"template":{"spec":{"containers":[{"name":"operator","imagePullPolicy":"Never"}]}}}}' >/dev/null

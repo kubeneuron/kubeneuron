@@ -15,6 +15,27 @@ The chart's manifests mirror `config/default` + `config/rbac` (a repo test
 pins the RBAC rules together); `kubectl apply -k config/default` remains the
 kustomize-native equivalent.
 
+## Installation namespaces
+
+The operator manages KubeNeuron installations only in the namespaces of
+`installationNamespaces`, by default the release namespace. In each of them
+the chart binds the operator's rights on the objects of an installation
+(RoleBinding `kubeneuron-operator-namespace`), and each must exist before
+`helm install` or `helm upgrade`. In any other namespace the operator changes
+nothing, and the installation's Ready condition is False with reason
+`NamespaceNotPermitted`.
+
+```sh
+helm upgrade --install kubeneuron ./deploy/helm/kubeneuron \
+  --namespace kube-neuron --set image.tag=vX.Y.Z \
+  --set 'installationNamespaces={kube-neuron,research}'
+```
+
+`dcgmExporterNamespaces`, by default `gpu-operator`, lists where the operator
+may look for dcgm-exporter for an installation with a Managed collector. The
+chart binds that read (RoleBinding `kubeneuron-operator-dcgm-exporter`) in each
+of them that exists; after you create one, run `helm upgrade` again.
+
 ## DCGM client
 
 DCGM is not bundled in the agent image. The agent uses the narrower

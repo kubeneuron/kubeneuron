@@ -183,7 +183,12 @@ cluster.
 4. The operator grants the controller `list` on events in the `default`
    namespace, where Kubernetes records node events, and only for the Azure
    provider. The controller reads the source, reason and time of the node's
-   events, never their message.
+   events, never their message. The operator makes this grant with its own
+   Role and RoleBinding `kubeneuron-operator-node-events` in `default`,
+   which come with the install manifest and the Helm chart. Without these it
+   grants nothing there, recovery holds on every node, and the
+   installation's `CloudRecoveryAvailable` condition is False with reason
+   `NamespaceNotPermitted`; its message says how to get them back.
 
 ## When a pool needs an operator
 

@@ -43,6 +43,55 @@ The remaining instructions apply to installations running v1.0.0-rc.1 or later.
 
 ## Upgrading from v1.0.0-rc.2
 
+The operator now manages KubeNeuron installations only in the namespaces of
+its `--installation-namespaces` flag, with the RoleBinding
+`kubeneuron-operator-namespace` in each. The install manifest gives it
+`kube-neuron`, with the binding there. The Helm chart gives it the namespaces
+of the value `installationNamespaces`, by default the release namespace, and
+makes the binding in each. In any other namespace the operator changes
+nothing: the installation's controller and agents keep running as they are,
+and its Ready condition is False with reason `NamespaceNotPermitted`. These
+are the namespaces of your installations:
+
+```sh
+kubectl get kubeneurons -o jsonpath='{range .items[*]}{.spec.namespace}{"\n"}{end}' | sort -u
+```
+
+- With install.sh, run this release's install.sh as for any upgrade. It adds
+  the namespace of every KubeNeuron resource in the cluster and makes the
+  bindings.
+- With Helm, list these namespaces in `installationNamespaces`, for example
+  `--set 'installationNamespaces={kube-neuron,research}'`, and run
+  `helm upgrade`. Each must exist.
+- With the install manifest, after you apply it, create the binding in each
+  of these namespaces other than `kube-neuron`, then set the flag to all of
+  them, comma-separated, here for `research`:
+
+  ```sh
+  kubectl -n research create rolebinding kubeneuron-operator-namespace \
+    --clusterrole=kubeneuron-operator-namespace --serviceaccount=kube-neuron:kubeneuron-operator
+  kubectl -n kube-neuron patch deployment kubeneuron-operator --type=json -p '[
+    {"op": "test", "path": "/spec/template/spec/containers/0/args/4", "value": "--installation-namespaces=kube-neuron"},
+    {"op": "replace", "path": "/spec/template/spec/containers/0/args/4", "value": "--installation-namespaces=kube-neuron,research"}]'
+  ```
+
+  The patch changes nothing and fails unless the flag is
+  `--installation-namespaces=kube-neuron`, as the manifest sets it. Applying
+  the manifest again sets the flag back to `kube-neuron`.
+
+The operator checks its namespaces when it starts and every minute. When the
+ones it may work in change, it says so in its log and stops, and Kubernetes
+starts it again with them.
+
+A Managed collector now finds dcgm-exporter only in the namespaces of the
+operator's `--dcgm-exporter-namespaces` flag, by default `gpu-operator`, with
+the RoleBinding `kubeneuron-operator-dcgm-exporter` in each. install.sh adds
+the namespaces where it finds dcgm-exporter and makes the bindings. With Helm,
+list them in `dcgmExporterNamespaces`. With the install manifest, create the
+binding, as in [Metrics path](install.md#metrics-path-specobservability). Until
+then `ObservabilityGPUMetricsReady` is False and names the namespaces where the
+operator looked.
+
 With a PostgreSQL store, the controller Service now targets the controller
 Pod's `api` port (8090) instead of its `http` port (8080). The Service's own
 port is still 8080, so clients that use the Service need no change. If you

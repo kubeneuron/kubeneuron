@@ -7,15 +7,19 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -60,6 +64,11 @@ func main() {
 			"image of the recording rules evaluator (vmalert) that comes with a Managed store; pin by digest")
 		grafanaImage = flag.String("grafana-image", operator.DefaultGrafanaImage,
 			"image of a Managed spec.observability.grafana: the official open-source Grafana, unmodified; pin by digest, e.g. a mirror of the default")
+		installationNamespaces = flag.String("installation-namespaces", operator.DefaultInstallationNamespaces,
+			"comma-separated namespaces the operator manages installations in; its cache and its permissions cover these only, "+
+				"and a KubeNeuron whose spec.namespace is not one of them is marked NamespaceNotPermitted and left as it is")
+		dcgmExporterNamespaces = flag.String("dcgm-exporter-namespaces", operator.DefaultDCGMExporterNamespaces,
+			"comma-separated namespaces a Managed collector's dcgm-exporter is looked for in; empty looks in none")
 		// Production logging by default (JSON, info, sampled); development
 		// output remains reachable with --zap-devel.
 		logOptions = zap.Options{}
@@ -74,6 +83,7 @@ func main() {
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&logOptions)))
 	scheme := runtime.NewScheme()
 	utilruntime.Must(appsv1.AddToScheme(scheme))
+	utilruntime.Must(authorizationv1.AddToScheme(scheme))
 	utilruntime.Must(corev1.AddToScheme(scheme))
 	utilruntime.Must(policyv1.AddToScheme(scheme))
 	utilruntime.Must(rbacv1.AddToScheme(scheme))
@@ -99,15 +109,60 @@ func main() {
 		return
 	}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	namespaces, err := operator.ParseNamespaces(*installationNamespaces)
+	if err == nil && len(namespaces) == 0 {
+		err = fmt.Errorf("name at least one namespace")
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "parsing -installation-namespaces:", err)
+		os.Exit(1)
+	}
+	dcgmNamespaces, err := operator.ParseNamespaces(*dcgmExporterNamespaces)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "parsing -dcgm-exporter-namespaces:", err)
+		os.Exit(1)
+	}
+
+	// An installation namespace that does not exist, or where the operator
+	// may not list a kind it caches, would keep the whole cache from syncing:
+	// the cache covers only the others, and an installation in one of them is
+	// marked NamespaceNotPermitted. The check is repeated every minute, and
+	// the operator stops when its result changes, to be started again.
+	ctx := ctrl.SetupSignalHandler()
+	config := ctrl.GetConfigOrDie()
+	direct, err := client.New(config, client.Options{Scheme: scheme})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "creating client:", err)
+		os.Exit(1)
+	}
+	checkCtx, cancelCheck := context.WithTimeout(ctx, time.Minute)
+	access, err := operator.CheckNamespaces(checkCtx, direct, namespaces)
+	cancelCheck()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "checking the installation namespaces:", err)
+		os.Exit(1)
+	}
+	for _, namespace := range namespaces {
+		if reason, unusable := access.Unusable[namespace]; unusable {
+			ctrl.Log.WithName("installation-namespaces").Info("the operator does not work in this installation namespace",
+				"namespace", namespace, "reason", reason)
+		}
+	}
+	for _, namespace := range slices.Sorted(maps.Keys(access.GrantUnusable)) {
+		ctrl.Log.WithName("installation-namespaces").Info("the operator makes no grant for a controller in this namespace",
+			"namespace", namespace, "reason", access.GrantUnusable[namespace])
+	}
+
+	mgr, err := ctrl.NewManager(config, ctrl.Options{
 		Scheme:                  scheme,
 		LeaderElection:          *leaderElect,
 		LeaderElectionID:        "kubeneuron-operator.kubeneuron.io",
 		LeaderElectionNamespace: *leaderNamespace,
 		Metrics:                 metricsserver.Options{BindAddress: *metricsAddr},
 		HealthProbeBindAddress:  *probeAddr,
-		// The cache holds the operator's own objects and no Secret.
-		Cache:  operator.CacheOptions(),
+		// The cache holds the operator's own objects in the installation
+		// namespaces it may work in, and no Secret.
+		Cache:  operator.CacheOptions(access.CacheNamespaces(namespaces), access.GrantUsable),
 		Client: client.Options{Cache: &client.CacheOptions{DisableFor: operator.UncachedObjects()}},
 	})
 	if err != nil {
@@ -133,7 +188,11 @@ func main() {
 		GrafanaImage:          *grafanaImage,
 		// The chart sets POD_NAMESPACE; the collector admits the operator's
 		// own telemetry from that namespace only.
-		OperatorNamespace: os.Getenv("POD_NAMESPACE"),
+		OperatorNamespace:       os.Getenv("POD_NAMESPACE"),
+		InstallationNamespaces:  namespaces,
+		UnusableNamespaces:      access.Unusable,
+		UnusableGrantNamespaces: access.GrantUnusable,
+		DCGMExporterNamespaces:  dcgmNamespaces,
 	}).SetupWithManager(mgr); err != nil {
 		fmt.Fprintln(os.Stderr, "registering reconciler:", err)
 		os.Exit(1)
@@ -143,6 +202,12 @@ func main() {
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
 		fmt.Fprintln(os.Stderr, "registering GPUAutonomyPlan reconciler:", err)
+		os.Exit(1)
+	}
+	if err := mgr.Add(&operator.NamespaceWatch{
+		Client: direct, Namespaces: namespaces, Usable: access.Usable, GrantUsable: access.GrantUsable, Interval: time.Minute,
+	}); err != nil {
+		fmt.Fprintln(os.Stderr, "adding the installation namespace check:", err)
 		os.Exit(1)
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
@@ -165,7 +230,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	ctx := ctrl.SetupSignalHandler()
 	stopTelemetry := telemetry.Start(ctx, telemetry.Options{
 		ServiceName: "kubeneuron-operator",
 		Version:     version,
@@ -175,6 +239,12 @@ func main() {
 	})
 	err = mgr.Start(ctx)
 	_ = stopTelemetry(context.Background())
+	if errors.Is(err, operator.ErrNamespacesChanged) {
+		// Not a failure: the Deployment starts the operator again, with a
+		// cache for the namespaces it may work in now.
+		fmt.Fprintln(os.Stderr, "stopping:", err)
+		os.Exit(0)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "running manager:", err)
 		os.Exit(1)

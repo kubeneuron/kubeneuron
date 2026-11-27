@@ -599,11 +599,16 @@ jobs:
       - name: Chart must match the kustomize manifests
         shell: python
         run: |
-          import yaml
+          import glob, yaml
           helm_docs = list(yaml.safe_load_all(open('/tmp/helm-out.yaml')))
-          helm_cr = next(d for d in helm_docs if d and d.get('kind') == 'ClusterRole')
-          kust_cr = yaml.safe_load(open('config/rbac/operator_role.yaml'))
-          assert helm_cr['rules'] == kust_cr['rules'], 'ClusterRole rules diverge'
+          roles = lambda docs: {(d['kind'], d['metadata']['name']): d['rules'] for d in docs
+                                if d and d.get('kind') in ('Role', 'ClusterRole')}
+          kust = [d for f in sorted(glob.glob('config/rbac/*.yaml')) if not f.endswith('kustomization.yaml')
+                  for d in yaml.safe_load_all(open(f))]
+          helm_roles, kust_roles = roles(helm_docs), roles(kust)
+          assert sorted(helm_roles) == sorted(kust_roles), (sorted(helm_roles), sorted(kust_roles))
+          for key, rules in kust_roles.items():
+              assert helm_roles[key] == rules, f'{key} rules diverge'
           helm_dep = next(d for d in helm_docs if d and d.get('kind') == 'Deployment')
           kust_dep = yaml.safe_load(open('config/default/operator_deployment.yaml'))
           hc = helm_dep['spec']['template']['spec']['containers'][0]

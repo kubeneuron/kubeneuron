@@ -117,7 +117,7 @@ func (r *KubeNeuronReconciler) reconcileObservability(ctx context.Context, insta
 		conditions = append(conditions, observabilityCondition{collectorReadyCondition, condition})
 		var gpu *metav1.Condition
 		if dcgmScrapeEnabled(installation) {
-			gpu = gpuMetricsStatus(installation, dcgm)
+			gpu = r.gpuMetricsStatus(installation, dcgm)
 		}
 		conditions = append(conditions, observabilityCondition{gpuMetricsCondition, gpu})
 	default:

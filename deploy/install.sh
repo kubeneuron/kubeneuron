@@ -571,10 +571,22 @@ if ((UNINSTALL)); then
 	fi
 	say "If no other KubeNeuron installation needs this operator, remove only the operator and its permissions:"
 	cat <<COMMANDS
-kubectl -n $operator_ns delete deployment/kubeneuron-operator serviceaccount/kubeneuron-operator role/kubeneuron-operator-leader-election rolebinding/kubeneuron-operator-leader-election --ignore-not-found
-kubectl -n default delete role/kubeneuron-operator-root-events rolebinding/kubeneuron-operator-root-events --ignore-not-found
-kubectl delete clusterrole/kubeneuron-operator clusterrolebinding/kubeneuron-operator --ignore-not-found
+kubectl -n $operator_ns delete deployment/kubeneuron-operator serviceaccount/kubeneuron-operator role/kubeneuron-operator-leader-election rolebinding/kubeneuron-operator-leader-election rolebinding/kubeneuron-operator-namespace --ignore-not-found
+kubectl -n default delete role/kubeneuron-operator-root-events rolebinding/kubeneuron-operator-root-events role/kubeneuron-operator-node-events rolebinding/kubeneuron-operator-node-events --ignore-not-found
+kubectl -n kube-system delete role/kubeneuron-operator-autoscaler-status rolebinding/kubeneuron-operator-autoscaler-status --ignore-not-found
+kubectl delete clusterrole/kubeneuron-operator clusterrole/kubeneuron-operator-namespace clusterrole/kubeneuron-operator-dcgm-exporter clusterrolebinding/kubeneuron-operator --ignore-not-found
 COMMANDS
+	# The bindings install.sh made in the other installation namespaces and
+	# where dcgm-exporter runs.
+	kubectl get rolebindings --all-namespaces -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator \
+		-o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{"\n"}{end}' 2>/dev/null |
+		while read -r namespace binding; do
+			case "$namespace/$binding" in
+			"$operator_ns/kubeneuron-operator-namespace") ;;
+			*/kubeneuron-operator-namespace|*/kubeneuron-operator-dcgm-exporter)
+				echo "kubectl -n $namespace delete rolebinding/$binding --ignore-not-found" ;;
+			esac
+		done || true
 	exit 0
 fi
 
@@ -643,15 +655,108 @@ if [[ -z $existing_cr && $REQUESTED_PACK == bare-metal-alpha ]]; then
  previous_permission=true
 fi
 current_args=$(operator_args)
+# One JSON patch of the operator container, which it checks by name first.
+# The Go template owns $i and $c.
+# shellcheck disable=SC2016
+operator_index=$(kubectl -n kube-neuron get deployment kubeneuron-operator \
+  -o 'go-template={{range $i,$c := .spec.template.spec.containers}}{{if eq $c.name "operator"}}{{$i}}{{end}}{{end}}')
+[[ $operator_index =~ ^[0-9]+$ ]] || die "operator container missing from deployment"
+path="/spec/template/spec/containers/$operator_index"
+patch=""
 if [[ $previous_permission == true && $(operator_permission <<<"$current_args") != true ]]; then
- # The Go template owns $i and $c.
- # shellcheck disable=SC2016
- operator_index=$(kubectl -n kube-neuron get deployment kubeneuron-operator \
-   -o 'go-template={{range $i,$c := .spec.template.spec.containers}}{{if eq $c.name "operator"}}{{$i}}{{end}}{{end}}')
- [[ $operator_index =~ ^[0-9]+$ ]] || die "operator container missing from deployment"
- path="/spec/template/spec/containers/$operator_index"
+ patch+=",{\"op\":\"add\",\"path\":\"$path/args/-\",\"value\":\"--allow-node-level-actions=true\"}"
+fi
+
+# The operator manages installations in the namespaces of its
+# --installation-namespaces and looks for dcgm-exporter in those of
+# --dcgm-exporter-namespaces, with a RoleBinding in each. A re-run keeps the
+# namespaces it had and adds this installation's, the namespace of every
+# KubeNeuron in the cluster, as after an upgrade from a release whose operator
+# worked in all of them, and each namespace where a dcgm-exporter Service
+# runs. An installation namespace that no longer exists is left out. A
+# dcgm-exporter namespace is kept, for a GPU Operator installed later; a
+# re-run makes its RoleBinding once it exists. An operator without these
+# flags is of an earlier release, which works in every namespace.
+flag_values() { # $1 = flag: its comma-separated values in the arguments on stdin, one per line
+ local arg
+ while IFS= read -r arg; do
+   if [[ $arg == "$1="* ]]; then
+     tr ',' '\n' <<<"${arg#"$1="}"
+   fi
+ done
+}
+replace_flag() { # $1 = flag, $2 = value: JSON patch operations that set every argument of the flag
+ local arg index=0
+ while IFS= read -r arg; do
+   if [[ $arg == "$1="* ]]; then
+     printf ',{"op":"test","path":"%s/args/%d","value":"%s"},{"op":"replace","path":"%s/args/%d","value":"%s=%s"}' \
+       "$path" "$index" "$arg" "$path" "$index" "$1" "$2"
+   fi
+   index=$((index + 1))
+ done <<<"$current_args"
+}
+kubeneuron_fields() { # $1 = JSONPath of a field: its value in every KubeNeuron, one per line
+ kubectl get kubeneurons -o "jsonpath={range .items[*]}{$1}{\"\\n\"}{end}"
+}
+namespace_list() { # names on stdin, each once, sorted, comma-separated; "existing" keeps those that exist
+ local name
+ sort -u | while IFS= read -r name; do
+   if [[ -n $name ]] && { [[ ${1:-} != existing ]] || grep -Fxq -- "$name" <<<"$cluster_namespaces"; }; then
+     printf '%s\n' "$name"
+   fi
+ done | paste -sd, -
+}
+operator_rolebinding() { # $1 = name of the ClusterRole and of the RoleBinding, $2 = namespace
+ kubectl -n "$2" create rolebinding "$1" --clusterrole="$1" --serviceaccount=kube-neuron:kubeneuron-operator --dry-run=client -o yaml |
+   kubectl label --local -f - app.kubernetes.io/name=kube-neuron app.kubernetes.io/component=operator -o yaml |
+   kubectl apply -f - >/dev/null
+}
+if grep -q -- '^--installation-namespaces=' <<<"$current_args"; then
+ cluster_namespaces=$(kubectl get namespaces -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}') ||
+   die "could not list the namespaces"
+ installation_namespaces=$({
+   flag_values --installation-namespaces <<<"$previous_args"
+   flag_values --installation-namespaces <<<"$current_args"
+   echo "$NS"
+   kubeneuron_fields .spec.namespace
+ } | namespace_list existing) || die "could not read the namespaces of the KubeNeuron installations"
+ dcgm_services=$({ echo nvidia-dcgm-exporter; kubeneuron_fields .spec.observability.collector.dcgmExporter.serviceName; } | sort -u) ||
+   die "could not read the dcgm-exporter Service names of the KubeNeuron installations"
+ dcgm_namespaces=$({
+   flag_values --dcgm-exporter-namespaces <<<"$previous_args"
+   flag_values --dcgm-exporter-namespaces <<<"$current_args"
+   kubeneuron_fields .spec.observability.collector.dcgmExporter.namespace
+   while IFS= read -r service; do
+     if [[ -n $service ]]; then
+       kubectl get services --all-namespaces --field-selector "metadata.name=$service" \
+         -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}'
+     fi
+   done <<<"$dcgm_services"
+ } | namespace_list) || die "could not look for dcgm-exporter Services"
+ # Split on the commas: namespace names have no spaces or wildcards, and an
+ # empty list, unlike an empty array in bash 3.2 as on macOS, is no error.
+ # shellcheck disable=SC2086
+ for namespace in ${installation_namespaces//,/ }; do
+   # The manifest has the binding in kube-neuron.
+   if [[ $namespace != kube-neuron ]]; then
+     operator_rolebinding kubeneuron-operator-namespace "$namespace"
+   fi
+ done
+ # shellcheck disable=SC2086
+ for namespace in ${dcgm_namespaces//,/ }; do
+   if grep -Fxq -- "$namespace" <<<"$cluster_namespaces"; then
+     operator_rolebinding kubeneuron-operator-dcgm-exporter "$namespace"
+   fi
+ done
+ patch+=$(replace_flag --installation-namespaces "$installation_namespaces")
+ patch+=$(replace_flag --dcgm-exporter-namespaces "$dcgm_namespaces")
+ dcgm_shown=${dcgm_namespaces//,/, }
+ say "the operator manages installations in: ${installation_namespaces//,/, }"
+ say "it looks for dcgm-exporter in: ${dcgm_shown:-no namespace}"
+fi
+if [[ -n $patch ]]; then
  kubectl -n kube-neuron patch deployment kubeneuron-operator --type=json \
-   -p "[{\"op\":\"test\",\"path\":\"$path/name\",\"value\":\"operator\"},{\"op\":\"add\",\"path\":\"$path/args/-\",\"value\":\"--allow-node-level-actions=true\"}]" >/dev/null
+   -p "[{\"op\":\"test\",\"path\":\"$path/name\",\"value\":\"operator\"}$patch]" >/dev/null
 fi
 kubectl -n kube-neuron rollout status deployment/kubeneuron-operator --timeout=180s >/dev/null
 say "generating operational secrets"

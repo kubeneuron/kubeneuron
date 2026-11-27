@@ -186,22 +186,16 @@ func TestAgentServiceAccountDisablesImplicitTokenMount(t *testing.T) {
 }
 
 func TestOperatorRBACCanReconcilePVCAndDelegateControllerRole(t *testing.T) {
-	data, err := os.ReadFile("../../config/rbac/operator_role.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var operatorRole rbacv1.ClusterRole
-	if err := sigsyaml.Unmarshal(data, &operatorRole); err != nil {
-		t.Fatal(err)
-	}
+	rbac := loadOperatorRBAC(t, []string{"kube-neuron-system"}, nil)
 
 	// The operator must be able to grant everything the managed controller
 	// role can ever contain (RBAC escalation prevention: you cannot grant what
-	// you do not hold). The widest shape is the enabled checkpoint policy,
-	// whose pod rule carries `patch`, so the static role is checked against
-	// THAT, not against the default-off role: the static file cannot be
-	// conditional, and the operator holds the verb whether or not any
-	// installation currently asks for it.
+	// you do not hold), in the whole cluster, where the role is bound. The
+	// widest shape is the enabled checkpoint policy, whose pod rule carries
+	// `patch`, so the static role is checked against THAT, not against the
+	// default-off role: the static file cannot be conditional, and the
+	// operator holds the verb whether or not any installation currently asks
+	// for it.
 	enabled := testKubeNeuron()
 	enabled.Spec.Safety.CheckpointCoordination = &kubeneuronv1alpha1.CheckpointCoordinationSpec{Enabled: true, Namespaces: []string{"ml"}}
 	enabled.Spec.Safety.TopologyClassifier = &kubeneuronv1alpha1.TopologyClassifierSpec{DRA: &kubeneuronv1alpha1.TopologyClassifierDRASpec{Enabled: true}}
@@ -209,27 +203,32 @@ func TestOperatorRBACCanReconcilePVCAndDelegateControllerRole(t *testing.T) {
 	required = append(required, controllerClusterRole(testKubeNeuron()).Rules...)
 	required = append(required, rbacv1.PolicyRule{
 		APIGroups: []string{""},
-		Resources: []string{"persistentvolumeclaims"},
-		Verbs:     []string{"create", "get", "list", "update", "watch"},
-	})
-	required = append(required, rbacv1.PolicyRule{
-		APIGroups: []string{""},
 		Resources: []string{"namespaces"},
 		Verbs:     []string{"get"},
 	})
 	for _, wanted := range required {
-		if !rulesCover(operatorRole.Rules, wanted) {
+		if !rbac.grants("", wanted) {
 			t.Errorf("operator ClusterRole does not cover %#v", wanted)
 		}
 	}
-	for _, rule := range operatorRole.Rules {
-		if containsString(rule.Verbs, "escalate") || containsString(rule.Verbs, "bind") {
-			t.Errorf("operator ClusterRole must not grant bind/escalate: %#v", rule)
-		}
-		if containsString(rule.Resources, "namespaces") {
-			for _, forbidden := range []string{"create", "update", "patch", "delete"} {
-				if containsString(rule.Verbs, forbidden) || containsString(rule.Verbs, "*") {
-					t.Errorf("operator must not manage namespaces with %q: %#v", forbidden, rule)
+	claim := rbacv1.PolicyRule{
+		APIGroups: []string{""},
+		Resources: []string{"persistentvolumeclaims"},
+		Verbs:     []string{"create", "get", "list", "update", "watch"},
+	}
+	if !rbac.grants("kube-neuron-system", claim) {
+		t.Errorf("operator cannot reconcile the controller's claim in the installation namespace: %#v", claim)
+	}
+	for _, document := range staticRBACDocuments(t) {
+		for _, rule := range document.Rules {
+			if containsString(rule.Verbs, "escalate") || containsString(rule.Verbs, "bind") {
+				t.Errorf("%s %s must not grant bind/escalate: %#v", document.Kind, document.Metadata.Name, rule)
+			}
+			if containsString(rule.Resources, "namespaces") {
+				for _, forbidden := range []string{"create", "update", "patch", "delete"} {
+					if containsString(rule.Verbs, forbidden) || containsString(rule.Verbs, "*") {
+						t.Errorf("operator must not manage namespaces with %q: %#v", forbidden, rule)
+					}
 				}
 			}
 		}
@@ -241,14 +240,8 @@ func TestOperatorRBACCanReconcilePVCAndDelegateControllerRole(t *testing.T) {
 // inherit a role that only covers yesterday's kinds. The Helm mirror test below
 // enforces the same rules for the chart.
 func TestOperatorRBACCoversCRDStatusesAndManagedWrites(t *testing.T) {
-	raw, err := os.ReadFile("../../config/rbac/operator_role.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var role rbacv1.ClusterRole
-	if err := sigsyaml.Unmarshal(raw, &role); err != nil {
-		t.Fatal(err)
-	}
+	const namespace = "kube-neuron-system"
+	rbac := loadOperatorRBAC(t, []string{namespace}, nil)
 	paths, err := filepath.Glob("../../config/crd/bases/*.yaml")
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("CRD manifests: %v (%d)", err, len(paths))
@@ -279,7 +272,7 @@ func TestOperatorRBACCoversCRDStatusesAndManagedWrites(t *testing.T) {
 			}
 			checked++
 			want := rbacv1.PolicyRule{APIGroups: []string{crd.Spec.Group}, Resources: []string{crd.Spec.Names.Plural + "/status"}, Verbs: []string{"get", "patch", "update"}}
-			if !rulesCover(role.Rules, want) {
+			if !rbac.grants("", want) {
 				t.Errorf("operator cannot reconcile status in %s: %#v", path, want)
 			}
 		}
@@ -287,75 +280,107 @@ func TestOperatorRBACCoversCRDStatusesAndManagedWrites(t *testing.T) {
 	if checked == 0 {
 		t.Fatal("no CRD status subresources checked")
 	}
-	if !rulesCover(role.Rules, rbacv1.PolicyRule{APIGroups: []string{"apps"}, Resources: []string{"daemonsets"}, Verbs: []string{"delete"}}) {
+	if !rbac.grants(namespace, rbacv1.PolicyRule{APIGroups: []string{"apps"}, Resources: []string{"daemonsets"}, Verbs: []string{"delete"}}) {
 		t.Error("operator cannot remove its owned legacy detect DaemonSet")
 	}
 	// CreateOrUpdate for these resources is separate from delegated controller
 	// privileges. This catches missing operator writes even if the controller
 	// does not need the same permission.
-	for _, want := range []rbacv1.PolicyRule{
-		{APIGroups: []string{""}, Resources: []string{"configmaps", "secrets", "services", "serviceaccounts", "persistentvolumeclaims"}, Verbs: []string{"create", "get", "update"}},
-		{APIGroups: []string{"apps"}, Resources: []string{"deployments", "daemonsets"}, Verbs: []string{"create", "get", "update"}},
-		{APIGroups: []string{"policy"}, Resources: []string{"poddisruptionbudgets"}, Verbs: []string{"create", "get", "update"}},
-		{APIGroups: []string{"rbac.authorization.k8s.io"}, Resources: []string{"clusterroles", "clusterrolebindings"}, Verbs: []string{"create", "get", "update"}},
+	for _, want := range []struct {
+		namespace string
+		rule      rbacv1.PolicyRule
+	}{
+		{namespace, rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"configmaps", "secrets", "services", "serviceaccounts", "persistentvolumeclaims"}, Verbs: []string{"create", "get", "update"}}},
+		{namespace, rbacv1.PolicyRule{APIGroups: []string{"apps"}, Resources: []string{"deployments", "daemonsets"}, Verbs: []string{"create", "get", "update"}}},
+		{namespace, rbacv1.PolicyRule{APIGroups: []string{"policy"}, Resources: []string{"poddisruptionbudgets"}, Verbs: []string{"create", "get", "update"}}},
+		{"", rbacv1.PolicyRule{APIGroups: []string{"rbac.authorization.k8s.io"}, Resources: []string{"clusterroles", "clusterrolebindings"}, Verbs: []string{"create", "get", "update"}}},
 	} {
-		for _, resource := range want.Resources {
-			single := want
-			single.Resources = []string{resource}
-			if !rulesCover(role.Rules, single) {
-				t.Errorf("operator cannot reconcile managed objects: %#v", single)
-			}
+		if !rbac.grants(want.namespace, want.rule) {
+			t.Errorf("operator cannot reconcile managed objects in %q: %#v", want.namespace, want.rule)
+		}
+	}
+	// None of these is the operator's outside the installation namespaces.
+	for _, resource := range []string{"configmaps", "secrets", "services"} {
+		if rbac.allows("elsewhere", "", resource, "get", "") {
+			t.Errorf("operator may read %s outside the installation namespaces", resource)
 		}
 	}
 }
 
-// TestHelmOperatorRoleMirrorsStaticRBAC mechanically checks the promise the
-// Helm template makes in its own comment: the chart's operator ClusterRole
-// rules are the rules of config/rbac/operator_role.yaml, in the same order.
-// The template's metadata carries Go-template expressions, so only the
-// ClusterRole document's `rules:` block — plain YAML by construction — is
-// parsed; this is deliberately not a Helm render and asserts nothing about
-// chart semantics beyond that block.
-func TestHelmOperatorRoleMirrorsStaticRBAC(t *testing.T) {
-	static, err := os.ReadFile("../../config/rbac/operator_role.yaml")
-	if err != nil {
-		t.Fatal(err)
+// TestHelmRolesMirrorStaticRBAC mechanically checks the promise the Helm
+// template makes in its comments: each Role and ClusterRole of the chart has
+// the rules of the one of the same name in config/rbac, in the same order,
+// and the chart has no other.
+func TestHelmRolesMirrorStaticRBAC(t *testing.T) {
+	static := map[string][]rbacv1.PolicyRule{}
+	for _, document := range staticRBACDocuments(t) {
+		if document.Kind == "Role" || document.Kind == "ClusterRole" {
+			static[document.Kind+" "+document.Metadata.Name] = document.Rules
+		}
 	}
-	var operatorRole rbacv1.ClusterRole
-	if err := sigsyaml.Unmarshal(static, &operatorRole); err != nil {
-		t.Fatal(err)
+	chart := helmRoleRules(t)
+	for key, rules := range static {
+		got, ok := chart[key]
+		switch {
+		case !ok:
+			t.Errorf("deploy/helm/kubeneuron/templates/rbac.yaml has no %s", key)
+		case !reflect.DeepEqual(got, rules):
+			t.Errorf("deploy/helm/kubeneuron/templates/rbac.yaml %s rules differ from config/rbac\nhelm:   %#v\nstatic: %#v", key, got, rules)
+		}
 	}
+	for key := range chart {
+		if _, ok := static[key]; !ok {
+			t.Errorf("deploy/helm/kubeneuron/templates/rbac.yaml has %s, which config/rbac does not", key)
+		}
+	}
+}
+
+// helmRoleRules are the rules of each Role and ClusterRole of the chart, by
+// kind and name, with the default ServiceAccount name. The template's
+// metadata carries Go-template expressions, so only each document's kind,
+// name and `rules:` block, plain YAML by construction, are read; this is
+// deliberately not a Helm render and asserts nothing about chart semantics
+// beyond those.
+func helmRoleRules(t *testing.T) map[string][]rbacv1.PolicyRule {
+	t.Helper()
 	helm, err := os.ReadFile("../../deploy/helm/kubeneuron/templates/rbac.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var rulesBlock string
+	chart := map[string][]rbacv1.PolicyRule{}
 	for _, doc := range strings.Split(string(helm), "\n---\n") {
-		if !strings.Contains(doc, "kind: ClusterRole\n") {
+		var kind string
+		for _, candidate := range []string{"Role", "ClusterRole"} {
+			if strings.Contains(doc, "\nkind: "+candidate+"\n") {
+				kind = candidate
+			}
+		}
+		if kind == "" {
 			continue
 		}
+		start := strings.Index(doc, "\n  name: ")
+		if start < 0 {
+			t.Fatalf("Helm %s document has no name:\n%s", kind, doc)
+		}
+		name, _, _ := strings.Cut(doc[start+len("\n  name: "):], "\n")
+		name = strings.ReplaceAll(name, "{{ .Values.serviceAccount.name }}", "kubeneuron-operator")
 		idx := strings.Index(doc, "\nrules:\n")
 		if idx < 0 {
-			t.Fatalf("Helm operator ClusterRole document has no rules block:\n%s", doc)
+			t.Fatalf("Helm %s %s has no rules block:\n%s", kind, name, doc)
 		}
-		rulesBlock = doc[idx+1:]
-		break
+		block := doc[idx+1:]
+		if strings.Contains(block, "{{") {
+			t.Fatalf("Helm %s %s rules must be plain YAML to be checked against config/rbac:\n%s", kind, name, block)
+		}
+		var parsed struct {
+			Rules []rbacv1.PolicyRule `json:"rules"`
+		}
+		if err := sigsyaml.UnmarshalStrict([]byte(block), &parsed); err != nil {
+			t.Fatalf("Helm %s %s: %v", kind, name, err)
+		}
+		chart[kind+" "+name] = parsed.Rules
 	}
-	if rulesBlock == "" {
-		t.Fatal("no ClusterRole document found in the Helm RBAC template")
-	}
-	if strings.Contains(rulesBlock, "{{") {
-		t.Fatalf("Helm operator ClusterRole rules must be plain YAML to be checked against the static role:\n%s", rulesBlock)
-	}
-	var chart struct {
-		Rules []rbacv1.PolicyRule `json:"rules"`
-	}
-	if err := sigsyaml.UnmarshalStrict([]byte(rulesBlock), &chart); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(chart.Rules, operatorRole.Rules) {
-		t.Fatalf("deploy/helm/kubeneuron/templates/rbac.yaml operator ClusterRole rules differ from config/rbac/operator_role.yaml\nhelm:   %#v\nstatic: %#v", chart.Rules, operatorRole.Rules)
-	}
+	return chart
 }
 
 func TestLeaderElectionRoleCanRecordOnlyNamespacedEvents(t *testing.T) {

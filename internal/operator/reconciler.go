@@ -82,6 +82,31 @@ type KubeNeuronReconciler struct {
 	// NetworkPolicy admits the operator's pods from there. Empty admits
 	// them from any namespace.
 	OperatorNamespace string
+	// InstallationNamespaces are the namespaces the operator manages
+	// installations in (--installation-namespaces, the Helm value
+	// installationNamespaces): its cache and its permissions cover these
+	// only. A KubeNeuron in another namespace is marked
+	// NamespaceNotPermitted and left as it is. Empty, as in tests, permits
+	// every namespace.
+	InstallationNamespaces []string
+	// UnusableNamespaces are the installation namespaces the operator found
+	// it may not work in when it started, with the reason (see
+	// CheckNamespaces). Its cache leaves them out, and a KubeNeuron in one of
+	// them is marked NamespaceNotPermitted and left as it is.
+	UnusableNamespaces map[string]string
+	// UnusableGrantNamespaces are the namespaces of grantNamespaces where
+	// the operator found it may not list its Roles and RoleBindings when it
+	// started, with the reason. Its cache leaves them out, and it makes no
+	// grant there: CloudRecoveryAvailable says so for an installation that
+	// needs one.
+	UnusableGrantNamespaces map[string]string
+	// DCGMExporterNamespaces are the namespaces a Managed collector's
+	// dcgm-exporter is looked for in, and the only ones
+	// spec.observability.collector.dcgmExporter.namespace may name
+	// (--dcgm-exporter-namespaces, the Helm value dcgmExporterNamespaces).
+	// The operator may read Services and Pods there only. Empty looks in
+	// none.
+	DCGMExporterNamespaces []string
 }
 
 // event emits a Kubernetes Event when a recorder is wired.
@@ -154,6 +179,9 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 	var installation kubeneuronv1alpha1.KubeNeuron
 	if err := r.Get(ctx, req.NamespacedName, &installation); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if message := r.namespaceNotPermittedMessage(installation.Spec.Namespace); message != "" {
+		return ctrl.Result{}, r.updateNamespaceNotPermitted(ctx, &installation, message)
 	}
 	denied := !installation.Spec.Safety.NodeLevelActions || !r.AllowNodeLevelActions
 	if denied {
@@ -513,7 +541,11 @@ func (r *KubeNeuronReconciler) updateStatus(ctx context.Context, installation *k
 	before := installation.DeepCopy()
 	installation.Status.ObservedGeneration = installation.Generation
 	r.setInventoryConditions(ctx, installation, installation.Spec.Safety.NodeLevelActions)
-	meta.SetStatusCondition(&installation.Status.Conditions, cloudRecoveryCondition(installation))
+	recovery := cloudRecoveryCondition(installation)
+	if status, message := r.grantNotPermitted(installation); message != "" {
+		recovery.Status, recovery.Reason, recovery.Message = status, namespaceNotPermitted, message
+	}
+	meta.SetStatusCondition(&installation.Status.Conditions, recovery)
 	kernelLog := metav1.Condition{
 		Type: "KernelLogSource", ObservedGeneration: installation.Generation,
 		Status: metav1.ConditionFalse, Reason: "KernelLogNotMounted",
@@ -1384,8 +1416,13 @@ func (r *KubeNeuronReconciler) mapConfigurationToKubeNeuron(_ context.Context, o
 // example, is seen at the next reconcile, at the latest at the periodic one.
 func (r *KubeNeuronReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	watches := ctrl.NewControllerManagedBy(mgr).For(&kubeneuronv1alpha1.KubeNeuron{})
-	for _, object := range ownedObjects() {
-		watches = watches.Owns(object)
+	// With no namespace to work in, nothing of a namespace is watched: an
+	// informer there could not list, and an empty cache namespace list would
+	// be the whole cluster.
+	if r.watchesNamespaces() {
+		for _, object := range ownedObjects() {
+			watches = watches.Owns(object)
+		}
 	}
 	for _, object := range configurationObjects() {
 		watches = watches.Watches(object, handler.EnqueueRequestsFromMapFunc(r.mapConfigurationToKubeNeuron))

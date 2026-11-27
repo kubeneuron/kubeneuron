@@ -991,8 +991,11 @@ spec:
                               names of the user's workloads.
                             type: boolean
                           namespace:
-                            description: Namespace of the Service. Empty searches
-                              every namespace.
+                            description: |-
+                              Namespace of the Service. Empty searches each namespace where the
+                              operator may look for dcgm-exporter: those of its
+                              --dcgm-exporter-namespaces, the Helm value dcgmExporterNamespaces.
+                              A namespace outside them is not searched.
                             maxLength: 63
                             pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                             type: string

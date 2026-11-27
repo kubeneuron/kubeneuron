@@ -86,7 +86,6 @@ kind create cluster --name "$CLUSTER_NAME" --config "$work/kind.yaml" --kubeconf
 kind load docker-image --name "$CLUSTER_NAME" "$OPERATOR_IMAGE" "$control" "$AGENT_IMAGE"
 "$d/install-operator.sh"
 k=(kubectl --context "kind-$CLUSTER_NAME")
-"${k[@]}" create namespace rehearsal
 for secret in rehearsal-operator-api-token rehearsal-webhook-token; do
   openssl rand -hex 32 | tr -d '\n' | "${k[@]}" -n rehearsal create secret generic "$secret" --from-file=token=/dev/stdin
 done

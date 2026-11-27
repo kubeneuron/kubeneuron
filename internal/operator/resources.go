@@ -139,6 +139,11 @@ func controllerPodLabels(installation *kubeneuronv1alpha1.KubeNeuron, selector m
 	return labels
 }
 
+// awsCloud reports whether an installation selects AWS.
+func awsCloud(installation *kubeneuronv1alpha1.KubeNeuron) bool {
+	return installation.Spec.Cloud != nil && installation.Spec.Cloud.Provider == "aws"
+}
+
 // azureCloud is the AKS block of an installation that selects Azure.
 func azureCloud(installation *kubeneuronv1alpha1.KubeNeuron) *kubeneuronv1alpha1.AzureCloudSpec {
 	if cloud := installation.Spec.Cloud; cloud != nil && cloud.Provider == "azure" {

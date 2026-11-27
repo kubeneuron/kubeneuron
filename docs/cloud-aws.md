@@ -86,7 +86,15 @@ The read-only preflight checks the managed node group and its backing Auto Scali
 
 For AWS installations the operator creates a Role and RoleBinding in
 `kube-system` that let the controller read the `cluster-autoscaler-status`
-ConfigMap (`get` only). They are removed when the AWS provider is turned off.
+ConfigMap (`get` only). When the AWS provider is turned off, the operator
+empties the Role, so that it grants nothing; the Role and its binding are
+deleted with the KubeNeuron resource. The operator makes them with its own
+Role and RoleBinding `kubeneuron-operator-autoscaler-status` in
+`kube-system`, which come with the install manifest and the Helm chart.
+Without these it changes nothing in `kube-system`, add-first replacement on
+EKS is unavailable, and the installation's `CloudRecoveryAvailable`
+condition is Unknown with reason `NamespaceNotPermitted`; its message says
+how to get them back.
 
 | Actions | IAM resource |
 | --- | --- |

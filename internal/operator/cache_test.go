@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
@@ -49,18 +50,22 @@ func (l *liveReads) take() map[string]int {
 
 // managerClient reads as the manager's client does with CacheOptions and
 // UncachedObjects, over a fake API server: a kind nothing watches fails, an
-// object of a label-selected kind without the label is not found, and an
-// uncached kind is read from the API server, as a live read.
+// object of a label-selected kind without the label is not found, a read in
+// a namespace the cache does not watch fails, and an uncached kind is read
+// from the API server, as a live read. Cached reads are served from store,
+// the API server's objects as the informers hold them.
 type managerClient struct {
 	client.Client
-	scheme    *runtime.Scheme
-	selectors map[schema.GroupVersionKind]labels.Selector
-	watched   map[schema.GroupVersionKind]bool
-	uncached  map[schema.GroupVersionKind]bool
-	live      *liveReads
+	store      client.Reader
+	scheme     *runtime.Scheme
+	selectors  map[schema.GroupVersionKind]labels.Selector
+	namespaces map[schema.GroupVersionKind]map[string]cache.Config
+	watched    map[schema.GroupVersionKind]bool
+	uncached   map[schema.GroupVersionKind]bool
+	live       *liveReads
 }
 
-func newManagerClient(t *testing.T, api client.Client, scheme *runtime.Scheme, live *liveReads) *managerClient {
+func newManagerClient(t *testing.T, api client.Client, scheme *runtime.Scheme, live *liveReads, installationNamespaces, grants []string) *managerClient {
 	t.Helper()
 	gvk := func(object runtime.Object) schema.GroupVersionKind {
 		kind, err := apiutil.GVKForObject(object, scheme)
@@ -69,10 +74,20 @@ func newManagerClient(t *testing.T, api client.Client, scheme *runtime.Scheme, l
 		}
 		return kind
 	}
-	c := &managerClient{Client: api, scheme: scheme, live: live, selectors: map[schema.GroupVersionKind]labels.Selector{},
-		watched: map[schema.GroupVersionKind]bool{}, uncached: map[schema.GroupVersionKind]bool{}}
-	for object, by := range CacheOptions().ByObject {
+	c := &managerClient{Client: api, store: api, scheme: scheme, live: live, selectors: map[schema.GroupVersionKind]labels.Selector{},
+		namespaces: map[schema.GroupVersionKind]map[string]cache.Config{},
+		watched:    map[schema.GroupVersionKind]bool{}, uncached: map[schema.GroupVersionKind]bool{}}
+	options := CacheOptions(installationNamespaces, grants)
+	for object, by := range options.ByObject {
 		c.selectors[gvk(object)] = by.Label
+		// Namespaced kinds default to the cache's namespaces.
+		namespaces := by.Namespaces
+		if namespaces == nil {
+			namespaces = options.DefaultNamespaces
+		}
+		if namespaces != nil {
+			c.namespaces[gvk(object)] = namespaces
+		}
 	}
 	for _, object := range UncachedObjects() {
 		c.uncached[gvk(object)] = true
@@ -103,18 +118,23 @@ func (c *managerClient) Get(ctx context.Context, key client.ObjectKey, obj clien
 	case !c.watched[gvk]:
 		return fmt.Errorf("%s is not cached", gvk.Kind)
 	}
+	if namespaces, ok := c.namespaces[gvk]; ok {
+		if _, ok := namespaces[key.Namespace]; !ok {
+			return fmt.Errorf("unable to get: %v because of unknown namespace for the cache", key)
+		}
+	}
 	// The cache leaves obj alone when it does not hold the object.
 	stored, ok := obj.DeepCopyObject().(client.Object)
 	if !ok {
 		return fmt.Errorf("%T is not an object", obj)
 	}
-	if err := c.Client.Get(ctx, key, stored, opts...); err != nil {
+	if err := c.store.Get(ctx, key, stored, opts...); err != nil {
 		return err
 	}
 	if selector := c.selectors[gvk]; selector != nil && !selector.Matches(labels.Set(stored.GetLabels())) {
 		return apierrors.NewNotFound(schema.GroupResource{Group: gvk.Group, Resource: strings.ToLower(gvk.Kind)}, key.Name)
 	}
-	return c.Client.Get(ctx, key, obj, opts...)
+	return c.store.Get(ctx, key, obj, opts...)
 }
 
 func (c *managerClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
@@ -129,11 +149,17 @@ func (c *managerClient) List(ctx context.Context, list client.ObjectList, opts .
 	case !c.watched[gvk]:
 		return fmt.Errorf("%s is not cached", gvk.Kind)
 	}
-	if err := c.Client.List(ctx, list, opts...); err != nil {
+	namespaces, restricted := c.namespaces[gvk]
+	if namespace := (&client.ListOptions{}).ApplyOptions(opts).Namespace; restricted && namespace != "" {
+		if _, ok := namespaces[namespace]; !ok {
+			return fmt.Errorf("unable to list: %v because of unknown namespace for the cache", namespace)
+		}
+	}
+	if err := c.store.List(ctx, list, opts...); err != nil {
 		return err
 	}
 	selector := c.selectors[gvk]
-	if selector == nil {
+	if selector == nil && !restricted {
 		return nil
 	}
 	items, err := meta.ExtractList(list)
@@ -142,9 +168,14 @@ func (c *managerClient) List(ctx context.Context, list client.ObjectList, opts .
 	}
 	var kept []runtime.Object
 	for _, item := range items {
-		if object, ok := item.(client.Object); ok && selector.Matches(labels.Set(object.GetLabels())) {
-			kept = append(kept, item)
+		object, ok := item.(client.Object)
+		if !ok || (selector != nil && !selector.Matches(labels.Set(object.GetLabels()))) {
+			continue
 		}
+		if _, ok := namespaces[object.GetNamespace()]; restricted && !ok {
+			continue
+		}
+		kept = append(kept, item)
 	}
 	return meta.SetList(list, kept)
 }
@@ -177,12 +208,15 @@ func cachedFixture(t *testing.T, kn *kubeneuronv1alpha1.KubeNeuron, extra ...cli
 	t.Helper()
 	api, fixture := reconcileObservabilityFixture(t, kn, extra...)
 	live := &liveReads{reads: map[string]int{}}
+	namespaces := []string{kn.Spec.Namespace}
 	start := func() *KubeNeuronReconciler {
 		return &KubeNeuronReconciler{
-			Client:            newManagerClient(t, api, fixture.Scheme, live),
-			APIReader:         apiReader{Reader: api, scheme: fixture.Scheme, live: live},
-			Scheme:            fixture.Scheme,
-			OperatorNamespace: fixture.OperatorNamespace,
+			Client:                 newManagerClient(t, api, fixture.Scheme, live, namespaces, grantNamespaces),
+			APIReader:              apiReader{Reader: api, scheme: fixture.Scheme, live: live},
+			Scheme:                 fixture.Scheme,
+			OperatorNamespace:      fixture.OperatorNamespace,
+			InstallationNamespaces: namespaces,
+			DCGMExporterNamespaces: fixture.DCGMExporterNamespaces,
 		}
 	}
 	return api, start, live
@@ -196,7 +230,7 @@ func operatorIssued(kn *kubeneuronv1alpha1.KubeNeuron) *kubeneuronv1alpha1.KubeN
 var fleetRequest = ctrl.Request{NamespacedName: types.NamespacedName{Name: "fleet"}}
 
 func TestOperatorCachesOnlyItsOwnObjects(t *testing.T) {
-	options := CacheOptions()
+	options := CacheOptions(nil, nil)
 	if !options.ReaderFailOnMissingInformer {
 		t.Error("a cached read of a kind the operator does not watch would start an informer for the whole cluster")
 	}

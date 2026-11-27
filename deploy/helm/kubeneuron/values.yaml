@@ -30,6 +30,21 @@ serviceAccount:
   # Name of the operator ServiceAccount the chart creates.
   name: kubeneuron-operator
 
+# Namespaces where KubeNeuron installations may be: the spec.namespace of
+# each KubeNeuron resource. The operator manages an installation only in one
+# of them, and holds its rights on the objects of an installation in these
+# namespaces only. Each must exist before helm install or helm upgrade.
+# Empty: the release namespace.
+installationNamespaces: []
+
+# Namespaces where the operator may look for dcgm-exporter, for an
+# installation with a managed collector. It may read Services and Pods in
+# them, and nothing else there. The chart binds that read in each of them
+# that exists; after you create one, run helm upgrade again. Empty: the
+# operator looks nowhere.
+dcgmExporterNamespaces:
+  - gpu-operator
+
 # Accelerator adapters the operator enables on the agents of every
 # KubeNeuron installation, in addition to that installation's own
 # spec.agent.adapters (an entry there replaces the one here for the same

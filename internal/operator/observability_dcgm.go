@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,7 +16,6 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -109,6 +109,13 @@ type dcgmTarget struct {
 
 type dcgmDiscovery struct {
 	Services []dcgmService
+	// Searched are the namespaces looked in, Forbidden those of them the
+	// operator may not read. NotPermitted is a configured namespace outside
+	// --dcgm-exporter-namespaces, which is not read; Permitted is that list.
+	Searched     []string
+	Forbidden    []string
+	NotPermitted string
+	Permitted    []string
 }
 
 func (d *dcgmDiscovery) targets() int {
@@ -127,33 +134,42 @@ func (r *KubeNeuronReconciler) reader() client.Reader {
 }
 
 // discoverDCGMExporter finds the dcgm-exporter Services by name, in the
-// configured namespace or in all, and the running pods behind their
-// gpu-metrics port. It reads with the uncached reader: the operator keeps
-// no cluster-wide cache of Services or Pods for this.
+// configured namespace or in each of --dcgm-exporter-namespaces, and the
+// running pods behind their gpu-metrics port. The operator may read Services
+// and Pods in those namespaces only: a configured namespace outside them is
+// not read, and one it may not read is reported, not an error, unless it
+// does not exist, which is no Service there. It reads with the uncached
+// reader: the operator keeps no cache of Services or Pods for this.
 func (r *KubeNeuronReconciler) discoverDCGMExporter(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron) (*dcgmDiscovery, error) {
 	reader := r.reader()
 	name := dcgmServiceName(installation)
-	var services []corev1.Service
+	discovery := &dcgmDiscovery{Searched: r.DCGMExporterNamespaces, Permitted: r.DCGMExporterNamespaces}
 	if spec := dcgmScrapeSpec(installation); spec != nil && spec.Namespace != "" {
+		if !slices.Contains(r.DCGMExporterNamespaces, spec.Namespace) {
+			discovery.Searched, discovery.NotPermitted = nil, spec.Namespace
+			return discovery, nil
+		}
+		discovery.Searched = []string{spec.Namespace}
+	}
+	var services []corev1.Service
+	for _, namespace := range discovery.Searched {
 		var service corev1.Service
-		err := reader.Get(ctx, types.NamespacedName{Name: name, Namespace: spec.Namespace}, &service)
+		err := reader.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, &service)
 		switch {
 		case apierrors.IsNotFound(err):
+		case apierrors.IsForbidden(err):
+			// A namespace that does not exist has no RoleBinding either.
+			if err := reader.Get(ctx, types.NamespacedName{Name: namespace}, &corev1.Namespace{}); !apierrors.IsNotFound(err) {
+				discovery.Forbidden = append(discovery.Forbidden, namespace)
+			}
 		case err != nil:
-			return nil, fmt.Errorf("get dcgm-exporter Service %s/%s: %w", spec.Namespace, name, err)
+			return nil, fmt.Errorf("get dcgm-exporter Service %s/%s: %w", namespace, name, err)
 		default:
 			services = append(services, service)
 		}
-	} else {
-		var list corev1.ServiceList
-		if err := reader.List(ctx, &list, client.MatchingFieldsSelector{Selector: fields.OneTermEqualSelector("metadata.name", name)}); err != nil {
-			return nil, fmt.Errorf("list dcgm-exporter Services named %s: %w", name, err)
-		}
-		services = list.Items
 	}
 	sort.Slice(services, func(i, j int) bool { return services[i].Namespace < services[j].Namespace })
 
-	discovery := &dcgmDiscovery{}
 	var nodes map[string]string
 	for i := range services {
 		service := &services[i]
@@ -338,15 +354,46 @@ func dcgmScrapeReceiver(installation *kubeneuronv1alpha1.KubeNeuron) map[string]
 	}}}}
 }
 
-func gpuMetricsStatus(installation *kubeneuronv1alpha1.KubeNeuron, discovery *dcgmDiscovery) *metav1.Condition {
-	where := "in any namespace"
-	if spec := dcgmScrapeSpec(installation); spec != nil && spec.Namespace != "" {
-		where = "in namespace " + spec.Namespace
+// gpuMetricsStatus is the GPU metrics condition of a Managed collector. A
+// message that says dcgm-exporter was not found or may not be looked for
+// names the namespaces and ends with a command.
+func (r *KubeNeuronReconciler) gpuMetricsStatus(installation *kubeneuronv1alpha1.KubeNeuron, discovery *dcgmDiscovery) *metav1.Condition {
+	if discovery == nil {
+		discovery = &dcgmDiscovery{}
 	}
-	if discovery == nil || len(discovery.Services) == 0 {
-		return notReady("NotFound", fmt.Sprintf(
-			"no dcgm-exporter found: no Service %s with a %s port %s; KubeNeuron does not install dcgm-exporter",
-			dcgmServiceName(installation), dcgmPortName, where))
+	permitted := "no namespace"
+	if len(discovery.Permitted) > 0 {
+		permitted = strings.Join(discovery.Permitted, ", ")
+	}
+	if discovery.NotPermitted != "" {
+		return notReady(namespaceNotPermitted, fmt.Sprintf(
+			"spec.observability.collector.dcgmExporter.namespace is %s, and the operator may look for dcgm-exporter only in %s. "+
+				"To add %s: with install.sh, run it again as for an upgrade, which adds the namespace this field names and each namespace where it finds dcgm-exporter; "+
+				"with Helm, add it to the value dcgmExporterNamespaces and run helm upgrade; "+
+				"with the install manifest, add it to the operator's --dcgm-exporter-namespaces, as docs/install.md shows, and run: %s",
+			discovery.NotPermitted, permitted, discovery.NotPermitted, r.bindCommand("kubeneuron-operator-dcgm-exporter", discovery.NotPermitted)))
+	}
+	if len(discovery.Services) == 0 {
+		where := "in no namespace: the operator may look for it in none"
+		if len(discovery.Searched) > 0 {
+			where = "in " + namespaceList(discovery.Searched)
+		}
+		message := fmt.Sprintf("no dcgm-exporter found: no Service %s with a %s port %s.",
+			dcgmServiceName(installation), dcgmPortName, where)
+		if len(discovery.Forbidden) > 0 {
+			var binds []string
+			for _, namespace := range discovery.Forbidden {
+				binds = append(binds, r.bindCommand("kubeneuron-operator-dcgm-exporter", namespace))
+			}
+			return notReady("NotFound", message+fmt.Sprintf(" The operator may not read %s: the RoleBinding kubeneuron-operator-dcgm-exporter is missing there. "+
+				"KubeNeuron does not install dcgm-exporter. To create the RoleBinding: with install.sh, run it again as for an upgrade, which makes it; "+
+				"with Helm, run helm upgrade; with the install manifest, run: %s", namespaceList(discovery.Forbidden), strings.Join(binds, " && ")))
+		}
+		return notReady("NotFound", message+fmt.Sprintf(" KubeNeuron does not install dcgm-exporter. If it runs in another namespace: "+
+			"with install.sh, run it again as for an upgrade, which adds each namespace where it finds dcgm-exporter; "+
+			"with Helm, add the namespace to the value dcgmExporterNamespaces and run helm upgrade; "+
+			"with the install manifest, add it to the operator's --dcgm-exporter-namespaces, as docs/install.md shows. "+
+			"To find it, run: kubectl get services --all-namespaces --field-selector metadata.name=%s", dcgmServiceName(installation)))
 	}
 	var names []string
 	for _, s := range discovery.Services {
@@ -360,6 +407,14 @@ func gpuMetricsStatus(installation *kubeneuronv1alpha1.KubeNeuron, discovery *dc
 		Reason:  "Scraping",
 		Message: fmt.Sprintf("scraping %d Ready dcgm-exporter pods behind %s", discovery.targets(), strings.Join(names, ", ")),
 	}
+}
+
+// namespaceList names one namespace or several.
+func namespaceList(namespaces []string) string {
+	if len(namespaces) == 1 {
+		return "namespace " + namespaces[0]
+	}
+	return "namespaces " + strings.Join(namespaces, ", ")
 }
 
 // dcgmResourceProcessor stamps the scraped series with the installation, the

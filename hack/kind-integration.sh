@@ -84,6 +84,9 @@ readonly OPERATOR_NAMESPACE=kube-neuron
 readonly OPERATOR_DEPLOYMENT=kubeneuron-operator
 readonly ROOT_NAME=integration-smoke
 readonly TARGET_NAMESPACE=kubeneuron-integration-smoke
+# An installation outside the operator's --installation-namespaces.
+readonly ELSEWHERE_NAME=integration-smoke-elsewhere
+readonly ELSEWHERE_NAMESPACE=kubeneuron-integration-smoke-elsewhere
 readonly PLAYBOOK_NAME=integration-smoke-observe
 readonly POLICY_NAME=integration-smoke-policy
 readonly LADDER_PLAYBOOK_NAME=integration-smoke-ladder
@@ -309,6 +312,8 @@ cleanup_fixtures() {
 		--ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1 || true
 	"$KUBECTL_BIN" label nodes -l kubeneuron.io/runtime-contract-e2e \
 		kubeneuron.io/runtime-contract-e2e- >/dev/null 2>&1 || true
+	"$KUBECTL_BIN" delete kubeneuron "$ELSEWHERE_NAME" --ignore-not-found --timeout=60s >/dev/null 2>&1 || true
+	"$KUBECTL_BIN" delete namespace "$ELSEWHERE_NAMESPACE" --ignore-not-found --wait=false >/dev/null 2>&1 || true
 	"$KUBECTL_BIN" delete namespace "$TARGET_NAMESPACE" \
 		--ignore-not-found --wait=true --timeout=90s >/dev/null 2>&1 || true
 	"$KUBECTL_BIN" wait --for=delete "clusterrole/${ROOT_NAME}-controller" \
@@ -764,7 +769,9 @@ assert_can_i() {
 	local subject="system:serviceaccount:${OPERATOR_NAMESPACE}:kubeneuron-operator"
 	local -a command=("$KUBECTL_BIN" auth can-i "$verb" "$resource" --as="$subject")
 	local actual
-	if [[ -n $namespace ]]; then
+	if [[ $namespace == '*' ]]; then
+		command+=(--all-namespaces)
+	elif [[ -n $namespace ]]; then
 		command+=(--namespace "$namespace")
 	fi
 	if [[ -n $subresource ]]; then
@@ -776,7 +783,7 @@ assert_can_i() {
 }
 
 assert_operator_rbac() {
-	local verb resource
+	local verb resource namespace
 	for verb in create get update; do
 		assert_can_i yes "$verb" leases.coordination.k8s.io "$OPERATOR_NAMESPACE"
 	done
@@ -808,7 +815,70 @@ assert_operator_rbac() {
 			assert_can_i no "$verb" "$resource" "" status
 		done
 	done
-	note "operator Lease, Event, namespace, and child-status RBAC is minimal and correctly scoped"
+	# The objects of an installation only in the namespaces with its
+	# RoleBinding, and each Secret by name only; "*" is every namespace.
+	assert_can_i yes create selfsubjectaccessreviews.authorization.k8s.io
+	for namespace in "$OPERATOR_NAMESPACE" "$TARGET_NAMESPACE"; do
+		for resource in configmaps services deployments.apps daemonsets.apps networkpolicies.networking.k8s.io; do
+			assert_can_i yes list "$resource" "$namespace"
+		done
+		for verb in get create update; do
+			assert_can_i yes "$verb" secrets "$namespace"
+		done
+		for verb in list watch delete; do
+			assert_can_i no "$verb" secrets "$namespace"
+		done
+	done
+	for namespace in default kube-system '*'; do
+		for resource in secrets configmaps services deployments.apps; do
+			assert_can_i no list "$resource" "$namespace"
+		done
+	done
+	assert_can_i no get secrets kube-system
+	assert_can_i yes get configmaps/cluster-autoscaler-status kube-system
+	assert_can_i no get configmaps/kube-proxy kube-system
+	note "operator Lease, Event, namespace, Secret, and child-status RBAC is minimal and correctly scoped"
+}
+
+# exercise_namespace_not_permitted makes an installation in a namespace that
+# is not in the operator's --installation-namespaces: the operator says so in
+# Ready, with the command that adds it, and makes nothing there.
+exercise_namespace_not_permitted() {
+	local deadline=$((SECONDS + TIMEOUT_SECONDS))
+	local reason='' message made rolebinding
+	note "creating an installation in a namespace the operator does not manage"
+	"$KUBECTL_BIN" create namespace "$ELSEWHERE_NAMESPACE" --dry-run=client -o yaml | "$KUBECTL_BIN" apply -f - >/dev/null
+	"$KUBECTL_BIN" apply -f - >/dev/null <<-JSON
+		{"apiVersion":"kubeneuron.io/v1alpha1","kind":"KubeNeuron","metadata":{"name":"$ELSEWHERE_NAME"},
+		 "spec":{"namespace":"$ELSEWHERE_NAMESPACE","controller":{"image":"$CONTROLLER_IMAGE"},"agent":{"image":"$AGENT_IMAGE"},
+		  "safety":{"executionMode":"DryRun"},"notifications":{"webhookToken":{"name":"$ELSEWHERE_NAME-webhook-token"}},
+		  "workflowStore":{"type":"SQLite","sqlite":{"size":"1Gi"}},
+		  "tls":{"serverSecretRef":{"name":"$ELSEWHERE_NAME-controller-tls"},"clientCASecretRef":{"name":"$ELSEWHERE_NAME-agent-client-ca"},
+		   "clientSecretRef":{"name":"$ELSEWHERE_NAME-agent-tls"},"serverCASecretRef":{"name":"$ELSEWHERE_NAME-controller-server-ca"}}}}
+	JSON
+	while ((SECONDS < deadline)); do
+		reason=$("$KUBECTL_BIN" get kubeneuron "$ELSEWHERE_NAME" -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}')
+		[[ $reason == NamespaceNotPermitted ]] && break
+		sleep 2
+	done
+	[[ $reason == NamespaceNotPermitted ]] || \
+		die "installation in $ELSEWHERE_NAMESPACE has Ready reason ${reason:-none}, want NamespaceNotPermitted"
+	message=$("$KUBECTL_BIN" get kubeneuron "$ELSEWHERE_NAME" -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}')
+	# This operator came from the install manifest: the message ends with what
+	# to do for that.
+	rolebinding="kubectl -n $ELSEWHERE_NAMESPACE create rolebinding kubeneuron-operator-namespace"
+	rolebinding+=" --clusterrole=kubeneuron-operator-namespace --serviceaccount=$OPERATOR_NAMESPACE:kubeneuron-operator"
+	[[ $message == *"add it to the operator's --installation-namespaces, as docs/upgrade.md shows, and run: $rolebinding" ]] || \
+		die "NamespaceNotPermitted message has no command: $message"
+	made=$("$KUBECTL_BIN" -n "$ELSEWHERE_NAMESPACE" get \
+		deployments,daemonsets,services,configmaps,secrets,serviceaccounts,roles,rolebindings,networkpolicies,persistentvolumeclaims \
+		-o name) || die "could not list the objects in $ELSEWHERE_NAMESPACE"
+	# What every namespace has.
+	made=$(grep -vx -e configmap/kube-root-ca.crt -e serviceaccount/default <<<"$made" || true)
+	[[ -z $made ]] || die "the operator made objects in $ELSEWHERE_NAMESPACE: $made"
+	"$KUBECTL_BIN" delete kubeneuron "$ELSEWHERE_NAME" --wait=true --timeout=60s >/dev/null
+	"$KUBECTL_BIN" delete namespace "$ELSEWHERE_NAMESPACE" --wait=false >/dev/null
+	note "an installation outside the operator's namespaces is marked NamespaceNotPermitted and left as it is"
 }
 
 # wait_node_events_rules waits for the operator's node-events Role in "default"
@@ -4561,16 +4631,28 @@ operator_manifest="$work_dir/operator-deployment.yaml"
 # changes every release and whose repository path has changed before. Matching
 # the exact path meant a namespace rename silently stopped this harness from
 # testing anything, which is how it went unnoticed.
-sed -E "s|image: [A-Za-z0-9._/-]+/operator:[A-Za-z0-9._-]+(@sha256:[a-f0-9]+)?|image: $OPERATOR_IMAGE|" \
+#
+# The operator manages installations only in the namespaces of
+# --installation-namespaces, with its RoleBinding in each, as install.sh sets
+# them up for its --namespace: the smoke installation's namespace is added.
+sed -E -e "s|image: [A-Za-z0-9._/-]+/operator:[A-Za-z0-9._-]+(@sha256:[a-f0-9]+)?|image: $OPERATOR_IMAGE|" \
+	-e "s|--installation-namespaces=kube-neuron\$|--installation-namespaces=kube-neuron,$TARGET_NAMESPACE|" \
 	"$REPO_ROOT/config/default/operator_deployment.yaml" >"$operator_manifest"
 grep -Fq "image: $OPERATOR_IMAGE" "$operator_manifest" || die "operator image substitution failed"
 if grep -Fq 'ghcr.io/kubeneuron/kubeneuron/operator:latest' "$operator_manifest"; then
 	die "operator manifest retained its published image placeholder"
 fi
+grep -Fq -- "--installation-namespaces=kube-neuron,$TARGET_NAMESPACE" "$operator_manifest" ||
+	die "operator manifest has no --installation-namespaces=kube-neuron to add $TARGET_NAMESPACE to"
 
 note "installing operator namespace, RBAC, and local Deployment"
 "$KUBECTL_BIN" apply -f "$REPO_ROOT/config/default/namespace.yaml" >/dev/null
 "$KUBECTL_BIN" apply -k "$REPO_ROOT/config/rbac" >/dev/null
+# The operator checks its namespaces when it starts: the binding is there first.
+"$KUBECTL_BIN" create namespace "$TARGET_NAMESPACE" --dry-run=client -o yaml | "$KUBECTL_BIN" apply -f - >/dev/null
+"$KUBECTL_BIN" -n "$TARGET_NAMESPACE" create rolebinding kubeneuron-operator-namespace \
+	--clusterrole=kubeneuron-operator-namespace --serviceaccount="$OPERATOR_NAMESPACE:kubeneuron-operator" \
+	--dry-run=client -o yaml | "$KUBECTL_BIN" apply -f - >/dev/null
 "$KUBECTL_BIN" apply -f "$operator_manifest" >/dev/null
 "$KUBECTL_BIN" -n "$OPERATOR_NAMESPACE" patch deployment "$OPERATOR_DEPLOYMENT" \
 	--type=strategic \
@@ -4582,6 +4664,7 @@ actual_operator_image=$("$KUBECTL_BIN" -n "$OPERATOR_NAMESPACE" get \
 [[ $actual_operator_image == "$OPERATOR_IMAGE" ]] || \
 	die "operator Deployment uses $actual_operator_image, want $OPERATOR_IMAGE"
 assert_operator_rbac
+exercise_namespace_not_permitted
 
 # The installer suite: its lifecycle and the Managed metrics path it writes,
 # on the same cluster setup, then stop. CI runs it as its own job beside the

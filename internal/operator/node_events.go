@@ -26,9 +26,13 @@ func nodeEventsRules(installation *api.KubeNeuron) []rbacv1.PolicyRule {
 
 // ensureNodeEventsAccess grants the event read a provider needs and empties
 // the grant once no provider needs it. Nothing is created for a provider that
-// reads no events.
+// reads no events. Where the operator may not list its Roles in default, it
+// changes nothing there, and CloudRecoveryAvailable says so on Azure.
 func (r *KubeNeuronReconciler) ensureNodeEventsAccess(ctx context.Context, installation *api.KubeNeuron) error {
 	meta := metav1.ObjectMeta{Name: installation.Name + "-controller-node-events", Namespace: nodeEventsNamespace}
+	if _, unusable := r.UnusableGrantNamespaces[meta.Namespace]; unusable {
+		return nil
+	}
 	rules := nodeEventsRules(installation)
 	if rules == nil {
 		var existing rbacv1.Role

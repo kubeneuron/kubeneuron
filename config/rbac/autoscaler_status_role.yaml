@@ -1,0 +1,32 @@
+# On AWS the operator lets an installation's controller read the cluster
+# autoscaler's status ConfigMap, which is in kube-system. It may grant that
+# read and keep the controller's Role and RoleBinding there, and nothing
+# else in kube-system.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kubeneuron-operator-autoscaler-status
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: kube-neuron
+    app.kubernetes.io/component: operator
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    resourceNames:
+      - cluster-autoscaler-status
+    verbs:
+      - get
+  - apiGroups:
+      - rbac.authorization.k8s.io
+    resources:
+      - roles
+      - rolebindings
+    verbs:
+      - create
+      - get
+      - list
+      - update
+      - watch

@@ -43,27 +43,29 @@ func (r *KubeNeuronReconciler) ensureRuntimeConfigAccess(ctx context.Context, in
 	return r.ensureConfigMapAccess(ctx, installation, meta, "runtime-config-reader", installation.Name+RuntimeConfigSuffix, []string{"get"})
 }
 
+// ensureAutoscalerStatusAccess lets the controller read the cluster
+// autoscaler's status on AWS, and empties the grant once the installation is
+// not on AWS. The operator may not delete Roles in kube-system: the emptied
+// Role and its binding go with the installation. Where the operator may not
+// list its Roles in kube-system, it changes nothing there, and
+// CloudRecoveryAvailable says so on AWS.
 func (r *KubeNeuronReconciler) ensureAutoscalerStatusAccess(ctx context.Context, installation *api.KubeNeuron) error {
 	meta := metav1.ObjectMeta{Name: installation.Name + "-autoscaler-status", Namespace: metav1.NamespaceSystem}
-	if installation.Spec.Cloud != nil && installation.Spec.Cloud.Provider == "aws" {
+	if _, unusable := r.UnusableGrantNamespaces[meta.Namespace]; unusable {
+		return nil
+	}
+	if awsCloud(installation) {
 		return r.ensureConfigMapAccess(ctx, installation, meta, "autoscaler-status", "cluster-autoscaler-status", []string{"get"})
 	}
-	for _, obj := range []client.Object{&rbacv1.RoleBinding{}, &rbacv1.Role{}} {
-		err := r.Get(ctx, client.ObjectKey{Namespace: meta.Namespace, Name: meta.Name}, obj)
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if metav1.IsControlledBy(obj, installation) {
-			uid := obj.GetUID()
-			if err := client.IgnoreNotFound(r.Delete(ctx, obj, client.Preconditions{UID: &uid})); err != nil {
-				return err
-			}
-		}
+	var existing rbacv1.Role
+	err := r.Get(ctx, client.ObjectKey{Namespace: meta.Namespace, Name: meta.Name}, &existing)
+	if apierrors.IsNotFound(err) {
+		return nil
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	return r.ensureControllerRoleAccess(ctx, installation, meta, "autoscaler-status", nil)
 }
 
 func (r *KubeNeuronReconciler) ensureConfigMapAccess(ctx context.Context, installation *api.KubeNeuron, meta metav1.ObjectMeta, component, configMap string, verbs []string) error {

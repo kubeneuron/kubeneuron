@@ -1,3 +1,7 @@
+The operator manages KubeNeuron installations in: {{ join ", " (.Values.installationNamespaces | default (list .Release.Namespace)) }}.
+It looks for dcgm-exporter in: {{ join ", " .Values.dcgmExporterNamespaces | default "no namespace" }}.
+To add a namespace, add it to installationNamespaces or dcgmExporterNamespaces and run helm upgrade.
+
 Before removing this operator release, run install.sh --uninstall for each installation.
 If the pre-delete check fails, inspect its output:
   kubectl -n {{ .Release.Namespace }} logs job/kubeneuron-operator-uninstall-check
