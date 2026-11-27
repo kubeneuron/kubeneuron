@@ -68,7 +68,7 @@ grep -Fq '"allowGPUNodes":true' "$tmp/patches" || fail "a re-run did not keep al
 # The operator cannot be scheduled, as on a cluster whose nodes without a GPU have taints.
 message="0/2 nodes are available: 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint {dedicated: system}."
 if ROLLOUT_RC=1 SCHEDULING=$message OFF_GPU=node/b install; then fail "the installer went on without the operator"; fi
-grep -Fq "The operator Pod cannot be scheduled: $message The operator does not run on GPU nodes by default, labelled nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator or kubernetes.azure.com/accelerator, and no other node fits, for example because of its taints. $advice" "$tmp/out" ||
+grep -Fq "The operator Pod cannot be scheduled: $message By default the operator runs only on nodes without a GPU label (nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator or kubernetes.azure.com/accelerator), and no such node accepts it, for example because of taints. Add a node without a GPU that accepts the Pod, or allow GPU nodes: run install.sh again with --allow-gpu-nodes" "$tmp/out" ||
 	fail "no explanation of the operator that cannot be scheduled"
 if ROLLOUT_RC=1 OFF_GPU=node/b install; then fail "the installer went on without the operator"; fi
 grep -Fq "the operator did not become ready within 180s" "$tmp/out" || fail "no message for an operator that is not ready"

@@ -808,7 +808,7 @@ if ! kubectl -n kube-neuron rollout status deployment/kubeneuron-operator --time
 	unschedulable=$(kubectl -n kube-neuron get pods -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator \
 		-o jsonpath='{range .items[*]}{range .status.conditions[?(@.reason=="Unschedulable")]}{.message}{"\n"}{end}{end}' | head -n 1)
 	if [[ -n $unschedulable ]]; then
-		die "The operator Pod cannot be scheduled: $unschedulable The operator does not run on GPU nodes by default, labelled nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator or kubernetes.azure.com/accelerator, and no other node fits, for example because of its taints. $gpu_nodes_advice"
+		die "The operator Pod cannot be scheduled: ${unschedulable%.}. By default the operator runs only on nodes without a GPU label (nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator or kubernetes.azure.com/accelerator), and no such node accepts it, for example because of taints. Add a node without a GPU that accepts the Pod, or allow GPU nodes: run install.sh again with --allow-gpu-nodes"
 	fi
 	die "the operator did not become ready within 180s; see kubectl -n kube-neuron describe deployment kubeneuron-operator"
 fi

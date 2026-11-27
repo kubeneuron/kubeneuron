@@ -38,8 +38,12 @@ prerequisites and hardware validation status.
 ## Nodes without GPUs for the operator and the controller
 
 On a cluster where every node has a GPU, run install.sh with
-`--allow-gpu-nodes`. It applies the operator without its `affinity` and sets
-`spec.controller.allowGPUNodes: true`, and a later run keeps both. Without
+`--allow-gpu-nodes`.
+It applies the operator without its `affinity` and sets
+`spec.controller.allowGPUNodes: true`, and a later run keeps both.
+With GPU nodes allowed, the kubelet of a GPU node that runs the operator or
+the controller holds their rights; see
+[Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run). Without
 the flag, install.sh stops before it applies anything when every node has a
 GPU label. With the chart or the manifest, set
 `spec.controller.allowGPUNodes: true` and install the chart with

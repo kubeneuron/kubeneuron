@@ -45,10 +45,13 @@ The remaining instructions apply to installations running v1.0.0-rc.1 or later.
 
 The operator and the managed observability Pods no longer run on GPU nodes,
 labelled `nvidia.com/gpu.present=true`, `cloud.google.com/gke-accelerator` or `kubernetes.azure.com/accelerator`. The controller already stayed off nodes with the first
-label, and now stays off nodes with the other two as well. Before you upgrade a
-cluster where every node has one of these labels, or where the nodes without them have
-taints the operator does not tolerate, allow GPU nodes, or the new operator
-Pod stays `Pending` and the upgrade does not take effect:
+label, and now stays off nodes with the other two as well. Otherwise the new
+operator Pod stays `Pending` and the upgrade does not take effect. Before you
+upgrade a cluster where the nodes without these labels have taints the
+operator does not tolerate, give the operator a toleration for them in your
+copy of the manifest or the chart's values, or add a node without a GPU and
+without such taints. Before you upgrade a cluster where every node has one of
+these labels, or where you choose not to do either, allow GPU nodes:
 
 - with install.sh, run this release's install.sh with `--allow-gpu-nodes`;
 - with the chart, upgrade with `--set affinity=null` and set
@@ -56,7 +59,7 @@ Pod stays `Pending` and the upgrade does not take effect:
 - with the install manifest, remove the `affinity` from its operator
   Deployment and set `spec.controller.allowGPUNodes: true`.
 
-See [Nodes without GPUs for the operator and the controller](install.md#nodes-without-gpus-for-the-operator-and-the-controller).
+With GPU nodes allowed, the kubelet of a GPU node that runs the operator or the controller holds their rights; see [Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run). See [Nodes without GPUs for the operator and the controller](install.md#nodes-without-gpus-for-the-operator-and-the-controller).
 
 The operator now manages KubeNeuron installations only in the namespaces of
 its `--installation-namespaces` flag, with the RoleBinding
