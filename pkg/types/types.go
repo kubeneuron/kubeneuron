@@ -92,6 +92,13 @@ const (
 	// rolling upgrade) or a middlebox rejection, and those events must keep
 	// spooling and drain once the skew clears.
 	AgentEventRejectedHeader = "X-KubeNeuron-Event-Rejected"
+	// AgentPodPendingHeader marks the controller's refusal of a request whose
+	// token passes every check but that its Pod has not started running yet,
+	// as for a moment after the agent starts: the agent registers again soon
+	// instead of at its next registration tick. No other refusal carries it,
+	// and an older controller never sets it, so without it the agent waits as
+	// before.
+	AgentPodPendingHeader = "X-KubeNeuron-Agent-Pod-Pending"
 )
 
 // Target identifies what an incident or signal is about: a whole node, or a

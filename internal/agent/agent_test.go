@@ -1637,6 +1637,91 @@ func TestRegistrationFallsBackToV1OmittingArming(t *testing.T) {
 	}
 }
 
+// pendingController refuses the first pending requests as the controller
+// refuses an agent whose Pod it does not see running yet, marked or, with
+// marked false, as an older controller does, and then serves registration. It
+// records the requests it gets.
+func pendingController(t *testing.T, pending int, marked bool) (*httptest.Server, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var requests []string
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		refuse := pending > 0
+		if refuse {
+			pending--
+		}
+		mu.Unlock()
+		if refuse {
+			if marked {
+				w.Header().Set(types.AgentPodPendingHeader, "true")
+			}
+			http.Error(w, "refused", http.StatusForbidden)
+			return
+		}
+		if serveRegistrationCapability(w, r) {
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(controller.Close)
+	return controller, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(requests)
+	}
+}
+
+// A new agent asks within moments of starting. While the controller refuses it
+// because it does not see the agent's Pod running yet, the agent registers
+// again soon, and does not ask the v1 route meanwhile.
+func TestStartRegistrationRetriesWhileThePodIsPending(t *testing.T) {
+	controller, requests := pendingController(t, 2, true)
+	clock := &testClock{now: time.Date(2026, 11, 27, 1, 2, 3, 0, time.UTC)}
+	a := newTestAgent(t, controller.URL, clock, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	a.startRetry = time.Millisecond
+
+	if err := a.registerAtStart(context.Background()); err != nil {
+		t.Fatalf("registerAtStart() error = %v", err)
+	}
+	probe := http.MethodGet + " " + types.AgentRegistrationV2Path
+	want := []string{probe, probe, probe, http.MethodPost + " " + types.AgentRegistrationV2Path}
+	if got := requests(); !slices.Equal(got, want) {
+		t.Fatalf("requests = %q, want %q", got, want)
+	}
+}
+
+// The agent registers again soon only on that refusal and only so many times:
+// after a refusal without the marker, as from an older controller, and once
+// the retries are spent, it leaves the next try to the registration interval.
+func TestStartRegistrationRetriesOnlyThePendingRefusal(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		marked       bool
+		wantRequests int
+		wantPending  bool
+	}{
+		{name: "older controller", marked: false, wantRequests: 2},
+		{name: "retries spent", marked: true, wantRequests: 1 + startRegistrationRetries, wantPending: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			controller, requests := pendingController(t, 100, tt.marked)
+			clock := &testClock{now: time.Date(2026, 11, 27, 1, 2, 3, 0, time.UTC)}
+			a := newTestAgent(t, controller.URL, clock, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			a.startRetry = time.Millisecond
+
+			err := a.registerAtStart(context.Background())
+			if err == nil || errors.Is(err, errPodPending) != tt.wantPending {
+				t.Fatalf("registerAtStart() error = %v, want a refusal that is errPodPending: %v", err, tt.wantPending)
+			}
+			if got := len(requests()); got != tt.wantRequests {
+				t.Fatalf("requests = %q, want %d", requests(), tt.wantRequests)
+			}
+		})
+	}
+}
+
 // fakeSMIBinary writes a stub nvidia-smi that answers the query-gpu CSV, so
 // tests can construct a REAL nvml.SMI driver (required for arming) without
 // hardware.

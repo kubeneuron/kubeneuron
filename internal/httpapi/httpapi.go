@@ -52,6 +52,14 @@ type AgentAuthenticator interface {
 	AuthenticateAgent(*http.Request) (AgentPrincipal, error)
 }
 
+// ErrAgentPodPending is the error, or is wrapped by the error, of an
+// AgentAuthenticator that refuses a request only because the token's Pod has
+// not started running yet, as for a moment after an agent starts. It is not a
+// failed authentication: the refusal carries types.AgentPodPendingHeader, so
+// that the agent registers again soon, and it is counted in
+// kubeneuron_agent_auth_refusals_total, not in kubeneuron_auth_failures_total.
+var ErrAgentPodPending = errors.New("agent Pod has not started running")
+
 // HTTPStatusError allows an authenticator to select a safe HTTP status without
 // exposing its internal error detail to an untrusted caller.
 type HTTPStatusError interface {
@@ -510,6 +518,12 @@ func authenticateAgent(authenticator AgentAuthenticator, next http.Handler) http
 		authContext, cancel := context.WithTimeout(r.Context(), agentAuthenticationTimeout)
 		principal, err := authenticator.AuthenticateAgent(r.WithContext(authContext))
 		cancel()
+		if errors.Is(err, ErrAgentPodPending) {
+			metrics.AgentAuthRefusals.WithLabelValues("pod_pending").Inc()
+			w.Header().Set(types.AgentPodPendingHeader, "true")
+			http.Error(w, "agent Pod has not started running", http.StatusForbidden)
+			return
+		}
 		if err != nil {
 			status := http.StatusUnauthorized
 			var statusErr HTTPStatusError

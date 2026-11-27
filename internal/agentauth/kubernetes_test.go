@@ -151,7 +151,7 @@ func TestAuthenticateAgentRejectsInvalidIdentity(t *testing.T) {
 		{
 			name: "Pod not running",
 			mutate: func(f *testingFixture) {
-				f.pod.Status.Phase = corev1.PodPending
+				f.pod.Status.Phase = corev1.PodFailed
 			},
 			wantStatus: http.StatusForbidden,
 		},
@@ -565,5 +565,136 @@ func TestUnsyncedCacheDiagnostics(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(metric) - before; got != 1 {
 		t.Fatalf("fallback count delta = %v", got)
+	}
+}
+
+// cachePending makes the cache show the fixture's Pod Pending, as for a moment
+// after an agent starts, while the API has the Pod as the test leaves it.
+func cachePending(f *testingFixture) {
+	cached := f.pod.DeepCopy()
+	cached.Status.Phase = corev1.PodPending
+	f.authenticator.objects.pods = objectReader[*corev1.Pod]{
+		synced: func() bool { return true },
+		get:    func(string) (*corev1.Pod, error) { return cached, nil },
+	}
+}
+
+func podReads(client *fake.Clientset) int {
+	reads := 0
+	for _, action := range client.Actions() {
+		if action.Matches("get", "pods") {
+			reads++
+		}
+	}
+	return reads
+}
+
+// A Pod that the cache shows Pending is read again from the API, and the
+// request is decided on what the API has. Every check still applies to the
+// Pod read, and a Pending one is refused with httpapi.ErrAgentPodPending only
+// when it passes every other check.
+func TestPendingPodIsReadFromTheAPI(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// api changes the Pod that the API has.
+		api        func(*corev1.Pod)
+		wantStatus int
+		wantReads  int
+	}{
+		{name: "running", api: func(*corev1.Pod) {}, wantReads: 1},
+		{name: "pending", api: func(p *corev1.Pod) { p.Status.Phase = corev1.PodPending }, wantReads: 1},
+		{name: "stopped", api: func(p *corev1.Pod) { p.Status.Phase = corev1.PodSucceeded }, wantStatus: http.StatusForbidden, wantReads: 1},
+		{name: "replaced", api: func(p *corev1.Pod) { p.UID = "new-pod-uid" }, wantStatus: http.StatusForbidden, wantReads: 1},
+		{name: "terminating", api: func(p *corev1.Pod) {
+			deleted := metav1.NewTime(time.Date(2026, 7, 13, 11, 59, 0, 0, time.UTC))
+			p.DeletionTimestamp = &deleted
+		}, wantStatus: http.StatusForbidden, wantReads: 1},
+		{name: "pending, labels of another installation", api: func(p *corev1.Pod) {
+			p.Status.Phase = corev1.PodPending
+			p.Labels["app.kubernetes.io/instance"] = "other"
+		}, wantStatus: http.StatusForbidden, wantReads: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newTestingFixture(t)
+			cachePending(f)
+			tt.api(f.pod)
+			if err := f.client.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), f.pod, testNamespace); err != nil {
+				t.Fatal(err)
+			}
+			f.client.ClearActions()
+			liveGets := testutil.ToFloat64(metrics.AgentAuthLiveGets.WithLabelValues("pods"))
+
+			principal, err := f.authenticator.AuthenticateAgent(f.request)
+
+			switch tt.name {
+			case "running":
+				if err != nil || principal.NodeName != testNode {
+					t.Fatalf("AuthenticateAgent() = %#v, %v; want the agent of %s", principal, err, testNode)
+				}
+			case "pending":
+				if !errors.Is(err, httpapi.ErrAgentPodPending) {
+					t.Fatalf("AuthenticateAgent() error = %v, want %v", err, httpapi.ErrAgentPodPending)
+				}
+			default:
+				var statusErr httpapi.HTTPStatusError
+				if errors.Is(err, httpapi.ErrAgentPodPending) || !errors.As(err, &statusErr) || statusErr.HTTPStatus() != tt.wantStatus {
+					t.Fatalf("AuthenticateAgent() error = %v, want a refusal with status %d", err, tt.wantStatus)
+				}
+			}
+			if got := podReads(f.client); got != tt.wantReads {
+				t.Fatalf("Pod reads from the API = %d, want %d", got, tt.wantReads)
+			}
+			if got := testutil.ToFloat64(metrics.AgentAuthLiveGets.WithLabelValues("pods")) - liveGets; got != float64(tt.wantReads) {
+				t.Fatalf("kubeneuron_agent_auth_live_gets_total{resource=\"pods\"} rose by %v, want %d", got, tt.wantReads)
+			}
+		})
+	}
+}
+
+// The Pod of a token is read again only when the cache shows it Pending and
+// the token passed the checks that come before: a token bound to another Pod
+// makes the controller read nothing.
+func TestPendingPodOfAnotherTokenIsNotRead(t *testing.T) {
+	f := newTestingFixture(t)
+	cachePending(f)
+	f.review.Status.User.Extra[podUIDExtra] = authenticationv1.ExtraValue{"other-pod-uid"}
+	f.client.ClearActions()
+
+	_, err := f.authenticator.AuthenticateAgent(f.request)
+
+	var statusErr httpapi.HTTPStatusError
+	if errors.Is(err, httpapi.ErrAgentPodPending) || !errors.As(err, &statusErr) || statusErr.HTTPStatus() != http.StatusForbidden {
+		t.Fatalf("AuthenticateAgent() error = %v, want 403", err)
+	}
+	if got := podReads(f.client); got != 0 {
+		t.Fatalf("Pod reads from the API = %d, want 0", got)
+	}
+}
+
+// The Pod of one token is read from the API at most once in
+// pendingPodReadInterval; meanwhile the request is decided on the cache.
+func TestPendingPodIsReadAtMostOnceAnInterval(t *testing.T) {
+	f := newTestingFixture(t)
+	cachePending(f)
+	f.pod.Status.Phase = corev1.PodPending
+	if err := f.client.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), f.pod, testNamespace); err != nil {
+		t.Fatal(err)
+	}
+	now := f.authenticator.now()
+	f.authenticator.now = func() time.Time { return now }
+	f.client.ClearActions()
+
+	for i, at := range []time.Duration{0, time.Second, pendingPodReadInterval - time.Nanosecond, pendingPodReadInterval} {
+		f.authenticator.now = func() time.Time { return now.Add(at) }
+		if _, err := f.authenticator.AuthenticateAgent(f.request); !errors.Is(err, httpapi.ErrAgentPodPending) {
+			t.Fatalf("request %d: AuthenticateAgent() error = %v, want %v", i, err, httpapi.ErrAgentPodPending)
+		}
+		want := 1
+		if at == pendingPodReadInterval {
+			want = 2
+		}
+		if got := podReads(f.client); got != want {
+			t.Fatalf("after the request at +%v: Pod reads from the API = %d, want %d", at, got, want)
+		}
 	}
 }

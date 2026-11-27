@@ -83,6 +83,11 @@ const (
 	// short: a genuinely recurrent fault after this window is a new signal the
 	// controller's escalation ladder should still see.
 	detectionDedupWindow = 2 * time.Minute
+	// startRegistrationRetry and startRegistrationRetries bound how often an
+	// agent that has just started registers again while the controller does
+	// not see its Pod running yet.
+	startRegistrationRetry   = time.Second
+	startRegistrationRetries = 5
 )
 
 // NVIDIAObservationConfig explicitly opts a real NVIDIA runtime into the
@@ -288,6 +293,7 @@ type Agent struct {
 	registrationAckSeq   uint64
 	registrationLost     bool
 	firstRegistrationTry time.Time
+	startRetry           time.Duration
 	now                  func() time.Time
 	listen               func(network, address string) (net.Listener, error)
 }
@@ -425,6 +431,7 @@ func New(cfg Config, driver nvml.GPUDriver, log *slog.Logger) (*Agent, error) {
 		watcher:     watcher,
 		client:      client,
 		log:         log,
+		startRetry:  startRegistrationRetry,
 		now:         time.Now,
 		listen:      net.Listen,
 	}
@@ -604,7 +611,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	defer a.shutdownHealthServer(healthServer)
 
-	if err := a.register(ctx); err != nil {
+	if err := a.registerAtStart(ctx); err != nil {
 		a.log.Warn("initial registration failed, will retry", "err", err)
 	}
 	a.reportNVIDIA(ctx)
@@ -1610,6 +1617,27 @@ func (a *Agent) fetchAction(ctx context.Context) (claimedAction, bool) {
 	return claimedAction{action: action, leaseToken: leaseToken, leaseExpiresAt: leaseExpiresAt}, true
 }
 
+// registerAtStart registers the agent when it starts. A new agent asks within
+// moments of starting, and the kubelet reports its Pod running a little later:
+// while the controller refuses the agent because it does not see the Pod
+// running yet, the agent registers again every startRetry, at most
+// startRegistrationRetries times, and leaves later tries to the registration
+// interval.
+func (a *Agent) registerAtStart(ctx context.Context) error {
+	err := a.register(ctx)
+	for retry := 0; retry < startRegistrationRetries && errors.Is(err, errPodPending); retry++ {
+		timer := time.NewTimer(a.startRetry)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return err
+		case <-timer.C:
+		}
+		err = a.register(ctx)
+	}
+	return err
+}
+
 // register reports identity, GPU inventory, and boot ID to the controller.
 func (a *Agent) register(ctx context.Context) error {
 	// Prefer the v2 protocol (arming always declared); fall back to v1
@@ -1628,6 +1656,10 @@ func (a *Agent) register(ctx context.Context) error {
 		// controller's admission gate reasons about this declaration.
 		effective := a.armed.Load()
 		armed = &effective
+	} else if errors.Is(err, errPodPending) {
+		// The v1 route would refuse the agent the same way.
+		a.recordRegistrationFailure(err)
+		return err
 	} else if err := a.requireCapability(ctx, types.AgentRegistrationPath, types.AgentRegistrationProtocol); err != nil {
 		a.recordRegistrationFailure(err)
 		return err
@@ -2097,6 +2129,9 @@ func (a *Agent) requireCapability(ctx context.Context, path, protocol string) er
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if err := podPending(http.MethodGet, path, resp); err != nil {
+		return err
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GET %s: expected %d, got %s", path, http.StatusOK, resp.Status)
 	}
@@ -2127,6 +2162,21 @@ func (a *Agent) post(ctx context.Context, path string, v any) error {
 // statuses (401/403) likewise stay retryable.
 var errEventRejected = errors.New("the controller permanently rejected this event")
 
+// errPodPending wraps the controller's refusal of the agent while the
+// controller does not see the agent's Pod running yet, which the response
+// marks with types.AgentPodPendingHeader.
+var errPodPending = errors.New("the controller does not see this agent's Pod running yet")
+
+// podPending returns errPodPending, wrapped, when resp is the controller's
+// refusal of the agent while it does not see the agent's Pod running yet, and
+// nil otherwise.
+func podPending(method, path string, resp *http.Response) error {
+	if resp.StatusCode != http.StatusForbidden || resp.Header.Get(types.AgentPodPendingHeader) == "" {
+		return nil
+	}
+	return fmt.Errorf("%s %s: %s: %w", method, path, resp.Status, errPodPending)
+}
+
 func (a *Agent) postExpectStatus(ctx context.Context, path string, v any, expectedStatus int) error {
 	_, err := a.postExpectStatusHeader(ctx, path, v, expectedStatus, "")
 	return err
@@ -2152,6 +2202,9 @@ func (a *Agent) postExpectStatusHeader(ctx context.Context, path string, v any, 
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if err := podPending(http.MethodPost, path, resp); err != nil {
+		return "", err
+	}
 	if expectedStatus != 0 && resp.StatusCode != expectedStatus {
 		return "", fmt.Errorf("POST %s: expected %d, got %s", path, expectedStatus, resp.Status)
 	}

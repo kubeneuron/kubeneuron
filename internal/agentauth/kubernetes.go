@@ -18,6 +18,7 @@ import (
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -48,11 +49,12 @@ type Config struct {
 
 // Authenticator validates projected tokens using the Kubernetes API.
 type Authenticator struct {
-	reviews positiveReviews
-	objects identityObjects
-	client  kubernetes.Interface
-	cfg     Config
-	now     func() time.Time
+	reviews     positiveReviews
+	pendingPods *pendingPodReads
+	objects     identityObjects
+	client      kubernetes.Interface
+	cfg         Config
+	now         func() time.Time
 }
 
 // agentComponents are the component labels of the agent DaemonSets: the
@@ -103,7 +105,7 @@ func New(client kubernetes.Interface, cfg Config) (*Authenticator, error) {
 	if cfg.MaximumCertPeriod < 0 {
 		return nil, fmt.Errorf("maximum certificate period must be positive")
 	}
-	return &Authenticator{reviews: positiveReviews{entries: lru.New(4096)}, client: client, cfg: cfg, now: time.Now}, nil
+	return &Authenticator{reviews: positiveReviews{entries: lru.New(4096)}, pendingPods: newPendingPodReads(), client: client, cfg: cfg, now: time.Now}, nil
 }
 
 // AuthenticateAgent implements httpapi.AgentAuthenticator.
@@ -156,13 +158,15 @@ func (a *Authenticator) principal(r *http.Request, binding reviewedBinding) (htt
 	if err != nil {
 		return httpapi.AgentPrincipal{}, lookupError("Pod", err)
 	}
-	if string(pod.UID) != podUID || pod.DeletionTimestamp != nil {
-		return httpapi.AgentPrincipal{}, forbidden("token Pod UID is not current")
+	if err := a.tokenPod(pod, podUID); err != nil {
+		return httpapi.AgentPrincipal{}, err
 	}
-	if pod.Spec.ServiceAccountName != a.cfg.ServiceAccount {
-		return httpapi.AgentPrincipal{}, forbidden("Pod uses an unexpected ServiceAccount")
+	if pod.Status.Phase == corev1.PodPending {
+		if pod, err = a.currentPod(r.Context(), pod, podName, podUID); err != nil {
+			return httpapi.AgentPrincipal{}, err
+		}
 	}
-	if pod.Status.Phase != "Running" {
+	if pod.Status.Phase != corev1.PodRunning && pod.Status.Phase != corev1.PodPending {
 		return httpapi.AgentPrincipal{}, forbidden("Pod is not running")
 	}
 	if pod.Spec.NodeName == "" {
@@ -203,6 +207,11 @@ func (a *Authenticator) principal(r *http.Request, binding reviewedBinding) (htt
 	if node.DeletionTimestamp != nil {
 		return httpapi.AgentPrincipal{}, forbidden("Node is terminating")
 	}
+	// Only a token that passes every other check learns that its Pod has not
+	// started running yet.
+	if pod.Status.Phase == corev1.PodPending {
+		return httpapi.AgentPrincipal{}, httpapi.ErrAgentPodPending
+	}
 
 	return httpapi.AgentPrincipal{
 		Namespace:      a.cfg.Namespace,
@@ -212,6 +221,18 @@ func (a *Authenticator) principal(r *http.Request, binding reviewedBinding) (htt
 		NodeName:       node.Name,
 		NodeUID:        string(node.UID),
 	}, nil
+}
+
+// tokenPod checks that pod is the one the token is bound to, not being
+// deleted, and runs as the agent ServiceAccount.
+func (a *Authenticator) tokenPod(pod *corev1.Pod, podUID string) error {
+	if string(pod.UID) != podUID || pod.DeletionTimestamp != nil {
+		return forbidden("token Pod UID is not current")
+	}
+	if pod.Spec.ServiceAccountName != a.cfg.ServiceAccount {
+		return forbidden("Pod uses an unexpected ServiceAccount")
+	}
+	return nil
 }
 
 func (a *Authenticator) reviewBinding(r *http.Request, token string) (reviewedBinding, error) {

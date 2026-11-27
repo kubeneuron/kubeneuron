@@ -439,7 +439,9 @@ source, and verify the token Secrets match what callers hold. On the `agent`
 API, a node whose clock runs several minutes behind is another cause: agents'
 ServiceAccount tokens expire after 20 minutes, the kubelet of that node
 replaces a token late, and the agent presents it after it has expired. Check
-that the node's clock is synchronised.
+that the node's clock is synchronised. The requests of an agent whose Pod has
+not started running yet, as during an agent rollout, are not counted: they are
+in `kubeneuron_agent_auth_refusals_total`.
 
 ### KubeNeuronActionQueueStuck
 

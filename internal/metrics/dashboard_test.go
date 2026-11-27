@@ -461,6 +461,7 @@ var notCharted = map[string]string{
 	"kubeneuron_successor_notice_resends_total":         "a notice no channel accepts is resent every 15 minutes; alert on its rate; a channel outage shows in kubeneuron_notifications_dropped_total, which is charted and alerted",
 	"kubeneuron_approval_request_redeliveries_total":    "each resend also logs a warning naming the incident; a channel outage shows in kubeneuron_notifications_dropped_total, which is charted and alerted",
 	"kubeneuron_agent_auth_live_gets_total":             "upgrade and RBAC troubleshooting by resource after a cache sync warning; see reference-metrics.md",
+	"kubeneuron_agent_auth_refusals_total":              "agent requests refused while their Pod starts, which the agent retries within seconds; for ad hoc queries during a rollout",
 	"kubeneuron_cloud_health_reads_total":               "experimental and not validated against a live cloud: the outcome of each read of accelerator health from the cloud's monitoring, for ad hoc queries",
 	"kubeneuron_accelerator_health_ignored_nodes":       "experimental and not validated against a live GKE cluster: the nodes whose Cloud Monitoring TPU health is read and not acted on, by reason, for ad hoc queries",
 	"kubeneuron_dra_health_devices":                     "experimental, opt-in and not validated on hardware: DRA devices per profile and state, for ad hoc queries",

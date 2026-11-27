@@ -6,11 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -315,6 +319,51 @@ func TestAgentRoutesDoNotExposePublicEndpoints(t *testing.T) {
 		if response.Code != http.StatusNotFound {
 			t.Errorf("%s %s status = %d, want 404", request.Method, request.URL.Path, response.Code)
 		}
+	}
+}
+
+// A request refused only because the token's Pod has not started running yet
+// carries the header that makes the agent register again soon, and is not a
+// failed authentication. Any other refusal is answered and counted as before,
+// without the header.
+func TestAgentWhosePodIsPendingIsNotAFailedAuthentication(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		err          error
+		wantHeader   string
+		wantBody     string
+		wantFailures float64
+		wantRefusals float64
+	}{
+		{name: "Pod pending", err: fmt.Errorf("token Pod: %w", ErrAgentPodPending), wantHeader: "true", wantBody: "agent Pod has not started running\n", wantRefusals: 1},
+		{name: "other refusal", err: testHTTPStatusError{status: http.StatusForbidden}, wantBody: "agent is not authorized for the requested node\n", wantFailures: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			failures := testutil.ToFloat64(metrics.AuthFailures.WithLabelValues("agent"))
+			refusals := testutil.ToFloat64(metrics.AgentAuthRefusals.WithLabelValues("pod_pending"))
+			backend := &registrationBackend{}
+			handler := New(backend).AgentRoutes(fixedAgentAuthenticator{err: tt.err})
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, types.AgentRegistrationV2Path, nil))
+			if response.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want %d", response.Code, http.StatusForbidden)
+			}
+			if got := response.Header().Get(types.AgentPodPendingHeader); got != tt.wantHeader {
+				t.Fatalf("%s = %q, want %q", types.AgentPodPendingHeader, got, tt.wantHeader)
+			}
+			if got := response.Body.String(); got != tt.wantBody {
+				t.Fatalf("body = %q, want %q", got, tt.wantBody)
+			}
+			if got := testutil.ToFloat64(metrics.AuthFailures.WithLabelValues("agent")) - failures; got != tt.wantFailures {
+				t.Fatalf("kubeneuron_auth_failures_total{api=\"agent\"} rose by %v, want %v", got, tt.wantFailures)
+			}
+			if got := testutil.ToFloat64(metrics.AgentAuthRefusals.WithLabelValues("pod_pending")) - refusals; got != tt.wantRefusals {
+				t.Fatalf("kubeneuron_agent_auth_refusals_total{reason=\"pod_pending\"} rose by %v, want %v", got, tt.wantRefusals)
+			}
+			if len(backend.registrations)+len(backend.events) != 0 {
+				t.Fatal("a refused request reached the backend")
+			}
+		})
 	}
 }
 

@@ -339,6 +339,16 @@ var (
 		Help: "Rejected authentication attempts by API surface.",
 	}, []string{"api"})
 
+	// AgentAuthRefusals counts agent requests refused although they are not
+	// failed authentications, by reason: pod_pending when the token is that of
+	// an agent Pod that has not started running yet, as for a moment after an
+	// agent starts. AuthFailures does not count them, so that an agent rollout
+	// does not look like someone probing.
+	AgentAuthRefusals = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "kubeneuron_agent_auth_refusals_total",
+		Help: "Agent requests refused although they are not failed authentications, by reason (pod_pending: the agent's Pod has not started running yet).",
+	}, []string{"reason"})
+
 	// NotificationsDropped counts notifications not delivered, by kind:
 	// dead_letter when delivery attempts were exhausted, event or
 	// approval_request when the channel queue was full. Approval requests are
