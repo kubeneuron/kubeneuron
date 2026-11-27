@@ -4,7 +4,10 @@ One entry per shipped alert. `runbook_url` on every rule points at the
 matching heading. General triage order: check the incident the alert opened
 (`kubeneuronctl incidents --node <node>`), then the dashboard, then this
 page. In DryRun mode every "playbook" reference below is a logged plan, not
-an executed action.
+an executed action. An alert alone does not let an Automatic policy replace
+the node: until the agent or the node's health profile reports the same
+class on that node, the replacement waits for approval, and the incident
+says what to check.
 
 ## GPU signal alerts (feed the controller webhook)
 

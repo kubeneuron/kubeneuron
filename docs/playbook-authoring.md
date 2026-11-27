@@ -444,8 +444,10 @@ carries the limits:
   the replacement waits for approval and the incident states the reason. An
   incident opened by a manual signal (`kubeneuronctl remediate` or a
   simulation) has the location `unknown` where a detector's signal would give
-  `this-node`, and a detector signal that joins it later does not change it;
-  the
+  `this-node`, and a detector signal that joins it later does not change it.
+  An incident opened by a metric alert has the location `unknown` too, until
+  a signal of the agent or of the node's health profile for the same class
+  on the node joins it; the
   policy's `AutomaticReplacement` condition is `False` with reason `NoQualifiedProfiles` when the list is empty.
   With RemoveFirst, cordon needs no approval and can run before the profile
   check; the step that first needs authorisation (drain in the supplied

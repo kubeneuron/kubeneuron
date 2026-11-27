@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -340,5 +342,23 @@ func TestEveryAgentEventEncodingCarriesTheNormalizedDeviceAddress(t *testing.T) 
 					viaCatalog.Target, ok, sig.Target)
 			}
 		})
+	}
+}
+
+// The evidence of an alert keeps only the annotations the shipped rules
+// write, each cut to a bounded length: the rest is whatever the poster of
+// the webhook chose, and it goes into the audit trail.
+func TestAlertEvidenceKeepsOnlyKnownAnnotations(t *testing.T) {
+	long := strings.Repeat("é", maxAlertEvidence)
+	sig, ok := SignalFromAlert(Alert{Status: "firing", Labels: map[string]string{"alertname": "GpuNvlinkCrcErrors", "Hostname": "n1"},
+		Annotations: map[string]string{"summary": "NVLink CRC errors", "description": long, "runbook_url": "https://example.test/rb", "token": "secret", "note": "x"}})
+	if !ok {
+		t.Fatal("the alert made no signal")
+	}
+	if len(sig.Evidence) != 4 || sig.Evidence["alertname"] != "GpuNvlinkCrcErrors" || sig.Evidence["summary"] != "NVLink CRC errors" || sig.Evidence["runbook_url"] != "https://example.test/rb" {
+		t.Fatalf("evidence = %v", sig.Evidence)
+	}
+	if d := sig.Evidence["description"]; len(d) > maxAlertEvidence+len("…") || !utf8.ValidString(d) || !strings.HasSuffix(d, "…") {
+		t.Fatalf("description of %d bytes, valid UTF-8 %v", len(d), utf8.ValidString(d))
 	}
 }

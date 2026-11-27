@@ -20,6 +20,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/actuator"
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/detect"
+	"github.com/kubeneuron/kubeneuron/internal/evidence"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/operations"
@@ -956,7 +957,33 @@ func (c *Controller) ingestTx(ctx context.Context, tx store.Tx, sig types.Signal
 	if err := tx.UpdateIncident(ctx, inc); err != nil {
 		return ingestOutcome{}, err
 	}
+	if evidence.Confirms(sig.Source) {
+		if err := recordNodeConfirmation(ctx, tx, inc, sig); err != nil {
+			return ingestOutcome{}, err
+		}
+	}
 	return outcome, nil
+}
+
+// recordNodeConfirmation records once that the node's own report of the
+// class joined the incident. For an incident a metric alert opened, it is
+// what places the fault on the node (evidence.Latest).
+func recordNodeConfirmation(ctx context.Context, tx store.Tx, inc *types.Incident, sig types.Signal) error {
+	trail, err := tx.AuditTrail(ctx, inc.ID)
+	if err != nil {
+		return err
+	}
+	for _, entry := range trail {
+		if entry.Action == evidence.ConfirmAction {
+			return nil
+		}
+	}
+	return tx.AppendAudit(ctx, &types.AuditEntry{
+		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
+		Actor: "system", Action: evidence.ConfirmAction, DryRun: inc.DryRun,
+		Params: map[string]string{"source": string(sig.Source)},
+		Result: "The node reported the class of this incident itself.",
+	})
 }
 
 func recordAgentDeviceJoin(ctx context.Context, tx store.Tx, inc *types.Incident, sig types.Signal) error {

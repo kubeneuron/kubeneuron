@@ -85,6 +85,10 @@ API is `v1alpha1`.
 
 - An Automatic policy no longer replaces a node for an incident opened by a manual signal or a simulation: the replacement waits for approval. An incident opened by a detector, which a manual signal joins later, is unchanged.
 
+- An Automatic policy no longer replaces a node for an incident that only metric alerts reported: the replacement waits for approval, and the incident says what to check. Once the agent or the node's health profile reports the same class on that node, the policy runs as before. If you relied on a replacement from an alert alone, for example where the agent does not report that class, approve those steps or expect them to wait.
+
+- The evidence of a metric alert in the audit trail keeps only the `summary`, `description` and `runbook_url` annotations, each cut to 512 bytes. Before, it kept every annotation the alert carried.
+
 ### Fixed
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.

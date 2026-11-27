@@ -3,7 +3,9 @@
 package evidence
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -231,5 +233,44 @@ func TestBuildManualSignalDoesNotLocateTheFault(t *testing.T) {
 	}
 	if ev := Build(lost, types.SourceManual, healthyNode(), nil, t0); ev.Location.Location != types.LocationUnknown || ev.Location.Rule != manualRule {
 		t.Fatalf("manual, gpu-lost: %+v", ev.Location)
+	}
+}
+
+// A metric alert places the fault on the node only together with the node's
+// own report, whichever is recorded first.
+func TestAlertLocatesTheFaultOnlyWithTheNodesReport(t *testing.T) {
+	inc := &types.Incident{ID: "i1", Class: types.ClassECCDBE, Target: types.Target{Node: "n1"}, OpenedAt: t0}
+	alert := Build(inc, types.SourceAlertmanager, nil, nil, t0)
+	if alert.Location.Location != types.LocationUnknown || alert.Location.Rule != alertRule {
+		t.Fatalf("alert: %+v", alert.Location)
+	}
+	data, err := json.Marshal(alert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := &types.AuditEntry{Action: AuditAction, Params: map[string]string{"incident_evidence": string(data)}}
+	confirm := &types.AuditEntry{Action: ConfirmAction, Params: map[string]string{"source": string(types.SourceAgentEvent)}}
+	if loc := Latest([]*types.AuditEntry{row}).Location; loc.Location != types.LocationUnknown {
+		t.Fatalf("alert alone: %+v", loc)
+	}
+	for _, trail := range [][]*types.AuditEntry{{row, confirm}, {confirm, row}} {
+		if loc := Latest(trail).Location; loc.Location != types.LocationThisNode || !strings.Contains(loc.Rule, "agent-event") {
+			t.Fatalf("confirmed: %+v", loc)
+		}
+	}
+	// The report does not move a fault shared with other nodes, nor one a
+	// manual signal named.
+	for _, source := range []types.SignalSource{types.SourceAlertmanager, types.SourceManual} {
+		peers := []Peer{{ID: "i2", Node: "n2", Class: types.ClassECCDBE, OpenedAt: t0}}
+		for _, ev := range []types.IncidentEvidence{Build(inc, source, nil, peers, t0), Build(inc, types.SourceManual, nil, nil, t0)} {
+			data, _ := json.Marshal(ev)
+			row := &types.AuditEntry{Action: AuditAction, Params: map[string]string{"incident_evidence": string(data)}}
+			if loc := Latest([]*types.AuditEntry{row, confirm}).Location; loc.Location == types.LocationThisNode {
+				t.Fatalf("%s: %+v moved to this node", source, ev.Location)
+			}
+		}
+	}
+	if !Confirms(types.SourceAgentEvent) || !Confirms(types.SourceNodeHealth) || Confirms(types.SourceAlertmanager) || Confirms(types.SourceManual) || Confirms(types.SourceCloudNotice) {
+		t.Fatal("only the agent and node health are the node's own report")
 	}
 }

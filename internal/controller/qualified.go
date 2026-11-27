@@ -25,6 +25,11 @@ func (c *Controller) unlocatedFault(ctx context.Context, inc *types.Incident) st
 	if ev == nil {
 		return "automatic replacement needs the fault located on this node; no evidence is recorded"
 	}
+	if evidence.AlertOnly(ev.Location) {
+		return fmt.Sprintf("automatic replacement needs the fault located on this node; the fault location is %s (rule: %s). "+
+			"Check whether the node's GPU has the fault: kubeneuronctl incidents show %s lists the alert and any report from the agent. "+
+			"If it does, approve this step; if not, reject it", ev.Location.Location, ev.Location.Rule, inc.ID)
+	}
 	if ev.Location.Location != types.LocationThisNode {
 		return fmt.Sprintf("automatic replacement needs the fault located on this node; the fault location is %s (rule: %s)", ev.Location.Location, ev.Location.Rule)
 	}

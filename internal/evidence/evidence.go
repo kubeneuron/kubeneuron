@@ -267,14 +267,40 @@ func Locate(id string, class types.ProblemClass, node string, at time.Time, peer
 // or a simulation named the class, and nothing on the node reported it.
 const manualRule = "a manual signal names the class but does not locate a fault on the node"
 
+// alertRule is the rule of an incident a metric alert opened, until the
+// node itself reports the class: whoever holds the webhook token can post
+// an alert, and an alert is not the node's own report.
+const alertRule = "a metric alert alone does not place the fault on the node; neither the agent nor the node's health profile has reported this class there"
+
+// AlertOnly says whether loc is that of an incident only a metric alert
+// reported.
+func AlertOnly(loc types.LocationEvidence) bool { return loc.Rule == alertRule }
+
+// ConfirmAction is the audit action of the row that records that a signal
+// from the node itself joined an incident a metric alert opened.
+const ConfirmAction = "node-confirmed"
+
+// Confirms says whether a signal from source is the node's own report: the
+// agent on the node, or the health profile read from its Node.
+func Confirms(source types.SignalSource) bool {
+	return source == types.SourceAgentEvent || source == types.SourceNodeHealth
+}
+
 // Build assembles the evidence block for an incident that a signal from
 // source opened. A manual signal never places the fault on the node: the
-// class it names is what someone asked for, not what the node reported.
+// class it names is what someone asked for, not what the node reported. A
+// metric alert places it there only once the node reports the class too
+// (see Latest).
 func Build(inc *types.Incident, source types.SignalSource, n *Node, peers []Peer, now time.Time) types.IncidentEvidence {
 	sw := Software(n)
 	location := Locate(inc.ID, inc.Class, inc.Target.Node, inc.OpenedAt, peers, sw)
-	if source == types.SourceManual && location.Location == types.LocationThisNode {
-		location = types.LocationEvidence{Location: types.LocationUnknown, Rule: manualRule}
+	if location.Location == types.LocationThisNode {
+		switch source {
+		case types.SourceManual:
+			location = types.LocationEvidence{Location: types.LocationUnknown, Rule: manualRule}
+		case types.SourceAlertmanager:
+			location = types.LocationEvidence{Location: types.LocationUnknown, Rule: alertRule}
+		}
 	}
 	return types.IncidentEvidence{
 		ObservedAt: now.UTC(),
@@ -384,6 +410,18 @@ func Latest(audit []*types.AuditEntry) *types.IncidentEvidence {
 	}
 	if out != nil && location != nil {
 		out.Location = *location
+	}
+	// The node's own report places the fault of an alert-opened incident on
+	// the node, whichever came first: the row is written when the signal
+	// joins, the evidence when the incident opens.
+	if out != nil && out.Location.Rule == alertRule {
+		for _, entry := range audit {
+			if entry != nil && entry.Action == ConfirmAction {
+				out.Location = types.LocationEvidence{Location: types.LocationThisNode,
+					Rule: "evidence points to this node: a metric alert reported the class and the " + entry.Params["source"] + " signal of the node confirmed it, and no other node the same class"}
+				break
+			}
+		}
 	}
 	return out
 }

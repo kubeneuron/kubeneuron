@@ -6,6 +6,7 @@ import (
 	"net"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -126,9 +127,14 @@ func signalFromAlertWithClass(a Alert, class types.ProblemClass, defaultSeverity
 		}
 	}
 
+	// The evidence goes into the audit trail. Only the annotations the
+	// shipped rules write are kept, each cut to a bounded length: whoever
+	// can post to the webhook chooses the rest.
 	evidence := map[string]string{"alertname": name}
-	for k, v := range a.Annotations {
-		evidence[k] = v
+	for _, k := range alertEvidenceKeys {
+		if v := a.Annotations[k]; v != "" {
+			evidence[k] = clipEvidence(v)
+		}
 	}
 
 	return types.Signal{
@@ -148,6 +154,24 @@ func signalFromAlertWithClass(a Alert, class types.ProblemClass, defaultSeverity
 		Evidence:   evidence,
 		ObservedAt: a.StartsAt,
 	}, true
+}
+
+// alertEvidenceKeys are the annotations of the shipped alert rules.
+var alertEvidenceKeys = []string{"summary", "description", "runbook_url"}
+
+// maxAlertEvidence bounds one annotation kept from an alert, in bytes.
+const maxAlertEvidence = 512
+
+// clipEvidence cuts v to maxAlertEvidence bytes on a rune boundary.
+func clipEvidence(v string) string {
+	if len(v) <= maxAlertEvidence {
+		return v
+	}
+	cut := maxAlertEvidence
+	for cut > 0 && !utf8.RuneStart(v[cut]) {
+		cut--
+	}
+	return v[:cut] + "…"
 }
 
 // validSeverity reports whether s is one of the severities the pipeline

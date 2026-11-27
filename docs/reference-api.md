@@ -66,7 +66,7 @@ apart without parsing the error text.
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `POST /api/v1/webhooks/alertmanager` | webhook token | Alertmanager `webhook_config` receiver; firing alerts become signals |
+| `POST /api/v1/webhooks/alertmanager` | webhook token | Alertmanager `webhook_config` receiver; firing alerts become signals. An alert alone does not place a fault on the node ([incident evidence](#incident-evidence)). The signal's evidence keeps the `alertname` label and the `summary`, `description` and `runbook_url` annotations, each cut to 512 bytes; other annotations are dropped |
 
 ## Incidents
 
@@ -141,6 +141,15 @@ Fault location, per class:
   on the node`. The evidence is recorded when the incident opens, so a
   detector signal that joins it later does not change the location; a manual signal that joins an incident a
   detector opened does not change it either.
+- an incident opened by a metric alert (the Alertmanager webhook) whose class
+  would place the fault on this node: `unknown`, with the rule `a metric
+  alert alone does not place the fault on the node; neither the agent nor the
+  node's health profile has reported this class there`. When a signal of the
+  agent or of the node's health profile for the same class on the same node
+  joins the incident, the location is `this-node`, whether it comes before or
+  after the evidence is recorded; the audit trail then has a `node-confirmed`
+  row. Further alerts do not change the location. An incident the agent
+  opened, which an alert joins later, is unchanged.
 
 Vendor software is `ok` only when every accelerator resource is fully
 allocatable, a device plugin pod is recognised on the node and running, and
