@@ -113,13 +113,13 @@ type TLSRevisions struct {
 }
 
 // CARotationRequiredError keeps CA replacement explicit. Replacing a trust
-// root in place creates a mixed fleet that cannot mutually authenticate; use
-// the documented expand/activate/retire rotation instead.
+// root in place creates a mixed fleet that cannot mutually authenticate, so
+// the operator stops instead and says what to do.
 type CARotationRequiredError struct {
 	Secret string
 	Reason string
-	// Advice, when set, is what to do instead of the rotation procedure, which
-	// does not help when the CA itself is fine but its signing key is gone.
+	// Advice is what to do about it. Without one, the condition points at
+	// "Issuing new CAs" in docs/operations.md.
 	Advice string
 }
 
@@ -143,6 +143,37 @@ func signingKeyLost(bundle, reason string) *CARotationRequiredError {
 			"The controller and agents keep working on their current certificates until those expire. " +
 			fmt.Sprintf("If you have a copy of Secret %s, restore it; ", signing) +
 			`otherwise issue new CAs as docs/operations.md describes in "Issuing new CAs".`,
+	}
+}
+
+// caUnreadable is the error for a CA Secret the operator issued whose
+// certificate it cannot read. The controller and the agents read that
+// certificate once, when they start.
+func caUnreadable(bundle string) *CARotationRequiredError {
+	return &CARotationRequiredError{
+		Secret: bundle,
+		Reason: "the CA certificate in this Secret cannot be read",
+		Advice: "Nothing else in this installation converges until it can be read again or new CAs are issued. " +
+			"Pods that are already running keep working; a Pod that restarts may not start or connect until the Secret can be read again. " +
+			fmt.Sprintf("If you have a copy of Secret %s, restore it; ", bundle) +
+			`otherwise see "Issuing new CAs" in docs/operations.md, which also says when the operator can restore this Secret by itself.`,
+	}
+}
+
+// caExpiring is the error for a CA the operator issued that is close to its
+// expiry or past it. The operator does not replace it in place: until the new
+// CA reaches them, agents could not report to the controller.
+func caExpiring(bundle string, notAfter, now time.Time) *CARotationRequiredError {
+	reason := "the CA certificate expires on " + notAfter.UTC().Format(time.DateOnly)
+	if !now.Before(notAfter) {
+		reason = "the CA certificate expired on " + notAfter.UTC().Format(time.DateOnly)
+	}
+	return &CARotationRequiredError{
+		Secret: bundle,
+		Reason: reason,
+		Advice: "Nothing else in this installation converges until new CAs are issued. " +
+			"The operator does not replace a CA by itself, because agents cannot report to the controller while the new one rolls out. " +
+			`Issue new CAs as docs/operations.md describes in "Issuing new CAs".`,
 	}
 }
 
@@ -430,8 +461,9 @@ func foreignSigningKeyMessage(installation *kubeneuronv1alpha1.KubeNeuron, role 
 	return fmt.Sprintf("CA Secret %s still holds its signing key in ca.key, and the operator did not move it: "+
 		"Secret %s already exists and does not belong to this installation. "+
 		"%s refer to the CA Secret, so the kubelet of their nodes can read the key. "+
-		"Delete your Secret %s, or re-create it under another name first; the operator then moves the key.",
-		bundle, signing, caSecretReaders(installation, role), signing)
+		"If you need your Secret %s, re-create it under another name first. "+
+		"Then delete Secret %s. The operator moves the key at its next reconcile.",
+		bundle, signing, caSecretReaders(installation, role), signing, signing)
 }
 
 // caSecretReaders names the Pods of the installation that refer to the CA
@@ -793,7 +825,7 @@ func authorityFor(
 		return nil, false, signingKeyLost(names[role], fmt.Sprintf(
 			"the Secret is missing, and the signing key in Secret %s does not match the CA there", signingName))
 	case present:
-		return nil, false, &CARotationRequiredError{Secret: names[role], Reason: "authority material is unreadable"}
+		return nil, false, caUnreadable(names[role])
 	default:
 		return nil, false, signingKeyLost(names[role], fmt.Sprintf(
 			"the Secret is missing, and Secret %s holds no readable CA", signingName))
@@ -804,7 +836,7 @@ func authorityFor(
 	// hard failure that freezes the config plane. RenewalDue only fires within
 	// maxRenewalLead of real expiry.
 	if pki.RenewalDue(authority.CertPEM, now) {
-		return nil, false, &CARotationRequiredError{Secret: names[role], Reason: "authority is expiring or expired"}
+		return nil, false, caExpiring(names[role], authority.NotAfter(), now)
 	}
 	if wanted := signingKeySecret(installation, signingName, authority); !sameSecret(signing, wanted) {
 		plan.Secrets = append(plan.Secrets, wanted)

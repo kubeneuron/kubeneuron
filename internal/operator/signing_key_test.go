@@ -4,6 +4,8 @@ package operator
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
@@ -243,6 +245,75 @@ func TestALostSigningKeySaysWhatToDo(t *testing.T) {
 	if !strings.HasPrefix(err.Error(), "managed CA Secret kubeneuron-controller-server-ca requires manual rotation: its signing key is missing") ||
 		!strings.HasSuffix(err.Error(), `as docs/operations.md describes in "Issuing new CAs".`) {
 		t.Fatalf("error = %q", err)
+	}
+}
+
+// A CA the operator issued that expires soon, has expired, or cannot be read
+// stops the reconcile. The condition says when, and leads to "Issuing new
+// CAs": hack/tls-rotate.sh does not take the material the operator issued.
+func TestAnExpiringOrUnreadableCASaysWhatToDo(t *testing.T) {
+	now := time.Now()
+	installation := pkiInstallation()
+	existing := settledInputs(t, installation, now)
+	block, _ := pem.Decode(existing[RoleServerCA].Data["ca.crt"])
+	if block == nil {
+		t.Fatal("the server CA Secret holds no PEM certificate")
+	}
+	certificate, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiry := certificate.NotAfter.UTC().Format(time.DateOnly)
+	inTime := "Nothing else in this installation converges until new CAs are issued. " +
+		"The operator does not replace a CA by itself, because agents cannot report to the controller while the new one rolls out. " +
+		`Issue new CAs as docs/operations.md describes in "Issuing new CAs".`
+
+	broken := maps.Clone(existing)
+	bundle := broken[RoleClientCA].DeepCopy()
+	bundle.Data["ca.crt"] = []byte("garbage")
+	broken[RoleClientCA] = bundle
+
+	for _, tc := range []struct {
+		name     string
+		existing pkiInputs
+		at       time.Time
+		want     string
+	}{
+		{
+			name:     "expiring",
+			existing: existing,
+			at:       certificate.NotAfter.Add(-20 * 24 * time.Hour),
+			want:     "kubeneuron-controller-server-ca: the CA certificate expires on " + expiry + ". " + inTime,
+		},
+		{
+			name:     "expired",
+			existing: existing,
+			at:       certificate.NotAfter.Add(time.Hour),
+			want:     "kubeneuron-controller-server-ca: the CA certificate expired on " + expiry + ". " + inTime,
+		},
+		{
+			name:     "unreadable",
+			existing: broken,
+			at:       now.Add(time.Hour),
+			want: "kubeneuron-agent-client-ca: the CA certificate in this Secret cannot be read. " +
+				"Nothing else in this installation converges until it can be read again or new CAs are issued. " +
+				"Pods that are already running keep working; a Pod that restarts may not start or connect until the Secret can be read again. " +
+				"If you have a copy of Secret kubeneuron-agent-client-ca, restore it; " +
+				`otherwise see "Issuing new CAs" in docs/operations.md, which also says when the operator can restore this Secret by itself.`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := planPKI(installation, tc.existing, tc.at)
+			if !errors.As(err, new(*CARotationRequiredError)) {
+				t.Fatalf("planPKI() error = %v, want CARotationRequired", err)
+			}
+			inst := installation.DeepCopy()
+			setTLSMaterialCondition(inst, err)
+			condition := meta.FindStatusCondition(inst.Status.Conditions, "TLSMaterialValid")
+			if condition == nil || condition.Reason != "CARotationRequired" || condition.Message != tc.want {
+				t.Fatalf("condition = %+v\nwant message %q", condition, tc.want)
+			}
+		})
 	}
 }
 
@@ -939,7 +1010,8 @@ func TestIssuerExternalSaysWhichSigningKeyItDidNotMove(t *testing.T) {
 			inTheWay := "CA Secret fleet-agent-client-ca still holds its signing key in ca.key, and the operator did not move it: " +
 				"Secret fleet-agent-client-ca-signing-key already exists and does not belong to this installation. " +
 				"Controller Pods refer to the CA Secret, so the kubelet of their nodes can read the key. " +
-				"Delete your Secret fleet-agent-client-ca-signing-key, or re-create it under another name first; the operator then moves the key."
+				"If you need your Secret fleet-agent-client-ca-signing-key, re-create it under another name first. " +
+				"Then delete Secret fleet-agent-client-ca-signing-key. The operator moves the key at its next reconcile."
 			condition := reconcile("both keys left")
 			if condition == nil || condition.Status != metav1.ConditionTrue || condition.Reason != "IssuerExternal" ||
 				condition.Message != mismatched+"\n"+inTheWay {

@@ -661,8 +661,10 @@ func setTLSMaterialCondition(installation *kubeneuronv1alpha1.KubeNeuron, reconc
 	}
 	advice := caErr.Advice
 	if advice == "" {
-		advice = "Nothing else in this installation will converge until it is rotated — " +
-			"follow the expand/activate/retire procedure in docs/operations.md (TLS material and its renewal)."
+		// hack/tls-rotate.sh does not take the material the operator issued,
+		// so the expand/activate/retire procedure is no way out here.
+		advice = "Nothing else in this installation converges until new CAs are issued. " +
+			`Issue new CAs as docs/operations.md describes in "Issuing new CAs".`
 	}
 	meta.SetStatusCondition(&installation.Status.Conditions, metav1.Condition{
 		Type:               "TLSMaterialValid",

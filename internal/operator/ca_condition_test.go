@@ -46,7 +46,9 @@ func TestCARotationIsItsOwnCondition(t *testing.T) {
 	if !strings.Contains(cond.Message, "kubeneuron-agent-client-ca") {
 		t.Fatalf("the message does not name the Secret to rotate: %q", cond.Message)
 	}
-	if !strings.Contains(cond.Message, "expand/activate/retire") {
+	// Not at expand/activate/retire: hack/tls-rotate.sh does not take the
+	// material the operator issued.
+	if !strings.Contains(cond.Message, `docs/operations.md describes in "Issuing new CAs"`) {
 		t.Fatalf("the message does not point at the procedure: %q", cond.Message)
 	}
 	if cond.ObservedGeneration != 7 {
