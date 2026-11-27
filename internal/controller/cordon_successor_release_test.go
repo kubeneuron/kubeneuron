@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"go/ast"
@@ -10,6 +11,7 @@ import (
 	"go/token"
 	gotypes "go/types"
 	"io/fs"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -264,6 +266,37 @@ func TestTheCordonOfASuccessorRemovalFollowsItsOperation(t *testing.T) {
 				t.Errorf("message %q; want the command to delete the node last, and no uncordon of a node whose machine was removed", ev.Message)
 			}
 		})
+	}
+}
+
+// An outcome the janitor does not know keeps the removal's hold, and says so
+// once for the node and incident, not on every pass.
+func TestAnUnknownRemovalOutcomeIsLoggedOnce(t *testing.T) {
+	const owner = "successor-release/inc-7"
+	p := &unknownPlatform{unschedulable: map[string]bool{"n9": true}}
+	c, st := stackTestController(t, p)
+	var logs bytes.Buffer
+	c.log = slog.New(slog.NewTextHandler(&logs, nil))
+	ctx := context.Background()
+	inc := keptIncident(types.StateNeedsHuman, cloud.SuccessorCreated, "aws:///zone/i-n9", "n9")
+	ended := time.Now().Add(-time.Hour)
+	inc.Successor.Outcome, inc.Successor.EndedAt = "an-outcome-of-a-later-version", &ended
+	if err := st.CreateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.CordonForOwner(ctx, "n9", owner, "kubeneuron: removing an unused replacement"); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 3 {
+		c.reconcileCordonedNodes(ctx)
+	}
+	if slices.Contains(p.uncordoned, "n9") || len(p.heldOwners["n9"]) != 0 {
+		t.Fatalf("uncordoned = %v, held = %v; want the hold kept as it is", p.uncordoned, p.heldOwners["n9"])
+	}
+	const line = "keeping the cordon of a replacement whose operation ended in an unknown way"
+	if got := strings.Count(logs.String(), line); got != 1 {
+		t.Fatalf("logged %d times, want once:\n%s", got, logs.String())
 	}
 }
 

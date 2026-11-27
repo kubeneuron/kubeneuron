@@ -272,7 +272,10 @@ func (c *Controller) reconcileSuccessorRelease(ctx context.Context, janitor plat
 	}
 	switch {
 	case !known:
-		c.log.Warn("keeping the cordon of a replacement whose operation ended in an unknown way", "node", node.Name, "incident", incidentID)
+		// The outcome does not change on its own: say it once, not on every pass.
+		if c.logOnce.first("successor-release-unknown/" + node.Name + "/" + incidentID) {
+			c.log.Warn("keeping the cordon of a replacement whose operation ended in an unknown way", "node", node.Name, "incident", incidentID)
+		}
 	case stays:
 		c.uncordonAbandoned(ctx, node, owner, incidentID, "the replacement it was removing stays in the pool")
 	case s.EndedAt != nil && time.Since(*s.EndedAt) < releasedSuccessorNodeGrace:
