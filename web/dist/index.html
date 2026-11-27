@@ -1036,7 +1036,14 @@ async function recomputeImpact(id){
    to: the decision row's digest matches the live preview only when the
    operator decided on the preview that is still current. */
 function decisionBinding(d){
-  if(d.decision === "withdrawn") return `<span class="pill OBSERVING">withdrawn</span> <span class="small">the node confirmed the fault, so the Automatic policy decides the step again; no decision is needed</span>`;
+  if(d.decision === "withdrawn"){
+    let held = "";
+    for(const e of (d.audit || [])){
+      if(e.action === "approval-withdrawn") held = "";
+      else if(e.action === "recovery-held") held = e.result || "";
+    }
+    return `<span class="pill OBSERVING">withdrawn</span> <span class="small">the fault was confirmed on the node, so the Automatic policy decides the step again; no decision is needed</span>${held ? `<br><span class="small">Waits: ${esc(held)}</span>` : ""}`;
+  }
   const verdict = `<span class="pill ${d.decision === "approved" ? "RESOLVED" : "NEEDS_HUMAN"}">${esc(d.decision)}</span>`;
   if(!d.decision_impact_digest) return `${verdict} <span class="dimmer small">not bound to a preview</span>`;
   if(d.impact_preview_digest && d.decision_impact_digest === d.impact_preview_digest) return `${verdict} <span class="small" style="color:var(--ok)">bound to the current preview</span>`;
@@ -1126,7 +1133,7 @@ async function renderDrawer(){
     const d = impactNotice.decided;
     if(d.decision === "withdrawn"){
       notice.style.display = "block";
-      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the node confirmed the fault, so the Automatic policy decides the step again. No decision is needed. <button class="btn" type="button" onclick="refreshDecidedIncident()">Refresh incident</button>`;
+      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the fault was confirmed on the node, so the Automatic policy decides the step again. No decision is needed. <button class="btn" type="button" onclick="refreshDecidedIncident()">Refresh incident</button>`;
     } else {
       const by = d.actor ? ` by <span class="mono" style="display:inline">${esc(d.actor)}</span>` : "";
       const via = d.channel ? ` via ${esc(d.channel)}` : "";

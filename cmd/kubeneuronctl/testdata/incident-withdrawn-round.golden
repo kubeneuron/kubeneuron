@@ -7,7 +7,8 @@ playbook:  cloud-replace (step 1, attempt 0)
 dry-run:   false
 signals:   2
 opened:    2026-11-26T03:00:00Z
-approval:  round 1 withdrawn: the node confirmed the fault, so the Automatic policy decides the step again; no decision is needed
+approval:  round 1 withdrawn: the fault was confirmed on the node, so the Automatic policy decides the step again; no decision is needed
+waits:     drain held by policy auto: the policy is already recovering 1 node(s), its limit
 fault:     unknown (no evidence recorded)
 Affected training jobs: unknown
 
@@ -16,3 +17,4 @@ TIME                  FROM               TO                 ACTOR   ACTION      
 2026-11-26T03:00:00Z  EVALUATING         AWAITING_APPROVAL  system  drain               Automatic replacement did not run: only a metric alert reported this fault, and neither the agent nor the node's health profile has confirmed it on this node (rule: GpuAlert). Check whether the node's GPU has the fault: if it does, approve this step; if not, reject it. To see the alert and any report from the agent, run kubeneuronctl incidents show inc-alert
 2026-11-26T03:01:00Z  AWAITING_APPROVAL  AWAITING_APPROVAL  system  node-confirmed      The node reported the class of this incident itself.
 2026-11-26T03:01:00Z  AWAITING_APPROVAL  AWAITING_APPROVAL  system  approval-withdrawn  The approval request for step drain of incident inc-alert is withdrawn: the agent confirmed the fault on node n1, so the Automatic policy decides the step again.
+2026-11-26T03:01:00Z  AWAITING_APPROVAL  AWAITING_APPROVAL  system  recovery-held       drain held by policy auto: the policy is already recovering 1 node(s), its limit

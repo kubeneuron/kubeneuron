@@ -769,7 +769,7 @@ func TestPeopleDoNotWithdrawARound(t *testing.T) {
 	operatorServer(&fakeOperator{decisionErr: approval.AlreadyDecided{IncidentID: "inc", Round: 2, Prior: prior}}, "secret").
 		ServeHTTP(rec, operatorRequest("POST", "/api/v1/incidents/inc/approve", "secret", `{"actor":"test"}`))
 	if rec.Code != http.StatusConflict || rec.Header().Get("X-Approval-Decision") != "withdrawn" ||
-		!strings.Contains(rec.Body.String(), "approval round 2 of inc was withdrawn: the node confirmed the fault") {
+		!strings.Contains(rec.Body.String(), "Approval round 2 of incident inc was withdrawn: the fault was confirmed on the node") {
 		t.Fatalf("withdrawn round: %d %v %q", rec.Code, rec.Header(), rec.Body.String())
 	}
 }

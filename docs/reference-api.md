@@ -159,7 +159,7 @@ Fault location, per class:
   round, and the other is answered that the round is already decided. When
   the policy then holds the step at one of its limits, the incident stays
   `AWAITING_APPROVAL` with the withdrawn round until the limit clears: it
-  shows no pending request, the approval TTL does not expire it, and approve
+  shows no pending request but the limit the step waits for, the approval TTL does not expire it, and approve
   or reject is answered `409` saying that the round was withdrawn. Only
   approve and reject are a person's decisions; another decision is answered
   `400`.

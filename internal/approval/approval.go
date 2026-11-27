@@ -31,7 +31,7 @@ func ExpiredRequest(id string) error {
 type InvalidDecision types.ApprovalDecision
 
 func (e InvalidDecision) Error() string {
-	return fmt.Sprintf("%q is not a decision a person can record: approve or reject", string(e))
+	return fmt.Sprintf("%q is not a decision a person can record; use approve or reject", string(e))
 }
 
 type AlreadyDecided struct {
@@ -42,7 +42,8 @@ type AlreadyDecided struct {
 
 func (e AlreadyDecided) Error() string {
 	if e.Prior.Decision == types.ApprovalWithdrawn {
-		return fmt.Sprintf("approval round %d of %s was withdrawn: the node confirmed the fault, so the Automatic policy decides the step again; this decision was not recorded and none is needed. To follow the incident, run kubeneuronctl incidents show %s", e.Round, e.IncidentID, e.IncidentID)
+		//nolint:staticcheck // This operator-facing message is complete sentences.
+		return fmt.Sprintf("Approval round %d of incident %s was withdrawn: the fault was confirmed on the node, so the Automatic policy decides the step again. Your decision was not recorded, and none is needed. To follow the incident, run kubeneuronctl incidents show %s", e.Round, e.IncidentID, e.IncidentID)
 	}
 	return fmt.Sprintf("approval round %d of %s is already decided (%s by %s); the first decision is final", e.Round, e.IncidentID, e.Prior.Decision, e.Prior.Actor)
 }

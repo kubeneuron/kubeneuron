@@ -719,7 +719,8 @@ To see what to do with a machine, run kubeneuronctl incidents show <id>
 }
 
 // A withdrawn round asks no one: show says so instead of the approve and
-// reject hint, and the trail names who confirmed the fault.
+// reject hint, with why the policy holds the step, and the trail names who
+// confirmed the fault.
 func TestShowWithdrawnRound(t *testing.T) {
 	at := time.Date(2026, 11, 26, 3, 0, 0, 0, time.UTC)
 	inc := types.Incident{ID: "inc-alert", OpenedAt: at, SignalSeen: 2, Class: types.ClassECCDBE, State: types.StateAwaitingApproval,
@@ -731,6 +732,8 @@ func TestShowWithdrawnRound(t *testing.T) {
 			Result: "The node reported the class of this incident itself."},
 		{Time: at.Add(time.Minute), FromState: types.StateAwaitingApproval, ToState: types.StateAwaitingApproval, Actor: "system", Action: "approval-withdrawn",
 			Result: "The approval request for step drain of incident inc-alert is withdrawn: the agent confirmed the fault on node n1, so the Automatic policy decides the step again."},
+		{Time: at.Add(time.Minute), FromState: types.StateAwaitingApproval, ToState: types.StateAwaitingApproval, Actor: "system", Action: "recovery-held",
+			Result: "drain held by policy auto: the policy is already recovering 1 node(s), its limit"},
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/incidents/inc-alert" {

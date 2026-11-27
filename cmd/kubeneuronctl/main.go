@@ -480,7 +480,10 @@ func cmdIncidents() *cobra.Command {
 		// for every round when previews are on, so a round with neither means
 		// they are off.
 		if inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 && detail.Decision == string(types.ApprovalWithdrawn) {
-			_, _ = fmt.Fprintf(out, "approval:  round %d withdrawn: the node confirmed the fault, so the Automatic policy decides the step again; no decision is needed\n", inc.ApprovalEpoch)
+			_, _ = fmt.Fprintf(out, "approval:  round %d withdrawn: the fault was confirmed on the node, so the Automatic policy decides the step again; no decision is needed\n", inc.ApprovalEpoch)
+			if held := heldSinceWithdrawal(detail.Audit); held != "" {
+				_, _ = fmt.Fprintf(out, "waits:     %s\n", held)
+			}
 		} else if inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 {
 			hint := "approve, reject and incidents impact"
 			switch {
@@ -1003,6 +1006,21 @@ func cmdResume() *cobra.Command {
 	}}
 	c.Flags().String("actor", "", "audited actor (default: $USER)")
 	return c
+}
+
+// heldSinceWithdrawal is why the policy holds the step of a withdrawn round,
+// from the last hold recorded after the withdrawal; "" when none is.
+func heldSinceWithdrawal(trail []*types.AuditEntry) string {
+	held := ""
+	for _, e := range trail {
+		switch e.Action {
+		case "approval-withdrawn":
+			held = ""
+		case "recovery-held":
+			held = e.Result
+		}
+	}
+	return held
 }
 
 // authorisations says who let each executed step run: a person's approval or
