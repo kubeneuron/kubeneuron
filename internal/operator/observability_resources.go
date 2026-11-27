@@ -25,7 +25,7 @@ import (
 // a mirror.
 const (
 	DefaultCollectorImage    = "otel/opentelemetry-collector-k8s:0.165.0@sha256:ce55d0a38923c83120e4ba613fbdf446786652d2ce9f29d1cd7879e5d869829f"
-	DefaultMetricsStoreImage = "victoriametrics/victoria-metrics:v1.147.0@sha256:40ea45a6d14b6ad9f2f1fff597309d456ff9885d77d8d1da5fd559b251db9987"
+	DefaultMetricsStoreImage = "victoriametrics/victoria-metrics:v1.157.0@sha256:322a7a92fdcc269280e9c38af94c83bc76827a31b792acbc60e44394e7f29c20"
 )
 
 const (

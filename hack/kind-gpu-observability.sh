@@ -29,7 +29,7 @@ Usage: hack/kind-gpu-observability.sh [--verify]
 
 Creates a dedicated, digest-pinned kind cluster (one control plane, two
 workers), runs a synthetic dcgm-exporter stand-in on each worker, brings up
-vmagent -> vmsingle -> vmalert -> Alertmanager (VictoriaMetrics v1.147.0 and
+vmagent -> vmsingle -> vmalert -> Alertmanager (VictoriaMetrics v1.157.0 and
 Alertmanager v0.32.1, the tags pinned in
 deploy/kubernetes/dependencies/versions.lock.yaml), two webhook recorder
 sinks, and Grafana (tag+digest pinned in the same lock), all with the

@@ -12,8 +12,8 @@ REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 # digests in deploy/kubernetes/dependencies/versions.lock.yaml
 # (prometheusTool, victoriaMetricsAlert, victoriaMetricsAlertTool).
 PROMTOOL_IMAGE=${PROMTOOL_IMAGE:-prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06}
-VMALERT_IMAGE=${VMALERT_IMAGE:-victoriametrics/vmalert:v1.147.0@sha256:45ea994098b77d56904f3d5d7cb2771effad9ddefb1d07d4ffa0c1da4c3e4c5c}
-VMALERT_TOOL_IMAGE=${VMALERT_TOOL_IMAGE:-victoriametrics/vmalert-tool:v1.147.0@sha256:b89411be0487fbf0d966047dd76657c18f23522c4e547ae1ac757d644c52335a}
+VMALERT_IMAGE=${VMALERT_IMAGE:-victoriametrics/vmalert:v1.157.0@sha256:c550cfc345a1f3e130a3c78b3f5a910122448c66b3008d9a29eaa0559e9a23dd}
+VMALERT_TOOL_IMAGE=${VMALERT_TOOL_IMAGE:-victoriametrics/vmalert-tool:v1.157.0@sha256:37b1f648479ce1e5cec1f808cd37e2e9f94db420adca4e55a31252e62d7d3a1b}
 
 RULES=(gpu-recording-rules.yaml gpu-rules.yaml gpu-alert-rules.yaml gpu-shadow-rules.yaml self-rules.yaml)
 

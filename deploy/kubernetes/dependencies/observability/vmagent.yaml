@@ -8,7 +8,7 @@ metadata:
 spec:
   image:
     repository: victoriametrics/vmagent
-    tag: v1.147.0
+    tag: v1.157.0
     pullPolicy: IfNotPresent
   selectAllByDefault: false
   scrapeInterval: 30s
@@ -40,7 +40,7 @@ spec:
               - gpu-operator
           # Attach the node object's labels to every discovered endpoint as
           # __meta_kubernetes_node_label_<name>, so node_pool can be derived
-          # below. vmagent v1.147.0 supports this for role endpoints; it
+          # below. vmagent v1.157.0 supports this for role endpoints; it
           # requires read access to nodes, which the VictoriaMetrics operator's
           # generated ClusterRole for this VMAgent grants (see ../README.md).
           attach_metadata:

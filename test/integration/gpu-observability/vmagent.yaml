@@ -68,7 +68,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: vmagent
-          image: victoriametrics/vmagent:v1.147.0
+          image: victoriametrics/vmagent:v1.157.0
           imagePullPolicy: IfNotPresent
           args:
             - -promscrape.config=/etc/vmagent/scrape.yaml

@@ -8,7 +8,7 @@ metadata:
 spec:
   image:
     repository: victoriametrics/victoria-metrics
-    tag: v1.147.0
+    tag: v1.157.0
     pullPolicy: IfNotPresent
   retentionPeriod: 30d
   # Preserve the claim when this CR is deleted. Deleting its namespace still

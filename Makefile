@@ -91,7 +91,7 @@ gates:
 # clusters from cheapest to dearest. test-integration-kind is fully offline.
 # test-gpu-observability-kind is the GPU observability fixture: its own
 # CPU-only kind cluster with a SYNTHETIC dcgm-exporter stand-in, scraped and
-# evaluated by the pinned VictoriaMetrics v1.147.0 pipeline, routed through
+# evaluated by the pinned VictoriaMetrics v1.157.0 pipeline, routed through
 # the shipped Alertmanager route tree into recorder sinks, and provisioned
 # into the pinned Grafana; it pulls those images from Docker Hub. It covers
 # the G2 rows for recording rules, label contract, missing data, fail-slow,

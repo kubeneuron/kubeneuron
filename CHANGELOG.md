@@ -75,6 +75,8 @@ API is `v1alpha1`.
 
 - A Managed `spec.observability.grafana` now runs Grafana 12.4.16 by default instead of 12.4.13. Grafana 12.4.14, 12.4.15 and 12.4.16 fix security issues in Grafana; see Grafana's [release notes](https://github.com/grafana/grafana/blob/v12.4.16/CHANGELOG.md). Upgrading needs no step; Grafana restarts once. An image you set with the operator's `--grafana-image` is unchanged. If your cluster pulls images through a mirror or an allowlist, add the new image before you upgrade.
 
+- A Managed `spec.observability.store` now runs VictoriaMetrics v1.157.0, and its rules evaluator vmalert v1.157.0, by default instead of v1.147.0; the dependencies profile in `deploy/kubernetes/dependencies` pins v1.157.0 too. The VictoriaMetrics releases in between fix security issues; see VictoriaMetrics' [release notes](https://docs.victoriametrics.com/victoriametrics/changelog/). Upgrading needs no step; the store and vmalert restart once. A store with a PersistentVolumeClaim starts on the same volume: in our check, v1.157.0 read the data that v1.147.0 had written. Images you set with the operator's `--metrics-store-image` and `--metrics-rules-image` are unchanged. If your cluster pulls images through a mirror or an allowlist, add the new images before you upgrade.
+
 ### Added
 
 - `spec.workflowStore.retention` in the KubeNeuron resource sets how long the

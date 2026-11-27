@@ -66,8 +66,8 @@ images:
   # (operator.DefaultMetricsStoreImage); referenced, not redistributed.
   victoriaMetricsSingle:
     repository: victoriametrics/victoria-metrics
-    tag: v1.147.0
-    digest: sha256:40ea45a6d14b6ad9f2f1fff597309d456ff9885d77d8d1da5fd559b251db9987
+    tag: v1.157.0
+    digest: sha256:322a7a92fdcc269280e9c38af94c83bc76827a31b792acbc60e44394e7f29c20
   # The image a Managed spec.observability.collector runs
   # (operator.DefaultCollectorImage); referenced, not redistributed.
   # Apache-2.0. Move tag and digest together.
@@ -77,21 +77,21 @@ images:
     digest: sha256:ce55d0a38923c83120e4ba613fbdf446786652d2ce9f29d1cd7879e5d869829f
   victoriaMetricsAgent:
     repository: victoriametrics/vmagent
-    tag: v1.147.0
+    tag: v1.157.0
   # The digest is the image of the recording rules evaluator a Managed
   # spec.observability.store comes with (operator.DefaultMetricsRulesImage);
   # referenced, not redistributed. Apache-2.0. Move tag and digest together.
   victoriaMetricsAlert:
     repository: victoriametrics/vmalert
-    tag: v1.147.0
-    digest: sha256:45ea994098b77d56904f3d5d7cb2771effad9ddefb1d07d4ffa0c1da4c3e4c5c
+    tag: v1.157.0
+    digest: sha256:c550cfc345a1f3e130a3c78b3f5a910122448c66b3008d9a29eaa0559e9a23dd
   # The rule tester hack/test-alert-rules.sh runs over the Managed store's
   # alert rules; test only, never installed. Apache-2.0. Same release as
   # victoriaMetricsAlert.
   victoriaMetricsAlertTool:
     repository: victoriametrics/vmalert-tool
-    tag: v1.147.0
-    digest: sha256:b89411be0487fbf0d966047dd76657c18f23522c4e547ae1ac757d644c52335a
+    tag: v1.157.0
+    digest: sha256:37b1f648479ce1e5cec1f808cd37e2e9f94db420adca4e55a31252e62d7d3a1b
   # The promtool hack/check-rules.sh runs over the rule pack and the
   # dashboards (from the Prometheus image, entrypoint promtool); test only,
   # never installed. Apache-2.0.

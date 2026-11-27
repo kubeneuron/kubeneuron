@@ -31,7 +31,7 @@ import (
 // as a bearer header; it reaches nothing else but that store. Apache-2.0,
 // referenced by digest and pulled from its publisher; --metrics-rules-image
 // overrides it for a mirror.
-const DefaultMetricsRulesImage = "victoriametrics/vmalert:v1.147.0@sha256:45ea994098b77d56904f3d5d7cb2771effad9ddefb1d07d4ffa0c1da4c3e4c5c"
+const DefaultMetricsRulesImage = "victoriametrics/vmalert:v1.157.0@sha256:c550cfc345a1f3e130a3c78b3f5a910122448c66b3008d9a29eaa0559e9a23dd"
 
 const (
 	rulesComponent      = "metrics-rules"

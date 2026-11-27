@@ -24,7 +24,7 @@
 # (reserved; field 230 is a sticky last-value gauge and is read by no rule).
 #
 # Plain PromQL: hack/check-rules.sh checks it with promtool and with
-# vmalert v1.147.0 -dryRun. Deployed mirror:
+# vmalert v1.157.0 -dryRun. Deployed mirror:
 # deploy/kubernetes/dependencies/observability/rules.yaml (VMRule
 # kubeneuron-gpu-recording); the groups there must stay identical to these.
 
