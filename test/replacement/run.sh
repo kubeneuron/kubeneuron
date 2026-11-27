@@ -51,7 +51,7 @@ deadline=
 if [[ ${REPLACEMENT_PROVIDER:-aws} == aks && -z ${RESTART_SCENARIO:-} ]]; then aks_gate=/var/lib/kube-neuron/aks; fi
 case ${TAG_SCENARIO:-} in
   "") ;;
-  successor-tag-left | successor-tag-removed) [[ -n $aks_gate ]] || exit 2
+  successor-tag-left | successor-tag-removed | replacing-tag-left) [[ -n $aks_gate ]] || exit 2
     deadline=1m; aks_grow=${aks_grow:-10s}; aks_delete=${aks_delete:-20s}
     go build -trimpath -o "$work/kubeneuronctl" ./cmd/kubeneuronctl
     export KUBENEURONCTL="$work/kubeneuronctl" ;;

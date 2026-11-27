@@ -211,6 +211,11 @@ if [[ -n ${REMOVED_OUTSIDE:-} ]]; then
   exit 0
 fi
 if aks_order; then gate_locate; fi
+if [[ ${TAG_SCENARIO:-} == replacing-tag-left ]]; then
+  # shellcheck source=test/replacement/replacing-tag.sh
+  source ./replacing-tag.sh
+  exit 0
+fi
 if [[ -n ${TAG_SCENARIO:-} ]]; then
   # shellcheck source=test/replacement/successor-tag.sh
   source ./successor-tag.sh

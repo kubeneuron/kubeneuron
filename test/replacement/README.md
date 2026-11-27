@@ -133,6 +133,25 @@ records `successor-tag-removed`, the incident stays with the operator, and the
 pools table shows the pool available again. CI runs both cases on every pull
 request, next to the three providers' main rehearsal.
 
+## A pool tag left by a remove-first
+
+```sh
+REPLACEMENT_PROVIDER=aks TAG_SCENARIO=replacing-tag-left make test-replacement-kind
+```
+
+With the deadline and delays of the cases above, the policy is RemoveFirst from
+the start. The remove-first replacement of the worker grows the pool with the
+`kubeneuron-replacing` tag and deletes the worker's machine, and from then on
+every update of the pool's tags alone fails: the replacement ends with the
+machine replaced and the tag not cleared, the tag stays, and the replacement is
+left for an operator. The next replacement in the
+pool, of the node the grow added, holds before its node is cordoned and sends
+one notification, and the pools table, in the API and in `kubeneuronctl pools`,
+shows replacement unavailable with `replacing-tag-left`. The controller never
+removes this tag itself. Once a person removes it, the held replacement goes on,
+grows the pool with a tag of its own, deletes the machine and resolves; the
+first incident stays with the operator. CI runs this case on every pull request.
+
 ## A metric alert alone
 
 ```sh
