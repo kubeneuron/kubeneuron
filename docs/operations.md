@@ -689,7 +689,7 @@ kubectl -n <ns> create job kubeneuron-backup-first --from=cronjob/kubeneuron-bac
 kubectl -n <ns> wait --for=condition=complete job/kubeneuron-backup-first --timeout=15m
 ```
 
-The Job does not run on GPU nodes, labelled `nvidia.com/gpu.present=true`, `cloud.google.com/gke-accelerator` or `kubernetes.azure.com/accelerator`: the
+The Job does not run on GPU nodes, labelled `nvidia.com/gpu.present=true`, `cloud.google.com/gke-accelerator`, `kubernetes.azure.com/accelerator` or `eks.amazonaws.com/instance-gpu-count`: the
 kubelet of its node can read the operator API token. On a cluster where every
 node has a GPU, remove the `affinity` from the template.
 The Job needs only the operator-token Secret (`<name>-operator-api-token`)

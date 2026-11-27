@@ -87,7 +87,8 @@ Flags:
                          The action journal exists only on the node; copy it first if you need the record.
   --allow-gpu-nodes      for a cluster where every node has a GPU: let the operator and
                          the controller run on GPU nodes, labelled nvidia.com/gpu.present=true,
-                         cloud.google.com/gke-accelerator or kubernetes.azure.com/accelerator
+                         cloud.google.com/gke-accelerator, kubernetes.azure.com/accelerator
+                         or eks.amazonaws.com/instance-gpu-count
                          (spec.controller.allowGPUNodes). A re-run keeps it
   --skip-open-incident-check   uninstall without checking for unfinished cloud replacements
   --yes                  confirm --delete-data without an interactive prompt
@@ -632,10 +633,11 @@ previous_args=$(operator_args)
 previous_permission=$(operator_permission <<<"$previous_args")
 
 # The operator and the controller stay off GPU nodes, labelled
-# nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator or
-# kubernetes.azure.com/accelerator: the kubelet of a node can get the token
-# of the Pods on it. --allow-gpu-nodes is for a cluster where every node has a GPU;
-# a KubeNeuron with spec.controller.allowGPUNodes is how a re-run remembers it.
+# nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator,
+# kubernetes.azure.com/accelerator or eks.amazonaws.com/instance-gpu-count:
+# the kubelet of a node can get the token of the Pods on it. --allow-gpu-nodes
+# is for a cluster where every node has a GPU; a KubeNeuron with
+# spec.controller.allowGPUNodes is how a re-run remembers it.
 gpu_nodes_advice="Add a node without a GPU, or allow GPU nodes: run install.sh again with --allow-gpu-nodes"
 if ((ALLOW_GPU_NODES == 0)) && kubectl get kubeneurons -o jsonpath='{range .items[*]}{.spec.controller.allowGPUNodes}{"\n"}{end}' 2>/dev/null | grep -qx true; then
 	say "GPU nodes stay allowed for the operator and the controller: a KubeNeuron has spec.controller.allowGPUNodes: true"
@@ -643,7 +645,7 @@ if ((ALLOW_GPU_NODES == 0)) && kubectl get kubeneurons -o jsonpath='{range .item
 fi
 if ((ALLOW_GPU_NODES == 0)); then
 	all_nodes=$(kubectl get nodes -o name | wc -l)
-	off_gpu_nodes=$(kubectl get nodes -l 'nvidia.com/gpu.present!=true,!cloud.google.com/gke-accelerator,!kubernetes.azure.com/accelerator' -o name | wc -l)
+	off_gpu_nodes=$(kubectl get nodes -l 'nvidia.com/gpu.present!=true,!cloud.google.com/gke-accelerator,!kubernetes.azure.com/accelerator,!eks.amazonaws.com/instance-gpu-count' -o name | wc -l)
 	if ((all_nodes > 0 && off_gpu_nodes == 0)); then
 		die "Every node of this cluster has a GPU, and the operator and the controller do not run on GPU nodes by default. $gpu_nodes_advice"
 	fi
@@ -808,7 +810,7 @@ if ! kubectl -n kube-neuron rollout status deployment/kubeneuron-operator --time
 	unschedulable=$(kubectl -n kube-neuron get pods -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator \
 		-o jsonpath='{range .items[*]}{range .status.conditions[?(@.reason=="Unschedulable")]}{.message}{"\n"}{end}{end}' | head -n 1)
 	if [[ -n $unschedulable ]]; then
-		die "The operator Pod cannot be scheduled: ${unschedulable%.}. By default the operator runs only on nodes without a GPU label (nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator or kubernetes.azure.com/accelerator), and no such node accepts it, for example because of taints. Add a node without a GPU that accepts the Pod, or allow GPU nodes: run install.sh again with --allow-gpu-nodes"
+		die "The operator Pod cannot be scheduled: ${unschedulable%.}. By default the operator runs only on nodes without a GPU label (nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator, kubernetes.azure.com/accelerator or eks.amazonaws.com/instance-gpu-count), and no such node accepts it, for example because of taints. Add a node without a GPU that accepts the Pod, or allow GPU nodes: run install.sh again with --allow-gpu-nodes"
 	fi
 	die "the operator did not become ready within 180s; see kubectl -n kube-neuron describe deployment kubeneuron-operator"
 fi

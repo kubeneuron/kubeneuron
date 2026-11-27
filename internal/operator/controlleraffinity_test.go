@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
 
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
 )
@@ -27,18 +29,57 @@ func TestControllerIsKeptOffGPUNodesByDefault(t *testing.T) {
 	// Required rather than preferred: a cluster where every node has a GPU
 	// should make that choice explicitly instead of inheriting the failure.
 	// One term, so a node is excluded by any of the labels: the one of
-	// NVIDIA's node-feature-discovery, and those GKE and AKS put on their
-	// GPU nodes, as they did in our runs where the other was absent.
+	// NVIDIA's node-feature-discovery, those GKE and AKS put on their GPU
+	// nodes, as they did in our runs where the other was absent, and the GPU
+	// count of EKS Auto Mode.
 	want := []corev1.NodeSelectorRequirement{
 		{Key: "nvidia.com/gpu.present", Operator: corev1.NodeSelectorOpNotIn, Values: []string{"true"}},
 		{Key: "cloud.google.com/gke-accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
 		{Key: "kubernetes.azure.com/accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
+		{Key: "eks.amazonaws.com/instance-gpu-count", Operator: corev1.NodeSelectorOpDoesNotExist},
 	}
 	if got := required.NodeSelectorTerms[0].MatchExpressions; !reflect.DeepEqual(got, want) {
 		t.Fatalf("expressions = %+v, want %+v", got, want)
 	}
 }
 
+// The expressions of the one term hold together: a node with any one of the
+// GPU labels is excluded, and a node with none of them is not.
+func TestControllerAffinityExcludesANodeWithAnyGPULabel(t *testing.T) {
+	term := controllerAffinity(&kubeneuronv1alpha1.KubeNeuron{}).NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0]
+	// The scheduler matches a term's expressions as this label selector.
+	operators := map[corev1.NodeSelectorOperator]selection.Operator{
+		corev1.NodeSelectorOpIn:           selection.In,
+		corev1.NodeSelectorOpNotIn:        selection.NotIn,
+		corev1.NodeSelectorOpExists:       selection.Exists,
+		corev1.NodeSelectorOpDoesNotExist: selection.DoesNotExist,
+	}
+	selector := labels.NewSelector()
+	for _, e := range term.MatchExpressions {
+		r, err := labels.NewRequirement(e.Key, operators[e.Operator], e.Values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		selector = selector.Add(*r)
+	}
+	for _, tc := range []struct {
+		node     labels.Set
+		excluded bool
+	}{
+		{labels.Set{}, false},
+		{labels.Set{"nvidia.com/gpu.present": "false"}, false},
+		{labels.Set{"nvidia.com/gpu.present": "true"}, true},
+		{labels.Set{"cloud.google.com/gke-accelerator": "nvidia-tesla-t4"}, true},
+		{labels.Set{"kubernetes.azure.com/accelerator": "nvidia"}, true},
+		{labels.Set{"eks.amazonaws.com/instance-gpu-count": "1"}, true},
+	} {
+		if got := !selector.Matches(tc.node); got != tc.excluded {
+			t.Errorf("node %v: excluded = %v, want %v", tc.node, got, tc.excluded)
+		}
+	}
+}
+
+// allowGPUNodes removes the whole affinity, every label with it.
 func TestControllerMayOptIntoGPUNodes(t *testing.T) {
 	installation := &kubeneuronv1alpha1.KubeNeuron{}
 	installation.Spec.Controller.AllowGPUNodes = true

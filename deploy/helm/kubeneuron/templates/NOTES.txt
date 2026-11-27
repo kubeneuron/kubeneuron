@@ -2,7 +2,7 @@ The operator manages KubeNeuron installations in: {{ join ", " (.Values.installa
 It looks for dcgm-exporter in: {{ join ", " .Values.dcgmExporterNamespaces | default "no namespace" }}.
 To add a namespace, add it to installationNamespaces or dcgmExporterNamespaces and run helm upgrade.
 {{- if .Values.affinity }}
-The operator does not run on GPU nodes, labelled nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator or kubernetes.azure.com/accelerator. If every node of the cluster has a GPU, run helm upgrade with --set affinity=null and set spec.controller.allowGPUNodes: true on the installation.
+The operator does not run on GPU nodes, labelled nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator, kubernetes.azure.com/accelerator or eks.amazonaws.com/instance-gpu-count. If every node of the cluster has a GPU, run helm upgrade with --set affinity=null and set spec.controller.allowGPUNodes: true on the installation.
 {{- end }}
 
 Before removing this operator release, run install.sh --uninstall for each installation.

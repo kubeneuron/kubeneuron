@@ -620,7 +620,8 @@ jobs:
           off_gpu = {'nodeAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': {'nodeSelectorTerms': [
               {'matchExpressions': [{'key': 'nvidia.com/gpu.present', 'operator': 'NotIn', 'values': ['true']},
                                     {'key': 'cloud.google.com/gke-accelerator', 'operator': 'DoesNotExist'},
-                                    {'key': 'kubernetes.azure.com/accelerator', 'operator': 'DoesNotExist'}]}]}}}
+                                    {'key': 'kubernetes.azure.com/accelerator', 'operator': 'DoesNotExist'},
+                                    {'key': 'eks.amazonaws.com/instance-gpu-count', 'operator': 'DoesNotExist'}]}]}}}
           # The operator tests check Pod Security "restricted" and the
           # read-only root on the kustomize Pod; every Pod of the chart,
           # the uninstall check included, carries the same settings.

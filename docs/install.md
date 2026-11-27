@@ -50,7 +50,7 @@ GPU label. With the chart or the manifest, set
 `--set affinity=null`, or remove the `affinity` from the operator Deployment
 of the install manifest. Otherwise the operator, the controller and the
 managed observability Pods stay `Pending`: they do not run on GPU nodes,
-labelled `nvidia.com/gpu.present=true`, `cloud.google.com/gke-accelerator` or `kubernetes.azure.com/accelerator`, only the agent does. The installation is not
+labelled `nvidia.com/gpu.present=true`, `cloud.google.com/gke-accelerator`, `kubernetes.azure.com/accelerator` or `eks.amazonaws.com/instance-gpu-count`, only the agent does. The installation is not
 `Ready` while the controller Pod is `Pending`, and an observability
 condition such as `ObservabilityStoreReady` is `False` with reason
 `Unschedulable` and says what to set.
