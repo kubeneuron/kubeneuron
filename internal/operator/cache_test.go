@@ -403,10 +403,11 @@ func TestOperatorFindsItsTLSSecretsAfterARestart(t *testing.T) {
 }
 
 // A reconcile with nothing to change reads every Secret it uses from the API
-// server: the four TLS Secrets, with Grafana its admin Secret, and with a
-// public listener its key pair, which the metrics rules check for a CA as
-// well. The periodic reconcile of a settled installation runs every 3
-// minutes, or 2 with a dcgm-exporter scrape.
+// server: the four TLS Secrets and the signing keys of the two CAs, with
+// Grafana its admin Secret, and with a public listener its key pair, which
+// the metrics rules check for a CA as well. The periodic reconcile of a
+// settled installation runs every 3 minutes, or 2 with a dcgm-exporter
+// scrape.
 func TestReconcileReadsItsSecretsLive(t *testing.T) {
 	full := operatorIssued(managedObservability(testKubeNeuron()))
 	full.Spec.Observability.Grafana = &kubeneuronv1alpha1.GrafanaSpec{Mode: kubeneuronv1alpha1.IntegrationModeManaged}
@@ -419,8 +420,8 @@ func TestReconcileReadsItsSecretsLive(t *testing.T) {
 		extra   []client.Object
 		secrets int
 	}{
-		{"default", operatorIssued(testKubeNeuron()), nil, 4},
-		{"grafana and a public listener", full, []client.Object{public}, 7},
+		{"default", operatorIssued(testKubeNeuron()), nil, 6},
+		{"grafana and a public listener", full, []client.Object{public}, 9},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

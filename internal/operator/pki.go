@@ -3,6 +3,7 @@
 package operator
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,10 +11,12 @@ import (
 	"fmt"
 	"hash"
 	"net/url"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -44,7 +47,37 @@ const (
 	// authority the controller verifies it with.
 	RoleClient   PKIRole = "agent-tls"
 	RoleClientCA PKIRole = "agent-client-ca"
+	// RoleServerCASigningKey and RoleClientCASigningKey hold the signing keys
+	// of the two authorities, beside their certificates. No workload
+	// references them.
+	RoleServerCASigningKey PKIRole = "controller-server-ca-signing-key"
+	RoleClientCASigningKey PKIRole = "agent-client-ca-signing-key"
 )
+
+// signingKeyRoles pairs each authority with the Secret of its signing key.
+var signingKeyRoles = map[PKIRole]PKIRole{
+	RoleServerCA: RoleServerCASigningKey,
+	RoleClientCA: RoleClientCASigningKey,
+}
+
+// signingKeySuffix names the Secret of an authority's signing key after the
+// authority's own Secret: "<CA Secret>-signing-key".
+//
+// The key is not in the CA Secret, because agent and controller Pods
+// reference that one to mount the bundle, and the node authorizer lets the
+// kubelet of every node that runs such a Pod read the whole Secret. With the
+// key, the kubelet of any agent node could sign a certificate the fleet
+// trusts.
+const signingKeySuffix = "-signing-key"
+
+// signingKeyNames are the Secrets of the signing keys of the CAs in names.
+func signingKeyNames(names map[PKIRole]string) map[PKIRole]string {
+	out := make(map[PKIRole]string, len(signingKeyRoles))
+	for ca, role := range signingKeyRoles {
+		out[role] = names[ca] + signingKeySuffix
+	}
+	return out
+}
 
 // PKIPlan is what the operator should do about an installation's TLS material.
 type PKIPlan struct {
@@ -84,10 +117,32 @@ type TLSRevisions struct {
 type CARotationRequiredError struct {
 	Secret string
 	Reason string
+	// Advice, when set, is what to do instead of the rotation procedure, which
+	// does not help when the CA itself is fine but its signing key is gone.
+	Advice string
 }
 
 func (e *CARotationRequiredError) Error() string {
-	return fmt.Sprintf("managed CA Secret %s requires manual rotation: %s", e.Secret, e.Reason)
+	message := fmt.Sprintf("managed CA Secret %s requires manual rotation: %s", e.Secret, e.Reason)
+	if e.Advice != "" {
+		message += ". " + e.Advice
+	}
+	return message
+}
+
+// signingKeyLost is the error for a managed CA whose signing key the operator
+// cannot find: it does not make a new CA in its place, which would cut off
+// every agent that trusts the old one.
+func signingKeyLost(bundle, reason string) *CARotationRequiredError {
+	signing := bundle + signingKeySuffix
+	return &CARotationRequiredError{
+		Secret: bundle,
+		Reason: reason,
+		Advice: "Nothing else in this installation converges until the key is back or new CAs are issued. " +
+			"The controller and agents keep working on their current certificates until those expire. " +
+			fmt.Sprintf("If you have a copy of Secret %s, restore it; ", signing) +
+			`otherwise issue new CAs as docs/operations.md describes in "Issuing new CAs".`,
+	}
 }
 
 // pkiInputs is the existing material, keyed by role. A missing entry means the
@@ -105,60 +160,27 @@ func (r *KubeNeuronReconciler) ReconcilePKI(
 	if !complete {
 		return PKIReconcileResult{}, nil
 	}
-	issuing := installation.Spec.TLS.Issuer == kubeneuronv1alpha1.TLSIssuerOperator
 	existing := pkiInputs{}
-	for role, name := range names {
-		secret := &corev1.Secret{}
-		err := r.Get(ctx, client.ObjectKey{Namespace: installation.Spec.Namespace, Name: name}, secret)
-		switch {
-		case err == nil:
-			existing[role] = secret
-		case apierrors.IsNotFound(err):
-			// Absent: issue it below.
-		default:
-			return PKIReconcileResult{}, fmt.Errorf("reading TLS secret %s: %w", name, err)
-		}
+	if err := r.readPKISecrets(ctx, installation, names, existing); err != nil {
+		return PKIReconcileResult{}, err
+	}
+	if installation.Spec.TLS.Issuer != kubeneuronv1alpha1.TLSIssuerOperator {
+		return r.reconcileUnissuedPKI(ctx, installation, names, existing, now)
+	}
+	// Only an operator that issues the material reads the signing keys.
+	if err := r.readPKISecrets(ctx, installation, signingKeyNames(names), existing); err != nil {
+		return PKIReconcileResult{}, err
+	}
+	if err := r.setSigningKeysRetained(ctx, installation, nil); err != nil {
+		return PKIReconcileResult{}, err
 	}
 	plan, err := planPKI(installation, existing, now)
 	if err != nil {
 		var rotation *CARotationRequiredError
 		if errors.As(err, &rotation) {
 			r.event(installation, corev1.EventTypeWarning, "TLSCARotationRequired", rotation.Error())
-			if !issuing {
-				// Not ours to rotate.
-				//
-				// A CA that needs rotating blocks the ENTIRE reconcile — no
-				// ConfigMap, Deployment or DaemonSet converges — which is right
-				// when the operator issued the material and must not replace a
-				// trust root in place. It is not right for an installation that
-				// switched away from Issuer: Operator while its old Secret still
-				// carries the managed-pki label: the operator has been told
-				// explicitly not to manage that material, and freezing config
-				// compilation over it is acting on something it does not own.
-				//
-				// Report it the way every other unmanaged-material problem is
-				// reported — a warning naming what is aging — and let the rest
-				// of the reconcile proceed.
-				r.event(installation, corev1.EventTypeWarning, "TLSMaterialExpiring", rotation.Error())
-				revision, revErr := r.tlsRevision(ctx, installation, existing, nil)
-				if revErr != nil {
-					return PKIReconcileResult{}, revErr
-				}
-				return PKIReconcileResult{Revisions: revision}, nil
-			}
 		}
 		return PKIReconcileResult{}, err
-	}
-	if !issuing {
-		// Someone else owns this material. Report what is aging, write nothing.
-		for _, warning := range plan.Warnings {
-			r.event(installation, corev1.EventTypeWarning, "TLSMaterialExpiring", warning)
-		}
-		revision, err := r.tlsRevision(ctx, installation, existing, nil)
-		if err != nil {
-			return PKIReconcileResult{}, err
-		}
-		return PKIReconcileResult{Revisions: revision}, nil
 	}
 	for _, warning := range plan.Warnings {
 		// Loud, because nothing else will ever say it: material the operator
@@ -179,6 +201,158 @@ func (r *KubeNeuronReconciler) ReconcilePKI(
 		return PKIReconcileResult{}, err
 	}
 	return PKIReconcileResult{Revisions: revision, Rotated: plan.Rotated}, nil
+}
+
+// readPKISecrets reads the Secrets in names into existing. A Secret that does
+// not exist is left out.
+func (r *KubeNeuronReconciler) readPKISecrets(
+	ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, names map[PKIRole]string, existing pkiInputs,
+) error {
+	for role, name := range names {
+		secret := &corev1.Secret{}
+		err := r.Get(ctx, client.ObjectKey{Namespace: installation.Spec.Namespace, Name: name}, secret)
+		switch {
+		case err == nil:
+			existing[role] = secret
+		case apierrors.IsNotFound(err):
+			// Absent: issue it, if the operator issues this material.
+		default:
+			return fmt.Errorf("reading TLS secret %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// reconcileUnissuedPKI is ReconcilePKI for material someone else owns: it
+// reports what is aging and writes nothing.
+func (r *KubeNeuronReconciler) reconcileUnissuedPKI(
+	ctx context.Context,
+	installation *kubeneuronv1alpha1.KubeNeuron,
+	names map[PKIRole]string,
+	existing pkiInputs,
+	now time.Time,
+) (PKIReconcileResult, error) {
+	retained, err := r.retainedSigningKeys(ctx, installation, names)
+	if err != nil {
+		return PKIReconcileResult{}, err
+	}
+	if err := r.setSigningKeysRetained(ctx, installation, retained); err != nil {
+		return PKIReconcileResult{}, err
+	}
+	plan, err := planUnissued(installation, existing, now)
+	var rotation *CARotationRequiredError
+	switch {
+	case errors.As(err, &rotation):
+		// Not ours to rotate.
+		//
+		// A CA that needs rotating blocks the ENTIRE reconcile — no
+		// ConfigMap, Deployment or DaemonSet converges — which is right when
+		// the operator issued the material and must not replace a trust root
+		// in place. It is not right for an installation that switched away
+		// from Issuer: Operator while its old Secret still carries the
+		// managed-pki label: the operator has been told explicitly not to
+		// manage that material, and freezing config compilation over it is
+		// acting on something it does not own.
+		//
+		// Report it the way every other unmanaged-material problem is
+		// reported — a warning naming what is aging — and let the rest of the
+		// reconcile proceed.
+		r.event(installation, corev1.EventTypeWarning, "TLSCARotationRequired", rotation.Error())
+		r.event(installation, corev1.EventTypeWarning, "TLSMaterialExpiring", rotation.Error())
+	case err != nil:
+		return PKIReconcileResult{}, err
+	default:
+		for _, warning := range plan.Warnings {
+			r.event(installation, corev1.EventTypeWarning, "TLSMaterialExpiring", warning)
+		}
+	}
+	revision, err := r.tlsRevision(ctx, installation, existing, nil)
+	if err != nil {
+		return PKIReconcileResult{}, err
+	}
+	return PKIReconcileResult{Revisions: revision}, nil
+}
+
+// signingKeysRetainedCondition says that an installation which no longer has
+// the operator issue its material still has the signing keys of the CAs the
+// operator issued for it. It does not affect Ready.
+const signingKeysRetainedCondition = "SigningKeysRetained"
+
+// retainedSigningKeys names the signing-key Secrets this installation owns. It
+// reads their metadata alone: the API server returns no data for it, so an
+// operator that does not issue the material never reads the keys.
+func (r *KubeNeuronReconciler) retainedSigningKeys(
+	ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, names map[PKIRole]string,
+) ([]string, error) {
+	signing := signingKeyNames(names)
+	var retained []string
+	for _, role := range []PKIRole{RoleServerCASigningKey, RoleClientCASigningKey} {
+		object := &metav1.PartialObjectMetadata{}
+		object.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
+		err := r.Get(ctx, client.ObjectKey{Namespace: installation.Spec.Namespace, Name: signing[role]}, object)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reading the metadata of Secret %s: %w", signing[role], err)
+		}
+		if metav1.IsControlledBy(object, installation) {
+			retained = append(retained, signing[role])
+		}
+	}
+	return retained, nil
+}
+
+// setSigningKeysRetained sets SigningKeysRetained when retained names a
+// Secret, with an Event when it first does, and removes it otherwise. The
+// status is written here, because the paths that call ReconcilePKI before a
+// failure write status only for that failure.
+func (r *KubeNeuronReconciler) setSigningKeysRetained(
+	ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, retained []string,
+) error {
+	current := meta.FindStatusCondition(installation.Status.Conditions, signingKeysRetainedCondition)
+	before := installation.DeepCopy()
+	if len(retained) == 0 {
+		if current == nil {
+			return nil
+		}
+		meta.RemoveStatusCondition(&installation.Status.Conditions, signingKeysRetainedCondition)
+		if err := r.Status().Patch(ctx, installation, client.MergeFrom(before)); err != nil {
+			return fmt.Errorf("clear condition %s: %w", signingKeysRetainedCondition, err)
+		}
+		return nil
+	}
+	message := signingKeysRetainedMessage(installation.Spec.Namespace, retained)
+	if current != nil && current.Message == message && current.ObservedGeneration == installation.Generation {
+		return nil
+	}
+	meta.SetStatusCondition(&installation.Status.Conditions, metav1.Condition{
+		Type:               signingKeysRetainedCondition,
+		Status:             metav1.ConditionTrue,
+		Reason:             "IssuerExternal",
+		Message:            message,
+		ObservedGeneration: installation.Generation,
+	})
+	if err := r.Status().Patch(ctx, installation, client.MergeFrom(before)); err != nil {
+		return fmt.Errorf("set condition %s: %w", signingKeysRetainedCondition, err)
+	}
+	if current == nil {
+		r.event(installation, corev1.EventTypeNormal, signingKeysRetainedCondition, message)
+	}
+	return nil
+}
+
+func signingKeysRetainedMessage(namespace string, retained []string) string {
+	if len(retained) == 1 {
+		return fmt.Sprintf("spec.tls.issuer is External, so the operator no longer uses the CA signing key "+
+			"it kept in Secret %s. It does not read or delete it; it is deleted with the KubeNeuron resource. "+
+			"If you will not go back to issuer Operator with this CA, run: kubectl -n %s delete secret %s",
+			retained[0], namespace, retained[0])
+	}
+	return fmt.Sprintf("spec.tls.issuer is External, so the operator no longer uses the CA signing keys "+
+		"it kept in Secrets %s. It does not read or delete them; they are deleted with the KubeNeuron resource. "+
+		"If you will not go back to issuer Operator with these CAs, run: kubectl -n %s delete secret %s",
+		strings.Join(retained, " and "), namespace, strings.Join(retained, " "))
 }
 
 // tlsRevision hashes, PER WORKLOAD, exactly the Secret data that workload
@@ -381,6 +555,12 @@ func warnOrphanedManagedLeaf(existing pkiInputs, names map[PKIRole]string, role 
 
 // authorityFor loads or creates the signer for a role. A nil authority means
 // somebody else owns this material and the operator must keep its hands off.
+//
+// The signing key of a CA the operator issued lives in a Secret of its own,
+// which no Pod references. When the key is still in the CA Secret, as an
+// earlier version kept it, it is moved in two writes, in this order: the
+// signing-key Secret first, and only then the CA Secret without it. An operator
+// stopped between the two finds the key in both and finishes the second.
 func authorityFor(
 	installation *kubeneuronv1alpha1.KubeNeuron,
 	existing pkiInputs,
@@ -394,46 +574,162 @@ func authorityFor(
 	// the workloads mount exactly that key. Writing a different one would
 	// produce material nothing reads.
 	certKey := keys[role]
+	signingName := names[role] + signingKeySuffix
 	secret, present := existing[role]
+	signing := existing[signingKeyRoles[role]]
 	if present && !isManagedPKI(secret) {
-		if certPEM := secret.Data[certKey]; len(certPEM) != 0 {
-			// Warn with the absolute-lead-capped predicate, not the bare 1/3-life
-			// fraction: an externally supplied 10-year CA has less than a third of
-			// its life left for its final ~3.3 years, and NeedsRenewal would emit a
-			// scary "nothing will renew it" warning on every reconcile for years
-			// before it actually matters. RenewalDue only fires near real expiry.
-			if notAfter, err := pki.NotAfter(certPEM); err == nil && pki.RenewalDue(certPEM, now) {
-				plan.Warnings = append(plan.Warnings, fmt.Sprintf(
-					"Secret %s was not issued by KubeNeuron and expires %s; nothing will renew it",
-					names[role], notAfter.UTC().Format(time.RFC3339)))
-			}
-		}
+		warnUnmanagedExpiring(plan, names[role], secret.Data[certKey], now)
 		return nil, false, nil
 	}
-	if present {
-		authority, err := pki.LoadAuthority(pki.Material{
-			CertPEM: secret.Data[certKey], KeyPEM: secret.Data[caPrivateKeyKey],
-		})
+	if !present && signing == nil {
+		authority, err := pki.NewAuthority(names[role], now)
 		if err != nil {
-			return nil, false, &CARotationRequiredError{Secret: names[role], Reason: "authority material is unreadable"}
+			return nil, false, err
 		}
-		// Use the absolute-lead-capped predicate, not the bare 1/3-life fraction:
-		// a healthy 10-year CA has less than a third of its life left for its final
-		// ~3.3 years, and demanding rotation that early turns every reconcile into a
-		// hard failure that freezes the config plane. RenewalDue only fires within
-		// maxRenewalLead of real expiry.
-		if pki.RenewalDue(authority.CertPEM, now) {
-			return nil, false, &CARotationRequiredError{Secret: names[role], Reason: "authority is expiring or expired"}
+		// The key first: an operator stopped before the CA Secret is written
+		// restores that from it, instead of making yet another CA.
+		plan.Secrets = append(plan.Secrets,
+			signingKeySecret(installation, signingName, authority),
+			caSecret(installation, names[role], certKey, authority.CertificatePEM()))
+		plan.Rotated = true
+		return authority, true, nil
+	}
+
+	var bundle, legacyKey []byte
+	if present {
+		bundle = secret.Data[certKey]
+		if certKey != caPrivateKeyKey {
+			legacyKey = secret.Data[caPrivateKeyKey]
 		}
-		return authority, false, nil
+	} else {
+		// The CA Secret is gone and its signing key is not: the CA is the one
+		// beside the key, which the fleet still trusts. Restore the CA Secret
+		// with it rather than make a new CA that every agent would reject.
+		bundle = signing.Data[signingKeyCertificateKey]
 	}
-	authority, err := pki.NewAuthority(names[role], now)
-	if err != nil {
-		return nil, false, err
+	authority, err := loadAuthority(bundle, signing, legacyKey)
+	switch {
+	case err == nil:
+	case errors.Is(err, pki.ErrKeyMismatch) && present:
+		return nil, false, signingKeyLost(names[role], fmt.Sprintf(
+			"its signing key is missing, or does not match the CA, in both Secret %s and Secret %s", signingName, names[role]))
+	case errors.Is(err, pki.ErrKeyMismatch):
+		return nil, false, signingKeyLost(names[role], fmt.Sprintf(
+			"the Secret is missing, and the signing key in Secret %s does not match the CA there", signingName))
+	case present:
+		return nil, false, &CARotationRequiredError{Secret: names[role], Reason: "authority material is unreadable"}
+	default:
+		return nil, false, signingKeyLost(names[role], fmt.Sprintf(
+			"the Secret is missing, and Secret %s holds no readable CA", signingName))
 	}
-	plan.Secrets = append(plan.Secrets, caSecret(installation, names[role], certKey, authority.Material))
-	plan.Rotated = true
-	return authority, true, nil
+	// Use the absolute-lead-capped predicate, not the bare 1/3-life fraction:
+	// a healthy 10-year CA has less than a third of its life left for its final
+	// ~3.3 years, and demanding rotation that early turns every reconcile into a
+	// hard failure that freezes the config plane. RenewalDue only fires within
+	// maxRenewalLead of real expiry.
+	if pki.RenewalDue(authority.CertPEM, now) {
+		return nil, false, &CARotationRequiredError{Secret: names[role], Reason: "authority is expiring or expired"}
+	}
+	if wanted := signingKeySecret(installation, signingName, authority); !sameSecret(signing, wanted) {
+		plan.Secrets = append(plan.Secrets, wanted)
+	}
+	if !present {
+		plan.Secrets = append(plan.Secrets, caSecret(installation, names[role], certKey, authority.CertificatePEM()))
+	} else if _, keyInBundle := secret.Data[caPrivateKeyKey]; keyInBundle && certKey != caPrivateKeyKey {
+		plan.Secrets = append(plan.Secrets, caSecret(installation, names[role], certKey, bundle))
+	}
+	return authority, false, nil
+}
+
+// loadAuthority loads the CA whose certificate is the first of bundle, with
+// the key that matches it: the one in its signing-key Secret, or else the one
+// an earlier version kept in the CA Secret. The error is pki.ErrKeyMismatch
+// when the certificate is a readable CA and neither key is its own.
+func loadAuthority(bundle []byte, signing *corev1.Secret, legacyKey []byte) (*pki.Authority, error) {
+	var candidates [][]byte
+	if signing != nil {
+		candidates = append(candidates, signing.Data[caPrivateKeyKey])
+	}
+	if legacyKey != nil {
+		candidates = append(candidates, legacyKey)
+	}
+	if len(candidates) == 0 {
+		// Still tells an unreadable certificate from a missing key.
+		candidates = append(candidates, nil)
+	}
+	var err error
+	for _, key := range candidates {
+		var authority *pki.Authority
+		authority, err = pki.LoadAuthority(pki.Material{CertPEM: bundle, KeyPEM: key})
+		if err == nil || !errors.Is(err, pki.ErrKeyMismatch) {
+			return authority, err
+		}
+	}
+	return nil, err
+}
+
+// planUnissued is planPKI for an installation whose material someone else
+// owns: it only warns. It reads no signing key, so it judges a CA the operator
+// issued before by its certificate alone.
+func planUnissued(installation *kubeneuronv1alpha1.KubeNeuron, existing pkiInputs, now time.Time) (*PKIPlan, error) {
+	plan := &PKIPlan{}
+	names, ok := pkiSecretNames(installation)
+	if !ok {
+		return plan, nil
+	}
+	keys := pkiCAKeys(installation)
+	pairs := []struct{ ca, leaf PKIRole }{{RoleServerCA, RoleServer}, {RoleClientCA, RoleClient}}
+	managedCA := map[PKIRole]bool{}
+	for _, pair := range pairs {
+		secret, present := existing[pair.ca]
+		switch {
+		case !present:
+			// What planPKI would issue, so its leaves are judged as under a
+			// managed CA.
+			managedCA[pair.ca] = true
+		case !isManagedPKI(secret):
+			warnUnmanagedExpiring(plan, names[pair.ca], secret.Data[keys[pair.ca]], now)
+		default:
+			certPEM := secret.Data[keys[pair.ca]]
+			// Without a key, loading a readable CA fails on the key alone.
+			if _, err := pki.LoadAuthority(pki.Material{CertPEM: certPEM}); !errors.Is(err, pki.ErrKeyMismatch) {
+				return nil, &CARotationRequiredError{Secret: names[pair.ca], Reason: "authority material is unreadable"}
+			}
+			if pki.RenewalDue(certPEM, now) {
+				return nil, &CARotationRequiredError{Secret: names[pair.ca], Reason: "authority is expiring or expired"}
+			}
+			managedCA[pair.ca] = true
+		}
+	}
+	for _, pair := range pairs {
+		if !managedCA[pair.ca] {
+			warnOrphanedManagedLeaf(existing, names, pair.leaf, plan)
+			continue
+		}
+		if secret, present := existing[pair.leaf]; present && !isManagedPKI(secret) {
+			warnUnmanagedExpiring(plan, names[pair.leaf], secret.Data[corev1.TLSCertKey], now)
+		}
+	}
+	return plan, nil
+}
+
+// warnUnmanagedExpiring warns about material the operator did not issue, and
+// so cannot renew, once it is close to expiry.
+//
+// It uses the absolute-lead-capped predicate, not the bare 1/3-life fraction:
+// an externally supplied 10-year CA has less than a third of its life left for
+// its final ~3.3 years, and NeedsRenewal would emit a scary "nothing will renew
+// it" warning on every reconcile for years before it actually matters.
+// RenewalDue only fires near real expiry.
+func warnUnmanagedExpiring(plan *PKIPlan, name string, certPEM []byte, now time.Time) {
+	if len(certPEM) == 0 {
+		return
+	}
+	if notAfter, err := pki.NotAfter(certPEM); err == nil && pki.RenewalDue(certPEM, now) {
+		plan.Warnings = append(plan.Warnings, fmt.Sprintf(
+			"Secret %s was not issued by KubeNeuron and expires %s; nothing will renew it",
+			name, notAfter.UTC().Format(time.RFC3339)))
+	}
 }
 
 // leafFor decides whether a leaf must be reissued.
@@ -449,13 +745,7 @@ func leafFor(
 ) (pki.Material, bool, error) {
 	secret, present := existing[role]
 	if present && !isManagedPKI(secret) {
-		if certPEM := secret.Data[corev1.TLSCertKey]; len(certPEM) != 0 {
-			if notAfter, err := pki.NotAfter(certPEM); err == nil && pki.RenewalDue(certPEM, now) {
-				plan.Warnings = append(plan.Warnings, fmt.Sprintf(
-					"Secret %s was not issued by KubeNeuron and expires %s; nothing will renew it",
-					names[role], notAfter.UTC().Format(time.RFC3339)))
-			}
-		}
+		warnUnmanagedExpiring(plan, names[role], secret.Data[corev1.TLSCertKey], now)
 		return pki.Material{}, false, nil
 	}
 	if present && !authorityChanged && !pki.NeedsRenewal(secret.Data[corev1.TLSCertKey], now) {
@@ -501,9 +791,14 @@ func pkiSecretNames(installation *kubeneuronv1alpha1.KubeNeuron) (map[PKIRole]st
 	return names, true
 }
 
-// caPrivateKeyKey holds the authority's signing key beside its certificate. It
-// is never mounted into a workload; only the bundle key is.
+// caPrivateKeyKey holds an authority's signing key in its signing-key Secret.
+// An earlier version kept it in the CA Secret, where the operator still looks
+// for it, to move it.
 const caPrivateKeyKey = "ca.key"
+
+// signingKeyCertificateKey holds, beside the signing key, the certificate of
+// the authority it belongs to.
+const signingKeyCertificateKey = "ca.crt"
 
 // pkiCAKeys reports which key inside each CA Secret holds the bundle.
 func pkiCAKeys(installation *kubeneuronv1alpha1.KubeNeuron) map[PKIRole]string {
@@ -513,7 +808,24 @@ func pkiCAKeys(installation *kubeneuronv1alpha1.KubeNeuron) map[PKIRole]string {
 	}
 }
 
-func caSecret(installation *kubeneuronv1alpha1.KubeNeuron, name, certKey string, material pki.Material) *corev1.Secret {
+// caSecret holds the certificates of an authority, under the key the workloads
+// mount, and nothing else. Agent and controller Pods reference it, and the
+// node authorizer lets the kubelet of a node running one read all of it.
+func caSecret(installation *kubeneuronv1alpha1.KubeNeuron, name, certKey string, bundle []byte) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: installation.Spec.Namespace,
+			Labels:    map[string]string{managedPKILabel: "true"},
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{certKey: bundle},
+	}
+}
+
+// signingKeySecret holds the signing key of an authority, with its certificate
+// to restore the CA Secret from. No workload references it.
+func signingKeySecret(installation *kubeneuronv1alpha1.KubeNeuron, name string, authority *pki.Authority) *corev1.Secret {
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -522,12 +834,24 @@ func caSecret(installation *kubeneuronv1alpha1.KubeNeuron, name, certKey string,
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
-			certKey: material.CertPEM,
-			// The signing key lives beside the authority it belongs to. It never
-			// reaches an agent: only the bundle key is mounted into workloads.
-			caPrivateKeyKey: material.KeyPEM,
+			signingKeyCertificateKey: authority.CertificatePEM(),
+			caPrivateKeyKey:          authority.KeyPEM,
 		},
 	}
+}
+
+// sameSecret reports whether actual already holds what writing wanted would
+// leave in it.
+func sameSecret(actual, wanted *corev1.Secret) bool {
+	if actual == nil || !isManagedPKI(actual) || actual.Type != wanted.Type || len(actual.Data) != len(wanted.Data) {
+		return false
+	}
+	for key, value := range wanted.Data {
+		if got, ok := actual.Data[key]; !ok || !bytes.Equal(got, value) {
+			return false
+		}
+	}
+	return true
 }
 
 func tlsSecret(installation *kubeneuronv1alpha1.KubeNeuron, name string, material pki.Material) *corev1.Secret {

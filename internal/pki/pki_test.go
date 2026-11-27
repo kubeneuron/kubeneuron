@@ -5,6 +5,7 @@ package pki
 import (
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"net/url"
 	"testing"
 	"time"
@@ -165,6 +166,47 @@ func TestLoadAuthorityRejectsMaterialThatIsNotACA(t *testing.T) {
 	}
 	if _, err := LoadAuthority(Material{CertPEM: []byte("nonsense"), KeyPEM: []byte("nonsense")}); err == nil {
 		t.Fatal("garbage must not load as an authority")
+	}
+}
+
+// The key of another CA, or no key, must not load: it would sign leaves that
+// nothing trusting this CA accepts.
+func TestLoadAuthorityRejectsAKeyThatIsNotTheCertificates(t *testing.T) {
+	now := time.Now()
+	ca := mustAuthority(t, now)
+	other := mustAuthority(t, now)
+	for name, key := range map[string][]byte{
+		"another CA's key": other.KeyPEM,
+		"no key":           nil,
+		"garbage":          []byte("nonsense"),
+	} {
+		_, err := LoadAuthority(Material{CertPEM: ca.CertPEM, KeyPEM: key})
+		if !errors.Is(err, ErrKeyMismatch) {
+			t.Errorf("%s: LoadAuthority() error = %v, want ErrKeyMismatch", name, err)
+		}
+	}
+	// A certificate that is no CA is another failure than its key.
+	leaf, err := ca.IssueServer("controller", []string{"svc.local"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadAuthority(leaf); err == nil || errors.Is(err, ErrKeyMismatch) {
+		t.Fatalf("LoadAuthority(leaf) error = %v, want a certificate error", err)
+	}
+}
+
+// The authority's own certificate is the first of its bundle, alone.
+func TestCertificatePEMIsTheAuthorityAlone(t *testing.T) {
+	now := time.Now()
+	ca := mustAuthority(t, now)
+	other := mustAuthority(t, now)
+	bundle := append(append([]byte{}, ca.CertPEM...), other.CertPEM...)
+	loaded, err := LoadAuthority(Material{CertPEM: bundle, KeyPEM: ca.KeyPEM})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.CertificatePEM(); string(got) != string(ca.CertPEM) {
+		t.Fatalf("CertificatePEM() = %q, want the first certificate of the bundle alone", got)
 	}
 }
 

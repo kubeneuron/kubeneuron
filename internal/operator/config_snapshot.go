@@ -8,7 +8,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -861,7 +863,70 @@ func validateTLS(s *kubeneuronv1alpha1.KubeNeuron) error {
 		}
 		seen[name] = item.name
 	}
+	// Nor may any reference of the spec name the Secret the operator keeps a
+	// CA's signing key in: a Pod would then refer to it, and the kubelet of
+	// its node could read the key.
+	signing := map[string]string{
+		strings.TrimSpace(s.Spec.TLS.ServerCASecretRef.Name) + signingKeySuffix: "serverCASecretRef",
+		strings.TrimSpace(s.Spec.TLS.ClientCASecretRef.Name) + signingKeySuffix: "clientCASecretRef",
+	}
+	named := secretReferences(s)
+	for _, path := range slices.Sorted(maps.Keys(named)) {
+		if ca, taken := signing[named[path]]; taken {
+			return fmt.Errorf("%s names Secret %q, where the operator keeps the signing key of the CA "+
+				"of spec.tls.%s; choose another name", path, named[path], ca)
+		}
+	}
 	return nil
+}
+
+var secretReferenceType = reflect.TypeFor[kubeneuronv1alpha1.SecretReference]()
+
+// secretReferences are the names of the Secrets in spec.namespace that the
+// spec of s refers to, by the path of each reference, as
+// spec.notifications.webhook. They are found by their type, so a reference
+// added to the API later is among them as well.
+func secretReferences(s *kubeneuronv1alpha1.KubeNeuron) map[string]string {
+	refs := map[string]string{}
+	var walk func(path string, value reflect.Value)
+	walk = func(path string, value reflect.Value) {
+		switch value.Kind() {
+		case reflect.Pointer:
+			if !value.IsNil() {
+				walk(path, value.Elem())
+			}
+		case reflect.Struct:
+			if value.Type() == secretReferenceType {
+				if ref := value.Interface().(kubeneuronv1alpha1.SecretReference); ref.Namespace == "" || ref.Namespace == s.Spec.Namespace {
+					refs[path] = strings.TrimSpace(ref.Name)
+				}
+				return
+			}
+			for i := range value.NumField() {
+				field := value.Type().Field(i)
+				name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+				switch {
+				case !field.IsExported() || name == "-":
+				case name == "" && field.Anonymous:
+					walk(path, value.Field(i))
+				case name == "":
+					walk(path+"."+field.Name, value.Field(i))
+				default:
+					walk(path+"."+name, value.Field(i))
+				}
+			}
+		case reflect.Slice, reflect.Array:
+			for i := range value.Len() {
+				walk(fmt.Sprintf("%s[%d]", path, i), value.Index(i))
+			}
+		case reflect.Map:
+			for entry := value.MapRange(); entry.Next(); {
+				walk(fmt.Sprintf("%s[%v]", path, entry.Key()), entry.Value())
+			}
+		}
+	}
+	walk("spec", reflect.ValueOf(s.Spec))
+	return refs
 }
 
 func validateNotifications(n *kubeneuronv1alpha1.NotificationsSpec) error {

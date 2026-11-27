@@ -36,6 +36,29 @@ func secretsByName(plan *PKIPlan) map[string]*corev1.Secret {
 	return out
 }
 
+// issuedInputs is what the API server holds once plan has been written over
+// existing.
+func issuedInputs(installation *kubeneuronv1alpha1.KubeNeuron, existing pkiInputs, plan *PKIPlan) pkiInputs {
+	names, _ := pkiSecretNames(installation)
+	for role, name := range signingKeyNames(names) {
+		names[role] = name
+	}
+	roles := map[string]PKIRole{}
+	for role, name := range names {
+		roles[name] = role
+	}
+	out := pkiInputs{}
+	for role, secret := range existing {
+		out[role] = secret
+	}
+	for _, secret := range plan.Secrets {
+		if role, ok := roles[secret.Name]; ok {
+			out[role] = secret
+		}
+	}
+	return out
+}
+
 // A fresh installation gets a complete, self-consistent PKI without anyone
 // running openssl by hand.
 func TestFreshInstallationIsIssuedACompletePKI(t *testing.T) {
@@ -46,8 +69,8 @@ func TestFreshInstallationIsIssuedACompletePKI(t *testing.T) {
 	}
 	got := secretsByName(plan)
 	for _, name := range []string{
-		"kubeneuron-controller-tls", "kubeneuron-controller-server-ca",
-		"kubeneuron-agent-tls", "kubeneuron-agent-client-ca",
+		"kubeneuron-controller-tls", "kubeneuron-controller-server-ca", "kubeneuron-controller-server-ca-signing-key",
+		"kubeneuron-agent-tls", "kubeneuron-agent-client-ca", "kubeneuron-agent-client-ca-signing-key",
 	} {
 		if got[name] == nil {
 			t.Fatalf("secrets = %v, want %s issued", plan.Secrets, name)
@@ -59,11 +82,34 @@ func TestFreshInstallationIsIssuedACompletePKI(t *testing.T) {
 	if !plan.Rotated {
 		t.Fatal("issuing material must roll the workloads that mount it")
 	}
-	// The signing key must never be handed to a workload; only ca.crt is
-	// mounted, so it lives beside its authority and nowhere else.
-	if len(got["kubeneuron-agent-client-ca"].Data["ca.key"]) == 0 {
-		t.Fatal("the authority must keep its signing key")
+	// Pods reference the CA Secret to mount the bundle, so the kubelet of
+	// their node may read all of it: the signing key is in a Secret of its
+	// own, written before the CA Secret.
+	for _, ca := range []string{"kubeneuron-agent-client-ca", "kubeneuron-controller-server-ca"} {
+		if keys := mapKeys(got[ca].Data); len(keys) != 1 || keys[0] != "ca.crt" {
+			t.Fatalf("%s holds %v, want the bundle alone", ca, keys)
+		}
+		signing := got[ca+"-signing-key"]
+		if _, err := pki.LoadAuthority(pki.Material{CertPEM: got[ca].Data["ca.crt"], KeyPEM: signing.Data["ca.key"]}); err != nil {
+			t.Fatalf("the key in %s-signing-key does not sign the CA in %s: %v", ca, ca, err)
+		}
+		if string(signing.Data["ca.crt"]) != string(got[ca].Data["ca.crt"]) {
+			t.Fatalf("%s-signing-key must hold the certificate of its CA", ca)
+		}
+		if writtenAt(plan, ca+"-signing-key") > writtenAt(plan, ca) {
+			t.Fatalf("%s is written before its signing key; a restart between them would leave a CA without a key", ca)
+		}
 	}
+}
+
+// writtenAt is where plan writes the Secret name, or -1.
+func writtenAt(plan *PKIPlan, name string) int {
+	for i, secret := range plan.Secrets {
+		if secret.Name == name {
+			return i
+		}
+	}
+	return -1
 }
 
 // The point of the whole change: material gets replaced before it expires,
@@ -75,19 +121,7 @@ func TestManagedLeafIsRenewedBeforeExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	existing := pkiInputs{}
-	for _, s := range initial.Secrets {
-		switch s.Name {
-		case "kubeneuron-controller-tls":
-			existing[RoleServer] = s
-		case "kubeneuron-controller-server-ca":
-			existing[RoleServerCA] = s
-		case "kubeneuron-agent-tls":
-			existing[RoleClient] = s
-		case "kubeneuron-agent-client-ca":
-			existing[RoleClientCA] = s
-		}
-	}
+	existing := issuedInputs(installation, pkiInputs{}, initial)
 
 	// Nothing to do while the material is fresh.
 	steady, err := planPKI(installation, existing, now.Add(24*time.Hour))
@@ -108,8 +142,13 @@ func TestManagedLeafIsRenewedBeforeExpiry(t *testing.T) {
 	if got["kubeneuron-controller-tls"] == nil || got["kubeneuron-agent-tls"] == nil {
 		t.Fatalf("secrets = %v, want both leaves renewed", renewed.Secrets)
 	}
-	if got["kubeneuron-agent-client-ca"] != nil || got["kubeneuron-controller-server-ca"] != nil {
-		t.Fatal("the authority must not be replaced just because a leaf aged")
+	for _, name := range []string{
+		"kubeneuron-agent-client-ca", "kubeneuron-agent-client-ca-signing-key",
+		"kubeneuron-controller-server-ca", "kubeneuron-controller-server-ca-signing-key",
+	} {
+		if got[name] != nil {
+			t.Fatalf("%s must not be replaced just because a leaf aged", name)
+		}
 	}
 	if !renewed.Rotated {
 		t.Fatal("a renewal has to roll the workloads mounting the old certificate")
@@ -192,19 +231,7 @@ func TestManagedLeafReissuedWhenItDoesNotChainToCurrentCA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	existing := pkiInputs{}
-	for _, s := range initial.Secrets {
-		switch s.Name {
-		case "kubeneuron-controller-tls":
-			existing[RoleServer] = s
-		case "kubeneuron-controller-server-ca":
-			existing[RoleServerCA] = s
-		case "kubeneuron-agent-tls":
-			existing[RoleClient] = s
-		case "kubeneuron-agent-client-ca":
-			existing[RoleClientCA] = s
-		}
-	}
+	existing := issuedInputs(installation, pkiInputs{}, initial)
 
 	// Replace the client CA Secret with a DIFFERENT managed authority, as a crash
 	// or partial restore between writing a new CA and its leaf would. The leaf in
@@ -300,19 +327,7 @@ func TestManagedCANotRotatedYearsBeforeExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	existing := pkiInputs{}
-	for _, s := range initial.Secrets {
-		switch s.Name {
-		case "kubeneuron-controller-tls":
-			existing[RoleServer] = s
-		case "kubeneuron-controller-server-ca":
-			existing[RoleServerCA] = s
-		case "kubeneuron-agent-tls":
-			existing[RoleClient] = s
-		case "kubeneuron-agent-client-ca":
-			existing[RoleClientCA] = s
-		}
-	}
+	existing := issuedInputs(installation, pkiInputs{}, initial)
 	if _, err := planPKI(installation, existing, now.Add(7*365*24*time.Hour)); err != nil {
 		var rotation *CARotationRequiredError
 		if errors.As(err, &rotation) {
@@ -399,11 +414,12 @@ func TestIssuedAuthorityUsesTheDeclaredBundleKey(t *testing.T) {
 	if len(secret.Data["clients.pem"]) == 0 {
 		t.Fatalf("data keys = %v, want the declared bundle key populated", mapKeys(secret.Data))
 	}
-	if len(secret.Data["ca.crt"]) != 0 {
-		t.Fatal("a bundle must not also be written under a key nothing mounts")
+	if len(secret.Data) != 1 {
+		t.Fatalf("data keys = %v, want the bundle alone, under a key the workloads mount", mapKeys(secret.Data))
 	}
-	if len(secret.Data["ca.key"]) == 0 {
-		t.Fatal("the signing key must still live beside its authority")
+	signing := secretsByName(plan)["kubeneuron-agent-client-ca-signing-key"]
+	if signing == nil || len(signing.Data["ca.key"]) == 0 {
+		t.Fatal("the signing key must be kept in the signing-key Secret")
 	}
 }
 
@@ -418,21 +434,12 @@ func TestManagedAuthorityWithACustomKeyIsReused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	existing := pkiInputs{}
-	for _, s := range first.Secrets {
-		switch s.Name {
-		case "kubeneuron-agent-client-ca":
-			existing[RoleClientCA] = s
-		case "kubeneuron-agent-tls":
-			existing[RoleClient] = s
-		}
-	}
-	second, err := planPKI(installation, existing, now.Add(time.Hour))
+	second, err := planPKI(installation, issuedInputs(installation, pkiInputs{}, first), now.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if secretsByName(second)["kubeneuron-agent-client-ca"] != nil {
-		t.Fatal("a readable authority must be reused, not replaced on every pass")
+	if len(second.Secrets) != 0 {
+		t.Fatalf("secrets = %v, want a readable authority reused, not replaced on every pass", second.Secrets)
 	}
 }
 

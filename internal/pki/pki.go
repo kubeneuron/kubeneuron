@@ -25,6 +25,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/url"
@@ -106,12 +107,18 @@ func NewAuthority(commonName string, now time.Time) (*Authority, error) {
 	return &Authority{Material: material, cert: cert, key: key}, nil
 }
 
+// ErrKeyMismatch is the error of LoadAuthority when the certificate is a
+// readable CA but the key given with it is missing, unreadable or another
+// key.
+var ErrKeyMismatch = errors.New("pki: the key is not the authority's signing key")
+
 // LoadAuthority reconstructs an authority from its PEM material so an operator
-// restart keeps signing with the CA the fleet already trusts.
+// restart keeps signing with the CA the fleet already trusts. The authority is
+// the first certificate of CertPEM, and KeyPEM must be its key: a key of
+// another CA would sign leaves that nothing trusting this one accepts.
 func LoadAuthority(material Material) (*Authority, error) {
 	certBlock, _ := pem.Decode(material.CertPEM)
-	keyBlock, _ := pem.Decode(material.KeyPEM)
-	if certBlock == nil || keyBlock == nil {
+	if certBlock == nil {
 		return nil, fmt.Errorf("pki: authority material is not PEM")
 	}
 	cert, err := x509.ParseCertificate(certBlock.Bytes)
@@ -121,11 +128,24 @@ func LoadAuthority(material Material) (*Authority, error) {
 	if !cert.IsCA {
 		return nil, fmt.Errorf("pki: authority certificate is not a CA")
 	}
+	keyBlock, _ := pem.Decode(material.KeyPEM)
+	if keyBlock == nil {
+		return nil, fmt.Errorf("%w: the key is not PEM", ErrKeyMismatch)
+	}
 	key, err := x509.ParseECPrivateKey(keyBlock.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("pki: parsing authority key: %w", err)
+		return nil, fmt.Errorf("%w: parsing it: %w", ErrKeyMismatch, err)
+	}
+	if !key.PublicKey.Equal(cert.PublicKey) {
+		return nil, ErrKeyMismatch
 	}
 	return &Authority{Material: material, cert: cert, key: key}, nil
+}
+
+// CertificatePEM is the authority's own certificate, without any other
+// certificate of the bundle it was loaded from.
+func (a *Authority) CertificatePEM() []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: a.cert.Raw})
 }
 
 // NotAfter is when this authority stops being usable.

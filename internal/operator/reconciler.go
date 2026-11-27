@@ -659,13 +659,16 @@ func setTLSMaterialCondition(installation *kubeneuronv1alpha1.KubeNeuron, reconc
 		}
 		return
 	}
+	advice := caErr.Advice
+	if advice == "" {
+		advice = "Nothing else in this installation will converge until it is rotated — " +
+			"follow the expand/activate/retire procedure in docs/operations.md (TLS material and its renewal)."
+	}
 	meta.SetStatusCondition(&installation.Status.Conditions, metav1.Condition{
-		Type:   "TLSMaterialValid",
-		Status: metav1.ConditionFalse,
-		Reason: "CARotationRequired",
-		Message: fmt.Sprintf("%s: %s. Nothing else in this installation will converge until it is rotated — "+
-			"follow the expand/activate/retire procedure in docs/operations.md (TLS material and its renewal).",
-			caErr.Secret, caErr.Reason),
+		Type:               "TLSMaterialValid",
+		Status:             metav1.ConditionFalse,
+		Reason:             "CARotationRequired",
+		Message:            fmt.Sprintf("%s: %s. %s", caErr.Secret, caErr.Reason, advice),
 		ObservedGeneration: installation.Generation,
 		LastTransitionTime: metav1.Now(),
 	})
