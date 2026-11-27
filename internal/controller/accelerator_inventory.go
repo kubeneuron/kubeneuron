@@ -27,6 +27,16 @@ type inventorySync struct {
 	currentUIDs map[string]string
 	swept       *string
 	pools       []types.PoolAvailability
+	// nodePools names the pool of each node the last pools pass counted.
+	nodePools map[string]string
+	// tagLeft are the pools whose last read found a tag no replacement
+	// owns, while their other reads answered.
+	tagLeft map[string]bool
+	// changed are the pools whose rows something the controller did or read
+	// since may have made wrong, by name, each with the number of its latest
+	// change (see poolChanged).
+	changed map[string]uint64
+	changes uint64
 }
 
 // syncAcceleratorInventory records the nodes that advertise accelerator
@@ -260,6 +270,9 @@ func (s *inventorySync) reset() {
 	s.written = nil
 	s.swept = nil
 	s.pools = nil
+	s.nodePools = nil
+	s.tagLeft = nil
+	s.changed = nil
 }
 
 func (c *Controller) retireVanishedRepairNodes(ctx context.Context, nodes []types.Node) {

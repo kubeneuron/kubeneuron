@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -29,8 +30,13 @@ func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAc
 	for _, row := range s.pools {
 		previous[poolKey{row.Cloud, row.Pool}] = row
 	}
+	// A pool changed since its row was read is read again in this pass, one
+	// changed while the pass runs in the next.
+	changed := maps.Clone(s.changed)
+	wasLeft := s.tagLeft
 	s.mu.Unlock()
 	representatives := map[poolKey]types.Node{}
+	nodePools := map[string]string{}
 
 	qualified := map[poolKey]*poolQualification{}
 	known := map[string]bool{}
@@ -63,6 +69,7 @@ func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAc
 		for _, provider := range poolLabels {
 			if name := n.Labels[provider.label]; name != "" {
 				key := poolKey{provider.cloud, name}
+				nodePools[n.Name] = name
 				if counts[key] == 0 {
 					representatives[key] = n
 				}
@@ -101,7 +108,18 @@ func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAc
 	}
 	rows := make([]types.PoolAvailability, 0, len(counts))
 	checksLeft := 4
-	for key, count := range counts {
+	// Changed pools take the pass's checks first.
+	rank := func(k poolKey) int {
+		if changed[k.name] != 0 {
+			return 0
+		}
+		return 1
+	}
+	keys := slices.SortedStableFunc(maps.Keys(counts), func(a, b poolKey) int { return cmp.Compare(rank(a), rank(b)) })
+	kept := map[string]bool{}
+	tagLeft := map[string]bool{}
+	for _, key := range keys {
+		count := counts[key]
 		row := types.PoolAvailability{Pool: key.name, Cloud: key.cloud, AcceleratorNodes: count, Status: "unknown", ReplacementPolicy: cmp.Or(orders[key], "none")}
 		zone := recoverymode.SameZone
 		if !sameZoneRequired[key] && (row.ReplacementPolicy == "AddFirst" || row.ReplacementPolicy == "mixed") {
@@ -112,14 +130,24 @@ func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAc
 		if removeFirst {
 			row.Status = ""
 		}
+		// A pool with a tag no replacement owns is read again as often as a
+		// replacement held there reads it, so the table shows the tag gone
+		// soon after; every other pool, and one whose read failed, after
+		// ten minutes.
+		reuse := 10 * time.Minute
+		if wasLeft[key.name] {
+			reuse = addFirstCheckTTL
+		}
 		switch {
 		case row.ReplacementPolicy == "none":
 			row.Status, row.ReasonCode, row.Reason = "not applicable", "no-replacement-policy", "no remediation policy replaces these nodes"
 		case previous[key].CheckedAt != nil && previous[key].ReplacementPolicy == row.ReplacementPolicy && previous[key].SuccessorZone == row.SuccessorZone &&
-			(now.Sub(*previous[key].CheckedAt) < 10*time.Minute || (checksLeft == 0 && check != nil)):
+			((now.Sub(*previous[key].CheckedAt) < reuse && changed[key.name] == 0) || (checksLeft == 0 && check != nil)):
 			cached := previous[key]
 			cached.AcceleratorNodes = count
 			row = cached
+			kept[key.name] = true
+			tagLeft[key.name] = wasLeft[key.name]
 		case check == nil:
 			row.ReplacementStatus, row.ReplacementReasonCode, row.ReplacementReason = "unknown", "no-cloud-provider", "no cloud provider configured"
 			if !removeFirst {
@@ -132,12 +160,14 @@ func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAc
 			// replacement, as an incident's own eligibility check would, then
 			// what add-first needs on top.
 			permissionChecked := false
+			readFailed := false
 			if replacement != nil {
 				v, hold, err := replacement(representatives[key])
 				replacementVerdict(&row, v, hold, err)
 				// The eligibility check already asked the cloud for the
 				// replace permissions; add-first does not ask again.
 				permissionChecked = err == nil && v.ReplaceAllowed
+				readFailed = row.ReplacementReasonCode == cloud.HoldReadFailed || row.ReplacementReasonCode == cloud.HoldUnconfirmed
 			}
 			if markers != nil {
 				// A tag no running replacement owns refuses every
@@ -146,6 +176,7 @@ func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAc
 				if left != nil && row.ReplacementStatus != "unavailable" {
 					row.ReplacementStatus, row.ReplacementReasonCode = "unavailable", left.code()
 					row.ReplacementReason, row.ReplacementAction = left.reason(), left.poolAction()
+					tagLeft[key.name] = !readFailed
 				}
 				row.ReplacementRunning = running
 			}
@@ -207,7 +238,42 @@ func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAc
 	})
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.pools = rows
+	s.pools, s.nodePools, s.tagLeft = rows, nodePools, tagLeft
+	for name, change := range changed {
+		if !kept[name] && s.changed[name] == change {
+			delete(s.changed, name)
+		}
+	}
+}
+
+// poolChanged has the next pools pass read pool again, within its checks:
+// something the controller did or read since the pool's last read may make
+// its row wrong.
+func (s *inventorySync) poolChanged(pool string) {
+	if pool == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.changed == nil {
+		s.changed = map[string]uint64{}
+	}
+	s.changes++
+	s.changed[pool] = s.changes
+}
+
+// poolRow is the row of node's pool as the last pools pass left it.
+func (s *inventorySync) poolRow(node string) (types.PoolAvailability, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if name := s.nodePools[node]; name != "" {
+		for _, row := range s.pools {
+			if row.Pool == name {
+				return row, true
+			}
+		}
+	}
+	return types.PoolAvailability{}, false
 }
 
 type poolQualification struct {

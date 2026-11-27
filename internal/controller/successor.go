@@ -725,6 +725,7 @@ func (c *Controller) endSuccessorNoticed(ctx context.Context, inc *types.Inciden
 	if err := c.saveSuccessor(ctx, inc, rec, "successor-"+outcome, result); err != nil {
 		return err
 	}
+	c.poolReplacementEnded(rec.Pool)
 	if rec.ReadyAt != nil {
 		metrics.ReplacementOverlapSeconds.WithLabelValues(providerOf(inc), rec.Pool, outcome).Observe(now.Sub(*rec.ReadyAt).Seconds())
 	}

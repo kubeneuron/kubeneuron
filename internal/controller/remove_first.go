@@ -315,7 +315,11 @@ func (c *Controller) endRemoveFirst(ctx context.Context, inc *types.Incident, ou
 	if outcome == types.RemoveFirstNeedsOperator {
 		c.log.Error("a remove-first replacement needs an operator", "incident", inc.ID, "pool", rec.Pool, "reason", reason)
 	}
-	return c.saveRemoveFirst(ctx, inc, rec, "remove-first-"+outcome, result)
+	if err := c.saveRemoveFirst(ctx, inc, rec, "remove-first-"+outcome, result); err != nil {
+		return err
+	}
+	c.poolReplacementEnded(rec.Pool)
+	return nil
 }
 
 // sweepRemoveFirst continues the open plans no step drives: after a restart

@@ -102,8 +102,44 @@ func (c *Controller) leftMarkerOf(ctx context.Context, inc *types.Incident) *lef
 	if err != nil && c.logOnce.first("pool-markers/"+inc.ID+"/"+err.Error()) {
 		c.log.Warn("could not read the replacement tags of the node's pool", "incident", inc.ID, "err", err)
 	}
+	if err == nil {
+		c.notePoolMarking(inc.Target.Node, marking.left)
+	}
 	c.rememberLeftMarker(inc, marking.left)
 	return marking.left
+}
+
+// notePoolMarking has the pools table read the pool of node again when what
+// a replacement there has just read of the pool's tags is not what the
+// table shows: a tag left on the pool, or removed from it, since.
+func (c *Controller) notePoolMarking(node string, left *leftMarker) {
+	if row, ok := c.inventory.poolRow(node); ok && markingStale(row, left) {
+		c.inventory.poolChanged(row.Pool)
+	}
+}
+
+// markingStale reports whether row shows the pool otherwise than left, read
+// since: a tag it does not show, another one, or none where it shows one.
+// A pool unavailable for another reason shows that reason, tag or not.
+func markingStale(row types.PoolAvailability, left *leftMarker) bool {
+	shown := row.ReplacementReasonCode == successorTagLeft || row.ReplacementReasonCode == replacingTagLeft
+	switch {
+	case left == nil:
+		return shown
+	case shown:
+		return row.ReplacementReasonCode != left.code() || row.ReplacementReason != left.reason()
+	default:
+		return row.ReplacementStatus != "unavailable"
+	}
+}
+
+// poolReplacementEnded has the pools table read the pool of a replacement
+// that ended again: the replacement removed its tag, or left it to an
+// operator.
+func (c *Controller) poolReplacementEnded(pool string) {
+	if reader, ok := c.platform.(platform.PoolMarkerReader); ok && reader.MarksPools() {
+		c.inventory.poolChanged(pool)
+	}
 }
 
 // rememberLeftMarker keeps what the pool's markers say for inc's attempt.
@@ -360,6 +396,7 @@ func (m poolMarking) runningNote() string {
 // counts the wait. The incident goes back to the hold before its node is
 // touched.
 func (c *Controller) holdSuccessorRequest(ctx context.Context, inc *types.Incident, left *leftMarker) error {
+	c.notePoolMarking(inc.Target.Node, left)
 	c.rememberLeftMarker(inc, left)
 	rec := inc.Successor.Clone()
 	rec.RequestedAt = time.Time{}

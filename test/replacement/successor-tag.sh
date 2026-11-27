@@ -42,16 +42,10 @@ handover="The replacement failed after the old machine of node $worker was delet
 jq -e --arg handover "$handover" '.incident.successor.reason==$handover and any(.audit[]; .to_state=="NEEDS_HUMAN") and all(.audit[]; .action!="successor-tag-removed")' "$audit" >/dev/null
 gate_read pool.json >"$EVIDENCE_DIR/aks-pool-handed-over.json"
 failed=$(jq -er '.tag_updates_failed' "$EVIDENCE_DIR/aks-pool-handed-over.json")
-# The controller removes the tag when it next reads the pool's tags: for the
-# pools table, ten minutes after its last read of that pool, or for the next
-# replacement in the pool. pool_check waits for the pools table's read.
-pool_check() {
-  local deadline=$((SECONDS + 660))
-  until "$@"; do
-    if ((SECONDS >= deadline)); then echo "Timed out waiting for the pools table to read the pool again: $*" >&2; return 1; fi
-    sleep 5
-  done
-}
+# The controller removes the tag when it next reads the pool's tags: the
+# pools table reads the pool in its first pass after the hand-over and then
+# every minute while the pool shows the tag, as the next replacement in the
+# pool reads them.
 tag_removed() {
   api "incidents/$first" >"$audit" &&
     jq -e --arg operation "$operation" 'any(.audit[]; .action=="successor-tag-removed" and .params.pool=="gpu" and .params.operation==$operation)' "$audit" >/dev/null
@@ -59,7 +53,7 @@ tag_removed() {
 if [[ $TAG_SCENARIO == successor-tag-removed ]]; then
   # The updates work again, and no other replacement runs in the pool.
   docker exec "$gate_host" rm "$gate/tags"
-  pool_check tag_removed
+  wait_until tag_removed
   jq -e '.incident.state=="NEEDS_HUMAN"' "$audit" >/dev/null
   pool_seen '(.tags|has("kubeneuron-successor")|not) and .tags_removed==0 and .refused==0 and .state=="Succeeded"'
   wait_until pool_ready AddFirst
@@ -88,7 +82,7 @@ tag_left() {
   api pools >"$EVIDENCE_DIR/tag-pools.json" &&
     jq -e 'any(.pools[]; .pool=="gpu" and .replacement_status=="unavailable" and .replacement_reason_code=="successor-tag-left")' "$EVIDENCE_DIR/tag-pools.json" >/dev/null
 }
-pool_check tag_left
+wait_until tag_left
 ctl=("$KUBENEURONCTL" --server "${API_URL%/api/v1}")
 token=$(sed -n 's/^Authorization: Bearer //p' "$API_HEADER")
 KUBENEURONCTL_TOKEN=$token "${ctl[@]}" pools --json >"$EVIDENCE_DIR/tag-pools-cli.json"
@@ -110,6 +104,12 @@ gate_set tags remove
 wait_until pool_seen --arg left "$left_tag" '.tags_removed==1 and .tags["kubeneuron-successor"]!=$left'
 join_created "$final"
 wait_until audit_matches 'any(.audit[];.action=="successor-created")'
+# The pools table no longer shows the tag the person removed.
+tag_gone() {
+  api pools >"$EVIDENCE_DIR/tag-pools-after.json" &&
+    jq -e 'any(.pools[]; .pool=="gpu" and .replacement_reason_code!="successor-tag-left")' "$EVIDENCE_DIR/tag-pools-after.json" >/dev/null
+}
+wait_until tag_gone
 delete_gone "$successor" "$successor_id" 'any(.audit[];.action=="successor-replaced")'
 wait_until audit_matches 'any(.audit[];.action=="successor-replaced")'
 resolved "$final" successor

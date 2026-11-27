@@ -211,6 +211,16 @@ and incident that left it, or says the controller has no record of it. A
 replacement of another node in that pool waits before the node is cordoned,
 sends one notification and continues once the tag is removed.
 
+`kubeneuronctl pools` shows each pool as of its last check (`checked_at` in
+JSON). While it shows such a tag, the leader checks the pool again a minute
+after its last check, or ten minutes after a check that could not read the
+pool. It checks a pool at its next pass after a replacement there ends, and
+when a replacement there finds a tag the table does not show or no longer
+finds one it shows. A pass starts every ten seconds and checks at most four
+pools; a pool beyond those four waits for a later pass. If a check could not
+read the pool's tags, the row shows no tag until the next check, even if the
+pool has one.
+
 KubeNeuron removes a `kubeneuron-successor` tag it left in one case only: the
 incident recorded the delete of the old machine, and the pool now shows that
 machine gone, the successor in the pool, and the pool in the Succeeded state

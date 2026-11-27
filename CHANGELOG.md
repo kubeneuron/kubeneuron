@@ -125,6 +125,8 @@ API is `v1alpha1`.
 
 - On AKS, a `kubeneuron-successor` or `kubeneuron-replacing` tag that a replacement left on a pool for an operator is now shown. `kubeneuronctl pools` reports the pool as unavailable and names the incident that left the tag. The next replacement in that pool waits before the node is cordoned, sends one notification saying which tag to remove, and continues once the tag is gone. Before, the pool was shown as available. An add-first replacement retried until its timeout, and a remove-first replacement got the refusal at the replace step, after the node was drained. KubeNeuron removes its own `kubeneuron-successor` tag only when the delete of the old machine was recorded and the pool shows that replacement finished with the node count written in the tag.
 
+- On AKS, `kubeneuronctl pools` and `GET /api/v1/pools` could show an outdated row for a pool for up to ten minutes in four cases: after a replacement left its tag on the pool for an operator, after KubeNeuron removed its own `kubeneuron-successor` tag, after the next replacement in the pool was held by a tag, and after that replacement went on once the tag was removed. The leader now checks the pool at its next pass after each of these. While the table shows a tag no replacement owns, the leader checks the pool again a minute after its last check, or ten minutes after a check that could not read the pool, as for every other pool. A pass still checks at most four pools. Tested with simulated providers only.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading
