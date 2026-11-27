@@ -95,14 +95,15 @@ func draRules(rules []rbacv1.PolicyRule) []rbacv1.PolicyRule {
 }
 
 // TestControllerRBACDRARuleFollowsTopologyClassifierPolicy pins the one
-// privilege DRA discovery costs: a read-only resourceslices rule on the
-// managed controller ClusterRole, held ONLY by an installation that
+// privilege DRA discovery costs: the read-only resourceslices rule of the DRA
+// role, which the controller is bound to ONLY while the installation
 // explicitly enabled spec.safety.topologyClassifier.dra. Every other shape
-// holds no rule on the group at all, and nothing else about the role changes.
+// holds no rule on the group at all, and nothing else the controller holds
+// changes.
 func TestControllerRBACDRARuleFollowsTopologyClassifierPolicy(t *testing.T) {
-	baseline := controllerClusterRole(testKubeNeuron())
-	if rules := draRules(baseline.Rules); len(rules) != 0 {
-		t.Fatalf("default controller ClusterRole holds a resource.k8s.io rule: %#v", rules)
+	baseline := controllerClusterRules(testKubeNeuron())
+	if rules := draRules(baseline); len(rules) != 0 {
+		t.Fatalf("the default controller's cluster roles hold a resource.k8s.io rule: %#v", rules)
 	}
 	for name, spec := range map[string]*kubeneuronv1alpha1.TopologyClassifierSpec{
 		"omitted":      nil,
@@ -111,43 +112,42 @@ func TestControllerRBACDRARuleFollowsTopologyClassifierPolicy(t *testing.T) {
 	} {
 		installation := testKubeNeuron()
 		installation.Spec.Safety.TopologyClassifier = spec
-		role := controllerClusterRole(installation)
-		if !reflect.DeepEqual(role.Rules, baseline.Rules) {
-			t.Fatalf("%s: controller ClusterRole differs from the default:\n got %#v\nwant %#v", name, role.Rules, baseline.Rules)
+		role := controllerClusterRules(installation)
+		if !reflect.DeepEqual(role, baseline) {
+			t.Fatalf("%s: the controller's cluster rules differ from the default:\n got %#v\nwant %#v", name, role, baseline)
 		}
 	}
 
 	installation := testKubeNeuron()
 	installation.Spec.Safety.TopologyClassifier = draEnabled()
-	role := controllerClusterRole(installation)
-	if len(role.Rules) != len(baseline.Rules)+1 {
-		t.Fatalf("enabled ClusterRole has %d rules, want %d: exactly one DRA rule is added", len(role.Rules), len(baseline.Rules)+1)
+	role := controllerClusterRules(installation)
+	if len(role) != len(baseline)+1 {
+		t.Fatalf("enabled ClusterRole has %d rules, want %d: exactly one DRA rule is added", len(role), len(baseline)+1)
 	}
-	for i, rule := range baseline.Rules {
-		if !reflect.DeepEqual(role.Rules[i], rule) {
-			t.Fatalf("rule %d changed under DRA discovery: %#v, want %#v", i, role.Rules[i], rule)
+	for i, rule := range baseline {
+		if !reflect.DeepEqual(role[i], rule) {
+			t.Fatalf("rule %d changed under DRA discovery: %#v, want %#v", i, role[i], rule)
 		}
 	}
-	got := draRules(role.Rules)
+	got := draRules(role)
 	if len(got) != 1 || !reflect.DeepEqual(got[0], draReadOnlyRule) {
 		t.Fatalf("DRA rules = %#v, want exactly %#v", got, draReadOnlyRule)
 	}
-	// The DRA rule is the last rule and the only thing the policy adds, so the
-	// checkpoint pod-verb policy and this one compose without touching each
-	// other.
+	// The DRA rule is the only thing the policy adds, and the checkpoint
+	// policy adds only its own role's rule, so the two compose without
+	// touching each other.
 	installation.Spec.Safety.CheckpointCoordination = &kubeneuronv1alpha1.CheckpointCoordinationSpec{Enabled: true, Namespaces: []string{"ml"}}
-	both := controllerClusterRole(installation)
-	if !reflect.DeepEqual(draRules(both.Rules), got) || len(both.Rules) != len(role.Rules) {
-		t.Fatalf("checkpoint policy changed the DRA grant: %#v", both.Rules)
+	both := controllerClusterRules(installation)
+	if !reflect.DeepEqual(draRules(both), got) || len(both) != len(role)+1 {
+		t.Fatalf("checkpoint policy changed the DRA grant: %#v", both)
 	}
 }
 
 // TestDRAGrantsAreReadOnlyEverywhere is the least-privilege pin for Dynamic
-// Resource Allocation across the whole deliverable: the static operator role
-// holds the read-only resourceslices rule ONLY because RBAC escalation
-// prevention requires the operator to hold what it delegates to the managed
-// controller role; no role, chart or generated rule anywhere grants a write
-// verb, a wildcard, or any other resource.k8s.io resource.
+// Resource Allocation across the whole deliverable: the operator holds no
+// rule of the group, as it binds the controller's DRA role, whose one rule is
+// read-only; no role, chart or generated rule anywhere grants a write verb, a
+// wildcard, or any other resource.k8s.io resource.
 func TestDRAGrantsAreReadOnlyEverywhere(t *testing.T) {
 	readOnly := map[string]bool{"get": true, "list": true, "watch": true}
 	assertReadOnly := func(t *testing.T, where string, rules []rbacv1.PolicyRule) {
@@ -173,7 +173,7 @@ func TestDRAGrantsAreReadOnlyEverywhere(t *testing.T) {
 		}
 	}
 
-	// The static operator role: holds exactly the delegation rule, read-only.
+	// The static operator role holds no rule of the group.
 	static, err := os.ReadFile("../../config/rbac/operator_role.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -182,22 +182,16 @@ func TestDRAGrantsAreReadOnlyEverywhere(t *testing.T) {
 	if err := sigsyaml.Unmarshal(static, &operatorRole); err != nil {
 		t.Fatal(err)
 	}
-	assertReadOnly(t, "config/rbac/operator_role.yaml", operatorRole.Rules)
-	if got := draRules(operatorRole.Rules); len(got) != 1 || !reflect.DeepEqual(got[0], draReadOnlyRule) {
-		t.Fatalf("operator ClusterRole DRA rules = %#v, want exactly the delegation rule %#v", got, draReadOnlyRule)
+	if got := draRules(operatorRole.Rules); len(got) != 0 {
+		t.Fatalf("operator ClusterRole DRA rules = %#v, want none", got)
 	}
-	// ...and that rule is necessary: it is exactly what the managed
-	// controller role contains when discovery is enabled, which the operator
-	// could not grant without holding it.
+	if dra := controllerClusterRoleNamed(t, "dra"); !reflect.DeepEqual(dra.rules, []rbacv1.PolicyRule{draReadOnlyRule}) {
+		t.Fatalf("DRA role rules = %#v, want exactly %#v", dra.rules, draReadOnlyRule)
+	}
 	enabled := testKubeNeuron()
 	enabled.Spec.Safety.TopologyClassifier = draEnabled()
-	for _, wanted := range draRules(controllerClusterRole(enabled).Rules) {
-		if !rulesCover(operatorRole.Rules, wanted) {
-			t.Errorf("operator ClusterRole cannot delegate %#v", wanted)
-		}
-	}
-	assertReadOnly(t, "controllerClusterRole(enabled)", controllerClusterRole(enabled).Rules)
-	assertReadOnly(t, "controllerClusterRole(default)", controllerClusterRole(testKubeNeuron()).Rules)
+	assertReadOnly(t, "controllerClusterRules(enabled)", controllerClusterRules(enabled))
+	assertReadOnly(t, "controllerClusterRules(default)", controllerClusterRules(testKubeNeuron()))
 
 	// Every static RBAC document in the repo, and the Helm operator role.
 	files, err := filepath.Glob("../../config/rbac/*.yaml")
@@ -298,17 +292,17 @@ func TestDRADiscoveryDetectsClaimsThroughTheExistingPodRead(t *testing.T) {
 	enabled := testKubeNeuron()
 	enabled.Spec.Safety.TopologyClassifier = draEnabled()
 	for name, installation := range map[string]*kubeneuronv1alpha1.KubeNeuron{"default": testKubeNeuron(), "dra enabled": enabled} {
-		role := controllerClusterRole(installation)
-		for _, rule := range role.Rules {
+		role := controllerClusterRules(installation)
+		for _, rule := range role {
 			for _, resource := range rule.Resources {
 				if claimResources[strings.ToLower(resource)] || resource == "*" {
-					t.Errorf("%s: controller ClusterRole grants %q: %#v", name, resource, rule)
+					t.Errorf("%s: the controller's cluster roles grant %q: %#v", name, resource, rule)
 				}
 			}
 		}
-		pods := podsRule(role.Rules)
+		pods := podsRule(role)
 		if pods == nil {
-			t.Fatalf("%s: controller ClusterRole has no core pods rule", name)
+			t.Fatalf("%s: the controller's cluster roles have no core pods rule", name)
 		}
 		for _, verb := range []string{"get", "list", "watch"} {
 			if !containsString(pods.Verbs, verb) {
@@ -316,7 +310,7 @@ func TestDRADiscoveryDetectsClaimsThroughTheExistingPodRead(t *testing.T) {
 			}
 		}
 	}
-	if !reflect.DeepEqual(podsRule(controllerClusterRole(enabled).Rules), podsRule(controllerClusterRole(testKubeNeuron()).Rules)) {
+	if !reflect.DeepEqual(podsRule(controllerClusterRules(enabled)), podsRule(controllerClusterRules(testKubeNeuron()))) {
 		t.Fatal("DRA discovery changed the core pods rule")
 	}
 }
@@ -340,12 +334,13 @@ func contextRules(rules []rbacv1.PolicyRule) []rbacv1.PolicyRule {
 	return out
 }
 
-// Each resolver's read-only grant is present exactly while the preview is
-// enabled and that resolver selected; nothing else in the role moves.
+// Each resolver's read-only role is bound exactly while the preview is
+// enabled and that resolver selected; nothing else the controller holds
+// moves.
 func TestControllerRBACContextRulesFollowImpactPreviewPolicy(t *testing.T) {
-	baseline := controllerClusterRole(testKubeNeuron())
-	if got := contextRules(baseline.Rules); len(got) != 0 {
-		t.Fatalf("default controller ClusterRole holds a context rule: %#v", got)
+	baseline := controllerClusterRules(testKubeNeuron())
+	if got := contextRules(baseline); len(got) != 0 {
+		t.Fatalf("the default controller's cluster roles hold a context rule: %#v", got)
 	}
 	for name, spec := range map[string]*kubeneuronv1alpha1.ImpactPreviewSpec{
 		"omitted":                  nil,
@@ -355,38 +350,39 @@ func TestControllerRBACContextRulesFollowImpactPreviewPolicy(t *testing.T) {
 	} {
 		installation := testKubeNeuron()
 		installation.Spec.Safety.ImpactPreview = spec
-		if role := controllerClusterRole(installation); !reflect.DeepEqual(role.Rules, baseline.Rules) {
-			t.Fatalf("%s: controller ClusterRole differs from the default:\n got %#v\nwant %#v", name, role.Rules, baseline.Rules)
+		if role := controllerClusterRules(installation); !reflect.DeepEqual(role, baseline) {
+			t.Fatalf("%s: the controller's cluster rules differ from the default:\n got %#v\nwant %#v", name, role, baseline)
 		}
 	}
 	for i, selection := range []kubeneuronv1alpha1.ImpactWorkloadContextSpec{{BatchJobs: true}, {Kueue: true}, {KubeRay: true}} {
 		installation := testKubeNeuron()
 		installation.Spec.Safety.ImpactPreview = &kubeneuronv1alpha1.ImpactPreviewSpec{Enabled: ptr.To(true), WorkloadContext: &selection}
-		role := controllerClusterRole(installation)
-		got := contextRules(role.Rules)
+		role := controllerClusterRules(installation)
+		got := contextRules(role)
 		if len(got) != 1 || !reflect.DeepEqual(got[0], contextReadOnlyRules[i]) {
 			t.Fatalf("selection %+v: context rules = %#v, want exactly %#v", selection, got, contextReadOnlyRules[i])
 		}
-		if len(role.Rules) != len(baseline.Rules)+1 {
-			t.Fatalf("selection %+v: %d rules, want %d", selection, len(role.Rules), len(baseline.Rules)+1)
+		if len(role) != len(baseline)+1 {
+			t.Fatalf("selection %+v: %d rules, want %d", selection, len(role), len(baseline)+1)
 		}
-		for j, rule := range baseline.Rules {
-			if !reflect.DeepEqual(role.Rules[j], rule) {
-				t.Fatalf("rule %d changed under a context selection: %#v", j, role.Rules[j])
+		for j, rule := range baseline {
+			if !reflect.DeepEqual(role[j], rule) {
+				t.Fatalf("rule %d changed under a context selection: %#v", j, role[j])
 			}
 		}
 	}
 	installation := testKubeNeuron()
 	installation.Spec.Safety.ImpactPreview = &kubeneuronv1alpha1.ImpactPreviewSpec{Enabled: ptr.To(true), WorkloadContext: &kubeneuronv1alpha1.ImpactWorkloadContextSpec{BatchJobs: true, Kueue: true, KubeRay: true}}
-	all := controllerClusterRole(installation)
-	if got := contextRules(all.Rules); !reflect.DeepEqual(got, contextReadOnlyRules) {
+	all := controllerClusterRules(installation)
+	if got := contextRules(all); !reflect.DeepEqual(got, contextReadOnlyRules) {
 		t.Fatalf("all selected: %#v", got)
 	}
 }
 
-// No write verb on batch, Kueue or Ray objects exists anywhere: the managed
-// role under every selection, the static operator role (which must hold the
-// rules to delegate them) and the Helm mirror.
+// No write verb on batch, Kueue or Ray objects exists anywhere: the
+// controller's roles under every selection, and every role of config/rbac and
+// of the chart. The operator holds none of these rules: it binds the
+// controller's roles.
 func TestContextGrantsAreReadOnlyEverywhere(t *testing.T) {
 	readOnly := map[string]bool{"get": true, "list": true, "watch": true}
 	assertReadOnly := func(t *testing.T, where string, rules []rbacv1.PolicyRule) {
@@ -410,28 +406,23 @@ func TestContextGrantsAreReadOnlyEverywhere(t *testing.T) {
 	if err := sigsyaml.Unmarshal(static, &operatorRole); err != nil {
 		t.Fatal(err)
 	}
-	assertReadOnly(t, "config/rbac/operator_role.yaml", operatorRole.Rules)
+	if got := contextRules(operatorRole.Rules); len(got) != 0 {
+		t.Errorf("operator ClusterRole holds the context rules %#v", got)
+	}
 	installation := testKubeNeuron()
 	installation.Spec.Safety.ImpactPreview = &kubeneuronv1alpha1.ImpactPreviewSpec{Enabled: ptr.To(true), WorkloadContext: &kubeneuronv1alpha1.ImpactWorkloadContextSpec{BatchJobs: true, Kueue: true, KubeRay: true}}
-	enabled := controllerClusterRole(installation)
-	assertReadOnly(t, "controllerClusterRole(all)", enabled.Rules)
-	for _, wanted := range contextRules(enabled.Rules) {
-		if !rulesCover(operatorRole.Rules, wanted) {
-			t.Errorf("operator ClusterRole cannot delegate %#v", wanted)
-		}
+	assertReadOnly(t, "controllerClusterRules(all)", controllerClusterRules(installation))
+	for _, document := range staticRBACDocuments(t) {
+		assertReadOnly(t, "config/rbac "+document.Kind+" "+document.Metadata.Name, document.Rules)
 	}
-	chart := helmRoleRules(t)["ClusterRole kubeneuron-operator"]
-	assertReadOnly(t, "deploy/helm/kubeneuron/templates/rbac.yaml", chart)
-	for _, wanted := range contextRules(enabled.Rules) {
-		if !rulesCover(chart, wanted) {
-			t.Errorf("helm rbac.yaml cannot delegate %#v", wanted)
-		}
+	for key, rules := range helmRoleRules(t) {
+		assertReadOnly(t, "deploy/helm/kubeneuron/templates/rbac.yaml "+key, rules)
 	}
 }
 
 func TestDefaultTrainingOwnerGrants(t *testing.T) {
 	var got []rbacv1.PolicyRule
-	for _, r := range controllerClusterRole(testKubeNeuron()).Rules {
+	for _, r := range controllerClusterRules(testKubeNeuron()) {
 		for _, g := range r.APIGroups {
 			switch g {
 			case "batch", "jobset.x-k8s.io", "ray.io", "kueue.x-k8s.io":
@@ -453,7 +444,7 @@ func TestDefaultTrainingOwnerGrants(t *testing.T) {
 // it is enabled; with the topology classifier's DRA read on as well, the rule
 // is still one.
 func TestControllerRBACDRARuleFollowsHealthPolicy(t *testing.T) {
-	baseline := controllerClusterRole(testKubeNeuron())
+	baseline := controllerClusterRules(testKubeNeuron())
 	for name, spec := range map[string]*kubeneuronv1alpha1.AcceleratorHealthSpec{
 		"omitted": nil, "empty": {}, "disabled": {DRA: &kubeneuronv1alpha1.AcceleratorHealthDRASpec{}},
 		// Acting on the AWS Neuron sysfs read needs no permission.
@@ -461,18 +452,18 @@ func TestControllerRBACDRARuleFollowsHealthPolicy(t *testing.T) {
 	} {
 		installation := testKubeNeuron()
 		installation.Spec.Safety.AcceleratorHealth = spec
-		if role := controllerClusterRole(installation); !reflect.DeepEqual(role.Rules, baseline.Rules) {
-			t.Fatalf("%s: controller ClusterRole differs from the default: %#v", name, role.Rules)
+		if role := controllerClusterRules(installation); !reflect.DeepEqual(role, baseline) {
+			t.Fatalf("%s: the controller's cluster rules differ from the default: %#v", name, role)
 		}
 	}
 	installation := testKubeNeuron()
 	installation.Spec.Safety.AcceleratorHealth = &kubeneuronv1alpha1.AcceleratorHealthSpec{DRA: &kubeneuronv1alpha1.AcceleratorHealthDRASpec{Enabled: true}}
-	role := controllerClusterRole(installation)
-	if got := draRules(role.Rules); len(got) != 1 || !reflect.DeepEqual(got[0], draReadOnlyRule) || len(role.Rules) != len(baseline.Rules)+1 {
+	role := controllerClusterRules(installation)
+	if got := draRules(role); len(got) != 1 || !reflect.DeepEqual(got[0], draReadOnlyRule) || len(role) != len(baseline)+1 {
 		t.Fatalf("DRA rules = %#v, want exactly %#v added", got, draReadOnlyRule)
 	}
 	installation.Spec.Safety.TopologyClassifier = draEnabled()
-	if got := draRules(controllerClusterRole(installation).Rules); len(got) != 1 {
+	if got := draRules(controllerClusterRules(installation)); len(got) != 1 {
 		t.Fatalf("both opt-ins hold %d DRA rules, want one", len(got))
 	}
 }

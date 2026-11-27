@@ -1,0 +1,185 @@
+# The cluster roles of the controller of every KubeNeuron installation. The
+# operator holds none of these rules: it may only bind these roles, by name,
+# and binds an installation's controller with the ClusterRoleBinding
+# <name>-controller-<suffix> to the base role and to the role of each feature
+# the installation enables. A test holds these rules to the operator's
+# (internal/operator/resources.go) and the chart to this file.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeneuron-controller-base
+  labels:
+    app.kubernetes.io/name: kube-neuron
+    app.kubernetes.io/component: controller
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
+      - patch
+  # The read verbs every installation needs to list a node's workloads.
+  # patch is the checkpoint role's.
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+      - watch
+  # Zone constraints of the volumes bound to workloads.
+  - apiGroups:
+      - ""
+    resources:
+      - persistentvolumes
+    verbs:
+      - get
+  - apiGroups:
+      - ""
+    resources:
+      - persistentvolumeclaims
+    verbs:
+      - get
+  - apiGroups:
+      - ""
+    resources:
+      - pods/eviction
+    verbs:
+      - create
+  - apiGroups:
+      - authentication.k8s.io
+    resources:
+      - tokenreviews
+    verbs:
+      - create
+  # Operator-API authorization: callers authenticated by TokenReview are
+  # admitted only if RBAC lets them get or update their KubeNeuron resource.
+  - apiGroups:
+      - authorization.k8s.io
+    resources:
+      - subjectaccessreviews
+    verbs:
+      - create
+  # Controller owner references, followed for the incident job map.
+  - apiGroups:
+      - batch
+    resources:
+      - jobs
+    verbs:
+      - get
+  - apiGroups:
+      - jobset.x-k8s.io
+    resources:
+      - jobsets
+    verbs:
+      - get
+  - apiGroups:
+      - ray.io
+    resources:
+      - rayclusters
+      - rayjobs
+    verbs:
+      - get
+---
+# Bound only while spec.safety.checkpointCoordination is enabled: the
+# checkpoint requests are annotations patched onto the workload's own Pod, and
+# RBAC cannot narrow a patch to an annotation prefix or to a list of
+# namespaces. The controller confines it in code to the
+# kubeneuron.io/checkpoint-* annotations on the allowed namespaces.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeneuron-controller-checkpoint
+  labels:
+    app.kubernetes.io/name: kube-neuron
+    app.kubernetes.io/component: controller
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - patch
+---
+# Bound only while spec.safety.topologyClassifier.dra.enabled or
+# spec.safety.acceleratorHealth.dra.enabled is true. This is the only
+# resource of the group the controller can read, and it cannot write any:
+# ResourceClaim use is seen through the Pod specs the base role reads.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeneuron-controller-dra
+  labels:
+    app.kubernetes.io/name: kube-neuron
+    app.kubernetes.io/component: controller
+rules:
+  - apiGroups:
+      - resource.k8s.io
+    resources:
+      - resourceslices
+    verbs:
+      - get
+      - list
+      - watch
+---
+# The three roles of the impact preview's workload context, each bound only
+# while spec.safety.impactPreview is enabled and its resolver selected. No
+# write verb on batch, kueue.x-k8s.io or ray.io exists anywhere in
+# KubeNeuron: the resolvers only say whose Pod a Pod is.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeneuron-controller-context-batch
+  labels:
+    app.kubernetes.io/name: kube-neuron
+    app.kubernetes.io/component: controller
+rules:
+  - apiGroups:
+      - batch
+    resources:
+      - jobs
+    verbs:
+      - get
+      - list
+      - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeneuron-controller-context-kueue
+  labels:
+    app.kubernetes.io/name: kube-neuron
+    app.kubernetes.io/component: controller
+rules:
+  - apiGroups:
+      - kueue.x-k8s.io
+    resources:
+      - workloads
+      - localqueues
+      - clusterqueues
+    verbs:
+      - get
+      - list
+      - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeneuron-controller-context-ray
+  labels:
+    app.kubernetes.io/name: kube-neuron
+    app.kubernetes.io/component: controller
+rules:
+  - apiGroups:
+      - ray.io
+    resources:
+      - rayclusters
+      - rayjobs
+    verbs:
+      - get
+      - list
+      - watch

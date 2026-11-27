@@ -270,9 +270,10 @@ run by hand; CI does not run it.
 - **Trust.** Anyone who can write ResourceSlices can open an incident here
   and, through the policy, have the node replaced. Grant that write only to
   the DRA drivers.
-- **Permission.** The controller's ClusterRole gains `get`, `list` and
-  `watch` on `resource.k8s.io` `resourceslices` while this, or the topology
-  classifier's DRA read, is on; nothing else in the group.
+- **Permission.** While this, or the topology classifier's DRA read, is on,
+  the operator binds the controller to the ClusterRole
+  `kubeneuron-controller-dra`, which grants `get`, `list` and `watch` on
+  `resource.k8s.io` `resourceslices` and nothing else in the group.
 
 ## AWS Neuron device health from the driver's sysfs (incidents opt-in)
 

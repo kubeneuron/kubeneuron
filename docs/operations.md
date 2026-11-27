@@ -891,12 +891,14 @@ operator's rollout guide.
 
 **What enabling it costs.** Two things, both visible:
 
-- The managed controller ClusterRole gains `patch` on core `pods`,
+- The operator binds the controller to the ClusterRole
+  `kubeneuron-controller-checkpoint`, which grants `patch` on core `pods`,
   cluster-wide, because RBAC cannot narrow a patch to an annotation prefix or
   a namespace list. The controller confines itself in code to the five
   `kubeneuron.io/checkpoint-*` request keys, on Pods in the allowlisted
   namespaces, on the incident's node, and only after re-checking the live
-  Pod's UID. Disabling the policy removes the verb on the next reconcile.
+  Pod's UID. Disabling the policy removes the controller from that binding
+  on the next reconcile.
 - Every `Drain` and `EvictGPUWorkload` on a node with an eligible Pod may
   now pause for up to `maxWait` (default 15m, ceiling 30m) before
   disrupting, once per step. The wait also fits inside the step's own
@@ -940,10 +942,13 @@ preview is reliably available on your fleet (watch
 `kubeneuron_impact_previews_total{result="unavailable"}` first). Rejecting is
 never held back. `workloadContext.{batchJobs,kueue,kuberay}` add "whose Pod
 is this" to the preview through read-only resolvers; each one selected
-costs exactly one get/list/watch rule on its group (`batch/jobs`,
+binds the controller to one more ClusterRole,
+`kubeneuron-controller-context-batch`, `kubeneuron-controller-context-kueue`
+or `kubeneuron-controller-context-ray`, with exactly one get/list/watch rule
+on its group (`batch/jobs`,
 `kueue.x-k8s.io/{workloads,localqueues,clusterqueues}`,
-`ray.io/{rayclusters,rayjobs}`) on the managed controller ClusterRole, and
-nothing is ever written to those objects. A cluster without the CRD group
+`ray.io/{rayclusters,rayjobs}`), and nothing is ever written to those
+objects. A cluster without the CRD group
 reports the resolver as not observed.
 Two self-monitoring alerts cover the two courtesies that can silently miss
 their audience, `KubeNeuronImpactPreviewUnavailable` and
@@ -974,8 +979,10 @@ KubeNeuron.
 4. Set `maxWait` from your jobs' real checkpoint time, and let workloads
    request less with `kubeneuron.io/checkpoint-max-wait`. A workload can
    never request more.
-5. Confirm the RBAC change landed: the `<name>-controller` ClusterRole's
-   `pods` rule should read `get, list, watch, patch` after the reconcile.
+5. Confirm the RBAC change landed: after the reconcile, the
+   ClusterRoleBinding `<name>-controller-checkpoint` names the controller's
+   ServiceAccount `<name>-controller`
+   (`kubectl get clusterrolebinding <name>-controller-checkpoint -o jsonpath='{.subjects}'`).
    Enabling the policy changes the compiled configuration digest; the
    controller picks the new snapshot up from its mounted ConfigMap without a
    restart, and refuses an invalid one while keeping the previous in force.

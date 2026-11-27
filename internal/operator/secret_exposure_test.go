@@ -639,6 +639,10 @@ func TestNoPodLetsItsNodeReadMoreThanItUses(t *testing.T) {
 		t.Run(variant.name, func(t *testing.T) {
 			ctx := context.Background()
 			kn, objects := variant.spec(t)
+			// The install manifest makes the controller's cluster roles.
+			for _, role := range staticControllerClusterRoles(t) {
+				objects = append(objects, role)
+			}
 			api, start, _ := cachedFixture(t, kn, objects...)
 			operator := start()
 			reconcile := func() {

@@ -70,109 +70,115 @@ func TestKubectlDocsWorkloads(t *testing.T) {
 
 func TestControllerRBACTargetsManagedServiceAccount(t *testing.T) {
 	installation := testKubeNeuron()
-	role := controllerClusterRole(installation)
-	if role.Name != "fleet-controller" {
-		t.Fatalf("ClusterRole name = %q, want fleet-controller", role.Name)
+	rules := controllerClusterRules(installation)
+	if len(rules) != 10 {
+		t.Fatalf("the controller holds %d rules in the whole cluster, want 10", len(rules))
 	}
-	if len(role.Rules) != 14 {
-		t.Fatalf("ClusterRole has %d rules, want 14", len(role.Rules))
-	}
-	if !rulesCover(role.Rules, rbacv1.PolicyRule{
+	if !rulesCover(rules, rbacv1.PolicyRule{
 		APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"tokenreviews"}, Verbs: []string{"create"},
 	}) {
-		t.Fatal("controller ClusterRole cannot create TokenReviews")
+		t.Fatal("the controller cannot create TokenReviews")
 	}
-	if !rulesCover(role.Rules, rbacv1.PolicyRule{
+	if !rulesCover(rules, rbacv1.PolicyRule{
 		APIGroups: []string{"authorization.k8s.io"}, Resources: []string{"subjectaccessreviews"}, Verbs: []string{"create"},
 	}) {
-		t.Fatal("controller ClusterRole cannot create SubjectAccessReviews")
+		t.Fatal("the controller cannot create SubjectAccessReviews")
 	}
+	// What the controller reads by name is in its Role in its own namespace.
+	role := controllerRoleRules(installation)
 	for _, wanted := range []struct {
 		apiGroup string
 		resource string
 		names    []string
+		verbs    []string
 	}{
 		// The agents' and the controllers' own: a PostgreSQL leader checks
 		// the standby's pair token against the controller ServiceAccount.
-		{apiGroup: "", resource: "serviceaccounts", names: []string{"fleet-agent", "fleet-controller"}},
+		{apiGroup: "", resource: "serviceaccounts", names: []string{"fleet-agent", "fleet-controller"}, verbs: []string{"get"}},
 		// Both agent DaemonSets may own authenticated Pods: the primary and
 		// the detection-only companion that exists under Enabled arming.
-		{apiGroup: "apps", resource: "daemonsets", names: []string{"fleet-agent", "fleet-agent-detect", "fleet-agent-detect-journal-var", "fleet-agent-detect-journal-run"}},
+		{apiGroup: "apps", resource: "daemonsets", names: []string{"fleet-agent", "fleet-agent-detect", "fleet-agent-detect-journal-var", "fleet-agent-detect-journal-run"}, verbs: []string{"get"}},
+		// The Lease of the PostgreSQL pair, which carries the store
+		// generation too.
+		{apiGroup: "coordination.k8s.io", resource: "leases", names: []string{"fleet-controller"}, verbs: []string{"get", "update"}},
 	} {
-		rule := findRule(role.Rules, wanted.apiGroup, wanted.resource)
-		if rule == nil || !reflect.DeepEqual(rule.ResourceNames, wanted.names) {
-			t.Errorf("controller %s rule = %#v, want resourceNames %v", wanted.resource, rule, wanted.names)
+		rule := findRule(role, wanted.apiGroup, wanted.resource)
+		if rule == nil || !reflect.DeepEqual(rule.ResourceNames, wanted.names) || !reflect.DeepEqual(rule.Verbs, wanted.verbs) {
+			t.Errorf("controller %s rule = %#v, want %v on %v", wanted.resource, rule, wanted.verbs, wanted.names)
+		}
+	}
+	for _, rule := range rules {
+		for _, resource := range []string{"serviceaccounts", "daemonsets", "leases"} {
+			if containsString(rule.Resources, resource) {
+				t.Errorf("the controller holds %s in the whole cluster: %#v", resource, rule)
+			}
 		}
 	}
 
-	binding := controllerClusterRoleBinding(installation)
-	if binding.RoleRef.Name != role.Name {
-		t.Fatalf("RoleRef name = %q, want %q", binding.RoleRef.Name, role.Name)
-	}
-	if len(binding.Subjects) != 1 {
-		t.Fatalf("binding has %d subjects, want 1", len(binding.Subjects))
-	}
-	subject := binding.Subjects[0]
-	if subject.Name != "fleet-controller" || subject.Namespace != installation.Spec.Namespace {
-		t.Fatalf("binding subject = %#v", subject)
+	for _, clusterRole := range controllerClusterRoles {
+		binding := controllerClusterRoleBinding(installation, clusterRole, true)
+		if binding.Name != "fleet-controller-"+clusterRole.suffix {
+			t.Errorf("binding name = %q, want fleet-controller-%s", binding.Name, clusterRole.suffix)
+		}
+		if want := (rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "kubeneuron-controller-" + clusterRole.suffix}); binding.RoleRef != want {
+			t.Errorf("binding %s RoleRef = %+v, want %+v", binding.Name, binding.RoleRef, want)
+		}
+		if len(binding.Subjects) != 1 {
+			t.Fatalf("binding %s has %d subjects, want 1", binding.Name, len(binding.Subjects))
+		}
+		if subject := binding.Subjects[0]; subject.Kind != "ServiceAccount" || subject.Name != "fleet-controller" || subject.Namespace != installation.Spec.Namespace {
+			t.Errorf("binding %s subject = %#v", binding.Name, subject)
+		}
+		unbound := controllerClusterRoleBinding(installation, clusterRole, false)
+		if unbound.Name != binding.Name || unbound.RoleRef != binding.RoleRef || len(unbound.Subjects) != 0 {
+			t.Errorf("unbound %s = %+v, %+v", unbound.Name, unbound.RoleRef, unbound.Subjects)
+		}
 	}
 }
 
 // TestControllerRBACPodPatchFollowsCheckpointPolicy pins the one privilege
-// checkpoint coordination costs: `patch` on core pods is held ONLY by an
-// installation that explicitly enabled spec.safety.checkpointCoordination. An
-// omitted block and an explicit enabled=false both keep the exact read-only
-// verbs, and nothing else about the role changes in either direction.
+// checkpoint coordination costs: `patch` on core pods comes only with the
+// checkpoint role, which the controller is bound to ONLY while
+// spec.safety.checkpointCoordination is enabled. An omitted block and an
+// explicit enabled=false both leave the controller the read-only pod verbs of
+// the base role, and the policy changes no other rule in either direction.
 func TestControllerRBACPodPatchFollowsCheckpointPolicy(t *testing.T) {
-	readOnly := []string{"get", "list", "watch"}
-	withPatch := []string{"get", "list", "watch", "patch"}
+	checkpoint := controllerClusterRoleNamed(t, "checkpoint")
+	if want := []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"patch"}}}; !reflect.DeepEqual(checkpoint.rules, want) {
+		t.Fatalf("checkpoint role rules = %#v, want exactly %#v", checkpoint.rules, want)
+	}
+	base := controllerClusterRoleNamed(t, "base")
+	if pods := findRule(base.rules, "", "pods"); pods == nil || !reflect.DeepEqual(pods.Verbs, []string{"get", "list", "watch"}) || len(pods.ResourceNames) != 0 {
+		t.Fatalf("base pod rule = %#v, want get, list and watch", pods)
+	}
+	// The eviction subresource is untouched by the policy: it is granted
+	// under every policy and never gains a verb.
+	if eviction := findRule(base.rules, "", "pods/eviction"); eviction == nil || !reflect.DeepEqual(eviction.Verbs, []string{"create"}) {
+		t.Fatalf("pods/eviction rule = %#v, want exactly create", eviction)
+	}
+	baseline := controllerClusterRules(testKubeNeuron())
 	cases := []struct {
 		name   string
 		policy *kubeneuronv1alpha1.CheckpointCoordinationSpec
-		want   []string
+		bound  bool
 	}{
-		{name: "omitted", policy: nil, want: readOnly},
-		{name: "disabled", policy: &kubeneuronv1alpha1.CheckpointCoordinationSpec{Enabled: false, Namespaces: []string{"ml"}}, want: readOnly},
-		{name: "enabled", policy: &kubeneuronv1alpha1.CheckpointCoordinationSpec{Enabled: true, Namespaces: []string{"ml"}}, want: withPatch},
+		{name: "omitted", policy: nil},
+		{name: "disabled", policy: &kubeneuronv1alpha1.CheckpointCoordinationSpec{Enabled: false, Namespaces: []string{"ml"}}},
+		{name: "enabled", policy: &kubeneuronv1alpha1.CheckpointCoordinationSpec{Enabled: true, Namespaces: []string{"ml"}}, bound: true},
 	}
-	baseline := controllerClusterRole(testKubeNeuron())
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			installation := testKubeNeuron()
 			installation.Spec.Safety.CheckpointCoordination = tc.policy
-			role := controllerClusterRole(installation)
-			if len(role.Rules) != len(baseline.Rules) {
-				t.Fatalf("ClusterRole has %d rules, want %d: the pod rule changes verbs, never gains a sibling", len(role.Rules), len(baseline.Rules))
+			if got := checkpoint.needed(installation); got != tc.bound {
+				t.Fatalf("checkpoint role bound = %v, want %v", got, tc.bound)
 			}
-			var podRules []rbacv1.PolicyRule
-			for _, rule := range role.Rules {
-				if containsString(rule.Resources, "pods") {
-					podRules = append(podRules, rule)
-				}
+			want := baseline
+			if tc.bound {
+				want = append(slices.Clone(baseline), checkpoint.rules...)
 			}
-			if len(podRules) != 1 {
-				t.Fatalf("controller ClusterRole has %d pod rules, want exactly 1: %#v", len(podRules), podRules)
-			}
-			if !reflect.DeepEqual(podRules[0].Verbs, tc.want) {
-				t.Fatalf("pod verbs = %v, want exactly %v", podRules[0].Verbs, tc.want)
-			}
-			if !reflect.DeepEqual(podRules[0].APIGroups, []string{""}) || !reflect.DeepEqual(podRules[0].Resources, []string{"pods"}) || len(podRules[0].ResourceNames) != 0 {
-				t.Fatalf("pod rule = %#v, want core pods with no resourceNames", podRules[0])
-			}
-			// Every other rule is byte-for-byte the disabled baseline.
-			for i, rule := range role.Rules {
-				if containsString(rule.Resources, "pods") {
-					continue
-				}
-				if !reflect.DeepEqual(rule, baseline.Rules[i]) {
-					t.Errorf("rule %d = %#v, want unchanged %#v", i, rule, baseline.Rules[i])
-				}
-			}
-			// The eviction subresource is untouched by the policy: it is granted
-			// under every policy and never gains a verb.
-			eviction := findRule(role.Rules, "", "pods/eviction")
-			if eviction == nil || !reflect.DeepEqual(eviction.Verbs, []string{"create"}) {
-				t.Fatalf("pods/eviction rule = %#v, want exactly create", eviction)
+			if got := controllerClusterRules(installation); !reflect.DeepEqual(got, want) {
+				t.Fatalf("controller rules = %#v, want %#v", got, want)
 			}
 		})
 	}
@@ -185,44 +191,57 @@ func TestAgentServiceAccountDisablesImplicitTokenMount(t *testing.T) {
 	}
 }
 
-func TestOperatorRBACCanReconcilePVCAndDelegateControllerRole(t *testing.T) {
-	rbac := loadOperatorRBAC(t, []string{"kube-neuron-system"}, nil)
+func TestOperatorRBACCanReconcilePVCAndBindControllerRoles(t *testing.T) {
+	installation := testKubeNeuron()
+	rbac := loadOperatorRBAC(t, []string{installation.Spec.Namespace}, nil)
 
-	// The operator must be able to grant everything the managed controller
-	// role can ever contain (RBAC escalation prevention: you cannot grant what
-	// you do not hold), in the whole cluster, where the role is bound. The
-	// widest shape is the enabled checkpoint policy, whose pod rule carries
-	// `patch`, so the static role is checked against THAT, not against the
-	// default-off role: the static file cannot be conditional, and the
-	// operator holds the verb whether or not any installation currently asks
-	// for it.
-	enabled := testKubeNeuron()
-	enabled.Spec.Safety.CheckpointCoordination = &kubeneuronv1alpha1.CheckpointCoordinationSpec{Enabled: true, Namespaces: []string{"ml"}}
-	enabled.Spec.Safety.TopologyClassifier = &kubeneuronv1alpha1.TopologyClassifierSpec{DRA: &kubeneuronv1alpha1.TopologyClassifierDRASpec{Enabled: true}}
-	required := append([]rbacv1.PolicyRule(nil), controllerClusterRole(enabled).Rules...)
-	required = append(required, controllerClusterRole(testKubeNeuron()).Rules...)
-	required = append(required, rbacv1.PolicyRule{
-		APIGroups: []string{""},
-		Resources: []string{"namespaces"},
-		Verbs:     []string{"get"},
-	})
-	for _, wanted := range required {
-		if !rbac.grants("", wanted) {
-			t.Errorf("operator ClusterRole does not cover %#v", wanted)
+	// The operator binds the controller to the cluster roles that come with
+	// the install manifest and the chart: it may bind them, by name, and holds
+	// none of their rules. RBAC escalation prevention lets it make a Role only
+	// with rules it holds, so it holds those of the controller's Role, in the
+	// installation namespace.
+	for _, role := range controllerClusterRoles {
+		if !rbac.allows("", "rbac.authorization.k8s.io", "clusterroles", "bind", role.name()) {
+			t.Errorf("operator may not bind %s", role.name())
 		}
+		for _, rule := range role.rules {
+			if rbac.grants("", rule) {
+				t.Errorf("operator holds the rule %v of %s", permissions([]rbacv1.PolicyRule{rule}), role.name())
+			}
+		}
+	}
+	for _, rule := range controllerRoleRules(installation) {
+		if !rbac.grants(installation.Spec.Namespace, rule) {
+			t.Errorf("operator cannot give the controller %v in its namespace", permissions([]rbacv1.PolicyRule{rule}))
+		}
+	}
+	if !rbac.grants("", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"get"}}) {
+		t.Error("operator cannot read the namespace an installation names")
 	}
 	claim := rbacv1.PolicyRule{
 		APIGroups: []string{""},
 		Resources: []string{"persistentvolumeclaims"},
 		Verbs:     []string{"create", "get", "list", "update", "watch"},
 	}
-	if !rbac.grants("kube-neuron-system", claim) {
+	if !rbac.grants(installation.Spec.Namespace, claim) {
 		t.Errorf("operator cannot reconcile the controller's claim in the installation namespace: %#v", claim)
+	}
+	var bindable []string
+	for _, role := range controllerClusterRoles {
+		bindable = append(bindable, role.name())
 	}
 	for _, document := range staticRBACDocuments(t) {
 		for _, rule := range document.Rules {
-			if containsString(rule.Verbs, "escalate") || containsString(rule.Verbs, "bind") {
-				t.Errorf("%s %s must not grant bind/escalate: %#v", document.Kind, document.Metadata.Name, rule)
+			if containsString(rule.Verbs, "escalate") || containsString(rule.Verbs, "impersonate") || containsString(rule.Verbs, "*") {
+				t.Errorf("%s %s must not grant escalate, impersonate or every verb: %#v", document.Kind, document.Metadata.Name, rule)
+			}
+			if containsString(rule.Verbs, "bind") {
+				onlyTheControllers := document.Kind == "ClusterRole" && document.Metadata.Name == "kubeneuron-operator" &&
+					reflect.DeepEqual(rule.Verbs, []string{"bind"}) && reflect.DeepEqual(rule.Resources, []string{"clusterroles"}) &&
+					reflect.DeepEqual(rule.ResourceNames, bindable)
+				if !onlyTheControllers {
+					t.Errorf("%s %s may bind more than the controller's cluster roles: %#v", document.Kind, document.Metadata.Name, rule)
+				}
 			}
 			if containsString(rule.Resources, "namespaces") {
 				for _, forbidden := range []string{"create", "update", "patch", "delete"} {
@@ -293,7 +312,7 @@ func TestOperatorRBACCoversCRDStatusesAndManagedWrites(t *testing.T) {
 		{namespace, rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"configmaps", "secrets", "services", "serviceaccounts", "persistentvolumeclaims"}, Verbs: []string{"create", "get", "update"}}},
 		{namespace, rbacv1.PolicyRule{APIGroups: []string{"apps"}, Resources: []string{"deployments", "daemonsets"}, Verbs: []string{"create", "get", "update"}}},
 		{namespace, rbacv1.PolicyRule{APIGroups: []string{"policy"}, Resources: []string{"poddisruptionbudgets"}, Verbs: []string{"create", "get", "update"}}},
-		{"", rbacv1.PolicyRule{APIGroups: []string{"rbac.authorization.k8s.io"}, Resources: []string{"clusterroles", "clusterrolebindings"}, Verbs: []string{"create", "get", "update"}}},
+		{"", rbacv1.PolicyRule{APIGroups: []string{"rbac.authorization.k8s.io"}, Resources: []string{"clusterrolebindings"}, Verbs: []string{"create", "get", "update"}}},
 	} {
 		if !rbac.grants(want.namespace, want.rule) {
 			t.Errorf("operator cannot reconcile managed objects in %q: %#v", want.namespace, want.rule)

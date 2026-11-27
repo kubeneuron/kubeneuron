@@ -32,26 +32,35 @@ set -Eeuo pipefail
 #      routes (an empty qualification list, a coverage answer for the
 #      store's node), so nothing below may treat them as new;
 #   2. upgrade in the documented order (CRDs -> operator -> controller/agent
-#      images) to the locally built HEAD;
+#      images) to the locally built HEAD; then, as docs/upgrade.md says,
+#      delete the cluster role and binding <root>-controller that BASELINE
+#      made, with the command that the condition LegacyControllerRole of each
+#      root names, and prove that the condition clears by itself and that the
+#      controller is then bound to the cluster role kubeneuron-controller-base
+#      of the install manifest only;
 #   3. drive the runtime contract lifecycle per store through the public
 #      API: a profile selects that store's agent node, the real agent identity
 #      posts a synthetic report, coverage reads Exact/FreshCompatible/Full, a
 #      qualification is created and observed to ReadyForApproval, and its
 #      audit chain (create, observe, observe, ready) is snapshotted;
-#   4. exercise the checkpoint coordination policy per store: the
-#      managed `<root>-controller` ClusterRole holds exactly get,list,watch
-#      on core pods while the policy is absent; enabling a short policy
+#   4. exercise the checkpoint coordination policy per store: the cluster
+#      roles bound to the store's controller grant exactly get,list,watch on
+#      core pods while the policy is absent; enabling a short policy
 #      allowlisting that store's own namespace advances the compiled config
-#      digest, goes live on the leader, and grants exactly
-#      get,list,watch,patch; disabling it again advances the digest once
-#      more, goes live, and returns the role to exactly get,list,watch
-#      before any image moves (the documented rollback order). Neither
+#      digest, goes live on the leader, and binds the checkpoint role to
+#      that controller, for exactly get,list,watch,patch, and to no other
+#      store's; disabling it again advances the digest once more, goes live,
+#      and returns the grant to exactly get,list,watch before any image
+#      moves (the documented rollback order). Neither
 #      toggle may roll or restart a Pod: every controller and agent Pod's
 #      UID and container restart counts are snapshotted before the policy is
 #      touched and must be identical after enable and after disable;
 #   5. apply the BASELINE install manifest (CRDs and operator: the HEAD
-#      operator starts the agent with arguments a BASELINE agent rejects),
-#      roll the controller/agent images back to BASELINE with the policies
+#      operator starts the agent with arguments a BASELINE agent rejects)
+#      and, once the BASELINE operator has bound each controller to
+#      <root>-controller again, delete the cluster roles of HEAD's
+#      controller (docs/upgrade.md), so that the bindings HEAD made grant
+#      nothing; roll the controller/agent images back to BASELINE with the policies
 #      off and prove the BASELINE binary refuses the migrated store with the
 #      schema-version error (docs/upgrade.md "Rolling back"); then perform the documented restore — operator to zero,
 #      controller to zero, the pre-upgrade snapshot copied back (the SQLite
@@ -59,11 +68,13 @@ set -Eeuo pipefail
 #      psql), operator back — and prove BASELINE serves the baseline
 #      incident with its audit, an empty qualification list (the rows HEAD
 #      wrote after the snapshot are gone, which is what a restore means),
-#      both coverage routes, and a read-only role on pods; HEAD's two
-#      namespaced Roles remain and the controller's ClusterRole reads
-#      persistent volume claims and volumes exactly as the BASELINE
-#      operator granted at install;
-#   6. upgrade to HEAD again on the restored store, prove the migration runs
+#      both coverage routes, and a read-only grant on pods; HEAD's three
+#      namespaced Roles remain and the controller is bound to
+#      <root>-controller only, which reads persistent volume claims and
+#      volumes exactly as the BASELINE operator granted at install;
+#   6. upgrade to HEAD again on the restored store, retire the
+#      <root>-controller that the BASELINE operator made again as in step 2,
+#      prove the migration runs
 #      again (the baseline incident is still served, the list is still
 #      empty), prove the controller paused automation because the restored
 #      store is older than the copy on its Lease and resume it, drive the
@@ -745,31 +756,130 @@ assert_pause() {
 }
 
 # assert_rollback_rbac checks what the BASELINE operator leaves of HEAD's
-# access: the two namespaced Roles HEAD added remain, and the controller's
-# ClusterRole reads persistent volume claims and persistent volumes exactly as
-# the BASELINE operator granted at install. A v1.0.0-rc.1 baseline grants
-# neither; from v1.0.0-rc.2 on the controller gets both.
+# access: the three namespaced Roles HEAD added remain, the controller is
+# bound to the cluster role <root>-controller of the BASELINE operator only,
+# and that role reads persistent volume claims and persistent volumes
+# exactly as the BASELINE operator granted at install. A v1.0.0-rc.1 baseline
+# grants neither; from v1.0.0-rc.2 on the controller gets both.
 assert_rollback_rbac() {
 	local store=$1 root ns role got
 	root=$(root_name "$store")
 	ns=$(store_ns "$store")
-	for role in "$root-runtime-reader" "$root-agent-auth-reader"; do
+	for role in "$root-runtime-reader" "$root-agent-auth-reader" "$root-controller"; do
 		"$KUBECTL_BIN" -n "$ns" get role "$role" >/dev/null 2>&1 ||
 			die "[$store] Role $role is gone after the rollback, want it kept"
 		"$KUBECTL_BIN" -n "$ns" get rolebinding "$role" >/dev/null 2>&1 ||
 			die "[$store] RoleBinding $role is gone after the rollback, want it kept"
 	done
+	got=$(bound_roles "$store")
+	[[ $got == "$root-controller" ]] ||
+		die "[$store] after the rollback the controller is bound to the cluster roles '$got', want $root-controller only"
 	got=$(volume_rules "$store")
 	[[ $got == "${baseline_volume_rules[$store]}" ]] ||
 		die "[$store] ClusterRole $root-controller volume rules after the rollback are $got, the $BASELINE operator granted ${baseline_volume_rules[$store]}"
-	note "[$store] after the rollback: Roles $root-runtime-reader and $root-agent-auth-reader kept, ClusterRole $root-controller volume rules as the $BASELINE operator granted them: $got"
+	note "[$store] after the rollback: Roles $root-runtime-reader, $root-agent-auth-reader and $root-controller kept; the controller is bound to ClusterRole $root-controller only, with the volume rules the $BASELINE operator granted: $got"
 }
 
-# volume_rules prints the rules of the controller's ClusterRole that name
-# persistent volume claims or persistent volumes, in a stable order.
+# controller_bound_roles prints, as one JSON array of {name, rules} sorted by
+# name, every cluster role that a ClusterRoleBinding binds the store's
+# controller ServiceAccount to: the role <root>-controller of the BASELINE
+# operator, the controller roles of HEAD's install manifest, or both while
+# the earlier one is left. A binding whose cluster role does not exist grants
+# nothing and adds nothing. It prints null when the API cannot be read.
+controller_bound_roles() {
+	local store=$1 bindings roles
+	if ! bindings=$("$KUBECTL_BIN" get clusterrolebindings -o json 2>/dev/null) ||
+		! roles=$("$KUBECTL_BIN" get clusterroles -o json 2>/dev/null); then
+		printf 'null\n'
+		return 0
+	fi
+	printf '%s\n%s\n' "$bindings" "$roles" | "$JQ_BIN" -sc --arg namespace "$(store_ns "$store")" --arg name "$(root_name "$store")-controller" '
+		[.[0].items[] | select(.roleRef.kind == "ClusterRole" and any(.subjects[]?; .kind == "ServiceAccount" and .namespace == $namespace and .name == $name)) | .roleRef.name] as $bound
+		| [.[1].items[] | select(.metadata.name as $role | any($bound[]; . == $role)) | {name: .metadata.name, rules: (.rules // [])}] | sort_by(.name)'
+}
+
+# bound_roles prints the names of those cluster roles, comma-joined.
+bound_roles() {
+	controller_bound_roles "$1" | "$JQ_BIN" -r 'if . == null then "UNREADABLE" else [.[].name] | join(",") end'
+}
+
+# volume_rules prints the rules of the cluster roles bound to the controller
+# that name persistent volume claims or persistent volumes, in a stable order.
 volume_rules() {
-	"$KUBECTL_BIN" get clusterrole "$(root_name "$1")-controller" -o json |
-		"$JQ_BIN" -c '[.rules[]? | select(any(.resources[]?; . == "persistentvolumeclaims" or . == "persistentvolumes")) | {apiGroups, resources, verbs}] | sort_by(.resources)'
+	controller_bound_roles "$1" |
+		"$JQ_BIN" -c 'if . == null then "UNREADABLE" else [.[].rules[] | select(any(.resources[]?; . == "persistentvolumeclaims" or . == "persistentvolumes")) | {apiGroups, resources, verbs}] | sort_by(.resources) end'
+}
+
+# retire_earlier_controller_role does what docs/upgrade.md says about the
+# cluster role and binding <root>-controller that the BASELINE operator made:
+# HEAD may neither change nor delete them, says so in the condition
+# LegacyControllerRole, whose message ends with the command that deletes
+# them, and removes the condition by itself, at a later reconcile, once they
+# are gone. The controller is then bound to kubeneuron-controller-base only.
+retire_earlier_controller_role() {
+	local store=$1 label=$2 root command got='' want deadline started
+	root=$(root_name "$store")
+	command="kubectl delete clusterrolebinding,clusterrole $root-controller --ignore-not-found"
+	if [[ -z $("$KUBECTL_BIN" get clusterrolebinding "$root-controller" --ignore-not-found -o name) ]]; then
+		note "[$store] $label: no cluster role binding $root-controller of an earlier operator"
+		return 0
+	fi
+	deadline=$((SECONDS + TIMEOUT_SECONDS))
+	while ((SECONDS < deadline)); do
+		got=$("$KUBECTL_BIN" get kubeneuron "$root" -o json |
+			"$JQ_BIN" -r '.status.conditions[]? | select(.type == "LegacyControllerRole") | "\(.status) \(.reason) \(.message)"' || true)
+		[[ -n $got ]] && break
+		sleep 2
+	done
+	[[ $got == "True EarlierReleaseBinding "* && $got == *" $command" ]] ||
+		die "[$store] $label: LegacyControllerRole is '${got:-absent}', want True EarlierReleaseBinding with a message that ends with: $command"
+	got=$(bound_roles "$store")
+	want=$("$JQ_BIN" -rn --arg earlier "$root-controller" '[$earlier, "kubeneuron-controller-base"] | sort | join(",")')
+	[[ $got == "$want" ]] ||
+		die "[$store] $label: before the earlier role is deleted, the controller is bound to '$got', want $want"
+	"$KUBECTL_BIN" delete clusterrolebinding,clusterrole "$root-controller" --ignore-not-found >/dev/null
+	started=$SECONDS
+	deadline=$((SECONDS + TIMEOUT_SECONDS))
+	while ((SECONDS < deadline)); do
+		got=$("$KUBECTL_BIN" get kubeneuron "$root" -o jsonpath='{.status.conditions[?(@.type=="LegacyControllerRole")].reason}' || printf 'UNREADABLE')
+		[[ -z $got ]] && break
+		sleep 5
+	done
+	[[ -z $got ]] || die "[$store] $label: LegacyControllerRole is still $got ${TIMEOUT_SECONDS}s after $root-controller was deleted"
+	got=$(bound_roles "$store")
+	[[ $got == kubeneuron-controller-base ]] ||
+		die "[$store] $label: after $root-controller was deleted, the controller is bound to '$got', want kubeneuron-controller-base only"
+	note "[$store] $label: LegacyControllerRole named the command; after it the condition cleared in $((SECONDS - started))s and the controller is bound to $got only"
+}
+
+# delete_head_controller_roles does what docs/upgrade.md says about HEAD's
+# controller roles after the BASELINE manifest: once the BASELINE operator
+# has bound each controller to <root>-controller again, the cluster roles of
+# HEAD's controller are deleted. The bindings HEAD made remain, and without
+# their roles they grant nothing.
+delete_head_controller_roles() {
+	local store root got deadline
+	for store in $STORES; do
+		root=$(root_name "$store")
+		deadline=$((SECONDS + TIMEOUT_SECONDS))
+		while ((SECONDS < deadline)); do
+			got=$(bound_roles "$store")
+			[[ ,$got, == *",$root-controller,"* ]] && break
+			sleep 2
+		done
+		[[ ,$got, == *",$root-controller,"* ]] ||
+			die "[$store] the $BASELINE operator did not bind the controller to $root-controller again: it is bound to '$got'"
+	done
+	note "rollback: deleting the cluster roles of HEAD's controller (docs/upgrade.md)"
+	"$KUBECTL_BIN" delete clusterrole kubeneuron-controller-base kubeneuron-controller-checkpoint kubeneuron-controller-dra \
+		kubeneuron-controller-context-batch kubeneuron-controller-context-kueue kubeneuron-controller-context-ray --ignore-not-found >/dev/null
+	for store in $STORES; do
+		root=$(root_name "$store")
+		got=$(bound_roles "$store")
+		[[ $got == "$root-controller" ]] ||
+			die "[$store] after HEAD's controller roles were deleted, the controller is bound to '$got', want $root-controller only"
+		note "[$store] rollback: the controller is bound to $got only; HEAD's bindings $("$KUBECTL_BIN" get clusterrolebindings -o name | sed -n "s|^clusterrolebinding.rbac.authorization.k8s.io/\($root-controller-.*\)|\1|p" | paste -sd, -) remain without a role"
+	done
 }
 
 coverage_url() { printf 'http://127.0.0.1:%s/api/v1/nodes/%s/runtime-contract?vendor=nvidia' "$public_port" "$1"; }
@@ -777,37 +887,38 @@ fleet_coverage_url() { printf 'http://127.0.0.1:%s/api/v1/runtime-contracts/cove
 
 # --- checkpoint coordination helpers ------------------------------------------------
 
-# controller_pod_verbs prints the managed <root>-controller ClusterRole's grant
-# on core pods as a sorted comma-joined verb list, or a diagnostic token when
-# the role does not have exactly one narrow rule for it. "Narrow" is judged
-# the way an RBAC reviewer would: any rule whose apiGroups reach the core
-# group ("" or "*") and whose resources reach pods ("pods" or "*") counts, so
-# a broadened rule (wildcards, pods bundled with other resources, or a second
-# pods rule) fails the exact-verb comparison instead of hiding behind it.
+# controller_pod_verbs prints the grant on core pods of the cluster roles
+# bound to the store's controller as a sorted comma-joined verb list, or a
+# diagnostic token when a rule for it is not narrow. "Narrow" is judged the
+# way an RBAC reviewer would: any rule whose apiGroups reach the core group
+# ("" or "*") and whose resources reach pods ("pods" or "*") counts, so a
+# broadened rule (wildcards, pods bundled with other resources, resource
+# names) fails the exact-verb comparison instead of hiding behind it. The
+# base role reads pods and the checkpoint role patches them, so the verbs of
+# all such rules are joined.
 controller_pod_verbs() {
-	local store=$1 role_json
-	role_json=$("$KUBECTL_BIN" get clusterrole "$(root_name "$store")-controller" -o json 2>/dev/null || true)
-	[[ -n $role_json ]] || {
-		printf 'ROLE_ABSENT'
-		return 0
-	}
-	printf '%s' "$role_json" | "$JQ_BIN" -r '
-		[.rules[]? | select(
-			any(.apiGroups[]?; . == "" or . == "*") and
-			any(.resources[]?; . == "pods" or . == "*"))] as $r |
-		if ($r | length) != 1 then "PODS_RULES=\($r | length)"
-		elif $r[0].apiGroups != [""] or $r[0].resources != ["pods"] then "BROADENED=\($r[0] | tojson)"
-		elif ($r[0].resourceNames // [] | length) != 0 then "RESOURCE_NAMES=\($r[0].resourceNames | tojson)"
-		elif any($r[0].verbs[]?; . == "*") then "WILDCARD_VERBS"
-		else ($r[0].verbs | sort | join(","))
+	controller_bound_roles "$1" | "$JQ_BIN" -r '
+		if . == null then "ROLES_UNREADABLE"
+		elif length == 0 then "NO_ROLE"
+		else
+			[.[].rules[] | select(
+				any(.apiGroups[]?; . == "" or . == "*") and
+				any(.resources[]?; . == "pods" or . == "*"))] as $r |
+			[$r[] | select(.apiGroups != [""] or .resources != ["pods"])] as $broad |
+			if ($r | length) == 0 then "PODS_RULES=0"
+			elif ($broad | length) != 0 then "BROADENED=\($broad[0] | tojson)"
+			elif any($r[]; (.resourceNames // []) | length != 0) then "RESOURCE_NAMES=\([$r[] | .resourceNames // [] | .[]] | tojson)"
+			elif any($r[].verbs[]?; . == "*") then "WILDCARD_VERBS"
+			else [$r[].verbs[]] | unique | join(",")
+			end
 		end'
 }
 
-# assert_pod_verbs waits (bounded) until the managed controller role's core
-# pods grant is exactly $2 and dies with the actual shape otherwise. The
-# operator ensures the ClusterRole in the same reconcile pass that publishes
-# status.configDigest, so once wait_config_digest has returned the role is
-# already in its final shape; the bounded poll is defence against an
+# assert_pod_verbs waits (bounded) until the core pods grant bound to the
+# store's controller is exactly $2 and dies with the actual shape otherwise.
+# The operator binds the roles in the same reconcile pass that publishes
+# status.configDigest, so once wait_config_digest has returned the bindings
+# are already in their final shape; the bounded poll is defence against an
 # apiserver cache lag, not a substitute for the digest gate.
 assert_pod_verbs() {
 	local store=$1 want=$2 label=$3 deadline actual=''
@@ -815,13 +926,13 @@ assert_pod_verbs() {
 	while ((SECONDS < deadline)); do
 		actual=$(controller_pod_verbs "$store")
 		if [[ $actual == "$want" ]]; then
-			note "[$store] $label: ClusterRole $(root_name "$store")-controller grants exactly [$want] on core pods"
+			note "[$store] $label: the cluster roles bound to the controller ($(bound_roles "$store")) grant exactly [$want] on core pods"
 			return 0
 		fi
 		sleep 2
 	done
-	"$KUBECTL_BIN" get clusterrole "$(root_name "$store")-controller" -o json 2>&1 | "$JQ_BIN" '.rules' >&2 || true
-	die "[$store] $label: ClusterRole $(root_name "$store")-controller grants '$actual' on core pods, want exactly [$want]"
+	controller_bound_roles "$store" | "$JQ_BIN" '.' >&2 || true
+	die "[$store] $label: the cluster roles bound to the controller grant '$actual' on core pods, want exactly [$want]"
 }
 
 # pod_identities prints one line per managed controller/agent Pod of the
@@ -919,8 +1030,11 @@ done
 # rollback below must leave exactly as it was.
 declare -A baseline_volume_rules=()
 for store in $STORES; do
+	got=$(bound_roles "$store")
+	[[ $got == "$(root_name "$store")-controller" ]] ||
+		die "[$store] the $BASELINE controller is bound to the cluster roles '$got', want $(root_name "$store")-controller only"
 	baseline_volume_rules[$store]=$(volume_rules "$store")
-	note "[$store] baseline ClusterRole $(root_name "$store")-controller volume rules: ${baseline_volume_rules[$store]}"
+	note "[$store] baseline: the controller is bound to ClusterRole $got only, volume rules: ${baseline_volume_rules[$store]}"
 done
 
 declare -A incident_id=() incident_audit=()
@@ -1017,6 +1131,7 @@ upgrade_to_head() {
 	for store in $STORES; do
 		wait_converged "$store" "$label" "kubeneuron-controller:$head_tag" "kubeneuron-agent:$head_tag"
 		note_runtime_reader "$store" "$label"
+		retire_earlier_controller_role "$store" "$label"
 	done
 }
 
@@ -1438,6 +1553,11 @@ for store in $STORES; do
 		.spec.safety.checkpointCoordination.namespaces == [$ns]' <<<"$root_json" >/dev/null ||
 		die "[$store] root $root did not compile the enabled policy at its current generation: $("$JQ_BIN" -c '{generation: .metadata.generation, policy: .spec.safety.checkpointCoordination, status}' <<<"$root_json")"
 	assert_pod_verbs "$store" "get,list,patch,watch" "policy enabled"
+	# The cluster roles are shared, the bindings are not: another store's
+	# controller does not get the patch.
+	for other in $STORES; do
+		[[ $other == "$store" ]] || assert_pod_verbs "$other" "get,list,watch" "while $store has the policy enabled"
+	done
 	assert_no_pod_rollout "$store" "${pods_policy_off[$store]}" "policy enabled"
 
 	# 4. Disable again: a new digest goes live, and the role returns to
@@ -1478,13 +1598,14 @@ stop_port_forward
 controller_context_groups() {
 	# The get-only batch and Ray rules behind the incident job map are always
 	# granted and are not part of the preview's resolver grants.
-	local store=$1 role_json
-	role_json=$("$KUBECTL_BIN" get clusterrole "$(root_name "$store")-controller" -o json 2>/dev/null || true)
-	[[ -n $role_json ]] || { printf 'ROLE_ABSENT'; return 0; }
-	printf '%s' "$role_json" | "$JQ_BIN" -r '
-		[.rules[]? | select(any(.apiGroups[]?; . == "batch" or . == "kueue.x-k8s.io" or . == "ray.io"))
-		| select((.verbs | sort) != ["get"])
-		| "\(.apiGroups | join(","))=\(.resources | sort | join(","))[\(.verbs | sort | join(","))]"] | sort | join(";")'
+	controller_bound_roles "$1" | "$JQ_BIN" -r '
+		if . == null then "ROLES_UNREADABLE"
+		elif length == 0 then "NO_ROLE"
+		else
+			[.[].rules[] | select(any(.apiGroups[]?; . == "batch" or . == "kueue.x-k8s.io" or . == "ray.io"))
+			| select((.verbs | sort) != ["get"])
+			| "\(.apiGroups | join(","))=\(.resources | sort | join(","))[\(.verbs | sort | join(","))]"] | sort | join(";")
+		end'
 }
 assert_context_groups() {
 	local store=$1 want=$2 label=$3 deadline actual=''
@@ -1492,12 +1613,12 @@ assert_context_groups() {
 	while ((SECONDS < deadline)); do
 		actual=$(controller_context_groups "$store")
 		if [[ $actual == "$want" ]]; then
-			note "[$store] $label: ClusterRole $(root_name "$store")-controller context rules are exactly [${want:-none}]"
+			note "[$store] $label: the context rules of the cluster roles bound to the controller ($(bound_roles "$store")) are exactly [${want:-none}]"
 			return 0
 		fi
 		sleep 2
 	done
-	die "[$store] $label: ClusterRole $(root_name "$store")-controller context rules are '$actual', want exactly [${want:-none}]"
+	die "[$store] $label: the context rules of the cluster roles bound to the controller are '$actual', want exactly [${want:-none}]"
 }
 readonly CONTEXT_RULES_ALL='batch=jobs[get,list,watch];kueue.x-k8s.io=clusterqueues,localqueues,workloads[get,list,watch];ray.io=rayclusters,rayjobs[get,list,watch]'
 set_workload_safe_policy() {
@@ -1584,6 +1705,7 @@ stop_port_forward
 # --- rollback to baseline: refusal, then the documented restore --------------------------
 
 rollback_operator_to_baseline
+delete_head_controller_roles
 rollback_images_to_baseline
 for store in $STORES; do
 	wait_schema_refusal "$store"
@@ -1685,4 +1807,4 @@ if grep -Eiq 'forbidden|panic|fatal' <<<"$operator_logs"; then
 	die "operator logs contain an unexpected RBAC/fatal error"
 fi
 
-note "PASS: $BASELINE -> HEAD -> $BASELINE (BASELINE install manifest first; refused the migrated schema as documented; restored the pre-upgrade snapshot) -> HEAD converged for: $STORES; the baseline incident and its audit survived the restore on every store, the runtime contract lifecycle ran to ReadyForApproval with a hash-chained audit both before the rollback and again on the restored, re-migrated store, the checkpoint coordination policy granted pods patch only while enabled, and the workload-safe blocks granted the three read-only context rules only while enabled; both rolled or restarted no Pod when toggled and were off before rollback (CPU-only kind, synthetic accelerator evidence, no hardware claim, no real checkpoint workload)"
+note "PASS: $BASELINE -> HEAD -> $BASELINE (BASELINE install manifest first; refused the migrated schema as documented; restored the pre-upgrade snapshot) -> HEAD converged for: $STORES; the baseline incident and its audit survived the restore on every store, the runtime contract lifecycle ran to ReadyForApproval with a hash-chained audit both before the rollback and again on the restored, re-migrated store, BASELINE's controller cluster role was retired with the command its condition names after each upgrade and HEAD's were deleted after the rollback, the checkpoint coordination policy granted pods patch only while enabled and only to that store's controller, and the workload-safe blocks granted the three read-only context rules only while enabled; both rolled or restarted no Pod when toggled and were off before rollback (CPU-only kind, synthetic accelerator evidence, no hardware claim, no real checkpoint workload)"

@@ -174,111 +174,153 @@ func agentServiceAccount(installation *kubeneuronv1alpha1.KubeNeuron) *corev1.Se
 	}
 }
 
-// controllerPodVerbs is the controller's grant on core pods. The read verbs
-// are what every installation needs to list a node's workloads. `patch` is
-// added ONLY when spec.safety.checkpointCoordination is enabled: it is the one
-// privilege the checkpoint protocol costs (the request annotations are patched
-// onto the workload's own Pod), RBAC cannot narrow a patch to an annotation
-// prefix or to an allowlist of namespaces, and so an installation that never
-// asked for coordination must not hold it. The in-code confinement of that
-// patch lives in internal/platform/kubernetes/checkpoint.go.
-func controllerPodVerbs(installation *kubeneuronv1alpha1.KubeNeuron) []string {
-	verbs := []string{"get", "list", "watch"}
-	if policy := installation.Spec.Safety.CheckpointCoordination; policy != nil && policy.Enabled {
-		verbs = append(verbs, "patch")
-	}
-	return verbs
+// controllerClusterRolePrefix begins the name of each of the controller's
+// cluster roles. The chart and the install manifest make them, with the rules
+// of controllerClusterRoles, and a test holds config/rbac and the chart to
+// those. The operator holds none of their rules: it may bind these roles, by
+// name, and nothing else. A name ends in the role's suffix, never in
+// "-controller", so that no role is the cluster role <name>-controller an
+// earlier operator made for an installation.
+const controllerClusterRolePrefix = "kubeneuron-controller-"
+
+// controllerClusterRole is one of the controller's cluster roles: the base
+// role every installation's controller is bound to, or the role of one
+// feature, bound while the installation enables it.
+type controllerClusterRole struct {
+	// suffix ends the role's name and the name of each binding to it,
+	// <name>-controller-<suffix>.
+	suffix string
+	// needed reports whether an installation's controller is bound to it.
+	needed func(*kubeneuronv1alpha1.KubeNeuron) bool
+	rules  []rbacv1.PolicyRule
 }
 
-// controllerDRARules is the read-only Dynamic Resource Allocation grant the
-// topology classifier and the DRA health source need, present ONLY while
-// spec.safety.topologyClassifier.dra.enabled or
-// spec.safety.acceleratorHealth.dra.enabled is true. It is get/list/watch on
-// resource.k8s.io resourceslices and nothing else: no claims, no other
-// version, no write verb. An installation that never asked for DRA discovery
-// holds no rule on the group at all.
-//
-// ResourceClaim use is deliberately NOT a grant here. The classifier detects
-// it from spec.resourceClaims of the Pods scheduled on the node, through the
-// core Pods get/list/watch the controller role always carries, so enabling
-// discovery costs exactly one read-only rule and the group's claim objects
-// are never readable by KubeNeuron.
-func controllerDRARules(installation *kubeneuronv1alpha1.KubeNeuron) []rbacv1.PolicyRule {
-	if !topologyDRADiscoveryEnabled(installation) && !draHealthEnabled(installation) {
-		return nil
-	}
-	return []rbacv1.PolicyRule{
-		{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceslices"}, Verbs: []string{"get", "list", "watch"}},
-	}
-}
+func (role controllerClusterRole) name() string { return controllerClusterRolePrefix + role.suffix }
 
-// controllerContextRules are the read-only grants behind the impact
-// preview and the incident job map. Additional preview grants apply while the preview
-// is enabled and that resolver selected. get/list/watch and nothing else:
-// no write verb exists anywhere in KubeNeuron for batch, Kueue or Ray
-// objects, and no claim is made that any of those frameworks integrates
-// with KubeNeuron — the resolver only says whose Pod a Pod is.
-func controllerContextRules(installation *kubeneuronv1alpha1.KubeNeuron) []rbacv1.PolicyRule {
-	batchJobs, kueue, kuberay := impactContextSelection(installation)
-	var rules []rbacv1.PolicyRule
-	if batchJobs {
-		rules = append(rules, rbacv1.PolicyRule{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"get", "list", "watch"}})
-	}
-	if kueue {
-		rules = append(rules, rbacv1.PolicyRule{APIGroups: []string{"kueue.x-k8s.io"}, Resources: []string{"workloads", "localqueues", "clusterqueues"}, Verbs: []string{"get", "list", "watch"}})
-	}
-	if kuberay {
-		rules = append(rules, rbacv1.PolicyRule{APIGroups: []string{"ray.io"}, Resources: []string{"rayclusters", "rayjobs"}, Verbs: []string{"get", "list", "watch"}})
-	}
-	return rules
-}
-
-func controllerClusterRole(installation *kubeneuronv1alpha1.KubeNeuron) *rbacv1.ClusterRole {
-	return &rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   installation.Name + "-controller",
-			Labels: resourceLabels(installation, "controller"),
-		},
-		Rules: append([]rbacv1.PolicyRule{
+var controllerClusterRoles = []controllerClusterRole{
+	{
+		suffix: "base",
+		needed: func(*kubeneuronv1alpha1.KubeNeuron) bool { return true },
+		rules: []rbacv1.PolicyRule{
 			{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get", "list", "watch", "patch"}},
-			{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: controllerPodVerbs(installation)},
-			{APIGroups: []string{""}, Resources: []string{"serviceaccounts"}, ResourceNames: []string{installation.Name + "-agent", installation.Name + "-controller"}, Verbs: []string{"get"}},
+			// The read verbs every installation needs to list a node's
+			// workloads. patch is the checkpoint role's.
+			{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get", "list", "watch"}},
+			// Zone constraints of the volumes bound to workloads.
 			{APIGroups: []string{""}, Resources: []string{"persistentvolumes"}, Verbs: []string{"get"}},
 			{APIGroups: []string{""}, Resources: []string{"persistentvolumeclaims"}, Verbs: []string{"get"}},
 			{APIGroups: []string{""}, Resources: []string{"pods/eviction"}, Verbs: []string{"create"}},
-			{APIGroups: []string{"apps"}, Resources: []string{"daemonsets"}, ResourceNames: agentDaemonSetNames(installation), Verbs: []string{"get"}},
 			{APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"tokenreviews"}, Verbs: []string{"create"}},
 			// Operator-API authorization: callers authenticated by TokenReview
 			// are admitted only if RBAC lets them get/update this KubeNeuron.
 			{APIGroups: []string{"authorization.k8s.io"}, Resources: []string{"subjectaccessreviews"}, Verbs: []string{"create"}},
-			// Leader election for the Postgres active/standby pair. Scoped to
-			// the exact Lease name; harmless for single-replica SQLite.
-			{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, ResourceNames: []string{installation.Name + "-controller"}, Verbs: []string{"get", "update"}},
-			{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, Verbs: []string{"create"}},
 			// Follow controller owner references for the incident job map.
 			{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"get"}},
 			{APIGroups: []string{"jobset.x-k8s.io"}, Resources: []string{"jobsets"}, Verbs: []string{"get"}},
 			{APIGroups: []string{"ray.io"}, Resources: []string{"rayclusters", "rayjobs"}, Verbs: []string{"get"}},
-		}, append(controllerDRARules(installation), controllerContextRules(installation)...)...),
-	}
+		},
+	},
+	// patch on core pods is the one privilege the checkpoint protocol costs
+	// (the request annotations are patched onto the workload's own Pod), and
+	// RBAC cannot narrow a patch to an annotation prefix or to an allowlist of
+	// namespaces, so only an installation that enabled
+	// spec.safety.checkpointCoordination is bound to it. The in-code
+	// confinement of that patch lives in
+	// internal/platform/kubernetes/checkpoint.go.
+	{
+		suffix: "checkpoint",
+		needed: func(installation *kubeneuronv1alpha1.KubeNeuron) bool {
+			policy := installation.Spec.Safety.CheckpointCoordination
+			return policy != nil && policy.Enabled
+		},
+		rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"patch"}}},
+	},
+	// The read-only Dynamic Resource Allocation grant the topology classifier
+	// and the DRA health source need, bound ONLY while
+	// spec.safety.topologyClassifier.dra.enabled or
+	// spec.safety.acceleratorHealth.dra.enabled is true. It is get/list/watch
+	// on resource.k8s.io resourceslices and nothing else: no claims, no other
+	// version, no write verb.
+	//
+	// ResourceClaim use is deliberately NOT a grant here. The classifier
+	// detects it from spec.resourceClaims of the Pods scheduled on the node,
+	// through the core Pods get/list/watch of the base role, so enabling
+	// discovery costs exactly one read-only rule and the group's claim objects
+	// are never readable by KubeNeuron.
+	{
+		suffix: "dra",
+		needed: func(installation *kubeneuronv1alpha1.KubeNeuron) bool {
+			return topologyDRADiscoveryEnabled(installation) || draHealthEnabled(installation)
+		},
+		rules: []rbacv1.PolicyRule{{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceslices"}, Verbs: []string{"get", "list", "watch"}}},
+	},
+	// The read-only grants behind the impact preview and the incident job
+	// map, bound while the preview is enabled and that resolver selected.
+	// get/list/watch and nothing else: no write verb exists anywhere in
+	// KubeNeuron for batch, Kueue or Ray objects, and no claim is made that
+	// any of those frameworks integrates with KubeNeuron — the resolver only
+	// says whose Pod a Pod is.
+	{
+		suffix: "context-batch",
+		needed: func(installation *kubeneuronv1alpha1.KubeNeuron) bool {
+			batchJobs, _, _ := impactContextSelection(installation)
+			return batchJobs
+		},
+		rules: []rbacv1.PolicyRule{{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"get", "list", "watch"}}},
+	},
+	{
+		suffix: "context-kueue",
+		needed: func(installation *kubeneuronv1alpha1.KubeNeuron) bool {
+			_, kueue, _ := impactContextSelection(installation)
+			return kueue
+		},
+		rules: []rbacv1.PolicyRule{{APIGroups: []string{"kueue.x-k8s.io"}, Resources: []string{"workloads", "localqueues", "clusterqueues"}, Verbs: []string{"get", "list", "watch"}}},
+	},
+	{
+		suffix: "context-ray",
+		needed: func(installation *kubeneuronv1alpha1.KubeNeuron) bool {
+			_, _, kuberay := impactContextSelection(installation)
+			return kuberay
+		},
+		rules: []rbacv1.PolicyRule{{APIGroups: []string{"ray.io"}, Resources: []string{"rayclusters", "rayjobs"}, Verbs: []string{"get", "list", "watch"}}},
+	},
 }
 
-func controllerClusterRoleBinding(installation *kubeneuronv1alpha1.KubeNeuron) *rbacv1.ClusterRoleBinding {
-	return &rbacv1.ClusterRoleBinding{
+// controllerClusterRoleBinding binds an installation's controller to role,
+// or, with bound false, binds no one: a binding the operator made while the
+// installation needed the role keeps its name and loses its subject, as the
+// operator may not delete cluster role bindings. It goes with the
+// installation.
+func controllerClusterRoleBinding(installation *kubeneuronv1alpha1.KubeNeuron, role controllerClusterRole, bound bool) *rbacv1.ClusterRoleBinding {
+	binding := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:   installation.Name + "-controller",
+			Name:   installation.Name + "-controller-" + role.suffix,
 			Labels: resourceLabels(installation, "controller"),
 		},
-		RoleRef: rbacv1.RoleRef{
-			APIGroup: rbacv1.GroupName,
-			Kind:     "ClusterRole",
-			Name:     installation.Name + "-controller",
-		},
-		Subjects: []rbacv1.Subject{{
+		RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role.name()},
+	}
+	if bound {
+		binding.Subjects = []rbacv1.Subject{{
 			Kind:      "ServiceAccount",
 			Name:      installation.Name + "-controller",
 			Namespace: installation.Spec.Namespace,
-		}},
+		}}
+	}
+	return binding
+}
+
+// controllerRoleRules are the controller's rules in its own namespace, on
+// objects it names: its own and the agents' ServiceAccounts and the agent
+// DaemonSets, which it reads to authenticate agents, and the Lease of the
+// PostgreSQL active/standby pair, which also carries the store generation.
+func controllerRoleRules(installation *kubeneuronv1alpha1.KubeNeuron) []rbacv1.PolicyRule {
+	return []rbacv1.PolicyRule{
+		// A PostgreSQL leader checks the standby's pair token against the
+		// controller ServiceAccount.
+		{APIGroups: []string{""}, Resources: []string{"serviceaccounts"}, ResourceNames: []string{installation.Name + "-agent", installation.Name + "-controller"}, Verbs: []string{"get"}},
+		{APIGroups: []string{"apps"}, Resources: []string{"daemonsets"}, ResourceNames: agentDaemonSetNames(installation), Verbs: []string{"get"}},
+		{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, ResourceNames: []string{installation.Name + "-controller"}, Verbs: []string{"get", "update"}},
+		{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, Verbs: []string{"create"}},
 	}
 }
 

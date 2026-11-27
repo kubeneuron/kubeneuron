@@ -19,6 +19,7 @@ cleanup() {
 	"$KUBECTL_BIN" delete gpuplaybooks,gpuremediationpolicies -l "kubeneuron.io/installation=$name" --ignore-not-found >/dev/null 2>&1 || true
 	"$KUBECTL_BIN" delete gpuplaybook "$name-legacy" "$name-other" "$name-mislabeled" --ignore-not-found >/dev/null 2>&1 || true
 	"$KUBECTL_BIN" delete namespace "$namespace" --ignore-not-found --timeout=120s >/dev/null 2>&1 || true
+	"$KUBECTL_BIN" delete clusterrolebinding,clusterrole "$name-controller" --ignore-not-found >/dev/null 2>&1 || true
 	rm -rf "$work"
 }
 trap cleanup EXIT
@@ -188,6 +189,52 @@ spec:
   resources: {requests: {storage: 1Gi}}
 YAML
 other_metrics_uid=$("$KUBECTL_BIN" -n "$namespace" get pvc "$name-b-metrics-store" -o jsonpath='{.metadata.uid}')
+# An earlier operator bound the controller with the cluster role binding
+# <name>-controller, which the installation owns: the operator says so in
+# LegacyControllerRole, and a re-run deletes the binding once the controller
+# is bound to the cluster roles of the install manifest. The cluster role of
+# that name here is not the installation's, so the re-run keeps it.
+root_uid=$("$KUBECTL_BIN" get kubeneuron "$name" -o jsonpath='{.metadata.uid}')
+"$KUBECTL_BIN" apply -f - >/dev/null <<YAML
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: $name-controller
+rules:
+  - {apiGroups: [""], resources: [nodes], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: $name-controller
+  ownerReferences: [{apiVersion: kubeneuron.io/v1alpha1, kind: KubeNeuron, name: $name, uid: $root_uid, controller: true, blockOwnerDeletion: true}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: $name-controller}
+subjects: [{kind: ServiceAccount, name: $name-controller, namespace: $namespace}]
+YAML
+legacy_reason() { # waits, for at most 90 s, until LegacyControllerRole has reason $1, or none for ''
+	local deadline=$((SECONDS + 90)) got=''
+	while ((SECONDS < deadline)); do
+		# Any change of the root makes the operator reconcile it.
+		"$KUBECTL_BIN" annotate kubeneuron "$name" --overwrite "kind-test/reconcile=$SECONDS" >/dev/null
+		got=$("$KUBECTL_BIN" get kubeneuron "$name" -o jsonpath='{.status.conditions[?(@.type=="LegacyControllerRole")].reason}')
+		[[ $got == "$1" ]] && return 0
+		sleep 5
+	done
+	fail "LegacyControllerRole reason is '$got', want '$1'"
+}
+legacy_reason EarlierReleaseBinding
+install
+[[ -z $("$KUBECTL_BIN" get clusterrolebinding "$name-controller" --ignore-not-found -o name) ]] ||
+	fail "a re-run kept the cluster role binding $name-controller of an earlier operator"
+grep -Fq " deleted clusterrolebinding/$name-controller, which an earlier release of the operator made for the controller" "$work/install.log" ||
+	fail "the installer did not say what it deleted"
+[[ -n $("$KUBECTL_BIN" get clusterrole "$name-controller" --ignore-not-found -o name) ]] ||
+	fail "a re-run deleted a cluster role that is not the installation's"
+[[ $("$KUBECTL_BIN" get clusterrolebinding "$name-controller-base" -o jsonpath='{.roleRef.name} {.subjects[0].namespace}/{.subjects[0].name}') == "kubeneuron-controller-base $namespace/$name-controller" ]] ||
+	fail "the controller is not bound to kubeneuron-controller-base"
+legacy_reason ''
+"$KUBECTL_BIN" delete clusterrole "$name-controller" >/dev/null
+"$KUBECTL_BIN" annotate kubeneuron "$name" kind-test/reconcile- >/dev/null
 # A re-run without --observability keeps the user's metrics path: here an
 # External store, which must not turn back into Managed.
 # The user's own edits elsewhere in the spec stay too: here Paused.

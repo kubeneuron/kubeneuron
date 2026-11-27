@@ -92,8 +92,7 @@ rules:
       - list
       - update
       - watch
-  # The controller's Role that lets it list the agents' ServiceAccounts and
-  # DaemonSets in this namespace, and its binding.
+  # The controller's Roles in this namespace, and their bindings.
   - apiGroups:
       - rbac.authorization.k8s.io
     resources:
@@ -105,3 +104,14 @@ rules:
       - list
       - update
       - watch
+  # Held so the operator can grant the controller its Lease, by name, in the
+  # controller's Role: RBAC escalation prevention means it must hold a rule
+  # before it can grant one. The operator itself uses no Lease here.
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - create
+      - get
+      - update

@@ -293,11 +293,11 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 	if err := r.ensureServiceAccount(ctx, &installation, agentServiceAccount(&installation)); err != nil {
 		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile agent ServiceAccount: %w", err))
 	}
-	if err := r.ensureClusterRole(ctx, &installation, controllerClusterRole(&installation)); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile controller ClusterRole: %w", err))
+	if err := r.ensureControllerAccess(ctx, &installation); err != nil {
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, err)
 	}
-	if err := r.ensureClusterRoleBinding(ctx, &installation, controllerClusterRoleBinding(&installation)); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile controller ClusterRoleBinding: %w", err))
+	if err := r.setLegacyControllerRole(ctx, &installation); err != nil {
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, err)
 	}
 	if err := r.ensureNodeEventsAccess(ctx, &installation); err != nil {
 		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile controller node-event access: %w", err))
@@ -1142,19 +1142,6 @@ func (r *KubeNeuronReconciler) ensureServiceAccount(ctx context.Context, install
 			}
 		}
 		actual.AutomountServiceAccountToken = wanted.AutomountServiceAccountToken
-		return setOwner(r.Scheme, installation, actual)
-	})
-	return err
-}
-
-func (r *KubeNeuronReconciler) ensureClusterRole(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted *rbacv1.ClusterRole) error {
-	actual := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: wanted.Name}}
-	_, err := r.createOrUpdate(ctx, actual, func() error {
-		if err := ensureControlledBy(installation, actual, "ClusterRole"); err != nil {
-			return err
-		}
-		actual.Labels = copyStringMap(wanted.Labels)
-		actual.Rules = append([]rbacv1.PolicyRule(nil), wanted.Rules...)
 		return setOwner(r.Scheme, installation, actual)
 	})
 	return err

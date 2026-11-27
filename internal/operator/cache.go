@@ -40,11 +40,11 @@ func ownedObjects() []client.Object {
 
 // UncachedObjects are read from the API server at every read, and neither
 // cached nor watched: Secrets, so that no Secret's data stays in the
-// operator's memory, and cluster roles and their bindings, of which it reads
-// only its own, by name. A change to one of them is seen at the next
-// reconcile, at the latest at the periodic one.
+// operator's memory, and cluster role bindings, of which it reads only its
+// own, by name. A change to one of them is seen at the next reconcile, at the
+// latest at the periodic one.
 func UncachedObjects() []client.Object {
-	return []client.Object{&corev1.Secret{}, &rbacv1.ClusterRole{}, &rbacv1.ClusterRoleBinding{}}
+	return []client.Object{&corev1.Secret{}, &rbacv1.ClusterRoleBinding{}}
 }
 
 // CacheOptions keep in the operator's cache the objects it made, by their

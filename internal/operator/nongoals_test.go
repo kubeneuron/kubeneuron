@@ -43,8 +43,8 @@ func assertNoWorkloadPath(t *testing.T, where string, rules []rbacv1.PolicyRule)
 	}
 }
 
-// everyOptIn is a KubeNeuron with every workload-safe block switched on at once, the
-// widest ClusterRole the operator can generate.
+// everyOptIn is a KubeNeuron with every workload-safe block switched on at once, whose
+// controller the operator binds to the most cluster roles.
 func everyOptIn() *kubeneuronv1alpha1.KubeNeuron {
 	kn := testKubeNeuron()
 	kn.Spec.Safety.TopologyClassifier = draEnabled()
@@ -63,8 +63,8 @@ func everyOptIn() *kubeneuronv1alpha1.KubeNeuron {
 }
 
 func TestNoRoleOpensAPathIntoAWorkload(t *testing.T) {
-	assertNoWorkloadPath(t, "controllerClusterRole(default)", controllerClusterRole(testKubeNeuron()).Rules)
-	assertNoWorkloadPath(t, "controllerClusterRole(every opt-in)", controllerClusterRole(everyOptIn()).Rules)
+	assertNoWorkloadPath(t, "controllerClusterRules(default)", controllerClusterRules(testKubeNeuron()))
+	assertNoWorkloadPath(t, "controllerClusterRules(every opt-in)", controllerClusterRules(everyOptIn()))
 
 	files, err := filepath.Glob("../../config/rbac/*.yaml")
 	if err != nil || len(files) == 0 {
@@ -104,7 +104,7 @@ func TestNoRoleOpensAPathIntoAWorkload(t *testing.T) {
 // alone.
 func TestWidestControllerRoleWritesOnlyPods(t *testing.T) {
 	readOnly := map[string]bool{"get": true, "list": true, "watch": true}
-	for _, rule := range controllerClusterRole(everyOptIn()).Rules {
+	for _, rule := range controllerClusterRules(everyOptIn()) {
 		podsOnly := len(rule.APIGroups) == 1 && rule.APIGroups[0] == "" && len(rule.Resources) == 1 && rule.Resources[0] == "pods"
 		for _, verb := range rule.Verbs {
 			if readOnly[verb] {
@@ -128,7 +128,7 @@ func TestWidestControllerRoleWritesOnlyPods(t *testing.T) {
 	// And without coordination, pods is read-only again.
 	kn := everyOptIn()
 	kn.Spec.Safety.CheckpointCoordination = nil
-	for _, rule := range controllerClusterRole(kn).Rules {
+	for _, rule := range controllerClusterRules(kn) {
 		if len(rule.Resources) == 1 && rule.Resources[0] == "pods" && len(rule.APIGroups) == 1 && rule.APIGroups[0] == "" {
 			for _, verb := range rule.Verbs {
 				if verb == "patch" {

@@ -316,10 +316,11 @@ cleanup_fixtures() {
 	"$KUBECTL_BIN" delete namespace "$ELSEWHERE_NAMESPACE" --ignore-not-found --wait=false >/dev/null 2>&1 || true
 	"$KUBECTL_BIN" delete namespace "$TARGET_NAMESPACE" \
 		--ignore-not-found --wait=true --timeout=90s >/dev/null 2>&1 || true
-	"$KUBECTL_BIN" wait --for=delete "clusterrole/${ROOT_NAME}-controller" \
-		--timeout=60s >/dev/null 2>&1 || true
-	"$KUBECTL_BIN" wait --for=delete "clusterrolebinding/${ROOT_NAME}-controller" \
-		--timeout=60s >/dev/null 2>&1 || true
+	local role
+	for role in base checkpoint dra context-batch context-kueue context-ray; do
+		"$KUBECTL_BIN" wait --for=delete "clusterrolebinding/${ROOT_NAME}-controller-${role}" \
+			--timeout=60s >/dev/null 2>&1 || true
+	done
 }
 
 # node_status_resource_patch prints the JSON patch that adds (value given) or
@@ -409,7 +410,7 @@ dump_diagnostics() {
 	if [[ -n $topology_fixture_node ]]; then
 		note "topology fixture was active on node $topology_fixture_node (dra opt-in: $topology_fixture_dra)"
 		"$KUBECTL_BIN" get node "$topology_fixture_node" -o json 2>&1 | "$JQ_BIN" -c '{capacity: (.status.capacity // {} | with_entries(select(.key | startswith("nvidia.com/")))), allocatable: (.status.allocatable // {} | with_entries(select(.key | startswith("nvidia.com/")))), labels: (.metadata.labels // {} | with_entries(select(.key | startswith("nvidia.com/"))))}' 2>&1 || true
-		"$KUBECTL_BIN" get clusterrole "${ROOT_NAME}-controller" -o json 2>&1 | "$JQ_BIN" -c '.rules' 2>&1 || true
+		"$KUBECTL_BIN" get clusterrolebindings -o json 2>&1 | "$JQ_BIN" -c --arg prefix "${ROOT_NAME}-controller-" '[.items[] | select(.metadata.name | startswith($prefix)) | {name: .metadata.name, role: .roleRef.name, subjects: [.subjects[]? | "\(.namespace)/\(.name)"]}]' 2>&1 || true
 	fi
 }
 
@@ -533,13 +534,14 @@ assert_all_owners() {
 		"deployment/${ROOT_NAME}-controller"
 		"daemonset/${ROOT_NAME}-agent"
 		"poddisruptionbudget/${ROOT_NAME}-controller"
+		"role/${ROOT_NAME}-controller"
+		"rolebinding/${ROOT_NAME}-controller"
 	)
 	for resource in "${namespaced_resources[@]}"; do
 		assert_owner "$resource" "$TARGET_NAMESPACE" "$root_uid"
 	done
-	assert_owner "clusterrole/${ROOT_NAME}-controller" "" "$root_uid"
-	assert_owner "clusterrolebinding/${ROOT_NAME}-controller" "" "$root_uid"
-	note "all 11 managed resources have the expected controller owner"
+	assert_owner "clusterrolebinding/${ROOT_NAME}-controller-base" "" "$root_uid"
+	note "all 12 managed resources have the expected controller owner"
 }
 
 assert_child_configuration_statuses() {
@@ -803,8 +805,10 @@ assert_operator_rbac() {
 	assert_can_i yes get namespaces
 	assert_can_i no list namespaces
 	assert_can_i no watch namespaces
-	assert_can_i yes create tokenreviews.authentication.k8s.io
-	for verb in get list watch update patch delete; do
+	# The operator binds the controller to the cluster roles that come with
+	# the install and holds none of their rights: TokenReview is the
+	# controller's alone.
+	for verb in create get list watch update patch delete; do
 		assert_can_i no "$verb" tokenreviews.authentication.k8s.io
 	done
 	for resource in gpuremediationpolicies.kubeneuron.io gpuplaybooks.kubeneuron.io; do
@@ -2431,12 +2435,20 @@ EOF
 			}
 		}
 
-		# controller_dra_rules prints the managed controller ClusterRole's
-		# rules that mention resource.k8s.io, compact, so both the exact
-		# read-only grant and its absence can be asserted on the object.
+		# controller_dra_rules prints the rules that mention resource.k8s.io
+		# of every cluster role a ClusterRoleBinding binds the managed
+		# controller ServiceAccount to, compact, so both the exact read-only
+		# grant and its absence can be asserted on the objects. A binding
+		# without the ServiceAccount, as the operator leaves the DRA binding
+		# once the opt-in is removed, grants nothing and adds no rule.
 		controller_dra_rules() {
-			"$KUBECTL_BIN" get clusterrole "${ROOT_NAME}-controller" -o json 2>/dev/null |
-				"$JQ_BIN" -c '[.rules[]? | select((.apiGroups // []) | index("resource.k8s.io"))]'
+			local bindings roles
+			bindings=$("$KUBECTL_BIN" get clusterrolebindings -o json 2>/dev/null) || return 1
+			roles=$("$KUBECTL_BIN" get clusterroles -o json 2>/dev/null) || return 1
+			printf '%s\n%s\n' "$bindings" "$roles" |
+				"$JQ_BIN" -sc --arg namespace "$TARGET_NAMESPACE" --arg name "${ROOT_NAME}-controller" '
+					[.[0].items[] | select(.roleRef.kind == "ClusterRole" and any(.subjects[]?; .kind == "ServiceAccount" and .namespace == $namespace and .name == $name)) | .roleRef.name] as $bound
+					| [.[1].items[] | select(.metadata.name as $role | any($bound[]; . == $role)) | .rules[]? | select((.apiGroups // []) | index("resource.k8s.io"))]'
 		}
 
 		# controller_can_i asks the apiserver's authorizer directly, through
@@ -2445,7 +2457,7 @@ EOF
 		# resource.k8s.io at cluster scope. `kubectl auth can-i` is NOT usable
 		# for this group here: it resolves the resource through discovery,
 		# and kind v1.33 does not serve resource.k8s.io, so it answers "no"
-		# even while the ClusterRole carries the rule (a proven false
+		# even while the controller is bound to the rule (a proven false
 		# negative). The review names group, resource and verb literally, no
 		# discovery is involved, and RBAC evaluates the rule by name, which
 		# is exactly what is being pinned. The review object is non-persisted
@@ -2647,11 +2659,12 @@ EOF
 		# as if it had been observed. Removing the block must take all three
 		# back. No DRA object is ever written and no ResourceClaim permission
 		# ever exists. (2) is proven twice:
-		# structurally on the ClusterRole object (controller_dra_rules) and
-		# live against the authorizer (controller_can_i SubjectAccessReviews),
+		# structurally on the cluster roles bound to the controller
+		# (controller_dra_rules) and live against the authorizer
+		# (controller_can_i SubjectAccessReviews),
 		# the latter because the group is unserved here and kubectl's own
 		# can-i cannot ask about it.
-		[[ $(controller_dra_rules) == '[]' ]] || die "managed controller ClusterRole already carries a resource.k8s.io rule before DRA discovery was enabled: $(controller_dra_rules)"
+		[[ $(controller_dra_rules) == '[]' ]] || die "the managed controller is already bound to a resource.k8s.io rule before DRA discovery was enabled: $(controller_dra_rules)"
 		controller_can_i no list resourceslices
 		digest_before=$("$KUBECTL_BIN" get kubeneuron "$ROOT_NAME" -o jsonpath='{.status.configDigest}')
 		[[ -n $digest_before ]] || die "root $ROOT_NAME reports no status.configDigest before the DRA opt-in"
@@ -2674,7 +2687,7 @@ EOF
 			sleep 2
 		done
 		"$JQ_BIN" -e 'length == 1 and .[0].apiGroups == ["resource.k8s.io"] and .[0].resources == ["resourceslices"] and (.[0].verbs | sort) == ["get", "list", "watch"] and ((.[0].resourceNames // []) | length) == 0' <<<"$dra_rules" >/dev/null 2>&1 ||
-			die "managed controller ClusterRole resource.k8s.io rules after enabling DRA discovery are $dra_rules, want exactly one get/list/watch resourceslices rule"
+			die "the resource.k8s.io rules bound to the managed controller after enabling DRA discovery are $dra_rules, want exactly one get/list/watch resourceslices rule"
 		for verb in get list watch; do
 			controller_can_i yes "$verb" resourceslices
 		done
@@ -2729,7 +2742,7 @@ EOF
 			[[ $dra_rules == '[]' ]] && break
 			sleep 2
 		done
-		[[ $dra_rules == '[]' ]] || die "managed controller ClusterRole still carries a resource.k8s.io rule after the DRA opt-in was removed: $dra_rules"
+		[[ $dra_rules == '[]' ]] || die "the managed controller is still bound to a resource.k8s.io rule after the DRA opt-in was removed: $dra_rules"
 		controller_can_i no list resourceslices
 		controller_can_i no get resourceslices
 		topology_fixture_dra=0

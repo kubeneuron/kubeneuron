@@ -679,32 +679,27 @@ func TestEnsureManagedResourcesRejectsUnownedCollisions(t *testing.T) {
 	}
 	unownedClaim := claim.DeepCopy()
 	unownedClaim.Labels = map[string]string{"owner": "someone-else"}
-	unownedRole := controllerClusterRole(installation)
-	unownedRole.Rules = []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}}}
-	unownedBinding := controllerClusterRoleBinding(installation)
+	unownedBinding := controllerClusterRoleBinding(installation, controllerClusterRoles[0], true)
 	unownedBinding.Subjects[0].Name = "someone-else"
 	fakeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(unownedClaim, unownedRole, unownedBinding).
+		WithObjects(unownedClaim, unownedBinding).
 		Build()
 	reconciler := &KubeNeuronReconciler{Client: fakeClient, Scheme: scheme}
 
 	if err := reconciler.ensurePersistentVolumeClaim(ctx, installation, claim); err == nil || !strings.Contains(err.Error(), "not controlled") {
 		t.Fatalf("ensurePersistentVolumeClaim() error = %v, want ownership conflict", err)
 	}
-	if err := reconciler.ensureClusterRole(ctx, installation, controllerClusterRole(installation)); err == nil || !strings.Contains(err.Error(), "not controlled") {
-		t.Fatalf("ensureClusterRole() error = %v, want ownership conflict", err)
-	}
-	if err := reconciler.ensureClusterRoleBinding(ctx, installation, controllerClusterRoleBinding(installation)); err == nil || !strings.Contains(err.Error(), "not controlled") {
-		t.Fatalf("ensureClusterRoleBinding() error = %v, want ownership conflict", err)
+	if err := reconciler.ensureControllerAccess(ctx, installation); err == nil || !strings.Contains(err.Error(), "not controlled") {
+		t.Fatalf("ensureControllerAccess() error = %v, want ownership conflict", err)
 	}
 
-	var actualRole rbacv1.ClusterRole
-	if err := fakeClient.Get(ctx, client.ObjectKey{Name: unownedRole.Name}, &actualRole); err != nil {
+	var actualBinding rbacv1.ClusterRoleBinding
+	if err := fakeClient.Get(ctx, client.ObjectKey{Name: unownedBinding.Name}, &actualBinding); err != nil {
 		t.Fatal(err)
 	}
-	if len(actualRole.Rules) != 1 || actualRole.Rules[0].Resources[0] != "secrets" {
-		t.Fatalf("unowned ClusterRole was mutated: %#v", actualRole.Rules)
+	if len(actualBinding.Subjects) != 1 || actualBinding.Subjects[0].Name != "someone-else" {
+		t.Fatalf("unowned ClusterRoleBinding was mutated: %#v", actualBinding.Subjects)
 	}
 }
 

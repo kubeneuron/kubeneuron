@@ -309,9 +309,9 @@ func (s authorizedStatus) Patch(ctx context.Context, obj client.Object, patch cl
 // installation with every option on, and then switches the options off
 // again, is allowed by config/rbac with kubeneuron-operator-namespace bound in
 // the installation namespace and kubeneuron-operator-dcgm-exporter where
-// dcgm-exporter runs; so is what its informers list and watch. Every Role and
-// ClusterRole it makes is one it may grant. The fake API server enforces
-// neither, so this test stands for it.
+// dcgm-exporter runs; so is what its informers list and watch. Every Role it
+// makes is one it may grant, and every ClusterRoleBinding binds a role it may
+// bind. The fake API server enforces neither, so this test stands for it.
 func TestStaticRBACAllowsWhatTheOperatorDoes(t *testing.T) {
 	for _, provider := range []string{"aws", "azure"} {
 		t.Run(provider, func(t *testing.T) {
@@ -491,20 +491,21 @@ func scrapes(t *testing.T, api client.Client, kn *kubeneuronv1alpha1.KubeNeuron)
 	return condition != nil && condition.Reason == "Scraping"
 }
 
-// checkGrants fails for a Role or ClusterRole on the API server with a rule
-// the operator may not grant.
+// checkGrants fails for a Role on the API server with a rule the operator may
+// not grant, for a ClusterRoleBinding to a role it may not bind, and for a
+// ClusterRole, as the operator makes none.
 func checkGrants(t *testing.T, api client.Client, rbac operatorRBAC) {
 	t.Helper()
 	var roles rbacv1.RoleList
 	var clusterRoles rbacv1.ClusterRoleList
-	if err := api.List(context.Background(), &roles); err != nil {
-		t.Fatal(err)
+	var bindings rbacv1.ClusterRoleBindingList
+	for _, list := range []client.ObjectList{&roles, &clusterRoles, &bindings} {
+		if err := api.List(context.Background(), list); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := api.List(context.Background(), &clusterRoles); err != nil {
-		t.Fatal(err)
-	}
-	if len(roles.Items) == 0 || len(clusterRoles.Items) == 0 {
-		t.Fatalf("%d Roles and %d ClusterRoles to check", len(roles.Items), len(clusterRoles.Items))
+	if len(roles.Items) == 0 || len(bindings.Items) == 0 {
+		t.Fatalf("%d Roles and %d ClusterRoleBindings to check", len(roles.Items), len(bindings.Items))
 	}
 	for _, role := range roles.Items {
 		for _, rule := range role.Rules {
@@ -514,10 +515,11 @@ func checkGrants(t *testing.T, api client.Client, rbac operatorRBAC) {
 		}
 	}
 	for _, role := range clusterRoles.Items {
-		for _, rule := range role.Rules {
-			if !rbac.grants("", rule) {
-				t.Errorf("ClusterRole %s: the operator may not grant %v", role.Name, permissions([]rbacv1.PolicyRule{rule}))
-			}
+		t.Errorf("ClusterRole %s: the operator makes no cluster role", role.Name)
+	}
+	for _, binding := range bindings.Items {
+		if binding.RoleRef.Kind != "ClusterRole" || !rbac.allows("", rbacv1.GroupName, "clusterroles", "bind", binding.RoleRef.Name) {
+			t.Errorf("ClusterRoleBinding %s: the operator may not bind %s %s", binding.Name, binding.RoleRef.Kind, binding.RoleRef.Name)
 		}
 	}
 }
@@ -547,27 +549,9 @@ func TestOperatorClusterPermissionsAreTheListedOnes(t *testing.T) {
 		"kubeneuron.io/kubeneurons/finalizers":          "update",
 		"namespaces":                                    "get",
 		"authorization.k8s.io/selfsubjectaccessreviews": "create",
-		"rbac.authorization.k8s.io/clusterroles":        "create get update",
 		"rbac.authorization.k8s.io/clusterrolebindings": "create get update",
-		// Held to grant them to the controller.
-		"nodes":                                     "get list patch watch",
-		"pods":                                      "get list patch watch",
-		"pods/eviction":                             "create",
-		"persistentvolumes":                         "get",
-		"persistentvolumeclaims":                    "get",
-		"serviceaccounts":                           "get",
-		"apps/daemonsets":                           "get",
-		"resource.k8s.io/resourceslices":            read,
-		"batch/jobs":                                read,
-		"kueue.x-k8s.io/workloads":                  read,
-		"kueue.x-k8s.io/localqueues":                read,
-		"kueue.x-k8s.io/clusterqueues":              read,
-		"jobset.x-k8s.io/jobsets":                   "get",
-		"ray.io/rayclusters":                        read,
-		"ray.io/rayjobs":                            read,
-		"authentication.k8s.io/tokenreviews":        "create",
-		"authorization.k8s.io/subjectaccessreviews": "create",
-		"coordination.k8s.io/leases":                "create get update",
+		// For the node pools of dcgm-exporter targets.
+		"nodes": "list",
 	} {
 		listed[resource] = verbs
 	}
@@ -577,6 +561,12 @@ func TestOperatorClusterPermissionsAreTheListedOnes(t *testing.T) {
 			want = append(want, verb+" "+resource)
 		}
 	}
+	// The controller's cluster roles, by name, to bind them.
+	var bindable []string
+	for _, role := range controllerClusterRoles {
+		bindable = append(bindable, role.name())
+	}
+	want = append(want, "bind rbac.authorization.k8s.io/clusterroles "+strings.Join(bindable, ","))
 	sort.Strings(want)
 	got := permissions(loadOperatorRBAC(t, nil, nil).cluster)
 	if !slices.Equal(got, want) {

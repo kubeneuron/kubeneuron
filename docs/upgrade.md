@@ -110,6 +110,38 @@ binding, as in [Metrics path](install.md#metrics-path-specobservability). Until
 then `ObservabilityGPUMetricsReady` is False and names the namespaces where the
 operator looked.
 
+The operator no longer makes a ClusterRole for each installation. The install
+manifest and the Helm chart now come with the ClusterRoles of the controller:
+`kubeneuron-controller-base`, and for the features that need more access
+`kubeneuron-controller-checkpoint`, `kubeneuron-controller-dra`,
+`kubeneuron-controller-context-batch`, `kubeneuron-controller-context-kueue`
+and `kubeneuron-controller-context-ray`. The operator binds the controller of
+each installation to the base role and to the role of each feature the
+installation enables, with the ClusterRoleBindings `<name>-controller-base`,
+`<name>-controller-checkpoint` and so on. The controller's access to the
+ServiceAccounts, the agent DaemonSets and the Lease of its installation, by
+name, is in the Role `<name>-controller` in the installation namespace.
+
+The ClusterRole and ClusterRoleBinding `<name>-controller` that the rc.2
+operator made remain after the upgrade and still give the controller the
+access of rc.2: this release's operator may neither change nor delete them.
+While the binding exists, the installation's `LegacyControllerRole` condition
+is True and names the command that deletes both; the installation stays
+Ready.
+
+- With install.sh, run this release's install.sh as for any upgrade. Once the
+  operator has bound the controller to the new roles, it deletes the two of
+  the installation it upgrades.
+- With Helm or the install manifest, and for any other installation, delete
+  them after the upgrade:
+
+  ```sh
+  kubectl delete clusterrolebinding,clusterrole <name>-controller --ignore-not-found
+  ```
+
+The operator removes the condition at its next reconcile, which runs every 3
+minutes when nothing else changes.
+
 With a PostgreSQL store, the controller Service now targets the controller
 Pod's `api` port (8090) instead of its `http` port (8080). The Service's own
 port is still 8080, so clients that use the Service need no change. If you
@@ -261,6 +293,35 @@ prints `True`:
 ```sh
 kubectl get kubeneuron <name> -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
 ```
+
+When the rc.2 operator runs, it makes the ClusterRole and ClusterRoleBinding
+`<name>-controller` again. Applying the rc.2 install manifest deletes nothing
+that is not in it, so the ClusterRoles of this release stay, and the bindings
+`<name>-controller-<role>` keep giving the controller their access. With the
+install manifest or install.sh, delete those ClusterRoles once
+`kubectl get clusterrolebinding <name>-controller` finds the binding of each
+installation again:
+
+```sh
+kubectl delete clusterrole kubeneuron-controller-base kubeneuron-controller-checkpoint \
+  kubeneuron-controller-dra kubeneuron-controller-context-batch \
+  kubeneuron-controller-context-kueue kubeneuron-controller-context-ray --ignore-not-found
+```
+
+With Helm, the rollback deletes the six ClusterRoles at once. The bindings
+`<name>-controller-<role>` remain, and so do the Role and RoleBinding
+`<name>-controller` in the installation namespace. Without their roles the
+bindings give nothing; the next upgrade uses them again.
+
+From the rollback until the rc.2 operator makes the binding
+`<name>-controller` again, the controller has no cluster-wide access: it
+cannot list Nodes or review the tokens of agents. Under issuer Operator the
+rc.2 operator makes the binding only after the key step above, so run that
+step right after the rollback. In our checks in November 2026 on a kind
+cluster, the controller logged no error in that time and the Ready condition
+did not show it. No incident was open in those checks, so we have not seen
+what that time does to an open incident: before the rollback, let open
+replacements finish or pause remediation.
 
 For the Service port, returning to rc.2 needs no extra step: the rc.2
 operator sends the Service back to the http port.

@@ -642,7 +642,7 @@ if ((UNINSTALL)); then
 kubectl -n $operator_ns delete deployment/kubeneuron-operator serviceaccount/kubeneuron-operator role/kubeneuron-operator-leader-election rolebinding/kubeneuron-operator-leader-election rolebinding/kubeneuron-operator-namespace --ignore-not-found
 kubectl -n default delete role/kubeneuron-operator-root-events rolebinding/kubeneuron-operator-root-events role/kubeneuron-operator-node-events rolebinding/kubeneuron-operator-node-events --ignore-not-found
 kubectl -n kube-system delete role/kubeneuron-operator-autoscaler-status rolebinding/kubeneuron-operator-autoscaler-status --ignore-not-found
-kubectl delete clusterrole/kubeneuron-operator clusterrole/kubeneuron-operator-namespace clusterrole/kubeneuron-operator-dcgm-exporter clusterrolebinding/kubeneuron-operator --ignore-not-found
+kubectl delete clusterrole/kubeneuron-operator clusterrole/kubeneuron-operator-namespace clusterrole/kubeneuron-operator-dcgm-exporter clusterrole/kubeneuron-controller-base clusterrole/kubeneuron-controller-checkpoint clusterrole/kubeneuron-controller-dra clusterrole/kubeneuron-controller-context-batch clusterrole/kubeneuron-controller-context-kueue clusterrole/kubeneuron-controller-context-ray clusterrolebinding/kubeneuron-operator --ignore-not-found
 COMMANDS
 	# The bindings install.sh made in the other installation namespaces and
 	# where dcgm-exporter runs.
@@ -1805,6 +1805,37 @@ if [[ $ready != True || -z $generation || $observed != "$generation" || -n $pend
 		die "The operator has not reconciled the latest change to the installation in 5 minutes: its Ready condition is for generation ${observed:-unknown}, and the installation is at generation ${generation:-unknown}. The conditions are printed above. To see what the operator is doing, run kubectl -n kube-neuron logs deployment/kubeneuron-operator --tail=50"
 	fi
 	die "installation did not become Ready in 5 minutes (conditions above)"
+fi
+
+# Before this release, the operator made the cluster role <name>-controller
+# for the controller of each installation, with a binding of the same name.
+# They still give the controller the rights of that release, and this
+# operator may neither change nor delete them: they are deleted here, once the
+# operator has bound the controller to the cluster roles of the install
+# manifest. Only the two the operator made for this installation are.
+root_uid=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.metadata.uid}') || die "could not read KubeNeuron $NAME"
+earlier=()
+for kind in clusterrolebinding clusterrole; do
+	owner=$(kubectl get "$kind" "$NAME-controller" --ignore-not-found -o jsonpath='{.metadata.ownerReferences[?(@.controller==true)].uid}') ||
+		die "could not read $kind $NAME-controller"
+	if [[ -n $owner && $owner == "$root_uid" ]]; then
+		earlier+=("$kind/$NAME-controller")
+	fi
+done
+if ((${#earlier[@]} > 0)); then
+	deadline=$((SECONDS + 120))
+	bound=""
+	while ((SECONDS < deadline)); do
+		bound=$(kubectl get clusterrolebinding "$NAME-controller-base" --ignore-not-found -o jsonpath='{.subjects[0].namespace}/{.subjects[0].name}' 2>/dev/null || true)
+		[[ $bound == "$NS/$NAME-controller" ]] && break
+		sleep 5
+	done
+	if [[ $bound == "$NS/$NAME-controller" ]]; then
+		kubectl delete "${earlier[@]}" --ignore-not-found >/dev/null || die "could not delete ${earlier[*]}"
+		say "deleted ${earlier[*]}, which an earlier release of the operator made for the controller"
+	else
+		say "kept ${earlier[*]}, which an earlier release of the operator made for the controller: the operator has not bound the controller to the cluster role kubeneuron-controller-base yet. Run install.sh again later; the condition LegacyControllerRole of KubeNeuron $NAME says what is left."
+	fi
 fi
 
 cat <<EOF

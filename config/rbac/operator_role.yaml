@@ -1,9 +1,8 @@
 # What the operator may do in the whole cluster. Objects of a namespace that
 # it makes for an installation are in kubeneuron-operator-namespace, bound in
 # each installation namespace; this role holds only the KubeNeuron resources,
-# the namespace an installation names, the controller's cluster role and its
-# binding, and the rules the operator grants the controller of an
-# installation.
+# the namespace an installation names, the bindings of the controller's
+# cluster roles, which are in controller_roles.yaml, and the list of nodes.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -62,149 +61,37 @@ rules:
       - selfsubjectaccessreviews
     verbs:
       - create
-  # The controller's ClusterRole and its binding, read by name: the operator
-  # neither caches nor lists them.
+  # The controller's cluster roles may be bound, and nothing else: the
+  # operator holds none of their rules.
   - apiGroups:
       - rbac.authorization.k8s.io
     resources:
       - clusterroles
+    resourceNames:
+      - kubeneuron-controller-base
+      - kubeneuron-controller-checkpoint
+      - kubeneuron-controller-dra
+      - kubeneuron-controller-context-batch
+      - kubeneuron-controller-context-kueue
+      - kubeneuron-controller-context-ray
+    verbs:
+      - bind
+  # The controller's bindings to them, read by name: the operator neither
+  # caches nor lists them, and may not delete them. RBAC lets it make or
+  # change a binding only to a role it may bind, or to one whose every rule
+  # it holds itself.
+  - apiGroups:
+      - rbac.authorization.k8s.io
+    resources:
       - clusterrolebindings
     verbs:
       - create
       - get
       - update
-  # Every rule below is held so the operator can grant it to an
-  # installation's controller: RBAC escalation prevention means it must hold
-  # a rule before it can grant one. It reads nodes itself, for the node pools
-  # of dcgm-exporter targets, and uses none of the others.
+  # For the node pools of dcgm-exporter targets.
   - apiGroups:
       - ""
     resources:
       - nodes
     verbs:
-      - get
       - list
-      - watch
-      - patch
-  # `patch` on pods exists so the operator can delegate it: the managed
-  # controller ClusterRole carries it only when
-  # spec.safety.checkpointCoordination is enabled, and RBAC escalation
-  # prevention means the operator must hold a verb before it can grant one.
-  # This static role cannot be conditional, so it holds the verb whether or
-  # not any installation currently asks for it. The operator itself never
-  # patches a Pod; the controller's use is confined in code to the
-  # kubeneuron.io/checkpoint-* request annotations on allowlisted namespaces.
-  - apiGroups:
-      - ""
-    resources:
-      - pods
-    verbs:
-      - get
-      - list
-      - watch
-      - patch
-  - apiGroups:
-      - ""
-    resources:
-      - pods/eviction
-    verbs:
-      - create
-  # Delegate read access for zone constraints on volumes bound to workloads.
-  - apiGroups:
-      - ""
-    resources:
-      - persistentvolumes
-      - persistentvolumeclaims
-    verbs:
-      - get
-  # The controller reads its own and the agents' ServiceAccount and the agent
-  # DaemonSet, by name.
-  - apiGroups:
-      - ""
-    resources:
-      - serviceaccounts
-    verbs:
-      - get
-  - apiGroups:
-      - apps
-    resources:
-      - daemonsets
-    verbs:
-      - get
-  # Read-only Dynamic Resource Allocation visibility, held so the operator can
-  # delegate it: the managed controller ClusterRole carries this rule only
-  # while spec.safety.topologyClassifier.dra.enabled is true, and RBAC
-  # escalation prevention means the operator must hold a rule before it can
-  # grant one. The operator itself never reads these objects. No write verb
-  # on resource.k8s.io exists anywhere in KubeNeuron, and this is the ONLY
-  # resource in the group either role can read: ResourceClaim use is seen
-  # through the Pod specs the core pods rule already covers.
-  - apiGroups:
-      - resource.k8s.io
-    resources:
-      - resourceslices
-    verbs:
-      - get
-      - list
-      - watch
-  # Read-only workload-context visibility for the impact preview, held so the
-  # operator can delegate it: the managed controller ClusterRole carries each
-  # of these rules only while spec.safety.impactPreview is enabled AND the
-  # matching workloadContext resolver is selected. The operator itself never
-  # reads these objects. No write verb on batch, kueue.x-k8s.io or ray.io
-  # exists anywhere in KubeNeuron: the resolvers only say whose Pod a Pod is.
-  - apiGroups:
-      - batch
-    resources:
-      - jobs
-    verbs:
-      - get
-      - list
-      - watch
-  - apiGroups:
-      - kueue.x-k8s.io
-    resources:
-      - workloads
-      - localqueues
-      - clusterqueues
-    verbs:
-      - get
-      - list
-      - watch
-  - apiGroups: ["jobset.x-k8s.io"]
-    resources: ["jobsets"]
-    verbs: ["get"]
-  - apiGroups:
-      - ray.io
-    resources:
-      - rayclusters
-      - rayjobs
-    verbs:
-      - get
-      - list
-      - watch
-  - apiGroups:
-      - authentication.k8s.io
-    resources:
-      - tokenreviews
-    verbs:
-      - create
-  # Granted onward to the managed controller for operator-API authorization
-  # (SubjectAccessReview of authenticated callers against the KubeNeuron CR).
-  - apiGroups:
-      - authorization.k8s.io
-    resources:
-      - subjectaccessreviews
-    verbs:
-      - create
-  # Required to delegate leader-election Lease access to the managed
-  # controller role (RBAC escalation prevention: you cannot grant what you
-  # do not hold).
-  - apiGroups:
-      - coordination.k8s.io
-    resources:
-      - leases
-    verbs:
-      - create
-      - get
-      - update

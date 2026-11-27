@@ -276,8 +276,9 @@ were promised. The `impact-preview-unavailable` audit row names the reason
 3. A repeating `budget-exhausted` means the Pod listing or the topology read
    is slower than `impactPreview.budget` on this fleet: raise the budget (at
    most 60s) or lower `maxItems`. A repeating `list-failed` is RBAC or API
-   availability: check the managed controller ClusterRole still holds
-   `pods: list` and, for a context resolver, the read-only rule on its group.
+   availability: check that the ClusterRoleBinding `<name>-controller-base`
+   and, for a context resolver, `<name>-controller-context-<group>` still
+   name the controller's ServiceAccount, and that their ClusterRoles exist.
    Prevention: watch `kubeneuron_impact_previews_total{result="unavailable"}`
    stay at zero for a while before turning `requireForApproval` on.
 
@@ -291,9 +292,9 @@ receive the bounded request itself if the disruption is approved.
 
 1. Read the `checkpoint-advisory` audit row of the incident
    (`kubeneuronctl incidents show <id>`): it names the Pods and the error.
-2. `forbidden` means the managed controller ClusterRole lost `pods: patch`,
-   which the operator grants only while `checkpointCoordination.enabled` is
-   true; check the root's status and the operator's logs for the compile
+2. `forbidden` means the controller lost `pods: patch`: the operator binds
+   it to the ClusterRole `kubeneuron-controller-checkpoint` only while
+   `checkpointCoordination.enabled` is true; check the root's status and the operator's logs for the compile
    that removed it. A context deadline means `advisory.budget` (default
    10s, ceiling 60s) is too short for the number of opted-in Pods on the
    node.

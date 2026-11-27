@@ -579,10 +579,11 @@ type TopologyClassifierDRASpec struct {
 	// get/list/watch only, never any other version or verb) for a node when
 	// it classifies that node, and inspect the ResourceClaim references of
 	// the Pods scheduled on it through the core Pod list it already holds
-	// (ResourceClaim objects are never read). The managed controller
-	// ClusterRole gains only that read-only ResourceSlice rule while this is
-	// true. When the group/version is not served, either read fails, or a
-	// ResourceSlice is scoped by anything other than an explicit nodeName
+	// (ResourceClaim objects are never read). While this is true the
+	// controller is also bound to the ClusterRole kubeneuron-controller-dra,
+	// which holds only that read-only ResourceSlice rule. When the
+	// group/version is not served, either read fails, or a ResourceSlice
+	// is scoped by anything other than an explicit nodeName
 	// (nodeSelector, allNodes, perDeviceNodeSelection), the node is
 	// classified as unknown and device-scoped actions are refused; nothing
 	// is ever assumed. Default false, and false is also what an absent block
@@ -621,9 +622,10 @@ type AcceleratorHealthAWSNeuronSysfsSpec struct {
 type AcceleratorHealthDRASpec struct {
 	// Enabled makes the controller list the resource.k8s.io/v1
 	// ResourceSlices (get/list/watch only, never another version or verb)
-	// and read the taints the documented drivers set on their devices. The
-	// managed controller ClusterRole gains only that read-only ResourceSlice
-	// rule while this is true. Default false.
+	// and read the taints the documented drivers set on their devices. While
+	// this is true the controller is also bound to the ClusterRole
+	// kubeneuron-controller-dra, which holds only that read-only
+	// ResourceSlice rule. Default false.
 	// +kubebuilder:default=false
 	Enabled bool `json:"enabled,omitempty"`
 }

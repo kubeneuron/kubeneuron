@@ -337,17 +337,18 @@ The rule: **a workload may influence how it dies, never whether.**
   workload.
 - **One real privilege cost, stated plainly.** The controller's baseline
   grant is `pods: get,list,watch` and `pods/eviction: create`. An enabled
-  policy adds **`pods: patch` cluster-wide** to the managed controller
-  ClusterRole, because RBAC cannot restrict a patch to one annotation prefix
-  or to a list of namespaces. The operator emits that verb only when the
-  policy is enabled; an installation that never asked for coordination keeps
+  policy adds **`pods: patch` cluster-wide**, through the ClusterRole
+  `kubeneuron-controller-checkpoint`, because RBAC cannot restrict a patch to
+  one annotation prefix or to a list of namespaces. The operator binds the
+  controller to that role only when the policy is enabled; an installation that never asked for coordination keeps
   the exact read-only verbs. The controller enforces in code what RBAC
   cannot: the live pod is read first and must be in an allowlisted namespace,
   on the incident's node, and the exact UID that was listed; the write is a
   JSON Patch whose `test` operations re-assert the UID, the node, and the
   current value of every key it changes; and the key set it may write is a
-  closed list of the five request keys. The operator's static ClusterRole
-  holds `pods: patch` unconditionally because it must be able to grant it.
+  closed list of the five request keys. The operator itself does not hold
+  `pods: patch`: it may only bind that ClusterRole, which the install
+  manifest and the Helm chart bring.
 - **The audit is the narrative; the metrics are the count.** Requests,
   refusals, and outcomes are written as audit rows on the incident under the
   `system` actor, naming at most five pods per row and counting the rest.
@@ -419,9 +420,9 @@ purging. The honest artifact is "N disruptions, M coordinated, p50 wait 42s".
 | `internal/platform/baremetal` | Does not implement the optional interface; coordination is skipped, counted as `skipped`. |
 | `internal/controller/checkpoint.go` | The pre-phase: budget and reserve, candidate filtering, one per-workload deadline each from a common request time, the bounded observation loop up to the latest deadline, foreign-request handling, audit rows, metrics. Called from `executePlatformStep` before `drain` / `evict_gpu_workload`; the dry-run projection from `executeStep`. |
 | `api/v1alpha1/types.go`, `config/crd/bases`, `deploy/helm/kubeneuron/crds` | `spec.safety.checkpointCoordination` with its CEL bounds. |
-| `internal/operator/config_snapshot.go`, `internal/config` | The block compiles into the runtime snapshot (only when enabled), so it is digest-covered; the controller hot-reloads the new snapshot in place from its mounted ConfigMap, without a restart or a rollout, and both layers re-validate it. Separately, the operator reconciles the managed ClusterRole when the block toggles (see `resources.go` below). |
+| `internal/operator/config_snapshot.go`, `internal/config` | The block compiles into the runtime snapshot (only when enabled), so it is digest-covered; the controller hot-reloads the new snapshot in place from its mounted ConfigMap, without a restart or a rollout, and both layers re-validate it. Separately, the operator binds the controller to the checkpoint ClusterRole, or removes it from that binding, when the block toggles (see `controller_rbac.go` below). |
 | `internal/controller/runtimeconfig.go`, `cmd/kubeneuron-controller/reload.go` | The compiled policy reaches the controller's runtime config; an invalid enabled policy is refused whole. |
-| `internal/operator/resources.go` | `patch` on the controller's `pods` rule only when the policy is enabled; `config/rbac/operator_role.yaml` and the Helm operator role hold it statically so the operator can delegate it. |
+| `internal/operator/controller_rbac.go`, `internal/operator/resources.go` | The ClusterRoleBinding `<name>-controller-checkpoint` names the controller only when the policy is enabled; `config/rbac/controller_roles.yaml` and the Helm chart bring the ClusterRole `kubeneuron-controller-checkpoint`, and the operator may only bind it. |
 | `internal/metrics/metrics.go` | The two series and the `checkpoint_wait` deferral reason. |
 | `deploy/grafana/kubeneuron-dashboard.json` | Two panels: requests by outcome, wait p50/p90. |
 | `test/integration/cel-admission.sh` | Server-side CEL cases for the block's bounds. |
