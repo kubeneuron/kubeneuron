@@ -397,6 +397,12 @@ incidents it matches (`spec.mode`):
 | `Approval` (default) | Each step that stops work waits for a named person. A `CheckpointWarning` runs without approval. |
 | `Automatic` | The same steps run without a person, within `spec.automatic`. |
 
+Switching a policy to `DryRun` simulates only incidents opened after the change.
+A replacement already running continues. Its next step that stops work requires
+a person's approval, while verification and notification can proceed. An
+add-first successor already requested stays in the pool. To hold subsequent
+steps, run `kubeneuronctl pause`. A step already running can finish.
+
 The installation-wide `spec.safety.executionMode` still applies on top: under
 `DryRun` nothing executes whatever the policy says.
 

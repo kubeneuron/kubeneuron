@@ -2,10 +2,19 @@
 
 ## Pause repairs and keep the installation
 
-Use `kubeneuronctl pause` to stop new remediation actions while you investigate.
-An action already running can finish. Use `kubeneuronctl resume` when ready.
-Choose `DryRun` if you want to keep recording incidents and see what the policies
-would do. See [Pausing automation](operations.md#pausing-automation).
+Use `kubeneuronctl pause` to stop new remediation actions immediately while you
+investigate. A replacement step already running can finish. In an add-first
+replacement, the old node can be cordoned after you pause. A successor already
+requested stays in the pool and continues to incur charges. Use `kubeneuronctl resume` when ready.
+To simulate subsequent actions for both open and new incidents, set the
+installation's `spec.safety.executionMode` to `DryRun`. This takes effect when
+the controller [loads the updated configuration](operations.md#when-a-configuration-change-takes-effect).
+An add-first successor already requested stays in the pool and continues to incur
+charges in this mode. Switching an individual policy to `DryRun` simulates only
+incidents opened after the change. A replacement already running continues. Its
+next step that stops work requires a person's approval, while verification and
+notification can proceed. See
+[Pausing automation](operations.md#pausing-automation).
 
 ## Remove an installation and keep its data
 
@@ -20,11 +29,24 @@ kubectl config current-context
 kubectl get kubeneurons -o custom-columns='NAME:.metadata.name,RUNTIME-NAMESPACE:.spec.namespace'
 ```
 
-1. Pause new repairs. Inspect replacements with `kubeneuronctl incidents`
-   and `kubeneuronctl pools`. Wait for active replacements to finish. If a
-   replacement needs an operator, check its incident and the actual machines,
-   pool size and tags with the cloud provider. Once you have settled the
-   operation, use the command in the incident, for example
+1. Pause new repairs with `kubeneuronctl pause`. List incidents with
+   `kubeneuronctl incidents`. For each open replacement, run
+   `kubeneuronctl incidents show <id>` to see the recorded add-first successor,
+   its pool and its phase. Before uninstalling, confirm that each replacement
+   has finished. If a replacement needs another step, the pause holds that step.
+   Run `kubeneuronctl resume`, wait for the replacement to finish, then run
+   `kubeneuronctl pause` again. To close the incident manually, wait for any step in
+   `EXECUTING` to finish. From `EVALUATING` or `AWAITING_APPROVAL`, run
+   `kubeneuronctl resolve <id> --reason "<why you are closing the incident>"`.
+   If the cloud operation still has no confirmed outcome, the CLI prints a
+   second command. Check the machines, pool size and tags with the provider.
+   On AKS, check both `kubeneuron-replacing` and `kubeneuron-successor`. The
+   latter marks an add-first successor for which the pool has grown by one node.
+   Once you verify that the operation completed or was canceled, run the printed
+   command with your findings:
+   `kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what you found>"`.
+   If the incident is already in `NEEDS_HUMAN`, skip the first `resolve`:
+   check the provider, then run
    `kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what you found>"`.
    Uninstalling does not reverse a resize or remove cloud replacement tags.
    The script checks a snapshot of incidents before deleting the root.
@@ -46,6 +68,20 @@ kubectl get kubeneurons -o custom-columns='NAME:.metadata.name,RUNTIME-NAMESPACE
    the installation's SQLite volume claim can be kept before the script
    removes the root resource. The managed metrics claim is also retained.
    Back up data you need before proceeding. See [Backup and restore](operations.md).
+
+   Even without `--delete-data`, the script deletes eight Secrets by name in the
+   runtime namespace, including any you supplied yourself. Each name starts with
+   the installation name followed by one of these suffixes:
+   `-operator-api-token`, `-webhook-token`, `-panel-users`, `-panel-admin`,
+   `-controller-tls`, `-controller-server-ca`, `-agent-tls`, or `-agent-client-ca`.
+   If you supplied the panel user list, save it in a private location before
+   uninstalling. Also save private copies of any TLS or CA Secrets you supplied
+   under the names above. For the default installation, run this in a private
+   directory with a new filename:
+
+   ```sh
+   (set -C && umask 077 && kubectl -n kube-neuron get secret kubeneuron-panel-users -o yaml > panel-users.yaml)
+   ```
 
    ```sh
    bash install.sh --uninstall --name kubeneuron --namespace kube-neuron
@@ -108,4 +144,4 @@ the names from your installation before running a deletion command.
 | Certificates and Secrets | For user-installed cert-manager resources, inspect `kubectl -n <namespace> get certificates,issuers,secrets`. Remove only dedicated Certificate and Issuer resources first, then delete their unused leaf or CA Secrets with `kubectl -n <namespace> delete secret <name>`. Check other consumers before deleting a CA private key. |
 | Monitoring dependencies | Follow the [dependency removal order](https://github.com/kubeneuron/kubeneuron/blob/main/deploy/kubernetes/dependencies/README.md#removal-order-and-retained-data) while the VictoriaMetrics operator is still running. Remove routes to the old controller and copied webhook Secrets. Inspect remaining claims and workloads before deleting a dedicated namespace with `kubectl delete namespace kubeneuron-monitoring`. |
 | Leases and namespaces | Inspect `kubectl -n <namespace> get leases` for the operator or controller Lease. When its component is gone and no other installation uses it, run `kubectl -n <namespace> delete lease <name>`. Delete a dedicated namespace only after checking its remaining workloads, Secrets and claims. |
-| Cloud resources | Check instance identity, pool size and pending provider operations against the incident before removing its records. For AKS, check the pool's replacement tags, including `kubeneuron-replacing`. Use the provider procedure linked above to settle outstanding changes before retiring any tag. |
+| Cloud resources | Check instance identity, pool size and pending provider operations against the incident before removing its records. For AKS, check the pool's replacement tags, including `kubeneuron-replacing` and `kubeneuron-successor`. Use the provider procedure linked above to settle outstanding changes before retiring any tag. |

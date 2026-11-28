@@ -173,6 +173,9 @@ Three independent mechanisms, all fail toward not acting:
    `platform.restore_accelerator_stack` step is also allowed to start while
    paused; it only completes that recorded undo and cannot begin another
    remediation. It cannot claim or run any other queued action.
+   An add-first replacement step already in progress can still cordon the old
+   node after you pause. A successor already requested stays in the pool and
+   continues to incur charges during the pause.
    While remediation is paused, KubeNeuron still removes its own
    `kubeneuron-replacing` tag from an AKS pool when a replacement that had
    already removed its machine is confirmed finished. It does not change the
