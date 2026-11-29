@@ -18,6 +18,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/controller"
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/httpapi"
+	"github.com/kubeneuron/kubeneuron/internal/httpapi/httpapitest"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -46,6 +47,7 @@ func (n *neuronTree) set(device, file, value string) {
 
 // neuronController records what the agent posts.
 type neuronController struct {
+	t       testing.TB
 	mu      sync.Mutex
 	events  []types.AgentEvent
 	reports []types.AgentAcceleratorReport
@@ -57,13 +59,11 @@ func (c *neuronController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/v1/events":
 		var ev types.AgentEvent
-		_ = json.NewDecoder(r.Body).Decode(&ev)
+		httpapitest.Decode(c.t, r, &ev)
 		c.events = append(c.events, ev)
 		w.WriteHeader(http.StatusAccepted)
 	case types.AgentAcceleratorReportPath:
-		var report types.AgentAcceleratorReport
-		_ = json.NewDecoder(r.Body).Decode(&report)
-		c.reports = append(c.reports, report)
+		c.reports = append(c.reports, httpapitest.DecodeReport(c.t, r))
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		w.WriteHeader(http.StatusNoContent)
@@ -97,7 +97,7 @@ func TestNeuronComponentNeedsTwoReads(t *testing.T) {
 	tree := newNeuronTree(t)
 	tree.set("neuron0", "health_status/unhealthy_components", "")
 	tree.set("neuron1", "health_status/unhealthy_components", "hbm, not-a-component")
-	ctl := &neuronController{}
+	ctl := &neuronController{t: t}
 	srv := httptest.NewServer(ctl)
 	defer srv.Close()
 	a, clock := neuronAgent(t, srv.URL, tree.root)
@@ -148,7 +148,7 @@ func TestNeuronCounterRiseAndReport(t *testing.T) {
 	tree := newNeuronTree(t)
 	tree.set("neuron0", "mem_ecc_uncorrected", "0")
 	tree.set("neuron3", "sram_ecc_uncorrected", "2")
-	ctl := &neuronController{}
+	ctl := &neuronController{t: t}
 	srv := httptest.NewServer(ctl)
 	defer srv.Close()
 	a, clock := neuronAgent(t, srv.URL, tree.root)
@@ -185,7 +185,7 @@ func TestNeuronCounterRiseAndReport(t *testing.T) {
 
 // A node without the driver's tree has no such source: nothing is sent.
 func TestNeuronAbsentTreeSendsNothing(t *testing.T) {
-	ctl := &neuronController{}
+	ctl := &neuronController{t: t}
 	srv := httptest.NewServer(ctl)
 	defer srv.Close()
 	a, _ := neuronAgent(t, srv.URL, filepath.Join(t.TempDir(), "none"))
@@ -257,7 +257,7 @@ func TestNeuronUnreadableTreeIsUnavailable(t *testing.T) {
 	if err := os.WriteFile(root, []byte("not a directory"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ctl := &neuronController{}
+	ctl := &neuronController{t: t}
 	srv := httptest.NewServer(ctl)
 	defer srv.Close()
 	a, _ := neuronAgent(t, srv.URL, root)

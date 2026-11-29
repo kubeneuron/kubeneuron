@@ -69,23 +69,45 @@ func AgentMux(t testing.TB, handlers map[string]http.HandlerFunc) *http.ServeMux
 	return mux
 }
 
-// DecodeResult reads an action result the way the controller does: unknown
-// fields and trailing data are errors, and the result names the action of
-// the path it was posted to.
-func DecodeResult(t testing.TB, r *http.Request) types.ActionResult {
+// Decode reads a request body into v the way the controller's agent
+// handlers do: unknown fields and anything after the value are errors.
+func Decode(t testing.TB, r *http.Request, v any) {
 	t.Helper()
-	var res types.ActionResult
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&res); err != nil {
-		t.Errorf("result body: %v", err)
+	if err := dec.Decode(v); err != nil {
+		t.Errorf("%s %s body: %v", r.Method, r.URL.EscapedPath(), err)
+		return
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
-		t.Errorf("result body has more after the result: %v", err)
+		t.Errorf("%s %s body has more after the value: %v", r.Method, r.URL.EscapedPath(), err)
 	}
+}
+
+// DecodeResult reads an action result as the controller does; the result
+// has to name the action of the path it was posted to.
+func DecodeResult(t testing.TB, r *http.Request) types.ActionResult {
+	t.Helper()
+	var res types.ActionResult
+	Decode(t, r, &res)
 	if res.ActionID != r.PathValue("id") {
 		t.Errorf("result for action %q posted to %q", res.ActionID, r.PathValue("id"))
 	}
 	return res
+}
+
+// DecodeReport reads an accelerator report as the controller does: the
+// node UID is the server's to set, and the report has to be valid.
+func DecodeReport(t testing.TB, r *http.Request) types.AgentAcceleratorReport {
+	t.Helper()
+	var report types.AgentAcceleratorReport
+	Decode(t, r, &report)
+	if report.NodeUID != "" {
+		t.Errorf("report sets node_uid %q, which the controller owns", report.NodeUID)
+	}
+	if err := report.Validate(); err != nil {
+		t.Errorf("report the controller would refuse: %v", err)
+	}
+	return report
 }
