@@ -392,7 +392,7 @@ func TestRestartAfterTheGrowSendsTheDelete(t *testing.T) {
 	r, st, id := lostGrow(t, p, &out)
 	for range 3 {
 		r.reconcile(t.Context())
-		time.Sleep(5 * time.Millisecond)
+		waitStepDone(t, r, id)
 	}
 	got := mustIncident(t, st, id)
 	if p.retries != 1 || got.State != types.StateVerifying || got.RemoveFirst.Outcome != types.RemoveFirstDeleteConfirmed {
