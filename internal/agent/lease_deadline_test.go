@@ -4,7 +4,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/agent/actionjournal"
 	"github.com/kubeneuron/kubeneuron/internal/agent/nvml"
+	"github.com/kubeneuron/kubeneuron/internal/httpapi/httpapitest"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -49,16 +49,11 @@ func (d *deadlineDriver) ResetGPU(ctx context.Context, index int) error {
 func leaseHarness(t *testing.T, action types.Action, leaseExpiresAt time.Time) (*Agent, *deadlineDriver, *types.ActionResult) {
 	t.Helper()
 	var posted types.ActionResult
-	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == types.AgentActionLeasePath+"/"+action.ID+"/result":
-			if err := json.NewDecoder(r.Body).Decode(&posted); err != nil {
-				t.Errorf("decode result: %v", err)
-			}
+	controller := httptest.NewServer(httpapitest.AgentMux(t, map[string]http.HandlerFunc{
+		httpapitest.ActionResultRoute: func(w http.ResponseWriter, r *http.Request) {
+			posted = httpapitest.DecodeResult(t, r)
 			w.WriteHeader(http.StatusNoContent)
-		default:
-			http.NotFound(w, r)
-		}
+		},
 	}))
 	t.Cleanup(controller.Close)
 	driver := &deadlineDriver{GPUDriver: &nvml.Fake{GPUs: []types.GPUInfo{{Index: 0, UUID: "GPU-test"}}}}

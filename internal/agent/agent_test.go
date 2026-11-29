@@ -25,6 +25,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/accelerator/nvidia"
 	"github.com/kubeneuron/kubeneuron/internal/agent/actionjournal"
 	"github.com/kubeneuron/kubeneuron/internal/agent/nvml"
+	"github.com/kubeneuron/kubeneuron/internal/httpapi/httpapitest"
 	"github.com/kubeneuron/kubeneuron/pkg/accelerator"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -686,9 +687,8 @@ func TestRunQueuedActionExecutesAndPostsResult(t *testing.T) {
 	var mu sync.Mutex
 	served := false
 	var posted []types.ActionResult
-	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == types.AgentActionLeasePath:
+	controller := httptest.NewServer(httpapitest.AgentMux(t, map[string]http.HandlerFunc{
+		httpapitest.ActionLeaseRoute: func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			defer mu.Unlock()
 			if served {
@@ -703,22 +703,17 @@ func TestRunQueuedActionExecutesAndPostsResult(t *testing.T) {
 				ID: "act-1", Type: types.ActionIdleCheck,
 				Params: map[string]string{"gpu_index": "0"},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == types.AgentActionLeasePath+"/act-1/result":
+		},
+		httpapitest.ActionResultRoute: func(w http.ResponseWriter, r *http.Request) {
 			if got := r.Header.Get(types.AgentActionLeaseHeader); got != "lease-test" {
 				t.Errorf("action-result lease = %q, want lease-test", got)
 			}
-			var res types.ActionResult
-			if err := json.NewDecoder(r.Body).Decode(&res); err != nil {
-				t.Errorf("bad result payload: %v", err)
-			}
+			res := httpapitest.DecodeResult(t, r)
 			mu.Lock()
 			posted = append(posted, res)
 			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
-		default:
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		}
+		},
 	}))
 	defer controller.Close()
 
@@ -824,9 +819,8 @@ func TestRunQueuedActionPostsFailureResults(t *testing.T) {
 	var mu sync.Mutex
 	served := false
 	var posted []types.ActionResult
-	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == types.AgentActionLeasePath:
+	controller := httptest.NewServer(httpapitest.AgentMux(t, map[string]http.HandlerFunc{
+		httpapitest.ActionLeaseRoute: func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			defer mu.Unlock()
 			if served {
@@ -837,17 +831,17 @@ func TestRunQueuedActionPostsFailureResults(t *testing.T) {
 			w.Header().Set(types.AgentActionLeaseHeader, "lease-test")
 			w.Header().Set(types.AgentActionLeaseExpiresHeader, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano))
 			_ = json.NewEncoder(w).Encode(types.Action{ID: "act-2", Type: types.ActionReboot})
-		case r.Method == http.MethodPost && r.URL.Path == types.AgentActionLeasePath+"/act-2/result":
+		},
+		httpapitest.ActionResultRoute: func(w http.ResponseWriter, r *http.Request) {
 			if got := r.Header.Get(types.AgentActionLeaseHeader); got != "lease-test" {
 				t.Errorf("action-result lease = %q, want lease-test", got)
 			}
-			var res types.ActionResult
-			_ = json.NewDecoder(r.Body).Decode(&res)
+			res := httpapitest.DecodeResult(t, r)
 			mu.Lock()
 			posted = append(posted, res)
 			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
-		}
+		},
 	}))
 	defer controller.Close()
 
@@ -869,9 +863,8 @@ func TestRunQueuedActionRetriesDurableResultWithoutReexecution(t *testing.T) {
 	const actionID = "act-journal-known"
 	var posts atomic.Int32
 	var polls atomic.Int32
-	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == types.AgentActionLeasePath:
+	controller := httptest.NewServer(httpapitest.AgentMux(t, map[string]http.HandlerFunc{
+		httpapitest.ActionLeaseRoute: func(w http.ResponseWriter, r *http.Request) {
 			polls.Add(1)
 			w.Header().Set(types.AgentActionLeaseHeader, "lease-original")
 			w.Header().Set(types.AgentActionLeaseExpiresHeader, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano))
@@ -879,14 +872,12 @@ func TestRunQueuedActionRetriesDurableResultWithoutReexecution(t *testing.T) {
 				ID: actionID, Type: types.ActionIdleCheck,
 				Params: map[string]string{"gpu_index": "0"},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == types.AgentActionLeasePath+"/"+actionID+"/result":
+		},
+		httpapitest.ActionResultRoute: func(w http.ResponseWriter, r *http.Request) {
 			if got := r.Header.Get(types.AgentActionLeaseHeader); got != "lease-original" {
 				t.Errorf("result lease = %q, want original lease", got)
 			}
-			var result types.ActionResult
-			if err := json.NewDecoder(r.Body).Decode(&result); err != nil {
-				t.Errorf("decode result: %v", err)
-			}
+			result := httpapitest.DecodeResult(t, r)
 			if result.ActionID != actionID || !result.OK {
 				t.Errorf("result = %+v, want successful durable result for %s", result, actionID)
 			}
@@ -895,9 +886,7 @@ func TestRunQueuedActionRetriesDurableResultWithoutReexecution(t *testing.T) {
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
-		default:
-			http.NotFound(w, r)
-		}
+		},
 	}))
 	defer controller.Close()
 
@@ -958,22 +947,18 @@ func TestRunQueuedActionReportsUnknownRecoveryWithoutReexecution(t *testing.T) {
 	const actionID = "act-journal-unknown"
 	var posted types.ActionResult
 	var polls atomic.Int32
-	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == types.AgentActionLeasePath:
+	controller := httptest.NewServer(httpapitest.AgentMux(t, map[string]http.HandlerFunc{
+		httpapitest.ActionLeaseRoute: func(w http.ResponseWriter, r *http.Request) {
 			polls.Add(1)
 			http.Error(w, "recovery must use persisted lease before polling", http.StatusInternalServerError)
-		case r.Method == http.MethodPost && r.URL.Path == types.AgentActionLeasePath+"/"+actionID+"/result":
+		},
+		httpapitest.ActionResultRoute: func(w http.ResponseWriter, r *http.Request) {
 			if got := r.Header.Get(types.AgentActionLeaseHeader); got != "lease-original" {
 				t.Errorf("result lease = %q, want original lease", got)
 			}
-			if err := json.NewDecoder(r.Body).Decode(&posted); err != nil {
-				t.Errorf("decode result: %v", err)
-			}
+			posted = httpapitest.DecodeResult(t, r)
 			w.WriteHeader(http.StatusNoContent)
-		default:
-			http.NotFound(w, r)
-		}
+		},
 	}))
 	defer controller.Close()
 
