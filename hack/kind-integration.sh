@@ -739,6 +739,34 @@ wait_agent_registration_readiness() {
 	die "timed out waiting for agent registration readiness to become $expected"
 }
 
+# wait_agents_registered_since EPOCH PORT: waits until the controller behind
+# the local PORT has answered a registration from the agent on every node
+# with an agent Pod at or after EPOCH, in seconds. The controller records
+# agent_last_seen when it answers; an older value was restored from a backup
+# or written before a restart.
+wait_agents_registered_since() {
+	local since=$1 port=$2 deadline=$((SECONDS + TIMEOUT_SECONDS))
+	local nodes node seen pending=''
+	nodes=$("$KUBECTL_BIN" -n "$TARGET_NAMESPACE" get pods \
+		-l "app.kubernetes.io/instance=${ROOT_NAME},app.kubernetes.io/component=agent" \
+		-o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}')
+	[[ -n $nodes ]] || die "no agent Pods to wait for"
+	while ((SECONDS < deadline)); do
+		pending=''
+		while read -r node; do
+			[[ -n $node ]] || continue
+			seen=$(curl --silent --noproxy '*' --max-time 10 \
+				-H 'Authorization: Bearer integration-operator-token' \
+				"http://127.0.0.1:${port}/api/v1/nodes/${node}" | "$JQ_BIN" -r '.agent_last_seen // empty' 2>/dev/null || true)
+			seen=$(date -u -d "${seen:-@0}" +%s 2>/dev/null || echo 0)
+			((seen >= since)) || pending+=" $node"
+		done <<<"$nodes"
+		[[ -z $pending ]] && return 0
+		sleep 2
+	done
+	die "the controller answered no registration since $(date -u -d "@$since" +%H:%M:%SZ) from the agents on$pending"
+}
+
 wait_agent_log() {
 	local pattern=$1
 	local deadline=$((SECONDS + TIMEOUT_SECONDS))
@@ -2793,7 +2821,7 @@ exercise_backup_restore() {
 	note "exercising the documented backup -> wipe -> restore cycle"
 	local pf_log="$work_dir/backup-port-forward.log"
 	local pf_pid='' port='' snapshot="$work_dir/kubeneuron-backup.db"
-	local before after helper=kubeneuron-restore-helper
+	local before after helper=kubeneuron-restore-helper restored_since
 
 	# Create the log BEFORE forking, because the wait loop below reads it with
 	# a command substitution and this script runs under `set -e`.
@@ -2864,13 +2892,14 @@ exercise_backup_restore() {
 
 	# Restarting the operator is what restores the replica count, exactly as the
 	# documented procedure says; scaling the Deployment by hand would be undone
-	# by the next reconcile anyway.
+	# by the next reconcile anyway. No controller runs now, so a registration
+	# answered from this second on was answered by the restored one.
+	restored_since=$(date -u +%s)
 	scale_operator 1
 	# NOT rollout status: the controller is still at zero replicas until the
 	# operator acquires its lease and reconciles, and rollout status reports a
 	# Deployment with no Pods as successfully rolled out.
 	wait_deployment_ready "$TARGET_NAMESPACE" "${ROOT_NAME}-controller"
-	assert_runtime_ready
 
 	pf_log="$work_dir/backup-port-forward-2.log"
 	: >"$pf_log" # same fork race as the first port-forward above
@@ -2885,6 +2914,13 @@ exercise_backup_restore() {
 		sleep 1
 	done
 	[[ -n $port ]] || die "post-restore port-forward allocated no local port"
+	# The controller was down for about a minute. An agent is ready while its
+	# last registration was answered less than 90 seconds ago, and it registers
+	# every 30 seconds, so one can turn unready just after the controller is
+	# back and stay so until its next registration. Check the agents once the
+	# restored controller has answered each of them.
+	wait_agents_registered_since "$restored_since" "$port"
+	assert_runtime_ready
 	after=$(curl --silent --noproxy '*' --max-time 10 \
 		-H 'Authorization: Bearer integration-operator-token' \
 		"http://127.0.0.1:${port}/api/v1/incidents" | "$JQ_BIN" 'length')
