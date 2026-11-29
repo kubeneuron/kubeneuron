@@ -312,6 +312,15 @@ func TestAutomaticLimitsHoldTheStep(t *testing.T) {
 		if inc := step(t, c, st, again, 20); inc.State != types.StateEvaluating {
 			t.Fatalf("state=%s, want the second automatic recovery of the node held by the cool-down", inc.State)
 		}
+		trail, err := st.AuditTrail(context.Background(), again)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The cool-down counts a recovery the policy started, whatever came of it.
+		if !auditHas(trail, "recovery-held", " held by policy "+autoPolicy+": this policy started a recovery of the node less than 1h0m0s ago") {
+			_, results := auditActors(t, st, again)
+			t.Fatalf("the trail does not say why the second recovery waits: %q", results)
+		}
 	})
 	t.Run("node pause", func(t *testing.T) {
 		c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 4)

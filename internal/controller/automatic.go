@@ -174,7 +174,8 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 		return policyHold, fmt.Sprintf("the policy is already recovering %d node(s) in this pool, its limit", inPool)
 	}
 
-	// Cool-down: this node was recovered automatically too recently.
+	// Cool-down: this policy started a recovery of the node too recently,
+	// whatever came of it.
 	since := time.Now().Add(-auto.NodeCooldown)
 	recent, err := c.store.ListIncidents(ctx, store.IncidentFilter{Node: inc.Target.Node, ActiveSince: since})
 	if err != nil {
@@ -189,7 +190,7 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 			return policyHold, fmt.Sprintf("audit trail cannot be read (%v)", err)
 		}
 		if authorised {
-			return policyHold, fmt.Sprintf("the node was recovered by this policy less than %s ago", auto.NodeCooldown)
+			return policyHold, fmt.Sprintf("this policy started a recovery of the node less than %s ago", auto.NodeCooldown)
 		}
 	}
 	// Last, so the limits and the breaker above still answer first: a

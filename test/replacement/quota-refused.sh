@@ -38,6 +38,6 @@ audit="$EVIDENCE_DIR/A-later.json"
 ./inject-xid.sh "$worker" 124e:3b:00
 wait_until incident_opened "$worker" 124e:3b:00
 test "$id" != "$first"
-wait_until audit_matches 'any(.audit[]; .action=="recovery-held" and .result=="cordon held by policy rehearsal-cloud-fell-off-bus: the node was recovered by this policy less than 6h0m0s ago")'
+wait_until audit_matches 'any(.audit[]; .action=="recovery-held" and .result=="cordon held by policy rehearsal-cloud-fell-off-bus: this policy started a recovery of the node less than 6h0m0s ago")'
 audit_matches '.incident.state=="EVALUATING" and all(.audit[]; .action!="successor-requesting" and .action!="cordon")'
 "${k[@]}" get node "$worker" -o json | jq -e --arg uid "$initial_uid" '.metadata.uid==$uid and (.spec.unschedulable // false)==false' >/dev/null
