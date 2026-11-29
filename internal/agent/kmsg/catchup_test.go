@@ -3,6 +3,7 @@
 package kmsg
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -395,6 +396,11 @@ func TestWatcherCatchUpSurvivesARestartBeforeItIsDone(t *testing.T) {
 	if len(again) != 1 || again[0].XID != 79 {
 		t.Fatalf("restarted agent read %v, want XID 79 once", again)
 	}
+	// The record is named the same both times, so the controller drops the
+	// second event if it took the first.
+	if want := "kmsg/" + testBoot + "/2"; first[0].Record != want || again[0].Record != want {
+		t.Fatalf("records %q and %q, want %q", first[0].Record, again[0].Record, want)
+	}
 	if rec := readRecord(t, record); rec.Sources[SourceKMsg] != "started" {
 		t.Fatalf("record before the ack: %+v, want kmsg started", rec)
 	}
@@ -596,5 +602,54 @@ func TestWatcherCatchUpIsDoneWhenAnOpenStreamRunsDry(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no later event")
+	}
+}
+
+// The record of a new boot holds a key of its own, in a file only the agent
+// reads; an agent of the same boot finds the same key, and a record without
+// one, or one that cannot be kept, gives none.
+func TestBootRecordEventKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kernel-log-boot.json")
+	key := bootAt(path, 20*time.Minute).EventKey()
+	if len(key) != 32 || bytes.Equal(key, make([]byte, 32)) {
+		t.Fatalf("key of %d bytes", len(key))
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("record mode %v %v, want 0600", info.Mode(), err)
+	}
+	if again := bootAt(path, time.Hour).EventKey(); !bytes.Equal(again, key) {
+		t.Fatal("a restart in the same boot found another key")
+	}
+	other := bootAt(filepath.Join(t.TempDir(), "kernel-log-boot.json"), 20*time.Minute).EventKey()
+	if bytes.Equal(other, key) {
+		t.Fatal("two records have one key")
+	}
+	if reboot := (&BootRecord{Path: path, BootID: "boot-after-reboot", Uptime: uptimeOf(time.Minute)}).EventKey(); len(reboot) != 32 || bytes.Equal(reboot, key) {
+		t.Fatal("a new boot did not get a new key")
+	}
+
+	// A record of this boot without a key gets none in the boot.
+	nokey := filepath.Join(dir, "nokey.json")
+	b := bootAt(nokey, 20*time.Minute)
+	b.Start(SourceKMsg, false)
+	rec := readRecord(t, nokey)
+	rec.IDKey = nil
+	data, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nokey, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := bootAt(nokey, time.Hour).EventKey(); got != nil {
+		t.Fatal("a record without a key gave one")
+	}
+	if got := readRecord(t, nokey); got.IDKey != nil {
+		t.Fatal("a key was added in the middle of a boot")
+	}
+	var none *BootRecord
+	if none.EventKey() != nil || (&BootRecord{Path: filepath.Join(dir, "up.json"), BootID: testBoot, Uptime: func() (time.Duration, bool) { return 0, false }}).EventKey() != nil {
+		t.Fatal("an unusable record gave a key")
 	}
 }

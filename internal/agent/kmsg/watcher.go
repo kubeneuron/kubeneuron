@@ -55,6 +55,12 @@ type Event struct {
 	// Timestamp is when the agent read the line (kmsg's own monotonic
 	// timestamp is not wall-clock).
 	Timestamp time.Time
+	// Record names the kernel log record the event was read from, the same
+	// each time the record is read: the boot and the /dev/kmsg sequence
+	// number, which the kernel never gives twice in a boot, or the
+	// journal's sequence number ID and the entry's sequence number. Empty
+	// when the source cannot name it.
+	Record string
 
 	// acknowledge is installed for events that have a /dev/kmsg sequence and
 	// durable cursoring enabled. It deliberately remains private: consumers
@@ -360,6 +366,9 @@ func (w *Watcher) Watch(ctx context.Context) (<-chan Event, error) {
 							// this event while its own delivery is still in flight.
 							w.trackEmitted(seq)
 							ev.acknowledge = w.cursorAcknowledger(seq)
+							if w.BootID != "" {
+								ev.Record = "kmsg/" + w.BootID + "/" + strconv.FormatUint(seq, 10)
+							}
 						}
 						select {
 						case ch <- ev:

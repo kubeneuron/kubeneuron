@@ -43,8 +43,14 @@ func CatchUpCursor(bootID string, since time.Duration) (Cursor, error) {
 	return Cursor(encoded), err
 }
 
-// Record contains only the MESSAGE from a kernel entry.
-type Record struct{ Message string }
+// Record contains the MESSAGE of a kernel entry and the entry's identity:
+// the journal's sequence number ID and the entry's sequence number, which
+// together name one entry of the node's journal.
+type Record struct {
+	Message string
+	// ID is "<sequence number ID>:<sequence number>"; empty when unknown.
+	ID string
+}
 
 // Batch carries a resumable checkpoint even when no records matched.
 // More indicates another tick is needed to catch up.

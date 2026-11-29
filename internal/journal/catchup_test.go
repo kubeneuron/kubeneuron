@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -159,5 +161,41 @@ func TestCatchUpCursorNeedsABootID(t *testing.T) {
 	}
 	if _, err := CatchUpCursor(bootNow, -time.Second); err == nil {
 		t.Fatal("negative since accepted")
+	}
+}
+
+// An entry read again from the same start has the same ID; two entries have
+// two.
+func TestRecordIDNamesTheEntry(t *testing.T) {
+	dir := t.TempDir()
+	writeKernelJournal(t, dir, []testEntry{
+		{bootNow, 11 * time.Minute, "first"},
+		{bootNow, 12 * time.Minute, "second"},
+	})
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := CatchUpCursor(bootNow, 10*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := func() []string {
+		b, err := r.Next(context.Background(), start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, rec := range b.Records {
+			out = append(out, rec.ID)
+		}
+		return out
+	}
+	first, again := ids(), ids()
+	if len(first) != 2 || first[0] == "" || first[0] == first[1] || !slices.Equal(first, again) {
+		t.Fatalf("IDs %q and %q, want two distinct IDs read the same way twice", first, again)
+	}
+	if id, seq, ok := strings.Cut(first[0], ":"); !ok || len(id) != 32 || seq == "" {
+		t.Fatalf("ID %q, want <sequence number ID>:<sequence number>", first[0])
 	}
 }

@@ -10,7 +10,9 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -259,6 +261,9 @@ type Agent struct {
 	// journalSource reads kernel entries from the journal mount; nil when
 	// the agent has none.
 	journalSource *kmsg.JournalSource
+	// kernelBoot is the boot-read record both kernel log sources share; its
+	// key names their events.
+	kernelBoot *kmsg.BootRecord
 	// kmsgReadable and journalReadable are the two kernel log sources'
 	// last state, owned by the Run loop.
 	kmsgReadable, journalReadable bool
@@ -470,6 +475,7 @@ func New(cfg Config, driver nvml.GPUDriver, log *slog.Logger) (*Agent, error) {
 	if cfg.SpoolPath != "" {
 		boot := &kmsg.BootRecord{Path: filepath.Join(filepath.Dir(cfg.SpoolPath), "kernel-log-boot.json"), BootID: agent.currentBootID(), Logger: log}
 		watcher.Boot = boot
+		agent.kernelBoot = boot
 		if agent.journalSource != nil {
 			agent.journalSource.Boot = boot
 		}
@@ -1009,6 +1015,7 @@ func (a *Agent) handleKernelEvent(ctx context.Context, ev kmsg.Event) bool {
 		Fault:     ev.Fault,
 		Raw:       ev.Raw,
 		Timestamp: ev.Timestamp,
+		EventID:   kernelEventID(a.kernelBoot.EventKey(), a.cfg.NodeName, ev.Record),
 	}
 	if ev.Fault != nil && ev.Fault.Vendor != string(types.AcceleratorVendorNVIDIA) {
 		// The only inventory this agent has is NVIDIA's. Asking it to resolve
@@ -1408,6 +1415,22 @@ func (a *Agent) currentBootID() string {
 		a.bootID = strings.TrimSpace(string(data))
 	})
 	return a.bootID
+}
+
+// kernelEventID is the event identity of a kernel log record: the same each
+// time an agent of node reads the record in a boot, so the controller drops
+// an event read again after a restart as a replay. It is a MAC under the
+// boot's key, which only the agents of the node know, so no other node can
+// send an event under the ID of one of this node's records. The node is
+// part of it as well. It is as long as newEventID's; empty, so that the event
+// gets a random one, without a key, a node or a named record.
+func kernelEventID(key []byte, node, record string) string {
+	if len(key) == 0 || record == "" || node == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("kubeneuron kernel log record\x00" + node + "\x00" + record))
+	return hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
 // newEventID returns a random capture-time event identity; the controller

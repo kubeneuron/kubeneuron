@@ -240,6 +240,9 @@ func (s *JournalSource) emit(ctx context.Context, ch chan<- Event, records []jou
 			continue
 		}
 		ev.Raw = ""
+		if rec.ID != "" {
+			ev.Record = "journal/" + rec.ID
+		}
 		var once sync.Once
 		ev.acknowledge = func() error {
 			once.Do(func() { results <- result{i, true} })

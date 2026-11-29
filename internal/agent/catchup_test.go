@@ -98,8 +98,8 @@ func TestCatchUpOfBothSourcesPostsOneSignal(t *testing.T) {
 func TestAgentSharesOneBootRecordBesideTheSpool(t *testing.T) {
 	a := journalAgent(t, t.TempDir(), func(string) (journal.Reader, error) { return tailJournal{}, nil })
 	want := filepath.Join(filepath.Dir(a.cfg.SpoolPath), "kernel-log-boot.json")
-	if a.watcher.Boot == nil || a.watcher.Boot != a.journalSource.Boot || a.watcher.Boot.Path != want {
-		t.Fatalf("boot records %+v and %+v, want one at %s", a.watcher.Boot, a.journalSource.Boot, want)
+	if a.watcher.Boot == nil || a.watcher.Boot != a.journalSource.Boot || a.kernelBoot != a.watcher.Boot || a.watcher.Boot.Path != want {
+		t.Fatal("the kernel log sources do not share one boot record beside the spool")
 	}
 	if _, err := os.Stat(want); !os.IsNotExist(err) {
 		t.Fatalf("boot record written before a source opened: %v", err)

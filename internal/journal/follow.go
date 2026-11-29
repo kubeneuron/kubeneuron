@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 )
 
 var errEntryBudget = fmt.Errorf("journal entry exceeds read budget: %w", errTickBudget)
@@ -401,7 +402,7 @@ func (h fileHeader) readNew(ctx context.Context, f io.ReaderAt, p *filePosition,
 					return errTickBudget
 				}
 				*outputBytes -= len(msg)
-				batch.Records = append(batch.Records, Record{Message: msg})
+				batch.Records = append(batch.Records, Record{Message: msg, ID: hex.EncodeToString(h.sequenceID[:]) + ":" + strconv.FormatUint(e.sequence, 10)})
 			}
 			p.After = e.sequence
 		}

@@ -3,6 +3,7 @@
 package kmsg
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,7 +53,14 @@ type bootReadFile struct {
 	BootID  string            `json:"boot_id"`
 	SinceUS uint64            `json:"since_us"`
 	Sources map[string]string `json:"sources,omitempty"`
+	// IDKey is the key of the event IDs of this boot's kernel log records
+	// (EventKey), made with the record. It is known only to the agents of
+	// this node, so no other node can name an event of this one.
+	IDKey []byte `json:"id_key,omitempty"`
 }
+
+// eventKeySize is the size of IDKey.
+const eventKeySize = 32
 
 // BootRecord is the boot-read record one agent process shares between its
 // kernel log sources. It is read on the first open of a source; the process
@@ -117,7 +125,11 @@ func (b *BootRecord) load() {
 	if !ok {
 		return
 	}
-	b.rec = bootReadFile{Version: bootReadVersion, BootID: b.BootID, SinceUS: uint64(since / time.Microsecond), Sources: map[string]string{}}
+	key := make([]byte, eventKeySize)
+	if _, err := rand.Read(key); err != nil {
+		key = nil // the events of this boot get random IDs
+	}
+	b.rec = bootReadFile{Version: bootReadVersion, BootID: b.BootID, SinceUS: uint64(since / time.Microsecond), Sources: map[string]string{}, IDKey: key}
 	if err := b.writeLocked(); err != nil {
 		b.warn("kernel log boot record unusable; the kernel log is read from the tail", err)
 		return
@@ -181,6 +193,22 @@ func (b *BootRecord) Done(source string) {
 	if b.Logger != nil {
 		b.Logger.Info("kernel log caught up for this boot", "source", source)
 	}
+}
+
+// EventKey is the key from which the agent derives the event ID of a kernel
+// log record, the same for every agent of the node in this boot; nil when the
+// record has none, and the events get random IDs. It is never logged.
+func (b *BootRecord) EventKey() []byte {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.load()
+	if !b.usable || len(b.rec.IDKey) != eventKeySize {
+		return nil
+	}
+	return b.rec.IDKey
 }
 
 func (b *BootRecord) writeLocked() error {
