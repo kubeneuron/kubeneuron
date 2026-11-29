@@ -99,9 +99,23 @@ func (c *Controller) reconcile(ctx context.Context) {
 		if c.isInFlight(inc.ID) {
 			continue
 		}
+		// The state this pass read: a refused transition has already moved
+		// inc.State in memory.
+		state := inc.State
 		if err := c.advance(ctx, inc); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				// Another writer changed the incident after the listing above:
+				// the janitors, which run beside this walk on the same tick
+				// (closing the incident of a node that is not in the cluster),
+				// or an operator through the API. Each write re-reads the row
+				// and refuses a stale one, so the change was not written; the
+				// next pass works from the incident as it is now.
+				c.log.Info("reconcile: the incident changed after this pass read it; the change was not written, and the next pass reads the incident again",
+					"incident", inc.ID, "state", state)
+				continue
+			}
 			c.log.Error("reconcile: advancing incident failed",
-				"incident", inc.ID, "state", inc.State, "err", err)
+				"incident", inc.ID, "state", state, "err", err)
 		}
 	}
 	// Health-check completion is a read of the existing durable action queue;

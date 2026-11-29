@@ -511,6 +511,17 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 			action = "node-unknown"
 		}
 		c.log.Info("closing an incident whose node is not in the cluster", "incident", inc.ID, "node", inc.Target.Node)
+		// The walk advances the same incidents on the same tick. When it wrote
+		// first, this snapshot is stale and the write is refused; the next
+		// pass closes the incident from where the walk left it.
+		closeFailed := func(err error) {
+			if errors.Is(err, store.ErrConflict) {
+				c.log.Info("closing an incident whose node is not in the cluster: the incident changed after this pass read it, and the next pass closes it",
+					"incident", inc.ID, "node", inc.Target.Node)
+				return
+			}
+			c.log.Warn("closing a replaced-node incident failed", "incident", inc.ID, "err", err)
+		}
 		// EXECUTING has no direct edge to RESOLVED in the state machine, and an
 		// orphaned EXECUTING incident (no running step goroutine, skipped above)
 		// on a deleted node would otherwise fail this transition and re-log the
@@ -519,12 +530,12 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 		if inc.State == types.StateExecuting {
 			if err := c.transition(ctx, inc, types.StateEvaluating, "system", action,
 				"node deleted while a step was orphaned mid-flight; abandoning it to close the incident", nil); err != nil {
-				c.log.Warn("closing a replaced-node incident failed", "incident", inc.ID, "err", err)
+				closeFailed(err)
 				continue
 			}
 		}
 		if err := c.transition(ctx, inc, types.StateResolved, "system", action, message, nil); err != nil {
-			c.log.Warn("closing a replaced-node incident failed", "incident", inc.ID, "err", err)
+			closeFailed(err)
 			continue
 		}
 		if c.flap != nil {

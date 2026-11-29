@@ -306,6 +306,8 @@ API is `v1alpha1`.
 
 - An uninstall with install.sh now deletes a Secret, playbook, policy or managed volume claim only while it is still the object it checked. Before, it checked the object and then deleted whatever had that name, so an object that someone else replaced or changed in between was deleted too. Such an object now stays: the uninstall prints `kept <kind>/<name>: changed since it was read` and at the end asks you to run it again, which checks the object once more. With `--delete-data`, the SQLite volume claim stays only if it was deleted and created again in between; a change made to it in place does not keep it. If the installation itself was deleted and created again in between, the uninstall stops and deletes nothing. Present in v1.0.0-rc.1 and v1.0.0-rc.2.
 
+- The controller no longer logs an error when an incident changes while a pass is advancing it, for example when the incident of a node that is not in the cluster is closed. It logs that the next pass reads the incident again.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading
