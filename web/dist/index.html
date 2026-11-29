@@ -1111,6 +1111,18 @@ function cloudSettlementRows(d){
   return [["Waits for you", `${esc(c.blocked)}<br>${esc(c.check)}<br><span class="mono" style="user-select:all;word-break:break-all">${esc(c.command)}</span>`]];
 }
 
+// The device the incident is about, as kubeneuronctl incidents show prints
+// it: a fault named only by vendor and PCI address (no UUID yet) is a device,
+// not the whole node.
+function targetRows(inc){
+  const t = inc.target || {};
+  if(t.gpu_uuid) return [["GPU", `<span class="mono">${esc(t.gpu_uuid)}</span>`]];
+  if(!inc.vendor && !t.pci_addr) return [["GPU", '<span class="dimmer">node-level</span>']];
+  return [["GPU", '<span class="dimmer">—</span>']]
+    .concat(inc.vendor ? [["Vendor", esc(inc.vendor)]] : [])
+    .concat(t.pci_addr ? [["PCI", `<span class="mono">${esc(t.pci_addr)}</span>`]] : []);
+}
+
 async function renderDrawer(){
   if(!openIncident) return;
   let d;
@@ -1125,8 +1137,7 @@ async function renderDrawer(){
     ["Class", `<span class="mono">${esc(inc.class)}</span>`],
     ["Node", `<span class="mono">${esc(inc.target.node)}</span>`],
     ["Node conditions", nodeConditionsSummary(d)],
-  ].concat(evidenceRows(d), trainingJobRows(d)).concat([
-    ["GPU", inc.target.gpu_uuid ? `<span class="mono">${esc(inc.target.gpu_uuid)}</span>` : '<span class="dimmer">node-level</span>'],
+  ].concat(evidenceRows(d), trainingJobRows(d), targetRows(inc)).concat([
     ["Playbook", `${esc(inc.playbook || "—")} <span class="dimmer">step ${inc.step_index}, attempt ${inc.attempt}</span>`],
     ["Mode", inc.dry_run ? "dry-run (no real side effects)" : "live"],
   ]).concat(successorRows(d), cloudSettlementRows(d)).concat(d.observe_only ? [["Observe only", esc(d.observe_only)]] : []).concat([

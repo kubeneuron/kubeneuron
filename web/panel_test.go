@@ -93,3 +93,58 @@ process.stdout.write(JSON.stringify({full: successorRows(full).concat(cloudSettl
 		t.Fatalf("the command is not the settlement's last line: %s", got.Full[1][1])
 	}
 }
+
+// A fault named only by vendor and PCI address is a device, as incidents
+// show prints it, not the whole node; values are escaped.
+func TestPanelNamesTheDeviceWithoutAUUID(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	if !strings.Contains(page, ".concat(evidenceRows(d), trainingJobRows(d), targetRows(inc))") {
+		t.Fatal("renderDrawer does not add the target rows")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed; the rows are not rendered")
+	}
+	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
+	incidents := []map[string]any{
+		{"target": map[string]string{"node": "w", "gpu_uuid": "GPU-1"}},
+		{"target": map[string]string{"node": "w"}},
+		{"vendor": "amd", "target": map[string]string{"node": "w", "pci_addr": "0000:<b>c1:00.0"}},
+	}
+	input, err := json.Marshal(incidents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := escLine + "\n" + panelFunction(t, page, "targetRows") + `
+process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).map(targetRows)));
+`
+	out, err := exec.Command(node, "-e", script, string(input)).Output()
+	if err != nil {
+		t.Fatalf("node: %v", err)
+	}
+	var got [][][2]string
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	labels := func(rows [][2]string) string {
+		var l []string
+		for _, r := range rows {
+			l = append(l, r[0])
+		}
+		return strings.Join(l, ",")
+	}
+	if labels(got[0]) != "GPU" || !strings.Contains(got[0][0][1], "GPU-1") {
+		t.Fatalf("with a UUID: %v", got[0])
+	}
+	if labels(got[1]) != "GPU" || !strings.Contains(got[1][0][1], "node-level") {
+		t.Fatalf("node-level: %v", got[1])
+	}
+	if labels(got[2]) != "GPU,Vendor,PCI" || strings.Contains(got[2][0][1], "node-level") || got[2][1][1] != "amd" ||
+		!strings.Contains(got[2][2][1], "c1:00.0") || strings.Contains(got[2][2][1], "<b>") {
+		t.Fatalf("by PCI address: %v", got[2])
+	}
+}
