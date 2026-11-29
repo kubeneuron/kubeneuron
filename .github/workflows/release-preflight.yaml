@@ -220,7 +220,8 @@ jobs:
         with:
           name: images-dist
           path: dist/
-          retention-days: 1
+          # Keep public build outputs available for delayed release retries.
+          retention-days: 7
 
   manifest:
     if: github.repository == 'kubeneuron/kubeneuron'
@@ -306,7 +307,7 @@ jobs:
         with:
           name: manifest-dist
           path: dist/
-          retention-days: 1
+          retention-days: 7
 
   ctl:
     if: github.repository == 'kubeneuron/kubeneuron'
@@ -350,7 +351,22 @@ jobs:
         with:
           name: ctl-dist
           path: dist/
-          retention-days: 1
+          retention-days: 7
+
+  check-release-inputs:
+    if: github.repository == 'kubeneuron/kubeneuron'
+    timeout-minutes: 10
+    needs: [images, manifest, ctl]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "*-dist"
+          path: collected
+      - run: bash hack/check-release-inputs.sh collected "$RELEASE_VERSION"
 
   # No tag ships without an upgrade from the release before it AND a rollback
   # to it, rehearsed in the documented order on a real cluster.

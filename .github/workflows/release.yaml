@@ -207,7 +207,8 @@ jobs:
         with:
           name: images-dist
           path: dist/
-          retention-days: 1
+          # Keep public build outputs available for delayed release retries.
+          retention-days: 7
 
   manifest:
     if: github.repository == 'kubeneuron/kubeneuron'
@@ -286,7 +287,7 @@ jobs:
         with:
           name: manifest-dist
           path: dist/
-          retention-days: 1
+          retention-days: 7
 
   ctl:
     if: github.repository == 'kubeneuron/kubeneuron'
@@ -323,7 +324,7 @@ jobs:
         with:
           name: ctl-dist
           path: dist/
-          retention-days: 1
+          retention-days: 7
 
 
   # No tag ships without an upgrade from the release before it AND a rollback
@@ -452,15 +453,8 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME}"
           mkdir -p dist
+          bash hack/check-release-inputs.sh collected "$version"
           cp collected/*/* dist/
-          # Fail loudly rather than ship a surprise: the release carries
-          # exactly the four artifact kinds below.
-          for f in dist/*; do
-            case "$(basename "$f")" in
-              kubeneuronctl-*|sbom-*|images.txt|install.sh|install-*.sh|kubeneuron-install-*.yaml) ;;
-              *) echo "unexpected release asset: $f" >&2; exit 1 ;;
-            esac
-          done
           (
             cd dist
             sha256sum -- * > "checksums-${version}.txt"
