@@ -606,12 +606,75 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 			out = append(out, fmt.Sprintf("the agent could not confirm the GPU runtime on this node: %s. "+
 				"Check that the driver and DCGM on the node are the ones the node's AcceleratorRuntimeProfile names, then run kubeneuronctl health %s",
 				notReadyCauses(s.Report), s.Node.Name))
+		case ReasonTopologyUnqualified:
+			out = append(out, topologyExplanation(s))
 		}
 	}
 	if len(out) == 0 {
 		return ""
 	}
 	return " — " + strings.Join(out, ". ")
+}
+
+// topologyExplanation says why the device topology withholds the action: on a
+// report that is not ready, from the agent's verdict, and on a ready report,
+// from the classifier's reasons.
+func topologyExplanation(s Snapshot) string {
+	if s.Report == nil || s.Report.Readiness != types.AcceleratorReadinessReady || s.Topology == nil {
+		return "the GPUs on this node are partitioned or shared, or the agent could not tell how they are divided, " +
+			"so KubeNeuron runs no GPU reset and no diagnostic here. To see what the agent found, run kubeneuronctl topology " + s.Node.Name
+	}
+	causes, shared := topologyCauses(s.Topology.Reasons)
+	if shared {
+		return fmt.Sprintf("KubeNeuron does not reset this GPU as a whole device: it is partitioned or shared (%s), "+
+			"and such a reset would hit every workload on it. To see how the GPU is divided, run kubeneuronctl topology %s", causes, s.Node.Name)
+	}
+	if causes != "" {
+		causes = " (" + causes + ")"
+	}
+	return fmt.Sprintf("KubeNeuron does not reset this GPU as a whole device: it could not tell how the GPU is divided%s. "+
+		"To see what it found, run kubeneuronctl topology %s", causes, s.Node.Name)
+}
+
+// topologyWords puts the classifier's reasons in KubeNeuron's words.
+// ReasonTopologyUnknown has none: "it could not tell how the GPU is divided"
+// already says it.
+var topologyWords = map[topology.ReasonCode]string{
+	topology.ReasonMigPartitioned:           "MIG",
+	topology.ReasonTimeSliced:               "time-slicing",
+	topology.ReasonDraManaged:               "Dynamic Resource Allocation",
+	topology.ReasonMixedTopology:            "more than one of MIG, time-slicing and Dynamic Resource Allocation",
+	topology.ReasonReplicasLabelInvalid:     "the node's " + topology.LabelGPUReplicas + " label is not valid",
+	topology.ReasonMigStrategyLabelInvalid:  "the node's " + topology.LabelMIGStrategy + " label is not valid",
+	topology.ReasonDraObservationInvalid:    "the Dynamic Resource Allocation objects seen for the node are not consistent",
+	topology.ReasonWholeDeviceCountMismatch: "the agent's report and the node's " + topology.ResourceWholeGPU + " resource disagree on the number of GPUs",
+	topology.ReasonReportMissing:            "there is no report from the agent",
+	topology.ReasonReportStale:              "the agent's report is out of date",
+	topology.ReasonReportNotReady:           "the agent's report is not ready",
+	topology.ReasonReportNoPhysicalDevices:  "the agent's report lists no physical GPU",
+}
+
+// topologyCauses puts the classifier's reasons in KubeNeuron's words, and
+// says whether every one of them is a partition or a sharing of the GPU.
+func topologyCauses(reasons []topology.ReasonCode) (string, bool) {
+	shared := len(reasons) > 0
+	var causes []string
+	for _, reason := range reasons {
+		switch reason {
+		case topology.ReasonMigPartitioned, topology.ReasonTimeSliced, topology.ReasonDraManaged, topology.ReasonMixedTopology:
+		default:
+			shared = false
+		}
+		if reason == topology.ReasonTopologyUnknown {
+			continue
+		}
+		if word, ok := topologyWords[reason]; ok {
+			causes = append(causes, word)
+		} else {
+			causes = append(causes, string(reason))
+		}
+	}
+	return strings.Join(causes, "; "), shared
 }
 
 // notReadyCauses puts a report's readiness reasons in KubeNeuron's words.
