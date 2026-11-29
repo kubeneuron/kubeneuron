@@ -22,6 +22,18 @@ report_ready() {
   api "nodes/$1/accelerators" >"$EVIDENCE_DIR/$1-report.json" &&
     jq -e 'any(.[]; .vendor=="nvidia" and .readiness=="degraded" and (.devices|length)==1 and (.devices[0].driver_healthy_at|strings|length)>0)' "$EVIDENCE_DIR/$1-report.json" >/dev/null
 }
+# journal_open passes once the agent on node $1 reads the journal that
+# inject-xid.sh writes to. A node that just joined first runs the agent
+# without a journal, which reports all the same; the journal agent replaces
+# it once the controller labels the node. A journal source starts at the
+# tail and never reads an entry written before it opened.
+journal_open() {
+  local pod
+  pod=$("${k[@]}" -n rehearsal get pods -l app.kubernetes.io/component=agent-detect-journal-run \
+    --field-selector "spec.nodeName=$1,status.phase=Running" -o name) &&
+    [[ $pod == pod/* && $pod != *$'\n'* ]] &&
+    "${k[@]}" -n rehearsal logs "$pod" | jq -Rne -f journal-open.jq >/dev/null
+}
 incident_opened() {
   id=$(api incidents | jq -er --arg node "$1" --arg pci "$2" '[.[]|select(.target.node==$node and .class=="fell-off-bus" and .target.pci_addr==$pci)] | select(length==1) | first.id')
 }
@@ -34,6 +46,7 @@ audit_matches() {
 }
 inject() {
   wait_until report_ready "$1"
+  wait_until journal_open "$1"
   docker exec "$1" sh -ec 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y --no-install-recommends systemd-journal-remote'
   ./inject-xid.sh "$1" "$2"
   wait_until incident_opened "$1" "$2"

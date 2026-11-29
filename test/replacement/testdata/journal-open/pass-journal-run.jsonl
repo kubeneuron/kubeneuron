@@ -1,0 +1,5 @@
+{"time":"2026-11-29T05:16:19.343908294Z","level":"INFO","msg":"kubeneuron-agent starting","version":"dev","controller":"https://rehearsal-controller.rehearsal.svc:8443"}
+{"time":"2026-11-29T05:16:20.367180681Z","level":"INFO","msg":"controller registration acknowledged"}
+{"time":"2026-11-29T05:16:20.368095436Z","level":"INFO","msg":"kernel log not mounted"}
+{"time":"2026-11-29T05:16:20.368206895Z","level":"INFO","msg":"journal kernel log source open","dir":"/host/run/log/journal"}
+{"time":"2026-11-29T05:16:20.368960024Z","level":"INFO","msg":"DCGM client absent or disabled; using nvidia-smi health source when available"}

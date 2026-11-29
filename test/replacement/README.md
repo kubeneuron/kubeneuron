@@ -4,6 +4,7 @@ Run `make test-replacement-kind` with Docker, kind, kubectl, Go and jq.
 Set `REPLACEMENT_PROVIDER` to `aws` (default), `gke` or `aks` to select the simulated cloud API.
 The controller runs its provider logic against the simulator. The agent reports a synthetic Tesla T4.
 Two injected journal faults exercise add-first and remove-first in one pool and workflow store.
+The runner writes a fault into a node's journal only once the agent on that node says it reads that journal: a journal source starts at the tail, and a node that just joined runs the agent without a journal until the controller labels it.
 After each replacement removes a machine, a `KubeNeuronAgentDown` alert for that node goes through the vmalert webhook, and no `agent-down` incident may open: on AWS and GKE it is sent before the runner deletes the Node, and the replacing incident must record it; on AKS it is sent once the delete answered, for a node that no longer exists, and the controller must ignore it.
 Each of the two faults is also written on its Node as the EKS node monitoring agent writes it: `AcceleratedHardwareReady=False` with reason `NvidiaXID79Error`.
 On AWS and GKE the runner stops the removed machine and deletes its Node only after node health has reported the fault again while the incident verifies the replacement: the incident must record that report and must not count it as a recurrence.
@@ -27,7 +28,7 @@ The simulator refuses a request sent while an operation runs on the pool, which 
 The runner takes the cloud's part through files in `REHEARSAL_AKS_GATE`, `aks` on the controller's state volume: the simulator writes `created-<machine>`, the new machine's provider ID, and waits for `joined-<machine>`; it writes `deleted-<machine>` and waits for `gone-<machine>`; and it shows the pool in `pool.json`.
 A file named `tags` that holds `fail` fails every update of the pool's tags alone, as a lost update does; one that holds `remove` removes the replacement tags once, as a person does.
 The restart cases below keep the simulator answering at once.
-`make test-replacement-assertions` checks the reload assertion against recorded incidents without a cluster.
+`make test-replacement-assertions` checks the rehearsal's assertions against recorded incidents and agent logs without a cluster.
 Live AWS, GKE and AKS behavior, physical GPU health and CUDA execution require separate validation.
 The runner builds images locally, loads them into kind and never publishes them.
 Local image tags default to the kind cluster name. Set `REPLACEMENT_IMAGE_TAG` to override them.

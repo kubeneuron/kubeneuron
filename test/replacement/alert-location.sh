@@ -41,6 +41,7 @@ send_alert() {
 # The agent reports XID 48, a double-bit ECC error, for the GPU of node $1.
 agent_reports() {
   wait_until report_ready "$1"
+  wait_until journal_open "$1"
   docker exec "$1" sh -ec 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y --no-install-recommends systemd-journal-remote' >/dev/null
   ./inject-xid.sh "$1" "$pci" 48
 }

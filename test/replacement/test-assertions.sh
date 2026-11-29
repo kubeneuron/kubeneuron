@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Runs the rehearsal's audit assertions against recorded incidents: each
-# pass-* fixture must satisfy its assertion, each fail-* fixture must not.
+# Runs the rehearsal's assertions against recorded incidents and agent logs:
+# each pass-* fixture must satisfy its assertion, each fail-* fixture must not.
 # No cluster; a second.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -57,5 +57,13 @@ for f in testdata/removed-outside/*/*.json; do
     echo "assert-removed-outside.jq: $mode/$name: got $got" >&2
     failed=1
   fi
+done
+for f in testdata/journal-open/*.jsonl; do
+  rc=0
+  jq -Rne -f journal-open.jq "$f" >/dev/null || rc=$?
+  case "$(basename "$f"):$rc" in
+    pass-*:0|fail-*:1) ;;
+    *) echo "journal-open.jq: $f returned $rc" >&2; failed=1 ;;
+  esac
 done
 exit "$failed"
