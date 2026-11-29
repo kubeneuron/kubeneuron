@@ -33,7 +33,7 @@ func TestPanelShowsSuccessorAndSettlement(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := string(raw)
-	if !regexp.MustCompile(`\.concat\(successorRows\(d\), cloudSettlementRows\(d\)\)`).MatchString(page) {
+	if !regexp.MustCompile(`\.concat\(successorRows\(d\), cloudSettlementRows\(d\), replacementRows\(d\)\)`).MatchString(page) {
 		t.Fatal("renderDrawer does not add the successor and settlement rows")
 	}
 	node, err := exec.LookPath("node")
@@ -146,5 +146,47 @@ process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).map(targetRows))
 	if labels(got[2]) != "GPU,Vendor,PCI" || strings.Contains(got[2][0][1], "node-level") || got[2][1][1] != "amd" ||
 		!strings.Contains(got[2][2][1], "c1:00.0") || strings.Contains(got[2][2][1], "<b>") {
 		t.Fatalf("by PCI address: %v", got[2])
+	}
+}
+
+// The drawer names the node that replaced the target with the API's text,
+// escaped, and says a missing node was not found, as incidents show does.
+func TestPanelShowsTheReplacementAndAMissingNode(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed; the rows are not rendered")
+	}
+	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
+	script := escLine + "\n" + panelFunction(t, page, "replacementRows") + "\n" + panelFunction(t, page, "nodeConditionsSummary") + `
+process.stdout.write(JSON.stringify({
+  replaced: replacementRows({replacement: "node <b>n9 (uid uid-n9), named by the cloud operation"}),
+  none: replacementRows({}),
+  missing: nodeConditionsSummary({node_conditions_unavailable: "NodeNotFound"}),
+}));
+`
+	out, err := exec.Command(node, "-e", script).Output()
+	if err != nil {
+		t.Fatalf("node: %v", err)
+	}
+	var got struct {
+		Replaced, None [][2]string
+		Missing        string
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if len(got.Replaced) != 1 || got.Replaced[0][0] != "Replaced" || got.Replaced[0][1] != "node &lt;b&gt;n9 (uid uid-n9), named by the cloud operation" {
+		t.Fatalf("replaced rows: %v", got.Replaced)
+	}
+	if len(got.None) != 0 {
+		t.Fatalf("rows without a replacement: %v", got.None)
+	}
+	if got.Missing != "node not found in the cluster" {
+		t.Fatalf("missing node: %q", got.Missing)
 	}
 }

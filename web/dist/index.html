@@ -1051,7 +1051,7 @@ function decisionBinding(d){
 }
 function nodeConditionsSummary(detail){
   const snapshot = detail.node_conditions;
-  if(!snapshot && detail.node_conditions_unavailable === "NodeNotFound") return "node no longer exists";
+  if(!snapshot && detail.node_conditions_unavailable === "NodeNotFound") return "node not found in the cluster";
   if(!snapshot) return detail.node_conditions_unavailable
     ? `Unavailable (${esc(detail.node_conditions_unavailable)})` : "No recorded observation";
   const conditions = snapshot.conditions || [];
@@ -1105,6 +1105,9 @@ function successorRows(d){
   if(!facts.length) return [];
   return [["Add-first successor", facts.map(f => `<span class="dimmer">${esc(f.label)}:</span> ${esc(f.text)}`).join("<br>")]];
 }
+function replacementRows(d){
+  return d.replacement ? [["Replaced", esc(d.replacement)]] : [];
+}
 function cloudSettlementRows(d){
   const c = d.cloud_settlement;
   if(!c) return [];
@@ -1140,7 +1143,7 @@ async function renderDrawer(){
   ].concat(evidenceRows(d), trainingJobRows(d), targetRows(inc)).concat([
     ["Playbook", `${esc(inc.playbook || "—")} <span class="dimmer">step ${inc.step_index}, attempt ${inc.attempt}</span>`],
     ["Mode", inc.dry_run ? "dry-run (no real side effects)" : "live"],
-  ]).concat(successorRows(d), cloudSettlementRows(d)).concat(d.observe_only ? [["Observe only", esc(d.observe_only)]] : []).concat([
+  ]).concat(successorRows(d), cloudSettlementRows(d), replacementRows(d)).concat(d.observe_only ? [["Observe only", esc(d.observe_only)]] : []).concat([
     ["Recovery eligibility", d.recovery_availability
       ? `${esc(d.recovery_availability.status)} [${esc(d.recovery_availability.source || "unknown")}] <span class="dimmer">(last assessed ${esc(d.recovery_availability.observed_at || "unknown")})</span><br>${esc(d.recovery_availability.reason || "")}<br><span class="dimmer">Assessment only; execution checks still apply.</span>`
       : '<span class="dimmer">unknown — no recorded assessment</span>'],

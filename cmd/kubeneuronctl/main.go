@@ -1211,25 +1211,10 @@ func listKeptMachines(cmd *cobra.Command, cl *client) error {
 	return nil
 }
 
-// replacementLine names the node that replaced the incident's target, from
-// the resolution that confirmed it, and how it was tied to the replacement.
+// replacementLine is the replaced line of incidents show.
 func replacementLine(audit []*types.AuditEntry) string {
-	for i := len(audit) - 1; i >= 0; i-- {
-		e := audit[i]
-		if e == nil || e.FromState == e.ToState || e.ToState == "" {
-			continue
-		}
-		if e.Action != "resolve" || e.ToState != types.StateResolved || e.Params["infrastructure_evidence"] != "verified_replacement_node" {
-			return ""
-		}
-		how := "named by the cloud operation"
-		switch e.Params["replacement_correlation"] {
-		case "resize-diff":
-			how = "the only instance that joined the pool during the resize"
-		case "pool":
-			how = "the only node that joined its pool after the removal"
-		}
-		return fmt.Sprintf("replaced:  node %s (uid %s), %s", e.Params["replacement_node"], e.Params["replacement_node_uid"], how)
+	if text := types.Replacement(audit); text != "" {
+		return "replaced:  " + text
 	}
 	return ""
 }

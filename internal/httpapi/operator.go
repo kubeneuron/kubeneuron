@@ -702,6 +702,10 @@ type IncidentDetail struct {
 	// incident whose cloud operation has no recorded outcome. Absent when the
 	// incident owes none.
 	CloudSettlement *types.CloudSettlement `json:"cloud_settlement,omitempty"`
+	// Replacement names the node that replaced the target, as the replaced
+	// line of kubeneuronctl incidents show does. Absent without a verified
+	// replacement.
+	Replacement string `json:"replacement,omitempty"`
 }
 
 // Audit entries arrive in insertion order. An unsuccessful read supersedes
@@ -744,6 +748,7 @@ func (s *Server) handleIncidentDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	detail.CloudSettlement = inc.PendingCloudSettlement()
 	detail.SuccessorFacts = inc.Successor.Facts(time.Now(), detail.CloudSettlement)
+	detail.Replacement = types.Replacement(audit)
 	detail.NodeConditions, detail.NodeConditionsUnavailable = latestNodeConditions(audit)
 	detail.Evidence = evidence.Latest(audit)
 	if reason, ok := detect.ObserveOnly(inc.Class); ok {

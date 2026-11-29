@@ -97,7 +97,10 @@ add-first successor it carries `successor_facts`, the labelled lines
 cloud operation has no recorded outcome it carries `cloud_settlement`, with
 `blocked` (why the node's repair is held), `check` (what to check in the cloud
 provider) and `command` (the `kubeneuronctl resolve <id>
---cloud-operation-settled` command to run). Both are absent otherwise.
+--cloud-operation-settled` command to run). Both are absent otherwise. For
+an incident that ended in a verified replacement it carries `replacement`,
+the text of the `replaced:` line of `kubeneuronctl incidents show`: the new
+node, its UID and how it was tied to the replacement.
 A refused decision answers `409`
 with the header `X-Approval-Conflict`: `request-changed` when the round or its
 preview changed (read the incident again and decide again), or
