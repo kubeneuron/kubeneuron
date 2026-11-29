@@ -792,6 +792,18 @@ am_metric_sum() {
 	am_proxy /metrics | awk -v m="$1" -v f="${2:-}" '$1 ~ ("^" m "([{]|$)") && (f == "" || index($1, f) > 0) { s += $2 } END { printf "%d\n", s }'
 }
 
+probe_diagnostics() {
+	# probe_diagnostics <probe-id>: what Alertmanager and the sinks hold when
+	# a probe did not arrive, so a failed run names where it stopped.
+	printf '     diagnostics for probe %s\n' "$1"
+	am_alerts "$PROBE_ALERTNAME" | "$JQ_BIN" -r --arg id "$1" '.[] | select(.labels.fixture_probe == $id) | "     alertmanager: state=\(.status.state) receivers=\([.receivers[].name] | join(",")) startsAt=\(.startsAt) endsAt=\(.endsAt) updatedAt=\(.updatedAt)"' 2>&1 || true
+	am_proxy /metrics | grep -E '^alertmanager_(notifications_total|notifications_failed_total|notification_requests_total|notification_requests_failed_total|alerts_received_total|alerts_invalid_total)' | sed 's/^/     /' || true
+	kc get pods -n "$PIPELINE_NAMESPACE" -o custom-columns='NAME:.metadata.name,READY:.status.containerStatuses[*].ready,RESTARTS:.status.containerStatuses[*].restartCount' 2>&1 | sed 's/^/     /' || true
+	kc logs -n "$PIPELINE_NAMESPACE" deploy/alertmanager --tail=30 2>&1 | sed 's/^/     alertmanager log: /' || true
+	kc logs -n "$PIPELINE_NAMESPACE" deploy/alert-sink-controller --tail=10 2>&1 | sed 's/^/     controller sink log: /' || true
+	printf '     date: %s\n' "$(date -u +%FT%TZ)"
+}
+
 post_probe_alert() {
 	# post_probe_alert <probe-id> <extra-label-json-object>: injects one
 	# alert straight into Alertmanager's API (never through a rule), tagged
@@ -1145,7 +1157,10 @@ KIND
 	controller_reqs=$(controller_sink)
 	assert_eq "controller sink still has zero requests after the shadow-labelled probe" "$("$JQ_BIN" -r 'length' <<<"$controller_reqs")" 0
 	post_probe_alert controller-route "$node_a" '{}' || check "post plain Gpu*-named probe to Alertmanager" 1
-	wait_until "plain Gpu*-named probe reached the controller sink" 120 sink_has_alert controller_sink '.fixture_probe == "controller-route"' || failures=$((failures + 1))
+	if ! wait_until "plain Gpu*-named probe reached the controller sink" 120 sink_has_alert controller_sink '.fixture_probe == "controller-route"'; then
+		failures=$((failures + 1))
+		probe_diagnostics controller-route
+	fi
 	controller_reqs=$(controller_sink)
 	human_reqs=$(human_sink)
 	assert_eq "controller sink recorded exactly one request in total (the probe)" "$("$JQ_BIN" -r 'length' <<<"$controller_reqs")" 1
