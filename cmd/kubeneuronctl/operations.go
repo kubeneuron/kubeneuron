@@ -229,6 +229,9 @@ func cmdRuntimeContracts() *cobra.Command {
 	return root
 }
 
+// cmdCandidates prints each candidate as the controller sends it, so a
+// controller of another release, whose keys this one may not know, loses
+// nothing in the output.
 func cmdCandidates() *cobra.Command {
 	root := &cobra.Command{Use: "candidates", Short: "Upload and inspect candidate configuration without applying it"}
 	upload := &cobra.Command{
@@ -256,7 +259,7 @@ func cmdCandidates() *cobra.Command {
 				}
 			}
 			path := "/api/v1/candidates?" + query.Encode()
-			var candidate operations.CandidateConfiguration
+			var candidate json.RawMessage
 			if err := client.doBytes("POST", path, data, contentType, &candidate, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
 				return err
 			}
@@ -283,7 +286,7 @@ func cmdCandidates() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		var candidate operations.CandidateConfiguration
+		var candidate json.RawMessage
 		if err := client.do("GET", "/api/v1/candidates/"+url.PathEscape(args[0]), nil, &candidate); err != nil {
 			return err
 		}
@@ -300,7 +303,7 @@ func cmdCandidates() *cobra.Command {
 		}
 		actor, _ := cmd.Flags().GetString("actor")
 		version, _ := cmd.Flags().GetInt("resource-version")
-		var candidate operations.CandidateConfiguration
+		var candidate json.RawMessage
 		if err := client.doHeaders("DELETE", "/api/v1/candidates/"+url.PathEscape(args[0]), map[string]any{"actor": actorOrLocalUserValue(actor), "reason": reason, "resource_version": version}, &candidate, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
 			return err
 		}

@@ -307,48 +307,48 @@ type Approvals struct {
 type Policy struct {
 	// Name identifies the policy in audit records ("authorised by policy X").
 	// The operator compiles the GPURemediationPolicy name.
-	Name     string            `yaml:"name,omitempty"`
-	Match    Match             `yaml:"match"`
-	Playbook string            `yaml:"playbook"`
-	Params   map[string]string `yaml:"params,omitempty"`
+	Name     string            `yaml:"name,omitempty" json:"name,omitempty"`
+	Match    Match             `yaml:"match" json:"match"`
+	Playbook string            `yaml:"playbook" json:"playbook"`
+	Params   map[string]string `yaml:"params,omitempty" json:"params,omitempty"`
 	// Mode is who authorises a step that stops work: dry-run, approval
 	// (the default when absent) or automatic. Automatic requires Automatic.
-	Mode      recoverymode.Mode      `yaml:"mode,omitempty"`
-	Automatic *recoverymode.Settings `yaml:"automatic,omitempty"`
+	Mode      recoverymode.Mode      `yaml:"mode,omitempty" json:"mode,omitempty"`
+	Automatic *recoverymode.Settings `yaml:"automatic,omitempty" json:"automatic,omitempty"`
 	// Replacement and Recycle say how a node is replaced and whether the
 	// optional restart through the cloud API may be tried first.
-	Replacement Replacement `yaml:"replacement,omitempty"`
-	Recycle     Recycle     `yaml:"recycle,omitempty"`
+	Replacement Replacement `yaml:"replacement,omitempty" json:"replacement,omitempty"`
+	Recycle     Recycle     `yaml:"recycle,omitempty" json:"recycle,omitempty"`
 	// Interruption applies to a cloud-interruption policy only.
-	Interruption Interruption `yaml:"interruption,omitempty"`
+	Interruption Interruption `yaml:"interruption,omitempty" json:"interruption,omitempty"`
 }
 
 // Interruption is how a cloud-interruption policy times its steps.
 type Interruption struct {
 	// Lead is how long before the cloud's deadline the steps start; zero is
 	// the default (interruption.DefaultLead).
-	Lead time.Duration `yaml:"lead,omitempty"`
+	Lead time.Duration `yaml:"lead,omitempty" json:"lead,omitempty"`
 }
 
 // Replacement is a policy's replacement strategy: add-first (default) or
 // remove-first (only when named).
 type Replacement struct {
-	Strategy      recoverymode.Strategy      `yaml:"strategy,omitempty"`
-	SuccessorZone recoverymode.SuccessorZone `yaml:"successor_zone,omitempty"`
+	Strategy      recoverymode.Strategy      `yaml:"strategy,omitempty" json:"strategy,omitempty"`
+	SuccessorZone recoverymode.SuccessorZone `yaml:"successor_zone,omitempty" json:"successor_zone,omitempty"`
 	// SuccessorTimeout is how long add-first waits for the successor to be
 	// ready; zero is the default.
-	SuccessorTimeout time.Duration `yaml:"successor_timeout,omitempty"`
+	SuccessorTimeout time.Duration `yaml:"successor_timeout,omitempty" json:"successor_timeout,omitempty"`
 }
 
 // Recycle enables the optional restart through the cloud API before
 // replacement. Off by default.
 type Recycle struct {
-	Enabled bool `yaml:"enabled,omitempty"`
+	Enabled bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 }
 
 // Match selects signals a policy applies to.
 type Match struct {
-	Class types.ProblemClass `yaml:"class"`
+	Class types.ProblemClass `yaml:"class" json:"class"`
 	// Vendor scopes the policy to one accelerator vendor. Empty matches any,
 	// which is what every policy written before this field did and still does.
 	//
@@ -359,7 +359,7 @@ type Match struct {
 	// AMD nodes to a fleet could not give them their own ladder; the NVIDIA one
 	// would be selected for their cards and refused at the capability gate,
 	// after the cordon and the drain.
-	Vendor types.AcceleratorVendor `yaml:"vendor,omitempty"`
+	Vendor types.AcceleratorVendor `yaml:"vendor,omitempty" json:"vendor,omitempty"`
 }
 
 // Load reads and validates the controller configuration file.

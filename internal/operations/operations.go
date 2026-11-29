@@ -38,8 +38,10 @@ import (
 const (
 	// CompilerVersion belongs in every candidate and preview, because a
 	// compiler change can alter how an otherwise identical YAML bundle is
-	// normalized or validated.
-	CompilerVersion              = "v1"
+	// normalized or validated. v1 wrote the profiles and policies of the
+	// normalized bundle with their Go field names as keys; v2 writes their
+	// JSON keys, which are their YAML names.
+	CompilerVersion              = "v2"
 	maxCandidateBytes            = 1 << 20
 	defaultCandidateTTL          = 24 * time.Hour
 	maxQuickDiagnosticTimeout    = 10 * time.Minute

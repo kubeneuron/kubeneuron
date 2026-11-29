@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/legacykeys"
 )
 
 // Mode is a policy's recovery mode.
@@ -131,41 +133,41 @@ const DefaultMinUnhealthyNodes = 2
 type Settings struct {
 	// NodeSelector names the node pools by label. It must not be empty: an
 	// absent selector is never read as "every node".
-	NodeSelector map[string]string `yaml:"node_selector" json:"nodeSelector"`
+	NodeSelector map[string]string `yaml:"node_selector" json:"node_selector"`
 	// PoolLabel is the node label that identifies a pool, for the per-pool
 	// limit and the circuit breaker. Empty treats all selected nodes as one
 	// pool.
-	PoolLabel string `yaml:"pool_label,omitempty" json:"poolLabel,omitempty"`
+	PoolLabel string `yaml:"pool_label,omitempty" json:"pool_label,omitempty"`
 	// MaxConcurrentNodes bounds the nodes this policy recovers at once.
-	MaxConcurrentNodes int `yaml:"max_concurrent_nodes" json:"maxConcurrentNodes"`
+	MaxConcurrentNodes int `yaml:"max_concurrent_nodes" json:"max_concurrent_nodes"`
 	// MaxConcurrentNodesPerPool bounds them per pool; zero means the total
 	// bound only.
-	MaxConcurrentNodesPerPool int `yaml:"max_concurrent_nodes_per_pool,omitempty" json:"maxConcurrentNodesPerPool,omitempty"`
+	MaxConcurrentNodesPerPool int `yaml:"max_concurrent_nodes_per_pool,omitempty" json:"max_concurrent_nodes_per_pool,omitempty"`
 	// CheckpointWait is how long a step that stops work waits for the job's
 	// checkpoint (through checkpoint coordination) before it proceeds.
-	CheckpointWait time.Duration `yaml:"checkpoint_wait,omitempty" json:"checkpointWait,omitempty"`
+	CheckpointWait time.Duration `yaml:"checkpoint_wait,omitempty" json:"checkpoint_wait,omitempty"`
 	// NodeCooldown is the minimum time between two automatic recoveries of
 	// one node, so a flapping node is not replaced again and again.
-	NodeCooldown time.Duration `yaml:"node_cooldown" json:"nodeCooldown"`
+	NodeCooldown time.Duration `yaml:"node_cooldown" json:"node_cooldown"`
 	// MaxUnhealthyPercent is the circuit breaker: when more than this share
 	// of a pool's nodes have an open incident or are not Ready, the policy
 	// falls back to approval, and stays there until the policy is changed.
-	MaxUnhealthyPercent int `yaml:"max_unhealthy_percent" json:"maxUnhealthyPercent"`
+	MaxUnhealthyPercent int `yaml:"max_unhealthy_percent" json:"max_unhealthy_percent"`
 	// MinUnhealthyNodes is the breaker's absolute floor (zero means
 	// DefaultMinUnhealthyNodes).
-	MinUnhealthyNodes       int   `yaml:"min_unhealthy_nodes,omitempty" json:"minUnhealthyNodes,omitempty"`
-	MaxCheckpointAgeMinutes int32 `yaml:"max_checkpoint_age_minutes,omitempty" json:"maxCheckpointAgeMinutes,omitempty"`
-	AllowUnknownCheckpoint  bool  `yaml:"allow_unknown_checkpoint,omitempty" json:"allowUnknownCheckpoint,omitempty"`
+	MinUnhealthyNodes       int   `yaml:"min_unhealthy_nodes,omitempty" json:"min_unhealthy_nodes,omitempty"`
+	MaxCheckpointAgeMinutes int32 `yaml:"max_checkpoint_age_minutes,omitempty" json:"max_checkpoint_age_minutes,omitempty"`
+	AllowUnknownCheckpoint  bool  `yaml:"allow_unknown_checkpoint,omitempty" json:"allow_unknown_checkpoint,omitempty"`
 	// QualifiedProfiles are the accelerator runtime profiles on which the
 	// policy's class is qualified for automatic recovery: each, with the
 	// class, is a qualified pair. A node on no listed profile is recovered
 	// only with approval.
-	QualifiedProfiles []string `yaml:"qualified_profiles,omitempty" json:"qualifiedProfiles,omitempty"`
+	QualifiedProfiles []string `yaml:"qualified_profiles,omitempty" json:"qualified_profiles,omitempty"`
 	// EnabledBy and EnabledAt are what the policy declares about who switched
 	// automatic mode on and when. KubeNeuron cannot verify them; the
 	// Kubernetes API audit log records who actually changed the object.
-	EnabledBy string    `yaml:"enabled_by" json:"enabledBy"`
-	EnabledAt time.Time `yaml:"enabled_at" json:"enabledAt"`
+	EnabledBy string    `yaml:"enabled_by" json:"enabled_by"`
+	EnabledAt time.Time `yaml:"enabled_at" json:"enabled_at"`
 	// Generation is the policy object's generation when compiled (zero for a
 	// file configuration). A tripped circuit breaker holds for one
 	// generation: changing the policy is how a person returns it to
@@ -173,6 +175,32 @@ type Settings struct {
 	Generation int64 `yaml:"generation,omitempty" json:"generation,omitempty"`
 	// Acknowledgement must read exactly Acknowledgement.
 	Acknowledgement string `yaml:"acknowledgement" json:"acknowledgement"`
+}
+
+// settingsKeys are the camelCase JSON keys Settings had until its JSON keys
+// became its YAML names, each with its current key. Candidates stored then
+// hold them.
+var settingsKeys = map[string]string{
+	"nodeSelector":              "node_selector",
+	"poolLabel":                 "pool_label",
+	"maxConcurrentNodes":        "max_concurrent_nodes",
+	"maxConcurrentNodesPerPool": "max_concurrent_nodes_per_pool",
+	"checkpointWait":            "checkpoint_wait",
+	"nodeCooldown":              "node_cooldown",
+	"maxUnhealthyPercent":       "max_unhealthy_percent",
+	"minUnhealthyNodes":         "min_unhealthy_nodes",
+	"maxCheckpointAgeMinutes":   "max_checkpoint_age_minutes",
+	"allowUnknownCheckpoint":    "allow_unknown_checkpoint",
+	"qualifiedProfiles":         "qualified_profiles",
+	"enabledBy":                 "enabled_by",
+	"enabledAt":                 "enabled_at",
+}
+
+// UnmarshalJSON reads settings in their JSON keys or in the camelCase keys
+// they had before; an object with both is read by the current key.
+func (a *Settings) UnmarshalJSON(data []byte) error {
+	type current Settings
+	return legacykeys.Decode(data, (*current)(a), settingsKeys)
 }
 
 // Qualifies reports whether profile is one of the qualified profiles.

@@ -53,41 +53,41 @@ type AcceleratorRuntimeProfile struct {
 	// Name is a stable, human-readable profile identity. It is not used to
 	// break ties between selectors: overlapping profiles are an error at use
 	// time.
-	Name string `yaml:"name"`
+	Name string `yaml:"name" json:"name"`
 	// NodeSelector uses Kubernetes matchLabels semantics. It must be nonempty
 	// so a profile cannot silently cover every node in an installation.
-	NodeSelector map[string]string `yaml:"node_selector"`
+	NodeSelector map[string]string `yaml:"node_selector" json:"node_selector"`
 	// Vendor is any well-formed vendor id. A profile for a vendor other than
 	// NVIDIA admits no action today: CheckReport requires a ready report, and
 	// only the NVIDIA preflight produces one. Other vendors never inherit
 	// NVIDIA permissions.
-	Vendor types.AcceleratorVendor `yaml:"vendor"`
+	Vendor types.AcceleratorVendor `yaml:"vendor" json:"vendor"`
 	// ProfileDigest pins the reviewed runtime/profile asset used by the agent.
 	// It must equal the agent report's profile_digest before any action can be
 	// considered.
-	ProfileDigest string `yaml:"profile_digest"`
+	ProfileDigest string `yaml:"profile_digest" json:"profile_digest"`
 	// DriverVersion is the exact NVIDIA driver version approved by this
 	// runtime profile. It must match live agent evidence before an action is
 	// considered; a profile declaration is never treated as observed state.
-	DriverVersion string `yaml:"driver_version"`
+	DriverVersion string `yaml:"driver_version" json:"driver_version"`
 	// RuntimeVersion is the exact locally attested DCGM/runtime version,
 	// normalized as dcgm-X.Y[.Z...], approved by this profile. It must match
 	// current agent evidence before an action is considered; configured
 	// metadata alone is not evidence.
-	RuntimeVersion string `yaml:"runtime_version"`
+	RuntimeVersion string `yaml:"runtime_version" json:"runtime_version"`
 	// ProfileUID and ProfileGeneration pin this runtime contract to the exact
 	// Kubernetes object revision compiled by the operator. A report from an
 	// earlier profile revision must not remain eligible just because its asset
 	// digest happens to be unchanged.
-	ProfileUID        string `yaml:"profile_uid"`
-	ProfileGeneration int64  `yaml:"profile_generation"`
+	ProfileUID        string `yaml:"profile_uid" json:"profile_uid"`
+	ProfileGeneration int64  `yaml:"profile_generation" json:"profile_generation"`
 	// MaxReportAge bounds how long an observation can support a capability
 	// decision. A missing or nonpositive value is invalid rather than infinite.
-	MaxReportAge Duration `yaml:"max_report_age"`
+	MaxReportAge Duration `yaml:"max_report_age" json:"max_report_age"`
 	// AllowedActions is the semantic allow-list. It does not enable execution;
 	// it is combined with an Eligible fresh report, the normal workflow gates,
 	// and the global execution gate by the controller.
-	AllowedActions []AcceleratorActionPolicy `yaml:"allowed_actions,omitempty"`
+	AllowedActions []AcceleratorActionPolicy `yaml:"allowed_actions,omitempty" json:"allowed_actions,omitempty"`
 }
 
 // AcceleratorActionPolicy permits one semantic action for selected target
@@ -95,12 +95,12 @@ type AcceleratorRuntimeProfile struct {
 // controller cannot mistake a profile declaration for evidence about MIG or
 // another partitioned runtime.
 type AcceleratorActionPolicy struct {
-	Action types.AcceleratorAction        `yaml:"action"`
-	Scopes []types.AcceleratorTargetScope `yaml:"scopes"`
+	Action types.AcceleratorAction        `yaml:"action" json:"action"`
+	Scopes []types.AcceleratorTargetScope `yaml:"scopes" json:"scopes"`
 	// RequireVerifiedUnpartitionedTopology is required for reset-device on a
 	// physical GPU. It tells the controller to require a fresh agent report
 	// with topology_safety=verified-unpartitioned before dispatching a reset.
-	RequireVerifiedUnpartitionedTopology bool `yaml:"require_verified_unpartitioned_topology,omitempty"`
+	RequireVerifiedUnpartitionedTopology bool `yaml:"require_verified_unpartitioned_topology,omitempty" json:"require_verified_unpartitioned_topology,omitempty"`
 }
 
 // Validate checks that a profile can only narrow, never implicitly grant,

@@ -2262,9 +2262,7 @@ EOF
 		[[ -n $candidate_id ]] || die "kubeneuronctl candidates upload returned no id"
 		[[ $candidate_state == uploaded ]] || die "candidate $candidate_id state is ${candidate_state:-?}, want uploaded"
 		[[ $(jq -r '.profiles | length' "$candidate_upload_file") == 1 ]] || die "candidate $candidate_id compiled $(jq -r '.profiles | length' "$candidate_upload_file") profiles, want 1"
-		# The candidate upload response serializes config.AcceleratorRuntimeProfile,
-		# which carries yaml tags only, so encoding/json emits Go field names.
-		[[ $(jq -r '.profiles[0] | "\(.Name)/\(.ProfileUID)/\(.ProfileGeneration)/\(.ProfileDigest)"' "$candidate_upload_file") == "${profile_name}/${profile_uid}/${profile_generation}/${profile_digest}" ]] || {
+		[[ $(jq -r '.profiles[0] | "\(.name)/\(.profile_uid)/\(.profile_generation)/\(.profile_digest)"' "$candidate_upload_file") == "${profile_name}/${profile_uid}/${profile_generation}/${profile_digest}" ]] || {
 			jq '.profiles' "$candidate_upload_file" >&2
 			die "candidate $candidate_id profile identity does not match the live profile ${profile_name}/${profile_uid}/${profile_generation}/${profile_digest}"
 		}

@@ -1016,11 +1016,54 @@ func evidenceSourceFresh(snapshot Snapshot, source string) bool {
 // ConfigDigest returns the stable digest of a selected runtime profile.  Live
 // callers normally pass the digest of their complete effective configuration;
 // this fallback keeps standalone previews and tests explicit and deterministic.
+// Autonomy plans and their approvals are bound to it, so it encodes the
+// profile as digestProfile, not with the profile's own JSON keys: renaming
+// those must not change a digest.
 func ConfigDigest(profile *config.AcceleratorRuntimeProfile) string {
 	if profile == nil {
 		return ""
 	}
-	blob, _ := json.Marshal(profile)
+	blob, _ := json.Marshal(newDigestProfile(*profile))
 	digest := sha256.Sum256(blob)
 	return "sha256:" + hex.EncodeToString(digest[:])
+}
+
+// digestProfile is a runtime profile as ConfigDigest encodes it: the fields of
+// config.AcceleratorRuntimeProfile in their order, keyed by their Go names, as
+// encoding/json wrote the profile before it had JSON keys of its own.
+// TestConfigDigestCoversEveryProfileField fails when the profile gains a field
+// that is not here.
+type digestProfile struct {
+	Name              string
+	NodeSelector      map[string]string
+	Vendor            types.AcceleratorVendor
+	ProfileDigest     string
+	DriverVersion     string
+	RuntimeVersion    string
+	ProfileUID        string
+	ProfileGeneration int64
+	MaxReportAge      config.Duration
+	AllowedActions    []digestActionPolicy
+}
+
+// digestActionPolicy is config.AcceleratorActionPolicy without its JSON keys.
+type digestActionPolicy struct {
+	Action                               types.AcceleratorAction
+	Scopes                               []types.AcceleratorTargetScope
+	RequireVerifiedUnpartitionedTopology bool
+}
+
+func newDigestProfile(p config.AcceleratorRuntimeProfile) digestProfile {
+	out := digestProfile{
+		Name: p.Name, NodeSelector: p.NodeSelector, Vendor: p.Vendor, ProfileDigest: p.ProfileDigest,
+		DriverVersion: p.DriverVersion, RuntimeVersion: p.RuntimeVersion,
+		ProfileUID: p.ProfileUID, ProfileGeneration: p.ProfileGeneration, MaxReportAge: p.MaxReportAge,
+	}
+	if p.AllowedActions != nil {
+		out.AllowedActions = make([]digestActionPolicy, len(p.AllowedActions))
+		for i, action := range p.AllowedActions {
+			out.AllowedActions[i] = digestActionPolicy(action)
+		}
+	}
+	return out
 }
