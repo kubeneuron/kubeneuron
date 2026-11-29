@@ -215,6 +215,13 @@ func (c *Controller) startStepThen(ctx context.Context, inc *types.Incident, ste
 				auditParams: map[string]string{"cause": "accelerator reset evidence still unavailable past the evidence deadline: " + err.Error()},
 			})
 	}
+	// Not sent at all: a diagnostic that cannot start would fail and count as
+	// a failed repair. See dcgmDiagnosticUnavailable.
+	if c.dcgmDiagnosticUnavailable(ctx, inc, step) {
+		return c.quarantine(ctx, inc, dcgmDiagnosticHandover(inc,
+			fmt.Sprintf("KubeNeuron did not run step %s on node %s: the agent there reports that DCGM does not answer it, so the DCGM diagnostic could not start.", step.Name, inc.Target.Node),
+			"a fresh NVIDIA report from the node says DCGM does not answer the agent"))
+	}
 	action := gateAction(step)
 	// A checkpoint warning only asks the node's jobs to save their state
 	// before the cloud stops the instance: a mass interruption must reach every
@@ -369,6 +376,16 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 				auditParams: map[string]string{"cause": err.Error()},
 			}); qErr != nil {
 				c.log.Error("device action handoff failed", "incident", inc.ID, "err", qErr)
+			}
+			return
+		}
+		if diagnosticNeverStarted(step, result) {
+			// Not a failed repair: no GPU was tested, and the next playbook
+			// would answer a missing DCGM client with a more disruptive step.
+			if qErr := c.quarantine(ctx, inc, dcgmDiagnosticHandover(inc,
+				fmt.Sprintf("KubeNeuron stopped after step %s on node %s: the DCGM diagnostic did not start because the agent has no DCGM client, so the step is not counted as a failed repair.", step.Name, inc.Target.Node),
+				"the agent refused run_diag: "+types.RefusalNoDCGMClient)); qErr != nil {
+				c.log.Error("quarantine after a diagnostic that did not start failed", "incident", inc.ID, "err", qErr)
 			}
 			return
 		}

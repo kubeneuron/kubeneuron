@@ -738,9 +738,10 @@ type ActionResult struct {
 	// distinct from failing to act. Empty means the failure was not a
 	// recognised refusal — including on an older agent that predates it,
 	// which is why every consumer must treat an empty value as "no evidence
-	// of a refusal" rather than guessing from Error's prose. Nothing that
-	// chooses between stopping and escalating may depend on it; see
-	// idleGuardStopped.
+	// of a refusal" rather than guessing from Error's prose. A code may only
+	// move a decision toward stopping; without one, a decision is what it was
+	// before the field existed. See idleGuardStopped and
+	// diagnosticNeverStarted.
 	//
 	// `json:"-"` is deliberate: this travels in AgentActionRefusalHeader, not
 	// in the strict-decoded result body. The agent's action journal keeps it

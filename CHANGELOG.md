@@ -322,6 +322,8 @@ API is `v1alpha1`.
 
 - When an incident was closed at the moment the controller was advancing it, the controller could still count that pass. The next incident for the same node and fault class could then go to `NEEDS_HUMAN` as a fault that keeps coming back one cycle early, and `kubeneuron_escalations_total` could count an escalation that was not recorded. Both now count only what was recorded. Present in v1.0.0-rc.1 and v1.0.0-rc.2.
 
+- The DCGM diagnostic now runs with the dcgmi client and the DCGM endpoint that the agent is configured with (`spec.agent.hostTooling.dcgmiPath`). This affects the Quick and Extended levels of `kubeneuronctl health-check` and the `RunDiag` playbook step. Before, the agent called a client at a fixed path in its own image, where there is none, so the diagnostic never started: the health check ended as `failed`, and a `RunDiag` step was counted as a failed repair and the incident moved on to the next playbook. A diagnostic that cannot start is no longer counted as a failed repair: the incident goes to `NEEDS_HUMAN` and says what to set. Present in v1.0.0-rc.1 and v1.0.0-rc.2; in those versions, do not use the Quick and Extended health checks and keep `RunDiag` out of your playbooks. Checked in unit tests; it has not run on a live cluster.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading
