@@ -77,12 +77,15 @@ const (
 	ReasonTopologyUnqualified ReasonCode = "TopologyUnqualified"
 	// ReasonResetUnavailable says the report matches the profile and is
 	// degraded only because the node offers no reset for its GPUs, as on the
-	// cloud VMs tested so far. A diagnostic is still eligible there; an accelerator action
+	// cloud VMs tested so far, and at most because the agent has no DCGM
+	// client, which leaves the runtime version unattested. A diagnostic is
+	// still eligible there when the agent has a client; an accelerator action
 	// never is.
 	ReasonResetUnavailable ReasonCode = "ResetUnavailable"
 	// ReasonRuntimeNotReady says the report matches the profile and the agent
 	// did not confirm the runtime for any other reason: DCGM does not answer
-	// it, DCGM and the driver disagree, or the report is not ready.
+	// it, it has no DCGM client, DCGM and the driver disagree, or the report
+	// is not ready.
 	ReasonRuntimeNotReady ReasonCode = "RuntimeNotReady"
 )
 
@@ -290,21 +293,26 @@ func Evaluate(s Snapshot) Result {
 	if s.Profile == nil {
 		return finalize(result, StateObservedOnly, []ReasonCode{ReasonProfileMismatch}, s)
 	}
+	// A runtime version that DCGM did not attest is a report that is not
+	// ready, read as such below; nothing is ever Eligible on it.
+	unattested := false
 	if err := s.Profile.CheckReportIdentity(s.EvaluatedAt, *s.Report); err != nil {
-		if runtimeUnattested(err, *s.Report) {
-			return finalize(result, StateBlocked, []ReasonCode{ReasonRuntimeNotReady}, s)
+		if !runtimeUnattested(err, *s.Report) {
+			return finalize(result, StateBlocked, reasonsForProfileError(err), s)
 		}
-		return finalize(result, StateBlocked, reasonsForProfileError(err), s)
+		unattested = true
 	}
-	if s.Report.Readiness != types.AcceleratorReadinessReady {
+	if unattested || s.Report.Readiness != types.AcceleratorReadinessReady {
 		// A diagnostic needs DCGM and an unpartitioned GPU, not a reset, and
-		// observing the node needs nothing it lacks: no accelerator action
-		// can pass here, so it is observed only, with the reason. Everything
-		// else stays blocked here, whatever the profile allows.
-		if diagnosticWithoutReset(s) {
+		// observing the node needs nothing it lacks, not even a DCGM client:
+		// no accelerator action can pass here, so it is observed only, with
+		// the reason. Everything else stays blocked here, whatever the
+		// profile allows.
+		if !unattested && diagnosticWithoutReset(s) {
 			return finalize(result, StateEligible, nil, s)
 		}
-		if observing(s.Request) && onlyResetUnavailable(*s.Report) && unpartitioned(s) {
+		if observing(s.Request) && unpartitioned(s) &&
+			(onlyResetUnavailable(*s.Report) || resetUnavailableWithoutDCGMClient(*s.Report)) {
 			return finalize(result, StateObservedOnly, []ReasonCode{ReasonResetUnavailable}, s)
 		}
 		return finalize(result, StateBlocked, notReadyReasons(s), s)
@@ -365,13 +373,18 @@ func observing(request Request) bool {
 	return request.Class == "" || request.Class == ActionObserve
 }
 
+// diagnosing reports whether the request is a diagnostic with no accelerator
+// action.
+func diagnosing(request Request) bool {
+	return request.Class == ActionDiagnostic && request.AcceleratorAction == ""
+}
+
 // diagnosticWithoutReset reports whether the request is a diagnostic, with no
 // accelerator action, on a report that is not ready only because the GPUs
 // cannot be reset, on a topology verified unpartitioned by the agent and not
 // refused by the classifier. Any other reason a report gives refuses it.
 func diagnosticWithoutReset(s Snapshot) bool {
-	return s.Request.Class == ActionDiagnostic && s.Request.AcceleratorAction == "" &&
-		onlyResetUnavailable(*s.Report) && unpartitioned(s)
+	return diagnosing(s.Request) && onlyResetUnavailable(*s.Report) && unpartitioned(s)
 }
 
 // onlyResetUnavailable reports whether a degraded report gives reasons and
@@ -386,6 +399,27 @@ func onlyResetUnavailable(report types.AgentAcceleratorReport) bool {
 		}
 	}
 	return true
+}
+
+// resetUnavailableWithoutDCGMClient reports whether a degraded report says
+// that the GPUs cannot be reset and that DCGM is not available to the agent,
+// which is no DCGM client, and nothing else.
+func resetUnavailableWithoutDCGMClient(report types.AgentAcceleratorReport) bool {
+	if report.Readiness != types.AcceleratorReadinessDegraded {
+		return false
+	}
+	reset, noClient := false, false
+	for _, reason := range report.ReadinessReasons {
+		switch {
+		case types.ResetUnavailable(reason):
+			reset = true
+		case reason == types.ReasonDCGMNotAvailable:
+			noClient = true
+		default:
+			return false
+		}
+	}
+	return reset && noClient
 }
 
 // unpartitioned reports whether the agent verified the topology unpartitioned
@@ -404,9 +438,14 @@ func refusedOnlyForReadiness(c topology.Classification) bool {
 }
 
 // notReadyReasons names why a report that matches the profile is not ready.
+// Where the agent has no DCGM client, a diagnostic is refused for the client
+// and any other request for the reset.
 func notReadyReasons(s Snapshot) []ReasonCode {
+	withoutClient := resetUnavailableWithoutDCGMClient(*s.Report)
 	switch {
-	case !onlyResetUnavailable(*s.Report):
+	case withoutClient && diagnosing(s.Request):
+		return []ReasonCode{ReasonRuntimeNotReady}
+	case !onlyResetUnavailable(*s.Report) && !withoutClient:
 		return []ReasonCode{ReasonRuntimeNotReady}
 	case !unpartitioned(s):
 		return []ReasonCode{ReasonTopologyUnqualified}
@@ -621,12 +660,15 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 	for _, reason := range reasons {
 		switch reason {
 		case ReasonResetUnavailable:
-			out = append(out, "the GPUs on this node cannot be reset: the node offers no device reset for them, as on the cloud VMs tested so far. "+
-				"KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it")
+			text := "the GPUs on this node cannot be reset: the node offers no device reset for them, as on the cloud VMs tested so far. " +
+				"KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it"
+			if s.Report != nil && resetUnavailableWithoutDCGMClient(*s.Report) {
+				text += ". DCGM diagnostics are not set up on this node: the agent has no DCGM client. " +
+					"To run them, install DCGM on the node and set spec.agent.hostTooling.dcgmiPath to its dcgmi client"
+			}
+			out = append(out, text)
 		case ReasonRuntimeNotReady:
-			out = append(out, fmt.Sprintf("the agent could not confirm the GPU runtime on this node: %s. "+
-				"Check that the driver and DCGM on the node are the ones the node's AcceleratorRuntimeProfile names, then run kubeneuronctl health %s",
-				notReadyCauses(s.Report), s.Node.Name))
+			out = append(out, runtimeExplanation(s))
 		case ReasonTopologyUnqualified:
 			out = append(out, topologyExplanation(s))
 		}
@@ -635,6 +677,53 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 		return ""
 	}
 	return " — " + strings.Join(out, ". ")
+}
+
+// runtimeExplanation says why the runtime is not confirmed. Where the agent
+// has no DCGM client and the report gives no other reason, it says what that
+// withholds and how to give the agent one; otherwise it names the report's
+// causes and what to check.
+func runtimeExplanation(s Snapshot) string {
+	if s.Report != nil && onlyWithoutDCGMClient(*s.Report) {
+		switch {
+		case diagnosing(s.Request):
+			return "the DCGM diagnostic cannot run on this node: the agent has no DCGM client. " +
+				"Install DCGM on the node and set spec.agent.hostTooling.dcgmiPath to its dcgmi client"
+		case !resetUnavailableNamed(*s.Report):
+			return "KubeNeuron runs no GPU reset on this node: the agent has no DCGM client, so the runtime is not confirmed. " +
+				"Install DCGM on the node and set spec.agent.hostTooling.dcgmiPath to its dcgmi client"
+		}
+	}
+	return fmt.Sprintf("the agent could not confirm the GPU runtime on this node: %s. "+
+		"Check that the driver and DCGM on the node are the ones the node's AcceleratorRuntimeProfile names, then run kubeneuronctl health %s",
+		notReadyCauses(s.Report), s.Node.Name)
+}
+
+// onlyWithoutDCGMClient reports whether a degraded report says that the agent
+// has no DCGM client and gives no reason beyond what follows from it and GPUs
+// that cannot be reset.
+func onlyWithoutDCGMClient(report types.AgentAcceleratorReport) bool {
+	if report.Readiness != types.AcceleratorReadinessDegraded || !types.NoDCGMClient(report.ReadinessReasons) {
+		return false
+	}
+	for _, reason := range report.ReadinessReasons {
+		switch {
+		case types.ResetUnavailable(reason), reason == types.ReasonDCGMNotAvailable,
+			reason == types.ReasonDCGMAttestationUnavailable, reason == types.ReasonRuntimeNotAttested:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func resetUnavailableNamed(report types.AgentAcceleratorReport) bool {
+	for _, reason := range report.ReadinessReasons {
+		if types.ResetUnavailable(reason) {
+			return true
+		}
+	}
+	return false
 }
 
 // topologyExplanation says why the device topology withholds the action: on a
@@ -715,8 +804,11 @@ func notReadyCauses(report *types.AgentAcceleratorReport) string {
 	if report.Readiness == types.AcceleratorReadinessNotReady {
 		add("the agent reports the runtime not ready")
 	}
+	noClient := types.NoDCGMClient(report.ReadinessReasons)
 	for _, reason := range report.ReadinessReasons {
 		switch {
+		case types.DCGMNotAvailable(reason) && noClient:
+			add("the agent has no DCGM client")
 		case types.DCGMNotAvailable(reason):
 			add("DCGM does not answer the agent")
 		case types.ResetUnavailable(reason):

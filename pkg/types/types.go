@@ -1127,11 +1127,37 @@ const (
 	ReasonPrefixDCGMDiscoveryProbe   = "DCGM discovery probe failed: "
 )
 
+// ReasonRuntimeNotAttested is the reason an NVIDIA agent adds, beside the one
+// that says why, when its preflight found the GPUs resettable and DCGM did not
+// attest the runtime.
+const ReasonRuntimeNotAttested = "NVIDIA runtime is not attested by matching local DCGM version and discovery probes"
+
 // DCGMNotAvailable reports whether a readiness reason says DCGM did not
 // answer the agent.
 func DCGMNotAvailable(reason string) bool {
-	return reason == ReasonDCGMNotAvailable || reason == ReasonDCGMAttestationUnavailable ||
-		strings.HasPrefix(reason, ReasonPrefixDCGMVersionProbe) || strings.HasPrefix(reason, ReasonPrefixDCGMDiscoveryProbe)
+	return reason == ReasonDCGMNotAvailable || reason == ReasonDCGMAttestationUnavailable || dcgmProbeFailed(reason)
+}
+
+// NoDCGMClient reports whether readiness reasons say that the agent has no
+// DCGM client: DCGM is not available to it, which is no dcgmi in its
+// container, and no DCGM probe ran and failed. A probe that failed is a
+// client that DCGM does not answer. An agent older than v1.0.0-rc.2 says a
+// probe failed in both cases, so it never reads as having no client.
+func NoDCGMClient(reasons []string) bool {
+	missing := false
+	for _, reason := range reasons {
+		switch {
+		case reason == ReasonDCGMNotAvailable:
+			missing = true
+		case dcgmProbeFailed(reason):
+			return false
+		}
+	}
+	return missing
+}
+
+func dcgmProbeFailed(reason string) bool {
+	return strings.HasPrefix(reason, ReasonPrefixDCGMVersionProbe) || strings.HasPrefix(reason, ReasonPrefixDCGMDiscoveryProbe)
 }
 
 // ReasonPrefixResetUnavailable begins every readiness reason an NVIDIA agent

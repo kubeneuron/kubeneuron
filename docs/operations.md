@@ -1595,7 +1595,10 @@ playbook that fails at the reset never leaves the cluster blind.
     checked in unit tests; it has not run on a live cluster. The node's
     readiness decision is `ObservedOnly` with reason `ResetUnavailable` and
     required action `replace_node_to_repair`; a request for an accelerator
-    action on it is `Blocked` with the same reason.
+    action on it is `Blocked` with the same reason. Where the agent has no
+    DCGM client, which is the default, the readiness decision is the same and
+    its explanation says how to set DCGM diagnostics up; a Quick or Extended
+    health check there is `Blocked` with reason `RuntimeNotReady`.
 
 ## GPU reset on cloud VMs: recycle or replace the instance
 

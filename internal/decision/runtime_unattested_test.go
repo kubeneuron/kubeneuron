@@ -11,18 +11,42 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
+// withoutDCGMClient adds what an agent with no dcgmi in its container says:
+// DCGM is not available to it.
+func withoutDCGMClient(s *Snapshot) {
+	s.Report.ReadinessReasons = append(s.Report.ReadinessReasons, types.ReasonDCGMNotAvailable)
+}
+
+// noClient is the whole report of such an agent: it attests no runtime
+// version either.
+func noClient(s *Snapshot) {
+	withoutDCGMClient(s)
+	s.Report.RuntimeVersion = ""
+}
+
+type decided struct {
+	state   State
+	reasons []ReasonCode
+}
+
+var (
+	observedForTheReset = decided{StateObservedOnly, []ReasonCode{ReasonResetUnavailable}}
+	blockedForTheReset  = decided{StateBlocked, []ReasonCode{ReasonResetUnavailable}}
+	runtimeNotReady     = decided{StateBlocked, []ReasonCode{ReasonRuntimeNotReady}}
+	topologyRefused     = decided{StateBlocked, []ReasonCode{ReasonTopologyUnqualified}}
+	driverUnsupported   = decided{StateBlocked, []ReasonCode{ReasonDriverUnsupported}}
+)
+
 // An agent with no DCGM client attests no runtime version and says that DCGM
-// is not available to it. Its node's runtime is then not ready, whatever is
-// asked, rather than unsupported by the profile; a version the agent attested
-// and the profile does not pin is still unsupported.
+// is not available to it. The runtime is then not ready rather than
+// unsupported by the profile. Where the GPUs cannot be reset, observing the
+// node needs nothing it lacks, so it is observed only for the reset; a
+// diagnostic is refused for the client and any other request for the reset.
+// A DCGM that the agent's client asked and got no answer from, a version the
+// agent attested and the profile does not pin, and any other reason the report
+// gives keep the node Blocked.
 func TestAnUnattestedRuntimeIsNotReadyRatherThanUnsupported(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
-	// What an agent with no dcgmi in its container reports on a node whose
-	// GPUs cannot be reset.
-	noClient := func(s *Snapshot) {
-		s.Report.RuntimeVersion = ""
-		s.Report.ReadinessReasons = append(s.Report.ReadinessReasons, types.ReasonDCGMNotAvailable)
-	}
 	requests := map[string]Request{
 		"observe":    {Class: ActionObserve},
 		"diagnostic": {Class: ActionDiagnostic},
@@ -32,59 +56,148 @@ func TestAnUnattestedRuntimeIsNotReadyRatherThanUnsupported(t *testing.T) {
 		},
 	}
 	for _, tc := range []struct {
-		name    string
-		change  func(*Snapshot)
-		reasons []ReasonCode
+		name   string
+		change func(*Snapshot)
+		want   map[string]decided
 	}{
-		{"no DCGM client on a node whose GPUs cannot be reset", noClient, []ReasonCode{ReasonRuntimeNotReady}},
+		{"no DCGM client on a node whose GPUs cannot be reset", noClient,
+			map[string]decided{"observe": observedForTheReset, "diagnostic": runtimeNotReady, "reset": blockedForTheReset}},
+		{"the same with a runtime version given to the agent", withoutDCGMClient,
+			map[string]decided{"observe": observedForTheReset, "diagnostic": runtimeNotReady, "reset": blockedForTheReset}},
+		{"no DCGM client on a partitioned GPU", func(s *Snapshot) {
+			s.Report.TopologySafety = types.AcceleratorTopologyPartitioned
+			s.Report.ReadinessReasons = []string{types.ReasonPrefixResetUnavailable + `partition topology "mig" is not explicitly unpartitioned`}
+			noClient(s)
+		}, map[string]decided{"observe": topologyRefused, "diagnostic": runtimeNotReady, "reset": topologyRefused}},
+		{"no DCGM client, and the classifier refuses the topology", func(s *Snapshot) {
+			noClient(s)
+			s.Topology = refusedTopology()
+		}, map[string]decided{"observe": topologyRefused, "diagnostic": runtimeNotReady, "reset": topologyRefused}},
 		{"no DCGM prober on a node whose GPUs cannot be reset", func(s *Snapshot) {
 			s.Report.RuntimeVersion = ""
 			s.Report.ReadinessReasons = append(s.Report.ReadinessReasons, types.ReasonDCGMAttestationUnavailable)
-		}, []ReasonCode{ReasonRuntimeNotReady}},
+		}, nil},
 		{"no DCGM client on a node whose GPUs can be reset", func(s *Snapshot) {
 			s.Report.RuntimeVersion = ""
 			s.Report.ReadinessReasons = []string{
-				types.ReasonDCGMNotAvailable,
-				"NVIDIA runtime is not attested by matching local DCGM version and discovery probes", types.ReasonDCGMAttestationUnavailable,
+				types.ReasonDCGMNotAvailable, types.ReasonRuntimeNotAttested, types.ReasonDCGMAttestationUnavailable,
 			}
-		}, []ReasonCode{ReasonRuntimeNotReady}},
+		}, nil},
+		// An agent older than v1.0.0-rc.2 says so when it has no client.
 		{"the DCGM version probe failed", func(s *Snapshot) {
 			s.Report.RuntimeVersion = ""
-			s.Report.ReadinessReasons = append(s.Report.ReadinessReasons, types.ReasonPrefixDCGMVersionProbe+"timed out")
-		}, []ReasonCode{ReasonRuntimeNotReady}},
+			s.Report.ReadinessReasons = append(s.Report.ReadinessReasons,
+				types.ReasonPrefixDCGMVersionProbe+"dcgmi --version: fork/exec /usr/bin/dcgmi: no such file or directory")
+		}, nil},
+		{"the DCGM discovery probe failed", func(s *Snapshot) {
+			s.Report.RuntimeVersion = ""
+			s.Report.ReadinessReasons = append(s.Report.ReadinessReasons, types.ReasonPrefixDCGMDiscoveryProbe+"timed out")
+		}, nil},
+		{"no DCGM client, and another reason", func(s *Snapshot) {
+			noClient(s)
+			s.Report.ReadinessReasons = append(s.Report.ReadinessReasons, "something else")
+		}, nil},
+		{"no DCGM client, and a report that is not ready", func(s *Snapshot) {
+			noClient(s)
+			s.Report.Readiness = types.AcceleratorReadinessNotReady
+		}, nil},
 		{"an attested version the profile does not pin", func(s *Snapshot) {
 			s.Report.RuntimeVersion = "dcgm-3.1.0"
 			s.Report.ReadinessReasons = append(s.Report.ReadinessReasons,
 				`locally attested NVIDIA runtime version "dcgm-3.1.0" from /usr/bin/dcgmi does not match the controller profile "dcgm-3.3.5"`)
-		}, []ReasonCode{ReasonDriverUnsupported}},
-		{"no runtime version, and DCGM not named", func(s *Snapshot) { s.Report.RuntimeVersion = "" }, []ReasonCode{ReasonDriverUnsupported}},
+		}, map[string]decided{"observe": driverUnsupported, "diagnostic": driverUnsupported, "reset": driverUnsupported}},
+		{"no runtime version, and DCGM not named", func(s *Snapshot) { s.Report.RuntimeVersion = "" },
+			map[string]decided{"observe": driverUnsupported, "diagnostic": driverUnsupported, "reset": driverUnsupported}},
 		{"no DCGM client, and another driver version", func(s *Snapshot) {
 			noClient(s)
 			s.Report.DriverVersion = "535.104.05"
-		}, []ReasonCode{ReasonDriverUnsupported}},
+		}, map[string]decided{"observe": driverUnsupported, "diagnostic": driverUnsupported, "reset": driverUnsupported}},
 		// The runtime version is checked last: the report's age still counts.
 		{"no DCGM client, and older than the profile allows", func(s *Snapshot) {
 			noClient(s)
 			s.EvidenceMaxAge = time.Hour
 			s.Report.ObservedAt = now.Add(-10 * time.Minute)
-		}, []ReasonCode{ReasonEvidenceStale}},
+		}, map[string]decided{
+			"observe":    {StateBlocked, []ReasonCode{ReasonEvidenceStale}},
+			"diagnostic": {StateBlocked, []ReasonCode{ReasonEvidenceStale}},
+			"reset":      {StateBlocked, []ReasonCode{ReasonEvidenceStale}},
+		}},
 	} {
 		for name, request := range requests {
+			want, ok := tc.want[name]
+			if !ok {
+				want = runtimeNotReady
+			}
 			s := resetlessSnapshot(now, request)
 			tc.change(&s)
 			got := Evaluate(s)
-			if got.State != StateBlocked || !reflect.DeepEqual(got.ReasonCodes, tc.reasons) {
-				t.Errorf("%s, %s: %s %v, want Blocked %v", tc.name, name, got.State, got.ReasonCodes, tc.reasons)
+			if got.State != want.state || !reflect.DeepEqual(got.ReasonCodes, want.reasons) {
+				t.Errorf("%s, %s: %s %v, want %s %v", tc.name, name, got.State, got.ReasonCodes, want.state, want.reasons)
 			}
 		}
 	}
+}
 
-	s := resetlessSnapshot(now, Request{Class: ActionObserve})
-	noClient(&s)
-	got := Evaluate(s)
-	if !reflect.DeepEqual(got.RequiredActions, []string{"check_node_runtime"}) ||
-		!strings.Contains(got.HumanSummary, "RuntimeNotReady — the agent could not confirm the GPU runtime on this node") ||
-		!strings.Contains(got.HumanSummary, "DCGM does not answer the agent") {
-		t.Fatalf("Observe without a DCGM client explains %q / %v", got.HumanSummary, got.RequiredActions)
+// What the decision says on such a node: the reset text and how to set DCGM
+// diagnostics up when the node is observed, the client when a diagnostic is
+// asked for, and, where the GPUs can be reset, that the runtime is not
+// confirmed. A client that DCGM does not answer is told apart.
+func TestAnAgentWithoutADCGMClientIsExplained(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	const (
+		reset = "the GPUs on this node cannot be reset: the node offers no device reset for them, as on the cloud VMs tested so far. " +
+			"KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it. " +
+			"DCGM diagnostics are not set up on this node: the agent has no DCGM client. " +
+			"To run them, install DCGM on the node and set spec.agent.hostTooling.dcgmiPath to its dcgmi client"
+		diagnostic = "the DCGM diagnostic cannot run on this node: the agent has no DCGM client. " +
+			"Install DCGM on the node and set spec.agent.hostTooling.dcgmiPath to its dcgmi client"
+		resettable = "KubeNeuron runs no GPU reset on this node: the agent has no DCGM client, so the runtime is not confirmed. " +
+			"Install DCGM on the node and set spec.agent.hostTooling.dcgmiPath to its dcgmi client"
+	)
+	bareMetal := func(s *Snapshot) {
+		s.Report.RuntimeVersion = ""
+		s.Report.ReadinessReasons = []string{types.ReasonDCGMNotAvailable, types.ReasonRuntimeNotAttested, types.ReasonDCGMAttestationUnavailable}
+	}
+	for _, tc := range []struct {
+		name    string
+		request Request
+		change  func(*Snapshot)
+		summary string
+		actions []string
+	}{
+		{"observe", Request{Class: ActionObserve}, noClient, "ObservedOnly: ResetUnavailable — " + reset, []string{"replace_node_to_repair"}},
+		{"reset", Request{
+			Class: ActionSimulate, AcceleratorAction: types.AcceleratorActionResetDevice,
+			Scope: types.AcceleratorScopePhysicalDevice, TargetDeviceID: "GPU-a",
+		}, noClient, "Blocked: ResetUnavailable — " + reset, []string{"replace_node_to_repair"}},
+		{"diagnostic", Request{Class: ActionDiagnostic}, noClient, "Blocked: RuntimeNotReady — " + diagnostic, []string{"check_node_runtime"}},
+		{"diagnostic, GPUs that can be reset", Request{Class: ActionDiagnostic}, bareMetal,
+			"Blocked: RuntimeNotReady — " + diagnostic, []string{"check_node_runtime"}},
+		{"observe, GPUs that can be reset", Request{Class: ActionObserve}, bareMetal,
+			"Blocked: RuntimeNotReady — " + resettable, []string{"check_node_runtime"}},
+	} {
+		s := resetlessSnapshot(now, tc.request)
+		tc.change(&s)
+		got := Evaluate(s)
+		if got.HumanSummary != tc.summary || !reflect.DeepEqual(got.RequiredActions, tc.actions) {
+			t.Errorf("%s explains %q / %v, want %q / %v", tc.name, got.HumanSummary, got.RequiredActions, tc.summary, tc.actions)
+		}
+	}
+
+	// A client that DCGM does not answer, and no prober at all, are not read
+	// as no client.
+	for _, silent := range [][]string{
+		{types.ReasonPrefixDCGMVersionProbe + "no host engine", types.ReasonDCGMAttestationUnavailable},
+		{types.ReasonPrefixDCGMDiscoveryProbe + "timed out", types.ReasonDCGMAttestationUnavailable},
+		{types.ReasonDCGMAttestationUnavailable},
+	} {
+		s := resetlessSnapshot(now, Request{Class: ActionDiagnostic})
+		s.Report.RuntimeVersion = ""
+		s.Report.ReadinessReasons = append(s.Report.ReadinessReasons, silent...)
+		got := Evaluate(s)
+		if !strings.Contains(got.HumanSummary, "the GPUs cannot be reset; DCGM does not answer the agent. Check that the driver and DCGM") ||
+			strings.Contains(got.HumanSummary, "no DCGM client") {
+			t.Errorf("a diagnostic where %q explains %q", silent, got.HumanSummary)
+		}
 	}
 }

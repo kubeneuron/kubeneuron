@@ -312,16 +312,29 @@ is degraded only because the node offers no reset for its GPUs, as on the
 cloud VMs tested so far. `TopologyUnqualified`: the reset is withheld because the topology
 is partitioned or unknown. `RuntimeNotReady` (required action
 `check_node_runtime`): any other reason, such as a DCGM that does not answer
-the agent. A report that names no runtime version and says that DCGM did not
-answer the agent, as from an agent with no DCGM client, is `RuntimeNotReady`
-too, not `DriverUnsupported`; that reason stays for a runtime version the
-agent attested and the profile does not pin. A `diagnostic` request with no
-accelerator action is `Eligible`
+the agent. A report that names no runtime version because DCGM did not
+answer the agent is read the same way, not as `DriverUnsupported`; that
+reason stays for a runtime version the agent attested and the profile does
+not pin. A `diagnostic` request with no accelerator action is `Eligible`
 on a `ResetUnavailable` report with `verified-unpartitioned` topology; every
 request for an accelerator action stays `Blocked`. An `observe` request on
 that report, which readiness and candidate previews make, is `ObservedOnly`
 with the same reason, not `Blocked`: no accelerator action can pass on it
 either way.
+
+An agent with no DCGM client, which is the default, says that DCGM is not
+available to it; an agent whose DCGM does not answer says which DCGM probe
+failed, as an agent older than v1.0.0-rc.2 also does without a client. On a
+report that is degraded only because the GPUs cannot be reset and the agent
+has no DCGM client, with `verified-unpartitioned` topology, an `observe`
+request is `ObservedOnly` with reason `ResetUnavailable` too, and the
+explanation says that DCGM diagnostics are not set up and how to set them up.
+A `diagnostic` request there is `Blocked` with reason `RuntimeNotReady` and
+says that the agent has no DCGM client, and a request for an accelerator
+action is `Blocked` with reason `ResetUnavailable`. Where the GPUs can be
+reset, a report from an agent with no DCGM client is `RuntimeNotReady` for
+every request. This is checked in unit tests; it has not run on a live
+cluster.
 
 | Field | Values | Meaning |
 |---|---|---|

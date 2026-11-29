@@ -49,7 +49,10 @@ func resetlessCases(now time.Time) []resetlessCase {
 		{"unknown topology", func(s *Snapshot) { s.Report.TopologySafety = types.AcceleratorTopologyUnknown }, StateBlocked, []ReasonCode{ReasonTopologyUnqualified}},
 		{"classifier refuses the topology", func(s *Snapshot) { s.Topology = refusedTopology() }, StateBlocked, []ReasonCode{ReasonTopologyUnqualified}},
 		{"DCGM does not answer", func(s *Snapshot) {
-			s.Report.ReadinessReasons = append(s.Report.ReadinessReasons, types.ReasonDCGMNotAvailable)
+			s.Report.ReadinessReasons = append(s.Report.ReadinessReasons, types.ReasonPrefixDCGMVersionProbe+"no host engine")
+		}, StateBlocked, []ReasonCode{ReasonRuntimeNotReady}},
+		{"DCGM discovery fails", func(s *Snapshot) {
+			s.Report.ReadinessReasons = append(s.Report.ReadinessReasons, types.ReasonPrefixDCGMDiscoveryProbe+"timed out")
 		}, StateBlocked, []ReasonCode{ReasonRuntimeNotReady}},
 		{"DCGM attestation unavailable", func(s *Snapshot) {
 			s.Report.ReadinessReasons = append(s.Report.ReadinessReasons, types.ReasonDCGMAttestationUnavailable)
@@ -109,6 +112,17 @@ func checkResetless(t *testing.T, now time.Time, request Request, change func(*S
 // the class of the request and whatever the profile allows.
 func TestAcceleratorActionsStayBlockedWhereTheGPUCannotBeReset(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	for name, change := range map[string]func(*Snapshot){
+		"":                         func(*Snapshot) {},
+		" and no DCGM client":      withoutDCGMClient,
+		" and no attested version": func(s *Snapshot) { withoutDCGMClient(s); s.Report.RuntimeVersion = "" },
+	} {
+		blockedWhereTheGPUCannotBeReset(t, now, name, change)
+	}
+}
+
+func blockedWhereTheGPUCannotBeReset(t *testing.T, now time.Time, shape string, change func(*Snapshot)) {
+	t.Helper()
 	actions := []types.AcceleratorAction{
 		types.AcceleratorActionEvacuateWorkloads, types.AcceleratorActionQuarantineNode,
 		types.AcceleratorActionResetDevice, types.AcceleratorActionRestartRuntime,
@@ -125,13 +139,15 @@ func TestAcceleratorActionsStayBlockedWhereTheGPUCannotBeReset(t *testing.T) {
 				s := resetlessSnapshot(now, Request{Class: class, AcceleratorAction: action, Scope: scope, TargetDeviceID: "GPU-a"})
 				s.Profile.AllowedActions = []config.AcceleratorActionPolicy{profileAllows(action, scope)}
 				s.Report.Capabilities = []types.AgentAcceleratorCapability{{Action: action, Scopes: []types.AcceleratorTargetScope{scope}}}
+				change(&s)
 				got := Evaluate(s)
 				if got.State != StateBlocked || got.Permitted() {
-					t.Errorf("%s %s at %s on a reset-less report = %s %v, want Blocked", class, action, scope, got.State, got.ReasonCodes)
+					t.Errorf("%s %s at %s on a reset-less report%s = %s %v, want Blocked", class, action, scope, shape, got.State, got.ReasonCodes)
 				}
 				readyReport := *s.Report
 				readyReport.Readiness = types.AcceleratorReadinessReady
 				readyReport.ReadinessReasons = nil
+				readyReport.RuntimeVersion = s.Profile.RuntimeVersion
 				ready := s
 				ready.Report = &readyReport
 				if class == ActionRemediate && Evaluate(ready).State == StateEligible {
@@ -165,7 +181,7 @@ func TestReadinessOfAResetlessNodeNamesTheReset(t *testing.T) {
 	s := resetlessSnapshot(now, Request{Class: ActionObserve})
 	s.Report.ReadinessReasons = append(s.Report.ReadinessReasons, types.ReasonDCGMNotAvailable, "something else")
 	got = Evaluate(s)
-	want := " — the agent could not confirm the GPU runtime on this node: the GPUs cannot be reset; DCGM does not answer the agent; " +
+	want := " — the agent could not confirm the GPU runtime on this node: the GPUs cannot be reset; the agent has no DCGM client; " +
 		"the agent gives another reason, shown by kubeneuronctl health. Check that the driver and DCGM on the node are the ones " +
 		"the node's AcceleratorRuntimeProfile names, then run kubeneuronctl health gpu-a"
 	if !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonRuntimeNotReady}) || !strings.HasSuffix(got.HumanSummary, want) ||

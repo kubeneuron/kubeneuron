@@ -344,10 +344,10 @@ not ready is never outranked by the heartbeat, and overlapping profiles or
 unresolvable node labels fail closed with the cause in the reason. On a node
 whose GPUs cannot be reset, as on the cloud VMs tested so far, a report that
 is `degraded` for that reason alone, or also because DCGM does not answer the
-agent, verifies the incident when the topology is verified unpartitioned, the
-target GPU is in the report, and its driver answered after the step; the
-resolve audit entry names that depth. This is checked in unit tests; it has
-not run on a live cluster.
+agent or the agent has no DCGM client, verifies the incident when the
+topology is verified unpartitioned, the target GPU is in the report, and its
+driver answered after the step; the resolve audit entry names that depth.
+This is checked in unit tests; it has not run on a live cluster.
 
 **What AMD still does not get: arming, per-device reset, or a device-holder
 preflight with anything to read.** Detection, classification, cordon, drain

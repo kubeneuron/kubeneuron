@@ -2007,7 +2007,7 @@ func (a *Agent) nvidiaAcceleratorReportWithProfile(ctx context.Context, profile 
 		// turn a successful health probe into an unverifiable runtime profile.
 		if cleanPreflight && dcgmUnavailable && strings.TrimSpace(report.DriverVersion) != "" && strings.TrimSpace(profile.RuntimeVersion) != "" {
 			report.Readiness = types.AcceleratorReadinessDegraded
-			report.ReadinessReasons = append(report.ReadinessReasons, "NVIDIA runtime is not attested by matching local DCGM version and discovery probes", types.ReasonDCGMAttestationUnavailable)
+			report.ReadinessReasons = append(report.ReadinessReasons, types.ReasonRuntimeNotAttested, types.ReasonDCGMAttestationUnavailable)
 			a.stampDriverHealth(devices, snapshot)
 		} else if strings.TrimSpace(report.DriverVersion) == "" || strings.TrimSpace(report.RuntimeVersion) == "" || strings.TrimSpace(profile.RuntimeVersion) == "" {
 			report.Readiness = types.AcceleratorReadinessDegraded
@@ -2016,7 +2016,7 @@ func (a *Agent) nvidiaAcceleratorReportWithProfile(ctx context.Context, profile 
 		} else if !runtimeAttested {
 			report.Readiness = types.AcceleratorReadinessDegraded
 			report.ReadinessReasons = append(report.ReadinessReasons,
-				"NVIDIA runtime is not attested by matching local DCGM version and discovery probes")
+				types.ReasonRuntimeNotAttested)
 		} else if !config.RuntimeVersionSatisfies(report.RuntimeVersion, profile.RuntimeVersion) {
 			report.Readiness = types.AcceleratorReadinessDegraded
 			// Name the binary that produced the version. When a node carries

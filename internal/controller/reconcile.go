@@ -1126,7 +1126,8 @@ func (c *Controller) verifyRecovery(ctx context.Context, inc *types.Incident) (b
 	if ok && (reason == recycleDriverProbeEvidence || reason == recycleInventoryEvidence || reason == recycleObservedEvidence) {
 		return true, reason, map[string]string{"infrastructure_evidence": recycleInfrastructureEvidence}
 	}
-	if ok && (reason == verifiedWithoutResetDepth || reason == verifiedWithoutResetDCGMDepth) {
+	if ok && (reason == verifiedWithoutResetDepth || reason == verifiedWithoutResetDCGMDepth ||
+		reason == verifiedWithoutResetNoClientDepth) {
 		return true, reason, map[string]string{"verification_depth": reason}
 	}
 	return ok, reason, nil
@@ -1232,17 +1233,19 @@ const verifyDriverClockMargin = time.Minute
 
 // Depth notes of a resolution on a node whose GPUs cannot be reset.
 const (
-	verifiedWithoutResetDepth     = "driver answered after the step"
-	verifiedWithoutResetDCGMDepth = "driver answered after the step; device health not checked (DCGM does not answer the agent)"
+	verifiedWithoutResetDepth         = "driver answered after the step"
+	verifiedWithoutResetDCGMDepth     = "driver answered after the step; device health not checked (DCGM does not answer the agent)"
+	verifiedWithoutResetNoClientDepth = "driver answered after the step; device health not checked (the agent has no DCGM client)"
 )
 
 // verifiedWithoutReset accepts a degraded NVIDIA report as evidence of
 // recovery when the node offers no reset for its GPUs, as on the cloud VMs
 // tested so far, and nothing else is wrong but, at most, a DCGM that does not
-// answer the agent: the topology is verified unpartitioned, the target is a
-// physical GPU in the report, and its driver probe is healthy, current, and
-// stamped after the incident entered VERIFYING (verifyDriverClockMargin). It
-// returns the depth note for the resolution.
+// answer the agent or an agent with no DCGM client: the topology is verified
+// unpartitioned, the target is a physical GPU in the report, and its driver
+// probe is healthy, current, and stamped after the incident entered VERIFYING
+// (verifyDriverClockMargin). It returns the depth note for the resolution,
+// which tells the two apart.
 func verifiedWithoutReset(report *types.AgentAcceleratorReport, inc *types.Incident, now time.Time) (string, bool) {
 	if report.Readiness != types.AcceleratorReadinessDegraded ||
 		report.TopologySafety != types.AcceleratorTopologyVerifiedUnpartitioned {
@@ -1272,7 +1275,10 @@ func verifiedWithoutReset(report *types.AgentAcceleratorReport, inc *types.Incid
 			now.Sub(*at) > verifyEvidenceMaxAge {
 			return "", false
 		}
-		if dcgm {
+		switch {
+		case types.NoDCGMClient(report.ReadinessReasons):
+			return verifiedWithoutResetNoClientDepth, true
+		case dcgm:
 			return verifiedWithoutResetDCGMDepth, true
 		}
 		return verifiedWithoutResetDepth, true

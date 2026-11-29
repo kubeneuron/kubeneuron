@@ -31,6 +31,13 @@ func resetlessReport(observedAt, probed time.Time) *types.AgentAcceleratorReport
 	return &report
 }
 
+// withoutDCGMClient makes the report that of an agent with no dcgmi in its
+// container: DCGM is not available to it, and it attests no runtime version.
+func withoutDCGMClient(r *types.AgentAcceleratorReport) {
+	r.ReadinessReasons = append(r.ReadinessReasons, types.ReasonDCGMNotAvailable)
+	r.RuntimeVersion = ""
+}
+
 func TestVerifiedWithoutReset(t *testing.T) {
 	entered := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	now := entered.Add(4 * time.Minute)
@@ -42,13 +49,22 @@ func TestVerifiedWithoutReset(t *testing.T) {
 		depth  string
 	}{
 		{"only the reset is unavailable", func(*types.AgentAcceleratorReport) {}, verifiedWithoutResetDepth},
+		{"and the agent has no DCGM client", withoutDCGMClient, verifiedWithoutResetNoClientDepth},
 		{"and DCGM does not answer", func(r *types.AgentAcceleratorReport) {
-			r.ReadinessReasons = append(r.ReadinessReasons, types.ReasonDCGMNotAvailable)
+			r.ReadinessReasons = append(r.ReadinessReasons, types.ReasonPrefixDCGMVersionProbe+"no host engine")
+		}, verifiedWithoutResetDCGMDepth},
+		{"and DCGM discovery fails", func(r *types.AgentAcceleratorReport) {
+			r.ReadinessReasons = append(r.ReadinessReasons, types.ReasonPrefixDCGMDiscoveryProbe+"timed out")
+		}, verifiedWithoutResetDCGMDepth},
+		// An agent older than v1.0.0-rc.2 says so when it has no client.
+		{"and the DCGM version probe found no dcgmi", func(r *types.AgentAcceleratorReport) {
+			r.ReadinessReasons = append(r.ReadinessReasons,
+				types.ReasonPrefixDCGMVersionProbe+"dcgmi --version: fork/exec /usr/bin/dcgmi: no such file or directory")
 		}, verifiedWithoutResetDCGMDepth},
 		{"and DCGM attestation is unavailable", func(r *types.AgentAcceleratorReport) {
 			r.ReadinessReasons = append(r.ReadinessReasons, types.ReasonDCGMAttestationUnavailable)
 		}, verifiedWithoutResetDCGMDepth},
-		{"DCGM does not answer, reset not named", func(r *types.AgentAcceleratorReport) {
+		{"no DCGM client, reset not named", func(r *types.AgentAcceleratorReport) {
 			r.ReadinessReasons = []string{types.ReasonDCGMNotAvailable}
 		}, ""},
 		{"another reason", func(r *types.AgentAcceleratorReport) {
@@ -90,6 +106,17 @@ func TestVerifiedWithoutReset(t *testing.T) {
 			if ok != (want != "") || depth != want {
 				t.Fatalf("verifiedWithoutReset = %q %v, want %q", depth, ok, want)
 			}
+			if want != "" {
+				return
+			}
+			// The agent having no DCGM client changes the note, not what is
+			// refused.
+			report = resetlessReport(now, entered.Add(2*time.Minute))
+			withoutDCGMClient(report)
+			tc.change(report)
+			if depth, ok := verifiedWithoutReset(report, inc, when); ok {
+				t.Fatalf("without a DCGM client, verifiedWithoutReset = %q %v, want a refusal", depth, ok)
+			}
 		})
 	}
 }
@@ -122,13 +149,18 @@ func TestRepairOnANodeWithoutGPUResetResolves(t *testing.T) {
 		state     types.IncidentState
 	}{
 		{"inc-reset", verifiedWithoutResetDepth, []string{noPCIResetReason}, -10 * time.Second, types.StateResolved},
-		{"inc-dcgm", verifiedWithoutResetDCGMDepth, []string{noPCIResetReason, types.ReasonDCGMNotAvailable}, -10 * time.Second, types.StateResolved},
+		{"inc-no-client", verifiedWithoutResetNoClientDepth, []string{noPCIResetReason, types.ReasonDCGMNotAvailable}, -10 * time.Second, types.StateResolved},
+		{"inc-dcgm", verifiedWithoutResetDCGMDepth, []string{noPCIResetReason, types.ReasonPrefixDCGMVersionProbe + "no host engine"}, -10 * time.Second, types.StateResolved},
 		{"inc-attestation", verifiedWithoutResetDCGMDepth, []string{noPCIResetReason, types.ReasonDCGMAttestationUnavailable}, -10 * time.Second, types.StateResolved},
 		{"inc-before", "", []string{noPCIResetReason}, -3 * time.Minute, types.StateVerifying},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			report := resetlessReport(now.UTC().Add(time.Duration(i)*time.Millisecond), now.Add(tc.probed))
 			report.ReadinessReasons = tc.reasons
+			if len(tc.reasons) > 1 {
+				// DCGM attested no runtime version.
+				report.RuntimeVersion = ""
+			}
 			if err := st.UpsertAcceleratorReport(ctx, report); err != nil {
 				t.Fatal(err)
 			}

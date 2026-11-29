@@ -1118,15 +1118,17 @@ func TestNVIDIAAcceleratorReportRequiresRuntimeAttestation(t *testing.T) {
 		!strings.Contains(strings.Join(report.ReadinessReasons, " | "), "DCGM discovery found 2 GPUs") {
 		t.Fatalf("mismatched discovery report = %+v, want degraded inventory mismatch", report)
 	}
-	// No dcgmi in the agent's container is said in words; it says nothing
-	// of DCGM elsewhere on the node. Any other failure keeps its error.
+	// No dcgmi in the agent's container is said in words, which reads as no
+	// DCGM client; it says nothing of DCGM elsewhere on the node. Any other
+	// failure keeps its error, which reads as a client DCGM does not answer.
 	_, missing := exec.Command("/nonexistent/dcgmi", "--version").Output()
 	for _, tc := range []struct {
-		err  error
-		want string
+		err      error
+		want     string
+		noClient bool
 	}{
-		{fmt.Errorf("dcgmi --version: %w", missing), "DCGM is not available to the agent; device health is not checked"},
-		{errors.New("no host engine"), "DCGM runtime version probe failed: no host engine"},
+		{fmt.Errorf("dcgmi --version: %w", missing), "DCGM is not available to the agent; device health is not checked", true},
+		{errors.New("no host engine"), "DCGM runtime version probe failed: no host engine", false},
 	} {
 		a.nvidia.runtimeProber = staticRuntimeVersionProber{err: tc.err}
 		report, err = a.nvidiaAcceleratorReport(context.Background())
@@ -1135,6 +1137,9 @@ func TestNVIDIAAcceleratorReportRequiresRuntimeAttestation(t *testing.T) {
 		}
 		if report.Readiness != types.AcceleratorReadinessDegraded || !slices.Contains(report.ReadinessReasons, tc.want) {
 			t.Fatalf("failed DCGM probe report reasons = %q, want %q", report.ReadinessReasons, tc.want)
+		}
+		if got := types.NoDCGMClient(report.ReadinessReasons); got != tc.noClient {
+			t.Fatalf("NoDCGMClient(%q) = %v, want %v", report.ReadinessReasons, got, tc.noClient)
 		}
 	}
 	a.nvidia.runtimeProber = staticRuntimeVersionProber{version: "dcgm-9.9", gpus: 1}

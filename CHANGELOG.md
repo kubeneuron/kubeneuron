@@ -338,6 +338,8 @@ API is `v1alpha1`.
 
 - The `GPUPlaybook` examples in the playbook guide and the operations guide named `onFailure.escalateTo`, a field the resource does not have; the field is `onFailure.playbookRef`. A playbook copied from those examples was rejected, or lost its escalation when applied without field validation.
 
+- In an installation without a DCGM client, which is the default, a GPU node that an AcceleratorRuntimeProfile selects was `Blocked` with reason `DriverUnsupported` and the advice to review its runtime profile, in the panel and in `kubeneuronctl readiness`, though nothing was wrong with the profile. A node whose GPUs cannot be reset is now `ObservedOnly` with reason `ResetUnavailable` there, and its explanation says that DCGM diagnostics are not set up and how to set them up. A request for a DCGM diagnostic on such a node is `Blocked` with reason `RuntimeNotReady` and says that the agent has no DCGM client. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading
