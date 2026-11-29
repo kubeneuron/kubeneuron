@@ -309,6 +309,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
       </div>
       <div id="recoveryReport" aria-live="polite">Loading recovery report…</div>
       <div class="stats" id="stats"></div>
+      <div id="removeFirstHeld" class="notice" style="display:none"></div>
       <div class="sectiontitle">Fleet health</div>
       <div class="fleet" id="fleetGrid"></div>
       <div class="sectiontitle">Recent activity</div>
@@ -631,6 +632,11 @@ function gpuClassFor(node, uuid){
 function heartbeatFresh(nodeSeen){
   return nodeSeen && (Date.now() - Date.parse(nodeSeen)) < 120000;
 }
+// The lines kubeneuronctl status prints for remove-first replacements that
+// wait; the controller writes them, the panel only lists them.
+function removeFirstHeld(incs){
+  return incs.filter(i => i.remove_first_held).map(i => `<div>${esc(i.remove_first_held)}</div>`).join("");
+}
 function renderOverview(){
   const incs = cache.incidents, nodes = cache.nodes;
   const active = incs.filter(i => ACTIVE(i.state));
@@ -644,6 +650,9 @@ function renderOverview(){
     statCard(stuck, "needs human", stuck ? "bad":"") +
     statCard(nodes.length - staleAgents + "/" + nodes.length, "agents healthy", staleAgents ? "bad":"ok") +
     statCard(gpus, "GPUs watched", "");
+  const held = removeFirstHeld(incs);
+  $("removeFirstHeld").style.display = held ? "block" : "none";
+  $("removeFirstHeld").innerHTML = held;
   $("ovSub").textContent = `${nodes.length} nodes · ${gpus} GPUs · ${incs.length} incidents total`;
   $("fleetGrid").innerHTML = nodes.map(n => {
     const fresh = heartbeatFresh(n.agent_last_seen);

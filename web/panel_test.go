@@ -380,3 +380,41 @@ process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(cases).map
 		}
 	}
 }
+
+// The overview lists the remove-first lines the controller sends, escaped,
+// and nothing when no replacement waits.
+func TestPanelOverviewListsRemoveFirstHeld(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	if !strings.Contains(page, `const held = removeFirstHeld(incs);`) || !strings.Contains(page, `id="removeFirstHeld"`) {
+		t.Fatal("renderOverview does not show the remove-first lines")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed; the lines are not rendered")
+	}
+	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
+	script := escLine + "\n" + panelFunction(t, page, "removeFirstHeld") + `
+process.stdout.write(JSON.stringify([
+  removeFirstHeld([{id: "a"}, {id: "b", remove_first_held: "pool <b>gpu: 3 of 4 nodes — replacement of n1 is waiting for x (incident b)"}]),
+  removeFirstHeld([{id: "a"}]),
+]));
+`
+	out, err := exec.Command(node, "-e", script).Output()
+	if err != nil {
+		t.Fatalf("node: %v", err)
+	}
+	var got []string
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if got[0] != "<div>pool &lt;b&gt;gpu: 3 of 4 nodes — replacement of n1 is waiting for x (incident b)</div>" {
+		t.Fatalf("held lines: %q", got[0])
+	}
+	if got[1] != "" {
+		t.Fatalf("lines without a held replacement: %q", got[1])
+	}
+}

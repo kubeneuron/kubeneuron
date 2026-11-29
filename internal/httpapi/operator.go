@@ -664,7 +664,19 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "listing incidents failed", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, listOrEmpty(incidents))
+	rows := make([]incidentRow, len(incidents))
+	for i, inc := range incidents {
+		rows[i] = incidentRow{Incident: inc, RemoveFirstHeld: types.RemoveFirstHeld(inc)}
+	}
+	writeJSON(w, rows)
+}
+
+// incidentRow is one incident of the list. RemoveFirstHeld is the line
+// kubeneuronctl status prints for a remove-first replacement that waits;
+// absent otherwise.
+type incidentRow struct {
+	*types.Incident
+	RemoveFirstHeld string `json:"remove_first_held,omitempty"`
 }
 
 // IncidentDetail is the incident plus its full audit trail. ImpactPreviewDigest
