@@ -473,7 +473,17 @@ func (c *Controller) holdForRepairOwner(ctx context.Context, inc *types.Incident
 		const missingText, changedText = "node no longer exists in inventory", "node identity changed since the incident opened"
 		missing, changed := errors.New(missingText), errors.New(changedText)
 		err := c.store.WithTx(ctx, func(tx store.Tx) error {
-			var err error
+			// The claim commits on its own, before the write that moves the
+			// incident on. An incident that changed after this pass read it
+			// takes nothing: one closed meanwhile has already released what
+			// it held, and would keep this claim.
+			fresh, err := tx.GetIncident(ctx, inc.ID)
+			if err != nil {
+				return err
+			}
+			if fresh.State != inc.State || !fresh.StateChangedAt.Equal(inc.StateChangedAt) {
+				return store.ErrConflict
+			}
 			owner, err = tx.ClaimNodeRemediation(ctx, inc.Target.Node, uid, inc.ID, time.Now())
 			if err != nil || owner != inc.ID || inc.CloudIdentity != nil {
 				return err
@@ -1455,7 +1465,12 @@ func (c *Controller) transitionWithRepairStep(ctx context.Context, inc *types.In
 		if err := tx.UpdateIncident(ctx, inc); err != nil {
 			return err
 		}
-		releaseRepair := to.Terminal() && !cloudOperationUnsettled(fresh)
+		releaseRepair, releaseFollowers, err := releasedByClose(inc, from, to, action, params, func() ([]*types.AuditEntry, error) {
+			return tx.AuditTrail(ctx, inc.ID)
+		})
+		if err != nil {
+			return err
+		}
 		// A rejected first approval can also release the node before execution.
 		if from == types.StateAwaitingApproval && to == types.StateNeedsHuman && params["approval_decision"] == string(types.ApprovalRejected) && !cloudOperationUnsettled(fresh) {
 			entries, err := tx.AuditTrail(ctx, inc.ID)
@@ -1464,27 +1479,11 @@ func (c *Controller) transitionWithRepairStep(ctx context.Context, inc *types.In
 			}
 			// A rewound playbook can be at step zero after an earlier
 			// execution. Only release when no step ever started.
-			releaseRepair = true
+			releaseRepair, releaseFollowers = true, true
 			for _, entry := range entries {
 				if entry.ToState == types.StateExecuting {
 					releaseRepair = false
 					break
-				}
-			}
-		}
-		releaseFollowers := true
-		if releaseRepair && from == types.StateVerifying && to == types.StateResolved && action == "resolve" {
-			switch params["infrastructure_evidence"] {
-			case "verified_replacement_node", "verified_recycle_inventory":
-				entries, err := tx.AuditTrail(ctx, inc.ID)
-				if err != nil {
-					return err
-				}
-				for _, entry := range entries {
-					if replacedByStep(inc, entry) {
-						releaseFollowers = false
-						break
-					}
 				}
 			}
 		}

@@ -146,9 +146,19 @@ type Tx interface {
 	RecordApproval(ctx context.Context, a *types.Approval) error
 }
 
+// RepairClaim is an incident's claim on the repair of a node identity, with
+// the state the incident was in when the claim was listed.
+type RepairClaim struct {
+	Node, NodeUID string
+	IncidentID    string
+	State         types.IncidentState
+}
+
 // Store is the persistence interface used by the controller.
 type Store interface {
 	ListRepairNodeIdentities(context.Context) ([]types.Node, error)
+	// ListRepairClaims lists every incident's claim on the repair of a node.
+	ListRepairClaims(context.Context) ([]RepairClaim, error)
 	// WithTx runs fn inside one transaction: either every mutation made
 	// through the Tx commits, or none do. fn must not retain the Tx.
 	WithTx(ctx context.Context, fn func(Tx) error) error

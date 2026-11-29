@@ -484,9 +484,10 @@ func (c *Controller) reconcileNodeHolds(ctx context.Context) (bool, bool) {
 // that a playbook switched off must come back even when the playbook never
 // reaches its restore step, a node a playbook cordoned must not stay out of
 // service because the playbook died before uncordoning it, a degraded-node
-// taint must not outlive the incident that placed it, and incidents on deleted
-// nodes must be closed as replaced. Each reads the cluster's own residue
-// rather than this process's memory, so recovery survives a restart.
+// taint must not outlive the incident that placed it, incidents on deleted
+// nodes must be closed as replaced, and a closed incident must not keep the
+// repair of its node from the incidents after it. Each reads the cluster's own
+// residue rather than this process's memory, so recovery survives a restart.
 func (c *Controller) runJanitors(ctx context.Context) {
 	tick := time.NewTicker(c.reconcileEvery)
 	defer tick.Stop()
@@ -501,6 +502,7 @@ func (c *Controller) runJanitors(ctx context.Context) {
 		cordonsSeen, taintsSeen := c.reconcileNodeHolds(passCtx)
 		c.reconcileJournalLabels(passCtx)
 		c.resolveIncidentsOnVanishedNodes(passCtx)
+		c.releaseRepairsOfClosedIncidents(passCtx)
 		c.pollInterruptions(passCtx)
 		// Retention waits for a pass that saw every cordon and taint; after a
 		// pass that could not list them it starts on its own next tick.

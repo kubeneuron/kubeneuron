@@ -5,6 +5,7 @@ package postgres
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -140,5 +141,42 @@ func TestPruneKeepsRepairOwnerWhileFollowerWaits(t *testing.T) {
 	}
 	if _, err := s.GetIncident(ctx, "owner"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("owner after the follower ended: %v, want ErrNotFound", err)
+	}
+}
+
+// The postgres half of the sqlite listing test, without a step guard: the
+// guards outlive the truncation between tests.
+func TestListRepairClaimsGivesEachOwnerWithItsStatePG(t *testing.T) {
+	s := openTestStore(t)
+	ctx := t.Context()
+	for id, state := range map[string]types.IncidentState{"closed": types.StateResolved, "open": types.StateEvaluating, "waiting": types.StateEvaluating} {
+		inc := testIncident(id)
+		inc.Target.GPUUUID = id
+		inc.State = state
+		if err := s.CreateIncident(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := s.WithTx(ctx, func(tx store.Tx) error {
+		for _, claim := range []struct{ node, uid, id string }{{"n1", "u1", "closed"}, {"n2", "u2", "open"}, {"n1", "u1", "waiting"}} {
+			if _, err := tx.ClaimNodeRemediation(ctx, claim.node, claim.uid, claim.id, time.Now()); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := s.ListRepairClaims(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []store.RepairClaim{
+		{Node: "n1", NodeUID: "u1", IncidentID: "closed", State: types.StateResolved},
+		{Node: "n2", NodeUID: "u2", IncidentID: "open", State: types.StateEvaluating},
+	}
+	if !slices.Equal(claims, want) {
+		t.Fatalf("claims = %+v, want %+v", claims, want)
 	}
 }

@@ -9,6 +9,7 @@ import (
 
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1304,6 +1305,49 @@ func TestReleaseVanishedRepairNodeKeepsReplacementUID(t *testing.T) {
 		if err := s.SQL.QueryRow("SELECT COUNT(*),MIN(node_uid) FROM "+table).Scan(&count, &uid); err != nil || count != 1 || uid != "current" {
 			t.Fatalf("%s: count=%d UID=%q error=%v", table, count, uid, err)
 		}
+	}
+}
+
+// The janitors find the node repairs that closed incidents still hold by
+// the owners' states, so the listing gives each owner with its state, and
+// neither an incident waiting for an owner nor a node's step guard.
+func TestListRepairClaimsGivesEachOwnerWithItsState(t *testing.T) {
+	s, openErr := Open(":memory:")
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	ctx := t.Context()
+	for id, state := range map[string]types.IncidentState{"closed": types.StateResolved, "open": types.StateEvaluating, "waiting": types.StateEvaluating} {
+		inc := testIncident(id, time.Now())
+		inc.Target.GPUUUID = id
+		inc.State = state
+		if err := s.CreateIncident(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := s.WithTx(ctx, func(tx store.Tx) error {
+		for _, claim := range []struct{ node, uid, id string }{{"n1", "u1", "closed"}, {"n2", "u2", "open"}, {"n1", "u1", "waiting"}} {
+			if _, err := tx.ClaimNodeRemediation(ctx, claim.node, claim.uid, claim.id, time.Now()); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ClaimRepairStep(ctx, "n3", "u3", "open", "", false, time.Now())
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := s.ListRepairClaims(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []store.RepairClaim{
+		{Node: "n1", NodeUID: "u1", IncidentID: "closed", State: types.StateResolved},
+		{Node: "n2", NodeUID: "u2", IncidentID: "open", State: types.StateEvaluating},
+	}
+	if !slices.Equal(claims, want) {
+		t.Fatalf("claims = %+v, want %+v", claims, want)
 	}
 }
 

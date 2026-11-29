@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -203,6 +204,27 @@ func (q *Queries) ListRepairNodeIdentities(ctx context.Context) ([]types.Node, e
 		nodes = append(nodes, n)
 	}
 	return nodes, rows.Err()
+}
+
+// ListRepairClaims lists the owner of each node repair with the owner's state.
+func (q *Queries) ListRepairClaims(ctx context.Context) ([]store.RepairClaim, error) {
+	rows, err := q.db.QueryContext(ctx, `SELECT o.node,o.node_uid,o.incident_id,i.state FROM node_remediation_owners AS o
+ JOIN incidents AS i ON i.id=o.incident_id ORDER BY o.incident_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var claims []store.RepairClaim
+	for rows.Next() {
+		var c store.RepairClaim
+		var state string
+		if err := rows.Scan(&c.Node, &c.NodeUID, &c.IncidentID, &state); err != nil {
+			return nil, err
+		}
+		c.State = types.IncidentState(state)
+		claims = append(claims, c)
+	}
+	return claims, rows.Err()
 }
 
 // NodeRemediationOwner reads the existing owner without taking a new claim.

@@ -324,6 +324,8 @@ API is `v1alpha1`.
 
 - The DCGM diagnostic now runs with the dcgmi client and the DCGM endpoint that the agent is configured with (`spec.agent.hostTooling.dcgmiPath`). This affects the Quick and Extended levels of `kubeneuronctl health-check` and the `RunDiag` playbook step. Before, the agent called a client at a fixed path in its own image, where there is none, so the diagnostic never started: the health check ended as `failed`, and a `RunDiag` step was counted as a failed repair and the incident moved on to the next playbook. A diagnostic that cannot start is no longer counted as a failed repair: the incident goes to `NEEDS_HUMAN` and says what to set. Present in v1.0.0-rc.1 and v1.0.0-rc.2; in those versions, do not use the Quick and Extended health checks and keep `RunDiag` out of your playbooks. Checked in unit tests; it has not run on a live cluster.
 
+- When an incident was resolved, for example with `kubeneuronctl resolve`, at the moment the controller was taking the node's repair for it, the closed incident could keep the repair of that node. Later incidents on the node then waited with `wait-for-node-repair: node repair is owned by incident <id>`, and no step ran for them until the node was deleted or replaced; a controller restart did not help. The controller no longer takes the repair for an incident that has changed in the meantime, and it now releases a repair that a closed incident still holds and records `release-node-repair` in that incident's audit trail. After the upgrade this happens by itself, and an incident that was waiting goes on. Present in v1.0.0-rc.1 and v1.0.0-rc.2.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading
