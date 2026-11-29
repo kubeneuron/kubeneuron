@@ -181,9 +181,7 @@ func crashWhen(t *testing.T, c *Controller, st *sqlite.Store, id string, cond fu
 		time.Sleep(2 * time.Millisecond)
 	}
 	crash()
-	for c.isInFlight(id) {
-		time.Sleep(time.Millisecond)
-	}
+	waitStepDone(t, c, id)
 }
 
 func planPhase(phase cloud.RemoveFirstPhase) func(*types.Incident) bool {

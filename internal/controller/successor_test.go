@@ -1047,9 +1047,7 @@ func TestAddFirstRestartContinuesTheSameOperation(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 	}
 	crash()
-	for c.isInFlight(id) {
-		time.Sleep(time.Millisecond)
-	}
+	waitStepDone(t, c, id)
 	p.mu.Lock()
 	p.createAfter = 0
 	p.mu.Unlock()

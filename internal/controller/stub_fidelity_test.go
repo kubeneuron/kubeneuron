@@ -324,9 +324,7 @@ func reconcileUntil(t *testing.T, c *Controller, st *sqlite.Store, id string, st
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		c.reconcile(context.Background())
-		for c.isInFlight(id) {
-			time.Sleep(time.Millisecond)
-		}
+		waitStepDone(t, c, id)
 		inc, entries := mustIncident(t, st, id), trail(t, st, id)
 		if stop(inc, entries) || time.Now().After(deadline) {
 			return inc, entries
