@@ -94,7 +94,7 @@ func (m *Manager) Decide(ctx context.Context, incidentID string, step StepIdenti
 		return err
 	}
 	if inc.State != types.StateAwaitingApproval {
-		return fmt.Errorf("incident %s is in state %s, not awaiting approval", incidentID, inc.State)
+		return inc.State.WithTerminalState(fmt.Errorf("incident %s is in state %s, not awaiting approval", incidentID, inc.State))
 	}
 	// A decided round says so even after its TTL: a withdrawn round whose
 	// step waits at a limit is not an expired request.

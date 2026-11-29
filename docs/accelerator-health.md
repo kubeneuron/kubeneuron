@@ -395,7 +395,7 @@ nothing new and changes nothing.
   Agents send a full report at registration heartbeats. Reports expire two minutes
   after receipt. A node
   asked for by name whose agent reports none (an older agent, or no agent) has
-  one `agent` row `unknown` saying there is no data.
+  one `agent` row `unknown`. When no report is available, the CLI shows how to check the agent Pod. When the last report is stale, it also gives its time in UTC.
 - **Nodes without an accelerator.** A node whose agent found no accelerator
   on it and reads none of its sources there has one `agent` row instead of a
   row for each source, with the state `no-accelerator`. The command prints it

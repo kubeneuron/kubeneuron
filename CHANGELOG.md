@@ -164,6 +164,8 @@ API is `v1alpha1`.
 
 ### Changed
 
+- Repeating `kubeneuronctl resolve` on a resolved incident now exits with status 0 and says that nothing changed. Approve and reject explain when the incident is already closed. The health command tells you when the controller has no current agent report for a node and how to check its agent Pod.
+
 - The controller now exits with status 1 when it stops on a failure while it is the leader: a failed configuration reload, a store error, or an error in its run loop. Before, it exited with status 0. Losing leadership to the other replica still exits with status 0, so a failover does not count as a failure.
 
 - With a PostgreSQL store, both controller Pods are now ready and take requests. The standby passes each connection on the API, agent and training ports to the leader, which serves it, so `kubectl get deployment` shows the controller as 2/2 and the `KubePodNotReady` and `KubeDeploymentReplicasMismatch` alerts no longer fire for a healthy installation. A standby is ready while it can reach PostgreSQL and the leader on port 9444.

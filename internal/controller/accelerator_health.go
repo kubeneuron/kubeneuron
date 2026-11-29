@@ -32,8 +32,7 @@ var agentSourceToken = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 const kernelLogUnavailable = "kernel-log-unavailable"
 
 // AcceleratorHealth is the last read of every accelerator health source,
-// for every node or for the one named exactly. It reads only what this
-// controller holds in memory and changes nothing. Rows are sorted by node,
+// for every node or for the one named exactly. For a missing source report it also checks the stored agent heartbeat. Rows are sorted by node,
 // source, profile, rule and device; past maxHealthRows the view is
 // truncated. The text of a row is KubeNeuron's own; what a source reports is
 // repeated only as a bounded reason, never a condition's message or a
@@ -131,10 +130,10 @@ func (c *Controller) AcceleratorHealth(ctx context.Context, node string) types.A
 				continue
 			}
 		}
-		rows = append(rows, agentHealthRows(source.Node, []types.AgentSignalSource{source}, false)...)
+		rows = append(rows, agentHealthRows(source.Node, []types.AgentSignalSource{source})...)
 	}
 	if node != "" && len(sourcesFromAgents) == 0 {
-		rows = append(rows, agentHealthRows(node, nil, true)...)
+		rows = append(rows, c.missingAgentSources(ctx, node))
 	}
 
 	slices.SortFunc(rows, func(a, b types.AcceleratorHealthRow) int {
@@ -149,6 +148,27 @@ func (c *Controller) AcceleratorHealth(ctx context.Context, node string) types.A
 		view.Rows = []types.AcceleratorHealthRow{}
 	}
 	return view
+}
+
+// missingAgentSources distinguishes an absent report from a quiet agent.
+func (c *Controller) missingAgentSources(ctx context.Context, node string) types.AcceleratorHealthRow {
+	c.health.mu.Lock()
+	last := c.health.agentReports[node].received
+	c.health.mu.Unlock()
+	if record, err := c.store.GetNode(ctx, node); err == nil && record.AgentLastSeen.After(last) {
+		last = record.AgentLastSeen
+	}
+	row := types.AcceleratorHealthRow{Node: node, Source: agentHealthSource, State: string(nodehealth.StateUnknown), ReadAt: last}
+	switch {
+	case last.IsZero():
+		row.Reason, row.Why = "agent-report-unavailable", "No agent report is available for this node."
+	case time.Since(last) > agentReportTTL:
+		row.Reason = "agent-report-stale"
+		row.Why = "The last agent report for this node was at " + last.UTC().Format(time.RFC3339) + "."
+	default:
+		row.Why = "no data: the node's agent reports no signal sources"
+	}
+	return row
 }
 
 type agentSourceSnapshot struct {
@@ -237,7 +257,7 @@ func healthRows(source string, h nodehealth.NodeHealth, readAt time.Time) []type
 // source the agent can read is not healthy for it; an agent that lists no
 // sources, an older one or none at all, gives no data, shown only when the
 // node was asked for.
-func agentHealthRows(node string, sources []types.AgentSignalSource, asked bool) []types.AcceleratorHealthRow {
+func agentHealthRows(node string, sources []types.AgentSignalSource) []types.AcceleratorHealthRow {
 	var rows []types.AcceleratorHealthRow
 	for _, s := range sources {
 		if s.Node != "" && s.Node != node {
@@ -273,10 +293,6 @@ func agentHealthRows(node string, sources []types.AgentSignalSource, asked bool)
 			}
 		}
 		rows = append(rows, row)
-	}
-	if len(rows) == 0 && asked {
-		rows = append(rows, types.AcceleratorHealthRow{Node: node, Source: agentHealthSource, State: string(nodehealth.StateUnknown),
-			Why: "no data: the node's agent reports no signal sources (an older agent, or no agent)"})
 	}
 	return rows
 }

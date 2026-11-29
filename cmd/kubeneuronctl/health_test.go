@@ -50,6 +50,9 @@ func TestHealthCommand(t *testing.T) {
 		return out.String()
 	}
 	out := run("health", "--node", "gpu-1")
+	if positional := run("health", "gpu-1"); positional != out {
+		t.Fatalf("positional health output %q, want %q", positional, out)
+	}
 	if query != "node=gpu-1" {
 		t.Fatalf("query %q", query)
 	}
@@ -115,5 +118,19 @@ func TestHealthNodeWithoutAnAccelerator(t *testing.T) {
 	var view types.AcceleratorHealthView
 	if err := json.Unmarshal([]byte(run("health", "--json")), &view); err != nil || len(view.Rows) != 3 || view.Rows[0].State != types.HealthRowNoAccelerator {
 		t.Fatalf("json %+v %v", view, err)
+	}
+}
+
+func TestHealthAgentReportGuidance(t *testing.T) {
+	for _, tc := range []struct{ reason, why string }{
+		{"agent-report-unavailable", "No agent report is available for this node."},
+		{"agent-report-stale", "The last agent report for this node was at 2026-11-18T12:00:00Z."},
+	} {
+		var out bytes.Buffer
+		printHealth(&out, types.AcceleratorHealthView{Rows: []types.AcceleratorHealthRow{{Node: "worker", Source: "agent", State: "unknown", Reason: tc.reason, Why: tc.why}}})
+		want := "worker: " + tc.why + " Check the agent Pod: kubectl -n <namespace> get pods -o wide --field-selector spec.nodeName=worker\n"
+		if out.String() != want {
+			t.Fatalf("got %q, want %q", out.String(), want)
+		}
 	}
 }

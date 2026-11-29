@@ -123,11 +123,11 @@ func (c *Controller) DecideApproval(ctx context.Context, id, actor, channel stri
 	// step from a different park. Refuse; the walk re-parks epoch-0 incidents
 	// into round 1, and the human decides that verifiable round.
 	if inc.ApprovalEpoch == 0 {
-		return fmt.Errorf("cannot record a decision for %s: its park predates approval rounds; the controller will re-park it — decide the fresh request", id)
+		return inc.State.WithTerminalState(fmt.Errorf("cannot record a decision for %s: its park predates approval rounds; the controller will re-park it — decide the fresh request", id))
 	}
 	if inc.State != types.StateAwaitingApproval {
 		if inc.State == types.StateExpired {
-			return approval.ExpiredRequest(id)
+			return inc.State.WithTerminalState(approval.ExpiredRequest(id))
 		}
 		trail, err := c.store.AuditTrail(ctx, id)
 		if err != nil {
@@ -135,7 +135,7 @@ func (c *Controller) DecideApproval(ctx context.Context, id, actor, channel stri
 		}
 		for _, entry := range trail {
 			if entry.FromState == types.StateAwaitingApproval && entry.Action == "approval-expired" {
-				return approval.ExpiredRequest(id)
+				return inc.State.WithTerminalState(approval.ExpiredRequest(id))
 			}
 		}
 	}
@@ -146,8 +146,8 @@ func (c *Controller) DecideApproval(ctx context.Context, id, actor, channel stri
 	// carry a round (older CLI, raw curl) and keeps the bind-to-current
 	// behavior, which the resume-time requestMismatch still guards.
 	if expectedEpoch > 0 && expectedEpoch != inc.ApprovalEpoch {
-		return approval.RequestChanged(fmt.Errorf("the approval request for %s changed since it was displayed (you decided round %d; round %d is current) — re-read the incident and decide again",
-			id, expectedEpoch, inc.ApprovalEpoch))
+		return inc.State.WithTerminalState(approval.RequestChanged(fmt.Errorf("the approval request for %s changed since it was displayed (you decided round %d; round %d is current) — re-read the incident and decide again",
+			id, expectedEpoch, inc.ApprovalEpoch)))
 	}
 	// A decided round answers with its decision before anything else is
 	// checked, also while the incident still waits: a withdrawn round whose
@@ -157,11 +157,11 @@ func (c *Controller) DecideApproval(ctx context.Context, id, actor, channel stri
 		return err
 	}
 	if prior != nil {
-		return approval.AlreadyDecided{IncidentID: id, Round: inc.ApprovalEpoch, Prior: prior}
+		return inc.State.WithTerminalState(approval.AlreadyDecided{IncidentID: id, Round: inc.ApprovalEpoch, Prior: prior})
 	}
 	request, err := c.store.GetApprovalRequest(ctx, id, inc.ApprovalEpoch)
 	if err != nil {
-		return fmt.Errorf("cannot record a decision for %s: its current approval round has no request record; wait for the controller to re-park it", id)
+		return inc.State.WithTerminalState(fmt.Errorf("cannot record a decision for %s: its current approval round has no request record; wait for the controller to re-park it", id))
 	}
 	// The impact digest closes the same window for the preview that the
 	// epoch closes for the request: an approve may be bound to the exact
@@ -260,7 +260,7 @@ func (c *Controller) ResolveIncidentRequest(ctx context.Context, id, actor, reas
 	// the current incident.
 	probe := *current
 	if err := playbook.Transition(&probe, types.StateResolved); err != nil {
-		return nil, false, err
+		return nil, false, current.State.WithTerminalState(err)
 	}
 	record, created, err := operational.PutOperationalIdempotency(ctx, &types.OperationalIdempotencyRecord{
 		Kind: types.ResourceIncidentOperation, Actor: actor, Key: storageKey,

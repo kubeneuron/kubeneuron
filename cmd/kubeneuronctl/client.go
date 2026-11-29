@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 // client is a thin authenticated JSON client for the controller API.
@@ -140,6 +142,10 @@ func (c *client) doHeaders(method, path string, in, out any, headers map[string]
 func (c *client) responseFailure(method, path string, resp *http.Response) error {
 	detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	body := string(detail)
+	state := types.IncidentState(resp.Header.Get("X-Incident-Terminal-State"))
+	if state.Terminal() && (resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusBadRequest) {
+		return &types.TerminalIncidentError{State: state, Err: fmt.Errorf("%s %s: %s", method, path, resp.Status)}
+	}
 	if explained := explainResponse(resp, body, c.command, c.token != ""); explained != nil {
 		return &responseError{resp.StatusCode, explained}
 	}

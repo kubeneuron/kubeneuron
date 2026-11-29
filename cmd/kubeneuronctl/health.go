@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -19,16 +20,23 @@ import (
 // health source (GET /api/v1/accelerator-health).
 func cmdHealth() *cobra.Command {
 	c := &cobra.Command{
-		Use:   "health",
+		Use:   "health [node]",
 		Short: "Show each node's accelerator health per source (healthy, fault, unknown, ignored, no-signal) with the rule and why",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := newClient(cmd)
 			if err != nil {
 				return err
 			}
 			path := types.AcceleratorHealthPath
-			if node, _ := cmd.Flags().GetString("node"); node != "" {
+			node, _ := cmd.Flags().GetString("node")
+			if len(args) != 0 {
+				if node != "" && node != args[0] {
+					return fmt.Errorf("the node argument and --node must name the same node")
+				}
+				node = args[0]
+			}
+			if node != "" {
 				path += "?node=" + url.QueryEscape(node)
 			}
 			var view types.AcceleratorHealthView
@@ -58,7 +66,14 @@ func printHealth(out io.Writer, view types.AcceleratorHealthView) {
 	// A node without an accelerator is one line after the table.
 	var table, bare []types.AcceleratorHealthRow
 	for _, r := range view.Rows {
-		if r.State == types.HealthRowNoAccelerator {
+		if r.Source == "agent" && (r.Reason == "agent-report-unavailable" || r.Reason == "agent-report-stale") {
+			node := r.Node
+			if len(validation.IsDNS1123Subdomain(node)) != 0 {
+				node = "<node>"
+			}
+			r.Why += " Check the agent Pod: kubectl -n <namespace> get pods -o wide --field-selector spec.nodeName=" + node
+			bare = append(bare, r)
+		} else if r.State == types.HealthRowNoAccelerator {
 			bare = append(bare, r)
 		} else {
 			table = append(table, r)

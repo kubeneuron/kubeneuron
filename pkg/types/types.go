@@ -270,6 +270,23 @@ func (s Signal) Vendor() AcceleratorVendor {
 // IncidentState is a state of the per-target incident state machine.
 type IncidentState string
 
+// TerminalIncidentError carries the state that prevented an operator action.
+type TerminalIncidentError struct {
+	State IncidentState
+	Err   error
+}
+
+func (e *TerminalIncidentError) Error() string { return e.Err.Error() }
+func (e *TerminalIncidentError) Unwrap() error { return e.Err }
+
+// WithTerminalState annotates a refusal while preserving its original cause.
+func (s IncidentState) WithTerminalState(err error) error {
+	if err != nil && s.Terminal() {
+		return &TerminalIncidentError{State: s, Err: err}
+	}
+	return err
+}
+
 const (
 	StateOpen             IncidentState = "OPEN"
 	StateObserving        IncidentState = "OBSERVING"

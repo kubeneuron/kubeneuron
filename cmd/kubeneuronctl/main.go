@@ -869,6 +869,19 @@ func numberOr(v any) string {
 	return "—"
 }
 
+func closedIncidentResult(cmd *cobra.Command, id string, err error, plainResolve bool) error {
+	var terminal *types.TerminalIncidentError
+	if !errors.As(err, &terminal) {
+		return err
+	}
+	message := fmt.Sprintf("Incident %s is already %s. Nothing was changed.", id, terminal.State)
+	if plainResolve && terminal.State == types.StateResolved {
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), message)
+		return err
+	}
+	return errors.New(message)
+}
+
 func decisionCommand(use, short, route string, withRound bool) *cobra.Command {
 	c := &cobra.Command{Use: use, Short: short, Args: incidentIDArg, RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient(cmd)
@@ -916,7 +929,7 @@ func decisionCommand(use, short, route string, withRound bool) *cobra.Command {
 			}
 		}
 		if err := cl.do("POST", "/api/v1/incidents/"+url.PathEscape(args[0])+route, body, nil); err != nil {
-			return err
+			return closedIncidentResult(cmd, args[0], err, false)
 		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", strings.TrimPrefix(route, "/"), args[0])
 		switch route {
@@ -1023,7 +1036,8 @@ func cmdResolve() *cobra.Command {
 				EarlierSuccessorSettled bool `json:"earlier_successor_settled"`
 			}
 			if err := client.doHeaders("POST", "/api/v1/incidents/"+url.PathEscape(args[0])+"/resolve", body, &incident, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
-				return incidentNotFound(cmd, args[0], err)
+				plain := !settled && reason == "" && version == 0 && !cmd.Flags().Changed("actor")
+				return closedIncidentResult(cmd, args[0], incidentNotFound(cmd, args[0], err), plain)
 			}
 			if incident.EarlierSuccessorSettled {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Recorded: the replacement node left by an earlier attempt of incident %s is settled. The incident stays open; its current attempt continues.\n", incident.ID)

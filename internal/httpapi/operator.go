@@ -955,6 +955,13 @@ type DecisionRequest struct {
 	ImpactDigest string `json:"impact_digest,omitempty"`
 }
 
+func setTerminalIncidentHeader(w http.ResponseWriter, err error) {
+	var terminal *types.TerminalIncidentError
+	if errors.As(err, &terminal) {
+		w.Header().Set("X-Incident-Terminal-State", string(terminal.State))
+	}
+}
+
 func (s *Server) handleDecision(decision types.ApprovalDecision) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req DecisionRequest
@@ -967,6 +974,7 @@ func (s *Server) handleDecision(decision types.ApprovalDecision) http.HandlerFun
 			return
 		}
 		if err := s.operator.DecideApproval(r.Context(), r.PathValue("id"), actor, "api", decision, req.ParkEpoch, req.Reason, req.ImpactDigest); err != nil {
+			setTerminalIncidentHeader(w, err)
 			var decided approval.AlreadyDecided
 			var changed approval.ChangedRequest
 			var invalid approval.InvalidDecision
@@ -1050,6 +1058,7 @@ func (s *Server) handleIdempotentResolve(w http.ResponseWriter, r *http.Request,
 	}
 	incident, replayed, err := resolve(r.Context(), r.PathValue("id"), actor, request.Reason, request.ResourceVersion, key)
 	if err != nil {
+		setTerminalIncidentHeader(w, err)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			http.Error(w, "incident not found", http.StatusNotFound)

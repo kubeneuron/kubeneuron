@@ -207,7 +207,7 @@ func TestAcceleratorHealthAgentSources(t *testing.T) {
 
 	delete(sources, "trn-1")
 	rows = healthRowsOf(c.AcceleratorHealth(ctx, "trn-1"), agentHealthSource)
-	if len(rows) != 1 || rows[0].State != string(nodehealth.StateUnknown) || !strings.Contains(rows[0].Why, "no data") {
+	if len(rows) != 1 || rows[0].State != string(nodehealth.StateUnknown) || rows[0].Reason != "agent-report-unavailable" {
 		t.Fatalf("an agent with no sources %+v", rows)
 	}
 	if rows := healthRowsOf(c.AcceleratorHealth(ctx, ""), agentHealthSource); len(rows) != 0 {
@@ -253,7 +253,7 @@ func TestAcceleratorHealthAgentKernelSourceVia(t *testing.T) {
 		{"kmsg", "the agent reads this source from /dev/kmsg; a fault it reads opens an incident, and none read is not health"},
 		{"", "the agent reads this source; a fault it reads opens an incident, and none read is not health"},
 	} {
-		rows := agentHealthRows("gpu-1", []types.AgentSignalSource{{Node: "gpu-1", Source: "nvidia-kmsg", Available: true, Via: tc.via}}, true)
+		rows := agentHealthRows("gpu-1", []types.AgentSignalSource{{Node: "gpu-1", Source: "nvidia-kmsg", Available: true, Via: tc.via}})
 		if len(rows) != 1 || rows[0].State != types.HealthRowAvailable || rows[0].Why != tc.why {
 			t.Fatalf("via %q rows %+v, want why %q", tc.via, rows, tc.why)
 		}
@@ -263,7 +263,7 @@ func TestAcceleratorHealthAgentKernelSourceVia(t *testing.T) {
 	if err := json.Unmarshal([]byte(`[{"node":"gpu-1","source":"amd-kmsg","class":"pcie","available":true,"read_at":"2026-11-20T00:00:00Z"}]`), &old); err != nil {
 		t.Fatal(err)
 	}
-	if rows := agentHealthRows("gpu-1", old, true); len(rows) != 1 ||
+	if rows := agentHealthRows("gpu-1", old); len(rows) != 1 ||
 		rows[0].Why != "the agent reads this source; a fault it reads opens an incident, and none read is not health" {
 		t.Fatalf("older agent rows %+v", rows)
 	}
@@ -393,5 +393,18 @@ func TestAcceleratorHealthNodeWithoutAnAcceleratorWithoutTheJournal(t *testing.T
 				t.Fatalf("a configuration without agent_journal changed the label: %q, %d writes", p.dir("gpu"), p.writes)
 			}
 		})
+	}
+}
+
+func TestHealthAfterAgentReportExpires(t *testing.T) {
+	c, st, _, _ := healthFixture(t)
+	ctx := context.Background()
+	last := time.Now().UTC().Truncate(time.Second).Add(-2 * agentReportTTL)
+	if err := st.UpsertNode(ctx, &types.Node{Name: "worker", UID: "uid", Platform: "kubernetes", AgentLastSeen: last}); err != nil {
+		t.Fatal(err)
+	}
+	rows := healthRowsOf(c.AcceleratorHealth(ctx, "worker"), agentHealthSource)
+	if len(rows) != 1 || rows[0].Reason != "agent-report-stale" || !rows[0].ReadAt.Equal(last) {
+		t.Fatalf("stale report: %+v", rows)
 	}
 }

@@ -71,9 +71,18 @@ func TestFollowerShowsOwnerSettlementCommand(t *testing.T) {
 	if got := show(); strings.Contains(got, "--cloud-operation-settled") || strings.Contains(got, "unavailable [node-repair]") {
 		t.Fatalf("stale hold after settlement:\n%s", got)
 	}
+	wantClosed := "Incident " + owner.ID + " is already RESOLVED. Nothing was changed."
+	if out, err := runCommand(t, server.URL, "resolve", owner.ID); err != nil || strings.TrimSpace(out) != wantClosed {
+		t.Fatalf("repeat resolve: output %q, error %v", out, err)
+	}
+	for _, command := range []string{"approve", "reject"} {
+		if _, err := runCommand(t, server.URL, command, owner.ID); err == nil || err.Error() != wantClosed {
+			t.Fatalf("%s returned %v", command, err)
+		}
+	}
 	_, err = runCommand(t, server.URL, "resolve", owner.ID, "--cloud-operation-settled", "--reason", "checked again")
-	if err == nil || !strings.Contains(err.Error(), "Incident "+owner.ID+" has no open cloud operation to mark as settled.") {
-		t.Fatalf("missing no-open-operation explanation: %v", err)
+	if err == nil || err.Error() != wantClosed {
+		t.Fatalf("missing closed-incident explanation: %v", err)
 	}
 }
 

@@ -779,3 +779,36 @@ func TestShowWithdrawnRound(t *testing.T) {
 	}
 	checkGolden(t, "incident-withdrawn-round.golden", []byte(out))
 }
+
+func TestClosedIncidentCommands(t *testing.T) {
+	for _, tc := range []struct {
+		args    []string
+		state   types.IncidentState
+		success bool
+	}{
+		{[]string{"resolve", "inc"}, types.StateResolved, true},
+		{[]string{"resolve", "inc", "--reason", "checked"}, types.StateResolved, false},
+		{[]string{"resolve", "inc", "--cloud-operation-settled", "--reason", "checked"}, types.StateResolved, false},
+		{[]string{"resolve", "inc"}, types.StateExpired, false},
+		{[]string{"approve", "inc"}, types.StateSuperseded, false},
+		{[]string{"reject", "inc"}, types.StateResolved, false},
+	} {
+		t.Run(strings.Join(tc.args, " ")+string(tc.state), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Incident-Terminal-State", string(tc.state))
+				http.Error(w, "old response body", http.StatusConflict)
+			}))
+			defer server.Close()
+			out, err := runCommand(t, server.URL, tc.args...)
+			if tc.success != (err == nil) {
+				t.Fatalf("output %q, err %v", out, err)
+			}
+			if err != nil {
+				out = err.Error()
+			}
+			if want := "Incident inc is already " + string(tc.state) + ". Nothing was changed."; strings.TrimSpace(out) != want {
+				t.Fatalf("got %q, want %q", out, want)
+			}
+		})
+	}
+}
