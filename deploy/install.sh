@@ -2030,5 +2030,7 @@ printf '  KUBENEURONCTL_TOKEN=$(kubectl -n %q get secret %q -o jsonpath='\''{.da
 if [[ $execution_mode == DryRun ]]; then
 	echo '  In the first terminal, open a DryRun incident for the fictitious node quickstart-demo.'
 	echo '  kubeneuronctl --server http://127.0.0.1:8080 remediate quickstart-demo --class xid-app'
-	echo '  KubeNeuron records the incident and shows what it would do. It performs no node actions.'
+	echo '  KubeNeuron records the incident and closes it as node-unknown, because the cluster has no node of that name.'
+	echo '  To see what KubeNeuron does on a node of this cluster, run the same command with a name from kubectl get nodes. In DryRun it performs no node actions.'
+	echo '  kubeneuronctl --server http://127.0.0.1:8080 remediate <node> --class xid-app'
 fi

@@ -131,6 +131,19 @@ Look for `dry-run:   true` and the observe playbook. You may first see `OPEN` or
 `OBSERVING`. The expected outcome is `RESOLVED` with `node-unknown` because
 the demo node is fictitious. Repeat the show command to see the final audit trail.
 
+To see what KubeNeuron does on a node of your cluster, run the same command
+with a node name from `kubectl get nodes`. The incident shows the node's
+conditions and any training jobs on it, stays under the observe playbook, and
+closes after an hour without another signal. In DryRun KubeNeuron performs no
+node actions.
+
+```sh
+kubeneuronctl --server http://127.0.0.1:8080 remediate <node> --class xid-app
+```
+
+To close it sooner, run
+`kubeneuronctl --server http://127.0.0.1:8080 resolve <incident-id>`.
+
 For the local Go walkthrough, see the [developer demo](developer-demo.md).
 To configure real node replacement, follow the guide for your provider:
 [Amazon EKS](cloud-aws.md), [Azure Kubernetes Service (AKS)](cloud-azure.md),

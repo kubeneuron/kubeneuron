@@ -131,7 +131,12 @@ operator_args() {
         fail "steps without the Next steps heading"
     awk '/^  kubectl -n .* port-forward service\/.*-controller 8080:8080$/ {print substr($0,3); n++} END {exit n!=1}' "$work/install.log" > "$work/forward-command"
     printed 'KUBENEURONCTL_TOKEN=' > "$work/status-command"
-    printed 'kubeneuronctl --server' > "$work/demo-command"
+    printed 'kubeneuronctl --server http://127.0.0.1:8080 remediate quickstart-demo ' > "$work/demo-command"
+    # The same command for a node of the cluster, as the quickstart gives it.
+    printed 'kubeneuronctl --server http://127.0.0.1:8080 remediate <node> ' > "$work/node-command"
+    [[ $(<"$work/node-command") == "$(sed 's/ quickstart-demo / <node> /' "$work/demo-command")" ]] ||
+        fail "the command for a node of the cluster is not the demo command"
+    grep -Fxq -f "$work/node-command" "$REPO_ROOT/docs/quickstart.md" || fail "Quickstart node command differs from installer"
     unset KUBENEURONCTL_TOKEN
     export HOME="$work/clean-home" TMPDIR="$work/downloads"
     cd "$HOME"
@@ -251,7 +256,7 @@ install
 	fail "a re-run reset the installation's execution mode"
 grep -Fxq "  kubectl -n $namespace port-forward service/$name-controller 8080:8080" "$work/install.log" || fail "missing fallback port-forward"
 grep -Fxq "  KUBENEURONCTL_TOKEN=\$(kubectl -n $namespace get secret $name-operator-api-token -o jsonpath='{.data.token}' | base64 -d) && export KUBENEURONCTL_TOKEN && kubeneuronctl --server http://127.0.0.1:8080 status" "$work/install.log" || fail "missing fallback status command"
-if grep -Fq 'remediate quickstart-demo' "$work/install.log"; then fail "paused installation printed a DryRun command"; fi
+if grep -Fq -e 'remediate quickstart-demo' -e 'remediate <node>' "$work/install.log"; then fail "paused installation printed a DryRun command"; fi
 if grep -Fq -f <("$KUBECTL_BIN" -n "$namespace" get secret "$name-operator-api-token" -o jsonpath='{.data.token}' | base64 -d) "$work/install.log"; then
 	fail "installer printed the API token"
 fi
@@ -277,7 +282,10 @@ grep -Fq "$name-observe (step " "$work/first-run.out" || fail "first-run inciden
 incident=$(awk '$1 == "id:" {print $2}' "$work/first-run.out")
 [[ -n $incident ]] || fail "first-run incident lacks ID"
 # Exercise the same dry-run path against a real Node so its UID and Ready
-# status can be checked against the API rather than the synthetic demo name.
+# status can be checked against the API rather than the synthetic demo name:
+# the command the installer printed for a node of the cluster, with this node
+# and this test's port-forward. It opens a DryRun incident that the observe
+# playbook keeps in OBSERVING, as the quickstart says.
 node=$("$KUBECTL_BIN" get nodes -o jsonpath='{.items[0].metadata.name}')
 node_uid=$("$KUBECTL_BIN" get node "$node" -o jsonpath='{.metadata.uid}')
 ready=$("$KUBECTL_BIN" get node "$node" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')
@@ -285,20 +293,23 @@ ready=$("$KUBECTL_BIN" get node "$node" -o jsonpath='{.status.conditions[?(@.typ
  export KUBENEURONCTL_TOKEN
  KUBENEURONCTL_TOKEN=$(sed 's/^Authorization: Bearer //' "$work/header")
  ctl=(kubeneuronctl --server "http://127.0.0.1:$port")
- "${ctl[@]}" remediate "$node" --class xid-app >/dev/null
+ sed -e "s|<node>|$node|" -e "s|http://127.0.0.1:8080 |http://127.0.0.1:$port |" "$work/node-command" > "$work/node-demo"
+ # shellcheck disable=SC1091
+ source "$work/node-demo" >/dev/null
  deadline=$((SECONDS+90))
  until ((SECONDS >= deadline)); do
    id=$("${ctl[@]}" incidents | awk -v node="$node" '$3=="xid-app" && $4==node {print $1; exit}')
    if [[ -n $id ]] && api "http://127.0.0.1:$port/api/v1/incidents/$id" |
-     jq -e --arg uid "$node_uid" --arg ready "$ready" '
+     jq -e --arg uid "$node_uid" --arg ready "$ready" --arg playbook "$name-observe" '
        def matches_node: .node_uid == $uid and (.conditions | any(.type == "Ready" and .status == $ready));
+       .incident.dry_run == true and .incident.playbook == $playbook and .incident.state == "OBSERVING" and
        (.node_conditions | matches_node) and
        (.audit | any(.action == "node-context" and (.params.node_conditions | fromjson | matches_node)))' >/dev/null; then
      exit 0
    fi
    sleep 2
  done
- fail "incident did not record the observed node UID and readiness"
+ fail "the incident for a node of the cluster is not a DryRun incident in OBSERVING under the observe playbook with the node's UID and readiness"
 )
 # Legacy objects lack the new installation label. Foreign and mislabeled
 # objects both carry the old global label; neither may be deleted.
