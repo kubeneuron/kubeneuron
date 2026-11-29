@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
@@ -528,31 +529,33 @@ func TestMachineNameIsTheShortNameOfAProviderID(t *testing.T) {
 // ready within the timeout is not removed. Once the node is read, and it is
 // there, the successor is removed as before.
 func TestAddFirstTimeoutRemovesNothingWhileTheNodeCannotBeRead(t *testing.T) {
-	p := newSuccessorPlatform()
-	p.nodeReady = false // never ready
-	c, st, _ := successorFixtureTimeout(t, recoverymode.Automatic, p, "", 50*time.Millisecond)
-	id := openOn(t, c, "n1")
-	waitSettled(t, c, st, id, func(inc *types.Incident) bool {
-		return inc.Successor != nil && inc.Successor.Phase == cloud.SuccessorCreated
-	})
-	p.mu.Lock()
-	p.presenceErr = errors.New("the API server timed out")
-	p.mu.Unlock()
-	waitSettled(t, c, st, id, func(*types.Incident) bool {
+	synctest.Test(t, func(t *testing.T) {
+		p := newSuccessorPlatform()
+		p.nodeReady = false // never ready
+		c, st, _ := successorFixtureTimeout(t, recoverymode.Automatic, p, "", 50*time.Millisecond)
+		id := openOn(t, c, "n1")
+		waitSettled(t, c, st, id, func(inc *types.Incident) bool {
+			return inc.Successor != nil && inc.Successor.Phase == cloud.SuccessorCreated
+		})
 		p.mu.Lock()
-		defer p.mu.Unlock()
-		return p.failedPresenceReads >= 3
+		p.presenceErr = errors.New("the API server timed out")
+		p.mu.Unlock()
+		waitSettled(t, c, st, id, func(*types.Incident) bool {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			return p.failedPresenceReads >= 3
+		})
+		if _, released, _, _, _ := p.counts(); released != 0 || !mustIncident(t, st, id).Successor.Open() {
+			t.Fatalf("released=%d; want nothing removed while the node cannot be read%s", released, dump(trail(t, st, id)))
+		}
+		p.mu.Lock()
+		p.presenceErr = nil
+		p.mu.Unlock()
+		inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return !inc.Successor.Open() })
+		if _, released, _, _, _ := p.counts(); released != 1 || inc.Successor.Outcome != types.SuccessorReleased {
+			t.Fatalf("released=%d outcome=%s, want the idle successor removed%s", released, inc.Successor.Outcome, dump(trail(t, st, id)))
+		}
 	})
-	if _, released, _, _, _ := p.counts(); released != 0 || !mustIncident(t, st, id).Successor.Open() {
-		t.Fatalf("released=%d; want nothing removed while the node cannot be read%s", released, dump(trail(t, st, id)))
-	}
-	p.mu.Lock()
-	p.presenceErr = nil
-	p.mu.Unlock()
-	inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return !inc.Successor.Open() })
-	if _, released, _, _, _ := p.counts(); released != 1 || inc.Successor.Outcome != types.SuccessorReleased {
-		t.Fatalf("released=%d outcome=%s, want the idle successor removed%s", released, inc.Successor.Outcome, dump(trail(t, st, id)))
-	}
 }
 
 // The sweep of an ended incident's successor keeps it the same way while the

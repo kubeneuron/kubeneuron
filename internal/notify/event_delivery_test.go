@@ -8,7 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -30,22 +30,27 @@ func TestEventDeliveryIsReportedOnlyOnceAChannelAccepts(t *testing.T) {
 		{"dead-lettered", asyncMaxAttempts + 10, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			inner := &flakyNotifier{failures: tc.failures}
-			a, _, _ := asyncWithRecordedSleep(inner)
-			a.Channel = "slack"
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			a.Start(ctx)
-			var d deliveries
-			_ = Multi{a}.Notify(context.Background(), d.event())
-			if len(d.got()) != 0 {
-				t.Fatal("reported delivered when queued")
-			}
-			waitFor(t, func() bool { return inner.count() >= min(tc.failures+1, asyncMaxAttempts) })
-			time.Sleep(20 * time.Millisecond)
-			if got := d.got(); !slices.Equal(got, tc.delivered) {
-				t.Fatalf("delivered reported for %v, want %v", got, tc.delivered)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				inner := &flakyNotifier{failures: tc.failures}
+				a, _, _ := asyncWithRecordedSleep(inner)
+				a.Channel = "slack"
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+
+				var d deliveries
+				_ = Multi{a}.Notify(context.Background(), d.event())
+				if len(d.got()) != 0 {
+					t.Fatal("reported delivered when queued")
+				}
+				a.Start(ctx)
+				synctest.Wait()
+				if got, want := inner.count(), min(tc.failures+1, asyncMaxAttempts); got != want {
+					t.Fatalf("delivery attempts = %d, want %d", got, want)
+				}
+				if got := d.got(); !slices.Equal(got, tc.delivered) {
+					t.Fatalf("delivered reported for %v, want %v", got, tc.delivered)
+				}
+			})
 		})
 	}
 	log := &Log{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
