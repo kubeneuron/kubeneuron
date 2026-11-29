@@ -154,6 +154,8 @@ API is `v1alpha1`.
 
 - The incident drawer of the web panel shows an add-first replacement's successor (node, pool, phase, outcome and reason), and, for an incident whose cloud operation has no confirmed outcome, what to check in the cloud provider and the `kubeneuronctl resolve <id> --cloud-operation-settled` command to copy. The panel does not run the command. The incident detail of the API carries them as `successor_facts` and `cloud_settlement`, with the same text as `kubeneuronctl incidents show`.
 
+- The summary of `install.sh` says more on a first install. On a cluster without GPU nodes it says that NVIDIA host tooling is not needed and that this is not an error. When the GPU nodes have mixed or unrecognised layouts, it says so and points to the GPU visibility check in the quickstart. After the cloud recovery note it names the page that sets up the provider of the cluster's nodes (EKS, AKS or GKE), or all three on any other cluster. The panel's address now says that it opens once the port-forward under Next steps is running.
+
 - The agent image's `nsenter` is now built on Alpine 3.24 and statically linked against musl 1.2.6. It was built on Alpine 3.20, whose support ended on 1 April 2026, with musl 1.2.5. toybox stays at 0.8.13, and the agent calls `nsenter` as before. Upgrading needs no step.
 
 ### Fixed
@@ -209,6 +211,8 @@ API is `v1alpha1`.
 - The controller logged `a node-scoped incident closed on a node with no registered GPU inventory; charging it one GPU` for an incident that was still open, every time the metrics were scraped. For an open incident it now logs once that the degraded GPU gauge counts it as one GPU; the line about a closed incident is logged when the incident closes.
 
 - Run again on an existing installation, install.sh printed `KubeNeuron is Ready` from the Ready condition the replaced operator had left, before the new operator had rolled out the new controller and agents, and named each policy of the cloud pack as changed (`Preserving changed …`) although nobody had changed it. It now waits for the Ready the new operator reports for the updated installation and for the operator and the controller to finish rolling out, and names only the policies someone changed.
+
+- `kubeneuronctl incidents show`, `incidents impact`, `approve`, `reject`, `acknowledge` and `resolve` with an empty incident ID, as the quickstart's `incident=$(…)` line leaves it when it finds no incident, said that the controller was from an older release and should be upgraded. They now refuse an empty ID before any request and print the command that lists incidents. An incident ID with a `/` no longer gets the same wrong advice. `incidents show`, `acknowledge` and `resolve` for an incident the controller does not know now say that there is no such incident and print the same command, instead of the HTTP status. Present in v1.0.0-rc.2.
 
 ## [v1.0.0-rc.2] - 2026-11-27
 

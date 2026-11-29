@@ -1024,16 +1024,22 @@ fi
 # The agent has a single set of host paths for its entire DaemonSet. Only
 # auto-select a layout when every GPU-labelled node matches that profile.
 gpu_selector='nvidia.com/gpu.present=true'
+profile_note=''
 if [[ $PROFILE == auto ]]; then
     PROFILE=none
-    if gpu_nodes=$(kubectl get nodes -l "$gpu_selector" -o 'go-template={{range .items}}{{.status.nodeInfo.architecture}}|{{.status.nodeInfo.osImage}}|{{index .metadata.labels "nvidia.com/gpu.deploy.driver"}}{{"\n"}}{{end}}') && [[ -n $gpu_nodes ]]; then
-        if ! grep -Evq '^amd64\|Amazon Linux 2023[^|]*\|(false|<no value>)$' <<<"$gpu_nodes"; then
+    if gpu_nodes=$(kubectl get nodes -l "$gpu_selector" -o 'go-template={{range .items}}{{.status.nodeInfo.architecture}}|{{.status.nodeInfo.osImage}}|{{index .metadata.labels "nvidia.com/gpu.deploy.driver"}}{{"\n"}}{{end}}'); then
+        if [[ -z $gpu_nodes ]]; then
+            profile_note="NVIDIA host tooling: not needed, no node has the label $gpu_selector. This is not an error: KubeNeuron runs without GPU nodes."
+        elif ! grep -Evq '^amd64\|Amazon Linux 2023[^|]*\|(false|<no value>)$' <<<"$gpu_nodes"; then
             PROFILE='host-al2023'
         elif ! grep -Evq '^amd64\|Ubuntu [^|]*\|true$' <<<"$gpu_nodes"; then
             PROFILE=gpu-operator-ubuntu
+        else
+            profile_note="NVIDIA host tooling: not set, the GPU nodes have mixed or unrecognised layouts. By default the agent reads the GPUs through the NVIDIA container runtime; see docs/quickstart.md#check-gpu-visibility"
         fi
     fi
 fi
+[[ -n $profile_note ]] || profile_note="NVIDIA host tooling profile: $PROFILE (see docs/quickstart.md)"
 agent_profile_yaml=''
 if [[ $PROFILE != none ]]; then
     driver_bin=/usr/bin
@@ -1049,7 +1055,19 @@ if [[ $PROFILE != none ]]; then
       binDir: $driver_bin
       libDirs: [$driver_libs]"
 fi
-say "NVIDIA host tooling profile: $PROFILE (see docs/quickstart.md)"
+say "$profile_note"
+# cloud_setup_note names the page that sets up the provider of this cluster's
+# nodes, by the scheme of their provider IDs; on any other cluster, all three.
+cloud_setup_note() {
+  local clouds
+  clouds=$(kubectl get nodes -o jsonpath='{.items[*].spec.providerID}' 2>/dev/null | tr ' ' '\n' | awk -F:// 'NF > 1 {print $1}' | sort -u) || clouds=
+  case $clouds in
+  aws) echo "To configure it on EKS, follow docs/cloud-aws.md, section Permissions and preflight." ;;
+  azure) echo "To configure it on AKS, follow docs/cloud-azure.md, section Setup." ;;
+  gce) echo "To configure it on GKE, follow docs/cloud-gcp.md, section Setup." ;;
+  *) echo "To configure a provider, see docs/cloud-aws.md, docs/cloud-azure.md or docs/cloud-gcp.md." ;;
+  esac
+}
 # Render the standalone installer copy of config/cloud-policies for this installation.
 render_cloud_pack() {
   cat <<EOF
@@ -1262,6 +1280,7 @@ else
     render_cloud_pack > "$work/cloud-pack.yaml"
     create_pack "$work/cloud-pack.yaml" cloud
     say "Cloud recovery supports observation and dry-run. Live replacement requires a configured provider with add-first support."
+    say "$(cloud_setup_note)"
   else
     node_level_actions=true
     pack_label="  labels: {kubeneuron.io/policy-pack: bare-metal-alpha}"
@@ -1792,7 +1811,7 @@ cat <<EOF
 
 $(printf '\033[1;32m✓ KubeNeuron is Ready.\033[0m')
 
-  Panel / API   http://127.0.0.1:8080
+  Panel / API   http://127.0.0.1:8080 once the port-forward under Next steps is running
 EOF
 if ((panel_admin_written)); then
 	cat <<EOF

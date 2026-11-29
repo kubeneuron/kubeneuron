@@ -5,8 +5,10 @@
 # operator without its affinity and the installation with
 # spec.controller.allowGPUNodes, and a re-run keeps that; an operator that
 # cannot be scheduled is explained, not left as a bare timeout; a node that a
-# node provisioner made for the operator's affinity is not a GPU node. Runs
-# the installer against a kubectl stand-in, without a cluster.
+# node provisioner made for the operator's affinity is not a GPU node; the
+# summary says why host tooling is unset, names the page that sets up the
+# cluster's cloud, and when the panel's address opens. Runs the installer
+# against a kubectl stand-in, without a cluster.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
@@ -18,6 +20,7 @@ case " $* " in
 *" version -o json "*) echo '{"serverVersion":{"minor":"33"}}' ;;
 *" get kubeneurons -o jsonpath="*) printf '%s' "${ALLOWED:-}" ;;
 *" get kubeneuron kubeneuron --ignore-not-found -o name "*) [[ -z ${ALLOWED:-} ]] || echo kubeneuron.kubeneuron.io/kubeneuron ;;
+*" get nodes -o jsonpath={.items[*].spec.providerID} "*) printf '%s' "${PROVIDER_IDS:-}" ;;
 *" get nodes -o name "*) for node in ${NODES:-}; do echo "node/${node%%:*}"; done ;;
 *" get nodes -l "*)
 	# The nodes of NODES, name:key=value,..., that the selector matches, with
@@ -256,4 +259,36 @@ grep -Fq "The operator Pod cannot be scheduled: $message By default the operator
 	fail "no explanation of the operator that cannot be scheduled"
 if ROLLOUT_RC=1 NODES=$mixed_cluster install; then fail "the installer went on without the operator"; fi
 grep -Fq "the operator did not become ready within 180s" "$tmp/out" || fail "no message for an operator that is not ready"
+# Host tooling left unset is explained by its reason; an explicit --profile
+# none keeps the plain line.
+NODES="a:kubernetes.io/os=linux" install || fail "install on a cluster without GPU nodes failed"
+grep -Fxq "==> NVIDIA host tooling: not needed, no node has the label nvidia.com/gpu.present=true. This is not an error: KubeNeuron runs without GPU nodes." <(plain) ||
+	fail "no explanation of host tooling on a cluster without GPU nodes"
+NODES="a:nvidia.com/gpu.present=true,os-image=Ubuntu_24.04_LTS b:nvidia.com/gpu.present=true c:kubernetes.io/os=linux" install ||
+	fail "install on a cluster with mixed GPU node layouts failed"
+grep -Fxq "==> NVIDIA host tooling: not set, the GPU nodes have mixed or unrecognised layouts. By default the agent reads the GPUs through the NVIDIA container runtime; see docs/quickstart.md#check-gpu-visibility" <(plain) ||
+	fail "no explanation of host tooling on a cluster with mixed GPU node layouts"
+grep -Fxq "## Check GPU visibility" docs/quickstart.md || fail "docs/quickstart.md has no section Check GPU visibility"
+NODES="a:kubernetes.io/os=linux" install --profile none || fail "install with --profile none failed"
+grep -Fxq "==> NVIDIA host tooling profile: none (see docs/quickstart.md)" <(plain) || fail "--profile none changed its line"
+
+# The cloud pack's note names the page that sets up the cloud of the nodes.
+for cloud in "aws:EKS, follow docs/cloud-aws.md, section Permissions and preflight" \
+	"azure:AKS, follow docs/cloud-azure.md, section Setup" "gce:GKE, follow docs/cloud-gcp.md, section Setup"; do
+	PROVIDER_IDS="${cloud%%:*}:///one ${cloud%%:*}:///two" NODES="a:kubernetes.io/os=linux" install || fail "install on ${cloud%%:*} failed"
+	grep -Fxq "==> To configure it on ${cloud#*:}." <(plain) || fail "no setup page for ${cloud%%:*}"
+done
+for ids in "" "kind://docker/x/y" "aws:///one azure:///two"; do
+	PROVIDER_IDS=$ids NODES="a:kubernetes.io/os=linux" install || fail "install with provider IDs '$ids' failed"
+	grep -Fxq "==> To configure a provider, see docs/cloud-aws.md, docs/cloud-azure.md or docs/cloud-gcp.md." <(plain) ||
+		fail "no list of setup pages for provider IDs '$ids'"
+done
+# Every page and section the installer names exists.
+grep -o 'docs/cloud-[a-z]*\.md, section [A-Z][A-Za-z ]*[a-z]' deploy/install.sh | sort -u | while IFS= read -r ref; do
+	grep -Fxq "## ${ref#*, section }" "${ref%%, section *}" || fail "${ref%%, section *} has no section ${ref#*, section }"
+done
+
+grep -Fxq "  Panel / API   http://127.0.0.1:8080 once the port-forward under Next steps is running" <(plain) ||
+	fail "the panel's address does not say it needs the port-forward"
+grep -Fxq "Next steps" <(plain) || fail "the summary has no Next steps"
 echo "install on GPU nodes: OK"

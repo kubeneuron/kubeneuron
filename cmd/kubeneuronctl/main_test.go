@@ -26,7 +26,7 @@ func runCommand(t *testing.T, server string, args ...string) (string, error) {
 	root.PersistentFlags().String("server", server, "")
 	root.PersistentFlags().String("token", "test-token", "")
 	root.PersistentFlags().String("token-file", "", "")
-	root.AddCommand(cmdPools(), cmdStatus(), cmdNodes(), cmdIncidents(), cmdApprove(), cmdReject(), cmdResolve(), cmdRemediate(), cmdPause(), cmdResume())
+	root.AddCommand(cmdPools(), cmdStatus(), cmdNodes(), cmdIncidents(), cmdApprove(), cmdReject(), cmdAcknowledge(), cmdResolve(), cmdRemediate(), cmdPause(), cmdResume())
 	var out bytes.Buffer
 	root.SetOut(&out)
 	root.SetArgs(args)

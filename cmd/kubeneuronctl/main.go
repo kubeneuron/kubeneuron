@@ -431,7 +431,7 @@ func cmdIncidents() *cobra.Command {
 	c.Flags().Bool("kept-machines", false, "list the machines KubeNeuron added and left running for an operator; each is billed for as long as it runs, and stays in this list until you settle its incident")
 	c.MarkFlagsMutuallyExclusive("state", "kept-machines")
 
-	show := &cobra.Command{Use: "show <id>", Short: "Incident detail with audit trail", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	show := &cobra.Command{Use: "show <id>", Short: "Incident detail with audit trail", Args: incidentIDArg, RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient(cmd)
 		if err != nil {
 			return err
@@ -451,8 +451,8 @@ func cmdIncidents() *cobra.Command {
 			AffectedJobs              []types.AffectedJob          `json:"affected_jobs"`
 			ObserveOnly               string                       `json:"observe_only"`
 		}
-		if err := cl.do("GET", "/api/v1/incidents/"+args[0], nil, &detail); err != nil {
-			return err
+		if err := cl.do("GET", "/api/v1/incidents/"+url.PathEscape(args[0]), nil, &detail); err != nil {
+			return incidentNotFound(cmd, args[0], err)
 		}
 		out := cmd.OutOrStdout()
 		inc := detail.Incident
@@ -583,7 +583,7 @@ func cmdIncidents() *cobra.Command {
 // pending step and the disruptions downstream of it would touch, and the
 // digest an approve may bind to.
 func cmdIncidentImpact() *cobra.Command {
-	c := &cobra.Command{Use: "impact <incident-id>", Short: "Impact preview of the pending approval round", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "impact <incident-id>", Short: "Impact preview of the pending approval round", Args: incidentIDArg, RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient(cmd)
 		if err != nil {
 			return err
@@ -639,6 +639,28 @@ func noImpactPreview(cmd *cobra.Command, cl *client, id string, round int, notFo
 type guidanceError string
 
 func (e guidanceError) Error() string { return string(e) }
+
+// incidentIDArg accepts exactly one incident ID and refuses an empty one
+// before any request: the controller has no route for an empty ID, and the
+// 404 of a missing route reads as an older controller.
+func incidentIDArg(cmd *cobra.Command, args []string) error {
+	if err := cobra.ExactArgs(1)(cmd, args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(args[0]) == "" {
+		return guidanceError("incident ID is empty. List incidents and pass one of their IDs: " + printedCommand(cmd, "kubeneuronctl incidents"))
+	}
+	return nil
+}
+
+// incidentNotFound explains the controller's "incident not found" for id and
+// returns any other error unchanged.
+func incidentNotFound(cmd *cobra.Command, id string, err error) error {
+	if handlerNotFound(err) && strings.HasSuffix(err.Error(), ": incident not found") {
+		return guidanceError(fmt.Sprintf("No incident %s. To list incidents, run: %s", id, printedCommand(cmd, "kubeneuronctl incidents")))
+	}
+	return err
+}
 
 // handlerNotFound reports a 404 from a handler that looked for something and
 // did not find it. A route the controller does not have also answers 404, and
@@ -848,7 +870,7 @@ func numberOr(v any) string {
 }
 
 func decisionCommand(use, short, route string, withRound bool) *cobra.Command {
-	c := &cobra.Command{Use: use, Short: short, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: use, Short: short, Args: incidentIDArg, RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient(cmd)
 		if err != nil {
 			return err
@@ -893,7 +915,7 @@ func decisionCommand(use, short, route string, withRound bool) *cobra.Command {
 				body["impact_digest"] = digest
 			}
 		}
-		if err := cl.do("POST", "/api/v1/incidents/"+args[0]+route, body, nil); err != nil {
+		if err := cl.do("POST", "/api/v1/incidents/"+url.PathEscape(args[0])+route, body, nil); err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", strings.TrimPrefix(route, "/"), args[0])
@@ -953,7 +975,7 @@ func cmdAcknowledge() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "acknowledge <incident-id>",
 		Short: "Record ownership of an active incident without changing its state",
-		Args:  cobra.ExactArgs(1),
+		Args:  incidentIDArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := newClient(cmd)
 			if err != nil {
@@ -964,7 +986,7 @@ func cmdAcknowledge() *cobra.Command {
 			body := map[string]any{"actor": actorOrLocalUser(cmd), "reason": reason, "resource_version": version}
 			var incident types.Incident
 			if err := client.doHeaders("POST", "/api/v1/incidents/"+url.PathEscape(args[0])+"/acknowledge", body, &incident, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
-				return err
+				return incidentNotFound(cmd, args[0], err)
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "acknowledged: %s (resource version %d)\n", incident.ID, incident.Version)
 			return err
@@ -980,7 +1002,7 @@ func cmdResolve() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "resolve <incident-id>",
 		Short: "Manually resolve an incident",
-		Args:  cobra.ExactArgs(1),
+		Args:  incidentIDArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := newClient(cmd)
 			if err != nil {
@@ -1001,7 +1023,7 @@ func cmdResolve() *cobra.Command {
 				EarlierSuccessorSettled bool `json:"earlier_successor_settled"`
 			}
 			if err := client.doHeaders("POST", "/api/v1/incidents/"+url.PathEscape(args[0])+"/resolve", body, &incident, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
-				return err
+				return incidentNotFound(cmd, args[0], err)
 			}
 			if incident.EarlierSuccessorSettled {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Recorded: the replacement node left by an earlier attempt of incident %s is settled. The incident stays open; its current attempt continues.\n", incident.ID)
