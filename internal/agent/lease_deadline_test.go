@@ -110,7 +110,7 @@ func TestActionWithLessThanTheMinimumWindowIsNotStarted(t *testing.T) {
 	if driver.probes.Load() != 0 {
 		t.Fatal("an action started with 2s left before its execution deadline")
 	}
-	if posted.OK || !strings.Contains(posted.Error, "not executed") {
+	if posted.OK || !strings.Contains(posted.Error, "not executed") || posted.Refusal != types.RefusalNotStarted {
 		t.Fatalf("posted = %+v, want not executed", posted)
 	}
 }
@@ -145,7 +145,7 @@ func TestRecoveredActionRefusedWhenNodeLevelActionsDisabled(t *testing.T) {
 	action := types.Action{ID: "disabled", Type: types.ActionIdleCheck, Params: map[string]string{"gpu_index": "0"}}
 	a, driver, posted := leaseHarness(t, action, time.Now().Add(5*time.Minute))
 	a.recoverQueuedActions(context.Background())
-	if driver.probes.Load() != 0 || posted.ActionID != action.ID || posted.OK || !strings.Contains(posted.Error, "node-level recovery is disabled") {
+	if driver.probes.Load() != 0 || posted.ActionID != action.ID || posted.OK || !strings.Contains(posted.Error, "node-level recovery is disabled") || posted.Refusal != types.RefusalNotStarted {
 		t.Fatalf("probes = %d, posted = %+v", driver.probes.Load(), posted)
 	}
 }

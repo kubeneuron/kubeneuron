@@ -1584,7 +1584,7 @@ func (a *Agent) executeQueuedAction(ctx context.Context, claimed claimedAction) 
 		now := time.Now().UTC()
 		result := types.ActionResult{
 			ActionID: action.ID, OK: false, StartedAt: now, FinishedAt: now,
-			Error: "not executed: " + reason,
+			Error: "not executed: " + reason, Refusal: types.RefusalNotStarted,
 		}
 		entry, err := a.journal.RecordOutcome(action.ID, result)
 		if err != nil {

@@ -85,12 +85,16 @@ func Decode(t testing.TB, r *http.Request, v any) {
 	}
 }
 
-// DecodeResult reads an action result as the controller does; the result
-// has to name the action of the path it was posted to.
+// DecodeResult reads an action result as the controller does, with the
+// refusal code from its header; the result has to name the action of the
+// path it was posted to.
 func DecodeResult(t testing.TB, r *http.Request) types.ActionResult {
 	t.Helper()
 	var res types.ActionResult
 	Decode(t, r, &res)
+	if refusal := r.Header.Get(types.AgentActionRefusalHeader); types.KnownRefusal(refusal) {
+		res.Refusal = refusal
+	}
 	if res.ActionID != r.PathValue("id") {
 		t.Errorf("result for action %q posted to %q", res.ActionID, r.PathValue("id"))
 	}

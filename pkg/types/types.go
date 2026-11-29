@@ -762,6 +762,11 @@ const (
 	// RefusalNoDCGMClient: run_diag found no DCGM client to run, so no
 	// diagnostic started. It says nothing about the GPU.
 	RefusalNoDCGMClient = "no_dcgm_client"
+	// RefusalNotStarted: the agent declined the action before its side
+	// effect: a precondition failed (the node is not armed, the GPU moved or
+	// is held, the lease or deadline ran out), so the device is as it was.
+	// A failure of the side effect itself never carries it.
+	RefusalNotStarted = "not_started"
 )
 
 // NoDCGMClientMessage is what the agent and a health check say when run_diag
@@ -775,7 +780,7 @@ const NoDCGMClientMessage = "the DCGM diagnostic did not start: the agent has no
 // code from a newer agent must read as "no refusal", not as an unknown one:
 // every consumer treats a known code as a positive claim.
 func KnownRefusal(code string) bool {
-	return code == RefusalNotIdle || code == RefusalNoDCGMClient
+	return code == RefusalNotIdle || code == RefusalNoDCGMClient || code == RefusalNotStarted
 }
 
 // GPUInfo describes a single GPU on a node.

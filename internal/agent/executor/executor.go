@@ -231,6 +231,9 @@ func (e *Executor) Execute(ctx context.Context, a types.Action) (*types.ActionRe
 			// The diagnostic never started, so it says nothing about the GPU.
 			res.Refusal = types.RefusalNoDCGMClient
 		}
+		if res.Refusal == "" && errors.As(err, new(notStartedError)) {
+			res.Refusal = types.RefusalNotStarted
+		}
 	}
 
 	e.mu.Lock()
@@ -252,6 +255,9 @@ func (e *Executor) Execute(ctx context.Context, a types.Action) (*types.ActionRe
 func (e *Executor) dispatch(ctx context.Context, a types.Action, res *types.ActionResult) error {
 	if isDestructive(a.Type) {
 		if err := e.allowDestructiveAction(a.Type); err != nil {
+			if a.Type == types.ActionGPUReset {
+				return notStartedError{err}
+			}
 			return err
 		}
 	}
@@ -267,7 +273,7 @@ func (e *Executor) dispatch(ctx context.Context, a types.Action, res *types.Acti
 		// opened and may no longer point at the same GPU.
 		idx, err := e.resolveResetIndex(ctx, a)
 		if err != nil {
-			return err
+			return notStartedError{err}
 		}
 		uuid := strings.TrimSpace(a.Params["gpu_uuid"])
 		// Final safety net after the drain: never reset a GPU that still has
@@ -279,10 +285,10 @@ func (e *Executor) dispatch(ctx context.Context, a types.Action, res *types.Acti
 		// keeps preflight and reset pinned to one device. Drivers with no UUID
 		// addressing fall back to the freshly-resolved index.
 		if err := e.ensureIdle(ctx, uuid, idx); err != nil {
-			return err
+			return notStartedError{err}
 		}
 		if err := e.ensureNoDeviceHolders(uuid, idx, res); err != nil {
-			return err
+			return notStartedError{err}
 		}
 		return e.resetGPU(ctx, uuid, idx)
 	case types.ActionRunDiag:
@@ -338,6 +344,14 @@ func IsDestructive(action types.ActionType) bool { return isDestructive(action) 
 // timeout, or the lease that authorizes it) has passed before a side effect
 // was dispatched. Nothing was done: the outcome is known.
 var ErrDeadlineBeforeSideEffect = errors.New("not executed: the action's deadline passed before the side effect")
+
+// notStartedError is a gpu_reset that failed before the reset was issued, so
+// the device is as it was. The agent says so with types.RefusalNotStarted;
+// a failure of the reset itself is not wrapped, as the agent cannot tell
+// what the device was left in.
+type notStartedError struct{ error }
+
+func (e notStartedError) Unwrap() error { return e.error }
 
 // beforeSideEffect is the last check before a device or host side effect. A
 // preflight that stalled past the deadline must not be followed by a late
@@ -475,7 +489,7 @@ type gpuUUIDResetter interface {
 // no UUID reset fall back to the index.
 func (e *Executor) resetGPU(ctx context.Context, uuid string, index int) error {
 	if err := beforeSideEffect(ctx); err != nil {
-		return err
+		return notStartedError{err}
 	}
 	if r, ok := e.driver.(gpuUUIDResetter); ok {
 		return r.ResetGPUByUUID(ctx, uuid)

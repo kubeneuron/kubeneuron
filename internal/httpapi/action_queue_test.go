@@ -151,6 +151,7 @@ func TestActionResultAcceptsOnlyKnownRefusals(t *testing.T) {
 	for _, tt := range []struct{ header, want string }{
 		{types.RefusalNotIdle, types.RefusalNotIdle},
 		{types.RefusalNoDCGMClient, types.RefusalNoDCGMClient},
+		{types.RefusalNotStarted, types.RefusalNotStarted},
 		{"", ""},
 		{"no_such_code", ""},
 	} {
