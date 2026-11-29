@@ -53,7 +53,7 @@ func main() {
 
 func run(dir string, args []string, stdout, stderr io.Writer) int {
 	if err := record(dir, args); err != nil {
-		fmt.Fprintf(stderr, "kubeneuron-test-dcgmi: cannot record the call: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "kubeneuron-test-dcgmi: cannot record the call: %v\n", err)
 		return 3
 	}
 	command, rest := "", args
@@ -66,25 +66,25 @@ func run(dir string, args []string, stdout, stderr io.Writer) int {
 	}
 	switch {
 	case command == "--version" && len(rest) == 0 && !host:
-		fmt.Fprintf(stdout, "kubeneuron-test-dcgmi version: %s\n", Version)
+		_, _ = fmt.Fprintf(stdout, "kubeneuron-test-dcgmi version: %s\n", Version)
 		return 0
 	case command == "discovery" && len(rest) == 1 && rest[0] == "-l":
-		fmt.Fprintln(stdout, "1 GPU found.")
+		_, _ = fmt.Fprintln(stdout, "1 GPU found.")
 		return 0
 	case command == "diag" && len(rest) == 2 && rest[0] == "-r" && level.MatchString(rest[1]):
 		mode, err := os.ReadFile(filepath.Join(dir, "mode"))
 		if err != nil && !os.IsNotExist(err) {
-			fmt.Fprintf(stderr, "kubeneuron-test-dcgmi: cannot read the mode: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "kubeneuron-test-dcgmi: cannot read the mode: %v\n", err)
 			return 3
 		}
 		if strings.TrimSpace(string(mode)) == "fail" {
-			fmt.Fprintf(stdout, "Diagnostic level %s: Fail (kubeneuron-test-dcgmi: the failure was asked for, no GPU was tested)\n", rest[1])
+			_, _ = fmt.Fprintf(stdout, "Diagnostic level %s: Fail (kubeneuron-test-dcgmi: the failure was asked for, no GPU was tested)\n", rest[1])
 			return 1
 		}
-		fmt.Fprintf(stdout, "Diagnostic level %s: Pass (kubeneuron-test-dcgmi: no GPU was tested)\n", rest[1])
+		_, _ = fmt.Fprintf(stdout, "Diagnostic level %s: Pass (kubeneuron-test-dcgmi: no GPU was tested)\n", rest[1])
 		return 0
 	}
-	fmt.Fprintf(stderr, "kubeneuron-test-dcgmi: unsupported arguments %q\n", args)
+	_, _ = fmt.Fprintf(stderr, "kubeneuron-test-dcgmi: unsupported arguments %q\n", args)
 	return 2
 }
 
@@ -97,7 +97,7 @@ func record(dir string, args []string) error {
 		return err
 	}
 	if _, err := fmt.Fprintln(f, strings.Join(args, " ")); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	return f.Close()
