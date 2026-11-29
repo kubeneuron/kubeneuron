@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package decision
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/config"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+const noPCIReset = types.ReasonPrefixResetUnavailable +
+	"GPU 0 cannot be reset: the kernel exposes no PCI reset for device 0000:00:1e.0"
+
+// resetlessSnapshot is a node whose report matches the profile and is
+// degraded only because the node offers no reset for its GPU, as on the
+// cloud VMs tested so far.
+func resetlessSnapshot(now time.Time, request Request) Snapshot {
+	s := testSnapshot(now)
+	s.Report.Readiness = types.AcceleratorReadinessDegraded
+	s.Report.ReadinessReasons = []string{noPCIReset}
+	s.Report.Capabilities = nil
+	s.Request = request
+	return s
+}
+
+func TestDiagnosticRunsWhereTheGPUCannotBeReset(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	diagnostic := Request{Class: ActionDiagnostic}
+	for _, tc := range []struct {
+		name    string
+		change  func(*Snapshot)
+		state   State
+		reasons []ReasonCode
+	}{
+		{"only the reset is unavailable", func(*Snapshot) {}, StateEligible, nil},
+		{"one target GPU", func(s *Snapshot) { s.Request.TargetDeviceID = "GPU-a" }, StateEligible, nil},
+		{"classifier finds the topology eligible", func(s *Snapshot) { s.Topology = eligibleTopology() }, StateEligible, nil},
+		{"partition topology withholds the reset", func(s *Snapshot) {
+			s.Report.TopologySafety = types.AcceleratorTopologyPartitioned
+			s.Report.ReadinessReasons = []string{types.ReasonPrefixResetUnavailable + `partition topology "mig" is not explicitly unpartitioned`}
+		}, StateBlocked, []ReasonCode{ReasonTopologyUnqualified}},
+		{"unknown topology", func(s *Snapshot) { s.Report.TopologySafety = types.AcceleratorTopologyUnknown }, StateBlocked, []ReasonCode{ReasonTopologyUnqualified}},
+		{"classifier refuses the topology", func(s *Snapshot) { s.Topology = refusedTopology() }, StateBlocked, []ReasonCode{ReasonTopologyUnqualified}},
+		{"DCGM does not answer", func(s *Snapshot) {
+			s.Report.ReadinessReasons = append(s.Report.ReadinessReasons, types.ReasonDCGMNotAvailable)
+		}, StateBlocked, []ReasonCode{ReasonRuntimeNotReady}},
+		{"DCGM attestation unavailable", func(s *Snapshot) {
+			s.Report.ReadinessReasons = append(s.Report.ReadinessReasons, types.ReasonDCGMAttestationUnavailable)
+		}, StateBlocked, []ReasonCode{ReasonRuntimeNotReady}},
+		{"DCGM and the driver count different GPUs", func(s *Snapshot) {
+			s.Report.ReadinessReasons = append(s.Report.ReadinessReasons, "DCGM discovery found 1 GPUs, nvidia-smi inventory found 2")
+		}, StateBlocked, []ReasonCode{ReasonRuntimeNotReady}},
+		{"a reason worded otherwise", func(s *Snapshot) {
+			s.Report.ReadinessReasons = []string{"physical device reset unavailable: no PCI reset"}
+		}, StateBlocked, []ReasonCode{ReasonRuntimeNotReady}},
+		{"not ready", func(s *Snapshot) { s.Report.Readiness = types.AcceleratorReadinessNotReady }, StateBlocked, []ReasonCode{ReasonRuntimeNotReady}},
+		{"another driver", func(s *Snapshot) { s.Report.DriverVersion = "535.104.05" }, StateBlocked, []ReasonCode{ReasonDriverUnsupported}},
+		{"another DCGM", func(s *Snapshot) { s.Report.RuntimeVersion = "dcgm-3.1.0" }, StateBlocked, []ReasonCode{ReasonDriverUnsupported}},
+		{"another profile", func(s *Snapshot) { s.Report.ProfileGeneration = 2 }, StateBlocked, []ReasonCode{ReasonProfileMismatch}},
+		{"stale report", func(s *Snapshot) { s.Report.ObservedAt = now.Add(-time.Hour) }, StateUnknown, []ReasonCode{ReasonEvidenceStale}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := resetlessSnapshot(now, diagnostic)
+			tc.change(&s)
+			got := Evaluate(s)
+			if got.State != tc.state || len(got.ReasonCodes)+len(tc.reasons) != 0 && !reflect.DeepEqual(got.ReasonCodes, tc.reasons) {
+				t.Fatalf("Evaluate = %s %v, want %s %v (%s)", got.State, got.ReasonCodes, tc.state, tc.reasons, got.HumanSummary)
+			}
+		})
+	}
+}
+
+// No accelerator action is permitted on a report that is not ready, whatever
+// the class of the request and whatever the profile allows.
+func TestAcceleratorActionsStayBlockedWhereTheGPUCannotBeReset(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	actions := []types.AcceleratorAction{
+		types.AcceleratorActionEvacuateWorkloads, types.AcceleratorActionQuarantineNode,
+		types.AcceleratorActionResetDevice, types.AcceleratorActionRestartRuntime,
+		types.AcceleratorActionRebootNode, types.AcceleratorActionCollectDiagnostics,
+		types.AcceleratorActionVerifyHealth, types.AcceleratorActionReplaceNode,
+	}
+	scopes := []types.AcceleratorTargetScope{types.AcceleratorScopePhysicalDevice, types.AcceleratorScopeNode}
+	eligibleWhenReady := 0
+	for _, class := range []ActionClass{ActionRemediate, ActionSimulate, ActionAutonomous, ActionDiagnostic} {
+		for _, action := range actions {
+			for _, scope := range scopes {
+				// The profile allows the action and the agent declares it:
+				// only the report's readiness stands in the way.
+				s := resetlessSnapshot(now, Request{Class: class, AcceleratorAction: action, Scope: scope, TargetDeviceID: "GPU-a"})
+				s.Profile.AllowedActions = []config.AcceleratorActionPolicy{profileAllows(action, scope)}
+				s.Report.Capabilities = []types.AgentAcceleratorCapability{{Action: action, Scopes: []types.AcceleratorTargetScope{scope}}}
+				got := Evaluate(s)
+				if got.State != StateBlocked || got.Permitted() {
+					t.Errorf("%s %s at %s on a reset-less report = %s %v, want Blocked", class, action, scope, got.State, got.ReasonCodes)
+				}
+				readyReport := *s.Report
+				readyReport.Readiness = types.AcceleratorReadinessReady
+				readyReport.ReadinessReasons = nil
+				ready := s
+				ready.Report = &readyReport
+				if class == ActionRemediate && Evaluate(ready).State == StateEligible {
+					eligibleWhenReady++
+				}
+			}
+		}
+	}
+	// The same requests are permitted on a ready report, so it is the
+	// readiness that refuses them above, not the fixture.
+	if eligibleWhenReady == 0 {
+		t.Fatal("no accelerator action of the table is Eligible on a ready report")
+	}
+	ready := testSnapshot(now)
+	if got := Evaluate(ready); got.State != StateEligible {
+		t.Fatalf("reset-device on a ready report = %s %v, want Eligible", got.State, got.ReasonCodes)
+	}
+}
+
+func TestReadinessOfAResetlessNodeNamesTheReset(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	got := Evaluate(resetlessSnapshot(now, Request{Class: ActionObserve}))
+	if got.State != StateBlocked || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonResetUnavailable}) {
+		t.Fatalf("Observe = %s %v, want Blocked [ResetUnavailable]", got.State, got.ReasonCodes)
+	}
+	if !reflect.DeepEqual(got.RequiredActions, []string{"replace_node_to_repair"}) ||
+		!strings.Contains(got.HumanSummary, "cannot be reset") || !strings.Contains(got.HumanSummary, "diagnostics are not refused for this reason") {
+		t.Fatalf("Observe explains %q / %v", got.HumanSummary, got.RequiredActions)
+	}
+	s := resetlessSnapshot(now, Request{Class: ActionObserve})
+	s.Report.ReadinessReasons = append(s.Report.ReadinessReasons, types.ReasonDCGMNotAvailable, "something else")
+	got = Evaluate(s)
+	want := " — the agent could not confirm the GPU runtime on this node: the GPUs cannot be reset; DCGM does not answer the agent; " +
+		"the agent gives another reason, shown by kubeneuronctl health. Check that the driver and DCGM on the node are the ones " +
+		"the node's AcceleratorRuntimeProfile names, then run kubeneuronctl health gpu-a"
+	if !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonRuntimeNotReady}) || !strings.HasSuffix(got.HumanSummary, want) ||
+		!reflect.DeepEqual(got.RequiredActions, []string{"check_node_runtime"}) {
+		t.Fatalf("Observe = %v %q %v", got.ReasonCodes, got.HumanSummary, got.RequiredActions)
+	}
+}
+
+func profileAllows(action types.AcceleratorAction, scope types.AcceleratorTargetScope) config.AcceleratorActionPolicy {
+	return config.AcceleratorActionPolicy{
+		Action: action, Scopes: []types.AcceleratorTargetScope{scope},
+		RequireVerifiedUnpartitionedTopology: action == types.AcceleratorActionResetDevice,
+	}
+}

@@ -2035,6 +2035,11 @@ func (a *Agent) nvidiaAcceleratorReportWithProfile(ctx context.Context, profile 
 		// Observed-only withholds the reset, not the driver: inventory and
 		// the node health probe both passed to get here.
 		a.stampDriverHealth(devices, snapshot)
+		if a.nvidia.runtimeProber == nil {
+			// A report that names only the withheld reset lets a diagnostic
+			// run, so it must not leave out that nothing asked DCGM.
+			report.ReadinessReasons = append(report.ReadinessReasons, types.ReasonDCGMAttestationUnavailable)
+		}
 	case nvidia.PreflightBlocked:
 		report.Readiness = types.AcceleratorReadinessNotReady
 	default:

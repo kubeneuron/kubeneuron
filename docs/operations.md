@@ -1589,6 +1589,13 @@ playbook that fails at the reset never leaves the cluster blind.
     A playbook targeting such a fleet is refused before it cordons or drains
     anything. Route those clusters through reboot and node replacement instead.
 
+    A Quick or Extended health check is not refused on such a node: a
+    diagnostic needs an unpartitioned GPU, a DCGM that answers the agent, and
+    the driver and DCGM versions that the profile names, not a reset. This is
+    checked in unit tests; it has not run on a live cluster. The node's
+    readiness decision is `Blocked` with reason `ResetUnavailable` and
+    required action `replace_node_to_repair`.
+
 ## GPU reset on cloud VMs: recycle or replace the instance
 
 A hardware GPU reset is impossible on a virtualized instance — the hypervisor

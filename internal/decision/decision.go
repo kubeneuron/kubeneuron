@@ -15,6 +15,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -69,10 +70,20 @@ const (
 	// ReasonTopologyUnqualified says the captured device topology
 	// classification (internal/topology) refused device-scoped actions on the
 	// node: partitioned (MIG), shared (time-sliced), DRA-managed, mixed or
-	// unknown. It is only ever added for a physical-device reset request and
-	// only ever narrows: a snapshot without a classification is evaluated
-	// exactly as before.
+	// unknown. It is added for a physical-device reset request, and for a
+	// report that is not ready only because such a topology withholds the
+	// reset. It only ever narrows: a snapshot without a classification is
+	// evaluated exactly as before.
 	ReasonTopologyUnqualified ReasonCode = "TopologyUnqualified"
+	// ReasonResetUnavailable says the report matches the profile and is
+	// degraded only because the node offers no reset for its GPUs, as on the
+	// cloud VMs tested so far. A diagnostic is still eligible there; an accelerator action
+	// never is.
+	ReasonResetUnavailable ReasonCode = "ResetUnavailable"
+	// ReasonRuntimeNotReady says the report matches the profile and the agent
+	// did not confirm the runtime for any other reason: DCGM does not answer
+	// it, DCGM and the driver disagree, or the report is not ready.
+	ReasonRuntimeNotReady ReasonCode = "RuntimeNotReady"
 )
 
 // ActionClass tells the evaluator why a decision is being requested.  The
@@ -279,8 +290,16 @@ func Evaluate(s Snapshot) Result {
 	if s.Profile == nil {
 		return finalize(result, StateObservedOnly, []ReasonCode{ReasonProfileMismatch}, s)
 	}
-	if err := s.Profile.CheckReport(s.EvaluatedAt, *s.Report); err != nil {
+	if err := s.Profile.CheckReportIdentity(s.EvaluatedAt, *s.Report); err != nil {
 		return finalize(result, StateBlocked, reasonsForProfileError(err), s)
+	}
+	if s.Report.Readiness != types.AcceleratorReadinessReady {
+		// A diagnostic needs DCGM and an unpartitioned GPU, not a reset.
+		// Everything else stays blocked here, whatever the profile allows.
+		if diagnosticWithoutReset(s) {
+			return finalize(result, StateEligible, nil, s)
+		}
+		return finalize(result, StateBlocked, notReadyReasons(s), s)
 	}
 
 	if s.Request.Class == "" || s.Request.Class == ActionObserve {
@@ -315,6 +334,46 @@ func Evaluate(s Snapshot) Result {
 	return finalize(result, StateEligible, nil, s)
 }
 
+// diagnosticWithoutReset reports whether the request is a diagnostic, with no
+// accelerator action, on a report that is not ready only because the GPUs
+// cannot be reset, on a topology verified unpartitioned by the agent and not
+// refused by the classifier. Any other reason a report gives refuses it.
+func diagnosticWithoutReset(s Snapshot) bool {
+	return s.Request.Class == ActionDiagnostic && s.Request.AcceleratorAction == "" &&
+		onlyResetUnavailable(*s.Report) && unpartitioned(s)
+}
+
+// onlyResetUnavailable reports whether a degraded report gives reasons and
+// every one of them says only that the GPU cannot be reset.
+func onlyResetUnavailable(report types.AgentAcceleratorReport) bool {
+	if report.Readiness != types.AcceleratorReadinessDegraded || len(report.ReadinessReasons) == 0 {
+		return false
+	}
+	for _, reason := range report.ReadinessReasons {
+		if !types.ResetUnavailable(reason) {
+			return false
+		}
+	}
+	return true
+}
+
+func unpartitioned(s Snapshot) bool {
+	return s.Report.TopologySafety == types.AcceleratorTopologyVerifiedUnpartitioned &&
+		(s.Topology == nil || s.Topology.Eligible())
+}
+
+// notReadyReasons names why a report that matches the profile is not ready.
+func notReadyReasons(s Snapshot) []ReasonCode {
+	switch {
+	case !onlyResetUnavailable(*s.Report):
+		return []ReasonCode{ReasonRuntimeNotReady}
+	case !unpartitioned(s):
+		return []ReasonCode{ReasonTopologyUnqualified}
+	default:
+		return []ReasonCode{ReasonResetUnavailable}
+	}
+}
+
 // deviceScopedReset reports whether a request asks for the one action the
 // topology classifier gates: a physical-device reset.
 func deviceScopedReset(request Request) bool {
@@ -326,7 +385,7 @@ func finalize(result Result, state State, reasons []ReasonCode, s Snapshot) Resu
 	result.State = state
 	result.ReasonCodes = canonicalReasons(reasons)
 	result.RequiredActions = requiredActions(result.ReasonCodes)
-	result.HumanSummary = summary(state, result.ReasonCodes)
+	result.HumanSummary = summary(state, result.ReasonCodes) + explanation(result.ReasonCodes, s)
 	result.ExpiresAt = result.EvaluatedAt
 	if s.Report != nil {
 		maxAge := evidenceMaxAge(s)
@@ -409,6 +468,10 @@ func containsTargetDevice(report types.AgentAcceleratorReport, id string) bool {
 }
 
 func reasonsForProfileError(err error) []ReasonCode {
+	var notReady *config.ReportNotReadyError
+	if errors.As(err, &notReady) {
+		return []ReasonCode{ReasonRuntimeNotReady}
+	}
 	message := err.Error()
 	switch {
 	case strings.Contains(message, "older than max_report_age"), strings.Contains(message, "observation is in the future"):
@@ -439,6 +502,8 @@ var reasonOrder = map[ReasonCode]int{
 	ReasonEvidenceSourceMissing:   13,
 	ReasonConfigurationChanged:    14,
 	ReasonTopologyUnqualified:     15,
+	ReasonResetUnavailable:        16,
+	ReasonRuntimeNotReady:         17,
 }
 
 func canonicalReasons(in []ReasonCode) []ReasonCode {
@@ -485,6 +550,10 @@ func requiredActions(reasons []ReasonCode) []string {
 			out = append(out, "wait_for_autonomy_budget")
 		case ReasonTopologyUnqualified:
 			out = append(out, "review_device_topology")
+		case ReasonResetUnavailable:
+			out = append(out, "replace_node_to_repair")
+		case ReasonRuntimeNotReady:
+			out = append(out, "check_node_runtime")
 		}
 	}
 	return out
@@ -502,6 +571,60 @@ func summary(state State, reasons []ReasonCode) string {
 		}
 	}
 	return fmt.Sprintf("%s: %s", state, strings.Join(reasonStrings(reasons), ", "))
+}
+
+// explanation says, for the reasons that need it, what happened and what to
+// check, in the agent's terms rather than its raw output.
+func explanation(reasons []ReasonCode, s Snapshot) string {
+	var out []string
+	for _, reason := range reasons {
+		switch reason {
+		case ReasonResetUnavailable:
+			out = append(out, "the GPUs on this node cannot be reset: the node offers no device reset for them, as on the cloud VMs tested so far. "+
+				"KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it")
+		case ReasonRuntimeNotReady:
+			out = append(out, fmt.Sprintf("the agent could not confirm the GPU runtime on this node: %s. "+
+				"Check that the driver and DCGM on the node are the ones the node's AcceleratorRuntimeProfile names, then run kubeneuronctl health %s",
+				notReadyCauses(s.Report), s.Node.Name))
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return " — " + strings.Join(out, ". ")
+}
+
+// notReadyCauses puts a report's readiness reasons in KubeNeuron's words.
+func notReadyCauses(report *types.AgentAcceleratorReport) string {
+	if report == nil {
+		return "there is no report"
+	}
+	var causes []string
+	add := func(cause string) {
+		for _, have := range causes {
+			if have == cause {
+				return
+			}
+		}
+		causes = append(causes, cause)
+	}
+	if report.Readiness == types.AcceleratorReadinessNotReady {
+		add("the agent reports the runtime not ready")
+	}
+	for _, reason := range report.ReadinessReasons {
+		switch {
+		case types.DCGMNotAvailable(reason):
+			add("DCGM does not answer the agent")
+		case types.ResetUnavailable(reason):
+			add("the GPUs cannot be reset")
+		default:
+			add("the agent gives another reason, shown by kubeneuronctl health")
+		}
+	}
+	if len(causes) == 0 {
+		return "the agent gives no reason"
+	}
+	return strings.Join(causes, "; ")
 }
 
 func reasonStrings(reasons []ReasonCode) []string {

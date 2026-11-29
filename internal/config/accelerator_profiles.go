@@ -230,11 +230,37 @@ func (p AcceleratorRuntimeProfile) RequiresVerifiedUnpartitionedTopology(action 
 	return false
 }
 
+// ReportNotReadyError is CheckReport's answer for a report that is this
+// profile's, current, and from the pinned versions, but whose agent did not
+// report the runtime ready.
+type ReportNotReadyError struct {
+	Profile   string
+	Readiness types.AcceleratorReadiness
+}
+
+func (e *ReportNotReadyError) Error() string {
+	return fmt.Sprintf("accelerator runtime profile %q: report readiness is %q, not ready", e.Profile, e.Readiness)
+}
+
 // CheckReport verifies the report conditions owned by a profile. It is safe
 // to use as one input to an execution gate, but it deliberately knows nothing
 // about global execution mode, maintenance windows, approval, or workload
-// safety checks.
+// safety checks. A report that passes CheckReportIdentity but is not ready
+// fails with a *ReportNotReadyError.
 func (p AcceleratorRuntimeProfile) CheckReport(now time.Time, report types.AgentAcceleratorReport) error {
+	if err := p.CheckReportIdentity(now, report); err != nil {
+		return err
+	}
+	if report.Readiness != types.AcceleratorReadinessReady {
+		return &ReportNotReadyError{Profile: p.Name, Readiness: report.Readiness}
+	}
+	return nil
+}
+
+// CheckReportIdentity is CheckReport without the readiness: the report is
+// valid, this profile's, from its vendor, driver and runtime versions, and
+// current. It grants nothing by itself; an action still needs CheckAction.
+func (p AcceleratorRuntimeProfile) CheckReportIdentity(now time.Time, report types.AgentAcceleratorReport) error {
 	if err := p.Validate(); err != nil {
 		return err
 	}
@@ -265,9 +291,6 @@ func (p AcceleratorRuntimeProfile) CheckReport(now time.Time, report types.Agent
 	}
 	if now.Sub(report.ObservedAt) > p.MaxReportAge.Std() {
 		return fmt.Errorf("accelerator runtime profile %q: report is older than max_report_age", p.Name)
-	}
-	if report.Readiness != types.AcceleratorReadinessReady {
-		return fmt.Errorf("accelerator runtime profile %q: report readiness is %q, not ready", p.Name, report.Readiness)
 	}
 	return nil
 }
