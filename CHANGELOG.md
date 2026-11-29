@@ -244,6 +244,8 @@ API is `v1alpha1`.
 
 - The panel's playbook progress lists only the steps that ran and the step that waits for approval. Why the incident closed is shown below it, from the audit entry that closed it, instead of as a step with a check mark.
 
+- When the controller does not answer the agent's registration, or answers that it is unavailable, the agent now tries again after about two seconds, then at growing pauses of up to about eight seconds, until the controller answers. Before, it tried again only at its next registration interval, so after a short controller outage, such as a restore, an agent could stay unready until then. A registration the controller refuses, for example with a rejected token, or one answered with a `Retry-After` header, is still tried again at the interval. The agent still reports unready when its last acknowledged registration is 90 seconds old. The agent now logs one line when its registrations start to fail, with the reason but not the controller's address, and one line when the controller acknowledges it again.
+
 ### Fixed
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.

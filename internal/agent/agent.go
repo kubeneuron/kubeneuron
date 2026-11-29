@@ -88,6 +88,12 @@ const (
 	// not see its Pod running yet.
 	startRegistrationRetry   = time.Second
 	startRegistrationRetries = 5
+	// registrationRetryFirst and registrationRetryCeiling bound the quick tries
+	// after a registration the controller did not answer, or answered as
+	// unavailable: the wait doubles from the first to the ceiling, and is
+	// never longer than the registration interval.
+	registrationRetryFirst   = 2 * time.Second
+	registrationRetryCeiling = 8 * time.Second
 )
 
 // NVIDIAObservationConfig explicitly opts a real NVIDIA runtime into the
@@ -293,9 +299,12 @@ type Agent struct {
 	registrationAckSeq   uint64
 	registrationLost     bool
 	firstRegistrationTry time.Time
-	startRetry           time.Duration
-	now                  func() time.Time
-	listen               func(network, address string) (net.Listener, error)
+	// registrationFailedSince is when the registrations that failed since the
+	// last acknowledged one began to fail; zero while the last one succeeded.
+	registrationFailedSince time.Time
+	startRetry              time.Duration
+	now                     func() time.Time
+	listen                  func(network, address string) (net.Listener, error)
 }
 
 // nvidiaPreflighter makes report construction testable without treating a
@@ -672,6 +681,11 @@ func (a *Agent) Run(ctx context.Context) error {
 
 	retry := time.NewTimer(time.Duration(scheduleRand.Float64() * float64(a.cfg.RegistrationInterval)))
 	defer retry.Stop()
+	// After a registration the controller did not answer, or answered as
+	// unavailable, the agent registers again when reregister fires, sooner than
+	// the next tick, and the ticks leave registering to it until then.
+	var reregister <-chan time.Time
+	failedRegistrations := 0
 
 	for {
 		select {
@@ -765,8 +779,8 @@ func (a *Agent) Run(ctx context.Context) error {
 					a.reportKernelLog()
 				}
 			}
-			if err := a.register(ctx); err != nil {
-				a.log.Debug("registration heartbeat failed", "err", err)
+			if reregister == nil {
+				failedRegistrations, reregister = a.heartbeat(ctx, failedRegistrations)
 			}
 			a.reportSignalSources(ctx)
 			a.reportNVIDIA(ctx)
@@ -774,7 +788,92 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.readNeuron(ctx)
 			a.pollAdapterDetections(ctx)
 			a.flushSpool(ctx)
+		case <-reregister:
+			failedRegistrations, reregister = a.heartbeat(ctx, failedRegistrations)
 		}
+	}
+}
+
+// heartbeat registers the agent and returns how many registrations in a row
+// have failed. After one the controller did not answer, or answered as
+// unavailable, it also returns when to try again: sooner than the next tick,
+// so that the agent is acknowledged within seconds of the controller coming
+// back. After any other failure, including an answer that asks the agent to
+// wait with Retry-After, the next tick tries again.
+func (a *Agent) heartbeat(ctx context.Context, failed int) (int, <-chan time.Time) {
+	err := a.register(ctx)
+	if err == nil {
+		return 0, nil
+	}
+	a.log.Debug("registration heartbeat failed", "err", err)
+	failed++
+	if !controllerUnavailable(err) {
+		return failed, nil
+	}
+	return failed, time.After(registrationRetryDelay(failed, a.cfg.RegistrationInterval, scheduleRand.Float64()))
+}
+
+// registrationRetryDelay is the wait before the quick registration try after
+// failed ones in a row: registrationRetryFirst after the first, doubled after
+// each further one up to registrationRetryCeiling but never longer than the
+// registration interval, and up to a half shorter or longer at random but
+// never longer than the ceiling. The wide spread keeps agents whose
+// registrations failed at the same moment, such as at a common timeout, from
+// all trying again in the same second.
+func registrationRetryDelay(failed int, interval time.Duration, draw float64) time.Duration {
+	ceiling := min(registrationRetryCeiling, interval)
+	delay := registrationRetryFirst
+	for i := 1; i < failed && delay < ceiling; i++ {
+		delay *= 2
+	}
+	delay = min(delay, ceiling)
+	return jitteredDelay(delay, delay/2, ceiling, draw)
+}
+
+// controllerUnavailable reports whether a failed registration means that the
+// controller is not there to answer: the request got no answer, or a 5xx one
+// that does not ask the agent to wait with Retry-After. A proxy in front of
+// the controller may ask so.
+func controllerUnavailable(err error) bool {
+	var status *statusError
+	if errors.As(err, &status) {
+		return status.code >= http.StatusInternalServerError && !status.retryAfter
+	}
+	return noAnswer(err)
+}
+
+// noAnswer reports whether err is a request to the controller that got no
+// answer: the agent could not connect, or the connection failed or timed out.
+func noAnswer(err error) bool {
+	var request *url.Error
+	return errors.As(err, &request)
+}
+
+// registrationFailureReason says why a registration failed without the
+// controller's address. A request that got no answer is named by its kind of
+// failure; any other error is the agent's own, which names at most the path
+// and the status the controller answered.
+func registrationFailureReason(err error) string {
+	var request *url.Error
+	if !errors.As(err, &request) {
+		return err.Error()
+	}
+	var name *net.DNSError
+	var certificate *tls.CertificateVerificationError
+	var record tls.RecordHeaderError
+	switch {
+	case request.Timeout():
+		return "the controller did not answer in time"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "the controller refused the connection"
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "the controller closed the connection"
+	case errors.As(err, &name):
+		return "the controller's name did not resolve"
+	case errors.As(err, &certificate), errors.As(err, &record):
+		return "the TLS handshake with the controller failed"
+	default:
+		return "the request to the controller failed"
 	}
 }
 
@@ -1667,8 +1766,9 @@ func (a *Agent) register(ctx context.Context) error {
 		// controller's admission gate reasons about this declaration.
 		effective := a.armed.Load()
 		armed = &effective
-	} else if errors.Is(err, errPodPending) {
-		// The v1 route would refuse the agent the same way.
+	} else if errors.Is(err, errPodPending) || noAnswer(err) {
+		// The v1 route would refuse the agent the same way, and a controller
+		// that did not answer the v2 probe would not answer the v1 one either.
 		a.recordRegistrationFailure(err)
 		return err
 	} else if err := a.requireCapability(ctx, types.AgentRegistrationPath, types.AgentRegistrationProtocol); err != nil {
@@ -2144,7 +2244,7 @@ func (a *Agent) requireCapability(ctx context.Context, path, protocol string) er
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: expected %d, got %s", path, http.StatusOK, resp.Status)
+		return newStatusError(http.MethodGet, path, http.StatusOK, resp)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, registrationCapabilityLimit+1))
 	if err != nil {
@@ -2172,6 +2272,34 @@ func (a *Agent) post(ctx context.Context, path string, v any) error {
 // accept; those must keep spooling and drain once the skew clears. Auth
 // statuses (401/403) likewise stay retryable.
 var errEventRejected = errors.New("the controller permanently rejected this event")
+
+// statusError is an answer of the controller with another status than the
+// agent expected.
+type statusError struct {
+	method, path   string
+	expected, code int
+	status         string
+	// retryAfter reports whether the answer asks the agent to wait with a
+	// Retry-After header.
+	retryAfter bool
+}
+
+// newStatusError is resp, which answered method on path with another status
+// than expected, as a statusError.
+func newStatusError(method, path string, expected int, resp *http.Response) *statusError {
+	return &statusError{
+		method:     method,
+		path:       path,
+		expected:   expected,
+		code:       resp.StatusCode,
+		status:     resp.Status,
+		retryAfter: resp.Header.Get("Retry-After") != "",
+	}
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("%s %s: expected %d, got %s", e.method, e.path, e.expected, e.status)
+}
 
 // errPodPending wraps the controller's refusal of the agent while the
 // controller does not see the agent's Pod running yet, which the response
@@ -2217,7 +2345,7 @@ func (a *Agent) postExpectStatusHeader(ctx context.Context, path string, v any, 
 		return "", err
 	}
 	if expectedStatus != 0 && resp.StatusCode != expectedStatus {
-		return "", fmt.Errorf("POST %s: expected %d, got %s", path, expectedStatus, resp.Status)
+		return "", newStatusError(http.MethodPost, path, expectedStatus, resp)
 	}
 	if expectedStatus == 0 && resp.StatusCode >= 300 {
 		if resp.StatusCode >= 400 && resp.Header.Get(types.AgentEventRejectedHeader) != "" {
@@ -2370,19 +2498,20 @@ func (a *Agent) recordRegistrationAcknowledgment() {
 	now := a.now()
 	a.registrationMu.Lock()
 	initial := a.lastRegistrationAck.IsZero()
-	recovered := a.registrationLost
+	failedSince := a.registrationFailedSince
 	a.lastRegistrationAck = now
 	if a.registrationAckSeq != ^uint64(0) {
 		a.registrationAckSeq++
 	}
 	a.registrationLost = false
+	a.registrationFailedSince = time.Time{}
 	a.registrationMu.Unlock()
 
 	switch {
 	case initial:
 		a.log.Info("controller registration acknowledged")
-	case recovered:
-		a.log.Info("controller registration acknowledgment recovered")
+	case !failedSince.IsZero():
+		a.log.Info("controller registration acknowledgment recovered", "failed_since", failedSince)
 	}
 }
 
@@ -2415,13 +2544,25 @@ func (a *Agent) recordRegistrationFailure(registrationErr error) {
 		)
 		return
 	}
-	if a.registrationLost || now.Sub(lastAck) < a.cfg.RegistrationStaleAfter {
-		a.registrationMu.Unlock()
-		return
+	// The first failure after an acknowledged registration is logged once, for
+	// all the failures until the next acknowledged one, which logs that the
+	// agent recovered.
+	first := a.registrationFailedSince.IsZero()
+	if first {
+		a.registrationFailedSince = now
 	}
-	a.registrationLost = true
+	lost := !a.registrationLost && now.Sub(lastAck) >= a.cfg.RegistrationStaleAfter
+	if lost {
+		a.registrationLost = true
+	}
 	a.registrationMu.Unlock()
 
+	if first {
+		a.log.Info("controller registration failed, will retry", "reason", registrationFailureReason(registrationErr))
+	}
+	if !lost {
+		return
+	}
 	a.log.Warn(
 		"controller registration acknowledgment lost",
 		"last_ack", lastAck,
