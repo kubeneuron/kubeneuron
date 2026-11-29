@@ -113,11 +113,11 @@ func (poisonedActuator) Capabilities() []types.ActionType {
 	return []types.ActionType{types.ActionGPUReset, types.ActionReboot, types.ActionCollectBundle}
 }
 func (poisonedActuator) Healthy(context.Context, types.Node) error { return nil }
-func (a poisonedActuator) Execute(context.Context, types.Node, types.Action) (*types.ActionResult, error) {
+func (a poisonedActuator) Execute(_ context.Context, node types.Node, act types.Action) (*types.ActionResult, error) {
 	if a.ok {
 		return &types.ActionResult{OK: true, Output: a.text}, nil
 	}
-	return &types.ActionResult{OK: false, Error: a.text}, nil
+	return asAgentRPC(node, act, &types.ActionResult{OK: false, Error: a.text})
 }
 
 // Every path that tells the channels why the ladder moved on or holds is fed

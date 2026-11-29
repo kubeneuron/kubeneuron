@@ -4,6 +4,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"github.com/kubeneuron/kubeneuron/internal/actuator/agentrpc"
 	"slices"
 	"strings"
 	"testing"
@@ -497,29 +498,72 @@ func TestExecutingTransactionExcludesDrainAndGPUReset(t *testing.T) {
 	}
 }
 
+// withResetLadder gives c a reset playbook whose failure escalates to a
+// reboot, so a refused reset that moved on would show in the incident.
+func withResetLadder(t *testing.T, c *Controller) {
+	t.Helper()
+	engine, err := playbook.NewEngine(map[string]*playbook.Playbook{
+		"gpu-reset": {Name: "gpu-reset", Target: "gpu", Steps: []playbook.Step{{Name: "reset", Action: "agent.gpu_reset"}},
+			OnFailure: playbook.OnFailure{EscalateTo: "hammer"}},
+		"hammer": {Name: "hammer", Target: "node", Steps: []playbook.Step{{Name: "reboot", Action: "agent.reboot"}}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := *c.runtime.Load()
+	rc.Engine = engine
+	c.runtime.Store(&rc)
+}
+
+// The agent's answer that it refused a reset before the reset ran is a known
+// outcome: the node's repair step is released and the incident goes to an
+// operator with the reason, without a next, more disruptive playbook. A reset
+// that failed once it was issued leaves the device unknown and keeps the step.
 func TestFailedGPUResetResultReleasesStep(t *testing.T) {
-	act := &hostActuator{err: errors.New("reset failed")}
-	c, st := stackTestControllerWithActuator(t, wholeDeviceTopologyPlatform(), act)
-	ctx := t.Context()
-	inc := resetIncident()
-	inc.State, inc.RepairNodeUID, inc.Attempt = types.StateEvaluating, "node-uid-a", maxEscalationAttempts
-	if err := st.CreateIncident(ctx, inc); err != nil {
-		t.Fatal(err)
-	}
-	step := &playbook.Step{Name: "reset", Action: "agent.gpu_reset"}
-	if err := c.transitionWithRepairStep(ctx, mustIncident(t, st, inc.ID), types.StateExecuting, "system", step.Name, auditStepStartResult(step.Action), nil, step.Action, false); err != nil {
-		t.Fatal(err)
-	}
-	c.runStep(ctx, nil, mustIncident(t, st, inc.ID), step)
-	if len(act.actions) != 1 || mustIncident(t, st, inc.ID).State != types.StateNeedsHuman {
-		t.Fatalf("actions=%v state=%v", act.actions, mustIncident(t, st, inc.ID).State)
-	}
-	drain := &types.Incident{ID: "drain", Target: types.Target{Node: inc.Target.Node}, RepairNodeUID: inc.RepairNodeUID, State: types.StateEvaluating}
-	if err := st.CreateIncident(ctx, drain); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.transitionWithRepairStep(ctx, mustIncident(t, st, drain.ID), types.StateExecuting, "system", "drain", "start", nil, "platform.drain", false); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name, refusal, why string
+		released           bool
+	}{
+		{"refused before the reset", types.RefusalNotStarted, "a check on the node did not pass", true},
+		{"refused because the GPU is in use", types.RefusalNotIdle, "processes still use the GPU", true},
+		{"failed after the reset was issued", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			act := &hostActuator{err: errors.New("reset failed"), refusal: tc.refusal}
+			c, st := stackTestControllerWithActuator(t, wholeDeviceTopologyPlatform(), act)
+			withResetLadder(t, c)
+			ctx := t.Context()
+			inc := resetIncident()
+			inc.State, inc.RepairNodeUID, inc.Playbook = types.StateEvaluating, "node-uid-a", "gpu-reset"
+			if err := st.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			step := &playbook.Step{Name: "reset", Action: "agent.gpu_reset"}
+			if err := c.transitionWithRepairStep(ctx, mustIncident(t, st, inc.ID), types.StateExecuting, "system", step.Name, auditStepStartResult(step.Action), nil, step.Action, false); err != nil {
+				t.Fatal(err)
+			}
+			c.runStep(ctx, nil, mustIncident(t, st, inc.ID), step)
+			got := mustIncident(t, st, inc.ID)
+			if len(act.actions) != 1 || got.State != types.StateNeedsHuman || got.Playbook != inc.Playbook || got.Attempt != 0 {
+				t.Fatalf("actions=%v state=%v playbook=%q attempt=%d", act.actions, got.State, got.Playbook, got.Attempt)
+			}
+			entries := trail(t, st, inc.ID)
+			last := entries[len(entries)-1]
+			if tc.released && (last.Action != "quarantine" || !strings.Contains(last.Result, "the agent did not start it because "+tc.why) || last.Params["cause"] != "") {
+				t.Fatalf("handover = %q %v", last.Result, last.Params)
+			}
+			drain := &types.Incident{ID: "drain", Target: types.Target{Node: inc.Target.Node}, RepairNodeUID: inc.RepairNodeUID, State: types.StateEvaluating}
+			if err := st.CreateIncident(ctx, drain); err != nil {
+				t.Fatal(err)
+			}
+			err := c.transitionWithRepairStep(ctx, mustIncident(t, st, drain.ID), types.StateExecuting, "system", "drain", "start", nil, "platform.drain", false)
+			if tc.released && err != nil {
+				t.Fatalf("drain after a refused reset: %v", err)
+			}
+			if !tc.released && !errors.Is(err, errRepairStepBusy) {
+				t.Fatalf("drain after a reset that failed once issued: %v", err)
+			}
+		})
 	}
 }
 
@@ -782,6 +826,62 @@ func TestTerminalOwnerAfterCordonReleasesFollower(t *testing.T) {
 			next := drive(t, c, st, follower, types.StateAwaitingApproval)
 			if mustIncident(t, st, owner).State != ending || next.StepIndex != 1 || len(notifier.approvals) != 2 || !auditHas(trail(t, st, follower), "node-repair-released", "") {
 				t.Fatalf("follower %s", dump(trail(t, st, follower)))
+			}
+		})
+	}
+}
+
+// The same answers through the real agentrpc and the action queue. The
+// refusal code the agent posted with its result is the only thing that tells
+// a refused reset from one that failed once it was issued, and the handover
+// says which. Either way the agent finished the action, so the store frees
+// the node for the next step once the result is in.
+func TestGPUResetAnswerThroughTheQueue(t *testing.T) {
+	unknown := "cannot confirm whether it ran"
+	for _, tc := range []struct {
+		name, handover string
+		answer         types.ActionResult
+	}{
+		{"refused before the reset", "the agent did not start it because a check on the node did not pass",
+			types.ActionResult{Error: "gpu_reset: GPU GPU-a is not in current inventory", Refusal: types.RefusalNotStarted}},
+		{"refused because the GPU is in use", "the agent did not start it because processes still use the GPU",
+			types.ActionResult{Error: "GPU GPU-a: processes still attached (11621): device is not idle", Refusal: types.RefusalNotIdle}},
+		{"failed after the reset was issued", unknown,
+			types.ActionResult{Error: "gpu-reset GPU-a failed: exit status 255"}},
+		{"outcome unknown after an agent restart", unknown,
+			types.ActionResult{Error: "action outcome is unknown after an interrupted agent; automatic retry refused"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, st := stackTestControllerWithActuator(t, wholeDeviceTopologyPlatform(), &hostActuator{})
+			c.actuator = agentrpc.New(st, 0)
+			withResetLadder(t, c)
+			ctx := t.Context()
+			inc := resetIncident()
+			inc.State, inc.RepairNodeUID, inc.Playbook = types.StateEvaluating, "node-uid-a", "gpu-reset"
+			if err := st.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			agent := &rigAgent{c: c, node: inc.Target.Node, bootID: "boot-1",
+				answer: func(types.Action) types.ActionResult { return tc.answer }}
+			agent.serve(t)
+			step := &playbook.Step{Name: "reset", Action: "agent.gpu_reset"}
+			if err := c.transitionWithRepairStep(ctx, mustIncident(t, st, inc.ID), types.StateExecuting, "system", step.Name, auditStepStartResult(step.Action), nil, step.Action, false); err != nil {
+				t.Fatal(err)
+			}
+			c.runStep(ctx, nil, mustIncident(t, st, inc.ID), step)
+			if got := mustIncident(t, st, inc.ID); got.State != types.StateNeedsHuman || got.Playbook != inc.Playbook {
+				t.Fatalf("state=%v playbook=%q", got.State, got.Playbook)
+			}
+			entries := trail(t, st, inc.ID)
+			if last := entries[len(entries)-1]; last.Action != "quarantine" || !strings.Contains(last.Result, tc.handover) {
+				t.Fatalf("handover = %q, want it to say %q", last.Result, tc.handover)
+			}
+			drain := &types.Incident{ID: "drain", Target: types.Target{Node: inc.Target.Node}, RepairNodeUID: inc.RepairNodeUID, State: types.StateEvaluating}
+			if err := st.CreateIncident(ctx, drain); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.transitionWithRepairStep(ctx, mustIncident(t, st, drain.ID), types.StateExecuting, "system", "drain", "start", nil, "platform.drain", false); err != nil {
+				t.Fatalf("drain after the agent's answer: %v", err)
 			}
 		})
 	}

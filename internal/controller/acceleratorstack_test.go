@@ -75,6 +75,9 @@ type hostActuator struct {
 	actions []types.ActionType
 	output  string
 	err     error
+	// refusal is the agent's code when err is a refusal before the side
+	// effect.
+	refusal string
 }
 
 func (a *hostActuator) Name() string { return "host-test" }
@@ -85,10 +88,10 @@ func (a *hostActuator) Capabilities() []types.ActionType {
 
 func (a *hostActuator) Healthy(context.Context, types.Node) error { return nil }
 
-func (a *hostActuator) Execute(_ context.Context, _ types.Node, act types.Action) (*types.ActionResult, error) {
+func (a *hostActuator) Execute(_ context.Context, node types.Node, act types.Action) (*types.ActionResult, error) {
 	a.actions = append(a.actions, act.Type)
 	if a.err != nil {
-		return &types.ActionResult{OK: false, Error: a.err.Error()}, nil
+		return asAgentRPC(node, act, &types.ActionResult{OK: false, Error: a.err.Error(), Refusal: a.refusal})
 	}
 	return &types.ActionResult{OK: true, Output: a.output}, nil
 }

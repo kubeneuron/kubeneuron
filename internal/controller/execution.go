@@ -379,6 +379,16 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 			}
 			return
 		}
+		if h, ok := deviceStepRefusal(inc, step, result); ok {
+			// Not escalated, for the reason idleGuardStopped gives: the step
+			// was refused by a guard or a precondition, and the next playbook
+			// would answer that with a more disruptive step. The agent did
+			// answer, so the node's repair step is released.
+			if qErr := c.quarantineAfterStep(ctx, inc, h, true); qErr != nil {
+				c.log.Error("quarantine after a refused device step failed", "incident", inc.ID, "err", qErr)
+			}
+			return
+		}
 		if diagnosticNeverStarted(step, result) {
 			// Not a failed repair: no GPU was tested, and the next playbook
 			// would answer a missing DCGM client with a more disruptive step.
@@ -939,7 +949,10 @@ func (c *Controller) executeAgentStep(ctx context.Context, inc *types.Incident, 
 		Timeout:    effectiveStepTimeout(step),
 	})
 	if err != nil {
-		if device, guarded := repairStepScope(step.Action); device && guarded {
+		// The agent's refusal code is its claim that the step did not start,
+		// so the device is as it was. Without one, a failure may have come
+		// after the side effect, or from no answer of the agent at all.
+		if device, guarded := repairStepScope(step.Action); device && guarded && !refusedBeforeStart(result) {
 			return nil, fmt.Errorf("%w (%s): %w", errDeviceOutcomeUnknown, step.Action, err)
 		}
 		// The agent actuator returns the agent's own result with the error of
@@ -951,6 +964,30 @@ func (c *Controller) executeAgentStep(ctx context.Context, inc *types.Incident, 
 		return result, agentStepError{op: op, detail: firstNonBlank(result.Error, "no detail")}
 	}
 	return result, nil
+}
+
+// refusedBeforeStart reports whether the agent refused the action with a code
+// this build knows: an answer that the action did not start.
+func refusedBeforeStart(result *types.ActionResult) bool {
+	return result != nil && types.KnownRefusal(result.Refusal)
+}
+
+// deviceStepRefusal is the handover for a guarded device step the agent
+// refused before it started.
+func deviceStepRefusal(inc *types.Incident, step *playbook.Step, result *types.ActionResult) (handover, bool) {
+	if device, guarded := repairStepScope(step.Action); !device || !guarded || !refusedBeforeStart(result) {
+		return handover{}, false
+	}
+	why := "a check on the node did not pass; the step's entry in the incident history names it"
+	if result.Refusal == types.RefusalNotIdle {
+		why = "processes still use the GPU, and the step would have ended them"
+	}
+	return handover{
+		What: fmt.Sprintf("KubeNeuron stopped after step %s on node %s: the agent did not start it because %s. This step did not change the device, and the next, more disruptive step was not run.",
+			step.Name, inc.Target.Node, why),
+		Check:   "Check the device and what runs on it, and whether earlier steps of this incident left the node cordoned or drained. After you handle it, run",
+		Command: "kubeneuronctl resolve " + inc.ID,
+	}, true
 }
 
 // escalate switches the incident to the failure-escalation playbook, or
