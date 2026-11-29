@@ -963,7 +963,6 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 			auditParams: map[string]string{"cause": reason.full},
 		}), completed)
 	}
-	metrics.EscalationsTotal.Inc()
 	previous := inc.Playbook
 	inc.Playbook = next.Name
 	inc.StepIndex = 0
@@ -972,6 +971,9 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 		fmt.Sprintf("%s; escalating %s -> %s (attempt %d)", reason.full, previous, next.Name, inc.Attempt), nil, "", completed); err != nil {
 		return err
 	}
+	// Counted once written: a refused write, as when the incident changed
+	// after this pass read it, escalated nothing.
+	metrics.EscalationsTotal.Inc()
 	return c.notify(ctx, notify.NotifyEvent{
 		Kind: notify.EventActionTaken, Incident: inc,
 		Message: fmt.Sprintf("escalated to playbook %s: %s", next.Name, reason.withDetails(inc.ID)),
