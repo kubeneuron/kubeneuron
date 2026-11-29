@@ -1593,8 +1593,9 @@ playbook that fails at the reset never leaves the cluster blind.
     diagnostic needs an unpartitioned GPU, a DCGM that answers the agent, and
     the driver and DCGM versions that the profile names, not a reset. This is
     checked in unit tests; it has not run on a live cluster. The node's
-    readiness decision is `Blocked` with reason `ResetUnavailable` and
-    required action `replace_node_to_repair`.
+    readiness decision is `ObservedOnly` with reason `ResetUnavailable` and
+    required action `replace_node_to_repair`; a request for an accelerator
+    action on it is `Blocked` with the same reason.
 
 ## GPU reset on cloud VMs: recycle or replace the instance
 

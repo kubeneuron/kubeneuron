@@ -314,7 +314,10 @@ is partitioned or unknown. `RuntimeNotReady` (required action
 `check_node_runtime`): any other reason, such as a DCGM that does not answer
 the agent. A `diagnostic` request with no accelerator action is `Eligible`
 on a `ResetUnavailable` report with `verified-unpartitioned` topology; every
-request for an accelerator action stays `Blocked`.
+request for an accelerator action stays `Blocked`. An `observe` request on
+that report, which readiness and candidate previews make, is `ObservedOnly`
+with the same reason, not `Blocked`: no accelerator action can pass on it
+either way.
 
 | Field | Values | Meaning |
 |---|---|---|

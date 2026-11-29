@@ -28,15 +28,17 @@ func resetlessSnapshot(now time.Time, request Request) Snapshot {
 	return s
 }
 
-func TestDiagnosticRunsWhereTheGPUCannotBeReset(t *testing.T) {
-	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
-	diagnostic := Request{Class: ActionDiagnostic}
-	for _, tc := range []struct {
-		name    string
-		change  func(*Snapshot)
-		state   State
-		reasons []ReasonCode
-	}{
+// resetlessCase is a change to a reset-less snapshot and the decision a
+// diagnostic gets on it.
+type resetlessCase struct {
+	name    string
+	change  func(*Snapshot)
+	state   State
+	reasons []ReasonCode
+}
+
+func resetlessCases(now time.Time) []resetlessCase {
+	return []resetlessCase{
 		{"only the reset is unavailable", func(*Snapshot) {}, StateEligible, nil},
 		{"one target GPU", func(s *Snapshot) { s.Request.TargetDeviceID = "GPU-a" }, StateEligible, nil},
 		{"classifier finds the topology eligible", func(s *Snapshot) { s.Topology = eligibleTopology() }, StateEligible, nil},
@@ -63,15 +65,43 @@ func TestDiagnosticRunsWhereTheGPUCannotBeReset(t *testing.T) {
 		{"another DCGM", func(s *Snapshot) { s.Report.RuntimeVersion = "dcgm-3.1.0" }, StateBlocked, []ReasonCode{ReasonDriverUnsupported}},
 		{"another profile", func(s *Snapshot) { s.Report.ProfileGeneration = 2 }, StateBlocked, []ReasonCode{ReasonProfileMismatch}},
 		{"stale report", func(s *Snapshot) { s.Report.ObservedAt = now.Add(-time.Hour) }, StateUnknown, []ReasonCode{ReasonEvidenceStale}},
-	} {
+	}
+}
+
+func TestDiagnosticRunsWhereTheGPUCannotBeReset(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	for _, tc := range resetlessCases(now) {
 		t.Run(tc.name, func(t *testing.T) {
-			s := resetlessSnapshot(now, diagnostic)
-			tc.change(&s)
-			got := Evaluate(s)
-			if got.State != tc.state || len(got.ReasonCodes)+len(tc.reasons) != 0 && !reflect.DeepEqual(got.ReasonCodes, tc.reasons) {
-				t.Fatalf("Evaluate = %s %v, want %s %v (%s)", got.State, got.ReasonCodes, tc.state, tc.reasons, got.HumanSummary)
-			}
+			checkResetless(t, now, Request{Class: ActionDiagnostic}, tc.change, tc.state, tc.reasons)
 		})
+	}
+}
+
+// Observing a node whose GPUs cannot be reset needs nothing the node lacks:
+// where a diagnostic runs, the node is observed only, with the reason, and
+// every other case is decided as for the diagnostic.
+func TestObservingAResetlessNodeIsObservedOnly(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	for _, class := range []ActionClass{"", ActionObserve} {
+		for _, tc := range resetlessCases(now) {
+			state, reasons := tc.state, tc.reasons
+			if state == StateEligible {
+				state, reasons = StateObservedOnly, []ReasonCode{ReasonResetUnavailable}
+			}
+			t.Run(string(class)+"/"+tc.name, func(t *testing.T) {
+				checkResetless(t, now, Request{Class: class}, tc.change, state, reasons)
+			})
+		}
+	}
+}
+
+func checkResetless(t *testing.T, now time.Time, request Request, change func(*Snapshot), state State, reasons []ReasonCode) {
+	t.Helper()
+	s := resetlessSnapshot(now, request)
+	change(&s)
+	got := Evaluate(s)
+	if got.State != state || len(got.ReasonCodes)+len(reasons) != 0 && !reflect.DeepEqual(got.ReasonCodes, reasons) {
+		t.Fatalf("Evaluate = %s %v, want %s %v (%s)", got.State, got.ReasonCodes, state, reasons, got.HumanSummary)
 	}
 }
 
@@ -124,11 +154,12 @@ func TestAcceleratorActionsStayBlockedWhereTheGPUCannotBeReset(t *testing.T) {
 func TestReadinessOfAResetlessNodeNamesTheReset(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	got := Evaluate(resetlessSnapshot(now, Request{Class: ActionObserve}))
-	if got.State != StateBlocked || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonResetUnavailable}) {
-		t.Fatalf("Observe = %s %v, want Blocked [ResetUnavailable]", got.State, got.ReasonCodes)
+	if got.State != StateObservedOnly || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonResetUnavailable}) {
+		t.Fatalf("Observe = %s %v, want ObservedOnly [ResetUnavailable]", got.State, got.ReasonCodes)
 	}
 	if !reflect.DeepEqual(got.RequiredActions, []string{"replace_node_to_repair"}) ||
-		!strings.Contains(got.HumanSummary, "cannot be reset") || !strings.Contains(got.HumanSummary, "diagnostics are not refused for this reason") {
+		!strings.HasPrefix(got.HumanSummary, "ObservedOnly: ResetUnavailable — the GPUs on this node cannot be reset") ||
+		!strings.Contains(got.HumanSummary, "diagnostics are not refused for this reason") {
 		t.Fatalf("Observe explains %q / %v", got.HumanSummary, got.RequiredActions)
 	}
 	s := resetlessSnapshot(now, Request{Class: ActionObserve})

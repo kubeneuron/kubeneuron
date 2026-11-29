@@ -294,15 +294,20 @@ func Evaluate(s Snapshot) Result {
 		return finalize(result, StateBlocked, reasonsForProfileError(err), s)
 	}
 	if s.Report.Readiness != types.AcceleratorReadinessReady {
-		// A diagnostic needs DCGM and an unpartitioned GPU, not a reset.
-		// Everything else stays blocked here, whatever the profile allows.
+		// A diagnostic needs DCGM and an unpartitioned GPU, not a reset, and
+		// observing the node needs nothing it lacks: no accelerator action
+		// can pass here, so it is observed only, with the reason. Everything
+		// else stays blocked here, whatever the profile allows.
 		if diagnosticWithoutReset(s) {
 			return finalize(result, StateEligible, nil, s)
+		}
+		if observing(s.Request) && onlyResetUnavailable(*s.Report) && unpartitioned(s) {
+			return finalize(result, StateObservedOnly, []ReasonCode{ReasonResetUnavailable}, s)
 		}
 		return finalize(result, StateBlocked, notReadyReasons(s), s)
 	}
 
-	if s.Request.Class == "" || s.Request.Class == ActionObserve {
+	if observing(s.Request) {
 		if len(result.AllowedActions) == 0 {
 			return finalize(result, StateObservedOnly, nil, s)
 		}
@@ -332,6 +337,11 @@ func Evaluate(s Snapshot) Result {
 		return finalize(result, StateBlocked, []ReasonCode{ReasonTopologyUnqualified}, s)
 	}
 	return finalize(result, StateEligible, nil, s)
+}
+
+// observing reports whether the request only observes the node.
+func observing(request Request) bool {
+	return request.Class == "" || request.Class == ActionObserve
 }
 
 // diagnosticWithoutReset reports whether the request is a diagnostic, with no

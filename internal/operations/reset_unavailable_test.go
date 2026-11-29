@@ -12,8 +12,9 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-// On a node whose GPUs cannot be reset, as on the cloud VMs tested so far, a Quick health
-// check is queued, and a reset is still refused.
+// On a node whose GPUs cannot be reset, as on the cloud VMs tested so far, a
+// Quick health check is queued, a reset is still refused, and the node's
+// readiness is observed only, in the fleet and in a candidate preview.
 func TestHealthCheckRunsWhereTheGPUCannotBeReset(t *testing.T) {
 	st, err := sqlite.Open(":memory:")
 	if err != nil {
@@ -54,5 +55,52 @@ func TestHealthCheckRunsWhereTheGPUCannotBeReset(t *testing.T) {
 	if simulation.Decision.Permitted() || len(simulation.Decision.ReasonCodes) != 1 ||
 		simulation.Decision.ReasonCodes[0] != decision.ReasonResetUnavailable {
 		t.Fatalf("reset simulation = %s %v, want Blocked [ResetUnavailable]", simulation.Decision.State, simulation.Decision.ReasonCodes)
+	}
+	// Its readiness is observed only, with the reason, and the fleet lists
+	// it there rather than among the blocked nodes.
+	readiness, err := mgr.NodeReadiness(ctx, "gpu-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if readiness.Decision.State != decision.StateObservedOnly || len(readiness.Decision.ReasonCodes) != 1 ||
+		readiness.Decision.ReasonCodes[0] != decision.ReasonResetUnavailable {
+		t.Fatalf("readiness = %s %v, want ObservedOnly [ResetUnavailable]", readiness.Decision.State, readiness.Decision.ReasonCodes)
+	}
+	for state, want := range map[decision.State]int{decision.StateObservedOnly: 1, decision.StateBlocked: 0} {
+		page, _, err := mgr.FleetReadinessPage(ctx, ReadinessFilter{State: state, Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page) != want {
+			t.Fatalf("fleet readiness in %s lists %d nodes, want %d", state, len(page), want)
+		}
+	}
+	// A candidate preview counts it neither as newly blocked nor as newly
+	// eligible: a policy leaves it as it is, and a profile, which needs a fresh
+	// report, changes a decision that was observed only.
+	for _, tc := range []struct {
+		key, content, bucket string
+	}{
+		{"resetless-policy", `
+apiVersion: kubeneuron.io/v1alpha1
+kind: GPURemediationPolicy
+metadata:
+  name: ecc-dbe-reset
+spec:
+  match:
+    class: ecc-dbe
+  playbookRef: reset-device
+`, "unchanged"},
+		{"resetless-profile", previewProfileHeader + previewProfileYAML("nvidia-a100", "a100", liveProfileDigest, "550.54.15", "profile-uid", 1), "changed_observed_only"},
+	} {
+		candidate := uploadPreviewCandidate(t, mgr, tc.key, tc.content)
+		preview, _, err := mgr.CreatePreview(ctx, "alice", candidate.ID, tc.key+"-preview")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bucket, delta := singleDelta(t, preview)
+		if bucket != tc.bucket || delta.Before.State != decision.StateObservedOnly {
+			t.Fatalf("%s: preview puts the node in %s: %s -> %s, want %s from ObservedOnly", tc.key, bucket, delta.Before.State, delta.After.State, tc.bucket)
+		}
 	}
 }
