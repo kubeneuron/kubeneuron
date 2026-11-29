@@ -52,6 +52,15 @@ type JournalSource struct {
 	// incidents again. Empty means unknown, and the read also starts at the
 	// tail.
 	BootID string
+	// Boot, when set, is the agent's boot-read record. On the first open of
+	// a boot the agent has not read, a source without a usable cursor reads
+	// this boot's records from KernelLogCatchUp before the open instead of
+	// from the tail. A later open, after an error, starts at the tail.
+	Boot *BootRecord
+	// Uptime overrides the node uptime; tests set it.
+	Uptime func() (time.Duration, bool)
+	// opened says whether the source has opened once in this process.
+	opened bool
 	// Idle overrides journalIdle; tests set it.
 	Idle time.Duration
 	// RedeliverMax overrides journalRedeliverMax; tests set it.
@@ -87,7 +96,9 @@ type journalCursorEntry struct {
 // acknowledged (Abandon) leaves the saved cursor where it was and the batch
 // is read again; the events of it already acknowledged are not sent again.
 // With no saved cursor, or one saved under another boot, the read starts at
-// the tail, so an old entry never opens an incident again.
+// the tail, so an old entry never opens an incident again; on the first
+// read of a boot (Boot) it starts with this boot's entries written within
+// KernelLogCatchUp of now.
 func (s *JournalSource) Watch(ctx context.Context) (<-chan Event, error) {
 	if s.Dir == "" {
 		return nil, ErrJournalNotMounted
@@ -106,6 +117,22 @@ func (s *JournalSource) Watch(ctx context.Context) (<-chan Event, error) {
 	if err != nil {
 		s.warn("journal cursor unreadable; reading from the tail", "err", err)
 		cursor = ""
+	}
+	catchUp := false
+	if !s.opened {
+		s.opened = true
+		catchUp = s.Boot.First() && cursor == ""
+	}
+	if catchUp {
+		if since, ok := catchUpSince(s.Uptime); ok {
+			start, err := journal.CatchUpCursor(s.BootID, since)
+			if err != nil {
+				s.warn("journal catch-up not possible; reading from the tail", "err", err)
+			} else {
+				cursor = start
+				s.info("first read of this boot; reading kernel entries from the catch-up time", "catch_up", KernelLogCatchUp)
+			}
+		}
 	}
 	ch := make(chan Event)
 	go func() {
@@ -247,6 +274,12 @@ func (s *JournalSource) logRefusal(reason string) {
 	s.refusalMu.Unlock()
 	if !already {
 		s.warn("kernel fault entry not classified", "reason", reason)
+	}
+}
+
+func (s *JournalSource) info(msg string, args ...any) {
+	if s.Logger != nil {
+		s.Logger.Info(msg, append([]any{"dir", s.Dir}, args...)...)
 	}
 }
 

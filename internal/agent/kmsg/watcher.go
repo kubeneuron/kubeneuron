@@ -154,6 +154,15 @@ type Watcher struct {
 	// Logger, when set, records cursor load/persist problems. Detection still
 	// proceeds (fail safe to tail-seek) when it is nil.
 	Logger *slog.Logger
+	// Boot, when set, is the agent's boot-read record. On the first open of
+	// a boot the agent has not read, a source without a usable cursor reads
+	// this boot's records from KernelLogCatchUp before the open instead of
+	// from the tail. A later open, after an error, starts at the tail.
+	Boot *BootRecord
+	// Uptime overrides the node uptime; tests set it.
+	Uptime func() (time.Duration, bool)
+	// opened says whether the source has opened once in this process.
+	opened bool
 
 	// cursorMu guards the contiguous-ack cursor state below. Acknowledgements
 	// arrive from the agent's event-loop goroutine while emissions are tracked
@@ -243,15 +252,30 @@ func (w *Watcher) Watch(ctx context.Context) (<-chan Event, error) {
 	// reopen never regresses it, and so acknowledgements below the resume point
 	// are treated as already durable.
 	w.initCursorState(resumeSeq)
+	// The ring holds this boot only, so catching up is reading it from the
+	// start and skipping what is older than the catch-up time.
+	catchUp := false
+	if !w.opened {
+		w.opened = true
+		catchUp = w.Boot.First() && !haveCursor
+	}
+	var since time.Duration
+	if catchUp {
+		since, catchUp = catchUpSince(w.Uptime)
+		if catchUp && w.Logger != nil {
+			w.Logger.Info("kmsg: first read of this boot; reading the kernel log from the catch-up time", "catch_up", KernelLogCatchUp)
+		}
+	}
 	if seeker, ok := any(f).(io.Seeker); ok {
-		if haveCursor {
+		if haveCursor || catchUp {
 			// SEEK_SET/0 positions /dev/kmsg at the first record still in the
 			// kernel ring buffer (the start of a regular file in tests); the
 			// sequence filter below discards records already consumed.
 			_, _ = seeker.Seek(0, io.SeekStart)
 		} else {
 			// Only new messages matter; history is covered by the metrics
-			// path and the event spool.
+			// path, the event spool and, on the first read of a boot, the
+			// catch-up above.
 			_, _ = seeker.Seek(0, io.SeekEnd)
 		}
 	}
@@ -296,6 +320,11 @@ func (w *Watcher) Watch(ctx context.Context) (<-chan Event, error) {
 			if len(line) > 0 {
 				seq, hasSeq := parseSeq(line)
 				skip := haveCursor && hasSeq && seq <= resumeSeq
+				if catchUp && !skip {
+					if at, ok := parseTimestamp(line); ok && at < since {
+						skip = true
+					}
+				}
 				if !skip {
 					ev, ok, refusal := parseLine(line)
 					if refusal != "" {

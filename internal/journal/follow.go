@@ -112,6 +112,38 @@ type scanCursor struct {
 	Resume    string
 	Overflow  string `json:",omitempty"`
 	Starting  bool
+	// Boot and Since are set by CatchUpCursor until the first read is done:
+	// the boot (32 hex digits) whose entries are read from the start of each
+	// file, and the microseconds after that boot began before which they are
+	// skipped.
+	Boot  string `json:",omitempty"`
+	Since uint64 `json:",omitempty"`
+}
+
+// catchUp is the boot filter of a catch-up start.
+type catchUp struct {
+	on     bool
+	bootID [16]byte
+	since  uint64
+}
+
+func (s scanCursor) catchUp() catchUp {
+	raw, err := hex.DecodeString(s.Boot)
+	if !s.Starting || err != nil || len(raw) != 16 {
+		return catchUp{}
+	}
+	return catchUp{true, [16]byte(raw), s.Since}
+}
+
+// fromStart says whether a file not read before is read from its start: its
+// newest entry is of the boot and not older than since.
+func (c catchUp) fromStart(h fileHeader) bool {
+	return c.on && h.tailBootID == c.bootID && h.tailMonotonic >= c.since
+}
+
+// skips says whether an entry is outside the boot or older than since.
+func (c catchUp) skips(e entryObject) bool {
+	return c.on && (e.bootID != c.bootID || e.monotonic < c.since)
 }
 
 func (r directoryReader) next(ctx context.Context, after Cursor, readBytes int) (Batch, error) {
@@ -132,6 +164,10 @@ func (r directoryReader) next(ctx context.Context, after Cursor, readBytes int) 
 			if valid {
 				state = saved
 			}
+		} else if err == nil && saved.Starting && saved.Boot != "" && saved.FileList == "" && len(saved.Positions) == 0 && saved.catchUp().on {
+			state = saved
+			state.Positions = make(map[string]filePosition)
+			after = "" // a starting checkpoint, not a saved one
 		}
 	}
 	files, omitted, err := selectedFiles(r.path)
@@ -139,6 +175,7 @@ func (r directoryReader) next(ctx context.Context, after Cursor, readBytes int) 
 		return Batch{}, err
 	}
 	var batch Batch
+	filter := state.catchUp()
 
 	remaining := MaxEntriesPerTick
 	outputBytes := MaxBytesPerTick
@@ -244,10 +281,10 @@ func (r directoryReader) next(ctx context.Context, after Cursor, readBytes int) 
 			continue
 		}
 		before := p
-		if state.Starting && !seen {
+		if state.Starting && !seen && !filter.fromStart(h) {
 			p.After = h.tailSequence
 		} else if h.tailSequence > p.After {
-			err = h.readNew(ctx, tickReader{f, &readBytes}, &p, &remaining, &outputBytes, &batch, r.decode)
+			err = h.readNew(ctx, tickReader{f, &readBytes}, &p, &remaining, &outputBytes, &batch, r.decode, filter)
 			err = layoutReadError(err)
 		}
 		_ = f.Close()
@@ -278,6 +315,7 @@ func (r directoryReader) next(ctx context.Context, after Cursor, readBytes int) 
 	}
 	if !batch.More {
 		state.Starting = false
+		state.Boot, state.Since = "", 0
 		for id, p := range state.Positions {
 			if !p.Seen {
 				delete(state.Positions, id)
@@ -289,7 +327,7 @@ func (r directoryReader) next(ctx context.Context, after Cursor, readBytes int) 
 	return batch, err
 }
 
-func (h fileHeader) readNew(ctx context.Context, f io.ReaderAt, p *filePosition, remaining, outputBytes *int, batch *Batch, decode fieldDecoder) error {
+func (h fileHeader) readNew(ctx context.Context, f io.ReaderAt, p *filePosition, remaining, outputBytes *int, batch *Batch, decode fieldDecoder, filter catchUp) error {
 	if p.Transport == 0 {
 		match, resume, err := h.findKernelData(f, p.Search, 256)
 		if err != nil {
@@ -346,6 +384,8 @@ func (h fileHeader) readNew(ctx context.Context, f io.ReaderAt, p *filePosition,
 			batch.UnreadableEntries++
 		} else if err != nil {
 			return err
+		} else if e.sequence > p.After && filter.skips(e) {
+			p.After = e.sequence
 		} else if e.sequence > p.After {
 			msg, ok, err := h.plainKernelMessage(f, off, p.Transport, decode)
 			if errors.Is(err, errTickBudget) {

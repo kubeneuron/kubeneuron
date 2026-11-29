@@ -4,7 +4,12 @@ package journal
 
 import (
 	"context"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
+	"time"
 )
 
 // Limits apply to one Next call, including traversal of non-matching objects.
@@ -21,6 +26,22 @@ var ErrInvalidJournal = errors.New("invalid or unsupported journal")
 // Cursor is an opaque checkpoint. Its zero value starts at the current tail.
 // Persist it as a JSON string in the agent state directory.
 type Cursor string
+
+// CatchUpCursor is a starting checkpoint that reads the kernel entries of
+// one boot from its start instead of from the tail, skipping every entry of
+// another boot and every entry written earlier than since after that boot
+// began. Files whose newest entry is of another boot or older than since
+// start at their tail. bootID is the boot's 32 hex digits, with or without
+// the dashes of /proc/sys/kernel/random/boot_id.
+func CatchUpCursor(bootID string, since time.Duration) (Cursor, error) {
+	raw, err := hex.DecodeString(strings.ReplaceAll(bootID, "-", ""))
+	if err != nil || len(raw) != 16 || since < 0 {
+		return "", fmt.Errorf("journal catch-up needs a boot ID of 16 bytes and a positive time: %q", bootID)
+	}
+	encoded, err := json.Marshal(scanCursor{Starting: true, Positions: map[string]filePosition{},
+		Boot: hex.EncodeToString(raw), Since: uint64(since / time.Microsecond)})
+	return Cursor(encoded), err
+}
 
 // Record contains only the MESSAGE from a kernel entry.
 type Record struct{ Message string }

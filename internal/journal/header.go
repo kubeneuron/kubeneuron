@@ -15,6 +15,10 @@ type fileHeader struct {
 	compact            bool
 	fileID, sequenceID [16]byte
 	tailSequence       uint64
+	// tailBootID and tailMonotonic describe the newest entry: its boot and
+	// its microseconds since that boot.
+	tailBootID    [16]byte
+	tailMonotonic uint64
 }
 
 // readHeader checks the fixed header before offsets can be used to read objects.
@@ -44,5 +48,6 @@ func readHeader(r io.ReaderAt, fileSize int64) (fileHeader, error) {
 	}
 	return fileHeader{start: size, end: size + arena, tail: tail, compact: header[12]&16 != 0,
 		fileID: [16]byte(header[24:40]), sequenceID: [16]byte(header[72:88]), tailSequence: binary.LittleEndian.Uint64(header[160:168]),
+		tailBootID: [16]byte(header[56:72]), tailMonotonic: binary.LittleEndian.Uint64(header[200:208]),
 	}, nil
 }

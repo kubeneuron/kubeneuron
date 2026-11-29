@@ -10,8 +10,11 @@ import (
 
 type entryObject struct {
 	sequence uint64
-	items    *io.SectionReader
-	stride   int64
+	// monotonic is microseconds since the boot that bootID names.
+	monotonic uint64
+	bootID    [16]byte
+	items     *io.SectionReader
+	stride    int64
 }
 
 func (h fileHeader) entryAt(r io.ReaderAt, offset uint64) (entryObject, error) {
@@ -27,15 +30,18 @@ func (h fileHeader) entryAt(r io.ReaderAt, offset uint64) (entryObject, error) {
 	if kind != 3 || flags != 0 || body.Size() <= fixed || (body.Size()-fixed)%stride != 0 {
 		return entryObject{}, fmt.Errorf("%w: invalid journal ENTRY layout", ErrInvalidJournal)
 	}
-	var sequence [8]byte
-	if _, err := body.ReadAt(sequence[:], 0); err != nil {
+	// seqnum, realtime, monotonic, boot_id; the xor_hash that ends the fixed
+	// part is not needed.
+	var head [40]byte
+	if _, err := body.ReadAt(head[:], 0); err != nil {
 		return entryObject{}, err
 	}
-	seq := binary.LittleEndian.Uint64(sequence[:])
+	seq := binary.LittleEndian.Uint64(head[:8])
 	if seq == 0 {
 		return entryObject{}, fmt.Errorf("%w: invalid zero journal sequence", ErrInvalidJournal)
 	}
-	return entryObject{seq, io.NewSectionReader(body, fixed, body.Size()-fixed), stride}, nil
+	return entryObject{seq, binary.LittleEndian.Uint64(head[16:24]), [16]byte(head[24:40]),
+		io.NewSectionReader(body, fixed, body.Size()-fixed), stride}, nil
 }
 
 // dataOffset reads only the reference. Regular items also carry a hash.

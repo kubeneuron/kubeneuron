@@ -23,6 +23,10 @@
 #      address, written to the kernel log, reaches the unprivileged agent
 #      through the journal and opens a new incident for that address on the
 #      worker, with XID 79 in its evidence.
+#   7. with KERNEL_RECORD=1, on a worker whose agent has no kernel log source
+#      and whose boot records name another boot: that agent records nothing,
+#      and an XID written then opens an incident once the journal agent
+#      replaces it, which records the boot as read.
 #
 # CPU-only: the accelerator is a status patch and the kernel record is a
 # synthetic line, not a GPU fault.
@@ -369,6 +373,44 @@ wait_for "$moved back on -agent" settled agent "$moved"
 wait_for "one agent on $neighbour" settled agent-detect-journal-run "$neighbour"
 [[ $(pod_uid "$neighbour") == "$neighbour_uid" ]] || die "an override on $moved restarted the agent on $neighbour"
 note "PASS: an override on $moved left the agent Pod on $neighbour as it was ($neighbour_uid)"
+
+# The catch-up of a boot no agent has read: on $moved the agent now runs
+# without a kernel log source. Its records of the boot are made to name
+# another boot, as after a reboot; the agent is restarted and must not take
+# the boot for read, since it reads no kernel log. An XID written then is
+# read by the journal agent that replaces it, from before its journal opened.
+if ((KERNEL_RECORD)); then
+	state=/var/lib/kube-neuron
+	"$DOCKER_BIN" exec "$moved" sh -c "sed -i 's/\"boot_id\":\"[^\"]*\"/\"boot_id\":\"previous-boot\"/g' $state/kernel-log-boot.json $state/journal-cursor.json" ||
+		die "the boot records on $moved could not be changed"
+	"$KUBECTL_BIN" -n "$NS" delete pods -l "$AGENTS" --field-selector "spec.nodeName=$moved" --wait=true >/dev/null
+	wait_for "a new -agent Pod on $moved" settled agent "$moved"
+	"$DOCKER_BIN" exec "$moved" grep -q '"boot_id":"previous-boot"' "$state/kernel-log-boot.json" ||
+		die "the agent without a kernel log source recorded the boot as read"
+	catch_up_pci=$(printf '%04x:3b:00' $((0x9000 + RANDOM % 0x6000)))
+	catch_up_cursor=$("$DOCKER_BIN" exec "$moved" journalctl -k -q --no-pager -n 1 -o cat --show-cursor | sed -n 's/^-- cursor: //p')
+	"$DOCKER_BIN" exec "$moved" sh -c "echo 'kernel: NVRM: Xid (PCI:$catch_up_pci): 79, pid=1, GPU has fallen off the bus.' >/dev/kmsg"
+	catch_up_in_journal() {
+		"$DOCKER_BIN" exec "$moved" journalctl -k -q --no-pager -o cat --after-cursor "$catch_up_cursor" | grep -q "PCI:$catch_up_pci"
+	}
+	wait_for "the XID 79 record for $catch_up_pci in the journal of $moved" catch_up_in_journal
+	"$KUBECTL_BIN" patch kubeneuron "$NAME" --type=merge -p '{"spec":{"agent":{"kernelLog":{"journal":{"nodeOverrides":null}}}}}' >/dev/null
+	wait_for "label run on $moved" labelled "$moved" run
+	wait_for "the journal-run agent on $moved" settled agent-detect-journal-run "$moved"
+	catch_up_incident() {
+		local list
+		list=$(incidents_on "$moved") || return 1
+		catch_up_id=$("$JQ_BIN" -r --arg pci "$catch_up_pci" '[.[] | select(.target.pci_addr == $pci)][0].id // empty' <<<"$list")
+		[[ -n $catch_up_id ]]
+	}
+	wait_for "an incident on $moved for $catch_up_pci written before the journal agent started" catch_up_incident
+	"$DOCKER_BIN" exec "$moved" grep -q "\"boot_id\":\"$("$DOCKER_BIN" exec "$moved" cat /proc/sys/kernel/random/boot_id)\"" "$state/kernel-log-boot.json" ||
+		die "the journal agent did not record the boot as read"
+	note "PASS: an XID written while $moved had no kernel log source, in a boot new to the agents, opened incident $catch_up_id"
+	"$KUBECTL_BIN" patch kubeneuron "$NAME" --type=merge -p "{\"spec\":{\"agent\":{\"kernelLog\":{\"journal\":{\"nodeOverrides\":[{\"nodeSelector\":{\"kubernetes.io/hostname\":\"$moved\"},\"dir\":\"none\"}]}}}}}" >/dev/null
+	wait_for "the label off $moved" labelled "$moved" ""
+	wait_for "$moved back on -agent" settled agent "$moved"
+fi
 
 if "$DOCKER_BIN" exec "$moved" test -d /var/log/journal; then
 	note "skip: $moved has /var/log/journal, so a var mount does not fail there"

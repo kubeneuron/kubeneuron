@@ -451,6 +451,17 @@ func New(cfg Config, driver nvml.GPUDriver, log *slog.Logger) (*Agent, error) {
 		agent.journalSkipped = make(chan struct{}, 1)
 		agent.journalSource.Unreadable = agent.journalUnreadable
 	}
+	// A boot no agent has read yet is read from KernelLogCatchUp before the
+	// first source opens, so a fault printed between boot and then opens an
+	// incident. The record is written only when a source opens, so an agent
+	// without a kernel log source leaves the boot to the next one.
+	if cfg.SpoolPath != "" {
+		boot := &kmsg.BootRecord{Path: filepath.Join(filepath.Dir(cfg.SpoolPath), "kernel-log-boot.json"), BootID: agent.currentBootID(), Logger: log}
+		watcher.Boot = boot
+		if agent.journalSource != nil {
+			agent.journalSource.Boot = boot
+		}
+	}
 	// An external hostengine can supply numeric XIDs without a local SMI driver.
 	// Only use local inventory to resolve a GPU when that driver is real.
 	smi, localSMI := driver.(*nvml.SMI)
