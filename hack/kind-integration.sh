@@ -103,8 +103,9 @@ EMERGENCY_TLS_SCRIPT="$REPO_ROOT/hack/tls-emergency-recover.sh"
 SMOKE_TEMPLATE="$REPO_ROOT/test/integration/operator-smoke.yaml.tmpl"
 # The PRODUCTION Dockerfile, on purpose. This suite used to package the
 # host-built binaries into FROM scratch, which tested an image nobody ships:
-# the real one is distroless, carries nsenter and dcgmi that the agent shells
-# out to, and runs as a different user. Every property that divergence hides is
+# the real one is distroless, carries the nsenter that the agent shells out to
+# (the dcgmi client comes from the node, through spec.agent.hostTooling), and
+# runs as a different user. Every property that divergence hides is
 # one this suite is otherwise well placed to catch — the reboot action failing
 # with exit 127 for want of nsenter was found on live hardware instead of here.
 # Set INTEGRATION_IMAGE_DOCKERFILE to the old file for a fast local loop.
