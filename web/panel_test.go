@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/operations"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -521,5 +522,20 @@ func TestPanelReadinessShowsANodeWithoutAProfileInGrey(t *testing.T) {
 		if strings.Contains(row, "unprofiled") || strings.Contains(row, "no runtime profile") {
 			t.Errorf("%s", row)
 		}
+	}
+}
+
+// Readiness names the AcceleratorRuntimeProfile that selects the node, from
+// the profile as the API serializes it, and shows a dash where none does.
+func TestPanelReadinessNamesTheProfile(t *testing.T) {
+	rows := readinessRows(t, []operations.Readiness{
+		{Node: "gpu-a", Snapshot: decision.Snapshot{Profile: &config.AcceleratorRuntimeProfile{Name: "nvidia-<a100>", Vendor: types.AcceleratorVendorNVIDIA}}},
+		{Node: "gpu-none", Snapshot: decision.Snapshot{ProfileSelection: decision.ProfileSelectionNone}},
+	})
+	if !strings.Contains(rows[0], "<td>nvidia-&lt;a100&gt;</td>") {
+		t.Errorf("a node a profile selects: %s", rows[0])
+	}
+	if !strings.Contains(rows[1], "<td>—</td>") {
+		t.Errorf("a node no profile selects: %s", rows[1])
 	}
 }
