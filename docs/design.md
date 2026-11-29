@@ -748,11 +748,19 @@ failures.
 The GCP provider replaces a node on GKE Standard by deleting its instance
 from the node pool's managed instance group (`deleteInstances`, a Compute
 Engine call GKE does not document for node pools), with a request ID derived
-from the operation. Sizes change only through GKE `nodePools.setSize`, and
-only upward, when add-first grows a fixed-size single-zone pool by one.
-Remove-first runs only on autoscaled pools: setting a fixed-size pool back
-after a delete would be a second, unrecorded call. No marker is written into Google
-Cloud: the plan records the pool's members and its resize operations, and a
+from the operation. Sizes change only through GKE `nodePools.setSize`, as an
+absolute node count that never lowers a zone: add-first grows a fixed-size
+single-zone pool by one, and remove-first on a fixed-size pool, whose zones
+must all have the same count, sets the pool back to that count once the
+instance is gone. Remove-first on a fixed-size pool records a plan on the
+incident before anything changes, with the count of every zone, and records
+the delete and then the resize before it sends each, so after a controller
+that stops between the two calls, or an answer that is lost, the next pass
+reads the plan and either sets the size back or marks the plan
+needs-operator. On an autoscaled pool remove-first needs no plan of sizes:
+it records the instance on the incident, deletes it by name, and leaves the
+size to the autoscaler. Neither plan writes a marker into Google Cloud: the
+add-first plan records the pool's members and its resize operations, and a
 lost answer is recognised as the one resize the plan had not seen, started
 after the request time and growing the pool by exactly one. It reports
 `not-ready-only` where auto-repair is on, which GKE documents for NotReady,
