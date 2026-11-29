@@ -632,6 +632,9 @@ func TestAddFirstNoCapacityLeavesTheNodeAlone(t *testing.T) {
 	const secret = "arn:aws:private-test /subscriptions/private-test projects/private-test"
 	p.capacity = fmt.Errorf("%s: %w", secret, &capacityreason.Failure{Reason: capacityreason.Quota, Cause: errors.New(secret)})
 	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
+	// A read just before the refusal: the next pass reads again only because
+	// the controller ended the successor.
+	c.noteCapacityRefusals(context.Background(), time.Now().UTC())
 	id := openOn(t, c, "n1")
 	inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.State.Halted() })
 	entries := trail(t, st, id)
@@ -655,8 +658,13 @@ func TestAddFirstNoCapacityLeavesTheNodeAlone(t *testing.T) {
 	if !auditHas(entries, "cordon", auditStepNotStartedResult("platform.cordon")) || auditHas(entries, "cordon", auditStepUnknownPrefix) {
 		t.Fatalf("the cordon's outcome is not recorded as not started%s", dump(entries))
 	}
-	if s := inc.Successor; s == nil || s.Outcome != types.SuccessorCapacityDenied {
-		t.Fatalf("successor = %+v, want capacity-denied", s)
+	if s := inc.Successor; s == nil || s.Outcome != types.SuccessorCapacityDenied || s.CapacityReason != string(capacityreason.Quota) {
+		t.Fatalf("successor = %+v, want capacity-denied for quota", s)
+	}
+	c.noteCapacityRefusals(context.Background(), time.Now().UTC())
+	refusal := c.lastRefusals()[inc.Successor.Pool]
+	if refusal == nil || refusal.Reason != capacityreason.Quota.Refusal() || !refusal.At.Equal(*inc.Successor.EndedAt) {
+		t.Fatalf("pool %s refusal = %+v, want the quota refusal at %s", inc.Successor.Pool, refusal, inc.Successor.EndedAt)
 	}
 }
 

@@ -136,7 +136,9 @@ func (c *Controller) syncAcceleratorInventory(ctx context.Context) {
 			return
 		}
 	}
-	c.inventory.recordPools(nodes, reports, c.runtimeConfig(ctx), time.Now().UTC(), c.poolChecker(ctx), c.replacementChecker(ctx), c.markerChecker(ctx))
+	now := time.Now().UTC()
+	c.inventory.recordPools(nodes, reports, c.runtimeConfig(ctx), now, c.poolChecker(ctx), c.replacementChecker(ctx), c.markerChecker(ctx))
+	c.noteCapacityRefusals(ctx, now)
 }
 
 // keepLostDevices is the node's devices now, plus every device resource it

@@ -28,3 +28,20 @@ func (r Reason) Guidance() string {
 		return "The cloud could not add a machine of this type; its answer does not tell capacity from quota. Check the account's quota for this machine type first, then the provider's status for the zone."
 	}
 }
+
+// Refusal names the reason in a few words, for a line that already says the
+// cloud refused a new node. It never names a quota or an account.
+func (r Reason) Refusal() string {
+	switch r {
+	case Unavailable:
+		return "no capacity for this machine type in this zone"
+	case Quota:
+		return "a quota is used up"
+	case NetworkAddresses:
+		return "the pool's subnet has no free addresses for another node"
+	case NotAvailableToSubscription:
+		return "this machine type is not available to the subscription in this zone or region"
+	default:
+		return "its answer does not tell capacity from quota"
+	}
+}

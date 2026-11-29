@@ -3,11 +3,15 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 func TestPoolsCommand(t *testing.T) {
@@ -40,6 +44,8 @@ func TestPoolsCommand(t *testing.T) {
  {"pool":"grown","cloud":"AKS","accelerator_nodes":3,"replacement_policy":"RemoveFirst","replacement_status":"unavailable","replacement_reason_code":"replacing-tag-left","replacement_reason":"agent pool grown carries the kubeneuron-replacing tag aks-grown-1:3 of a remove-first replacement this controller has no record of; no replacement starts in this pool while the tag is there","replacement_action":"check the pool's size and machines, then remove the tag as described under \"When a pool needs an operator\" in docs/cloud-azure.md","checked_at":"2026-11-18T12:00:00Z"},
  {"pool":"busy","cloud":"AKS","accelerator_nodes":2,"replacement_policy":"AddFirst","status":"available","replacement_status":"available","replacement_running":"a replacement for incident inc-8 is running in this pool; the next one waits for it","tags_read":true,"checked_at":"2026-11-18T12:00:00Z"},
  {"pool":"unread","cloud":"AKS","accelerator_nodes":2,"replacement_policy":"AddFirst","status":"available","replacement_status":"available","tags_read":false,"tags_unread_reason":"read-failed","checked_at":"2026-11-18T12:00:00Z"},
+ {"pool":"refused","cloud":"GKE","accelerator_nodes":1,"replacement_policy":"AddFirst","status":"available","replacement_status":"available","checked_at":"2026-11-29T02:12:35Z","last_capacity_refusal":{"reason":"a quota is used up","at":"2026-11-29T02:18:05Z"}},
+ {"pool":"refused-rf","cloud":"GKE","accelerator_nodes":1,"replacement_policy":"RemoveFirst","replacement_status":"available","checked_at":"2026-11-29T02:12:35Z","last_capacity_refusal":{"reason":"a quota is used up","at":"2026-11-29T02:18:05Z"}},
  {"pool":"unpinned","cloud":"AKS","accelerator_nodes":1,"replacement_policy":"RemoveFirst","replacement_status":"available","tags_read":false,"tags_unread_reason":"node-machine-unknown","checked_at":"2026-11-18T12:00:00Z"}]}`)
 	}))
 	defer server.Close()
@@ -58,5 +64,24 @@ func TestPoolsCommand(t *testing.T) {
 	}
 	if got != string(want) {
 		t.Fatalf("unexpected pools output:\n%s", got)
+	}
+}
+
+func TestPoolsJSONCarriesTheLastCapacityRefusal(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"pools":[{"pool":"refused","cloud":"GKE","accelerator_nodes":1,"replacement_policy":"AddFirst","status":"available","last_capacity_refusal":{"reason":"a quota is used up","at":"2026-11-29T02:18:05Z"}}]}`)
+	}))
+	defer server.Close()
+	got, err := runCommand(t, server.URL, "pools", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var view types.PoolAvailabilityView
+	if err := json.Unmarshal([]byte(got), &view); err != nil {
+		t.Fatalf("%v: %s", err, got)
+	}
+	r := view.Pools[0].LastCapacityRefusal
+	if r == nil || r.Reason != "a quota is used up" || !r.At.Equal(time.Date(2026, 11, 29, 2, 18, 5, 0, time.UTC)) {
+		t.Fatalf("last_capacity_refusal = %+v in %s", r, got)
 	}
 }

@@ -482,6 +482,9 @@ type SuccessorRecord struct {
 	// EndedAt is when the operation closed with Outcome.
 	EndedAt *time.Time `json:"ended_at,omitempty"`
 	Outcome string     `json:"outcome,omitempty"`
+	// CapacityReason is the classified cause of a capacity-denied outcome.
+	// Records written before it existed have none: the cause is unknown.
+	CapacityReason string `json:"capacity_reason,omitempty"`
 	// Reason is why it ended that way, or why it waits.
 	Reason string `json:"reason,omitempty"`
 	// Notice tells an operator about a successor that this operation left

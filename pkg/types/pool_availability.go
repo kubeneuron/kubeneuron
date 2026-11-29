@@ -52,6 +52,21 @@ type PoolAvailability struct {
 	// TagsUnreadReason says why the last check did not read them, one of
 	// PoolTagsMachineUnknown and PoolTagsReadFailed.
 	TagsUnreadReason string `json:"tags_unread_reason,omitempty"`
+	// LastCapacityRefusal is the last add-first request for a new node in
+	// the pool that the cloud refused for lack of capacity or quota, within
+	// CapacityRefusalWindow. A later replacement in the pool that succeeded
+	// clears it. It does not say that the next request is refused too.
+	LastCapacityRefusal *CapacityRefusal `json:"last_capacity_refusal,omitempty"`
+}
+
+// CapacityRefusalWindow is how far back pools shows a capacity refusal.
+const CapacityRefusalWindow = 7 * 24 * time.Hour
+
+// CapacityRefusal is when the cloud refused a new node, and the class of the
+// reason. It carries no cloud text and no account identifier.
+type CapacityRefusal struct {
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
 }
 
 // Why the last check of a pool did not read its replacement tags.

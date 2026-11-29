@@ -16,7 +16,7 @@ import (
 func cmdPools() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "pools", Short: "Show add-first availability for accelerator node pools", Args: cobra.NoArgs,
-		Long: "Show add-first availability for accelerator node pools. Mixed means that different remediation policies can apply to nodes in this pool, depending on fault class and accelerator vendor. Those policies use different replacement orders. Availability reflects the pool configuration at its last check. The cloud determines capacity for the extra node when it receives the request.",
+		Long: "Show add-first availability for accelerator node pools. Mixed means that different remediation policies can apply to nodes in this pool, depending on fault class and accelerator vendor. Those policies use different replacement orders. Availability reflects the pool configuration at its last check. The cloud determines capacity for the extra node when it receives the request. ADD-FIRST also shows the last request for a new node that the cloud refused for lack of capacity or quota in the last 7 days, until a later replacement in the pool succeeds; it does not mean that the next request is refused too.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			client, err := newClient(cmd)
 			if err != nil {
@@ -67,6 +67,9 @@ func cmdPools() *cobra.Command {
 					if row.Status == "available" && row.SuccessorZone == "AnyPoolZone" && len(row.Zones) > 1 && (row.Cloud == "EKS" || row.Cloud == "AKS") {
 						status += " — the new node may join another zone of this pool; pods that need the original zone will not schedule on it"
 					}
+				}
+				if refusal := row.LastCapacityRefusal; refusal != nil && row.ReplacementPolicy != "RemoveFirst" {
+					status += " — the cloud refused the last request for a new node at " + refusal.At.UTC().Format(time.RFC3339) + ": " + refusal.Reason
 				}
 				if _, err := fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", row.Pool, row.Cloud, row.AcceleratorNodes, row.ReplacementPolicy, checked, replacement, status); err != nil {
 					return err

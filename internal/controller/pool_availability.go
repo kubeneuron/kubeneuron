@@ -400,8 +400,12 @@ func (c *Controller) PoolAvailability() types.PoolAvailabilityView {
 	pools := append([]types.PoolAvailability{}, c.inventory.pools...)
 	c.inventory.mu.Unlock()
 	held := c.heldResizes()
+	refusals := c.lastRefusals()
 	for i := range pools {
 		pools[i].ReplacementHeld = held[pools[i].Pool]
+		if pools[i].ReplacementPolicy != "RemoveFirst" && pools[i].ReplacementPolicy != "none" {
+			pools[i].LastCapacityRefusal = refusals[pools[i].Pool]
+		}
 	}
 	return types.PoolAvailabilityView{Pools: pools}
 }

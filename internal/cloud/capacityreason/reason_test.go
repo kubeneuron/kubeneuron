@@ -18,3 +18,18 @@ func TestGuidance(t *testing.T) {
 		}
 	}
 }
+
+func TestRefusal(t *testing.T) {
+	tests := map[Reason]string{
+		Unavailable:                "no capacity for this machine type in this zone",
+		Quota:                      "a quota is used up",
+		NetworkAddresses:           "the pool's subnet has no free addresses for another node",
+		NotAvailableToSubscription: "this machine type is not available to the subscription in this zone or region",
+		Unspecified:                "its answer does not tell capacity from quota",
+	}
+	for reason, want := range tests {
+		if got := reason.Refusal(); got != want {
+			t.Errorf("%s: got %q, want %q", reason, got, want)
+		}
+	}
+}

@@ -130,6 +130,8 @@ API is `v1alpha1`.
 
 ### Added
 
+- `kubeneuronctl pools` shows, next to the add-first availability of a pool, the last request for a new node that the cloud refused for lack of capacity or quota in the last 7 days, with its time and reason. A later replacement in the pool that succeeds clears it. It does not mean that the next request is refused too. The API carries it as `last_capacity_refusal`, without the cloud's own text.
+
 - `spec.workflowStore.retention` in the KubeNeuron resource sets how long the
   workflow store keeps records, on SQLite and PostgreSQL. Until now only the
   controller flags `-store-audit-retention` and `-store-retention` set it, and

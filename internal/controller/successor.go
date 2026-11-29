@@ -553,17 +553,18 @@ func (c *Controller) advanceSuccessor(ctx context.Context, inc *types.Incident, 
 	next, err := plat.PrepareSuccessor(ctx, pin, rec.Successor)
 	switch {
 	case errors.Is(err, cloud.ErrReplacementCapacity):
-		c.capacityFailureReason(inc.ID, err) // logs what the provider said
+		cause := c.capacityFailureReason(inc.ID, err) // logs what the provider said
 		why := capacityreason.GuidanceOf(err)
 		if rerr := c.releaseSuccessor(ctx, inc, why); rerr != nil {
 			c.log.Warn("releasing successor after capacity failure", "incident", inc.ID, "err", rerr)
 			return fmt.Errorf("add-first replacement: replacement capacity unavailable: %w: %s Removing what was requested failed and is retried", cloud.ErrReplacementCapacity, why)
 		}
 		if inc.Successor.Outcome == types.SuccessorNotCreated || inc.Successor.Outcome == types.SuccessorReleased {
-			inc.Successor.Outcome = types.SuccessorCapacityDenied
+			inc.Successor.Outcome, inc.Successor.CapacityReason = types.SuccessorCapacityDenied, string(cause)
 			if serr := c.saveSuccessor(ctx, inc, inc.Successor.Clone(), "successor-capacity-denied", why); serr != nil {
 				return serr
 			}
+			c.refusals.reread()
 		}
 		stepErr := fmt.Errorf("add-first replacement: replacement capacity unavailable: %w: %s Node %s was not cordoned or drained", cloud.ErrReplacementCapacity, why, inc.Target.Node)
 		if inc.Successor.Outcome != types.SuccessorCapacityDenied {
@@ -732,6 +733,9 @@ func (c *Controller) endSuccessorNoticed(ctx context.Context, inc *types.Inciden
 		return err
 	}
 	c.poolReplacementEnded(rec.Pool)
+	if outcome == types.SuccessorReplaced {
+		c.refusals.reread()
+	}
 	if rec.ReadyAt != nil {
 		metrics.ReplacementOverlapSeconds.WithLabelValues(providerOf(inc), rec.Pool, outcome).Observe(now.Sub(*rec.ReadyAt).Seconds())
 	}
