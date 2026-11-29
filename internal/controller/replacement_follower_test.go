@@ -532,7 +532,9 @@ func verifyOwnerReplacement(t *testing.T, c *Controller, st *sqlite.Store, owner
 		registerAgentAs(t, st, newNode, "uid-"+newNode)
 	}
 	reportFrom(t, st, newNode, "uid-"+newNode, types.AcceleratorVendorNVIDIA, types.AcceleratorReadinessReady)
-	if inc := untilState(t, c, st, owner, func(inc *types.Incident) bool { return inc.State != types.StateVerifying }); inc.State != types.StateResolved {
+	// Wait for the owner to end, not merely to leave VERIFYING: before the
+	// report lands it may still be EXECUTING its replace step.
+	if inc := untilState(t, c, st, owner, func(inc *types.Incident) bool { return inc.State.Halted() }); inc.State != types.StateResolved {
 		t.Fatalf("owner state = %s%s", inc.State, dump(trail(t, st, owner)))
 	}
 }
