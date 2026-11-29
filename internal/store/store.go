@@ -236,7 +236,9 @@ type Store interface {
 	// QueuedAction carries the opaque lease token that must be supplied to
 	// CompleteClaimedAction. The requested duration is a minimum; the store
 	// extends the lease to cover the action's declared timeout. A non-positive
-	// lease duration is invalid.
+	// lease duration is invalid. The action of a health check that has ended
+	// (an operational resource of kind health-check-run with the action's ID,
+	// no longer queued) is not available: nothing waits for its result.
 	EnqueueAction(ctx context.Context, node string, a types.Action) error
 	ClaimNextAction(ctx context.Context, node, bootID string, leaseDuration time.Duration) (*types.QueuedAction, error)
 	// CompleteClaimedAction conditionally completes an action only when the
@@ -329,6 +331,16 @@ type ActiveActionLeaseInspector interface {
 // real outcome instead of being relabelled as cancelled.
 type PendingActionCanceller interface {
 	CancelPendingAction(ctx context.Context, actionID string) (bool, error)
+}
+
+// UnheldActionCanceller is the narrow operation that settles the queue entry
+// of a diagnostic whose health check ended without its result. It tombstones
+// one action that no live lease holds: one still pending, or one whose lease
+// has expired, which is provably not executing. An action under a live lease
+// may still be affecting its node and is left exactly as it is; false means
+// nothing was cancelled, and the caller asks again after the lease ends.
+type UnheldActionCanceller interface {
+	CancelUnheldAction(ctx context.Context, actionID string) (bool, error)
 }
 
 // EventSink receives raw events for long-term archival/analytics. The

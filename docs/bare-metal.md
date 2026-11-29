@@ -57,7 +57,9 @@ drain and EC2 instance termination. That run ended at termination. See the
   the controller measures the grace period from the incident's last state
   transition. A late first hold can therefore reach quarantine immediately.
 - **Diagnostics.** A health check can show `timed_out` while its diagnostic
-  action is still leased to the agent. Check the action outcome before
+  action is still leased to the agent. Once that lease has expired, the
+  controller cancels the action instead of handing it out again. Check the
+  action outcome before
   starting another diagnostic. The `run_diag` command runs the node's
   dcgmi client, named in `spec.agent.hostTooling.dcgmiPath`, against the
   engine in `dcgmEndpoint`; KubeNeuron ships no client. Without that

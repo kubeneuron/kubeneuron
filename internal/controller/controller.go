@@ -402,6 +402,7 @@ func New(
 			AutonomyMaintenanceWindowActive: c.autonomyMaintenanceWindowActive,
 			BuildRuntimeContractCoverage:    c.BuildRuntimeContractCoverage,
 			BuildTopology:                   c.BuildTopologyClassification,
+			Logger:                          c.log,
 		})
 	}
 	return c

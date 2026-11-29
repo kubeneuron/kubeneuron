@@ -113,6 +113,13 @@ const MaxEventAttempts = 8
 // together so a new state cannot silently join only one of them.
 const terminalIncidentStates = `('RESOLVED','EXPIRED','SUPERSEDED','NEEDS_HUMAN')`
 
+// healthCheckRunOfCandidate is the ID of the health-check run whose
+// diagnostic the action row aliased candidate would be. A health check queues
+// its diagnostic under the run's own ID; before that ID was made one path
+// segment it queued it under "healthcheck/<run ID>", and a store written by an
+// earlier controller can still hold such rows. A run ID never contains a slash.
+const healthCheckRunOfCandidate = `CASE WHEN substr(candidate.id, 1, 12)='healthcheck/' THEN substr(candidate.id, 13) ELSE candidate.id END`
+
 // NewCore wires a Core over db. rebind may be nil for engines that accept
 // '?' placeholders natively; checkpoint may be nil for engines that need no
 // post-prune maintenance.
@@ -1617,6 +1624,18 @@ func (c *Core) claimNextActionOn(ctx context.Context, db DBTX, node, bootID stri
 	// lease per node": SKIP LOCKED is intentionally absent here because it would
 	// let a loser lease a different action for the same node and break that
 	// invariant.
+	//
+	// The action of a health check that has ended is not a candidate. The run
+	// leaves 'queued' when it completes, fails, is cancelled or times out, and
+	// from then on nothing waits for the action's result. A check can time out
+	// while its agent still holds the lease, and the deadline leaves such an
+	// action leased. Once that lease expired, the action was claimed again:
+	// another hour in which no other action of the node could start, up to
+	// MaxActionAttempts times. The health-check reconciliation cancels the
+	// action after its lease has expired; it is passed over here as well, in
+	// the claim itself, because an agent can poll before that pass runs. An
+	// action with no health-check run of its ID, such as an incident's or a
+	// janitor's, is not affected.
 	candidateTypeFilter := ""
 	if onlyType != "" {
 		candidateTypeFilter = " AND candidate.type=?"
@@ -1625,7 +1644,7 @@ func (c *Core) claimNextActionOn(ctx context.Context, db DBTX, node, bootID stri
 	if onlyType != "" {
 		claimArgs = append(claimArgs, string(onlyType))
 	}
-	claimArgs = append(claimArgs, nowNS, MaxActionAttempts, nowNS, nowNS)
+	claimArgs = append(claimArgs, nowNS, MaxActionAttempts, nowNS, string(types.ResourceHealthCheckRun), nowNS)
 	row := db.QueryRowContext(ctx, `
 		UPDATE actions
 		SET state='leased', lease_token=?,
@@ -1649,6 +1668,12 @@ func (c *Core) claimNextActionOn(ctx context.Context, db DBTX, node, bootID stri
 				SELECT 1 FROM incidents AS inc
 				WHERE inc.id=candidate.incident_id
 				  AND inc.state IN `+terminalIncidentStates+`
+			  )
+			  AND NOT EXISTS (
+				SELECT 1 FROM operational_resources AS run
+				WHERE run.kind=?
+				  AND run.id=`+healthCheckRunOfCandidate+`
+				  AND run.state<>'queued'
 			  )
 			ORDER BY candidate.created_at, candidate.id
 			LIMIT 1
@@ -1831,6 +1856,37 @@ func (q *Queries) CancelPendingAction(ctx context.Context, actionID string) (boo
 		UPDATE actions
 		SET state='cancelled', lease_token='', lease_expires_at_ns=0, updated_at=?
 		WHERE id=? AND state='pending'`, ts(time.Now()), actionID)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
+// CancelUnheldAction tombstones exactly one action that no live lease holds:
+// one still pending, or one whose lease has expired. The lease is the node's
+// promise to be running the action, so an expired one is provably not
+// executing, as CancelPendingActionsForIncident has it. An action under a live
+// lease may still be running on its node and is left exactly as it is, token
+// and expiry included, so its agent can still post the result. The predicate
+// is re-checked against the row the update finally writes, so a claim that
+// leases the action first makes this a zero-row update, and a claim after it
+// finds nothing to lease. False means nothing was cancelled: the action is
+// held, already terminal, or unknown.
+func (q *Queries) CancelUnheldAction(ctx context.Context, actionID string) (bool, error) {
+	if actionID == "" {
+		return false, fmt.Errorf("cancel unheld action: action ID is required")
+	}
+	now := time.Now()
+	result, err := q.db.ExecContext(ctx, `
+		UPDATE actions
+		SET state='cancelled', lease_token='', lease_expires_at_ns=0, updated_at=?
+		WHERE id=?
+		  AND (state='pending' OR (state='leased' AND lease_expires_at_ns <= ?))`,
+		ts(now), actionID, now.UnixNano())
 	if err != nil {
 		return false, err
 	}

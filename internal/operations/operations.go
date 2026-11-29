@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -126,6 +127,7 @@ type Manager struct {
 	// same-process race where two requests both see the final fleet slot free.
 	diagnosticMu sync.Mutex
 	now          func() time.Time
+	log          *slog.Logger
 }
 
 // Options wires a Manager.  No nil dependency is silently replaced with an
@@ -142,12 +144,19 @@ type Options struct {
 	BuildRuntimeContractCoverage    RuntimeContractCoverageBuilder
 	BuildTopology                   TopologyBuilder
 	Now                             func() time.Time
+	// Logger receives what reconciliation does to the action queue. Nil
+	// discards it.
+	Logger *slog.Logger
 }
 
 func New(options Options) *Manager {
 	now := options.Now
 	if now == nil {
 		now = time.Now
+	}
+	log := options.Logger
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
 	}
 	return &Manager{
 		resources:                       options.Resources,
@@ -161,6 +170,7 @@ func New(options Options) *Manager {
 		buildRuntimeContractCoverage:    options.BuildRuntimeContractCoverage,
 		buildTopology:                   options.BuildTopology,
 		now:                             now,
+		log:                             log,
 	}
 }
 
@@ -2103,9 +2113,10 @@ func (m *Manager) CancelHealthCheckRequest(ctx context.Context, actor, id, idemp
 	})
 }
 
-// ReconcileHealthChecks observes action completion, cancellation and timeout.
-// It performs no new device work; queue delivery remains owned by the agent
-// protocol and global emergency-stop path.
+// ReconcileHealthChecks observes action completion, cancellation and timeout,
+// and then cancels what a timed-out check leaves in the queue. It performs no
+// new device work; queue delivery remains owned by the agent protocol and
+// global emergency-stop path.
 func (m *Manager) ReconcileHealthChecks(ctx context.Context) error {
 	if err := m.requireResources(); err != nil {
 		return err
@@ -2113,6 +2124,13 @@ func (m *Manager) ReconcileHealthChecks(ctx context.Context) error {
 	if m.workflow == nil {
 		return nil
 	}
+	observed := m.observeQueuedHealthChecks(ctx)
+	return errors.Join(observed, m.settleTimedOutHealthChecks(ctx))
+}
+
+// observeQueuedHealthChecks moves each queued run to the outcome of its
+// action, or to timed_out once its deadline has passed.
+func (m *Manager) observeQueuedHealthChecks(ctx context.Context) error {
 	filter := types.OperationalResourceFilter{Kind: types.ResourceHealthCheckRun, State: "queued", Limit: 500, IncludeExpired: true}
 	for {
 		resources, err := m.resources.ListOperationalResources(ctx, filter)
@@ -2176,6 +2194,74 @@ func (m *Manager) ReconcileHealthChecks(ctx context.Context) error {
 		last := resources[len(resources)-1]
 		if !filter.AfterCreatedAt.IsZero() && (last.CreatedAt.Before(filter.AfterCreatedAt) || (last.CreatedAt.Equal(filter.AfterCreatedAt) && last.ID <= filter.AfterID)) {
 			return fmt.Errorf("%w: health-check reconciliation cursor did not advance", ErrIncompleteInventory)
+		}
+		filter.AfterCreatedAt, filter.AfterID = last.CreatedAt, last.ID
+	}
+}
+
+// settleTimedOutHealthChecks cancels the action a timed-out check leaves in
+// the queue. At the deadline only an action no agent has claimed is
+// cancelled: one under a lease may still be running on its node, so it stays
+// leased, and the claim passes it over from then on. Once its lease has
+// expired the action is provably not executing, and it is cancelled here,
+// with an audit event on the run and a line in the log. Left leased, the row
+// would outlive its run, and the claim would issue it again once retention
+// removed the run. An action still under its lease is left for a later pass.
+// Only a timed-out run can leave an unfinished action: every other end state
+// is reached from a terminal action or from none, and an operator cannot
+// cancel a check whose action an agent has claimed.
+func (m *Manager) settleTimedOutHealthChecks(ctx context.Context) error {
+	canceller, ok := m.workflow.(store.UnheldActionCanceller)
+	if !ok {
+		return nil
+	}
+	filter := types.OperationalResourceFilter{Kind: types.ResourceHealthCheckRun, State: "timed_out", Limit: 500, IncludeExpired: true}
+	for {
+		resources, err := m.resources.ListOperationalResources(ctx, filter)
+		if err != nil {
+			return err
+		}
+		for _, resource := range resources {
+			var run HealthCheckRun
+			if err := json.Unmarshal(resource.Payload, &run); err != nil {
+				return fmt.Errorf("health check %q is corrupt: %w", resource.ID, err)
+			}
+			if run.ActionID == "" {
+				continue
+			}
+			queued, err := m.workflow.GetAction(ctx, run.ActionID)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if queued.Terminal() {
+				continue
+			}
+			cancelled, err := canceller.CancelUnheldAction(ctx, run.ActionID)
+			if err != nil {
+				return err
+			}
+			if !cancelled {
+				continue
+			}
+			err = m.inTx(ctx, func(w store.OperationalTx) error {
+				return m.auditThrough(ctx, w, types.ResourceHealthCheckRun, run.ID, "system", "cancel-action", "", run.DecisionSnapshotID,
+					map[string]string{"action_id": run.ActionID}, "the check had timed out and no agent held its action; the action was cancelled and is not issued again")
+			})
+			if err != nil {
+				return fmt.Errorf("health check %q: its action %q was cancelled, but the audit event was not recorded: %w", run.ID, run.ActionID, err)
+			}
+			m.log.Info("health checks: cancelled the action of a timed-out check, which no agent held; it is not issued again",
+				"health_check", run.ID, "action", run.ActionID, "node", run.Node)
+		}
+		if len(resources) < filter.Limit {
+			return nil
+		}
+		last := resources[len(resources)-1]
+		if !filter.AfterCreatedAt.IsZero() && (last.CreatedAt.Before(filter.AfterCreatedAt) || (last.CreatedAt.Equal(filter.AfterCreatedAt) && last.ID <= filter.AfterID)) {
+			return fmt.Errorf("%w: health-check settlement cursor did not advance", ErrIncompleteInventory)
 		}
 		filter.AfterCreatedAt, filter.AfterID = last.CreatedAt, last.ID
 	}

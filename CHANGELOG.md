@@ -348,6 +348,8 @@ API is `v1alpha1`.
 
 - The `not_idle` reason of `kubeneuron_destructive_steps_deferred_total` now counts the idle checks that the agent refused because a process still held the GPU. Before, the controller dropped the refusal code that the agent sent with the failed step, so this reason stayed at 0. The step itself still stopped the repair and handed the incident to an operator. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
 
+- The controller no longer hands the diagnostic of a Quick or Extended `kubeneuronctl health-check` to the agent again after the health check has ended as `timed_out`. Before, when the agent held the diagnostic at the deadline and its result never arrived, for example because the agent lost it or the node could not be reached, the controller handed the diagnostic out again each time the lease expired, up to eight times, and each time held the node's place for an hour and 15 seconds. Now, once the lease has expired, the controller cancels the diagnostic and records `cancel-action` in the health check's audit trail. While the lease lasts, the diagnostic stays with the agent, which may still be running it. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading
