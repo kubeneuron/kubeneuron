@@ -284,8 +284,8 @@ type refusingActuator struct {
 func (a refusingActuator) Name() string                              { return "refusing" }
 func (a refusingActuator) Capabilities() []types.ActionType          { return nil }
 func (a refusingActuator) Healthy(context.Context, types.Node) error { return nil }
-func (a refusingActuator) Execute(context.Context, types.Node, types.Action) (*types.ActionResult, error) {
-	return &types.ActionResult{OK: false, Error: a.err.Error(), Refusal: a.refusal}, nil
+func (a refusingActuator) Execute(_ context.Context, node types.Node, act types.Action) (*types.ActionResult, error) {
+	return asAgentRPC(node, act, &types.ActionResult{OK: false, Error: a.err.Error(), Refusal: a.refusal})
 }
 
 // idleRefusalFixture wires a guarded playbook that HAS somewhere to escalate

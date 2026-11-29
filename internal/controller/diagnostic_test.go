@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +16,15 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
+// asAgentRPC hands back an agent's result the way agentrpc does: a failed
+// step comes with its result AND an error, never as a failed result alone.
+func asAgentRPC(node types.Node, act types.Action, res *types.ActionResult) (*types.ActionResult, error) {
+	if res.OK {
+		return res, nil
+	}
+	return res, fmt.Errorf("agentrpc: %s on %s failed: %s", act.Type, node.Name, res.Error)
+}
+
 // diagActuator answers every action with result and counts the calls.
 type diagActuator struct {
 	result types.ActionResult
@@ -24,10 +34,10 @@ type diagActuator struct {
 func (a diagActuator) Name() string                              { return "diag" }
 func (a diagActuator) Capabilities() []types.ActionType          { return nil }
 func (a diagActuator) Healthy(context.Context, types.Node) error { return nil }
-func (a diagActuator) Execute(context.Context, types.Node, types.Action) (*types.ActionResult, error) {
+func (a diagActuator) Execute(_ context.Context, node types.Node, act types.Action) (*types.ActionResult, error) {
 	a.calls.Add(1)
 	result := a.result
-	return &result, nil
+	return asAgentRPC(node, act, &result)
 }
 
 // diagFixture wires a RunDiag playbook that HAS somewhere to escalate to, so
