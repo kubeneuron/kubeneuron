@@ -4,18 +4,25 @@ name: Release preflight
 # cannot be taken back. This workflow runs the same checks on a commit before
 # it is tagged: the CI gates, the source metadata for the version you enter,
 # the upgrade/rollback rehearsal, the multi-arch image builds and the install
-# manifest and CLI archives built from them. It publishes nothing. No job may
+# manifest and CLI archives built from them, and the release's cosign on the
+# signatures of a published release. It publishes nothing. No job may
 # write packages, contents or releases or request an OIDC token, nothing logs
-# in to a registry, and the images go to a registry on the runner that ends
-# with the job. hack/releasepreflight checks that this file keeps those
-# properties and that every shared job matches release.yaml, with the tag's
-# version replaced by the version input.
+# in to a registry, nothing signs, and the images go to a registry on the
+# runner that ends with the job. hack/releasepreflight checks that this file
+# keeps those properties, that every shared job matches release.yaml, with the
+# tag's version replaced by the version input, and that each action, cosign
+# among them, is pinned as in release.yaml.
 on:
   workflow_dispatch:
     inputs:
       version:
         description: Version the commit will be tagged with, for example v1.0.0-rc.3
         required: true
+        type: string
+      published-release:
+        description: Published release whose signatures the release's cosign verifies; empty for the newest one
+        required: false
+        default: ""
         type: string
 
 permissions: {}
@@ -367,6 +374,40 @@ jobs:
           pattern: "*-dist"
           path: collected
       - run: bash hack/check-release-inputs.sh collected "$RELEASE_VERSION"
+
+  # The release signs with the cosign that cosign-installer installs, and
+  # release-verify checks the draft with it; an update of either shows first
+  # on a real tag. This job installs cosign exactly as release-verify does and
+  # runs the same hack/verify-release.sh on a release users already have: its
+  # checksum file and image signatures must verify with the cosign the next
+  # release will use. It signs nothing: no step runs cosign other than to
+  # verify, and the job has no OIDC token to sign with.
+  verify-published-release:
+    if: github.repository == 'kubeneuron/kubeneuron'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.4'
+      - name: Verify the published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED_RELEASE: ${{ inputs.published-release }}
+        run: |
+          set -euo pipefail
+          cosign version
+          tag=$PUBLISHED_RELEASE
+          if [[ -z $tag ]]; then
+            tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // ""')
+            [[ -n $tag ]] || { echo "no published release of ${GITHUB_REPOSITORY} to verify" >&2; exit 1; }
+          fi
+          echo "verifying published release ${tag}"
+          bash hack/verify-release.sh "$tag" "$GITHUB_REPOSITORY"
 
   # No tag ships without an upgrade from the release before it AND a rollback
   # to it, rehearsed in the documented order on a real cluster.

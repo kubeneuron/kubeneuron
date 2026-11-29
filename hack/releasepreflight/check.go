@@ -29,12 +29,23 @@ var preflightChecks = map[string]string{
 	"check-release-inputs": "bash hack/check-release-inputs.sh collected",
 }
 
+// Jobs only the preflight has that run, with the command given here, the
+// check the release's job of that name runs on the signed draft, on a
+// release that is already published.
+var preflightVerifies = map[string]struct{ command, releaseJob string }{
+	"verify-published-release": {"bash hack/verify-release.sh", "release-verify"},
+}
+
 // signing is the release job's command that signs the checksums.
 const signing = "cosign sign-blob"
 
-// Text no line of the preflight may contain: each one logs in, signs,
-// creates or edits a release, or reads a stored secret.
-var forbidden = []string{"docker/login-action", "cosign", "gh release create", "gh release edit", "gh release upload", "gh release delete", "gh api", "action-gh-release", "secrets.", "id-token", ": write"}
+// cosignInstaller is the action that installs the cosign the release signs
+// and verifies with.
+const cosignInstaller = "sigstore/cosign-installer"
+
+// Text no line of the preflight may contain: each one logs in, signs or
+// writes with cosign, creates or edits a release, or reads a stored secret.
+var forbidden = []string{"docker/login-action", "cosign sign", "cosign attest", "cosign attach", "cosign upload", "cosign copy", "cosign clean", "cosign login", "cosign initialize", "key-pair", "gh release create", "gh release edit", "gh release upload", "gh release delete", "gh api", "action-gh-release", "secrets.", "id-token", ": write"}
 
 var versionInput = strings.NewReplacer(
 	"${GITHUB_REF_NAME}", "${RELEASE_VERSION}",
@@ -90,6 +101,16 @@ func Check(release, preflight []byte) []string {
 			} else if signs >= 0 && signs < at {
 				fail("release.yaml job release runs %s after %s; check the inputs before signing", command, signing)
 			}
+		} else if v, ok := preflightVerifies[name]; ok {
+			if !strings.Contains(runText(mapOf(preJobs[name])), v.command) {
+				fail("release-preflight.yaml job %s does not run %s", name, v.command)
+			}
+			if !strings.Contains(runText(mapOf(relJobs[v.releaseJob])), v.command) {
+				fail("release.yaml job %s no longer runs %s; drop the preflight job %s or verify the release the same way", v.releaseJob, v.command, name)
+			}
+			if len(stepsUsing(mapOf(preJobs[name]), cosignInstaller)) == 0 {
+				fail("release-preflight.yaml job %s does not install cosign with %s", name, cosignInstaller)
+			}
 		} else if !slices.Contains(shared, name) && name != "images" {
 			fail("release-preflight.yaml job %s is not a release job", name)
 		}
@@ -99,7 +120,8 @@ func Check(release, preflight []byte) []string {
 			}
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(preflightChecks)) {
+	problems = append(problems, samePins(relJobs, preJobs)...)
+	for _, name := range slices.Concat(slices.Sorted(maps.Keys(preflightChecks)), slices.Sorted(maps.Keys(preflightVerifies))) {
 		if preJobs[name] == nil {
 			fail("release-preflight.yaml has no job %s", name)
 		}
@@ -140,6 +162,73 @@ func Check(release, preflight []byte) []string {
 		}
 	}
 	return problems
+}
+
+// samePins reports an action the preflight pins to another commit than the
+// release does, and a cosign-installer step whose inputs differ from the
+// release's: the cosign the preflight verifies with must be the one the
+// release signs with.
+func samePins(relJobs, preJobs map[string]any) []string {
+	var problems []string
+	refs := map[string]string{}
+	var installer any
+	for _, name := range slices.Sorted(maps.Keys(relJobs)) {
+		for _, step := range steps(mapOf(relJobs[name])) {
+			action, ref, ok := strings.Cut(stringOf(step["uses"]), "@")
+			if !ok {
+				continue
+			}
+			if old, seen := refs[action]; seen && old != ref {
+				problems = append(problems, fmt.Sprintf("release.yaml pins %s to both %s and %s", action, old, ref))
+			}
+			refs[action] = ref
+			if action == cosignInstaller {
+				if installer != nil && !reflect.DeepEqual(installer, step["with"]) {
+					problems = append(problems, fmt.Sprintf("release.yaml job %s installs cosign with other inputs than an earlier job", name))
+				}
+				installer = step["with"]
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(preJobs)) {
+		for _, step := range steps(mapOf(preJobs[name])) {
+			action, ref, ok := strings.Cut(stringOf(step["uses"]), "@")
+			if !ok {
+				continue
+			}
+			if want, known := refs[action]; known && ref != want {
+				problems = append(problems, fmt.Sprintf("release-preflight.yaml job %s pins %s to %s, release.yaml to %s", name, action, ref, want))
+			}
+			if action == cosignInstaller && !reflect.DeepEqual(step["with"], installer) {
+				problems = append(problems, fmt.Sprintf("release-preflight.yaml job %s installs cosign with %v, release.yaml with %v", name, step["with"], installer))
+			}
+		}
+	}
+	return problems
+}
+
+func stepsUsing(job map[string]any, action string) []map[string]any {
+	var out []map[string]any
+	for _, step := range steps(job) {
+		if a, _, _ := strings.Cut(stringOf(step["uses"]), "@"); a == action {
+			out = append(out, step)
+		}
+	}
+	return out
+}
+
+func steps(job map[string]any) []map[string]any {
+	list, _ := job["steps"].([]any)
+	out := make([]map[string]any, 0, len(list))
+	for _, s := range list {
+		out = append(out, mapOf(s))
+	}
+	return out
+}
+
+func stringOf(v any) string {
+	s, _ := v.(string)
+	return s
 }
 
 func normalize(v any) any {
