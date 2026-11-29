@@ -49,8 +49,12 @@ type Controller struct {
 
 	signals        chan types.Signal
 	droppedSignals atomic.Uint64
-	eventOutbox    store.EventOutbox
-	eventWake      chan struct{}
+	// criticalEnqueueWait and poolReadTimeout replace the constants of the
+	// same name when set; they are fields only so tests can shorten them.
+	criticalEnqueueWait time.Duration
+	poolReadTimeout     time.Duration
+	eventOutbox         store.EventOutbox
+	eventWake           chan struct{}
 	// interruptionWake runs the interruption pass at once when the cloud's
 	// interruption queue delivers a notice.
 	interruptionWake chan struct{}
@@ -313,6 +317,16 @@ func ValidateAcceleratorRuntimeProfiles(profiles []config.AcceleratorRuntimeProf
 // ingestion goroutine waiting for queue space before it is counted dropped.
 const criticalEnqueueWait = 2 * time.Second
 
+// poolReadTimeout bounds one provider read the pool checks make for a node.
+const poolReadTimeout = 10 * time.Second
+
+func orDefault(d, def time.Duration) time.Duration {
+	if d == 0 {
+		return def
+	}
+	return d
+}
+
 // actionLeaseDuration is the minimum lease for actions without an explicit
 // timeout. The store extends a claim to cover any declared action timeout;
 // lease renewal is a later protocol extension.
@@ -563,7 +577,7 @@ func (c *Controller) enqueueSignal(r *http.Request, sig types.Signal) bool {
 		if r != nil {
 			done = r.Context().Done()
 		}
-		t := time.NewTimer(criticalEnqueueWait)
+		t := time.NewTimer(orDefault(c.criticalEnqueueWait, criticalEnqueueWait))
 		defer t.Stop()
 		select {
 		case c.signals <- sig:

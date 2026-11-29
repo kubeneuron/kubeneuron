@@ -558,6 +558,7 @@ func TestInventoryWrittenBeforePoolTimeout(t *testing.T) {
 	p := &blockingPoolPlatform{&poolAssessmentPlatform{inventoryPlatform: inv}, make(chan struct{})}
 	p.nodes = []types.Node{{Name: "gke", UID: "gke-uid", Labels: map[string]string{"cloud.google.com/gke-nodepool": "train"}, Devices: tpuDevices}}
 	c.platform = p
+	c.poolReadTimeout = 100 * time.Millisecond
 	done := make(chan struct{})
 	go func() { defer close(done); c.syncAcceleratorInventory(t.Context()) }()
 	select {

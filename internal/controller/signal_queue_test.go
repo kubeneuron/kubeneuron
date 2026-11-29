@@ -76,6 +76,7 @@ func TestHandleSignalCriticalWaitsForSpace(t *testing.T) {
 
 func TestHandleSignalCriticalDropsAfterTimeout(t *testing.T) {
 	c := newQueueTestController()
+	c.criticalEnqueueWait = 50 * time.Millisecond
 	fillSignals(c)
 
 	start := time.Now()
@@ -84,8 +85,8 @@ func TestHandleSignalCriticalDropsAfterTimeout(t *testing.T) {
 		Severity: types.SeverityCritical,
 		Target:   types.Target{Node: "n1"},
 	})
-	if elapsed := time.Since(start); elapsed < criticalEnqueueWait {
-		t.Fatalf("critical signal gave up after %v, want at least %v", elapsed, criticalEnqueueWait)
+	if elapsed := time.Since(start); elapsed < 50*time.Millisecond {
+		t.Fatalf("critical signal gave up after %v, want at least 50ms", elapsed)
 	}
 	if got := c.DroppedSignals(); got != 1 {
 		t.Fatalf("DroppedSignals = %d, want 1", got)

@@ -382,7 +382,7 @@ func (c *Controller) replacementChecker(ctx context.Context) func(types.Node) (c
 		return nil
 	}
 	return func(n types.Node) (cloud.RecoveryEligibility, *cloud.RecoveryHold, error) {
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, orDefault(c.poolReadTimeout, poolReadTimeout))
 		defer cancel()
 		ref, err := reader.CloudNode(ctx, n.Name)
 		if err != nil {
@@ -449,7 +449,7 @@ func (c *Controller) poolChecker(ctx context.Context) func(types.Node, bool, rec
 		return nil
 	}
 	return func(n types.Node, permissionChecked bool, zone recoverymode.SuccessorZone, zones *[]string) error {
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, orDefault(c.poolReadTimeout, poolReadTimeout))
 		defer cancel()
 		ref, err := reader.CloudNode(ctx, n.Name)
 		if err != nil {
