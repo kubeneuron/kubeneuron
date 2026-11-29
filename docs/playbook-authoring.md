@@ -45,7 +45,7 @@ not, because no cloud VM tested so far permits one (see below).
 | `EvictGPUWorkload` | evicts only GPU-consuming pods | intended XID 94 targeted restart |
 | `GPUReset` | `nvidia-smi --gpu-reset` on the node | refuses while any process holds the device node, naming the holders; pair with `QuiesceAcceleratorStack` |
 | `QuiesceAcceleratorStack` / `RestoreAcceleratorStack` | stops/restarts the GPU vendor's own monitoring on the node | required before `GPUReset` on a GPU Operator cluster (see below) |
-| `RunDiag` | `dcgmi diag -r <params.diag_level>` | levels 1–3 when DCGM is available |
+| `RunDiag` | `dcgmi diag -r <params.diag_level>` | levels 1–3; runs the node's dcgmi client named in `spec.agent.hostTooling.dcgmiPath`. A diagnostic that cannot start hands the incident to an operator (`NEEDS_HUMAN`) instead of escalating |
 | `CollectBundle` | `nvidia-bug-report.sh` | the agent runs it host-side into a bundle |
 | `Reboot` | asks the host's init to reboot, from PID 1's namespaces | **must** set `approval: Required`; idempotent on `boot_id` so a retry cannot bounce the node twice |
 | `RecycleNode` | cloud stop/start of the instance | approval-forced; AWS via scoped IRSA; refuses ASG members |

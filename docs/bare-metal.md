@@ -58,10 +58,15 @@ drain and EC2 instance termination. That run ended at termination. See the
   transition. A late first hold can therefore reach quarantine immediately.
 - **Diagnostics.** A health check can show `timed_out` while its diagnostic
   action is still leased to the agent. Check the action outcome before
-  starting another diagnostic. The `run_diag` command uses the pinned
-  DCGM client path and omits the host-engine endpoint configured for
-  observation. A successful `verify.gpu_health` step checks actuator
-  health; confirming physical recovery requires separate GPU evidence.
+  starting another diagnostic. The `run_diag` command runs the node's
+  dcgmi client, named in `spec.agent.hostTooling.dcgmiPath`, against the
+  engine in `dcgmEndpoint`; KubeNeuron ships no client. Without that
+  client the diagnostic does not start: a health check ends as `failed`
+  and says what to set, and a `RunDiag` step hands the incident to an
+  operator (`NEEDS_HUMAN`) instead of moving to the next playbook. This
+  is checked in unit tests; it has not run on a live cluster. A
+  successful `verify.gpu_health` step checks actuator health; confirming
+  physical recovery requires separate GPU evidence.
 - **Alerts after a repair in place.** After a GPU reset or a reboot, an
   alert rule that looks back over a window can still fire for errors from
   before the step, and count as the fault coming back. See

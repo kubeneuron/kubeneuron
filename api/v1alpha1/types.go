@@ -445,7 +445,10 @@ type AdapterHostToolingSpec struct {
 // libraries in /usr/lib64).
 type HostToolingSpec struct {
 	// BinDir is the host directory containing nvidia-smi (and dcgmi when
-	// present). It is appended to the agent's PATH.
+	// present). It comes first in the agent's PATH, ahead of the image's
+	// directories, so nvidia-smi and nvidia-bug-report.sh are the host's own
+	// and match its driver. The agent runs its own tools by absolute path,
+	// so nothing in this directory stands in for them.
 	// +kubebuilder:default="/usr/bin"
 	// +kubebuilder:validation:XValidation:rule="self.startsWith('/') && !self.contains(':')",message="binDir must be an absolute host path without ':'"
 	BinDir string `json:"binDir,omitempty"`
