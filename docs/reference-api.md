@@ -306,6 +306,16 @@ unblock a decision that any other check blocked, and node-scoped resets,
 reboots, observe-class and diagnostic requests carry no classification and
 are evaluated exactly as before.
 
+When the report matches the profile but is not `ready`, the decision names
+why. `ResetUnavailable` (required action `replace_node_to_repair`): the report
+is degraded only because the node offers no reset for its GPUs, as on the
+cloud VMs tested so far. `TopologyUnqualified`: the reset is withheld because the topology
+is partitioned or unknown. `RuntimeNotReady` (required action
+`check_node_runtime`): any other reason, such as a DCGM that does not answer
+the agent. A `diagnostic` request with no accelerator action is `Eligible`
+on a `ResetUnavailable` report with `verified-unpartitioned` topology; every
+request for an accelerator action stays `Blocked`.
+
 | Field | Values | Meaning |
 |---|---|---|
 | `version` | `topology-classification/v1` | document version |

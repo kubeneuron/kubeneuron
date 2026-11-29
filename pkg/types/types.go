@@ -1134,6 +1134,20 @@ func DCGMNotAvailable(reason string) bool {
 		strings.HasPrefix(reason, ReasonPrefixDCGMVersionProbe) || strings.HasPrefix(reason, ReasonPrefixDCGMDiscoveryProbe)
 }
 
+// ReasonPrefixResetUnavailable begins every readiness reason an NVIDIA agent
+// gives when its preflight withheld only the GPU reset: the kernel offers no
+// PCI reset for the device, as on the cloud VMs tested so far, or the
+// partition topology is not explicitly unpartitioned. The controller reads it
+// to let a diagnostic run on such a node. A reason worded otherwise is not
+// this reason, and a diagnostic is refused for it.
+const ReasonPrefixResetUnavailable = "physical-device reset unavailable: "
+
+// ResetUnavailable reports whether a readiness reason says only that the GPU
+// cannot be reset.
+func ResetUnavailable(reason string) bool {
+	return strings.HasPrefix(reason, ReasonPrefixResetUnavailable)
+}
+
 // AgentAcceleratorReport is the vendor-neutral, agent-owned runtime report
 // for one vendor on one node. It intentionally carries no execution request.
 // All topology and capability data is declarative and is later subject to

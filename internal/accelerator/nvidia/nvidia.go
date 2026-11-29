@@ -446,19 +446,19 @@ func (a *Adapter) Preflight(ctx context.Context) PreflightReport {
 	if topology != PartitionTopologyNone {
 		report.Readiness = PreflightObservedOnly
 		report.Reasons = append(report.Reasons, fmt.Sprintf(
-			"physical-device reset unavailable: partition topology %q is not explicitly unpartitioned",
+			types.ReasonPrefixResetUnavailable+"partition topology %q is not explicitly unpartitioned",
 			topology,
 		))
 		return report
 	}
 	if !capabilities.Supports(accelerator.ActionResetDevice, accelerator.ScopePhysicalDevice) {
 		report.Readiness = PreflightObservedOnly
-		reason := "physical-device reset unavailable: adapter did not declare reset capability"
+		reason := types.ReasonPrefixResetUnavailable + "adapter did not declare reset capability"
 		// Say why. "Capability not declared" sends an operator looking for a
 		// configuration mistake; "the hypervisor exposes no PCI reset" tells
 		// them the machine is the wrong shape and no setting will help.
 		if detail, _ := a.resetCapability(ctx); detail != "" {
-			reason = "physical-device reset unavailable: " + detail
+			reason = types.ReasonPrefixResetUnavailable + detail
 		}
 		report.Reasons = append(report.Reasons, reason)
 		return report

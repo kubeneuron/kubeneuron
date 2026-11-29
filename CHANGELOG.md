@@ -326,6 +326,8 @@ API is `v1alpha1`.
 
 - When an incident was resolved, for example with `kubeneuronctl resolve`, at the moment the controller was taking the node's repair for it, the closed incident could keep the repair of that node. Later incidents on the node then waited with `wait-for-node-repair: node repair is owned by incident <id>`, and no step ran for them until the node was deleted or replaced; a controller restart did not help. The controller no longer takes the repair for an incident that has changed in the meantime, and it now releases a repair that a closed incident still holds and records `release-node-repair` in that incident's audit trail. After the upgrade this happens by itself, and an incident that was waiting goes on. Present in v1.0.0-rc.1 and v1.0.0-rc.2.
 
+- `kubeneuronctl health-check` at the Quick and Extended levels is no longer refused on nodes whose GPUs cannot be reset, such as cloud VMs. Before, it ended as `blocked` with `ProfileMismatch` there even when the profile matched, because the check asked for a node that is ready for a GPU reset. A diagnostic now needs an unpartitioned GPU, a DCGM that answers, and the driver and DCGM versions that the profile names; actions that reset a GPU are refused there as before. When the profile matches and the node is not ready, the reason is now `ResetUnavailable` or `RuntimeNotReady` instead of `ProfileMismatch`. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading
