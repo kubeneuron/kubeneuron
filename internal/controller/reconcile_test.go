@@ -98,6 +98,20 @@ func walkFixture(t *testing.T, dryRun bool) (*Controller, *sqlite.Store, *record
 	return c, st, notifier
 }
 
+// waitStepDone waits for the step goroutine a reconcile pass may have
+// started for id. The goroutine clears the in-flight mark only after the
+// step's outcome is stored, so a read after this sees that outcome.
+func waitStepDone(t *testing.T, c *Controller, id string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for c.isInFlight(id) {
+		if time.Now().After(deadline) {
+			t.Fatalf("step for incident %s still running after 30s", id)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // drive runs reconcile passes until the incident reaches want or attempts
 // run out, waiting for in-flight steps between passes. The shipped ladders
 // park for a human before every step that ends running work, so when the
@@ -109,7 +123,7 @@ func drive(t *testing.T, c *Controller, st *sqlite.Store, id string, want types.
 	ctx := context.Background()
 	for i := 0; i < 200; i++ {
 		c.reconcile(ctx)
-		time.Sleep(2 * time.Millisecond) // let step goroutines finish
+		waitStepDone(t, c, id)
 		inc, err := st.GetIncident(ctx, id)
 		if err != nil {
 			t.Fatal(err)
