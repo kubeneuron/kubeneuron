@@ -1,38 +1,80 @@
 version: 2
 updates:
-  # One grouped PR per ecosystem per week: twelve simultaneous PRs (each
-  # running the full CI matrix including the 30-minute kind job) is noise,
-  # not diligence.
+  # Go modules: the root module and the two nested ones. At most three open
+  # pull requests, one a week.
   - package-ecosystem: gomod
-    directory: /
+    directories:
+      - /
+      - /pkg/accelerator
+      - /pkg/cloud
     schedule:
       interval: weekly
     open-pull-requests-limit: 3
     groups:
+      # The Kubernetes client libraries, controller-runtime and
+      # controller-tools move together in one pull request.
       kubernetes:
         patterns:
           - "k8s.io/*"
-          - "sigs.k8s.io/*"
+          - "sigs.k8s.io/controller-runtime"
+          - "sigs.k8s.io/controller-tools"
+      # Every other module, minor and patch updates, in one pull request.
       go-dependencies:
         patterns:
           - "*"
         exclude-patterns:
           - "k8s.io/*"
-          - "sigs.k8s.io/*"
+          - "sigs.k8s.io/controller-runtime"
+          - "sigs.k8s.io/controller-tools"
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # Patch updates only for the Kubernetes client line and its
+      # controller-runtime and controller-tools: a new minor or major of
+      # these is a change of its own.
+      - dependency-name: "k8s.io/api"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "k8s.io/apimachinery"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "k8s.io/client-go"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "k8s.io/apiextensions-apiserver"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "sigs.k8s.io/controller-runtime"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "sigs.k8s.io/controller-tools"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  # Actions are pinned by commit SHA with the version in a comment; an
+  # update rewrites both. All of them in one pull request a week.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 3
     groups:
       actions:
         patterns:
           - "*"
+
+  # Base images, pinned by tag and digest; an update rewrites both. All of
+  # them in one pull request a week.
   - package-ecosystem: docker
-    directory: /build
+    directories:
+      - /build
+      - /test/replacement
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
     groups:
       images:
         patterns:
           - "*"
+    ignore:
+      # The Go image moves with the toolchain line of go.mod, in the same
+      # change.
+      - dependency-name: "golang"
+      # A new distroless digest also needs build/licenses/base-image-packages.txt
+      # regenerated and its packages reviewed (docs/release-checklist.md).
+      - dependency-name: "gcr.io/distroless/*"
