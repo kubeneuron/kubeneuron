@@ -169,10 +169,7 @@ func settle(t *testing.T, c *Controller, st *sqlite.Store, id string) *types.Inc
 	var inc *types.Incident
 	for i := 0; i < 20; i++ {
 		c.reconcile(ctx)
-		time.Sleep(2 * time.Millisecond)
-		for c.isInFlight(id) {
-			time.Sleep(time.Millisecond)
-		}
+		waitStepDone(t, c, id)
 		var err error
 		if inc, err = st.GetIncident(ctx, id); err != nil {
 			t.Fatal(err)
