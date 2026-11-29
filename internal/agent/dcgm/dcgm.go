@@ -17,7 +17,10 @@ import (
 
 const probeTimeout = 5 * time.Second
 
-// BundledClientPath is the DCGM client shipped in the agent image.
+// BundledClientPath is where the agent looks for the DCGM client when no
+// other is named. The agent image carries none: KubeNeuron does not ship or
+// install a DCGM client, so until an operator names the node's client
+// (hostTooling.dcgmiPath), nothing answers here and attestation stays degraded.
 //
 // It is an absolute path on purpose. The agent's PATH begins with the host
 // tooling directory (nvidia-smi must come from the host, to match the host

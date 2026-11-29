@@ -2572,9 +2572,9 @@ func (a *Agent) recordRegistrationFailure(registrationErr error) {
 }
 
 // dcgmClientPath names the DCGM client that answered the attestation probe.
-// The default is the client shipped in the agent image; an operator can point
-// the agent at one installed on the node, and which one answered is exactly
-// what an unexpected version mismatch needs to disclose.
+// The agent image carries none: an operator points the agent at the one
+// installed on the node, and which one answered is exactly what an unexpected
+// version mismatch needs to disclose.
 func (o nvidiaObservation) dcgmClientPath() string {
 	if path := strings.TrimSpace(o.dcgmPath); path != "" {
 		return path

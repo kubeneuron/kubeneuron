@@ -959,12 +959,12 @@ func agentHostToolingWiring(tooling *kubeneuronv1alpha1.HostToolingSpec) (args [
 	if endpoint := strings.TrimSpace(tooling.DCGMEndpoint); endpoint != "" {
 		args = append(args, "--nvidia-dcgm-endpoint="+endpoint)
 	}
-	// Only an explicit request switches attestation to the node's own client.
-	// The agent's default is the client in its image, so the attested version
-	// is the same on every node regardless of how each one was provisioned.
-	// binDir is the only host directory mounted, so the client must live in it;
-	// the compiler rejects anything else rather than passing a path that would
-	// not exist in the container.
+	// Only an explicit request gives attestation a client. The agent image
+	// carries none, and a client the node happens to have is not picked up on
+	// its own, so the attested version never depends on how each node was
+	// provisioned. binDir is the only host directory mounted, so the client
+	// must live in it; the compiler rejects anything else rather than passing
+	// a path that would not exist in the container.
 	if path := strings.TrimSpace(tooling.DCGMIPath); path != "" {
 		args = append(args, "--nvidia-dcgmi="+hostToolingBinMount+"/"+filepath.Base(path))
 	}

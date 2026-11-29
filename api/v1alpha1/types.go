@@ -481,15 +481,17 @@ type HostToolingSpec struct {
 	// leaves the report degraded — fail-closed, no destructive action.
 	// +kubebuilder:validation:XValidation:rule="self.contains(':')",message="dcgmEndpoint must be host:port, for example nvidia-dcgm.gpu-operator.svc:5555"
 	DCGMEndpoint string `json:"dcgmEndpoint,omitempty"`
-	// DCGMIPath selects a dcgmi client already installed on the node instead
-	// of the one shipped in the agent image.
+	// DCGMIPath is the path on the node to the dcgmi client that the agent
+	// uses. KubeNeuron does not ship or install one.
 	//
-	// Leave it unset unless you mean it. The attested runtime version is
-	// whichever client answers, and an AcceleratorRuntimeProfile pins one exact
-	// value; taking the client from the node makes that value depend on how
-	// each node was provisioned, so a fleet built from mixed images would
-	// attest different versions and part of it would go degraded. Set this only
-	// when the node's client is deliberately the one your profile pins.
+	// The client must be directly in binDir. Without this path the agent has
+	// no client, even when one is installed on the node: it uses the narrower
+	// nvidia-smi source, runtime attestation stays degraded, and destructive
+	// actions remain blocked. A client on the node is not picked up on its own
+	// because the attested runtime version is whichever client answers, and an
+	// AcceleratorRuntimeProfile pins one exact value: nodes built from
+	// different images would attest different versions. Pin the profile's
+	// runtimeVersion to this client's version.
 	// +kubebuilder:validation:XValidation:rule="self.startsWith('/') && !self.contains(':')",message="dcgmiPath must be an absolute host path without ':'"
 	DCGMIPath string `json:"dcgmiPath,omitempty"`
 }

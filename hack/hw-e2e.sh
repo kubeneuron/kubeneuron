@@ -1002,9 +1002,9 @@ cmd_test_dcgm() {
 	if [ "$active" != "dcgm" ]; then
 		# Print the agent's own diagnosis before dying. The first run to reach
 		# this assertion failed for a reason nothing in the output named: the
-		# dcgmi client in the agent image and the operator's host engine
-		# disagreed on API version, so every poll failed and the agent fell
-		# back to the narrower source. Reading it out of the log here is the
+		# dcgmi client the agent image carried then and the operator's host
+		# engine disagreed on API version, so every poll failed and the agent
+		# fell back to the narrower source. Reading it out of the log here is the
 		# difference between "the source is wrong" and "here is why".
 		dcgm_diagnostics "$agent_pod"
 		die "the agent's active health source is '${active}', not dcgm; this phase would prove nothing about DCGM"

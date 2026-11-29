@@ -151,7 +151,7 @@ func (w *Watcher) noteDCGMFailure(err error) {
 	if first && w.Logger != nil {
 		w.Logger.Warn("DCGM health probe failed; this node's second detection source has degraded to nvidia-smi, which detects less",
 			"err", err, "endpoint", w.DCGMEndpoint,
-			"hint", "check that the dcgmi client in the agent image and the DCGM host engine agree on API version, and that the endpoint is reachable")
+			"hint", "check that hostTooling.dcgmiPath names a dcgmi client on the node, that it and the DCGM host engine agree on API version, and that the endpoint is reachable")
 	}
 }
 
@@ -288,7 +288,7 @@ func (w *Watcher) poll(ctx context.Context) []types.AgentEvent {
 			// This was Debug, and the agent runs at Info, so the deeper of the
 			// two detection sources could fail on every single poll and say
 			// nothing at all. The first hardware run to reach this code found
-			// exactly that: the dcgmi client shipped in the agent image and the
+			// exactly that: the dcgmi client the agent image carried then and the
 			// GPU Operator's host engine disagreed on API version, every poll
 			// failed, and the only trace anywhere was a gauge nobody is told to
 			// read. The product ran on the narrower source, which detects less,

@@ -8,9 +8,8 @@ import "strings"
 // acceptable for a profile that pins another.
 //
 // Exact equality was the original rule, and it turned every DCGM client bump
-// into a fleet-wide outage: the agent image ships a pinned client, so raising
-// it degrades every installation whose profile still names the old one, with no
-// code change and no warning. The versions that matter for compatibility are
+// into a fleet-wide outage: raising the client degrades every installation
+// whose profile still names the old one, with no code change and no warning. The versions that matter for compatibility are
 // the major and minor components — a 4.6 client was measured serving a 4.5
 // engine without trouble — so the patch level is not something a profile should
 // have to track.

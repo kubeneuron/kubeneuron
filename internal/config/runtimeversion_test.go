@@ -4,9 +4,9 @@ package config
 
 import "testing"
 
-// Exact equality made every DCGM client bump a fleet-wide outage: the agent
-// image ships a pinned client, so raising it degraded every installation whose
-// profile still named the previous patch, with no change on the nodes at all.
+// Exact equality made every DCGM client bump a fleet-wide outage: raising the
+// client degraded every installation whose profile still named the previous
+// patch, with no code change and no warning.
 func TestRuntimeVersionIgnoresPatchButNotMinor(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
