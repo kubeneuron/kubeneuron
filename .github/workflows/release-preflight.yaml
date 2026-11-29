@@ -381,9 +381,11 @@ jobs:
   # store migration an existing installation cannot cross, and a CRD whose
   # new fields the upgraded API does not actually serve.
   #
-  # The baseline is the actual previous published release, not a variable.
-  # An empty BASELINE skips the job with "upgrade rehearsal: skipped, no base
-  # release"; only v1.0.0-rc.1, the first published release, shipped that way.
+  # Each baseline is an actual published release, not a variable: the release
+  # before this one, and v1.0.0-rc.1, the oldest release docs/upgrade.md
+  # covers. An empty BASELINE skips the job with "upgrade rehearsal: skipped,
+  # no base release"; only v1.0.0-rc.1, the first published release, shipped
+  # that way.
   upgrade-rehearsal:
     if: github.repository == 'kubeneuron/kubeneuron'
     needs: [gates]
@@ -397,8 +399,14 @@ jobs:
     permissions:
       contents: read
       packages: read
+    strategy:
+      # A failure from one baseline says nothing about the other: let both
+      # finish.
+      fail-fast: false
+      matrix:
+        baseline: [v1.0.0-rc.2, v1.0.0-rc.1]
     env:
-      BASELINE: v1.0.0-rc.1
+      BASELINE: ${{ matrix.baseline }}
       STORES: sqlite postgres
       # The published release (its install manifest and images.txt) lives in
       # the repository the tag is pushed to; the script also uses this to

@@ -217,6 +217,8 @@ API is `v1alpha1`.
 
 - The agent image's `nsenter` is now built on Alpine 3.24 and statically linked against musl 1.2.6. It was built on Alpine 3.20, whose support ended on 1 April 2026, with musl 1.2.5. toybox stays at 0.8.13, and the agent calls `nsenter` as before. Upgrading needs no step.
 
+- The release workflow's upgrade and rollback rehearsal now starts from `v1.0.0-rc.2`, the previous release, as well as from `v1.0.0-rc.1`, each time on both workflow stores.
+
 ### Fixed
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.

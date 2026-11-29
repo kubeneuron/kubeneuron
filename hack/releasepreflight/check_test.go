@@ -36,7 +36,7 @@ func TestCheckReportsDrift(t *testing.T) {
 		{"renamed release job", strings.Replace(release, "\n  ctl:\n", "\n  cli:\n", 1), preflight, "release.yaml has no job ctl"},
 		{"new release job", release + "  notarize:\n    runs-on: ubuntu-latest\n    steps: []\n", preflight, "job notarize has no preflight counterpart"},
 		{"changed release step", strings.Replace(release, "go build -trimpath", "go build -trimpath -a", 1), preflight, "job ctl differs"},
-		{"changed baseline", strings.Replace(release, "BASELINE: v1.0.0-rc.1", "BASELINE: v1.0.0-rc.2", 1), preflight, "job upgrade-rehearsal differs"},
+		{"changed baseline", strings.Replace(release, "baseline: [v1.0.0-rc.2, v1.0.0-rc.1]", "baseline: [v1.0.0-rc.3, v1.0.0-rc.1]", 1), preflight, "job upgrade-rehearsal differs"},
 		{"new preflight job", release, preflight + "  lint-more:\n    runs-on: ubuntu-latest\n    steps: []\n", "job lint-more is not a release job"},
 		{"release drops an input check", strings.Replace(release, "bash hack/check-release-inputs.sh collected", "true", 1), preflight, "job release no longer runs bash hack/check-release-inputs.sh collected"},
 		{"input check moved after signing", strings.Replace(strings.Replace(release, "          bash hack/check-release-inputs.sh collected \"$version\"\n", "", 1), "          )\n          {\n", "          )\n          bash hack/check-release-inputs.sh collected \"$version\"\n          {\n", 1), preflight, "after cosign sign-blob; check the inputs before signing"},
