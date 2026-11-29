@@ -61,8 +61,8 @@ drain and EC2 instance termination. That run ended at termination. See the
   starting another diagnostic. The `run_diag` command runs the node's
   dcgmi client, named in `spec.agent.hostTooling.dcgmiPath`, against the
   engine in `dcgmEndpoint`; KubeNeuron ships no client. Without that
-  client the diagnostic does not start: a health check ends as `failed`
-  and says what to set, and a `RunDiag` step hands the incident to an
+  client the diagnostic does not start: a health check ends as `blocked`
+  or `failed` and says why, and a `RunDiag` step hands the incident to an
   operator (`NEEDS_HUMAN`) instead of moving to the next playbook. This
   is checked in unit tests; it has not run on a live cluster. A
   successful `verify.gpu_health` step checks actuator health; confirming

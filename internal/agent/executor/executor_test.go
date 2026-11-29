@@ -189,12 +189,12 @@ func TestRunDiagRefusesWithoutAClient(t *testing.T) {
 	if err := os.WriteFile(notExecutable, []byte("#!/bin/sh\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, client := range []string{filepath.Join(dir, "dcgmi"), notExecutable, dcgm.BundledClientPath} {
+	for _, client := range []string{filepath.Join(dir, "dcgmi"), notExecutable, dcgm.DefaultClientPath} {
 		run := &scripted{}
 		e := newTestExecutor(t, "boot-1", run)
 		e.lookPath = exec.LookPath
 		e.DCGMClientPath = client
-		if client == dcgm.BundledClientPath {
+		if client == dcgm.DefaultClientPath {
 			// The real lookup would depend on the machine running the test.
 			e.lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
 		}

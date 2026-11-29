@@ -85,8 +85,8 @@ func main() {
 		)
 		nvidiaDCGMPath = flag.String(
 			"nvidia-dcgmi",
-			dcgm.BundledClientPath,
-			"dcgmi binary used for bounded local DCGM runtime attestation. The client is not bundled; defaults to /usr/bin/dcgmi. The supplied client version is what the runtime profile pins.",
+			dcgm.DefaultClientPath,
+			"dcgmi binary used for bounded local DCGM runtime attestation and by run_diag. The client is not bundled: the default, /usr/bin/dcgmi, is not in the agent image. The supplied client version is what the runtime profile pins.",
 		)
 		nvidiaDCGMEndpoint = flag.String(
 			"nvidia-dcgm-endpoint",

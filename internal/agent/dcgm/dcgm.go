@@ -17,10 +17,11 @@ import (
 
 const probeTimeout = 5 * time.Second
 
-// BundledClientPath is where the agent looks for the DCGM client when no
-// other is named. The agent image carries none: KubeNeuron does not ship or
-// install a DCGM client, so until an operator names the node's client
-// (hostTooling.dcgmiPath), nothing answers here and attestation stays degraded.
+// DefaultClientPath is the DCGM client the agent runs, in its own container,
+// when no other is named. The agent image has no client there: KubeNeuron does
+// not ship or install one, so until an operator names the node's client
+// (hostTooling.dcgmiPath), nothing answers at this path, attestation stays
+// degraded and run_diag refuses before it starts.
 //
 // It is an absolute path on purpose. The agent's PATH begins with the host
 // tooling directory (nvidia-smi must come from the host, to match the host
@@ -29,7 +30,7 @@ const probeTimeout = 5 * time.Second
 // a property of how each node was provisioned: one fleet, one profile, and
 // nodes quietly attesting different versions. Attestation gates destructive
 // actions, so it resolves to one known binary unless an operator names another.
-const BundledClientPath = "/usr/bin/dcgmi"
+const DefaultClientPath = "/usr/bin/dcgmi"
 
 var versionPattern = regexp.MustCompile(`(?i)\b(?:dcgmi|dcgm)\b[^0-9\r\n]*\b(v?[0-9]+(?:\.[0-9]+){1,3}(?:[-+][0-9a-z.-]+)?)\b`)
 var discoveryCountPattern = regexp.MustCompile(`(?im)\b([0-9]+)\s+GPUs?\s+found\b`)
