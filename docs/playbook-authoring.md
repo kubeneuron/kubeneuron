@@ -388,6 +388,9 @@ spec:
 
 ## Recovery modes
 
+When several policies match, the lower numeric `spec.priority` wins.
+The installer's starter policies use 900.
+
 Each `GPURemediationPolicy` says who authorises a step that stops work for the
 incidents it matches (`spec.mode`):
 
@@ -472,7 +475,10 @@ carries the limits:
 - Per-node pause and maintenance windows hold automatic steps exactly as they
   hold every other step.
 
-Before enabling Automatic, check the policy condition `QualifiedProfilesResolved`. A missing name also appears in the REPLACEMENT column of `kubeneuronctl pools` for affected pools. The condition checks references. Node labels and the incident vendor determine which profile applies when an incident opens.
+An Automatic policy with an `automatic` configuration reports
+`AutomaticReplacement`: it is True when at least one profile is listed.
+When the list is nonempty, `QualifiedProfilesResolved` also reports whether
+all listed profiles exist. A missing name also appears in the REPLACEMENT column of `kubeneuronctl pools` for affected pools. The condition checks references. Node labels and the incident vendor determine which profile applies when an incident opens.
 
 A policy's conditions show that the operator accepted a change; the controller acts on it once it has loaded the configuration, which can be a minute or more later. Until then no step starts and none is parked for approval, whether a policy, a person or no approval at all would start it: the step is held with `the controller has not yet loaded the published configuration` and retried, and a recorded approval stays recorded. It goes on, under the loaded configuration, once `source_digest` in `GET /api/v1/runtime-config` equals `published.config_digest` there (the `config-digest` in the ConfigMap `<name>-runtime`); a switch to DryRun therefore applies to every step that starts after the change. Notification steps are not held. `kubeneuronctl status` reports a configuration left unloaded for more than five minutes. To stop automation at once, use `kubeneuronctl pause`; a cloud operation that has already started may still complete.
 
@@ -564,7 +570,6 @@ spec:
   #   poolLabel: eks.amazonaws.com/nodegroup
   #   maxConcurrentNodes: 1
   #   nodeCooldown: 6h
-  #   checkpointWait: 10m
   #   maxUnhealthyPercent: 25
   #   minUnhealthyNodes: 2
   #   qualifiedProfiles: [p4d-h100]   # AcceleratorRuntimeProfile names; listing one is your decision

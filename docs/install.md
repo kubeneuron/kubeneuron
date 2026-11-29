@@ -362,6 +362,10 @@ operator; see [Metrics path](#metrics-path-specobservability).
 
 ## 1. CRDs and operator
 
+Without a source checkout, follow the [quickstart](quickstart.md) to install
+from release artifacts. For a manual installation, run the following commands
+from the root of the source tree for your release.
+
 ```sh
 kubectl apply -k config/default
 kubectl get crd | grep kubeneuron.io   # eight CRDs Established
@@ -372,7 +376,7 @@ kubectl -n kube-neuron get deployment kubeneuron-operator
     [`deploy/install.sh`](https://github.com/kubeneuron/kubeneuron/blob/main/deploy/install.sh)
     (also attached to every release as `install-vX.Y.Z.sh`) performs the
     whole procedure below in one run: CRDs + operator, generated tokens
-    and a panel admin password, a starter observe-only configuration, and
+    and a panel admin password, a starter configuration in DryRun (it includes Approval policies that act only after you enable execution), and
     a readiness wait — then prints how to sign in. It does not
     generate TLS material; the operator issues that itself. It is the fastest path to a working
     DryRun installation; return to this page for production TLS,
@@ -615,7 +619,18 @@ compilation, controller dispatch, and the agent executor all require
 exact acknowledgement, and the agent records every side effect in a
 crash-safe action journal (intent before start, outcome before reporting).
 Confine any move to `Enabled` to the narrowest node selector that covers
-the fleet you intend.
+the fleet you intend. For example, the following fragment of a KubeNeuron
+resource enables execution installation-wide and limits destructive actions
+to nodes labelled for a test:
+
+```yaml
+spec:
+  safety:
+    executionMode: Enabled
+    destructiveExecution:
+      nodeSelector: {kubeneuron.io/approval-demo: "true"}
+      acknowledgement: "I understand these nodes may be reset, rebooted, or destroyed"
+```
 
 
 ### EKS managed nodegroups

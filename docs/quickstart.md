@@ -148,3 +148,101 @@ For the local Go walkthrough, see the [developer demo](developer-demo.md).
 To configure real node replacement, follow the guide for your provider:
 [Amazon EKS](cloud-aws.md), [Azure Kubernetes Service (AKS)](cloud-azure.md),
 or [Google Kubernetes Engine (GKE)](cloud-gcp.md).
+
+## Try Approval on a test cluster
+
+Use only a disposable multi-node kind cluster with the default DryRun
+installation. Enabling execution applies to the whole installation and lets
+the starter Approval policies request approval on every node. The demo policy
+matches `driver-hang` on any node. The destructive execution selector permits
+destructive steps, including cordon, only on nodes with the demo label. Choose a schedulable worker without workloads
+you need. This playbook only cordons and uncordons it. Automatic replacement
+requires an eligible cloud pool and a configured provider.
+
+Use the same CLI terminal and port-forward as above. Run `kubectl get nodes`
+and replace `<node-name>` below with your worker's name. The acknowledgement
+in the patch consents to destructive actions on nodes carrying the demo label.
+The manifest below is also available as `examples/approval/try-approval.yaml`.
+
+```sh
+worker='<node-name>'
+kubectl label node "$worker" kubeneuron.io/approval-demo=true
+kubectl apply -f - <<'EOF'
+apiVersion: kubeneuron.io/v1alpha1
+kind: GPUPlaybook
+metadata: { name: try-approval }
+spec:
+  kubeNeuronRef: kubeneuron
+  target: Node
+  cooldown: "1m"
+  steps:
+    - { name: cordon,   action: Cordon, approval: Required }
+    - { name: uncordon, action: Uncordon }
+---
+apiVersion: kubeneuron.io/v1alpha1
+kind: GPURemediationPolicy
+metadata: { name: try-approval }
+spec:
+  kubeNeuronRef: kubeneuron
+  priority: 1
+  match: { class: driver-hang }
+  playbookRef: try-approval
+  mode: Approval
+EOF
+kubectl patch kubeneuron kubeneuron --type merge -p '{"spec":{"safety":{"executionMode":"Enabled","destructiveExecution":{"nodeSelector":{"kubeneuron.io/approval-demo":"true"},"acknowledgement":"I understand these nodes may be reset, rebooted, or destroyed"}}}}'
+```
+
+Reconnect the port-forward if it stopped. In the shell where you exported
+`KUBENEURONCTL_TOKEN`, run this configuration check (needs `jq`):
+
+```sh
+curl -fsS -H "Authorization: Bearer $KUBENEURONCTL_TOKEN" http://127.0.0.1:8080/api/v1/runtime-config | jq '{source_digest, published: .published.config_digest}'
+```
+
+Repeat until both fields show the same nonempty digest for the updated
+configuration. An incident opened
+before the controller reloads can still use the DryRun playbook. See
+[when a configuration change takes effect](operations.md#when-a-configuration-change-takes-effect).
+Open a new incident and find its ID
+in the row for your worker and the class `driver-hang`:
+
+```sh
+kubeneuronctl --server http://127.0.0.1:8080 remediate "$worker" --class driver-hang
+kubeneuronctl --server http://127.0.0.1:8080 incidents
+```
+
+Run `kubeneuronctl --server http://127.0.0.1:8080 incidents show <id>` with that ID. Wait for
+`AWAITING_APPROVAL`, check that the playbook is `try-approval` and the pending
+step is `cordon`, then inspect the impact with `kubeneuronctl --server http://127.0.0.1:8080 incidents impact <id>`.
+To approve, run the `kubeneuronctl approve` command printed by `incidents show`
+with the current round and impact digest. To decline instead, run
+`kubeneuronctl --server http://127.0.0.1:8080 reject <id> --round <round>` with the round shown. The audit records `approval-rejected`, the incident enters
+`NEEDS_HUMAN`, and cordon does not run. Review the rejected step and check
+whether the worker needs another repair. The audit gives the command
+`kubeneuronctl resolve <id>`. To record what you checked, run
+`kubeneuronctl --server http://127.0.0.1:8080 resolve <id> --reason "<what you checked>"`.
+Allow the one-minute playbook cooldown before repeating on the same worker.
+
+After approval, run `kubeneuronctl --server http://127.0.0.1:8080 incidents show <id>`
+again. If you approved cordon on a worker without the demo label, the incident
+enters `NEEDS_HUMAN`. The `quarantine` audit entry explains that the worker
+is outside `spec.safety.destructiveExecution.nodeSelector` and cordon did
+not run. Check the worker's labels and follow the instructions in that entry.
+
+On the labelled worker, look for `cordoned <worker>` and then `uncordoned <worker>` in the audit
+trail. Check that `kubectl get node "$worker"` shows the worker as Ready and
+schedulable. The incident enters `VERIFYING` after uncordon. Run `incidents show`
+again after the ten-minute quiet window. In the kind walkthrough, the controller
+closed the incident as `RESOLVED` and the final `resolve` audit entry read
+`healthy: quiet for 10m0s`.
+If verification ends in `NEEDS_HUMAN`, read the cause under `verify-evidence`
+and check the worker's health and its KubeNeuron agent before resolving manually.
+
+When you are done, after either path, restore the initial configuration:
+
+```sh
+kubectl patch kubeneuron kubeneuron --type merge -p '{"spec":{"safety":{"executionMode":"DryRun","destructiveExecution":null}}}'
+kubectl delete gpuremediationpolicy try-approval
+kubectl delete gpuplaybook try-approval
+kubectl label node "$worker" kubeneuron.io/approval-demo-
+```

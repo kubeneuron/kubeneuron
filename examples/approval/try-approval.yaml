@@ -1,0 +1,20 @@
+apiVersion: kubeneuron.io/v1alpha1
+kind: GPUPlaybook
+metadata: { name: try-approval }
+spec:
+  kubeNeuronRef: kubeneuron
+  target: Node
+  cooldown: "1m"
+  steps:
+    - { name: cordon,   action: Cordon, approval: Required }
+    - { name: uncordon, action: Uncordon }
+---
+apiVersion: kubeneuron.io/v1alpha1
+kind: GPURemediationPolicy
+metadata: { name: try-approval }
+spec:
+  kubeNeuronRef: kubeneuron
+  priority: 1
+  match: { class: driver-hang }
+  playbookRef: try-approval
+  mode: Approval
