@@ -348,6 +348,59 @@ report_interrupted_cleanup() {
 	return "$status"
 }
 
+# An object is deleted only while it is the one that was read: the API server
+# refuses the DELETE when the object has another uid, or another
+# resourceVersion if one is given. Returns 0 when deleted, 1 when refused,
+# 2 when the object is gone. The response carries the object itself, the
+# data of a Secret too, so it is written nowhere and kept in no variable that
+# bash -x prints.
+delete_if_unchanged() { # $1 = API path, $2 = uid, $3 = resourceVersion or ""
+	local preconditions="\"uid\":\"$2\"" err
+	[[ -z $3 ]] || preconditions+=",\"resourceVersion\":\"$3\""
+	if err=$(printf '{"apiVersion":"v1","kind":"DeleteOptions","preconditions":{%s}}' "$preconditions" |
+		kubectl delete --raw "$1" -f - 2>&1 >/dev/null); then
+		return 0
+	fi
+	case $err in
+	*"(Conflict)"*) return 1 ;;
+	*"(NotFound)"*) return 2 ;;
+	esac
+	printf '%s\n' "$err" >&2
+	exit 1
+}
+
+# As delete_if_unchanged; an object that changed is named and kept, one that
+# is gone already is not mentioned.
+changed_since_read=0
+delete_as_read() { # $1 = kind/name for messages, $2 = API path, $3 = uid, $4 = resourceVersion or ""
+	local status=0
+	delete_if_unchanged "$2" "$3" "$4" || status=$?
+	if ((status == 1)); then
+		say "kept $1: changed since it was read"
+		changed_since_read=1
+	fi
+	return "$status"
+}
+
+# Like kubectl delete --wait, waits for at most 120 seconds until the object
+# with this uid is gone. A failed read counts as not gone yet.
+wait_gone() { # $1 = uid, $2 = message if it is not, the rest = kubectl get arguments
+	local uid=$1 message=$2 deadline=$((SECONDS + 120)) current
+	shift 2
+	while :; do
+		current=$(kubectl get "$@" --ignore-not-found -o jsonpath='{.metadata.uid}') || current=$uid
+		[[ $current == "$uid" ]] || return 0
+		((SECONDS < deadline)) || die "$message"
+		sleep 2
+	done
+}
+
+# A claim stays while a Pod uses it.
+delete_claim() { # $1 = name, $2 = uid, $3 = resourceVersion or ""; returns as delete_as_read
+	delete_as_read "pvc/$1" "/api/v1/namespaces/$NS/persistentvolumeclaims/$1" "$2" "$3" || return
+	wait_gone "$2" "PVC $NS/$1 is still there 120 seconds after it was deleted. Check which Pod still uses it, then run the uninstall again." -n "$NS" pvc "$1"
+}
+
 if ((UNINSTALL)); then
 	command -v curl >/dev/null || die "curl is required for uninstall"
 	command -v jq >/dev/null || die "jq is required for uninstall"
@@ -357,7 +410,8 @@ if ((UNINSTALL)); then
 	# installation's store is ever touched; an External store is not ours.
 	metrics_claim="$NAME-metrics-store"
 	metrics_uid=""
-	metrics_labels=$(kubectl -n "$NS" get pvc "$metrics_claim" --ignore-not-found -o jsonpath='{.metadata.uid}{"/"}{.metadata.labels.app\.kubernetes\.io/instance}{"/"}{.metadata.labels.app\.kubernetes\.io/component}{"/"}{.metadata.labels.app\.kubernetes\.io/managed-by}')
+	metrics_fields='{.metadata.uid}{"/"}{.metadata.resourceVersion}{"/"}{.metadata.labels.app\.kubernetes\.io/instance}{"/"}{.metadata.labels.app\.kubernetes\.io/component}{"/"}{.metadata.labels.app\.kubernetes\.io/managed-by}'
+	metrics_labels=$(kubectl -n "$NS" get pvc "$metrics_claim" --ignore-not-found -o jsonpath="$metrics_fields")
 	if [[ $metrics_labels == */"$NAME"/metrics-store/kubeneuron-operator ]]; then
 		metrics_uid=${metrics_labels%%/*}
 	fi
@@ -460,7 +514,22 @@ if ((UNINSTALL)); then
 	fi
 	say "removing KubeNeuron installation '$NAME' (namespace $NS)"
 	cleanup_step="removing the installation"
-	kubectl delete kubeneuron "$NAME" --ignore-not-found --wait=true --timeout=120s
+	# Only the installation checked above, by its uid alone: the operator
+	# keeps changing its status. One that replaced it since stops the
+	# uninstall before anything else is deleted.
+	if [[ -n $root_uid ]]; then
+		root_status=0
+		delete_if_unchanged "/apis/kubeneuron.io/v1alpha1/kubeneurons/$NAME" "$root_uid" "" || root_status=$?
+		if ((root_status == 1)); then
+			# Nothing was done on the nodes either: no cleanup is left to report.
+			pending_nodes=""
+			die "Installation $NAME changed since this uninstall read it. Nothing was deleted. Check that it is the installation you mean, then run the uninstall again."
+		fi
+		if ((root_status == 0)); then
+			wait_gone "$root_uid" "Installation $NAME is still there 120 seconds after it was deleted. Check its finalizers, then run the uninstall again." kubeneuron "$NAME"
+			say "deleted kubeneuron/$NAME"
+		fi
+	fi
 	# Stop every controller replica before restoring node labels. Deleting
 	# the root returns before Kubernetes finishes deleting its dependants.
 	cleanup_step="waiting for the controller to stop"
@@ -593,15 +662,21 @@ if ((UNINSTALL)); then
 	# Include legacy objects without the new installation label, but never
 	# delete one unless its actual reference names this installation.
 	for resource in gpuplaybooks gpuremediationpolicies; do
+		case $resource in
+		gpuplaybooks) kind=gpuplaybook ;;
+		gpuremediationpolicies) kind=gpuremediationpolicy ;;
+		esac
 		objects=$(
 			for selector in "kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation=$NAME" "kubeneuron.io/installed-by=install-sh,!kubeneuron.io/installation"; do
 				kubectl get "$resource" -l "$selector" \
-					-o go-template='{{range .items}}{{.metadata.name}}{{"\t"}}{{.spec.kubeNeuronRef}}{{"\n"}}{{end}}'
+					-o go-template='{{range .items}}{{.metadata.name}}{{"\t"}}{{.metadata.uid}}{{"\t"}}{{.metadata.resourceVersion}}{{"\t"}}{{.spec.kubeNeuronRef}}{{"\n"}}{{end}}'
 			done
 		)
-		while IFS=$'\t' read -r object reference; do
+		while IFS=$'\t' read -r object object_uid object_version reference; do
 			[[ -n $object && $reference == "$NAME" ]] || continue
-			kubectl delete "$resource" "$object" --ignore-not-found
+			if delete_as_read "$kind/$object" "/apis/kubeneuron.io/v1alpha1/$resource/$object" "$object_uid" "$object_version"; then
+				say "deleted $kind/$object"
+			fi
 		done <<<"$objects"
 	done
 	# Only the Secrets this installation made are deleted, with or without
@@ -614,13 +689,15 @@ if ((UNINSTALL)); then
 		"$NAME-operator-api-token" "$NAME-webhook-token" "$NAME-panel-users" "$NAME-panel-admin" \
 		"$NAME-controller-tls" "$NAME-controller-server-ca" \
 		"$NAME-agent-tls" "$NAME-agent-client-ca" --ignore-not-found \
-		-o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.labels.kubeneuron\.io/installed-by}/{.metadata.labels.kubeneuron\.io/installation}{"\t"}{.metadata.labels.kubeneuron\.io/managed-pki}{range .metadata.ownerReferences[?(@.controller==true)]}/{.kind}/{.name}{end}{"\n"}{end}') ||
+		-o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.uid}{"\t"}{.metadata.resourceVersion}{"\t"}{.metadata.labels.kubeneuron\.io/installed-by}/{.metadata.labels.kubeneuron\.io/installation}{"\t"}{.metadata.labels.kubeneuron\.io/managed-pki}{range .metadata.ownerReferences[?(@.controller==true)]}/{.kind}/{.name}{end}{"\n"}{end}') ||
 		die "Uninstall stopped: could not read the Secrets of installation '$NAME' in $NS, so none of them was deleted. Check that your kubectl account can read Secrets in $NS and run the uninstall again."
 	kept_secrets=0
-	while IFS=$'\t' read -r secret installer issuer; do
+	while IFS=$'\t' read -r secret secret_uid secret_version installer issuer; do
 		[[ -n $secret ]] || continue
 		if [[ $installer == "install-sh/$NAME" || $issuer == "true/KubeNeuron/$NAME" ]]; then
-			kubectl -n "$NS" delete secret "$secret" --ignore-not-found
+			if delete_as_read "secret/$secret" "/api/v1/namespaces/$NS/secrets/$secret" "$secret_uid" "$secret_version"; then
+				say "deleted secret/$secret"
+			fi
 		else
 			say "kept secret/$secret: no install.sh label"
 			kept_secrets=1
@@ -628,13 +705,25 @@ if ((UNINSTALL)); then
 	done <<<"$secrets"
 	((kept_secrets == 0)) || say "A Secret without the install.sh label may be someone else's, may come from an install.sh of v1.0.0-rc.2 or earlier, or may have lost the label when it was replaced. Delete one you no longer need with: kubectl -n $NS delete secret <name>"
 	if ((DELETE_DATA)); then
-		kubectl -n "$NS" delete pvc "$claim" --ignore-not-found --wait=true --timeout=120s
-		say "deleted SQLite PVC $NS/$claim; physical volume disposal follows its reclaim policy"
+		# Only the claim checked above. Deleting the root has already marked
+		# it for deletion if the installation owned it, which changes its
+		# resourceVersion, so only its uid is compared; one that is gone was
+		# deleted that way.
+		claim_status=0
+		[[ -z $claim_uid ]] || delete_claim "$claim" "$claim_uid" "" || claim_status=$?
+		((claim_status == 1)) || say "deleted SQLite PVC $NS/$claim; physical volume disposal follows its reclaim policy"
 		if [[ -n $metrics_uid ]]; then
-			# Only the claim checked above: one recreated since is left alone.
-			if [[ $(kubectl -n "$NS" get pvc "$metrics_claim" --ignore-not-found -o jsonpath='{.metadata.uid}') == "$metrics_uid" ]]; then
-				kubectl -n "$NS" delete pvc "$metrics_claim" --ignore-not-found --wait=true --timeout=120s
-				say "deleted metrics store PVC $NS/$metrics_claim"
+			# Only the claim checked above, while it still has the labels of
+			# this installation's store: one replaced or relabelled since is kept.
+			metrics_labels=$(kubectl -n "$NS" get pvc "$metrics_claim" --ignore-not-found -o jsonpath="$metrics_fields")
+			if [[ $metrics_labels == "$metrics_uid"/*/"$NAME"/metrics-store/kubeneuron-operator ]]; then
+				metrics_version=${metrics_labels#*/}
+				if delete_claim "$metrics_claim" "$metrics_uid" "${metrics_version%%/*}"; then
+					say "deleted metrics store PVC $NS/$metrics_claim"
+				fi
+			elif [[ -n $metrics_labels ]]; then
+				say "kept pvc/$metrics_claim: changed since it was read"
+				changed_since_read=1
 			fi
 		fi
 	else
@@ -642,6 +731,7 @@ if ((UNINSTALL)); then
 		say "retained SQLite PVC $NS/$claim and its data (if present); reinstall with the same name, namespace and storage settings"
 		[[ -z $metrics_uid ]] || say "retained metrics store PVC $NS/$metrics_claim: up to 30 days of metrics, including node names. Erase them with: kubectl delete pvc $metrics_claim -n $NS"
 	fi
+	((changed_since_read == 0)) || say "An object that changed after the uninstall read it was kept. Run the uninstall again; it checks the object once more."
 	say "This script leaves CRDs, the installation namespace and any external database untouched."
 	say "Do not delete the full install manifest if you want to keep the data: it deletes the kube-neuron namespace, including any retained volume claims in it, and all KubeNeuron CRDs and custom resources in the cluster."
 	if [[ $NS != kube-neuron ]] && ((DELETE_DATA == 0)); then

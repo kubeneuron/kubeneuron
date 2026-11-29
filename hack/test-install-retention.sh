@@ -328,12 +328,94 @@ if uninstall --delete-data </dev/null >"$work/refused.log" 2>&1; then fail "unco
 user_hash=$(printf '%s' "$(openssl rand -base64 15)" | "$REPO_ROOT/bin/kubeneuronctl" passwd)
 "$KUBECTL_BIN" -n "$namespace" create secret generic "$name-panel-users" --from-literal="operator=$user_hash" >/dev/null
 users_uid=$(secret_uid "$name-panel-users")
-"$KUBECTL_BIN" -n "$namespace" get secret "$name-operator-api-token" -o jsonpath='{.data.token}' | base64 --decode >"$work/token"
-uninstall >"$work/uninstall.log"
+for secret in "$name-operator-api-token" "$name-webhook-token"; do
+	"$KUBECTL_BIN" -n "$namespace" get secret "$secret" -o jsonpath='{.data.token}' | base64 --decode
+	echo
+done >"$work/token"
+# Another client replaces the installation itself between the uninstall's
+# read of it and its DELETE, as an uninstall and a reinstall would. The
+# uninstall stops and deletes nothing; the new installation takes over the
+# retained claim and runs on.
+mkdir "$work/replacing-bin"
+cat >"$work/replacing-bin/kubectl" <<SH
+#!/usr/bin/env bash
+kubectl=$(printf '%q' "$(command -v "$KUBECTL_BIN")")
+if [[ "\${1-} \${2-} \${3-}" == "delete --raw /apis/kubeneuron.io/v1alpha1/kubeneurons/$name" ]]; then
+	"\$kubectl" get kubeneuron $name -o json |
+		jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.generation, .metadata.managedFields, .status)' >"$work/root.json" || exit 1
+	"\$kubectl" delete kubeneuron $name >/dev/null || exit 1
+	# Like an uninstall, until the controller and the agents have stopped.
+	# kubectl wait fails when none is left, which is fine.
+	"\$kubectl" -n $namespace wait --for=delete pod --timeout=180s \\
+		-l 'app.kubernetes.io/instance=$name,app.kubernetes.io/component in (controller,agent,agent-detect,agent-detect-journal-var,agent-detect-journal-run)' >/dev/null 2>&1 || :
+	"\$kubectl" create -f "$work/root.json" >/dev/null || exit 1
+	: >"$work/root-replaced"
+fi
+exec "\$kubectl" "\$@"
+SH
+chmod +x "$work/replacing-bin/kubectl"
+uninstall_targets() { # what an uninstall deletes after the installation itself
+	"$KUBECTL_BIN" -n "$namespace" get secret "$name-operator-api-token" "$name-webhook-token" -o jsonpath='{range .items[*]}{.metadata.uid} {end}'
+	"$KUBECTL_BIN" get gpuplaybook "$name-legacy" -o jsonpath='{.metadata.uid} '
+	"$KUBECTL_BIN" -n "$namespace" get pvc "$name-controller-state" "$name-metrics-store" -o jsonpath='{range .items[*]}{.metadata.uid} {end}'
+}
+first_root_uid=$("$KUBECTL_BIN" get kubeneuron "$name" -o jsonpath='{.metadata.uid}')
+targets=$(uninstall_targets)
+if PATH="$work/replacing-bin:$PATH" uninstall >"$work/uninstall-replaced.log" 2>&1; then fail "uninstall went on after the installation was replaced"; fi
+[[ -e $work/root-replaced ]] || fail "the test could not replace the installation during the uninstall"
+grep -Fq "Installation $name changed since this uninstall read it." "$work/uninstall-replaced.log" ||
+	fail "uninstall did not say that the installation changed"
+second_root_uid=$("$KUBECTL_BIN" get kubeneuron "$name" --ignore-not-found -o jsonpath='{.metadata.uid}')
+[[ -n $second_root_uid && $second_root_uid != "$first_root_uid" ]] || fail "uninstall deleted the installation that replaced the one it read"
+[[ $(uninstall_targets) == "$targets" ]] || fail "uninstall deleted objects after the installation was replaced"
+if grep -Fq -e "$user_hash" -f "$work/token" "$work/uninstall-replaced.log"; then fail "uninstall printed the content of a Secret"; fi
+"$KUBECTL_BIN" wait "kubeneuron/$name" --for=condition=Ready --timeout=300s >/dev/null || fail "the installation that replaced the first one did not become Ready"
+"$KUBECTL_BIN" -n "$namespace" rollout status "deployment/$name-controller" --timeout=180s >/dev/null
+# Another client changes the webhook token, replaces the legacy playbook
+# and, under --delete-data, changes the metrics claim, each between the
+# uninstall's read of it and its DELETE. The uninstall keeps them and says
+# so; run again, it deletes them.
+mkdir "$work/racing-bin"
+cat >"$work/racing-bin/kubectl" <<SH
+#!/usr/bin/env bash
+kubectl=$(printf '%q' "$(command -v "$KUBECTL_BIN")")
+case "\${1-} \${2-} \${3-}" in
+"delete --raw /api/v1/namespaces/$namespace/secrets/$name-webhook-token")
+	"\$kubectl" -n $namespace label secret $name-webhook-token kind-test/race=changed >/dev/null ;;
+"delete --raw /apis/kubeneuron.io/v1alpha1/gpuplaybooks/$name-legacy")
+	"\$kubectl" get gpuplaybook $name-legacy -o json |
+		jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.generation, .metadata.managedFields)' >"$work/legacy.json"
+	"\$kubectl" delete gpuplaybook $name-legacy >/dev/null
+	"\$kubectl" create -f "$work/legacy.json" >/dev/null ;;
+"delete --raw /api/v1/namespaces/$namespace/persistentvolumeclaims/$name-metrics-store")
+	"\$kubectl" -n $namespace label pvc $name-metrics-store kind-test/race=changed >/dev/null ;;
+esac
+exec "\$kubectl" "\$@"
+SH
+chmod +x "$work/racing-bin/kubectl"
+rerun_hint="An object that changed after the uninstall read it was kept. Run the uninstall again; it checks the object once more."
+webhook_uid=$(secret_uid "$name-webhook-token")
+legacy_uid=$("$KUBECTL_BIN" get gpuplaybook "$name-legacy" -o jsonpath='{.metadata.uid}')
+PATH="$work/racing-bin:$PATH" uninstall >"$work/uninstall.log"
 [[ $(secret_uid "$name-panel-users") == "$users_uid" ]] || fail "uninstall deleted a panel account the installer did not create"
 grep -Fq "kept secret/$name-panel-users: no install.sh label" "$work/uninstall.log" || fail "uninstall did not name the panel account it kept"
-[[ -z $(secret_uid "$name-operator-api-token")$(secret_uid "$name-webhook-token") ]] || fail "uninstall left the token Secrets the installer created"
-if grep -Fq -e "$user_hash" -f "$work/token" "$work/uninstall.log"; then fail "uninstall printed the content of a Secret"; fi
+[[ -z $(secret_uid "$name-operator-api-token") ]] || fail "uninstall left the API token Secret the installer created"
+[[ $(secret_uid "$name-webhook-token") == "$webhook_uid" ]] || fail "uninstall deleted a Secret that changed after it was read"
+legacy_now=$("$KUBECTL_BIN" get gpuplaybook "$name-legacy" --ignore-not-found -o jsonpath='{.metadata.uid}')
+[[ -n $legacy_now && $legacy_now != "$legacy_uid" ]] || fail "uninstall deleted a playbook replaced after it was read"
+for object in "secret/$name-webhook-token" "gpuplaybook/$name-legacy"; do
+	grep -Fq "kept $object: changed since it was read" "$work/uninstall.log" || fail "uninstall did not name $object as changed"
+done
+grep -Fq "$rerun_hint" "$work/uninstall.log" || fail "uninstall did not say to run it again"
+uninstall >"$work/uninstall-again.log"
+for object in "secret/$name-webhook-token" "gpuplaybook/$name-legacy"; do
+	grep -Fq "deleted $object" "$work/uninstall-again.log" || fail "a second uninstall did not delete $object"
+done
+[[ -z $(secret_uid "$name-webhook-token") ]] || fail "a second uninstall left the token Secret the installer created"
+if grep -Fq "$rerun_hint" "$work/uninstall-again.log"; then fail "a second uninstall said to run it again"; fi
+for log in uninstall uninstall-again; do
+	if grep -Fq -e "$user_hash" -f "$work/token" "$work/$log.log"; then fail "uninstall printed the content of a Secret"; fi
+done
 [[ -z $("$KUBECTL_BIN" get nodes -l kubeneuron.io/journal-dir -o name) ]] || fail "uninstall left the journal-dir node label"
 [[ $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-controller-state" -o jsonpath='{.metadata.uid}') == "$claim_uid" ]] || fail "PVC identity changed on uninstall"
 [[ $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-metrics-store" -o jsonpath='{.metadata.uid}') == "$metrics_uid" ]] || fail "uninstall without --delete-data removed the metrics claim"
@@ -373,7 +455,8 @@ api "http://127.0.0.1:$port/api/v1/incidents/$incident" >/dev/null || fail "the 
 "$KUBECTL_BIN" -n "$namespace" patch secret "$name-controller-tls" --type json -p '[{"op":"remove","path":"/metadata/ownerReferences"}]' >/dev/null
 kept=("$name-panel-users" "$name-operator-api-token" "$name-webhook-token" "$name-controller-tls")
 kept_uids=$(for secret in "${kept[@]}"; do secret_uid "$secret"; done)
-uninstall --delete-data --yes >"$work/uninstall-data.log"
+metrics_uid=$("$KUBECTL_BIN" -n "$namespace" get pvc "$name-metrics-store" -o jsonpath='{.metadata.uid}')
+PATH="$work/racing-bin:$PATH" uninstall --delete-data --yes >"$work/uninstall-data.log"
 [[ $(for secret in "${kept[@]}"; do secret_uid "$secret"; done) == "$kept_uids" ]] || fail "uninstall --delete-data deleted a Secret the installation did not create"
 for secret in "${kept[@]}"; do
 	grep -Fq "kept secret/$secret: no install.sh label" "$work/uninstall-data.log" || fail "uninstall --delete-data did not name $secret as kept"
@@ -383,6 +466,12 @@ for secret in "$name-controller-server-ca" "$name-agent-tls" "$name-agent-client
 done
 "$KUBECTL_BIN" -n "$namespace" delete secret "${kept[@]}" >/dev/null
 [[ -z $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-controller-state" --ignore-not-found -o name) ]] || fail "explicit delete left PVC"
+[[ $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-metrics-store" --ignore-not-found -o jsonpath='{.metadata.uid}') == "$metrics_uid" ]] ||
+	fail "uninstall --delete-data deleted a metrics claim that changed after it was read"
+grep -Fq "kept pvc/$name-metrics-store: changed since it was read" "$work/uninstall-data.log" || fail "uninstall --delete-data did not name the changed metrics claim"
+grep -Fq "$rerun_hint" "$work/uninstall-data.log" || fail "uninstall --delete-data did not say to run it again"
+uninstall --delete-data --yes >"$work/uninstall-data-again.log"
+grep -Fq "deleted metrics store PVC $namespace/$name-metrics-store" "$work/uninstall-data-again.log" || fail "a second uninstall --delete-data did not delete the metrics claim"
 [[ -z $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-metrics-store" --ignore-not-found -o name) ]] || fail "explicit delete left the metrics claim"
 [[ $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-b-metrics-store" -o jsonpath='{.metadata.uid}') == "$other_metrics_uid" ]] || fail "explicit delete touched another installation's metrics claim"
 "$KUBECTL_BIN" get gpuplaybook "$name-other" "$name-mislabeled" >/dev/null
@@ -479,4 +568,4 @@ done
 uninstall --delete-data --yes
 [[ -z $("$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-admin" --ignore-not-found -o name) ]] || fail "uninstall left the panel password Secret"
 [[ -z $(secret_uid "$name-panel-users") ]] || fail "uninstall left the panel account the installer created"
-echo 'installer retention PASS: confirmation, state/PVC identity, reinstall, legacy scoping, foreign resources, metrics claim scoping, explicit deletion, the Secrets kept and deleted, a reinstall over Secrets without labels, and the panel password Secret'
+echo 'installer retention PASS: confirmation, state/PVC identity, reinstall, legacy scoping, foreign resources, metrics claim scoping, explicit deletion, the Secrets kept and deleted, objects that changed after the uninstall read them, the installation itself among them, a reinstall over Secrets without labels, and the panel password Secret'

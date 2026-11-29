@@ -68,6 +68,14 @@ kubectl get kubeneurons -o custom-columns='NAME:.metadata.name,RUNTIME-NAMESPACE
    the installation's SQLite volume claim can be kept before the script
    removes the root resource. The managed metrics claim is also retained.
    Back up data you need before proceeding. See [Backup and restore](operations.md).
+   If something changes a Secret, a playbook, a policy or the managed
+   metrics claim between the script's last check and its deletion, the
+   script keeps it, prints `kept <kind>/<name>: changed since it was read`,
+   and asks you to run the uninstall again. With `--delete-data`, the script
+   keeps the SQLite volume claim only if it was deleted and created again in
+   between; a change made to it in place does not keep it. If the
+   installation itself was deleted and created again in between, the script
+   stops without deleting anything.
 
    The script deletes only the Secrets this installation made: those that
    `install.sh` created, which carry the label

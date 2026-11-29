@@ -121,7 +121,10 @@ case " $* " in
 	jq '.items[] | select(.metadata.name == "changed") | .metadata.resourceVersion = "2" |
 		.metadata.annotations["kubeneuron.io/cordon-restore"] = "do-not-disrupt"' "$NODE_LIST" ;;
 *" get kubeneuron -o name "*) echo "${REMAINING_ROOTS:-}" ;;
-*" get kubeneuron kubeneuron --ignore-not-found "*) [[ -n ${ROOT_GONE:-} ]] || echo uid-1 ;;
+*" get kubeneuron kubeneuron --ignore-not-found "*)
+	# The first read after the DELETE finds the root gone.
+	if [[ -e $UNINSTALL_MUTATIONS.root-deleted ]]; then rm "$UNINSTALL_MUTATIONS.root-deleted"; exit 0; fi
+	[[ -n ${ROOT_GONE:-} ]] || echo uid-1 ;;
 *" get kubeneuron kubeneuron -o jsonpath={.spec.namespace} "*) echo kube-neuron ;;
 *" get deployments --all-namespaces "*)
 	case ${FAIL_AT:-} in
@@ -133,6 +136,11 @@ case " $* " in
 *" get kubeneuron kubeneuron -o json "*) if [[ ${FAIL_AT:-} == token ]]; then echo "{}"; exit; fi; echo '{"metadata":{"uid":"uid-1"},"spec":{"agent":{"image":"example/agent:test"},"notifications":{"operatorAPIToken":{"name":"operator-test"}}}}' ;;
 *" get secret operator-test -o json "*) [[ ${FAIL_AT:-} != secret ]] || exit 1; echo '{"data":{"token":"dGVzdA=="}}' ;;
 *" get nodes -o json "*) if [[ ${FAIL_AT:-} == node-list ]]; then exit 17; fi; if [[ -n ${NODE_LIST:-} ]]; then cat "$NODE_LIST"; else echo '{"items":[]}'; fi ;;
+*" delete --raw /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron -f - "*)
+	# Only the root that was read.
+	jq -e '.preconditions.uid == "uid-1"' >/dev/null || exit 1
+	echo delete >>"$UNINSTALL_MUTATIONS"
+	: >"$UNINSTALL_MUTATIONS.root-deleted" ;;
 *" delete "*) echo delete >>"$UNINSTALL_MUTATIONS" ;;
 esac
 MOCK
