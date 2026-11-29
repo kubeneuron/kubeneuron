@@ -44,13 +44,7 @@ func cmdReadiness() *cobra.Command {
 				return printOperationJSON(cmd, item)
 			}
 			var response struct {
-				Items []struct {
-					Node     string `json:"node"`
-					Decision struct {
-						State       string   `json:"state"`
-						ReasonCodes []string `json:"reason_codes"`
-					} `json:"decision"`
-				} `json:"items"`
+				Items []readinessItem `json:"items"`
 			}
 			if err := client.do("GET", "/api/v1/readiness", nil, &response); err != nil {
 				return err
@@ -60,8 +54,60 @@ func cmdReadiness() *cobra.Command {
 			for _, item := range response.Items {
 				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", item.Node, item.Decision.State, strings.Join(item.Decision.ReasonCodes, ","))
 			}
-			return w.Flush()
+			if err := w.Flush(); err != nil {
+				return err
+			}
+			printReadinessExplanations(cmd, response.Items)
+			return nil
 		},
+	}
+}
+
+type readinessItem struct {
+	Node     string `json:"node"`
+	Decision struct {
+		State        string   `json:"state"`
+		ReasonCodes  []string `json:"reason_codes"`
+		HumanSummary string   `json:"human_summary"`
+	} `json:"decision"`
+}
+
+// printReadinessExplanations prints, under the readiness table, what the
+// decisions say beyond their state and codes: a text that several nodes
+// share once, with its codes and the number of nodes, and any other after
+// its node's name.
+func printReadinessExplanations(cmd *cobra.Command, items []readinessItem) {
+	type group struct {
+		codes, text string
+		nodes       []string
+	}
+	var groups []*group
+	byText := map[string]*group{}
+	for _, item := range items {
+		_, text, found := strings.Cut(item.Decision.HumanSummary, " — ")
+		if !found || text == "" {
+			continue
+		}
+		codes := strings.Join(item.Decision.ReasonCodes, ",")
+		g := byText[codes+"\x00"+text]
+		if g == nil {
+			g = &group{codes: codes, text: text}
+			byText[codes+"\x00"+text] = g
+			groups = append(groups, g)
+		}
+		g.nodes = append(g.nodes, item.Node)
+	}
+	if len(groups) == 0 {
+		return
+	}
+	out := cmd.OutOrStdout()
+	_, _ = fmt.Fprintln(out)
+	for _, g := range groups {
+		if len(g.nodes) == 1 {
+			_, _ = fmt.Fprintf(out, "%s: %s\n", g.nodes[0], g.text)
+		} else {
+			_, _ = fmt.Fprintf(out, "%s (%d nodes): %s\n", g.codes, len(g.nodes), g.text)
+		}
 	}
 }
 

@@ -161,7 +161,7 @@ tr.selected td{background:#5b8cff14}
 .filters input,.filters select{max-width:220px}.filters .btn{margin-left:auto}
 .codebox{white-space:pre-wrap;word-break:break-word;background:#090c14;border:1px solid var(--line);border-radius:10px;
   padding:.8rem;max-height:320px;overflow:auto;font: .75rem/1.45 var(--mono);color:#bdcae4}
-.state.Eligible{color:var(--ok)}.state.ObservedOnly{color:var(--warn)}.state.Blocked,.state.Unknown{color:var(--bad)}
+.state.Eligible{color:var(--ok)}.state.ObservedOnly{color:var(--warn)}.state.ObservedOnly.replaced{color:var(--dim)}.state.Blocked,.state.Unknown{color:var(--bad)}
 .reason{display:inline-block;border:1px solid var(--line2);border-radius:99px;color:var(--dim);font: .66rem var(--mono);padding:.1rem .4rem;margin:.08rem}
 .small{font-size:.73rem}.nowrap{white-space:nowrap}
 .topo .reason{margin-left:.15rem}
@@ -722,7 +722,23 @@ function reasons(result){
   const codes = (result && result.reason_codes) || [];
   const required = (result && result.required_actions) || [];
   const codeHTML = codes.map(code => `<span class="reason">${esc(code)}</span>`).join("") || '<span class="dimmer">none</span>';
-  return `${codeHTML}${required.length ? `<div class="small dim" style="margin-top:.2rem">${esc(required.join(", "))}</div>` : ""}`;
+  const said = explanation(result);
+  return `${codeHTML}${required.length ? `<div class="small dim" style="margin-top:.2rem">${esc(required.join(", "))}</div>` : ""}${said ? `<div class="small" style="margin-top:.2rem">${esc(said)}</div>` : ""}`;
+}
+// explanation is what a decision's summary says beyond its state and codes.
+function explanation(result){
+  const summary = (result && result.human_summary) || "";
+  const cut = summary.indexOf(" — ");
+  return cut < 0 ? "" : summary.slice(cut + 3);
+}
+// decisionCell shows a decision's state. A node observed only because its
+// GPUs cannot be reset is healthy and repaired by replacement, so it is not
+// marked as one that needs attention.
+function decisionCell(result){
+  const state = (result && result.state) || "";
+  const codes = (result && result.reason_codes) || [];
+  const replaced = state === "ObservedOnly" && codes.length === 1 && codes[0] === "ResetUnavailable";
+  return `<td class="state ${esc(state)}${replaced ? " replaced" : ""}">${statePill(state)}${replaced ? '<div class="small dim" style="margin-top:.2rem">repaired by replacement</div>' : ""}</td>`;
 }
 function evidenceAge(snapshot){
   const at = snapshot && snapshot.report && snapshot.report.observed_at;
@@ -738,7 +754,7 @@ function renderReadiness(){
   $("readinessStats").innerHTML = statCard(counts.Eligible,"eligible","ok") + statCard(counts.ObservedOnly,"observed only","attn") + statCard(counts.Blocked,"blocked","bad") + statCard(counts.Unknown,"unknown","bad");
   $("readinessRows").innerHTML = all.map(item => {
     const snap=item.snapshot||{}, decision=item.decision||{}, profile=snap.profile||{};
-    return `<tr><td class="mono">${esc(item.node)}</td><td class="state ${esc(decision.state)}">${statePill(decision.state)}</td><td>${reasons(decision)}</td><td class="small"><span class="mono">${esc(evidenceAge(snap))}</span><br><span class="dim">${esc(((decision.evidence_refs||[]).map(ref=>ref.source).join(", ")) || "—")}</span></td><td>${esc(profile.name || "—")}</td><td class="mono small" title="${esc(decision.config_digest||"")}">${esc((decision.config_digest||"—").slice(0,18))}</td></tr>`;
+    return `<tr><td class="mono">${esc(item.node)}</td>${decisionCell(decision)}<td>${reasons(decision)}</td><td class="small"><span class="mono">${esc(evidenceAge(snap))}</span><br><span class="dim">${esc(((decision.evidence_refs||[]).map(ref=>ref.source).join(", ")) || "—")}</span></td><td>${esc(profile.name || "—")}</td><td class="mono small" title="${esc(decision.config_digest||"")}">${esc((decision.config_digest||"—").slice(0,18))}</td></tr>`;
   }).join("") || `<tr><td colspan="6" class="dimmer">no managed nodes match these filters</td></tr>`;
 }
 async function loadReadiness(){

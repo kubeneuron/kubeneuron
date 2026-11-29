@@ -418,3 +418,45 @@ process.stdout.write(JSON.stringify([
 		t.Fatalf("lines without a held replacement: %q", got[1])
 	}
 }
+
+// Readiness shows a node observed only because its GPUs cannot be reset in
+// grey, as repaired by replacement, and the explanation of every decision,
+// escaped. Other decisions keep their colour and get no such label.
+func TestPanelReadinessShowsAResetlessNodeAsReplaced(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pill := regexp.MustCompile(`(?m)^function statePill\(.*$`).FindString(string(raw))
+	if pill == "" {
+		t.Fatal("panel has no function statePill")
+	}
+	cases := map[string]map[string]any{
+		"replaced": {"state": "ObservedOnly", "reason_codes": []string{"ResetUnavailable"}, "required_actions": []string{"replace_node_to_repair"},
+			"human_summary": "ObservedOnly: ResetUnavailable — the GPUs on this node cannot be reset: <x>"},
+		"observed": {"state": "ObservedOnly", "reason_codes": []string{"ProfileMismatch"}, "human_summary": "ObservedOnly: ProfileMismatch"},
+		"blocked":  {"state": "Blocked", "reason_codes": []string{"ResetUnavailable"}, "human_summary": "Blocked: ResetUnavailable — the GPUs cannot be reset"},
+	}
+	var got map[string]map[string]string
+	panelScript(t, []string{"explanation", "reasons", "decisionCell"}, pill+`
+const cases = JSON.parse(process.argv[1]);
+process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(cases).map(([k, v]) => [k, {cell: decisionCell(v), reasons: reasons(v)}]))));
+`, cases, &got)
+	if cell := got["replaced"]["cell"]; !strings.Contains(cell, `class="state ObservedOnly replaced"`) || !strings.Contains(cell, "repaired by replacement") {
+		t.Errorf("reset-less node: %s", cell)
+	}
+	if r := got["replaced"]["reasons"]; !strings.Contains(r, ">the GPUs on this node cannot be reset: &lt;x&gt;</div>") || strings.Contains(r, "<x>") {
+		t.Errorf("reset-less node reasons: %s", r)
+	}
+	for _, k := range []string{"observed", "blocked"} {
+		if cell := got[k]["cell"]; strings.Contains(cell, "replaced") || strings.Contains(cell, "repaired by replacement") {
+			t.Errorf("%s: %s", k, cell)
+		}
+	}
+	if r := got["observed"]["reasons"]; strings.Contains(r, "<div") {
+		t.Errorf("a summary that says no more than the code is shown: %s", r)
+	}
+	if r := got["blocked"]["reasons"]; !strings.Contains(r, ">the GPUs cannot be reset</div>") {
+		t.Errorf("blocked reasons: %s", r)
+	}
+}
