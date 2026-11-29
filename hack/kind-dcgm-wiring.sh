@@ -1,0 +1,421 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# shellcheck disable=SC2016 # Single-quoted jq programs expand jq, not shell, variables.
+# The wiring of the DCGM diagnostic on a real kind cluster with node-level
+# actions: one control plane and one worker, installed with --policy-pack
+# bare-metal-alpha and run with executionMode Enabled. Our test double of the
+# dcgmi client, test/dcgm-wiring/kubeneuron-test-dcgmi, and the synthetic
+# nvidia-smi of test/replacement/smi are in the worker's
+# spec.agent.hostTooling.binDir, and dcgmiPath points at the double. Checks:
+#
+#   1. the privileged agent attests the double: the worker's NVIDIA report
+#      names the double's version and gives no DCGM reason, and the double
+#      recorded discovery with the endpoint;
+#   2. a RunDiag step, once approved, runs the double as
+#      `diag --host <dcgmEndpoint> -r 1`, passes with its output, and the
+#      incident goes on to verify;
+#   3. when the double fails the diagnostic, the step fails and the incident
+#      escalates to the playbook its onFailure names;
+#   4. with the double removed from binDir while the node's last NVIDIA report
+#      still attests it, the agent refuses the step with no_dcgm_client, and
+#      the incident goes to NEEDS_HUMAN without escalating;
+#   5. once a fresh report says DCGM does not answer, the incident goes to
+#      NEEDS_HUMAN before the step is sent, without escalating;
+#   6. an uninstall with --delete-data leaves no file in the agent's state
+#      directory on the worker, the double's record included.
+#
+# TODO: kubeneuronctl health-check Quick, run by the double as
+# `diag --host <dcgmEndpoint> -r 1`, and health-check blocked without
+# dcgmiPath. A health check now needs a report that is ready, and a report is
+# ready only for a GPU the node can reset: the synthetic GPU has no PCI reset,
+# so both would end as blocked for that reason alone. Both stay with unit
+# tests until the check no longer asks for a reset.
+#
+# CPU-only: no DCGM runs and no GPU is tested; this checks the wiring, not
+# DCGM. Needs docker, kind, kubectl, jq, curl, openssl, git and go.
+set -euo pipefail
+REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+KIND_BIN=${KIND_BIN:-kind}
+KUBECTL_BIN=${KUBECTL_BIN:-kubectl}
+DOCKER_BIN=${DOCKER_BIN:-docker}
+JQ_BIN=${JQ_BIN:-jq}
+GO_BIN=${GO_BIN:-go}
+CLUSTER_NAME=${CLUSTER_NAME:-kn-dcgm-wiring-$$}
+TIMEOUT_SECONDS=${TIMEOUT_SECONDS:-300}
+# The same immutable node image hack/kind-integration.sh pins.
+readonly NODE_IMAGE='kindest/node:v1.33.12@sha256:3f5c8443c620245e4d355cfe09e96a91ead32ceaa569d3f1ca9edf0cb2fe2ff4'
+readonly NAME=dcgm NS=kubeneuron-dcgm
+readonly AGENTS="app.kubernetes.io/instance=$NAME,app.kubernetes.io/component in (agent,agent-detect-journal-var,agent-detect-journal-run)"
+# The worker carries NODE_LABEL for the agent and destructive execution, and
+# PROFILE_LABEL for the AcceleratorRuntimeProfile, which check 4 takes off.
+readonly NODE_LABEL=kubeneuron.io/dcgm-wiring PROFILE_LABEL=kubeneuron.io/dcgm-wiring-profile
+# On the worker: the host tooling, and the double's record in the agent's
+# state directory, which is the same host path in the agent's container.
+readonly TOOLS=/opt/kubeneuron-dcgm-wiring STATE_DIR=/var/lib/kube-neuron DOUBLE=kubeneuron-test-dcgmi
+readonly RECORD=$STATE_DIR/$DOUBLE ENDPOINT=127.0.0.1:5555
+# The double's Version as the agent normalizes it, and the synthetic driver.
+readonly RUNTIME_VERSION=dcgm-0.0.1-kubeneuron-test DRIVER_VERSION=580.178.04
+readonly ACTOR=kind-dcgm-wiring
+tag=dcgm-wiring-$$
+
+note() { printf 'kind-dcgm-wiring: %s\n' "$*"; }
+die() { printf 'kind-dcgm-wiring FAIL: %s\n' "$*" >&2; exit 1; }
+
+umask 077
+work=$(mktemp -d "${TMPDIR:-/tmp}/kubeneuron-dcgm-wiring.XXXXXX")
+pf_pid=
+created=0
+worker=
+# collect_diagnostics: on a failed run, save what the CI artifact step would
+# otherwise miss, since the cluster is deleted before that step runs.
+collect_diagnostics() {
+	local dir=${KIND_ARTIFACTS_DIR:-} pod
+	[[ -n $dir ]] || return 0
+	mkdir -p "$dir" || return 0
+	"$KUBECTL_BIN" get nodes -o wide --show-labels >"$dir/dcgm-wiring-nodes.txt" 2>&1 || true
+	"$KUBECTL_BIN" -n "$NS" get deployments,daemonsets,pods -o wide >"$dir/dcgm-wiring-resources.txt" 2>&1 || true
+	"$KUBECTL_BIN" get kubeneurons,acceleratorruntimeprofiles,gpuplaybooks,gpuremediationpolicies -o yaml >"$dir/dcgm-wiring-objects.yaml" 2>&1 || true
+	"$KUBECTL_BIN" -n "$NS" get daemonsets -o yaml >"$dir/dcgm-wiring-daemonsets.yaml" 2>&1 || true
+	"$KUBECTL_BIN" get events --all-namespaces --sort-by=.lastTimestamp >"$dir/dcgm-wiring-events.txt" 2>&1 || true
+	for pod in $("$KUBECTL_BIN" -n "$NS" get pods -o name 2>/dev/null); do
+		"$KUBECTL_BIN" -n "$NS" logs "$pod" --all-containers --tail=-1 >"$dir/dcgm-wiring-${pod#pod/}.log" 2>&1 || true
+	done
+	if [[ -n $worker ]]; then
+		"$DOCKER_BIN" exec "$worker" sh -c "ls -la $TOOLS/bin $RECORD; cat $RECORD/calls" >"$dir/dcgm-wiring-double.txt" 2>&1 || true
+	fi
+	cp "$work"/incident-*.json "$work"/report.json "$dir/" 2>/dev/null || true
+}
+cleanup() {
+	local status=$?
+	[[ -z $pf_pid ]] || { kill "$pf_pid" 2>/dev/null || true; wait "$pf_pid" 2>/dev/null || true; }
+	if ((status != 0 && created)); then
+		"$KUBECTL_BIN" -n "$NS" get daemonsets,pods -o wide 2>&1 || true
+		collect_diagnostics
+	fi
+	if ((created)) && [[ ${KEEP_CLUSTER:-0} != 1 ]]; then
+		"$KIND_BIN" delete cluster --name "$CLUSTER_NAME" >/dev/null 2>&1 || true
+	fi
+	"$DOCKER_BIN" rmi "kubeneuron-operator:$tag" "kubeneuron-controller:$tag" "kubeneuron-agent:$tag" >/dev/null 2>&1 || true
+	rm -rf -- "$work"
+}
+trap cleanup EXIT
+
+for command in "$KIND_BIN" "$KUBECTL_BIN" "$DOCKER_BIN" "$JQ_BIN" "$GO_BIN" curl openssl git; do
+	command -v "$command" >/dev/null 2>&1 || die "required command not found: $command"
+done
+[[ $CLUSTER_NAME =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || die "unsafe CLUSTER_NAME: $CLUSTER_NAME"
+
+note "building this tree's images, the double and the synthetic nvidia-smi"
+for target in operator controller agent; do
+	"$DOCKER_BIN" build --quiet --target "$target" --tag "kubeneuron-$target:$tag" \
+		--file "$REPO_ROOT/build/Dockerfile" "$REPO_ROOT" >/dev/null
+done
+# Both run in the agent's distroless container, which has no shell: static
+# binaries for the architecture the kind node runs on.
+arch=$("$DOCKER_BIN" version --format '{{.Server.Arch}}')
+[[ $arch == amd64 || $arch == arm64 ]] || die "unsupported node architecture: $arch"
+(cd "$REPO_ROOT" &&
+	CGO_ENABLED=0 GOOS=linux GOARCH=$arch "$GO_BIN" build -trimpath -o "$work/$DOUBLE" ./test/dcgm-wiring/kubeneuron-test-dcgmi &&
+	CGO_ENABLED=0 GOOS=linux GOARCH=$arch "$GO_BIN" build -trimpath -o "$work/nvidia-smi" ./test/replacement/smi)
+
+printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n- role: worker\n' >"$work/kind.yaml"
+export KUBECONFIG="$work/kubeconfig"
+# Set only once the create succeeded: a create that fails on an existing
+# cluster of the same name must not delete it.
+"$KIND_BIN" create cluster --name "$CLUSTER_NAME" --image "$NODE_IMAGE" --config "$work/kind.yaml" \
+	--kubeconfig "$work/kubeconfig" --wait "${TIMEOUT_SECONDS}s" >/dev/null 2>&1
+created=1
+"$KIND_BIN" load docker-image --name "$CLUSTER_NAME" \
+	"kubeneuron-operator:$tag" "kubeneuron-controller:$tag" "kubeneuron-agent:$tag" >/dev/null 2>&1
+worker=$("$KUBECTL_BIN" get nodes -l '!node-role.kubernetes.io/control-plane' -o jsonpath='{.items[*].metadata.name}')
+[[ $worker =~ ^[a-z0-9.-]+$ ]] || die "want one worker, got '$worker'"
+"$KUBECTL_BIN" patch node "$worker" --subresource=status --type=json \
+	-p '[{"op":"add","path":"/status/capacity/nvidia.com~1gpu","value":"1"}]' >/dev/null
+"$KUBECTL_BIN" label node "$worker" "$NODE_LABEL=true" "$PROFILE_LABEL=true" >/dev/null
+# binDir and libDirs must exist before the agent Pod mounts them. libDirs[0]
+# is also mounted at /lib64: an empty directory, as the agent, the double and
+# the synthetic nvidia-smi are static.
+"$DOCKER_BIN" exec "$worker" mkdir -p "$TOOLS/bin" "$TOOLS/lib"
+"$DOCKER_BIN" cp "$work/$DOUBLE" "$worker:$TOOLS/bin/$DOUBLE" >/dev/null
+"$DOCKER_BIN" cp "$work/nvidia-smi" "$worker:$TOOLS/bin/nvidia-smi" >/dev/null
+"$DOCKER_BIN" exec "$worker" chmod 0755 "$TOOLS/bin/$DOUBLE" "$TOOLS/bin/nvidia-smi"
+
+# The operator with this tree's image, managing installations in $NS, as
+# hack/kind-journal.sh deploys it.
+"$KUBECTL_BIN" apply -k "$REPO_ROOT/config/crd" >/dev/null
+"$KUBECTL_BIN" apply -f "$REPO_ROOT/config/default/namespace.yaml" >/dev/null
+"$KUBECTL_BIN" apply -k "$REPO_ROOT/config/rbac" >/dev/null
+sed -E -e "s|image: [A-Za-z0-9._/-]+/operator:[A-Za-z0-9._-]+(@sha256:[a-f0-9]+)?|image: kubeneuron-operator:$tag|" \
+	-e "s|--installation-namespaces=kube-neuron\$|--installation-namespaces=kube-neuron,$NS|" \
+	"$REPO_ROOT/config/default/operator_deployment.yaml" >"$work/operator.yaml"
+grep -Fq "image: kubeneuron-operator:$tag" "$work/operator.yaml" || die "operator image substitution failed"
+grep -Fq -- "--installation-namespaces=kube-neuron,$NS" "$work/operator.yaml" || die "operator namespace substitution failed"
+"$KUBECTL_BIN" create namespace "$NS" --dry-run=client -o yaml | "$KUBECTL_BIN" apply -f - >/dev/null
+"$KUBECTL_BIN" -n "$NS" create rolebinding kubeneuron-operator-namespace \
+	--clusterrole=kubeneuron-operator-namespace --serviceaccount=kube-neuron:kubeneuron-operator \
+	--dry-run=client -o yaml | "$KUBECTL_BIN" apply -f - >/dev/null
+"$KUBECTL_BIN" apply -f "$work/operator.yaml" >/dev/null
+"$KUBECTL_BIN" -n kube-neuron patch deployment kubeneuron-operator --type=strategic \
+	-p '{"spec":{"template":{"spec":{"containers":[{"name":"operator","imagePullPolicy":"Never"}]}}}}' >/dev/null
+"$KUBECTL_BIN" -n kube-neuron rollout status deployment/kubeneuron-operator --timeout="${TIMEOUT_SECONDS}s" >/dev/null
+
+note "installing with --policy-pack bare-metal-alpha"
+# Install log carries generated credentials: never print it.
+(cd "$work" && bash "$REPO_ROOT/deploy/install.sh" --name "$NAME" --namespace "$NS" \
+	--manifest "$REPO_ROOT/config/default/namespace.yaml" --admin '' --policy-pack bare-metal-alpha \
+	--controller-image "kubeneuron-controller:$tag" --agent-image "kubeneuron-agent:$tag") \
+	>"$work/install.log" 2>&1 || die "install.sh failed (credential-bearing log withheld)"
+"$KUBECTL_BIN" -n kube-neuron get deployment kubeneuron-operator -o json |
+	"$JQ_BIN" -e 'any(.spec.template.spec.containers[] | select(.name == "operator") | .args[]?; . == "--allow-node-level-actions=true")' >/dev/null ||
+	die "install.sh did not let the operator allow node-level actions"
+[[ $("$KUBECTL_BIN" get kubeneuron "$NAME" -o jsonpath='{.spec.safety.nodeLevelActions}') == true ]] ||
+	die "install.sh did not turn on node-level actions for the installation"
+# Enabled, so the step runs on the node rather than as a dry run; the agent on
+# the worker only, with the double as its client. The journal variants are
+# hack/kind-journal.sh's subject: without them one DaemonSet keeps the agent
+# Pod in place.
+"$KUBECTL_BIN" patch kubeneuron "$NAME" --type=merge -p "$("$JQ_BIN" -nc \
+	--arg label "$NODE_LABEL" --arg tools "$TOOLS" --arg double "$DOUBLE" --arg endpoint "$ENDPOINT" '{spec: {
+	  safety: {executionMode: "Enabled", destructiveExecution: {nodeSelector: {($label): "true"},
+	    acknowledgement: "I understand these nodes may be reset, rebooted, or destroyed"}},
+	  agent: {nodeSelector: {($label): "true"}, kernelLog: {journal: {enabled: false}},
+	    hostTooling: {binDir: "\($tools)/bin", libDirs: ["\($tools)/lib"], dcgmEndpoint: $endpoint,
+	      dcgmiPath: "\($tools)/bin/\($double)"}}}}')" >/dev/null
+# The profile pins the double's version. Each check opens an incident of its
+# own class, so no incident takes over another's: an incident of a class goes
+# to RunDiag at level 1, with approval, and a failure escalates to a playbook
+# whose step waits for an approval that never comes.
+"$KUBECTL_BIN" apply -f - >/dev/null <<EOF
+apiVersion: kubeneuron.io/v1alpha1
+kind: AcceleratorRuntimeProfile
+metadata: {name: dcgm-wiring}
+spec:
+  kubeNeuronRef: $NAME
+  vendor: nvidia
+  nodeSelector:
+    matchLabels: {$PROFILE_LABEL: "true"}
+  profileDigest: sha256:731685d65d0fdccc884c9f1efe72062c9c5d766adffdce06d583367ad67b7d72
+  driverVersion: "$DRIVER_VERSION"
+  runtimeVersion: "$RUNTIME_VERSION"
+  maxReportAge: 5m
+  allowedActions: []
+---
+apiVersion: kubeneuron.io/v1alpha1
+kind: GPUPlaybook
+metadata: {name: dcgm-wiring-diag}
+spec:
+  kubeNeuronRef: $NAME
+  target: Node
+  steps:
+    - name: diag
+      action: RunDiag
+      approval: Required
+      timeout: 2m
+      params: {diag_level: "1"}
+  onFailure: {playbookRef: dcgm-wiring-after}
+---
+apiVersion: kubeneuron.io/v1alpha1
+kind: GPUPlaybook
+metadata: {name: dcgm-wiring-after}
+spec:
+  kubeNeuronRef: $NAME
+  target: Node
+  steps:
+    - name: after
+      action: RunDiag
+      approval: Required
+      timeout: 2m
+      params: {diag_level: "1"}
+EOF
+for class in pass fail refused unavailable; do
+	"$KUBECTL_BIN" apply -f - >/dev/null <<EOF
+apiVersion: kubeneuron.io/v1alpha1
+kind: GPURemediationPolicy
+metadata: {name: dcgm-wiring-$class}
+spec:
+  kubeNeuronRef: $NAME
+  priority: 1000
+  mode: Approval
+  match: {class: dcgm-wiring-$class}
+  playbookRef: dcgm-wiring-diag
+EOF
+done
+
+# wait_for runs a check until it passes; on timeout it shows the check's
+# last error output.
+wait_for() {
+	local what=$1 deadline=$((SECONDS + TIMEOUT_SECONDS))
+	shift
+	until "$@" 2>"$work/check.err"; do
+		if ((SECONDS >= deadline)); then
+			[[ -s $work/check.err ]] && sed 's/^/  check: /' "$work/check.err" | tail -20 >&2
+			die "timed out waiting for $what"
+		fi
+		sleep 2
+	done
+}
+# agent_ready: one Ready agent Pod, on the worker, privileged, with the double
+# as its client.
+agent_ready() {
+	"$KUBECTL_BIN" -n "$NS" get pods -l "$AGENTS" -o json | "$JQ_BIN" -e --arg node "$worker" \
+		--arg client "--nvidia-dcgmi=/host/nvidia/bin/$DOUBLE" --arg endpoint "--nvidia-dcgm-endpoint=$ENDPOINT" '
+	  [.items[] | select(.metadata.deletionTimestamp == null)] as $pods |
+	  ($pods | length) == 1 and ($pods[0] | .spec.nodeName == $node and
+	    any(.status.conditions[]?; .type == "Ready" and .status == "True") and
+	    any(.spec.containers[]; .name == "agent" and .securityContext.privileged == true and
+	      any(.args[]; . == $client) and any(.args[]; . == $endpoint)))' >/dev/null
+}
+wait_for "the privileged agent with the double on $worker" agent_ready
+note "PASS: the agent on $worker runs privileged, with the double as its DCGM client"
+
+"$KUBECTL_BIN" -n "$NS" port-forward "service/$NAME-controller" :8080 >"$work/forward.log" 2>&1 &
+pf_pid=$!
+forwarded() {
+	port=$(sed -n 's/.*127.0.0.1:\([0-9]*\) -> 8080.*/\1/p' "$work/forward.log" | head -1)
+	[[ -n $port ]]
+}
+wait_for "the controller port-forward" forwarded
+printf 'Authorization: Bearer %s\n' "$("$KUBECTL_BIN" -n "$NS" get secret "$NAME-operator-api-token" -o jsonpath='{.data.token}' | base64 --decode)" >"$work/header"
+# api <path> [curl arguments]: the controller API's answer.
+api() {
+	local path=$1
+	shift
+	curl --silent --show-error --fail --noproxy '*' --max-time 10 -H "@$work/header" "$@" "http://127.0.0.1:$port/api/v1/$path"
+}
+# post <path> <JSON> [curl arguments]
+post() {
+	local path=$1 body=$2
+	shift 2
+	api "$path" -X POST -H 'Content-Type: application/json' -d "$body" "$@" >/dev/null
+}
+calls() { "$DOCKER_BIN" exec "$worker" cat "$RECORD/calls"; }
+diag_calls() { calls | grep -c '^diag ' || true; }
+# report: the worker's NVIDIA report, also kept in report.json.
+report() {
+	api "nodes/$worker/accelerators" | "$JQ_BIN" -e -c '[.[] | select(.vendor == "nvidia")] | select(length == 1) | .[0]' >"$work/report.json"
+}
+dcgm_reasons() { "$JQ_BIN" -r '[.readiness_reasons[]? | select(test("DCGM"))] | join("; ")' "$work/report.json"; }
+attested() {
+	report && "$JQ_BIN" -e --arg version "$RUNTIME_VERSION" --arg driver "$DRIVER_VERSION" \
+		'.runtime_version == $version and .driver_version == $driver' "$work/report.json" >/dev/null &&
+		[[ -z $(dcgm_reasons) ]]
+}
+
+wait_for "a report from $worker that attests the double" attested
+calls >"$work/calls"
+if ! grep -Fxq -- --version "$work/calls" || ! grep -Fxq -- "discovery --host $ENDPOINT -l" "$work/calls"; then
+	die "the double did not record the agent's version and discovery probes: $(sort -u "$work/calls" | tr '\n' ';')"
+fi
+note "PASS: the report from $worker attests $RUNTIME_VERSION with no DCGM reason, from the double's answers"
+# TODO: health-check Quick through the double, and blocked without dcgmiPath
+# (see the top of this file).
+
+# incident_of <class>: sets id to the worker's one incident of the class.
+incident_of() {
+	id=$(api "incidents?node=$worker" | "$JQ_BIN" -e -r --arg class "$1" '
+	  if . == null then [] elif type == "array" then . else .incidents end |
+	  [.[] | select(.class == $class)] | select(length == 1) | .[0].id')
+}
+detail() { api "incidents/$1" >"$work/incident-$1.json"; }
+# incident <id> <jq condition> [jq arguments]: the incident's detail meets
+# the condition.
+incident() {
+	local id=$1 condition=$2
+	shift 2
+	detail "$id" && "$JQ_BIN" -e "$@" "$condition" "$work/incident-$id.json" >/dev/null
+}
+# open_incident <class>: opens a manual incident of class dcgm-wiring-<class>
+# on the worker, approves its RunDiag step once it waits for approval, and
+# sets id.
+open_incident() {
+	local class=dcgm-wiring-$1
+	post incidents "$("$JQ_BIN" -nc --arg node "$worker" --arg class "$class" --arg actor "$ACTOR" \
+		'{node: $node, class: $class, actor: $actor}')"
+	wait_for "the $class incident on $worker" incident_of "$class"
+	wait_for "step diag of incident $id to wait for approval" incident "$id" \
+		'.incident.state == "AWAITING_APPROVAL" and .approval_step == "diag" and (.incident.playbook | endswith("dcgm-wiring-diag"))'
+	post "incidents/$id/approve" "$("$JQ_BIN" -nc --arg actor "$ACTOR" '{actor: $actor}')"
+}
+resolve() {
+	post "incidents/$1/resolve" "$("$JQ_BIN" -nc --arg actor "$ACTOR" '{actor: $actor, reason: "checked by hack/kind-dcgm-wiring.sh"}')" \
+		-H "Idempotency-Key: $ACTOR-$1"
+	wait_for "incident $1 to resolve" incident "$1" '.incident.state == "RESOLVED"'
+}
+# handed_over <id> <cause>: the incident is with a person for that cause,
+# with its playbook unchanged and no escalation.
+handed_over() {
+	incident "$1" '.incident.state == "NEEDS_HUMAN" and (.incident.playbook | endswith("dcgm-wiring-diag")) and
+	  all(.audit[]; .action != "escalate") and any(.audit[]; .to_state == "NEEDS_HUMAN" and .params.cause == $cause)' \
+		--arg cause "$2"
+}
+
+before=$(diag_calls)
+open_incident pass
+wait_for "step diag of incident $id to pass" incident "$id" \
+	'any(.audit[]; .action == "diag" and .to_state == "VERIFYING" and (.result | contains("Diagnostic level 1: Pass (kubeneuron-test-dcgmi")))'
+calls >"$work/calls"
+[[ $(grep -c '^diag ' "$work/calls") == $((before + 1)) && $(grep '^diag ' "$work/calls" | tail -1) == "diag --host $ENDPOINT -r 1" ]] ||
+	die "the double did not record one diag --host $ENDPOINT -r 1 for incident $id: $(grep '^diag ' "$work/calls" | tr '\n' ';')"
+resolve "$id"
+note "PASS: RunDiag ran the double as diag --host $ENDPOINT -r 1 and passed with its output"
+
+"$DOCKER_BIN" exec "$worker" sh -c "printf 'fail\n' >$RECORD/mode"
+before=$(diag_calls)
+open_incident fail
+wait_for "incident $id to escalate after its diag step failed" incident "$id" '
+  .incident.state == "AWAITING_APPROVAL" and .approval_step == "after" and (.incident.playbook | endswith("dcgm-wiring-after")) and
+  any(.audit[]; .action == "diag" and (.result // "" | startswith("FAILED: "))) and
+  any(.audit[]; .action == "escalate" and (.result | test("dcgm-wiring-diag -> [^ ]*dcgm-wiring-after")))'
+[[ $(diag_calls) == $((before + 1)) ]] || die "the double did not record the failed diag of incident $id"
+"$DOCKER_BIN" exec "$worker" rm -f "$RECORD/mode"
+resolve "$id"
+note "PASS: a failed diagnostic failed the step and escalated to dcgm-wiring-after"
+
+# With no profile for the node the agent holds its NVIDIA reports, so the
+# last one, which attests the double, stays the node's report while the
+# client is removed. Held: unchanged for more than two report intervals
+# (30 s, 10 % jitter).
+"$KUBECTL_BIN" label node "$worker" "$PROFILE_LABEL-" >/dev/null
+last=''
+held_since=$SECONDS
+held() {
+	local at
+	report && at=$("$JQ_BIN" -r .observed_at "$work/report.json") || return 1
+	[[ $at == "$last" ]] || { last=$at; held_since=$SECONDS; }
+	((SECONDS - held_since >= 75))
+}
+wait_for "the agent on $worker to hold its NVIDIA reports" held
+"$DOCKER_BIN" exec "$worker" rm "$TOOLS/bin/$DOUBLE"
+attested || die "the node's report changed after the client was removed: $(dcgm_reasons)"
+before=$(diag_calls)
+open_incident refused
+wait_for "incident $id to go to a person after the agent refused" \
+	handed_over "$id" "the agent refused run_diag: no_dcgm_client"
+[[ $(diag_calls) == "$before" ]] || die "a diag was recorded with no client in binDir"
+resolve "$id"
+note "PASS: with no client, the agent refused RunDiag with no_dcgm_client and the incident went to NEEDS_HUMAN without escalating"
+
+"$KUBECTL_BIN" label node "$worker" "$PROFILE_LABEL=true" >/dev/null
+unanswered() { report && [[ -n $(dcgm_reasons) ]]; }
+wait_for "a report from $worker that says DCGM does not answer" unanswered
+note "the report from $worker now says: $(dcgm_reasons)"
+open_incident unavailable
+wait_for "incident $id to go to a person before its step is sent" \
+	handed_over "$id" "a fresh NVIDIA report from the node says DCGM does not answer the agent"
+resolve "$id"
+note "PASS: with a fresh report that DCGM does not answer, the incident went to NEEDS_HUMAN before the step, without escalating"
+
+kill "$pf_pid" 2>/dev/null || true
+wait "$pf_pid" 2>/dev/null || true
+pf_pid=
+note "uninstalling with --delete-data"
+(cd "$work" && bash "$REPO_ROOT/deploy/install.sh" --name "$NAME" --namespace "$NS" --uninstall --delete-data --yes) \
+	>"$work/uninstall.log" 2>&1 || { tail -20 "$work/uninstall.log" >&2; die "install.sh --uninstall --delete-data failed"; }
+# Only the worker: --delete-data empties the directory on the nodes where the
+# installation's agent Pods run before it is removed (docs/uninstall.md). The
+# agent also ran on the control plane until the patch above moved it to the
+# worker, and its files stay there, as that page says.
+left=$("$DOCKER_BIN" exec "$worker" sh -c "[ ! -d $STATE_DIR ] || find $STATE_DIR -mindepth 1")
+[[ -z $left ]] || die "the uninstall left files in $STATE_DIR on $worker: $(tr '\n' ' ' <<<"$left")"
+"$DOCKER_BIN" exec "$worker" rm -rf "$TOOLS"
+note "PASS: the uninstall left no file in $STATE_DIR on $worker"
