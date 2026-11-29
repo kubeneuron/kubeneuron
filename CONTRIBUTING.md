@@ -159,6 +159,12 @@ in [`deploy/kubernetes/dependencies/`](deploy/kubernetes/dependencies/).
 
 ## Pull requests
 
+Sign off each commit you author with `git commit -s`. Git adds a
+`Signed-off-by: Name <email>` line to the commit message. CI checks that the
+name and email match the commit author. By signing off, you certify that you
+have the right to submit the contribution under the project's license as
+described in the [Developer Certificate of Origin 1.1](https://developercertificate.org/).
+
 - Keep each PR focused on one logical change.
 - Add tests for new behavior. Detection mapping, state transitions,
   configuration compilation, and safety gates need especially strong
