@@ -17,6 +17,8 @@
 package action
 
 import (
+	"slices"
+
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -139,6 +141,11 @@ type Definition struct {
 	// It is empty for vendor-neutral actions. Declarative for now: the reset
 	// gate is still NVIDIA-specific in the controller.
 	Vendor types.AcceleratorVendor
+	// Params are the step params the action reads, in both playbook planes.
+	// Any other param on a step of this action has no effect. The keys the
+	// controller sets itself on an agent action (gpu_uuid, gpu_index,
+	// host_state_key, boot_id) are not step params and are not listed.
+	Params []string
 }
 
 // GateAction is the safety-gate action class this step consumes. Agent actions
@@ -152,12 +159,30 @@ func (d Definition) GateAction() types.ActionType {
 	return types.ActionType(d.Wire)
 }
 
+// ReadsParam reports whether the action reads the step param name.
+func (d Definition) ReadsParam(name string) bool {
+	return slices.Contains(d.Params, name)
+}
+
+// UnreadParams returns, sorted, the names in params that the action does not
+// read.
+func (d Definition) UnreadParams(params map[string]string) []string {
+	var unread []string
+	for name := range params {
+		if !d.ReadsParam(name) {
+			unread = append(unread, name)
+		}
+	}
+	slices.Sort(unread)
+	return unread
+}
+
 // definitions is the registry. Order is stable and mirrors the CRD enum order,
 // with the three runtime-only actions last.
 var definitions = []Definition{
-	{PlaybookAction: kubeneuronv1alpha1.ActionObserve, Wire: "notify.observe", Kind: KindNotify, Op: "observe", NodeLevelAccess: NodeLevelNotRequired, Scope: ScopeGPU},
+	{PlaybookAction: kubeneuronv1alpha1.ActionObserve, Wire: "notify.observe", Kind: KindNotify, Op: "observe", NodeLevelAccess: NodeLevelNotRequired, Scope: ScopeGPU, Params: []string{"note"}},
 	{PlaybookAction: kubeneuronv1alpha1.ActionCordon, Wire: "platform.cordon", Kind: KindPlatform, Op: "cordon", NodeLevelAccess: NodeLevelNotRequired, Scope: ScopeNode, Destructive: true},
-	{PlaybookAction: kubeneuronv1alpha1.ActionDrain, Wire: "platform.drain", Kind: KindPlatform, Op: "drain", NodeLevelAccess: NodeLevelNotRequired, Scope: ScopeNode, Destructive: true},
+	{PlaybookAction: kubeneuronv1alpha1.ActionDrain, Wire: "platform.drain", Kind: KindPlatform, Op: "drain", NodeLevelAccess: NodeLevelNotRequired, Scope: ScopeNode, Destructive: true, Params: []string{"force"}},
 	{PlaybookAction: kubeneuronv1alpha1.ActionUncordon, Wire: "platform.uncordon", Kind: KindPlatform, Op: "uncordon", NodeLevelAccess: NodeLevelNotRequired, Scope: ScopeNode},
 	{PlaybookAction: kubeneuronv1alpha1.ActionEvictGPUWorkload, Wire: "platform.evict_gpu_workload", Kind: KindPlatform, Op: "evict_gpu_workload", NodeLevelAccess: NodeLevelNotRequired, Scope: ScopeGPU, Destructive: true},
 	{PlaybookAction: kubeneuronv1alpha1.ActionIdleCheck, Wire: "agent.idle_check", Kind: KindAgent, Op: "idle_check", NodeLevelAccess: NodeLevelRequired, Scope: ScopeGPU, IdleGuard: true},
@@ -172,10 +197,10 @@ var definitions = []Definition{
 	{PlaybookAction: kubeneuronv1alpha1.ActionReboot, Wire: "agent.reboot", Kind: KindAgent, Op: "reboot", NodeLevelAccess: NodeLevelRequired, Scope: ScopeNode, ForcesApproval: true, AgentDestructive: true},
 	{PlaybookAction: kubeneuronv1alpha1.ActionRecycleNode, Wire: "platform.recycle_node", Kind: KindPlatform, Op: "recycle_node", NodeLevelAccess: NodeLevelNotRequired, Scope: ScopeNode, ForcesApproval: true, CloudPrimitive: CloudPrimitiveReinitializeInPlace, Destructive: true},
 	{PlaybookAction: kubeneuronv1alpha1.ActionReplaceNode, Wire: "platform.replace_node", Kind: KindPlatform, Op: "replace_node", NodeLevelAccess: NodeLevelNotRequired, Scope: ScopeNode, ForcesApproval: true, CloudPrimitive: CloudPrimitiveReplace, Destructive: true},
-	{PlaybookAction: kubeneuronv1alpha1.ActionRunDiag, Wire: "agent.run_diag", Kind: KindAgent, Op: "run_diag", NodeLevelAccess: NodeLevelRequired, Scope: ScopeNode},
+	{PlaybookAction: kubeneuronv1alpha1.ActionRunDiag, Wire: "agent.run_diag", Kind: KindAgent, Op: "run_diag", NodeLevelAccess: NodeLevelRequired, Scope: ScopeNode, Params: []string{"diag_level"}},
 	{PlaybookAction: kubeneuronv1alpha1.ActionVerifyGPUHealth, Wire: "verify.gpu_health", Kind: KindVerify, Op: "gpu_health", NodeLevelAccess: NodeLevelNotRequired, Scope: ScopeGPU},
 	{PlaybookAction: kubeneuronv1alpha1.ActionVerifyNodeHealth, Wire: "verify.node_health", Kind: KindVerify, Op: "node_health", NodeLevelAccess: NodeLevelNotRequired, Scope: ScopeNode},
-	{PlaybookAction: kubeneuronv1alpha1.ActionOpenTicket, Wire: "notify.ticket", Kind: KindNotify, Op: "ticket", NodeLevelAccess: NodeLevelNotRequired, Scope: ScopeNode},
+	{PlaybookAction: kubeneuronv1alpha1.ActionOpenTicket, Wire: "notify.ticket", Kind: KindNotify, Op: "ticket", NodeLevelAccess: NodeLevelNotRequired, Scope: ScopeNode, Params: []string{"note"}},
 	{PlaybookAction: kubeneuronv1alpha1.ActionCheckpointWarning, Wire: "platform.checkpoint_warning", Kind: KindPlatform, Op: "checkpoint_warning", NodeLevelAccess: NodeLevelNotRequired, Scope: ScopeNode},
 
 	// Runtime-only actions: reachable from a hand-authored playbook YAML but not
@@ -184,7 +209,7 @@ var definitions = []Definition{
 	// to node for consistency.
 	{Wire: "agent.driver_reload", Kind: KindAgent, Op: "driver_reload", NodeLevelAccess: NodeLevelRequired, Scope: ScopeNode, AgentDestructive: true},
 	{Wire: "agent.driver_reinstall", Kind: KindAgent, Op: "driver_reinstall", NodeLevelAccess: NodeLevelRequired, Scope: ScopeNode, AgentDestructive: true},
-	{Wire: "agent.run_script", Kind: KindAgent, Op: "run_script", NodeLevelAccess: NodeLevelRequired, Scope: ScopeNode, AgentDestructive: true},
+	{Wire: "agent.run_script", Kind: KindAgent, Op: "run_script", NodeLevelAccess: NodeLevelRequired, Scope: ScopeNode, AgentDestructive: true, Params: []string{"script"}},
 }
 
 var (

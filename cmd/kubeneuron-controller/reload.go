@@ -28,6 +28,24 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
+// warnUnreadParams logs each step param that its action does not read, once
+// per load of the playbooks: at start, when this replica becomes the leader,
+// and when the configuration changes. The playbook still runs; the param has
+// no effect. The value is not logged, it can be anything.
+func warnUnreadParams(log *slog.Logger, books map[string]*playbook.Playbook) {
+	names := make([]string, 0, len(books))
+	for name := range books {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		for _, unread := range books[name].UnreadParams() {
+			log.Warn(unread.String(), "playbook", books[name].Name,
+				"step", unread.Step, "action", unread.Action, "param", unread.Param)
+		}
+	}
+}
+
 // runtimeConfigReloadInterval is how often the controller re-reads its mounted
 // configuration. It is a poll, not an event, because a mounted ConfigMap is
 // updated by the kubelet on its own sync period (tens of seconds) and there is
@@ -79,6 +97,7 @@ func applyRuntimeConfigWithNodePauses(
 	if err != nil {
 		return fmt.Errorf("loading playbooks: %w", err)
 	}
+	warnUnreadParams(log, books)
 	policies := make([]playbook.Policy, 0, len(cfg.Policies))
 	for _, p := range cfg.Policies {
 		policies = append(policies, playbook.Policy{Class: p.Match.Class, Vendor: p.Match.Vendor, Playbook: p.Playbook, Params: p.Params, Name: p.Name, Mode: p.Mode, Automatic: p.Automatic, ReplacementStrategy: p.Replacement.Strategy, SuccessorZone: p.Replacement.SuccessorZone, SuccessorTimeout: p.Replacement.SuccessorTimeout, RecycleEnabled: p.Recycle.Enabled, InterruptionLead: p.Interruption.Lead})

@@ -162,6 +162,8 @@ API is `v1alpha1`.
 
 - `kubeneuronctl incidents --kept-machines` lists the replacement machines that KubeNeuron added and left running for an operator, and that are not settled yet: the incident and its state, the machine, its pool, since when it is kept, and whether its notice was sent. In the API, `GET /api/v1/incidents?kept_machines=true`. Such a machine is billed for as long as it runs, and stays in the list until an operator settles the incident's cloud operation.
 
+- A `GPUPlaybook` step that carries a param its action does not read now gets a warning. The playbook's `ParamsRead` condition becomes `False` with reason `UnreadParams` and names the step, the action and the param, and the controller logs the same. The playbook is still accepted and runs as before. The playbook guide lists the params that each action reads.
+
 ### Changed
 
 - On the first read of the kernel log in a boot — a new node, the first boot after a reboot, or the first start of the agent — the agent now reads the kernel messages of that boot that the kernel log still holds and that were written in the ten minutes before it began to read the kernel log, from `/dev/kmsg` or the journal, instead of starting at the end. A fault printed in that window, such as an NVIDIA XID, is now read and handled like one printed while the agent runs; on a first installation this includes faults printed in the ten minutes before the agent began to read the kernel log. Older messages, and messages of an earlier boot, are still not read. Checked in kind, where a reboot is imitated by changing the boot ID; it has not run on a live cluster.

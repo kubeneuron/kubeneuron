@@ -236,3 +236,29 @@ func TestNodeLevelAccessIsExplicit(t *testing.T) {
 		}
 	}
 }
+
+// TestParamsEachActionReads pins the step params each action reads: diag_level
+// by the agent's run_diag, force by the controller's drain, note by both notify
+// actions, script by the agent's run_script. Every other action reads none.
+func TestParamsEachActionReads(t *testing.T) {
+	want := map[string][]string{
+		"notify.observe":   {"note"},
+		"notify.ticket":    {"note"},
+		"platform.drain":   {"force"},
+		"agent.run_diag":   {"diag_level"},
+		"agent.run_script": {"script"},
+	}
+	for _, d := range Definitions() {
+		if got := strings.Join(d.Params, ","); got != strings.Join(want[d.Wire], ",") {
+			t.Errorf("%s reads params %q, want %q", d.Wire, d.Params, want[d.Wire])
+		}
+	}
+	verify, _ := ByWire("verify.gpu_health")
+	if got := verify.UnreadParams(map[string]string{"quiet_window": "10m", "diag_level": "1"}); strings.Join(got, ",") != "diag_level,quiet_window" {
+		t.Errorf("UnreadParams() = %q, want both params, sorted", got)
+	}
+	drain, _ := ByWire("platform.drain")
+	if got := drain.UnreadParams(map[string]string{"force": "true"}); len(got) != 0 {
+		t.Errorf("UnreadParams() on a drain's force = %q, want none", got)
+	}
+}

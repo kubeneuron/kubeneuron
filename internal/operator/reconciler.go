@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
+	"github.com/kubeneuron/kubeneuron/internal/action"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
@@ -1006,6 +1007,7 @@ func (r *KubeNeuronReconciler) updateGPUPlaybookStatus(
 			LastTransitionTime: metav1.Now(),
 		})
 	}
+	meta.SetStatusCondition(&book.Status.Conditions, paramsReadCondition(book))
 	if reflect.DeepEqual(before.Status, book.Status) {
 		return nil
 	}
@@ -1013,6 +1015,39 @@ func (r *KubeNeuronReconciler) updateGPUPlaybookStatus(
 		return fmt.Errorf("update GPUPlaybook %q status: %w", book.Name, err)
 	}
 	return nil
+}
+
+// paramsReadCondition reports the params of the playbook's steps that their
+// actions do not read. They are a warning, not a compilation failure: a
+// playbook written before the params were checked still compiles and runs, and
+// the condition says what in it has no effect. It is computed from the spec
+// alone, so it reads the same on every pass, whether or not the installation
+// compiles.
+func paramsReadCondition(book *kubeneuronv1alpha1.GPUPlaybook) metav1.Condition {
+	var warnings []string
+	for _, step := range book.Spec.Steps {
+		def, ok := action.ByPlaybookAction(step.Action)
+		if !ok {
+			continue
+		}
+		for _, name := range def.UnreadParams(step.Params) {
+			warnings = append(warnings, playbook.UnreadParam{Step: step.Name, Action: string(step.Action), Param: name}.String())
+		}
+	}
+	condition := metav1.Condition{
+		Type:               "ParamsRead",
+		Status:             metav1.ConditionTrue,
+		Reason:             "AllParamsRead",
+		Message:            "every step param is read by its action",
+		ObservedGeneration: book.Generation,
+		LastTransitionTime: metav1.Now(),
+	}
+	if len(warnings) > 0 {
+		condition.Status = metav1.ConditionFalse
+		condition.Reason = "UnreadParams"
+		condition.Message = strings.Join(warnings, "\n")
+	}
+	return condition
 }
 
 func (r *KubeNeuronReconciler) updateGPURemediationPolicyStatus(

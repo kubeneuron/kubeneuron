@@ -155,6 +155,39 @@ func (p *Playbook) Validate() error {
 	return nil
 }
 
+// UnreadParam is a step param that the step's action does not read, so it has
+// no effect. It is a warning, not a load error: a playbook written before the
+// params were checked still loads and runs. params.force is the exception,
+// which Validate rejects.
+type UnreadParam struct {
+	Step, Action, Param string
+}
+
+// String is the warning, the same in the controller's log and in a
+// GPUPlaybook's ParamsRead condition. It names the param, never its value,
+// which can be anything.
+func (u UnreadParam) String() string {
+	return fmt.Sprintf("step %s: action %s does not read params.%s, so it has no effect. "+
+		"Remove it, or see the params each action reads in docs/playbook-authoring.md",
+		u.Step, u.Action, u.Param)
+}
+
+// UnreadParams lists the params of the playbook's steps that their actions do
+// not read, in step order and by name within a step.
+func (p *Playbook) UnreadParams() []UnreadParam {
+	var unread []UnreadParam
+	for _, s := range p.Steps {
+		def, ok := action.ByWire(s.Action)
+		if !ok {
+			continue
+		}
+		for _, name := range def.UnreadParams(s.Params) {
+			unread = append(unread, UnreadParam{Step: s.Name, Action: s.Action, Param: name})
+		}
+	}
+	return unread
+}
+
 // forceAwareAction is the only step that reads params.force.
 const forceAwareAction = "platform.drain"
 

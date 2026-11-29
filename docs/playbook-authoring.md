@@ -59,6 +59,23 @@ not, because no cloud VM tested so far permits one (see below).
 host-provisioned scripts directory. They must use fixed names (or a strictly
 validated `params.script`), never command content from the CRD.
 
+### Step params
+
+An action reads only the step `params` listed for it here; an action not
+listed reads none.
+
+| Param | Read by | Value |
+|---|---|---|
+| `diag_level` | `RunDiag` | `1`, `2` or `3`; `1` when absent |
+| `force` | `Drain` | a boolean, off when absent; see below |
+| `note` | `Observe`, `OpenTicket` | the message of the notification; the action's name when absent |
+| `script` | `agent.run_script`, in a file playbook | the name of a script in the agent's `--scripts-dir` |
+
+A param that its action does not read does not block the playbook: it has no
+effect, and a warning that names the step, the action and the param appears in
+the GPUPlaybook's `ParamsRead` condition and in the controller's log. The one
+exception is `force` on any action but `Drain`, which is rejected.
+
 ### `Drain` and `params.force`
 
 A pod with no controller has nothing that would recreate it elsewhere, so
