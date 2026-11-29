@@ -45,6 +45,13 @@ API is `v1alpha1`.
   check that the value there is the one this receiver expects, and remove the
   key if you do not want a token sent.
 
+- An uninstall with this release's `install.sh` keeps the Secrets that
+  `install.sh` from v1.0.0-rc.2 or earlier created: `<name>-operator-api-token`,
+  `<name>-webhook-token` and, with the panel, `<name>-panel-users`, which
+  holds the panel accounts and their password hashes. The script names each
+  Secret it kept. To remove one, run `kubectl -n <namespace> delete secret <name>`.
+  See [Remove an installation and keep its data](docs/uninstall.md#remove-an-installation-and-keep-its-data).
+
 - The operator manages KubeNeuron installations only in the namespaces of its new flag `--installation-namespaces`, each with the RoleBinding `kubeneuron-operator-namespace`. The install manifest and install.sh give it `kube-neuron`, the Helm chart its release namespace (value `installationNamespaces`). In any other namespace the operator changes nothing: the installation's controller and agents keep running as they are, and its Ready condition is False with reason `NamespaceNotPermitted` and the command that adds the namespace. install.sh adds the namespace of every KubeNeuron resource in the cluster by itself. With Helm or the install manifest, add them before you upgrade: see [Upgrading from v1.0.0-rc.2](docs/upgrade.md#upgrading-from-v100-rc2).
 
 - A Managed collector finds dcgm-exporter only in the namespaces of the operator's new flag `--dcgm-exporter-namespaces` (Helm value `dcgmExporterNamespaces`, by default `gpu-operator`), each with the RoleBinding `kubeneuron-operator-dcgm-exporter`. Before, it looked in the whole cluster. install.sh adds each namespace where it finds a dcgm-exporter Service and makes the binding there. The Helm chart makes the binding in each namespace of the value that exists. The install manifest has none: create it yourself, as `docs/install.md` shows.
@@ -290,6 +297,8 @@ API is `v1alpha1`.
 - Run again on an existing installation, install.sh printed `KubeNeuron is Ready` from the Ready condition the replaced operator had left, before the new operator had rolled out the new controller and agents, and named each policy of the cloud pack as changed (`Preserving changed …`) although nobody had changed it. It now waits for the Ready the new operator reports for the updated installation and for the operator and the controller to finish rolling out, and names only the policies someone changed.
 
 - `kubeneuronctl incidents show`, `incidents impact`, `approve`, `reject`, `acknowledge` and `resolve` with an empty incident ID, as the quickstart's `incident=$(…)` line leaves it when it finds no incident, said that the controller was from an older release and should be upgraded. They now refuse an empty ID before any request and print the command that lists incidents. An incident ID with a `/` no longer gets the same wrong advice. `incidents show`, `acknowledge` and `resolve` for an incident the controller does not know now say that there is no such incident and print the same command, instead of the HTTP status. Present in v1.0.0-rc.2.
+
+- An uninstall with install.sh no longer deletes a Secret that someone else put under one of the installation's Secret names, such as a `<name>-panel-users` Secret with your own panel accounts that install.sh only connected to the installation. Before, it deleted every Secret under these names, with or without `--delete-data`, so removing an installation and keeping its data also removed its panel accounts. install.sh now labels the Secrets it creates, and an uninstall deletes only those and the certificates the operator issued for the installation. For any other Secret under these names it prints `kept secret/<name>: no install.sh label`. Secrets created by install.sh from v1.0.0-rc.2 or earlier have no label, so an uninstall keeps them too, and so does a Secret rewritten without its labels by `kubectl replace` or `kubectl apply`; delete those you no longer need with `kubectl -n <namespace> delete secret <name>`. The token rotation in the operations guide now uses `kubectl patch`, which keeps the labels. Present in v1.0.0-rc.1 and v1.0.0-rc.2.
 
 ## [v1.0.0-rc.2] - 2026-11-27
 

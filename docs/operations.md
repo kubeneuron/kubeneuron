@@ -62,12 +62,11 @@ same steps rotate both, without a restart. Rotate at once if
 `kubeneuron_auth_failures_total` spikes; every failure is logged with the
 source address.
 
-1. Write the new token into the Secret in place, with `kubectl replace`:
+1. Write the new token into the Secret in place, with `kubectl patch`:
 
     ```sh
-    kubectl -n <ns> create secret generic <name>-operator-api-token \
-      --from-literal=token="$(openssl rand -hex 32)" \
-      --dry-run=client -o yaml | kubectl replace -f -
+    kubectl -n <ns> patch secret <name>-operator-api-token --type merge \
+      -p "{\"stringData\":{\"token\":\"$(openssl rand -hex 32)\"}}"
     ```
 
     For the Alertmanager webhook token, use `<name>-webhook-token`. If the
@@ -88,12 +87,18 @@ source address.
    seconds. Each refused attempt counts as a failure, and 20 failures in a
    minute from one address are answered with `429` for a minute.
 
-Use `kubectl replace`, not `kubectl apply`, for these Secrets and for the
-notification Secrets. The installer creates them with `kubectl create`, so
-`kubectl apply` warns that the `kubectl.kubernetes.io/last-applied-configuration`
-annotation is missing. `kubectl apply` also never removes a key that you
-leave out, such as the `token` key of the `spec.notifications.webhook` Secret;
-`kubectl replace` leaves exactly the keys you give.
+`kubectl patch` changes only the `token` key and keeps the labels `install.sh`
+put on the Secret, so an uninstall with `install.sh` still deletes it (see
+[Uninstall](uninstall.md)). `kubectl replace` or `kubectl apply` with a new
+manifest drops these labels, and an uninstall then keeps the Secret.
+
+For the notification Secrets, use `kubectl replace`, not `kubectl apply`.
+Created with `kubectl create`, they lack the
+`kubectl.kubernetes.io/last-applied-configuration` annotation, so
+`kubectl apply` warns that it is missing. `kubectl apply` also never removes
+a key that you leave out, such as the `token` key of the
+`spec.notifications.webhook` Secret; `kubectl replace` leaves exactly the
+keys you give.
 
 ## Notification delivery guarantees
 

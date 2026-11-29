@@ -247,6 +247,12 @@ the CA keys; a CA Secret restored without its signing-key Secret gives
 Agents now get ServiceAccount tokens that expire after 20 minutes instead of
 an hour, so the upgrade rolls each agent DaemonSet once, node by node.
 
+An uninstall with this release's `install.sh` keeps the Secrets that
+`install.sh` from v1.0.0-rc.2 or earlier created: `<name>-operator-api-token`,
+`<name>-webhook-token` and, with the panel, `<name>-panel-users`, which holds
+the panel accounts and their password hashes. The script names each Secret it
+kept. To remove one, run: `kubectl -n <namespace> delete secret <name>`
+
 To return to rc.2 after the controller has migrated the store (SQLite 0042
 or later, PostgreSQL 0033 or later), stop writes and restore the pre-upgrade store backup before
 starting the rc.2 controller: it refuses databases with a newer schema. If the

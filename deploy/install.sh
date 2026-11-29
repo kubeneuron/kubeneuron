@@ -604,10 +604,29 @@ if ((UNINSTALL)); then
 			kubectl delete "$resource" "$object" --ignore-not-found
 		done <<<"$objects"
 	done
-	kubectl -n "$NS" delete secret \
+	# Only the Secrets this installation made are deleted, with or without
+	# --delete-data: the ones install.sh created carry its labels, the TLS
+	# material the operator issued its managed-pki label and this installation
+	# as owner. Any other Secret under these names is kept: one somebody else
+	# put there, one an install.sh from v1.0.0-rc.2 or earlier created without
+	# labels, and one replaced without them. Nothing tells these apart.
+	secrets=$(kubectl -n "$NS" get secret \
 		"$NAME-operator-api-token" "$NAME-webhook-token" "$NAME-panel-users" "$NAME-panel-admin" \
 		"$NAME-controller-tls" "$NAME-controller-server-ca" \
-		"$NAME-agent-tls" "$NAME-agent-client-ca" --ignore-not-found
+		"$NAME-agent-tls" "$NAME-agent-client-ca" --ignore-not-found \
+		-o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.labels.kubeneuron\.io/installed-by}/{.metadata.labels.kubeneuron\.io/installation}{"\t"}{.metadata.labels.kubeneuron\.io/managed-pki}{range .metadata.ownerReferences[?(@.controller==true)]}/{.kind}/{.name}{end}{"\n"}{end}') ||
+		die "Uninstall stopped: could not read the Secrets of installation '$NAME' in $NS, so none of them was deleted. Check that your kubectl account can read Secrets in $NS and run the uninstall again."
+	kept_secrets=0
+	while IFS=$'\t' read -r secret installer issuer; do
+		[[ -n $secret ]] || continue
+		if [[ $installer == "install-sh/$NAME" || $issuer == "true/KubeNeuron/$NAME" ]]; then
+			kubectl -n "$NS" delete secret "$secret" --ignore-not-found
+		else
+			say "kept secret/$secret: no install.sh label"
+			kept_secrets=1
+		fi
+	done <<<"$secrets"
+	((kept_secrets == 0)) || say "A Secret without the install.sh label may be someone else's, may come from an install.sh of v1.0.0-rc.2 or earlier, or may have lost the label when it was replaced. Delete one you no longer need with: kubectl -n $NS delete secret <name>"
 	if ((DELETE_DATA)); then
 		kubectl -n "$NS" delete pvc "$claim" --ignore-not-found --wait=true --timeout=120s
 		say "deleted SQLite PVC $NS/$claim; physical volume disposal follows its reclaim policy"
@@ -939,15 +958,21 @@ say "generating operational secrets"
 # under bash -x: tracing is off while they are made and stored.
 xtrace=${-//[^x]/}
 { set +x; } 2>/dev/null
+# A Secret this script creates carries its labels from the start, so an
+# uninstall deletes it and keeps one somebody else put under the same name.
+apply_own_secret() { # the Secret's manifest on stdin
+	kubectl label --local -f - kubeneuron.io/installed-by=install-sh "kubeneuron.io/installation=$NAME" -o yaml |
+		kubectl apply -f - >/dev/null
+}
 api_token=$(kubectl -n "$NS" get secret "$NAME-operator-api-token" --ignore-not-found -o jsonpath='{.data.token}' | base64 --decode)
 if [[ -z $api_token ]]; then
 	api_token=$(openssl rand -hex 32)
 	kubectl -n "$NS" create secret generic "$NAME-operator-api-token" \
-		--from-literal=token="$api_token" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+		--from-literal=token="$api_token" --dry-run=client -o yaml | apply_own_secret
 fi
 if [[ -z $(kubectl -n "$NS" get secret "$NAME-webhook-token" --ignore-not-found -o name) ]]; then
 	kubectl -n "$NS" create secret generic "$NAME-webhook-token" \
-		--from-literal=token="$(openssl rand -hex 32)" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+		--from-literal=token="$(openssl rand -hex 32)" --dry-run=client -o yaml | apply_own_secret
 fi
 
 auth_block=""
@@ -972,9 +997,9 @@ elif [[ -n $ADMIN_USER && -z $existing_cr ]]; then
 		# account, so an account made here always has it, and it goes to
 		# kubectl on stdin, not on a command line.
 		printf '%s' "$admin_password" | kubectl -n "$NS" create secret generic "$NAME-panel-admin" \
-			--from-file=password=/dev/stdin --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+			--from-file=password=/dev/stdin --dry-run=client -o yaml | apply_own_secret
 		kubectl -n "$NS" create secret generic "$NAME-panel-users" \
-			--from-literal="$ADMIN_USER=$hash" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+			--from-literal="$ADMIN_USER=$hash" --dry-run=client -o yaml | apply_own_secret
 		auth_block=$'  auth:\n    users:\n      name: '"$NAME-panel-users"
 		panel_admin_written=1
 	else

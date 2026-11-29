@@ -69,14 +69,30 @@ kubectl get kubeneurons -o custom-columns='NAME:.metadata.name,RUNTIME-NAMESPACE
    removes the root resource. The managed metrics claim is also retained.
    Back up data you need before proceeding. See [Backup and restore](operations.md).
 
-   Even without `--delete-data`, the script deletes eight Secrets by name in the
-   runtime namespace, including any you supplied yourself. Each name starts with
-   the installation name followed by one of these suffixes:
-   `-operator-api-token`, `-webhook-token`, `-panel-users`, `-panel-admin`,
-   `-controller-tls`, `-controller-server-ca`, `-agent-tls`, or `-agent-client-ca`.
-   If you supplied the panel user list, save it in a private location before
-   uninstalling. Also save private copies of any TLS or CA Secrets you supplied
-   under the names above. For the default installation, run this in a private
+   The script deletes only the Secrets this installation made: those that
+   `install.sh` created, which carry the label
+   `kubeneuron.io/installed-by=install-sh`, and the certificates the operator
+   issued for it. The names are `<name>-operator-api-token`,
+   `<name>-webhook-token`, `<name>-panel-users`, `<name>-panel-admin`,
+   `<name>-controller-tls`, `<name>-controller-server-ca`, `<name>-agent-tls`
+   and `<name>-agent-client-ca`. A Secret that you or cert-manager put under
+   one of these names stays, also with `--delete-data`, and the script prints
+   `kept secret/<name>: no install.sh label` for it. A reinstall with the
+   same name and namespace uses a kept `<name>-panel-users` again for sign-in.
+   Secrets that `install.sh` from v1.0.0-rc.2 or earlier created carry no
+   label, so the script keeps them too: the two token Secrets and, with the
+   panel, `<name>-panel-users`. It also keeps a Secret rewritten
+   without its labels with `kubectl replace` or `kubectl apply`, such as a
+   token rotated with `kubectl replace` as the
+   [operations guide](operations.md#tokens) advised before. Delete those you
+   no longer need with `kubectl -n <namespace> delete secret <name>`.
+
+   Even without `--delete-data`, the script deletes the `<name>-panel-users`
+   Secret that `install.sh` created with the first panel account while it
+   carries its label, also after you changed the accounts in it with
+   `kubectl edit` or `kubectl patch`: a change in place keeps the label. If
+   you changed them, save the panel user list in a private location before
+   uninstalling. For the default installation, run this in a private
    directory with a new filename:
 
    ```sh
@@ -129,7 +145,8 @@ at step 3:
 bash install.sh --uninstall --name kubeneuron --namespace kube-neuron --delete-data
 ```
 
-The script removes installer-managed credentials, playbooks and policies.
+The script removes the Secrets this installation made (see step 3), and the
+playbooks and policies `install.sh` created.
 Kubernetes garbage collection removes runtime components owned by the root.
 Review the following resources before declaring cleanup complete. Substitute
 the names from your installation before running a deletion command.
@@ -141,7 +158,7 @@ the names from your installation before running a deletion command.
 | Node scheduling and annotations | Inspect `kubectl get node <node> -o yaml` for cordon owners, held and restore annotations, the degraded taint and `karpenter.sh/do-not-disrupt`. Once the node is healthy and safe to schedule, use the commands printed for that node: `kubectl uncordon <node>` and, if present, `kubectl taint nodes <node> kubeneuron.io/degraded-`. For a node whose machine an incident's replacement deleted, the script prints no command while the Node keeps that machine's name, UID, provider ID and boot ID: it says that the Node should disappear on its own. If it stays, check its machine with the cloud provider. Review prior values and other owners before using `kubectl annotate node <node> <annotation-key>-` to remove an obsolete annotation. When removing the last installation, the script removes `karpenter.sh/do-not-disrupt=true` if the cordon restore record shows that the annotation was absent before KubeNeuron cordoned the node. It preserves pre-existing settings. If ownership is unclear, check who needs the annotation before running the printed removal command. |
 | NVIDIA GPU Operator | On the last installation, uninstall restores to `true` only components recorded in `kubeneuron.io/quiesced-accelerator-stack` whose `nvidia.com/gpu.deploy.<component>` label is still `false`. It removes the stack annotation in the same update. Leave other disabled components alone. If an update fails, review and run the printed label command for that node. If another installation remains, the script leaves its labels in place. |
 | Agent files | Inspect `/var/lib/kube-neuron` on every host where an agent ran, including control-plane nodes. Ordinary uninstall retains these files. With `--delete-data`, removing the last installation also attempts to empty this directory on the nodes listed by this installation’s agent Pods before removal. The script reports how many nodes it emptied and lists unconfirmed nodes with a manual command. When another installation remains, it retains the shared directory on every node. It contains the event queue (`spool.jsonl`) and local action journal (`actions.jsonl`), and can contain read positions, device state and NVIDIA diagnostic archives in `bundles/`. These archives come from `nvidia-bug-report.sh` and can include kernel logs, process names and device serial numbers. If delivery is delayed, the queue can contain the matching kernel message read from `/dev/kmsg`. Copy any records you need. Restrict access to any copy of the action journal: it can contain per-action lease tokens. Once no agent or other installation uses the directory and its contents can be erased, run `sudo rm -rf -- /var/lib/kube-neuron` on that host. Nodes already removed from the cluster require host access. |
-| Certificates and Secrets | For user-installed cert-manager resources, inspect `kubectl -n <namespace> get certificates,issuers,secrets`. Remove only dedicated Certificate and Issuer resources first, then delete their unused leaf or CA Secrets with `kubectl -n <namespace> delete secret <name>`. Check other consumers before deleting a CA private key. |
+| Certificates and Secrets | For user-installed cert-manager resources, inspect `kubectl -n <namespace> get certificates,issuers,secrets`. Remove only dedicated Certificate and Issuer resources first, then delete their unused leaf or CA Secrets with `kubectl -n <namespace> delete secret <name>`. Check other consumers before deleting a CA private key. The script names each Secret it kept under the installation's Secret names (`kept secret/<name>`). |
 | Monitoring dependencies | Follow the [dependency removal order](https://github.com/kubeneuron/kubeneuron/blob/main/deploy/kubernetes/dependencies/README.md#removal-order-and-retained-data) while the VictoriaMetrics operator is still running. Remove routes to the old controller and copied webhook Secrets. Inspect remaining claims and workloads before deleting a dedicated namespace with `kubectl delete namespace kubeneuron-monitoring`. |
 | Leases and namespaces | Inspect `kubectl -n <namespace> get leases` for the operator or controller Lease. When its component is gone and no other installation uses it, run `kubectl -n <namespace> delete lease <name>`. Delete a dedicated namespace only after checking its remaining workloads, Secrets and claims. |
 | Cloud resources | Check instance identity, pool size and pending provider operations against the incident before removing its records. For AKS, check the pool's replacement tags, including `kubeneuron-replacing` and `kubeneuron-successor`. Use the provider procedure linked above to settle outstanding changes before retiring any tag. |

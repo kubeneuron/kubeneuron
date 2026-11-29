@@ -167,6 +167,12 @@ fi
 claim_uid=$("$KUBECTL_BIN" -n "$namespace" get pvc "$name-controller-state" -o jsonpath='{.metadata.uid}')
 token_versions() { "$KUBECTL_BIN" -n "$namespace" get secret "$name-operator-api-token" "$name-webhook-token" -o jsonpath='{.items[*].metadata.resourceVersion}'; }
 tokens=$(token_versions)
+# The Secrets the installer creates carry its labels: an uninstall deletes
+# only those.
+secret_labels() { "$KUBECTL_BIN" -n "$namespace" get secret "$@" -o jsonpath='{range .items[*]}{.metadata.labels.kubeneuron\.io/installed-by}/{.metadata.labels.kubeneuron\.io/installation} {end}'; }
+[[ $(secret_labels "$name-operator-api-token" "$name-webhook-token") == "install-sh/$name install-sh/$name " ]] ||
+	fail "the installer created a token Secret without its labels"
+secret_uid() { "$KUBECTL_BIN" -n "$namespace" get secret "$1" --ignore-not-found -o jsonpath='{.metadata.uid}'; }
 # The installer writes the Managed stack; the operator makes the metrics
 # store's claim, which outlives the installation.
 [[ $("$KUBECTL_BIN" get kubeneuron "$name" -o jsonpath='{.spec.observability.store.mode}') == Managed ]] || fail "installer did not write a Managed store"
@@ -317,7 +323,17 @@ done
 if uninstall --delete-data </dev/null >"$work/refused.log" 2>&1; then fail "unconfirmed data deletion succeeded"; fi
 "$KUBECTL_BIN" get kubeneuron "$name" >/dev/null
 "$KUBECTL_BIN" label nodes --all kubeneuron.io/journal-dir=run --overwrite >/dev/null
+# A panel account the user made under the name the installer uses: every
+# uninstall keeps it, and a reinstall signs in with it again.
+user_hash=$(printf '%s' "$(openssl rand -base64 15)" | "$REPO_ROOT/bin/kubeneuronctl" passwd)
+"$KUBECTL_BIN" -n "$namespace" create secret generic "$name-panel-users" --from-literal="operator=$user_hash" >/dev/null
+users_uid=$(secret_uid "$name-panel-users")
+"$KUBECTL_BIN" -n "$namespace" get secret "$name-operator-api-token" -o jsonpath='{.data.token}' | base64 --decode >"$work/token"
 uninstall >"$work/uninstall.log"
+[[ $(secret_uid "$name-panel-users") == "$users_uid" ]] || fail "uninstall deleted a panel account the installer did not create"
+grep -Fq "kept secret/$name-panel-users: no install.sh label" "$work/uninstall.log" || fail "uninstall did not name the panel account it kept"
+[[ -z $(secret_uid "$name-operator-api-token")$(secret_uid "$name-webhook-token") ]] || fail "uninstall left the token Secrets the installer created"
+if grep -Fq -e "$user_hash" -f "$work/token" "$work/uninstall.log"; then fail "uninstall printed the content of a Secret"; fi
 [[ -z $("$KUBECTL_BIN" get nodes -l kubeneuron.io/journal-dir -o name) ]] || fail "uninstall left the journal-dir node label"
 [[ $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-controller-state" -o jsonpath='{.metadata.uid}') == "$claim_uid" ]] || fail "PVC identity changed on uninstall"
 [[ $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-metrics-store" -o jsonpath='{.metadata.uid}') == "$metrics_uid" ]] || fail "uninstall without --delete-data removed the metrics claim"
@@ -327,9 +343,45 @@ grep -Fq "kubectl delete pvc $name-metrics-store -n $namespace" "$work/uninstall
 [[ -z $("$KUBECTL_BIN" get gpuplaybook "$name-legacy" --ignore-not-found -o name) ]] || fail "own legacy playbook survived"
 install
 [[ $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-controller-state" -o jsonpath='{.metadata.uid}') == "$claim_uid" ]] || fail "reinstall replaced PVC"
+grep -Fxq "  Sign in       unchanged: the $name-panel-users Secret was kept" "$work/install.log" &&
+	[[ $("$KUBECTL_BIN" get kubeneuron "$name" -o jsonpath='{.spec.auth.users.name}') == "$name-panel-users" ]] ||
+	fail "a reinstall did not sign in with the kept panel account"
 connect_api
 api "http://127.0.0.1:$port/api/v1/incidents/$incident" | jq -e --arg id "$incident" '.incident.id == $id and (.audit | length) > 0' >/dev/null || fail "reinstall lost incident or audit history"
-uninstall --delete-data --yes
+# The token Secrets of an installation made by install.sh v1.0.0-rc.2 or
+# earlier carry no labels. An uninstall keeps them, and a reinstall signs in
+# with the same tokens rather than making new ones.
+"$KUBECTL_BIN" -n "$namespace" label secret "$name-operator-api-token" "$name-webhook-token" kubeneuron.io/installed-by- kubeneuron.io/installation- >/dev/null
+token_identity() { "$KUBECTL_BIN" -n "$namespace" get secret "$name-operator-api-token" "$name-webhook-token" -o jsonpath='{range .items[*]}{.metadata.uid}/{.metadata.resourceVersion} {end}'; }
+old_tokens=$(token_identity)
+"$KUBECTL_BIN" -n "$namespace" get secret "$name-operator-api-token" -o jsonpath='{.data.token}' | base64 --decode >"$work/token"
+uninstall >"$work/uninstall-old.log"
+[[ $(token_identity) == "$old_tokens" ]] || fail "uninstall deleted or rewrote the token Secrets of an installation without labels"
+for secret in "$name-operator-api-token" "$name-webhook-token" "$name-panel-users"; do
+	grep -Fq "kept secret/$secret: no install.sh label" "$work/uninstall-old.log" || fail "uninstall did not name $secret as kept"
+done
+grep -Fq "Delete one you no longer need with: kubectl -n $namespace delete secret <name>" "$work/uninstall-old.log" || fail "uninstall did not say how to delete a kept Secret"
+if grep -Fq -e "$user_hash" -f "$work/token" "$work/uninstall-old.log"; then fail "uninstall printed the content of a Secret"; fi
+install
+[[ $(token_identity) == "$old_tokens" ]] || fail "a reinstall replaced the token Secrets an installation without labels left"
+connect_api
+api "http://127.0.0.1:$port/api/v1/incidents/$incident" >/dev/null || fail "the kept API token does not sign in after a reinstall"
+# --delete-data keeps them as well: the panel account, the tokens without
+# labels and a controller certificate that cert-manager or the user's own CA
+# supplies, which the operator neither labels nor owns.
+"$KUBECTL_BIN" -n "$namespace" label secret "$name-controller-tls" kubeneuron.io/managed-pki- >/dev/null
+"$KUBECTL_BIN" -n "$namespace" patch secret "$name-controller-tls" --type json -p '[{"op":"remove","path":"/metadata/ownerReferences"}]' >/dev/null
+kept=("$name-panel-users" "$name-operator-api-token" "$name-webhook-token" "$name-controller-tls")
+kept_uids=$(for secret in "${kept[@]}"; do secret_uid "$secret"; done)
+uninstall --delete-data --yes >"$work/uninstall-data.log"
+[[ $(for secret in "${kept[@]}"; do secret_uid "$secret"; done) == "$kept_uids" ]] || fail "uninstall --delete-data deleted a Secret the installation did not create"
+for secret in "${kept[@]}"; do
+	grep -Fq "kept secret/$secret: no install.sh label" "$work/uninstall-data.log" || fail "uninstall --delete-data did not name $secret as kept"
+done
+for secret in "$name-controller-server-ca" "$name-agent-tls" "$name-agent-client-ca"; do
+	[[ -z $(secret_uid "$secret") ]] || fail "uninstall --delete-data left $secret, which the installation created"
+done
+"$KUBECTL_BIN" -n "$namespace" delete secret "${kept[@]}" >/dev/null
 [[ -z $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-controller-state" --ignore-not-found -o name) ]] || fail "explicit delete left PVC"
 [[ -z $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-metrics-store" --ignore-not-found -o name) ]] || fail "explicit delete left the metrics claim"
 [[ $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-b-metrics-store" -o jsonpath='{.metadata.uid}') == "$other_metrics_uid" ]] || fail "explicit delete touched another installation's metrics claim"
@@ -388,6 +440,8 @@ not_printed "when the installation failed"
 install
 panel_password
 not_printed "under bash -x"
+[[ $(secret_labels "$name-panel-users" "$name-panel-admin") == "install-sh/$name install-sh/$name " ]] ||
+	fail "the installer created the panel account or its password Secret without its labels"
 grep -Fxq "  Sign in       admin; the generated password is in Secret $name-panel-admin:" "$work/install.log" || fail "missing panel sign-in line"
 grep -Fxq "                KubeNeuron does not use this Secret. After your first sign-in, change the password (kubeneuronctl passwd → update the $name-panel-users Secret), then delete this Secret." "$work/install.log" ||
 	fail "missing advice on the panel password Secret"
@@ -424,4 +478,5 @@ done
 	| all(. != $secret)' >/dev/null || fail "a Pod mounts the panel password Secret"
 uninstall --delete-data --yes
 [[ -z $("$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-admin" --ignore-not-found -o name) ]] || fail "uninstall left the panel password Secret"
-echo 'installer retention PASS: confirmation, state/PVC identity, reinstall, legacy scoping, foreign resources, metrics claim scoping, explicit deletion and the panel password Secret'
+[[ -z $(secret_uid "$name-panel-users") ]] || fail "uninstall left the panel account the installer created"
+echo 'installer retention PASS: confirmation, state/PVC identity, reinstall, legacy scoping, foreign resources, metrics claim scoping, explicit deletion, the Secrets kept and deleted, a reinstall over Secrets without labels, and the panel password Secret'
