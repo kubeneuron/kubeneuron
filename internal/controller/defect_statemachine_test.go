@@ -48,7 +48,7 @@ func TestEnqueuedAgentStepCarriesIncidentIDAndIsCancellable(t *testing.T) {
 
 	id := actionID(inc)
 	var q *types.QueuedAction
-	for i := 0; i < 500; i++ {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
 		got, err := st.GetAction(ctx, id)
 		if err == nil && got != nil {
 			q = got
