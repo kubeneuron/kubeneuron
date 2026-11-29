@@ -409,6 +409,47 @@ func TestAddFirstReleaseWaitsForARunningResize(t *testing.T) {
 	}
 }
 
+// After quota refused the new member and the release deleted it, the pool's
+// GKE record still holds the requested size while its group is back at its
+// size. The next attempt plans from the group and asks for one node more
+// than the pool has, never for one more than the record says.
+func TestAddFirstAfterAQuotaRefusalGrowsFromTheGroupSize(t *testing.T) {
+	f := newFakeGKE(1)
+	f.createErrors = []string{"QUOTA_EXCEEDED"}
+	f.createMessages = []string{"Instance '" + testName(testZone, 1) + "' creation failed: Quota 'PREEMPTIBLE_NVIDIA_T4_GPUS' exceeded.  Limit: 1.0 in region us-central1."}
+	p := testProvider(f)
+	first := cloud.Successor{Operation: "inc-1-a1", Instance: testInstance(0)}
+	s := prepare(t, p, prepare(t, p, first, cloud.SuccessorPlanned), cloud.SuccessorRequested)
+	if _, err := p.PrepareSuccessor(t.Context(), s); !errors.Is(err, cloud.ErrReplacementCapacity) {
+		t.Fatalf("settle = %v, want capacity", err)
+	}
+	if err := p.ReleaseSuccessor(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	if f.groups[0].target != 1 || len(f.groups[0].members) != 1 || f.recorded != 2 {
+		t.Fatalf("after the release: group target %d with %d members, pool record %d; want 1, 1 and 2",
+			f.groups[0].target, len(f.groups[0].members), f.recorded)
+	}
+
+	f.createErrors, f.createMessages, f.calls = nil, nil, nil
+	next := cloud.Successor{Operation: "inc-2-a1", Instance: testInstance(0)}
+	next = prepare(t, p, next, cloud.SuccessorPlanned)
+	if next.State[stateSize] != "1" {
+		t.Fatalf("the next plan records size %q, want the group's 1", next.State[stateSize])
+	}
+	next = prepare(t, p, next, cloud.SuccessorRequested)
+	if !slices.Equal(f.calls, []string{"setSize gpu 2"}) {
+		t.Fatalf("the next request sent %q, want one resize to 2", f.calls)
+	}
+	next = prepare(t, p, next, cloud.SuccessorCreated)
+	if err := p.ReplaceWithSuccessor(t.Context(), next); err != nil {
+		t.Fatal(err)
+	}
+	if f.groups[0].target != 1 || len(f.groups[0].members) != 1 {
+		t.Fatalf("after the replacement: group target %d with %d members, want 1 and 1", f.groups[0].target, len(f.groups[0].members))
+	}
+}
+
 // A zone out of GPUs keeps retrying the new member while GKE's resize is
 // not done: the release still deletes that member by name and needs no
 // operator.

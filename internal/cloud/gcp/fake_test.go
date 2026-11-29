@@ -73,7 +73,12 @@ type fakeGKE struct {
 	loseDelete, slowDelete, acceptDelete bool
 	requestIDs                           map[string]bool
 	requests                             int
-	deleted                              []string
+	// recorded is the node count of the pool's own GKE record. Only a resize
+	// through GKE sets it: a delete from the group leaves it as it was, as
+	// the live pool's record kept the requested size after a refused grow.
+	// The provider never reads it.
+	recorded int32
+	deleted  []string
 	// now is GKE's clock: the start time of new operations.
 	now time.Time
 
@@ -170,6 +175,7 @@ func (f *fakeGKE) SetPoolSize(_ context.Context, pool string, size int32) (strin
 	}
 	op := f.addOp(opSetSize, "RUNNING", poolLink(pool))
 	name := op.Name
+	f.recorded = size
 	for _, g := range f.groups {
 		g.target = size
 	}
