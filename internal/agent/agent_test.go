@@ -751,9 +751,10 @@ func TestRunQueuedActionExecutesAndPostsResult(t *testing.T) {
 }
 
 // TestRunQueuedActionPostsAResultForAnIDWithASlash serves the result route as
-// the controller registers it, with the action ID as one path segment. A
-// health check's action ID is "healthcheck/<run ID>", so the slash has to
-// travel escaped for the result to arrive.
+// the controller registers it, with the action ID as one path segment.
+// Controllers of earlier versions queue a health check's diagnostic as
+// "healthcheck/<run ID>", so the slash has to travel escaped for the result to
+// arrive.
 func TestRunQueuedActionPostsAResultForAnIDWithASlash(t *testing.T) {
 	const actionID = "healthcheck/health-1"
 	var mu sync.Mutex

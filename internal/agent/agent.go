@@ -1639,9 +1639,10 @@ func (a *Agent) reportJournaledAction(ctx context.Context, claimed claimedAction
 		a.log.Error("journaled action lease changed before result post", "action", entry.Action.ID)
 		return false
 	}
-	// The route takes the action ID as one path segment, and a health check's
-	// ID is "healthcheck/<run ID>": unescaped, its slash makes two segments
-	// and the controller answers 404 to every retry.
+	// The route takes the action ID as one path segment. Controllers of
+	// earlier versions queue a health check's diagnostic as
+	// "healthcheck/<run ID>": unescaped, its slash makes two segments and the
+	// controller answers 404 to every retry.
 	resultPath := fmt.Sprintf("%s/%s/result", types.AgentActionLeasePath, url.PathEscape(entry.Action.ID))
 	if err := a.postActionResult(ctx, resultPath, entry.LeaseToken, &result); err != nil {
 		a.log.Warn("posting action result failed, will retry", "action", entry.Action.ID, "state", entry.State, "err", err)

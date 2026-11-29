@@ -5,6 +5,7 @@ package operations
 import (
 	"context"
 	"errors"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -208,6 +209,28 @@ accelerator_profiles:
 	}
 	if _, _, err := mgr.CreatePreview(context.Background(), "alice", candidate.ID, "revoked-preview"); err == nil || !strings.Contains(err.Error(), "invalid lifecycle") {
 		t.Fatalf("preview of revoked candidate error = %v", err)
+	}
+}
+
+// TestHealthCheckActionIDIsOnePathSegment: the agent posts the diagnostic's
+// result to a path that holds the action ID, and agents of earlier versions do
+// not escape it.
+func TestHealthCheckActionIDIsOnePathSegment(t *testing.T) {
+	mgr, st, _ := newOperationManager(t)
+	defer func() { _ = st.Close() }()
+	ctx := context.Background()
+	run, _, err := mgr.CreateHealthCheck(ctx, "alice", HealthCheckRequest{
+		Node: "gpu-a", Profile: HealthCheckQuick, Reason: "verify recovery", IdempotencyKey: "health-request",
+	})
+	if err != nil || run.State != "queued" {
+		t.Fatalf("health run = %#v err=%v", run, err)
+	}
+	if run.ActionID == "" || url.PathEscape(run.ActionID) != run.ActionID {
+		t.Fatalf("action ID %q is not one path segment as it is", run.ActionID)
+	}
+	queued, err := st.GetAction(ctx, run.ActionID)
+	if err != nil || queued.Action.Type != types.ActionRunDiag || queued.Action.Params["health_check_id"] != run.ID {
+		t.Fatalf("queued action = %#v err=%v", queued, err)
 	}
 }
 

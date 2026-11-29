@@ -1717,7 +1717,12 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 				run.CompletedAt = &completed
 			} else {
 				run.State = "queued"
-				run.ActionID = "healthcheck/" + run.ID
+				// The agent puts the action ID into the path it posts the
+				// result to, and agents of earlier versions do not escape it:
+				// "healthcheck/<run ID>" made two path segments there, and the
+				// controller answered every result with 404. The run's own ID
+				// is one segment as it is.
+				run.ActionID = run.ID
 				diagLevel := "1"
 				if request.Profile == HealthCheckExtended {
 					diagLevel = "2"

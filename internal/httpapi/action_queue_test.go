@@ -115,9 +115,10 @@ func TestActionResultRoundTrip(t *testing.T) {
 	}
 }
 
-// TestActionResultRoutesAnIDWithASlash: a health check's action ID is
-// "healthcheck/<run ID>". Escaped, it is one path segment and reaches the
-// handler whole; unescaped, it is two segments and matches no route.
+// TestActionResultRoutesAnIDWithASlash: controllers of earlier versions queue a
+// health check's diagnostic as "healthcheck/<run ID>". Escaped, that ID is one
+// path segment and reaches the handler whole; unescaped, it is two segments
+// and matches no route.
 func TestActionResultRoutesAnIDWithASlash(t *testing.T) {
 	const id = "healthcheck/health-1"
 	body := `{"action_id":"` + id + `","ok":true,"output":"done","started_at":"2026-07-14T00:00:00Z","finished_at":"2026-07-14T00:00:01Z"}`
