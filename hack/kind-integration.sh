@@ -1453,13 +1453,17 @@ exercise_agent_authentication() {
 	local plaintext_code plaintext_rc no_token_code malformed_code wrong_audience_code wrong_sa_code
 	local valid_code mismatch_code event_code other_cert_code final_valid_code stale_code
 	local agent_local_port='' public_local_port='' agent_base=''
-	local training_port training_code installation_uid
+	local training_port training_code installation_uid restarted_since
 	local -a valid_tls=()
 	local pki_dir="$work_dir/pki"
 
 	"$KUBECTL_BIN" patch kubeneuron "$ROOT_NAME" --type merge -p '{"spec":{"trainingReports":true}}'
 	wait_observed_generation "$("$KUBECTL_BIN" get kubeneuron "$ROOT_NAME" -o jsonpath='{.metadata.generation}')"
 	"$KUBECTL_BIN" -n "$TARGET_NAMESPACE" rollout status "deployment/${ROOT_NAME}-controller" --timeout=180s
+	# The training listener restarted the controller, and Recreate stopped the
+	# old one before the new one started: a registration answered from this
+	# second on was answered by the new one.
+	restarted_since=$(date -u +%s)
 	installation_uid=$("$KUBECTL_BIN" get kubeneuron "$ROOT_NAME" -o jsonpath='{.metadata.uid}')
 	agent_pod=$("$KUBECTL_BIN" -n "$TARGET_NAMESPACE" get pods \
 		-l "app.kubernetes.io/instance=${ROOT_NAME},app.kubernetes.io/component=agent" \
@@ -1663,6 +1667,12 @@ exercise_agent_authentication() {
 	[[ $stale_code == 401 ]] || die "token bound to a deleted Pod returned $stale_code, want 401"
 	"$KUBECTL_BIN" -n "$TARGET_NAMESPACE" rollout status \
 		daemonset/"${ROOT_NAME}-agent" --timeout="${TIMEOUT_SECONDS}s" >/dev/null
+	# An agent is ready while its last registration was answered less than 90
+	# seconds ago: after a long enough restart above, one can turn unready
+	# about when the controller is back and stay so until the new controller
+	# answers its registration, and the TLS suite checks the agents right
+	# after this. Wait until the new controller has answered each of them.
+	wait_agents_registered_since "$restarted_since" "$public_local_port"
 
 	kill "$port_forward_pid" >/dev/null 2>&1 || true
 	wait "$port_forward_pid" >/dev/null 2>&1 || true
