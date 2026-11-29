@@ -6,10 +6,12 @@ cd "$(dirname "$0")"
 mkdir -p "$EVIDENCE_DIR"
 k=(kubectl --context "kind-$CLUSTER_NAME")
 api() { curl -fsS --max-time 5 -H "@$API_HEADER" "$API_URL/$1"; }
+# shellcheck source=test/replacement/state.sh
+source ./state.sh
 wait_until() {
   local deadline=$((SECONDS + 240))
   until "$@"; do
-    if (( SECONDS >= deadline )); then echo "Timed out waiting for $*" >&2; return 1; fi
+    if (( SECONDS >= deadline )); then echo "Timed out waiting for $*" >&2; rehearsal_state; return 1; fi
     sleep 2
   done
 }

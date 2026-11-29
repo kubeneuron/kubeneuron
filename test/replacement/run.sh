@@ -25,13 +25,22 @@ created=0
 pf=
 cleanup() {
   local status=$?
-  if [[ -n $pf ]]; then kill "$pf" 2>/dev/null || true; fi
-  # A failed rehearsal keeps the controller's pods and log with its evidence.
+  # A failed rehearsal keeps the controller's pods, its log and the
+  # incidents with their audit trail, read through the API while the
+  # port-forward still runs, with its evidence.
   if [[ $status != 0 && $created == 1 ]]; then
     local kc=(kubectl --context "kind-$CLUSTER_NAME" -n rehearsal)
     "${kc[@]}" get pods -o wide >"$EVIDENCE_DIR/pods.txt" 2>&1 || true
     "${kc[@]}" logs deploy/rehearsal-controller --tail=-1 >"$EVIDENCE_DIR/controller.log" 2>&1 || true
+    if [[ -n ${API_URL:-} ]]; then
+      local ids incident
+      ids=$(curl -fsS --max-time 5 -H "@$API_HEADER" "$API_URL/incidents" | tee "$EVIDENCE_DIR/incidents.json" | jq -r '.[].id') || true
+      for incident in $ids; do
+        curl -fsS --max-time 5 -H "@$API_HEADER" "$API_URL/incidents/$incident" >"$EVIDENCE_DIR/incident-$incident.json" 2>&1 || true
+      done
+    fi
   fi
+  if [[ -n $pf ]]; then kill "$pf" 2>/dev/null || true; fi
   if [[ $created == 1 && ${KEEP_CLUSTER:-0} != 1 ]]; then kind delete cluster --name "$CLUSTER_NAME"; fi
   rm -f "$work/header" "$work/webhook-header"
 }

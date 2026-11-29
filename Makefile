@@ -396,10 +396,12 @@ test-replacement-kind:
 test-replacement-restart-kind:
 	RESTART_SCENARIO="$${RESTART_SCENARIO:-resolved}" ./test/replacement/run.sh
 
-# The kind rehearsal's audit assertions against recorded incidents. No cluster.
+# The kind rehearsal's audit assertions against recorded incidents, and its
+# diagnostics against a fake kubectl. No cluster.
 .PHONY: test-replacement-assertions
 test-replacement-assertions:
 	bash test/replacement/test-assertions.sh
+	bash test/replacement/test-diagnostics.sh
 
 # The rehearsal simulators swap in for the cloud clients only under this
 # overlay, so ./... never checks that they still keep the provider contract.

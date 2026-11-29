@@ -426,12 +426,8 @@ jobs:
               >"$KIND_ARTIFACTS_DIR/events.txt" 2>&1
             kubectl -n kube-neuron logs deployment/kubeneuron-operator \
               --all-containers --tail=-1 >"$KIND_ARTIFACTS_DIR/operator.log" 2>&1
-            kubectl -n kubeneuron-integration-smoke logs \
-              deployment/integration-smoke-controller --all-containers --tail=-1 \
-              >"$KIND_ARTIFACTS_DIR/controller.log" 2>&1
-            kubectl -n kubeneuron-integration-smoke logs \
-              daemonset/integration-smoke-agent --all-containers --tail=-1 \
-              >"$KIND_ARTIFACTS_DIR/agent.log" 2>&1
+            # Every KubeNeuron Pod of whichever suite ran, by label, one file each.
+            bash hack/kind-pod-logs.sh "$KIND_ARTIFACTS_DIR"
             node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n1)"
             docker inspect "$node" --format '{{json .Config.Image}}' \
               >"$KIND_ARTIFACTS_DIR/node-image.txt" 2>&1
@@ -522,7 +518,7 @@ jobs:
       - name: DCO check accepts a signed-off root commit
         run: make test-verify-dco
 
-      - name: Replacement rehearsal assertions accept and reject recorded incidents
+      - name: Replacement rehearsal assertions accept and reject recorded incidents; its diagnostics read a fake cluster
         run: make test-replacement-assertions
 
       - name: Rehearsal simulators keep the cloud provider contract
