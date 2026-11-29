@@ -312,7 +312,11 @@ is degraded only because the node offers no reset for its GPUs, as on the
 cloud VMs tested so far. `TopologyUnqualified`: the reset is withheld because the topology
 is partitioned or unknown. `RuntimeNotReady` (required action
 `check_node_runtime`): any other reason, such as a DCGM that does not answer
-the agent. A `diagnostic` request with no accelerator action is `Eligible`
+the agent. A report that names no runtime version and says that DCGM did not
+answer the agent, as from an agent with no DCGM client, is `RuntimeNotReady`
+too, not `DriverUnsupported`; that reason stays for a runtime version the
+agent attested and the profile does not pin. A `diagnostic` request with no
+accelerator action is `Eligible`
 on a `ResetUnavailable` report with `verified-unpartitioned` topology; every
 request for an accelerator action stays `Blocked`. An `observe` request on
 that report, which readiness and candidate previews make, is `ObservedOnly`

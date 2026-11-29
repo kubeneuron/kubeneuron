@@ -242,6 +242,20 @@ func (e *ReportNotReadyError) Error() string {
 	return fmt.Sprintf("accelerator runtime profile %q: report readiness is %q, not ready", e.Profile, e.Readiness)
 }
 
+// RuntimeVersionError is CheckReportIdentity's answer for a report whose
+// runtime version does not satisfy the profile's pin, when every other check
+// of the report's identity passed. Attested is what the report names, empty
+// when the agent attested none.
+type RuntimeVersionError struct {
+	Profile  string
+	Attested string
+	Pinned   string
+}
+
+func (e *RuntimeVersionError) Error() string {
+	return fmt.Sprintf("accelerator runtime profile %q: attested runtime version %q does not satisfy the pinned %q", e.Profile, e.Attested, e.Pinned)
+}
+
 // CheckReport verifies the report conditions owned by a profile. It is safe
 // to use as one input to an execution gate, but it deliberately knows nothing
 // about global execution mode, maintenance windows, approval, or workload
@@ -282,15 +296,15 @@ func (p AcceleratorRuntimeProfile) CheckReportIdentity(now time.Time, report typ
 	if report.DriverVersion != p.DriverVersion {
 		return fmt.Errorf("accelerator runtime profile %q: report driver version does not match", p.Name)
 	}
-	if !RuntimeVersionSatisfies(report.RuntimeVersion, p.RuntimeVersion) {
-		return fmt.Errorf("accelerator runtime profile %q: attested runtime version %q does not satisfy the pinned %q",
-			p.Name, report.RuntimeVersion, p.RuntimeVersion)
-	}
 	if report.ObservedAt.After(now) {
 		return fmt.Errorf("accelerator runtime profile %q: report observation is in the future", p.Name)
 	}
 	if now.Sub(report.ObservedAt) > p.MaxReportAge.Std() {
 		return fmt.Errorf("accelerator runtime profile %q: report is older than max_report_age", p.Name)
+	}
+	// Last, so that a *RuntimeVersionError says everything else holds.
+	if !RuntimeVersionSatisfies(report.RuntimeVersion, p.RuntimeVersion) {
+		return &RuntimeVersionError{Profile: p.Name, Attested: report.RuntimeVersion, Pinned: p.RuntimeVersion}
 	}
 	return nil
 }

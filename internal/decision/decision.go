@@ -291,6 +291,9 @@ func Evaluate(s Snapshot) Result {
 		return finalize(result, StateObservedOnly, []ReasonCode{ReasonProfileMismatch}, s)
 	}
 	if err := s.Profile.CheckReportIdentity(s.EvaluatedAt, *s.Report); err != nil {
+		if runtimeUnattested(err, *s.Report) {
+			return finalize(result, StateBlocked, []ReasonCode{ReasonRuntimeNotReady}, s)
+		}
 		return finalize(result, StateBlocked, reasonsForProfileError(err), s)
 	}
 	if s.Report.Readiness != types.AcceleratorReadinessReady {
@@ -337,6 +340,24 @@ func Evaluate(s Snapshot) Result {
 		return finalize(result, StateBlocked, []ReasonCode{ReasonTopologyUnqualified}, s)
 	}
 	return finalize(result, StateEligible, nil, s)
+}
+
+// runtimeUnattested reports whether the profile refused the report only for
+// its runtime version, and the report names none because DCGM did not answer
+// the agent: the runtime is not ready, not unsupported. A version the agent
+// attested and the profile does not pin is still unsupported.
+func runtimeUnattested(err error, report types.AgentAcceleratorReport) bool {
+	var version *config.RuntimeVersionError
+	if !errors.As(err, &version) || strings.TrimSpace(version.Attested) != "" ||
+		report.Readiness == types.AcceleratorReadinessReady {
+		return false
+	}
+	for _, reason := range report.ReadinessReasons {
+		if types.DCGMNotAvailable(reason) {
+			return true
+		}
+	}
+	return false
 }
 
 // observing reports whether the request only observes the node.
