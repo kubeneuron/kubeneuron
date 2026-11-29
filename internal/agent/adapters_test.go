@@ -4,7 +4,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/agent/nvml"
+	"github.com/kubeneuron/kubeneuron/internal/httpapi/httpapitest"
 	"github.com/kubeneuron/kubeneuron/pkg/accelerator"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -118,22 +118,15 @@ type capturedPosts struct {
 
 func (c *capturedPosts) handler(t *testing.T) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == types.AgentAcceleratorReportPath:
-			var report types.AgentAcceleratorReport
-			if err := json.Unmarshal(body, &report); err != nil {
-				t.Errorf("decode report: %v", err)
-			}
-			c.reports = append(c.reports, report)
+			c.reports = append(c.reports, httpapitest.DecodeReport(t, r))
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/events":
 			var event types.AgentEvent
-			if err := json.Unmarshal(body, &event); err != nil {
-				t.Errorf("decode event: %v", err)
-			}
+			httpapitest.Decode(t, r, &event)
 			c.events = append(c.events, event)
 			w.WriteHeader(http.StatusAccepted)
 		default:
