@@ -388,6 +388,13 @@ nothing new and changes nothing.
   reason `kernel-log-unavailable` means that the agent can read neither
   `/dev/kmsg` nor a journal on the node; see
   [Kernel log from the node's journal](install.md#kernel-log-from-the-nodes-journal).
+  On a node where the agent has not yet read the kernel log in the current
+  boot — a new node, the first boot after a reboot, or the first start of the
+  journal agent — the agent starts at the end of the log. A kernel message
+  written before that, such as an NVIDIA XID that leaves no lasting state, is
+  not read and opens no incident. A node whose allocatable accelerator count
+  is below its capacity is still seen, as `accelerator-unallocatable` after
+  five minutes, whatever the kernel log says.
   Agents send a full report at registration heartbeats. Reports expire two minutes
   after receipt. A node
   asked for by name whose agent reports none (an older agent, or no agent) has
