@@ -189,6 +189,7 @@ tr.selected td{background:#5b8cff14}
   border:1px solid var(--line2);border-radius:8px;padding:.28rem .6rem;color:var(--dimmer)}
 .step.done{color:var(--ok);border-color:#1d7a54;background:#2dd4a00d}
 .step.now{color:var(--warn);border-color:var(--warn);background:#f5b94a12;animation:glow 2s infinite}
+.closedby{font-size:.78rem;color:var(--dim);margin:0 0 .3rem}
 .tl{margin-top:.6rem;position:relative;padding-left:1.05rem}
 .tl::before{content:"";position:absolute;left:4px;top:8px;bottom:8px;width:2px;
   background:linear-gradient(180deg,var(--accent),var(--line))}
@@ -399,6 +400,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
     <div id="dImpact"><span class="dimmer" style="font-size:.78rem">no impact preview for this round</span></div>
     <div class="sectiontitle" style="margin-top:.4rem">Playbook progress</div>
     <div class="ladder" id="dLadder"></div>
+    <div class="closedby" id="dClosed" style="display:none"></div>
     <div class="sectiontitle">Audit trail — system of record</div>
     <div class="tl" id="dTl"></div>
   </div>
@@ -1142,6 +1144,36 @@ function targetRows(inc){
     .concat(t.pci_addr ? [["PCI", `<span class="mono">${esc(t.pci_addr)}</span>`]] : []);
 }
 
+// playbookLadder is an incident's playbook progress from its audit: each
+// step of the playbook once, in the order it first started, with the step
+// that is executing now, or waits for approval now, marked; and, for a closed
+// incident, the audit entry that closed it, which is not a step:
+// "Closed: <result> (<action>)".
+function playbookLadder(inc, audit){
+  const steps = [];
+  let current = "";
+  for(const e of audit || []){
+    if(e.action && e.to_state === "EXECUTING" && e.from_state !== "EXECUTING"){
+      if(!steps.includes(e.action)) steps.push(e.action);
+      current = e.action;
+    }
+  }
+  if(inc.state === "AWAITING_APPROVAL"){
+    // The step that waits for approval has not run; it is where the
+    // incident is now.
+    const request = [...(audit || [])].reverse().find(e => e.to_state === "AWAITING_APPROVAL" && e.from_state !== "AWAITING_APPROVAL");
+    current = request && request.action || "";
+    if(current && !steps.includes(current)) steps.push(current);
+  } else if(inc.state !== "EXECUTING") current = "";
+  const html = steps.map(name => {
+    const now = name === current;
+    return `<span class="step ${now ? "now" : "done"}">${now ? "◌" : "✓"} ${esc(recoveryActionLabel(name))}</span>`;
+  }).join("") || `<span class="dimmer" style="font-size:.78rem">${ACTIVE(inc.state) ? "no steps executed yet" : "no steps executed"}</span>`;
+  const closing = ACTIVE(inc.state) ? null : [...(audit || [])].reverse().find(e => e.to_state === inc.state && e.from_state !== e.to_state);
+  const closed = closing ? "Closed: " + (closing.result ? `${closing.result} (${closing.action})` : closing.action) : "";
+  return {html, closed};
+}
+
 async function renderDrawer(){
   if(!openIncident) return;
   let d;
@@ -1207,18 +1239,10 @@ async function renderDrawer(){
     $("dImpact").innerHTML = `<span class="dimmer" style="font-size:.78rem">no pending approval round</span>`;
   }
 
-  // Ladder from the audit: executed step names in order, current position.
-  const steps = [];
-  for(const e of d.audit){
-    if(e.action && !["open","evaluate","observe"].includes(e.action) && e.from_state !== e.to_state){
-      if(!steps.length || steps[steps.length-1] !== e.action) steps.push(e.action);
-    }
-  }
-  const uniq = [...new Set(steps)];
-  $("dLadder").innerHTML = uniq.map((name, i) => {
-    const last = i === uniq.length - 1 && ACTIVE(inc.state);
-    return `<span class="step ${last ? "now" : "done"}">${last ? "◌" : "✓"} ${esc(recoveryActionLabel(name))}</span>`;
-  }).join("") || `<span class="dimmer" style="font-size:.78rem">no steps executed yet</span>`;
+  const ladder = playbookLadder(inc, d.audit);
+  $("dLadder").innerHTML = ladder.html;
+  $("dClosed").textContent = ladder.closed;
+  $("dClosed").style.display = ladder.closed ? "block" : "none";
 
   $("dTl").innerHTML = d.audit.map(e => {
     const byPolicy = (e.actor || "").startsWith("policy:");

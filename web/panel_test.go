@@ -300,3 +300,83 @@ process.stdout.write(JSON.stringify(Object.fromEntries(Object.keys(cases).map(k 
 		}
 	}
 }
+
+// Playbook progress lists the steps of the playbook that started, marks the
+// one executing or waiting for approval now, and gives why a closed incident
+// closed below the steps, from the audit entry that closed it, not as a step
+// with a check mark. A step that waited for approval and did not run is not
+// listed once the incident moved on.
+func TestPanelPlaybookProgressListsOnlyTheSteps(t *testing.T) {
+	type entry struct {
+		From   string `json:"from_state"`
+		To     string `json:"to_state"`
+		Action string `json:"action"`
+		Result string `json:"result,omitempty"`
+	}
+	type incident struct {
+		State string  `json:"state"`
+		Audit []entry `json:"audit"`
+	}
+	const unknown = "node quickstart-demo is not in the cluster, and KubeNeuron had no record of it when the incident opened; the incident cannot be remediated and is closed"
+	cases := map[string]incident{
+		"node-unknown": {"RESOLVED", []entry{{"", "OPEN", "open", ""}, {"OPEN", "OBSERVING", "observe", "observing"}, {"OBSERVING", "RESOLVED", "node-unknown", unknown}}},
+		"executing":    {"EXECUTING", []entry{{"OPEN", "EVALUATING", "evaluate", ""}, {"EVALUATING", "EXECUTING", "drain", ""}, {"EXECUTING", "EVALUATING", "drain", "hold"}, {"EVALUATING", "EXECUTING", "reboot", ""}}},
+		"retried":      {"EXECUTING", []entry{{"EVALUATING", "EXECUTING", "drain", ""}, {"EXECUTING", "EVALUATING", "drain", ""}, {"EVALUATING", "EXECUTING", "reboot", ""}, {"EXECUTING", "EVALUATING", "reboot", ""}, {"EVALUATING", "EXECUTING", "drain", ""}}},
+		"verifying":    {"VERIFYING", []entry{{"EVALUATING", "EXECUTING", "reboot", ""}, {"EXECUTING", "VERIFYING", "reboot", ""}}},
+		"resolved":     {"RESOLVED", []entry{{"EVALUATING", "EXECUTING", "reboot", ""}, {"EXECUTING", "VERIFYING", "reboot", ""}, {"VERIFYING", "RESOLVED", "verify", "GPU healthy again"}}},
+		"manual":       {"RESOLVED", []entry{{"OPEN", "NEEDS_HUMAN", "escalate", "no playbook"}, {"NEEDS_HUMAN", "RESOLVED", "manual-resolve", ""}}},
+		"open":         {"OPEN", []entry{{"", "OPEN", "open", ""}}},
+		"escaped":      {"EXECUTING", []entry{{"EVALUATING", "EXECUTING", "<b>x</b>", ""}}},
+		"approval":     {"AWAITING_APPROVAL", []entry{{"EVALUATING", "EXECUTING", "cordon", ""}, {"EXECUTING", "EVALUATING", "cordon", ""}, {"EVALUATING", "AWAITING_APPROVAL", "reboot", "step requires human approval"}}},
+		"approved":     {"EXECUTING", []entry{{"EVALUATING", "AWAITING_APPROVAL", "reboot", ""}, {"AWAITING_APPROVAL", "EXECUTING", "reboot", ""}}},
+		"rejected":     {"NEEDS_HUMAN", []entry{{"EVALUATING", "EXECUTING", "cordon", ""}, {"EXECUTING", "EVALUATING", "cordon", ""}, {"EVALUATING", "AWAITING_APPROVAL", "reboot", ""}, {"AWAITING_APPROVAL", "NEEDS_HUMAN", "reject", "rejected"}}},
+		"again":        {"AWAITING_APPROVAL", []entry{{"EVALUATING", "EXECUTING", "reboot", ""}, {"EXECUTING", "EVALUATING", "reboot", ""}, {"EVALUATING", "AWAITING_APPROVAL", "reboot", ""}}},
+		"expired":      {"EXPIRED", []entry{{"EVALUATING", "AWAITING_APPROVAL", "reboot", ""}, {"AWAITING_APPROVAL", "EXPIRED", "approval-ttl", "no decision in time"}}},
+	}
+	var got map[string]struct{ HTML, Closed string }
+	panelScript(t, []string{"recoveryActionLabel", "playbookLadder"}, `
+const cases = JSON.parse(process.argv[1]);
+process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(cases).map(([k, c]) => [k, playbookLadder({state: c.state}, c.audit)]))));
+`, cases, &got)
+	for name, want := range map[string]struct {
+		steps  []string
+		closed string
+	}{
+		"node-unknown": {nil, "Closed: " + unknown + " (node-unknown)"},
+		"executing":    {[]string{"✓ drain", "◌ reboot"}, ""},
+		"retried":      {[]string{"◌ drain", "✓ reboot"}, ""},
+		"verifying":    {[]string{"✓ reboot"}, ""},
+		"resolved":     {[]string{"✓ reboot"}, "Closed: GPU healthy again (verify)"},
+		"manual":       {nil, "Closed: manual-resolve"},
+		"open":         {nil, ""},
+		"escaped":      {[]string{"◌ &lt;b&gt;x&lt;/b&gt;"}, ""},
+		"approval":     {[]string{"✓ cordon", "◌ reboot"}, ""},
+		"approved":     {[]string{"◌ reboot"}, ""},
+		"rejected":     {[]string{"✓ cordon"}, ""},
+		"again":        {[]string{"◌ reboot"}, ""},
+		"expired":      {nil, "Closed: no decision in time (approval-ttl)"},
+	} {
+		html := got[name].HTML
+		steps := regexp.MustCompile(`<span class="step (?:done|now)">([^<]*)</span>`).FindAllStringSubmatch(html, -1)
+		var names []string
+		for _, s := range steps {
+			names = append(names, s[1])
+		}
+		if strings.Join(names, ",") != strings.Join(want.steps, ",") {
+			t.Errorf("%s: steps = %q, want %q (%s)", name, names, want.steps, html)
+		}
+		if got[name].Closed != want.closed {
+			t.Errorf("%s: closed = %q, want %q", name, got[name].Closed, want.closed)
+		}
+		empty := ""
+		if len(want.steps) == 0 {
+			empty = "no steps executed yet"
+			if cases[name].State == "RESOLVED" || cases[name].State == "EXPIRED" {
+				empty = "no steps executed"
+			}
+			if !strings.Contains(html, ">"+empty+"</span>") {
+				t.Errorf("%s: empty ladder = %s, want %q", name, html, empty)
+			}
+		}
+	}
+}
