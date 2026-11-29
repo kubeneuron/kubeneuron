@@ -51,7 +51,10 @@ func down(name string) namedNotifier { return namedNotifier{&flakyNotifier{failu
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for !cond() && time.Now().Before(deadline) {
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met within 5s")
+		}
 		time.Sleep(5 * time.Millisecond)
 	}
 }
