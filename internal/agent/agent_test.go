@@ -750,6 +750,75 @@ func TestRunQueuedActionExecutesAndPostsResult(t *testing.T) {
 	}
 }
 
+// TestRunQueuedActionPostsAResultForAnIDWithASlash serves the result route as
+// the controller registers it, with the action ID as one path segment. A
+// health check's action ID is "healthcheck/<run ID>", so the slash has to
+// travel escaped for the result to arrive.
+func TestRunQueuedActionPostsAResultForAnIDWithASlash(t *testing.T) {
+	const actionID = "healthcheck/health-1"
+	var mu sync.Mutex
+	served := false
+	var posted []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+types.AgentActionLeasePath, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if served {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		served = true
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(types.AgentActionLeaseHeader, "lease-test")
+		w.Header().Set(types.AgentActionLeaseExpiresHeader, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano))
+		_ = json.NewEncoder(w).Encode(types.Action{
+			ID: actionID, Type: types.ActionIdleCheck,
+			Params: map[string]string{"gpu_index": "0"},
+		})
+	})
+	mux.HandleFunc("POST "+types.AgentActionLeasePath+"/{id}/result", func(w http.ResponseWriter, r *http.Request) {
+		var res types.ActionResult
+		if err := json.NewDecoder(r.Body).Decode(&res); err != nil {
+			t.Errorf("bad result payload: %v", err)
+		}
+		if res.ActionID != r.PathValue("id") {
+			t.Errorf("result for %q posted to %q", res.ActionID, r.PathValue("id"))
+		}
+		mu.Lock()
+		posted = append(posted, r.PathValue("id"))
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s %s", r.Method, r.URL.EscapedPath())
+		w.WriteHeader(http.StatusNotFound)
+	})
+	controller := httptest.NewServer(mux)
+	defer controller.Close()
+
+	clock := &testClock{now: time.Date(2026, 7, 14, 1, 2, 3, 0, time.UTC)}
+	var logs strings.Builder
+	a := newTestAgent(t, controller.URL, clock, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	a.cfg.NodeLevelActions = true
+	defer func() {
+		if t.Failed() {
+			t.Logf("agent log:\n%s", logs.String())
+		}
+	}()
+
+	if !a.runQueuedAction(context.Background()) {
+		t.Fatal("the result must reach the controller's route")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(posted) != 1 || posted[0] != actionID {
+		t.Fatalf("results posted for %q, want one for %q", posted, actionID)
+	}
+	if entry, ok := a.journal.Get(actionID); !ok || entry.State != actionjournal.StateReported {
+		t.Fatalf("journal = %#v, found %t; want the result reported", entry, ok)
+	}
+}
+
 func TestRunQueuedActionPostsFailureResults(t *testing.T) {
 	var mu sync.Mutex
 	served := false

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -111,6 +112,35 @@ func TestActionResultRoundTrip(t *testing.T) {
 	}
 	if len(backend.completed) != 1 || backend.completed[0] != "act-1" {
 		t.Fatalf("completed = %v", backend.completed)
+	}
+}
+
+// TestActionResultRoutesAnIDWithASlash: a health check's action ID is
+// "healthcheck/<run ID>". Escaped, it is one path segment and reaches the
+// handler whole; unescaped, it is two segments and matches no route.
+func TestActionResultRoutesAnIDWithASlash(t *testing.T) {
+	const id = "healthcheck/health-1"
+	body := `{"action_id":"` + id + `","ok":true,"output":"done","started_at":"2026-07-14T00:00:00Z","finished_at":"2026-07-14T00:00:01Z"}`
+	for _, tt := range []struct {
+		segment string
+		want    int
+	}{
+		{url.PathEscape(id), http.StatusNoContent},
+		{id, http.StatusNotFound},
+	} {
+		backend := &actionBackend{queued: map[string]*types.QueuedAction{
+			"node-a": {Node: "node-a", Action: types.Action{ID: id, Type: types.ActionRunDiag}, LeaseToken: "lease-a"},
+		}}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, types.AgentActionLeasePath+"/"+tt.segment+"/result", strings.NewReader(body))
+		req.Header.Set(types.AgentActionLeaseHeader, "lease-a")
+		agentRoutesFor(backend, "node-a").ServeHTTP(rec, req)
+		if rec.Code != tt.want {
+			t.Fatalf("segment %q: status = %d, want %d, body %s", tt.segment, rec.Code, tt.want, rec.Body.String())
+		}
+		if tt.want == http.StatusNoContent && (len(backend.completed) != 1 || backend.completed[0] != id) {
+			t.Fatalf("segment %q: completed = %v, want %q", tt.segment, backend.completed, id)
+		}
 	}
 }
 
