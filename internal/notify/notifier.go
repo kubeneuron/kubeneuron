@@ -231,7 +231,7 @@ func ApprovalCommands(id string, round int, digest string) (approve, reject stri
 func (ac ApprovalContext) Guidance(step string) string {
 	msg := "Step " + step + " does not run until someone approves it."
 	if !ac.Deadline.IsZero() {
-		msg += " Without a decision by " + ac.Deadline.UTC().Format("2006-01-02 15:04:05 UTC") + ", the step will not run."
+		msg += " Without a decision by " + ac.Deadline.UTC().Format(time.RFC3339) + ", the step will not run."
 	}
 	return msg + " Reject stops this repair; the incident then waits for the operator."
 }

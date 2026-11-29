@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"text/tabwriter"
-	"time"
 
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 	"github.com/spf13/cobra"
@@ -36,7 +35,7 @@ func cmdPools() *cobra.Command {
 			for _, row := range view.Pools {
 				checked := "—"
 				if row.CheckedAt != nil {
-					checked = row.CheckedAt.UTC().Format(time.RFC3339)
+					checked = humanTime(*row.CheckedAt)
 				}
 				replacement := "—"
 				if row.ReplacementPolicy != "none" {
@@ -69,7 +68,7 @@ func cmdPools() *cobra.Command {
 					}
 				}
 				if refusal := row.LastCapacityRefusal; refusal != nil && row.ReplacementPolicy != "RemoveFirst" {
-					status += " — the cloud refused the last request for a new node at " + refusal.At.UTC().Format(time.RFC3339) + ": " + refusal.Reason
+					status += " — the cloud refused the last request for a new node at " + humanTime(refusal.At) + ": " + refusal.Reason
 				}
 				if _, err := fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", row.Pool, row.Cloud, row.AcceleratorNodes, row.ReplacementPolicy, checked, replacement, status); err != nil {
 					return err

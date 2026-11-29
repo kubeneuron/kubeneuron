@@ -99,7 +99,7 @@ func parseWindow(s string) (time.Duration, error) {
 func printRecoveryReport(cmd *cobra.Command, r *types.RecoveryReport, since string) error {
 	out := cmd.OutOrStdout()
 	_, _ = fmt.Fprintf(out, "window:    %s .. %s (%s)\n",
-		r.From.UTC().Format(time.RFC3339), r.To.UTC().Format(time.RFC3339), since)
+		humanTime(r.From), humanTime(r.To), since)
 	if r.Incidents == 0 && r.DryRunExcluded == 0 && r.Simulated == nil {
 		_, err := fmt.Fprintln(out, "No incidents in this window.")
 		if err == nil {

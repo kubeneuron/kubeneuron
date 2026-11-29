@@ -1566,7 +1566,7 @@ func TestCheckpointSleepIsCappedByTheRemainingWindow(t *testing.T) {
 	}
 	assertCalls(t, plat.Calls(), []string{"list n1", "request training/trainer@n1", "observe training/trainer", "observe training/trainer", "drain n1"})
 	assertCheckpointMetrics(t, before, map[checkpoint.Outcome]float64{checkpoint.OutcomeExpired: 1}, 1, true)
-	requireAudit(t, auditResults(t, c, inc), "deadline 2026-09-29T10:00:00.02Z (wait 20ms)")
+	requireAudit(t, auditResults(t, c, inc), "deadline 2026-09-29T10:00:00Z (wait 20ms)")
 }
 
 // When the coordination budget runs out on the wall clock before the logical
@@ -2064,7 +2064,7 @@ func TestCheckpointSubSecondWaitIsStampedExactly(t *testing.T) {
 		t.Fatalf("the stamp does not round-trip the sub-second deadline: %+v", parsed)
 	}
 	trail := auditResults(t, c, inc)
-	requireAudit(t, trail, "deadline 2026-09-29T10:00:00.5Z (wait 500ms)")
+	requireAudit(t, trail, "deadline 2026-09-29T10:00:00Z (wait 500ms)")
 	requireAudit(t, trail, "checkpoint: complete after 500ms: training/trainer=expired")
 }
 

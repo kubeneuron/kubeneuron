@@ -8,13 +8,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-const impactDoc = `{"version":"impact-preview/v1","incident":"inc-1","round":2,"computed_at":"2026-11-05T10:00:00Z","digest":"sha256:cur",` +
+const impactDoc = `{"version":"impact-preview/v1","incident":"inc-1","round":2,"computed_at":"2026-11-05T10:00:00.123456789Z","digest":"sha256:cur",` +
 	`"node":{"name":"gpu-a","topology":{"topology":"whole-device","device_actions":"eligible"}},"pending_step":"reboot",` +
 	`"downstream_disruptions":["platform.drain"],"workloads":{"total":5,"gpu_holders":2,"namespaces":3,"eligible_for_checkpoint":2,` +
 	`"ineligible":{"not-opted-in":2,"drain-excluded":1},"groups":[],"items":[]},"devices":{"attribution":"per-pod"},` +
@@ -64,6 +65,9 @@ func TestIncidentsImpactRendersTheSummaryAndJSON(t *testing.T) {
 	if len(seen) != 1 || seen[0].method != http.MethodGet || seen[0].path != "/api/v1/incidents/inc-1/impact-preview" {
 		t.Fatalf("requests = %+v, want one GET on the current round", seen)
 	}
+	if !regexp.MustCompile(`(?m)^COMPUTED AT +2026-11-05T10:00:00Z$`).MatchString(out) {
+		t.Errorf("table does not give the computation time in UTC to the second:\n%s", out)
+	}
 	for _, want := range []string{"DIGEST", "sha256:cur", "TOPOLOGY", "whole-device / device actions eligible", "WORKLOADS", "5 total, 2 GPU holders, 3 namespaces", "CHECKPOINT", "2 eligible", "WARNINGS", "DeviceActionsRefused", "DOWNSTREAM", "platform.drain"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("table lacks %q:\n%s", want, out)
@@ -80,6 +84,10 @@ func TestIncidentsImpactRendersTheSummaryAndJSON(t *testing.T) {
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(out), &doc); err != nil || doc["digest"] != "sha256:cur" {
 		t.Fatalf("--json output is not the document: %v\n%s", err, out)
+	}
+	// The table gives the time to the second; --json keeps the controller's value.
+	if doc["computed_at"] != "2026-11-05T10:00:00.123456789Z" {
+		t.Fatalf("--json computed_at = %v, want the controller's value", doc["computed_at"])
 	}
 }
 

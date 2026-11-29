@@ -267,7 +267,7 @@ func lastPassLine(info httpapi.StoreRetentionInfo) string {
 	}
 	at := ""
 	if pass.At != nil {
-		at = pass.At.UTC().Format(time.RFC3339)
+		at = humanTime(*pass.At)
 	}
 	switch pass.State {
 	case "running":
@@ -387,7 +387,7 @@ func cmdNodeTopology() *cobra.Command {
 				{"ATTRIBUTION", fmt.Sprint(item["attribution"])},
 				{"REASONS", reasons},
 				{"DRA", dra},
-				{"OBSERVED AT", fmt.Sprint(item["observed_at"])},
+				{"OBSERVED AT", humanTimeText(fmt.Sprint(item["observed_at"]))},
 				{"INPUTS DIGEST", fmt.Sprint(item["inputs_digest"])},
 				{"VERSION", fmt.Sprint(item["version"])},
 			} {
@@ -475,7 +475,7 @@ func cmdIncidents() *cobra.Command {
 		}
 		_, _ = fmt.Fprintf(out, "playbook:  %s (step %d, attempt %d)\ndry-run:   %v\nsignals:   %d\nopened:    %s\n",
 			inc.Playbook, inc.StepIndex, inc.Attempt, inc.DryRun, inc.SignalSeen,
-			inc.OpenedAt.Format(time.RFC3339))
+			humanTime(inc.OpenedAt))
 		// The round is what approve, reject and incidents impact bind to; without
 		// a notification channel this is the only place an operator can read it.
 		// incidents impact is named only when the round has a preview to read.
@@ -521,7 +521,7 @@ func cmdIncidents() *cobra.Command {
 			recovery = types.RecoveryAvailabilityFromAudit(detail.Audit)
 		}
 		if recovery != nil {
-			_, _ = fmt.Fprintf(out, "recovery:  %s [%s] (assessed %s)\nreason:    %s\n", recovery.Status, recovery.Source, recovery.ObservedAt.Format(time.RFC3339), recovery.Reason)
+			_, _ = fmt.Fprintf(out, "recovery:  %s [%s] (assessed %s)\nreason:    %s\n", recovery.Status, recovery.Source, humanTime(recovery.ObservedAt), recovery.Reason)
 		}
 		if snap := detail.NodeConditions; snap != nil {
 			for _, condition := range snap.Conditions {
@@ -529,7 +529,7 @@ func cmdIncidents() *cobra.Command {
 					_, _ = fmt.Fprintln(out, "Node NotReady")
 				}
 			}
-			_, _ = fmt.Fprintf(out, "Node conditions observed %s\n", snap.ObservedAt.Format(time.RFC3339))
+			_, _ = fmt.Fprintf(out, "Node conditions observed %s\n", humanTime(snap.ObservedAt))
 			for _, condition := range snap.Conditions {
 				_, _ = fmt.Fprintf(out, "  %s: %s\n", condition.Type, condition.Status)
 			}
@@ -560,7 +560,7 @@ func cmdIncidents() *cobra.Command {
 		_, _ = fmt.Fprintln(w, "TIME\tFROM\tTO\tACTOR\tACTION\tRESULT")
 		for _, e := range detail.Audit {
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
-				e.Time.Format(time.RFC3339), e.FromState, e.ToState, e.Actor, e.Action, e.Result)
+				humanTime(e.Time), e.FromState, e.ToState, e.Actor, e.Action, e.Result)
 			if cause := e.Params["cause"]; cause != "" {
 				_, _ = fmt.Fprintf(w, "  cause: %s\n", cause)
 			}
@@ -721,7 +721,7 @@ func printImpactPreview(out io.Writer, p map[string]any) {
 	rows := [][2]string{
 		{"INCIDENT", str(get("incident"))},
 		{"ROUND", str(get("round"))},
-		{"COMPUTED AT", str(get("computed_at"))},
+		{"COMPUTED AT", humanTimeText(str(get("computed_at")))},
 		{"DIGEST", str(get("digest"))},
 		{"NODE", str(get("node", "name"))},
 		{"TOPOLOGY", str(get("node", "topology", "topology")) + " / device actions " + str(get("node", "topology", "device_actions"))},
@@ -1196,7 +1196,7 @@ func listKeptMachines(cmd *cobra.Command, cl *client) error {
 		}
 		since := ""
 		if m.Since != nil {
-			since = m.Since.Format(time.RFC3339)
+			since = humanTime(*m.Since)
 		}
 		notice := types.SuccessorNoticeText(m.Notice, m.NoticeAt)
 		if notice == "" {

@@ -46,7 +46,7 @@ func (s *SuccessorRecord) Facts(now time.Time, settlement *CloudSettlement) []Su
 		if s.EndedAt != nil {
 			end = *s.EndedAt
 		}
-		facts = append(facts, SuccessorFact{"overlap", fmt.Sprintf("two nodes ran for %s from %s", end.Sub(*s.ReadyAt).Round(time.Second), s.ReadyAt.Format(time.RFC3339))})
+		facts = append(facts, SuccessorFact{"overlap", fmt.Sprintf("two nodes ran for %s from %s", end.Sub(*s.ReadyAt).Round(time.Second), s.ReadyAt.UTC().Format(time.RFC3339))})
 	}
 	if s.Reason != "" {
 		facts = append(facts, SuccessorFact{"why", settlement.WithoutCommand(s.Reason)})
@@ -66,7 +66,7 @@ func SuccessorNoticeText(state string, at *time.Time) string {
 	case SuccessorNoticeSent:
 		when := ""
 		if at != nil {
-			when = at.Format(time.RFC3339)
+			when = at.UTC().Format(time.RFC3339)
 		}
 		return "sent " + when
 	case SuccessorNoticeSkipped:

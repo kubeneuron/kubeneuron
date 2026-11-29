@@ -1146,7 +1146,7 @@ func (m *Manager) executeAutonomyEffect(ctx context.Context, plan *GPUAutonomyPl
 		// recovery path rather than replaying an uncertain device action.
 		started := "an unknown time"
 		if effect.DispatchStartedAt != nil {
-			started = effect.DispatchStartedAt.UTC().Format(time.RFC3339Nano)
+			started = effect.DispatchStartedAt.UTC().Format(time.RFC3339)
 		}
 		return effect, fmt.Errorf("previous effect dispatch is uncertain since %s", started)
 	case "admitted":

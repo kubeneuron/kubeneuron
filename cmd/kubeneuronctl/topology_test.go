@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -32,7 +33,7 @@ func topologyServer(t *testing.T, seen *[]topologyRequest) *httptest.Server {
 			`"evidence":{"resource_source":"node","whole_devices":4,"mig_instances":0,"shared_replicas":0,"gpu_replicas_label":"4","report_physical_devices":1,"report_partitions":0,"report_fresh":true},` +
 			`"dra":{"state":"not-observed","reason":"api-unavailable","resource_slices":0,"devices":0,"pods_inspected":false,"claim_pods":0,"direct_claims":0,"template_claims":0},` +
 			`"summary":"topology=time-sliced device_actions=refused attribution=device-wide reasons=TimeSliced",` +
-			`"observed_at":"2026-10-21T12:00:00Z","inputs_digest":"sha256:0123"}`))
+			`"observed_at":"2026-10-21T14:00:00.5+02:00","inputs_digest":"sha256:0123"}`))
 	}))
 }
 
@@ -50,6 +51,9 @@ func TestNodesTopologyCommandIsAReadOnlyGet(t *testing.T) {
 	}
 	if len(seen) != 1 || seen[0].method != http.MethodGet || seen[0].path != "/api/v1/nodes/gpu-a/topology" || seen[0].authorization != "Bearer test-token" {
 		t.Fatalf("requests = %+v, want one authenticated GET on the topology route", seen)
+	}
+	if !regexp.MustCompile(`(?m)^OBSERVED AT +2026-10-21T12:00:00Z$`).MatchString(out) {
+		t.Errorf("table does not give the observation time in UTC to the second:\n%s", out)
 	}
 	for _, want := range []string{"TOPOLOGY", "time-sliced", "DEVICE ACTIONS", "refused", "REASONS", "TimeSliced", "ATTRIBUTION", "device-wide",
 		"DRA", "not-observed (api-unavailable)", "INPUTS DIGEST", "sha256:0123", "VERSION", "topology-classification/v1"} {
@@ -69,6 +73,10 @@ func TestNodesTopologyCommandIsAReadOnlyGet(t *testing.T) {
 	}
 	if doc["version"] != "topology-classification/v1" || doc["topology"] != "time-sliced" || doc["device_actions"] != "refused" {
 		t.Fatalf("--json document = %v", doc)
+	}
+	// The table gives the time in UTC to the second; --json keeps the controller's value.
+	if doc["observed_at"] != "2026-10-21T14:00:00.5+02:00" {
+		t.Fatalf("--json observed_at = %v, want the controller's value", doc["observed_at"])
 	}
 	if len(seen) != 1 || seen[0].method != http.MethodGet {
 		t.Fatalf("--json requests = %+v, want one GET", seen)

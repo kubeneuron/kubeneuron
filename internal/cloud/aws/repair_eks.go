@@ -82,15 +82,6 @@ func updateKind(u *et.Update) string {
 	return strings.Join(slices.Compact(params), ", ")
 }
 
-// clock is t in UTC, with its date when that is not now's date.
-func clock(t, now time.Time) string {
-	t, now = t.UTC(), now.UTC()
-	if y, m, d := t.Date(); y != now.Year() || m != now.Month() || d != now.Day() {
-		return t.Format("2006-01-02 15:04 UTC")
-	}
-	return t.Format("15:04 UTC")
-}
-
 // listUpdateIDs reads the group's whole update history.
 func listUpdateIDs(ctx context.Context, client updateReader, cluster, group string) ([]string, error) {
 	in := &eks.ListUpdatesInput{Name: &cluster, NodegroupName: &group}
@@ -168,8 +159,8 @@ func checkUpdateHistory(ctx context.Context, client updateReader, cache *updateC
 	}
 	if recent != nil {
 		return nil, &cloud.RecoveryHold{Code: cloud.HoldRecentChange,
-			Reason: fmt.Sprintf("Node group %s changed at %s (EKS update: %s).", group, clock(*recent.CreatedAt, now), updateKind(recent)),
-			Action: fmt.Sprintf("KubeNeuron waits 30 minutes after a change and checks again at %s.", clock(recent.CreatedAt.Add(repairSettleWindow), now))}
+			Reason: fmt.Sprintf("Node group %s changed at %s (EKS update: %s).", group, recent.CreatedAt.UTC().Format(time.RFC3339), updateKind(recent)),
+			Action: fmt.Sprintf("KubeNeuron waits 30 minutes after a change and checks again at %s.", recent.CreatedAt.Add(repairSettleWindow).UTC().Format(time.RFC3339))}
 	}
 	return ids, nil
 }

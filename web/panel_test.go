@@ -228,3 +228,75 @@ process.stdout.write(JSON.stringify({off: renderImpact(null, inc, true), none: r
 		t.Fatalf("preview not read: %s", got.None)
 	}
 }
+
+// panelScript runs script with node after the panel's esc and ACTIVE and the
+// named top-level functions, passes input as JSON in process.argv[1], and
+// decodes what the script writes into out.
+func panelScript(t *testing.T, functions []string, script string, input, out any) {
+	t.Helper()
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed; the panel functions are not run")
+	}
+	source := []string{}
+	for _, decl := range []string{`(?m)^const esc = .*$`, `(?m)^const ACTIVE = .*$`} {
+		line := regexp.MustCompile(decl).FindString(page)
+		if line == "" {
+			t.Fatalf("panel has no %s", decl)
+		}
+		source = append(source, line)
+	}
+	for _, name := range functions {
+		source = append(source, panelFunction(t, page, name))
+	}
+	arg, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := exec.Command(node, "-e", strings.Join(source, "\n")+"\n"+script, string(arg)).Output()
+	if err != nil {
+		t.Fatalf("node: %v", err)
+	}
+	if err := json.Unmarshal(result, out); err != nil {
+		t.Fatalf("%v: %s", err, result)
+	}
+}
+
+// Every time the panel shows is RFC 3339 in UTC, to the second, whatever
+// precision and offset the API sent.
+func TestPanelShowsTimesInUTCToTheSecond(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, old := range []string{`.replace("T"," ")`, `slice(11,19)`, `} UTC`} {
+		if strings.Contains(string(raw), old) {
+			t.Errorf("panel still formats a time with %s", old)
+		}
+	}
+	cases := map[string]string{
+		"2026-11-29T05:21:48Z":           "2026-11-29T05:21:48Z",
+		"2026-11-29T05:21:48.123456789Z": "2026-11-29T05:21:48Z",
+		"2026-11-29T07:21:48.5+02:00":    "2026-11-29T05:21:48Z",
+		"2026-11-28T23:30:00-01:00":      "2026-11-29T00:30:00Z",
+		"":                               "",
+		"—":                              "—",
+		"unknown":                        "unknown",
+	}
+	var got map[string]string
+	panelScript(t, []string{"utcTime"}, `
+const cases = JSON.parse(process.argv[1]);
+process.stdout.write(JSON.stringify(Object.fromEntries(Object.keys(cases).map(k => [k, utcTime(k)]).concat([["null", utcTime(null)], ["undefined", utcTime(undefined)]]))));
+`, cases, &got)
+	cases["null"], cases["undefined"] = "", ""
+	for in, want := range cases {
+		if got[in] != want {
+			t.Errorf("utcTime(%q) = %q, want %q", in, got[in], want)
+		}
+	}
+}

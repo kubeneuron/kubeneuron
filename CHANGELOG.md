@@ -236,6 +236,8 @@ API is `v1alpha1`.
 
 - The release workflow's upgrade and rollback rehearsal now starts from `v1.0.0-rc.2`, the previous release, as well as from `v1.0.0-rc.1`, each time on both workflow stores.
 
+- Times that the panel and kubeneuronctl show are in RFC 3339, in UTC and to the second, for example `2026-11-29T05:21:48Z`. Before, the panel showed some times with nanoseconds and some as `2026-11-29 05:21:48` without a time zone, and `kubeneuronctl incidents impact` and `nodes topology` showed nanoseconds. The deadline of an approval request, in `incidents show` and in notifications, and the times in EKS hold reasons and checkpoint audit entries take the same form. JSON output is unchanged. Audit entries recorded before the upgrade keep the form they were written in.
+
 ### Fixed
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.

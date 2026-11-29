@@ -105,7 +105,7 @@ func TestEKSUpdateHistoryWindow(t *testing.T) {
 		text   string
 	}{
 		{"repair change 10 minutes ago", 10 * time.Minute, et.UpdateStatusSuccessful, repair, cloud.HoldRecentChange,
-			"Node group gpu changed at 15:30 UTC (EKS update: NodeRepairEnabled). KubeNeuron waits 30 minutes after a change and checks again at 16:00 UTC."},
+			"Node group gpu changed at 2026-11-20T15:30:00Z (EKS update: NodeRepairEnabled). KubeNeuron waits 30 minutes after a change and checks again at 2026-11-20T16:00:00Z."},
 		{"repair change just inside the window", 30*time.Minute - time.Second, et.UpdateStatusSuccessful, repair, cloud.HoldRecentChange, ""},
 		{"repair change at the window's end", 30 * time.Minute, et.UpdateStatusSuccessful, repair, "", ""},
 		{"failed change still opens the window", time.Minute, et.UpdateStatusFailed, repair, cloud.HoldRecentChange, ""},
@@ -237,13 +237,15 @@ func (g *groupWithHistory) DescribeUpdate(ctx context.Context, in *eks.DescribeU
 	return g.history.DescribeUpdate(ctx, in, o...)
 }
 
-func TestEKSUpdateHoldAcrossMidnightNamesTheDate(t *testing.T) {
+// The times of a hold are RFC 3339 in UTC, to the second, also when the
+// change and the next check fall on different days.
+func TestEKSUpdateHoldGivesTheTimesInUTCToTheSecond(t *testing.T) {
 	now := time.Date(2026, 11, 20, 23, 50, 0, 0, time.UTC)
-	created := now.Add(-10 * time.Minute)
+	created := now.Add(-10*time.Minute + 500*time.Millisecond).In(time.FixedZone("EET", 2*60*60))
 	u := et.Update{Id: sdk.String("u1"), CreatedAt: &created, Status: et.UpdateStatusSuccessful, Type: et.UpdateTypeVersionUpdate,
 		Params: []et.UpdateParam{{Type: et.UpdateParamTypeReleaseVersion, Value: sdk.String("1.33")}}}
 	_, err := checkUpdateHistory(t.Context(), oneUpdate{u}, nil, "cluster", "gpu", now)
-	want := "Node group gpu changed at 23:40 UTC (EKS update: ReleaseVersion). KubeNeuron waits 30 minutes after a change and checks again at 2026-11-21 00:10 UTC."
+	want := "Node group gpu changed at 2026-11-20T23:40:00Z (EKS update: ReleaseVersion). KubeNeuron waits 30 minutes after a change and checks again at 2026-11-21T00:10:00Z."
 	var hold *cloud.RecoveryHold
 	if !errors.As(err, &hold) || hold.Message() != want {
 		t.Fatalf("got %v", err)

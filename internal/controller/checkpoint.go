@@ -510,7 +510,7 @@ func checkpointRequestedAudit(count int, names []string, anyForeign bool, latest
 			count, checkpointJoin(names), nextAction)
 	}
 	return fmt.Sprintf("checkpoint: requested %d workload(s) %s; deadline %s (wait %v) before %s",
-		count, checkpointJoin(names), latest.UTC().Format(checkpoint.TimestampLayout), latest.Sub(requestedAt).Round(time.Millisecond), nextAction)
+		count, checkpointJoin(names), latest.UTC().Format(time.RFC3339), latest.Sub(requestedAt).Round(time.Millisecond), nextAction)
 }
 
 // checkpointSleepFor is the next sleep of the observation loop as seen from

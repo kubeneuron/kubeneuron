@@ -5,6 +5,7 @@ package operations
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -1081,8 +1082,8 @@ func TestAutonomyDefaultExpiryRetryAndEffectDispatchClaim(t *testing.T) {
 		firstResult <- callErr
 	}()
 	<-started
-	if _, err := mgr.executeAutonomyEffect(ctx, active, rollout, captured); err == nil || !strings.Contains(err.Error(), "uncertain") {
-		t.Fatalf("second dispatch error = %v, want persisted uncertain claim", err)
+	if _, err := mgr.executeAutonomyEffect(ctx, active, rollout, captured); err == nil || !regexp.MustCompile(`uncertain since \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$`).MatchString(err.Error()) {
+		t.Fatalf("second dispatch error = %v, want persisted uncertain claim since a time in UTC to the second", err)
 	}
 	close(release)
 	if err := <-firstResult; err != nil {

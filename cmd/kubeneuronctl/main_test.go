@@ -232,7 +232,7 @@ func TestIncidentShowApprovalRound(t *testing.T) {
 					got = line
 				}
 			}
-			for _, phrase := range []string{"Step drain does not run", "2026-11-23 19:13:00 UTC", "kubeneuronctl approve parked --round 3", "kubeneuronctl reject parked --round 3"} {
+			for _, phrase := range []string{"Step drain does not run", "Without a decision by 2026-11-23T19:13:00Z, the step will not run.", "kubeneuronctl approve parked --round 3", "kubeneuronctl reject parked --round 3"} {
 				if strings.Contains(out, phrase) != (tc.state == types.StateAwaitingApproval) {
 					t.Fatalf("unexpected presence of %q in %s", phrase, out)
 				}
@@ -254,7 +254,7 @@ func TestIncidentShowProviderHold(t *testing.T) {
 		{"incident-hold-node-recreated.golden", "provider-recovery-unavailable", "KubeNeuron could not match this node to a cloud instance, so it cannot be replaced — the node was re-created under the same name after the incident opened, so it is no longer the node the fault was seen on; resolve this incident with kubeneuronctl resolve inc-held --actor <who>"},
 		{"incident-late-cloud-match.golden", "cloud-instance-matched", "cloud instance matched after the incident opened: the Kubernetes node is the same object (same UID) as when the incident opened; boot ID recorded at match time"},
 		{"incident-hold-native-repair.golden", "provider-recovery-unavailable", "EKS node auto repair is enabled for node group gpu, so KubeNeuron does not replace its nodes. Leave repairs of this group to EKS, or turn EKS node auto repair off for this group: aws eks update-nodegroup-config --cluster-name training --nodegroup-name gpu --node-repair-config enabled=false. EKS then no longer repairs nodes in this group. KubeNeuron checks again every minute."},
-		{"incident-hold-recent-change.golden", "provider-recovery-unavailable", "Node group gpu changed at 15:30 UTC (EKS update: NodeRepairEnabled). KubeNeuron waits 30 minutes after a change and checks again at 16:00 UTC."},
+		{"incident-hold-recent-change.golden", "provider-recovery-unavailable", "Node group gpu changed at 2026-11-20T15:30:00Z (EKS update: NodeRepairEnabled). KubeNeuron waits 30 minutes after a change and checks again at 2026-11-20T16:00:00Z."},
 		{"incident-hold-read-denied.golden", "provider-recovery-unavailable", "KubeNeuron could not read node group gpu: eks:ListUpdates was denied. Allow eks:ListUpdates in the controller's IAM role. KubeNeuron retries every minute."},
 	} {
 		t.Run(tc.golden, func(t *testing.T) {

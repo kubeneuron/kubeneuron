@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/url"
 	"text/tabwriter"
-	"time"
 
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -96,7 +95,7 @@ func printHealthTable(out io.Writer, rows []types.AcceleratorHealthRow) {
 	for _, r := range rows {
 		read := "-"
 		if !r.ReadAt.IsZero() {
-			read = r.ReadAt.UTC().Format(time.RFC3339)
+			read = humanTime(r.ReadAt)
 		}
 		why := r.Why
 		if r.Source == "kubernetes-node" && r.Profile == "nvidia" && r.Rule == "conditions" && r.State == "unknown" {

@@ -33,7 +33,7 @@ func (r *holdRecycler) CheckAddFirst(context.Context, string) error { return r.a
 
 func TestRecoveryHoldReachesTheOperator(t *testing.T) {
 	raw := errors.New("AccessDeniedException: User: arn:aws:sts::123456789012:assumed-role/x")
-	recent := &cloud.RecoveryHold{Code: cloud.HoldRecentChange, Reason: "Node group gpu changed at 15:30 UTC (EKS update: NodeRepairEnabled).", Action: "KubeNeuron waits 30 minutes after a change and checks again at 16:00 UTC."}
+	recent := &cloud.RecoveryHold{Code: cloud.HoldRecentChange, Reason: "Node group gpu changed at 2026-11-20T15:30:00Z (EKS update: NodeRepairEnabled).", Action: "KubeNeuron waits 30 minutes after a change and checks again at 2026-11-20T16:00:00Z."}
 	denied := &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Reason: "KubeNeuron could not read node group gpu: eks:DescribeNodegroup was denied.", Action: "Allow eks:DescribeNodegroup in the controller's IAM role. KubeNeuron retries every minute.", Cause: raw}
 	on := cloud.RepairPolicy{Mode: cloud.RepairOn, Reason: "EKS node auto repair is enabled for node group gpu, so KubeNeuron does not replace its nodes.", Action: "To let KubeNeuron replace them: aws eks update-nodegroup-config --cluster-name c --nodegroup-name gpu --node-repair-config enabled=false"}
 	off := cloud.RepairPolicy{Mode: cloud.RepairOff}
