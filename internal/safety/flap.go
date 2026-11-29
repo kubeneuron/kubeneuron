@@ -65,14 +65,25 @@ func (f *FlapDetector) RecordResolved(target types.Target, class types.ProblemCl
 // call is idempotent until the next resolution: without a pending resolution
 // it only reports the current verdict and counts nothing.
 func (f *FlapDetector) RecordReopen(target types.Target, class types.ProblemClass) bool {
+	flapping, _ := f.Reopen(target, class)
+	return flapping
+}
+
+// Reopen is RecordReopen for a caller whose write of the reopened incident
+// can still be refused. undo takes back what the call recorded: the reopen it
+// counted, and the resolution it consumed unless the pair has resolved again
+// since. undo runs once; calling it again does nothing.
+func (f *FlapDetector) Reopen(target types.Target, class types.ProblemClass) (flapping bool, undo func()) {
+	undo = func() {}
 	if f.threshold <= 0 {
-		return false
+		return false, undo
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	key := targetKey(target) + "|" + string(class)
-	cutoff := f.now().Add(-f.window)
+	now := f.now()
+	cutoff := now.Add(-f.window)
 	kept := f.reopens[key][:0]
 	for _, t := range f.reopens[key] {
 		if t.After(cutoff) {
@@ -82,7 +93,8 @@ func (f *FlapDetector) RecordReopen(target types.Target, class types.ProblemClas
 	if resolvedAt, ok := f.pendingResolve[key]; ok {
 		delete(f.pendingResolve, key)
 		if resolvedAt.After(cutoff) {
-			kept = append(kept, f.now())
+			kept = append(kept, now)
+			undo = f.undoReopen(key, resolvedAt, now)
 		}
 	}
 	if len(kept) == 0 {
@@ -94,7 +106,40 @@ func (f *FlapDetector) RecordReopen(target types.Target, class types.ProblemClas
 	persistCtx, cancel := boundedStateContext(context.Background())
 	f.persistLocked(persistCtx)
 	cancel()
-	return len(kept) >= f.threshold
+	return len(kept) >= f.threshold, undo
+}
+
+// undoReopen returns the undo of a reopen of key counted at countedAt that
+// consumed the resolution recorded at resolvedAt.
+func (f *FlapDetector) undoReopen(key string, resolvedAt, countedAt time.Time) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			times := f.reopens[key]
+			for i, t := range times {
+				if t.Equal(countedAt) {
+					times = append(times[:i], times[i+1:]...)
+					break
+				}
+			}
+			if len(times) == 0 {
+				delete(f.reopens, key)
+			} else {
+				f.reopens[key] = times
+			}
+			// A resolution recorded after the reopen is newer than the one the
+			// reopen consumed, and stays.
+			if _, ok := f.pendingResolve[key]; !ok {
+				f.pendingResolve[key] = resolvedAt
+			}
+			f.gcLocked()
+			persistCtx, cancel := boundedStateContext(context.Background())
+			f.persistLocked(persistCtx)
+			cancel()
+		})
+	}
 }
 
 // gcLocked drops pairs with no activity inside the window so the maps do not

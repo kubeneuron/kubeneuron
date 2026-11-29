@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -233,6 +234,103 @@ func TestFlapDetectorDisabled(t *testing.T) {
 			t.Fatal("disabled detector must never flag")
 		}
 	}
+	flapping, undo := f.Reopen(target("n1"), types.ClassECCDBE)
+	if flapping {
+		t.Fatal("disabled detector must never flag")
+	}
+	undo()
+}
+
+// flapState returns the reopens counted for (tgt, ECC DBE) and the
+// resolution waiting for the next reopen, if any.
+func flapState(f *FlapDetector, tgt types.Target) ([]time.Time, *time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := targetKey(tgt) + "|" + string(types.ClassECCDBE)
+	var pending *time.Time
+	if at, ok := f.pendingResolve[key]; ok {
+		pending = &at
+	}
+	return append([]time.Time(nil), f.reopens[key]...), pending
+}
+
+// A reopen whose write is refused is taken back: the cycles counted before it
+// stay, the resolution it consumed waits again, and a second undo does nothing.
+func TestFlapReopenUndoLeavesTheDetectorAsBefore(t *testing.T) {
+	f := NewFlapDetector(3, time.Hour)
+	now := time.Now()
+	f.now = func() time.Time { return now }
+	tgt := target("n1")
+
+	f.RecordResolved(tgt, types.ClassECCDBE)
+	f.RecordReopen(tgt, types.ClassECCDBE)
+	now = now.Add(time.Minute)
+	f.RecordResolved(tgt, types.ClassECCDBE)
+	wantReopens, wantPending := flapState(f, tgt)
+
+	now = now.Add(time.Minute)
+	flapping, undo := f.Reopen(tgt, types.ClassECCDBE)
+	if flapping {
+		t.Fatal("the second cycle is below threshold 3")
+	}
+	if reopens, _ := flapState(f, tgt); len(reopens) != 2 {
+		t.Fatalf("reopens before undo = %v, want two cycles", reopens)
+	}
+	undo()
+	reopens, pending := flapState(f, tgt)
+	if !slices.Equal(reopens, wantReopens) || pending == nil || !pending.Equal(*wantPending) {
+		t.Fatalf("after undo: reopens %v, pending %v; want %v, %v", reopens, pending, wantReopens, *wantPending)
+	}
+
+	// The same reopen, written this time, counts the second cycle again, and
+	// the first undo does not take it back.
+	now = now.Add(time.Minute)
+	f.RecordReopen(tgt, types.ClassECCDBE)
+	undo()
+	if reopens, pending := flapState(f, tgt); len(reopens) != 2 || pending != nil {
+		t.Fatalf("after a second undo: reopens %v, pending %v; want two cycles and no pending resolution", reopens, pending)
+	}
+}
+
+// A resolution recorded between the reopen and its undo is the pair's latest
+// and stays; the one the reopen consumed is not brought back.
+func TestFlapReopenUndoKeepsALaterResolution(t *testing.T) {
+	f := NewFlapDetector(2, time.Hour)
+	now := time.Now()
+	f.now = func() time.Time { return now }
+	tgt := target("n1")
+
+	f.RecordResolved(tgt, types.ClassECCDBE)
+	now = now.Add(time.Minute)
+	_, undo := f.Reopen(tgt, types.ClassECCDBE)
+	now = now.Add(time.Minute)
+	later := now
+	f.RecordResolved(tgt, types.ClassECCDBE)
+	undo()
+	reopens, pending := flapState(f, tgt)
+	if len(reopens) != 0 || pending == nil || !pending.Equal(later) {
+		t.Fatalf("after undo: reopens %v, pending %v; want none and %v", reopens, pending, later)
+	}
+	if f.RecordReopen(tgt, types.ClassECCDBE) {
+		t.Fatal("one cycle is below threshold 2")
+	}
+}
+
+// A reopen that counted nothing has nothing to take back.
+func TestFlapReopenUndoWithoutACountedCycleDoesNothing(t *testing.T) {
+	f := NewFlapDetector(2, time.Hour)
+	now := time.Now()
+	f.now = func() time.Time { return now }
+	tgt := target("n1")
+
+	f.RecordResolved(tgt, types.ClassECCDBE)
+	f.RecordReopen(tgt, types.ClassECCDBE)
+	now = now.Add(time.Minute)
+	_, undo := f.Reopen(tgt, types.ClassECCDBE)
+	undo()
+	if reopens, pending := flapState(f, tgt); len(reopens) != 1 || pending != nil {
+		t.Fatalf("after undo: reopens %v, pending %v; want the one cycle and no pending resolution", reopens, pending)
+	}
 }
 
 func TestGateCooldownPruning(t *testing.T) {
@@ -364,6 +462,28 @@ func TestFlapHistorySurvivesRestart(t *testing.T) {
 	// this reopen is the second cycle and must quarantine.
 	if !f2.RecordReopen(target("n1"), types.ClassECCDBE) {
 		t.Fatal("flap history must survive the restart and reach threshold 2")
+	}
+}
+
+// An undone reopen is undone in the stored history as well.
+func TestFlapReopenUndoSurvivesRestart(t *testing.T) {
+	store := &memStateStore{}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	f1 := NewFlapDetector(2, 24*time.Hour)
+	if err := f1.RestoreAndPersist(context.Background(), store, log); err != nil {
+		t.Fatal(err)
+	}
+	f1.RecordResolved(target("n1"), types.ClassECCDBE)
+	_, undo := f1.Reopen(target("n1"), types.ClassECCDBE)
+	undo()
+
+	f2 := NewFlapDetector(2, 24*time.Hour)
+	if err := f2.RestoreAndPersist(context.Background(), store, log); err != nil {
+		t.Fatal(err)
+	}
+	if reopens, pending := flapState(f2, target("n1")); len(reopens) != 0 || pending == nil {
+		t.Fatalf("restored: reopens %v, pending %v; want none and the resolution", reopens, pending)
 	}
 }
 

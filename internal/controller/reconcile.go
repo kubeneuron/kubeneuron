@@ -164,11 +164,25 @@ func (c *Controller) advance(ctx context.Context, inc *types.Incident) error {
 
 // advanceOpen routes a fresh incident to OBSERVING (observe-first classes)
 // or EVALUATING, quarantining flapping targets first.
-func (c *Controller) advanceOpen(ctx context.Context, inc *types.Incident) error {
-	if err := c.captureTrainingWorkers(ctx, inc); err != nil {
+func (c *Controller) advanceOpen(ctx context.Context, inc *types.Incident) (err error) {
+	if err = c.captureTrainingWorkers(ctx, inc); err != nil {
 		return err
 	}
-	if c.flap != nil && c.flap.RecordReopen(inc.Target, inc.Class) {
+	flapping := false
+	if c.flap != nil {
+		var undoReopen func()
+		flapping, undoReopen = c.flap.Reopen(inc.Target, inc.Class)
+		// When the incident changed after this pass read it, the write below
+		// is refused and commits nothing, so the reopen counted for it did not
+		// happen either. The detector is then left as if that change had been
+		// made before this pass read the incident.
+		defer func() {
+			if errors.Is(err, store.ErrConflict) {
+				undoReopen()
+			}
+		}()
+	}
+	if flapping {
 		target := inc.Target.Node
 		if id := firstNonBlank(inc.Target.GPUUUID, inc.Target.PCIAddr); id != "" {
 			target += " (" + id + ")"
