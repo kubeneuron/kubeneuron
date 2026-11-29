@@ -328,6 +328,8 @@ API is `v1alpha1`.
 
 - `kubeneuronctl health-check` at the Quick and Extended levels is no longer refused on nodes whose GPUs cannot be reset, such as cloud VMs. Before, it ended as `blocked` with `ProfileMismatch` there even when the profile matched, because the check asked for a node that is ready for a GPU reset. A diagnostic now needs an unpartitioned GPU, a DCGM that answers, and the driver and DCGM versions that the profile names; actions that reset a GPU are refused there as before. When the profile matches and the node is not ready, the reason is now `ResetUnavailable` or `RuntimeNotReady` instead of `ProfileMismatch`. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
 
+- After a repair step that leaves the node in place, the verification of a GPU incident no longer asks for a node that is ready for a GPU reset. Before, on nodes whose GPUs cannot be reset, such as cloud VMs, the incident waited in `VERIFYING` with `accelerator runtime is degraded, not ready` and went to `NEEDS_HUMAN` at the verification deadline, even when the step had worked. Verification now accepts such a node when the GPU is in the agent's report and the driver answered after the step. When DCGM does not answer the agent, the incident is still resolved, and its audit entry says that device health was not checked. Recovery that replaces the node, which the starter cloud playbooks use, was not affected. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading
