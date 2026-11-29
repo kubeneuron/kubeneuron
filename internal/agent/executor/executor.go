@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"github.com/kubeneuron/kubeneuron/internal/agent/dcgm"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -255,7 +256,7 @@ func (e *Executor) Execute(ctx context.Context, a types.Action) (*types.ActionRe
 func (e *Executor) dispatch(ctx context.Context, a types.Action, res *types.ActionResult) error {
 	if isDestructive(a.Type) {
 		if err := e.allowDestructiveAction(a.Type); err != nil {
-			if a.Type == types.ActionGPUReset {
+			if a.Type == types.ActionGPUReset || a.Type == types.ActionReboot {
 				return notStartedError{err}
 			}
 			return err
@@ -345,13 +346,22 @@ func IsDestructive(action types.ActionType) bool { return isDestructive(action) 
 // was dispatched. Nothing was done: the outcome is known.
 var ErrDeadlineBeforeSideEffect = errors.New("not executed: the action's deadline passed before the side effect")
 
-// notStartedError is a gpu_reset that failed before the reset was issued, so
-// the device is as it was. The agent says so with types.RefusalNotStarted;
-// a failure of the reset itself is not wrapped, as the agent cannot tell
-// what the device was left in.
+// notStartedError is a gpu_reset or a reboot that failed before the reset or
+// the reboot command was issued, so the device or the node is as it was. The
+// agent says so with types.RefusalNotStarted; a failure of the side effect
+// itself is not wrapped, as the agent cannot tell what it left behind.
 type notStartedError struct{ error }
 
 func (e notStartedError) Unwrap() error { return e.error }
+
+// commandNotStarted reports whether a command failed to start, so it did
+// nothing: it was not found or could not be executed. A command that ran and
+// exited with an error, or was killed, did not fail to start.
+func commandNotStarted(err error) bool {
+	var notFound *exec.Error
+	var path *fs.PathError
+	return errors.As(err, &notFound) || errors.As(err, &path)
+}
 
 // beforeSideEffect is the last check before a device or host side effect. A
 // preflight that stalled past the deadline must not be followed by a late
@@ -662,11 +672,11 @@ func (e *Executor) collectBundle(ctx context.Context, a types.Action, res *types
 func (e *Executor) reboot(ctx context.Context, a types.Action, res *types.ActionResult) error {
 	current, err := e.readBootID()
 	if err != nil {
-		return fmt.Errorf("reboot: reading boot ID: %w", err)
+		return notStartedError{fmt.Errorf("reboot: reading boot ID: %w", err)}
 	}
 	expected := a.Params["boot_id"]
 	if expected == "" {
-		return fmt.Errorf("reboot: boot_id param is required (idempotency guard)")
+		return notStartedError{fmt.Errorf("reboot: boot_id param is required (idempotency guard)")}
 	}
 	if expected != current {
 		res.Output = fmt.Sprintf("already rebooted: boot ID %s differs from requested %s", current, expected)
@@ -674,15 +684,20 @@ func (e *Executor) reboot(ctx context.Context, a types.Action, res *types.Action
 	}
 	command := e.rebootCommand()
 	if len(command) == 0 {
-		return fmt.Errorf("reboot: no reboot command is configured")
+		return notStartedError{fmt.Errorf("reboot: no reboot command is configured")}
 	}
 	if err := beforeSideEffect(ctx); err != nil {
-		return err
+		return notStartedError{err}
 	}
 	out, err := e.run(ctx, command[0], command[1:]...)
 	if err != nil {
 		res.Output = truncateOutput(out)
-		return fmt.Errorf("%s: %w", strings.Join(command, " "), err)
+		err = fmt.Errorf("%s: %w", strings.Join(command, " "), err)
+		if commandNotStarted(err) {
+			return notStartedError{err}
+		}
+		// The command ran: a reboot may be under way even though it failed.
+		return err
 	}
 	res.Output = "reboot initiated (boot ID " + current + ")"
 	return nil

@@ -5,6 +5,8 @@ package executor
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -77,13 +79,67 @@ func TestGPUResetRefusalSaysWhetherTheResetStarted(t *testing.T) {
 	}
 }
 
-// Only gpu_reset says whether it started: the other destructive actions keep
-// their failures without a code.
-func TestRebootFailureBeforeTheCommandCarriesNoRefusal(t *testing.T) {
-	t.Setenv(destructiveLabEnv, "1")
-	e := NewWithOptions(&nvml.Fake{}, Options{EnableDestructiveActions: true})
-	res, err := e.Execute(context.Background(), types.Action{ID: "reboot-no-boot-id", Type: types.ActionReboot})
-	if err == nil || res == nil || res.Refusal != "" {
-		t.Fatalf("reboot = %+v, %v; want a failure without a refusal", res, err)
+// A reboot says whether its command was issued. Before the command, or when
+// the command could not be started, nothing happened: RefusalNotStarted. A
+// command that ran and failed, or was killed, may have begun a shutdown, so
+// its failure carries no code.
+func TestRebootRefusalSaysWhetherTheCommandRan(t *testing.T) {
+	exitErr := exec.Command("false").Run()
+	var exit *exec.ExitError
+	if !errors.As(exitErr, &exit) {
+		t.Fatalf("false did not exit with an error: %v", exitErr)
+	}
+	armed := func(t *testing.T, run func(context.Context, string, ...string) ([]byte, error), boot func() (string, error)) *Executor {
+		t.Setenv(destructiveLabEnv, "1")
+		e := NewWithOptions(&nvml.Fake{}, Options{EnableDestructiveActions: true})
+		e.run, e.readBootID = run, boot
+		return e
+	}
+	fails := func(err error) func(context.Context, string, ...string) ([]byte, error) {
+		return func(context.Context, string, ...string) ([]byte, error) { return nil, err }
+	}
+	booted := func() (string, error) { return "boot-1", nil }
+	params := map[string]string{"boot_id": "boot-1"}
+	for _, tc := range []struct {
+		name    string
+		exec    func(t *testing.T) *Executor
+		params  map[string]string
+		ok      bool
+		refusal string
+	}{
+		{name: "node not armed", exec: func(*testing.T) *Executor { return NewWithOptions(&nvml.Fake{}, Options{}) },
+			refusal: types.RefusalNotStarted},
+		{name: "boot ID unreadable", exec: func(t *testing.T) *Executor {
+			return armed(t, fails(nil), func() (string, error) { return "", errors.New("no boot_id") })
+		}, refusal: types.RefusalNotStarted},
+		{name: "no boot ID in the request", exec: func(t *testing.T) *Executor { return armed(t, fails(nil), booted) },
+			params: map[string]string{}, refusal: types.RefusalNotStarted},
+		{name: "command not found", exec: func(t *testing.T) *Executor {
+			return armed(t, fails(&exec.Error{Name: "nsenter", Err: exec.ErrNotFound}), booted)
+		}, refusal: types.RefusalNotStarted},
+		{name: "command could not be executed", exec: func(t *testing.T) *Executor {
+			return armed(t, fails(&fs.PathError{Op: "fork/exec", Path: "/bin/nsenter", Err: fs.ErrPermission}), booted)
+		}, refusal: types.RefusalNotStarted},
+		{name: "command ran and failed", exec: func(t *testing.T) *Executor { return armed(t, fails(exitErr), booted) },
+			refusal: ""},
+		{name: "command killed", exec: func(t *testing.T) *Executor { return armed(t, fails(errors.New("signal: killed")), booted) },
+			refusal: ""},
+		{name: "already rebooted", exec: func(t *testing.T) *Executor {
+			return armed(t, fails(nil), func() (string, error) { return "boot-2", nil })
+		}, ok: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := params
+			if tc.params != nil {
+				p = tc.params
+			}
+			res, err := tc.exec(t).Execute(context.Background(), types.Action{ID: "reboot-" + tc.name, Type: types.ActionReboot, Params: p})
+			if res == nil || res.OK != tc.ok || (err == nil) != tc.ok {
+				t.Fatalf("reboot = %+v, %v; want ok %v", res, err, tc.ok)
+			}
+			if res.Refusal != tc.refusal {
+				t.Fatalf("refusal = %q, want %q (error %q)", res.Refusal, tc.refusal, res.Error)
+			}
+		})
 	}
 }

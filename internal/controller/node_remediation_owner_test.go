@@ -4,6 +4,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"github.com/kubeneuron/kubeneuron/internal/actuator"
 	"github.com/kubeneuron/kubeneuron/internal/actuator/agentrpc"
 	"slices"
 	"strings"
@@ -882,6 +883,79 @@ func TestGPUResetAnswerThroughTheQueue(t *testing.T) {
 			}
 			if err := c.transitionWithRepairStep(ctx, mustIncident(t, st, drain.ID), types.StateExecuting, "system", "drain", "start", nil, "platform.drain", false); err != nil {
 				t.Fatalf("drain after the agent's answer: %v", err)
+			}
+		})
+	}
+}
+
+// withRebootLadder gives c a reboot playbook whose failure escalates to a
+// drain, so a reboot that moved on would show in the incident.
+func withRebootLadder(t *testing.T, c *Controller) {
+	t.Helper()
+	engine, err := playbook.NewEngine(map[string]*playbook.Playbook{
+		"reboot": {Name: "reboot", Target: "node", Steps: []playbook.Step{{Name: "reboot", Action: "agent.reboot"}},
+			OnFailure: playbook.OnFailure{EscalateTo: "hammer"}},
+		"hammer": {Name: "hammer", Target: "node", Steps: []playbook.Step{{Name: "drain", Action: "platform.drain"}}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := *c.runtime.Load()
+	rc.Engine = engine
+	c.runtime.Store(&rc)
+}
+
+// A reboot the agent refused before its command is a known outcome; one whose
+// command failed, or that got no answer, may be under way. Neither moves on
+// to a more disruptive playbook.
+func TestRebootAnswerThroughTheQueue(t *testing.T) {
+	unknown := "KubeNeuron requested a reboot of node node-a but cannot confirm whether it ran."
+	for _, tc := range []struct {
+		name, handover string
+		answer         *types.ActionResult
+		state          types.IncidentState
+	}{
+		{"refused before the command", "the agent did not start it because a check on the node did not pass; the step's entry in the incident history names it. This step did not restart the node",
+			&types.ActionResult{Error: "reboot: boot_id param is required (idempotency guard)", Refusal: types.RefusalNotStarted}, types.StateNeedsHuman},
+		{"command failed", unknown,
+			&types.ActionResult{Error: "/bin/nsenter -t 1 -m -u -i -n -p -- systemctl reboot: exit status 1"}, types.StateNeedsHuman},
+		{"no answer", unknown, nil, types.StateNeedsHuman},
+		{"rebooted", "", &types.ActionResult{OK: true, Output: "reboot initiated (boot ID boot-1)"}, types.StateVerifying},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var act actuator.Actuator = &lostDeviceResponse{}
+			c, st := stackTestControllerWithActuator(t, wholeDeviceTopologyPlatform(), act)
+			if tc.answer != nil {
+				c.actuator = agentrpc.New(st, 0)
+			}
+			withRebootLadder(t, c)
+			ctx := t.Context()
+			inc := resetIncident()
+			inc.Target.GPUUUID = ""
+			inc.State, inc.RepairNodeUID, inc.Playbook = types.StateEvaluating, "node-uid-a", "reboot"
+			if err := st.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			if tc.answer != nil {
+				answer := *tc.answer
+				agent := &rigAgent{c: c, node: inc.Target.Node, bootID: "boot-1",
+					answer: func(types.Action) types.ActionResult { return answer }}
+				agent.serve(t)
+			}
+			step := &playbook.Step{Name: "reboot", Action: "agent.reboot"}
+			if err := c.transitionWithRepairStep(ctx, mustIncident(t, st, inc.ID), types.StateExecuting, "system", step.Name, auditStepStartResult(step.Action), nil, step.Action, false); err != nil {
+				t.Fatal(err)
+			}
+			c.runStep(ctx, c.runtime.Load().Engine, mustIncident(t, st, inc.ID), step)
+			if got := mustIncident(t, st, inc.ID); got.State != tc.state || got.Playbook != inc.Playbook {
+				t.Fatalf("state=%v playbook=%q, want %v in %q", got.State, got.Playbook, tc.state, inc.Playbook)
+			}
+			if tc.handover == "" {
+				return
+			}
+			entries := trail(t, st, inc.ID)
+			if last := entries[len(entries)-1]; last.Action != "quarantine" || !strings.Contains(last.Result, tc.handover) {
+				t.Fatalf("handover = %q, want it to say %q", last.Result, tc.handover)
 			}
 		})
 	}

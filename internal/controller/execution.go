@@ -369,17 +369,12 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 			return
 		}
 		if errors.Is(err, errDeviceOutcomeUnknown) {
-			if qErr := c.quarantine(ctx, inc, handover{
-				What:        fmt.Sprintf("KubeNeuron requested %s on a device of node %s but cannot confirm whether it ran.", step.Action, inc.Target.Node),
-				Check:       "Before anything is repeated, compare the action in the incident history with the actual state of the device on that node. Then run",
-				Command:     "kubeneuronctl resolve " + inc.ID,
-				auditParams: map[string]string{"cause": err.Error()},
-			}); qErr != nil {
+			if qErr := c.quarantine(ctx, inc, outcomeUnknownHandover(inc, step, err)); qErr != nil {
 				c.log.Error("device action handoff failed", "incident", inc.ID, "err", qErr)
 			}
 			return
 		}
-		if h, ok := deviceStepRefusal(inc, step, result); ok {
+		if h, ok := agentStepRefusal(inc, step, result); ok {
 			// Not escalated, for the reason idleGuardStopped gives: the step
 			// was refused by a guard or a precondition, and the next playbook
 			// would answer that with a more disruptive step. The agent did
@@ -950,9 +945,10 @@ func (c *Controller) executeAgentStep(ctx context.Context, inc *types.Incident, 
 	})
 	if err != nil {
 		// The agent's refusal code is its claim that the step did not start,
-		// so the device is as it was. Without one, a failure may have come
-		// after the side effect, or from no answer of the agent at all.
-		if device, guarded := repairStepScope(step.Action); device && guarded && !refusedBeforeStart(result) {
+		// so the device or the node is as it was. Without one, a failure may
+		// have come after the side effect, or from no answer of the agent at
+		// all.
+		if sideEffectOnTheAgent(step.Action) && !refusedBeforeStart(result) {
 			return nil, fmt.Errorf("%w (%s): %w", errDeviceOutcomeUnknown, step.Action, err)
 		}
 		// The agent actuator returns the agent's own result with the error of
@@ -972,15 +968,48 @@ func refusedBeforeStart(result *types.ActionResult) bool {
 	return result != nil && types.KnownRefusal(result.Refusal)
 }
 
-// deviceStepRefusal is the handover for a guarded device step the agent
-// refused before it started.
-func deviceStepRefusal(inc *types.Incident, step *playbook.Step, result *types.ActionResult) (handover, bool) {
-	if device, guarded := repairStepScope(step.Action); !device || !guarded || !refusedBeforeStart(result) {
+// sideEffectOnTheAgent reports whether the step is a guarded side effect
+// the agent performs, whose failure without a refusal code leaves its outcome
+// unknown: a device step, or a reboot, which may be under way though its
+// command failed.
+func sideEffectOnTheAgent(wire string) bool {
+	device, guarded := repairStepScope(wire)
+	return guarded && (device || wire == "agent.reboot")
+}
+
+// outcomeUnknownHandover is the handover for such a step whose outcome is
+// unknown.
+func outcomeUnknownHandover(inc *types.Incident, step *playbook.Step, err error) handover {
+	h := handover{
+		What:        fmt.Sprintf("KubeNeuron requested %s on a device of node %s but cannot confirm whether it ran.", step.Action, inc.Target.Node),
+		Check:       "Before anything is repeated, compare the action in the incident history with the actual state of the device on that node. Then run",
+		Command:     "kubeneuronctl resolve " + inc.ID,
+		auditParams: map[string]string{"cause": err.Error()},
+	}
+	if step.Action == "agent.reboot" {
+		h.What = fmt.Sprintf("KubeNeuron requested a reboot of node %s but cannot confirm whether it ran.", inc.Target.Node)
+		h.Check = "Before anything is repeated, check whether the node restarted after the time of the step in the incident history. Then run"
+	}
+	return h
+}
+
+// agentStepRefusal is the handover for such a step the agent refused before
+// it started.
+func agentStepRefusal(inc *types.Incident, step *playbook.Step, result *types.ActionResult) (handover, bool) {
+	if !sideEffectOnTheAgent(step.Action) || !refusedBeforeStart(result) {
 		return handover{}, false
 	}
 	why := "a check on the node did not pass; the step's entry in the incident history names it"
 	if result.Refusal == types.RefusalNotIdle {
 		why = "processes still use the GPU, and the step would have ended them"
+	}
+	if step.Action == "agent.reboot" {
+		return handover{
+			What: fmt.Sprintf("KubeNeuron stopped after step %s on node %s: the agent did not start it because %s. This step did not restart the node, and the next, more disruptive step was not run.",
+				step.Name, inc.Target.Node, why),
+			Check:   "Check the node, and whether earlier steps of this incident left it cordoned or drained. After you handle it, run",
+			Command: "kubeneuronctl resolve " + inc.ID,
+		}, true
 	}
 	return handover{
 		What: fmt.Sprintf("KubeNeuron stopped after step %s on node %s: the agent did not start it because %s. This step did not change the device, and the next, more disruptive step was not run.",
