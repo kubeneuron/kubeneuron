@@ -27,11 +27,20 @@ func (s *SuccessorRecord) Facts(now time.Time, settlement *CloudSettlement) []Su
 	if s.Outcome != "" {
 		status = s.Outcome
 	}
-	node := s.Node
-	if node == "" {
-		node = "(not registered yet)"
+	line := fmt.Sprintf("%s in pool %s, phase %s, %s (operation %s)", s.Node, s.Pool, s.Phase, status, s.Operation)
+	if s.Node == "" {
+		// No node registered: one that ended says that none came, rather
+		// than where a request it withdrew had stood.
+		switch s.Outcome {
+		case SuccessorCapacityDenied:
+			line = fmt.Sprintf("none, the cloud refused a new node in pool %s (%s, operation %s)", s.Pool, status, s.Operation)
+		case SuccessorNotCreated:
+			line = fmt.Sprintf("none, the request was withdrawn before a node existed (%s, operation %s)", status, s.Operation)
+		default:
+			line = fmt.Sprintf("(not registered yet) in pool %s, phase %s, %s (operation %s)", s.Pool, s.Phase, status, s.Operation)
+		}
 	}
-	facts := []SuccessorFact{{"successor", fmt.Sprintf("%s in pool %s, phase %s, %s (operation %s)", node, s.Pool, s.Phase, status, s.Operation)}}
+	facts := []SuccessorFact{{"successor", line}}
 	if s.ReadyAt != nil {
 		end := now
 		if s.EndedAt != nil {

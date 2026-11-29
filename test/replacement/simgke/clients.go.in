@@ -5,6 +5,7 @@ package gcp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"sync"
@@ -42,6 +43,12 @@ type snapshotGroup struct {
 
 func newSDKAPI(_ context.Context, _ settings) (gkeAPI, error) {
 	f := newFakeGKE(1)
+	if os.Getenv("REHEARSAL_GKE_REFUSE") == "quota" {
+		// Every new member stays CREATING with the error Compute Engine gave
+		// the live add-first that GPU quota refused.
+		f.createErrors = []string{"QUOTA_EXCEEDED"}
+		f.createMessages = []string{fmt.Sprintf("Instance '%s' creation failed: Quota 'PREEMPTIBLE_NVIDIA_T4_GPUS' exceeded.  Limit: 1.0 in region us-central1.", testName(testZone, f.groups[0].next))}
+	}
 	c := &rehearsalClient{fixture: f, firstNode: os.Getenv("REHEARSAL_FIRST_NODE"), path: os.Getenv("REHEARSAL_DELETE_SNAPSHOT")}
 	found := false
 	if c.path != "" {

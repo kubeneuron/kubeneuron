@@ -377,6 +377,47 @@ func TestApprovalExpiryHistory(t *testing.T) {
 	}
 }
 
+// A step that did not start counts for an expired approval as the unknown
+// outcome it was recorded as before: as a change, so a person decides. Only
+// the end of the ladder after a refused successor counts it as no change.
+func TestAStepThatDidNotStartChangedNothingOnlyWhereTheLadderEnds(t *testing.T) {
+	start := func(wire string) *types.AuditEntry {
+		return &types.AuditEntry{ToState: types.StateExecuting, Result: auditStepStartResult(wire)}
+	}
+	outcome := func(result string) *types.AuditEntry { return &types.AuditEntry{Result: result} }
+	notStarted := outcome(auditStepNotStartedResult("platform.cordon"))
+	for name, tc := range map[string]struct {
+		trail         []*types.AuditEntry
+		approval, ran bool
+	}{
+		"nothing":     {nil, false, false},
+		"not started": {[]*types.AuditEntry{start("platform.cordon"), notStarted}, true, false},
+		"unknown":     {[]*types.AuditEntry{start("platform.cordon"), outcome(auditStepOutcomeResult("platform.cordon", false, false))}, true, true},
+		"no outcome":  {[]*types.AuditEntry{start("platform.cordon")}, true, true},
+		"an earlier step ran": {[]*types.AuditEntry{
+			start("platform.drain"), outcome(auditStepOutcomeResult("platform.drain", false, true)),
+			start("platform.cordon"), notStarted}, true, true},
+		"an earlier step simulated": {[]*types.AuditEntry{
+			start("platform.drain"), outcome(auditStepOutcomeResult("platform.drain", true, true)),
+			start("platform.cordon"), notStarted}, true, false},
+		"a notification ran": {[]*types.AuditEntry{
+			start("notify.ticket"), outcome(auditStepOutcomeResult("notify.ticket", false, true)),
+			start("platform.cordon"), notStarted}, true, false},
+		"a second start without an outcome": {[]*types.AuditEntry{
+			start("platform.cordon"), notStarted, start("platform.cordon")}, true, true},
+	} {
+		if got := approvalRepairStarted(tc.trail); got != tc.approval {
+			t.Errorf("%s: approvalRepairStarted = %t, want %t", name, got, tc.approval)
+		}
+		if got := repairRan(tc.trail); got != tc.ran {
+			t.Errorf("%s: repairRan = %t, want %t", name, got, tc.ran)
+		}
+	}
+	if kind, wire := approvalAuditStep(notStarted); kind != approvalAuditNotStarted || wire != "platform.cordon" {
+		t.Errorf("not started: kind %v, wire %q", kind, wire)
+	}
+}
+
 func TestWalkObserveThresholdEscalates(t *testing.T) {
 	c, st, _ := walkFixture(t, true)
 	ctx := context.Background()

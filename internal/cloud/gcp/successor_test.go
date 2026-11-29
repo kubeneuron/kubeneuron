@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/cloudtest"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
@@ -195,6 +196,40 @@ func TestAddFirstWithoutCapacityDeletesOnlyTheNewMember(t *testing.T) {
 	f.calls = nil
 	if err := p.ReleaseSuccessor(t.Context(), s); err != nil || len(f.calls) != 0 {
 		t.Fatalf("second release: %v, calls %q", err, f.calls)
+	}
+}
+
+// A refusal for quota names the quota and region that Compute Engine named
+// for the new member, and nothing else of its message.
+func TestAddFirstWithoutQuotaNamesTheQuota(t *testing.T) {
+	for name, tc := range map[string]struct {
+		codes, messages []string
+		want            string
+	}{
+		"regional quota": {[]string{"QUOTA_EXCEEDED"},
+			[]string{"Instance '" + testName(testZone, 3) + "' creation failed: Quota 'PREEMPTIBLE_NVIDIA_T4_GPUS' exceeded.  Limit: 1.0 in region us-central1."},
+			"The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider."},
+		"message in another form": {[]string{"QUOTA_EXCEEDED"}, []string{"quota exceeded"}, capacityreason.Quota.Guidance()},
+		"no message":              {[]string{"QUOTA_EXCEEDED"}, nil, capacityreason.Quota.Guidance()},
+		"the quota code second": {[]string{"CONDITION_NOT_MET", "QUOTA_EXCEEDED"},
+			[]string{"Quota 'CPUS' exceeded.  Limit: 8.0 in region us-central1.", "Quota 'NVIDIA_T4_GPUS' exceeded.  Limit: 1.0 in region us-central1."},
+			"The cloud refused a new node: quota NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider."},
+		"no capacity": {[]string{"ZONE_RESOURCE_POOL_EXHAUSTED"},
+			[]string{"Quota 'NVIDIA_T4_GPUS' exceeded.  Limit: 1.0 in region us-central1."}, capacityreason.Unavailable.Guidance()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGKE(3)
+			f.createErrors, f.createMessages = tc.codes, tc.messages
+			p := testProvider(f)
+			s := prepare(t, p, prepare(t, p, newOperation(), cloud.SuccessorPlanned), cloud.SuccessorRequested)
+			_, err := p.PrepareSuccessor(t.Context(), s)
+			if !errors.Is(err, cloud.ErrReplacementCapacity) {
+				t.Fatalf("settle = %v, want capacity", err)
+			}
+			if got := capacityreason.GuidanceOf(err); got != tc.want {
+				t.Fatalf("guidance = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

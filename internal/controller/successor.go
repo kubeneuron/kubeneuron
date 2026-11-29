@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
 	"github.com/kubeneuron/kubeneuron/internal/impact"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
@@ -552,7 +553,8 @@ func (c *Controller) advanceSuccessor(ctx context.Context, inc *types.Incident, 
 	next, err := plat.PrepareSuccessor(ctx, pin, rec.Successor)
 	switch {
 	case errors.Is(err, cloud.ErrReplacementCapacity):
-		why := c.capacityFailureReason(inc.ID, err).Guidance()
+		c.capacityFailureReason(inc.ID, err) // logs what the provider said
+		why := capacityreason.GuidanceOf(err)
 		if rerr := c.releaseSuccessor(ctx, inc, why); rerr != nil {
 			c.log.Warn("releasing successor after capacity failure", "incident", inc.ID, "err", rerr)
 			return fmt.Errorf("add-first replacement: replacement capacity unavailable: %w: %s Removing what was requested failed and is retried", cloud.ErrReplacementCapacity, why)
@@ -563,7 +565,11 @@ func (c *Controller) advanceSuccessor(ctx context.Context, inc *types.Incident, 
 				return serr
 			}
 		}
-		return fmt.Errorf("add-first replacement: replacement capacity unavailable: %w: %s Node %s was not cordoned or drained", cloud.ErrReplacementCapacity, why, inc.Target.Node)
+		stepErr := fmt.Errorf("add-first replacement: replacement capacity unavailable: %w: %s Node %s was not cordoned or drained", cloud.ErrReplacementCapacity, why, inc.Target.Node)
+		if inc.Successor.Outcome != types.SuccessorCapacityDenied {
+			return stepErr
+		}
+		return deniedSuccessor{pool: inc.Successor.Pool, why: why, quota: capacityreason.QuotaOf(err), err: stepErr}
 	case errors.Is(err, cloud.ErrNeedsOperator):
 		if serr := c.handOverSuccessor(ctx, inc, err); serr != nil {
 			return serr
@@ -966,6 +972,39 @@ func (c *Controller) keepSweptSuccessor(ctx context.Context, inc *types.Incident
 		return c.endSuccessor(ctx, inc, types.SuccessorHandedOver, why+goneNodeKept)
 	}
 	return c.endSuccessorNoticed(ctx, inc, types.SuccessorHandedOver, ownFailure(why+goneNodeKept), keptSuccessorNotice(inc, goneNodeSuccessorHandover(inc)))
+}
+
+// deniedSuccessor fails an add-first step whose successor the cloud refused,
+// once KubeNeuron has withdrawn its request: the step's own action did not
+// run. The ladder goes on as after any failed step; where it ends, the
+// handover says what the cloud refused (deniedSuccessorHandover). why is the
+// operator's next action, and quota the quota the cloud named, or nil.
+type deniedSuccessor struct {
+	pool, why string
+	quota     *capacityreason.NamedQuota
+	err       error
+}
+
+func (e deniedSuccessor) Error() string { return e.err.Error() }
+func (e deniedSuccessor) Unwrap() error { return e.err }
+
+// deniedSuccessorHandover hands inc over once the cloud refused its
+// successor and no action of the incident ran, so the node is as it was.
+func deniedSuccessorHandover(inc *types.Incident, d deniedSuccessor) handover {
+	what := fmt.Sprintf("Nothing was changed: node %s still runs and is not cordoned, and KubeNeuron withdrew its request for a new node in pool %s.", inc.Target.Node, d.pool)
+	check := "KubeNeuron does not try again for this incident. Check whether the node needs repair meanwhile"
+	if d.quota != nil {
+		what += " The cloud refused the new node: " + d.quota.UsedUp() + "."
+		check += ", and request an increase of this quota from the cloud provider."
+	} else {
+		what += " " + d.why
+		check += "."
+	}
+	return handover{
+		What:    what,
+		Check:   check + " After this incident is closed, a later signal for the node opens a new incident and a new attempt under its policy. An Automatic policy starts that attempt no sooner than its nodeCooldown after this one. To close this incident, run:",
+		Command: "kubeneuronctl resolve " + inc.ID,
+	}
 }
 
 // keptLateSuccessor fails an add-first step whose successor was not ready

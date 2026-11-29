@@ -33,6 +33,14 @@ for f in testdata/any-zone/*.json; do
     *) echo "assert-any-zone.jq: $f returned $rc" >&2; failed=1 ;;
   esac
 done
+for f in testdata/quota-refused/*.json; do
+  rc=0
+  jq -e -f assert-quota-refused.jq "$f" >/dev/null || rc=$?
+  case "$(basename "$f"):$rc" in
+    pass-*:0|fail-*:1) ;;
+    *) echo "assert-quota-refused.jq: $f returned $rc" >&2; failed=1 ;;
+  esac
+done
 for f in testdata/restart/*/*.json; do
   name=$(basename "$f" .json)
   rc=0

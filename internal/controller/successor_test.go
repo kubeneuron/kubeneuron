@@ -18,6 +18,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
+	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
@@ -650,8 +651,97 @@ func TestAddFirstNoCapacityLeavesTheNodeAlone(t *testing.T) {
 	if !auditHas(entries, "cordon", "replacement capacity unavailable") {
 		t.Fatalf("no step result names the missing capacity%s", dump(entries))
 	}
+	// The cordon never started, and its outcome says so.
+	if !auditHas(entries, "cordon", auditStepNotStartedResult("platform.cordon")) || auditHas(entries, "cordon", auditStepUnknownPrefix) {
+		t.Fatalf("the cordon's outcome is not recorded as not started%s", dump(entries))
+	}
 	if s := inc.Successor; s == nil || s.Outcome != types.SuccessorCapacityDenied {
 		t.Fatalf("successor = %+v, want capacity-denied", s)
+	}
+}
+
+// A refusal for quota that named the quota names it to the operator: in the
+// successor's reason, the audit and the step's failure.
+func TestAddFirstQuotaRefusalNamesTheQuota(t *testing.T) {
+	p := newSuccessorPlatform()
+	p.capacity = &capacityreason.Failure{Reason: capacityreason.Quota,
+		Quota: &capacityreason.NamedQuota{Name: "PREEMPTIBLE_NVIDIA_T4_GPUS", Region: "us-central1"},
+		Cause: errors.New("Instance 'gke-training-gpu-a-0003' creation failed: Quota 'PREEMPTIBLE_NVIDIA_T4_GPUS' exceeded.  Limit: 1.0 in region us-central1.")}
+	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
+	id := openOn(t, c, "n1")
+	inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.State.Halted() })
+	entries := trail(t, st, id)
+	const why = "The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider."
+	if s := inc.Successor; s == nil || s.Outcome != types.SuccessorCapacityDenied || s.Reason != why {
+		t.Fatalf("successor = %+v, want capacity-denied because %q%s", s, why, dump(entries))
+	}
+	if !auditHas(entries, "successor-capacity-denied", why) || !auditHas(entries, "cordon", why) {
+		t.Fatalf("the audit does not name the quota%s", dump(entries))
+	}
+	data, err := json.Marshal([]any{inc, entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "gke-training-gpu-a-0003") {
+		t.Fatalf("the cloud's message reached the record: %s", data)
+	}
+}
+
+// Where the ladder ends after the cloud refused the successor and nothing
+// ran, the handover says first that the node is as it was, then what the
+// cloud refused and what to do, and ends with the command. The cause stays in
+// the audit, and the notification carries only the handover.
+func TestAddFirstRefusalHandsOverAnUnchangedNode(t *testing.T) {
+	const cloudText = "Instance 'gke-training-gpu-a-0003' creation failed"
+	quota := &capacityreason.NamedQuota{Name: "PREEMPTIBLE_NVIDIA_T4_GPUS", Region: "us-central1"}
+	for name, tc := range map[string]struct {
+		failure        *capacityreason.Failure
+		refused, check string
+	}{
+		"a named quota": {&capacityreason.Failure{Reason: capacityreason.Quota, Quota: quota, Cause: errors.New(cloudText)},
+			"The cloud refused the new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up.",
+			"Check whether the node needs repair meanwhile, and request an increase of this quota from the cloud provider."},
+		"a quota for all regions": {&capacityreason.Failure{Reason: capacityreason.Quota, Quota: &capacityreason.NamedQuota{Name: "GPUS_ALL_REGIONS"}, Cause: errors.New(cloudText)},
+			"The cloud refused the new node: quota GPUS_ALL_REGIONS for all regions is used up.",
+			"Check whether the node needs repair meanwhile, and request an increase of this quota from the cloud provider."},
+		"a quota not named": {&capacityreason.Failure{Reason: capacityreason.Quota, Cause: errors.New(cloudText)},
+			capacityreason.Quota.Guidance(), "Check whether the node needs repair meanwhile."},
+		"no capacity": {&capacityreason.Failure{Reason: capacityreason.Unavailable, Cause: errors.New(cloudText)},
+			capacityreason.Unavailable.Guidance(), "Check whether the node needs repair meanwhile."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newSuccessorPlatform()
+			p.capacity = tc.failure
+			c, st, notifier := successorFixture(t, recoverymode.Automatic, p, "")
+			id := openOn(t, c, "n1")
+			inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.State.Halted() })
+			entries := trail(t, st, id)
+			want := fmt.Sprintf("Nothing was changed: node n1 still runs and is not cordoned, and KubeNeuron withdrew its request for a new node in pool %s. %s "+
+				"KubeNeuron does not try again for this incident. %s After this incident is closed, a later signal for the node opens a new incident and a new attempt under its policy. "+
+				"An Automatic policy starts that attempt no sooner than its nodeCooldown after this one. To close this incident, run: kubeneuronctl resolve %s",
+				inc.Successor.Pool, tc.refused, tc.check, id)
+			var handedOver bool
+			for _, e := range entries {
+				if e.Action == "quarantine" {
+					handedOver = e.Result == want && strings.Contains(e.Params["cause"], "replacement capacity unavailable")
+				}
+			}
+			if inc.State != types.StateNeedsHuman || !handedOver {
+				t.Fatalf("handover is not %q with the cause in the audit%s", want, dump(entries))
+			}
+			notifier.mu.Lock()
+			defer notifier.mu.Unlock()
+			var notified bool
+			for _, ev := range notifier.events {
+				notified = notified || ev.Kind == notify.EventNeedsHuman && ev.Message == want
+				if strings.Contains(ev.Message, "gke-training") || strings.Contains(ev.Message, "replacement capacity unavailable") {
+					t.Errorf("a notification carries the cause: %q", ev.Message)
+				}
+			}
+			if !notified {
+				t.Errorf("no notification carries the handover %q: %+v", want, notifier.events)
+			}
+		})
 	}
 }
 

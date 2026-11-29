@@ -22,6 +22,10 @@ import (
 type failure struct {
 	said string
 	full string
+	// denied is the refusal behind a failed add-first step whose successor
+	// the cloud refused. Where the ladder ends, the handover says what the
+	// cloud refused (ladderEnd).
+	denied *deniedSuccessor
 }
 
 // ownFailure is a reason KubeNeuron wrote itself, with nothing from a cloud or
@@ -38,7 +42,12 @@ func errorFailure(what string, err error, machine string) failure {
 	if why := errorKind(err); why != "" {
 		said += ": " + why
 	}
-	return failure{said: said, full: what + ": " + err.Error()}
+	f := failure{said: said, full: what + ": " + err.Error()}
+	var denied deniedSuccessor
+	if errors.As(err, &denied) {
+		f.denied = &denied
+	}
+	return f
 }
 
 // withDetails is f.said for a channel, with where to read the rest when the

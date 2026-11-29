@@ -536,6 +536,11 @@ func TestSimulatedStepsAreNotRemediation(t *testing.T) {
 			want:    false,
 		},
 		{
+			name:    "a step that did not start is not remediation",
+			results: []string{auditStepNotStartedResult("platform.cordon")},
+			want:    false,
+		},
+		{
 			name: "a legacy action remains evidence beside a new simulated outcome",
 			results: []string{
 				auditStepResult("platform.cordon", false),

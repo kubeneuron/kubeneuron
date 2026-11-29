@@ -847,6 +847,7 @@ const (
 	approvalAuditStart
 	approvalAuditOutcome
 	approvalAuditSimulation
+	approvalAuditNotStarted
 )
 
 func approvalAuditStep(entry *types.AuditEntry) (kind approvalAuditKind, wire string) {
@@ -861,6 +862,8 @@ func approvalAuditStep(entry *types.AuditEntry) (kind approvalAuditKind, wire st
 		return approvalAuditOutcome, strings.TrimPrefix(result, auditExecutingPrefix)
 	case strings.HasPrefix(result, "unknown "):
 		return approvalAuditOutcome, strings.TrimPrefix(result, "unknown ")
+	case outcome && strings.HasPrefix(result, auditNotStarted):
+		return approvalAuditNotStarted, strings.TrimPrefix(result, auditNotStarted)
 	case outcome && strings.HasPrefix(result, auditSimulatingPrefix):
 		return approvalAuditSimulation, strings.TrimPrefix(result, auditSimulatingPrefix)
 	default:
@@ -870,7 +873,19 @@ func approvalAuditStep(entry *types.AuditEntry) (kind approvalAuditKind, wire st
 
 // Every started action except notify, verify and idle guards counts as a change,
 // including unknown actions, unless a simulated outcome accounts for its start.
+// A step that did not start its action counts as well, as the unknown outcome
+// it was recorded as before.
 func approvalRepairStarted(trail []*types.AuditEntry) bool {
+	return actionStarted(trail, true)
+}
+
+// repairRan is approvalRepairStarted, except that a step that did not start
+// its action changed nothing.
+func repairRan(trail []*types.AuditEntry) bool {
+	return actionStarted(trail, false)
+}
+
+func actionStarted(trail []*types.AuditEntry, notStartedCounts bool) bool {
 	pending := map[string]int{}
 	for _, entry := range trail {
 		kind, wire := approvalAuditStep(entry)
@@ -878,12 +893,15 @@ func approvalRepairStarted(trail []*types.AuditEntry) bool {
 		if known && (def.Kind == action.KindNotify || def.Kind == action.KindVerify || def.IdleGuard) {
 			continue
 		}
+		if kind == approvalAuditNotStarted && notStartedCounts {
+			kind = approvalAuditOutcome
+		}
 		switch kind {
 		case approvalAuditStart:
 			pending[wire]++
 		case approvalAuditOutcome:
 			return true
-		case approvalAuditSimulation:
+		case approvalAuditSimulation, approvalAuditNotStarted:
 			if pending[wire] > 0 {
 				pending[wire]--
 			}

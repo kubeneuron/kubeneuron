@@ -210,7 +210,7 @@ jobs:
           node_image: ${{ matrix.node_image }}
 
   kind-replacement:
-    name: kind-replacement (${{ matrix.provider }}${{ matrix.restart && format(', restart {0}', matrix.restart) || '' }}${{ matrix.removed_outside && ', node removed outside' || '' }}${{ matrix.tag && format(', {0}', matrix.tag) || '' }})
+    name: kind-replacement (${{ matrix.provider }}${{ matrix.restart && format(', restart {0}', matrix.restart) || '' }}${{ matrix.removed_outside && ', node removed outside' || '' }}${{ matrix.tag && format(', {0}', matrix.tag) || '' }}${{ matrix.capacity && format(', {0}', matrix.capacity) || '' }})
     strategy:
       fail-fast: false
       matrix:
@@ -218,6 +218,7 @@ jobs:
         restart: [""]
         removed_outside: [""]
         tag: [""]
+        capacity: [""]
         include:
           - name: kind-replacement
             runner: ubuntu-24.04
@@ -335,6 +336,17 @@ jobs:
             target: test-replacement-kind
             kind_sha256: 50030de23cf40a18505f20426f6a8506bedf13c6e509244bd1fa9463721b0f54
             kubectl_sha256: fe80ae4133b44fa2077db4af144e80765eb1b3b2eede55fbff6933c4374d8c6e
+          # The GKE pool refuses the new node of an add-first for GPU quota:
+          # the node is handed to a person unchanged, with the quota named.
+          - provider: gke
+            capacity: quota-refused
+            name: kind-replacement
+            runner: ubuntu-24.04
+            arch: amd64
+            suite: main
+            target: test-replacement-kind
+            kind_sha256: 50030de23cf40a18505f20426f6a8506bedf13c6e509244bd1fa9463721b0f54
+            kubectl_sha256: fe80ae4133b44fa2077db4af144e80765eb1b3b2eede55fbff6933c4374d8c6e
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
@@ -403,6 +415,7 @@ jobs:
           RESTART_SCENARIO: ${{ matrix.restart }}
           REMOVED_OUTSIDE: ${{ matrix.removed_outside }}
           TAG_SCENARIO: ${{ matrix.tag }}
+          CAPACITY_SCENARIO: ${{ matrix.capacity }}
           INTEGRATION_SUITE: ${{ matrix.suite }}
         run: make ${{ matrix.target || 'test-integration-kind' }}
 

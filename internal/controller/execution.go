@@ -316,7 +316,7 @@ func (c *Controller) startStepThen(ctx context.Context, inc *types.Incident, ste
 // the engine snapshot that admitted the step.
 func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *types.Incident, step *playbook.Step) {
 	result, err := c.executeStep(ctx, inc, step)
-	if auditErr := c.appendAudit(ctx, inc, "system", step.Name, c.stepOutcome(ctx, inc, step, result)); auditErr != nil {
+	if auditErr := c.appendAudit(ctx, inc, "system", step.Name, c.stepOutcome(ctx, inc, step, result, err)); auditErr != nil {
 		// The start record remains, but intentionally does not count as a repair
 		// without this outcome. Logging and proceeding is safer than repeating a
 		// side effect merely because its audit write was temporarily unavailable.
@@ -492,7 +492,11 @@ func (c *Controller) stepWasSimulated(ctx context.Context, inc *types.Incident, 
 	return c.simulating(ctx, inc) && (!ok || !def.Compensating)
 }
 
-func (c *Controller) stepOutcome(ctx context.Context, inc *types.Incident, step *playbook.Step, result *types.ActionResult) string {
+func (c *Controller) stepOutcome(ctx context.Context, inc *types.Incident, step *playbook.Step, result *types.ActionResult, err error) string {
+	var notStarted stepNotStarted
+	if result == nil && errors.As(err, &notStarted) {
+		return auditStepNotStartedResult(step.Action)
+	}
 	if result == nil || !result.OK {
 		return auditStepOutcomeResult(step.Action, false, false)
 	}
@@ -658,6 +662,13 @@ func (c *Controller) executeStep(ctx context.Context, inc *types.Incident, step 
 	}
 }
 
+// stepNotStarted is the error of a step that failed before its own action
+// ran: the add-first wait for a replacement, which comes first.
+type stepNotStarted struct{ err error }
+
+func (e stepNotStarted) Error() string { return e.err.Error() }
+func (e stepNotStarted) Unwrap() error { return e.err }
+
 // currentRuntimeDryRun reads the currently installed snapshot without a
 // context pin.  It is used only as the one-way last-mile stop in executeStep;
 // normal planning and admission use the coherent snapshot carried by ctx.
@@ -694,7 +705,7 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 	// as before. On a disabled policy (the default) it is a single boolean.
 	if c.successorStep(ctx, inc, step) {
 		if err := c.awaitSuccessor(ctx, inc); err != nil {
-			return nil, err
+			return nil, stepNotStarted{err}
 		}
 	}
 	c.coordinateCheckpoint(ctx, inc, step, op)
@@ -935,22 +946,22 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 	if inc.Attempt >= maxEscalationAttempts {
 		// The ladder has climbed as far as it is allowed to on its own. Fail
 		// closed to a human instead of continuing to drive destructive rungs.
-		return c.quarantineAfterStep(ctx, inc,
+		return c.quarantineAfterStep(ctx, inc, c.ladderEnd(ctx, inc, reason,
 			handover{
 				What:        fmt.Sprintf("KubeNeuron stopped automatic repair after %d attempts.", inc.Attempt),
 				Check:       "Review the steps recorded in this incident and check whether the affected node still needs repair. Then run",
 				Command:     "kubeneuronctl resolve " + inc.ID,
 				auditParams: map[string]string{"cause": reason.full},
-			}, completed)
+			}), completed)
 	}
 	next, ok := c.runtimeConfig(ctx).Engine.Escalation(inc.Playbook)
 	if !ok {
-		return c.quarantineAfterStep(ctx, inc, handover{
+		return c.quarantineAfterStep(ctx, inc, c.ladderEnd(ctx, inc, reason, handover{
 			What:        fmt.Sprintf("KubeNeuron could not continue the repair: no next playbook is configured after playbook %s.", inc.Playbook),
 			Check:       "Review the last step in the incident and check whether the affected node needs further repair. Then run",
 			Command:     "kubeneuronctl resolve " + inc.ID,
 			auditParams: map[string]string{"cause": reason.full},
-		}, completed)
+		}), completed)
 	}
 	metrics.EscalationsTotal.Inc()
 	previous := inc.Playbook
@@ -965,6 +976,26 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 		Kind: notify.EventActionTaken, Incident: inc,
 		Message: fmt.Sprintf("escalated to playbook %s: %s", next.Name, reason.withDetails(inc.ID)),
 	})
+}
+
+// ladderEnd is h, the handover where the ladder ends, unless the cloud
+// refused the failed step's successor and no action of the incident ran:
+// then it is the handover that says the node is as it was, with h's audit.
+func (c *Controller) ladderEnd(ctx context.Context, inc *types.Incident, reason failure, h handover) handover {
+	if reason.denied == nil {
+		return h
+	}
+	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	if err != nil {
+		c.log.Warn("reading the audit trail for the handover failed", "incident", inc.ID, "err", err)
+		return h
+	}
+	if repairRan(trail) {
+		return h
+	}
+	denied := deniedSuccessorHandover(inc, *reason.denied)
+	denied.auditParams = h.auditParams
+	return denied
 }
 
 // cancelPendingActions tombstones the incident's undelivered queue entries

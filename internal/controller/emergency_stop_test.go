@@ -144,7 +144,7 @@ func TestEmergencyDryRunStopsAPreviouslyPinnedPlatformDispatch(t *testing.T) {
 	if result == nil || !strings.Contains(result.Output, "DRY-RUN") {
 		t.Fatalf("result = %+v, want a dry-run result", result)
 	}
-	if got, want := c.stepOutcome(ctx, inc, step, result), auditStepOutcomeResult(step.Action, true, true); got != want {
+	if got, want := c.stepOutcome(ctx, inc, step, result, nil), auditStepOutcomeResult(step.Action, true, true); got != want {
 		t.Fatalf("outcome = %q, want %q; a final DryRun stop must not be reported as a real repair", got, want)
 	}
 }
@@ -285,7 +285,7 @@ func TestUnsuccessfulStepDoesNotClaimAnExecutionOutcome(t *testing.T) {
 	inc := &types.Incident{ID: "inc-unknown", Target: types.Target{Node: "node-a"}}
 	step := &playbook.Step{Name: "cordon", Action: "platform.cordon"}
 	result := &types.ActionResult{OK: false, Error: "platform rejected the call"}
-	if got, want := c.stepOutcome(context.Background(), inc, step, result), auditStepOutcomeResult(step.Action, false, false); got != want {
+	if got, want := c.stepOutcome(context.Background(), inc, step, result, nil), auditStepOutcomeResult(step.Action, false, false); got != want {
 		t.Fatalf("outcome = %q, want %q; a rejected action is not proof of remediation", got, want)
 	}
 }

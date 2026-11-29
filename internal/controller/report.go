@@ -221,6 +221,13 @@ const (
 	// store can fall back to records written before outcome auditing existed.
 	auditStepOutcomePrefix = "step-outcome: "
 	auditStepUnknownPrefix = auditStepOutcomePrefix + "unknown "
+	// auditStepNotStartedPrefix is the outcome of a step that failed before
+	// its own action ran: an add-first step whose replacement never came.
+	// Every reader counts it as the unknown outcome it stands for, except
+	// the handover where the ladder ends after a refused successor
+	// (repairRan): there, it changed nothing.
+	auditStepNotStartedPrefix = auditStepOutcomePrefix + auditNotStarted
+	auditNotStarted           = "not started "
 )
 
 func auditExecutingResult(wireAction string) string { return auditExecutingPrefix + wireAction }
@@ -239,6 +246,16 @@ func auditStepOutcomeResult(wireAction string, simulated, known bool) string {
 		return auditStepUnknownPrefix + wireAction
 	}
 	return auditStepOutcomePrefix + auditStepResult(wireAction, simulated)
+}
+
+func auditStepNotStartedResult(wireAction string) string {
+	return auditStepNotStartedPrefix + wireAction
+}
+
+// unknownOutcome reports whether an outcome, without its prefix, records no
+// known result of the step's action.
+func unknownOutcome(result string) bool {
+	return strings.HasPrefix(result, "unknown ") || strings.HasPrefix(result, auditNotStarted)
 }
 
 // remediationExecuted reports whether an incident's durable step outcomes
@@ -270,7 +287,7 @@ func remediationOutcome(results []string, simulated bool) bool {
 		if outcome, ok := strings.CutPrefix(result, auditStepOutcomePrefix); ok {
 			result = outcome
 		}
-		if strings.HasPrefix(result, "unknown ") {
+		if unknownOutcome(result) {
 			continue
 		}
 		if simulated != strings.HasPrefix(result, auditSimulatingPrefix) {

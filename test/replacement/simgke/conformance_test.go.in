@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/cloudtest"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/test/replacement/restartsim"
@@ -74,5 +75,33 @@ func TestKindSimulatorRestartAfterResize(t *testing.T) {
 	}
 	if snap.Calls != 1 || snap.Groups[0].Target != 1 {
 		t.Fatalf("snapshot %+v", snap)
+	}
+}
+
+// With REHEARSAL_GKE_REFUSE=quota the pool refuses the new node of an
+// add-first as Compute Engine refused it in the live run: the provider names
+// the quota and its region, and the release takes the pool back to its size.
+func TestKindSimulatorRefusesForQuota(t *testing.T) {
+	t.Setenv("REHEARSAL_GKE_REFUSE", "quota")
+	t.Setenv("REHEARSAL_FIRST_NODE", "replacement-test-worker")
+	s := settings{project: testProject, location: testLocation, cluster: testCluster}
+	api, err := newSDKAPI(t.Context(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := newWithAPI(s, api)
+	op := cloud.Successor{Operation: "inc-1-a1", Instance: testProject + "/" + testZone + "/replacement-test-worker"}
+	requested := prepare(t, p, prepare(t, p, op, cloud.SuccessorPlanned), cloud.SuccessorRequested)
+	_, err = p.PrepareSuccessor(t.Context(), requested)
+	want := "The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider."
+	if !errors.Is(err, cloud.ErrReplacementCapacity) || capacityreason.GuidanceOf(err) != want {
+		t.Fatalf("prepare = %v, want the quota named", err)
+	}
+	if err := p.ReleaseSuccessor(t.Context(), requested); err != nil {
+		t.Fatal(err)
+	}
+	g := api.(*rehearsalClient).fixture.groups[0]
+	if g.target != 1 || len(g.members) != 1 || g.members[0].Name != "replacement-test-worker" {
+		t.Fatalf("pool after the release: size %d, members %+v", g.target, g.members)
 	}
 }

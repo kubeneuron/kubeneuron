@@ -82,12 +82,13 @@ type group struct {
 }
 
 // member is one managed instance of a group. Errors are the codes of its last
-// creation attempt.
+// creation attempt, and Messages their messages, in the same order.
 type member struct {
-	Name   string
-	Action string // currentAction: NONE once the instance is up
-	Status string // instanceStatus: RUNNING once the VM runs
-	Errors []string
+	Name     string
+	Action   string // currentAction: NONE once the instance is up
+	Status   string // instanceStatus: RUNNING once the VM runs
+	Errors   []string
+	Messages []string
 }
 
 // vm is what this package reads from a Compute Engine instance.
@@ -244,6 +245,7 @@ func (a *sdkAPI) Members(ctx context.Context, g groupRef) ([]member, error) {
 		m := member{Name: name, Action: mi.GetCurrentAction(), Status: mi.GetInstanceStatus()}
 		for _, e := range mi.GetLastAttempt().GetErrors().GetErrors() {
 			m.Errors = append(m.Errors, e.GetCode())
+			m.Messages = append(m.Messages, e.GetMessage())
 		}
 		all = append(all, m)
 	}

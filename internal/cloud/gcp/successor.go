@@ -199,7 +199,11 @@ func (p *Provider) settleSuccessor(ctx context.Context, s cloud.Successor) (clou
 	}
 	m := added[0]
 	if index := slices.IndexFunc(m.Errors, capacityCode); index >= 0 {
-		return s, &capacityreason.Failure{Reason: CapacityReason(m.Errors[index]), Cause: fmt.Errorf("gcp: node pool %s could not create instance %s (%s)", pl.Name, m.Name, strings.Join(m.Errors, ", "))}
+		failure := &capacityreason.Failure{Reason: CapacityReason(m.Errors[index]), Cause: fmt.Errorf("gcp: node pool %s could not create instance %s (%s)", pl.Name, m.Name, strings.Join(m.Errors, ", "))}
+		if failure.Reason == capacityreason.Quota && index < len(m.Messages) {
+			failure.Quota = gceQuota(m.Messages[index])
+		}
+		return s, failure
 	}
 	if m.Action != "NONE" || m.Status != "RUNNING" {
 		return s, nil // still creating

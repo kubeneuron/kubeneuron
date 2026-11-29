@@ -34,11 +34,11 @@ type fakeGroup struct {
 	next    int
 }
 
-func (g *fakeGroup) grow(to int32, errs []string) {
+func (g *fakeGroup) grow(to int32, errs []string, messages ...string) {
 	for int32(len(g.members)) < to {
 		m := member{Name: testName(g.ref.zone, g.next), Action: "NONE", Status: "RUNNING"}
 		if len(errs) > 0 {
-			m = member{Name: m.Name, Action: "CREATING", Errors: errs}
+			m = member{Name: m.Name, Action: "CREATING", Errors: errs, Messages: messages}
 		}
 		g.members = append(g.members, m)
 		g.next++
@@ -59,7 +59,9 @@ type fakeGKE struct {
 
 	setSizeErr   error
 	createErrors []string
-	deleteErr    error
+	// createMessages are the messages of createErrors, in the same order.
+	createMessages []string
+	deleteErr      error
 	// hold leaves the next resize running, with no new member, until
 	// Deliver; lose applies the next resize and fails its answer.
 	hold, held, lose bool
@@ -186,7 +188,7 @@ func (f *fakeGKE) SetPoolSize(_ context.Context, pool string, size int32) (strin
 
 func (f *fakeGKE) fill() {
 	for _, g := range f.groups {
-		g.grow(g.target, f.createErrors)
+		g.grow(g.target, f.createErrors, f.createMessages...)
 	}
 }
 

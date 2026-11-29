@@ -404,10 +404,11 @@ test-replacement-assertions:
 	bash test/replacement/test-diagnostics.sh
 
 # The rehearsal simulators swap in for the cloud clients only under this
-# overlay, so ./... never checks that they still keep the provider contract.
+# overlay, so ./... never checks that they still keep the provider contract,
+# or the cases the rehearsal sets them up for.
 .PHONY: test-replacement-conformance
 test-replacement-conformance:
-	$(GO) test -count=1 -overlay=test/replacement/conformance.json -run TestKindSimulatorConformance ./internal/cloud/aws/ ./internal/cloud/azure/ ./internal/cloud/gcp/
+	$(GO) test -count=1 -overlay=test/replacement/conformance.json -run TestKindSimulator ./internal/cloud/aws/ ./internal/cloud/azure/ ./internal/cloud/gcp/
 
 kind-clean:
 	$(KIND) delete cluster --name "$(KIND_CLUSTER_NAME)"
