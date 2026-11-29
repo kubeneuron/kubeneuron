@@ -193,13 +193,7 @@ func TestGlobalPauseStillStartsCompensatingStackRestore(t *testing.T) {
 		t.Fatalf("start compensating restore while paused: %v", err)
 	}
 
-	deadline := time.Now().Add(time.Second)
-	for c.isInFlight(inc.ID) && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if c.isInFlight(inc.ID) {
-		t.Fatal("compensating restore did not finish")
-	}
+	waitStepDone(t, c, inc.ID)
 	got, err := st.GetIncident(ctx, inc.ID)
 	if err != nil {
 		t.Fatal(err)
