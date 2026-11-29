@@ -112,6 +112,19 @@ type Journal struct {
 type diskRecord struct {
 	Version int   `json:"version"`
 	Entry   Entry `json:"entry"`
+	// Refusal is the result's refusal code, which types.ActionResult leaves
+	// out of its JSON (it travels in a header on the wire). Kept here, a
+	// result posted again after a restart still carries it. A record
+	// without the key decodes with no refusal, as before.
+	Refusal string `json:"refusal,omitempty"`
+}
+
+func newDiskRecord(entry Entry) diskRecord {
+	record := diskRecord{Version: journalVersion, Entry: entry}
+	if entry.Result != nil {
+		record.Refusal = entry.Result.Refusal
+	}
+	return record
 }
 
 // Open creates or opens a local journal. A malformed final record is treated
@@ -393,7 +406,7 @@ func entryHistory(entry Entry) []diskRecord {
 		case StateOutcomeKnown, StateReported:
 			e.Result = cloneResult(entry.Result)
 		}
-		records = append(records, diskRecord{Version: journalVersion, Entry: e})
+		records = append(records, newDiskRecord(e))
 	}
 	return records
 }
@@ -470,7 +483,7 @@ func (j *Journal) appendLocked(entry Entry) error {
 	if err := validateEntry(entry); err != nil {
 		return err
 	}
-	record := diskRecord{Version: journalVersion, Entry: entry}
+	record := newDiskRecord(entry)
 	line, err := json.Marshal(record)
 	if err != nil {
 		return fmt.Errorf("encode action journal record: %w", err)
@@ -514,6 +527,9 @@ func (j *Journal) applyRecordLocked(record diskRecord) error {
 	}
 	if err := validateEntry(record.Entry); err != nil {
 		return err
+	}
+	if record.Entry.Result != nil {
+		record.Entry.Result.Refusal = record.Refusal
 	}
 	id := record.Entry.Action.ID
 	current, exists := j.entries[id]

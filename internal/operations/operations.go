@@ -2181,6 +2181,10 @@ func diagnosticActionResultSummary(result *types.ActionResult) (state, outcome, 
 	if result.OK {
 		return "completed", "diagnostic action completed; raw result retained as restricted evidence", evidence
 	}
+	if result.Refusal == types.RefusalNoDCGMClient {
+		// A fixed text, not the agent's prose: the diagnostic never started.
+		return "failed", types.NoDCGMClientMessage, evidence
+	}
 	combined := strings.ToLower(result.Error + "\n" + result.Output)
 	if strings.Contains(combined, "unsupported") || strings.Contains(combined, "not supported") {
 		return "failed", "diagnostic capability is unsupported by the reporting agent", evidence

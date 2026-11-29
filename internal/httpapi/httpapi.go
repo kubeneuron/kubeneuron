@@ -1009,7 +1009,7 @@ func (s *Server) handleActionResult(w http.ResponseWriter, r *http.Request) {
 	// build knows are accepted: an unrecognised string must read as "no
 	// refusal" rather than as an unknown one, since every consumer treats a
 	// known code as a positive claim.
-	if refusal := r.Header.Get(types.AgentActionRefusalHeader); refusal == types.RefusalNotIdle {
+	if refusal := r.Header.Get(types.AgentActionRefusalHeader); types.KnownRefusal(refusal) {
 		res.Refusal = refusal
 	}
 	actionID := r.PathValue("id")

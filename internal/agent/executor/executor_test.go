@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"github.com/kubeneuron/kubeneuron/internal/agent/dcgm"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,6 +47,7 @@ func newTestExecutor(t *testing.T, bootID string, run *scripted) *Executor {
 	e.BundleDir = t.TempDir()
 	e.run = run.run
 	e.readBootID = func() (string, error) { return bootID, nil }
+	e.lookPath = func(name string) (string, error) { return name, nil }
 	return e
 }
 
@@ -125,29 +128,131 @@ func TestIdleActionsUseGPUDriver(t *testing.T) {
 	}
 }
 
-func TestRunDiagValidatesLevelAndCapturesOutput(t *testing.T) {
+func TestRunDiagRunsTheAttestedClientAndEngine(t *testing.T) {
+	for _, tt := range []struct {
+		name, client, endpoint, level, want string
+	}{
+		{name: "named client and engine", client: "/host/nvidia/bin/dcgmi", endpoint: "10.0.1.7:5555", level: "2",
+			want: "/host/nvidia/bin/dcgmi diag --host 10.0.1.7:5555 -r 2"},
+		{name: "local engine", client: "/host/nvidia/bin/dcgmi", level: "3", want: "/host/nvidia/bin/dcgmi diag -r 3"},
+		{name: "default level", client: "/host/nvidia/bin/dcgmi", want: "/host/nvidia/bin/dcgmi diag -r 1"},
+		{name: "no client named", want: "dcgmi diag -r 1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			run := &scripted{output: "Deployment: Pass"}
+			e := newTestExecutor(t, "boot-1", run)
+			e.DCGMClientPath, e.DCGMEndpoint = tt.client, tt.endpoint
+			params := map[string]string{}
+			if tt.level != "" {
+				params["diag_level"] = tt.level
+			}
+			res, err := e.Execute(context.Background(), types.Action{ID: "d1", Type: types.ActionRunDiag, Params: params})
+			if err != nil || !res.OK || !strings.Contains(res.Output, "Pass") {
+				t.Fatalf("diag = %+v, %v", res, err)
+			}
+			// The client and engine attestation uses, so the verdict that
+			// advances or halts a ladder comes from the client whose version
+			// the agent reports. --host must follow the subcommand.
+			if len(run.calls) != 1 || run.calls[0] != tt.want {
+				t.Fatalf("calls = %q, want [%q]", run.calls, tt.want)
+			}
+		})
+	}
+}
+
+func TestRunDiagRejectsLevelsOutsideTheFixedSet(t *testing.T) {
+	for _, level := range []string{"0", "4", "9", "1 --host 10.0.0.9", "-r", " 1"} {
+		run := &scripted{}
+		e := newTestExecutor(t, "boot-1", run)
+		res, err := e.Execute(context.Background(), types.Action{
+			ID: "d-" + level, Type: types.ActionRunDiag, Params: map[string]string{"diag_level": level},
+		})
+		if err == nil || res.OK {
+			t.Fatalf("diag_level %q = %+v, %v; want a failure", level, res, err)
+		}
+		if len(run.calls) != 0 {
+			t.Fatalf("diag_level %q ran %q; nothing may reach the command line", level, run.calls)
+		}
+		if res.Refusal != "" {
+			t.Fatalf("diag_level %q refusal = %q, want none", level, res.Refusal)
+		}
+	}
+}
+
+// TestRunDiagRefusesWithoutAClient pins the refusal for a node whose DCGM
+// client is not there, such as the default path in an image that carries no
+// client. It is a refusal with its own code, not a failed diagnostic: no GPU
+// was tested, so it must not count as a failed repair.
+func TestRunDiagRefusesWithoutAClient(t *testing.T) {
+	dir := t.TempDir()
+	notExecutable := filepath.Join(dir, "dcgmi-not-executable")
+	if err := os.WriteFile(notExecutable, []byte("#!/bin/sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, client := range []string{filepath.Join(dir, "dcgmi"), notExecutable, dcgm.BundledClientPath} {
+		run := &scripted{}
+		e := newTestExecutor(t, "boot-1", run)
+		e.lookPath = exec.LookPath
+		e.DCGMClientPath = client
+		if client == dcgm.BundledClientPath {
+			// The real lookup would depend on the machine running the test.
+			e.lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+		}
+		res, err := e.Execute(context.Background(), types.Action{
+			ID: "d1", Type: types.ActionRunDiag, Params: map[string]string{"diag_level": "1"},
+		})
+		if err == nil || res == nil || res.OK {
+			t.Fatalf("client %s: diag = %+v, %v; want a refusal", client, res, err)
+		}
+		if res.Refusal != types.RefusalNoDCGMClient {
+			t.Fatalf("client %s: refusal = %q, want %q", client, res.Refusal, types.RefusalNoDCGMClient)
+		}
+		if len(run.calls) != 0 {
+			t.Fatalf("client %s: ran %q before refusing", client, run.calls)
+		}
+		// The operator reads this text: what happened, what to check, and
+		// the field to set last, without the agent's internal paths.
+		if res.Error != types.NoDCGMClientMessage || !strings.HasSuffix(res.Error, "spec.agent.hostTooling.dcgmiPath") {
+			t.Fatalf("client %s: error = %q", client, res.Error)
+		}
+		for _, leak := range []string{client, "fork/exec", "/usr/bin"} {
+			if strings.Contains(res.Error, leak) {
+				t.Fatalf("client %s: error %q names %q", client, res.Error, leak)
+			}
+		}
+	}
+}
+
+func TestRunDiagFindsAnExecutableClient(t *testing.T) {
+	client := filepath.Join(t.TempDir(), "dcgmi")
+	if err := os.WriteFile(client, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	run := &scripted{output: "Deployment: Pass"}
 	e := newTestExecutor(t, "boot-1", run)
-
-	res, err := e.Execute(context.Background(), types.Action{
-		ID: "d1", Type: types.ActionRunDiag, Params: map[string]string{"diag_level": "2"},
-	})
-	if err != nil || !strings.Contains(res.Output, "Pass") {
+	e.lookPath = exec.LookPath
+	e.DCGMClientPath = client
+	res, err := e.Execute(context.Background(), types.Action{ID: "d1", Type: types.ActionRunDiag})
+	if err != nil || !res.OK || res.Refusal != "" {
 		t.Fatalf("diag = %+v, %v", res, err)
 	}
-	// The PINNED client path, not a bare "dcgmi". The agent's PATH begins with
-	// the host tooling directory, so a bare lookup would run whatever client
-	// the node carries — while the version the agent attests comes from the
-	// bundled one. The diagnostic whose verdict advances or halts a
-	// remediation ladder must come from the client we shipped.
-	if run.calls[0] != dcgm.BundledClientPath+" diag -r 2" {
-		t.Fatalf("call = %q, want the bundled client at %s", run.calls[0], dcgm.BundledClientPath)
+	if len(run.calls) != 1 || run.calls[0] != client+" diag -r 1" {
+		t.Fatalf("calls = %q", run.calls)
 	}
+}
 
-	if _, err := e.Execute(context.Background(), types.Action{
-		ID: "d2", Type: types.ActionRunDiag, Params: map[string]string{"diag_level": "9"},
-	}); err == nil {
-		t.Fatal("invalid diag level must fail")
+// TestRunDiagFailureIsNotARefusal keeps a diagnostic that ran and failed a
+// failed repair, as before: only a diagnostic that never started is refused.
+func TestRunDiagFailureIsNotARefusal(t *testing.T) {
+	run := &scripted{output: "Memory: Fail", err: errors.New("exit status 226")}
+	e := newTestExecutor(t, "boot-1", run)
+	e.DCGMClientPath = "/host/nvidia/bin/dcgmi"
+	res, err := e.Execute(context.Background(), types.Action{ID: "d1", Type: types.ActionRunDiag})
+	if err == nil || res.OK {
+		t.Fatalf("diag = %+v, %v; want a failure", res, err)
+	}
+	if res.Refusal != "" || !strings.Contains(res.Output, "Memory: Fail") {
+		t.Fatalf("diag = %+v; want a plain failure with its output", res)
 	}
 }
 

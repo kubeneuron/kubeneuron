@@ -20,6 +20,7 @@ type actionBackend struct {
 	registrationBackend
 	queued      map[string]*types.QueuedAction // by node
 	completed   []string
+	results     []types.ActionResult
 	rejected    bool
 	completeErr error // when set, returned even for a matching action
 }
@@ -41,6 +42,7 @@ func (b *actionBackend) CompleteAction(_ *http.Request, node, actionID, leaseTok
 		return b.completeErr
 	}
 	b.completed = append(b.completed, actionID)
+	b.results = append(b.results, res)
 	return nil
 }
 
@@ -109,6 +111,35 @@ func TestActionResultRoundTrip(t *testing.T) {
 	}
 	if len(backend.completed) != 1 || backend.completed[0] != "act-1" {
 		t.Fatalf("completed = %v", backend.completed)
+	}
+}
+
+// TestActionResultAcceptsOnlyKnownRefusals: a refusal code is a positive claim
+// to every consumer, so a string this build does not know reads as none.
+func TestActionResultAcceptsOnlyKnownRefusals(t *testing.T) {
+	for _, tt := range []struct{ header, want string }{
+		{types.RefusalNotIdle, types.RefusalNotIdle},
+		{types.RefusalNoDCGMClient, types.RefusalNoDCGMClient},
+		{"", ""},
+		{"no_such_code", ""},
+	} {
+		backend := &actionBackend{queued: map[string]*types.QueuedAction{
+			"node-a": {Node: "node-a", Action: types.Action{ID: "act-1", Type: types.ActionRunDiag}, LeaseToken: "lease-a"},
+		}}
+		body := `{"action_id":"act-1","ok":false,"error":"refused","started_at":"2026-07-14T00:00:00Z","finished_at":"2026-07-14T00:00:01Z"}`
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, types.AgentActionLeasePath+"/act-1/result", strings.NewReader(body))
+		req.Header.Set(types.AgentActionLeaseHeader, "lease-a")
+		if tt.header != "" {
+			req.Header.Set(types.AgentActionRefusalHeader, tt.header)
+		}
+		agentRoutesFor(backend, "node-a").ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent || len(backend.results) != 1 {
+			t.Fatalf("header %q: status = %d, results %d, body %s", tt.header, rec.Code, len(backend.results), rec.Body.String())
+		}
+		if got := backend.results[0].Refusal; got != tt.want {
+			t.Fatalf("header %q: stored refusal = %q, want %q", tt.header, got, tt.want)
+		}
 	}
 }
 

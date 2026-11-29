@@ -65,16 +65,25 @@ func New(path string) *Prober {
 	}}
 }
 
-// hostArgs points dcgmi at the configured host engine. The flag must follow
-// the subcommand: dcgmi parses "dcgmi discovery --host X -l" but answers
-// "dcgmi --host X discovery -l" with its usage text, which a caller reading
-// only the exit status would mistake for a working probe. Only queries that
-// need the engine carry it; --version answers from the client binary alone.
-func (p *Prober) hostArgs() []string {
-	if p == nil || strings.TrimSpace(p.Endpoint) == "" {
+// EngineArgs points a dcgmi subcommand at a host engine; an empty endpoint
+// leaves dcgmi's own default. The flag must follow the subcommand: dcgmi
+// parses "dcgmi discovery --host X -l" but answers "dcgmi --host X discovery
+// -l" with its usage text, which a caller reading only the exit status would
+// mistake for a working command.
+func EngineArgs(endpoint string) []string {
+	if endpoint = strings.TrimSpace(endpoint); endpoint == "" {
 		return nil
 	}
-	return []string{"--host", p.Endpoint}
+	return []string{"--host", endpoint}
+}
+
+// hostArgs points dcgmi at the configured host engine. Only queries that
+// need the engine carry it; --version answers from the client binary alone.
+func (p *Prober) hostArgs() []string {
+	if p == nil {
+		return nil
+	}
+	return EngineArgs(p.Endpoint)
 }
 
 // Version returns a normalized exact DCGM version, prefixed with dcgm-. It

@@ -411,6 +411,9 @@ func New(cfg Config, driver nvml.GPUDriver, log *slog.Logger) (*Agent, error) {
 	if len(cfg.RebootCommand) != 0 {
 		exec.RebootCommand = append([]string(nil), cfg.RebootCommand...)
 	}
+	// The diagnostic runs the client and engine that attestation uses.
+	exec.DCGMClientPath = cfg.NVIDIAObservation.DCGMPath
+	exec.DCGMEndpoint = cfg.NVIDIAObservation.DCGMEndpoint
 	if cfg.EnableDestructiveActions {
 		// A node that cannot reboot must say so now, not after an operator has
 		// approved the most destructive step a playbook has. Reachability is

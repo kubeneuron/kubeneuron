@@ -413,3 +413,68 @@ func TestReceivedActionCanRecordAKnownOutcomeWithoutRunning(t *testing.T) {
 		t.Fatalf("replayed entry = %#v", entry)
 	}
 }
+
+// TestRefusalSurvivesReopenAndCompaction keeps the refusal code with a result
+// the agent posts again after a restart. types.ActionResult leaves the code
+// out of its JSON, so without the record's own key a replayed run_diag
+// refusal would reach the controller as a plain failed diagnostic.
+func TestRefusalSurvivesReopenAndCompaction(t *testing.T) {
+	journal, path := openTestJournal(t)
+	action := types.Action{ID: "diag-1", Type: types.ActionRunDiag, Params: map[string]string{"diag_level": "1"}, Timeout: time.Minute}
+	if _, err := journal.RecordReceived(action); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := journal.MarkRunning(action.ID); err != nil {
+		t.Fatal(err)
+	}
+	refused := testResult(action.ID)
+	refused.OK, refused.Output, refused.Error = false, "", types.NoDCGMClientMessage
+	refused.Refusal = types.RefusalNoDCGMClient
+	if _, err := journal.RecordOutcome(action.ID, refused); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := journal.RecordOutcome(action.ID, refused); err != nil {
+		t.Fatalf("repeating the same refused outcome = %v, want idempotent", err)
+	}
+
+	check := func(stage string) {
+		t.Helper()
+		reopened, err := Open(path)
+		if err != nil {
+			t.Fatalf("%s: Open() = %v", stage, err)
+		}
+		got, ok := reopened.Get(action.ID)
+		if !ok || got.Result == nil || *got.Result != refused {
+			t.Fatalf("%s: result = %#v, want %#v", stage, got.Result, refused)
+		}
+	}
+	check("reopen")
+
+	// Compaction rewrites every surviving action from its entry.
+	reportEntry(t, journal, "old", true)
+	if removed, err := journal.CompactReported(0); err != nil || removed != 1 {
+		t.Fatalf("CompactReported = %d, %v", removed, err)
+	}
+	check("compaction")
+}
+
+// TestRecordsWithoutRefusalStillLoad covers journals written before the
+// record carried a refusal key.
+func TestRecordsWithoutRefusalStillLoad(t *testing.T) {
+	journal, path := openTestJournal(t)
+	reportEntry(t, journal, "plain", true)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"refusal"`) {
+		t.Fatalf("a result without a refusal wrote the key:\n%s", data)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := reopened.Get("plain"); !ok || got.Result == nil || got.Result.Refusal != "" {
+		t.Fatalf("entry = %#v, ok=%v", got, ok)
+	}
+}

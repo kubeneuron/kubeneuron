@@ -743,9 +743,9 @@ type ActionResult struct {
 	// idleGuardStopped.
 	//
 	// `json:"-"` is deliberate: this travels in AgentActionRefusalHeader, not
-	// in the strict-decoded result body. The cost is that an agent restart
-	// between execution and the result post loses the code, so the protection
-	// metric under-counts — the same honest direction it already documents.
+	// in the strict-decoded result body. The agent's action journal keeps it
+	// beside the result, so a result posted again after an agent restart
+	// still carries it.
 	Refusal    string    `json:"-"`
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at"`
@@ -758,7 +758,24 @@ const (
 	// device. The guard did its job — this is the protection working, and it
 	// is NOT the same event as an idle probe that could not run at all.
 	RefusalNotIdle = "not_idle"
+	// RefusalNoDCGMClient: run_diag found no DCGM client to run, so no
+	// diagnostic started. It says nothing about the GPU.
+	RefusalNoDCGMClient = "no_dcgm_client"
 )
+
+// NoDCGMClientMessage is what the agent and a health check say when run_diag
+// refuses with RefusalNoDCGMClient. KubeNeuron ships no DCGM client: the
+// client is the node's, named by spec.agent.hostTooling.dcgmiPath.
+const NoDCGMClientMessage = "the DCGM diagnostic did not start: the agent has no DCGM client; " +
+	"check that DCGM is installed on the node with its dcgmi client directly in binDir, " +
+	"then name that client in spec.agent.hostTooling.dcgmiPath"
+
+// KnownRefusal reports whether code is a refusal this build understands. A
+// code from a newer agent must read as "no refusal", not as an unknown one:
+// every consumer treats a known code as a positive claim.
+func KnownRefusal(code string) bool {
+	return code == RefusalNotIdle || code == RefusalNoDCGMClient
+}
 
 // GPUInfo describes a single GPU on a node.
 type GPUInfo struct {

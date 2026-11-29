@@ -511,6 +511,22 @@ func TestDiagnosticResultSummaryNeverCopiesRawOutput(t *testing.T) {
 	}
 }
 
+// TestDiagnosticResultSummarySaysWhenDCGMDidNotStart: a health check whose
+// diagnostic never started says so and names what to set, instead of the
+// generic failure that sends the operator to the raw agent evidence.
+func TestDiagnosticResultSummarySaysWhenDCGMDidNotStart(t *testing.T) {
+	state, outcome, digest := diagnosticActionResultSummary(&types.ActionResult{
+		OK: false, Error: "agent prose: token=still-secret", Refusal: types.RefusalNoDCGMClient,
+	})
+	if state != "failed" || outcome != types.NoDCGMClientMessage || !strings.HasPrefix(digest, "sha256:") {
+		t.Fatalf("summary = state=%q outcome=%q digest=%q", state, outcome, digest)
+	}
+	// Without the code the same text is the agent's prose, not a claim.
+	if _, outcome, _ = diagnosticActionResultSummary(&types.ActionResult{OK: false, Error: types.NoDCGMClientMessage}); outcome == types.NoDCGMClientMessage {
+		t.Fatalf("summary without a refusal code = %q, want the generic failure", outcome)
+	}
+}
+
 func TestAutonomyExpansionBakesEachBoundedBatch(t *testing.T) {
 	mgr, st, now := newOperationManager(t)
 	defer func() { _ = st.Close() }()

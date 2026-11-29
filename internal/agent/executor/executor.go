@@ -98,9 +98,18 @@ type Executor struct {
 	// never derived from action parameters: a playbook can request a reboot,
 	// it can never choose how the host is rebooted.
 	RebootCommand []string
+	// DCGMClientPath and DCGMEndpoint are the dcgmi client and DCGM host
+	// engine the agent attests its runtime with. run_diag uses the same
+	// pair, so the diagnostic comes from the client whose version the agent
+	// reports, and talks to the engine that attestation checked. An empty
+	// path means dcgmi from PATH, as for attestation.
+	DCGMClientPath string
+	DCGMEndpoint   string
 
 	// run executes a subprocess and returns combined output; tests inject it.
 	run runner
+	// lookPath resolves a command the way exec does; tests inject it.
+	lookPath func(string) (string, error)
 	// readBootID returns the current boot ID; tests inject it.
 	readBootID func() (string, error)
 	// armed is deliberately opt-in and consulted per dispatch. A normal executor is
@@ -145,6 +154,7 @@ func NewWithOptions(driver nvml.GPUDriver, options Options) *Executor {
 		ScriptsDir:               defaultScriptsDir,
 		RebootCommand:            defaultRebootCommand(),
 		run:                      execRunner,
+		lookPath:                 exec.LookPath,
 		readBootID:               currentBootID,
 		armed:                    armedSource(options),
 		acceleratorHostStatePath: hostStatePath,
@@ -216,6 +226,10 @@ func (e *Executor) Execute(ctx context.Context, a types.Action) (*types.ActionRe
 			// the same failure to the ladder but opposite facts to anyone
 			// asking what the control plane protected.
 			res.Refusal = types.RefusalNotIdle
+		}
+		if errors.Is(err, errNoDCGMClient) {
+			// The diagnostic never started, so it says nothing about the GPU.
+			res.Refusal = types.RefusalNoDCGMClient
 		}
 	}
 
@@ -571,8 +585,18 @@ func (e *Executor) waitIdle(ctx context.Context, a types.Action) error {
 	}
 }
 
-// runDiag runs `dcgmi diag -r <level>` (DCGM ships with the GPU stack). The
-// diag levels are 1 (seconds), 2 (minutes), 3 (tens of minutes).
+// errNoDCGMClient is run_diag's refusal when the agent has no DCGM client to
+// run.
+var errNoDCGMClient = errors.New(types.NoDCGMClientMessage)
+
+// runDiag runs `dcgmi diag -r <level>`. The diag levels are 1 (seconds),
+// 2 (minutes) and 3 (tens of minutes); nothing else from the action reaches
+// the command line.
+//
+// It runs the client and talks to the engine the agent attests its runtime
+// with (DCGMClientPath, DCGMEndpoint). The diagnostic whose verdict advances
+// or halts a remediation ladder must come from the client whose version the
+// agent reports, not from whichever dcgmi a PATH lookup happens to find.
 func (e *Executor) runDiag(ctx context.Context, a types.Action, res *types.ActionResult) error {
 	level := a.Params["diag_level"]
 	if level == "" {
@@ -581,15 +605,17 @@ func (e *Executor) runDiag(ctx context.Context, a types.Action, res *types.Actio
 	if level != "1" && level != "2" && level != "3" {
 		return fmt.Errorf("run_diag: invalid diag_level %q", level)
 	}
-	// The PINNED client, not a bare "dcgmi".
-	//
-	// The agent's PATH begins with the host tooling directory, so a bare
-	// lookup silently prefers whatever client the node happens to carry —
-	// which is precisely the reasoning dcgm.BundledClientPath is absolute for.
-	// It meant the version the agent ATTESTS came from the pinned client while
-	// the diagnostic whose verdict advances or halts a remediation ladder came
-	// from an arbitrary node-provisioned one.
-	out, err := e.run(ctx, dcgm.BundledClientPath, "diag", "-r", level)
+	client := strings.TrimSpace(e.DCGMClientPath)
+	if client == "" {
+		client = "dcgmi"
+	}
+	// A client that is not there is a refusal before anything runs, not a
+	// failed diagnostic: no GPU was tested.
+	if _, err := e.lookPath(client); err != nil {
+		return errNoDCGMClient
+	}
+	args := append([]string{"diag"}, dcgm.EngineArgs(e.DCGMEndpoint)...)
+	out, err := e.run(ctx, client, append(args, "-r", level)...)
 	res.Output = truncateOutput(out)
 	if err != nil {
 		return fmt.Errorf("dcgmi diag -r %s: %w", level, err)
