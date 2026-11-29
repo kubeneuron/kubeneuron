@@ -23,6 +23,15 @@ var shared = []string{"gates", "source-metadata", "manifest", "ctl", "upgrade-re
 // a counterpart in the preflight.
 var publishing = []string{"release", "release-verify", "release-publish"}
 
+// Jobs only the preflight has. Each runs, with the command given here, a
+// check that the release job runs as one of its steps before it signs.
+var preflightChecks = map[string]string{
+	"check-release-inputs": "bash hack/check-release-inputs.sh collected",
+}
+
+// signing is the release job's command that signs the checksums.
+const signing = "cosign sign-blob"
+
 // Text no line of the preflight may contain: each one logs in, signs,
 // creates or edits a release, or reads a stored secret.
 var forbidden = []string{"docker/login-action", "cosign", "gh release create", "gh release edit", "gh release upload", "gh release delete", "gh api", "action-gh-release", "secrets.", "id-token", ": write"}
@@ -70,13 +79,29 @@ func Check(release, preflight []byte) []string {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(preJobs)) {
-		if !slices.Contains(shared, name) && name != "images" {
+		if command, ok := preflightChecks[name]; ok {
+			if !strings.Contains(runText(mapOf(preJobs[name])), command) {
+				fail("release-preflight.yaml job %s does not run %s", name, command)
+			}
+			run := runText(mapOf(relJobs["release"]))
+			at, signs := strings.Index(run, command), strings.Index(run, signing)
+			if at < 0 {
+				fail("release.yaml job release no longer runs %s; drop the preflight job %s or check the release the same way", command, name)
+			} else if signs >= 0 && signs < at {
+				fail("release.yaml job release runs %s after %s; check the inputs before signing", command, signing)
+			}
+		} else if !slices.Contains(shared, name) && name != "images" {
 			fail("release-preflight.yaml job %s is not a release job", name)
 		}
 		for scope, access := range mapOf(mapOf(preJobs[name])["permissions"]) {
 			if access != "read" {
 				fail("release-preflight.yaml job %s asks for %s: %v", name, scope, access)
 			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(preflightChecks)) {
+		if preJobs[name] == nil {
+			fail("release-preflight.yaml has no job %s", name)
 		}
 	}
 	for _, name := range append([]string{"images"}, shared...) {
