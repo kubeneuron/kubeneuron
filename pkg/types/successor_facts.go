@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package types
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// SuccessorFact is one labelled line about an add-first successor, as
+// kubeneuronctl incidents show prints it and the panel shows it.
+type SuccessorFact struct {
+	Label string `json:"label"`
+	Text  string `json:"text"`
+}
+
+// Facts describes an add-first successor: its node, where its operation
+// stands, how long two nodes have run (both are billed), why it ended and
+// whether the operator was told. With a pending settlement, a reason that
+// closes with the same command leaves it out, so it is shown once.
+func (s *SuccessorRecord) Facts(now time.Time, settlement *CloudSettlement) []SuccessorFact {
+	if s == nil {
+		return nil
+	}
+	status := "open"
+	if s.Outcome != "" {
+		status = s.Outcome
+	}
+	node := s.Node
+	if node == "" {
+		node = "(not registered yet)"
+	}
+	facts := []SuccessorFact{{"successor", fmt.Sprintf("%s in pool %s, phase %s, %s (operation %s)", node, s.Pool, s.Phase, status, s.Operation)}}
+	if s.ReadyAt != nil {
+		end := now
+		if s.EndedAt != nil {
+			end = *s.EndedAt
+		}
+		facts = append(facts, SuccessorFact{"overlap", fmt.Sprintf("two nodes ran for %s from %s", end.Sub(*s.ReadyAt).Round(time.Second), s.ReadyAt.Format(time.RFC3339))})
+	}
+	if s.Reason != "" {
+		facts = append(facts, SuccessorFact{"why", settlement.WithoutCommand(s.Reason)})
+	}
+	if notice := SuccessorNoticeText(s.NoticeState, s.NoticeAt); notice != "" {
+		facts = append(facts, SuccessorFact{"notice", notice})
+	}
+	return facts
+}
+
+// SuccessorNoticeText says whether the operator was told about a kept
+// successor, or "" when no notice applies.
+func SuccessorNoticeText(state string, at *time.Time) string {
+	switch state {
+	case SuccessorNoticePending:
+		return "pending"
+	case SuccessorNoticeSent:
+		when := ""
+		if at != nil {
+			when = at.Format(time.RFC3339)
+		}
+		return "sent " + when
+	case SuccessorNoticeSkipped:
+		return "not sent (no notification channel)"
+	case SuccessorNoticeDropped:
+		return "not sent (the operation was settled first)"
+	}
+	return ""
+}
+
+// WithoutCommand drops a reason's closing "Then run <command>" when the
+// command is exactly this settlement's, which is shown after it. Any other
+// reason is returned as the controller recorded it.
+func (c *CloudSettlement) WithoutCommand(reason string) string {
+	if c == nil {
+		return reason
+	}
+	if rest, ok := strings.CutSuffix(reason, " Then run "+c.Command); ok {
+		return rest
+	}
+	if rest, ok := strings.CutSuffix(reason, ", then run "+c.Command); ok {
+		return rest + "."
+	}
+	return reason
+}

@@ -12,7 +12,9 @@ import (
 // a cloud operation KubeNeuron could not confirm: why the node's repair is
 // blocked, what to check with the provider, and the command that records it.
 type CloudSettlement struct {
-	Blocked, Check, Command string
+	Blocked string `json:"blocked"`
+	Check   string `json:"check"`
+	Command string `json:"command"`
 }
 
 // SettlementCommand is the command that records an operator's account of an

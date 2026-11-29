@@ -290,7 +290,8 @@ kubeneuronctl resolve <owner-incident-id> --cloud-operation-settled --reason "ch
 
 While the operation has no recorded outcome, `kubeneuronctl incidents show
 <owner-incident-id>` ends with what to check in the cloud provider and this
-command with the incident ID filled in. This holds for an owner incident that
+command with the incident ID filled in. The panel's incident drawer shows the
+same text under **Waits for you**. This holds for an owner incident that
 waits for an operator as well as for one that was closed.
 
 This records the actor, reason and time in the owner's audit, marks the plan

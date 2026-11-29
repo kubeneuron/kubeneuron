@@ -1125,49 +1125,12 @@ func authorisations(trail []*types.AuditEntry) []string {
 	return lines
 }
 
-// withoutSettlementCommand drops a reason's closing "Then run <command>" when
-// the command is exactly the one incidents show prints last, so it is not on
-// the screen twice. Any other reason is shown as the controller recorded it.
-func withoutSettlementCommand(reason string, settlement *types.CloudSettlement) string {
-	if settlement == nil {
-		return reason
-	}
-	if rest, ok := strings.CutSuffix(reason, " Then run "+settlement.Command); ok {
-		return rest
-	}
-	if rest, ok := strings.CutSuffix(reason, ", then run "+settlement.Command); ok {
-		return rest + "."
-	}
-	return reason
-}
-
-// successorLines describes an add-first successor: its node, where its
-// operation stands, and how long two nodes have run (both are billed).
+// successorLines prints an add-first successor's facts with their labels
+// aligned, as the rest of incidents show is.
 func successorLines(s *types.SuccessorRecord, now time.Time, settlement *types.CloudSettlement) []string {
-	if s == nil {
-		return nil
-	}
-	status := "open"
-	if s.Outcome != "" {
-		status = s.Outcome
-	}
-	node := s.Node
-	if node == "" {
-		node = "(not registered yet)"
-	}
-	lines := []string{fmt.Sprintf("successor: %s in pool %s, phase %s, %s (operation %s)", node, s.Pool, s.Phase, status, s.Operation)}
-	if s.ReadyAt != nil {
-		end := now
-		if s.EndedAt != nil {
-			end = *s.EndedAt
-		}
-		lines = append(lines, fmt.Sprintf("overlap:   two nodes ran for %s from %s", end.Sub(*s.ReadyAt).Round(time.Second), s.ReadyAt.Format(time.RFC3339)))
-	}
-	if s.Reason != "" {
-		lines = append(lines, "why:       "+withoutSettlementCommand(s.Reason, settlement))
-	}
-	if notice := successorNotice(s); notice != "" {
-		lines = append(lines, "notice:    "+notice)
+	var lines []string
+	for _, f := range s.Facts(now, settlement) {
+		lines = append(lines, fmt.Sprintf("%-11s%s", f.Label+":", f.Text))
 	}
 	return lines
 }
@@ -1199,7 +1162,7 @@ func listKeptMachines(cmd *cobra.Command, cl *client) error {
 		if m.Since != nil {
 			since = m.Since.Format(time.RFC3339)
 		}
-		notice := successorNotice(&types.SuccessorRecord{NoticeState: m.Notice, NoticeAt: m.NoticeAt})
+		notice := types.SuccessorNoticeText(m.Notice, m.NoticeAt)
 		if notice == "" {
 			notice = fmt.Sprintf("in the incident (%s)", k.State)
 		}
@@ -1210,25 +1173,6 @@ func listKeptMachines(cmd *cobra.Command, cl *client) error {
 	}
 	_, _ = fmt.Fprintln(out, "To see what to do with a machine, run kubeneuronctl incidents show <id>")
 	return nil
-}
-
-// successorNotice says what became of the notice of a kept successor.
-func successorNotice(s *types.SuccessorRecord) string {
-	at := ""
-	if s.NoticeAt != nil {
-		at = s.NoticeAt.Format(time.RFC3339)
-	}
-	switch s.NoticeState {
-	case types.SuccessorNoticePending:
-		return "pending"
-	case types.SuccessorNoticeSent:
-		return "sent " + at
-	case types.SuccessorNoticeSkipped:
-		return "not sent (no notification channel)"
-	case types.SuccessorNoticeDropped:
-		return "not sent (the operation was settled first)"
-	}
-	return ""
 }
 
 // replacementLine names the node that replaced the incident's target, from

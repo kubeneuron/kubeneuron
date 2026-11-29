@@ -25,7 +25,11 @@ in `sessionStorage` only). Surfaces:
    asks the operator to review it and decide again — nothing is
    resubmitted on its own. When the round was already decided, the panel
    shows that decision (what, by whom, through which channel and when) and
-   offers to refresh the incident instead.
+   offers to refresh the incident instead. For an add-first replacement
+   the drawer shows the successor's node, pool, phase, outcome and reason.
+   When the incident waits for an operator to record the outcome of its
+   cloud operation, it says what to check in the cloud provider and shows
+   the settlement command to copy; the panel does not run it.
 4. Node inventory with agent heartbeat age, per-node pause state, and the
    read-only device topology classification (topology, whether device
    actions are eligible or refused, reason codes) fetched per node while

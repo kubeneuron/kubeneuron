@@ -695,6 +695,13 @@ type IncidentDetail struct {
 	DecisionImpactDigest      string                       `json:"decision_impact_digest,omitempty"`
 	// ObserveOnly says, for a class that never starts recovery, why.
 	ObserveOnly string `json:"observe_only,omitempty"`
+	// SuccessorFacts describe the incident's add-first successor, as
+	// kubeneuronctl incidents show prints them. Absent without a successor.
+	SuccessorFacts []types.SuccessorFact `json:"successor_facts,omitempty"`
+	// CloudSettlement is what to check and the command to run for a halted
+	// incident whose cloud operation has no recorded outcome. Absent when the
+	// incident owes none.
+	CloudSettlement *types.CloudSettlement `json:"cloud_settlement,omitempty"`
 }
 
 // Audit entries arrive in insertion order. An unsuccessful read supersedes
@@ -735,6 +742,8 @@ func (s *Server) handleIncidentDetail(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	detail.CloudSettlement = inc.PendingCloudSettlement()
+	detail.SuccessorFacts = inc.Successor.Facts(time.Now(), detail.CloudSettlement)
 	detail.NodeConditions, detail.NodeConditionsUnavailable = latestNodeConditions(audit)
 	detail.Evidence = evidence.Latest(audit)
 	if reason, ok := detect.ObserveOnly(inc.Class); ok {

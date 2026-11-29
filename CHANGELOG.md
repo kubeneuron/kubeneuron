@@ -152,6 +152,8 @@ API is `v1alpha1`.
 
 - `kubeneuronctl incidents show <id>` for an incident that waits for an operator, or was closed, while its cloud replacement or remove-first operation has no confirmed outcome now ends with what to check in the cloud provider and the full `kubeneuronctl resolve <id> --cloud-operation-settled` command. Before, only `kubeneuronctl resolve` printed that command, and only after it closed the incident. The command's reason placeholder is now `"<what you found>"` everywhere.
 
+- The incident drawer of the web panel shows an add-first replacement's successor (node, pool, phase, outcome and reason), and, for an incident whose cloud operation has no confirmed outcome, what to check in the cloud provider and the `kubeneuronctl resolve <id> --cloud-operation-settled` command to copy. The panel does not run the command. The incident detail of the API carries them as `successor_facts` and `cloud_settlement`, with the same text as `kubeneuronctl incidents show`.
+
 - The agent image's `nsenter` is now built on Alpine 3.24 and statically linked against musl 1.2.6. It was built on Alpine 3.20, whose support ended on 1 April 2026, with musl 1.2.5. toybox stays at 0.8.13, and the agent calls `nsenter` as before. Upgrading needs no step.
 
 ### Fixed

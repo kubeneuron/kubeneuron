@@ -91,7 +91,14 @@ preview is refused with `409`, and under
 or while the round's preview is unavailable, is refused the same way. A
 reject is never held back by the preview. The detail response carries
 `impact_preview_digest` (and `impact_preview_unavailable` with its reason)
-for the current round when a preview exists. A refused decision answers `409`
+for the current round when a preview exists. For an incident with an
+add-first successor it carries `successor_facts`, the labelled lines
+`kubeneuronctl incidents show` prints about it. For a halted incident whose
+cloud operation has no recorded outcome it carries `cloud_settlement`, with
+`blocked` (why the node's repair is held), `check` (what to check in the cloud
+provider) and `command` (the `kubeneuronctl resolve <id>
+--cloud-operation-settled` command to run). Both are absent otherwise.
+A refused decision answers `409`
 with the header `X-Approval-Conflict`: `request-changed` when the round or its
 preview changed (read the incident again and decide again), or
 `already-decided` when the round already has a decision, which is final. An
