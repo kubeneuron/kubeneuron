@@ -18852,7 +18852,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 
-===== k8s.io/api@v0.34.3/LICENSE =====
+===== k8s.io/api@v0.34.13/LICENSE =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -19057,7 +19057,7 @@ limitations under the License.
    limitations under the License.
 
 
-===== k8s.io/apiextensions-apiserver@v0.34.3/LICENSE =====
+===== k8s.io/apiextensions-apiserver@v0.34.13/LICENSE =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -19262,7 +19262,7 @@ limitations under the License.
    limitations under the License.
 
 
-===== k8s.io/apimachinery@v0.34.3/LICENSE =====
+===== k8s.io/apimachinery@v0.34.13/LICENSE =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -19467,7 +19467,7 @@ limitations under the License.
    limitations under the License.
 
 
-===== k8s.io/apimachinery@v0.34.3/third_party/forked/golang/LICENSE =====
+===== k8s.io/apimachinery@v0.34.13/third_party/forked/golang/LICENSE =====
 Copyright (c) 2009 The Go Authors. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
@@ -19497,7 +19497,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-===== k8s.io/apimachinery@v0.34.3/third_party/forked/golang/PATENTS =====
+===== k8s.io/apimachinery@v0.34.13/third_party/forked/golang/PATENTS =====
 Additional IP Rights Grant (Patents)
 
 "This implementation" means the copyrightable works distributed by
@@ -19522,7 +19522,7 @@ rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
 
 
-===== k8s.io/client-go@v0.34.3/LICENSE =====
+===== k8s.io/client-go@v0.34.13/LICENSE =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -19727,7 +19727,7 @@ shall terminate as of the date such litigation is filed.
    limitations under the License.
 
 
-===== k8s.io/client-go@v0.34.3/third_party/forked/golang/LICENSE =====
+===== k8s.io/client-go@v0.34.13/third_party/forked/golang/LICENSE =====
 Copyright (c) 2009 The Go Authors. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
@@ -19757,7 +19757,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-===== k8s.io/client-go@v0.34.3/third_party/forked/golang/PATENTS =====
+===== k8s.io/client-go@v0.34.13/third_party/forked/golang/PATENTS =====
 Additional IP Rights Grant (Patents)
 
 "This implementation" means the copyrightable works distributed by
