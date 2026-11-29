@@ -1570,7 +1570,7 @@ playbook that fails at the reset never leaves the cluster blind.
     down. It keeps `/dev/nvidia0` open and the step fails naming it. Stand it
     down yourself before a reset on such a cluster.
 
-!!! warning "GPU reset is impossible on most cloud VMs"
+!!! warning "GPU reset is not available on the cloud VMs tested so far"
     On AWS EC2 g4dn (passthrough T4) the guest has no PCI reset for the device
     — `/sys/bus/pci/devices/<addr>/reset` does not exist — and the reset fails
     even with zero holders, persistence mode off, and the NVIDIA kernel modules
@@ -2025,14 +2025,14 @@ separately.
    classifier reads the device layout from that attestation; on g4dn the
    layout is `whole-device` / `per-pod` with device actions `refused`
    (`ReportNotReady`: the agent cannot stand behind a reset the hypervisor
-   withholds, see "GPU reset is impossible on most cloud VMs" above), and
-   the phases assert exactly that shape, with `eligible` accepted where the
-   hardware can reset. **`test-impact`** places an opted-in toy trainer that
-   holds the Tesla T4, parks a `checkpoint-probe` incident at an
-   approval-gated cordon and asserts the impact preview reads the node as
-   `whole-device` / `per-pod` with one GPU holder and its Job owner, that an
-   approve without the preview digest is refused, and that rejecting
-   withdraws the advisory. **`test-checkpoint`** drives the
+   withholds, see "GPU reset is not available on the cloud VMs tested so
+   far" above), and the phases assert exactly that shape, with `eligible`
+   accepted where the hardware can reset. **`test-impact`** places an
+   opted-in toy trainer that holds the Tesla T4, parks a `checkpoint-probe`
+   incident at an approval-gated cordon and asserts the impact preview reads
+   the node as `whole-device` / `per-pod` with one GPU holder and its Job
+   owner, that an approve without the preview digest is refused, and that
+   rejecting withdraws the advisory. **`test-checkpoint`** drives the
    same toy through the whole protocol: the advisory on the Pod and the
    sidecar's reaction to it (logging the kubelet's Downward API latency, the
    first time it is measured outside kind), an approve that

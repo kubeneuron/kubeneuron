@@ -1897,9 +1897,10 @@ _WS_PROFILE_NODE=""
 # per-pod-attributable device either way; device actions are eligible only on
 # hardware that can reset. On a virtualized GPU node (every EC2 g4dn) the agent
 # degrades its report because the hypervisor withholds the PCI reset
-# (docs/operations.md, "GPU reset is impossible on most cloud VMs"), so the
-# classifier refuses device actions with exactly ReportNotReady while the
-# layout stands. Any other refusal is a finding, not this stand's shape.
+# (docs/operations.md, "GPU reset is not available on the cloud VMs tested so
+# far"), so the classifier refuses device actions with exactly ReportNotReady
+# while the layout stands. Any other refusal is a finding, not this stand's
+# shape.
 # "eligible" is accepted only as the classifier defines it — no reason at all
 # and a ready report — so a contradictory answer (eligible beside a degraded
 # report, or beside any reason) fails the phase instead of passing it.
