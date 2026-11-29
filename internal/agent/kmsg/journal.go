@@ -53,12 +53,11 @@ type JournalSource struct {
 	// tail.
 	BootID string
 	// Boot, when set, is the agent's boot-read record. On the first open of
-	// a boot the agent has not read, a source without a usable cursor reads
-	// this boot's records from KernelLogCatchUp before the open instead of
-	// from the tail. A later open, after an error, starts at the tail.
+	// a boot the agent has not read, or after a restart before the catch-up
+	// finished, a source without a usable cursor reads this boot's entries
+	// from the record's catch-up time instead of from the tail. A later open,
+	// after an error, starts at the cursor or the tail.
 	Boot *BootRecord
-	// Uptime overrides the node uptime; tests set it.
-	Uptime func() (time.Duration, bool)
 	// opened says whether the source has opened once in this process.
 	opened bool
 	// Idle overrides journalIdle; tests set it.
@@ -118,19 +117,21 @@ func (s *JournalSource) Watch(ctx context.Context) (<-chan Event, error) {
 		s.warn("journal cursor unreadable; reading from the tail", "err", err)
 		cursor = ""
 	}
-	catchUp := false
+	track := false
 	if !s.opened {
 		s.opened = true
-		catchUp = s.Boot.First() && cursor == ""
-	}
-	if catchUp {
-		if since, ok := catchUpSince(s.Uptime); ok {
+		var since time.Duration
+		var catchUp bool
+		since, catchUp, track = s.Boot.Start(SourceJournal, cursor != "")
+		if catchUp {
 			start, err := journal.CatchUpCursor(s.BootID, since)
 			if err != nil {
 				s.warn("journal catch-up not possible; reading from the tail", "err", err)
+				s.Boot.Done(SourceJournal)
+				track = false
 			} else {
 				cursor = start
-				s.info("first read of this boot; reading kernel entries from the catch-up time", "catch_up", KernelLogCatchUp)
+				s.info("first read of this boot; reading kernel entries from the catch-up time", "catch_up", KernelLogCatchUp, "since_boot", since)
 			}
 		}
 	}
@@ -200,6 +201,11 @@ func (s *JournalSource) Watch(ctx context.Context) (<-chan Event, error) {
 				// The events are delivered; a restart may read them
 				// again, and the controller deduplicates them.
 				s.warn("journal cursor not saved; events may replay after a restart", "err", err)
+			} else if track && !batch.More {
+				// Every entry the journal held at the open is read and
+				// taken, and the cursor that says so is saved.
+				s.Boot.Done(SourceJournal)
+				track = false
 			}
 			if !batch.More || stalled {
 				if !sleepCtx(ctx, idle) {

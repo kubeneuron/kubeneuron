@@ -63,13 +63,13 @@ func TestCatchUpOfBothSourcesPostsOneSignal(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	record := &kmsg.BootRecord{Path: filepath.Join(dir, "kernel-log-boot.json"), BootID: boot}
-	watcher := &kmsg.Watcher{Path: kmsgPath, BootID: boot, Boot: record, Uptime: uptime}
+	record := &kmsg.BootRecord{Path: filepath.Join(dir, "kernel-log-boot.json"), BootID: boot, Uptime: uptime}
+	watcher := &kmsg.Watcher{Path: kmsgPath, BootID: boot, Boot: record}
 	kmsgEvents, err := watcher.Watch(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := &kmsg.JournalSource{Dir: dir, BootID: boot, Boot: record, Uptime: uptime, Idle: time.Millisecond,
+	source := &kmsg.JournalSource{Dir: dir, BootID: boot, Boot: record, Idle: time.Millisecond,
 		Open: func(string) (journal.Reader, error) { return catchUpJournal{xid}, nil }}
 	journalEvents, err := source.Watch(ctx)
 	if err != nil {

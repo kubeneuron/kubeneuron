@@ -21,79 +21,180 @@ import (
 // time of it, is read; an older one is not.
 const KernelLogCatchUp = 10 * time.Minute
 
-// bootReadVersion guards the on-disk format of the boot-read record.
-const bootReadVersion = 1
+// bootReadVersion guards the on-disk format of the boot-read record. A
+// version 1 record, which named only the boot, reads as a boot whose sources
+// have all caught up.
+const bootReadVersion = 2
+
+// Source names in the boot-read record.
+const (
+	SourceKMsg    = "kmsg"
+	SourceJournal = "journal"
+)
+
+// Catch-up states of a source in the boot-read record.
+const (
+	catchUpStarted = "started"
+	catchUpDone    = "done"
+)
 
 // bootReadFile records the boot whose kernel log an agent has started to
-// read. A source without a cursor of its own catches up only when the boot
-// is new to the agent: a restarted agent, a source reopened after an error,
-// or a journal source added later in the boot starts at the tail, so it
-// does not read again what another source or an earlier start has read.
+// read, the time after boot from which its sources catch up, and how far
+// each source that caught up has got. A source is "started" from its first
+// open until it has read, and the agent has taken, what the kernel log held
+// when it opened; then it is "done". An agent that restarts while a source
+// is started, and finds no cursor of that source, catches up again from the
+// same time, so a restart in the first seconds of a boot loses nothing and
+// reads no further back. A source that is done, or that no earlier agent of
+// the boot opened, starts at its cursor or the tail.
 type bootReadFile struct {
-	Version int    `json:"version"`
-	BootID  string `json:"boot_id"`
-}
-
-// FirstReadOfBoot reports whether no agent has read the kernel log of the
-// boot yet, and records that one now has. It returns false with no error
-// when path or bootID is empty, and false with the error when the record
-// cannot be read or written: in each case the sources start at the tail,
-// as without catch-up, so a record that cannot be kept never makes every
-// reopen read the boot again.
-func FirstReadOfBoot(path, bootID string) (bool, error) {
-	if path == "" || bootID == "" {
-		return false, nil
-	}
-	data, err := os.ReadFile(path)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
-		return false, fmt.Errorf("read kernel log boot record: %w", err)
-	default:
-		var rec bootReadFile
-		if json.Unmarshal(data, &rec) == nil && rec.Version == bootReadVersion && rec.BootID == bootID {
-			return false, nil
-		}
-	}
-	data, err = json.Marshal(bootReadFile{Version: bootReadVersion, BootID: bootID})
-	if err != nil {
-		return false, err
-	}
-	if err := writeDurably(path, ".kernel-log-boot-*", data); err != nil {
-		return false, err
-	}
-	return true, nil
+	Version int               `json:"version"`
+	BootID  string            `json:"boot_id"`
+	SinceUS uint64            `json:"since_us"`
+	Sources map[string]string `json:"sources,omitempty"`
 }
 
 // BootRecord is the boot-read record one agent process shares between its
-// kernel log sources. The first source that opens asks FirstReadOfBoot, and
-// every source of the process gets that answer on its first open, so the
-// sources that open in the first agent to read a boot all catch up, and an
-// agent that opens none, such as one without /dev/kmsg or a journal,
-// records nothing.
+// kernel log sources. It is read on the first open of a source; the process
+// that starts the record for a boot lets every source of it catch up, and an
+// agent that opens no source, such as one without /dev/kmsg or a journal,
+// records nothing. Any record that cannot be read, parsed or written makes
+// the sources start at the tail, as without catch-up, so a record that
+// cannot be kept never makes every reopen read the boot again.
 type BootRecord struct {
 	Path   string
 	BootID string
 	Logger *slog.Logger
+	// Uptime overrides the node uptime; tests set it.
+	Uptime func() (time.Duration, bool)
 
-	once  sync.Once
-	first bool
+	mu     sync.Mutex
+	loaded bool
+	// ours says this process started the record of the boot.
+	ours bool
+	// usable is false when the record cannot be kept; no source catches up.
+	usable bool
+	rec    bootReadFile
 }
 
-// First reports whether this process is the first to read the boot's
-// kernel log; a nil record says false.
-func (b *BootRecord) First() bool {
-	if b == nil {
-		return false
+// load reads the record once. It returns with b.mu held by the caller.
+func (b *BootRecord) load() {
+	if b.loaded {
+		return
 	}
-	b.once.Do(func() {
-		first, err := FirstReadOfBoot(b.Path, b.BootID)
-		if err != nil && b.Logger != nil {
-			b.Logger.Warn("kernel log boot record unusable; the kernel log is read from the tail", "err", err)
+	b.loaded = true
+	if b.Path == "" || b.BootID == "" {
+		return
+	}
+	data, err := os.ReadFile(b.Path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		b.warn("kernel log boot record unusable; the kernel log is read from the tail", fmt.Errorf("read kernel log boot record: %w", err))
+		return
+	default:
+		var rec bootReadFile
+		if json.Unmarshal(data, &rec) != nil || rec.Version < 1 || rec.Version > bootReadVersion {
+			// Unknown contents: this boot reads from the tail, and the record
+			// is replaced so that the next boot catches up again.
+			b.warn("kernel log boot record unusable; the kernel log is read from the tail", errors.New("kernel log boot record has an unknown format"))
+			b.rec = bootReadFile{Version: bootReadVersion, BootID: b.BootID, Sources: map[string]string{SourceKMsg: catchUpDone, SourceJournal: catchUpDone}}
+			if err := b.writeLocked(); err == nil {
+				b.usable = true
+			}
+			return
 		}
-		b.first = first
-	})
-	return b.first
+		if rec.BootID == b.BootID {
+			if rec.Version == 1 {
+				rec = bootReadFile{Version: bootReadVersion, BootID: b.BootID, Sources: map[string]string{SourceKMsg: catchUpDone, SourceJournal: catchUpDone}}
+			}
+			b.rec, b.usable = rec, true
+			return
+		}
+	}
+	// A boot no agent has read: catch up from KernelLogCatchUp before now.
+	since, ok := catchUpSince(b.Uptime)
+	if !ok {
+		return
+	}
+	b.rec = bootReadFile{Version: bootReadVersion, BootID: b.BootID, SinceUS: uint64(since / time.Microsecond), Sources: map[string]string{}}
+	if err := b.writeLocked(); err != nil {
+		b.warn("kernel log boot record unusable; the kernel log is read from the tail", err)
+		return
+	}
+	b.ours, b.usable = true, true
+}
+
+// Start is called on the first open of source in the process. haveCursor
+// says the source resumes at a cursor of its own in this boot. It reports
+// the time after boot from which the source reads (catchUp), and whether
+// its catch-up is still to be finished (track): a source that resumes at its
+// cursor while started finishes it from there. A nil record says neither.
+func (b *BootRecord) Start(source string, haveCursor bool) (since time.Duration, catchUp, track bool) {
+	if b == nil {
+		return 0, false, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.load()
+	if !b.usable {
+		return 0, false, false
+	}
+	state, known := b.rec.Sources[source]
+	if !known {
+		if !b.ours {
+			// The source did not open in the first agent of the boot.
+			return 0, false, false
+		}
+		b.rec.Sources[source] = catchUpStarted
+		if err := b.writeLocked(); err != nil {
+			delete(b.rec.Sources, source)
+			b.warn("kernel log boot record unusable; the kernel log is read from the tail", err)
+			return 0, false, false
+		}
+		state = catchUpStarted
+	}
+	if state != catchUpStarted {
+		return 0, false, false
+	}
+	return time.Duration(b.rec.SinceUS) * time.Microsecond, !haveCursor, true
+}
+
+// Done records that source has caught up: it has read what the kernel log
+// held when it opened, and the agent has taken every event of it. A failed
+// write leaves the source started, so a restart reads its catch-up again.
+func (b *BootRecord) Done(source string) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.usable || b.rec.Sources[source] != catchUpStarted {
+		return
+	}
+	b.rec.Sources[source] = catchUpDone
+	if err := b.writeLocked(); err != nil {
+		b.rec.Sources[source] = catchUpStarted
+		b.warn("kernel log boot record could not be saved, so a restart reads the catch-up window again; check that the agent's state directory is writable", err)
+		return
+	}
+	if b.Logger != nil {
+		b.Logger.Info("kernel log caught up for this boot", "source", source)
+	}
+}
+
+func (b *BootRecord) writeLocked() error {
+	data, err := json.Marshal(b.rec)
+	if err != nil {
+		return err
+	}
+	return writeDurably(b.Path, ".kernel-log-boot-*", data)
+}
+
+func (b *BootRecord) warn(msg string, err error) {
+	if b.Logger != nil {
+		b.Logger.Warn(msg, "err", err)
+	}
 }
 
 // Uptime reads how long the node has run since it booted, from

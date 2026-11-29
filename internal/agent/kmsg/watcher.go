@@ -155,14 +155,18 @@ type Watcher struct {
 	// proceeds (fail safe to tail-seek) when it is nil.
 	Logger *slog.Logger
 	// Boot, when set, is the agent's boot-read record. On the first open of
-	// a boot the agent has not read, a source without a usable cursor reads
-	// this boot's records from KernelLogCatchUp before the open instead of
-	// from the tail. A later open, after an error, starts at the tail.
+	// a boot the agent has not read, or after a restart before the catch-up
+	// finished, a source without a usable cursor reads this boot's records
+	// from the record's catch-up time instead of from the tail. A later open,
+	// after an error, starts at the cursor or the tail.
 	Boot *BootRecord
-	// Uptime overrides the node uptime; tests set it.
-	Uptime func() (time.Duration, bool)
 	// opened says whether the source has opened once in this process.
 	opened bool
+
+	// catchUpTracked says this process finishes the boot's catch-up; once
+	// the read has reached the tail (catchUpRead) and no event is pending,
+	// the record says the catch-up is done. Guarded by cursorMu.
+	catchUpTracked, catchUpRead, catchUpDone bool
 
 	// cursorMu guards the contiguous-ack cursor state below. Acknowledgements
 	// arrive from the agent's event-loop goroutine while emissions are tracked
@@ -254,17 +258,23 @@ func (w *Watcher) Watch(ctx context.Context) (<-chan Event, error) {
 	w.initCursorState(resumeSeq)
 	// The ring holds this boot only, so catching up is reading it from the
 	// start and skipping what is older than the catch-up time.
-	catchUp := false
+	var since time.Duration
+	catchUp, track := false, false
 	if !w.opened {
 		w.opened = true
-		catchUp = w.Boot.First() && !haveCursor
-	}
-	var since time.Duration
-	if catchUp {
-		since, catchUp = catchUpSince(w.Uptime)
+		since, catchUp, track = w.Boot.Start(SourceKMsg, haveCursor)
 		if catchUp && w.Logger != nil {
-			w.Logger.Info("kmsg: first read of this boot; reading the kernel log from the catch-up time", "catch_up", KernelLogCatchUp)
+			w.Logger.Info("kmsg: first read of this boot; reading the kernel log from the catch-up time", "catch_up", KernelLogCatchUp, "since_boot", since)
 		}
+		w.cursorMu.Lock()
+		w.catchUpTracked = track
+		w.cursorMu.Unlock()
+	}
+	// While the catch-up is tracked, a read that finds nothing for
+	// catchUpIdle has reached the tail of the ring.
+	tail := track
+	if tail && f.SetReadDeadline(time.Now().Add(catchUpIdle)) != nil {
+		tail = false // not pollable (a regular file): EOF is the tail
 	}
 	if seeker, ok := any(f).(io.Seeker); ok {
 		if haveCursor || catchUp {
@@ -303,8 +313,21 @@ func (w *Watcher) Watch(ctx context.Context) (<-chan Event, error) {
 		r := bufio.NewReader(f)
 		var partial string
 		for {
+			if tail {
+				_ = f.SetReadDeadline(time.Now().Add(catchUpIdle))
+			}
 			line, err := r.ReadString('\n')
+			if tail && errors.Is(err, os.ErrDeadlineExceeded) {
+				partial += line
+				tail = false
+				_ = f.SetReadDeadline(time.Time{})
+				w.caughtUp()
+				continue
+			}
 			if errors.Is(err, syscall.EAGAIN) {
+				if track {
+					w.caughtUp()
+				}
 				// darwin keeps FIFOs out of Go's poller, so a read on the
 				// empty non-blocking FIFO returns EAGAIN instead of parking.
 				// Keep the partial line and read again shortly.
@@ -362,11 +385,36 @@ func (w *Watcher) Watch(ctx context.Context) (<-chan Event, error) {
 					}
 					continue
 				}
+				if track && errors.Is(err, io.EOF) {
+					w.caughtUp()
+				}
 				return
 			}
 		}
 	}()
 	return ch, nil
+}
+
+// catchUpIdle is how long a read in the catch-up waits for a record before
+// it counts the ring as read to its tail; records already in the ring are
+// read at once.
+const catchUpIdle = 200 * time.Millisecond
+
+// caughtUp records that the read has reached the tail of the ring, and that
+// the catch-up is done once every event handed out has been acknowledged.
+func (w *Watcher) caughtUp() {
+	w.cursorMu.Lock()
+	defer w.cursorMu.Unlock()
+	w.catchUpRead = true
+	w.finishCatchUpLocked()
+}
+
+func (w *Watcher) finishCatchUpLocked() {
+	if !w.catchUpTracked || !w.catchUpRead || w.catchUpDone || len(w.pending) > 0 {
+		return
+	}
+	w.catchUpDone = true
+	w.Boot.Done(SourceKMsg)
 }
 
 // logRefusal reports, once per distinct reason, that a kernel line which looked
@@ -476,6 +524,7 @@ func (w *Watcher) acknowledgeSeq(seq uint64) error {
 		return err
 	}
 	w.watermark, w.haveWatermark = safe, true
+	w.finishCatchUpLocked()
 	return nil
 }
 
