@@ -12,7 +12,5 @@ steps:
     timeout: 10m
   - name: verify
     action: verify.gpu_health
-    params:
-      quiet_window: 10m
 on_failure:
   escalate_to: drain-and-reset

@@ -1430,8 +1430,6 @@ spec:
       timeout: 10m
     - name: verify
       action: VerifyGPUHealth
-      params:
-        quiet_window: 10m
   onFailure:
     playbookRef: $NAME-drain-and-reset
 ---
@@ -1454,9 +1452,6 @@ spec:
       timeout: 5m
     - name: verify
       action: VerifyGPUHealth
-      params:
-        diag_level: "1"
-        quiet_window: 10m
   onFailure:
     playbookRef: $NAME-drain-and-reset
 ---
@@ -1479,9 +1474,6 @@ spec:
       timeout: 5m
     - name: verify
       action: VerifyGPUHealth
-      params:
-        diag_level: "1"
-        quiet_window: 10m
   onFailure:
     playbookRef: $NAME-drain-and-reset
 ---
@@ -1507,9 +1499,6 @@ spec:
       timeout: 5m
     - name: verify
       action: VerifyGPUHealth
-      params:
-        diag_level: "1"
-        quiet_window: 10m
     - name: uncordon
       action: Uncordon
   onFailure:
@@ -1540,9 +1529,6 @@ spec:
       timeout: 20m
     - name: verify
       action: VerifyNodeHealth
-      params:
-        diag_level: "2"
-        quiet_window: 15m
     - name: uncordon
       action: Uncordon
   onFailure:
@@ -1567,13 +1553,9 @@ spec:
     - name: collect-bundle
       action: CollectBundle
       timeout: 30m
-      params:
-        diag_level: "3"
     - name: open-ticket
       action: OpenTicket
       approval: Required
-      params:
-        quarantine: "true"
 ---
 apiVersion: kubeneuron.io/v1alpha1
 kind: GPURemediationPolicy

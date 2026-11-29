@@ -17,9 +17,6 @@ steps:
     timeout: 5m
   - name: verify
     action: verify.gpu_health
-    params:
-      diag_level: "1"
-      quiet_window: 10m
   - name: uncordon
     action: platform.uncordon
 on_failure:

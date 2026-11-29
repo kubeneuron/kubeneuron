@@ -371,9 +371,9 @@ spec:
     - { name: quiesce,  action: QuiesceAcceleratorStack, timeout: "5m" }
     - { name: reset,    action: GPUReset, timeout: "5m" }
     - { name: restore,  action: RestoreAcceleratorStack, timeout: "5m" }
-    - { name: verify,   action: VerifyGPUHealth, params: { quiet_window: "10m" } }
+    - { name: verify,   action: VerifyGPUHealth }
     - { name: uncordon, action: Uncordon }
-  onFailure: { escalateTo: reboot }
+  onFailure: { playbookRef: reboot }
 ---
 apiVersion: kubeneuron.io/v1alpha1
 kind: GPURemediationPolicy

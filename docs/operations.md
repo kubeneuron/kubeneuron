@@ -1722,7 +1722,7 @@ steps:
   - {name: recycle,  action: RecycleNode, approval: Required, timeout: "10m"}
   - {name: verify,   action: VerifyNodeHealth, timeout: "10m"}
   - {name: uncordon, action: Uncordon}
-onFailure: {escalateTo: replace-node}   # ReplaceNode as the next rung
+onFailure: {playbookRef: replace-node}   # ReplaceNode as the next rung
 ```
 
 ## Rebooting a node from the agent container
