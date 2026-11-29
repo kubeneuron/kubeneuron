@@ -346,6 +346,8 @@ API is `v1alpha1`.
 
 - The Profile column of the panel's Readiness page was always empty; it now names the AcceleratorRuntimeProfile that selects the node. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
 
+- The `not_idle` reason of `kubeneuron_destructive_steps_deferred_total` now counts the idle checks that the agent refused because a process still held the GPU. Before, the controller dropped the refusal code that the agent sent with the failed step, so this reason stayed at 0. The step itself still stopped the repair and handed the incident to an operator. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/actuator/agentrpc"
+	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/safety"
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -37,6 +38,9 @@ type rigAgent struct {
 	c      *Controller
 	node   string
 	bootID string
+	// answer, when set, is what the agent reports for an action; without
+	// it every action succeeds.
+	answer func(types.Action) types.ActionResult
 
 	mu       sync.Mutex
 	executed []types.Action
@@ -66,11 +70,14 @@ func (a *rigAgent) poll() (bool, error) {
 	a.mu.Lock()
 	a.executed = append(a.executed, queued.Action)
 	a.mu.Unlock()
+	result := types.ActionResult{OK: true, Output: "rig: " + string(queued.Action.Type)}
+	if a.answer != nil {
+		result = a.answer(queued.Action)
+	}
+	result.ActionID = queued.Action.ID
 	post := httptest.NewRequest("POST", "/api/v1/agents/actions/result", nil)
 	post.Header.Set(types.AgentBootIDHeader, a.bootID)
-	return true, a.c.CompleteAction(post, a.node, queued.Action.ID, queued.LeaseToken, types.ActionResult{
-		ActionID: queued.Action.ID, OK: true, Output: "rig: " + string(queued.Action.Type),
-	})
+	return true, a.c.CompleteAction(post, a.node, queued.Action.ID, queued.LeaseToken, result)
 }
 
 // serve polls until the test cleans up, like the real agent's action loop.
@@ -108,8 +115,18 @@ func (a *rigAgent) serve(t *testing.T) {
 
 func executionRig(t *testing.T, steps []playbook.Step) (*Controller, *sqlite.Store, *recordingNotifier) {
 	t.Helper()
-	book := &playbook.Playbook{Name: "rig", Target: "node", Steps: steps}
-	engine, err := playbook.NewEngine(map[string]*playbook.Playbook{"rig": book}, nil)
+	return executionRigBooks(t, &playbook.Playbook{Name: "rig", Target: "node", Steps: steps})
+}
+
+// executionRigBooks is executionRig with whole playbooks, so the rig playbook
+// can escalate to another.
+func executionRigBooks(t *testing.T, books ...*playbook.Playbook) (*Controller, *sqlite.Store, *recordingNotifier) {
+	t.Helper()
+	byName := make(map[string]*playbook.Playbook, len(books))
+	for _, book := range books {
+		byName[book.Name] = book
+	}
+	engine, err := playbook.NewEngine(byName, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,6 +212,91 @@ func TestRigDispatchClaimCompleteAdvance(t *testing.T) {
 	if !got.RemediationSlotHeld {
 		t.Fatal("the durable slot bit must be held through VERIFYING")
 	}
+}
+
+// refusalRig wires a rig playbook with the given steps that escalates to a
+// reboot, and an agent that answers every action with answer. It approves the
+// first step if that waits for approval, and returns once the incident went to
+// a person or escalated.
+func refusalRig(t *testing.T, steps []playbook.Step, answer types.ActionResult) (*sqlite.Store, *types.Incident) {
+	t.Helper()
+	c, st, _ := executionRigBooks(t,
+		&playbook.Playbook{Name: "rig", Target: "node", Steps: steps, OnFailure: playbook.OnFailure{EscalateTo: "hammer"}},
+		&playbook.Playbook{Name: "hammer", Target: "node", Steps: []playbook.Step{{Name: "reboot", Action: "agent.reboot"}}})
+	ctx := context.Background()
+	inc := rigIncident()
+	if err := st.CreateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	agent := &rigAgent{c: c, node: "n1", bootID: "boot-1",
+		answer: func(types.Action) types.ActionResult { return answer }}
+	agent.serve(t)
+
+	c.reconcile(ctx)
+	parked, err := st.GetIncident(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parked.State == types.StateAwaitingApproval {
+		approveRigStep(t, ctx, c, inc.ID)
+	}
+	return st, waitForIncident(t, st, inc.ID, func(i *types.Incident) bool {
+		return i.State == types.StateNeedsHuman || i.Playbook != "rig"
+	})
+}
+
+// The real actuator returns what the agent reported together with the error
+// of a step the agent failed. An agent without a DCGM client refuses a RunDiag
+// step with its own code in that result, and the incident goes to a person
+// instead of moving on to the next playbook. A diagnostic that ran and failed
+// still escalates.
+func TestRigRunDiagRefusalHandsOverAndAFailureEscalates(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		answer       types.ActionResult
+		handedOver   bool
+		wantPlaybook string
+	}{
+		{"agent has no DCGM client",
+			types.ActionResult{Error: types.NoDCGMClientMessage, Refusal: types.RefusalNoDCGMClient}, true, "rig"},
+		{"diagnostic ran and failed",
+			types.ActionResult{Error: "dcgmi diag -r 1: exit status 226", Output: "Memory: Fail"}, false, "hammer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, got := refusalRig(t, []playbook.Step{{Name: "diag", Action: "agent.run_diag"}}, tc.answer)
+			if (got.State == types.StateNeedsHuman) != tc.handedOver || got.Playbook != tc.wantPlaybook {
+				t.Fatalf("incident = %s in %s, want handed over %v in %s", got.State, got.Playbook, tc.handedOver, tc.wantPlaybook)
+			}
+			if !tc.handedOver {
+				return
+			}
+			trail, err := st.AuditTrail(context.Background(), got.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range trail {
+				if e.ToState == types.StateNeedsHuman && e.Params["cause"] == "the agent refused run_diag: "+types.RefusalNoDCGMClient {
+					return
+				}
+			}
+			t.Fatalf("no hand-over for the refusal in the audit trail: %+v", trail)
+		})
+	}
+}
+
+// An idle guard the agent refused through the real actuator is counted as
+// protection: its code arrives in the result returned with the step's error.
+// The rig incident names no device, so the rung behind the guard is a reboot.
+func TestRigIdleRefusalIsCountedAsProtection(t *testing.T) {
+	before := snapshotDeferrals()
+	_, got := refusalRig(t, []playbook.Step{
+		{Name: "idle", Action: "agent.idle_check"},
+		{Name: "reboot", Action: "agent.reboot"},
+	}, types.ActionResult{Error: "GPU 0 is still held by trainer(11621)", Refusal: types.RefusalNotIdle})
+	if got.State != types.StateNeedsHuman || got.Playbook != "rig" {
+		t.Fatalf("incident = %s in %s, want %s in rig", got.State, got.Playbook, types.StateNeedsHuman)
+	}
+	assertDeferred(t, before, metrics.DeferNotIdle)
 }
 
 // Controller dies after the EXECUTING transition, before any result: the next

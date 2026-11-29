@@ -942,7 +942,10 @@ func (c *Controller) executeAgentStep(ctx context.Context, inc *types.Incident, 
 		if device, guarded := repairStepScope(step.Action); device && guarded {
 			return nil, fmt.Errorf("%w (%s): %w", errDeviceOutcomeUnknown, step.Action, err)
 		}
-		return nil, err
+		// The agent actuator returns the agent's own result with the error of
+		// a step the agent failed. Its refusal code says why the step did not
+		// run, so it is passed on with the error.
+		return result, err
 	}
 	if !result.OK {
 		return result, agentStepError{op: op, detail: firstNonBlank(result.Error, "no detail")}
