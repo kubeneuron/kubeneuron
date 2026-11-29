@@ -175,7 +175,7 @@ func TestApprovedStepWaitsForThePublishedConfiguration(t *testing.T) {
 	loadDigest(t, c, "digest-b")
 	for i := 0; i < 20; i++ {
 		c.reconcile(ctx)
-		time.Sleep(2 * time.Millisecond)
+		waitStepDone(t, c, id)
 	}
 	if started := stepStarts(t, c, id); !containsString(started, "alice:drain") {
 		t.Fatalf("steps %v, want the drain started under alice's approval once the configuration was loaded", started)
