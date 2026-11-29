@@ -233,6 +233,14 @@ redacted evidence references. A snapshot is immutable once captured: a newer
 agent report or policy produces another snapshot instead of changing an old
 preview, simulation, incident, or audit result.
 
+A decision's `human_summary` names its state and reason codes. Where the
+reasons need more words, it goes on after `" — "` with what happened and
+what to check, and `explanation` carries that text on its own.
+`explanation` is absent when the reason codes say it all, and in a decision
+that an earlier controller recorded; there the text after `" — "` in
+`human_summary` is the explanation, which is how the panel and
+`kubeneuronctl readiness` read it.
+
 Every mutable route in this section requires an `Idempotency-Key` header
 (1–256 bytes). Reusing a key with different input returns `409`; a successful
 retry returns the same durable resource and sets `Idempotent-Replay: true`.

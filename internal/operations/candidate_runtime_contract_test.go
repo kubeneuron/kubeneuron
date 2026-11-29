@@ -323,8 +323,9 @@ spec:
 			if bucket != tc.bucket || delta.Changed != (tc.bucket != "unchanged") {
 				t.Fatalf("bucket %s, changed %v; want %s", bucket, delta.Changed, tc.bucket)
 			}
-			if says(delta.Before.HumanSummary) != tc.before || says(delta.After.HumanSummary) != tc.after {
-				t.Fatalf("before %q, after %q", delta.Before.HumanSummary, delta.After.HumanSummary)
+			if says(delta.Before.HumanSummary) != tc.before || says(delta.After.HumanSummary) != tc.after ||
+				says(delta.Before.Explanation) != tc.before || says(delta.After.Explanation) != tc.after {
+				t.Fatalf("before %q (%q), after %q (%q)", delta.Before.HumanSummary, delta.Before.Explanation, delta.After.HumanSummary, delta.After.Explanation)
 			}
 		})
 	}

@@ -725,8 +725,10 @@ function reasons(result){
   const said = explanation(result);
   return `${codeHTML}${required.length ? `<div class="small dim" style="margin-top:.2rem">${esc(required.join(", "))}</div>` : ""}${said ? `<div class="small" style="margin-top:.2rem">${esc(said)}</div>` : ""}`;
 }
-// explanation is what a decision's summary says beyond its state and codes.
+// explanation is what a decision says beyond its state and codes. An earlier
+// controller sends it only in the summary, after " — ".
 function explanation(result){
+  if (result && result.explanation) return result.explanation;
   const summary = (result && result.human_summary) || "";
   const cut = summary.indexOf(" — ");
   return cut < 0 ? "" : summary.slice(cut + 3);

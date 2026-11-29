@@ -207,11 +207,17 @@ type Snapshot struct {
 
 // Result is a complete evaluator answer.  It is safe to persist verbatim in a
 // DecisionSnapshot and safe to render in the operator console.
+//
+// Explanation is what HumanSummary says after the state and reason codes,
+// following " — ": for the reasons that need it, what happened and what to
+// check. It is empty when the codes say it all, and in a result recorded by
+// an earlier controller, which has it only in HumanSummary.
 type Result struct {
 	EvaluatorVersion string                    `json:"evaluator_version"`
 	State            State                     `json:"state"`
 	ReasonCodes      []ReasonCode              `json:"reason_codes"`
 	HumanSummary     string                    `json:"human_summary"`
+	Explanation      string                    `json:"explanation,omitempty"`
 	EvidenceRefs     []EvidenceRef             `json:"evidence_refs"`
 	RequiredActions  []string                  `json:"required_actions,omitempty"`
 	AllowedActions   []types.AcceleratorAction `json:"allowed_actions,omitempty"`
@@ -479,7 +485,11 @@ func finalize(result Result, state State, reasons []ReasonCode, s Snapshot) Resu
 	result.State = state
 	result.ReasonCodes = canonicalReasons(reasons)
 	result.RequiredActions = requiredActions(result.ReasonCodes)
-	result.HumanSummary = summary(state, result.ReasonCodes) + explanation(result.ReasonCodes, s)
+	result.Explanation = explanation(result.ReasonCodes, s)
+	result.HumanSummary = summary(state, result.ReasonCodes)
+	if result.Explanation != "" {
+		result.HumanSummary += " — " + result.Explanation
+	}
 	result.ExpiresAt = result.EvaluatedAt
 	if s.Report != nil {
 		maxAge := evidenceMaxAge(s)
@@ -691,10 +701,7 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 			}
 		}
 	}
-	if len(out) == 0 {
-		return ""
-	}
-	return " — " + strings.Join(out, ". ")
+	return strings.Join(out, ". ")
 }
 
 // profileExplanation says why no profile applies to a node where the builder

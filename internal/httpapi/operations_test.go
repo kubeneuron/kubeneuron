@@ -214,8 +214,9 @@ accelerator_profiles:
 // Readiness, of the fleet and of one node, carries profile_selection in the
 // snapshot of a node that no AcceleratorRuntimeProfile selects, "none", and
 // of one that more than one selects, "ambiguous", and the decision beside it
-// says which. A snapshot that does not say carries no profile_selection and
-// its decision reads as before.
+// says which, in its summary and in its explanation. A snapshot that does
+// not say carries no profile_selection, and its decision reads as before and
+// has no explanation.
 func TestReadinessSaysWhyNoProfileIsSelected(t *testing.T) {
 	selections := map[string]decision.ProfileSelection{
 		"gpu-none": decision.ProfileSelectionNone,
@@ -274,6 +275,9 @@ func TestReadinessSaysWhyNoProfileIsSelected(t *testing.T) {
 		if a.Decision.State != decision.StateObservedOnly || !strings.HasPrefix(summary, prefix) || (want == "") != (summary == prefix) {
 			t.Errorf("%s: %s %q", a.Node, a.Decision.State, summary)
 		}
+		if _, text, _ := strings.Cut(summary, " — "); a.Decision.Explanation != text {
+			t.Errorf("%s: explanation %q beside the summary %q", a.Node, a.Decision.Explanation, summary)
+		}
 	}
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, operatorRequest(http.MethodGet, "/api/v1/readiness", "secret", ""))
@@ -285,6 +289,11 @@ func TestReadinessSaysWhyNoProfileIsSelected(t *testing.T) {
 	}
 	for _, item := range page.Items {
 		check(item)
+	}
+	if body := rec.Body.String(); strings.Count(body, `"explanation":`) != 2 ||
+		!strings.Contains(body, `"explanation":"no AcceleratorRuntimeProfile selects this node, `) ||
+		!strings.Contains(body, `"explanation":"more than one AcceleratorRuntimeProfile selects this node, `) {
+		t.Errorf("explanations on the wire: %s", body)
 	}
 	for node := range selections {
 		rec := httptest.NewRecorder()

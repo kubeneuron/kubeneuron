@@ -164,6 +164,8 @@ API is `v1alpha1`.
 
 - A `GPUPlaybook` step that carries a param its action does not read now gets a warning. The playbook's `ParamsRead` condition becomes `False` with reason `UnreadParams` and names the step, the action and the param, and the controller logs the same. The playbook is still accepted and runs as before. The playbook guide lists the params that each action reads.
 
+- A decision in the API now carries its explanation in a field of its own, `explanation`. `human_summary` is unchanged and still ends with the same text after `" — "`. The panel and `kubeneuronctl readiness` read the new field, and fall back to `human_summary` for a decision that an earlier controller recorded. Checked in unit tests; it has not run on a live cluster.
+
 ### Changed
 
 - On the first read of the kernel log in a boot — a new node, the first boot after a reboot, or the first start of the agent — the agent now reads the kernel messages of that boot that the kernel log still holds and that were written in the ten minutes before it began to read the kernel log, from `/dev/kmsg` or the journal, instead of starting at the end. A fault printed in that window, such as an NVIDIA XID, is now read and handled like one printed while the agent runs; on a first installation this includes faults printed in the ten minutes before the agent began to read the kernel log. Older messages, and messages of an earlier boot, are still not read. Checked in kind, where a reboot is imitated by changing the boot ID; it has not run on a live cluster.

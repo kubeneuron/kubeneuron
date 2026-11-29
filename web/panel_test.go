@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -461,6 +462,28 @@ process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(cases).map
 	}
 	if r := got["blocked"]["reasons"]; !strings.Contains(r, ">the GPUs cannot be reset</div>") {
 		t.Errorf("blocked reasons: %s", r)
+	}
+}
+
+// The panel shows a decision's explanation. From an earlier controller,
+// which sends it only in the summary, it shows what the summary says after
+// " — ", and from neither, nothing.
+func TestPanelShowsTheExplanationOfADecision(t *testing.T) {
+	cases := map[string]map[string]any{
+		"alone":   {"human_summary": "Blocked: RuntimeNotReady", "explanation": "check DCGM"},
+		"beside":  {"human_summary": "Blocked: RuntimeNotReady — check DCGM", "explanation": "check DCGM"},
+		"earlier": {"human_summary": "Blocked: RuntimeNotReady — check DCGM"},
+		"silent":  {"human_summary": "Unknown: EvidenceStale"},
+		"empty":   {"human_summary": "Unknown: EvidenceStale", "explanation": ""},
+	}
+	var got map[string]string
+	panelScript(t, []string{"explanation"}, `
+const cases = JSON.parse(process.argv[1]);
+process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(cases).map(([k, v]) => [k, explanation(v)]))));
+`, cases, &got)
+	want := map[string]string{"alone": "check DCGM", "beside": "check DCGM", "earlier": "check DCGM", "silent": "", "empty": ""}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("explanations = %q, want %q", got, want)
 	}
 }
 

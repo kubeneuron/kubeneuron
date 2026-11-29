@@ -69,13 +69,15 @@ type readinessItem struct {
 		State        string   `json:"state"`
 		ReasonCodes  []string `json:"reason_codes"`
 		HumanSummary string   `json:"human_summary"`
+		Explanation  string   `json:"explanation"`
 	} `json:"decision"`
 }
 
 // printReadinessExplanations prints, under the readiness table, what the
 // decisions say beyond their state and codes: a text that several nodes
 // share once, with its codes and the number of nodes, and any other after
-// its node's name.
+// its node's name. An earlier controller sends that text only in the
+// summary, after " — ".
 func printReadinessExplanations(cmd *cobra.Command, items []readinessItem) {
 	type group struct {
 		codes, text string
@@ -84,8 +86,11 @@ func printReadinessExplanations(cmd *cobra.Command, items []readinessItem) {
 	var groups []*group
 	byText := map[string]*group{}
 	for _, item := range items {
-		_, text, found := strings.Cut(item.Decision.HumanSummary, " — ")
-		if !found || text == "" {
+		text := item.Decision.Explanation
+		if text == "" {
+			_, text, _ = strings.Cut(item.Decision.HumanSummary, " — ")
+		}
+		if text == "" {
 			continue
 		}
 		codes := strings.Join(item.Decision.ReasonCodes, ",")
