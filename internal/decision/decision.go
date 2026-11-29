@@ -140,6 +140,16 @@ type Limits struct {
 	RetryLimit         int       `json:"retry_limit,omitempty"`
 }
 
+// ProfileSelection says why a snapshot has no Profile: no profile selects the
+// node, or more than one does. It is empty where a profile is selected and on
+// a snapshot captured before it existed.
+type ProfileSelection string
+
+const (
+	ProfileSelectionNone      ProfileSelection = "none"
+	ProfileSelectionAmbiguous ProfileSelection = "ambiguous"
+)
+
 // Snapshot is the immutable, versioned input to Evaluate.  The builder that
 // captures live state owns data access and time; this type owns only the
 // semantics of evaluating it.
@@ -159,7 +169,11 @@ type Snapshot struct {
 	Node                 types.Node                        `json:"node"`
 	Report               *types.AgentAcceleratorReport     `json:"report,omitempty"`
 	Profile              *config.AcceleratorRuntimeProfile `json:"profile,omitempty"`
-	Request              Request                           `json:"request"`
+	// ProfileSelection is set by the builder where Profile is nil because no
+	// profile, or more than one, selects the node. It changes what the
+	// decision says, not the decision.
+	ProfileSelection ProfileSelection `json:"profile_selection,omitempty"`
+	Request          Request          `json:"request"`
 	// EvidenceRefs records the individual immutable source facts selected by
 	// the live adapter. Source names power explicit autonomy requirements.
 	EvidenceRefs            []EvidenceRef `json:"evidence_refs,omitempty"`
@@ -671,12 +685,34 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 			out = append(out, runtimeExplanation(s))
 		case ReasonTopologyUnqualified:
 			out = append(out, topologyExplanation(s))
+		case ReasonProfileMismatch:
+			if text := profileExplanation(s); text != "" {
+				out = append(out, text)
+			}
 		}
 	}
 	if len(out) == 0 {
 		return ""
 	}
 	return " — " + strings.Join(out, ". ")
+}
+
+// profileExplanation says why no profile applies to a node where the builder
+// says that no profile, or more than one, selects it, and nothing otherwise.
+func profileExplanation(s Snapshot) string {
+	if s.Profile != nil {
+		return ""
+	}
+	switch s.ProfileSelection {
+	case ProfileSelectionNone:
+		return "no AcceleratorRuntimeProfile selects this node, so KubeNeuron runs no GPU reset and no DCGM diagnostic on it. " +
+			"Observation and node replacement do not need a profile. " +
+			`To allow those actions, create an AcceleratorRuntimeProfile that selects the node; see "DCGM runtime attestation" in the Operations guide`
+	case ProfileSelectionAmbiguous:
+		return "more than one AcceleratorRuntimeProfile selects this node, so KubeNeuron applies none. " +
+			"Change their selectors so that only one selects it"
+	}
+	return ""
 }
 
 // runtimeExplanation says why the runtime is not confirmed. Where the agent

@@ -211,6 +211,92 @@ accelerator_profiles:
 	}
 }
 
+// Readiness, of the fleet and of one node, carries profile_selection in the
+// snapshot of a node that no AcceleratorRuntimeProfile selects, "none", and
+// of one that more than one selects, "ambiguous", and the decision beside it
+// says which. A snapshot that does not say carries no profile_selection and
+// its decision reads as before.
+func TestReadinessSaysWhyNoProfileIsSelected(t *testing.T) {
+	selections := map[string]decision.ProfileSelection{
+		"gpu-none": decision.ProfileSelectionNone,
+		"gpu-two":  decision.ProfileSelectionAmbiguous,
+		"gpu-old":  "",
+	}
+	wire := map[string]string{"gpu-none": "none", "gpu-two": "ambiguous"}
+	says := map[string]string{
+		"gpu-none": "ObservedOnly: ProfileMismatch — no AcceleratorRuntimeProfile selects this node, ",
+		"gpu-two":  "ObservedOnly: ProfileMismatch — more than one AcceleratorRuntimeProfile selects this node, ",
+		"gpu-old":  "ObservedOnly: ProfileMismatch",
+	}
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	manager := operations.New(operations.Options{
+		Resources: st,
+		Workflow:  st,
+		BuildSnapshot: func(_ context.Context, node string, request decision.Request) (decision.Snapshot, error) {
+			now := time.Now().UTC()
+			return decision.Snapshot{
+				Version: decision.EvaluatorVersion, EvaluatedAt: now, ConfigDigest: "sha256:live-config",
+				Node: types.Node{Name: node, UID: "node-uid", AgentLastSeen: now.Add(-time.Minute)},
+				Report: &types.AgentAcceleratorReport{
+					Node: node, NodeUID: "node-uid", Vendor: types.AcceleratorVendorNVIDIA, ObservedAt: now.Add(-time.Minute),
+					DriverVersion: "550.54.15", RuntimeVersion: "dcgm-3.3.5",
+					TopologySafety: types.AcceleratorTopologyVerifiedUnpartitioned, Readiness: types.AcceleratorReadinessReady,
+				},
+				ProfileSelection: selections[node], Request: request,
+			}, nil
+		},
+		ListNodes: func(context.Context) ([]*types.Node, error) {
+			return []*types.Node{{Name: "gpu-none"}, {Name: "gpu-two"}, {Name: "gpu-old"}}, nil
+		},
+	})
+	server := New(&registrationBackend{})
+	server.EnableOperatorAPI(&operationalOperator{fakeOperator: &fakeOperator{}, manager: manager}, "secret")
+	handler := server.Routes()
+
+	type answer struct {
+		Node     string `json:"node"`
+		Snapshot struct {
+			ProfileSelection *string `json:"profile_selection"`
+		} `json:"snapshot"`
+		Decision decision.Result `json:"decision"`
+	}
+	check := func(a answer) {
+		t.Helper()
+		want := wire[a.Node]
+		if said := a.Snapshot.ProfileSelection; (said != nil) != (want != "") || (said != nil && *said != want) {
+			t.Errorf("%s: profile_selection = %v, want %q", a.Node, said, want)
+		}
+		summary, prefix := a.Decision.HumanSummary, says[a.Node]
+		if a.Decision.State != decision.StateObservedOnly || !strings.HasPrefix(summary, prefix) || (want == "") != (summary == prefix) {
+			t.Errorf("%s: %s %q", a.Node, a.Decision.State, summary)
+		}
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, operatorRequest(http.MethodGet, "/api/v1/readiness", "secret", ""))
+	var page struct {
+		Items []answer `json:"items"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &page) != nil || len(page.Items) != len(selections) {
+		t.Fatalf("readiness = %d %s", rec.Code, rec.Body.String())
+	}
+	for _, item := range page.Items {
+		check(item)
+	}
+	for node := range selections {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, operatorRequest(http.MethodGet, "/api/v1/nodes/"+node+"/readiness", "secret", ""))
+		var one answer
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &one) != nil || one.Node != node {
+			t.Fatalf("%s readiness = %d %s", node, rec.Code, rec.Body.String())
+		}
+		check(one)
+	}
+}
+
 func TestExtendedHealthCheckRequiresVerifiedRoles(t *testing.T) {
 	handler, closeStore := newOperationalHTTPServer(t, roleTokenAuthenticator{
 		"diagnostics-only": {Actor: "diag-user", Method: "kubernetes", Roles: []string{roleExtendedDiagnostics}},

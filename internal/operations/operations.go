@@ -1466,7 +1466,9 @@ func (m *Manager) LatestPreviewForCandidate(ctx context.Context, candidateID str
 //     rather than being handed pre-deploy evidence as candidate proof.
 //   - Uncovered, Ambiguous, or Invalid candidate selection keeps the captured
 //     report but no profile: the existing reduced-depth fallback that permits
-//     observation only and never turns into an action permission.
+//     observation only and never turns into an action permission. The After
+//     snapshot says that no candidate profile selects the node on an
+//     Uncovered selection, and that more than one does on an Ambiguous one.
 func snapshotWithCandidate(before decision.Snapshot, candidate *CandidateConfiguration) (decision.Snapshot, candidateRuntimeContract, error) {
 	after, err := cloneSnapshot(before)
 	if err != nil {
@@ -1480,10 +1482,19 @@ func snapshotWithCandidate(before decision.Snapshot, candidate *CandidateConfigu
 	case RuntimeContractAfterEvidenceCandidateProfileNoReport:
 		selected := *contract.profile
 		after.Profile = &selected
+		after.ProfileSelection = ""
 		after.Report = nil
 		after.EvidenceRefs = withoutAcceleratorReportEvidence(after.EvidenceRefs)
 	default:
 		after.Profile = nil
+		switch contract.impact.StaticSelection {
+		case RuntimeContractStaticSelectionUncovered:
+			after.ProfileSelection = decision.ProfileSelectionNone
+		case RuntimeContractStaticSelectionAmbiguous:
+			after.ProfileSelection = decision.ProfileSelectionAmbiguous
+		default:
+			after.ProfileSelection = ""
+		}
 	}
 	return after, contract, nil
 }

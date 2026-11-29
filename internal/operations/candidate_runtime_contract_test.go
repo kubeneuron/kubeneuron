@@ -256,6 +256,105 @@ func TestPreviewUncoveredCandidateKeepsNoProfileFallbackUnchanged(t *testing.T) 
 	}
 }
 
+// A preview says why no profile applies to a node from the snapshot it
+// evaluates: the live one, kept for a candidate without profiles, and the
+// After snapshot of a candidate selection, which says that no candidate
+// profile selects the node on an Uncovered selection and that more than one
+// does on an Ambiguous one. What a decision says is not what it decides: a
+// node whose explanation differs between Before and After is not changed by
+// that.
+func TestPreviewSaysWhyNoProfileAppliesFromTheSnapshotItEvaluates(t *testing.T) {
+	says := func(summary string) decision.ProfileSelection {
+		switch {
+		case strings.Contains(summary, "no AcceleratorRuntimeProfile selects this node"):
+			return decision.ProfileSelectionNone
+		case strings.Contains(summary, "more than one AcceleratorRuntimeProfile selects this node"):
+			return decision.ProfileSelectionAmbiguous
+		}
+		return ""
+	}
+	policyOnly := `
+apiVersion: kubeneuron.io/v1alpha1
+kind: GPURemediationPolicy
+metadata:
+  name: ecc-dbe-reset
+spec:
+  match:
+    class: ecc-dbe
+  playbookRef: reset-device
+`
+	uncovered := previewProfileHeader + previewProfileYAML("nvidia-h100", "h100", changedProfileDigest, "560.35.03", "h100-uid", 1)
+	ambiguous := previewProfileHeader +
+		previewProfileYAML("nvidia-a100-one", "a100", liveProfileDigest, "550.54.15", "one-uid", 1) +
+		previewProfileYAML("nvidia-a100-two", "a100", changedProfileDigest, "560.35.03", "two-uid", 1)
+	selects := previewProfileHeader + previewProfileYAML("nvidia-a100-v2", "a100", changedProfileDigest, "560.35.03", "profile-uid-v2", 2)
+	none, two := decision.ProfileSelectionNone, decision.ProfileSelectionAmbiguous
+	for _, tc := range []struct {
+		name          string
+		live          decision.ProfileSelection // "" is a live profile that selects the node
+		content       string
+		bucket        string
+		before, after decision.ProfileSelection
+	}{
+		{"none live, no candidate profiles", none, policyOnly, "unchanged", none, none},
+		{"none live, uncovered", none, uncovered, "unchanged", none, none},
+		{"none live, ambiguous", none, ambiguous, "unchanged", none, two},
+		{"two live, no candidate profiles", two, policyOnly, "unchanged", two, two},
+		{"two live, uncovered", two, uncovered, "unchanged", two, none},
+		{"one live, uncovered", "", uncovered, "newly_blocked", "", none},
+		{"one live, ambiguous", "", ambiguous, "newly_blocked", "", two},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, st, now := newOperationManager(t)
+			defer func() { _ = st.Close() }()
+			if tc.live != "" {
+				mgr.buildSnapshot = func(_ context.Context, _ string, request decision.Request) (decision.Snapshot, error) {
+					snapshot := operationSnapshot(now, request)
+					snapshot.Profile, snapshot.ProfileSelection = nil, tc.live
+					return snapshot, nil
+				}
+			}
+			candidate := uploadPreviewCandidate(t, mgr, "no-profile", tc.content)
+			preview, _, err := mgr.CreatePreview(context.Background(), "alice", candidate.ID, "no-profile-preview")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bucket, delta := singleDelta(t, preview)
+			if bucket != tc.bucket || delta.Changed != (tc.bucket != "unchanged") {
+				t.Fatalf("bucket %s, changed %v; want %s", bucket, delta.Changed, tc.bucket)
+			}
+			if says(delta.Before.HumanSummary) != tc.before || says(delta.After.HumanSummary) != tc.after {
+				t.Fatalf("before %q, after %q", delta.Before.HumanSummary, delta.After.HumanSummary)
+			}
+		})
+	}
+
+	// A candidate profile that selects the node leaves nothing to say, and so
+	// does a candidate selection that cannot be evaluated: here, with no
+	// report to take the vendor from.
+	for _, live := range []decision.ProfileSelection{none, two} {
+		mgr, st, now := newOperationManager(t)
+		defer func() { _ = st.Close() }()
+		before := operationSnapshot(now, decision.Request{Class: decision.ActionObserve})
+		before.Profile, before.ProfileSelection = nil, live
+		after, _, err := snapshotWithCandidate(before, uploadPreviewCandidate(t, mgr, "selects", selects))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.Profile == nil || after.ProfileSelection != "" {
+			t.Errorf("%q live, after a candidate profile selects the node: profile %v, selection %q", live, after.Profile, after.ProfileSelection)
+		}
+		before.Report = nil
+		after, contract, err := snapshotWithCandidate(before, uploadPreviewCandidate(t, mgr, "invalid", uncovered))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if contract.impact.StaticSelection != RuntimeContractStaticSelectionInvalid || after.ProfileSelection != "" {
+			t.Errorf("%q live, after a selection that cannot be evaluated: %s, selection %q", live, contract.impact.StaticSelection, after.ProfileSelection)
+		}
+	}
+}
+
 func TestPreviewPolicyOnlyCandidatePreservesLiveProfileDecision(t *testing.T) {
 	mgr, st, _ := newOperationManager(t)
 	defer func() { _ = st.Close() }()

@@ -171,9 +171,15 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 		}
 		return snapshot, nil
 	}
-	if errors.Is(err, config.ErrNoAcceleratorRuntimeProfile) || errors.Is(err, config.ErrAmbiguousAcceleratorRuntimeProfile) {
-		// A missing/ambiguous selection is represented to the evaluator as an
-		// observation-only profile mismatch; it never selects arbitrarily.
+	// A missing/ambiguous selection is represented to the evaluator as an
+	// observation-only profile mismatch; it never selects arbitrarily.
+	// ProfileSelection says which of the two it is.
+	switch {
+	case errors.Is(err, config.ErrNoAcceleratorRuntimeProfile):
+		snapshot.ProfileSelection = decision.ProfileSelectionNone
+		return snapshot, nil
+	case errors.Is(err, config.ErrAmbiguousAcceleratorRuntimeProfile):
+		snapshot.ProfileSelection = decision.ProfileSelectionAmbiguous
 		return snapshot, nil
 	}
 	return decision.Snapshot{}, fmt.Errorf("decision snapshot: select runtime profile: %w", err)

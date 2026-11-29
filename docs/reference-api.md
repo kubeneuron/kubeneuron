@@ -336,6 +336,22 @@ reset, a report from an agent with no DCGM client is `RuntimeNotReady` for
 every request. This is checked in unit tests; it has not run on a live
 cluster.
 
+A node that no `AcceleratorRuntimeProfile` selects is `ObservedOnly` with
+reason `ProfileMismatch` and required action `review_runtime_profile` for
+every request, as a node that more than one profile selects is. The snapshot
+says which in `profile_selection`: `none` where no profile selects the node
+and `ambiguous` where more than one does; it is absent otherwise. On `none`
+the explanation says that KubeNeuron runs no GPU reset and no DCGM diagnostic
+on the node, that observation and node replacement do not need a profile,
+and how to add one, and the panel shows the node in grey as having no
+runtime profile. On `ambiguous` it says that KubeNeuron applies none of them
+and that their selectors must be changed so that only one selects the node;
+the panel shows that node as one that needs attention, as before. The After
+decision of a candidate preview says the same of the candidate's profiles. A
+snapshot captured by an earlier controller has no such field and is
+explained as before. This is checked in unit tests; it has not run on a live
+cluster.
+
 | Field | Values | Meaning |
 |---|---|---|
 | `version` | `topology-classification/v1` | document version |

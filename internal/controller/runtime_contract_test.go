@@ -551,6 +551,52 @@ func TestBuildDecisionSnapshotSelectsProfileFromLiveLabels(t *testing.T) {
 	}
 }
 
+// TestBuildDecisionSnapshotSaysWhyNoProfileIsSelected: the snapshot says that
+// no profile selects the node, or that more than one does, so that its
+// decision explains which; where one profile selects it, it says neither.
+func TestBuildDecisionSnapshotSaysWhyNoProfileIsSelected(t *testing.T) {
+	other := runtimeContractProfile()
+	other.Name, other.NodeSelector, other.ProfileUID = "nvidia-any", map[string]string{"gpu": "nvidia"}, "profile-uid-any"
+	for _, tc := range []struct {
+		name      string
+		labels    map[string]string
+		selected  bool
+		selection decision.ProfileSelection
+		says      string
+	}{
+		{"one profile selects the node", map[string]string{"pool": "a100"}, true, "", ""},
+		{"no profile selects the node", map[string]string{"pool": "h100"}, false, decision.ProfileSelectionNone, "no AcceleratorRuntimeProfile selects this node"},
+		{"two profiles select the node", map[string]string{"pool": "a100", "gpu": "nvidia"}, false, decision.ProfileSelectionAmbiguous, "more than one AcceleratorRuntimeProfile selects this node"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, st := newLabeledRuntimeContractController(t, &labelingPlatform{labels: tc.labels, found: true})
+			if err := c.SetAcceleratorRuntimeProfiles([]config.AcceleratorRuntimeProfile{runtimeContractProfile(), other}); err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			lastSeen := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+			if err := st.UpsertNode(ctx, &types.Node{Name: "node-a", UID: "node-uid", AgentLastSeen: lastSeen}); err != nil {
+				t.Fatal(err)
+			}
+			report := runtimeContractReport("node-a", "node-uid", lastSeen)
+			if err := st.UpsertAcceleratorReport(ctx, &report); err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := c.BuildDecisionSnapshot(ctx, "node-a", decision.Request{Class: decision.ActionObserve})
+			if err != nil {
+				t.Fatalf("BuildDecisionSnapshot() error = %v", err)
+			}
+			if (snapshot.Profile != nil) != tc.selected || snapshot.ProfileSelection != tc.selection {
+				t.Fatalf("snapshot profile selection %q, profile %#v", snapshot.ProfileSelection, snapshot.Profile)
+			}
+			got := decision.Evaluate(snapshot)
+			if _, said, _ := strings.Cut(got.HumanSummary, " — "); !strings.HasPrefix(said, tc.says) || (tc.says == "") != (said == "") {
+				t.Fatalf("decision = %s %q", got.State, got.HumanSummary)
+			}
+		})
+	}
+}
+
 func TestControllerOperationsExposeRuntimeContractCoverage(t *testing.T) {
 	c, st := newRuntimeContractController(t)
 	ctx := context.Background()

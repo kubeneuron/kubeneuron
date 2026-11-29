@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kubeneuron/kubeneuron/internal/decision"
+	"github.com/kubeneuron/kubeneuron/internal/operations"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -458,5 +460,66 @@ process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(cases).map
 	}
 	if r := got["blocked"]["reasons"]; !strings.Contains(r, ">the GPUs cannot be reset</div>") {
 		t.Errorf("blocked reasons: %s", r)
+	}
+}
+
+// readinessRows renders the panel's Readiness rows from items as the API
+// serializes them.
+func readinessRows(t *testing.T, items []operations.Readiness) []string {
+	t.Helper()
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pill := regexp.MustCompile(`(?m)^function statePill\(.*$`).FindString(string(raw))
+	if pill == "" {
+		t.Fatal("panel has no function statePill")
+	}
+	var rows []string
+	panelScript(t, []string{"explanation", "reasons", "decisionCell", "evidenceAge", "renderReadiness"}, pill+`
+const elements = {};
+const $ = id => elements[id] || (elements[id] = {});
+const statCard = () => "";
+const cache = {readiness: JSON.parse(process.argv[1])};
+renderReadiness();
+process.stdout.write(JSON.stringify(elements.readinessRows.innerHTML.split("</tr>").filter(row => row !== "")));
+`, items, &rows)
+	if len(rows) != len(items) {
+		t.Fatalf("%d rows for %d items: %v", len(rows), len(items), rows)
+	}
+	return rows
+}
+
+// Readiness shows a node that no AcceleratorRuntimeProfile selects in grey,
+// with "no runtime profile", because the snapshot the API sends says so, not
+// because of what its decision says. A node that more than one selects stays
+// yellow, with its explanation; so do a decision that is not observed only
+// and a snapshot that does not say.
+func TestPanelReadinessShowsANodeWithoutAProfileInGrey(t *testing.T) {
+	observed := decision.Result{State: decision.StateObservedOnly, ReasonCodes: []decision.ReasonCode{decision.ReasonProfileMismatch}, HumanSummary: "ObservedOnly: ProfileMismatch"}
+	said, two := observed, observed
+	said.HumanSummary += " — no AcceleratorRuntimeProfile selects this node, <x>"
+	two.HumanSummary += " — more than one AcceleratorRuntimeProfile selects this node, <y>"
+	blocked := decision.Result{State: decision.StateBlocked, ReasonCodes: []decision.ReasonCode{decision.ReasonProfileMismatch}, HumanSummary: "Blocked: ProfileMismatch"}
+	none := decision.Snapshot{ProfileSelection: decision.ProfileSelectionNone}
+	rows := readinessRows(t, []operations.Readiness{
+		{Node: "gpu-none", Snapshot: none, Decision: said},
+		{Node: "gpu-two", Snapshot: decision.Snapshot{ProfileSelection: decision.ProfileSelectionAmbiguous}, Decision: two},
+		{Node: "gpu-old", Decision: observed},
+		{Node: "gpu-said", Decision: said},
+		{Node: "gpu-blocked", Snapshot: none, Decision: blocked},
+	})
+	if !strings.Contains(rows[0], `class="state ObservedOnly unprofiled"`) || !strings.Contains(rows[0], ">no runtime profile</div>") ||
+		!strings.Contains(rows[0], ">no AcceleratorRuntimeProfile selects this node, &lt;x&gt;</div>") {
+		t.Errorf("a node no profile selects: %s", rows[0])
+	}
+	if !strings.Contains(rows[1], `class="state ObservedOnly">`) ||
+		!strings.Contains(rows[1], ">more than one AcceleratorRuntimeProfile selects this node, &lt;y&gt;</div>") {
+		t.Errorf("a node two profiles select: %s", rows[1])
+	}
+	for _, row := range rows[1:] {
+		if strings.Contains(row, "unprofiled") || strings.Contains(row, "no runtime profile") {
+			t.Errorf("%s", row)
+		}
 	}
 }
