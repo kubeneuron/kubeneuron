@@ -1126,6 +1126,9 @@ func (c *Controller) verifyRecovery(ctx context.Context, inc *types.Incident) (b
 	if ok && (reason == recycleDriverProbeEvidence || reason == recycleInventoryEvidence || reason == recycleObservedEvidence) {
 		return true, reason, map[string]string{"infrastructure_evidence": recycleInfrastructureEvidence}
 	}
+	if ok && (reason == verifiedWithoutResetDepth || reason == verifiedWithoutResetDCGMDepth) {
+		return true, reason, map[string]string{"verification_depth": reason}
+	}
 	return ok, reason, nil
 }
 
@@ -1205,6 +1208,9 @@ func (c *Controller) verifyRuntimeEvidence(ctx context.Context, inc *types.Incid
 		return c.verifyWithoutCurrentReport(ctx, inc, vendor, "accelerator report is stale")
 	}
 	if report.Readiness != types.AcceleratorReadinessReady {
+		if depth, ok := verifiedWithoutReset(report, inc, time.Now()); ok {
+			return true, depth
+		}
 		return false, fmt.Sprintf("accelerator runtime is %s, not ready", report.Readiness)
 	}
 	for _, device := range report.Devices {
@@ -1215,6 +1221,63 @@ func (c *Controller) verifyRuntimeEvidence(ctx context.Context, inc *types.Incid
 		}
 	}
 	return false, fmt.Sprintf("GPU %s is missing from the current inventory", inc.Target.GPUUUID)
+}
+
+// verifyDriverClockMargin is how much later than the controller's entry into
+// VERIFYING the agent must have stamped a driver probe for it to count. The
+// stamp is the agent's clock and the entry the controller's; a probe the agent
+// took before the last step but stamped ahead by less than this margin is not
+// taken for one after it. A late stamp only waits for the next probe.
+const verifyDriverClockMargin = time.Minute
+
+// Depth notes of a resolution on a node whose GPUs cannot be reset.
+const (
+	verifiedWithoutResetDepth     = "driver answered after the step"
+	verifiedWithoutResetDCGMDepth = "driver answered after the step; device health not checked (DCGM does not answer the agent)"
+)
+
+// verifiedWithoutReset accepts a degraded NVIDIA report as evidence of
+// recovery when the node offers no reset for its GPUs, as on the cloud VMs
+// tested so far, and nothing else is wrong but, at most, a DCGM that does not
+// answer the agent: the topology is verified unpartitioned, the target is a
+// physical GPU in the report, and its driver probe is healthy, current, and
+// stamped after the incident entered VERIFYING (verifyDriverClockMargin). It
+// returns the depth note for the resolution.
+func verifiedWithoutReset(report *types.AgentAcceleratorReport, inc *types.Incident, now time.Time) (string, bool) {
+	if report.Readiness != types.AcceleratorReadinessDegraded ||
+		report.TopologySafety != types.AcceleratorTopologyVerifiedUnpartitioned {
+		return "", false
+	}
+	reset, dcgm := false, false
+	for _, reason := range report.ReadinessReasons {
+		switch {
+		case types.ResetUnavailable(reason):
+			reset = true
+		case types.DCGMNotAvailable(reason):
+			dcgm = true
+		default:
+			return "", false
+		}
+	}
+	if !reset {
+		return "", false
+	}
+	for _, device := range report.Devices {
+		if device.ID != inc.Target.GPUUUID || device.Kind != types.AcceleratorDevicePhysical ||
+			device.Family != types.AcceleratorFamilyGPU {
+			continue
+		}
+		at := device.DriverHealthyAt
+		if at == nil || !at.After(inc.StateChangedAt.Add(verifyDriverClockMargin)) || at.After(now) ||
+			now.Sub(*at) > verifyEvidenceMaxAge {
+			return "", false
+		}
+		if dcgm {
+			return verifiedWithoutResetDCGMDepth, true
+		}
+		return verifiedWithoutResetDepth, true
+	}
+	return "", false
 }
 
 // verifyAgainstObservationReport verifies a device-scoped incident of a
