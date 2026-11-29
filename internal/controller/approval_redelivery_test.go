@@ -321,7 +321,10 @@ func TestResendOfAQueuedRoundIsNotCounted(t *testing.T) {
 	}
 	async.Start(ctx)
 	deadline := time.Now().Add(5 * time.Second)
-	for !accepted(t, st, inc.ID, "slack") && time.Now().Before(deadline) {
+	for !accepted(t, st, inc.ID, "slack") {
+		if time.Now().After(deadline) {
+			t.Fatal("the queued request was not accepted within 5s")
+		}
 		time.Sleep(5 * time.Millisecond)
 	}
 	c.makeDue()
