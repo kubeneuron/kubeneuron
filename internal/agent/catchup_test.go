@@ -75,6 +75,15 @@ func TestCatchUpOfBothSourcesPostsOneSignal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Both sources write the boot record and their cursors into dir; wait for
+	// them to stop before t.TempDir removes it.
+	defer func() {
+		cancel()
+		for range kmsgEvents {
+		}
+		for range journalEvents {
+		}
+	}()
 
 	fromKmsg := firstEvent(t, kmsgEvents)
 	if !a.handleKernelEvent(ctx, fromKmsg) {
