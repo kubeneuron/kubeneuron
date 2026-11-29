@@ -5,12 +5,18 @@ package operator
 import (
 	"context"
 	"errors"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	sigsyaml "sigs.k8s.io/yaml"
 
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
 	"github.com/kubeneuron/kubeneuron/internal/pki"
@@ -153,6 +159,154 @@ func TestManagedLeafIsRenewedBeforeExpiry(t *testing.T) {
 	if !renewed.Rotated {
 		t.Fatal("a renewal has to roll the workloads mounting the old certificate")
 	}
+}
+
+// A renewed leaf reaches a Pod only when the Pod restarts, and
+// KubeNeuronTLSCertExpiringSoon looks at the certificate each Pod loaded. So
+// even when the operator looks last, a leaf it issued has to be renewed early
+// enough for the controller and every agent to restart before the alert's
+// threshold. The agents roll one node at a time. The margin is sized for 5000
+// nodes, the largest cluster Kubernetes supports, at a minute a node: the old
+// agent's termination grace, then 30 s for the new one to start, register and
+// turn Ready, which its readiness probe sees within 10 s.
+func TestLeafRenewalLeavesTimeToRollBeforeTheAlert(t *testing.T) {
+	const nodes = 5000
+	perNode := time.Duration(defaultTerminationGrace)*time.Second + 30*time.Second
+	rollout := nodes * perNode
+	threshold := expiringSoonThreshold(t)
+
+	issued := time.Date(2026, time.July, 29, 12, 0, 0, 0, time.UTC)
+	installation := pkiInstallation()
+	initial, err := planPKI(installation, pkiInputs{}, issued)
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing := issuedInputs(installation, pkiInputs{}, initial)
+	for _, leaf := range []string{"kubeneuron-controller-tls", "kubeneuron-agent-tls"} {
+		notAfter, err := pki.NotAfter(secretsByName(initial)[leaf].Data[corev1.TLSCertKey])
+		if err != nil {
+			t.Fatal(err)
+		}
+		renews := func(at time.Time) bool {
+			plan, err := planPKI(installation, existing, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return secretsByName(plan)[leaf] != nil
+		}
+		// The first second at which the operator replaces the leaf.
+		kept, due := issued, notAfter
+		for due.Sub(kept) > time.Second {
+			if at := kept.Add(due.Sub(kept) / 2); renews(at) {
+				due = at
+			} else {
+				kept = at
+			}
+		}
+		// A settled installation looks at its material every pkiCheckInterval.
+		room := notAfter.Add(-threshold).Sub(due.Add(pkiCheckInterval))
+		if room <= rollout {
+			t.Errorf("%s renewed %s after it is due leaves %s before the alert, want more than %s to roll %d agents",
+				leaf, pkiCheckInterval, room.Round(time.Minute), rollout, nodes)
+		}
+	}
+}
+
+// An earlier operator renewed a leaf with a third of its life left, so after
+// the upgrade a leaf can have between 30 and 36 days left. The first
+// reconcile renews it before it writes the controller and the agents: they
+// roll once, with the new certificate, and the next reconcile leaves them as
+// they are.
+func TestTheFirstReconcileRenewsALeafBeforeItRollsTheWorkloads(t *testing.T) {
+	ctx := context.Background()
+	kn := operatorIssued(testKubeNeuron())
+	now := time.Now()
+	earlier, err := planPKI(kn, pkiInputs{}, now.Add(33*24*time.Hour-pki.LeafLifetime))
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, start, _ := cachedFixture(t, kn)
+	scheme := newOperatorScheme(t)
+	for _, secret := range earlier.Secrets {
+		if err := setOwner(scheme, kn, secret); err != nil {
+			t.Fatal(err)
+		}
+		if err := api.Create(ctx, secret); err != nil {
+			t.Fatal(err)
+		}
+	}
+	operator := start()
+	templates := func() (controller, agents corev1.PodTemplateSpec) {
+		t.Helper()
+		if _, err := operator.Reconcile(ctx, fleetRequest); err != nil {
+			t.Fatalf("Reconcile() error = %v", err)
+		}
+		var deployment appsv1.Deployment
+		if err := api.Get(ctx, client.ObjectKey{Namespace: kn.Spec.Namespace, Name: "fleet-controller"}, &deployment); err != nil {
+			t.Fatal(err)
+		}
+		var daemonSet appsv1.DaemonSet
+		if err := api.Get(ctx, client.ObjectKey{Namespace: kn.Spec.Namespace, Name: "fleet-agent"}, &daemonSet); err != nil {
+			t.Fatal(err)
+		}
+		return deployment.Spec.Template, daemonSet.Spec.Template
+	}
+	controller, agents := templates()
+	for _, leaf := range []string{"fleet-controller-tls", "fleet-agent-tls"} {
+		var secret corev1.Secret
+		if err := api.Get(ctx, client.ObjectKey{Namespace: kn.Spec.Namespace, Name: leaf}, &secret); err != nil {
+			t.Fatal(err)
+		}
+		notAfter, err := pki.NotAfter(secret.Data[corev1.TLSCertKey])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if left := notAfter.Sub(now); left < 89*24*time.Hour {
+			t.Errorf("%s has %s left after the first reconcile, want it renewed", leaf, left.Round(time.Hour))
+		}
+	}
+	nextController, nextAgents := templates()
+	if !equality.Semantic.DeepEqual(controller, nextController) {
+		t.Error("the next reconcile changed the controller's Pod template, so the controller rolls twice")
+	}
+	if !equality.Semantic.DeepEqual(agents, nextAgents) {
+		t.Error("the next reconcile changed the agents' Pod template, so the agents roll twice")
+	}
+}
+
+// expiringSoonThreshold is how long before a certificate expires the rule of
+// KubeNeuronTLSCertExpiringSoon fires. A for: on the rule would only add time.
+func expiringSoonThreshold(t *testing.T) time.Duration {
+	t.Helper()
+	pattern := regexp.MustCompile(`^\(kubeneuron_tls_certificate_not_after_seconds - time\(\)\) < (\d+) \* 86400$`)
+	const path = "deploy/kubernetes/dependencies/observability/rules.yaml"
+	for _, document := range strings.Split(readRepoFile(t, path), "\n---\n") {
+		var resource struct {
+			Spec ruleFile `json:"spec"`
+		}
+		if err := sigsyaml.Unmarshal([]byte(document), &resource); err != nil {
+			t.Fatal(err)
+		}
+		for _, group := range resource.Spec.Groups {
+			for _, rule := range group.Rules {
+				if rule["alert"] != "KubeNeuronTLSCertExpiringSoon" {
+					continue
+				}
+				expr, _ := rule["expr"].(string)
+				match := pattern.FindStringSubmatch(strings.TrimSpace(expr))
+				if match == nil {
+					t.Fatalf("KubeNeuronTLSCertExpiringSoon expr = %q, want the form %s", expr, pattern)
+				}
+				days, err := strconv.Atoi(match[1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				return time.Duration(days) * 24 * time.Hour
+			}
+		}
+	}
+	t.Fatalf("%s has no alert KubeNeuronTLSCertExpiringSoon", path)
+	return 0
 }
 
 // Material somebody else supplied — cert-manager, a corporate CA, the installer

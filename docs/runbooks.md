@@ -352,10 +352,11 @@ names it. An expired certificate takes agent transport down fleet-wide.
   operator does not renew CAs. Follow
   [Issuing new CAs](operations.md#issuing-new-cas).
 - Issuer Operator, `controller-server-leaf` or `fleet-client-leaf`: the
-  operator renews these certificates when a third of their 90 days is left
-  and rolls the controller and the agents. The alert can fire while they
-  roll out and clears once each Pod has restarted. If it stays after the
-  rollout, check the conditions and events of the KubeNeuron resource.
+  operator renews these certificates when 36 of their 90 days are left,
+  before this alert fires, and rolls the controller and the agents. If the
+  alert fires for one of them, the renewal or the rollout is late: check
+  the conditions and events of the KubeNeuron resource, and whether the
+  controller Deployment and the agent DaemonSets have rolled out.
 - `public-server-leaf` is the certificate in
   `spec.tls.publicServerSecretRef`, under either issuer: renew it where it
   was issued.

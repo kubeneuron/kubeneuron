@@ -38,10 +38,21 @@ const (
 	CALifetime = 10 * 365 * 24 * time.Hour
 	// LeafLifetime is how long an issued certificate is valid.
 	LeafLifetime = 90 * 24 * time.Hour
-	// renewAtRemainingFraction renews a leaf once less than this fraction of its
-	// life is left. A third of 90 days is 30 days of room to notice and fix a
-	// renewal that is failing, which is the number that actually matters.
-	renewAtRemainingFraction = 1.0 / 3.0
+	// renewAtRemainingFraction renews a leaf the operator issued once less than
+	// this fraction of its life is left: 36 of 90 days. The alert
+	// KubeNeuronTLSCertExpiringSoon fires at 30 days on the certificate each Pod
+	// loaded when it started, so the six days between, less the operator's
+	// check interval, are for the controller and the agents to restart with the
+	// new certificate. That is sized for the agents of 5000 nodes, which roll
+	// one node at a time, at a minute a node; the operator's tests hold it to
+	// that. A renewal that is failing still leaves 36 days to notice and fix it.
+	renewAtRemainingFraction = 0.4
+	// dueAtRemainingFraction is the fraction RenewalDue applies: a third, 30 of
+	// 90 days, the alert's own threshold. RenewalDue judges material that the
+	// operator does not renew itself, a CA or what somebody else issued and
+	// renews, as cert-manager does 35 days out, so it must not call that
+	// material expiring sooner.
+	dueAtRemainingFraction = 1.0 / 3.0
 	// maxRenewalLead caps how early the fraction rule can demand renewal, in
 	// absolute time. Without it, a third of a 10-year CA's life is 3.3 years, so
 	// the operator would treat a perfectly healthy CA as "needs renewal" — and
@@ -235,8 +246,9 @@ func NotAfter(certPEM []byte) (time.Time, error) {
 	return cert.NotAfter, nil
 }
 
-// NeedsRenewal reports whether a certificate is close enough to expiry to be
-// replaced, and is deliberately generous about what counts.
+// NeedsRenewal reports whether a certificate the operator issued is close
+// enough to expiry to be replaced, with less than renewAtRemainingFraction of
+// its life left, and is deliberately generous about what counts.
 //
 // Unparseable or already-expired material needs renewal: the alternative is an
 // installation that cannot authenticate and an operator with nothing to act on.
@@ -249,10 +261,10 @@ func NeedsRenewal(certPEM []byte, now time.Time) bool {
 	if err != nil {
 		return true
 	}
-	return needsRenewal(cert.NotBefore, cert.NotAfter, now)
+	return needsRenewal(cert.NotBefore, cert.NotAfter, now, renewAtRemainingFraction)
 }
 
-func needsRenewal(notBefore, notAfter, now time.Time) bool {
+func needsRenewal(notBefore, notAfter, now time.Time, fraction float64) bool {
 	if !now.Before(notAfter) {
 		return true
 	}
@@ -261,7 +273,7 @@ func needsRenewal(notBefore, notAfter, now time.Time) bool {
 		return true
 	}
 	remaining := notAfter.Sub(now)
-	return float64(remaining)/float64(life) < renewAtRemainingFraction
+	return float64(remaining)/float64(life) < fraction
 }
 
 // RenewalDue is the fraction rule bounded by an absolute lead time: renewal is
@@ -271,7 +283,8 @@ func needsRenewal(notBefore, notAfter, now time.Time) bool {
 // CA whose renewal is a hard, operator-driven event, the uncapped rule froze the
 // whole config plane years before expiry; the cap keeps that demand near the CA's
 // real end of life. For short-lived leaves the fraction window (30 days of 90)
-// is well inside the cap, so RenewalDue and NeedsRenewal agree there.
+// is well inside the cap. A leaf the operator issued is renewed earlier, by
+// NeedsRenewal.
 //
 // Unparseable or already-expired material is due, for the same reason
 // NeedsRenewal treats it so: the alternative is silent failure.
@@ -290,7 +303,7 @@ func RenewalDue(certPEM []byte, now time.Time) bool {
 	if cert.NotAfter.Sub(now) > maxRenewalLead {
 		return false
 	}
-	return needsRenewal(cert.NotBefore, cert.NotAfter, now)
+	return needsRenewal(cert.NotBefore, cert.NotAfter, now, dueAtRemainingFraction)
 }
 
 func encode(der []byte, key *ecdsa.PrivateKey) (Material, error) {

@@ -40,10 +40,11 @@ const (
 	// Keep it on the PVC after orphaning so a stale reconcile cannot reattach it.
 	retainedForNameAnnotation = "kubeneuron.io/retain-state-for"
 	retainedForUIDAnnotation  = "kubeneuron.io/retain-state-uid"
-	// pkiCheckInterval is how often a settled installation re-examines its TLS
-	// material. Certificates are renewed with a third of their life remaining —
-	// 30 days on a 90-day certificate — so checking twice a day is frequent
-	// enough to be irrelevant to the margin and rare enough to cost nothing.
+	// pkiCheckInterval is the longest a settled installation goes without
+	// re-examining its TLS material; settledRequeue may look sooner. The
+	// operator renews a certificate it issued with 36 of its 90 days left, six
+	// days before KubeNeuronTLSCertExpiringSoon fires, so waiting this long
+	// takes little of that margin and costs nothing.
 	pkiCheckInterval                 = 12 * time.Hour
 	deploymentSystemAnnotationPrefix = "deployment.kubernetes.io/"
 	daemonSetSystemAnnotationPrefix  = "deprecated.daemonset."

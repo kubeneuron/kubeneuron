@@ -1736,10 +1736,12 @@ When waiting for agent rollouts, select all agent DaemonSets for the installatio
 
 The controller and its agents authenticate to each other with mTLS. The operator
 issues that material and renews it: a long-lived authority (10 years) signs
-short-lived certificates (90 days), and each certificate is replaced once less
-than a third of its life remains. Renewal needs no coordination because the
-signer never changes — everyone already trusts it — and the workloads mounting a
-replaced certificate are rolled automatically.
+short-lived certificates (90 days), and each certificate is replaced once 36 of
+its 90 days are left, which the operator notices within 12 hours; the alert
+`KubeNeuronTLSCertExpiringSoon` fires at 30 days, so the controller and the
+agents have that time to restart with the new certificate. Renewal needs no
+coordination because the signer never changes — everyone already trusts it —
+and the workloads mounting a replaced certificate are rolled automatically.
 
 The asymmetry is deliberate. Rotating an authority means every party must trust
 the new one *before* anything presents a certificate signed by it, which is a

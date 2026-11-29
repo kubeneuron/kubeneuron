@@ -197,7 +197,7 @@ spec:
           annotations:
             runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneurontlscertexpiringsoon"
             summary: "KubeNeuron TLS artifact {{ $labels.certificate }} expires in under 30 days"
-            description: "A TLS certificate that KubeNeuron loaded expires in under 30 days. The operator renews the certificates it issued, and the alert clears once the Pods have restarted; it does not renew a CA, and with issuer External nothing is renewed for you. The runbook says what to do for each certificate."
+            description: "A TLS certificate that KubeNeuron loaded expires in under 30 days. The operator renews the certificates it issued before this alert fires, so for those the renewal or the restart of the Pods is late; it does not renew a CA, and with issuer External KubeNeuron renews nothing. The runbook says what to do for each certificate."
 
         - alert: KubeNeuronAuthFailureBurst
           expr: increase(kubeneuron_auth_failures_total[5m]) > 10

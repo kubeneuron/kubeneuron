@@ -224,8 +224,10 @@ func TestRenewalTiming(t *testing.T) {
 	}{
 		{"fresh", now, false},
 		{"halfway", now.Add(45 * 24 * time.Hour), false},
-		// A third of the life left is 30 days of room to notice a renewal that
-		// is failing, which is the number that actually matters.
+		// Renewal starts with 36 of the 90 days left, ahead of the 30 days at
+		// which KubeNeuronTLSCertExpiringSoon fires.
+		{"37 days left", now.Add(LeafLifetime - 37*24*time.Hour), false},
+		{"35 days left", now.Add(LeafLifetime - 35*24*time.Hour), true},
 		{"inside the renewal window", now.Add(65 * 24 * time.Hour), true},
 		{"expired", now.Add(200 * 24 * time.Hour), true},
 	} {
@@ -250,9 +252,9 @@ func TestUnreadableMaterialNeedsRenewal(t *testing.T) {
 
 // --- Fix 14: renewal lead is capped by an absolute bound ---
 
-// The bare 1/3-life fraction demands renewal of a 10-year CA for its final ~3.3
-// years; RenewalDue caps that lead so it only fires near real expiry. A
-// short-lived leaf's 30-day fraction window is inside the cap, so the two agree.
+// The bare life fraction demands renewal of a 10-year CA for its final years;
+// RenewalDue caps that lead so it only fires near real expiry. A short-lived
+// leaf's 30-day fraction window is inside the cap.
 func TestRenewalDueCapsTheLeadForLongLivedMaterial(t *testing.T) {
 	now := time.Now()
 	ca := mustAuthority(t, now) // 10-year CA
@@ -277,8 +279,7 @@ func TestRenewalDueCapsTheLeadForLongLivedMaterial(t *testing.T) {
 		t.Fatal("an expired CA must be due")
 	}
 
-	// A 90-day leaf's fraction window (30 days) is inside the cap, so RenewalDue
-	// and NeedsRenewal agree there.
+	// A 90-day leaf's fraction window (30 days) is inside the cap.
 	leaf, err := ca.IssueServer("controller", []string{"svc.local"}, now)
 	if err != nil {
 		t.Fatal(err)
@@ -289,6 +290,13 @@ func TestRenewalDueCapsTheLeadForLongLivedMaterial(t *testing.T) {
 	}
 	if RenewalDue(leaf.CertPEM, now.Add(24*time.Hour)) {
 		t.Fatal("a fresh leaf must not be due")
+	}
+	// The operator renews the leaves it issued earlier than RenewalDue calls a
+	// leaf due. RenewalDue judges what somebody else renews, as cert-manager
+	// does 35 days out, so with 35 days left such a leaf is not due yet.
+	thirtyFiveDaysLeft := now.Add(LeafLifetime - 35*24*time.Hour)
+	if RenewalDue(leaf.CertPEM, thirtyFiveDaysLeft) || !NeedsRenewal(leaf.CertPEM, thirtyFiveDaysLeft) {
+		t.Fatal("with 35 days left a leaf must need renewal by the operator and not be due under RenewalDue")
 	}
 }
 
