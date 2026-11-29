@@ -11,25 +11,24 @@
 #   1. the privileged agent attests the double: the worker's NVIDIA report
 #      names the double's version and gives no DCGM reason, and the double
 #      recorded discovery with the endpoint;
-#   2. a RunDiag step, once approved, runs the double as
+#   2. `kubeneuronctl health-check --profile Quick` runs the double as
+#      `diag --host <dcgmEndpoint> -r 1` and completes, although the
+#      synthetic GPU cannot be reset;
+#   3. a RunDiag step, once approved, runs the double as
 #      `diag --host <dcgmEndpoint> -r 1`, passes with its output, and the
 #      incident goes on to verify;
-#   3. when the double fails the diagnostic, the step fails and the incident
+#   4. when the double fails the diagnostic, the step fails and the incident
 #      escalates to the playbook its onFailure names;
-#   4. with the double removed from binDir while the node's last NVIDIA report
+#   5. with the double removed from binDir while the node's last NVIDIA report
 #      still attests it, the agent refuses the step with no_dcgm_client, and
 #      the incident goes to NEEDS_HUMAN without escalating;
-#   5. once a fresh report says DCGM does not answer, the incident goes to
+#   6. once a fresh report says DCGM does not answer, the incident goes to
 #      NEEDS_HUMAN before the step is sent, without escalating;
-#   6. an uninstall with --delete-data leaves no file in the agent's state
+#   7. with the double back in binDir but no dcgmiPath, the agent has no
+#      client, and a Quick health check is blocked with nothing queued,
+#      as RuntimeNotReady for the missing client;
+#   8. an uninstall with --delete-data leaves no file in the agent's state
 #      directory on the worker, the double's record included.
-#
-# TODO: kubeneuronctl health-check Quick, run by the double as
-# `diag --host <dcgmEndpoint> -r 1`, and health-check blocked without
-# dcgmiPath. A health check now needs a report that is ready, and a report is
-# ready only for a GPU the node can reset: the synthetic GPU has no PCI reset,
-# so both would end as blocked for that reason alone. Both stay with unit
-# tests until the check no longer asks for a reset.
 #
 # CPU-only: no DCGM runs and no GPU is tested; this checks the wiring, not
 # DCGM. Needs docker, kind, kubectl, jq, curl, openssl, git and go.
@@ -83,7 +82,7 @@ collect_diagnostics() {
 	if [[ -n $worker ]]; then
 		"$DOCKER_BIN" exec "$worker" sh -c "ls -la $TOOLS/bin $RECORD; cat $RECORD/calls" >"$dir/dcgm-wiring-double.txt" 2>&1 || true
 	fi
-	cp "$work"/incident-*.json "$work"/report.json "$dir/" 2>/dev/null || true
+	cp "$work"/incident-*.json "$work"/health-*.json "$work"/report.json "$dir/" 2>/dev/null || true
 }
 cleanup() {
 	local status=$?
@@ -105,18 +104,20 @@ for command in "$KIND_BIN" "$KUBECTL_BIN" "$DOCKER_BIN" "$JQ_BIN" "$GO_BIN" curl
 done
 [[ $CLUSTER_NAME =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || die "unsafe CLUSTER_NAME: $CLUSTER_NAME"
 
-note "building this tree's images, the double and the synthetic nvidia-smi"
+note "building this tree's images and kubeneuronctl, the double and the synthetic nvidia-smi"
 for target in operator controller agent; do
 	"$DOCKER_BIN" build --quiet --target "$target" --tag "kubeneuron-$target:$tag" \
 		--file "$REPO_ROOT/build/Dockerfile" "$REPO_ROOT" >/dev/null
 done
-# Both run in the agent's distroless container, which has no shell: static
-# binaries for the architecture the kind node runs on.
+# The double and the synthetic nvidia-smi run in the agent's distroless
+# container, which has no shell: static binaries for the architecture the kind
+# node runs on. kubeneuronctl runs here.
 arch=$("$DOCKER_BIN" version --format '{{.Server.Arch}}')
 [[ $arch == amd64 || $arch == arm64 ]] || die "unsupported node architecture: $arch"
 (cd "$REPO_ROOT" &&
 	CGO_ENABLED=0 GOOS=linux GOARCH=$arch "$GO_BIN" build -trimpath -o "$work/$DOUBLE" ./test/dcgm-wiring/kubeneuron-test-dcgmi &&
-	CGO_ENABLED=0 GOOS=linux GOARCH=$arch "$GO_BIN" build -trimpath -o "$work/nvidia-smi" ./test/replacement/smi)
+	CGO_ENABLED=0 GOOS=linux GOARCH=$arch "$GO_BIN" build -trimpath -o "$work/nvidia-smi" ./test/replacement/smi &&
+	"$GO_BIN" build -trimpath -o "$work/kubeneuronctl" ./cmd/kubeneuronctl)
 
 printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n- role: worker\n' >"$work/kind.yaml"
 export KUBECONFIG="$work/kubeconfig"
@@ -275,7 +276,8 @@ forwarded() {
 	[[ -n $port ]]
 }
 wait_for "the controller port-forward" forwarded
-printf 'Authorization: Bearer %s\n' "$("$KUBECTL_BIN" -n "$NS" get secret "$NAME-operator-api-token" -o jsonpath='{.data.token}' | base64 --decode)" >"$work/header"
+"$KUBECTL_BIN" -n "$NS" get secret "$NAME-operator-api-token" -o jsonpath='{.data.token}' | base64 --decode >"$work/token"
+printf 'Authorization: Bearer %s\n' "$(<"$work/token")" >"$work/header"
 # api <path> [curl arguments]: the controller API's answer.
 api() {
 	local path=$1
@@ -288,8 +290,17 @@ post() {
 	shift 2
 	api "$path" -X POST -H 'Content-Type: application/json' -d "$body" "$@" >/dev/null
 }
+# ctl <arguments>: this tree's kubeneuronctl against the controller.
+ctl() { "$work/kubeneuronctl" --server "http://127.0.0.1:$port" --token-file "$work/token" "$@"; }
 calls() { "$DOCKER_BIN" exec "$worker" cat "$RECORD/calls"; }
 diag_calls() { calls | grep -c '^diag ' || true; }
+# one_diag <before> <what>: the double recorded one diag call more than
+# <before>, and it was `diag --host <dcgmEndpoint> -r 1`.
+one_diag() {
+	calls >"$work/calls"
+	[[ $(grep -c '^diag ' "$work/calls") == $(($1 + 1)) && $(grep '^diag ' "$work/calls" | tail -1) == "diag --host $ENDPOINT -r 1" ]] ||
+		die "the double did not record one diag --host $ENDPOINT -r 1 for $2: $(grep '^diag ' "$work/calls" | tr '\n' ';')"
+}
 # report: the worker's NVIDIA report, also kept in report.json.
 report() {
 	api "nodes/$worker/accelerators" | "$JQ_BIN" -e -c '[.[] | select(.vendor == "nvidia")] | select(length == 1) | .[0]' >"$work/report.json"
@@ -307,8 +318,32 @@ if ! grep -Fxq -- --version "$work/calls" || ! grep -Fxq -- "discovery --host $E
 	die "the double did not record the agent's version and discovery probes: $(sort -u "$work/calls" | tr '\n' ';')"
 fi
 note "PASS: the report from $worker attests $RUNTIME_VERSION with no DCGM reason, from the double's answers"
-# TODO: health-check Quick through the double, and blocked without dcgmiPath
-# (see the top of this file).
+
+# quick <file>: requests a Quick health check of the worker, with the answer
+# in <file>.
+quick() {
+	ctl health-check "$worker" --profile Quick --actor "$ACTOR" --reason "checked by hack/kind-dcgm-wiring.sh" >"$1" ||
+		die "kubeneuronctl health-check --profile Quick failed"
+}
+# health_check <id> <jq condition>: the health check meets the condition.
+health_check() {
+	ctl health-check show "$1" >"$work/$1.json" && "$JQ_BIN" -e "$2" "$work/$1.json" >/dev/null
+}
+# The synthetic GPU has no PCI reset, so the report is degraded for that
+# alone, which a diagnostic does not need.
+"$JQ_BIN" -e '.readiness == "degraded" and .topology_safety == "verified-unpartitioned" and
+  (.readiness_reasons | length > 0) and all(.readiness_reasons[]; startswith("physical-device reset unavailable: "))' \
+	"$work/report.json" >/dev/null ||
+	die "the report from $worker is not degraded only for the missing reset: $("$JQ_BIN" -c '{readiness, topology_safety, readiness_reasons}' "$work/report.json")"
+before=$(diag_calls)
+quick "$work/health-quick.json"
+health=$("$JQ_BIN" -e -r 'select(.state == "queued") | .id | select(test("^health-[0-9a-f-]+$"))' "$work/health-quick.json") ||
+	die "the Quick health check was not queued: $("$JQ_BIN" -c '{state, outcome}' "$work/health-quick.json")"
+wait_for "health check $health to finish" health_check "$health" '.state != "queued"'
+health_check "$health" '.state == "completed"' ||
+	die "health check $health ended $("$JQ_BIN" -c '{state, outcome}' "$work/$health.json")"
+one_diag "$before" "health check $health"
+note "PASS: kubeneuronctl health-check --profile Quick ran the double as diag --host $ENDPOINT -r 1 and completed"
 
 # incident_of <class>: sets id to the worker's one incident of the class.
 incident_of() {
@@ -353,9 +388,7 @@ before=$(diag_calls)
 open_incident pass
 wait_for "step diag of incident $id to pass" incident "$id" \
 	'any(.audit[]; .action == "diag" and .to_state == "VERIFYING" and (.result | contains("Diagnostic level 1: Pass (kubeneuron-test-dcgmi")))'
-calls >"$work/calls"
-[[ $(grep -c '^diag ' "$work/calls") == $((before + 1)) && $(grep '^diag ' "$work/calls" | tail -1) == "diag --host $ENDPOINT -r 1" ]] ||
-	die "the double did not record one diag --host $ENDPOINT -r 1 for incident $id: $(grep '^diag ' "$work/calls" | tr '\n' ';')"
+one_diag "$before" "incident $id"
 resolve "$id"
 note "PASS: RunDiag ran the double as diag --host $ENDPOINT -r 1 and passed with its output"
 
@@ -404,6 +437,34 @@ wait_for "incident $id to go to a person before its step is sent" \
 	handed_over "$id" "a fresh NVIDIA report from the node says DCGM does not answer the agent"
 resolve "$id"
 note "PASS: with a fresh report that DCGM does not answer, the incident went to NEEDS_HUMAN before the step, without escalating"
+
+# The double goes back into binDir and dcgmiPath comes off. The agent then has
+# no client: its image carries none, and without dcgmiPath it runs nothing
+# from binDir as one. Only the agent DaemonSet changes, so the port-forward to
+# the controller stays.
+"$DOCKER_BIN" cp "$work/$DOUBLE" "$worker:$TOOLS/bin/$DOUBLE" >/dev/null
+"$DOCKER_BIN" exec "$worker" chmod 0755 "$TOOLS/bin/$DOUBLE"
+wait_for "a report from $worker that attests the double again" attested
+"$KUBECTL_BIN" patch kubeneuron "$NAME" --type=merge -p '{"spec":{"agent":{"hostTooling":{"dcgmiPath":null}}}}' >/dev/null
+# no_client: one Ready agent Pod, on the worker, given no DCGM client.
+no_client() {
+	"$KUBECTL_BIN" -n "$NS" get pods -l "$AGENTS" -o json | "$JQ_BIN" -e --arg node "$worker" '
+	  [.items[] | select(.metadata.deletionTimestamp == null)] as $pods |
+	  ($pods | length) == 1 and ($pods[0] | .spec.nodeName == $node and
+	    any(.status.conditions[]?; .type == "Ready" and .status == "True") and
+	    any(.spec.containers[]; .name == "agent" and all(.args[]?; (startswith("--nvidia-dcgmi=") | not))))' >/dev/null
+}
+wait_for "the agent on $worker without dcgmiPath" no_client
+# Once the double attested again, only the new agent says DCGM does not answer.
+wait_for "a report from $worker that says DCGM does not answer" unanswered
+quick "$work/health-blocked.json"
+# With no client the agent attests no DCGM version. The decision names the
+# runtime, not the profile, and says that the agent has no DCGM client.
+"$JQ_BIN" -e '.state == "blocked" and (.action_id // "") == "" and .decision.reason_codes == ["RuntimeNotReady"] and
+	(.outcome | contains("the DCGM diagnostic cannot run on this node: the agent has no DCGM client"))' \
+	"$work/health-blocked.json" >/dev/null ||
+	die "the Quick health check without dcgmiPath was not blocked for the missing client: $("$JQ_BIN" -c '{state, action_id, reason_codes: .decision.reason_codes, outcome}' "$work/health-blocked.json")"
+note "PASS: without dcgmiPath a Quick health check was blocked with nothing queued: $("$JQ_BIN" -r .outcome "$work/health-blocked.json")"
 
 kill "$pf_pid" 2>/dev/null || true
 wait "$pf_pid" 2>/dev/null || true

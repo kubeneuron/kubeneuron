@@ -321,7 +321,8 @@ test-journal-kind:
 
 # The DCGM diagnostic's wiring with node-level actions on its own kind cluster
 # (1 control plane + 1 worker): our test double of the dcgmi client in the
-# worker's binDir, attestation, a RunDiag step that passes, fails and is
+# worker's binDir, attestation, a Quick health check that runs it and one that
+# is blocked without dcgmiPath, a RunDiag step that passes, fails and is
 # refused, and an uninstall that leaves no agent data on the node
 # (hack/kind-dcgm-wiring.sh). No DCGM runs and no GPU is tested.
 test-dcgm-wiring-kind:
