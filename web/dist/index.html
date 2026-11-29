@@ -942,7 +942,7 @@ const impactShowAll = {}; // incident#round -> true when the operator expanded t
 function toggleImpactItems(key){
   impactShowAll[key] = !impactShowAll[key];
   const seen = impactSeen[key];
-  if(seen && seen.inc) $("dImpact").innerHTML = renderImpact(seen.doc, seen.inc);
+  if(seen && seen.inc) $("dImpact").innerHTML = renderImpact(seen.doc, seen.inc, seen.off);
 }
 /* One dimmed line under a workload item: its owner chain and the key facts
    of the resolved context (batch Job, Kueue, Ray). Absent facts are skipped. */
@@ -988,7 +988,11 @@ function approvalTrainingJobs(jobs){
     return `<div>${identity}<br>${checkpoint}<br>Worker recreation: ${recreation.map(esc).join(", ") || "Unknown"}</div>`;
   }).join("");
 }
-function renderImpact(p, inc){
+/* off: the controller serves previews and holds none for the round. It
+   records a preview, or why it could not compute one, for every round while
+   previews are on, so none means they are off (as kubeneuronctl says). */
+function renderImpact(p, inc, off){
+  if(!p && off) return `<span class="dimmer" style="font-size:.78rem">impact preview is off — set spec.safety.impactPreview.enabled to see what this step affects</span>`;
   if(!p) return `<span class="dimmer" style="font-size:.78rem">no impact preview for round ${esc(String(inc.approval_epoch))} — the controller has none, or the route is not served</span>`;
   if(p.unavailable){
     return `<div class="kv"><div class="k">Unavailable</div><div><span class="pill NEEDS_HUMAN">${esc(p.unavailable.reason || "unknown")}</span>
@@ -1175,17 +1179,18 @@ async function renderDrawer(){
   } else { notice.style.display = "none"; notice.innerHTML = ""; }
 
   // Impact preview of the current approval round. Cached
-  // per round so the 5s tick does not refetch it; a 404/503 is "none".
+  // per round so the 5s tick does not refetch it; a 404 is "previews are
+  // off", any other failure "none".
   if(inc.state === "AWAITING_APPROVAL" && inc.approval_epoch > 0){
     const key = inc.id + "#" + inc.approval_epoch;
     if(!impactSeen[key] || (d.impact_preview_digest && impactSeen[key].digest !== d.impact_preview_digest)){
       try {
         const p = await api(`/api/v1/incidents/${encodeURIComponent(inc.id)}/impact-preview?round=${inc.approval_epoch}`);
         impactSeen[key] = {digest: p.digest, unavailable: !!p.unavailable, doc: p};
-      } catch(e){ impactSeen[key] = {digest: "", unavailable: true, doc: null}; }
+      } catch(e){ impactSeen[key] = {digest: "", unavailable: true, doc: null, off: e.status === 404}; }
     }
     impactSeen[key].inc = inc; // lets the items toggle re-render without a refetch
-    $("dImpact").innerHTML = renderImpact(impactSeen[key].doc, inc);
+    $("dImpact").innerHTML = renderImpact(impactSeen[key].doc, inc, impactSeen[key].off);
   } else {
     $("dImpact").innerHTML = `<span class="dimmer" style="font-size:.78rem">no pending approval round</span>`;
   }

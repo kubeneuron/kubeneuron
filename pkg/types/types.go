@@ -1399,6 +1399,11 @@ type Approval struct {
 	ImpactDigest string `json:"impact_digest,omitempty"`
 }
 
+// ImpactPreviewOff is what kubeneuronctl and the web panel say about an
+// approval round with no impact preview: the controller records one, or why
+// it could not compute one, for every round while previews are on.
+const ImpactPreviewOff = "impact preview is off — set spec.safety.impactPreview.enabled to see what this step affects"
+
 // ImpactPreview is one durable impact-preview/v1 record of an approval round:
 // what a human was shown about the node, its workloads
 // and the disruption downstream when the incident parked. A round may hold

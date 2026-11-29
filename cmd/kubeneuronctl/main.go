@@ -494,7 +494,7 @@ func cmdIncidents() *cobra.Command {
 			case detail.ImpactPreviewUnavailable != "":
 				hint = "approve and reject; no impact preview for this round: " + detail.ImpactPreviewUnavailable
 			default:
-				hint = "approve and reject; impact preview is off — set spec.safety.impactPreview.enabled to see what this step affects"
+				hint = "approve and reject; " + types.ImpactPreviewOff
 			}
 			_, _ = fmt.Fprintf(out, "approval:  round %d (use --round %d with %s)\n", inc.ApprovalEpoch, inc.ApprovalEpoch, hint)
 			if detail.ApprovalStep != "" {

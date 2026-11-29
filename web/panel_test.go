@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 // panelFunction returns the source of a top-level function of the panel.
@@ -188,5 +190,41 @@ process.stdout.write(JSON.stringify({
 	}
 	if got.Missing != "node not found in the cluster" {
 		t.Fatalf("missing node: %q", got.Missing)
+	}
+}
+
+// A round the controller holds no preview for reads as kubeneuronctl says it:
+// previews are off. Any other failure to read the preview stays "none".
+func TestPanelSaysTheImpactPreviewIsOff(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	if !strings.Contains(page, `off: e.status === 404`) {
+		t.Fatal("the drawer does not treat a 404 from the preview route as previews off")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed; the preview text is not rendered")
+	}
+	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
+	script := escLine + "\n" + panelFunction(t, page, "renderImpact") + `
+const inc = {approval_epoch: 2};
+process.stdout.write(JSON.stringify({off: renderImpact(null, inc, true), none: renderImpact(null, inc, false)}));
+`
+	out, err := exec.Command(node, "-e", script).Output()
+	if err != nil {
+		t.Fatalf("node: %v", err)
+	}
+	var got struct{ Off, None string }
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if !strings.Contains(got.Off, ">"+types.ImpactPreviewOff+"<") {
+		t.Fatalf("previews off: %s", got.Off)
+	}
+	if strings.Contains(got.None, types.ImpactPreviewOff) || !strings.Contains(got.None, "no impact preview for round 2") {
+		t.Fatalf("preview not read: %s", got.None)
 	}
 }
