@@ -320,6 +320,8 @@ API is `v1alpha1`.
 
 - The controller no longer logs an error when an incident changes while a pass is advancing it, for example when the incident of a node that is not in the cluster is closed. It logs that the next pass reads the incident again.
 
+- When an incident was closed at the moment the controller was advancing it, the controller could still count that pass. The next incident for the same node and fault class could then go to `NEEDS_HUMAN` as a fault that keeps coming back one cycle early, and `kubeneuron_escalations_total` could count an escalation that was not recorded. Both now count only what was recorded. Present in v1.0.0-rc.1 and v1.0.0-rc.2.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading
