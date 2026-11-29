@@ -3177,7 +3177,8 @@ exercise_incident_evidence() {
 	"$JQ_BIN" -e '
 		.evidence.vendor_software.state != "ok" and
 		.evidence.network_resource.state == "unknown" and
-		.evidence.fault_location.location == "this-node"' >/dev/null <<<"$detail" || {
+		.evidence.fault_location.location == "unknown" and
+		.evidence.fault_location.rule == "a manual signal names the class but does not locate a fault on the node"' >/dev/null <<<"$detail" || {
 		"$JQ_BIN" -c '{id, class, evidence}' <<<"$detail" >&2 || true
 		die "evidence read a node without a device plugin as healthy"
 	}
