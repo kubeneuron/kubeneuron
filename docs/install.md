@@ -480,12 +480,17 @@ Read back the installation UID — the certificate identity depends on it:
 ROOT_UID=$(kubectl get kubeneuron <name> -o jsonpath='{.metadata.uid}')
 ```
 
-## 3. TLS (operator-issued by default)
+## 3. TLS certificate issuers
 
 Agent↔controller traffic requires TLS 1.3 mTLS plus a projected Pod-bound
-ServiceAccount token. By default (`spec.tls.issuer: Operator`) the
-operator issues and auto-renews all TLS material itself — no cert-manager,
-service mesh, or manual Secrets are required. Foreign material in the
+ServiceAccount token. With `spec.tls.issuer: Operator`, which `install.sh` sets,
+the operator issues and auto-renews all TLS material itself — no cert-manager,
+service mesh, or manual Secrets are required. For a new manual installation
+using operator-issued certificates, keep the four TLS Secret references from
+the sample in step 2 and set `spec.tls.issuer` to `Operator`. The field defaults
+to `External`.
+
+Foreign material in the
 managed Secrets is only read and warned about, never overwritten, and
 per-workload TLS revisions roll exactly the consumers that mount changed
 material. The operator reads these Secrets each time it reconciles the
