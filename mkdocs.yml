@@ -46,6 +46,7 @@ nav:
       - Data and privacy: data-and-privacy.md
       - Observability: observability.md
       - Operations guide: operations.md
+      - Accelerator runtime profiles: accelerator-runtime-profiles.md
       - Add-first replacement on EKS (experimental): cloud-aws.md
       - Replacing GPU nodes on AKS (experimental): cloud-azure.md
       - Replacing GPU nodes on GKE (experimental): cloud-gcp.md

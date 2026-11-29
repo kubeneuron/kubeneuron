@@ -1,0 +1,132 @@
+# Accelerator runtime profiles
+
+KubeNeuron can observe GPU signals and replace a node without an
+`AcceleratorRuntimeProfile`. A profile tells KubeNeuron which nodes share a
+reviewed GPU configuration, which driver and DCGM client versions to expect,
+how fresh the agent's report must be, and which GPU actions are allowed.
+Selecting a node does not establish that it can reset a GPU or run a DCGM
+diagnostic. Readiness also uses the evidence reported by its agent.
+
+## Select a test worker
+
+On a disposable kind cluster with the default installation named `kubeneuron`,
+choose a worker from `kubectl get nodes`. With the port-forward and CLI token
+from the [quickstart](quickstart.md), check its initial decision:
+
+```sh
+worker=<worker-name>
+kubeneuronctl --server http://127.0.0.1:8080 readiness "$worker"
+kubectl label node "$worker" kubeneuron.io/profile-demo=true
+```
+
+Apply this cluster-scoped profile. The digest and versions are sample values
+for this exercise. On real nodes use the digest of the configuration you
+reviewed and the versions of the installed driver and DCGM client. The empty
+action list grants no physical GPU reset permission.
+
+```sh
+kubectl apply -f - <<'EOF_PROFILE'
+apiVersion: kubeneuron.io/v1alpha1
+kind: AcceleratorRuntimeProfile
+metadata:
+  name: kind-profile-demo
+spec:
+  kubeNeuronRef: kubeneuron
+  vendor: nvidia
+  nodeSelector:
+    matchLabels:
+      kubeneuron.io/profile-demo: "true"
+  profileDigest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  driverVersion: "570.1"
+  runtimeVersion: dcgm-4.1
+  maxReportAge: 10m
+  allowedActions: []
+EOF_PROFILE
+```
+
+## Check Readiness
+
+Check that the operator compiled the profile, then inspect the worker:
+
+```sh
+kubectl get acceleratorruntimeprofile kind-profile-demo -o yaml
+kubeneuronctl --server http://127.0.0.1:8080 readiness "$worker"
+```
+
+Under `status.conditions`, look for `type: Ready`, `status: "True"` and
+`reason: Compiled`. In the panel, open **Readiness** and find the worker.
+
+On a CPU-only worker the agent sends no accelerator report. Expect
+`Unknown` with reason `EvidenceStale` and an empty **Profile** column (—).
+Use the resource's `Ready` condition to check that the profile compiled.
+
+With the operator-managed NVIDIA agent, the first accelerator report can
+arrive after the controller selects a profile. Before that first report,
+Readiness can show `Unknown` / `EvidenceStale` and **Profile** can be empty.
+
+In kind with a simulated NVIDIA GPU, applying the example made
+`kind-profile-demo` appear in **Profile** once the agent reported. Readiness
+showed `Blocked` / `DriverUnsupported` and the action `review_runtime_profile`:
+the reported driver version differed from `570.1` in the example.
+Compare the reported versions with the versions you reviewed for the node.
+This example was checked in kind and has not run on a live cluster.
+
+Remove the test profile and its selector label when finished:
+
+```sh
+kubectl delete acceleratorruntimeprofile kind-profile-demo
+kubectl label node "$worker" kubeneuron.io/profile-demo-
+```
+
+After cleanup, while the last GPU report was still fresh, the kind worker
+showed `ObservedOnly` / `ProfileMismatch`, the grey **no runtime profile**
+badge and an empty **Profile** column.
+
+## Allow actions on a GPU node
+
+Without a working DCGM client the agent cannot attest the client version or
+run a DCGM diagnostic. On a cloud GPU node without reset support, node
+replacement can still be the recovery path. Adding a profile alone does
+not give a node either capability.
+
+Choose a selector that matches the intended nodes and set the three profile
+values for the configuration you reviewed:
+
+- `profileDigest` is an identifier you supply for the reviewed configuration,
+  in the form `sha256:` followed by 64 lowercase hexadecimal digits. The
+  controller sends it to the agent. When checking report identity, KubeNeuron
+  compares the value in the report with the value in the selected profile.
+  This comparison checks the identifier only.
+- `driverVersion` is the NVIDIA driver version on the node. Read it with
+  `nvidia-smi --query-gpu=driver_version --format=csv,noheader`. The GPUs
+  on the node should report the same version.
+- `runtimeVersion` identifies the DCGM client configured for the agent.
+  Run that client's `--version` and use the form `dcgm-X.Y` (for example,
+  `dcgm-4.1`). See [DCGM runtime attestation](operations.md#dcgm-runtime-attestation-required-for-destructive-actions)
+  for client setup and the agent's check of the host engine.
+
+**Quick and Extended DCGM diagnostics** need a matching profile and current
+runtime evidence. Neither health check requires an `allowedActions` entry,
+including `collect-diagnostics`. An empty list can therefore be used for
+diagnostics. Extended also checks maintenance, elevated authorization and
+disruption-budget approval.
+
+**Node recovery** uses the playbook and its own safety checks. Leaving
+`replace-node`, `quarantine-node`, `evacuate-workloads` or `reboot-node` out
+of a selected profile does not disable the corresponding node-level steps.
+
+**Physical GPU reset** requires a `reset-device` entry. The schema also
+accepts `restart-runtime`, `collect-diagnostics`, `verify-health` and the
+four node-level action names above. These names describe capabilities used
+in decisions and plans. Adding a name does not launch a playbook step.
+
+For a reset, replace the empty list with the entry below. The agent must
+also report a matching physical GPU with verified unpartitioned topology,
+and the controller's execution and safety checks must pass.
+
+```yaml
+allowedActions:
+  - action: reset-device
+    scopes: [physical-device]
+    requireVerifiedUnpartitionedTopology: true
+```
