@@ -56,6 +56,17 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 }
 
+// waitSettled waits until a is done with inc's approval round: it releases
+// the round only after the last attempt, and after reporting a delivery.
+func waitSettled(t *testing.T, a *Async, inc *types.Incident) {
+	t.Helper()
+	waitFor(t, func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return !a.pending[roundKey(inc)]
+	})
+}
+
 // Async reports an approval request delivered, under its channel's name,
 // after the attempt that succeeded, and never for one it dead-lettered.
 func TestAsyncReportsApprovalDeliveryOnlyOnSuccess(t *testing.T) {
@@ -71,18 +82,21 @@ func TestAsyncReportsApprovalDeliveryOnlyOnSuccess(t *testing.T) {
 			inner := &flakyNotifier{failures: tc.failures}
 			a, _, _ := asyncWithRecordedSleep(inner)
 			a.Channel = "slack"
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			a.Start(ctx)
 			var d deliveries
-			_ = a.RequestApprovalWithContext(context.Background(), &types.Incident{ID: "inc-1"}, "reboot", d.context())
+			inc := &types.Incident{ID: "inc-1"}
+			_ = a.RequestApprovalWithContext(context.Background(), inc, "reboot", d.context())
 			if len(d.got()) != 0 {
 				t.Fatal("reported delivered when queued")
 			}
-			waitFor(t, func() bool { return inner.count() >= min(tc.failures+1, asyncMaxAttempts) })
-			time.Sleep(20 * time.Millisecond)
-			if got := d.got(); !slices.Equal(got, tc.delivered) {
-				t.Fatalf("delivered reported for %v, want %v", got, tc.delivered)
+			// Start only now: the backoff is recorded, not slept, so a
+			// worker started earlier could deliver before the check above.
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			a.Start(ctx)
+			waitSettled(t, a, inc)
+			attempts := min(tc.failures+1, asyncMaxAttempts)
+			if got := d.got(); !slices.Equal(got, tc.delivered) || inner.count() != attempts {
+				t.Fatalf("delivered reported for %v after %d attempts, want %v after %d", got, inner.count(), tc.delivered, attempts)
 			}
 		})
 	}
@@ -176,8 +190,9 @@ func TestAsyncQueuesAPendingRoundOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	a.Start(ctx)
-	waitFor(t, func() bool { return len(d.got()) == 1 })
-	time.Sleep(20 * time.Millisecond)
+	// The round is released after its delivery is reported; the send
+	// below must find it released.
+	waitSettled(t, a, inc)
 	inner.mu.Lock()
 	approvals := inner.approvals
 	inner.mu.Unlock()
