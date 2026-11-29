@@ -352,6 +352,8 @@ API is `v1alpha1`.
 
 - The controller no longer hands the diagnostic of a Quick or Extended `kubeneuronctl health-check` to the agent again after the health check has ended as `timed_out`. Before, when the agent held the diagnostic at the deadline and its result never arrived, for example because the agent lost it or the node could not be reached, the controller handed the diagnostic out again each time the lease expired, up to eight times, and each time held the node's place for an hour and 15 seconds. Now, once the lease has expired, the controller cancels the diagnostic and records `cancel-action` in the health check's audit trail. While the lease lasts, the diagnostic stays with the agent, which may still be running it. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
 
+- A GPU reset that the agent refused before it started — the GPU was still in use, had moved, was a MIG instance, or the node was not armed for it — was handed to an operator as a reset whose outcome is unknown, with advice to compare the action with the device. The operator is now told that the agent did not start the reset and why, and that the reset did not change the device; the repair is not escalated. A reset that failed once it was issued is handled as before. This needs the agent and the controller of this release; with an earlier agent, a refused reset is handed over as before. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading
