@@ -27,7 +27,7 @@ GENERATED_PATHS := api/v1alpha1/zz_generated.deepcopy.go config/crd/bases deploy
 # The lock verify-generate serialises on. In .gitignore; created on first use.
 GENERATE_LOCK := .make-generate.lock
 
-.PHONY: all build test test-integration-kind test-journal-kind test-upgrade-rollback-kind kind-clean lint clean tidy generate verify-generate verify-generate-locked generate-gpucatalog verify-gpucatalog proto web docs docs-serve docker gates gates-full verify-docs verify-image verify-hw-e2e-sweep verify-hw-e2e-observability verify-tls-scripts mirror test-gpu-observability-kind verify-gpu-observability-fixture kind-gpu-observability-clean test-workload-safe-kind verify-workload-safe-examples test-alert-rules check-rules
+.PHONY: all build test test-integration-kind test-journal-kind test-dcgm-wiring-kind test-upgrade-rollback-kind kind-clean lint clean tidy generate verify-generate verify-generate-locked generate-gpucatalog verify-gpucatalog proto web docs docs-serve docker gates gates-full verify-docs verify-image verify-hw-e2e-sweep verify-hw-e2e-observability verify-tls-scripts mirror test-gpu-observability-kind verify-gpu-observability-fixture kind-gpu-observability-clean test-workload-safe-kind verify-workload-safe-examples test-alert-rules check-rules
 
 all: build
 
@@ -318,6 +318,15 @@ test-integration-kind: build
 test-journal-kind:
 	CLUSTER_NAME="$(KIND_CLUSTER_NAME)" KIND_BIN="$(KIND)" KUBECTL_BIN="$(KUBECTL)" \
 	./hack/kind-journal.sh
+
+# The DCGM diagnostic's wiring with node-level actions on its own kind cluster
+# (1 control plane + 1 worker): our test double of the dcgmi client in the
+# worker's binDir, attestation, a RunDiag step that passes, fails and is
+# refused, and an uninstall that leaves no agent data on the node
+# (hack/kind-dcgm-wiring.sh). No DCGM runs and no GPU is tested.
+test-dcgm-wiring-kind:
+	CLUSTER_NAME="$(KIND_CLUSTER_NAME)" KIND_BIN="$(KIND)" KUBECTL_BIN="$(KUBECTL)" \
+	./hack/kind-dcgm-wiring.sh
 
 # The BASELINE -> HEAD -> BASELINE (restore the pre-upgrade snapshot, then
 # the images) -> HEAD rehearsal from docs/upgrade.md, on one disposable kind
