@@ -49,7 +49,8 @@ GKE documents no restart of a single node, so on GKE:
 - Under `RemoveFirst`, on a pool under the **cluster autoscaler**, the
   playbook has already cordoned and drained the node, since GKE does
   neither; KubeNeuron deletes the node's instance from the pool's instance
-  group and the autoscaler decides whether a new one comes.
+  group and the autoscaler decides whether a new one comes; see
+  [Remove-first on an autoscaled pool](#remove-first-on-an-autoscaled-pool).
 - Under `RemoveFirst`, on a **fixed-size pool**, KubeNeuron deletes the
   instance and then sets the pool back to its size through a recorded plan;
   see [Remove-first on a fixed-size pool](#remove-first-on-a-fixed-size-pool).
@@ -59,7 +60,13 @@ GKE documents no restart of a single node, so on GKE:
 - KubeNeuron never lowers a pool's size through GKE: GKE would choose which
   node goes. Only a named instance is ever deleted.
 - No replacement starts while the pool has a GKE operation running (an
-  upgrade, a resize, an auto-repair).
+  upgrade, a resize, an auto-repair), or while the pool's instance group is
+  acting on the node's instance, for example deleting or recreating it. The
+  replacement waits, and the incident's audit trail gives the reason
+  (`provider-recovery-unavailable`), for example
+  `cloud repair is active, changed the target, or cannot be excluded: node pool <pool>: its instance group is acting on instance <instance> (DELETING)`.
+  Once neither is the case, the audit trail records
+  `provider-recovery-available` and the replacement goes on.
 - A node is recognized only if its VM carries the GKE labels of the
   configured cluster and is a member of the managed instance group that GKE
   lists for that node pool. Anything else is refused.
@@ -105,6 +112,38 @@ If the pool changes between the plan and the request, for instance while the
 step waits a long time for approval, KubeNeuron does not grow it: the step
 ends as add-first unavailable, and the replacement is planned again on the
 next attempt.
+
+### Remove-first on an autoscaled pool
+
+On a pool under the cluster autoscaler, KubeNeuron checks the node and the
+pool once more after the drain, records the node's instance on the incident,
+and then deletes the instance by name. The pool's size is left to the
+autoscaler. A report from the deleted machine afterwards is recorded in the
+incident's audit trail as `replaced-node-signal`, as on the other pools; see
+[Verification after a replacement](playbook-authoring.md#verification-after-a-replacement).
+Remove-first on autoscaled pools has not run on a live cluster; see the top
+of this page.
+
+If the machine and its Node are deleted while the replacement waits, for
+example by the cluster autoscaler, KubeNeuron records and deletes nothing,
+and the incident ends without a recovery; see
+[When two incidents need to repair the same node](operations.md#when-two-incidents-need-to-repair-the-same-node).
+
+If the controller stops before the delete is answered, the delete is not sent
+again. An hour after it was recorded, the incident goes to `NEEDS_HUMAN` and
+says that the removal of the machine could not be confirmed. Check in the
+cloud whether the machine is gone and what size the pool has, then run the
+command the incident gives:
+
+```sh
+kubeneuronctl resolve <incident-id> --cloud-operation-settled --reason "<what you found>"
+```
+
+If the cluster autoscaler deletes the machine itself in the seconds between
+KubeNeuron's check and its delete, KubeNeuron sends no delete and records
+nothing; a fault that machine still reports afterwards counts as new, so a
+fault of the same class is treated as a recurrence, and the incident runs the
+next playbook of its ladder, or goes to `NEEDS_HUMAN` when there is none.
 
 ### Remove-first on a fixed-size pool
 

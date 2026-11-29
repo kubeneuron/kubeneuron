@@ -461,6 +461,11 @@ whose pool must have its size set back after the delete implements
 incident (`remove_first`) before the first call, again before the delete,
 and after every step, and the reconcile pass finishes an open plan from the
 record alone, one per pool.
+A provider that implements `ReplaceNamedWithIntent` records the machine
+before it deletes it, and signals from that machine after a remove-first
+replacement are recorded in the audit trail of the incident. With a provider
+that does not, such a signal is taken as a new one: the same fault counts as
+a recurrence, and a fault of another class opens its own incident.
 
 ### 2.4c The fault envelope (`AgentEvent.Fault`)
 

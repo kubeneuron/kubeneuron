@@ -38,10 +38,7 @@ unrelated to the AWS Neuron SDK.
   present, or when the incident is verifying a recovery and the node still
   reports the fault: the verification then fails. After a replacement, a
   report from the Node of the removed machine is recorded on the incident as
-  `replaced-node-signal` instead, and the verification does not fail, except
-  after a remove-first replacement on a GKE node pool under the cluster
-  autoscaler (see
-  [Verification after a replacement](playbook-authoring.md#verification-after-a-replacement)).
+  `replaced-node-signal` instead, and the verification does not fail.
 - A step that repairs the machine in place, such as a reboot, leaves on the
   Node the condition its detector wrote before the step, until the detector
   renews it. A condition whose heartbeat is earlier than the time the
