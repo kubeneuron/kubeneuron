@@ -253,6 +253,15 @@ running a Pod that refers to a CA Secret can read its key again. The next
 upgrade moves the keys out again. The Secrets `<CA Secret>-signing-key` remain
 until you delete them or the KubeNeuron resource.
 
+Under issuer Operator, the rc.2 operator then carries on by itself, with no
+further step: `TLSMaterialValid` goes away, the controller and the agents
+restart once, and the KubeNeuron resource is Ready again. Once it is, this
+prints `True`:
+
+```sh
+kubectl get kubeneuron <name> -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+```
+
 For the Service port, returning to rc.2 needs no extra step: the rc.2
 operator sends the Service back to the http port.
 
