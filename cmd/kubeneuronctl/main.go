@@ -548,7 +548,8 @@ func cmdIncidents() *cobra.Command {
 		for _, line := range authorisations(detail.Audit) {
 			_, _ = fmt.Fprintln(out, line)
 		}
-		for _, line := range successorLines(inc.Successor, time.Now()) {
+		settlement := inc.PendingCloudSettlement()
+		for _, line := range successorLines(inc.Successor, time.Now(), settlement) {
 			_, _ = fmt.Fprintln(out, line)
 		}
 		if line := replacementLine(detail.Audit); line != "" {
@@ -564,7 +565,14 @@ func cmdIncidents() *cobra.Command {
 				_, _ = fmt.Fprintf(w, "  cause: %s\n", cause)
 			}
 		}
-		return w.Flush()
+		if err := w.Flush(); err != nil {
+			return err
+		}
+		// What to do comes last, so the command is the final line.
+		if settlement != nil {
+			_, err = fmt.Fprintf(out, "\n%s\n%s\n%s\n", settlement.Blocked, settlement.Check, printedCommand(cmd, settlement.Command))
+		}
+		return err
 	}}
 	c.AddCommand(show)
 	c.AddCommand(cmdIncidentImpact())
@@ -1117,9 +1125,25 @@ func authorisations(trail []*types.AuditEntry) []string {
 	return lines
 }
 
+// withoutSettlementCommand drops a reason's closing "Then run <command>" when
+// the command is exactly the one incidents show prints last, so it is not on
+// the screen twice. Any other reason is shown as the controller recorded it.
+func withoutSettlementCommand(reason string, settlement *types.CloudSettlement) string {
+	if settlement == nil {
+		return reason
+	}
+	if rest, ok := strings.CutSuffix(reason, " Then run "+settlement.Command); ok {
+		return rest
+	}
+	if rest, ok := strings.CutSuffix(reason, ", then run "+settlement.Command); ok {
+		return rest + "."
+	}
+	return reason
+}
+
 // successorLines describes an add-first successor: its node, where its
 // operation stands, and how long two nodes have run (both are billed).
-func successorLines(s *types.SuccessorRecord, now time.Time) []string {
+func successorLines(s *types.SuccessorRecord, now time.Time, settlement *types.CloudSettlement) []string {
 	if s == nil {
 		return nil
 	}
@@ -1140,7 +1164,7 @@ func successorLines(s *types.SuccessorRecord, now time.Time) []string {
 		lines = append(lines, fmt.Sprintf("overlap:   two nodes ran for %s from %s", end.Sub(*s.ReadyAt).Round(time.Second), s.ReadyAt.Format(time.RFC3339)))
 	}
 	if s.Reason != "" {
-		lines = append(lines, "why:       "+s.Reason)
+		lines = append(lines, "why:       "+withoutSettlementCommand(s.Reason, settlement))
 	}
 	if notice := successorNotice(s); notice != "" {
 		lines = append(lines, "notice:    "+notice)

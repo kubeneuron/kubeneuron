@@ -109,3 +109,74 @@ func TestResolveEarlierSuccessorReportsContinuingAttempt(t *testing.T) {
 		t.Fatalf("resolve output = %q, want %q", got, want)
 	}
 }
+
+// incidents show ends with what to check and the settlement command for a
+// halted incident whose cloud operation has no recorded outcome, and only
+// then.
+func TestShowEndsWithSettlementCommand(t *testing.T) {
+	ctx := t.Context()
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	at := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+	busy := "Replacement node worker-new is busy. Check its workloads and the size of the pool, and remove the extra node when it is safe."
+	incidents := []*types.Incident{
+		{ID: "inc-parked", State: types.StateNeedsHuman, Target: types.Target{Node: "worker"}, CloudIdentity: &cloud.NodeIdentity{ProviderID: "azure:///sub/rg/vmss/0"},
+			Successor: &types.SuccessorRecord{Outcome: types.SuccessorHandedOver, Reason: busy + " Then run " + types.SettlementCommand("inc-parked"), Successor: cloud.Successor{Operation: "op-1", Pool: "training", RequestedAt: at}}},
+		{ID: "inc-closed", State: types.StateResolved, Target: types.Target{Node: "worker-2"}, CloudIdentity: &cloud.NodeIdentity{ProviderID: "gce://project/zone/node"},
+			RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstNeedsOperator, RemoveFirstPlan: cloud.RemoveFirstPlan{Operation: "op-2", Pool: "inference", PlannedAt: at}}},
+		{ID: "inc-plain", State: types.StateNeedsHuman, Target: types.Target{Node: "worker-3"}},
+		{ID: "inc-active", State: types.StateEvaluating, Target: types.Target{Node: "worker-4"},
+			Successor: &types.SuccessorRecord{Successor: cloud.Successor{Operation: "op-4", Pool: "training", RequestedAt: at}}},
+	}
+	err = st.WithTx(ctx, func(tx store.Tx) error {
+		for _, inc := range incidents {
+			if err := tx.CreateIncident(ctx, inc); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := controller.New(st, st, nil, nil, nil, nil, nil, nil, slog.Default())
+	api := httpapi.New(nil)
+	api.EnableOperatorAPI(c, "test-token")
+	server := httptest.NewServer(api.Routes())
+	defer server.Close()
+	show := func(id string) string {
+		t.Helper()
+		out, err := runCommand(t, server.URL, "incidents", "show", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	for _, tc := range []struct{ id, tail string }{
+		{"inc-parked", "\nRepair of node worker is still blocked: the cloud replace operation started at 2026-11-18T12:00:00Z (operation op-1, pool training) has no confirmed outcome.\n" +
+			"Check in Azure which machines are in pool training, its size and its tags. Once you have verified that the operation completed or was canceled, run:\n" +
+			`kubeneuronctl resolve inc-parked --cloud-operation-settled --reason "<what you found>"` + "\n"},
+		{"inc-closed", "\nRepair of node worker-2 is still blocked: the cloud remove-first operation started at 2026-11-18T12:00:00Z (operation op-2, pool inference) has no confirmed outcome.\n" +
+			"Check in Google Cloud which machines are in pool inference, its size and its tags. Once you have verified that the operation completed or was canceled, run:\n" +
+			`kubeneuronctl resolve inc-closed --cloud-operation-settled --reason "<what you found>"` + "\n"},
+	} {
+		got := show(tc.id)
+		if !strings.HasSuffix(got, tc.tail) {
+			t.Fatalf("%s: output does not end with the settlement block:\n%s", tc.id, got)
+		}
+		if n := strings.Count(got, "--cloud-operation-settled"); n != 1 {
+			t.Fatalf("%s: settlement command printed %d times:\n%s", tc.id, n, got)
+		}
+	}
+	if got := show("inc-parked"); !strings.Contains(got, "why:       "+busy+"\n") {
+		t.Fatalf("reason lost its text when its command was dropped:\n%s", got)
+	}
+	for _, id := range []string{"inc-plain", "inc-active"} {
+		if got := show(id); strings.Contains(got, "--cloud-operation-settled") || strings.Contains(got, "still blocked") {
+			t.Fatalf("%s: settlement block on an incident that owes none:\n%s", id, got)
+		}
+	}
+}

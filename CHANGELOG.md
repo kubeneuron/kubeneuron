@@ -150,6 +150,8 @@ API is `v1alpha1`.
 
 - `install.sh --uninstall --skip-open-incident-check` still checks for open incidents and no longer skips them in silence: a warning lists each incident with a cloud replacement in progress or waiting for the operator, with its pool and what the pool can be left with, or says that the check could not run and points to the provider check in docs/uninstall.md. The uninstall goes on as before. For a node whose machine an incident's replacement deleted, the uninstall no longer prints `kubectl uncordon` or the taint removal command; it says that the Node should disappear on its own.
 
+- `kubeneuronctl incidents show <id>` for an incident that waits for an operator, or was closed, while its cloud replacement or remove-first operation has no confirmed outcome now ends with what to check in the cloud provider and the full `kubeneuronctl resolve <id> --cloud-operation-settled` command. Before, only `kubeneuronctl resolve` printed that command, and only after it closed the incident. The command's reason placeholder is now `"<what you found>"` everywhere.
+
 - The agent image's `nsenter` is now built on Alpine 3.24 and statically linked against musl 1.2.6. It was built on Alpine 3.20, whose support ended on 1 April 2026, with musl 1.2.5. toybox stays at 0.8.13, and the agent calls `nsenter` as before. Upgrading needs no step.
 
 ### Fixed

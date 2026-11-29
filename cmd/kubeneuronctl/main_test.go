@@ -96,13 +96,13 @@ func TestSuccessorLinesShowTheOverlap(t *testing.T) {
 	ended := ready.Add(25 * time.Minute)
 	s := &types.SuccessorRecord{Node: "gpu-7", NodeUID: "uid", ReadyAt: &ready, EndedAt: &ended, Outcome: types.SuccessorReplaced}
 	s.Operation, s.Pool, s.Phase = "inc-a0", "train", cloud.SuccessorCreated
-	got := strings.Join(successorLines(s, ready.Add(time.Hour)), "\n")
+	got := strings.Join(successorLines(s, ready.Add(time.Hour), nil), "\n")
 	for _, want := range []string{"gpu-7 in pool train", "replaced", "two nodes ran for 25m0s"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("successor lines %q lack %q", got, want)
 		}
 	}
-	if successorLines(nil, ready) != nil {
+	if successorLines(nil, ready, nil) != nil {
 		t.Fatal("no successor, no lines")
 	}
 }

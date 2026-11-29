@@ -138,3 +138,11 @@ func TestDirectNeedsHumanTransition(t *testing.T) {
 		t.Fatalf("expected one NEEDS_HUMAN transition each in settlement and handOver, got %d and %d", settlement, handovers)
 	}
 }
+
+// incidents show drops a reason's closing command only when it matches the
+// one it prints last, so the two must stay the same text.
+func TestSettlementCommandMatchesCLI(t *testing.T) {
+	if got, want := settlementCommand("inc-1"), types.SettlementCommand("inc-1"); got != want {
+		t.Fatalf("controller command %q, CLI command %q", got, want)
+	}
+}
