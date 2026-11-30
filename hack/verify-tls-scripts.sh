@@ -391,7 +391,7 @@ FAKE_STATE="$self" "$fakebin/kubectl" patch kubeneuron integration-smoke --type=
 	-p '{"metadata":{"resourceVersion":"100","annotations":{"x":"y"}}}' -o json >"$self/ok.json" 2>&1
 rc=$?
 set -e
-if [[ $rc -ne 0 ]] || [[ $($JQ_BIN -r '.metadata.resourceVersion, .metadata.generation' "$self/ok.json" | paste -sd,) != "101,3" ]]; then
+if [[ $rc -ne 0 ]] || [[ $($JQ_BIN -r '.metadata.resourceVersion, .metadata.generation' "$self/ok.json" | paste -sd, -) != "101,3" ]]; then
 	bad "self-check: the fake rejected a current resourceVersion or advanced generation on a metadata-only patch"
 fi
 [[ $($JQ_BIN -r '.metadata.annotations["unrelated.example/owner"]' "$self/root.json") == team-a ]] ||
@@ -509,8 +509,8 @@ expect_attempts status-race 2 1
 expect_out status-race stdout 'patch conflicted at resourceVersion 100 (retry 1 of 5)'
 expect_out status-race stdout 're-read at resourceVersion 101 with unchanged TLS references and transaction annotations; retrying'
 expect_out status-race stdout 'recorded phase TrustExpanded at generation 4 after 1 conflict retry'
-[[ $($JQ_BIN -r '.metadata.resourceVersion' "$state/patch.log" | paste -sd,) == "100,101" ]] ||
-	bad "status-race: patch attempts did not carry resourceVersions 100 then 101: $($JQ_BIN -r '.metadata.resourceVersion' "$state/patch.log" | paste -sd,)"
+[[ $($JQ_BIN -r '.metadata.resourceVersion' "$state/patch.log" | paste -sd, -) == "100,101" ]] ||
+	bad "status-race: patch attempts did not carry resourceVersions 100 then 101: $($JQ_BIN -r '.metadata.resourceVersion' "$state/patch.log" | paste -sd, -)"
 expect_server_trust_expanded status-race
 [[ $(root_field '.status.agents.registered') == 3 ]] || bad "status-race: the retry clobbered the concurrent status write"
 
@@ -723,7 +723,7 @@ expect_attempts emergency-status-race 2 1
 expect_out emergency-status-race stdout 'emergency patch conflicted at resourceVersion 100 (retry 1 of 5)'
 expect_out emergency-status-race stdout 'still unready with unchanged TLS references and transaction annotations; retrying'
 expect_out emergency-status-race stdout 'recorded at root generation 4 after 1 conflict retry'
-[[ $($JQ_BIN -r '.metadata.resourceVersion' "$state/patch.log" | paste -sd,) == "100,101" ]] ||
+[[ $($JQ_BIN -r '.metadata.resourceVersion' "$state/patch.log" | paste -sd, -) == "100,101" ]] ||
 	bad "emergency-status-race: patch attempts did not carry resourceVersions 100 then 101"
 [[ $(root_field '.spec.tls.clientSecretRef.name') == "$root_name-agent-tls-emergency-v2" ]] ||
 	bad "emergency-status-race: client leaf was not replaced"
