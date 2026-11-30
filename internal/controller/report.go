@@ -13,6 +13,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/action"
 	"github.com/kubeneuron/kubeneuron/internal/config"
+	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -341,6 +342,9 @@ func remediationOutcome(results []string, simulated bool) bool {
 //   - MTTR uses the FULL open-to-resolved duration of incidents that RECOVERED
 //     inside the window. A clipped duration is not a recovery time, and
 //     neither is the age of an incident nothing repaired.
+//   - An announced interruption is counted apart, with no GPU-hours. An
+//     incident of a lifetime error count (detect.LifetimeCount) is left out
+//     of every number: the GPU kept serving.
 //
 // remediated answers "did a remediation step run" per incident ID; an ID
 // absent from it did not.
@@ -410,6 +414,14 @@ func aggregateRecoverySubset(incidents []*types.Incident, inv reportInventory, r
 	accel := newAcceleratorAccum()
 
 	for _, inc := range incidents {
+		if inc != nil && detect.LifetimeCount(inc.Class) {
+			// A count of errors over a GPU's life is not a fault now: the GPU
+			// kept serving, so its incident degraded no capacity and
+			// recovered none, as the degraded counter and gauge read it. It
+			// can stay open for as long as the GPU does; a report with it
+			// reads as one without it.
+			continue
+		}
 		if inc != nil && inc.DryRun != wantDryRun {
 			// Dry-run executes nothing, so nothing was recovered. Dry-run is
 			// also the SHIPPED DEFAULT, and its incidents run the whole ladder

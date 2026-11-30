@@ -1765,8 +1765,10 @@ func (c *Controller) recordRecoveryOutcome(ctx context.Context, inc *types.Incid
 	outcome := strings.ToLower(string(to))
 	class := string(inc.Class)
 	metrics.IncidentDuration.WithLabelValues(class, outcome).Observe(duration)
-	if inc.Class == types.ClassCloudInterruption {
-		// An announced interruption degrades nothing and recovers nothing.
+	if inc.Class == types.ClassCloudInterruption || detect.LifetimeCount(inc.Class) {
+		// An announced interruption degrades nothing and recovers nothing,
+		// and neither does a count of errors over a GPU's life: the GPU
+		// kept serving while its incident was open.
 		return
 	}
 	if to == types.StateResolved {
@@ -1822,11 +1824,12 @@ func (c *Controller) DegradedGPUs(ctx context.Context) (map[metrics.DegradedKey]
 	out := map[metrics.DegradedKey]int{}
 	for _, group := range [][]*types.Incident{incidents, parked} {
 		for _, inc := range group {
-			if inc.DryRun || inc.Class == types.ClassCloudInterruption {
+			if inc.DryRun || inc.Class == types.ClassCloudInterruption || detect.LifetimeCount(inc.Class) {
 				// Dry-run executes nothing, so it neither degrades nor
 				// recovers anything — the same exclusion the counter and the
 				// report both apply. An interruption the cloud announced is
-				// not a degraded node either.
+				// not a degraded node either, and a count of errors over a
+				// GPU's life is not a degraded GPU.
 				continue
 			}
 			owner := "automation"

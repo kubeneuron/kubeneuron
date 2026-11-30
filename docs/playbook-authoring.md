@@ -459,7 +459,9 @@ carries the limits:
 - `maxUnhealthyPercent` and `minUnhealthyNodes` (default 2): the circuit
   breaker. When more than this share of a pool's nodes (selected by
   `poolLabel`) have an open incident or are not Ready, and at least
-  `minUnhealthyNodes` of them, the step goes to a person. The pool is the
+  `minUnhealthyNodes` of them, the step goes to a person. An open
+  `ecc-dbe-history` incident does not count: it is a lifetime count of
+  double-bit ECC errors, not a fault now. The pool is the
   nodes that exist in the cluster now, by the labels they carry now; a node
   that was replaced or deleted is not counted, nor one still joining (an
   add-first successor not yet accepted, or a node KubeNeuron has not recorded

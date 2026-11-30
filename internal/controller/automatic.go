@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/action"
+	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
@@ -122,10 +123,16 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 	// platform reports not Ready. An interruption the cloud announced is not
 	// a fault: it does not count toward a repair policy's breaker, so a mass
 	// spot reclaim does not stop the repair of broken nodes. The breaker of
-	// an interruption's cordon counts only interruptions.
+	// an interruption's cordon counts only interruptions. A count of errors
+	// over a GPU's life (detect.LifetimeCount) is not a fault now either, and
+	// its incident can stay open for as long as the GPU does: it counts
+	// toward neither breaker.
 	interruption := inc.Class == types.ClassCloudInterruption
 	unhealthy := map[string]bool{}
 	for _, other := range open {
+		if detect.LifetimeCount(other.Class) {
+			continue
+		}
 		if nodes.unhealthyMember(other) && (other.Class == types.ClassCloudInterruption) == interruption {
 			unhealthy[other.Target.Node] = true
 		}

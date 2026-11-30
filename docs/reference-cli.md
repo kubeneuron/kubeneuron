@@ -100,7 +100,9 @@ uses its incident store and returns the exact window boundaries. Use
 endpoint. Both show the node, vendor when known, and degraded time for each
 incident. An empty window displays “No incidents in this window.” Interruptions
 announced by the cloud are left out of every number, and both say how many
-there were, in the dry-run simulation too.
+there were, in the dry-run simulation too. Incidents of `ecc-dbe-history`, a
+lifetime count of double-bit ECC errors on a GPU that keeps serving, are left
+out of every number as well, without a count.
 
 ### How we count
 
