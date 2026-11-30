@@ -23,6 +23,9 @@ func panelFunction(t *testing.T, page, name string) string {
 	t.Helper()
 	start := strings.Index(page, "\nfunction "+name+"(")
 	if start < 0 {
+		start = strings.Index(page, "\nasync function "+name+"(")
+	}
+	if start < 0 {
 		t.Fatalf("panel has no function %s", name)
 	}
 	end := strings.Index(page[start+1:], "\n}\n")
@@ -634,5 +637,126 @@ func TestPanelReadinessNamesTheNodesWithNoGPUsUnderTheTable(t *testing.T) {
 	}
 	if view := renderReadiness(t, "", nil); len(view.Rows) != 1 || !strings.Contains(view.Rows[0], ">no managed nodes match these filters</td>") {
 		t.Errorf("no node: %v", view.Rows)
+	}
+}
+
+// panelLine returns the line of the panel's script that matches decl.
+func panelLine(t *testing.T, decl string) string {
+	t.Helper()
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := regexp.MustCompile(decl).FindString(string(raw))
+	if line == "" {
+		t.Fatalf("panel has no %s", decl)
+	}
+	return line
+}
+
+type readinessLoad struct {
+	Requests []string `json:"requests"`
+	Nodes    int      `json:"nodes"`
+	Ceiling  string   `json:"ceiling"`
+	Stats    string   `json:"stats"`
+	Toasts   []string `json:"toasts"`
+}
+
+// loadReadinessWith runs the panel's loadReadiness against an API whose
+// readiness has the given number of nodes, served in pages; the page
+// numbered fail, if any, fails. script runs the loads and ends with done().
+func loadReadinessWith(t *testing.T, nodes, fail int, script string) readinessLoad {
+	t.Helper()
+	var out readinessLoad
+	panelScript(t, []string{"explanation", "reasons", "decisionCell", "evidenceAge", "noGPUsLine", "renderReadiness", "loadReadiness", "readReadiness"},
+		panelLine(t, `(?m)^function statePill\(.*$`)+"\n"+panelLine(t, `(?m)^const readinessCeiling = .*$`)+"\n"+panelLine(t, `(?m)^let readinessLoading = .*$`)+`
+const [nodes, fail] = JSON.parse(process.argv[1]);
+const elements = {readyState: {value: ""}, readyVendor: {value: ""}, readyTenant: {value: ""}, readyCluster: {value: ""}, readyStale: {checked: false}};
+const $ = id => elements[id] || (elements[id] = {});
+const statCard = (n, label) => label + "=" + n + ";";
+const cache = {readiness: [{node: "before", decision: {state: "Blocked"}}]};
+const requests = [], toasts = [];
+const toast = text => toasts.push(text);
+async function api(path){
+  requests.push(path);
+  await new Promise(resolve => setTimeout(resolve, 1));
+  const query = new URLSearchParams(path.split("?")[1]);
+  const page = requests.length, from = Number(query.get("cursor") || 0), limit = Number(query.get("limit"));
+  if(page === fail) throw new Error("page " + page + " did not come");
+  const items = [];
+  for(let i = from; i < Math.min(nodes, from + limit); i++) items.push({node: "n" + i, decision: {state: "Unknown"}});
+  return from + limit < nodes ? {items, next_cursor: String(from + limit)} : {items};
+}
+function done(){
+  process.stdout.write(JSON.stringify({requests, nodes: cache.readiness.length, ceiling: elements.readinessCeiling ? elements.readinessCeiling.innerHTML : "",
+    stats: elements.readinessStats ? elements.readinessStats.innerHTML : "", toasts}));
+}
+`+script, []any{nodes, fail}, &out)
+	return out
+}
+
+// The Readiness page reads the fleet to its end, one page after another,
+// and counts every node it read.
+func TestPanelReadinessReadsEveryPage(t *testing.T) {
+	got := loadReadinessWith(t, 1234, 0, `loadReadiness().then(done);`)
+	want := []string{"/api/v1/readiness?limit=500", "/api/v1/readiness?limit=500&cursor=500", "/api/v1/readiness?limit=500&cursor=1000"}
+	if !reflect.DeepEqual(got.Requests, want) || got.Nodes != 1234 || got.Ceiling != "" || got.Stats != "eligible=0;observed only=0;blocked=0;unknown=1234;" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// At the ceiling it says, above the table, that more nodes remain.
+func TestPanelReadinessSaysWhenItStopsAtTheCeiling(t *testing.T) {
+	got := loadReadinessWith(t, 12000, 0, `loadReadiness().then(done);`)
+	if len(got.Requests) != 20 || got.Nodes != 10000 ||
+		got.Ceiling != `<div class="card panel small">Showing the first 10000 nodes; more remain. Use the filters above to narrow the list</div>` {
+		t.Fatalf("%d requests, %d nodes, ceiling %q", len(got.Requests), got.Nodes, got.Ceiling)
+	}
+	if got := loadReadinessWith(t, 10000, 0, `loadReadiness().then(done);`); got.Nodes != 10000 || got.Ceiling != "" {
+		t.Fatalf("a fleet of exactly the ceiling: %d nodes, ceiling %q", got.Nodes, got.Ceiling)
+	}
+}
+
+// A page that fails leaves the table as it was, and says so.
+func TestPanelReadinessKeepsTheTableWhenAPageFails(t *testing.T) {
+	got := loadReadinessWith(t, 1234, 2, `loadReadiness().then(done);`)
+	if got.Nodes != 1 || len(got.Toasts) != 1 || got.Toasts[0] != "readiness: page 2 did not come" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// A refresh of the view while a read runs starts no other read; Refresh
+// reads once more after it.
+func TestPanelReadinessReadsOneAtATime(t *testing.T) {
+	got := loadReadinessWith(t, 700, 0, `Promise.all([loadReadiness(), loadReadiness(), loadReadiness()]).then(done);`)
+	if len(got.Requests) != 2 {
+		t.Fatalf("three refreshes during one read: %q", got.Requests)
+	}
+	got = loadReadinessWith(t, 700, 0, `const first = loadReadiness(); loadReadiness(true); loadReadiness(true); first.then(done);`)
+	if len(got.Requests) != 4 {
+		t.Fatalf("Refresh during a read: %q", got.Requests)
+	}
+}
+
+// A list that shows the latest 100 entries of more says so under it, and
+// names last the command that lists the rest.
+func TestPanelSaysAListShowsOnlyTheLatest(t *testing.T) {
+	var got struct {
+		None, Candidates, Audit string
+	}
+	panelScript(t, []string{"shellWord", "latestLine", "auditCommand"}, `
+const query = new URLSearchParams({limit: "100", kind: "candidate", actor: "o'neil <x>"});
+process.stdout.write(JSON.stringify({None: latestLine({items: []}, "kubeneuronctl candidates list"),
+  Candidates: latestLine({items: [], next_cursor: "c1"}, "kubeneuronctl candidates list"),
+  Audit: auditCommand(query, "c2")}));
+`, nil, &got)
+	if got.None != "" {
+		t.Errorf("a list with no more entries: %q", got.None)
+	}
+	if want := `<div class="dim small" style="margin-top:.4rem">Showing the latest 100; older entries are not shown here. To list them, run: <span class="mono">kubeneuronctl candidates list</span></div>`; got.Candidates != want {
+		t.Errorf("candidates:\n%s\nwant\n%s", got.Candidates, want)
+	}
+	if want := `kubeneuronctl audit-events --kind candidate --actor 'o'\''neil <x>' --cursor c2`; got.Audit != want {
+		t.Errorf("audit command: %s, want %s", got.Audit, want)
 	}
 }

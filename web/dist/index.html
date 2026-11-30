@@ -343,8 +343,9 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
         <input id="readyTenant" placeholder="tenant">
         <input id="readyCluster" placeholder="cluster">
         <label class="small dim"><input id="readyStale" type="checkbox"> stale only</label>
-        <button class="btn" onclick="loadReadiness()">Refresh</button>
+        <button class="btn" onclick="loadReadiness(true)">Refresh</button>
       </div>
+      <div id="readinessCeiling"></div>
       <table class="card"><thead><tr><th>Node</th><th>Decision</th><th>Reasons / prerequisites</th><th>Evidence</th><th>Profile</th><th>Config</th></tr></thead><tbody id="readinessRows"></tbody></table>
       <div id="readinessNoGPUs"></div>
     </section>
@@ -364,24 +365,24 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
           <div class="stack"><input id="simulationNode" placeholder="node"><div class="row"><input id="simulationClass" placeholder="problem class"><input id="simulationAction" placeholder="action, e.g. reset-device"></div><div class="row"><input id="simulationScope" placeholder="scope, e.g. physical-device"><input id="simulationDevice" placeholder="device ID"></div><input id="simulationRationale" placeholder="operator rationale"><input id="simulationActor" placeholder="audited actor"><button class="btn primary" onclick="createSimulation()">Create simulation</button></div>
         </div>
       </div>
-      <div class="sectiontitle">Candidates</div><table class="card"><thead><tr><th>ID</th><th>State</th><th>Digest</th><th>Expires</th><th>Actor</th><th style="text-align:right">Actions</th></tr></thead><tbody id="candidateRows"></tbody></table>
+      <div class="sectiontitle">Candidates</div><table class="card"><thead><tr><th>ID</th><th>State</th><th>Digest</th><th>Expires</th><th>Actor</th><th style="text-align:right">Actions</th></tr></thead><tbody id="candidateRows"></tbody></table><div id="candidatesLatest"></div>
       <pre class="codebox" id="previewDetail" style="margin-top:.7rem">Select “Show preview” to inspect the deterministic per-node policy delta.</pre>
-      <div class="sectiontitle">Health checks</div><table class="card"><thead><tr><th>ID</th><th>Node</th><th>Profile</th><th>State</th><th>Outcome</th></tr></thead><tbody id="healthRows"></tbody></table>
-      <div class="sectiontitle">Simulations</div><table class="card"><thead><tr><th>ID</th><th>Node</th><th>Decision</th><th>Action graph</th><th>Incident</th></tr></thead><tbody id="simulationRows"></tbody></table>
+      <div class="sectiontitle">Health checks</div><table class="card"><thead><tr><th>ID</th><th>Node</th><th>Profile</th><th>State</th><th>Outcome</th></tr></thead><tbody id="healthRows"></tbody></table><div id="healthLatest"></div>
+      <div class="sectiontitle">Simulations</div><table class="card"><thead><tr><th>ID</th><th>Node</th><th>Decision</th><th>Action graph</th><th>Incident</th></tr></thead><tbody id="simulationRows"></tbody></table><div id="simulationsLatest"></div>
     </section>
 
     <!-- autonomy -->
     <section id="view-autonomy" style="display:none">
       <div class="viewhead"><h1>GPU autonomy plans</h1><span class="sub">Narrow, time-bounded envelopes — never a global automation switch</span></div>
       <div class="opsgrid"><div class="card panel"><h2>Create plan</h2><p>Paste the REST plan JSON. It must carry a simulated decision and two distinct approval roles before canary. An approval is accepted only from a verified Kubernetes bearer identity in the requested group; shared tokens and browser sessions cannot approve.</p><textarea id="autonomyJSON" spellcheck="false" placeholder='{"selector":{"pool":"a100"}, ...}'></textarea><button class="btn primary" style="margin-top:.6rem" onclick="createAutonomyPlan()">Create autonomy plan</button></div><div class="card panel"><h2>Plan / rollout detail</h2><p>Every canary observation contains its immutable DecisionSnapshot link.</p><pre class="codebox" id="autonomyDetail">Select a plan to inspect its rollout.</pre></div></div>
-      <div class="sectiontitle">Approval and rollout queue</div><table class="card"><thead><tr><th>Plan</th><th>State</th><th>Action</th><th>Expires</th><th>Approvals</th><th style="text-align:right">Controls</th></tr></thead><tbody id="autonomyRows"></tbody></table>
+      <div class="sectiontitle">Approval and rollout queue</div><table class="card"><thead><tr><th>Plan</th><th>State</th><th>Action</th><th>Expires</th><th>Approvals</th><th style="text-align:right">Controls</th></tr></thead><tbody id="autonomyRows"></tbody></table><div id="autonomyLatest"></div>
     </section>
 
     <!-- audit -->
     <section id="view-audit" style="display:none">
       <div class="viewhead"><h1>Audit explorer</h1><span class="sub">Append-only, hash-chained operational events</span></div>
       <div class="filters card"><input id="auditKind" placeholder="resource kind"><input id="auditTenant" placeholder="tenant"><input id="auditCluster" placeholder="cluster"><input id="auditActor" placeholder="actor"><input id="auditAction" placeholder="action"><button class="btn" onclick="loadAudit()">Search</button></div>
-      <table class="card"><thead><tr><th>Time</th><th>Resource</th><th>Actor</th><th>Action</th><th>Decision / request</th><th>Result</th></tr></thead><tbody id="auditRows"></tbody></table>
+      <table class="card"><thead><tr><th>Time</th><th>Resource</th><th>Actor</th><th>Action</th><th>Decision / request</th><th>Result</th></tr></thead><tbody id="auditRows"></tbody></table><div id="auditLatest"></div>
     </section>
   </main>
 </div>
@@ -777,18 +778,60 @@ function renderReadiness(){
     return `<tr><td class="mono">${esc(item.node)}</td>${decisionCell(decision, snap)}<td>${reasons(decision)}</td><td class="small"><span class="mono">${esc(evidenceAge(snap))}</span><br><span class="dim">${esc(((decision.evidence_refs||[]).map(ref=>ref.source).join(", ")) || "—")}</span></td><td>${esc(profile.Name || "—")}</td><td class="mono small" title="${esc(decision.config_digest||"")}">${esc((decision.config_digest||"—").slice(0,18))}</td></tr>`;
   }).join("") || `<tr><td colspan="6" class="dimmer">${noGPUs.length ? "no node to assess matches these filters" : "no managed nodes match these filters"}</td></tr>`;
   $("readinessNoGPUs").innerHTML = noGPUsLine(noGPUs, $("readyState").value === "NotApplicable");
+  $("readinessCeiling").innerHTML = cache.readinessMore ? `<div class="card panel small">Showing the first ${all.length} nodes; more remain. Use the filters above to narrow the list</div>` : "";
 }
-async function loadReadiness(){
+// readinessCeiling is how many nodes the Readiness page reads at most.
+const readinessCeiling = 10000;
+let readinessLoading = null, readinessAgain = false;
+// loadReadiness reads the fleet page by page, one page after another, up to
+// readinessCeiling nodes. The refresh of the view waits for a read that runs
+// rather than starting another; Refresh, with filters that may have changed,
+// reads once more after it. A page that fails leaves the table as it was.
+async function loadReadiness(again){
+  if(readinessLoading){
+    if(again) readinessAgain = true;
+    return readinessLoading;
+  }
+  readinessLoading = (async () => {
+    try {
+      do {
+        readinessAgain = false;
+        await readReadiness();
+      } while(readinessAgain);
+    } finally { readinessLoading = null; }
+  })();
+  return readinessLoading;
+}
+async function readReadiness(){
   try {
-    const query = new URLSearchParams({limit:"200"});
+    const query = new URLSearchParams({limit:"500"});
     if($("readyState").value) query.set("state", $("readyState").value);
     if($("readyVendor").value) query.set("vendor", $("readyVendor").value);
     if($("readyTenant").value.trim()) query.set("tenant", $("readyTenant").value.trim());
     if($("readyCluster").value.trim()) query.set("cluster", $("readyCluster").value.trim());
     if($("readyStale").checked) query.set("stale", "true");
-    const response = await api("/api/v1/readiness?"+query.toString());
-    cache.readiness = response.items || []; renderReadiness();
+    const items = [];
+    let more = false;
+    for(;;){
+      const response = await api("/api/v1/readiness?"+query.toString());
+      items.push(...(response.items || []));
+      if(!response.next_cursor) break;
+      if(items.length >= readinessCeiling){ more = true; break; }
+      query.set("cursor", response.next_cursor);
+      query.set("limit", String(Math.min(500, readinessCeiling - items.length)));
+    }
+    cache.readiness = items; cache.readinessMore = more; renderReadiness();
   } catch(e){ toast("readiness: "+e.message, "bad"); }
+}
+// shellWord quotes a word of a command the panel shows, for a POSIX shell.
+function shellWord(word){
+  return /^[A-Za-z0-9._:\/=@+-]+$/.test(word) ? word : "'" + String(word).replace(/'/g, "'\\''") + "'";
+}
+// latestLine says, under a list that shows the latest 100 of more entries,
+// that the older ones are not shown, and last the command that lists them.
+function latestLine(response, command){
+  if(!response || !response.next_cursor) return "";
+  return `<div class="dim small" style="margin-top:.4rem">Showing the latest 100; older entries are not shown here. To list them, run: <span class="mono">${esc(command)}</span></div>`;
 }
 function renderOperations(){
   $("candidateRows").innerHTML = (cache.candidates||[]).map(candidate => `<tr><td class="mono">${esc(candidate.id)}</td><td>${statePill(candidate.state)}</td><td class="mono small" title="${esc(candidate.normalized_digest)}">${esc((candidate.normalized_digest||"—").slice(0,20))}</td><td class="mono small">${esc(candidate.expires_at ? utcTime(candidate.expires_at) : "—")}</td><td>${esc(candidate.actor||"—")}</td><td style="text-align:right"><button class="btn" onclick="showPreview('${esc(candidate.id)}')">Show preview</button>${candidate.state==="uploaded" ? ` <button class="btn" onclick="createPreview('${esc(candidate.id)}')">Preview</button> <button class="btn danger" onclick="revokeCandidate('${esc(candidate.id)}',${Number(candidate.resource_version)||0})">Revoke</button>` : ' <span class="dimmer">retained for audit</span>'}</td></tr>`).join("") || `<tr><td colspan="6" class="dimmer">no candidate uploads yet</td></tr>`;
@@ -805,6 +848,9 @@ async function loadOperations(){
       api("/api/v1/candidates?limit=100"+suffix), api("/api/v1/health-checks?limit=100"+suffix), api("/api/v1/simulations?limit=100"+suffix)
     ]);
     cache.candidates=candidates.items||[]; cache.healthChecks=healthChecks.items||[]; cache.simulations=simulations.items||[]; renderOperations();
+    $("candidatesLatest").innerHTML = latestLine(candidates, "kubeneuronctl candidates list");
+    $("healthLatest").innerHTML = latestLine(healthChecks, "kubeneuronctl health-check list");
+    $("simulationsLatest").innerHTML = latestLine(simulations, "kubeneuronctl simulate list");
   } catch(e){ toast("operations: "+e.message, "bad"); }
 }
 async function uploadCandidate(){
@@ -861,7 +907,7 @@ function renderAutonomy(){
   $("autonomyRows").innerHTML = (cache.autonomy||[]).map(plan => `<tr><td class="mono">${esc(plan.id)}</td><td>${statePill(plan.state)}</td><td>${esc((plan.allowed_actions||[]).join(", "))}</td><td class="mono small">${esc(plan.expires_at ? utcTime(plan.expires_at) : "—")}</td><td>${esc((plan.approvals||[]).map(a=>a.role+": "+a.actor).join(" · ") || "pending")}</td><td style="text-align:right;white-space:nowrap"><button class="btn" onclick="showAutonomy('${esc(plan.id)}')">Detail</button>${plan.state==="Draft" ? ` <button class="btn" onclick="attachAutonomySimulation('${esc(plan.id)}')">Attach simulation</button>` : ""}${["Simulated","AwaitingApproval","Canary"].includes(plan.state) ? ` <button class="btn good" onclick="approveAutonomy('${esc(plan.id)}')">Approve</button>` : ""}${plan.state==="Paused" ? ` <button class="btn good" onclick="mutateAutonomy('${esc(plan.id)}','resume')">Resume</button>` : ""}${!["RolledBack","Expired"].includes(plan.state) ? ` <button class="btn danger" onclick="mutateAutonomy('${esc(plan.id)}','pause')">Pause</button> <button class="btn danger" onclick="mutateAutonomy('${esc(plan.id)}','rollback')">Rollback</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="6" class="dimmer">no autonomy plans yet</td></tr>`;
 }
 async function loadAutonomy(){
-  try { const response=await api("/api/v1/autonomy/plans?limit=100"); cache.autonomy=response.items||[]; renderAutonomy(); }
+  try { const response=await api("/api/v1/autonomy/plans?limit=100"); cache.autonomy=response.items||[]; renderAutonomy(); $("autonomyLatest").innerHTML=latestLine(response, "kubeneuronctl autonomy list"); }
   catch(e){ toast("autonomy: "+e.message,"bad"); }
 }
 async function createAutonomyPlan(){
@@ -894,6 +940,14 @@ async function showAutonomy(id){
 function renderAudit(){
   $("auditRows").innerHTML=(cache.audit||[]).map(event=>`<tr><td class="mono small">${esc(utcTime(event.time))}</td><td><span class="mono small">${esc(event.kind)}</span><br><span class="dim mono small">${esc(event.resource_id)}</span></td><td>${esc(event.actor)}</td><td>${esc(event.action)}</td><td class="mono small">${esc(event.decision_id||event.request_id||"—")}</td><td class="small dim">${esc(event.result||"—")}</td></tr>`).join("")||`<tr><td colspan="6" class="dimmer">no audit events match these filters</td></tr>`;
 }
+// auditCommand is the kubeneuronctl command that reads the audit events
+// after cursor, with the filters of query.
+function auditCommand(query, cursor){
+  const words = ["kubeneuronctl", "audit-events"];
+  for(const [key, value] of query) if(key !== "limit") words.push("--" + key.replace(/_/g, "-"), shellWord(value));
+  words.push("--cursor", shellWord(cursor || ""));
+  return words.join(" ");
+}
 async function loadAudit(){
   const query=new URLSearchParams({limit:"100"});
   if($("auditKind").value.trim()) query.set("kind",$("auditKind").value.trim());
@@ -901,7 +955,7 @@ async function loadAudit(){
   if($("auditCluster").value.trim()) query.set("cluster",$("auditCluster").value.trim());
   if($("auditActor").value.trim()) query.set("actor",$("auditActor").value.trim());
   if($("auditAction").value.trim()) query.set("action",$("auditAction").value.trim());
-  try { const response=await api("/api/v1/audit-events?"+query.toString()); cache.audit=response.items||[]; renderAudit(); }
+  try { const response=await api("/api/v1/audit-events?"+query.toString()); cache.audit=response.items||[]; renderAudit(); $("auditLatest").innerHTML=latestLine(response, auditCommand(query, response.next_cursor)); }
   catch(e){ toast("audit: "+e.message,"bad"); }
 }
 function reportDuration(seconds){
