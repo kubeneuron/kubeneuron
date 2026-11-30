@@ -445,13 +445,34 @@ type UnknownCordonKeeper interface {
 	// ClearUnknownCordonsReleasedByHand removes the cordon bookkeeping from
 	// nodes a human has uncordoned after MarkCordonUnknownIfOwner kept them, so
 	// one `kubectl uncordon` returns the node to service. It removes
-	// karpenter.sh/do-not-disrupt only when KubeNeuron set it. It reports the
-	// nodes it cleaned.
+	// karpenter.sh/do-not-disrupt only when KubeNeuron set it and the node
+	// carries no takeover. It reports the nodes it cleaned.
 	ClearUnknownCordonsReleasedByHand(ctx context.Context) ([]string, error)
 	// ForgetUnknownCordon undoes MarkCordonUnknownIfOwner for one hold when
 	// the notice could not be sent, so the next pass marks and notifies
 	// again. The cordon stays.
 	ForgetUnknownCordon(ctx context.Context, node, owner string) error
+}
+
+// HandUncordonReleaser is implemented by platforms that can tidy a node a
+// human returned to service while KubeNeuron still records holds on it.
+//
+// The janitor lists cordoned nodes only. After `kubectl uncordon`, the hold of
+// an incident that ended without its own uncordon step stayed on the node for
+// good, with KubeNeuron's Karpenter pin, and the next incident to cordon the
+// node joined it and kept the node cordoned after its own release.
+type HandUncordonReleaser interface {
+	// UncordonedByHand lists the schedulable nodes that still record
+	// KubeNeuron holds, read as CordonedNodes reads a cordoned node.
+	UncordonedByHand(ctx context.Context) ([]CordonedNode, error)
+	// DropHoldsUncordonedByHand removes owners from the holds recorded on a
+	// schedulable node and reports whether it wrote. When no hold is left it
+	// removes all of KubeNeuron's cordon annotations, and
+	// karpenter.sh/do-not-disrupt when the restore record says KubeNeuron set
+	// it and the node carries no takeover. It never changes whether the node
+	// is schedulable, and writes nothing to a node that is unschedulable
+	// again.
+	DropHoldsUncordonedByHand(ctx context.Context, node string, owners []string) (bool, error)
 }
 
 // DegradedTaintOwnership is implemented by platforms that record on the node

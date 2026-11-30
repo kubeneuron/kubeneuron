@@ -135,6 +135,7 @@ func (c *Controller) reconcileCordonedNodes(ctx context.Context) bool {
 		}
 	}
 	c.clearUnknownCordonsReleasedByHand(ctx)
+	c.releaseHoldsUncordonedByHand(ctx)
 	for _, node := range nodes {
 		// Every remediation holding this node, not just the one whose reason is
 		// on it. On a multi-GPU node two incidents can hold one cordon, and the
@@ -407,6 +408,82 @@ func (c *Controller) clearUnknownCordonsReleasedByHand(ctx context.Context) {
 	if err != nil {
 		c.log.Warn("clearing the cordon bookkeeping of uncordoned nodes failed, will retry", "err", err)
 	}
+}
+
+// releaseHoldsUncordonedByHand finishes what a human's `kubectl uncordon`
+// started on a node whose holds belong to incidents that no longer run.
+//
+// The pass over cordoned nodes does not see such a node. A hold left there by
+// an incident that halted, or resolved without its own uncordon step, stayed
+// on it with KubeNeuron's Karpenter pin, and the next incident to cordon the
+// node joined that hold and kept the node cordoned after its own release.
+// Holds of incidents that still run stay: their own uncordon step releases
+// them.
+func (c *Controller) releaseHoldsUncordonedByHand(ctx context.Context) {
+	releaser, ok := c.platform.(platform.HandUncordonReleaser)
+	if !ok {
+		return
+	}
+	nodes, err := releaser.UncordonedByHand(ctx)
+	if err != nil {
+		c.log.Warn("listing uncordoned nodes that keep KubeNeuron holds failed, will retry", "err", err)
+		return
+	}
+	for _, node := range nodes {
+		var ended []string
+		for _, owner := range node.Holds() {
+			if c.holdEnded(ctx, node.Name, owner) {
+				ended = append(ended, owner)
+			}
+		}
+		if len(ended) == 0 {
+			continue
+		}
+		dropped, err := releaser.DropHoldsUncordonedByHand(ctx, node.Name, ended)
+		if err != nil {
+			c.log.Warn("removing ended holds from a node a human uncordoned failed, will retry",
+				"node", node.Name, "err", err)
+			continue
+		}
+		if !dropped {
+			continue
+		}
+		c.log.Info("removed the cordon bookkeeping of ended incidents from a node a human uncordoned",
+			"node", node.Name, "holds", ended)
+		for _, owner := range ended {
+			// A NEEDS_HUMAN incident can run again. If it cordons this node
+			// again and halts, that cordon is new and is reported again.
+			key := owner
+			if o, _ := cordonOwnerOf(owner); o.kind == ownerLegacy {
+				key = o.incident
+			}
+			c.forgetCordonReported(node.Name, key)
+		}
+	}
+}
+
+// holdEnded reports whether a hold on a node a human uncordoned belongs to an
+// incident that no longer runs: one that halted, or that this store has no
+// record of. A hold taken to remove a replacement ends with that removal. A
+// store error ends nothing.
+func (c *Controller) holdEnded(ctx context.Context, node, owner string) bool {
+	o, ok := cordonOwnerOf(owner)
+	if !ok || o.kind == ownerUnowned {
+		return false
+	}
+	inc, err := c.store.GetIncident(ctx, o.incident)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		c.log.Warn("reading the incident of a hold on an uncordoned node failed, keeping the hold",
+			"node", node, "incident", o.incident, "err", err)
+		return false
+	}
+	if errors.Is(err, store.ErrNotFound) || inc == nil {
+		return true
+	}
+	if o.kind == ownerSuccessorRelease {
+		return !inc.Successor.Open()
+	}
+	return !isActiveIncidentState(inc.State)
 }
 
 // markCordonHeld records that a human owns this node's cordon, scoped to the

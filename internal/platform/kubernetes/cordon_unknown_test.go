@@ -65,12 +65,14 @@ func TestMarkCordonUnknownIfOwnerOnAnUntrackedCordon(t *testing.T) {
 
 // After a human uncordons a kept node, everything KubeNeuron wrote goes, and
 // so does its karpenter.sh/do-not-disrupt pin. A pin that was there before
-// KubeNeuron cordoned the node is somebody else's and stays.
+// KubeNeuron cordoned the node is somebody else's and stays, and so is a
+// takeover, which keeps the pin as well.
 func TestClearUnknownCordonsReleasedByHand(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		pinnedFirst bool
-	}{{"pin set by KubeNeuron", false}, {"pin set by its owner", true}} {
+		takenOver   bool
+	}{{"pin set by KubeNeuron", false, false}, {"pin set by its owner", true, false}, {"node taken over", false, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			node := gpuNode("gpu-1", "8")
 			if tc.pinnedFirst {
@@ -94,6 +96,13 @@ func TestClearUnknownCordonsReleasedByHand(t *testing.T) {
 				t.Fatalf("cleared = %v, %v while both nodes are still cordoned", cleared, err)
 			}
 
+			if tc.takenOver {
+				node := nodeState(t, client, "gpu-1")
+				node.Annotations[cordonHandoffAnnotation] = "bad riser, leave it to me"
+				if _, err := client.CoreV1().Nodes().Update(ctx, node, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			uncordonByHand(t, client, "gpu-1")
 			cleared, err = p.ClearUnknownCordonsReleasedByHand(ctx)
 			if err != nil || len(cleared) != 1 || cleared[0] != "gpu-1" {
@@ -105,8 +114,11 @@ func TestClearUnknownCordonsReleasedByHand(t *testing.T) {
 					t.Errorf("annotation %s left on the uncordoned node", ann)
 				}
 			}
-			if _, pinned := got.Annotations[doNotDisruptAnnotation]; pinned != tc.pinnedFirst {
-				t.Fatalf("do-not-disrupt present = %v, want %v", pinned, tc.pinnedFirst)
+			if _, pinned := got.Annotations[doNotDisruptAnnotation]; pinned != (tc.pinnedFirst || tc.takenOver) {
+				t.Fatalf("do-not-disrupt present = %v, want %v", pinned, tc.pinnedFirst || tc.takenOver)
+			}
+			if _, kept := got.Annotations[cordonHandoffAnnotation]; kept != tc.takenOver {
+				t.Fatalf("takeover present = %v, want %v", kept, tc.takenOver)
 			}
 			other, _ := client.CoreV1().Nodes().Get(ctx, "gpu-2", metav1.GetOptions{})
 			if !other.Spec.Unschedulable || other.Annotations[cordonUnknownOwnersAnnotation] == "" {

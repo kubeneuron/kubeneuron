@@ -5,6 +5,7 @@ package kubernetes
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1484,11 +1485,12 @@ func TestCordonedNodesReportsEveryHolder(t *testing.T) {
 	}
 }
 
-// TestARetainedHoldOutlivesAManualUncordon: `kubectl uncordon` returns the
-// node to service but leaves the record of a retained hold on the Node, so the
-// next incident's cordon brings that hold back and the node stays cordoned
-// after that incident releases its own.
-func TestARetainedHoldOutlivesAManualUncordon(t *testing.T) {
+// TestACordonBeforeTheJanitorPassJoinsARetainedHold: `kubectl uncordon`
+// returns the node to service but leaves the record of a retained hold on the
+// Node until the janitor drops it. The next incident's cordon before that
+// joins the hold, and the node stays cordoned after that incident releases its
+// own.
+func TestACordonBeforeTheJanitorPassJoinsARetainedHold(t *testing.T) {
 	client := fake.NewSimpleClientset(gpuNode("gpu-1", "8"))
 	applyAPIServerPatchSemantics(client)
 	p := &Platform{client: client}
@@ -1530,9 +1532,11 @@ func TestARetainedHoldOutlivesAManualUncordon(t *testing.T) {
 }
 
 // TestAManualUncordonLeavesTheMarksOfAKnownIncident: after `kubectl
-// uncordon` of a node that an incident still holds, nothing here lists the
-// node or clears it, so KubeNeuron's annotations and the Karpenter pin stay.
-// Only the holds of unknown incidents are cleared after a release by hand.
+// uncordon` of a node that an incident holds, the pass for the holds of
+// unknown incidents leaves that hold, KubeNeuron's annotations and the
+// Karpenter pin alone. Whether the incident ended is the controller's to
+// decide: UncordonedByHand lists the node with the hold, and only
+// DropHoldsUncordonedByHand removes it.
 func TestAManualUncordonLeavesTheMarksOfAKnownIncident(t *testing.T) {
 	client := fake.NewSimpleClientset(gpuNode("gpu-1", "8"))
 	applyAPIServerPatchSemantics(client)
@@ -1552,11 +1556,62 @@ func TestAManualUncordonLeavesTheMarksOfAKnownIncident(t *testing.T) {
 	if cleared, err := p.ClearUnknownCordonsReleasedByHand(ctx); err != nil || len(cleared) != 0 {
 		t.Fatalf("cleared=%v err=%v, want the hold of a known incident left alone", cleared, err)
 	}
+	if listed, err := p.UncordonedByHand(ctx); err != nil || len(listed) != 1 || !slices.Equal(listed[0].Holds(), []string{"inc-1"}) {
+		t.Fatalf("UncordonedByHand = %+v, %v; want gpu-1 with the hold of inc-1", listed, err)
+	}
 	got := nodeState(t, client, "gpu-1")
 	for _, ann := range []string{cordonOwnersAnnotation, cordonReasonAnnotation, cordonRestoreAnnotation, doNotDisruptAnnotation} {
 		if _, present := got.Annotations[ann]; !present {
 			t.Fatalf("%s was removed from a node uncordoned by hand: %v", ann, got.Annotations)
 		}
+	}
+}
+
+// The defect the hand-uncordon pass exists for: `kubectl uncordon` returns the
+// node to service but leaves the record of a retained hold on the Node, and
+// the next incident's cordon joined that hold, so the node stayed cordoned
+// after that incident released its own. Once the hold of the incident that
+// ended is dropped, the next cordon starts a new record and its release
+// returns the node to service without KubeNeuron's pin.
+func TestTheNextReleaseReturnsANodeUncordonedByHand(t *testing.T) {
+	client := fake.NewSimpleClientset(gpuNode("gpu-1", "8"))
+	applyAPIServerPatchSemantics(client)
+	p := &Platform{client: client}
+	ctx := context.Background()
+	if err := p.CordonForOwner(ctx, "gpu-1", "inc-1", "kubeneuron: ecc-dbe (inc-1)"); err != nil {
+		t.Fatal(err)
+	}
+	if marked, err := p.MarkCordonHeldIfOwner(ctx, "gpu-1", "inc-1"); err != nil || !marked {
+		t.Fatalf("held mark for inc-1: marked=%v err=%v", marked, err)
+	}
+
+	// kubectl uncordon writes spec.unschedulable and nothing else.
+	uncordonByHand(t, client, "gpu-1")
+	if listed, err := p.CordonedNodes(ctx); err != nil || len(listed) != 0 {
+		t.Fatalf("after the manual uncordon: cordoned=%+v err=%v, want none", listed, err)
+	}
+	listed, err := p.UncordonedByHand(ctx)
+	if err != nil || len(listed) != 1 || !listed[0].HeldBy("inc-1") {
+		t.Fatalf("UncordonedByHand = %+v, %v; want gpu-1 with the retained hold of inc-1", listed, err)
+	}
+	if dropped, err := p.DropHoldsUncordonedByHand(ctx, "gpu-1", []string{"inc-1"}); err != nil || !dropped {
+		t.Fatalf("DropHoldsUncordonedByHand = %v, %v", dropped, err)
+	}
+
+	if err := p.CordonForOwner(ctx, "gpu-1", "inc-2", "kubeneuron: xid-79 (inc-2)"); err != nil {
+		t.Fatal(err)
+	}
+	released, remaining, err := p.ReleaseCordonOwners(ctx, "gpu-1", []string{"inc-2"})
+	if err != nil || !released || remaining != 0 {
+		t.Fatalf("ReleaseCordonOwners = %v, %d, %v; want the node returned", released, remaining, err)
+	}
+	got := nodeState(t, client, "gpu-1")
+	if got.Spec.Unschedulable {
+		t.Fatal("the node stayed cordoned after inc-2 released its cordon")
+	}
+	requireNoCordonRecord(t, got)
+	if _, pinned := got.Annotations[doNotDisruptAnnotation]; pinned {
+		t.Fatal("KubeNeuron's pin stayed on the node it returned")
 	}
 }
 

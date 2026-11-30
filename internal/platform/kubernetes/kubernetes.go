@@ -1180,8 +1180,8 @@ func (p *Platform) MarkCordonUnknownIfOwner(ctx context.Context, node, owner str
 // qualify: the record says the janitor handed this cordon to a human, and the
 // missing unschedulable flag says the human has decided. The handoff annotation
 // is a human's and stays; everything KubeNeuron wrote goes, and so does
-// karpenter.sh/do-not-disrupt unless it was on the node before KubeNeuron
-// cordoned it.
+// karpenter.sh/do-not-disrupt unless the node carries a takeover or the pin
+// was on the node before KubeNeuron cordoned it.
 func (p *Platform) ClearUnknownCordonsReleasedByHand(ctx context.Context) ([]string, error) {
 	nodes, err := p.listNodesForJanitor(ctx)
 	if err != nil {
@@ -1260,12 +1260,126 @@ func releasedUnknownCordonOps(current *corev1.Node) ([]map[string]any, error) {
 		)
 		return ops, nil
 	}
+	// A takeover is a person's: it stays, and so does the pin on the node it
+	// claims, as when the last owner releases a node taken over.
+	handoff, handedOff := current.Annotations[cordonHandoffAnnotation]
+	ops = append(ops, annotationTestOp(cordonHandoffAnnotation, handoff, handedOff))
 	_, keepPinned, _ := priorMarks(current.Annotations)
 	ops = append(ops, removeOurAnnotationOps(current)...)
-	if _, pinned := current.Annotations[doNotDisruptAnnotation]; pinned && !keepPinned {
+	if _, pinned := current.Annotations[doNotDisruptAnnotation]; pinned && !keepPinned && !handedOff {
 		ops = append(ops, map[string]any{
 			"op": "remove", "path": "/metadata/annotations/" + escapeJSONPointer(doNotDisruptAnnotation),
 		})
+	}
+	return ops, nil
+}
+
+var _ platform.HandUncordonReleaser = (*Platform)(nil)
+
+// UncordonedByHand implements platform.HandUncordonReleaser.
+func (p *Platform) UncordonedByHand(ctx context.Context) ([]platform.CordonedNode, error) {
+	nodes, err := p.listNodesForJanitor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []platform.CordonedNode
+	for _, node := range nodes {
+		if node.Spec.Unschedulable {
+			continue
+		}
+		// A record that cannot be read is left as it is: on a schedulable
+		// node it holds nothing out of the fleet.
+		if record, ours, err := cordonRecordFrom(node, nil); err == nil && ours {
+			out = append(out, record)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// DropHoldsUncordonedByHand implements platform.HandUncordonReleaser.
+//
+// The human's uncordon is the latest decision about the node, so only
+// KubeNeuron's record of the holds goes. The node is not cordoned again, not
+// even when the restore record says it was unschedulable before KubeNeuron,
+// which an incident's own release would restore.
+func (p *Platform) DropHoldsUncordonedByHand(ctx context.Context, node string, owners []string) (bool, error) {
+	current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading %s before dropping the holds on it: %w", node, err)
+	}
+	if current.Spec.Unschedulable {
+		return false, nil // cordoned again: the pass over cordoned nodes decides
+	}
+	ops, err := p.uncordonedByHandOps(node, current, owners)
+	if err != nil || ops == nil {
+		return false, err
+	}
+	patch, err := json.Marshal(ops)
+	if err != nil {
+		return false, err
+	}
+	if _, err := p.client.CoreV1().Nodes().Patch(ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
+		if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
+			return false, nil // the node moved under us; the next pass re-reads
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// uncordonedByHandOps is the write that drops leaving from the holds recorded
+// on a schedulable node, or nil when none of them is recorded there.
+func (p *Platform) uncordonedByHandOps(node string, current *corev1.Node, leaving []string) ([]map[string]any, error) {
+	ops := []map[string]any{
+		// Still schedulable when the write lands. A human who cordons the node
+		// again in between keeps the record with their cordon.
+		{"op": "test", "path": "/spec/unschedulable", "value": nil},
+	}
+	if raw, counted := current.Annotations[cordonOwnersAnnotation]; counted {
+		owners, err := decodeCordonOwners(raw)
+		if err != nil {
+			return nil, fmt.Errorf("reading the cordon owners of %s: %w", node, err)
+		}
+		remaining := slices.DeleteFunc(slices.Clone(owners), func(o string) bool { return slices.Contains(leaving, o) })
+		if len(remaining) == len(owners) {
+			return nil, nil
+		}
+		ops = append(ops,
+			annotationTestOp(cordonOwnersAnnotation, raw, true),
+			heldOwnerSetGuard(current.Annotations[cordonHeldOwnersAnnotation], current.Annotations))
+		if len(remaining) > 0 {
+			// The holds that stay keep the reason, the restore record and the
+			// pin: the incidents behind them release those themselves.
+			ops = append(ops, setAnnotationOp(cordonOwnersAnnotation, encodeCordonOwners(remaining)))
+			dropped, err := p.dropHeldOwnersOps(node, current, leaving)
+			if err != nil {
+				return nil, err
+			}
+			return append(ops, dropped...), nil
+		}
+	} else {
+		reason, ours := current.Annotations[cordonReasonAnnotation]
+		if !ours || !slices.Contains(leaving, platform.LegacyCordonOwner(reason)) {
+			return nil, nil
+		}
+		ops = append(ops, annotationTestOp(cordonReasonAnnotation, reason, true))
+	}
+	// No hold is left, so everything KubeNeuron wrote goes. A takeover is a
+	// person's and stays, and so does the pin on a node taken over, as when
+	// the last owner releases one.
+	handoff, handedOff := current.Annotations[cordonHandoffAnnotation]
+	ops = append(ops, annotationTestOp(cordonHandoffAnnotation, handoff, handedOff))
+	ops = append(ops, removeOurAnnotationOps(current)...)
+	if _, keepPinned, _ := priorMarks(current.Annotations); !keepPinned && !handedOff {
+		if _, pinned := current.Annotations[doNotDisruptAnnotation]; pinned {
+			ops = append(ops, map[string]any{
+				"op": "remove", "path": "/metadata/annotations/" + escapeJSONPointer(doNotDisruptAnnotation),
+			})
+		}
 	}
 	return ops, nil
 }
@@ -1555,9 +1669,18 @@ var corruptOwnerSets sync.Map
 // invisible. It is the only one of the three anybody needs to be told about, so
 // it is the only one that is an error.
 func cordonedNodeFrom(node *corev1.Node) (platform.CordonedNode, bool, error) {
+	if !node.Spec.Unschedulable {
+		return platform.CordonedNode{}, false, nil
+	}
+	return cordonRecordFrom(node, reportUnreadableCordonSet)
+}
+
+// cordonRecordFrom reads the holds KubeNeuron recorded on a node, schedulable
+// or not. report, when set, is told about an annotation that cannot be read.
+func cordonRecordFrom(node *corev1.Node, report func(node, annotation, value string, err error)) (platform.CordonedNode, bool, error) {
 	reason, hasReason := node.Annotations[cordonReasonAnnotation]
 	raw, hasOwners := node.Annotations[cordonOwnersAnnotation]
-	if (!hasReason && !hasOwners) || !node.Spec.Unschedulable {
+	if !hasReason && !hasOwners {
 		return platform.CordonedNode{}, false, nil
 	}
 	owners, err := decodeCordonOwners(raw)
@@ -1566,7 +1689,9 @@ func cordonedNodeFrom(node *corev1.Node) (platform.CordonedNode, bool, error) {
 		// down the single-owner path and release a machine that several
 		// remediations may be holding. Leaving it out keeps it cordoned, which is
 		// the recoverable direction, and says so once.
-		reportUnreadableCordonSet(node.Name, cordonOwnersAnnotation, raw, err)
+		if report != nil {
+			report(node.Name, cordonOwnersAnnotation, raw, err)
+		}
 		return platform.CordonedNode{}, false, err
 	}
 	rawHeld := node.Annotations[cordonHeldOwnersAnnotation]
@@ -1576,7 +1701,9 @@ func cordonedNodeFrom(node *corev1.Node) (platform.CordonedNode, bool, error) {
 		// of which holds a HUMAN has taken charge of. Reporting the node without
 		// it tells the janitor nobody owns any of them, and the next pass hands
 		// back a machine somebody deliberately took out of service.
-		reportUnreadableCordonSet(node.Name, cordonHeldOwnersAnnotation, rawHeld, err)
+		if report != nil {
+			report(node.Name, cordonHeldOwnersAnnotation, rawHeld, err)
+		}
 		return platform.CordonedNode{}, false, err
 	}
 	_, held := node.Annotations[cordonHeldAnnotation]

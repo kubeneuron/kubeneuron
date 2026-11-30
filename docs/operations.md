@@ -460,34 +460,39 @@ its `kubeneuron.io/cordon-*` annotations. It also removes
 `karpenter.sh/do-not-disrupt` unless the node had that annotation before
 KubeNeuron cordoned it.
 
-A `kubectl uncordon` does not do this. The annotations of the incidents that
-hold the node stay on it, and so does `karpenter.sh/do-not-disrupt`. KubeNeuron
-removes them from a node that is schedulable again only for a hold it had
-already handed to a person because it found no record of its incident.
-Karpenter does not consolidate a node with `karpenter.sh/do-not-disrupt`. If
-KubeNeuron cordons the node again, the node can stay cordoned after that
-incident ends, held for the earlier incident.
+A `kubectl uncordon` returns the node to service at once. What KubeNeuron
+leaves on the node depends on the incidents that hold it:
 
-To find such nodes, list the incidents recorded on each node. A node that
-shows incident IDs under OWNERS and `<none>` under UNSCHEDULABLE was
-uncordoned outside KubeNeuron, for example with `kubectl uncordon`:
+- The hold of an incident that still runs stays until that incident's own
+  uncordon step removes it.
+- The hold of an incident that ended without that step, in `NEEDS_HUMAN`,
+  `EXPIRED`, `SUPERSEDED` or `RESOLVED`, goes on the next pass of the cordon
+  janitor. So does the hold of an incident that KubeNeuron has no record of,
+  for example because retention deleted it. A `successor-release/<id>` hold,
+  the cordon on a replacement that KubeNeuron removes, goes once that removal
+  has ended.
+- When the last hold goes, KubeNeuron removes the rest of its cordon
+  annotations, and `karpenter.sh/do-not-disrupt` when
+  `kubeneuron.io/cordon-restore` shows that KubeNeuron set it. A
+  `kubeneuron.io/cordon-handoff` stays, and so does `karpenter.sh/do-not-disrupt`
+  on a node that carries one.
+- The janitor's pass does not cordon the node again.
+
+Karpenter does not consolidate a node with `karpenter.sh/do-not-disrupt`. If
+KubeNeuron cordons the node for another incident before the janitor's pass,
+that cordon joins the hold of the incident that ended, and the node stays
+cordoned after the new incident ends.
+
+To see which incidents hold a node, list the incidents recorded on each node.
+A node that shows incident IDs under OWNERS and `<none>` under UNSCHEDULABLE
+was uncordoned outside KubeNeuron, for example with `kubectl uncordon`:
 
 ```sh
 kubectl get nodes -o custom-columns='NODE:.metadata.name,UNSCHEDULABLE:.spec.unschedulable,OWNERS:.metadata.annotations.kubeneuron\.io/cordon-owners'
 ```
 
-Run `kubeneuronctl incidents show <id>` for each ID under OWNERS. When each of
-them is `RESOLVED`, `EXPIRED` or `SUPERSEDED`, or no longer found because
-retention deleted it, remove the annotations. Leave out
-`karpenter.sh/do-not-disrupt-` if `kubeneuron.io/cordon-restore` lists
-`do-not-disrupt`: the node had the annotation before KubeNeuron cordoned it.
-
-```sh
-kubectl annotate node <node> kubeneuron.io/cordon-owners- \
-  kubeneuron.io/cordon-reason- kubeneuron.io/cordon-restore- \
-  kubeneuron.io/cordon-held- kubeneuron.io/cordon-held-owners- \
-  kubeneuron.io/cordon-unknown-owners- karpenter.sh/do-not-disrupt-
-```
+Run `kubeneuronctl incidents show <id>` for each ID under OWNERS to see the
+incident that keeps its hold.
 
 ## Bare-metal status
 

@@ -850,10 +850,14 @@ After checking the node identity, health, and all remaining incident owners, an
 operator must release the retained cordon manually through Kubernetes, using
 `kubectl uncordon <node-name>`. Do not do this while another incident or operator
 still requires the node to remain cordoned. This is an operator decision, not an
-automatic recovery outcome. `kubectl uncordon` returns the node to service, but
-KubeNeuron's record of the retained hold stays on the Node: the next time
-KubeNeuron cordons that Node for another incident, the retained hold applies
-again, and the node stays cordoned after that incident ends. The notification
+automatic recovery outcome. `kubectl uncordon` returns the node to service.
+The next janitor pass removes KubeNeuron's record of the retained hold from the
+Node. With the last hold it also removes KubeNeuron's other cordon annotations,
+and the `karpenter.sh/do-not-disrupt` pin when the restore record shows that
+KubeNeuron set it. A `kubeneuron.io/cordon-handoff` stays, and so does the pin
+on a node that carries one. It does not cordon the node again. A cordon for
+another incident before that pass joins the retained hold, and the node stays
+cordoned after that incident ends. The notification
 about a node left cordoned is sent once per controller process; a restarted
 controller sends it again.
 An initially external cordon is never converted into permission to uncordon.
@@ -1028,7 +1032,7 @@ opens no ticket.
 | typed actions | A playbook step names an action of a closed set: the CRD enum and the playbook validation reject any other. Configuration cannot pass a command line to a node; a playbook file written by hand can select `agent.run_script`, which runs a script from the agent's scripts directory chosen by an allow-listed file name. |
 | concurrency/cooldown | The gate caps concurrent remediations and reboots and holds an action on a target for its playbook's cooldown. Cooldowns are stored, and on leader hand-off the occupancy is rebuilt from the incidents that hold a slot. |
 | flap detection | A target and class whose incident reopens a third time within 24 hours (the default) go to a person (`NEEDS_HUMAN`) with a needs-human notification, before a playbook starts. |
-| approvals | A step that needs approval parks its incident until a person approves or rejects it through the operator API, which the CLI and the panel call (§5 names the actor). A decision after the request's TTL, 12 hours by default, is not honoured, and the request expires. Slack, PagerDuty and webhook notifications are one-way; a Slack approval request names the `kubeneuronctl` command. |
+| approvals | A step that needs approval parks its incident until a person approves or rejects it through the operator API, which the CLI and the panel call (§5 names the actor). The request also ends without a person. After its TTL, 12 hours by default, it expires, and a later decision is not honoured. The controller withdraws a request that an Automatic policy asked only because a metric alert alone had reported the fault, once the node confirms the fault, and the policy then decides the step again. It also withdraws the request of a reset step once a fresh report says that the GPU cannot be reset, and the incident goes to a person. Of a withdrawal and a person's decision, the one recorded first stands. Slack, PagerDuty and webhook notifications are one-way; a Slack approval request names the `kubeneuronctl` command. |
 | pause | The global pause holds every step. It changes only after it is stored, and a controller that cannot read the stored pause does not start or take the lead. A per-node pause and a maintenance window hold their node's steps; an unreadable node pause, or window labels that cannot be resolved, hold too. The operator API, and through it the CLI and the panel, controls only the global pause; per-node pauses and windows come from configuration (`GPUNodeConfig` `spec.paused`, `GPUMaintenanceWindow`). The global pause still lets an incident's compensating accelerator-stack restore start. |
 | idempotency | A step attempt keeps its action ID when it is dispatched again, after a controller restart or a poll retry; the agent answers a completed ID with its cached result for 24 hours, from memory, so the cache does not survive an agent restart. Escalation to the next playbook gets a new ID. An agent claims an action under a lease and completes it with the lease token; operational mutations need an `Idempotency-Key`, stored with the change. |
 | audit | An incident transition and its audit row, with actor, transition, step parameters and the dry-run flag, are written in one transaction. So are an approval decision, a person's or the controller's withdrawal, with its row; the start of a step an Automatic policy authorised with the policy's row; a late playbook binding with its row; and an impact preview record with its row. A step's outcome is appended separately, and a failed append is logged. Rows about actions outside the store, in Kubernetes, the cloud and notifications, are written after the action and are missing if the store fails at that moment. Operational audit records are hash-chained per resource; incident audit rows are not. |
