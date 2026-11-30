@@ -57,7 +57,7 @@ control plane.
 | **`kubeneuron-operator`** | Kubernetes control plane | Watch KubeNeuron CRDs, validate and compile configuration, reconcile runtime ConfigMaps and controller/agent workloads. | Implemented: compiles the configuration kinds into runtime ConfigMaps, reconciles the controller and agent workloads, issues TLS material with `spec.tls.issuer: Operator`, and runs the `Managed` observability components. |
 | **`kubeneuron-controller`** | Runtime control plane | Ingest signals, correlate incidents, select playbooks, apply safety gates, execute and verify steps, persist audit data. | Implemented: full state walk, durable action queue, approvals, escalation, transactional audit, operator REST API. |
 | **`kubeneuron-agent`** | Every GPU node | Watch kernel events, publish inventory and signals, spool during outages, execute local actions. | Registration/events use mTLS plus Pod-bound Kubernetes identity. Kernel watcher with reopen, fsynced spool with replay dedup, action-queue polling, a node-local exclusive action journal (intent/lease/outcome recovery), nvidia-smi driver with idle-check, diag/bundle/guarded-reboot actions. |
-| **`kubeneuronctl`** | Operator workstation | Inspect state, decide approvals, trigger supported operations, and pause/resume automation. | All declared commands implemented against the operator REST API. |
+| **`kubeneuronctl`** | Operator workstation | Inspect state, decide approvals, trigger supported operations, and pause/resume automation. | The commands work against the operator REST API; `passwd` only prints a bcrypt password hash for `spec.auth.users`, locally. |
 
 Supporting integrations are not KubeNeuron binaries:
 
@@ -575,45 +575,42 @@ health sources, the AWS Neuron sysfs reader — travels as a vendor-neutral
   ([accelerator-health.md](accelerator-health.md#classes-from-a-gpusignalmapping)
   lists them).
 
-**Vendor seam ledger.** The data model is vendor-neutral, but a real second
-accelerator vendor hits these NVIDIA-specific joints, in the order it would
-break: (1) **fixed in v0.2.3** — `verifyRuntimeEvidence` used to read an
-NVIDIA accelerator report for every GPU-class target, so a device-scoped
-incident on any other vendor could not RESOLVE; a vendor with no runtime
-adapter now verifies on the agent heartbeat, at reduced depth, and says so;
-(2) arming
-requires the concrete `*nvml.SMI` driver (constructor guard and served-arming
-adoption); (3) the physical-reset gate is
+**Vendor seam ledger.** The data model is vendor-neutral, but a second
+accelerator vendor meets these NVIDIA-specific joints: (1) for a GPU target
+of NVIDIA, or of no named vendor, `verifyRuntimeEvidence` reads the node's
+NVIDIA accelerator report; for another vendor, which has no runtime adapter,
+it verifies on that vendor's observation report when there is one, and
+otherwise on the agent heartbeat, and the resolve audit names that depth;
+(2) arming requires the concrete `*nvml.SMI` driver (constructor guard and
+served-arming adoption); (3) the physical-reset gate is
 `CapabilityNVIDIAReset`/`allowNVIDIAReset` only; (4) the device-holder
-preflight reads the report of the incident's own vendor, and a reset playbook
-for an incident of another vendor, or for a node that reports no runtime of
-the reset's vendor, is refused before any step and handed to a person; with
-no report, or no device holders in it, the node-side preflight is the
-backstop; (5) the quiesce stack manipulates NVIDIA components.
+preflight reads the report of the incident's own vendor, NVIDIA when the
+incident names none; a reset playbook for an incident of another vendor, or
+for an incident without a vendor on a node whose reports include none of the
+reset's vendor, is refused before any step and handed to a person, and
+reported device holders escalate the incident to the next playbook; with no
+report, or no device holders in it, the node-side preflight is the backstop;
+(5) the quiesce stack manipulates NVIDIA components.
 
-Joint (1) was qualitatively different from the rest: the others withhold a
-CAPABILITY a second vendor does not have yet, while (1) broke the lifecycle
-for detections that vendor genuinely produces. Detection for AMD shipped in
-v0.2.2, which made it live rather than hypothetical — and it was found by
-assessment rather than by any test, because no test asserted that an incident
-of a vendor with no adapter could reach a terminal state at all. That absence
-is the more useful lesson: the seam was checked for what it withholds, never
-for what it strands.
+Joints (2)–(5) withhold a capability another vendor does not have; joint (1)
+keeps the detections of such a vendor able to resolve. AMD detection is an
+opt-in amd-smi/rocm-smi poller and amdgpu kernel-log parsing in the agent,
+mapped onto the shared fault catalog, with no AMD runtime adapter, reset or
+quiesce.
 
-The seam itself is also positioned lower than the decisions that need it:
-`pkg/accelerator` (formerly `internal/accelerator`) is consumed by the AGENT, which translates its model
-into wire structs, while the CONTROLLER — where every vendor-dependent
-decision is actually made — never imports it and names NVIDIA itself in many
+The seam itself sits lower than the decisions that need it:
+`pkg/accelerator` (the vendor-neutral model and adapter registry) is consumed
+by the AGENT, together with the NVIDIA adapter in
+`internal/accelerator/nvidia`, and the agent translates the model into wire
+structs, while the CONTROLLER imports neither and names NVIDIA itself in many
 places: fixed and fallback vendors, filters on an NVIDIA report, tables that
 list NVIDIA, dispatches on NVIDIA or AMD, and resource and label strings such
-as `nvidia.com/gpu`. A second vendor therefore needs a dispatch point
-invented, not merely an adapter written. None of this should be generalized speculatively;
-this ledger exists so the cost is a known quantity when a vendor lands.
+as `nvidia.com/gpu`. A second vendor therefore needs a dispatch point in the
+controller, not only an adapter.
 
-### 2.4d Concurrency and lifecycle invariants (rounds 7–9)
+### 2.4d Concurrency and lifecycle invariants
 
-These are the rules the controller's correctness rests on. Violating any of
-them reintroduces a defect a past review round removed.
+These are the rules the controller's correctness rests on.
 
 - **The durable bit is truth; the gate is a projection.**
   `Incident.RemediationSlotHeld` is set atomically with the first EXECUTING
@@ -720,38 +717,57 @@ them reintroduces a defect a past review round removed.
 
 Static XID classification lives in `internal/detect/xid.go`; rationale is in
 [xid-catalog.md](xid-catalog.md). Alert rules live in
-`configs/vmalert/gpu-rules.yaml`. `GPUSignalMapping` overrides the built-in
-classification declaratively for all three encodings of agent events and
-alerts — XID codes, alert names, and vendor-neutral fault codes — and is
-compiled by the operator into `signal-mappings.yaml` for the detection
-catalog. It also classifies the signals the controller reads from Node
-conditions and DRA device taints that carry an XID or an NVIDIA fault code;
-the other signals there keep the built-in classification (§2.4c).
+`configs/vmalert/gpu-rules.yaml`; a vmalert the operator manages loads
+`configs/vmalert/gpu-alert-rules.yaml`, which has no alert for the DBE
+counters, pending or failed row remaps, or NVLink CRC errors.
+`GPUSignalMapping` overrides the built-in classification declaratively for
+all three encodings of agent events and alerts — XID codes, alert names, and
+vendor-neutral fault codes — and is compiled by the operator into
+`signal-mappings.yaml` for the detection catalog. It also classifies the
+signals the controller reads from Node conditions and DRA device taints that
+carry an XID or an NVIDIA fault code; the other signals there keep the
+built-in classification (§2.4c).
 
-The table records intended default policy, not a claim that every response is
-currently executable:
+The default response is the one the shipped policy packs bind: the cloud
+pack, which `deploy/install.sh` installs on a new installation, and the
+bare-metal pack in `config/policies/`, which it installs with
+`--policy-pack bare-metal-alpha`. A controller run from files
+(`configs/policies.yaml`) binds the bare-metal ladders, and its `reboot`
+playbook escalates to a driver reinstall before RMA. In both packs a step
+waits for a person's approval when its playbook marks it, when it is a
+node-level agent action such as an idle check, a GPU reset, a bundle
+collection or a reboot, and when it replaces a node. An installation starts
+in dry-run, and a target and class whose incident reopens a third time
+within 24 hours go to a person (§4.3). In the table, *then* names the
+playbook that runs when the one before it fails; a failed idle check or wait
+for idle stops the ladder for a person instead.
 
-| Signal | Class | Target default response |
-|---|---|---|
-| XID 48, 95 (DBE / uncontained ECC) | critical hardware | drain-and-reset; recurrence -> RMA |
-| XID 64 (row remap failed) | critical hardware | RMA evaluation without reset retries |
-| XID 79 (fell off the bus) | critical hardware | drain -> approved reboot |
-| XID 74 (NVLink) | hardware/link | drain-and-reset; recurrence -> reboot/cabling review |
-| XID 119/120 (GSP) | driver | reset -> reboot -> driver remediation |
-| XID 94 (contained ECC) | hardware, contained | restart affected workload |
-| XID 63 (remap recorded) | informational | reset when idle |
-| XID 13/31/43 (application-level) | workload | observe; recurrence can mark the GPU suspect |
-| ECC DBE counters | critical hardware | drain-and-reset backstop |
-| Remap pending/failure/budget | hardware | reset when idle or hardware escalation |
-| Thermal/power events | facility | observe or drain; do not blindly reset the GPU |
-| NVLink CRC / PCIe replay storms | link | observe, drain/reset, or ticket by policy |
-| Exporter down | liveness | observe only: recorded and notified, never acted on |
-| Agent heartbeat stale | meta | observe only: recorded and notified, never acted on |
+| Signal | Class | Bare-metal pack | Cloud pack |
+|---|---|---|---|
+| XID 48, 95 (DBE / uncontained ECC) | `ecc-dbe` | drain-and-reset; then reboot; then RMA | drain and add-first node replacement |
+| XID 64 (row remap failed) | `row-remap-failure` | RMA: drain, diagnostic bundle, ticket; no reset | observe |
+| XID 79 (fell off the bus) | `fell-off-bus` | drain, diagnostic bundle, reboot; then RMA | as XID 48, 95 |
+| XID 74 (NVLink) | `nvlink` | as XID 48, 95 | as XID 48, 95 |
+| XID 119/120 (GSP) | `gsp-error` | reset of an idle GPU; then as XID 48, 95 | observe |
+| XID 94 (contained ECC) | `ecc-contained` | eviction of the GPU's workload; then as XID 48, 95 | observe |
+| XID 63 (remap recorded) | `row-remap-ok` | reset once the GPU is idle; then as XID 48, 95 | observe |
+| XID 13/31/43/46 (application-level) | `xid-app` | observe | observe |
+| ECC DBE counters | `ecc-dbe` | as XID 48, 95 | as XID 48, 95 |
+| Remap pending / failure / budget | `row-remap-ok` / `row-remap-failure` / `row-remap-budget` | pending as XID 63; failure and budget as XID 64 | observe |
+| Thermal/power events | `thermal`, `power` | observe | observe |
+| NVLink CRC / PCIe replay storms | `nvlink` / `pcie` | NVLink as XID 74; PCIe observe | NVLink as XID 74; PCIe observe |
+| Exporter down | `exporter-down` | observe only | observe only |
+| Agent metrics endpoint down for 3 minutes | `agent-down` | observe only | observe only |
 
-An observe-only signal is recorded and notified only while its Node exists
-with the UID the controller knows, or cannot be read. For a Node that is
-gone, or registered again with another UID, the signal is dropped with a log
-line: nothing is recorded or notified.
+*Observe* records the incident and notifies; a signal that recurs up to the
+threshold of its policy or of the detection catalog notifies again, and the
+incident resolves after a quiet window. *Observe only* is the same without
+the threshold: no step runs, whatever policy binds the class.
+
+An observe-only signal for a Node that is gone, or that registered again with
+another UID than the one the controller stored, is dropped with a log line:
+nothing is recorded or notified. When the Node cannot be read, the signal is
+recorded.
 
 ## 4. Remediation design
 
@@ -1000,24 +1016,27 @@ booted since. SSH is a skeleton, and the API rejects SSH and BMC references.
 Ticket integration is a placeholder: `notify.ticket` sends a notification and
 opens no ticket.
 
-### 4.3 Safety mechanisms and implementation boundary
+### 4.3 Safety mechanisms
 
-| Mechanism | Target behavior | Current foundation |
-|---|---|---|
-| dry-run | All side effects become auditable no-ops until explicitly enabled. | File config defaults to dry-run; omitted CR mode compiles to dry-run. |
-| typed actions | Configuration cannot inject arbitrary node commands. | CRD action enum and compiler validation exist. |
-| concurrency/cooldown | Bound simultaneous targets/reboots and repeated actions. | Durable gate occupancy is rebuilt on leader hand-off; the controller enforces configured action and remediation bounds. |
-| flap detection | Repeated reopen cycles stop automation. | Detector and reconcile hold/quarantine path are wired. |
-| approvals | Risky steps wait for authenticated, expiring human decisions. | REST, CLI, browser-session and Kubernetes-identity paths record audited decisions; external interactive channels remain optional integrations. |
-| pause | Global and per-node maintenance controls fail closed. | Durable global pause plus maintenance windows are enforced; authenticated REST/CLI controls are implemented. |
-| idempotency | Retries reuse an action ID and replay prior results. | Leased action IDs and durable operational idempotency records fence retries; external hardware adapters must honor their deterministic effect ID. |
-| audit | Persist actor, transition, action parameters/result, and dry-run state. | Incident transitions are transactional with audit rows; operational audit records are hash-chained per resource. |
-| verification | Require agent/driver/DCGM health and a quiet window before resolve. | Current agent/runtime evidence and verification windows gate supported actions; hardware qualification remains deployment-specific. |
+| Mechanism | Behavior |
+|---|---|
+| dry-run | An installation starts in dry-run: the file configuration seeds `dry_run: true`, and an omitted `executionMode` compiles to dry-run. Steps are simulated and audited as `DRY-RUN: would execute`; notifications are still sent, marked as dry-run. A compensating restore of an accelerator stack the incident quiesced runs live. |
+| typed actions | A playbook step names an action of a closed set: the CRD enum and the playbook validation reject any other. Configuration cannot pass a command line to a node; a playbook file written by hand can select `agent.run_script`, which runs a script from the agent's scripts directory chosen by an allow-listed file name. |
+| concurrency/cooldown | The gate caps concurrent remediations and reboots and holds an action on a target for its playbook's cooldown. Cooldowns are stored, and on leader hand-off the occupancy is rebuilt from the incidents that hold a slot. |
+| flap detection | A target and class whose incident reopens a third time within 24 hours (the default) go to a person (`NEEDS_HUMAN`) with a needs-human notification, before a playbook starts. |
+| approvals | A step that needs approval parks its incident until a person approves or rejects it through the operator API, which the CLI and the panel call (§5 names the actor). A decision after the request's TTL, 12 hours by default, is not honoured, and the request expires. Slack, PagerDuty and webhook notifications are one-way; a Slack approval request names the `kubeneuronctl` command. |
+| pause | The global pause holds every step. It changes only after it is stored, and a controller that cannot read the stored pause does not start or take the lead. A per-node pause and a maintenance window hold their node's steps; an unreadable node pause, or window labels that cannot be resolved, hold too. The operator API, and through it the CLI and the panel, controls only the global pause; per-node pauses and windows come from configuration (`GPUNodeConfig` `spec.paused`, `GPUMaintenanceWindow`). The global pause still lets an incident's compensating accelerator-stack restore start. |
+| idempotency | A step attempt keeps its action ID when it is dispatched again, after a controller restart or a poll retry; the agent answers a completed ID with its cached result for 24 hours, from memory, so the cache does not survive an agent restart. Escalation to the next playbook gets a new ID. An agent claims an action under a lease and completes it with the lease token; operational mutations need an `Idempotency-Key`, stored with the change. |
+| audit | An incident transition and its audit row, with actor, transition, step parameters and the dry-run flag, are written in one transaction. A step's outcome and an approval decision are appended separately, and a failed append is logged. Operational audit records are hash-chained per resource; incident audit rows are not. |
+| verification | An incident resolves once its quiet window passes without the signal and, outside dry-run, the node's agent heartbeat is fresh. A GPU incident of NVIDIA, or of no named vendor, also needs a fresh NVIDIA accelerator report that is ready and lists the GPU, or that is degraded only because the GPU cannot be reset (and DCGM may not answer), on an unpartitioned topology, with a healthy driver probe taken after verification began. A GPU incident of another vendor resolves on that vendor's observation report or the heartbeat. A signal during verification escalates; missing evidence goes to a person at the evidence deadline. |
 
-Both `Postgres` and `executionMode: Enabled` are implemented, but remain
-explicit deployment choices rather than defaults. `Paused` is a second safety
-gate over execution mode and requires authenticated control to resume. SQLite
-uses a single-writer PVC; PostgreSQL is the supported HA workflow store.
+Neither `Postgres` nor `executionMode: Enabled` is a default: the `KubeNeuron`
+resource requires a workflow store type, an omitted execution mode is
+dry-run, and the controller binary defaults to SQLite. `Paused` is an
+execution mode that compiles to dry-run and starts the controller with the
+global pause set, again at each start; it requires an operator API token, and
+lifting the pause through the operator API leaves dry-run on. SQLite uses a
+single-writer PVC; PostgreSQL is the supported HA workflow store.
 
 ## 5. Web UI
 
@@ -1027,7 +1046,17 @@ The native control panel has these product surfaces:
 2. Incidents, audit history, and approvals.
 3. Manual operations and pause/resume.
 
-Every mutation carries an audited actor. The panel supports password/OIDC
+Each change made through the operator API names an actor: the signed-in or
+Kubernetes identity, or, with the shared operator token, the name the request
+gives, recorded as `token:<name>` and not verified. Incident decisions
+(approve, reject, acknowledge, resolve), impact preview recomputes, a pause or
+resume that changes the global pause, and the changes to candidates, previews,
+health checks, simulations, autonomy plans and runtime contract qualifications
+write an audit record with that actor. A manual incident trigger that opens an
+incident names that actor in the incident's `open` record; one that joins an
+open incident of the same target and class records no actor. Pausing what is
+paused, or resuming what runs, writes no audit record and keeps the first
+actor; sign-in and sign-out are not recorded. The panel supports password/OIDC
 sessions and the break-glass token path; Kubernetes RBAC provides the
 recommended API authorization.
 
@@ -1039,29 +1068,38 @@ autonomy lifecycle controls, and the audit explorer. See
 
 ## 6. APIs
 
+In an operator-managed installation, routes marked *operator credentials*
+accept the operator bearer token (`spec.notifications.operatorAPIToken`), a
+panel session after password or OIDC sign-in, or a Kubernetes bearer token
+whose principal Kubernetes RBAC allows to `get` (reads) or `update`
+(changes) the installation's `KubeNeuron` object. With no operator token
+configured, they answer 503.
+
 | Route | Purpose | State |
 |---|---|---|
 | `POST /api/v1/webhooks/alertmanager` on 8080 | slow-path alert ingestion | implemented; bearer token required for operator-managed installations (`spec.notifications.webhookToken`); a directly started development binary may opt out only with explicit `-allow-insecure-webhook` |
 | `POST /api/v1/webhooks/vmalert/api/v2/alerts` on 8080 | alerts from vmalert (Alertmanager API v2 body), mapped as the Alertmanager webhook maps them | implemented; the same bearer token |
 | `POST /api/v1/events` on 8443 | agent event ingestion; replay-deduplicated by capture event ID | implemented; mTLS plus Pod/node authorization |
-| `GET /api/v1/agents/register/narrow-v1` on 8443 | exact narrow-registration capability preflight | implemented; mTLS plus Pod/node authorization |
-| `POST /api/v1/agents/register/narrow-v1` on 8443 | narrow agent registration/heartbeat; durable acknowledgment | implemented; mTLS plus Pod/node authorization |
+| `GET /api/v1/agents/register/narrow-v2`, `GET /api/v1/agents/register/narrow-v1` on 8443 | exact narrow-registration capability preflight | implemented; mTLS plus Pod/node authorization |
+| `POST /api/v1/agents/register/narrow-v2`, `POST /api/v1/agents/register/narrow-v1` on 8443 | narrow agent registration/heartbeat; durable acknowledgment. The agent registers through v2, which also declares whether it is armed for destructive actions, and falls back to v1 against a controller without v2 | implemented; mTLS plus Pod/node authorization |
 | `GET /api/v1/agents/actions/lease-v1` on 8443 | atomically claims the oldest available action for the authenticated node | implemented; mTLS plus Pod/node authorization, opaque lease token, and RFC3339Nano lease-expiry header |
 | `POST /api/v1/agents/actions/lease-v1/{id}/result` on 8443 | node posts a result for its current action lease | implemented; node ownership and unexpired lease token enforced |
-| `GET /livez`, `GET /readyz` on agent port 9402 | process liveness and recent durable registration acknowledgment | implemented; not GPU health |
+| `GET /livez`, `GET /readyz`, `GET /metrics` on agent port 9402 | process liveness, recent durable registration acknowledgment, and agent Prometheus telemetry | implemented; plain HTTP; not GPU health |
 | `GET /healthz` | controller liveness | implemented |
-| `GET /api/v1/incidents[/{id}]`, `GET /api/v1/nodes[/{node}]` | fleet and incident state incl. audit trail | implemented; operator bearer token, fail-closed when unconfigured |
-| `POST /api/v1/incidents[/{id}/approve\|reject\|resolve]` | manual trigger, decisions, manual resolution | implemented; operator bearer token, audited actor |
-| `GET/POST/DELETE /api/v1/pause` | global automation control | implemented; operator bearer token |
-| `GET /api/v1/targets` | vmagent HTTP service discovery | implemented; operator bearer token |
+| `GET /readyz` | controller readiness: `ready` on the leader, with the digest of the loaded configuration; `standby` on a standby whose standby check passes | implemented; no authentication |
+| `GET /api/v1/incidents[/{id}]`, `GET /api/v1/nodes[/{node}]` | fleet and incident state; `/{id}` adds the incident's audit trail | implemented; operator credentials |
+| `POST /api/v1/incidents[/{id}/approve\|reject\|resolve]` | manual trigger, decisions, manual resolution | implemented; operator credentials; the actor is audited as §5 describes |
+| `GET/POST/DELETE /api/v1/pause` | global automation control | implemented; operator credentials |
+| `GET /api/v1/targets` | vmagent HTTP service discovery | implemented; operator credentials |
 | `GET /metrics` | controller Prometheus telemetry | implemented |
 | `POST /api/v1/login`, `GET /api/v1/auth/oidc/*`, `GET /api/v1/session` | operator identity: password users (`spec.auth.users`) and OIDC, server-side sessions; decisions audited under the verified identity | implemented |
-| `GET /api/v1/runtime-config` | identity and shape of the configuration live in this controller (`/readyz` carries the same digest unauthenticated) | implemented; operator bearer token |
+| `GET /api/v1/runtime-config` | identity and shape of the configuration live in this controller (on the leader, `/readyz` carries the same digest without authentication) | implemented; operator credentials |
 | role authorization for critical operations | Extended diagnostics and autonomy approvals require verified Kubernetes TokenReview group membership; shared tokens and browser sessions cannot self-assert these grants | implemented |
 
 Controller→agent actions flow through the durable store-backed work queue
 above: the agent polls over its authenticated channel and posts results, so
-no per-node listener or serving certificate exists.
+the agent has no listener for actions and no serving certificate; its only
+listener is the plain-HTTP port 9402 in the table.
 `api/proto/agent/v1/agent.proto` defines an
 `ExecuteAction`/`GetHealth`/`GetInventory` gRPC contract; it is not wired.
 
