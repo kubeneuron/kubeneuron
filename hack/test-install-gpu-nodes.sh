@@ -20,6 +20,18 @@ case " $* " in
 *" version -o json "*) echo '{"serverVersion":{"minor":"33"}}' ;;
 *" get kubeneurons -o jsonpath="*) printf '%s' "${ALLOWED:-}" ;;
 *" get kubeneuron kubeneuron --ignore-not-found -o name "*) [[ -z ${ALLOWED:-} ]] || echo kubeneuron.kubeneuron.io/kubeneuron ;;
+# The existing installation's node-level actions and host tooling, as
+# true|{"binDir":...}; EXISTING_SPEC_RC fails the read.
+*" get kubeneuron.kubeneuron.io/kubeneuron -o jsonpath={.spec.safety.nodeLevelActions}|{.spec.agent.hostTooling} "*)
+	printf '%s' "${EXISTING_SPEC:-}"; exit "${EXISTING_SPEC_RC:-0}" ;;
+# The operator's arguments: OPERATOR_ARGS until install.sh applies its
+# Deployment, then the node-level actions flag of what it applied, if any.
+*" get deployment kubeneuron-operator --ignore-not-found "*)
+	if grep -q '^  name: kubeneuron-operator$' "$T/applied.yaml"; then
+		grep -o -- '--allow-node-level-actions[=a-z]*' "$T/applied.yaml" || true
+	else
+		printf '%s\n' "${OPERATOR_ARGS:-}"
+	fi ;;
 *" get nodes -o jsonpath={.items[*].spec.providerID} "*) printf '%s' "${PROVIDER_IDS:-}" ;;
 *" get nodes -o name "*) for node in ${NODES:-}; do echo "node/${node%%:*}"; done ;;
 *" get nodes -l "*)
@@ -90,6 +102,15 @@ esac
 exit 0
 MOCK
 chmod +x "$tmp/bin/kubectl"
+# The tokens and passwords that the installer generates carry a mark, so that
+# its output can be searched for them.
+real_openssl=$(command -v openssl)
+cat >"$tmp/bin/openssl" <<MOCK
+#!/usr/bin/env bash
+[[ \$1 != rand ]] || { echo "generated-secret-\$RANDOM"; exit 0; }
+exec "$real_openssl" "\$@"
+MOCK
+chmod +x "$tmp/bin/openssl"
 export T=$tmp
 
 install() { # $@ = flags; the environment sets the cluster
@@ -271,6 +292,69 @@ grep -Fxq "==> NVIDIA host tooling: not set, the GPU nodes have mixed or unrecog
 grep -Fxq "## Check GPU visibility" docs/quickstart.md || fail "docs/quickstart.md has no section Check GPU visibility"
 NODES="a:kubernetes.io/os=linux" install --profile none || fail "install with --profile none failed"
 grep -Fxq "==> NVIDIA host tooling profile: none (see docs/quickstart.md)" <(plain) || fail "--profile none changed its line"
+# A new bare-metal-alpha installation turns node-level actions on, and with
+# them the agent reads NVIDIA GPUs only through host tooling. Where it leaves
+# host tooling unset on a cluster with GPU nodes, or with --profile none, the
+# installer says what the GPUVisibility condition says, in the same words. A
+# recognised layout and a cluster without GPU nodes keep their lines.
+hint=$(sed -n 's/^.*return "\(Node-level actions are on (spec\.safety\.nodeLevelActions)\. .*\)"$/\1/p' internal/inventory/summary.go)
+[[ -n $hint ]] || fail "internal/inventory/summary.go has no text for HostToolingNotConfigured"
+mixed_layouts="a:nvidia.com/gpu.present=true,os-image=Ubuntu_24.04_LTS b:nvidia.com/gpu.present=true c:kubernetes.io/os=linux"
+NODES=$mixed_layouts install --policy-pack bare-metal-alpha || fail "bare-metal-alpha install on a cluster with mixed GPU node layouts failed"
+grep -Fxq "==> NVIDIA host tooling: not set, the GPU nodes have mixed or unrecognised layouts. $hint" <(plain) ||
+	fail "no host tooling hint for node-level actions on a cluster with mixed GPU node layouts"
+if grep -Fq "reads the GPUs through the NVIDIA container runtime" "$tmp/out"; then fail "bare-metal-alpha says that the runtime gives the agent the GPUs"; fi
+if grep -Fq generated-secret "$tmp/out"; then fail "the installer printed a generated token or password"; fi
+NODES="a:kubernetes.io/os=linux" install --policy-pack bare-metal-alpha --profile none || fail "bare-metal-alpha install with --profile none failed"
+grep -Fxq "==> NVIDIA host tooling profile: none. $hint" <(plain) || fail "no host tooling hint for node-level actions with --profile none"
+if grep -Fq generated-secret "$tmp/out"; then fail "the installer printed a generated token or password"; fi
+NODES="a:kubernetes.io/os=linux" install --policy-pack bare-metal-alpha || fail "bare-metal-alpha install on a cluster without GPU nodes failed"
+grep -Fxq "==> NVIDIA host tooling: not needed, no node has the label nvidia.com/gpu.present=true. This is not an error: KubeNeuron runs without GPU nodes." <(plain) ||
+	fail "bare-metal-alpha changed the line of a cluster without GPU nodes"
+NODES="a:nvidia.com/gpu.present=true c:kubernetes.io/os=linux" install --policy-pack bare-metal-alpha || fail "bare-metal-alpha install on Amazon Linux 2023 GPU nodes failed"
+grep -Fxq "==> NVIDIA host tooling profile: host-al2023 (see docs/quickstart.md)" <(plain) || fail "bare-metal-alpha changed the line of a recognised layout"
+# A re-run changes neither host tooling nor node-level actions: unless no node
+# has the GPU label, its line is about the host tooling of the existing
+# installation, whatever the layout and --profile. Not set, with node-level
+# actions on in the installation and in the operator, it is said in the words
+# of the GPUVisibility condition; with them off, with the runtime's sentence.
+# Set, the line says so; if the installation cannot be read, it claims
+# neither and names the condition.
+rerun() { # $1 = node-level actions|host tooling of the installation, $2 = operator arguments, $3 = nodes, then flags
+	local spec=$1 args=$2 nodes=$3
+	shift 3
+	ALLOWED=true EXISTING_SPEC=$spec OPERATOR_ARGS=$args NODES=$nodes install "$@"
+}
+existing="==> NVIDIA host tooling of the existing installation, which a re-run does not change:"
+runtime="By default the agent reads the GPUs through the NVIDIA container runtime; see docs/quickstart.md#check-gpu-visibility"
+al2023_layout="a:nvidia.com/gpu.present=true c:kubernetes.io/os=linux"
+for run in "$mixed_layouts|--policy-pack bare-metal-alpha" "$al2023_layout|--policy-pack bare-metal-alpha" "$mixed_layouts|--profile host-al2023"; do
+	read -ra flags <<<"${run#*|}"
+	rerun 'true|' --allow-node-level-actions=true "${run%%|*}" "${flags[@]}" || fail "a re-run with node-level actions on failed (${run#*|})"
+	grep -Fxq "$existing not set. $hint" <(plain) ||
+		fail "no host tooling hint on a re-run with node-level actions on and host tooling not set (${run%%|*}, ${run#*|})"
+	if grep -Fq "$runtime" "$tmp/out"; then fail "a re-run with node-level actions on says that the runtime gives the agent the GPUs"; fi
+	if grep -Eq 'hostTooling|safety' "$tmp/patches"; then fail "a re-run changed host tooling or node-level actions: $(cat "$tmp/patches")"; fi
+done
+rerun 'false|' --allow-node-level-actions=true "$mixed_layouts" || fail "a re-run with node-level actions off failed"
+grep -Fxq "$existing not set. $runtime" <(plain) || fail "no runtime line on a re-run with node-level actions off"
+rerun 'true|' "" "$mixed_layouts" --policy-pack bare-metal-alpha || fail "a re-run without the operator's permission failed"
+grep -Fxq "$existing not set. $runtime" <(plain) || fail "no runtime line on a re-run whose operator does not permit node-level actions"
+# An operator manifest that permits node-level actions counts too.
+awk '{ print } /^            - --leader-elect=true$/ { print "            - --allow-node-level-actions=true" }' \
+	config/default/operator_deployment.yaml >"$tmp/permitting.yaml"
+grep -Fq -- --allow-node-level-actions=true "$tmp/permitting.yaml" || fail "config/default/operator_deployment.yaml has no --leader-elect=true"
+rerun 'true|' "" "$mixed_layouts" --manifest "$tmp/permitting.yaml" || fail "a re-run with a manifest that permits node-level actions failed"
+grep -Fxq "$existing not set. $hint" <(plain) || fail "no host tooling hint on a re-run whose operator manifest permits node-level actions"
+rerun 'true|{"binDir":"/usr/bin","libDirs":["/usr/lib64"]}' --allow-node-level-actions=true "$mixed_layouts" || fail "a re-run with host tooling failed"
+grep -Fxq "$existing set in spec.agent.hostTooling (see docs/quickstart.md#check-gpu-visibility)" <(plain) || fail "no line for the host tooling of a re-run"
+EXISTING_SPEC_RC=1 rerun 'true|' --allow-node-level-actions=true "$mixed_layouts" || fail "a re-run that cannot read the installation failed"
+grep -Fxq "$existing it could not be read. See the GPUVisibility condition of the installation: docs/quickstart.md#check-gpu-visibility" <(plain) ||
+	fail "no line for a re-run that cannot read the installation"
+if grep -Fq -e "Node-level actions are on" -e "$runtime" "$tmp/out"; then fail "a re-run that cannot read the installation says how the agent reads the GPUs"; fi
+rerun 'true|' --allow-node-level-actions=true "a:kubernetes.io/os=linux" || fail "a re-run on a cluster without GPU nodes failed"
+grep -Fxq "==> NVIDIA host tooling: not needed, no node has the label nvidia.com/gpu.present=true. This is not an error: KubeNeuron runs without GPU nodes." <(plain) ||
+	fail "a re-run changed the line of a cluster without GPU nodes"
 
 # The cloud pack's note names the page that sets up the cloud of the nodes.
 for cloud in "aws:EKS, follow docs/cloud-aws.md, section Permissions and preflight" \

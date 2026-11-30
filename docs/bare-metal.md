@@ -31,7 +31,10 @@ installation: when all nodes labelled `nvidia.com/gpu.present=true` have one
 layout it recognises, or for the layout you name with `--profile` (see
 [Check GPU visibility](quickstart.md#check-gpu-visibility)). Otherwise set it
 yourself, as [NVIDIA host tooling](operations.md#nvidia-host-tooling-in-the-agent-daemonset)
-shows. Until it is set, once a node advertises an accelerator resource, the
+shows: where nodes carry that label, or with `--profile none`, the installer
+says that it is not set, in the words of the `HostToolingNotConfigured` reason
+below. So does a re-run, which does not change it, unless it cannot read the
+installation. Until it is set, once a node advertises an accelerator resource, the
 `GPUVisibility` condition of the installation is `False` with reason
 `HostToolingNotConfigured`.
 

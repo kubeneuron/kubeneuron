@@ -1140,19 +1140,52 @@ fi
 # auto-select a layout when every GPU-labelled node matches that profile.
 gpu_selector='nvidia.com/gpu.present=true'
 profile_note=''
+# A new bare-metal-alpha installation turns node-level actions on, and with
+# them the agent reads NVIDIA GPUs only through host tooling: without it, the
+# installer says what the operator's GPUVisibility condition says
+# (HostToolingNotConfigured), in the same words. A re-run changes neither
+# spec.agent.hostTooling nor spec.safety, and the operator keeps its
+# permission (see above): unless auto-detection finds no node with the GPU
+# label, its line is about the host tooling of the existing installation.
+node_actions=false
+[[ -n $existing_cr || $REQUESTED_PACK != bare-metal-alpha ]] || node_actions=true
+host_tooling_hint="Node-level actions are on (spec.safety.nodeLevelActions). With them the agent reads NVIDIA GPUs only through the host tooling named in spec.agent.hostTooling, which is not set, so agents running with this setting report no NVIDIA GPUs. Set spec.agent.hostTooling for the node image (see docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset), or turn node-level actions off."
+runtime_note="By default the agent reads the GPUs through the NVIDIA container runtime; see docs/quickstart.md#check-gpu-visibility"
 if [[ $PROFILE == auto ]]; then
     PROFILE=none
     if gpu_nodes=$(kubectl get nodes -l "$gpu_selector" -o 'go-template={{range .items}}{{.status.nodeInfo.architecture}}|{{.status.nodeInfo.osImage}}|{{index .metadata.labels "nvidia.com/gpu.deploy.driver"}}{{"\n"}}{{end}}'); then
         if [[ -z $gpu_nodes ]]; then
             profile_note="NVIDIA host tooling: not needed, no node has the label $gpu_selector. This is not an error: KubeNeuron runs without GPU nodes."
+        elif [[ -n $existing_cr ]]; then
+            : # a re-run selects no layout: see below
         elif ! grep -Evq '^amd64\|Amazon Linux 2023[^|]*\|(false|<no value>)$' <<<"$gpu_nodes"; then
             PROFILE='host-al2023'
         elif ! grep -Evq '^amd64\|Ubuntu [^|]*\|true$' <<<"$gpu_nodes"; then
             PROFILE=gpu-operator-ubuntu
+        elif [[ $node_actions == true ]]; then
+            profile_note="NVIDIA host tooling: not set, the GPU nodes have mixed or unrecognised layouts. $host_tooling_hint"
         else
-            profile_note="NVIDIA host tooling: not set, the GPU nodes have mixed or unrecognised layouts. By default the agent reads the GPUs through the NVIDIA container runtime; see docs/quickstart.md#check-gpu-visibility"
+            profile_note="NVIDIA host tooling: not set, the GPU nodes have mixed or unrecognised layouts. $runtime_note"
         fi
     fi
+fi
+if [[ -n $existing_cr && -z $profile_note ]]; then
+    # The operator permits node-level actions after this run if it did before,
+    # as the patch above keeps that, or if its new arguments do.
+    operator_allows=$previous_permission
+    [[ $(operator_permission <<<"$current_args") != true ]] || operator_allows=true
+    existing_tooling="NVIDIA host tooling of the existing installation, which a re-run does not change:"
+    if ! existing_spec=$(kubectl get "$existing_cr" -o 'jsonpath={.spec.safety.nodeLevelActions}|{.spec.agent.hostTooling}'); then
+        profile_note="$existing_tooling it could not be read. See the GPUVisibility condition of the installation: docs/quickstart.md#check-gpu-visibility"
+    elif [[ -n ${existing_spec#*|} ]]; then
+        profile_note="$existing_tooling set in spec.agent.hostTooling (see docs/quickstart.md#check-gpu-visibility)"
+    elif [[ ${existing_spec%%|*} == true && $operator_allows == true ]]; then
+        profile_note="$existing_tooling not set. $host_tooling_hint"
+    else
+        profile_note="$existing_tooling not set. $runtime_note"
+    fi
+elif [[ -z $profile_note && $PROFILE == none && $node_actions == true ]]; then
+    profile_note="NVIDIA host tooling profile: none. $host_tooling_hint"
 fi
 [[ -n $profile_note ]] || profile_note="NVIDIA host tooling profile: $PROFILE (see docs/quickstart.md)"
 agent_profile_yaml=''
