@@ -331,7 +331,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
     <section id="view-fleet" style="display:none">
       <div class="viewhead"><h1>Fleet</h1><span class="live">live</span></div>
       <table class="card"><thead><tr>
-        <th>Node</th><th>Platform</th><th>GPUs</th><th>Inventory</th><th>Topology</th><th>Paused</th><th>Agent last seen</th>
+        <th>Node</th><th>GPUs</th><th>Inventory</th><th>Topology</th><th>Paused</th><th>Agent last seen</th>
       </tr></thead><tbody id="nodeRows"></tbody></table>
     </section>
 
@@ -665,7 +665,7 @@ function renderOverview(){
     return `<div class="nodecard card"><div class="nn"><b title="${esc(n.name)}">${esc(n.name)}</b>
         <span class="hb ${fresh?"fresh":"stale"}" title="${fresh?"heartbeat fresh":"heartbeat stale"}"></span></div>
       <div class="gpugrid">${cells || '<span class="dimmer" style="font-size:.72rem">no GPUs reported</span>'}</div>
-      <div class="meta"><span>${(n.gpus||[]).length} GPU</span><span>${esc(n.platform)}</span>${n.paused?'<span style="color:var(--warn)">paused</span>':''}</div>
+      <div class="meta"><span>${(n.gpus||[]).length} GPU</span>${n.paused?'<span style="color:var(--warn)">paused</span>':''}</div>
       ${topoSeen[n.name] && topoSeen[n.name].doc ? `<div class="meta" style="margin-top:.3rem">${topologyCell(n.name)}</div>` : ""}
     </div>`;
   }).join("") || `<div class="dimmer">no nodes registered yet</div>`;
@@ -707,12 +707,12 @@ function renderFleet(){
   $("nodeRows").innerHTML = cache.nodes.map(n => {
     const fresh = heartbeatFresh(n.agent_last_seen);
     const models = [...new Set((n.gpus||[]).map(g => g.model))].join(", ");
-    return `<tr><td class="mono">${esc(n.name)}</td><td>${esc(n.platform)}</td>
+    return `<tr><td class="mono">${esc(n.name)}</td>
       <td>${(n.gpus||[]).length}</td><td class="dim">${esc(models || "—")}</td>
       <td>${topologyCell(n.name)}</td>
       <td>${n.paused ? '<span class="pill AWAITING_APPROVAL">paused</span>' : '<span class="dimmer">no</span>'}</td>
       <td class="mono ${fresh?"dim":""}" style="${fresh?"":"color:var(--bad)"}">${n.agent_last_seen ? esc(utcTime(n.agent_last_seen)) : "never"}</td></tr>`;
-  }).join("") || `<tr><td colspan="7" class="dimmer">no nodes registered</td></tr>`;
+  }).join("") || `<tr><td colspan="6" class="dimmer">no nodes registered</td></tr>`;
 }
 
 /* ---------- operations console ---------- */

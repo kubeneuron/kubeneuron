@@ -207,6 +207,8 @@ API is `v1alpha1`.
 
 ### Changed
 
+- The Fleet page of the web panel no longer has a Platform column, and the node cards on the Overview no longer show the platform. The value named which part of KubeNeuron recorded the node first (`kubernetes` or `agent`), not where the node runs. The `platform` field of the nodes API is unchanged.
+
 - On the first read of the kernel log in a boot — a new node, the first boot after a reboot, or the first start of the agent — the agent now reads the kernel messages of that boot that the kernel log still holds and that were written in the ten minutes before it began to read the kernel log, from `/dev/kmsg` or the journal, instead of starting at the end. A fault printed in that window, such as an NVIDIA XID, is now read and handled like one printed while the agent runs; on a first installation this includes faults printed in the ten minutes before the agent began to read the kernel log. Older messages, and messages of an earlier boot, are still not read. Checked in kind, where a reboot is imitated by changing the boot ID; it has not run on a live cluster.
 
 - Repeating `kubeneuronctl resolve` on a resolved incident now exits with status 0 and says that nothing changed. Approve and reject explain when the incident is already closed. The health command tells you when the controller has no current agent report for a node and how to check its agent Pod.

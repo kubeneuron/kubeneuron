@@ -547,6 +547,40 @@ async function api(path){
 	}
 }
 
+// Fleet and the overview's node cards do not show the node's platform field:
+// it names which component recorded the node first, not where the node runs.
+func TestPanelShowsNoPlatformOfANode(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page := string(raw); strings.Contains(page, "<th>Platform</th>") || strings.Contains(page, "n.platform") {
+		t.Fatal("the panel shows the platform field of a node")
+	}
+	var got struct{ Fleet, Cards string }
+	panelScript(t, []string{"heartbeatFresh", "utcTime", "topologyCell", "renderFleet", "renderOverview", "removeFirstHeld"}, `
+const elements = {};
+const $ = id => elements[id] || (elements[id] = {style: {}});
+const topoSeen = {};
+const currentView = () => "overview";
+const statCard = () => "";
+const gpuClassFor = () => "";
+const node = {name: "gpu-a", platform: "agent-<x>", gpus: [{index: 0, uuid: "GPU-a", model: "A100"}], agent_last_seen: new Date().toISOString()};
+const cache = {incidents: [], nodes: [node]};
+renderFleet();
+renderOverview();
+process.stdout.write(JSON.stringify({Fleet: elements.nodeRows.innerHTML, Cards: elements.fleetGrid.innerHTML}));
+`, nil, &got)
+	for name, html := range map[string]string{"fleet": got.Fleet, "cards": got.Cards} {
+		if !strings.Contains(html, "gpu-a") || strings.Contains(html, "agent-") {
+			t.Errorf("%s: %s", name, html)
+		}
+	}
+	if strings.Count(got.Fleet, "<td") != 6 {
+		t.Errorf("fleet row has %d cells, want 6: %s", strings.Count(got.Fleet, "<td"), got.Fleet)
+	}
+}
+
 // Readiness shows a node observed only because its GPUs cannot be reset in
 // grey, as repaired by replacement, and the explanation of every decision,
 // escaped. Other decisions keep their colour and get no such label.
