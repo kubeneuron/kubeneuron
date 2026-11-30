@@ -7,7 +7,7 @@ was updated during the incident. Not repeated on v1.0.0-rc.1. On accelerator
 hardware it was run on a Tesla T4 node pool, with an injected fault on a
 healthy GPU; see the [live cloud evidence table](reference-capabilities.md#live-cloud-evidence). The live run used a single-zone group; add-first across zones (AnyPoolZone) was tested with simulated providers only.
 
-When a replacement fails for lack of capacity, check the incident for the provider's reported cause and a suggested action. If the error code leaves capacity and quota ambiguous, check the account quota for the machine type, then the provider's status for the zone.
+When a replacement fails for lack of capacity, check the incident for a suggested action. The incident names the provider's reported cause only when the EKS node group update returned one; a failed launch by the Auto Scaling group names no cause and gets the advice for an ambiguous code. If the error code leaves capacity and quota ambiguous, check the account quota for the machine type, then the provider's status for the zone.
 
 ## Declare who controls the group size
 
@@ -151,13 +151,23 @@ IAM action.
 | `pool-update-running` | An EKS update of the group is unfinished. | Nothing; checked again every minute. |
 | `pool-activity-running` | The group's Auto Scaling group has an unfinished activity. | Nothing; checked again every minute. |
 | `pool-changed-during-check` | The repair setting, backing group, launch template, version or update history changed while the controller checked. | Nothing; checked again every minute. |
-| `read-failed` | An AWS read was denied or failed; the message names the IAM action. | If denied, allow that action in the controller's IAM role. |
+| `read-failed` | An AWS read was denied or failed, or the `ec2:TerminateInstances` dry run failed; the message names the IAM action. | If denied, allow that action in the controller's IAM role. |
+| `permission-missing` | The `ec2:TerminateInstances` dry run was denied. | Allow that action in the controller's IAM role. |
 | `repair-unconfirmed` | The answers did not establish that EKS is not repairing the node, for example the instance is not a healthy member of the group. | Inspect the node group and the instance. |
+
+The incident is checked again every minute. A pool's row in
+`kubeneuronctl pools` is read again after ten minutes, sooner when a
+replacement left its tag on the pool, so the row can show a hold, with the
+incident's "every minute" text, for up to ten minutes after it cleared.
 
 ## When cleanup needs an operator
 
 AWS bills the additional instance while it exists. If the operation is
-abandoned, the group can retain the extra capacity until an operator intervenes.
+abandoned after the successor was created, KubeNeuron confirms the
+successor and terminates it itself. Otherwise, for example when the launch
+failed, the termination was denied or the old instance is already gone or
+terminating, the group can retain the extra capacity until an operator
+intervenes.
 A failed launch can also leave desired capacity elevated, allowing a later
 launch when capacity becomes available.
 

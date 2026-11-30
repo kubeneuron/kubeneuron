@@ -32,7 +32,9 @@ unrelated to the AWS Neuron SDK.
   software as well, and it must not lead to a replacement. Unknown is never healthy: it neither confirms a fault nor clears one,
   and `kubeneuron_accelerator_health_nodes` counts it apart from healthy nodes.
   A condition the profile reads but does not act on (see below) is no signal
-  of the profile either.
+  of the profile either. The exception is EKS `AcceleratedHardwareReady`
+  `False` with a DCGM reason of that list: the condition still counts as
+  read, so a node with no other condition of the profile is not unknown.
 - While an incident is open, the same signal adds nothing to it. The signal
   is reported again only when the incident was closed with the fault still
   present, or when the incident is verifying a recovery and the node still
@@ -190,8 +192,10 @@ and [metric list](https://docs.cloud.google.com/monitoring/api/metrics_gcp_c)
   visible up to 420 seconds later), a failed read (`permission-denied`,
   `api-error`), an answer longer than 20 pages, two statuses at one sample
   time, `UNKNOWN`, any other status, and `UNHEALTHY` with no category or one
-  not listed here. Unknown neither confirms a pending fault nor clears it;
-  only a fresh `HEALTHY` sample does. A sample older than the Node belongs to
+  not listed here. Unknown neither confirms a pending fault nor clears it.
+  A fresh `HEALTHY` sample clears it, and so does a fresh sample that is not
+  acted on (`DEGRADED`, or `UNHEALTHY` with `NETWORKING_ISSUE`): the fault
+  then needs two new samples again. A sample older than the Node belongs to
   an earlier instance of the same name and is not read.
 - **Reads** are counted in `kubeneuron_cloud_health_reads_total` by outcome.
   A failed read leaves the TPU nodes unknown and holds no step on other
@@ -314,8 +318,11 @@ not something KubeNeuron checked. Every test tree is synthetic.
   on.
 - **Components.** A component the driver lists as failing is an
   `accelerator-fault` once two consecutive reads list it; one read is no
-  fault. It is sent once, and again only after a read no longer lists it. A name not in the documented list (`hbm`,
-  `sram`, `firmware_service_api`, `firmware_service_processor`,
+  fault. It is sent once, and again only after a read no longer lists it.
+  The agent keeps this in memory: after it restarts, a component still listed
+  is sent again after two reads, under a new event ID. A name not in the
+  documented list (`hbm`, `sram`, `firmware_service_api`,
+  `firmware_service_processor`,
   `link_intraserver`, `link_host`, `link_efa`, `link_interserver`,
   `link_switch`, `axi_fabric`) is recorded as `unknown-component`; text read
   from the node is never kept.
@@ -379,8 +386,11 @@ nothing new and changes nothing.
   and that is not healthy. For the signal sources an agent reads on the node
   (`source` `agent`, the rule naming the agent's source), `unknown` is one it
   cannot read, with its reason, and `available` one it reads: a fault it reads
-  opens an incident, and none read is not health. For the kernel log sources
-  (`nvidia-kmsg`, `amd-kmsg`) the `available` row also says whether the agent
+  opens an incident, and none read is not health. A fault from
+  `aws-neuron-sysfs` opens one only while
+  `spec.safety.acceleratorHealth.awsNeuronSysfs.enabled` is `true`; it is off
+  by default. For the kernel log sources (`nvidia-kmsg`, `amd-kmsg`) the
+  `available` row also says whether the agent
   reads the node's journal or `/dev/kmsg`; an older agent does not say. The
   reason `kernel-log-unavailable` means that the agent can read neither
   `/dev/kmsg` nor a journal on the node; see
@@ -410,8 +420,8 @@ nothing new and changes nothing.
   cannot tell that a node has no accelerator, so each of its sources keeps
   its row.
 - **Held steps.** A source not yet read in this term has one row with the
-  state `not-read-this-term`: it is the reason every step that takes a node
-  out of service is held on every node (see [Before the first read](#when-kubeneuron-only-observes)).
+  state `not-read-this-term`: it is the reason every step that would cordon,
+  drain, evict, recycle or replace a node is held on every node (see [Before the first read](#when-kubeneuron-only-observes)).
   A source whose reads fail says so on that row; once read, a later failed read
   adds an `unknown` row and the other rows stay those of the read before. A
   node another repairer acts on has a row with the rule `other-repairer`.

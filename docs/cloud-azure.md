@@ -31,8 +31,9 @@ AKS:
   [Add-first on AKS](#add-first-on-aks). On a pool under the cluster
   autoscaler, add-first is unavailable and the incident is held before the
   cordon, with the reason.
-- With `RemoveFirst`, `ReplaceNode` uses only the AKS agent pool API. The
-  playbook has already cordoned and drained the node, since AKS does neither.
+- With `RemoveFirst`, `ReplaceNode` uses only the AKS agent pool API. AKS
+  neither cordons nor drains the node. The shipped playbooks cordon and drain
+  it before the replacement; a custom playbook must do so itself.
     - On a **fixed-size pool**, KubeNeuron grows the pool by one, waits until
       AKS lists the new machine and the pool has settled, and only then
       deletes the node's machine. If there is no capacity or quota for the
@@ -97,10 +98,14 @@ The phases are those of [Add-first replacement](playbook-authoring.md#add-first-
    a retry never grows the pool again.
 3. **Created.** Once the pool is `Succeeded` at the grown count with exactly
    one machine that was not there at the plan, that machine is the
-   successor. Any other result needs an operator.
+   successor. A `Failed` pool with no new machine is a lack of capacity: the
+   step fails and the count is written back, as described below. Any other
+   result needs an operator.
 4. **Replace.** After the successor's node is ready and the old node is
    drained, KubeNeuron deletes only the old machine, checks the pool is back
-   to its count and removes the tag.
+   to its count and removes the tag. The drain is the playbook's: the shipped
+   playbooks cordon and drain before the replacement; a custom playbook must
+   do so itself.
 
 When the replacement is abandoned, KubeNeuron deletes only the successor
 machine (if nothing but DaemonSet pods runs on it), or, if no machine came,
@@ -139,8 +144,10 @@ cluster.
    installation namespace) through
    [Azure Workload Identity](https://learn.microsoft.com/azure/aks/workload-identity-overview).
    The cluster needs the OIDC issuer and workload identity enabled. Without
-   them the controller still runs, but refuses every replacement and names
-   the missing workload identity as the reason. The node that runs the controller holds its cloud role: the kubelet of that node can get a token for the controller's ServiceAccount. Run the controller in a node pool for system workloads; see [Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run).
+   them the controller still runs, but refuses every replacement. The
+   incident gives the reason `native-repair policy unavailable`, the pool's
+   row says the pool configuration could not be read, and the controller log
+   names the missing workload identity. The node that runs the controller holds its cloud role: the kubelet of that node can get a token for the controller's ServiceAccount. Run the controller in a node pool for system workloads; see [Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run).
 2. Create a custom role with exactly these actions and assign it to the
    identity, scoped to the AKS cluster resource:
 

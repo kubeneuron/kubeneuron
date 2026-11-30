@@ -26,7 +26,7 @@ cluster.
     document using it on the instance group of a node pool. Every change to a
     pool's size goes through the GKE API.
 
-When a replacement fails for lack of capacity, check the incident for the provider's reported cause and a suggested action. When Compute Engine names the quota it refused, such as `PREEMPTIBLE_NVIDIA_T4_GPUS`, the incident names that quota and its region. If the error code leaves capacity and quota ambiguous, check the account quota for the machine type, then the provider's status for the zone.
+When a replacement fails for lack of capacity, check the incident for the provider's reported cause and a suggested action. When Compute Engine names the quota it refused, such as `PREEMPTIBLE_NVIDIA_T4_GPUS`, while it creates an add-first successor, the incident names that quota and its region. A refused resize of the instance group, a failed GKE resize operation and a failed remove-first resize name no quota. If the error code leaves capacity and quota ambiguous, check the account quota for the machine type, then the provider's status for the zone.
 
 ## What KubeNeuron does on GKE
 
@@ -242,9 +242,11 @@ documents no trigger for a GPU fault on a node that stays Ready
 On a pool with auto-repair, KubeNeuron runs in the `not-ready-only` mode,
 shown on the KubeNeuron resource's `CloudRecoveryAvailable` condition (reason
 `NotReadyOnlyRepair`). Recovery runs only when the node is Ready before and
-after every check and no auto-repair (`AUTO_REPAIR_NODES`) or other GKE
-operation is running on its pool or cluster. A pool with auto-repair turned
-off runs with no such restriction beyond the running-operation check.
+after every check and no auto-repair (`AUTO_REPAIR_NODES`) is running on its
+pool or cluster. Any other GKE operation holds recovery only when it runs on
+the node's pool or one of its nodes; one on the cluster does not. A pool with
+auto-repair turned off has the same checks, but the node's Ready state is
+not read again after them.
 
 While the node's host is under or due for maintenance (the
 `cloud.google.com/active-node-maintenance` label, or upcoming maintenance on

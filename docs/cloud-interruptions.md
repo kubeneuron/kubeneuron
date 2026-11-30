@@ -14,15 +14,19 @@ finishes in time. A spot notice on AWS comes about two minutes before the
 instance stops, and other clouds can give less. The signal reaches the node
 with its own delay, and KubeNeuron reads nodes every 10 seconds by default
 (the controller's reconcile interval), so up to 10 seconds more of the notice
-are gone before the job is asked. A job that cannot write a
+are gone before the incident opens. Its first step starts on a later pass of
+the controller's walk, which also runs every 10 seconds, so 10 to 20 seconds
+more go by before the job is asked. A job that cannot write a
 checkpoint in well under a minute will usually not finish one.
 
 ## What KubeNeuron reads
 
 KubeNeuron reads signals that a provider or its documented tooling puts on
 the Node object and, on AWS when configured, an
-[event queue](#the-aws-interruption-queue). It calls no instance metadata
-endpoint.
+[event queue](#the-aws-interruption-queue). It reads no interruption notice
+from an instance metadata endpoint. The cloud SDKs can still use the metadata
+service to obtain credentials, for example Application Default Credentials on
+GKE or an instance role on AWS.
 
 | Cloud | Signal on the node | Set by | Kind | Deadline |
 |---|---|---|---|---|
@@ -217,9 +221,12 @@ incident is running.
   cordon this incident placed is removed. KubeNeuron cannot tell a cancelled notice from maintenance that was
   completed in place (a reboot, a frozen VM, a VM restarted under the same
   node), so it does not say which.
-- The node and the notice are both still there an hour after the deadline:
-  the incident goes to a person (`NEEDS_HUMAN`), and the cordon is kept. The
-  signal may be stuck.
+- The node and the notice are both still there an hour after the deadline,
+  and the incident's steps have run: the incident goes to a person
+  (`NEEDS_HUMAN`), and the cordon is kept. The signal may be stuck. In
+  `Approval` mode, an incident whose cordon waits for a person is not handed
+  over this way: when its approval expires (`spec.approvals.ttl`) without a
+  decision, the incident is closed as `EXPIRED`.
 
 ## What is recorded
 
