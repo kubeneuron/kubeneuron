@@ -13,6 +13,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/approval"
 	"github.com/kubeneuron/kubeneuron/internal/config"
+	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/safety"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
@@ -690,5 +691,39 @@ func TestRejectAfterTheResetWithdrawalIsNotRecorded(t *testing.T) {
 	entries := trail(t, f.st, "inc-late")
 	if auditHas(entries, "approval-expired", "") || auditHas(entries, "approval-rejected", "") {
 		t.Fatalf("a decision or expiry recorded after the withdrawal: %s", dump(entries))
+	}
+}
+
+// The withdrawal's handover reaches every channel the approval request
+// reached: both go through the controller's one notifier, which sends each
+// to all of its channels.
+func TestResetWithdrawalReachesTheChannelsOfTheRequest(t *testing.T) {
+	f := newResetlessFixture(t, map[string]*playbook.Playbook{"drain-and-reset": resetPlaybook("reboot"), "reboot": rebootPlaybook()})
+	channels := []*recordingNotifier{{}, {}}
+	f.c = New(f.st, f.st, f.c.runtimeConfig(context.Background()).Engine, safety.NewGate(safety.Limits{MaxConcurrentRemediations: 4, MaxConcurrentReboots: 1}),
+		nil, f.platform, nil, notify.Multi{channels[0], channels[1]}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := f.c.SetAcceleratorRuntimeProfiles([]config.AcceleratorRuntimeProfile{f.profile}); err != nil {
+		t.Fatal(err)
+	}
+	f.report(t, time.Now().Add(-time.Hour), noReset)
+	f.open(t, "inc-late", "drain-and-reset", false)
+	for range 3 { // cordon, drain, and the reset step's park
+		f.advance(t, "inc-late")
+	}
+	f.report(t, time.Now(), noReset)
+	if got := f.advance(t, "inc-late"); got.State != types.StateNeedsHuman {
+		t.Fatalf("%s, want NEEDS_HUMAN", got.State)
+	}
+	for i, ch := range channels {
+		ch.mu.Lock()
+		approvals, events := ch.approvals, ch.events
+		ch.mu.Unlock()
+		if len(approvals) != 1 || approvals[0] != "inc-late/reset" {
+			t.Fatalf("channel %d: approval requests %v, want the reset step's", i, approvals)
+		}
+		last := events[len(events)-1]
+		if last.Kind != notify.EventNeedsHuman || !strings.HasPrefix(last.Message, "KubeNeuron withdrew the approval request for step reset") {
+			t.Fatalf("channel %d: last notification %s %q, want the withdrawal's handover", i, last.Kind, last.Message)
+		}
 	}
 }
