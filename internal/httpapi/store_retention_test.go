@@ -52,7 +52,7 @@ func TestStoreRetentionReportsTheWindowsThatApply(t *testing.T) {
 			windows + `,"last_pass":{"state":"none","events_seconds":0,"incidents_seconds":0}}` + "\n"},
 		"after a pass": {finished, false, "secret", http.StatusOK,
 			windows + `,"last_pass":{"state":"finished","at":"2026-11-25T09:15:00Z","events_seconds":7776000,"incidents_seconds":259200}}` + "\n"},
-		"standby": {finished, true, "secret", http.StatusOK, windows + "}\n"},
+		"standby": {finished, true, "secret", http.StatusServiceUnavailable, ""},
 		"kept until the store is deleted": {retentionOperator{&fakeOperator{}, store.Retention{Floor: 24 * time.Hour, FloorReason: "training reports go to the incidents of the last 24h"}, nil}, false, "secret", http.StatusOK,
 			`{"incidents":{"configured_seconds":0,"applied_seconds":0},"events":{"configured_seconds":0,"applied_seconds":0},"floor_seconds":86400,"floor_reason":"training reports go to the incidents of the last 24h"}` + "\n"},
 		"unauthenticated": {raised, false, "", http.StatusUnauthorized, ""},

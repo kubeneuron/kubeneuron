@@ -693,16 +693,21 @@ These are the rules the controller's correctness rests on.
   conformance-tested HA store** (shared `sqlcore` engine, advisory-locked
   migrations, no-double-lease semantics) with Lease-based leader election
   (lease 15 s, renew deadline 10 s); the standby passes the connections it
-  receives on to the leader. The walk and every route fenced to the leader
-  write only on the leader, but the pair does not have exactly one writer.
-  The election does no fencing, no store write carries a leadership term,
-  and a standby writes to the shared store too: at start, before the
-  election, it writes the gate's cooldowns, the flap history and, with
-  `--start-paused`, the pause; when it applies a configuration that enters
-  dry-run, or while the pause is on, it cancels the undelivered actions in
-  the shared queue. Incident updates are version-checked, so two writers of
-  one incident conflict instead of overwriting each other. A controller that
-  loses the Lease exits.
+  receives on to the leader. Only the replica that holds the Lease writes
+  the workflow state: the walk and every route that writes to the store run
+  there alone, and so do the restore of the gate's cooldowns, the flap
+  history and the pause, the pause of `--start-paused`, and the cancellation
+  of undelivered actions in the shared queue. A standby restores none of the
+  shared state; the replica that takes the Lease restores it, pauses with
+  `--start-paused`, and installs its configuration again before its first
+  walk. Every replica migrates the schema when it opens the store, before
+  the election, so in a rolling upgrade the new replica migrates while the
+  previous release still leads; a migration therefore only adds. The pair
+  still does not have exactly one writer: the election does no fencing and
+  no store write carries a leadership term, so a leader that stalls longer
+  than its Lease can still write until it notices the loss. Incident updates
+  are version-checked, so two writers of one incident conflict instead of
+  overwriting each other. A controller that loses the Lease exits.
 - On failover the new leader rebuilds gate occupancy from the durable slot
   bits, and reads node marks, the approval redelivery schedule, and which
   policies it already assessed back from the store. Other in-memory state
@@ -1042,8 +1047,9 @@ Neither `Postgres` nor `executionMode: Enabled` is a default: the `KubeNeuron`
 resource requires a workflow store type, an omitted execution mode is
 dry-run, and the controller binary defaults to SQLite. `Paused` is an
 execution mode that compiles to dry-run and starts the controller with the
-global pause set, again at each start; it requires an operator API token, and
-lifting the pause through the operator API leaves dry-run on. SQLite uses a
+global pause set, again at each start and whenever a replica takes over as
+leader; it requires an operator API token, and lifting the pause through the
+operator API leaves dry-run on. SQLite uses a
 single-writer PVC; PostgreSQL is the supported HA workflow store.
 
 ## 5. Web UI

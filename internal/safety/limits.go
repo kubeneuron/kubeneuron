@@ -119,6 +119,14 @@ func (g *Gate) Resume() { g.setPausedBestEffort(false, "") }
 // Paused reports the pause state.
 func (g *Gate) Paused() bool { g.mu.Lock(); defer g.mu.Unlock(); return g.paused }
 
+// PauseChange says who made the last change of the pause and when, as it
+// was stored. Both are empty before the first change.
+func (g *Gate) PauseChange() (actor string, at time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.pauseActor, g.pauseChangedAt
+}
+
 // PausedForOlderStore reports whether the pause includes the controller's
 // own, made because the store is older than the one it last used.
 func (g *Gate) PausedForOlderStore() bool {

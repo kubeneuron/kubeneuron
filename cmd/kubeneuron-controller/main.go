@@ -350,19 +350,11 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		DryRun:                    cfg.Safety.DryRun,
 	})
 	flap := safety.NewFlapDetector(cfg.Safety.Flap.Count, cfg.Safety.Flap.Window.Std())
-	// Cooldowns and flap history survive restarts: a crash-looping
-	// controller must not shed exactly the protections a signal storm needs.
-	if err := gate.RestoreAndPersist(context.Background(), st, log); err != nil {
-		return fmt.Errorf("restore gate cooldowns: %w", err)
-	}
-	if err := flap.RestoreAndPersist(context.Background(), st, log); err != nil {
-		return fmt.Errorf("restore flap history: %w", err)
-	}
-	if startPaused {
-		if err := gate.SetPausedBecause(context.Background(), true, "startup", "start-paused"); err != nil {
-			return fmt.Errorf("persist start-paused state: %w", err)
-		}
-		log.Warn("starting with automated remediation PAUSED; resume via the operator API or kubeneuronctl resume")
+	// Under leader election this restores nothing: a standby writes none of
+	// the shared state, and the replica that takes the Lease restores it.
+	lease := newLeaseHold(election.enabled)
+	if err := restoreSafetyState(context.Background(), lease, gate, flap, st, startPaused, log); err != nil {
+		return err
 	}
 
 	// Wrapped unconditionally, deciding per call. Wrapping only when the gate
@@ -384,8 +376,10 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		kubePlatform.StartNodeCache(ctx)
 	}
 
-	// leading is true when this replica may write: always without leader
-	// election, only while holding the Lease with it.
+	// leading is true when this replica serves as the leader: readiness, the
+	// routes fenced to the leader and the walk. Always without leader
+	// election; with it, once the state restored on taking the Lease is in
+	// place, until the Lease is lost.
 	var leading atomic.Bool
 	if !election.enabled {
 		normalizeTimestamps(ctx, st, log)
@@ -431,6 +425,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		addAsync("pagerduty", n)
 	}
 	ctrl := controller.New(st, st, engine, gate, flap, plat, act, notifier, log)
+	ctrl.ConfigureLease(lease.holds)
 	ctrl.ConfigureStoreRetention(storeRetention, auditRetention)
 
 	// Hourly retention pass: the store must not grow without bound. Audit
@@ -851,29 +846,13 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 			ReleaseOnCancel: true,
 			Callbacks: leaderelection.LeaderCallbacks{
 				OnStartedLeading: func(leadCtx context.Context) {
-					normalizeTimestamps(leadCtx, st, log)
-					if leadCtx.Err() != nil {
-						return
-					}
-					// Reload persisted cooldowns/flap history: the previous
-					// leader may have written since this process started.
-					if err := gate.RestoreAndPersist(leadCtx, st, log); err != nil {
-						log.Error("reload gate state on leadership", "err", err)
-						failed(leadCtx, fmt.Errorf("reload gate state on leadership: %w", err))
-						return
-					}
-					if err := flap.RestoreAndPersist(leadCtx, st, log); err != nil {
-						log.Error("reload flap state on leadership", "err", err)
-						failed(leadCtx, fmt.Errorf("reload flap state on leadership: %w", err))
-						return
-					}
-					// This is the only path by which an HA replica writes the
-					// durable GPUNodeConfig pause set. A standby still reloads the
-					// rest locally, then refreshes this leader-owned state before it
-					// becomes Ready or starts a reconcile walk.
-					if err := applyRuntimeConfigWithNodePauses(leadCtx, ctrl, api, paths, log, true); err != nil {
-						log.Error("reload runtime configuration on leadership", "err", err)
-						failed(leadCtx, fmt.Errorf("reload runtime configuration on leadership: %w", err))
+					if err := takeLead(leadCtx, lease, st, gate, flap, startPaused, ctrl, api, paths, log); err != nil {
+						// A leadership that ended meanwhile is not a failure
+						// to report; fail only stops the replica then.
+						if leadCtx.Err() == nil {
+							log.Error("taking the lead failed; releasing leadership", "err", err)
+						}
+						failed(leadCtx, err)
 						return
 					}
 					if generation != nil {
@@ -889,7 +868,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 					go watchNodeConfigPauses(leadCtx, ctrl, paths.nodeConfigs, log)
 					log.Info("leadership acquired; starting the remediation walk")
 					if err := ctrl.Run(leadCtx); err != nil {
-						// Release leadership, like the two restore failures
+						// Release leadership, like a failure to take the lead
 						// above. client-go runs this callback in a goroutine
 						// and keeps renewing the Lease regardless, so simply
 						// logging would leave this replica holding the lock,
@@ -910,6 +889,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 					// Fail fast: a fresh process re-enters the election with
 					// clean in-memory state instead of risking a stale writer.
 					log.Error("leadership lost; exiting for a clean restart")
+					lease.drop()
 					leading.Store(false)
 					stop()
 				},

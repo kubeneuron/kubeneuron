@@ -25,6 +25,15 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlcore"
 )
 
+// migrationsFS holds the migrations, which every replica applies in Open,
+// before the leader election: in a rolling upgrade the new controller
+// migrates the store while the previous one still leads and writes to it.
+// So a migration keeps the store usable by the release before it. It only
+// adds tables, indexes, and columns that are nullable or have a default; it
+// does not drop or rename a table or a column, change a column's type, or
+// change what existing values mean. TestMigrationsOnlyAdd checks the forms
+// it can see.
+//
 //go:embed migrations
 var migrationsFS embed.FS
 

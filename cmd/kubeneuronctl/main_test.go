@@ -439,6 +439,38 @@ func TestStatusSaysTheStoreIsOlder(t *testing.T) {
 	}
 }
 
+// status says who paused automation and when, so a person can tell why it
+// stands, such as after a failover with executionMode Paused. A controller
+// that does not say, and automation that runs, print no such line.
+func TestStatusSaysWhoPausedAndWhen(t *testing.T) {
+	for _, tc := range []struct {
+		pause, want string
+	}{
+		{`{"paused":true,"actor":"startup","changed_at":"2026-11-30T10:00:05.5+01:00"}`, "automation paused: true\n  paused by startup at 2026-11-30T09:00:05Z\n"},
+		{`{"paused":true,"changed_at":"2026-11-30T09:00:05Z"}`, "automation paused: true\n  paused at 2026-11-30T09:00:05Z\n"},
+		{`{"paused":false,"actor":"token:bob","changed_at":"2026-11-30T09:00:05Z"}`, "automation paused: false\nincidents: 0 total\n"},
+		{`{"paused":true}`, "automation paused: true\nincidents: 0 total\n"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/version":
+				_, _ = io.WriteString(w, `{"version":""}`)
+			case "/api/v1/incidents":
+				_, _ = io.WriteString(w, "[]")
+			case "/api/v1/pause":
+				_, _ = io.WriteString(w, tc.pause)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		out, err := runCommand(t, server.URL, "status")
+		server.Close()
+		if err != nil || !strings.Contains(out, tc.want) {
+			t.Fatalf("pause %s: status %q, %v; want %q", tc.pause, out, err, tc.want)
+		}
+	}
+}
+
 func TestStatusContinuesAfterEmptyVersion(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

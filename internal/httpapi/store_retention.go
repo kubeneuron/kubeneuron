@@ -22,8 +22,8 @@ type StoreRetentionInfo struct {
 	Events       RetentionWindowInfo `json:"events"`
 	FloorSeconds int64               `json:"floor_seconds"`
 	FloorReason  string              `json:"floor_reason"`
-	// LastPass is absent on a standby, which runs no pass, and when both
-	// windows keep records until the store is deleted.
+	// LastPass is absent when both windows keep records until the store is
+	// deleted.
 	LastPass *RetentionPassInfo `json:"last_pass,omitempty"`
 }
 
@@ -65,7 +65,7 @@ func (s *Server) handleStoreRetention(w http.ResponseWriter, r *http.Request) {
 		FloorSeconds: inSeconds(retention.Floor),
 		FloorReason:  retention.FloorReason,
 	}
-	if s.isLeader() && (retention.Events > 0 || retention.Incidents > 0) {
+	if retention.Events > 0 || retention.Incidents > 0 {
 		info.LastPass = &RetentionPassInfo{State: "none"}
 		if pass, ok := reporter.LastRetentionPass(); ok {
 			at := pass.At.UTC()

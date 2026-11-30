@@ -215,6 +215,16 @@ Three independent mechanisms, all fail toward not acting:
    `kubeneuron-replacing` tag from an AKS pool when a replacement that had
    already removed its machine is confirmed finished. It does not change the
    pool's size or its machines.
+
+    With `executionMode: Paused`, every controller that starts work pauses
+    automation: at its start and, with a PostgreSQL store, when it takes over
+    as leader. Unless automation is paused already, this pause writes an
+    audit event with actor `startup` and reason `start-paused`, and
+    `kubeneuronctl status` prints who paused automation and when. A resume in
+    this mode therefore lasts until the next restart of the controller or
+    change of leader. To keep automation running, change `executionMode`
+    instead of resuming.
+
 2. **Per-node pause:** create a `GPUNodeConfig` with `paused: true` for the
    node. The compiled set is authoritative: deleting the CR unpauses.
 3. **Maintenance windows:** `GPUMaintenanceWindow` with a time range and

@@ -49,6 +49,11 @@ diagnostics.
 Without a configured operator token the operator API is disabled entirely
 (fail closed).
 
+A standby Pod answers every operator route with `503`, reads included,
+except the sign-in routes `POST /api/v1/login`, `POST /api/v1/logout`,
+`GET /api/v1/session` and the two OIDC routes: its pause, configuration and
+caches are its own, not the leader's.
+
 When a `503` means the request went to a standby Pod or the operator API is
 disabled, the response carries `KubeNeuron-Unavailable: standby` or
 `KubeNeuron-Unavailable: operator-api-disabled`, so a client can tell the two
@@ -225,7 +230,7 @@ replaces a node without approval only when the fault location is
 | `GET /api/v1/version` | responding leader's build version as `{"version":"<tag>"}`; requires operator authentication, returns 503 on standby |
 | `GET /api/v1/store-retention` | how long the workflow store keeps records: for `incidents` and `events`, the period configured and the period the next retention pass applies (`configured_seconds`, `applied_seconds`; `0` keeps records until the store is deleted), and the history that raises a shorter period (`floor_seconds`, `floor_reason`); on the leader, while a period is set, how the last retention pass stands (`last_pass`: `state` is `running`, `finished`, `interrupted` (the controller stopped or no longer leads), `failed` (a statement failed; the controller log says why), or `none` before the first pass since this controller became the leader, `at` is when it started running or when it ended, and `events_seconds` and `incidents_seconds` are the periods it applied); requires operator authentication |
 | `GET /api/v1/notification-drops` | the notifications the leader's channels lost since the controller started: `since`, and for `queue_full` (dropped because a channel's queue was full) and `dead_letter` (dead-lettered after the last delivery attempt failed) the `count`, the `approval_requests` among them, and the time and channel of the last loss (`last_at`, `last_channel`; absent while `count` is `0`). Only counts, times and channel names: no channel address and nothing a notification said. Requires operator authentication, returns 503 on standby |
-| `GET /api/v1/pause` | current global pause state |
+| `GET /api/v1/pause` | current global pause state as `paused`; `actor` and `changed_at` (UTC) say who made the last pause or resume and when, both absent while the controller knows of no such change; `store_older` is `true` when the pause includes the controller's own pause for a store older than the one it last used |
 | `POST /api/v1/pause` | pause all automated remediation (big red button); while automation is paused, keeps the first pause and writes no audit event, but cancels undelivered actions again (see [Pausing automation](operations.md#pausing-automation)) |
 | `DELETE /api/v1/pause` | resume; while automation is not paused, changes nothing: cancels no queued action and writes no audit event |
 

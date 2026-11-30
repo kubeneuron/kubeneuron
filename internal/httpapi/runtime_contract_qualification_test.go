@@ -334,7 +334,7 @@ func TestRuntimeContractQualificationRoutesRequireAuthorizationAndLeadership(t *
 			t.Errorf("%s %s without provider = %d, want 503", tc.method, tc.path, rec.Code)
 		}
 	}
-	// Mutations are fenced to the elected leader; reads keep serving.
+	// Every route is fenced to the elected leader, reads included.
 	server.SetReadyCheck(func() bool { return false })
 	rec, _ := qualificationRequest(t, handler, http.MethodPost, qualificationRoute, "secret", "standby-create", qualificationCreateBody(`"gpu-b"`, ""))
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "standby") {
@@ -344,13 +344,13 @@ func TestRuntimeContractQualificationRoutesRequireAuthorizationAndLeadership(t *
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("standby observe = %d, want 503", rec.Code)
 	}
-	rec, page := qualificationRequest(t, handler, http.MethodGet, qualificationRoute, "secret", "", "")
-	if items, _ := page["items"].([]any); rec.Code != http.StatusOK || len(items) != 1 {
-		t.Fatalf("standby list = %d %v, want the one existing qualification", rec.Code, page)
+	rec, _ = qualificationRequest(t, handler, http.MethodGet, qualificationRoute, "secret", "", "")
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get(UnavailableHeader) != UnavailableStandby {
+		t.Fatalf("standby list = %d, want 503 standby", rec.Code)
 	}
 	rec, _ = qualificationRequest(t, handler, http.MethodGet, qualificationRoute+"/"+id, "secret", "", "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("standby get = %d", rec.Code)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get(UnavailableHeader) != UnavailableStandby {
+		t.Fatalf("standby get = %d, want 503 standby", rec.Code)
 	}
 	server.SetReadyCheck(nil)
 	if rec, _ := qualificationRequest(t, handler, http.MethodGet, qualificationRoute+"/"+id, "secret", "", ""); rec.Code != http.StatusOK {

@@ -580,6 +580,14 @@ func (c *Controller) SetPaused(ctx context.Context, paused bool, actor string) e
 // Paused reports the global pause state.
 func (c *Controller) Paused() bool { return c.gate.Paused() }
 
+// PauseChange says who made the last change of the global pause and when.
+func (c *Controller) PauseChange() (actor string, at time.Time) {
+	if c.gate == nil {
+		return "", time.Time{}
+	}
+	return c.gate.PauseChange()
+}
+
 // PausedForOlderStore reports whether the pause includes the controller's
 // own, made because the store is older than the one it last used.
 func (c *Controller) PausedForOlderStore() bool {

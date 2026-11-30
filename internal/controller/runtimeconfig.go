@@ -247,11 +247,23 @@ func (c *Controller) InstallRuntimeConfigContext(ctx context.Context, rc Runtime
 	return nil
 }
 
+// ConfigureLease installs the predicate that says whether this process holds
+// the leader Lease. Call it before the first configuration is installed.
+// Without it the controller always holds it, as without leader election.
+func (c *Controller) ConfigureLease(holds func() bool) { c.holdsLease = holds }
+
 func (c *Controller) cancelUndeliveredActionsForSafetyStop(ctx context.Context) error {
 	// A handful of narrow unit tests intentionally construct an in-memory
 	// controller without a store to exercise only platform dispatch. Production
 	// controllers always have the durable queue; keep those unit seams focused.
 	if c.store == nil {
+		return nil
+	}
+	// The shared queue holds the leader's work, and a standby's pause or
+	// dry-run is not the leader's: a standby that cancelled here failed the
+	// leader's steps. The replica that takes the Lease installs its
+	// configuration again, under its own pause, before its first walk.
+	if c.holdsLease != nil && !c.holdsLease() {
 		return nil
 	}
 	cancelled, err := c.store.CancelPendingActionsForSafetyStop(ctx)

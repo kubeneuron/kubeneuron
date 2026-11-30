@@ -216,8 +216,11 @@ func (s *Server) currentWebhookToken() string {
 	return s.webhookToken
 }
 
+// requireOperator fences reads to the leader as well: a standby answers from
+// its own process, and its pause, configuration and caches are not the
+// leader's. It restores none of the state the replicas share.
 func (s *Server) requireOperator(next http.HandlerFunc) http.HandlerFunc {
-	return s.requireOperatorVerb("get", next)
+	return s.requireOperatorVerb("get", s.requireLeader(next).ServeHTTP)
 }
 
 func (s *Server) requireOperatorMutation(next http.HandlerFunc) http.HandlerFunc {
@@ -473,10 +476,10 @@ func (s *Server) registerOperatorRoutes(mux routeMux) {
 	mux.HandleFunc("GET /api/v1/targets", s.requireOperator(s.handleTargets))
 	mux.HandleFunc("GET /api/v1/runtime-config", s.requireOperator(s.handleRuntimeConfig))
 	mux.HandleFunc("GET "+StoreRetentionPath, s.requireOperator(s.handleStoreRetention))
-	mux.HandleFunc("GET "+NotificationDropsPath, s.requireOperator(s.requireLeader(http.HandlerFunc(s.handleNotificationDrops)).ServeHTTP))
-	mux.HandleFunc("GET /api/v1/version", s.requireOperator(s.requireLeader(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET "+NotificationDropsPath, s.requireOperator(s.handleNotificationDrops))
+	mux.HandleFunc("GET /api/v1/version", s.requireOperator(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]string{"version": s.controllerVersion})
-	})).ServeHTTP))
+	}))
 	mux.HandleFunc("GET /api/v1/pause", s.requireOperator(s.handleGetPause))
 	mux.HandleFunc("POST /api/v1/pause", s.requireOperatorMutation(s.handleSetPause(true)))
 	mux.HandleFunc("DELETE /api/v1/pause", s.requireOperatorMutation(s.handleSetPause(false)))
@@ -1211,10 +1214,6 @@ func (s *Server) handleAcceleratorReports(w http.ResponseWriter, r *http.Request
 // handlePoolAvailability reads the leader's cached assessments. An operator
 // request never initiates a cloud check.
 func (s *Server) handlePoolAvailability(w http.ResponseWriter, _ *http.Request) {
-	if !s.isLeader() {
-		http.Error(w, "pool assessments are held by the elected leader", http.StatusServiceUnavailable)
-		return
-	}
 	backend, ok := s.operator.(interface {
 		PoolAvailability() types.PoolAvailabilityView
 	})
@@ -1226,16 +1225,12 @@ func (s *Server) handlePoolAvailability(w http.ResponseWriter, _ *http.Request) 
 }
 
 // handleAcceleratorHealth serves what the controller last read from every
-// accelerator health source. The read is held in the leader's memory, so a
-// standby has nothing to serve. ?node= is an exact node name.
+// accelerator health source. The read is held in the leader's memory.
+// ?node= is an exact node name.
 func (s *Server) handleAcceleratorHealth(w http.ResponseWriter, r *http.Request) {
 	backend, ok := s.operator.(AcceleratorHealthBackend)
 	if !ok {
 		http.Error(w, "accelerator health view unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if !s.isLeader() {
-		http.Error(w, "standby: not the elected leader; the health read is held by the leader", http.StatusServiceUnavailable)
 		return
 	}
 	writeJSON(w, backend.AcceleratorHealth(r.Context(), r.URL.Query().Get("node")))
@@ -1321,10 +1316,34 @@ type StoreOlderReporter interface {
 	PausedForOlderStore() bool
 }
 
+// PauseChangeReporter is the optional extension that says who made the last
+// change of the global pause and when.
+type PauseChangeReporter interface {
+	PauseChange() (actor string, at time.Time)
+}
+
+// PauseInfo is the body of GET /api/v1/pause.
+type PauseInfo struct {
+	Paused bool `json:"paused"`
+	// StoreOlder says the pause includes the controller's own, made because
+	// the store is older than the one it last used.
+	StoreOlder bool `json:"store_older,omitempty"`
+	// Actor and ChangedAt say who made the last change of the pause, a pause
+	// or a resume, and when. Both are absent before the first change.
+	Actor     string     `json:"actor,omitempty"`
+	ChangedAt *time.Time `json:"changed_at,omitempty"`
+}
+
 func (s *Server) handleGetPause(w http.ResponseWriter, _ *http.Request) {
-	body := map[string]bool{"paused": s.operator.Paused()}
+	body := PauseInfo{Paused: s.operator.Paused()}
 	if reporter, ok := s.operator.(StoreOlderReporter); ok && reporter.PausedForOlderStore() {
-		body["store_older"] = true
+		body.StoreOlder = true
+	}
+	if reporter, ok := s.operator.(PauseChangeReporter); ok {
+		if actor, at := reporter.PauseChange(); !at.IsZero() {
+			at = at.UTC()
+			body.Actor, body.ChangedAt = actor, &at
+		}
 	}
 	writeJSON(w, body)
 }

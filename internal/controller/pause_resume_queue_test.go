@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -297,5 +298,50 @@ func TestRigResumeWhileRunningLeavesTheStepToItsAgent(t *testing.T) {
 	defer agent.mu.Unlock()
 	if len(agent.executed) != 1 || agent.executed[0].Type != types.ActionReboot {
 		t.Fatalf("agent executed %+v, want the reboot once", agent.executed)
+	}
+}
+
+// Two controllers on one store. The standby does not hold the Lease: its own
+// pause, and its configuration entering and leaving dry-run, leave the
+// leader's queued action to the leader's agent. After a failover the former
+// standby holds the Lease and, paused, cancels what the old leader queued.
+func TestAStandbyLeavesTheLeadersQueueAlone(t *testing.T) {
+	for name, open := range pauseQueueStores() {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			st := open(t)
+			leader := newPauseQueueRig(t, st)
+			leader.enqueue(t, "leader-step")
+
+			holds := false
+			gate := safety.NewGate(safety.Limits{MaxConcurrentRemediations: 1})
+			gate.Pause()
+			standby := New(st, nil, nil, gate, nil, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			standby.ConfigureLease(func() bool { return holds })
+			install := func(dryRun bool) {
+				t.Helper()
+				limits := safety.Limits{MaxConcurrentRemediations: 1, DryRun: dryRun}
+				if err := standby.InstallRuntimeConfigContext(ctx, RuntimeConfig{SafetyLimits: &limits}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			install(false) // paused
+			install(true)  // enters dry-run
+			install(false) // leaves it
+			if leader.cancelled(t, "leader-step") {
+				t.Fatal("the standby cancelled the leader's queued action")
+			}
+			claimed, err := leader.c.NextAction(httptest.NewRequest(http.MethodGet, types.AgentActionLeasePath, nil), "node-a")
+			if err != nil || claimed == nil || claimed.Action.ID != "leader-step" {
+				t.Fatalf("the leader's agent got %+v, %v; want the queued action", claimed, err)
+			}
+
+			leader.enqueue(t, "left-by-the-old-leader")
+			holds = true
+			install(false)
+			if !leader.cancelled(t, "left-by-the-old-leader") {
+				t.Fatal("the new leader, paused, did not cancel the queue")
+			}
+		})
 	}
 }

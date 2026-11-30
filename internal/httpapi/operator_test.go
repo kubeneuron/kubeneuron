@@ -287,6 +287,81 @@ func TestOperatorMutationIsRejectedOnStandby(t *testing.T) {
 	}
 }
 
+// standbyServes lists the operator routes a standby answers itself: signing
+// in keeps no controller state and shows none.
+var standbyServes = map[string]bool{
+	"POST /api/v1/login":             true,
+	"POST /api/v1/logout":            true,
+	"GET /api/v1/session":            true,
+	"GET /api/v1/auth/oidc/login":    true,
+	"GET /api/v1/auth/oidc/callback": true,
+}
+
+// A standby answers every other operator route, reads included, with 503
+// standby: its pause, configuration and caches are its own, not the
+// leader's, and it restores none of the state the replicas share.
+func TestEveryOperatorRouteAnswersStandbyOnAStandby(t *testing.T) {
+	op := &fakeOperator{}
+	s := New(&registrationBackend{})
+	s.EnableOperatorAPI(op, "secret")
+	s.SetReadyCheck(func() bool { return false })
+	routes := &routeRecorder{}
+	s.registerOperatorRoutes(routes)
+	reads := 0
+	for _, route := range routes.routes {
+		if standbyServes[route.pattern] {
+			continue
+		}
+		method, path, _ := strings.Cut(route.pattern, " ")
+		if method == http.MethodGet {
+			reads++
+		}
+		req := operatorRequest(method, concretePath(path), "secret", `{}`)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		route.handler(rec, req)
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get(UnavailableHeader) != UnavailableStandby {
+			t.Errorf("%s on a standby = %d %s=%q, want 503 %s", route.pattern, rec.Code, UnavailableHeader, rec.Header().Get(UnavailableHeader), UnavailableStandby)
+		}
+	}
+	if reads < 30 {
+		t.Fatalf("checked %d reads, want every operator read", reads)
+	}
+	if op.paused {
+		t.Fatal("a standby changed its own pause")
+	}
+}
+
+// pauseChangeOperator says who made the last change of the pause and when.
+type pauseChangeOperator struct {
+	*fakeOperator
+	actor string
+	at    time.Time
+}
+
+func (p pauseChangeOperator) PauseChange() (string, time.Time) { return p.actor, p.at }
+
+// GET /api/v1/pause says who made the last change of the pause and when, in
+// UTC. A controller with no change to name leaves both out.
+func TestPauseSaysWhoChangedItAndWhen(t *testing.T) {
+	at := time.Date(2026, 11, 30, 10, 0, 5, 0, time.FixedZone("CET", 3600))
+	for _, tc := range []struct {
+		op   OperatorBackend
+		want string
+	}{
+		{pauseChangeOperator{&fakeOperator{paused: true}, "startup", at}, `{"paused":true,"actor":"startup","changed_at":"2026-11-30T09:00:05Z"}`},
+		{pauseChangeOperator{&fakeOperator{}, "token:bob", at}, `{"paused":false,"actor":"token:bob","changed_at":"2026-11-30T09:00:05Z"}`},
+		{pauseChangeOperator{&fakeOperator{}, "", time.Time{}}, `{"paused":false}`},
+		{&fakeOperator{paused: true}, `{"paused":true}`},
+	} {
+		rec := httptest.NewRecorder()
+		operatorServer(tc.op, "secret").ServeHTTP(rec, operatorRequest("GET", "/api/v1/pause", "secret", ""))
+		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != tc.want {
+			t.Fatalf("GET /api/v1/pause = %d %s, want %s", rec.Code, rec.Body.String(), tc.want)
+		}
+	}
+}
+
 func TestManualIncidentTriggersSignal(t *testing.T) {
 	backend := &registrationBackend{}
 	s := New(backend)

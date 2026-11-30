@@ -157,6 +157,10 @@ type Controller struct {
 	// point instead of merely changing what future reconciles might enqueue.
 	dispatchMu sync.RWMutex
 
+	// holdsLease says whether this process holds the leader Lease; nil means
+	// it always does, as without leader election. See ConfigureLease.
+	holdsLease func() bool
+
 	// pinnedEvidence holds the accelerator evidence captured when an incident
 	// quiesced the vendor stack, keyed by incident ID. See pinAcceleratorEvidence.
 	pinnedEvidenceMu sync.Mutex
