@@ -464,7 +464,19 @@ func cmdIncidents() *cobra.Command {
 			incidents = kept
 		}
 		if len(incidents) == 0 {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No incidents.")
+			// Say what was asked for, so that a mistyped node or class does
+			// not read as a fleet with nothing wrong.
+			none := "No incidents"
+			if class != "" {
+				none += " of class " + class
+			}
+			if node != "" {
+				none += " for node " + node
+			}
+			if state != "" {
+				none += " in state " + strings.ToUpper(state)
+			}
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), none+".")
 			return nil
 		}
 		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)

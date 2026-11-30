@@ -849,9 +849,10 @@ inc-a  OBSERVING  ecc-dbe-history  gpu-7  GPU-a  observe   3        AGE
 		{[]string{"--node", "gpu-7", "--state", "needs_human"}, "node=gpu-7&state=NEEDS_HUMAN", `ID     STATE        CLASS    NODE   GPU    PLAYBOOK         SIGNALS  AGE
 inc-b  NEEDS_HUMAN  ecc-dbe  gpu-7  GPU-b  drain-and-reset  1        AGE
 `},
-		{[]string{"--node", "no-such-node"}, "node=no-such-node", "No incidents.\n"},
-		{[]string{"--node", "gpu-9", "--class", "ecc-dbe"}, "node=gpu-9", "No incidents.\n"},
-		{[]string{"--node", "gpu 7&state=RESOLVED"}, "node=gpu+7%26state%3DRESOLVED", "No incidents.\n"},
+		{[]string{"--node", "no-such-node"}, "node=no-such-node", "No incidents for node no-such-node.\n"},
+		{[]string{"--node", "gpu-9", "--class", "ecc-dbe"}, "node=gpu-9", "No incidents of class ecc-dbe for node gpu-9.\n"},
+		{[]string{"--class", "no-such-class", "--state", "observing"}, "state=OBSERVING", "No incidents of class no-such-class in state OBSERVING.\n"},
+		{[]string{"--node", "gpu 7&state=RESOLVED"}, "node=gpu+7%26state%3DRESOLVED", "No incidents for node gpu 7&state=RESOLVED.\n"},
 	} {
 		queries = nil
 		out, err := runCommand(t, server.URL, append([]string{"incidents"}, tc.args...)...)
