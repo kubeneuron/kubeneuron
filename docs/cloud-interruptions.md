@@ -179,6 +179,9 @@ The warning is the one step that runs without approval in `Approval` mode. It
 writes annotations on opted-in pods and stops nothing. The circuit breaker,
 the concurrency limits and the cooldowns do not hold it, so a mass reclaim
 warns every node; they apply to the cordon. A global pause holds both.
+The cordon of a cloud interruption is not held by `qualifiedProfiles`;
+pauses, maintenance windows, the circuit breaker, limits and cooldowns hold
+it.
 
 An announced interruption is not a fault. It does not count toward the
 circuit breaker of a repair policy, so a mass spot reclaim does not stop the

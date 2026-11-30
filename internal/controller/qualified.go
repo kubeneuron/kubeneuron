@@ -37,12 +37,17 @@ func (c *Controller) unlocatedFault(ctx context.Context, inc *types.Incident) (p
 	return policyRun, ""
 }
 
-// unqualifiedPair says why an automatic policy may not replace this
-// incident's node on its own: its class, with the node's accelerator runtime profile, is not
+// unqualifiedPair says why an automatic policy may not take this incident's
+// node out of service on its own: its class, with the node's accelerator runtime profile, is not
 // a pair the policy declares qualified. Empty means qualified. Only the
 // policy's declaration qualifies a pair; the evidence block never does.
-func (c *Controller) unqualifiedPair(ctx context.Context, inc *types.Incident, auto *recoverymode.Settings, labels map[string]string) string {
-	const prefix = "automatic replacement is not allowed on this node — "
+// The reason names what the ladder would do to the node: a ladder that may
+// replace it, or one that only restarts it through the cloud API.
+func (c *Controller) unqualifiedPair(ctx context.Context, inc *types.Incident, auto *recoverymode.Settings, labels map[string]string, path recoveryPath) string {
+	prefix := "automatic replacement is not allowed on this node — "
+	if !path.replace {
+		prefix = "automatic recycle is not allowed on this node — "
+	}
 	const field = "spec.automatic.qualifiedProfiles"
 	const manual = ", or approve this step manually"
 	if len(auto.QualifiedProfiles) == 0 {

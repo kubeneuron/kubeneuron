@@ -463,12 +463,14 @@ carries the limits:
   tripped for that revision of the policy; a person returns it to automatic by
   changing the policy.
 - `qualifiedProfiles`: names of `AcceleratorRuntimeProfile` objects. A
-  replacement runs without approval only when the node's profile is listed
-  here and the incident's [evidence](reference-api.md#incident-evidence)
-  locates the fault on this node (`this-node`). With an empty list, a node on
-  an unlisted or unknown profile, or a fault that is `shared` or `unknown`,
-  the replacement waits for approval and the incident states the reason. An
-  incident opened by a manual signal (`kubeneuronctl remediate` or a
+  recycle or a replacement runs without approval only when the node's profile
+  is listed here; a replacement also needs the incident's
+  [evidence](reference-api.md#incident-evidence) to locate the fault on this
+  node (`this-node`). With an empty list or a node on an unlisted or unknown
+  profile, the recycle or the replacement waits for approval, and so does a
+  replacement whose fault is `shared` or `unknown`; the incident states the
+  reason.
+  An incident opened by a manual signal (`kubeneuronctl remediate` or a
   simulation) has the location `unknown` where a detector's signal would give
   `this-node`, and a detector signal that joins it later does not change it.
   An incident opened by a metric alert has the location `unknown` too, until
@@ -480,20 +482,25 @@ carries the limits:
   With RemoveFirst, cordon needs no approval and can run before the profile
   check; the step that first needs authorisation (drain in the supplied
   playbook) is where an unqualified profile stops the incident, before drain
-  and replacement. With AddFirst, cordon requests the successor, so the check
-  applies already at cordon.
+  and the recycle or replacement. With AddFirst, cordon requests the
+  successor, so the check applies already at cordon.
   Listing a profile is the operator's decision; KubeNeuron does not verify
-  that automatic replacement is safe for it. Steps that replace no node, and
-  DryRun, are unchanged.
+  that an automatic recycle or replacement is safe for it. The cordon of a
+  cloud interruption is not held by `qualifiedProfiles`; pauses, maintenance
+  windows, the circuit breaker, limits and cooldowns hold it. DryRun is
+  unchanged.
   This release ships no `AcceleratorRuntimeProfile` for AMD nodes. With the
-  supplied configuration, a replacement on an AMD node requires approval.
+  supplied configuration, a recycle or a replacement on an AMD node requires
+  approval.
   Replacement has not been exercised on AMD nodes; with the supplied policies
   an incident from an `amdgpu` kernel-log fault goes to an operator.
 - Per-node pause and maintenance windows hold automatic steps exactly as they
   hold every other step.
 
 An Automatic policy with an `automatic` configuration reports
-`AutomaticReplacement`: it is True when at least one profile is listed.
+`AutomaticReplacement`: it is True when at least one profile is listed. It
+and the REPLACEMENT column of `kubeneuronctl pools` speak of replacement; a
+recycle follows the same list.
 When the list is nonempty, `QualifiedProfilesResolved` also reports whether
 all listed profiles exist. A missing name also appears in the REPLACEMENT column of `kubeneuronctl pools` for affected pools. The condition checks references. Node labels and the incident vendor determine which profile applies when an incident opens.
 

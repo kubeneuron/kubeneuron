@@ -358,7 +358,11 @@ not something KubeNeuron checked. Every test tree is synthetic.
   provider check) are not visible on the Node; the incident records
   `other_repairer: unknown`. Automatic mode acts only on the runtime profiles
   listed in `qualifiedProfiles`: listing a profile there means the operator has
-  confirmed that no other repairer acts on those nodes.
+  confirmed that no other repairer acts on those nodes. This holds a ladder
+  that restarts a node through the cloud API as it holds one that replaces
+  it. The cordon of a cloud interruption is not held by `qualifiedProfiles`;
+  pauses, maintenance windows, the circuit breaker, limits and cooldowns hold
+  it.
 - **Before the first read.** Until every health source (the Nodes, and
   Cloud Monitoring and the DRA device taints when they are turned on) has been read once since this
   controller became leader, KubeNeuron cannot tell whether another repairer

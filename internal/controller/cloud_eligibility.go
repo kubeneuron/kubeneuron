@@ -55,10 +55,19 @@ func (c *Controller) cloudRecoveryEligibility(ctx context.Context, inc *types.In
 // A refusal at the final boundary must hold the same step, never escalate.
 var errCloudRecoveryUnavailable = errors.New("cloud recovery unavailable")
 
-func (c *Controller) requireCloudRecovery(ctx context.Context, inc *types.Incident, step *playbook.Step) error {
-	switch step.Action {
+// takesNodeOutOfService reports whether a step of the action takes the node
+// out of service: it stops new work landing on the node, moves work off it,
+// or restarts or removes it.
+func takesNodeOutOfService(action string) bool {
+	switch action {
 	case "platform.cordon", "platform.drain", "platform.evict_gpu_workload", "platform.recycle_node", "platform.replace_node":
-	default:
+		return true
+	}
+	return false
+}
+
+func (c *Controller) requireCloudRecovery(ctx context.Context, inc *types.Incident, step *playbook.Step) error {
+	if !takesNodeOutOfService(step.Action) {
 		return nil // Observation and compensating cleanup must remain possible.
 	}
 	if reason := c.healthRecoveryRefusal(inc.Target.Node, step.Action); reason != "" {

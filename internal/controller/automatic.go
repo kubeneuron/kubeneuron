@@ -84,9 +84,16 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 	if !c.cloudRecoveryLadder(ctx, inc.Playbook) && !interruptionCordon(inc, step) {
 		return policyPark, "automatic policies authorise only cloud recovery ladders, whose eligibility the cloud provider confirms"
 	}
-	replaces := c.cloudRecoveryPath(ctx, inc.Playbook).replace
-	if reason := c.unqualifiedPair(ctx, inc, auto, labels); replaces && reason != "" {
-		return policyPark, reason
+	path := c.cloudRecoveryPath(ctx, inc.Playbook)
+	replaces := path.replace
+	// Every ladder that takes the node out of service needs the pair
+	// qualified, whether it replaces the node or restarts it. The cordon of
+	// a cloud interruption does not: the cloud takes the node whatever the
+	// policy lists.
+	if path.outOfService && !interruptionCordon(inc, step) {
+		if reason := c.unqualifiedPair(ctx, inc, auto, labels, path); reason != "" {
+			return policyPark, reason
+		}
 	}
 	if step.Action == "platform.drain" && auto.MaxCheckpointAgeMinutes > 0 {
 		if reason := c.drainCheckpointReason(ctx, inc.ID, auto); reason != "" {

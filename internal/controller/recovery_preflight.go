@@ -31,6 +31,8 @@ import (
 // through its escalation chain.
 type recoveryPath struct {
 	recycle, replace bool
+	// outOfService: a reachable step takes the node out of service.
+	outOfService bool
 }
 
 func (c *Controller) cloudRecoveryPath(ctx context.Context, name string) recoveryPath {
@@ -55,6 +57,9 @@ func cloudRecoveryPath(engine *playbook.Engine, name string) recoveryPath {
 				path.recycle = true
 			case "platform.replace_node":
 				path.replace = true
+			}
+			if takesNodeOutOfService(step.Action) {
+				path.outOfService = true
 			}
 		}
 		name = book.OnFailure.EscalateTo
