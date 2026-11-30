@@ -48,6 +48,24 @@ kubectl get kubeneuron <name> -o jsonpath='{range .status.conditions[*]}{.type}=
   emptied while the controller runs, it keeps sending the token it read before
   and logs a warning.
 
+## The operator upgrade stalls or observability Pods stay Pending
+
+Check the Events section of the pending Pod. A `FailedScheduling` event that
+says `Too many pods` means a node the scheduler considered has reached its Pod
+limit. This was seen once on an EKS cluster during an operator upgrade.
+
+On EKS with the Amazon VPC CNI, the limit depends on the EC2 instance type
+and networking configuration, as AWS documents. See
+[Check Pod capacity on system nodes](cloud-aws.md#check-pod-capacity-on-system-nodes).
+Choose an instance type with a higher Pod limit or add another untainted node
+where the pending Pod can run. Allow room for the new operator Pod during
+the rollout as described in the
+[installation requirements](install.md#nodes-without-gpus-for-the-operator-and-the-controller).
+
+```sh
+kubectl describe pod <pending-pod-name> -n <ns>
+```
+
 ## Agent pods are Running but not Ready
 
 Readiness = a durable controller registration acknowledgment in the last
