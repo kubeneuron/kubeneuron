@@ -706,6 +706,9 @@ type IncidentDetail struct {
 	ImpactPreviewUnavailable  string                       `json:"impact_preview_unavailable,omitempty"`
 	Decision                  string                       `json:"decision,omitempty"`
 	DecisionImpactDigest      string                       `json:"decision_impact_digest,omitempty"`
+	// DecisionChannel is where the round's decision came from; for a
+	// withdrawal, it says why the controller withdrew the round.
+	DecisionChannel string `json:"decision_channel,omitempty"`
 	// ObserveOnly says, for a class that never starts recovery, why.
 	ObserveOnly string `json:"observe_only,omitempty"`
 	// SuccessorFacts describe the incident's add-first successor, as
@@ -820,6 +823,7 @@ func (s *Server) handleIncidentDetail(w http.ResponseWriter, r *http.Request) {
 		if decision, err := backend.RoundDecision(r.Context(), inc.ID, inc.ApprovalEpoch); err == nil && decision != nil {
 			detail.Decision = string(decision.Decision)
 			detail.DecisionImpactDigest = decision.ImpactDigest
+			detail.DecisionChannel = decision.Channel
 		}
 	}
 	writeJSON(w, detail)

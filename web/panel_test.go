@@ -902,3 +902,38 @@ process.stdout.write(rows.innerHTML);
 		t.Fatalf("rows: %s", got)
 	}
 }
+
+// A round the controller withdrew because the reset cannot succeed says so,
+// and a round withdrawn because the fault was confirmed keeps its text.
+func TestPanelNamesTheWithdrawalOfAResetThatCannotSucceed(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed; the rows are not rendered")
+	}
+	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
+	script := escLine + "\n" + panelFunction(t, page, "decisionBinding") + `
+process.stdout.write(JSON.stringify({
+  reset: decisionBinding({decision: "withdrawn", decision_channel: "reset-unavailable"}),
+  confirmed: decisionBinding({decision: "withdrawn", decision_channel: "system", audit: []}),
+}));
+`
+	out, err := exec.Command(node, "-e", script).Output()
+	if err != nil {
+		t.Fatalf("node: %v", err)
+	}
+	var got struct{ Reset, Confirmed string }
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if !strings.Contains(got.Reset, "a GPU reset is not possible on this node; the incident went to a person") || strings.Contains(got.Reset, "confirmed") {
+		t.Fatalf("reset withdrawal: %s", got.Reset)
+	}
+	if !strings.Contains(got.Confirmed, "the fault was confirmed on the node") {
+		t.Fatalf("confirmed withdrawal: %s", got.Confirmed)
+	}
+}

@@ -1683,8 +1683,12 @@ notification that the restore keeps failing.
     command to cordon it. When such a report comes only after earlier steps
     of the playbook ran, the reset step is not started and the incident moves
     on from it in the same way. A reset step that already waits for approval
-    is not started either: once it is approved, the incident goes to a
-    person. This is checked in unit tests; it has not run on a live cluster.
+    is not left for someone to approve: KubeNeuron withdraws the approval
+    request, says so in the channels the request went to, and the incident
+    goes to a person. An approval sent after that is not recorded; one
+    recorded before it does not start the step either, and the incident goes
+    to a person. This is checked in unit tests; it has not run on a live
+    cluster.
 
     A stale or missing report, a reset probe that failed instead of finding
     no reset, or a report that gives another reason as well still holds the

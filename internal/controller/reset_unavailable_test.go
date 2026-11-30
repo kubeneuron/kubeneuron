@@ -4,12 +4,14 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/approval"
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/safety"
@@ -473,7 +475,11 @@ func TestUnavailableResetHandover(t *testing.T) {
 		{reset, false, true, "KubeNeuron did not run step reset of playbook drain-and-reset on node node-a: a GPU reset is not possible on this node." + reports + waited +
 			untouched + byHand + cordon + resolve},
 	} {
-		h := unavailableResetHandover(inc, refusal, tc.step, tc.ran, tc.approved)
+		parked := resetNotParked
+		if tc.approved {
+			parked = resetApproved
+		}
+		h := unavailableResetHandover(inc, refusal, tc.step, tc.ran, parked)
 		if err := h.validate(inc.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -483,5 +489,206 @@ func TestUnavailableResetHandover(t *testing.T) {
 		if h.auditParams["cause"] != refusal.Error() {
 			t.Errorf("cause = %q, want %q", h.auditParams["cause"], refusal.Error())
 		}
+	}
+	const withdrew = "KubeNeuron withdrew the approval request for step reset of playbook drain-and-reset on node node-a: the step cannot succeed, because a GPU reset is not possible on this node."
+	const fromWaited = " KubeNeuron does not go on to the next playbook from a step that waited for approval."
+	for _, tc := range []struct {
+		reason string
+		ran    bool
+		want   string
+	}{
+		{refusal.reason, true, withdrew + reports + fromWaited + ran + byHand + resolve},
+		{refusal.reason, false, withdrew + reports + fromWaited + untouched + byHand + cordon + resolve},
+		// A report no longer fresh is not quoted.
+		{"", true, withdrew + fromWaited + ran + byHand + resolve},
+	} {
+		h := unavailableResetHandover(inc, resetUnavailableError{playbook: "drain-and-reset", node: "node-a", reason: tc.reason}, reset, tc.ran, resetWithdrawn)
+		if err := h.validate(inc.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.message(); got != tc.want {
+			t.Errorf("withdrawn handover:\n%s\nwant:\n%s", got, tc.want)
+		}
+	}
+}
+
+// A reset step that waits for approval when the report comes to say that the
+// GPU cannot be reset is not left for someone to approve: the controller
+// withdraws the round and hands the incident to a person in the channels the
+// request went to. An approval that comes after is not recorded and says why.
+func TestResetlessReportWithdrawsTheResetStepsApprovalRequest(t *testing.T) {
+	ctx := context.Background()
+	f := lateResetlessFixture(t, "reboot")
+	waiting := f.advance(t, "inc-late")
+	if waiting.State != types.StateAwaitingApproval || waiting.StepIndex != 2 {
+		t.Fatalf("stale report: %s at step %d, want the reset step waiting for approval", waiting.State, waiting.StepIndex)
+	}
+	f.report(t, time.Now(), noReset)
+	got := f.advance(t, "inc-late")
+	entries := trail(t, f.st, "inc-late")
+	if got.State != types.StateNeedsHuman || got.Playbook != "drain-and-reset" || got.StepIndex != 2 {
+		t.Fatalf("%s on %s at step %d, want NEEDS_HUMAN at the reset step: %s", got.State, got.Playbook, got.StepIndex, dump(entries))
+	}
+	want := "KubeNeuron withdrew the approval request for step reset of playbook drain-and-reset on node node-a: the step cannot succeed, because a GPU reset is not possible on this node. " +
+		"The agent reports: " + noPCIResetReason + ". KubeNeuron does not go on to the next playbook from a step that waited for approval. " +
+		"Earlier steps of this incident ran: check whether they left the node cordoned or drained. " +
+		"Repair the node by hand, for example with a reboot or a replacement. " +
+		"After you handle the node, run kubeneuronctl resolve inc-late"
+	if last := entries[len(entries)-1]; last.Action != "quarantine" || last.Result != want {
+		t.Fatalf("last audit = %s %q, want quarantine %q", last.Action, last.Result, want)
+	}
+	if msgs := f.messages(); len(msgs) == 0 || msgs[len(msgs)-1] != "needs_human: "+want {
+		t.Fatalf("notifications = %q, want the handover last", msgs)
+	}
+	withdrawal, err := f.st.FirstApprovalDecision(ctx, "inc-late", waiting.ApprovalEpoch)
+	if err != nil || withdrawal.Decision != types.ApprovalWithdrawn || withdrawal.Channel != types.ApprovalChannelResetUnavailable || withdrawal.Actor != "system" {
+		t.Fatalf("round decision = %+v (err %v), want the controller's withdrawal", withdrawal, err)
+	}
+	f.assertNoSecondDisruption(t, entries)
+
+	err = f.c.DecideApproval(ctx, "inc-late", "test-approver", "cli", types.ApprovalApproved, waiting.ApprovalEpoch, "", "")
+	var decided approval.AlreadyDecided
+	if !errors.As(err, &decided) || !strings.Contains(err.Error(), "was withdrawn: the step cannot succeed, because a GPU reset is not possible on the node, and the incident went to a person. Your decision was not recorded.") {
+		t.Fatalf("late approval: %v, want the withdrawal named", err)
+	}
+	if again := f.advance(t, "inc-late"); again.State != types.StateNeedsHuman || stepStarted(trail(t, f.st, "inc-late"), "reset") {
+		t.Fatalf("after a late approval: %s", again.State)
+	}
+}
+
+// A withdrawal recorded before a restart is handed over after it as a
+// withdrawal, also when a later report no longer says that the GPU cannot be
+// reset: the round is closed, and it is not taken for one withdrawn because
+// the fault was confirmed.
+func TestWithdrawnResetRoundIsHandedOverAfterARestart(t *testing.T) {
+	ctx := context.Background()
+	f := lateResetlessFixture(t, "reboot")
+	if got := f.advance(t, "inc-late"); got.State != types.StateAwaitingApproval {
+		t.Fatalf("%s, want the reset step waiting for approval", got.State)
+	}
+	f.report(t, time.Now(), noReset)
+	if w, err := f.c.withdrawUnavailableReset(ctx, mustIncident(t, f.st, "inc-late")); err != nil || w == nil || w.Channel != types.ApprovalChannelResetUnavailable {
+		t.Fatalf("withdrawal = %+v (err %v)", w, err)
+	}
+	// A later report that no longer names the reset probe's answer.
+	f.report(t, time.Now().Add(time.Second), func(r *types.AgentAcceleratorReport) { r.ReadinessReasons = []string{"another reason"} })
+	got := f.advance(t, "inc-late")
+	entries := trail(t, f.st, "inc-late")
+	last := entries[len(entries)-1]
+	if got.State != types.StateNeedsHuman || last.Action != "quarantine" ||
+		!strings.HasPrefix(last.Result, "KubeNeuron withdrew the approval request for step reset") || strings.Contains(last.Result, "The agent reports") {
+		t.Fatalf("%s, last audit %s %q", got.State, last.Action, last.Result)
+	}
+	if auditHas(entries, "approval-withdrawn", "") || stepStarted(entries, "reset") {
+		t.Fatalf("taken for another withdrawal or started: %s", dump(entries))
+	}
+}
+
+// Only a reset step's round is withdrawn: the reboot step the ladder moves
+// on to waits for its approval on the same report.
+func TestResetlessReportLeavesOtherApprovalRequestsWaiting(t *testing.T) {
+	f := lateResetlessFixture(t, "reboot")
+	f.report(t, time.Now(), noReset)
+	f.advance(t, "inc-late")
+	f.advance(t, "inc-late")
+	for range 3 {
+		if got := f.advance(t, "inc-late"); got.State != types.StateAwaitingApproval || got.Playbook != "reboot" {
+			t.Fatalf("%s on %s, want the reboot step waiting for approval", got.State, got.Playbook)
+		}
+	}
+	if d, err := f.st.FirstApprovalDecision(context.Background(), "inc-late", mustIncident(t, f.st, "inc-late").ApprovalEpoch); err == nil {
+		t.Fatalf("the reboot round has decision %+v, want none", d)
+	}
+}
+
+// An approval racing the withdrawal in the same pass: the round's first
+// decision stands, so the incident gets the approved step's handover or the
+// withdrawal's, never both, and the reset never starts. Either may be first:
+// each order is forced, and both run at once too.
+func TestApprovalRacingTheResetWithdrawalEndsOneWay(t *testing.T) {
+	ctx := context.Background()
+	const approvedText = "The step waited for approval, and KubeNeuron does not go on"
+	const withdrawnText = "KubeNeuron withdrew the approval request"
+	seen := map[types.ApprovalDecision]bool{}
+	for i := range 12 {
+		f := lateResetlessFixture(t, "reboot")
+		waiting := f.advance(t, "inc-late")
+		f.report(t, time.Now(), noReset)
+		approve := func() error {
+			return f.c.DecideApproval(ctx, "inc-late", "test-approver", "cli", types.ApprovalApproved, waiting.ApprovalEpoch, "", "")
+		}
+		var approveErr error
+		switch i % 3 {
+		case 0: // the approval is recorded first
+			approveErr = approve()
+		case 1: // the pass withdraws first, as for a pass that read the round undecided
+			if _, err := f.c.withdrawUnavailableReset(ctx, mustIncident(t, f.st, "inc-late")); err != nil {
+				t.Fatal(err)
+			}
+			approveErr = approve()
+		default: // both at once
+			decided := make(chan error, 1)
+			go func() { decided <- approve() }()
+			if err := f.c.advance(ctx, mustIncident(t, f.st, "inc-late")); err != nil {
+				t.Fatal(err)
+			}
+			approveErr = <-decided
+		}
+		got := f.advance(t, "inc-late")
+		entries := trail(t, f.st, "inc-late")
+		var handovers []string
+		for _, e := range entries {
+			if e.Action == "quarantine" {
+				handovers = append(handovers, e.Result)
+			}
+		}
+		first, err := f.st.FirstApprovalDecision(ctx, "inc-late", waiting.ApprovalEpoch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State != types.StateNeedsHuman || len(handovers) != 1 || stepStarted(entries, "reset") {
+			t.Fatalf("run %d: %s, handovers %q: %s", i, got.State, handovers, dump(entries))
+		}
+		seen[first.Decision] = true
+		switch first.Decision {
+		case types.ApprovalApproved:
+			if approveErr != nil || !strings.Contains(handovers[0], approvedText) || strings.Contains(handovers[0], withdrawnText) {
+				t.Fatalf("run %d: approved first, approve err %v, handover %q", i, approveErr, handovers[0])
+			}
+		case types.ApprovalWithdrawn:
+			var already approval.AlreadyDecided
+			if !errors.As(approveErr, &already) || !strings.HasPrefix(handovers[0], withdrawnText) {
+				t.Fatalf("run %d: withdrawn first, approve err %v, handover %q", i, approveErr, handovers[0])
+			}
+		default:
+			t.Fatalf("run %d: first decision %+v", i, first)
+		}
+	}
+	if !seen[types.ApprovalApproved] || !seen[types.ApprovalWithdrawn] {
+		t.Fatalf("first decisions seen: %v, want both", seen)
+	}
+}
+
+// A reject after the withdrawal is not recorded and says why, as an approval
+// is; the incident stays with the person and no approval expires on it.
+func TestRejectAfterTheResetWithdrawalIsNotRecorded(t *testing.T) {
+	ctx := context.Background()
+	f := lateResetlessFixture(t, "reboot")
+	waiting := f.advance(t, "inc-late")
+	f.report(t, time.Now(), noReset)
+	f.advance(t, "inc-late")
+	err := f.c.DecideApproval(ctx, "inc-late", "test-approver", "cli", types.ApprovalRejected, waiting.ApprovalEpoch, "", "")
+	var already approval.AlreadyDecided
+	if !errors.As(err, &already) || !strings.Contains(err.Error(), "Your decision was not recorded.") {
+		t.Fatalf("reject: %v", err)
+	}
+	for range 2 {
+		if got := f.advance(t, "inc-late"); got.State != types.StateNeedsHuman {
+			t.Fatalf("%s, want NEEDS_HUMAN", got.State)
+		}
+	}
+	entries := trail(t, f.st, "inc-late")
+	if auditHas(entries, "approval-expired", "") || auditHas(entries, "approval-rejected", "") {
+		t.Fatalf("a decision or expiry recorded after the withdrawal: %s", dump(entries))
 	}
 }

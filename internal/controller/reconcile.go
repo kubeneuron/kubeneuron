@@ -770,6 +770,11 @@ func (c *Controller) resumeAwaitingApproval(ctx context.Context, inc *types.Inci
 		if decision, err = c.withdrawUnconfirmedRound(ctx, inc); err != nil {
 			return err
 		}
+		if decision == nil {
+			if decision, err = c.withdrawUnavailableReset(ctx, inc); err != nil {
+				return err
+			}
+		}
 	}
 	if decision != nil {
 		step, done, err := c.runtimeConfig(ctx).Engine.NextStep(inc)
@@ -796,6 +801,9 @@ func (c *Controller) resumeAwaitingApproval(ctx context.Context, inc *types.Inci
 		}
 		switch decision.Decision {
 		case types.ApprovalWithdrawn:
+			if decision.Channel == types.ApprovalChannelResetUnavailable {
+				return c.handOverWithdrawnReset(ctx, inc, step)
+			}
 			return c.resumeWithdrawnRound(ctx, inc, step)
 		case types.ApprovalApproved:
 			// The decision is honored only for the exact step this round asked

@@ -41,6 +41,10 @@ type AlreadyDecided struct {
 }
 
 func (e AlreadyDecided) Error() string {
+	if e.Prior.Decision == types.ApprovalWithdrawn && e.Prior.Channel == types.ApprovalChannelResetUnavailable {
+		//nolint:staticcheck // This operator-facing message is complete sentences.
+		return fmt.Sprintf("Approval round %d of incident %s was withdrawn: the step cannot succeed, because a GPU reset is not possible on the node, and the incident went to a person. Your decision was not recorded. To see the incident, run kubeneuronctl incidents show %s", e.Round, e.IncidentID, e.IncidentID)
+	}
 	if e.Prior.Decision == types.ApprovalWithdrawn {
 		//nolint:staticcheck // This operator-facing message is complete sentences.
 		return fmt.Sprintf("Approval round %d of incident %s was withdrawn: the fault was confirmed on the node, so the Automatic policy decides the step again. Your decision was not recorded, and none is needed. To follow the incident, run kubeneuronctl incidents show %s", e.Round, e.IncidentID, e.IncidentID)

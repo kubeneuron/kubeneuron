@@ -1460,7 +1460,9 @@ const (
 	ApprovalRejected ApprovalDecision = "rejected"
 	// ApprovalWithdrawn is the controller's, not a person's: the round was
 	// asked only because a metric alert alone reported the fault, and the
-	// node has since confirmed it. Like a decision, it closes the round.
+	// node has since confirmed it; or, on the channel
+	// ApprovalChannelResetUnavailable, the step is a GPU reset the node's
+	// fresh report says cannot succeed. Like a decision, it closes the round.
 	ApprovalWithdrawn ApprovalDecision = "withdrawn"
 	// ApprovalRequested is not a decision: it records, at the moment an
 	// incident parks for approval, the identity of the step the human is being
@@ -1480,6 +1482,12 @@ const (
 // approved and fail closed (re-park) rather than execute an action the human
 // never saw. PlaybookName/StepAction/StepHash are empty for legacy rows recorded
 // before this binding existed.
+// ApprovalChannelResetUnavailable is the channel of the controller's
+// withdrawal of a round whose step is a GPU reset the node's fresh report says
+// cannot succeed: the incident goes to a person instead of waiting for a
+// decision.
+const ApprovalChannelResetUnavailable = "reset-unavailable"
+
 type Approval struct {
 	IncidentID string           `json:"incident_id"`
 	StepName   string           `json:"step_name"`

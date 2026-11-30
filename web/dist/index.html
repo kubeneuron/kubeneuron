@@ -1189,6 +1189,9 @@ async function recomputeImpact(id){
    to: the decision row's digest matches the live preview only when the
    operator decided on the preview that is still current. */
 function decisionBinding(d){
+  if(d.decision === "withdrawn" && d.decision_channel === "reset-unavailable"){
+    return `<span class="pill NEEDS_HUMAN">withdrawn</span> <span class="small">the step cannot succeed, because a GPU reset is not possible on this node; the incident went to a person and no decision is needed</span>`;
+  }
   if(d.decision === "withdrawn"){
     let held = "";
     for(const e of (d.audit || [])){
@@ -1342,7 +1345,10 @@ async function renderDrawer(){
   const notice = $("dImpactNotice");
   if(impactNotice && impactNotice.id === inc.id && impactNotice.decided){
     const d = impactNotice.decided;
-    if(d.decision === "withdrawn"){
+    if(d.decision === "withdrawn" && d.channel === "reset-unavailable"){
+      notice.style.display = "block";
+      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the step cannot succeed, because a GPU reset is not possible on the node, and the incident went to a person. No decision is needed. <button class="btn" type="button" onclick="refreshDecidedIncident()">Refresh incident</button>`;
+    } else if(d.decision === "withdrawn"){
       notice.style.display = "block";
       notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the fault was confirmed on the node, so the Automatic policy decides the step again. No decision is needed. <button class="btn" type="button" onclick="refreshDecidedIncident()">Refresh incident</button>`;
     } else {

@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/approval"
 	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -86,7 +88,7 @@ func (c *Controller) escalateUnavailableReset(ctx context.Context, inc *types.In
 			fmt.Sprintf("playbook %s resets a GPU, which cannot succeed on node %s", inc.Playbook, inc.Target.Node),
 			errors.New(refusal.reason), ""))
 	}
-	return c.quarantine(ctx, inc, unavailableResetHandover(inc, refusal, step, c.incidentRepairRan(ctx, inc), false))
+	return c.quarantine(ctx, inc, unavailableResetHandover(inc, refusal, step, c.incidentRepairRan(ctx, inc), resetNotParked))
 }
 
 // refuseApprovedUnavailableReset hands over the incident whose approved reset
@@ -94,25 +96,89 @@ func (c *Controller) escalateUnavailableReset(ctx context.Context, inc *types.In
 // approval in AWAITING_APPROVAL, which has no edge back to EVALUATING, so
 // the ladder cannot move on from it as it does from a step not yet parked.
 func (c *Controller) refuseApprovedUnavailableReset(ctx context.Context, inc *types.Incident, refusal resetUnavailableError, step *playbook.Step) error {
-	return c.quarantine(ctx, inc, unavailableResetHandover(inc, refusal, step, c.incidentRepairRan(ctx, inc), true))
+	return c.quarantine(ctx, inc, unavailableResetHandover(inc, refusal, step, c.incidentRepairRan(ctx, inc), resetApproved))
 }
+
+// withdrawUnavailableReset withdraws the undecided round of a reset step the
+// node's fresh report says cannot succeed, so nobody is asked to approve a
+// step that cannot run. It returns the round's first decision: the
+// withdrawal, or a person's decision recorded before it, which then stands.
+// It returns nil where the round's step is not such a reset.
+func (c *Controller) withdrawUnavailableReset(ctx context.Context, inc *types.Incident) (*types.Approval, error) {
+	step, done, err := c.runtimeConfig(ctx).Engine.NextStep(inc)
+	if err != nil || done || !resetGated(step) {
+		return nil, nil
+	}
+	if _, unavailable := c.resetUnavailable(ctx, inc); !unavailable {
+		return nil, nil
+	}
+	request, err := c.store.GetApprovalRequest(ctx, inc.ID, inc.ApprovalEpoch)
+	if err != nil {
+		return nil, nil // the resume below re-parks a round without a request
+	}
+	withdrawal := &types.Approval{
+		IncidentID: inc.ID, StepName: request.StepName, Decision: types.ApprovalWithdrawn,
+		Actor: "system", Channel: types.ApprovalChannelResetUnavailable, At: time.Now(),
+		PlaybookName: request.PlaybookName, StepAction: request.StepAction, StepHash: request.StepHash,
+		ParkEpoch: inc.ApprovalEpoch,
+	}
+	var decided approval.AlreadyDecided
+	switch err := approval.Record(ctx, c.store, withdrawal); {
+	case errors.As(err, &decided):
+		return decided.Prior, nil
+	case err != nil:
+		return nil, err
+	}
+	c.log.Info("approval request withdrawn: the node offers no GPU reset",
+		"incident", inc.ID, "round", inc.ApprovalEpoch, "step", request.StepName)
+	return withdrawal, nil
+}
+
+// handOverWithdrawnReset hands over the incident whose round
+// withdrawUnavailableReset withdrew. The handover goes to every channel the
+// request went to, and the incident leaves the list of those waiting for
+// approval. A report that is no longer fresh after a restart is not quoted.
+func (c *Controller) handOverWithdrawnReset(ctx context.Context, inc *types.Incident, step *playbook.Step) error {
+	reason, _ := c.resetUnavailable(ctx, inc)
+	refusal := resetUnavailableError{playbook: inc.Playbook, node: inc.Target.Node, reason: reason}
+	return c.quarantine(ctx, inc, unavailableResetHandover(inc, refusal, step, c.incidentRepairRan(ctx, inc), resetWithdrawn))
+}
+
+// resetParked is what became of a reset step's approval round when the
+// handover is written.
+type resetParked int
+
+const (
+	resetNotParked resetParked = iota // the step did not wait for approval
+	resetApproved                     // the step waited and was approved
+	resetWithdrawn                    // the controller withdrew the round
+)
 
 // unavailableResetHandover says what a person gets where the reset cannot
 // succeed and the ladder does not go on: what was not done and why, what the
 // incident did to the node, and what to do. A node no step changed is not
 // cordoned by the incident, so the handover gives the cordon command.
-// approved is a step that waited for its approval.
-func unavailableResetHandover(inc *types.Incident, refusal resetUnavailableError, step *playbook.Step, ran, approved bool) handover {
+// parked says whether the step waited for approval and how that ended.
+func unavailableResetHandover(inc *types.Incident, refusal resetUnavailableError, step *playbook.Step, ran bool, parked resetParked) handover {
 	what := fmt.Sprintf("KubeNeuron did not start playbook %s on node %s: a GPU reset is not possible on this node.", inc.Playbook, inc.Target.Node)
-	if step != nil {
+	switch {
+	case parked == resetWithdrawn:
+		what = fmt.Sprintf("KubeNeuron withdrew the approval request for step %s of playbook %s on node %s: the step cannot succeed, because a GPU reset is not possible on this node.", step.Name, inc.Playbook, inc.Target.Node)
+	case step != nil:
 		what = fmt.Sprintf("KubeNeuron did not run step %s of playbook %s on node %s: a GPU reset is not possible on this node.", step.Name, inc.Playbook, inc.Target.Node)
 	}
-	what += fmt.Sprintf(" The agent reports: %s.", strings.TrimSuffix(refusal.reason, "."))
+	if refusal.reason != "" {
+		what += fmt.Sprintf(" The agent reports: %s.", strings.TrimSuffix(refusal.reason, "."))
+	}
 	check := fmt.Sprintf("Bind a playbook with a reboot or a replacement as the next playbook after %s, or repair the node by hand.", inc.Playbook)
-	if approved {
+	switch parked {
+	case resetApproved:
 		what += " The step waited for approval, and KubeNeuron does not go on to the next playbook from such a step."
 		check = "Repair the node by hand, for example with a reboot or a replacement."
-	} else {
+	case resetWithdrawn:
+		what += " KubeNeuron does not go on to the next playbook from a step that waited for approval."
+		check = "Repair the node by hand, for example with a reboot or a replacement."
+	default:
 		what += fmt.Sprintf(" No next playbook is configured after %s.", inc.Playbook)
 	}
 	if ran {
