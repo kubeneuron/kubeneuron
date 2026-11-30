@@ -543,16 +543,45 @@ not_printed "under bash -x"
 [[ $(secret_labels "$name-panel-users" "$name-panel-admin") == "install-sh/$name install-sh/$name " ]] ||
 	fail "the installer created the panel account or its password Secret without its labels"
 grep -Fxq "  Sign in       admin; the generated password is in Secret $name-panel-admin:" "$work/install.log" || fail "missing panel sign-in line"
-grep -Fxq "                KubeNeuron does not use this Secret. After your first sign-in, change the password (kubeneuronctl passwd → update the $name-panel-users Secret), then delete this Secret." "$work/install.log" ||
+grep -Fxq "                KubeNeuron does not use this Secret. After your first sign-in, change the password (see docs/install.md#change-a-panel-password), then delete this Secret." "$work/install.log" ||
 	fail "missing advice on the panel password Secret"
 awk -v command="                kubectl -n $namespace get secret $name-panel-admin -o jsonpath='{.data.password}' | base64 -d" \
 	'$0 == command {print substr($0, 17); n++} END {exit n != 1}' "$work/install.log" >"$work/panel-command" || fail "missing panel password command"
 bash "$work/panel-command" | cmp -s - "$work/panel-password" || fail "the printed command does not read the generated password"
 connect_api
-jq -n --rawfile password "$work/panel-password" '{username: "admin", password: $password}' >"$work/login.json"
-curl --silent --show-error --fail --noproxy '*' --connect-timeout 5 --max-time 30 -H 'Content-Type: application/json' \
-	--data-binary "@$work/login.json" "http://127.0.0.1:$port/api/v1/login" | jq -e '.actor == "user:admin"' >/dev/null ||
-	fail "the generated password does not sign in"
+# Run the documented pipeline with this test installation's namespace and names.
+awk -v namespace="$namespace" '/^### Change a panel password$/{section=1} section && /^kubeneuronctl passwd [|]/{copy=1} copy && /^```$/{exit} copy{sub(/-n kube-neuron /, "-n " namespace " "); print}' \
+	"$REPO_ROOT/docs/install.md" >"$work/change-password"
+[[ -s "$work/change-password" ]] || fail "panel password command missing from install.md"
+rotate_panel_user() {
+	users_secret="$name-panel-users" panel_user="$1" bash -eo pipefail "$work/change-password" <"$2" >/dev/null
+}
+panel_login_status() {
+    jq -n --arg user "$1" --rawfile password "$2" '{username:$user,password:($password|rtrimstr("\n"))}' |
+        curl --silent --show-error --noproxy '*' --max-time 10 --cookie-jar "$3" -o /dev/null -w '%{http_code}' \
+			-H 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:$port/api/v1/login"
+}
+wait_for_password() {
+    local deadline=$((SECONDS+180))
+    until [[ $(panel_login_status "$1" "$2" "$3") == 200 ]]; do
+        ((SECONDS<deadline)) || fail "mounted panel password did not become usable"
+        sleep 5
+    done
+}
+openssl rand -hex 24 >"$work/other-password"
+openssl rand -hex 24 >"$work/new-password"
+rotate_panel_user other "$work/other-password"
+wait_for_password other "$work/other-password" "$work/other-cookie"
+[[ $(panel_login_status admin "$work/panel-password" "$work/old-cookie") == 200 ]] || fail "generated password did not sign in"
+rotate_panel_user admin "$work/new-password"
+wait_for_password admin "$work/new-password" "$work/new-cookie"
+[[ $(panel_login_status admin "$work/panel-password" "$work/refused-cookie") == 401 ]] || fail "previous password accepted"
+for user in old other; do
+    expected=401
+    [[ $user != other ]] || expected=200
+    code=$(curl --silent --show-error --noproxy '*' --max-time 10 --cookie "$work/$user-cookie" -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/api/v1/incidents")
+    [[ $code == "$expected" ]] || fail "unexpected session status for $user user"
+done
 panel_version=$("$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-admin" -o jsonpath='{.metadata.resourceVersion}')
 install
 [[ $("$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-admin" -o jsonpath='{.metadata.resourceVersion}') == "$panel_version" ]] ||

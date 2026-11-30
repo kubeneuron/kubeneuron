@@ -609,6 +609,19 @@ panel, and `http_sd`; it is mandatory when `executionMode: Paused` so an
 authenticated operator can resume the gate. Slack is optional and is
 referenced from `spec.notifications.slack`.
 
+### Change a panel password
+
+1. Choose the existing panel user and the Secret referenced by `spec.auth.users.name` in the installation namespace. The installer defaults are user `admin`, Secret `kubeneuron-panel-users` and namespace `kube-neuron`. You need permission to patch that Secret. Anyone with permission to read it can obtain the password hashes.
+2. Set the user and Secret name below and substitute your installation namespace for `kube-neuron`. Run the pipeline in a terminal with `kubeneuronctl`, `jq` and `kubectl` available. Enter the new password at the hidden prompt. The hash passes through the pipe, and the merge patch updates only the selected user's key.
+3. On each controller Pod, the new password takes effect once the kubelet updates the mounted Secret. The next request from any of that user's earlier password sessions requires a new sign-in. Other users keep their passwords and sessions. After replacing the generated first-login password, you can delete the installer's separate `<name>-panel-admin` Secret.
+
+```bash
+users_secret=kubeneuron-panel-users
+panel_user=admin
+kubeneuronctl passwd | jq -Rn --arg user "$panel_user" '{stringData: {($user): input}}' |
+  kubectl -n kube-neuron patch secret "$users_secret" --type=merge --patch-file=/dev/stdin
+```
+
 ## 5. Configuration objects
 
 Apply your `GPUPlaybook` and `GPURemediationPolicy` set (samples provide a

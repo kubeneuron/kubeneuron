@@ -2105,7 +2105,7 @@ if ((panel_admin_written)); then
 	cat <<EOF
   Sign in       $ADMIN_USER; the generated password is in Secret $NAME-panel-admin:
                 kubectl -n $NS get secret $NAME-panel-admin -o jsonpath='{.data.password}' | base64 -d
-                KubeNeuron does not use this Secret. After your first sign-in, change the password (kubeneuronctl passwd → update the $NAME-panel-users Secret), then delete this Secret.
+                KubeNeuron does not use this Secret. After your first sign-in, change the password (see docs/install.md#change-a-panel-password), then delete this Secret.
 EOF
 elif ((panel_users_kept)); then
 	cat <<EOF
