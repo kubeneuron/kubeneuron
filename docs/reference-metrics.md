@@ -203,11 +203,10 @@ every declared and gathered label enforces it.
 ## Shipped alerts
 
 The dependency profile's `kubeneuron-self` VMRule group covers:
-`KubeNeuronControllerDown`, `KubeNeuronAgentDown`,
-`KubeNeuronIncidentNeedsHuman`, `KubeNeuronSignalsDropped`,
-`KubeNeuronNotificationsDropped`, `KubeNeuronAgentSpoolBacklog`, and
-`KubeNeuronTLSCertExpiringSoon` (30 days before expiry), plus the
-round-12 additions: `KubeNeuronAuthFailureBurst`,
+`KubeNeuronControllerDown`, `KubeNeuronIncidentNeedsHuman`,
+`KubeNeuronSignalsDropped`, `KubeNeuronNotificationsDropped`,
+`KubeNeuronAgentSpoolBacklog`, `KubeNeuronTLSCertExpiringSoon` (30 days
+before expiry), `KubeNeuronAuthFailureBurst`,
 `KubeNeuronStackRestoreFailing`, `KubeNeuronActionQueueStuck`,
 `KubeNeuronIncidentExpired`, `KubeNeuronAgentEventsRejected`,
 `KubeNeuronAgentNeverAcked`, and `KubeNeuronReconcileSlow`, plus the two
@@ -215,10 +214,16 @@ workload-safe recovery rules, `KubeNeuronImpactPreviewUnavailable` and
 `KubeNeuronCheckpointAdvisoryUnreachable`, which fire only on installations
 that opted into those blocks and never trigger remediation. Running your own
 Prometheus instead of the reference profile? Load
-[`configs/vmalert/self-rules.yaml`](https://github.com/kubeneuron/kubeneuron/blob/main/configs/vmalert/self-rules.yaml)
-— every rule links to its [runbook](runbooks.md) entry. GPU-signal alerts
-(`Gpu*`) live in the `gpu-*` groups and feed the controller webhook; unit
-tests pin the deployed rules to both canonical files.
+[`configs/vmalert/self-rules.yaml`](https://github.com/kubeneuron/kubeneuron/blob/main/configs/vmalert/self-rules.yaml):
+it has the same rules, and every rule links to its [runbook](runbooks.md)
+entry. The rules that read `up` need your scrape jobs named
+`kubeneuron-controller` and `kubeneuron-agent`, as the profile's vmagent
+names them. `KubeNeuronControllerDown` fires for a controller target that the
+scrape finds and that does not answer, not for one that is gone altogether.
+`KubeNeuronAgentDown` is not a self-health alert: it is in the `gpu-liveness`
+group and goes to the controller webhook, like the GPU-signal alerts (`Gpu*`)
+of the `gpu-*` groups. Unit tests pin the deployed rules to both canonical
+files.
 
 Two more VMRules ship with the dependency profile, and neither
 feeds the controller. `kubeneuron-gpu-recording`

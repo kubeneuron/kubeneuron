@@ -320,7 +320,10 @@ The controller is unreachable (3m): no ingestion, no reconcile walk, no
 notifications. Downstream KubeNeuron alerts are inhibited while this fires.
 Check the Deployment (`Recreate` on SQLite and PostgreSQL HA installs — a
 rollout implies a short gap), the PVC, and controller logs. Signals are not
-lost: Alertmanager retries and agents spool events durably.
+lost: Alertmanager retries and agents spool events durably. The alert fires
+for a controller target that the scrape finds and that does not answer. A
+controller that is gone altogether, as after its Deployment is deleted or
+scaled to zero, leaves no `up` series, and the alert does not fire.
 
 ### KubeNeuronIncidentNeedsHuman
 

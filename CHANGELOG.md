@@ -301,6 +301,18 @@ API is `v1alpha1`.
 
 ### Fixed
 
+- `configs/vmalert/self-rules.yaml`, the self-health alerts for your own
+  Prometheus, now has the five alerts of the deployed observability profile
+  that it lacked: `KubeNeuronControllerDown`, `KubeNeuronIncidentNeedsHuman`,
+  `KubeNeuronSignalsDropped`, `KubeNeuronAgentSpoolBacklog` and
+  `KubeNeuronTLSCertExpiringSoon`. In v1.0.0-rc.1 and v1.0.0-rc.2 the file
+  lacked them and `KubeNeuronNotificationsDropped`, although its header said
+  that the profile mirrors it. The rules that read `up` need your scrape jobs
+  named `kubeneuron-controller` and `kubeneuron-agent`, as the profile's
+  vmagent names them, and `KubeNeuronControllerDown` does not fire for a
+  controller target that is gone altogether. Checked in unit tests; it has
+  not run on a live cluster.
+
 - AWS interruption queue: when the controller could not read a node from its store, it still acknowledged the node's notice, so the queue deleted the message and the notice opened no incident. Such a notice now stays on the queue and is handled on a later pass, once the store answers. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
 
 - The Operations guide and the installation guide said that the controller refuses a reboot on a node without DCGM runtime attestation. It does not: attestation gates a GPU reset only, and a reboot is held by arming on the node. The guides now say so. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.

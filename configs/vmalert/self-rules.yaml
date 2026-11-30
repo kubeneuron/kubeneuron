@@ -2,16 +2,79 @@
 #
 # These watch KubeNeuron itself and route to HUMANS; they are not GPU signals
 # and must never be sent to the controller's Alertmanager webhook (that path
-# is for hardware faults, configs/vmalert/gpu-rules.yaml).
+# is for hardware faults, configs/vmalert/gpu-rules.yaml). KubeNeuronAgentDown
+# goes to that webhook, so it is in gpu-rules.yaml and not here.
 #
-# Deployed profile users get these through the VMRule in
-# deploy/kubernetes/dependencies/observability/rules.yaml, which mirrors this
-# file (pinned by TestDeployedSelfRulesContainCanonicalAlerts). Anyone running
-# their own Prometheus/AMP loads this file directly.
+# Deployed profile users get these through the kubeneuron-self group of the
+# VMRule in deploy/kubernetes/dependencies/observability/rules.yaml, which
+# mirrors this file rule for rule (pinned by
+# TestDeployedSelfRulesMirrorCanonicalAlerts). Anyone running their own
+# Prometheus/AMP loads this file directly. The rules that read up{job=...}
+# need the scrape jobs named as the profile's vmagent names them:
+# kubeneuron-controller and kubeneuron-agent.
 groups:
   - name: kubeneuron-self
     interval: 30s
     rules:
+      # up == 0 needs a target that the scrape still finds: a controller
+      # that is gone altogether, as after its Deployment is deleted or
+      # scaled to zero, leaves no up series, and this rule does not fire.
+      - alert: KubeNeuronControllerDown
+        expr: up{job="kubeneuron-controller"} == 0
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollerdown"
+          summary: "KubeNeuron controller down"
+          description: "Controller metrics endpoint unreachable for 3m — no ingestion, no remediation walk."
+
+      - alert: KubeNeuronIncidentNeedsHuman
+        expr: kubeneuron_incidents{state="NEEDS_HUMAN"} > 0
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuronincidentneedshuman"
+          summary: "{{ $value }} incident(s) need a human decision"
+          description: "Automation stopped (quarantine/rejection/flap); review with kubeneuronctl incidents."
+
+      - alert: KubeNeuronSignalsDropped
+        expr: increase(kubeneuron_signals_dropped_total[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuronsignalsdropped"
+          summary: "KubeNeuron dropped {{ $value }} signals in 15m"
+          description: "Ingest queue overflow — incidents may be missing. Check controller load."
+
+      - alert: KubeNeuronNotificationsDropped
+        expr: increase(kubeneuron_notifications_dropped_total[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuronnotificationsdropped"
+          summary: "KubeNeuron dropped {{ $value }} notifications in 15m"
+          description: "Check the kind label. A dead_letter means delivery attempts failed; event or approval_request means the channel queue was full. Approval requests may be among the lost messages."
+
+      - alert: KubeNeuronAgentSpoolBacklog
+        expr: kubeneuron_agent_spool_depth > 100
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuronagentspoolbacklog"
+          summary: "Agent event spool backlog on {{ $labels.node }}"
+          description: "More than 100 undelivered events for 15m — the controller is unreachable from this node."
+
+      - alert: KubeNeuronTLSCertExpiringSoon
+        expr: (kubeneuron_tls_certificate_not_after_seconds - time()) < 30 * 86400
+        labels:
+          severity: critical
+        annotations:
+          runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneurontlscertexpiringsoon"
+          summary: "KubeNeuron TLS artifact {{ $labels.certificate }} expires in under 30 days"
+          description: "A TLS certificate that KubeNeuron loaded expires in under 30 days. The operator renews the certificates it issued before this alert fires, so for those the renewal or the restart of the Pods is late; it does not renew a CA, and with issuer External KubeNeuron renews nothing. The runbook says what to do for each certificate."
+
       - alert: KubeNeuronAuthFailureBurst
         expr: increase(kubeneuron_auth_failures_total[5m]) > 10
         labels:
@@ -48,15 +111,6 @@ groups:
           runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuronincidentexpired"
           summary: "{{ $value }} incident(s) expired without a human decision"
           description: "An approval request timed out. The node may be left cordoned and drained — notifications are droppable, so this metric is the reliable signal."
-
-      - alert: KubeNeuronNotificationsDropped
-        expr: increase(kubeneuron_notifications_dropped_total[15m]) > 0
-        labels:
-          severity: warning
-        annotations:
-          runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuronnotificationsdropped"
-          summary: "KubeNeuron dropped {{ $value }} notifications in 15m"
-          description: "Check the kind label. A dead_letter means delivery attempts failed; event or approval_request means the channel queue was full. Approval requests may be among the lost messages."
 
       - alert: KubeNeuronAgentEventsRejected
         expr: increase(kubeneuron_agent_events_rejected_total[15m]) > 0

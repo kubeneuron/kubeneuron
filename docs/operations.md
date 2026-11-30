@@ -1179,6 +1179,10 @@ operator (CloudNativePG, RDS, …) and own its HA, backups, and PITR there:
   `KubeNeuronNotificationsDropped`, `KubeNeuronAgentSpoolBacklog`, and
   `KubeNeuronTLSCertExpiringSoon` (30 days before any loaded certificate
   expires — the fleet leaf has a hard 100-day ceiling).
+  [`configs/vmalert/self-rules.yaml`](https://github.com/kubeneuron/kubeneuron/blob/main/configs/vmalert/self-rules.yaml)
+  has the same rules for your own Prometheus; see
+  [Shipped alerts](reference-metrics.md#shipped-alerts) for the scrape job
+  names they need.
 - Agent health: DaemonSet readiness *is* the durable-registration signal
   (stale after 90 s without a controller acknowledgment); the
   `KubeNeuronAgentDown` rule fires on an unreachable agent metrics endpoint.

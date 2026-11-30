@@ -143,6 +143,9 @@ spec:
     - name: kubeneuron-self
       interval: 30s
       rules:
+        # up == 0 needs a target that the scrape still finds: a controller
+        # that is gone altogether, as after its Deployment is deleted or
+        # scaled to zero, leaves no up series, and this rule does not fire.
         - alert: KubeNeuronControllerDown
           expr: up{job="kubeneuron-controller"} == 0
           for: 3m

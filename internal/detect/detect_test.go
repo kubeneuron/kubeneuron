@@ -232,28 +232,36 @@ func TestCatalogObservePolicy(t *testing.T) {
 	}
 }
 
-// TestDeployedSelfRulesContainCanonicalAlerts pins the deployed VMRule to the
-// canonical SELF-health rules the same way the signal rules are pinned: an
-// operator running their own Prometheus loads configs/vmalert/self-rules.yaml
-// directly, and the two must not fork. Each canonical rule ships in the
-// deployed kubeneuron-self group word for word: expression, duration, labels
-// and annotations.
-func TestDeployedSelfRulesContainCanonicalAlerts(t *testing.T) {
+// kubeNeuronSignalAlerts are the KubeNeuron* alerts of the deployed VMRule
+// that are not self-health alerts: Alertmanager sends KubeNeuronAgentDown to
+// the controller webhook, which opens an incident from it, so its canonical
+// file is gpu-rules.yaml, and self-rules.yaml must not hold it.
+var kubeNeuronSignalAlerts = map[string]bool{"KubeNeuronAgentDown": true}
+
+// TestDeployedSelfRulesMirrorCanonicalAlerts pins the deployed VMRule to the
+// canonical SELF-health rules: an operator running their own Prometheus loads
+// configs/vmalert/self-rules.yaml directly, and the two must not fork. Every
+// canonical rule ships in the deployed VMRule word for word (expression,
+// duration, labels and annotations), and every KubeNeuron* alert of the
+// deployed VMRule is a canonical self rule, except the signals above, which
+// are in gpu-rules.yaml.
+func TestDeployedSelfRulesMirrorCanonicalAlerts(t *testing.T) {
 	deployed := map[string]alertRule{}
 	for _, g := range loadDeployedVMRuleGroups(t, legacyVMRuleName) {
-		if g.Name != "kubeneuron-self" {
-			continue
-		}
 		for _, r := range g.Rules {
-			deployed[r.Alert] = r
+			if strings.HasPrefix(r.Alert, "KubeNeuron") {
+				deployed[r.Alert] = r
+			}
 		}
 	}
-	count := 0
+	canonical := map[string]alertRule{}
 	for _, g := range loadRuleGroups(t, "configs/vmalert/self-rules.yaml") {
 		for _, r := range g.Rules {
-			count++
+			canonical[r.Alert] = r
 			got, ok := deployed[r.Alert]
 			switch {
+			case kubeNeuronSignalAlerts[r.Alert]:
+				t.Errorf("%s is a signal for the controller; it does not belong in the self rules", r.Alert)
 			case !ok:
 				t.Errorf("canonical self alert %q is missing from the deployed VMRule", r.Alert)
 			case !reflect.DeepEqual(got, r):
@@ -261,8 +269,22 @@ func TestDeployedSelfRulesContainCanonicalAlerts(t *testing.T) {
 			}
 		}
 	}
-	if count == 0 {
+	if len(canonical) == 0 {
 		t.Fatal("no alerts found in the canonical self rules — parsing broken?")
+	}
+	signals := map[string]bool{}
+	for _, g := range loadRuleGroups(t, "configs/vmalert/gpu-rules.yaml") {
+		for _, r := range g.Rules {
+			signals[r.Alert] = true
+		}
+	}
+	for name := range deployed {
+		switch {
+		case kubeNeuronSignalAlerts[name] && !signals[name]:
+			t.Errorf("%s is listed as a signal but is not in configs/vmalert/gpu-rules.yaml", name)
+		case !kubeNeuronSignalAlerts[name] && canonical[name].Alert == "":
+			t.Errorf("deployed self alert %q is missing from configs/vmalert/self-rules.yaml", name)
+		}
 	}
 }
 
