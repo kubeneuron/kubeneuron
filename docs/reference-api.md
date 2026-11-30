@@ -277,6 +277,14 @@ Fleet readiness accepts `limit` (1–500), opaque `cursor`, `state`
 node labels `kubeneuron.io/tenant` and `kubeneuron.io/cluster`; they are a
 filtering contract, not a substitute for Kubernetes RBAC on the API itself.
 
+The `profile` of a snapshot has the keys `name`, `node_selector`, `vendor`,
+`profile_digest`, `driver_version`, `runtime_version`, `profile_uid`,
+`profile_generation`, `max_report_age` and `allowed_actions`, and each
+allowed action has `action`, `scopes` and
+`require_verified_unpartitioned_topology`. `max_report_age` is an integer of
+nanoseconds. An earlier controller wrote these keys as Go field names, such
+as `DriverVersion`.
+
 A node with no GPUs detected is `NotApplicable` with reason `NoAccelerators`
 and no required action for an `observe` request, which readiness and
 candidate previews make. On such a node the agent runs, it registered no GPU
@@ -618,6 +626,31 @@ tenant/cluster scope. `expires_at` on upload is RFC3339; omitted means a
 24-hour candidate lifetime. The candidate compiler has no Kubernetes client or
 write credential; deployments needing content scanning should put their
 malware/content scanner in front of this endpoint.
+
+A candidate's `profiles` and `policies` are the runtime profiles and the
+policies it compiles to. A profile has the keys of a snapshot's `profile`
+(see [Readiness and evidence](#readiness-and-evidence)). A policy has `name`,
+`match` (`class`, `vendor`), `playbook`, `params`, `mode`, `automatic`,
+`replacement` (`strategy`, `successor_zone`, `successor_timeout`), `recycle`
+(`enabled`) and `interruption` (`lead`). `automatic` has `node_selector`,
+`pool_label`, `max_concurrent_nodes`, `max_concurrent_nodes_per_pool`,
+`checkpoint_wait`, `node_cooldown`, `max_unhealthy_percent`,
+`min_unhealthy_nodes`, `max_checkpoint_age_minutes`,
+`allow_unknown_checkpoint`, `qualified_profiles`, `enabled_by`, `enabled_at`,
+`generation` and `acknowledgement`. Durations are integers of nanoseconds.
+`normalized` is the compiled candidate as JSON text, with the same profiles
+and policies under `accelerator_profiles` and `policies`, and
+`normalized_digest` is the SHA-256 digest of that text. `compiler_version`
+is `v2`.
+
+A candidate uploaded to an earlier controller keeps its `normalized` text,
+its `normalized_digest` and `compiler_version` `v1`. In that text the
+profiles and policies have Go field names as keys, such as `DriverVersion`,
+and `automatic` has camelCase keys, such as `nodeCooldown`. Its `profiles`
+and `policies` have the keys above, and it can still be previewed and
+revoked. The same document uploaded again gives `compiler_version` `v2` and
+another `normalized_digest`. This is checked in unit tests; it has not run
+on a live cluster.
 
 Durable resource list routes (candidates, previews, health checks,
 simulations, and autonomy plans) accept `limit`, opaque `cursor`, `state`,
