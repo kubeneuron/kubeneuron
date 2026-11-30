@@ -46,6 +46,9 @@ open no incident.
 See `configs/vmalert/gpu-rules.yaml`:
 
 - **ECC DBE volatile counters** — metrics backstop for XID 48/95.
+- **ECC DBE lifetime counter above 4** (`ecc-dbe-history`): a record of past
+  errors, not an active fault. Recorded and notified, never acted on; see
+  [the runbook](runbooks.md#gpudoublebiteccaggregate).
 - **Row remap pending / failure / uncorrectable rows ≥ 8** — remap lifecycle
   and bank-exhaustion proxy; the last is an RMA-evaluate signal.
 - **Thermal throttle / temp > 88 °C / power brake** — facility problems.

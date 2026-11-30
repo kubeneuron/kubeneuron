@@ -159,6 +159,23 @@ spec:
   match: {class: exporter-down}
   playbookRef: kubeneuron-observe
 ---
+# The GPU's aggregate count of double-bit ECC errors, which counts over its
+# lifetime, is above the alert's threshold. That says the GPU had
+# uncorrectable errors, not that it has one now, and the controller never
+# runs a step for it whatever this binding says; the binding records and
+# notifies. A double-bit error now arrives as ecc-dbe, and remapped rows
+# running out as row-remap-budget.
+apiVersion: kubeneuron.io/v1alpha1
+kind: GPURemediationPolicy
+metadata:
+  name: kubeneuron-ecc-dbe-history
+  labels: {kubeneuron.io/policy-pack: baseline}
+spec:
+  kubeNeuronRef: kubeneuron
+  priority: 900
+  match: {class: ecc-dbe-history}
+  playbookRef: kubeneuron-observe
+---
 # The Kubernetes Node reports an uncorrectable accelerator error (a vendor's
 # node problem detector, the cloud's node monitoring agent, or a vendor
 # exporter's device label). No software step restores such a device:

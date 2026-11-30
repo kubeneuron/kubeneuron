@@ -198,6 +198,10 @@ const (
 	ClassDiagFailure     ProblemClass = "diag-failure"      // dcgmi diag failed
 	ClassAgentDown       ProblemClass = "agent-down"        // kubeneuron-agent heartbeat stale
 	ClassExporterDown    ProblemClass = "exporter-down"     // GPU metrics exporter stopped reporting
+	// ClassECCDBEHistory: the GPU's aggregate DBE counter, a count over the
+	// device's life that survives reboots, is above the alert's threshold. It
+	// says the device had uncorrectable errors, not that it has one now.
+	ClassECCDBEHistory ProblemClass = "ecc-dbe-history"
 	// ClassCloudInterruption: the cloud announced it will take or disturb the
 	// node (spot reclaim, rebalance hint, maintenance). It is not a fault of
 	// the node and never enters a recovery ladder.

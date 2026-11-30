@@ -188,6 +188,7 @@ var unknownClasses = map[types.ProblemClass]string{
 	types.ClassXIDApp:                   "an application XID is usually the workload, not the node",
 	types.ClassAgentDown:                "the agent stopped reporting; that says nothing about the device",
 	types.ClassExporterDown:             "the metrics exporter stopped reporting; that says nothing about the device",
+	types.ClassECCDBEHistory:            "a count of errors over the GPU's lifetime; that says nothing about a fault now",
 	types.ClassAcceleratorUnallocatable: "fewer allocatable devices than the node's capacity; a stopped device plugin and a failed device look the same",
 }
 
@@ -202,8 +203,8 @@ var unknownClasses = map[types.ProblemClass]string{
 //     power, PCIe, driver hang, diagnostic failure): this node;
 //   - a lost GPU: this node only while the vendor software is ok, since a
 //     device plugin that stopped also loses the device for pods;
-//   - an application XID, a silent agent or exporter, any other class:
-//     unknown.
+//   - an application XID, a silent agent or exporter, a lifetime error
+//     count, any other class: unknown.
 func Locate(id string, class types.ProblemClass, node string, at time.Time, peers []Peer, software types.SoftwareEvidence) types.LocationEvidence {
 	group := []Peer{{ID: id, Node: node, Class: class, OpenedAt: at}}
 	nodes := map[string]bool{node: true}

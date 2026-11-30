@@ -23,11 +23,20 @@ RMA path.
 ### GpuDoubleBitEccAggregate
 
 Lifetime DBE count is elevated (>4). Not an active fault by itself — an
-RMA-evaluation signal. Still, on the self-managed stack, or wherever
-`gpu-rules.yaml` is loaded, this alert opens an `ecc-dbe` incident whose
-ladder cordons the node; the operator-managed vmalert does not evaluate it.
-Check the trend on the ECC dashboard panel; pair with `GpuRemappedRowsHigh`
-to decide replacement.
+RMA-evaluation signal. On the self-managed stack, or wherever
+`gpu-rules.yaml` is loaded, this alert opens an `ecc-dbe-history`
+incident; the operator-managed vmalert does not evaluate it.
+`ecc-dbe-history` is observe only: KubeNeuron records and notifies it and
+runs no step on the node, whatever policy binds the class, and the incident
+places no `kubeneuron.io/degraded` taint. A repeat of the alert within the
+observation window (24 hours unless the policy sets `window`) joins the
+open incident of that GPU and sends no notification; the incident resolves
+once the alert has not repeated for that window. A double-bit error the GPU
+reports now (XID 48 or `GpuDoubleBitEccVolatile`) opens an `ecc-dbe`
+incident of its own. `kubeneuronctl incidents show <id>` prints
+`opened by: alert GpuDoubleBitEccAggregate` for an incident this alert
+opened. Check the trend on the ECC dashboard panel; pair with
+`GpuRemappedRowsHigh` to decide replacement.
 
 ### GpuRowRemapPending
 

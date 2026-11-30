@@ -20,13 +20,14 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-// No data from a node is not evidence that its accelerator failed. An
-// Automatic policy that binds agent-down or exporter-down straight to the
+// No data from a node is not evidence that its accelerator failed, and a
+// count of errors over a GPU's lifetime is no fault now. An Automatic policy
+// that binds agent-down, exporter-down or ecc-dbe-history straight to the
 // replacement ladder still runs no step: the platform below has no cordon,
 // drain or cloud call to make (any would panic on the nil Platform), and the
 // gate is live, so nothing is simulated either.
 func TestObserveOnlyClassesNeverStartRecovery(t *testing.T) {
-	for _, class := range []types.ProblemClass{types.ClassAgentDown, types.ClassExporterDown} {
+	for _, class := range []types.ProblemClass{types.ClassAgentDown, types.ClassExporterDown, types.ClassECCDBEHistory} {
 		t.Run(string(class), func(t *testing.T) {
 			st, err := sqlite.Open(":memory:")
 			if err != nil {
@@ -117,10 +118,10 @@ func (p *identityPlatform) NodeUID(_ context.Context, node string) (string, bool
 
 // A liveness alert built from "seen in the last hour but not now" fires for
 // a node removed by a scale-down or replaced under the same name. That is
-// not a loss of visibility, so neither observe-only class opens an incident
-// for it; a node that is there and silent still gets one.
+// not a loss of visibility, so no observe-only class opens an incident for
+// it; a node that is there and silent still gets one.
 func TestObserveOnlySignalForAGoneNodeOpensNothing(t *testing.T) {
-	for _, class := range []types.ProblemClass{types.ClassAgentDown, types.ClassExporterDown} {
+	for _, class := range []types.ProblemClass{types.ClassAgentDown, types.ClassExporterDown, types.ClassECCDBEHistory} {
 		t.Run(string(class), func(t *testing.T) {
 			c, st := newIngestTestController(t)
 			ctx := context.Background()

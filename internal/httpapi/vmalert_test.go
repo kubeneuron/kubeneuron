@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -142,12 +143,15 @@ func (o *classOperator) IncidentDetail(_ context.Context, id string) (*types.Inc
 }
 
 // The incident detail says in one sentence why an observe-only class runs
-// no step; the CLI and the panel print that field.
+// no step, followed by what a person can do where the class says it; the CLI
+// and the panel print that field.
 func TestIncidentDetailSaysObserveOnly(t *testing.T) {
-	for class, want := range map[types.ProblemClass]string{
-		types.ClassAgentDown:    "no data from the node",
-		types.ClassExporterDown: "no GPU metrics from the node",
-		types.ClassThermal:      "",
+	for class, want := range map[types.ProblemClass]struct{ start, end string }{
+		types.ClassAgentDown:    {"no data from the node", "; no recovery step runs"},
+		types.ClassExporterDown: {"no GPU metrics from the node", "; no recovery step runs"},
+		types.ClassECCDBEHistory: {"the GPU has recorded more than 4 double-bit ECC errors",
+			"; no recovery step runs. " + detect.ObserveOnlyAdvice(types.ClassECCDBEHistory)},
+		types.ClassThermal: {},
 	} {
 		handler := operatorServer(&classOperator{fakeOperator: &fakeOperator{}, class: class}, "secret")
 		rec := httptest.NewRecorder()
@@ -158,8 +162,9 @@ func TestIncidentDetailSaysObserveOnly(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.HasPrefix(detail.ObserveOnly, want) || (want == "") != (detail.ObserveOnly == "") {
-			t.Errorf("%s: observe_only %q, want it to start with %q", class, detail.ObserveOnly, want)
+		if !strings.HasPrefix(detail.ObserveOnly, want.start) || !strings.HasSuffix(detail.ObserveOnly, want.end) ||
+			(want.start == "") != (detail.ObserveOnly == "") {
+			t.Errorf("%s: observe_only %q, want it to start with %q and end with %q", class, detail.ObserveOnly, want.start, want.end)
 		}
 	}
 }

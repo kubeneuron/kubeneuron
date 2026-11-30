@@ -159,6 +159,41 @@ func TestIncidentShowNodeNotFoundInTheCluster(t *testing.T) {
 	}
 }
 
+// An incident a metric alert opened names that alert under the time it
+// opened, read from the open entry of its trail; one the agent opened names
+// none, whatever entries came after.
+func TestIncidentShowNamesTheAlertThatOpenedIt(t *testing.T) {
+	const opened = "opened:    2026-11-20T15:40:00Z\n"
+	for _, tc := range []struct {
+		open map[string]string
+		want string
+	}{
+		{map[string]string{"alertname": "GpuDoubleBitEccAggregate", "summary": "Aggregate DBE count high on n1 GPU 3"},
+			opened + "opened by: alert GpuDoubleBitEccAggregate\n"},
+		{map[string]string{"xid": "48"}, opened},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"incident": types.Incident{ID: "inc-1", State: types.StateAwaitingApproval, Class: types.ClassECCDBE,
+					Target: types.Target{Node: "n1", GPUUUID: "GPU-1"}, OpenedAt: time.Date(2026, 11, 20, 15, 40, 0, 0, time.UTC)},
+				"audit": []types.AuditEntry{
+					{Action: "open", Params: tc.open},
+					{Action: "node-health-signal", Params: map[string]string{"alertname": "GpuDoubleBitEccVolatile"}},
+				},
+			})
+		}))
+		out, err := runCommand(t, server.URL, "incidents", "show", "inc-1")
+		server.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		header, _, _ := strings.Cut(out, "audit trail:")
+		if !strings.Contains(header, tc.want) || strings.Count(header, "opened by:") != strings.Count(tc.want, "opened by:") {
+			t.Fatalf("incidents show:\n%s\nwant it to contain:\n%s", header, tc.want)
+		}
+	}
+}
+
 func TestIncidentShowPolicyHoldAndRecovery(t *testing.T) {
 	const reason = "node group spans several zones; use a single-zone node group, or set RemoveFirst in the remediation policy that applies to these nodes"
 	for _, tc := range []struct {

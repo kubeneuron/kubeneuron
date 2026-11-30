@@ -40,7 +40,7 @@ type Alert struct {
 // cross-checks them.
 var alertClassMap = map[string]types.ProblemClass{
 	"GpuDoubleBitEccVolatile":  types.ClassECCDBE,
-	"GpuDoubleBitEccAggregate": types.ClassECCDBE,
+	"GpuDoubleBitEccAggregate": types.ClassECCDBEHistory,
 	"GpuRowRemapPending":       types.ClassRowRemapOK,
 	"GpuRowRemapFailure":       types.ClassRowRemapFailure,
 	"GpuRemappedRowsHigh":      types.ClassRowRemapBudget,
@@ -56,21 +56,55 @@ var alertClassMap = map[string]types.ProblemClass{
 	// ClassDiagFailure stay reachable through the XID paths meanwhile.
 }
 
-// observeOnlyClasses report that data stopped arriving, not that an
-// accelerator failed. The controller only records and notifies them, in every
-// mode and whatever policy binds them: every rung above observe would act on a
-// node whose state is unknown, and for agent-down through the very agent that
-// stopped answering.
-var observeOnlyClasses = map[types.ProblemClass]string{
-	types.ClassAgentDown:    "no data from the node: the agent stopped reporting",
-	types.ClassExporterDown: "no GPU metrics from the node: the metrics exporter stopped reporting",
+// observeOnlyClasses do not say that an accelerator fails now: agent-down
+// and exporter-down report that data stopped arriving, and ecc-dbe-history
+// counts errors over the GPU's life. The controller only records and notifies
+// them, in every mode and whatever policy binds them: every rung above
+// observe would act on a node whose state is unknown (for agent-down through
+// the very agent that stopped answering), or on a count of past errors.
+var observeOnlyClasses = map[types.ProblemClass]observeOnly{
+	types.ClassAgentDown:    {reason: "no data from the node: the agent stopped reporting"},
+	types.ClassExporterDown: {reason: "no GPU metrics from the node: the metrics exporter stopped reporting"},
+	// The number is the threshold of GpuDoubleBitEccAggregate in
+	// configs/vmalert/gpu-rules.yaml; a test reads it from there.
+	types.ClassECCDBEHistory: {
+		reason:   "the GPU has recorded more than 4 double-bit ECC errors over its lifetime, a record of past errors and not an active fault",
+		advice:   "Watch the GPU's remapped rows and plan to replace it. The incident resolves by itself after the alert stops.",
+		lifetime: true,
+	},
+}
+
+// observeOnly is what a class that never starts recovery says about itself.
+type observeOnly struct {
+	// reason says in one clause why no step runs.
+	reason string
+	// advice, when set, says what a person can do instead.
+	advice string
+	// lifetime: the class counts errors over the device's life, so an
+	// incident of it can stay open for as long as the GPU stays in the node.
+	lifetime bool
 }
 
 // ObserveOnly reports whether class never starts recovery, and the one
 // sentence that says why.
 func ObserveOnly(class types.ProblemClass) (string, bool) {
-	reason, ok := observeOnlyClasses[class]
-	return reason, ok
+	c, ok := observeOnlyClasses[class]
+	return c.reason, ok
+}
+
+// ObserveOnlyAdvice is what a person can do about an incident of an
+// observe-only class, or "" when its reason says all there is.
+func ObserveOnlyAdvice(class types.ProblemClass) string {
+	return observeOnlyClasses[class].advice
+}
+
+// LifetimeCount reports whether class counts errors over the device's life
+// instead of reporting a fault now. An incident of such a class can stay open
+// for as long as the GPU stays in the node, so it does not mark the node as
+// degraded (spec.safety.taintDegradedNodes): the mark would stay as long,
+// though the count says nothing about a fault now.
+func LifetimeCount(class types.ProblemClass) bool {
+	return observeOnlyClasses[class].lifetime
 }
 
 // AlertClasses returns every problem class the metric-alert path can produce.

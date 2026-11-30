@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -96,6 +97,12 @@ func (c *Controller) syncDegradedTaint(ctx context.Context, inc *types.Incident,
 		// costing nothing: no store query, no apiserver call, per transition.
 		// Cleanup after the switch is turned OFF belongs to the janitor, which
 		// is the only place that can find marks this process never placed.
+		return
+	}
+	// A lifetime error count neither places the mark nor takes it off. Its
+	// incident can stay open for as long as the GPU stays in the node, and
+	// the mark belongs to the incidents that report a fault now.
+	if detect.LifetimeCount(inc.Class) {
 		return
 	}
 	// The LIVE gate, not the flag stamped when the incident opened. Otherwise
@@ -260,7 +267,7 @@ func (c *Controller) reconcileTaintSnapshot(ctx context.Context, recorded map[st
 		if stillOpen {
 			continue
 		}
-		c.releaseClosedTaint(ctx, tainter, node, "no incident on it is open any more")
+		c.releaseClosedTaint(ctx, tainter, node, "no open incident on it holds the mark any more")
 	}
 	for node, incidents := range open {
 		inc := incidents[0]
@@ -306,6 +313,13 @@ func activeIncidentStates() []types.IncidentState {
 	}
 }
 
+// holdsDegradedMark reports whether an open incident is a reason for its node
+// to carry the degraded mark. A dry-run incident never places one, and an
+// incident of a lifetime error count does not either (detect.LifetimeCount).
+func holdsDegradedMark(inc *types.Incident) bool {
+	return !inc.DryRun && !detect.LifetimeCount(inc.Class)
+}
+
 // otherOpenIncidentsOnNode reports whether any incident OTHER than this one is
 // still non-halted on the same node.
 func (c *Controller) otherOpenIncidentsOnNode(ctx context.Context, inc *types.Incident) (bool, error) {
@@ -322,9 +336,9 @@ func (c *Controller) otherOpenIncidentsOnNode(ctx context.Context, inc *types.In
 		// is wrong here" under a node whose incident is still open. The comment
 		// this replaces asserted the three sibling checks could not drift; they
 		// did, in both directions, one round each.
-		if other.ID == inc.ID || other.DryRun {
-			// Dry-run incidents never place a mark, so one cannot be the
-			// reason to keep it.
+		if other.ID == inc.ID || !holdsDegradedMark(other) {
+			// Dry-run incidents and lifetime counts never place a mark, so
+			// neither can be the reason to keep it.
 			continue
 		}
 		return true, nil
@@ -362,7 +376,7 @@ func (c *Controller) nodesUnderOpenIncidents(ctx context.Context) (map[string][]
 		// reads the live gate on purpose) and the incident's own nature gates
 		// keeping it. A mark placed by a live incident comes off when that
 		// incident halts, which is what the janitor is for.
-		if inc.DryRun {
+		if !holdsDegradedMark(inc) {
 			continue
 		}
 		out[inc.Target.Node] = append(out[inc.Target.Node], inc)
@@ -371,8 +385,8 @@ func (c *Controller) nodesUnderOpenIncidents(ctx context.Context) (map[string][]
 }
 
 // nodeHasOpenIncident asks the store directly whether one node still carries a
-// non-halted, non-dry-run incident. Used to confirm a removal that a
-// two-read janitor pass would otherwise base on a stale list.
+// non-halted incident that holds the mark (holdsDegradedMark). Used to confirm
+// a removal that a two-read janitor pass would otherwise base on a stale list.
 func (c *Controller) nodeHasOpenIncident(ctx context.Context, node string) (bool, error) {
 	incidents, err := c.store.ListIncidents(ctx, store.IncidentFilter{
 		Node:   node,
@@ -385,7 +399,7 @@ func (c *Controller) nodeHasOpenIncident(ctx context.Context, node string) (bool
 		// Same reasoning as nodesUnderOpenIncidents: this confirms a REMOVAL,
 		// so it must not start answering "nothing is wrong here" the moment
 		// the mode changes under a node whose incident is still open.
-		if !inc.DryRun {
+		if holdsDegradedMark(inc) {
 			return true, nil
 		}
 	}

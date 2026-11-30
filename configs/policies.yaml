@@ -85,6 +85,12 @@ policies:
   # binding records and notifies.
   - match: { class: exporter-down }
     playbook: observe-suspect
+  # ecc-dbe-history: the GPU's lifetime count of double-bit ECC errors is above
+  # the alert's threshold, a record of past errors rather than a fault now.
+  # The controller never runs a step for it; this binding records and
+  # notifies.
+  - match: { class: ecc-dbe-history }
+    playbook: observe-suspect
   # accelerator-fault: the Kubernetes Node reports an uncorrectable accelerator
   # error. No software step restores the device: straight to RMA.
   - match: { class: accelerator-fault }

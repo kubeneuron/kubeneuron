@@ -283,8 +283,9 @@ remapped-row budget, PCIe replays, exporter down, agent down) goes from the
 managed vmalert straight to the controller's `/api/v1/webhooks/vmalert`; the
 rules were evaluated by vmalert v1.157.0 against VictoriaMetrics fed over OTLP
 from a fake exporter, and a captured notifier body is replayed in a unit test.
-`exporter-down` and `agent-down` are observe only. No hardware run has fired an
-alert through vmalert into the controller.
+`exporter-down`, `agent-down` and `ecc-dbe-history` (from
+`GpuDoubleBitEccAggregate`, a lifetime count) are observe only. No hardware
+run has fired an alert through vmalert into the controller.
 
 **XID catalog — hardware-validated.** `internal/detect/xid.go` classified
 kernel-log XIDs 79 and 92 read off a live node into `ClassFellOffBus` and

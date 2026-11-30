@@ -231,13 +231,14 @@ func TestSignalFromAlertReturnsFalseForEveryShadowAlert(t *testing.T) {
 // Golden list: alertClassMap exactly as it stood before M5. M5 adds
 // shadow rules, routing and tests, and nothing else; any entry added here,
 // removed or re-classed is a change to what the controller acts on and is
-// out of M5's scope by definition. The one deliberate change since:
-// GpuExporterDown left driver-hang for exporter-down, a monitoring gap that
-// never starts recovery.
+// out of M5's scope by definition. The deliberate changes since:
+// GpuExporterDown left driver-hang for exporter-down, a monitoring gap, and
+// GpuDoubleBitEccAggregate left ecc-dbe for ecc-dbe-history, a count of
+// errors over the GPU's lifetime. Neither class starts recovery.
 func TestAlertClassMapGoldenPreM5(t *testing.T) {
 	golden := map[string]types.ProblemClass{
 		"GpuDoubleBitEccVolatile":  types.ClassECCDBE,
-		"GpuDoubleBitEccAggregate": types.ClassECCDBE,
+		"GpuDoubleBitEccAggregate": types.ClassECCDBEHistory,
 		"GpuRowRemapPending":       types.ClassRowRemapOK,
 		"GpuRowRemapFailure":       types.ClassRowRemapFailure,
 		"GpuRemappedRowsHigh":      types.ClassRowRemapBudget,

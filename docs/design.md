@@ -768,7 +768,8 @@ for idle stops the ladder for a person instead.
 | XID 94 (contained ECC) | `ecc-contained` | eviction of the GPU's workload; then as XID 48, 95 | observe |
 | XID 63 (remap recorded) | `row-remap-ok` | reset once the GPU is idle; then as XID 48, 95 | observe |
 | XID 13/31/43/46 (application-level) | `xid-app` | observe | observe |
-| ECC DBE counters | `ecc-dbe` | as XID 48, 95 | as XID 48, 95 |
+| ECC DBE volatile counter | `ecc-dbe` | as XID 48, 95 | as XID 48, 95 |
+| ECC DBE lifetime counter above 4 | `ecc-dbe-history` | observe only | observe only |
 | Remap pending / failure / budget | `row-remap-ok` / `row-remap-failure` / `row-remap-budget` | pending as XID 63; failure and budget as XID 64 | observe |
 | Thermal/power events | `thermal`, `power` | observe | observe |
 | NVLink CRC / PCIe replay storms | `nvlink` / `pcie` | NVLink as XID 74; PCIe observe | NVLink as XID 74; PCIe observe |
@@ -778,7 +779,10 @@ for idle stops the ladder for a person instead.
 *Observe* records the incident and notifies; a signal that recurs up to the
 threshold of its policy or of the detection catalog notifies again, and the
 incident resolves after a quiet window. *Observe only* is the same without
-the threshold: no step runs, whatever policy binds the class.
+the threshold: no step runs, whatever policy binds the class. An
+`ecc-dbe-history` incident also places no `kubeneuron.io/degraded` taint
+and keeps none on the node: the lifetime counter persists across resets, so
+the alert, and with it the incident, can last as long as the GPU.
 
 An observe-only signal for a Node that is gone, or that registered again with
 another UID than the one the controller stored, is dropped with a log line:

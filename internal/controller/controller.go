@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1141,8 +1142,26 @@ func (c *Controller) afterSignalCommitted(ctx context.Context, sig types.Signal,
 	metrics.IncidentsOpened.WithLabelValues(string(opened.Class)).Inc()
 	return c.notify(ctx, notify.NotifyEvent{
 		Kind: notify.EventOpened, Incident: opened,
-		Message: fmt.Sprintf("incident opened: %s on %s (playbook: %s)", opened.Class, opened.Target.Node, orNone(opened.Playbook)),
+		Message: openedMessage(opened),
 	})
+}
+
+// openedMessage is the notification of a new incident. For an observe-only
+// class with advice it also names the GPU, says why nothing runs and what a
+// person can do: such an incident can stay open for months, and this
+// notification is the one message it sends until it resolves.
+func openedMessage(inc *types.Incident) string {
+	message := fmt.Sprintf("incident opened: %s on %s (playbook: %s)", inc.Class, inc.Target.Node, orNone(inc.Playbook))
+	advice := detect.ObserveOnlyAdvice(inc.Class)
+	if advice == "" {
+		return message
+	}
+	if inc.Target.IsGPU() {
+		message += fmt.Sprintf(", GPU %d (%s)", inc.Target.GPUIndex, inc.Target.GPUUUID)
+	}
+	reason, _ := detect.ObserveOnly(inc.Class)
+	return fmt.Sprintf("%s. %s%s. KubeNeuron takes no action on the node. %s",
+		message, strings.ToUpper(reason[:1]), reason[1:], advice)
 }
 
 // notify sends an event, tolerating an absent notifier.

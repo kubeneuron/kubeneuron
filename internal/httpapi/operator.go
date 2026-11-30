@@ -773,6 +773,9 @@ func (s *Server) handleIncidentDetail(w http.ResponseWriter, r *http.Request) {
 	detail.Evidence = evidence.Latest(audit)
 	if reason, ok := detect.ObserveOnly(inc.Class); ok {
 		detail.ObserveOnly = reason + "; no recovery step runs"
+		if advice := detect.ObserveOnlyAdvice(inc.Class); advice != "" {
+			detail.ObserveOnly += ". " + advice
+		}
 	}
 	if reader, ok := s.operator.(interface {
 		IncidentTrainingWorkers(context.Context, string) ([]types.TrainingWorker, error)

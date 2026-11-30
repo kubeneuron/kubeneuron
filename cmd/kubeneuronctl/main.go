@@ -493,6 +493,9 @@ func cmdIncidents() *cobra.Command {
 		_, _ = fmt.Fprintf(out, "playbook:  %s (step %d, attempt %d)\ndry-run:   %v\nsignals:   %d\nopened:    %s\n",
 			inc.Playbook, inc.StepIndex, inc.Attempt, inc.DryRun, inc.SignalSeen,
 			humanTime(inc.OpenedAt))
+		if alert := openedByAlert(detail.Audit); alert != "" {
+			_, _ = fmt.Fprintf(out, "opened by: alert %s\n", alert)
+		}
 		// The round is what approve, reject and incidents impact bind to; without
 		// a notification channel this is the only place an operator can read it.
 		// incidents impact is named only when the round has a preview to read.
@@ -1149,6 +1152,17 @@ func cmdResume() *cobra.Command {
 	}}
 	c.Flags().String("actor", "", "audited actor (default: $USER)")
 	return c
+}
+
+// openedByAlert names the metric alert that opened the incident, from the
+// open entry of its trail; "" when something else opened it.
+func openedByAlert(trail []*types.AuditEntry) string {
+	for _, e := range trail {
+		if e.Action == "open" {
+			return e.Params["alertname"]
+		}
+	}
+	return ""
 }
 
 // heldSinceWithdrawal is why the policy holds the step of a withdrawn round,

@@ -194,7 +194,7 @@ func (c *Controller) syncTaintOwners(ctx context.Context, node string) {
 	}
 	var add, drop []string
 	for _, inc := range open {
-		if !inc.DryRun {
+		if holdsDegradedMark(inc) {
 			add = append(add, inc.ID)
 		}
 	}
