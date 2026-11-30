@@ -199,9 +199,9 @@ operator; see [Metrics path](#metrics-path-specobservability).
   `StoragePending`. `storage.ephemeral: true` uses an emptyDir instead and
   loses the data with the pod.
 - **The Managed store has no authentication.** It is a ClusterIP Service
-  behind a NetworkPolicy that admits only the collector and the recording
-  rules evaluator; where NetworkPolicy is not enforced, the store is
-  reachable inside the cluster without authentication.
+  behind a NetworkPolicy that admits only the collector, the recording
+  rules evaluator and Grafana; where NetworkPolicy is not enforced, the
+  store is reachable inside the cluster without authentication.
 - **The Managed store comes with its rules.** A vmalert
   (`<name>-metrics-rules`) evaluates
   `configs/vmalert/gpu-recording-rules.yaml` against the store and writes
@@ -235,7 +235,8 @@ operator; see [Metrics path](#metrics-path-specobservability).
   neither, though its series stay "seen in the last hour" for a while.
   The alert expressions aggregate to the node and GPU, so the workload
   labels never reach an alert, also with `keepWorkloadLabels: true`.
-  vmalert reaches nothing but the store and the controller's port 8080;
+  vmalert reaches nothing but DNS, the store and the controller Pods on
+  ports 8080 and 8090 (the controller Service's port 8080 leads to 8090);
   with `tls.publicServerSecretRef` it speaks https and verifies the
   controller with that Secret's `ca.crt`. The operator copies the PEM
   certificates in `ca.crt`, and nothing else, into the ConfigMap
@@ -413,8 +414,9 @@ kubectl -n kube-neuron get deployment kubeneuron-operator
     Every release publishes `images.txt` — the four images by digest — and
     both the install manifest and the versioned installer deploy those exact
     digests, so a re-pushed tag cannot change what an already-downloaded
-    artifact installs. Override either component with `CONTROLLER_IMAGE` /
-    `AGENT_IMAGE` if you mirror images into your own registry.
+    artifact installs. If you mirror images into your own registry, override
+    either component with the installer flags `--controller-image` /
+    `--agent-image`.
 
     The assets are covered by a single `checksums-vX.Y.Z.txt`, signed with
     cosign against this repository's GitHub OIDC identity. To verify a release
@@ -597,8 +599,10 @@ referenced from `spec.notifications.slack`.
 Apply your `GPUPlaybook` and `GPURemediationPolicy` set (samples provide a
 starting pair), plus optional `GPUMaintenanceWindow`, `GPUSignalMapping`,
 and `GPUNodeConfig` objects. Everything compiles into digest-covered
-ConfigMaps; any change rolls the controller automatically. Validation is
-fail-closed twice — at admission (CEL) and in the operator compiler.
+ConfigMaps. A change does not roll the controller: the kubelet updates the
+mounted ConfigMaps, and the controller re-reads them every 15 seconds and
+applies them in place. Validation is fail-closed twice — at admission (CEL)
+and in the operator compiler.
 
 ## 6. Verify
 
@@ -615,11 +619,14 @@ acknowledged within 90 s" — it is a connectivity signal, not GPU health.
 
 Run at least two weeks in `DryRun`, watching `kubeneuron_*` metrics and the
 audit trails of the incidents the system *would* have remediated.
-`executionMode: Enabled` is supported but off by default: admission,
-compilation, controller dispatch, and the agent executor all require
-`spec.safety.destructiveExecution` with a non-empty node selector and an
-exact acknowledgement, and the agent records every side effect in a
-crash-safe action journal (intent before start, outcome before reporting).
+`executionMode: Enabled` is supported but off by default: admission and
+compilation require `spec.safety.destructiveExecution` with a non-empty node
+selector and an exact acknowledgement; controller dispatch requires the
+compiled node selector (a hand-written controller config may set
+`destructive_execution_all_nodes: true` instead), and an operator-managed
+agent is armed only by the controller's answer for its node's labels. The
+agent records every side effect in a crash-safe action journal (intent before
+start, outcome before reporting).
 Confine any move to `Enabled` to the narrowest node selector that covers
 the fleet you intend. For example, the following fragment of a KubeNeuron
 resource enables execution installation-wide and limits destructive actions

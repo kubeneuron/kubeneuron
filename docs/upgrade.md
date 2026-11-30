@@ -323,7 +323,7 @@ With Helm, the rollback deletes the six ClusterRoles at once. The bindings
 `<name>-controller` in the installation namespace. Without their roles the
 bindings give nothing; the next upgrade uses them again.
 
-From the rollback until the rc.2 operator makes the binding
+With Helm, from the rollback until the rc.2 operator makes the binding
 `<name>-controller` again, the controller has no cluster-wide access: it
 cannot list Nodes or review the tokens of agents. Under issuer Operator the
 rc.2 operator makes the binding only after the key step above, so run that
@@ -497,9 +497,11 @@ automation because the restored store is older than the one it last used;
 check the incidents and run `kubeneuronctl resume`.
 
 Rolling back only the controller and agent images fails. The rc.2 operator
-passes `--nvidia-runtime-devices` to the agent. The rc.1 agent exits on
-startup because it does not recognize that flag. Until the rollback is completed in the order above,
-no agent runs and faults the agent detects are not detected.
+passes `--nvidia-runtime-devices` to the agent, except when
+`spec.agent.deviceAccess` is `None` or node-level actions are enabled. The
+rc.1 agent exits on startup because it does not recognize that flag. Where
+the flag is passed, no agent runs, and no fault is detected through the
+agents, until the rollback is completed in the order above.
 
 The upgrade from rc.1, the refusal by rc.1, the rollback in this order and a
 second upgrade were rehearsed on kind for both stores. They were not rehearsed
