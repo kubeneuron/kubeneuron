@@ -567,9 +567,10 @@ func signingKeysRetainedMessage(namespace string, retained []string) string {
 // mounts. It includes external material as well: cert-manager updates also
 // require a pod restart because Go loads these files once at process startup.
 // The controller and agent digests are deliberately separate — one union
-// digest would roll the controller Deployment when only the agents' server-CA
-// trust expanded, which the rotation protocol (and its integration assertion)
-// forbids: a phase rolls only its consumers.
+// digest would roll the SQLite controller Deployment when only the agents'
+// server-CA trust expanded, which the rotation protocol (and its integration
+// assertion) forbids: a phase rolls only the workloads that mount what it
+// changes. A PostgreSQL controller mounts the server CA too.
 func (r *KubeNeuronReconciler) tlsRevision(
 	ctx context.Context,
 	installation *kubeneuronv1alpha1.KubeNeuron,
@@ -623,6 +624,17 @@ func (r *KubeNeuronReconciler) tlsRevision(
 			continue
 		}
 		write(h, string(role), caKeys[role], secret.Data[caKeys[role]])
+	}
+	// With a PostgreSQL store the controller also mounts the server-CA
+	// bundle: the standby verifies the leader's serving certificate with it
+	// on its pair connection, and reads it once at start. A change of the
+	// server CA then rolls the controller as well as the agents.
+	if installation.Spec.WorkflowStore.Type == "Postgres" {
+		if secret := selectSecret(RoleServerCA); secret == nil {
+			write(controllerHash, "pair-"+string(RoleServerCA), "missing", nil)
+		} else {
+			write(controllerHash, "pair-"+string(RoleServerCA), caKeys[RoleServerCA], secret.Data[caKeys[RoleServerCA]])
+		}
 	}
 	// The public serving secret is mounted by the controller only.
 	if ref := installation.Spec.TLS.PublicServerSecretRef; ref != nil && ref.Name != "" {

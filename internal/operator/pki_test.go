@@ -616,11 +616,22 @@ func TestExternalIssuerNeverWritesMaterial(t *testing.T) {
 }
 
 // The TLS revision is scoped per workload: a digest that unioned all four
-// roles would roll the controller Deployment when only the agents' server-CA
-// trust expanded, breaking the rotation protocol's promise that a phase rolls
-// only its consumers (caught live by the kind rotation-scope assertion).
+// roles would roll the SQLite controller Deployment when only the agents'
+// server-CA trust expanded, breaking the rotation protocol's promise that a
+// phase rolls only the workloads that mount what it changes (caught live by
+// the kind rotation-scope assertion). A PostgreSQL controller mounts the
+// server CA for its pair connection, so a change of it rolls the controller:
+// otherwise the standby keeps the bundle it read at start and cannot verify a
+// leader that serves a leaf of the new CA.
 func TestTLSRevisionIsScopedToWhatEachWorkloadMounts(t *testing.T) {
+	for _, store := range []string{"SQLite", "Postgres"} {
+		t.Run(store, func(t *testing.T) { tlsRevisionScope(t, store) })
+	}
+}
+
+func tlsRevisionScope(t *testing.T, store string) {
 	installation := pkiInstallation()
+	installation.Spec.WorkflowStore.Type = store
 	r := &KubeNeuronReconciler{}
 	secretFor := func(role PKIRole, generation string) *corev1.Secret {
 		names, _ := pkiSecretNames(installation)
@@ -653,7 +664,9 @@ func TestTLSRevisionIsScopedToWhatEachWorkloadMounts(t *testing.T) {
 		{RoleServer, true, false},   // serving leaf: controller mounts it
 		{RoleClientCA, true, false}, // client CA: controller verifies agents with it
 		{RoleClient, false, true},   // client leaf: agents present it
-		{RoleServerCA, false, true}, // server CA: agents trust it — expand-trust must NOT roll the controller
+		// server CA: agents trust it; only a PostgreSQL controller mounts it,
+		// so with SQLite expand-trust must NOT roll the controller
+		{RoleServerCA, store == "Postgres", true},
 	}
 	for _, tc := range cases {
 		mutated := pkiInputs{}
