@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# The reboot command of hack/agent-skew.sh: the node gets the boot ID $1,
+# and the agent that ran the command ends, as on a real reboot.
+printf '%s\n' "$1" >"${SKEW_BOOT_FILE:?}"
+kill -KILL "$PPID"

@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+
+set -euo pipefail
+
+# An agent and a controller of different releases, without Kubernetes. The
+# agent binary of EARLIER (default v1.0.0-rc.2), built from git, and the
+# agent of this tree each run against the agent routes and store of this
+# tree's controller, in tests of internal/controller built with the
+# agentskew tag:
+#
+#   - registration, heartbeat, the GPU report, one action that succeeds and
+#     one that is refused (TestAgentSkewWire);
+#   - a reboot on a node that is not armed, a reboot that runs and changes
+#     the boot ID, and a DCGM diagnostic without a DCGM client, through the
+#     controller's step (TestAgentSkewRefusedReboot, TestAgentSkewReboot,
+#     TestAgentSkewDiagnosticWithoutDCGM);
+#   - the kernel log after the earlier agent is replaced by this tree's in
+#     the same boot (TestAgentSkewKernelLogAfterUpgrade).
+#
+# The agent of this tree also runs against the controller of EARLIER,
+# TestAgentSkewWire only: the documented upgrade replaces the controller
+# first, so that mix exists only on a rollback.
+#
+# The tests run in one privileged Linux container: the agent reads its boot
+# ID from /proc/sys/kernel/random/boot_id, and the container binds a file
+# over it that the tests write. Writes to /dev/kmsg go to the kernel log of
+# the container's host.
+#
+# Env:
+#   EARLIER     release tag whose agent and controller are tested (default
+#               v1.0.0-rc.2)
+#   OUT_DIR     where the test output and agent logs go (default
+#               bin/agent-skew, which git ignores)
+#   GO_BIN, DOCKER_BIN
+
+EARLIER=${EARLIER:-v1.0.0-rc.2}
+GO_BIN=${GO_BIN:-go}
+DOCKER_BIN=${DOCKER_BIN:-docker}
+# The Alpine image of build/Dockerfile.
+IMAGE=alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+
+root=$(git rev-parse --show-toplevel)
+OUT_DIR=${OUT_DIR:-$root/bin/agent-skew}
+work=$(mktemp -d "${TMPDIR:-/tmp}/agent-skew.XXXXXX")
+trap 'rm -rf "${work:?}"' EXIT
+
+die() {
+	echo "agent-skew: $*" >&2
+	exit 1
+}
+
+arch=$("$DOCKER_BIN" version --format '{{.Server.Arch}}') || die "docker is not available"
+mkdir -p "$work/bin" "$work/earlier"
+git -C "$root" archive "$EARLIER" | tar -x -C "$work/earlier" || die "cannot read $EARLIER from git"
+
+build() { (cd "$1" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch "$GO_BIN" "${@:2}"); }
+echo "agent-skew: building the agent and the controller tests of $EARLIER and of this tree for linux/$arch"
+build "$root" build -o "$work/bin/agent-current" ./cmd/kubeneuron-agent
+build "$work/earlier" build -o "$work/bin/agent-earlier" ./cmd/kubeneuron-agent
+build "$root" test -c -tags agentskew -o "$work/bin/controller-current.test" ./internal/controller
+# The earlier tree gets only the wire test: the step tests use what that
+# release's controller does not have.
+cp "$root/internal/controller/agent_skew_test.go" "$work/earlier/internal/controller/"
+build "$work/earlier" test -c -tags agentskew -o "$work/bin/controller-earlier.test" ./internal/controller
+cp "$root/hack/agent-skew/nvidia-smi" "$root/hack/agent-skew/reboot" "$work/bin/"
+
+# One run: controller, agent, its release, the refusal code that controller
+# reads for a reboot on a node that is not armed, and the tests. Each test
+# starts with a node whose agent has no state.
+cat >"$work/run.sh" <<'EOF'
+#!/bin/sh
+set -eu
+touch /skew/boot_id
+mount --bind /skew/boot_id /proc/sys/kernel/random/boot_id
+failed=0
+run() {
+	controller=$1 agent=$2 release=$3 refusal=$4
+	shift 4
+	for test in "$@"; do
+		rm -rf /var/lib/kube-neuron && mkdir -p /var/lib/kube-neuron
+		name="$controller-controller.$agent-agent.$test"
+		echo "== $name"
+		mkdir -p "/skew/out/$name"
+		if ! SKEW_AGENT=/skew/bin/agent-$agent SKEW_AGENT_EARLIER=/skew/bin/agent-earlier \
+			SKEW_AGENT_RELEASE=$release SKEW_WANT_REFUSAL=$refusal \
+			SKEW_SMI=/skew/bin/nvidia-smi SKEW_REBOOT=/skew/bin/reboot \
+			SKEW_BOOT_FILE=/skew/boot_id SKEW_LOG_DIR=/skew/out/$name \
+			/skew/bin/controller-$controller.test -test.run "^$test\$" -test.v -test.count=1 \
+			>"/skew/out/$name.log" 2>&1; then
+			failed=1
+			echo "FAIL $name"
+		fi
+		grep -E '^(--- |    agent_skew|ok|PASS|FAIL)' "/skew/out/$name.log" || true
+	done
+}
+steps="TestAgentSkewWire TestAgentSkewRefusedReboot TestAgentSkewReboot TestAgentSkewDiagnosticWithoutDCGM"
+# shellcheck disable=SC2086 # The test names are words.
+run current earlier earlier "" $steps
+# shellcheck disable=SC2086
+run current current current not_started $steps TestAgentSkewKernelLogAfterUpgrade
+run earlier current current "" TestAgentSkewWire
+exit $failed
+EOF
+mkdir -p "$work/out"
+status=0
+"$DOCKER_BIN" run --rm --privileged -v "$work:/skew" "$IMAGE" sh /skew/run.sh || status=$?
+rm -rf "${OUT_DIR:?}" && mkdir -p "$OUT_DIR" && cp -R "$work"/out/. "$OUT_DIR"/
+echo "agent-skew: output in $OUT_DIR"
+[[ $status -eq 0 ]] || die "a test failed"
+echo "agent-skew: OK"

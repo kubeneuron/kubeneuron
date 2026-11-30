@@ -1,0 +1,20 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# A synthetic nvidia-smi with one idle GPU, for hack/agent-skew.sh.
+for arg in "$@"; do
+	case $arg in
+	--query-gpu=index,uuid,name,pci.bus_id)
+		echo "0, GPU-00000000-0000-4000-8000-00000000a5e0, Tesla T4, 00000000:00:1E.0"
+		exit 0
+		;;
+	--query-gpu=count) echo 1; exit 0 ;;
+	--query-gpu=index) echo 0; exit 0 ;;
+	--query-gpu=mig.mode.current) echo "[N/A]"; exit 0 ;;
+	--query-gpu=driver_version) echo "580.178.04"; exit 0 ;;
+	--query-gpu=persistence_mode) echo "Enabled"; exit 0 ;;
+	--query-compute-apps=pid) exit 0 ;;
+	-q) echo "GPU 00000000:00:1E.0"; exit 0 ;;
+	esac
+done
+echo "unsupported synthetic nvidia-smi query: $*" >&2
+exit 1

@@ -319,6 +319,14 @@ test-journal-kind:
 	CLUSTER_NAME="$(KIND_CLUSTER_NAME)" KIND_BIN="$(KIND)" KUBECTL_BIN="$(KUBECTL)" \
 	./hack/kind-journal.sh
 
+# An agent and a controller of different releases, in a Linux container
+# without Kubernetes: the agent of EARLIER (default v1.0.0-rc.2), built from
+# git, against this tree's controller, and this tree's agent against both
+# (hack/agent-skew.sh).
+.PHONY: test-agent-skew
+test-agent-skew:
+	GO_BIN="$(GO)" ./hack/agent-skew.sh
+
 # The DCGM diagnostic's wiring with node-level actions on its own kind cluster
 # (1 control plane + 1 worker): our test double of the dcgmi client in the
 # worker's binDir, attestation, a Quick health check that runs it and one that
