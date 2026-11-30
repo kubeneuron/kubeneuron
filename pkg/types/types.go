@@ -1462,7 +1462,10 @@ const (
 	// asked only because a metric alert alone reported the fault, and the
 	// node has since confirmed it; or, on the channel
 	// ApprovalChannelResetUnavailable, the step is a GPU reset the node's
-	// fresh report says cannot succeed. Like a decision, it closes the round.
+	// fresh report says cannot succeed; or, on the channel
+	// ApprovalChannelProviderUnavailable, the step cannot run until a person
+	// acts on why the cloud provider holds it. Like a decision, it closes the
+	// round.
 	ApprovalWithdrawn ApprovalDecision = "withdrawn"
 	// ApprovalRequested is not a decision: it records, at the moment an
 	// incident parks for approval, the identity of the step the human is being
@@ -1487,6 +1490,13 @@ const (
 // cannot succeed: the incident goes to a person instead of waiting for a
 // decision.
 const ApprovalChannelResetUnavailable = "reset-unavailable"
+
+// ApprovalChannelProviderUnavailable is the channel of the controller's
+// withdrawal of a round whose step the cloud provider holds for a reason a
+// person has to act on, such as a node whose group the provider cannot
+// confirm. The incident waits; once the provider lets the step run, it is
+// decided again.
+const ApprovalChannelProviderUnavailable = "provider-unavailable"
 
 type Approval struct {
 	IncidentID string           `json:"incident_id"`

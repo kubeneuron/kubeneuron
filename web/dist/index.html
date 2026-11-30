@@ -311,6 +311,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
       <div class="stats" id="stats"></div>
       <div id="gpuVisibility" class="notice" style="display:none"></div>
       <div id="removeFirstHeld" class="notice" style="display:none"></div>
+      <div id="providerHolds" class="notice" style="display:none"></div>
       <div id="notificationDrops" class="notice" style="display:none"></div>
       <div class="sectiontitle">Fleet health</div>
       <div class="fleet" id="fleetGrid"></div>
@@ -1076,8 +1077,18 @@ async function loadGPUVisibility(){
   $("gpuVisibility").style.display = gpuVisibility.lines ? "block" : "none";
   $("gpuVisibility").innerHTML = gpuVisibility.lines;
 }
+// The lines kubeneuronctl status prints for the incidents that wait because
+// their cloud provider does not let KubeNeuron take the node out of service.
+// A controller from a release that does not report them answers 404: no lines.
+async function loadProviderHolds(){
+  let lines;
+  try { lines = ((await api("/api/v1/provider-holds")).holds || []).map(h => `<div>${esc(h.line)}</div>`).join(""); }
+  catch(e){ lines = e.status === 404 ? "" : `<div>${esc("incidents waiting for the cloud provider unknown: " + e.message)}</div>`; }
+  $("providerHolds").style.display = lines ? "block" : "none";
+  $("providerHolds").innerHTML = lines;
+}
 async function loadView(view){
-  if(view==="overview") return Promise.all([loadRecoveryReport(), loadNotificationDrops(), loadGPUVisibility()]);
+  if(view==="overview") return Promise.all([loadRecoveryReport(), loadNotificationDrops(), loadGPUVisibility(), loadProviderHolds()]);
   if(view==="readiness") return loadReadiness();
   if(view==="operations") return loadOperations();
   if(view==="autonomy") return loadAutonomy();
@@ -1223,6 +1234,9 @@ async function recomputeImpact(id){
 function decisionBinding(d){
   if(d.decision === "withdrawn" && d.decision_channel === "reset-unavailable"){
     return `<span class="pill NEEDS_HUMAN">withdrawn</span> <span class="small">the step cannot succeed, because a GPU reset is not possible on this node; the incident went to a person and no decision is needed</span>`;
+  }
+  if(d.decision === "withdrawn" && d.decision_channel === "provider-unavailable"){
+    return `<span class="pill OBSERVING">withdrawn</span> <span class="small">the step cannot run while the incident waits for its cloud provider (see Recovery eligibility); no decision is needed, and a new request follows when the step can run if it still needs approval</span>`;
   }
   if(d.decision === "withdrawn"){
     let held = "";
@@ -1380,6 +1394,9 @@ async function renderDrawer(){
     if(d.decision === "withdrawn" && d.channel === "reset-unavailable"){
       notice.style.display = "block";
       notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the step cannot succeed, because a GPU reset is not possible on the node, and the incident went to a person. No decision is needed. <button class="btn" type="button" onclick="refreshDecidedIncident()">Refresh incident</button>`;
+    } else if(d.decision === "withdrawn" && d.channel === "provider-unavailable"){
+      notice.style.display = "block";
+      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the step cannot run while the incident waits for its cloud provider. No decision is needed; when the step can run, a new request follows if it still needs approval. <button class="btn" type="button" onclick="refreshDecidedIncident()">Refresh incident</button>`;
     } else if(d.decision === "withdrawn"){
       notice.style.display = "block";
       notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the fault was confirmed on the node, so the Automatic policy decides the step again. No decision is needed. <button class="btn" type="button" onclick="refreshDecidedIncident()">Refresh incident</button>`;

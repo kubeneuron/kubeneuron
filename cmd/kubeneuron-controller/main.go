@@ -584,9 +584,10 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		// The recovery report reaches the API through an optional interface,
 		// so a signature drift would degrade to a permanent 503 instead of a
 		// build failure. Assert the wiring here, where both packages are in
-		// scope. The store retention does too.
+		// scope. The store retention and the provider holds do too.
 		var _ httpapi.RecoveryReportBackend = ctrl
 		var _ httpapi.StoreRetentionReporter = ctrl
+		var _ httpapi.ProviderHoldBackend = ctrl
 		api.EnableOperatorAPI(ctrl, token)
 		api.SetOperatorTokenProvider(newCachedTokenFile(apiTokenFile, token, log).get)
 		if auth.usersDir != "" {

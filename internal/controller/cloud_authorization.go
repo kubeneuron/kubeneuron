@@ -17,8 +17,13 @@ import (
 // An approval cannot supply missing provider capabilities or repair evidence.
 // skip is set for a recycle step the provider does not allow on a node it
 // would still let us replace: the recycle is not applicable, not unavailable.
+// It holds every step that step admission asks the provider about: those of a
+// ladder with a cloud step, and, on a node matched to its cloud instance, the
+// cordon, drain and eviction of a ladder without one. Such a step waits here,
+// where no approval was asked for it yet, not at admission, after one.
 func (c *Controller) holdUnavailableCloudRecovery(ctx context.Context, inc *types.Incident, step *playbook.Step) (held bool, skip string, err error) {
-	if !c.cloudRecoveryLadder(ctx, inc.Playbook) && !cloudRecoveryAction(step.Action) {
+	if !c.cloudRecoveryLadder(ctx, inc.Playbook) && !cloudRecoveryAction(step.Action) &&
+		(inc.CloudIdentity == nil || !takesNodeOutOfService(step.Action)) {
 		return false, "", nil
 	}
 	// This cache only paces waiting assessments. requireCloudRecovery always
@@ -43,13 +48,9 @@ func (c *Controller) holdUnavailableCloudRecovery(ctx context.Context, inc *type
 	if entry != nil && entry.key == key && waiting && now.Sub(entry.at) < time.Minute {
 		return entry.held, entry.skip, nil
 	}
-	if entry == nil {
-		entry = &cloudAssessment{}
-	}
-	held, skip, err = c.assessUnavailableCloudRecovery(ctx, inc, step, entry)
+	held, skip, err = c.assessUnavailableCloudRecovery(ctx, inc, step)
 	if err == nil && waiting && inc.State == key.state {
-		entry.key, entry.at, entry.held, entry.skip = key, now, held, skip
-		c.cloudAssessments[inc.ID] = entry
+		c.cloudAssessments[inc.ID] = &cloudAssessment{key: key, at: now, held: held, skip: skip}
 	} else {
 		delete(c.cloudAssessments, inc.ID)
 	}
@@ -63,15 +64,13 @@ type cloudAssessmentKey struct {
 	runtime *RuntimeConfig
 }
 type cloudAssessment struct {
-	key         cloudAssessmentKey
-	at          time.Time
-	held        bool
-	skip        string
-	auditLoaded bool
-	last        *types.AuditEntry
+	key  cloudAssessmentKey
+	at   time.Time
+	held bool
+	skip string
 }
 
-func (c *Controller) assessUnavailableCloudRecovery(ctx context.Context, inc *types.Incident, step *playbook.Step, entry *cloudAssessment) (bool, string, error) {
+func (c *Controller) assessUnavailableCloudRecovery(ctx context.Context, inc *types.Incident, step *playbook.Step) (bool, string, error) {
 	matchReason, err := c.backfillCloudIdentity(ctx, inc)
 	if err != nil {
 		return true, "", err
@@ -122,40 +121,12 @@ func (c *Controller) assessUnavailableCloudRecovery(ctx context.Context, inc *ty
 	if reason == "" {
 		reason = "provider did not establish recovery eligibility"
 	}
-	// Do not copy raw provider errors into a persisted, user-visible message.
-	if !entry.auditLoaded {
-		trail, readErr := c.store.AuditTrail(ctx, inc.ID)
-		if readErr != nil {
-			return true, "", readErr
-		}
-		for i := len(trail) - 1; i >= 0; i-- {
-			if trail[i].Action == "provider-recovery-unavailable" || trail[i].Action == "provider-recovery-available" {
-				entry.last = trail[i]
-				break
-			}
-		}
-		entry.auditLoaded = true
-	}
-	last := entry.last
 	if allowed {
-		if last != nil && last.Action == "provider-recovery-unavailable" {
-			if err := c.appendAudit(ctx, inc, "system", "provider-recovery-available", "provider eligibility restored for the pinned identity; step authorization still required"); err != nil {
-				return true, "", err
-			}
-			entry.last = &types.AuditEntry{Action: "provider-recovery-available"}
+		if err := c.leaveProviderHold(ctx, inc); err != nil {
+			return true, "", err
 		}
 		return false, skip, nil
 	}
-	if last != nil && last.Action == "provider-recovery-unavailable" && last.Result == reason {
-		return true, "", nil
-	}
-	if err != nil && c.log != nil {
-		// The raw provider error goes to the log, once per new reason.
-		c.log.Warn("cloud recovery held", "incident", inc.ID, "reason", reason, "err", cloudDiagnosticCause(err))
-	}
-	if err := c.appendAudit(ctx, inc, "system", "provider-recovery-unavailable", reason); err != nil {
-		return true, "", err
-	}
-	entry.last = &types.AuditEntry{Action: "provider-recovery-unavailable", Result: reason}
-	return true, "", nil
+	// Do not copy raw provider errors into a persisted, user-visible message.
+	return true, "", c.holdForProvider(ctx, inc, reason, c.providerHoldCode(inc, verdict, err, matchReason), err)
 }

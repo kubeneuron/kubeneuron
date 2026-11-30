@@ -1908,11 +1908,18 @@ no such group, so KubeNeuron cannot confirm it. An incident on such a node
 whose ladder, from its current playbook on, has a `ReplaceNode` or
 `RecycleNode` step waits before each of its steps, its cordon included, and
 no approval is requested: an approval cannot supply what the provider did
-not confirm. `kubeneuronctl incidents show <id>` gives the reason with the
+not confirm. Once KubeNeuron has matched such a node to its EC2 instance, an
+incident whose ladder has no such step waits the same way before its first
+`Cordon`, `Drain` or `EvictGPUWorkload` step. `kubeneuronctl incidents show <id>` gives the reason with the
 audit action `provider-recovery-unavailable`: "KubeNeuron could not confirm
 that EKS is not repairing the node's EKS node group: EKS, Auto Scaling or EC2
 did not confirm the node's group and state. KubeNeuron checks again every
-minute." KubeNeuron sends no notification about this wait. Recover such a
+minute." KubeNeuron sends one notification about this wait for each
+incident, with the reason code `repair-unconfirmed` (none for a simulated
+incident), and `kubeneuronctl status` and the Overview of the control panel
+count the incidents that wait
+(see [Incidents that wait for the cloud provider](#incidents-that-wait-for-the-cloud-provider)).
+Recover such a
 node yourself, for example through Karpenter or its Auto Scaling group: once
 its Node is deleted, the incident ends as `SUPERSEDED` (see
 [When two incidents need to repair the same node](#when-two-incidents-need-to-repair-the-same-node)).
@@ -1964,6 +1971,72 @@ A recycle-first ladder, which restarts the instance and replaces it only if
 the restart fails, runs on none of the providers shipped with KubeNeuron: on
 AWS its recycle playbook is skipped or held before its cordon, and on GKE and
 AKS the operator rejects a playbook with `RecycleNode` that a policy reaches.
+
+### Incidents that wait for the cloud provider
+
+KubeNeuron asks the cloud provider whether it may take the node out of
+service before a `ReplaceNode` or `RecycleNode` step, before every step of an
+incident whose ladder, from its current playbook on, has one, and, on a node
+matched to its cloud instance, before a `Cordon`, `Drain` or
+`EvictGPUWorkload` step of any ladder. While the provider
+does not confirm it, the incident waits before the step, no approval is
+requested for the step, and KubeNeuron checks again every minute. The audit
+trail records the reason with the action `provider-recovery-unavailable` when
+the incident starts to wait and when the reason changes, and
+`provider-recovery-available` when the step can run.
+
+Each reason has a code. For a reason that needs a person, KubeNeuron sends
+one notification for each incident and each code: the incident, its node, why
+it waits with the reason code, and what to do, with any command to run at the
+end. KubeNeuron records each notification it sent in the audit trail with the
+action `provider-recovery-notified` and does not send one for the same
+incident and code again: not on the next check, not when the incident waits
+again for the same reason, and not after a restart of the controller or a
+change of leader. A notification can still be lost, for example when the
+notification queue is full, or, if the controller stops after sending it and
+before recording it, sent twice. A simulated incident (`DryRun`) sends no
+notification; the status lines count it. The notification never carries the
+provider's own text: `kubeneuronctl incidents show <id>` gives the reason in
+full.
+
+| Reason code | The incident waits because | What to do | Notification |
+|---|---|---|---|
+| `repair-unconfirmed` | the cloud provider cannot confirm the node's group | Recover the node yourself, or close the incident with `kubeneuronctl resolve <id>` | `needs_human` |
+| `permission-missing` | KubeNeuron lacks a cloud permission it needs for the node | Grant the permission that `kubeneuronctl incidents show <id>` names | `needs_human` |
+| `api-disabled` | a cloud API that KubeNeuron needs is disabled in the cluster's project | Enable the API that `kubeneuronctl incidents show <id>` names | `needs_human` |
+| `provider-not-configured` | the ladder replaces or restarts the node through a cloud provider, and no cloud provider is configured | Set `spec.cloud.provider`, or close the incident with `kubeneuronctl resolve <id>` | `needs_human` |
+| `instance-unmatched` | KubeNeuron could not match the node to a cloud instance | Close the incident with `kubeneuronctl resolve <id>`, so that the next fault opens a new one | `needs_human` |
+| `read-failed` | KubeNeuron could not read the node's group or its own permissions from the cloud provider | Nothing at first; if it lasts, check the controller's access to the provider's API | `action_taken` |
+| `native-repair-on` | the node pool has the cloud provider's own repair on, and KubeNeuron leaves the node to it | Nothing; to have only one of the two repair the pool, turn the other off | `action_taken` |
+| `pool-changed-recently`, `pool-update-running`, `pool-activity-running`, `pool-changed-during-check` | the node pool is being updated or has just changed | Nothing: the wait ends when the pool is not changing | none |
+
+PagerDuty pages a `needs_human` notification at `critical` and receives an
+`action_taken` one at `info`. A wait without a code of its own, such as one
+while KubeNeuron has not yet matched the node to its cloud instance, sends no
+notification.
+
+When the incident already waits for approval of the step, for a reason in the
+table other than `read-failed` and the pool's codes, its approval round is
+withdrawn: the step cannot run until the reason is gone, and a person asked to
+approve it would approve nothing. The notification says so, unless the
+incident is simulated; when the channels were told about the reason before,
+the withdrawal is sent as `action_taken`.
+A decision recorded before the withdrawal stands. Approve or reject of the
+withdrawn round is answered `409` `already-decided`, with the decision
+`withdrawn` and the channel `provider-unavailable`. When the step can run,
+KubeNeuron decides it again and requests a new approval if it still needs
+one. After an upgrade, this applies on the first check to an incident that
+waited for approval of such a step.
+
+`kubeneuronctl status` and the Overview of the control panel print a line for
+each reason code with how many incidents wait for it, why, up to five of the
+incidents, and what to do; the pool's codes share one line, and so do the
+waits without a code. `GET /api/v1/provider-holds` returns the same lines. The
+leader counts the incidents it checked in the last two minutes, without
+reading the store: after a restart of the controller or a change of leader, an
+incident is counted from its first check, within a minute.
+
+Checked in unit tests; it has not run on a live cluster.
 
 ## Rebooting a node from the agent container
 

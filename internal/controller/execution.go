@@ -108,7 +108,12 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 			if c.logOnce.first(key) {
 				c.log.Info("cloud recovery held before step admission", "incident", inc.ID, "step", step.Name, "reason", err.Error())
 			}
-			return nil
+			return c.holdAtAdmission(ctx, inc, err)
+		}
+		if takesNodeOutOfService(step.Action) {
+			if err := c.leaveHoldAtAdmission(ctx, inc); err != nil {
+				return err
+			}
 		}
 	}
 	// A step that needs approval starts only under a person's decision or the

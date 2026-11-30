@@ -116,3 +116,16 @@ func TestAlreadyDecidedNamesTheRecordedDecision(t *testing.T) {
 		t.Fatalf("got %q, want %q", err.Error(), want)
 	}
 }
+
+// A round the controller withdrew while the incident waits for its cloud
+// provider says why the decision is not recorded and that none is needed.
+func TestAlreadyDecidedNamesAWithdrawalForTheProvider(t *testing.T) {
+	err := AlreadyDecided{IncidentID: "inc-1", Round: 2, Prior: &types.Approval{
+		Decision: types.ApprovalWithdrawn, Actor: "system", Channel: types.ApprovalChannelProviderUnavailable}}
+	want := "Approval round 2 of incident inc-1 was withdrawn: the step cannot run while the incident waits for its cloud provider. " +
+		"Your decision was not recorded, and none is needed; when the step can run, a new request follows if it still needs approval. " +
+		"To see why the incident waits, run kubeneuronctl incidents show inc-1"
+	if err.Error() != want {
+		t.Fatalf("got %q, want %q", err.Error(), want)
+	}
+}

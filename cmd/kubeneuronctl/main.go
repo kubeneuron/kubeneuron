@@ -200,6 +200,7 @@ func cmdStatus() *cobra.Command {
 				_, _ = fmt.Fprintln(out, line)
 			}
 		}
+		_, _ = fmt.Fprint(out, providerHoldLines(c))
 		_, _ = fmt.Fprint(out, notificationDropLines(c))
 		_, _ = fmt.Fprintf(out, "incidents: %d total\n", len(incidents))
 		for _, state := range []types.IncidentState{
@@ -501,6 +502,9 @@ func cmdIncidents() *cobra.Command {
 		if inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 && detail.Decision == string(types.ApprovalWithdrawn) &&
 			detail.DecisionChannel == types.ApprovalChannelResetUnavailable {
 			_, _ = fmt.Fprintf(out, "approval:  round %d withdrawn: the step cannot succeed, because a GPU reset is not possible on this node; the incident goes to a person and no decision is needed\n", inc.ApprovalEpoch)
+		} else if inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 && detail.Decision == string(types.ApprovalWithdrawn) &&
+			detail.DecisionChannel == types.ApprovalChannelProviderUnavailable {
+			_, _ = fmt.Fprintf(out, "approval:  round %d withdrawn: the step cannot run while the incident waits for its cloud provider (the reason is below); no decision is needed, and a new request follows when the step can run if it still needs approval\n", inc.ApprovalEpoch)
 		} else if inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 && detail.Decision == string(types.ApprovalWithdrawn) {
 			_, _ = fmt.Fprintf(out, "approval:  round %d withdrawn: the fault was confirmed on the node, so the Automatic policy decides the step again; no decision is needed\n", inc.ApprovalEpoch)
 			if held := heldSinceWithdrawal(detail.Audit); held != "" {

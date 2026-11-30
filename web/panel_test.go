@@ -438,7 +438,7 @@ func TestPanelOverviewSaysWhatTheNotificationChannelsLost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page := string(raw); !strings.Contains(page, `if(view==="overview") return Promise.all([loadRecoveryReport(), loadNotificationDrops(), loadGPUVisibility()]);`) ||
+	if page := string(raw); !strings.Contains(page, `if(view==="overview") return Promise.all([loadRecoveryReport(), loadNotificationDrops(), loadGPUVisibility(), loadProviderHolds()]);`) ||
 		!strings.Contains(page, `id="notificationDrops"`) {
 		t.Fatal("the overview does not show the lost notifications")
 	}
@@ -662,6 +662,56 @@ setTimeout(() => process.stdout.write(JSON.stringify({Paths: paths, Seen: Object
 	}
 	if c := got.Seen["gpu-c"]; c.Doc != nil {
 		t.Errorf("gpu-c: %+v", c)
+	}
+}
+
+// The overview shows the lines kubeneuronctl status prints for the incidents
+// that wait for their cloud provider, escaped, one block for all of them.
+// None waiting, or a controller that does not report them, shows no block;
+// one that fails to answer says so.
+func TestPanelOverviewSaysWhichIncidentsWaitForTheCloudProvider(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page := string(raw); !strings.Contains(page, `loadProviderHolds()]);`) || !strings.Contains(page, `id="providerHolds"`) {
+		t.Fatal("the overview does not show the incidents waiting for the cloud provider")
+	}
+	holds := map[string]any{"holds": []map[string]any{
+		{"codes": []string{"repair-unconfirmed"}, "incidents": []string{"a"}, "line": "1 incident waits: the cloud provider cannot confirm the node's <group>."},
+		{"incidents": []string{"b", "c"}, "line": "2 incidents wait: the node pool is being updated."},
+	}}
+	type block struct{ Display, HTML string }
+	var got []block
+	panelScript(t, []string{"loadProviderHolds"}, `
+const holds = JSON.parse(process.argv[1]);
+const elements = {};
+const $ = id => elements[id] || (elements[id] = {style: {}});
+let answer;
+async function api(path){
+  if(path !== "/api/v1/provider-holds") throw new Error("unexpected " + path);
+  if(answer.status){ const err = new Error(answer.text); err.status = answer.status; throw err; }
+  return answer.body;
+}
+(async () => {
+  const loads = [];
+  for(const a of [{body: holds}, {body: {holds: []}}, {status: 404, text: "404 page not found"}, {status: 503, text: "provider holds <unavailable>"}, {body: {}}]){
+    answer = a;
+    await loadProviderHolds();
+    loads.push({Display: $("providerHolds").style.display, HTML: $("providerHolds").innerHTML});
+  }
+  process.stdout.write(JSON.stringify(loads));
+})();
+`, holds, &got)
+	want := []block{
+		{"block", "<div>1 incident waits: the cloud provider cannot confirm the node&#39;s &lt;group&gt;.</div><div>2 incidents wait: the node pool is being updated.</div>"},
+		{"none", ""},
+		{"none", ""},
+		{"block", "<div>incidents waiting for the cloud provider unknown: provider holds &lt;unavailable&gt;</div>"},
+		{"none", ""},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("blocks:\n%q\nwant:\n%q", got, want)
 	}
 }
 
@@ -1114,7 +1164,8 @@ process.stdout.write(rows.innerHTML);
 }
 
 // A round the controller withdrew because the reset cannot succeed says so,
-// and a round withdrawn because the fault was confirmed keeps its text.
+// a round withdrawn while the cloud provider holds its step says that, and a
+// round withdrawn because the fault was confirmed keeps its text.
 func TestPanelNamesTheWithdrawalOfAResetThatCannotSucceed(t *testing.T) {
 	raw, err := os.ReadFile("dist/index.html")
 	if err != nil {
@@ -1129,6 +1180,7 @@ func TestPanelNamesTheWithdrawalOfAResetThatCannotSucceed(t *testing.T) {
 	script := escLine + "\n" + panelFunction(t, page, "decisionBinding") + `
 process.stdout.write(JSON.stringify({
   reset: decisionBinding({decision: "withdrawn", decision_channel: "reset-unavailable"}),
+  provider: decisionBinding({decision: "withdrawn", decision_channel: "provider-unavailable"}),
   confirmed: decisionBinding({decision: "withdrawn", decision_channel: "system", audit: []}),
 }));
 `
@@ -1136,14 +1188,25 @@ process.stdout.write(JSON.stringify({
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}
-	var got struct{ Reset, Confirmed string }
+	var got struct{ Reset, Provider, Confirmed string }
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 	if !strings.Contains(got.Reset, "a GPU reset is not possible on this node; the incident went to a person") || strings.Contains(got.Reset, "confirmed") {
 		t.Fatalf("reset withdrawal: %s", got.Reset)
 	}
+	if !strings.Contains(got.Provider, "the step cannot run while the incident waits for its cloud provider") ||
+		!strings.Contains(got.Provider, "no decision is needed, and a new request follows when the step can run") ||
+		strings.Contains(got.Provider, "GPU reset") || strings.Contains(got.Provider, "confirmed") {
+		t.Fatalf("provider withdrawal: %s", got.Provider)
+	}
 	if !strings.Contains(got.Confirmed, "the fault was confirmed on the node") {
 		t.Fatalf("confirmed withdrawal: %s", got.Confirmed)
+	}
+	// A decision the API refused with 409 because the provider withdrew the
+	// round says so above the preview.
+	if !strings.Contains(page, `d.decision === "withdrawn" && d.channel === "provider-unavailable"`) ||
+		!strings.Contains(page, "This approval round was withdrawn: the step cannot run while the incident waits for its cloud provider. No decision is needed;") {
+		t.Fatal("the notice after a refused decision does not name a round the provider withdrew")
 	}
 }

@@ -180,6 +180,13 @@ type Controller struct {
 	cloudWarnings      map[[2]string]cloudWarning
 	cloudWarningsSwept time.Time
 
+	// providerHolds is what this controller knows of each incident's
+	// provider hold: read from the incident's audit when it enters the hold,
+	// kept while the hold is checked (provider_hold.go).
+	providerHoldMu    sync.Mutex
+	providerHolds     map[string]*providerHoldState
+	providerHoldSwept time.Time
+
 	// checkpointNow and checkpointPoll are the clock and the observation pace
 	// of the checkpoint coordination pre-phase (checkpoint.go). Both are nil /
 	// zero in production, meaning the wall clock and the default interval;

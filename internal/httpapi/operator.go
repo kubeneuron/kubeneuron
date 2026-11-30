@@ -477,6 +477,7 @@ func (s *Server) registerOperatorRoutes(mux routeMux) {
 	mux.HandleFunc("GET /api/v1/runtime-config", s.requireOperator(s.handleRuntimeConfig))
 	mux.HandleFunc("GET "+StoreRetentionPath, s.requireOperator(s.handleStoreRetention))
 	mux.HandleFunc("GET "+NotificationDropsPath, s.requireOperator(s.handleNotificationDrops))
+	mux.HandleFunc("GET "+ProviderHoldsPath, s.requireOperator(s.handleProviderHolds))
 	mux.HandleFunc("GET /api/v1/version", s.requireOperator(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]string{"version": s.controllerVersion})
 	}))

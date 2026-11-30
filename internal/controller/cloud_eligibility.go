@@ -52,18 +52,26 @@ func (c *Controller) cloudCheckWarning(incident, action, reason string, err erro
 }
 
 func (c *Controller) missingCloudIdentityReason(incidentID string) string {
-	recycler, ok := c.platform.(interface{ CloudRecyclingConfigured() bool })
-	if !ok || !recycler.CloudRecyclingConfigured() {
+	if !c.cloudProviderConfigured() {
 		return "no cloud provider is configured, so this node cannot be replaced — set spec.cloud.provider (see docs/install.md)"
 	}
-	guide := "docs/install.md"
+	return "KubeNeuron could not match this node to a cloud instance, so it cannot be replaced — the incident has no record of which instance belonged to the node when it opened; check that the node has a provider ID and that the controller can read the Kubernetes node (see " + c.cloudGuide() + "), then resolve this incident with kubeneuronctl resolve " + incidentID + " --actor <who> so that the next fault opens a new one"
+}
+
+func (c *Controller) cloudProviderConfigured() bool {
+	recycler, ok := c.platform.(interface{ CloudRecyclingConfigured() bool })
+	return ok && recycler.CloudRecyclingConfigured()
+}
+
+// cloudGuide is the page that sets up the configured cloud provider.
+func (c *Controller) cloudGuide() string {
 	if provider, ok := c.platform.(interface{ CloudProviderName() string }); ok {
 		switch name := provider.CloudProviderName(); name {
 		case "aws", "azure", "gcp":
-			guide = "docs/cloud-" + name + ".md"
+			return "docs/cloud-" + name + ".md"
 		}
 	}
-	return "KubeNeuron could not match this node to a cloud instance, so it cannot be replaced — the incident has no record of which instance belonged to the node when it opened; check that the node has a provider ID and that the controller can read the Kubernetes node (see " + guide + "), then resolve this incident with kubeneuronctl resolve " + incidentID + " --actor <who> so that the next fault opens a new one"
+	return "docs/install.md"
 }
 
 // cloudRecoveryEligibility is the shared pre-authorization query. A negative
@@ -104,21 +112,9 @@ func takesNodeOutOfService(action string) bool {
 	return false
 }
 
-// cloudRecoveryCheckError keeps errors.Is classification available to the
-// executor without serializing the underlying provider response into an audit.
+// cloudLogHint ends a reason whose provider message stays out of the
+// incident: the controller log has it.
 const cloudLogHint = ". See the controller log for the full provider message."
-
-type cloudRecoveryCheckError struct {
-	reason string
-	cause  error
-}
-
-func (e cloudRecoveryCheckError) Error() string {
-	return errCloudRecoveryUnavailable.Error() + ": " + e.reason + cloudLogHint
-}
-func (e cloudRecoveryCheckError) Unwrap() []error {
-	return []error{errCloudRecoveryUnavailable, e.cause}
-}
 
 func cloudDiagnosticCause(err error) error {
 	var hold *cloud.RecoveryHold
@@ -141,11 +137,12 @@ func (c *Controller) requireCloudRecovery(ctx context.Context, inc *types.Incide
 	}
 	v, err := c.cloudRecoveryEligibility(ctx, inc)
 	c.cloudCheckWarning(inc.ID, "cloud recovery check failed", v.Reason, err)
-	if err != nil {
-		return cloudRecoveryCheckError{reason: v.Reason, cause: err}
-	}
-	if !cloudRecoveryAllowed(v, step.Action) {
-		return fmt.Errorf("%w: %s", errCloudRecoveryUnavailable, v.Reason)
+	if err != nil || !cloudRecoveryAllowed(v, step.Action) {
+		reason := v.Reason
+		if reason == "" {
+			reason = "provider did not establish recovery eligibility"
+		}
+		return &providerRefusal{reason: reason, code: c.providerHoldCode(inc, v, err, ""), cause: err}
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
@@ -320,9 +321,9 @@ func TestNativeRepairLeavesEveryStepOnTheNodeOfALadderWithoutACloudStep(t *testi
 // A node the provider cannot confirm is clear of the cloud's own repair, as
 // on AWS a node outside an EKS managed node group, holds a recycle-first
 // ladder before its cordon, also when checked again a minute later: no
-// approval is asked, the audit gives the provider's reason once, and no
-// notification is sent.
-func TestUnconfirmedCloudRecoveryHoldsWithoutApprovalOrNotification(t *testing.T) {
+// approval is asked, the audit gives the provider's reason once, and the
+// channels are told once.
+func TestUnconfirmedCloudRecoveryHoldsWithoutApprovalAndNotifiesOnce(t *testing.T) {
 	pin := cloud.NodeIdentity{Node: "node-a", NodeUID: "uid", ProviderID: "aws:///zone/i-1", InstanceID: "i-1", BootID: "boot"}
 	hold := &cloud.RecoveryHold{Code: cloud.HoldUnconfirmed,
 		Reason: "KubeNeuron could not confirm that EKS is not repairing the node's EKS node group: EKS, Auto Scaling or EC2 did not confirm the node's group and state.",
@@ -368,12 +369,12 @@ func TestUnconfirmedCloudRecoveryHoldsWithoutApprovalOrNotification(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(trail) != 1 || trail[0].Action != "provider-recovery-unavailable" || trail[0].Result != hold.Message() {
+	if len(trail) != 2 || trail[0].Action != "provider-recovery-unavailable" || trail[0].Result != hold.Message() || trail[1].Action != "provider-recovery-notified" {
 		t.Fatalf("audit=%+v", trail)
 	}
 	notifier.mu.Lock()
 	defer notifier.mu.Unlock()
-	if len(notifier.events) != 0 || len(notifier.approvals) != 0 {
+	if len(notifier.events) != 1 || notifier.events[0].Kind != notify.EventNeedsHuman || len(notifier.approvals) != 0 {
 		t.Fatalf("notified: events %+v, approval requests %v", notifier.events, notifier.approvals)
 	}
 }
