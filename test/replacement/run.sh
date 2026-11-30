@@ -7,6 +7,22 @@ work=$(mktemp -d)
 export KUBECONFIG=${KIND_KUBECONFIG:-$work/config}
 export EVIDENCE_DIR=${KIND_ARTIFACTS_DIR:-$work/evidence}
 image_tag=${REPLACEMENT_IMAGE_TAG:-$CLUSTER_NAME}
+# BUILD_IMAGES=0 takes this tree's images built before, as CI builds them once
+# per run: OPERATOR_IMAGE and AGENT_IMAGE from build/Dockerfile, and
+# REHEARSAL_CONTROLLER_IMAGE from the rehearsal-controller target of
+# test/replacement/Dockerfile. The scenario's settings and the synthetic
+# nvidia-smi go on top of them, as on the images it builds by default.
+operator_from='' agent_from='' controller_from=''
+case ${BUILD_IMAGES:-1} in
+  1) ;;
+  0) operator_from=${OPERATOR_IMAGE:?BUILD_IMAGES=0 needs OPERATOR_IMAGE}
+    agent_from=${AGENT_IMAGE:?BUILD_IMAGES=0 needs AGENT_IMAGE}
+    controller_from=${REHEARSAL_CONTROLLER_IMAGE:?BUILD_IMAGES=0 needs REHEARSAL_CONTROLLER_IMAGE}
+    for image in "$operator_from" "$agent_from" "$controller_from"; do
+      docker image inspect "$image" >/dev/null 2>&1 || { echo "BUILD_IMAGES=0 but local image is absent: $image" >&2; exit 2; }
+    done ;;
+  *) echo "BUILD_IMAGES must be 0 or 1" >&2; exit 2 ;;
+esac
 export AGENT_IMAGE="kubeneuron-agent:$image_tag" OPERATOR_IMAGE="kubeneuron-operator:$image_tag"
 control="kubeneuron-controller:$image_tag"
 base="kubeneuron-agent-base:$image_tag"
@@ -45,8 +61,13 @@ cleanup() {
   rm -f "$work/header" "$work/webhook-header"
 }
 trap cleanup EXIT
-docker build -f build/Dockerfile --target agent -t "$base" .
-docker build -f build/Dockerfile --target operator -t "$OPERATOR_IMAGE" .
+if [[ -n $agent_from ]]; then
+  docker tag "$agent_from" "$base"
+  docker tag "$operator_from" "$OPERATOR_IMAGE"
+else
+  docker build -f build/Dockerfile --target agent -t "$base" .
+  docker build -f build/Dockerfile --target operator -t "$OPERATOR_IMAGE" .
+fi
 snapshot=
 reuse=0
 lose=
@@ -93,7 +114,7 @@ case ${RESTART_SCENARIO:-} in
     snapshot=/var/lib/kube-neuron/delete-snapshot.json; lose=add-first-delete ;;
   *) echo "Unknown restart scenario" >&2; exit 2 ;;
 esac
-docker build --build-arg REHEARSAL_DELETE_SNAPSHOT="$snapshot" --build-arg REHEARSAL_REUSE_MACHINE="$reuse" --build-arg REHEARSAL_LOSE="$lose" --build-arg REHEARSAL_AWS_LEAVE="$aws_leave" --build-arg REHEARSAL_AWS_LAUNCH="${REHEARSAL_AWS_LAUNCH:-}" --build-arg REHEARSAL_FIRST_NODE="$CLUSTER_NAME-worker" \
+docker build ${controller_from:+--build-arg REHEARSAL_CONTROLLER_IMAGE="$controller_from"} --build-arg REHEARSAL_DELETE_SNAPSHOT="$snapshot" --build-arg REHEARSAL_REUSE_MACHINE="$reuse" --build-arg REHEARSAL_LOSE="$lose" --build-arg REHEARSAL_AWS_LEAVE="$aws_leave" --build-arg REHEARSAL_AWS_LAUNCH="${REHEARSAL_AWS_LAUNCH:-}" --build-arg REHEARSAL_FIRST_NODE="$CLUSTER_NAME-worker" \
   --build-arg REHEARSAL_AKS_GATE="$aks_gate" --build-arg REHEARSAL_AKS_GROW="$aks_grow" --build-arg REHEARSAL_AKS_DELETE="$aks_delete" \
   --build-arg REHEARSAL_REMOVE_FIRST_DEADLINE="$deadline" --build-arg REHEARSAL_GKE_REFUSE="$gke_refuse" -f "$d/Dockerfile" -t "$control" .
 arch=$(docker image inspect "$base" --format '{{.Architecture}}')

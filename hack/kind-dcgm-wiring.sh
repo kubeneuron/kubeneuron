@@ -32,6 +32,10 @@
 #
 # CPU-only: no DCGM runs and no GPU is tested; this checks the wiring, not
 # DCGM. Needs docker, kind, kubectl, jq, curl, openssl, git and go.
+#
+# BUILD_IMAGES=0 takes this tree's images from OPERATOR_IMAGE,
+# CONTROLLER_IMAGE and AGENT_IMAGE, local images built before from
+# build/Dockerfile, as CI builds them once per run; by default it builds them.
 set -euo pipefail
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 KIND_BIN=${KIND_BIN:-kind}
@@ -39,6 +43,7 @@ KUBECTL_BIN=${KUBECTL_BIN:-kubectl}
 DOCKER_BIN=${DOCKER_BIN:-docker}
 JQ_BIN=${JQ_BIN:-jq}
 GO_BIN=${GO_BIN:-go}
+BUILD_IMAGES=${BUILD_IMAGES:-1}
 CLUSTER_NAME=${CLUSTER_NAME:-kn-dcgm-wiring-$$}
 TIMEOUT_SECONDS=${TIMEOUT_SECONDS:-300}
 # The same immutable node image hack/kind-integration.sh pins.
@@ -103,12 +108,24 @@ for command in "$KIND_BIN" "$KUBECTL_BIN" "$DOCKER_BIN" "$JQ_BIN" "$GO_BIN" curl
 	command -v "$command" >/dev/null 2>&1 || die "required command not found: $command"
 done
 [[ $CLUSTER_NAME =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || die "unsafe CLUSTER_NAME: $CLUSTER_NAME"
+[[ $BUILD_IMAGES == 0 || $BUILD_IMAGES == 1 ]] || die "BUILD_IMAGES must be 0 or 1"
 
-note "building this tree's images and kubeneuronctl, the double and the synthetic nvidia-smi"
-for target in operator controller agent; do
-	"$DOCKER_BIN" build --quiet --target "$target" --tag "kubeneuron-$target:$tag" \
-		--file "$REPO_ROOT/build/Dockerfile" "$REPO_ROOT" >/dev/null
-done
+if ((BUILD_IMAGES)); then
+	note "building this tree's images and kubeneuronctl, the double and the synthetic nvidia-smi"
+	for target in operator controller agent; do
+		"$DOCKER_BIN" build --quiet --target "$target" --tag "kubeneuron-$target:$tag" \
+			--file "$REPO_ROOT/build/Dockerfile" "$REPO_ROOT" >/dev/null
+	done
+else
+	note "using this tree's images built before; building kubeneuronctl, the double and the synthetic nvidia-smi"
+	for target_and_image in "operator=${OPERATOR_IMAGE:-}" "controller=${CONTROLLER_IMAGE:-}" "agent=${AGENT_IMAGE:-}"; do
+		target=${target_and_image%%=*}
+		image=${target_and_image#*=}
+		"$DOCKER_BIN" image inspect "$image" >/dev/null 2>&1 ||
+			die "BUILD_IMAGES=0 but the local $target image is absent: '$image'"
+		"$DOCKER_BIN" tag "$image" "kubeneuron-$target:$tag"
+	done
+fi
 # The double and the synthetic nvidia-smi run in the agent's distroless
 # container, which has no shell: static binaries for the architecture the kind
 # node runs on. kubeneuronctl runs here.

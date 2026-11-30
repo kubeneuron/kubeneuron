@@ -31,6 +31,11 @@
 # CPU-only: the accelerator is a status patch and the kernel record is a
 # synthetic line, not a GPU fault.
 # Needs docker, kind, kubectl, jq, openssl and git.
+#
+# BUILD_IMAGES=0 takes this tree's images from OPERATOR_IMAGE,
+# CONTROLLER_IMAGE and AGENT_IMAGE, local images built before from
+# build/Dockerfile, as CI builds them once per run; by default it builds them.
+# The images of BASE_REF are built here either way.
 set -euo pipefail
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 KIND_BIN=${KIND_BIN:-kind}
@@ -38,6 +43,7 @@ KUBECTL_BIN=${KUBECTL_BIN:-kubectl}
 DOCKER_BIN=${DOCKER_BIN:-docker}
 JQ_BIN=${JQ_BIN:-jq}
 BASE_REF=${BASE_REF:-main}
+BUILD_IMAGES=${BUILD_IMAGES:-1}
 CLUSTER_NAME=${CLUSTER_NAME:-kn-journal-$$}
 TIMEOUT_SECONDS=${TIMEOUT_SECONDS:-300}
 # How long a worker may hold two agent Pods, or no Ready one, during a move.
@@ -103,6 +109,7 @@ for command in "$KIND_BIN" "$KUBECTL_BIN" "$DOCKER_BIN" "$JQ_BIN" openssl git; d
 	command -v "$command" >/dev/null 2>&1 || die "required command not found: $command"
 done
 [[ $CLUSTER_NAME =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || die "unsafe CLUSTER_NAME: $CLUSTER_NAME"
+[[ $BUILD_IMAGES == 0 || $BUILD_IMAGES == 1 ]] || die "BUILD_IMAGES must be 0 or 1"
 
 base_commit=$(git -C "$REPO_ROOT" rev-parse --verify --quiet "$BASE_REF^{commit}" || true)
 if [[ -z $base_commit ]]; then
@@ -125,8 +132,19 @@ build() {
 			--file "$tree/build/Dockerfile" "$tree" >/dev/null
 	done
 }
-note "building this tree's images"
-build "$REPO_ROOT" head
+if ((BUILD_IMAGES)); then
+	note "building this tree's images"
+	build "$REPO_ROOT" head
+else
+	note "using this tree's images built before"
+	for target_and_image in "operator=${OPERATOR_IMAGE:-}" "controller=${CONTROLLER_IMAGE:-}" "agent=${AGENT_IMAGE:-}"; do
+		target=${target_and_image%%=*}
+		image=${target_and_image#*=}
+		"$DOCKER_BIN" image inspect "$image" >/dev/null 2>&1 ||
+			die "BUILD_IMAGES=0 but the local $target image is absent: '$image'"
+		"$DOCKER_BIN" tag "$image" "kubeneuron-$target:head-$tag"
+	done
+fi
 if ((upgrade)); then
 	base_tree="$work/base"
 	git -C "$REPO_ROOT" worktree add --detach "$base_tree" "$base_commit" >/dev/null 2>&1

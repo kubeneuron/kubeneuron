@@ -32,6 +32,7 @@ The restart cases below keep the simulator answering at once.
 Live AWS, GKE and AKS behavior, physical GPU health and CUDA execution require separate validation.
 The runner builds images locally, loads them into kind and never publishes them.
 Local image tags default to the kind cluster name. Set `REPLACEMENT_IMAGE_TAG` to override them.
+With `BUILD_IMAGES=0` it takes the operator, agent and rehearsal controller images from `OPERATOR_IMAGE`, `AGENT_IMAGE` and `REHEARSAL_CONTROLLER_IMAGE`, local images built before, as CI builds them once per run with `hack/kind-ci-images.sh`, and puts the scenario's settings and the synthetic `nvidia-smi` on top of them.
 
 ## Controller restart after remove-first
 
