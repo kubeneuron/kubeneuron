@@ -880,8 +880,11 @@ accelerator_profiles:
 		}
 		return snapshot, nil
 	}
-	if _, _, err := mgr.CreatePreview(ctx, "alice", candidate.ID, "retry-after-evidence"); !errors.Is(err, ErrIncompleteInventory) {
-		t.Fatalf("incomplete preview error = %v, want incomplete inventory", err)
+	stale := "inventory snapshot is incomplete or stale: node gpu-a has no current evidence, so the preview cannot say what the candidate changes on it. " +
+		"Readiness of the node says: Unknown: EvidenceStale — the last accelerator report from this node's agent is from " + now.Add(-time.Hour).UTC().Format(time.RFC3339) +
+		", older than 5 minutes. The agent still reports in, but has sent no newer accelerator report. Check the agent log on this node"
+	if _, _, err := mgr.CreatePreview(ctx, "alice", candidate.ID, "retry-after-evidence"); !errors.Is(err, ErrIncompleteInventory) || err.Error() != stale {
+		t.Fatalf("incomplete preview error = %v, want %s", err, stale)
 	}
 	ready = true
 	preview, replayed, err := mgr.CreatePreview(ctx, "alice", candidate.ID, "retry-after-evidence")

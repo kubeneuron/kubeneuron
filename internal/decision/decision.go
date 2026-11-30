@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -822,6 +823,10 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 			out = append(out, text)
 		case ReasonRuntimeNotReady:
 			out = append(out, runtimeExplanation(s))
+		case ReasonDriverUnsupported:
+			if text := driverExplanation(s); text != "" {
+				out = append(out, text)
+			}
 		case ReasonTopologyUnqualified:
 			out = append(out, topologyExplanation(s))
 		case ReasonProfileMismatch:
@@ -841,10 +846,45 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 					"If this does not change in a few minutes, check the agent pod on this node and its log")
 			case agentSeesNoGPUs(s):
 				out = append(out, unseenExplanation(s))
+			case s.Report != nil && s.Profile != nil && agentHealthy(s):
+				out = append(out, staleReportExplanation(s))
 			}
 		}
 	}
 	return strings.Join(out, ". ")
+}
+
+// staleReportExplanation says how old the node's last accelerator report is,
+// for an agent that still reports in on a node that a profile selects: only
+// there does the agent send reports.
+func staleReportExplanation(s Snapshot) string {
+	at := s.Report.ObservedAt.UTC().Format(time.RFC3339)
+	if s.Report.ObservedAt.After(s.EvaluatedAt) {
+		return "the last accelerator report from this node's agent is dated " + at + ", later than the controller's clock. Check the clock on this node"
+	}
+	maxAge := evidenceMaxAge(s)
+	if s.Profile != nil && s.Profile.MaxReportAge.Std() > 0 && s.Profile.MaxReportAge.Std() < maxAge {
+		maxAge = s.Profile.MaxReportAge.Std()
+	}
+	return "the last accelerator report from this node's agent is from " + at + ", older than " + spokenDuration(maxAge) +
+		". The agent still reports in, but has sent no newer accelerator report. Check the agent log on this node"
+}
+
+// spokenDuration is d in whole hours, minutes or seconds, as a person says it.
+func spokenDuration(d time.Duration) string {
+	count := func(n int64, unit string) string {
+		if n == 1 {
+			return "1 " + unit
+		}
+		return strconv.FormatInt(n, 10) + " " + unit + "s"
+	}
+	switch {
+	case d >= time.Hour && d%time.Hour == 0:
+		return count(int64(d/time.Hour), "hour")
+	case d >= time.Minute && d%time.Minute == 0:
+		return count(int64(d/time.Minute), "minute")
+	}
+	return count(int64(d.Round(time.Second)/time.Second), "second")
 }
 
 // agentSeesNoGPUs reports whether an observe request finds no report on a node
@@ -905,6 +945,36 @@ func profileExplanation(s Snapshot) string {
 			"Change their selectors so that only one selects it"
 	}
 	return ""
+}
+
+// driverExplanation names the driver or runtime version that the node's
+// report gives and the one its profile names, where they differ, and nothing
+// otherwise.
+func driverExplanation(s Snapshot) string {
+	if s.Report == nil || s.Profile == nil {
+		return ""
+	}
+	const until = "Until they match, KubeNeuron runs no GPU reset and no DCGM diagnostic on this node. "
+	switch {
+	case s.Report.DriverVersion != s.Profile.DriverVersion:
+		return fmt.Sprintf("the agent reports NVIDIA driver %s on this node, and the AcceleratorRuntimeProfile %s names driver %s. "+until+
+			"If the node runs the driver you want, set driver_version in the profile to it; otherwise install the driver the profile names",
+			reported(s.Report.DriverVersion), s.Profile.Name, s.Profile.DriverVersion)
+	case !config.RuntimeVersionSatisfies(s.Report.RuntimeVersion, s.Profile.RuntimeVersion):
+		return fmt.Sprintf("the agent reports runtime %s on this node, and the AcceleratorRuntimeProfile %s names runtime %s. "+until+
+			"If the node runs the runtime you want, set runtime_version in the profile to it; otherwise install the runtime the profile names",
+			reported(s.Report.RuntimeVersion), s.Profile.Name, s.Profile.RuntimeVersion)
+	}
+	return ""
+}
+
+// reported is a version as the agent reported it, or says that it reported
+// none.
+func reported(version string) string {
+	if strings.TrimSpace(version) == "" {
+		return "(none)"
+	}
+	return version
 }
 
 // runtimeExplanation says why the runtime is not confirmed. Where the agent

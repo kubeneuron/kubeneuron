@@ -472,7 +472,7 @@ spec:
 	if err := st.UpsertNode(ctx, &types.Node{Name: "gpu-b", UID: "gpu-b-uid", AgentLastSeen: now}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := preview("gpu"); !errors.Is(err, operations.ErrIncompleteInventory) || !strings.Contains(err.Error(), "node gpu-b: Unknown: EvidenceStale") {
+	if _, err := preview("gpu"); !errors.Is(err, operations.ErrIncompleteInventory) || !strings.Contains(err.Error(), "node gpu-b has no current evidence, so the preview cannot say what the candidate changes on it. Readiness of the node says: Unknown: EvidenceStale") {
 		t.Fatalf("preview with a GPU node that has not reported = %v, want it refused for gpu-b", err)
 	}
 }
@@ -569,7 +569,7 @@ spec:
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := fleet(t, tc.node, tc.report)
-			want := "node " + tc.node.Name + ": Unknown: NoHealthyAgent — the agent on this node has not reported since " + seen.Format(time.RFC3339)
+			want := "node " + tc.node.Name + " has no current evidence, so the preview cannot say what the candidate changes on it. Readiness of the node says: Unknown: NoHealthyAgent — the agent on this node has not reported since " + seen.Format(time.RFC3339)
 			if _, err := preview(t, c); !errors.Is(err, operations.ErrIncompleteInventory) || !strings.Contains(err.Error(), want) {
 				t.Fatalf("preview with a GPU node whose agent is silent = %v, want it refused for %s", err, tc.node.Name)
 			}
@@ -825,7 +825,7 @@ func TestTheCandidatePreviewOfAGPUNodeThatNeverReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := preview("selected", previewPolicy); !errors.Is(err, operations.ErrIncompleteInventory) ||
-		!strings.Contains(err.Error(), "node gpu-b: Unknown: EvidenceStale — a runtime profile selects this node; its agent has not sent the first accelerator report yet") {
+		!strings.Contains(err.Error(), "node gpu-b has no current evidence, so the preview cannot say what the candidate changes on it. Readiness of the node says: Unknown: EvidenceStale — a runtime profile selects this node; its agent has not sent the first accelerator report yet") {
 		t.Fatalf("preview with a GPU node that a profile selects and that has not reported = %v, want it refused for gpu-b", err)
 	}
 }
@@ -895,7 +895,7 @@ func TestTheCandidatePreviewOfAGPUNodeWhoseProfileWasRemoved(t *testing.T) {
 	}
 	report("gpu-s", "gpu-s-uid", now.Add(-time.Hour))
 	if _, err := preview("selected", previewPolicy); !errors.Is(err, operations.ErrIncompleteInventory) ||
-		!strings.Contains(err.Error(), "node gpu-s: Unknown: EvidenceStale") {
+		!strings.Contains(err.Error(), "node gpu-s has no current evidence, so the preview cannot say what the candidate changes on it. Readiness of the node says: Unknown: EvidenceStale") {
 		t.Fatalf("preview with a GPU node that a profile selects and whose report is old = %v, want it refused for gpu-s", err)
 	}
 }

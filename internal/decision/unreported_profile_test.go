@@ -118,7 +118,8 @@ func TestAGPUNodeThatAProfileSelectsWaitsForItsFirstReport(t *testing.T) {
 	stale := testSnapshot(now)
 	stale.Report.ObservedAt = now.Add(-time.Hour)
 	stale.FirstReportDue, stale.Request = true, observe
-	if got := Evaluate(stale); got.State != StateUnknown || got.HumanSummary != "Unknown: EvidenceStale" {
+	if got := Evaluate(stale); got.State != StateUnknown || strings.Contains(got.HumanSummary, "first accelerator report") ||
+		!strings.HasPrefix(got.HumanSummary, "Unknown: EvidenceStale — the last accelerator report from this node's agent is from ") {
 		t.Errorf("a stale report: %s %q", got.State, got.HumanSummary)
 	}
 

@@ -109,7 +109,7 @@ spec:
 	gpuEvidenceMissing = true
 	candidate := uploadPreviewCandidate(t, mgr, "missing-evidence", previewProfileHeader+previewProfileYAML("nvidia-a100", "a100", liveProfileDigest, "550.54.15", "profile-uid", 1))
 	if _, _, err := mgr.CreatePreview(ctx, "alice", candidate.ID, "missing-evidence-preview"); !errors.Is(err, ErrIncompleteInventory) ||
-		!strings.Contains(err.Error(), "node gpu-a: Unknown: EvidenceStale") {
+		!strings.Contains(err.Error(), "node gpu-a has no current evidence, so the preview cannot say what the candidate changes on it. Readiness of the node says: Unknown: EvidenceStale") {
 		t.Fatalf("preview with missing evidence = %v, want it refused for gpu-a", err)
 	}
 }

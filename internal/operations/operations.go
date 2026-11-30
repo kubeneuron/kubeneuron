@@ -52,7 +52,7 @@ const (
 
 var (
 	ErrUnavailable         = errors.New("operations: durable workflow store is unavailable")
-	ErrIncompleteInventory = errors.New("operations: inventory snapshot is incomplete or stale")
+	ErrIncompleteInventory = errors.New("inventory snapshot is incomplete or stale")
 	ErrIdempotencyConflict = errors.New("operations: idempotency key was reused for a different request")
 	ErrInvalidState        = errors.New("operations: invalid lifecycle transition")
 )
@@ -1264,7 +1264,8 @@ func (m *Manager) CreatePreview(ctx context.Context, actor, candidateID, idempot
 		}
 		beforeResult := m.evaluateDecision("preview", before)
 		if incomplete(beforeResult) {
-			return nil, false, fmt.Errorf("%w: node %s: %s", ErrIncompleteInventory, node.Name, beforeResult.HumanSummary)
+			return nil, false, fmt.Errorf("%w: node %s has no current evidence, so the preview cannot say what the candidate changes on it. Readiness of the node says: %s",
+				ErrIncompleteInventory, node.Name, beforeResult.HumanSummary)
 		}
 		after, contract, err := snapshotWithCandidate(before, candidate)
 		if err != nil {
