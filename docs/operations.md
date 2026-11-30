@@ -203,6 +203,11 @@ Three independent mechanisms, all fail toward not acting:
    `platform.restore_accelerator_stack` step is also allowed to start while
    paused; it only completes that recorded undo and cannot begin another
    remediation. It cannot claim or run any other queued action.
+   A resume while automation is not paused changes nothing: it cancels no
+   queued action and writes no audit record. A pause while automation is
+   paused keeps the first pause and its actor and writes no audit record, but
+   cancels undelivered actions again, so you can repeat a pause that answered
+   with an error.
    An add-first replacement step already in progress can still cordon the old
    node after you pause. A successor already requested stays in the pool and
    continues to incur charges during the pause.

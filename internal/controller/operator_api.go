@@ -537,7 +537,15 @@ func (c *Controller) SetPaused(ctx context.Context, paused bool, actor string) e
 	}
 	c.dispatchMu.Lock()
 	defer c.dispatchMu.Unlock()
+	// Every change of the pause after startup holds dispatchMu, so this is
+	// the state the request changes or leaves.
+	changed := c.gate.Paused() != paused
 	if !paused {
+		if !changed {
+			// Resuming what runs changes nothing: the work automation
+			// queued while it ran stays queued.
+			return nil
+		}
 		// A resumption is a new authorization boundary, not permission to run
 		// arbitrary work that accumulated while paused.
 		if err := c.cancelUndeliveredActionsForSafetyStop(ctx); err != nil {
@@ -553,11 +561,16 @@ func (c *Controller) SetPaused(ctx context.Context, paused bool, actor string) e
 		if err := c.gate.SetPausedBecause(ctx, true, actor, "operator"); err != nil {
 			return err
 		}
+		// Pausing what is paused cancels again: it retries a cancellation
+		// that failed after the pause was stored. While paused, no agent
+		// can lease what it cancels, and the resume would cancel it anyway.
 		if err := c.cancelUndeliveredActionsForSafetyStop(ctx); err != nil {
 			return fmt.Errorf("cancel queued actions after pausing automation: %w", err)
 		}
 	}
-	c.log.Warn("automation pause changed", "paused", paused, "actor", actor)
+	if changed {
+		c.log.Warn("automation pause changed", "paused", paused, "actor", actor)
+	}
 	return nil
 }
 
