@@ -141,35 +141,46 @@ func TestReplaceRecordsNothingWithoutADelete(t *testing.T) {
 // A delete Compute Engine refused comes back after the record as a refusal,
 // and the instance reads as still in its pool: the record can end with the
 // delete not started. A delete whose answer was lost is no refusal, and the
-// read of an instance being deleted says nothing. Nor does the read of one
-// the group deleted itself after the checks, as the cluster autoscaler does,
-// whose delete Compute Engine then refused: it is not read as deleted.
+// read of an instance being deleted says nothing. One its group deleted
+// itself after the checks, as the cluster autoscaler does, whose delete
+// Compute Engine then refused, is a finished replacement: the group no
+// longer lists it and Compute Engine has no instance of the name.
 func TestReplaceAfterTheRecord(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		setup   func(*fakeGKE)
 		refused bool
-		read    removefirst.Observation
+		// done is a refused delete answered as finished.
+		done bool
+		read removefirst.Observation
 		// meanwhile is what changes between the checks and the delete.
 		meanwhile func(*fakeGKE)
 	}{
 		{"refused", func(f *fakeGKE) {
 			f.deleteErr = refused(&googleapi.Error{Code: http.StatusForbidden, Message: "Required 'compute.instanceGroupManagers.update' permission"})
-		}, true, removefirst.Listed, nil},
+		}, true, false, removefirst.Listed, nil},
 		{"refused under a rate limit", func(f *fakeGKE) {
 			f.deleteErr = refused(&googleapi.Error{Code: http.StatusTooManyRequests, Message: "Rate Limit Exceeded"})
-		}, true, removefirst.Listed, nil},
-		{"answer lost", func(f *fakeGKE) { f.slowDelete = true }, false, removefirst.Unknown, nil},
-		{"connection reset", func(f *fakeGKE) { f.deleteErr = errors.New("connection reset by peer") }, false, removefirst.Listed, nil},
+		}, true, false, removefirst.Listed, nil},
+		{"answer lost", func(f *fakeGKE) { f.slowDelete = true }, false, false, removefirst.Unknown, nil},
+		{"connection reset", func(f *fakeGKE) { f.deleteErr = errors.New("connection reset by peer") }, false, false, removefirst.Listed, nil},
 		{"deleted by its group meanwhile", func(f *fakeGKE) {
 			f.deleteErr = refused(&googleapi.Error{Code: http.StatusBadRequest, Message: "The instance is already being deleted"})
-		}, true, removefirst.Unknown, func(f *fakeGKE) { f.groups[0].members[1].Action = "DELETING" }},
+		}, true, false, removefirst.Unknown, func(f *fakeGKE) { f.groups[0].members[1].Action = "DELETING" }},
 		{"gone meanwhile", func(f *fakeGKE) {
 			f.deleteErr = refused(&googleapi.Error{Code: http.StatusNotFound, Message: "The resource was not found"})
-		}, true, removefirst.Unknown, func(f *fakeGKE) {
+		}, false, true, removefirst.Deleted, func(f *fakeGKE) {
 			f.groups[0].members = slices.Delete(f.groups[0].members, 1, 2)
 			f.deleted = append(f.deleted, testName(testZone, 1))
 		}},
+		{"refused, gone from Compute Engine but still in its group", func(f *fakeGKE) {
+			f.deleteErr = refused(&googleapi.Error{Code: http.StatusNotFound, Message: "The resource was not found"})
+		}, true, false, removefirst.Unknown, func(f *fakeGKE) { f.deleted = append(f.deleted, testName(testZone, 1)) }},
+		// After a 5xx the delete may still run: the record stays for the
+		// sweep, which reads it deleted.
+		{"gone after a server error", func(f *fakeGKE) {
+			f.deleteErr = &googleapi.Error{Code: http.StatusServiceUnavailable, Message: "Backend Error"}
+		}, false, false, removefirst.Deleted, gone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := autoscaled(3)
@@ -183,8 +194,8 @@ func TestReplaceAfterTheRecord(t *testing.T) {
 				}
 				return nil
 			})
-			if recorded != 1 || err == nil || errors.Is(err, removefirst.ErrRefused) != tc.refused {
-				t.Fatalf("recorded %d, %v; want refused %t", recorded, err, tc.refused)
+			if recorded != 1 || (err == nil) != tc.done || errors.Is(err, removefirst.ErrRefused) != tc.refused {
+				t.Fatalf("recorded %d, %v; want refused %t, done %t", recorded, err, tc.refused, tc.done)
 			}
 			if got, err := p.ObserveRemoveFirstDelete(t.Context(), testInstance(1), testPool, testName(testZone, 1)); err != nil || got != tc.read {
 				t.Fatalf("read %q, %v; want %q", got, err, tc.read)

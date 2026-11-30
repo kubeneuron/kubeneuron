@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
@@ -105,6 +106,15 @@ func (p *Provider) ReplaceNamedWithIntent(ctx context.Context, instanceID string
 		}
 	}
 	if err := p.api.DeleteInstances(ctx, t.group, []string{t.name}, requestID("replace", t.id())); err != nil {
+		// A refused delete of an instance that its group and Compute Engine
+		// both no longer have is a finished replacement, as is one gone
+		// before the checks. After any other error the delete may have been
+		// accepted and still run: the record stays for the sweep.
+		if errors.Is(err, removefirst.ErrRefused) {
+			if state, _ := p.ObserveRemoveFirstDelete(ctx, instanceID, t.pool.Name, t.name); state == removefirst.Deleted {
+				return "", nil
+			}
+		}
 		return "", fmt.Errorf("gcp: deleting instance %s from node pool %s: %w", t.name, t.pool.Name, err)
 	}
 	return "", nil

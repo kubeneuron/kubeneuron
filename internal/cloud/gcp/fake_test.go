@@ -62,6 +62,10 @@ type fakeGKE struct {
 	// createMessages are the messages of createErrors, in the same order.
 	createMessages []string
 	deleteErr      error
+	// clusterErr and membersErr fail those reads; instanceErrs fail the
+	// next reads of an instance, one each, in order.
+	clusterErr, membersErr error
+	instanceErrs           []error
 	// hold leaves the next resize running, with no new member, until
 	// Deliver; lose applies the next resize and fails its answer.
 	hold, held, lose bool
@@ -110,6 +114,9 @@ func (f *fakeGKE) group(ref groupRef) (*fakeGroup, error) {
 }
 
 func (f *fakeGKE) Cluster(context.Context) (cluster, error) {
+	if f.clusterErr != nil {
+		return cluster{}, f.clusterErr
+	}
 	pl := nodePool{Name: testPool, Autoscaling: f.autoscaling, AutoRepair: f.autoRepair}
 	for _, g := range f.groups {
 		pl.Groups = append(pl.Groups, g.ref)
@@ -118,6 +125,13 @@ func (f *fakeGKE) Cluster(context.Context) (cluster, error) {
 }
 
 func (f *fakeGKE) Instance(_ context.Context, in instance) (vm, error) {
+	if len(f.instanceErrs) > 0 {
+		err := f.instanceErrs[0]
+		f.instanceErrs = f.instanceErrs[1:]
+		if err != nil {
+			return vm{}, err
+		}
+	}
 	if slices.Contains(f.deleted, in.name) {
 		return vm{}, errGone
 	}
@@ -133,6 +147,9 @@ func (f *fakeGKE) Group(_ context.Context, ref groupRef) (group, error) {
 }
 
 func (f *fakeGKE) Members(_ context.Context, ref groupRef) ([]member, error) {
+	if f.membersErr != nil {
+		return nil, f.membersErr
+	}
 	g, err := f.group(ref)
 	if err != nil {
 		return nil, err

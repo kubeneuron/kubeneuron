@@ -121,7 +121,7 @@ func TestPlatformRecordsTheDeleteFromAnAutoscaledPool(t *testing.T) {
 	if err != nil || !slices.Equal(f.calls, want) {
 		t.Fatalf("%v, calls %q; want %q", err, f.calls, want)
 	}
-	if got, err := plat.ObservePinnedDelete(ctx, pin, testPool, name); err != nil || got != removefirst.Unknown {
+	if got, err := plat.ObservePinnedDelete(ctx, pin, testPool, name); err != nil || got != removefirst.Deleted {
 		t.Fatalf("after the delete: %q, %v", got, err)
 	}
 }

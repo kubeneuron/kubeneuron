@@ -747,6 +747,45 @@ func TestRestartRechecksDeleteAuthority(t *testing.T) {
 	}
 }
 
+// A provider that sends no delete again, as on a GKE pool under the cluster
+// autoscaler, can still read the recorded machine as deleted after a
+// restart: the record ends confirmed with no second delete, and the step
+// goes on to verification.
+func TestRestartReadsTheRecordedMachineDeleted(t *testing.T) {
+	p := &retryCountingPlatform{plannedPlatform: newPlannedPlatform(), state: removefirst.Deleted}
+	c, st := plannedFixture(t, p.plannedPlatform)
+	id := openOn(t, c, "n1")
+	ctx := t.Context()
+	inc := mustIncident(t, st, id)
+	inc.State, inc.StepIndex, inc.Playbook = types.StateExecuting, 2, "cloud-replace"
+	if err := st.UpdateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	inc = mustIncident(t, st, id)
+	pin := *inc.CloudIdentity
+	if err := st.WithTx(ctx, func(tx store.Tx) error {
+		_, err := tx.ClaimNodeRemediation(ctx, pin.Node, pin.NodeUID, id, time.Now())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.claimDeleteIntent(ctx, inc, pin, "train", "gke-train-a-0001", ""); err != nil {
+		t.Fatal(err)
+	}
+	r := restartWith(t, c, st, p)
+	if err := r.recoverOrphanedExecution(ctx, mustIncident(t, st, id)); err != nil {
+		t.Fatal(err)
+	}
+	r.sweepRemoveFirst(ctx)
+	if err := r.advanceEvaluating(ctx, mustIncident(t, st, id)); err != nil {
+		t.Fatal(err)
+	}
+	got := mustIncident(t, st, id)
+	if got.State != types.StateVerifying || got.RemoveFirst.Open() || got.RemoveFirst.Outcome != types.RemoveFirstDeleteConfirmed || p.deletes != 0 {
+		t.Fatalf("state=%s record=%+v deletes=%d", got.State, got.RemoveFirst, p.deletes)
+	}
+}
+
 func TestConfirmedDeleteAdvancesReevaluatedStep(t *testing.T) {
 	p := newPlannedPlatform()
 	c, st := plannedFixture(t, p)
