@@ -79,7 +79,10 @@ a fresh installation reported `Ready=True` together with
 `ObservabilityGPUMetricsReady=False`. These conditions did not prevent the
 DryRun demo. Cloud recovery reported `ProviderNotConfigured` because
 `spec.cloud.provider` was unset. For live replacement on AKS, see the
-[Azure setup guide](cloud-azure.md#setup).
+[Azure setup guide](cloud-azure.md#setup). Without a notification channel, an
+installation also reports `NotificationChannelsConfigured=False` with the
+reason `LogOnly`: notifications go only to the controller log. `Ready` does
+not depend on it.
 
 The installer selects host tooling for x86-64 GPU nodes labelled
 `nvidia.com/gpu.present=true` when they all report Amazon Linux 2023 with

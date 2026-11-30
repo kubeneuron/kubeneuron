@@ -49,6 +49,15 @@ groups:
           summary: "{{ $value }} incident(s) expired without a human decision"
           description: "An approval request timed out. The node may be left cordoned and drained — notifications are droppable, so this metric is the reliable signal."
 
+      - alert: KubeNeuronNotificationsDropped
+        expr: increase(kubeneuron_notifications_dropped_total[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuronnotificationsdropped"
+          summary: "KubeNeuron dropped {{ $value }} notifications in 15m"
+          description: "Check the kind label. A dead_letter means delivery attempts failed; event or approval_request means the channel queue was full. Approval requests may be among the lost messages."
+
       - alert: KubeNeuronAgentEventsRejected
         expr: increase(kubeneuron_agent_events_rejected_total[15m]) > 0
         labels:

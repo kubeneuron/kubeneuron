@@ -35,9 +35,11 @@ type Async struct {
 	// Channel names this channel in delivery reports (slack, webhook,
 	// pagerduty).
 	Channel string
-	inner   Notifier
-	log     *slog.Logger
-	queue   chan asyncItem
+	// Drops, when set, counts what this channel loses, next to the metric.
+	Drops *Drops
+	inner Notifier
+	log   *slog.Logger
+	queue chan asyncItem
 	// pending holds the approval rounds queued or being retried here, so a
 	// request sent again while the first is still in the queue is not
 	// queued twice.
@@ -134,6 +136,7 @@ func (a *Async) deliver(ctx context.Context, item asyncItem) {
 	// Dead letter: the full payload lands in the log stream so an operator
 	// can replay it by hand; the metric drives the alert.
 	metrics.NotificationsDropped.WithLabelValues("dead_letter").Inc()
+	a.Drops.deadLetterOn(a.ChannelName(), item.incident != nil)
 	if item.event != nil {
 		a.log.Error("notification dead-lettered after retries",
 			"channel", a.ChannelName(), "kind", item.event.Kind, "incident", incidentID(item.event.Incident),
@@ -154,6 +157,7 @@ func (a *Async) Notify(_ context.Context, ev NotifyEvent) error {
 	case a.queue <- asyncItem{event: &ev}:
 	default:
 		metrics.NotificationsDropped.WithLabelValues("event").Inc()
+		a.Drops.queueFullOn(a.ChannelName(), false)
 		a.log.Warn("notification queue full, dropping", "channel", a.ChannelName(), "kind", ev.Kind, "incident", incidentID(ev.Incident))
 	}
 	return nil
@@ -220,6 +224,7 @@ func (a *Async) RequestApprovalWithContext(_ context.Context, inc *types.Inciden
 	default:
 		a.release(inc)
 		metrics.NotificationsDropped.WithLabelValues("approval_request").Inc()
+		a.Drops.queueFullOn(a.ChannelName(), true)
 		a.log.Warn("notification queue full, dropping approval request", "channel", a.ChannelName(), "incident", incidentID(inc))
 	}
 	return nil

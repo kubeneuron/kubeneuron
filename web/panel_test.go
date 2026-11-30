@@ -428,6 +428,74 @@ process.stdout.write(JSON.stringify([
 	}
 }
 
+// The overview shows the lines kubeneuronctl status prints for the
+// notifications the controller lost since it started, escaped: the pointer to
+// the incidents waiting for approval only when approval requests are among
+// the losses. Nothing lost, or a controller that does not count, shows no
+// block; one that fails to answer says so.
+func TestPanelOverviewSaysWhatTheNotificationChannelsLost(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page := string(raw); !strings.Contains(page, `if(view==="overview") return Promise.all([loadRecoveryReport(), loadNotificationDrops()]);`) ||
+		!strings.Contains(page, `id="notificationDrops"`) {
+		t.Fatal("the overview does not show the lost notifications")
+	}
+	since := "2026-11-29T08:00:00Z"
+	answers := []map[string]any{
+		{"since": since, "queue_full": map[string]any{"count": 3, "approval_requests": 1, "last_at": "2026-11-29T09:15:00.123456Z", "last_channel": "slack"},
+			"dead_letter": map[string]any{"count": 2, "approval_requests": 2, "last_at": "2026-11-29T10:20:00+01:00", "last_channel": "webhook"}},
+		{"since": since, "queue_full": map[string]any{"count": 0, "approval_requests": 0},
+			"dead_letter": map[string]any{"count": 1, "approval_requests": 0, "last_at": "2026-11-29T09:20:00Z", "last_channel": "pager<duty>"}},
+		{"since": since, "queue_full": map[string]any{"count": 0, "approval_requests": 0}, "dead_letter": map[string]any{"count": 0, "approval_requests": 0}},
+	}
+	type block struct{ Display, HTML string }
+	var got struct {
+		Lines []string
+		Loads []block
+	}
+	panelScript(t, []string{"utcTime", "notificationDrops", "loadNotificationDrops"}, `
+const answers = JSON.parse(process.argv[1]);
+const elements = {};
+const $ = id => elements[id] || (elements[id] = {style: {}});
+let answer;
+async function api(){
+  if(answer.status){ const err = new Error(answer.text); err.status = answer.status; throw err; }
+  return answer.body;
+}
+(async () => {
+  const Loads = [];
+  for(const a of [{body: answers[0]}, {status: 404, text: "404 page not found"}, {status: 503, text: "notification drops <unavailable>"}, {body: answers[2]}]){
+    answer = a;
+    await loadNotificationDrops();
+    Loads.push({Display: $("notificationDrops").style.display, HTML: $("notificationDrops").innerHTML});
+  }
+  process.stdout.write(JSON.stringify({Lines: answers.map(notificationDrops), Loads}));
+})();
+`, answers, &got)
+	header := "<div>notifications lost since the controller started (2026-11-29T08:00:00Z):</div>"
+	approvals := header +
+		"<div>queue full: 3, 1 of them an approval request; last at 2026-11-29T09:15:00Z on slack</div>" +
+		"<div>delivery failed after retries: 2, 2 of them approval requests; last at 2026-11-29T09:20:00Z on webhook</div>" +
+		"<div>An incident can wait for an approval nobody was asked for. Check the channels, then the incidents waiting for approval: kubeneuronctl incidents --state AWAITING_APPROVAL</div>"
+	noApprovals := header +
+		"<div>delivery failed after retries: 1; last at 2026-11-29T09:20:00Z on pager&lt;duty&gt;</div>" +
+		"<div>Check the notification channels</div>"
+	if want := []string{approvals, noApprovals, ""}; !reflect.DeepEqual(got.Lines, want) {
+		t.Fatalf("lines:\n%q\nwant:\n%q", got.Lines, want)
+	}
+	want := []block{
+		{"block", approvals},
+		{"none", ""},
+		{"block", "<div>lost notifications unknown: notification drops &lt;unavailable&gt;</div>"},
+		{"none", ""},
+	}
+	if !reflect.DeepEqual(got.Loads, want) {
+		t.Fatalf("blocks:\n%q\nwant:\n%q", got.Loads, want)
+	}
+}
+
 // Readiness shows a node observed only because its GPUs cannot be reset in
 // grey, as repaired by replacement, and the explanation of every decision,
 // escaped. Other decisions keep their colour and get no such label.

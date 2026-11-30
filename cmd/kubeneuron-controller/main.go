@@ -395,10 +395,13 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 	notifier := notify.Multi{&notify.Log{Logger: log}}
 	// Each external channel gets its own async worker with retry/backoff and
 	// dead-lettering: one channel's outage never stalls another, and neither
-	// can ever stall ingestion or the reconcile walk.
+	// can ever stall ingestion or the reconcile walk. What the channels lose
+	// is counted for kubeneuronctl status and the panel.
+	drops := notify.NewDrops()
 	addAsync := func(channel string, n notify.Notifier) {
 		async := notify.NewAsync(n, log)
 		async.Channel = channel
+		async.Drops = drops
 		async.Start(ctx)
 		notifier = append(notifier, async)
 	}
@@ -450,6 +453,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 	}
 	api := httpapi.New(ctrl)
 	api.SetControllerVersion(version)
+	api.SetNotificationDrops(drops.Summary)
 	// Install the leader fence before either listener starts.  A standby may be
 	// addressed directly even though it is unready, so readiness alone cannot
 	// protect the short startup interval before leader election begins.

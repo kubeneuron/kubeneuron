@@ -121,6 +121,24 @@ step; the approve and reject commands are in
 `kubeneuronctl incidents show`. The audit trail, not any notification
 channel, remains the system of record.
 
+`kubeneuronctl status` and the Overview of the control panel list the
+notifications the controller lost since the controller started, when it lost
+any: how many a full queue dropped and how many were dead-lettered, how many
+of them were approval requests, and the time and channel of the last loss.
+When approval requests are among them, they point to the incidents waiting
+for approval. `GET /api/v1/notification-drops` returns the same counts. The
+leader keeps them in memory, like the metric: after a restart of the
+controller or a change of leader they start again from zero. The
+`NotificationChannelsConfigured` condition of the KubeNeuron resource names
+the configured channels; the operator does not see whether notifications
+arrive. Without a channel the condition is `False` with the reason `LogOnly`,
+and notifications and approval requests go only to the controller log. The
+`KubeNeuronNotificationsDropped` alert is in
+`configs/vmalert/self-rules.yaml`, for your own Prometheus, and in the VMRule
+of the deployed observability profile. The vmalert that the operator runs for
+a Managed metrics store does not evaluate it: that vmalert sends its alerts
+only to the controller.
+
 An approval request is sent to each configured channel until that channel
 accepts it, while the round waits for a decision. The controller records in
 the workflow store which channels accepted the request of the current round.

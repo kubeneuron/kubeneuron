@@ -21,6 +21,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
+	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -186,6 +187,9 @@ type Server struct {
 	// SetStandbyReadyCheck.
 	standbyCheck      func(context.Context) error
 	runtimeConfigInfo atomic.Pointer[RuntimeConfigInfo]
+	// notificationDrops reports the notifications the controller's channels
+	// lost: see SetNotificationDrops.
+	notificationDrops func() notify.DropSummary
 }
 
 // BackupStore produces a transactionally consistent database snapshot at the

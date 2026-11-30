@@ -155,6 +155,23 @@ API is `v1alpha1`.
 
 ### Added
 
+- `kubeneuronctl status` and the Overview of the control panel list the
+  notifications the controller lost since the controller started, when it
+  lost any: how many a full queue dropped and how many were dead-lettered
+  after the last delivery attempt failed, with the approval requests among
+  them and the time and channel of the last loss. When approval requests are
+  among them, they point to the incidents waiting for approval.
+  `GET /api/v1/notification-drops` returns the counts. After a restart of the
+  controller or a change of leader they start again from zero. The KubeNeuron
+  resource has a new condition, `NotificationChannelsConfigured`: `True` with
+  the reason `Configured` names the configured channels and says that the
+  operator does not see whether notifications arrive; `False` with the reason
+  `LogOnly` says that notifications go only to the controller log. `Ready`
+  does not depend on it. `configs/vmalert/self-rules.yaml` now has the
+  `KubeNeuronNotificationsDropped` alert of the deployed observability
+  profile; the vmalert that the operator runs for a Managed metrics store does
+  not evaluate it. Checked in unit tests; it has not run on a live cluster.
+
 - `kubeneuronctl pools` shows, next to the add-first availability of a pool, the last request for a new node that the cloud refused for lack of capacity or quota in the last 7 days, with its time and reason. A later replacement in the pool that succeeds clears it. It does not mean that the next request is refused too. The API carries it as `last_capacity_refusal`, without the cloud's own text.
 
 - `spec.workflowStore.retention` in the KubeNeuron resource sets how long the

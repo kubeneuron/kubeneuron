@@ -5,6 +5,7 @@ package detect
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -234,26 +235,30 @@ func TestCatalogObservePolicy(t *testing.T) {
 // TestDeployedSelfRulesContainCanonicalAlerts pins the deployed VMRule to the
 // canonical SELF-health rules the same way the signal rules are pinned: an
 // operator running their own Prometheus loads configs/vmalert/self-rules.yaml
-// directly, and the two must not fork.
+// directly, and the two must not fork. Each canonical rule ships in the
+// deployed kubeneuron-self group word for word: expression, duration, labels
+// and annotations.
 func TestDeployedSelfRulesContainCanonicalAlerts(t *testing.T) {
-	canonical, err := os.ReadFile(filepath.Join("..", "..", "configs", "vmalert", "self-rules.yaml"))
-	if err != nil {
-		t.Fatalf("reading canonical self rules: %v", err)
-	}
-	deployed, err := os.ReadFile(filepath.Join("..", "..", "deploy", "kubernetes", "dependencies", "observability", "rules.yaml"))
-	if err != nil {
-		t.Fatalf("reading deployed rules: %v", err)
-	}
-	re := regexp.MustCompile(`(?m)^\s*- alert:\s*(\S+)`)
-	deployedNames := map[string]bool{}
-	for _, m := range re.FindAllStringSubmatch(string(deployed), -1) {
-		deployedNames[m[1]] = true
+	deployed := map[string]alertRule{}
+	for _, g := range loadDeployedVMRuleGroups(t, legacyVMRuleName) {
+		if g.Name != "kubeneuron-self" {
+			continue
+		}
+		for _, r := range g.Rules {
+			deployed[r.Alert] = r
+		}
 	}
 	count := 0
-	for _, m := range re.FindAllStringSubmatch(string(canonical), -1) {
-		count++
-		if !deployedNames[m[1]] {
-			t.Errorf("canonical self alert %q is missing from the deployed VMRule", m[1])
+	for _, g := range loadRuleGroups(t, "configs/vmalert/self-rules.yaml") {
+		for _, r := range g.Rules {
+			count++
+			got, ok := deployed[r.Alert]
+			switch {
+			case !ok:
+				t.Errorf("canonical self alert %q is missing from the deployed VMRule", r.Alert)
+			case !reflect.DeepEqual(got, r):
+				t.Errorf("canonical self alert %q differs from the deployed one:\n%+v\ndeployed:\n%+v", r.Alert, r, got)
+			}
 		}
 	}
 	if count == 0 {

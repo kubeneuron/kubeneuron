@@ -310,6 +310,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
       <div id="recoveryReport" aria-live="polite">Loading recovery report…</div>
       <div class="stats" id="stats"></div>
       <div id="removeFirstHeld" class="notice" style="display:none"></div>
+      <div id="notificationDrops" class="notice" style="display:none"></div>
       <div class="sectiontitle">Fleet health</div>
       <div class="fleet" id="fleetGrid"></div>
       <div class="sectiontitle">Recent activity</div>
@@ -1014,8 +1015,37 @@ async function loadRecoveryReport(){
     if(request === reportRequest) output.textContent = "Recovery report unavailable: "+e.message;
   }
 }
+// The lines kubeneuronctl status prints for the notifications the controller
+// lost since it started: "" when it lost none.
+function notificationDrops(d){
+  const causes = [["queue full", d.queue_full || {}], ["delivery failed after retries", d.dead_letter || {}]];
+  if(!causes.some(([, c]) => c.count)) return "";
+  const lines = ["notifications lost since the controller started (" + utcTime(d.since) + "):"];
+  let approvals = 0;
+  for(const [label, c] of causes){
+    if(!c.count) continue;
+    approvals += c.approval_requests || 0;
+    let line = label + ": " + c.count;
+    if(c.approval_requests === 1) line += ", 1 of them an approval request";
+    else if(c.approval_requests > 1) line += ", " + c.approval_requests + " of them approval requests";
+    if(c.last_at) line += "; last at " + utcTime(c.last_at) + (c.last_channel ? " on " + c.last_channel : "");
+    lines.push(line);
+  }
+  lines.push(approvals
+    ? "An incident can wait for an approval nobody was asked for. Check the channels, then the incidents waiting for approval: kubeneuronctl incidents --state AWAITING_APPROVAL"
+    : "Check the notification channels");
+  return lines.map(line => `<div>${esc(line)}</div>`).join("");
+}
+// A controller from a release that does not count answers 404: no lines.
+async function loadNotificationDrops(){
+  let lines;
+  try { lines = notificationDrops(await api("/api/v1/notification-drops")); }
+  catch(e){ lines = e.status === 404 ? "" : `<div>${esc("lost notifications unknown: " + e.message)}</div>`; }
+  $("notificationDrops").style.display = lines ? "block" : "none";
+  $("notificationDrops").innerHTML = lines;
+}
 async function loadView(view){
-  if(view==="overview") return loadRecoveryReport();
+  if(view==="overview") return Promise.all([loadRecoveryReport(), loadNotificationDrops()]);
   if(view==="readiness") return loadReadiness();
   if(view==="operations") return loadOperations();
   if(view==="autonomy") return loadAutonomy();

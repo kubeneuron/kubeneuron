@@ -341,7 +341,9 @@ storm.
 
 Check the kind label. A dead_letter means delivery attempts failed; event or
 approval_request means the channel queue was full. **Approval requests may be
-among the lost messages.** Check Slack/webhook/PagerDuty reachability. An
+among the lost messages.** `kubeneuronctl status` lists the notifications
+the controller lost since it started, by cause, with the time and channel of
+the last loss. Check Slack/webhook/PagerDuty reachability. An
 approval request that a channel did not accept is sent again while the round
 waits for a decision; lifecycle notifications are not sent again. Pending
 approvals are visible via `kubeneuronctl incidents --state AWAITING_APPROVAL`.

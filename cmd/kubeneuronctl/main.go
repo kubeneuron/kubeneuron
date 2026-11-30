@@ -186,6 +186,7 @@ func cmdStatus() *cobra.Command {
 				_, _ = fmt.Fprintln(out, line)
 			}
 		}
+		_, _ = fmt.Fprint(out, notificationDropLines(c))
 		_, _ = fmt.Fprintf(out, "incidents: %d total\n", len(incidents))
 		for _, state := range []types.IncidentState{
 			types.StateOpen, types.StateObserving, types.StateEvaluating,
