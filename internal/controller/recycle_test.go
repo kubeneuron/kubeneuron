@@ -76,7 +76,23 @@ func recycleTestPin() *cloud.NodeIdentity {
 
 func recycleController(t *testing.T, p *recyclePlatform) *Controller {
 	t.Helper()
-	return New(nil, nil, nil, nil, nil, p, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return New(st, nil, nil, nil, nil, p, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+// storedRecycleIncident is inc stored in c's store, as a running step's is.
+func storedRecycleIncident(t *testing.T, c *Controller, inc *types.Incident) *types.Incident {
+	t.Helper()
+	now := time.Now()
+	inc.Class, inc.State, inc.OpenedAt, inc.UpdatedAt, inc.StateChangedAt = types.ClassFellOffBus, types.StateExecuting, now, now, now
+	if err := c.store.CreateIncident(context.Background(), inc); err != nil {
+		t.Fatal(err)
+	}
+	return inc
 }
 
 func TestRecycleNodeStepCallsThePlatform(t *testing.T) {
@@ -133,9 +149,10 @@ func TestRecycleNodeFailsClosedWithoutCloudProvider(t *testing.T) {
 func TestRecycleWaitsForNodeToRejoin(t *testing.T) {
 	p := &recyclePlatform{configured: true, nodeReady: false}
 	c := recycleController(t, p)
-	inc := &types.Incident{ID: "i", Target: types.Target{Node: "node-a"}, CloudIdentity: recycleTestPin()}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // deadline already passed: the node never becomes Ready
+	inc := storedRecycleIncident(t, c, &types.Incident{ID: "i", Target: types.Target{Node: "node-a"}, CloudIdentity: recycleTestPin()})
+	// The node never becomes Ready within the deadline.
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
 	if _, err := c.recycleNodeStep(ctx, inc, false); err == nil {
 		t.Fatal("recycle must not report success while the node has not rejoined")
 	}
@@ -149,7 +166,7 @@ func TestRecycleWaitsForNodeToRejoin(t *testing.T) {
 func TestReplaceDoesNotWaitForNode(t *testing.T) {
 	p := &recyclePlatform{configured: true, nodeReady: false}
 	c := recycleController(t, p)
-	inc := &types.Incident{ID: "i", Target: types.Target{Node: "node-a"}, CloudIdentity: recycleTestPin()}
+	inc := storedRecycleIncident(t, c, &types.Incident{ID: "i", Target: types.Target{Node: "node-a"}, CloudIdentity: recycleTestPin()})
 	if _, err := c.recycleNodeStep(context.Background(), inc, true); err != nil {
 		t.Fatalf("replace must not block on node readiness: %v", err)
 	}
@@ -160,7 +177,7 @@ func TestReplaceDoesNotWaitForNode(t *testing.T) {
 func TestReplaceReportsMissingCapacity(t *testing.T) {
 	p := &recyclePlatform{configured: true, replaceErr: fmt.Errorf("growing pool: %w", cloud.ErrReplacementCapacity)}
 	c := recycleController(t, p)
-	inc := &types.Incident{ID: "i", Target: types.Target{Node: "node-a"}, CloudIdentity: recycleTestPin()}
+	inc := storedRecycleIncident(t, c, &types.Incident{ID: "i", Target: types.Target{Node: "node-a"}, CloudIdentity: recycleTestPin()})
 	_, err := c.recycleNodeStep(context.Background(), inc, true)
 	if !errors.Is(err, cloud.ErrReplacementCapacity) || !strings.Contains(err.Error(), "replacement capacity unavailable") {
 		t.Fatalf("err = %v, want the capacity reason", err)

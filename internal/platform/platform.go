@@ -45,6 +45,21 @@ type NodeDeletionObserver interface {
 // error says nothing about whether the Node exists.
 var ErrNodeNotFound = errors.New("no node of that name exists")
 
+// ErrCloudNotAsked is in the chain of a guarded cloud operation's error when
+// the operation was refused before the provider was called: nothing was done
+// to the machine.
+var ErrCloudNotAsked = errors.New("the cloud provider was not asked")
+
+// CloudNotAsked marks err as a refusal before the provider was called. Its
+// message stays err's.
+func CloudNotAsked(err error) error { return cloudNotAsked{err} }
+
+type cloudNotAsked struct{ err error }
+
+func (e cloudNotAsked) Error() string        { return e.err.Error() }
+func (e cloudNotAsked) Unwrap() error        { return e.err }
+func (e cloudNotAsked) Is(target error) bool { return target == ErrCloudNotAsked }
+
 // GuardedNodeRecycler never resolves a mutation target from a name alone.
 // Eligibility is advisory; each mutation repeats the checks against its pin.
 type GuardedNodeRecycler interface {

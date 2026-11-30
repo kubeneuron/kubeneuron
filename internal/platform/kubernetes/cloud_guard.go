@@ -10,6 +10,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/resizediff"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
@@ -163,10 +164,10 @@ func (p *Platform) ReplacePinnedNodeWithIntents(ctx context.Context, pin cloud.N
 func (p *Platform) RecyclePinnedNode(ctx context.Context, pin cloud.NodeIdentity) error {
 	v, err := p.RecoveryEligibility(ctx, pin)
 	if err != nil {
-		return err
+		return platform.CloudNotAsked(err)
 	}
 	if !v.RecycleAllowed {
-		return fmt.Errorf("cloud recycle unavailable: %s", v.Reason)
+		return platform.CloudNotAsked(fmt.Errorf("cloud recycle unavailable: %s", v.Reason))
 	}
 	return p.recycler.Recycle(ctx, pin.InstanceID)
 }

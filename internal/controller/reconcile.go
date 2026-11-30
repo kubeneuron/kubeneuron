@@ -428,6 +428,34 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 		return c.transitionWithRepairStep(ctx, inc, next, "system", "recover-restored-plan",
 			fmt.Sprintf("instance deleted and node pool %s set back to its size before the restart", rec.Pool), nil, "", true)
 	}
+	// So does a recycle this step attempt already did: the pin it updated is
+	// the proof, and asking again would recycle the new machine. One it asked
+	// the cloud for without that proof goes to a person.
+	if step.Action == "platform.recycle_node" {
+		pinned, requested, outcome, err := c.recycledByThisStep(ctx, inc)
+		if err != nil {
+			return err
+		}
+		if pinned == nil && requested != nil {
+			return c.quarantine(ctx, inc, recycleUnknownHandover(inc, step, requested))
+		}
+		if pinned != nil {
+			var also []*types.AuditEntry
+			if !outcome {
+				also = append(also, &types.AuditEntry{IncidentID: inc.ID, FromState: types.StateEvaluating, ToState: types.StateEvaluating,
+					Actor: "system", Action: step.Name, Result: auditStepOutcomeResult(step.Action, false, true), DryRun: inc.DryRun})
+			}
+			inc.StepIndex++
+			next := types.StateEvaluating
+			if _, finished, err := c.runtimeConfig(ctx).Engine.NextStep(inc); err != nil {
+				return err
+			} else if finished {
+				next = types.StateVerifying
+			}
+			return c.transitionWithAudit(ctx, inc, next, "system", "recover-confirmed-recycle",
+				fmt.Sprintf("the recycle of step %s already ran before the restart: instance %s came back with boot %s; it is not run again", step.Name, pinned.Params["instance_id"], pinned.Params["boot_id"]), nil, "", true, also)
+		}
+	}
 	// A recycle whose instance provably cannot be recycled (an autoscaling-group
 	// member) escalates now — before a human is asked to approve a step the
 	// node group would fight and lose by timeout. Likewise an agent-destructive

@@ -497,7 +497,13 @@ autoscaling-group members, whose group would terminate a stopped instance
 mid-recycle. The controller consults it when a `recycle_node` step becomes
 current and escalates at admission instead of asking a human to approve a
 step that will fail by timeout; `RecycleNode` re-checks before issuing the
-stop. The package imports only the standard library; SDKs are linked only by
+stop. Before it asks the cloud, the step writes a `cloud-recycle-requested`
+row with its action ID, and the pin update after the recycle carries the same
+ID. A step recovered after a restart is done if its pin update is there, and
+goes to a person if only its request is: the cloud is not asked twice for one
+step attempt. A request that cannot be written is not sent. A recycle the guard
+refuses before it calls the provider writes `cloud-recycle-not-asked` with the
+same ID, and its recovery takes the ladder's ordinary path. The package imports only the standard library; SDKs are linked only by
 the binaries that wire a provider. Adding a cloud is a new package plus one
 registry line.
 

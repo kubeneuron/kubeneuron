@@ -4,6 +4,8 @@ package kubernetes
 import (
 	"context"
 	"errors"
+	"fmt"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -215,5 +217,29 @@ func TestNotReadyOnlyReplacementRequiresReadyNode(t *testing.T) {
 				t.Fatalf("unsafe replacement=%s err=%v", rec.replaced, err)
 			}
 		})
+	}
+}
+
+// A recycle the guard refuses says that the cloud was not asked, and the
+// provider is not called.
+func TestRefusedRecycleSaysTheCloudWasNotAsked(t *testing.T) {
+	ctx := context.Background()
+	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "uid-old"}, Spec: corev1.NodeSpec{ProviderID: "cloud:///zone/i-old"}, Status: corev1.NodeStatus{
+		NodeInfo:   corev1.NodeSystemInfo{BootID: "boot-old"},
+		Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+	}}
+	rec := &verifiedRecycler{repairRecycler: repairRecycler{mode: cloud.RepairOff, repair: cloud.RepairObservation{Known: true}}}
+	rec.checkErr = fmt.Errorf("member of a group: %w", cloud.ErrRecycleNotViable)
+	p := &Platform{client: fake.NewSimpleClientset(n), recycler: rec}
+	ref, err := p.CloudNode(ctx, n.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.RecyclePinnedNodeVerified(ctx, ref.Identity)
+	if !errors.Is(err, platform.ErrCloudNotAsked) {
+		t.Fatalf("err = %v, want the cloud not asked", err)
+	}
+	if rec.recycled != "" {
+		t.Fatalf("recycled %q", rec.recycled)
 	}
 }
