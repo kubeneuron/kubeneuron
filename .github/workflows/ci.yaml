@@ -692,6 +692,9 @@ jobs:
       - name: Installer run again on an existing installation
         run: make test-install-upgrade
 
+      - name: Installer names the Pods it installed that do not run
+        run: make test-install-pending
+
       - name: DCO check accepts a signed-off root commit
         run: make test-verify-dco
 

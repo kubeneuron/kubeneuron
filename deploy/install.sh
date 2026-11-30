@@ -1926,6 +1926,41 @@ rolled_out() {
 	[[ -n $generation && $observed == "$generation" && -n $want && $have == "$want" && $updated == "$want" && $available == "$want" ]]
 }
 
+# A component of the installation, by the label app.kubernetes.io/component
+# of its Pods, in the words of the documentation.
+component_name() {
+	case $1 in
+	agent*) echo agent ;;
+	otel-collector) echo "OTel Collector" ;;
+	metrics-store) echo "metrics store" ;;
+	metrics-rules) echo "metrics rules" ;;
+	grafana) echo Grafana ;;
+	*) echo "$1" ;;
+	esac
+}
+
+# The Pods of the installation that the scheduler cannot place, found by the
+# labels the operator gives them: a line each with the component, the Pod and
+# the scheduler's message, the one of its FailedScheduling event, separated
+# by |.
+unscheduled_pods() {
+	local component pod message
+	{ kubectl -n "$NS" get pods -l "app.kubernetes.io/name=kube-neuron,app.kubernetes.io/instance=$NAME" \
+		-o jsonpath='{range .items[*]}{.metadata.labels.app\.kubernetes\.io/component}{"|"}{.metadata.name}{"|"}{range .status.conditions[?(@.reason=="Unschedulable")]}{.message}{end}{"\n"}{end}' 2>/dev/null || true; } |
+		while IFS='|' read -r component pod message; do
+			[[ -z $message ]] || printf '%s|%s|%s\n' "$component" "$pod" "$message"
+		done
+}
+
+# The first Pod of the lines of unscheduled_pods.
+first_pod() {
+	local line=${1%%$'\n'*}
+	line=${line#*|}
+	echo "${line%%|*}"
+}
+
+pod_limit_hint='"Too many pods" means that a node the scheduler considered has reached its Pod limit. See "The operator upgrade stalls or observability Pods stay Pending" in docs/troubleshooting.md.'
+
 # Only a Ready the operator wrote for the current spec counts. On an upgrade
 # the installation still carries the Ready of the operator it replaced until
 # the new one has reconciled the images patched above, which raised the
@@ -1948,12 +1983,25 @@ while ((SECONDS < deadline)); do
 done
 if [[ $ready != True || -z $generation || $observed != "$generation" || -n $pending ]]; then
 	kubectl get kubeneuron "$NAME" -o jsonpath='{.status.conditions}' || true; echo
+	unscheduled=$(unscheduled_pods)
+	if [[ -n $unscheduled ]]; then
+		echo "Pods of KubeNeuron $NAME that cannot be scheduled:"
+		shown=0
+		while IFS='|' read -r component pod message; do
+			((++shown <= 10)) || continue
+			printf '  %s Pod %s: %s\n' "$(component_name "$component")" "$pod" "$message"
+		done <<<"$unscheduled"
+		((shown <= 10)) || echo "  and $((shown - 10)) more"
+		[[ $unscheduled != *"Too many pods"* ]] || echo "$pod_limit_hint"
+	fi >&2
 	if [[ -n $pending ]]; then
 		die "The installation is Ready, but ${pending#* } has not finished rolling out in 5 minutes. The conditions of the installation are printed above. To see what the rollout waits for, run kubectl -n ${pending%% *} rollout status ${pending#* }"
 	fi
 	if [[ $ready == True ]]; then
 		die "The operator has not reconciled the latest change to the installation in 5 minutes: its Ready condition is for generation ${observed:-unknown}, and the installation is at generation ${generation:-unknown}. The conditions are printed above. To see what the operator is doing, run kubectl -n kube-neuron logs deployment/kubeneuron-operator --tail=50"
 	fi
+	[[ -z $unscheduled ]] ||
+		die "The installation did not become Ready in 5 minutes. Its conditions and the Pods that cannot be scheduled are printed above. To see why a Pod waits, run kubectl -n $NS describe pod $(first_pod "$unscheduled")"
 	die "installation did not become Ready in 5 minutes (conditions above)"
 fi
 
@@ -1990,9 +2038,66 @@ if ((${#earlier[@]} > 0)); then
 	fi
 fi
 
+# The OTel Collector, the metrics store with its rules and Grafana, where the
+# operator runs them, do not count for Ready: detection by the agents and
+# recovery do not depend on them. Their images may still be pulling, so they
+# get observability_wait seconds more. Those that do not run by then are named
+# at the end of the output, and the exit status stays 0.
+observability_wait=120
+
+# The observability components that the operator runs and that are not
+# available at the installation's generation: a line each with the label
+# app.kubernetes.io/component of their Pods and the message of their
+# condition, separated by |.
+observability_pending() {
+	local state generation collector store grafana entry type component mode status message t s o m
+	state=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.metadata.generation}|{.spec.observability.collector.mode}|{.spec.observability.store.mode}|{.spec.observability.grafana.mode}{"\n"}{range .status.conditions[*]}{.type}|{.status}|{.observedGeneration}|{.message}{"\n"}{end}' 2>/dev/null) || return 0
+	IFS='|' read -r generation collector store grafana <<<"${state%%$'\n'*}"
+	for entry in "ObservabilityGrafanaReady|grafana|$grafana" "ObservabilityStoreReady|metrics-store|$store" \
+		"ObservabilityRulesReady|metrics-rules|$store" "ObservabilityCollectorReady|otel-collector|$collector"; do
+		IFS='|' read -r type component mode <<<"$entry"
+		[[ $mode == Managed ]] || continue
+		# A condition written for an earlier spec is not counted.
+		status="" message="the operator has not reported on it yet"
+		while IFS='|' read -r t s o m; do
+			[[ $t != "$type" || $o != "$generation" ]] || status=$s message=$m
+		done <<<"$state"
+		[[ $status == True ]] || printf '%s|%s\n' "$component" "$message"
+	done
+}
+
+# The components that start the lines of observability_pending, joined by
+# commas.
+component_names() {
+	local component rest names=""
+	while IFS='|' read -r component rest; do
+		names+="${names:+, }$(component_name "$component")"
+	done <<<"$1"
+	echo "$names"
+}
+
+observability=$(observability_pending)
+if [[ -n $observability ]]; then
+	say "waiting up to $observability_wait seconds for: $(component_names "$observability")"
+	deadline=$((SECONDS + observability_wait))
+	while [[ -n $observability ]] && ((SECONDS < deadline)); do
+		sleep 5
+		observability=$(observability_pending)
+	done
+fi
+if [[ -z $observability ]]; then
+	headline=$(printf '\033[1;32m✓ KubeNeuron is Ready.\033[0m')
+elif [[ $observability == "otel-collector|"* && $observability != *$'\n'* ]]; then
+	# Only the Collector: the store, its rules and Grafana are available, or
+	# not the operator's to run.
+	headline=$(printf '\033[1;33mKubeNeuron is Ready; the OTel Collector is not.\033[0m')
+else
+	headline=$(printf '\033[1;33mKubeNeuron is Ready; metrics are not: %s.\033[0m' "$(component_names "$observability")")
+fi
+
 cat <<EOF
 
-$(printf '\033[1;32m✓ KubeNeuron is Ready.\033[0m')
+$headline
 
   Panel / API   http://127.0.0.1:8080 once the port-forward under Next steps is running
 EOF
@@ -2019,9 +2124,9 @@ if [[ $(kubectl get kubeneuron "$NAME" -o jsonpath='{.spec.observability.grafana
   Dashboards    kubectl -n $NS port-forward service/$NAME-grafana 3000:3000
                 → http://127.0.0.1:3000 (user admin; password:
                 kubectl -n $NS get secret $NAME-grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d)
-  Metrics       the store, Grafana and metric-alert detection start in the
-                background; their state is in the conditions
-                ObservabilityStoreReady and AlertDetectionConfigured:
+  Metrics       the state of the store, Grafana and metric-alert detection
+                is in the conditions ObservabilityStoreReady,
+                ObservabilityGrafanaReady and AlertDetectionConfigured:
                 kubectl get kubeneuron $NAME -o jsonpath='{.status.conditions}'
 EOF
 fi
@@ -2068,4 +2173,29 @@ if [[ $execution_mode == DryRun ]]; then
 	echo '  KubeNeuron records the incident and closes it as node-unknown, because the cluster has no node of that name.'
 	echo '  To see what KubeNeuron does on a node of this cluster, run the same command with a name from kubectl get nodes. In DryRun it performs no node actions.'
 	echo '  kubeneuronctl --server http://127.0.0.1:8080 remediate <node> --class xid-app'
+fi
+
+# Last, what does not run of what the installer put on the cluster.
+if [[ -n $observability ]]; then
+	unscheduled=$(unscheduled_pods)
+	described="" reasons=""
+	echo
+	printf '\033[1;33mWARNING:\033[0m These observability components are not running yet:\n'
+	while IFS='|' read -r component message; do
+		reason=""
+		while IFS='|' read -r c p m; do
+			[[ $c != "$component" || -n $reason ]] || { reason=$m; described=${described:-$p}; }
+		done <<<"$unscheduled"
+		if [[ -n $reason ]]; then
+			printf '  %-16s cannot be scheduled: %s\n' "$(component_name "$component")" "$reason"
+			reasons+="$reason"$'\n'
+		else
+			printf '  %-16s not available yet: %s\n' "$(component_name "$component")" "$message"
+		fi
+	done <<<"$observability"
+	echo '  Detection by the agents and recovery work without them. Until they run, the dashboards and metric alerts that need them are not available.'
+	[[ $reasons != *"Too many pods"* ]] || echo "  $pod_limit_hint"
+	[[ -z $described ]] || echo "  To see why a Pod is not scheduled, run kubectl -n $NS describe pod $described"
+	# shellcheck disable=SC2016
+	printf '  To check them again later, run kubectl get kubeneuron %s -o jsonpath='\''{range .status.conditions[*]}{.type}{"="}{.status}{" "}{.reason}{"\\n"}{end}'\''\n' "$NAME"
 fi

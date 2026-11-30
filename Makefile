@@ -496,6 +496,10 @@ test-install-gpu-nodes:
 test-install-upgrade:
 	bash hack/test-install-upgrade.sh
 
+.PHONY: test-install-pending
+test-install-pending:
+	bash hack/test-install-pending.sh
+
 .PHONY: test-verify-dco
 test-verify-dco:
 	bash hack/test-verify-dco.sh

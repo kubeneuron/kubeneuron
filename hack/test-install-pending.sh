@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# The installer's summary says what does not run of what it put on the
+# cluster. "✓ KubeNeuron is Ready." comes only when the OTel Collector, the
+# metrics store, its rules and Grafana run as well, where the operator runs
+# them; it waits 120 seconds for them and no longer. The components that do
+# not run by then are named in the headline and in a last block, with the
+# scheduler's message for a Pod it cannot place, and the exit status stays 0.
+# The same goes for a re-run. Observability that the operator does not run is
+# not waited for and not mentioned. An installation that is not Ready names
+# its Pods that cannot be scheduled and fails. Runs the installer against a
+# kubectl stand-in, without a cluster.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/bin"
+cat >"$tmp/bin/kubectl" <<'MOCK'
+#!/usr/bin/env bash
+# The installation is at generation 2. MODES: the modes of the Collector, the
+# store and Grafana, |-separated. NOT_RUNNING: the observability components,
+# by the label app.kubernetes.io/component of their Pods, that are not
+# available, until the poll RUNNING_AT; EARLIER: those whose condition is
+# for the generation before. UNSCHEDULED: the Pods that the scheduler cannot
+# place, a line each as the installer's query prints them. NOT_READY: the
+# installation is not Ready.
+condition() { # $1 = type, $2 = component, $3 = what the operator calls it
+	if [[ " ${EARLIER:-} " == *" $2 "* ]]; then
+		echo "$1|True|1|the $3 is available"
+	elif [[ " ${NOT_RUNNING:-} " == *" $2 "* ]] && ((polls < ${RUNNING_AT:-1000})); then
+		echo "$1|False|2|the $3 deployment is not available at its current generation"
+	else
+		echo "$1|True|2|the $3 is available"
+	fi
+}
+modes=${MODES-Managed|Managed|Managed}
+case " $* " in
+*" version -o json "*) echo '{"serverVersion":{"minor":"33"}}' ;;
+*" get kubeneuron kubeneuron --ignore-not-found -o name "*) [[ -z ${EXISTING:-} ]] || echo kubeneuron.kubeneuron.io/kubeneuron ;;
+*" get nodes -o name "*) echo node/a ;;
+*" get nodes -l "*" -o name "*) echo node/a ;;
+*" apply -f - "*) cat >/dev/null ;;
+*" rollout status "*) ;;
+*"range \$i,\$c := "*) printf 0 ;;
+*" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
+*'(@.type=="Ready")'*) if [[ -n ${NOT_READY:-} ]]; then echo "2 2 False"; else echo "2 2 True"; fi ;;
+*"{.status.availableReplicas}"*) echo '1 1 1 1 1 1' ;;
+*" get kubeneuron kubeneuron -o jsonpath={.metadata.generation}|{.spec.observability.collector.mode}|"*)
+	polls=$(($(cat "$T/polls" 2>/dev/null || echo 0) + 1))
+	echo "$polls" >"$T/polls"
+	echo "2|$modes"
+	echo "Ready|True|2|"
+	condition ObservabilityStoreReady metrics-store "metrics store"
+	condition ObservabilityRulesReady metrics-rules "recording rules evaluator"
+	condition ObservabilityCollectorReady otel-collector collector
+	condition ObservabilityGrafanaReady grafana grafana
+	echo "AlertDetectionConfigured|True|2|the managed vmalert evaluates the alerting rules and sends them to the controller" ;;
+*" get kubeneuron kubeneuron -o jsonpath={.spec.observability.grafana.mode} "*) echo "${modes##*|}" ;;
+*" -n kube-neuron get pods -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/instance=kubeneuron "*)
+	echo "controller|kubeneuron-controller-7f8c9-abcde|"
+	[[ -z ${UNSCHEDULED:-} ]] || echo "$UNSCHEDULED" ;;
+esac
+exit 0
+MOCK
+chmod +x "$tmp/bin/kubectl"
+# The tokens and passwords that the installer generates carry a mark, so that
+# its output can be searched for them.
+real_openssl=$(command -v openssl)
+cat >"$tmp/bin/openssl" <<MOCK
+#!/usr/bin/env bash
+[[ \$1 != rand ]] || { echo "generated-secret-\$RANDOM"; exit 0; }
+exec "$real_openssl" "\$@"
+MOCK
+chmod +x "$tmp/bin/openssl"
+export T=$tmp
+
+# The installer's sleep moves its clock on instead of waiting: a wait runs its
+# whole course at once, and each pause is counted.
+sleep() {
+	echo "$1" >>"$T/sleeps"
+	local seconds=${1%%.*}
+	SECONDS=$((SECONDS + (seconds > 0 ? seconds : 1)))
+}
+export -f sleep
+
+install() { # the environment sets the cluster
+	rm -f "$tmp/polls" "$tmp/sleeps"
+	touch "$tmp/sleeps"
+	PATH="$tmp/bin:$PATH" bash deploy/install.sh >"$tmp/out" 2>&1
+}
+fail() { echo "$1" >&2; cat "$tmp/out" >&2; exit 1; }
+plain() { sed $'s/\e\\[[0-9;]*m//g' "$tmp/out"; }
+pauses() { wc -l <"$tmp/sleeps" | tr -d ' '; }
+no_secret() { if grep -Fq generated-secret "$tmp/out"; then fail "the installer printed a generated token or password ($1)"; fi; }
+
+# The lines of the installer's query for the Pods, given as component:name,
+# that the scheduler cannot place with the message $1.
+unscheduled() {
+	local message=$1 pod
+	shift
+	for pod; do echo "${pod%%:*}|${pod#*:}|$message"; done
+}
+scheduler="0/2 nodes are available: 2 Too many pods. preemption: 0/2 nodes are available: 2 No preemption victims found for incoming pod."
+pod_limit='  "Too many pods" means that a node the scheduler considered has reached its Pod limit. See "The operator upgrade stalls or observability Pods stay Pending" in docs/troubleshooting.md.'
+meaning="  Detection by the agents and recovery work without them. Until they run, the dashboards and metric alerts that need them are not available."
+# shellcheck disable=SC2016
+check_later='  To check them again later, run kubectl get kubeneuron kubeneuron -o jsonpath='\''{range .status.conditions[*]}{.type}{"="}{.status}{" "}{.reason}{"\n"}{end}'\'''
+
+# Everything runs: the summary says Ready, and nothing more is waited for.
+install || fail "the installation where everything runs failed"
+plain | grep -Fqx "✓ KubeNeuron is Ready." || fail "no Ready where everything runs"
+if grep -Fq -e WARNING -e "waiting up to" "$tmp/out"; then fail "the installation where everything runs has a warning or a wait"; fi
+[[ $(pauses) == 0 ]] || fail "the installer paused $(pauses) times where everything runs"
+grep -Fq "  Metrics       the state of the store, Grafana and metric-alert detection" "$tmp/out" || fail "no state of the metrics in the summary"
+no_secret "everything runs"
+
+# The observability components that run late are waited for, at most 120
+# seconds, polled every 5.
+RUNNING_AT=3 NOT_RUNNING="grafana metrics-store" install || fail "the installation where observability runs late failed"
+plain | grep -Fqx "✓ KubeNeuron is Ready." || fail "no Ready once observability runs"
+grep -Fq "waiting up to 120 seconds for: Grafana, metrics store" "$tmp/out" || fail "the wait for observability is not said"
+[[ $(sort -u "$tmp/sleeps") == 5 && $(pauses) == 2 ]] || fail "the installer paused $(pauses) times, not twice for 5 seconds, for observability that runs at the third poll"
+if grep -Fq WARNING "$tmp/out"; then fail "a warning for observability that runs"; fi
+
+# Grafana and the metrics store cannot be scheduled: the summary says Ready
+# for the core only, and the last block says what does not run and why, with
+# the scheduler's message, and ends with the command to check them again.
+pending() {
+	NOT_RUNNING="grafana metrics-store" UNSCHEDULED=$(unscheduled "$scheduler" \
+		grafana:kubeneuron-grafana-5d8f7c9b4-abcde metrics-store:kubeneuron-metrics-store-6c9d8-fghij) install
+}
+pending || fail "the installation where observability cannot be scheduled ended with an error"
+plain | grep -Fqx "KubeNeuron is Ready; metrics are not: Grafana, metrics store." || fail "the headline does not name what does not run"
+if grep -Fq "✓" "$tmp/out"; then fail "a check mark where observability does not run"; fi
+[[ $(pauses) == 24 && $(sort -u "$tmp/sleeps") == 5 ]] || fail "the installer paused $(pauses) times, not 24 times for 5 seconds"
+block="WARNING: These observability components are not running yet:
+  Grafana          cannot be scheduled: $scheduler
+  metrics store    cannot be scheduled: $scheduler
+$meaning
+$pod_limit
+  To see why a Pod is not scheduled, run kubectl -n kube-neuron describe pod kubeneuron-grafana-5d8f7c9b4-abcde
+$check_later"
+[[ $(plain | tail -n 7) == "$block" ]] || fail "the last block is not, as it should be:
+$block"
+no_secret "observability cannot be scheduled"
+
+# Two Pods of Grafana cannot be scheduled, for different reasons: the line
+# gives the first one's, and the command names that Pod.
+NOT_RUNNING=grafana UNSCHEDULED="$(unscheduled "$scheduler" grafana:kubeneuron-grafana-5d8f7c9b4-abcde)
+$(unscheduled "0/2 nodes are available: 2 Insufficient memory." grafana:kubeneuron-grafana-6e9a0d1c5-fghij)" install ||
+	fail "the installation with two Pods of Grafana that cannot be scheduled ended with an error"
+plain | grep -Fqx "  Grafana          cannot be scheduled: $scheduler" || fail "the line for Grafana does not give its first Pod's reason"
+plain | grep -Fqx "  To see why a Pod is not scheduled, run kubectl -n kube-neuron describe pod kubeneuron-grafana-5d8f7c9b4-abcde" ||
+	fail "the command does not name the first Pod of Grafana"
+
+# The same on a re-run of the installer.
+EXISTING=1 pending || fail "the re-run where observability cannot be scheduled ended with an error"
+plain | grep -Fqx "KubeNeuron is Ready; metrics are not: Grafana, metrics store." || fail "the re-run's headline does not name what does not run"
+[[ $(plain | tail -n 7) == "$block" ]] || fail "the re-run's last block is not, as it should be:
+$block"
+grep -Fq "updating the images of the existing installation kubeneuron" "$tmp/out" || fail "the re-run did not take the path of an existing installation"
+no_secret "re-run"
+
+# Only the Collector is not available, and the scheduler placed its Pod: the
+# headline names it alone, and the line gives the condition's message.
+NOT_RUNNING=otel-collector install || fail "the installation where the Collector is not available ended with an error"
+plain | grep -Fqx "KubeNeuron is Ready; the OTel Collector is not." || fail "the headline does not name the Collector"
+block="WARNING: These observability components are not running yet:
+  OTel Collector   not available yet: the collector deployment is not available at its current generation
+$meaning
+$check_later"
+[[ $(plain | tail -n 4) == "$block" ]] || fail "the last block for the Collector is not, as it should be:
+$block"
+if grep -Fq -e "describe pod" -e "Too many pods" "$tmp/out"; then fail "a Pod or the Pod limit is named for a Collector that was scheduled"; fi
+
+# A condition for the spec before the current one does not count.
+EARLIER=otel-collector install || fail "the installation with a condition for an earlier spec ended with an error"
+plain | grep -Fqx "  OTel Collector   not available yet: the operator has not reported on it yet" ||
+	fail "a condition for an earlier spec counted"
+
+# Only what the operator runs is named: here the store and its rules.
+MODES="Disabled|Managed|Disabled" NOT_RUNNING="otel-collector metrics-store metrics-rules grafana" install ||
+	fail "the installation with only a Managed store ended with an error"
+plain | grep -Fqx "KubeNeuron is Ready; metrics are not: metrics store, metrics rules." ||
+	fail "the headline does not name just the store and its rules"
+
+# Observability that the operator does not run is neither waited for nor
+# mentioned, even if it would not run.
+for modes in "Disabled|Disabled|Disabled" "External|External|Disabled" "||"; do
+	MODES=$modes NOT_RUNNING="grafana metrics-store metrics-rules otel-collector" install ||
+		fail "the installation with observability $modes failed"
+	plain | grep -Fqx "✓ KubeNeuron is Ready." || fail "no Ready with observability $modes"
+	if grep -Fq -e WARNING -e "waiting up to" "$tmp/out"; then fail "a wait or a warning for observability $modes"; fi
+	[[ $(pauses) == 0 ]] || fail "the installer paused $(pauses) times with observability $modes"
+done
+
+# The installation does not become Ready in 5 minutes because an agent Pod
+# cannot be scheduled: the installer names the Pods, fails, and ends with the
+# command that says why.
+if NOT_READY=1 UNSCHEDULED=$(unscheduled "$scheduler" agent-detect:kubeneuron-agent-detect-x7k2p grafana:kubeneuron-grafana-5d8f7c9b4-abcde) install; then
+	fail "the installer went on with an installation that is not Ready"
+fi
+[[ $(pauses) == 60 ]] || fail "the installer paused $(pauses) times for Ready, not 60"
+block="Pods of KubeNeuron kubeneuron that cannot be scheduled:
+  agent Pod kubeneuron-agent-detect-x7k2p: $scheduler
+  Grafana Pod kubeneuron-grafana-5d8f7c9b4-abcde: $scheduler
+${pod_limit#  }
+ERROR: The installation did not become Ready in 5 minutes. Its conditions and the Pods that cannot be scheduled are printed above. To see why a Pod waits, run kubectl -n kube-neuron describe pod kubeneuron-agent-detect-x7k2p"
+[[ $(plain | tail -n 5) == "$block" ]] || fail "the end of the output is not, as it should be:
+$block"
+if grep -Fq "KubeNeuron is Ready" "$tmp/out"; then fail "Ready for an installation that is not"; fi
+
+# More than ten such Pods: ten are listed.
+agents=()
+for i in $(seq 12); do agents+=("agent:kubeneuron-agent-$i"); done
+if NOT_READY=1 UNSCHEDULED=$(unscheduled "0/12 nodes are available: 1 Too many pods." "${agents[@]}") install; then
+	fail "the installer went on with an installation that is not Ready"
+fi
+[[ $(grep -c "^  agent Pod kubeneuron-agent-" "$tmp/out") == 10 ]] || fail "not ten Pods listed of twelve"
+grep -Fqx "  and 2 more" "$tmp/out" || fail "the Pods not listed are not counted"
+
+# Without Pods that cannot be scheduled, the message stays as it was.
+if NOT_READY=1 install; then fail "the installer went on with an installation that is not Ready"; fi
+plain | tail -n 1 | grep -Fqx "ERROR: installation did not become Ready in 5 minutes (conditions above)" ||
+	fail "the message for an installation that is not Ready changed"
+if grep -Fq "cannot be scheduled" "$tmp/out"; then fail "Pods named as not scheduled where none is"; fi
+echo "install pending: OK"

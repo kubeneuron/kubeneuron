@@ -401,7 +401,11 @@ kubectl -n kube-neuron get deployment kubeneuron-operator
     and the mount. For a new installation it writes the
     whole metrics path as `Managed` (see [Observability](observability.md))
     and first names the third-party components it pulls;
-    `--observability disabled` leaves it off. A re-run on an existing
+    `--observability disabled` leaves it off. Once the installation is
+    Ready, it waits up to 120 seconds for the components of the metrics
+    path that the operator runs. Its summary names those that are not
+    running by then, with the scheduler's message for a Pod that cannot be
+    scheduled, and the run still ends with status 0. A re-run on an existing
     installation keeps what it has: the API and webhook tokens, the panel
     users and the KubeNeuron's spec, including its `observability` block
     (External endpoints and Secret references) or its lack of one. It
