@@ -280,7 +280,7 @@ API is `v1alpha1`.
 
 ### Fixed
 
-- The Operations guide said that the controller refuses a reboot on a node without DCGM runtime attestation. It does not: attestation gates a GPU reset only, and a reboot is held by arming on the node. The guide now says so. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.
+- The Operations guide and the installation guide said that the controller refuses a reboot on a node without DCGM runtime attestation. It does not: attestation gates a GPU reset only, and a reboot is held by arming on the node. The guides now say so. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.
 
 - `kubeneuronctl readiness` showed only the first 100 nodes of the fleet, and the panel's Readiness page only the first 200, without saying that more remained. Their counts and the line of nodes with no GPUs detected counted only those. Both now read every page of the API, up to 10000 nodes, and at that ceiling say that more remain. `kubeneuronctl candidates list`, `health-check list`, `simulate list` and `autonomy list` now read every page too. The panel's lists of candidates, health checks, simulations, autonomy plans and audit events still show the latest 100; under a list that has more, the panel now says so and names the command that lists the rest. Present in v1.0.0-rc.1 and v1.0.0-rc.2: tested there for `kubeneuronctl readiness`; for the panel and the four lists, read from their code. Checked in tests against the controller's API; it has not run on a live cluster.
 

@@ -148,7 +148,9 @@ kubectl label nodes --all kubeneuron.io/journal-dir-
 DCGM is not bundled in the agent image. The agent uses the narrower
 `nvidia-smi` health source unless a working `dcgmi` client is provided.
 Without DCGM runtime attestation, accelerator readiness stays degraded and
-destructive actions remain blocked. KubeNeuron does not install the client:
+a GPU reset remains blocked; a node reboot does not need the attestation (see
+[DCGM runtime attestation](operations.md#dcgm-runtime-attestation-required-for-gpu-resets)).
+KubeNeuron does not install the client:
 install it on the node yourself and set `hostTooling.dcgmiPath` to its path.
 
 ## 0. Dependencies (separately owned)
