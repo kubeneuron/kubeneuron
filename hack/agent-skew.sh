@@ -47,7 +47,9 @@ IMAGE=alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f
 root=$(git rev-parse --show-toplevel)
 OUT_DIR=${OUT_DIR:-$root/bin/agent-skew}
 work=$(mktemp -d "${TMPDIR:-/tmp}/agent-skew.XXXXXX")
-trap 'rm -rf "${work:?}"' EXIT
+# The container hands its files back to this user, but a file left behind
+# must not fail a run whose tests passed.
+trap 'rm -rf "${work:?}" 2>/dev/null || echo "agent-skew: could not remove $work" >&2' EXIT
 
 die() {
 	echo "agent-skew: $*" >&2
@@ -78,6 +80,9 @@ cp "$root/hack/agent-skew/nvidia-smi" "$root/hack/agent-skew/reboot" "$work/bin/
 cat >"$work/run.sh" <<'EOF'
 #!/bin/sh
 set -eu
+# The tests run as root; what they write is handed back to the user who runs
+# the script, whatever the outcome.
+trap 'status=$?; chown -R "$SKEW_OWNER" /skew || true; exit $status' EXIT
 touch /skew/boot_id
 mount --bind /skew/boot_id /proc/sys/kernel/random/boot_id
 failed=0
@@ -111,7 +116,7 @@ exit $failed
 EOF
 mkdir -p "$work/out"
 status=0
-"$DOCKER_BIN" run --rm --privileged -v "$work:/skew" "$IMAGE" sh /skew/run.sh || status=$?
+"$DOCKER_BIN" run --rm --privileged -e SKEW_OWNER="$(id -u):$(id -g)" -v "$work:/skew" "$IMAGE" sh /skew/run.sh || status=$?
 rm -rf "${OUT_DIR:?}" && mkdir -p "$OUT_DIR" && cp -R "$work"/out/. "$OUT_DIR"/
 echo "agent-skew: output in $OUT_DIR"
 [[ $status -eq 0 ]] || die "a test failed"
