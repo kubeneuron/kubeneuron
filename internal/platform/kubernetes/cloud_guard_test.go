@@ -243,3 +243,26 @@ func TestRefusedRecycleSaysTheCloudWasNotAsked(t *testing.T) {
 		t.Fatalf("recycled %q", rec.recycled)
 	}
 }
+
+// A replacement the guard refuses says that the cloud was not asked, and the
+// provider is not called.
+func TestRefusedReplacementSaysTheCloudWasNotAsked(t *testing.T) {
+	ctx := context.Background()
+	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "uid-old"}, Spec: corev1.NodeSpec{ProviderID: "cloud:///zone/i-old"}, Status: corev1.NodeStatus{
+		NodeInfo:   corev1.NodeSystemInfo{BootID: "boot-old"},
+		Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+	}}
+	rec := &repairRecycler{mode: cloud.RepairOff, repair: cloud.RepairObservation{Known: true, Active: true}}
+	p := &Platform{client: fake.NewSimpleClientset(n), recycler: rec}
+	ref, err := p.CloudNode(ctx, n.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = p.ReplacePinnedNode(ctx, ref.Identity)
+	if !errors.Is(err, platform.ErrCloudNotAsked) {
+		t.Fatalf("err = %v, want the cloud not asked", err)
+	}
+	if rec.replaced != "" {
+		t.Fatalf("replaced %q", rec.replaced)
+	}
+}

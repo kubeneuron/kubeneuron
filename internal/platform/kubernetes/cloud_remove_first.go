@@ -22,14 +22,15 @@ func (p *Platform) plannedRemoveFirst() (cloud.PlannedRemoveFirstProvider, error
 	return provider, nil
 }
 
-// replaceEligible is nil while the pinned node may be replaced.
+// replaceEligible is nil while the pinned node may be replaced. Its refusal
+// says that the cloud was not asked.
 func (p *Platform) replaceEligible(ctx context.Context, pin cloud.NodeIdentity) error {
 	v, err := p.RecoveryEligibility(ctx, pin)
 	if err != nil {
-		return err
+		return platform.CloudNotAsked(err)
 	}
 	if !v.ReplaceAllowed {
-		return fmt.Errorf("cloud replacement unavailable: %s", v.Reason)
+		return platform.CloudNotAsked(fmt.Errorf("cloud replacement unavailable: %s", v.Reason))
 	}
 	return nil
 }

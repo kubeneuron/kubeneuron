@@ -209,7 +209,7 @@ func TestRecycleRequestedWithoutResultGoesToAPerson(t *testing.T) {
 	c, st, p, inc := recoveringRecycle(t)
 	ctx := context.Background()
 	if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
-		Actor: "system", Action: recycleRequestedAction, Result: "asking the cloud to recycle instance i-old",
+		Actor: "system", Action: recycleRequest.requested, Result: "asking the cloud to recycle instance i-old",
 		Params: map[string]string{"action_id": actionID(inc), "instance_id": "i-old"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -236,11 +236,12 @@ func TestRecycleRequestedWithoutResultGoesToAPerson(t *testing.T) {
 	}
 }
 
-// intentRefusingStore refuses the row written before a recycle asks the cloud.
+// intentRefusingStore refuses the row written before a recycle or a
+// replacement asks the cloud.
 type intentRefusingStore struct{ *sqlite.Store }
 
 func (s intentRefusingStore) AppendAudit(ctx context.Context, e *types.AuditEntry) error {
-	if e.Action == recycleRequestedAction {
+	if e.Action == recycleRequest.requested || e.Action == replaceRequest.requested {
 		return errors.New("store unavailable")
 	}
 	return s.Store.AppendAudit(ctx, e)

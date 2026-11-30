@@ -118,10 +118,19 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 			} else if err == nil && inc.RemoveFirst.Open() {
 				err = c.endRemoveFirst(ctx, inc, types.RemoveFirstDeleteConfirmed, "")
 			}
-		} else if namer, ok := guard.(platform.NamedNodeReplacer); ok {
-			named, err = namer.ReplacePinnedNodeNamed(ctx, pin)
 		} else {
-			err = guard.ReplacePinnedNode(ctx, pin)
+			// A provider that records no intent of its own: the request is
+			// written before the cloud is asked, as for a recycle, and the
+			// step's outcome names the same attempt.
+			if err := c.recordCloudRequest(ctx, inc, replaceRequest, pin); err != nil {
+				return nil, fmt.Errorf("platform.replace_node: recording the replacement before asking the cloud: %w", err)
+			}
+			if namer, ok := guard.(platform.NamedNodeReplacer); ok {
+				named, err = namer.ReplacePinnedNodeNamed(ctx, pin)
+			} else {
+				err = guard.ReplacePinnedNode(ctx, pin)
+			}
+			c.closeRefusedRequest(ctx, inc, replaceRequest, pin, err)
 		}
 		if err != nil {
 			if errors.Is(err, cloud.ErrReplacementCapacity) {
@@ -150,25 +159,11 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 	// The intent is written before the cloud is asked: a recovery that finds
 	// it without the pin update cannot tell whether the machine was
 	// recycled, and hands the step to a person instead of asking again.
-	if err := c.store.AppendAudit(ctx, &types.AuditEntry{
-		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
-		Actor: "system", Action: recycleRequestedAction, Result: "asking the cloud to recycle instance " + pin.InstanceID,
-		Params: map[string]string{"action_id": actionID(inc), "instance_id": pin.InstanceID, "boot_id": pin.BootID},
-	}); err != nil {
+	if err := c.recordCloudRequest(ctx, inc, recycleRequest, pin); err != nil {
 		return nil, fmt.Errorf("platform.recycle_node: recording the recycle before asking the cloud: %w", err)
 	}
 	result, err := verified.RecyclePinnedNodeVerified(ctx, pin)
-	if errors.Is(err, platform.ErrCloudNotAsked) {
-		// The machine was not touched. If this row is not written, a recovery
-		// hands the step to a person, which is safe.
-		if aerr := c.store.AppendAudit(ctx, &types.AuditEntry{
-			IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
-			Actor: "system", Action: recycleNotAskedAction, Result: "the recycle of instance " + pin.InstanceID + " was refused before the cloud was asked",
-			Params: map[string]string{"action_id": actionID(inc), "instance_id": pin.InstanceID},
-		}); aerr != nil {
-			c.log.Warn("recording a recycle refused before the cloud was asked failed", "incident", inc.ID, "err", aerr)
-		}
-	}
+	c.closeRefusedRequest(ctx, inc, recycleRequest, pin, err)
 	if err != nil {
 		return nil, fmt.Errorf("platform.recycle_node: %w", err)
 	}

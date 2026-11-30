@@ -456,6 +456,28 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 				fmt.Sprintf("the recycle of step %s already ran before the restart: instance %s came back with boot %s; it is not run again", step.Name, pinned.Params["instance_id"], pinned.Params["boot_id"]), nil, "", true, also)
 		}
 	}
+	// The same for a replacement whose path records no other intent: its
+	// successful outcome of this attempt is the proof.
+	if step.Action == "platform.replace_node" {
+		requested, done, err := c.replacedByThisStep(ctx, inc, step)
+		if err != nil {
+			return err
+		}
+		if requested != nil && !done {
+			return c.quarantine(ctx, inc, replaceUnknownHandover(inc, step, requested))
+		}
+		if done {
+			inc.StepIndex++
+			next := types.StateEvaluating
+			if _, finished, err := c.runtimeConfig(ctx).Engine.NextStep(inc); err != nil {
+				return err
+			} else if finished {
+				next = types.StateVerifying
+			}
+			return c.transitionWithAudit(ctx, inc, next, "system", "recover-confirmed-replace",
+				fmt.Sprintf("the replacement of step %s already ran before the restart: instance %s was removed; it is not run again", step.Name, requested.Params["instance_id"]), nil, "", true, nil)
+		}
+	}
 	// A recycle whose instance provably cannot be recycled (an autoscaling-group
 	// member) escalates now — before a human is asked to approve a step the
 	// node group would fight and lose by timeout. Likewise an agent-destructive

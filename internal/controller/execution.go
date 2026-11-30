@@ -342,8 +342,10 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 	if outcomeWrittenAlone(step.Action) {
 		// A cloud step must not run again, and its outcome is the
 		// proof the reconcile pass reads, so the outcome is written now, on
-		// its own. Without it the step goes to a person rather than on.
+		// its own and naming the step attempt. Without it the step goes to a
+		// person rather than on.
 		outcome.Time = time.Now()
+		outcome.Params = map[string]string{"action_id": actionID(inc)}
 		if auditErr := c.store.AppendAudit(ctx, outcome); auditErr != nil {
 			c.log.Error("step outcome audit append failed", "incident", inc.ID, "step", step.Name, "err", auditErr)
 			if qErr := c.quarantine(ctx, inc, outcomeNotRecordedHandover(inc, step, auditErr)); qErr != nil {

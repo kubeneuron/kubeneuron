@@ -503,7 +503,10 @@ ID. A step recovered after a restart is done if its pin update is there, and
 goes to a person if only its request is: the cloud is not asked twice for one
 step attempt. A request that cannot be written is not sent. A recycle the guard
 refuses before it calls the provider writes `cloud-recycle-not-asked` with the
-same ID, and its recovery takes the ladder's ordinary path. The package imports only the standard library; SDKs are linked only by
+same ID, and its recovery takes the ladder's ordinary path. A replacement
+through a provider that records no delete intent of its own does the same
+with `cloud-replace-requested` and `cloud-replace-not-asked`; its proof is the
+step's successful outcome, which names the same ID. The package imports only the standard library; SDKs are linked only by
 the binaries that wire a provider. Adding a cloud is a new package plus one
 registry line.
 
