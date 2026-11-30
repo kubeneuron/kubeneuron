@@ -10,12 +10,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
+	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/operations"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	storesqlite "github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/internal/topology"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -906,4 +910,75 @@ func profileName(profile *config.AcceleratorRuntimeProfile) string {
 		return ""
 	}
 	return profile.Name
+}
+
+// cpuTopologyPlatform is a signPlatform that also reads a node's advertised
+// resources.
+type cpuTopologyPlatform struct {
+	signPlatform
+	capacity map[string]int64
+}
+
+func (p *cpuTopologyPlatform) NodeResources(context.Context, string) (topology.Resources, bool, error) {
+	return topology.Resources{Source: topology.ResourceSourceNode, Capacity: p.capacity, Allocatable: p.capacity}, true, nil
+}
+
+// classificationsCounted is the sum of the topology classification counter
+// over every layout and verdict.
+func classificationsCounted() float64 {
+	var sum float64
+	for _, layout := range topology.Topologies() {
+		for _, result := range []topology.DeviceActions{topology.DeviceActionsEligible, topology.DeviceActionsRefused, topology.DeviceActionsNotApplicable} {
+			sum += testutil.ToFloat64(metrics.TopologyClassifications.WithLabelValues(string(layout), string(result)))
+		}
+	}
+	return sum
+}
+
+// The device topology of a node with no accelerator detected, as readiness
+// finds it NotApplicable, is none with device actions not applicable, and it
+// is not counted as a classification. A node that shows a GPU its agent does
+// not see is classified, refused and counted as before.
+func TestTheTopologyOfANodeWithNoAcceleratorDetectedIsNone(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name     string
+		signs    []string
+		capacity map[string]int64
+		topology topology.Topology
+		actions  topology.DeviceActions
+		counted  float64
+	}{
+		{"cpu node", nil, map[string]int64{"cpu": 4}, topology.TopologyNone, topology.DeviceActionsNotApplicable, 0},
+		{"gpu node whose agent sees none", []string{"nvidia.com/gpu"}, map[string]int64{"cpu": 4, "nvidia.com/gpu": 1}, topology.TopologyUnknown, topology.DeviceActionsRefused, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plat := &cpuTopologyPlatform{signPlatform: *signsPlatform(true, nil, tc.signs...), capacity: tc.capacity}
+			c, st := newLabeledRuntimeContractController(t, plat)
+			if err := st.UpsertNode(ctx, &types.Node{Name: "node-a", UID: "node-a-uid", AgentLastSeen: time.Now().UTC()}); err != nil {
+				t.Fatal(err)
+			}
+			before := classificationsCounted()
+			got, err := c.BuildTopologyClassification(ctx, "node-a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Topology != tc.topology || got.DeviceActions != tc.actions || got.Eligible() {
+				t.Fatalf("topology = %s / %s %v", got.Topology, got.DeviceActions, got.Reasons)
+			}
+			if tc.topology == topology.TopologyNone && (len(got.Reasons) != 1 || got.Reasons[0] != topology.ReasonNoAccelerators) {
+				t.Fatalf("reasons = %v", got.Reasons)
+			}
+			if counted := classificationsCounted() - before; counted != tc.counted {
+				t.Fatalf("counted %v classifications, want %v", counted, tc.counted)
+			}
+			snapshot, err := c.BuildDecisionSnapshot(ctx, "node-a", decision.Request{Class: decision.ActionObserve})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if notApplicable := decision.Evaluate(snapshot).State == decision.StateNotApplicable; notApplicable != (tc.topology == topology.TopologyNone) {
+				t.Fatalf("readiness NotApplicable = %v for topology %s", notApplicable, got.Topology)
+			}
+		})
+	}
 }

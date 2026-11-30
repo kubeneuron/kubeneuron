@@ -298,3 +298,15 @@ func TestUnreadableZoneConstraints(t *testing.T) {
 		}
 	}
 }
+
+// A node with no accelerator has no device actions to refuse: its preview
+// carries no refusal warning.
+func TestANodeWithNoAcceleratorIsNoTopologyRefusal(t *testing.T) {
+	in := input()
+	in.Topology.Topology = topology.TopologyNone
+	in.Topology.DeviceActions = topology.DeviceActionsNotApplicable
+	in.Topology.Reasons = []topology.ReasonCode{topology.ReasonNoAccelerators}
+	if p := Compute(in); contains(p.Warnings, WarningTopologyRefused) {
+		t.Fatalf("warnings %v", p.Warnings)
+	}
+}

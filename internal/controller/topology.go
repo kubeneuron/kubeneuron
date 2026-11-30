@@ -117,6 +117,10 @@ func (c *Controller) observeDRA(ctx context.Context, node string) topology.DRAOb
 // stays deterministic.
 func classifyTopology(snapshot topology.Snapshot) topology.Classification {
 	classification := topology.Classify(snapshot)
+	if classification.DeviceActions == topology.DeviceActionsNotApplicable {
+		// A node with no accelerator has no layout: nothing is classified.
+		return classification
+	}
 	metrics.TopologyClassifications.WithLabelValues(string(classification.Topology), string(classification.DeviceActions)).Inc()
 	return classification
 }
@@ -163,7 +167,17 @@ func (c *Controller) BuildTopologyClassification(ctx context.Context, nodeName s
 	case err != nil:
 		return topology.Classification{}, fmt.Errorf("%w: topology: load nvidia report for node %q: %w", operations.ErrUnavailable, nodeName, err)
 	}
-	return classifyTopology(c.topologySnapshot(ctx, node, labels, report, time.Now().UTC())), nil
+	snapshot := c.topologySnapshot(ctx, node, labels, report, time.Now().UTC())
+	if report == nil {
+		// A node with no accelerator detected, as readiness finds it, has
+		// no layout to classify.
+		all, err := reports.ListAcceleratorReports(ctx, node.Name)
+		if err != nil {
+			return topology.Classification{}, fmt.Errorf("%w: topology: list accelerator reports for node %q: %w", operations.ErrUnavailable, nodeName, err)
+		}
+		snapshot.NoAccelerators = c.noAcceleratorDetected(ctx, node, all)
+	}
+	return classifyTopology(snapshot), nil
 }
 
 // errTopologyRefused wraps a classifier refusal on the reset path so callers

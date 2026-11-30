@@ -60,11 +60,15 @@ const (
 	// TopologyUnknown: the inputs are missing, implausible or contradict each
 	// other. Always refused.
 	TopologyUnknown Topology = "unknown"
+	// TopologyNone: the node has no accelerator: it shows none, its agent
+	// found none, and nothing below says otherwise. There is no layout to
+	// classify, and device actions do not apply.
+	TopologyNone Topology = "none"
 )
 
 // Topologies lists every value of Topology, for tests and schema pins.
 func Topologies() []Topology {
-	return []Topology{TopologyWholeDevice, TopologyMIG, TopologyTimeSliced, TopologyDRAManaged, TopologyMixed, TopologyUnknown}
+	return []Topology{TopologyWholeDevice, TopologyMIG, TopologyTimeSliced, TopologyDRAManaged, TopologyMixed, TopologyUnknown, TopologyNone}
 }
 
 // DeviceActions is the classifier's verdict on device-scoped actions.
@@ -73,6 +77,9 @@ type DeviceActions string
 const (
 	DeviceActionsEligible DeviceActions = "eligible"
 	DeviceActionsRefused  DeviceActions = "refused"
+	// DeviceActionsNotApplicable is the verdict for TopologyNone: there is
+	// no device to act on. It is not eligible.
+	DeviceActionsNotApplicable DeviceActions = "not-applicable"
 )
 
 // Attribution says how a fault on a device maps to the workloads using it.
@@ -132,6 +139,8 @@ const (
 	// disagreement (that would be a guess), it refuses the whole-device
 	// claim as unknown and names the contradiction.
 	ReasonWholeDeviceCountMismatch ReasonCode = "WholeDeviceCountMismatch"
+	// ReasonNoAccelerators: the node has no accelerator (TopologyNone).
+	ReasonNoAccelerators ReasonCode = "NoAccelerators"
 )
 
 // reasonOrder is the canonical rendering order: the concrete finding first,
@@ -149,7 +158,8 @@ var reasonOrder = map[ReasonCode]int{
 	ReasonReportNotReady:           9,
 	ReasonReportNoPhysicalDevices:  10,
 	ReasonWholeDeviceCountMismatch: 11,
-	ReasonTopologyUnknown:          12,
+	ReasonNoAccelerators:           12,
+	ReasonTopologyUnknown:          13,
 }
 
 // ReasonCodes lists every value of ReasonCode, for tests and schema pins.
@@ -351,6 +361,11 @@ type Snapshot struct {
 	// MaxReportAge bounds freshness; non-positive means DefaultMaxReportAge.
 	MaxReportAge time.Duration
 	DRA          DRAObservation
+	// NoAccelerators is set by the caller where the node shows no
+	// accelerator and its agent found none (readiness NotApplicable with
+	// NoAccelerators). The classifier answers TopologyNone only while the
+	// other inputs agree: no NVIDIA report and no NVIDIA advertisement.
+	NoAccelerators bool
 }
 
 // Evidence is the normalized view of the inputs a Classification was made
@@ -466,6 +481,14 @@ func Classify(s Snapshot) Classification {
 		Evidence:     Evidence{ResourceSource: s.Resources.Source},
 		DRA:          DRASummary(dra),
 		InputsDigest: inputsDigest(s, dra),
+	}
+	if s.NoAccelerators && out.Node != "" && !s.EvaluatedAt.IsZero() && s.Report == nil &&
+		(s.Resources.Source == ResourceSourceNode || s.Resources.Source == ResourceSourceNotApplicable) &&
+		len(classifiedResources(s.Resources.Capacity))+len(classifiedResources(s.Resources.Allocatable)) == 0 {
+		out.Topology, out.DeviceActions, out.Reasons = TopologyNone, DeviceActionsNotApplicable, []ReasonCode{ReasonNoAccelerators}
+		out.Attribution = attributionFor(out.Topology)
+		out.Summary = summary(out)
+		return out
 	}
 	reasons := map[ReasonCode]struct{}{}
 	refuseUnknown := func() { reasons[ReasonTopologyUnknown] = struct{}{} }
@@ -1018,6 +1041,7 @@ type digestInputs struct {
 	Report         *digestReport     `json:"report"`
 	MaxReportAgeNS int64             `json:"max_report_age_ns"`
 	DRA            digestDRA         `json:"dra"`
+	NoAccelerators bool              `json:"no_accelerators,omitempty"`
 }
 
 type digestReport struct {
@@ -1053,6 +1077,7 @@ func inputsDigest(s Snapshot, dra DRAObservation) string {
 		Allocatable:    classifiedResources(s.Resources.Allocatable),
 		Labels:         map[string]string{},
 		MaxReportAgeNS: int64(s.MaxReportAge),
+		NoAccelerators: s.NoAccelerators,
 		DRA: digestDRA{
 			State: string(dra.State), Reason: dra.Reason, APIVersion: dra.APIVersion,
 			ResourceSlices: dra.ResourceSlices, Devices: dra.Devices, Drivers: dra.Drivers,

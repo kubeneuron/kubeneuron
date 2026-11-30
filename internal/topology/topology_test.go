@@ -103,6 +103,42 @@ func TestClassifyTable(t *testing.T) {
 		attribution Attribution
 	}{
 		{
+			name: "a node with no accelerator",
+			mutate: func(s *Snapshot) {
+				s.NoAccelerators, s.Report, s.Labels = true, nil, map[string]string{}
+				s.Resources.Capacity, s.Resources.Allocatable = map[string]int64{"cpu": 4}, map[string]int64{"cpu": 4}
+			},
+			topology:    TopologyNone,
+			reasons:     []ReasonCode{ReasonNoAccelerators},
+			attribution: AttributionUnknown,
+		},
+		{
+			name: "a node said to have no accelerator that advertises a GPU is unknown",
+			mutate: func(s *Snapshot) {
+				s.NoAccelerators, s.Report = true, nil
+			},
+			topology:    TopologyUnknown,
+			reasons:     []ReasonCode{ReasonReportMissing, ReasonTopologyUnknown},
+			attribution: AttributionUnknown,
+		},
+		{
+			name: "a node said to have no accelerator whose agent reports a GPU is classified from the report",
+			mutate: func(s *Snapshot) {
+				s.NoAccelerators = true
+			},
+			topology:    TopologyWholeDevice,
+			attribution: AttributionPerPod,
+		},
+		{
+			name: "a node said to have no accelerator whose advertisement was not observed is unknown",
+			mutate: func(s *Snapshot) {
+				s.NoAccelerators, s.Report, s.Resources = true, nil, Resources{}
+			},
+			topology:    TopologyUnknown,
+			reasons:     []ReasonCode{ReasonReportMissing, ReasonTopologyUnknown},
+			attribution: AttributionUnknown,
+		},
+		{
 			name: "mig mixed strategy advertises instances beside whole GPUs",
 			mutate: func(s *Snapshot) {
 				s.Resources.Capacity["nvidia.com/mig-1g.5gb"] = 7
@@ -977,8 +1013,11 @@ func TestClassifyTable(t *testing.T) {
 				t.Errorf("attribution = %s, want %s", c.Attribution, tc.attribution)
 			}
 			wantActions := DeviceActionsRefused
-			if tc.topology == TopologyWholeDevice && len(tc.reasons) == 0 {
+			switch {
+			case tc.topology == TopologyWholeDevice && len(tc.reasons) == 0:
 				wantActions = DeviceActionsEligible
+			case tc.topology == TopologyNone:
+				wantActions = DeviceActionsNotApplicable
 			}
 			if c.DeviceActions != wantActions {
 				t.Errorf("device_actions = %s, want %s", c.DeviceActions, wantActions)
@@ -1013,12 +1052,12 @@ func TestClassifyTable(t *testing.T) {
 func TestClosedEnumsArePinned(t *testing.T) {
 	wantReasons := []ReasonCode{
 		"ReplicasLabelInvalid", "MigStrategyLabelInvalid", "MigPartitioned", "TimeSliced", "DraManaged", "DraObservationInvalid",
-		"MixedTopology", "ReportMissing", "ReportStale", "ReportNotReady", "ReportNoPhysicalDevices", "WholeDeviceCountMismatch", "TopologyUnknown",
+		"MixedTopology", "ReportMissing", "ReportStale", "ReportNotReady", "ReportNoPhysicalDevices", "WholeDeviceCountMismatch", "NoAccelerators", "TopologyUnknown",
 	}
 	if !reflect.DeepEqual(ReasonCodes(), wantReasons) {
 		t.Fatalf("reason codes = %v, want %v", ReasonCodes(), wantReasons)
 	}
-	wantTopologies := []Topology{"whole-device", "mig", "time-sliced", "dra-managed", "mixed", "unknown"}
+	wantTopologies := []Topology{"whole-device", "mig", "time-sliced", "dra-managed", "mixed", "unknown", "none"}
 	if !reflect.DeepEqual(Topologies(), wantTopologies) {
 		t.Fatalf("topologies = %v, want %v", Topologies(), wantTopologies)
 	}

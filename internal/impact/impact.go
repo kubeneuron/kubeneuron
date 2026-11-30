@@ -323,7 +323,7 @@ func Compute(in Input) Preview {
 		if in.Topology.Topology == topology.TopologyTimeSliced {
 			p.Warnings = append(p.Warnings, WarningTimeSlicedAttribution)
 		}
-		if !in.Topology.Eligible() {
+		if in.Topology.DeviceActions == topology.DeviceActionsRefused {
 			p.Warnings = append(p.Warnings, WarningTopologyRefused)
 		}
 	}

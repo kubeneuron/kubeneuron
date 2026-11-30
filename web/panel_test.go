@@ -581,6 +581,25 @@ process.stdout.write(JSON.stringify({Fleet: elements.nodeRows.innerHTML, Cards: 
 	}
 }
 
+// Fleet shows a node with no accelerator as "no GPUs" in grey, not as a
+// refused layout; every other classification keeps its layout and verdict.
+func TestPanelFleetShowsANodeWithNoAcceleratorAsNoGPUs(t *testing.T) {
+	var got []string
+	panelScript(t, []string{"topologyCell"}, `
+const topoSeen = {
+  cpu: {doc: {topology: "none", device_actions: "not-applicable", reasons: ["NoAccelerators"], summary: "topology=none <x>"}},
+  gpu: {doc: {topology: "unknown", device_actions: "refused", reasons: ["ReportMissing", "TopologyUnknown"]}},
+};
+process.stdout.write(JSON.stringify([topologyCell("cpu"), topologyCell("gpu")]));
+`, nil, &got)
+	if got[0] != `<span class="dimmer small" title="topology=none &lt;x&gt;">no GPUs</span>` {
+		t.Errorf("a node with no accelerator: %s", got[0])
+	}
+	if !strings.Contains(got[1], ">unknown</span>") || !strings.Contains(got[1], "/ refused") || !strings.Contains(got[1], "ReportMissing") {
+		t.Errorf("a refused node: %s", got[1])
+	}
+}
+
 // Readiness shows a node observed only because its GPUs cannot be reset in
 // grey, as repaired by replacement, and the explanation of every decision,
 // escaped. Other decisions keep their colour and get no such label.

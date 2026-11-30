@@ -365,7 +365,7 @@ func cmdNodes() *cobra.Command {
 func cmdNodeTopology() *cobra.Command {
 	topologyCmd := &cobra.Command{
 		Use:   "topology <node>",
-		Short: "Explain a node's device topology (whole-device, mig, time-sliced, dra-managed, mixed, unknown) and whether device-scoped actions are eligible",
+		Short: "Explain a node's device topology (whole-device, mig, time-sliced, dra-managed, mixed, unknown, none) and whether device-scoped actions are eligible",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := newClient(cmd)

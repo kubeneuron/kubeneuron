@@ -698,6 +698,7 @@ function topologyCell(node){
   const t = topoSeen[node];
   if(!t || !t.doc) return `<span class="dimmer small">${t && t.pending ? "classifying…" : "unclassified"}</span>`;
   const c = t.doc;
+  if(c.device_actions === "not-applicable") return `<span class="dimmer small" title="${esc(c.summary || "")}">no GPUs</span>`;
   const pills = (c.reasons || []).map(code => `<span class="reason">${esc(code)}</span>`).join("");
   const tone = c.device_actions === "eligible" ? "color:var(--ok)" : "color:var(--warn)";
   return `<span class="topo" title="${esc(c.summary || "")}"><span class="mono small">${esc(c.topology || "unknown")}</span> <span class="small" style="${tone}">/ ${esc(c.device_actions || "unknown")}</span>${pills}</span>`;

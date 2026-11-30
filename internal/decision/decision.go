@@ -1060,6 +1060,7 @@ var topologyWords = map[topology.ReasonCode]string{
 	topology.ReasonReportStale:              "the agent's report is out of date",
 	topology.ReasonReportNotReady:           "the agent's report is not ready",
 	topology.ReasonReportNoPhysicalDevices:  "the agent's report lists no physical GPU",
+	topology.ReasonNoAccelerators:           "no accelerator was detected on the node",
 }
 
 // topologyCauses puts the classifier's reasons in KubeNeuron's words, and

@@ -218,6 +218,14 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 	return decision.Snapshot{}, fmt.Errorf("decision snapshot: select runtime profile: %w", err)
 }
 
+// noAcceleratorDetected says whether no accelerator is detected on node, given
+// the accelerator reports stored from it: none was ever stored and
+// acceleratorPresence is none. Readiness is NotApplicable with NoAccelerators
+// for such a node, and its device topology is none.
+func (c *Controller) noAcceleratorDetected(ctx context.Context, node *types.Node, reports []*types.AgentAcceleratorReport) bool {
+	return len(reports) == 0 && c.acceleratorPresence(ctx, node) == decision.AcceleratorPresenceNone
+}
+
 // acceleratorPresence says, for a node from which no accelerator report was
 // ever stored and whose agent registered with no GPU, whether no accelerator
 // was detected on it: the platform says the node advertises no accelerator
