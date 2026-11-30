@@ -50,6 +50,8 @@ Managed Grafana keeps its administrator account in your cluster. The installatio
 
 With `spec.tls.issuer: Operator`, which install.sh sets, the operator keeps the signing key of each CA it issued in the Secret `<CA Secret>-signing-key` in the installation namespace, which no KubeNeuron Pod refers to and which is deleted with the KubeNeuron resource; anyone who can get Secrets in that namespace can read it, and so can the operator.
 
+The controller writes the source address of a request to its log when the operator API or the Alertmanager webhook refuses the request with `401` or `403` because of its credentials, and when the webhook drops an alert for a node the controller does not know. This is the address the connection comes from: behind a proxy or a load balancer, it is the address of the proxy. With a PostgreSQL pair, a standby also logs the client address of a connection it cannot carry to the leader, and either controller Pod logs the source address of a connection it refuses on its pair port. The controller holds source addresses in memory as well, to limit failed authentications and requests from each source; it does not write them to the workflow store or to metric labels. How long the logs keep them depends on how your cluster keeps Pod logs.
+
 ## Connections
 
 - With the training report endpoint enabled, job pods send reports to the controller over HTTPS inside the cluster. The controller validates their tokens with the Kubernetes TokenReview API.
