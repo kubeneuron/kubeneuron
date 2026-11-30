@@ -8,7 +8,11 @@ record the SPDX identifiers each legal file's text matches. The licence gate
 fails unless every identifier of every module is on ALLOWED (or the file is a
 reviewed EXCEPTION): GPL/LGPL/AGPL/MPL/proprietary/UNKNOWN stop the build.
 Detection is by the licence text itself, so a file that matches no known text
-is UNKNOWN, never assumed permissive.
+is UNKNOWN, never assumed permissive. A reviewed exception counts as the
+licence its review recorded, or as none when the file grants none; the reason
+is in the module's review notes in the inventory and before the file's text.
+The gate also fails when a package that a review assumes unlinked
+(NOT_LINKED) is in the build.
 """
 import argparse
 import hashlib
@@ -30,14 +34,30 @@ XZ_MODULE = 'github.com/xi2/xz@v0.0.0-20171230120015-48954b6210f8'
 XZ_LICENSE_SHA256 = '5c640056d513f276d56635af7a0bed81cb7eac02a31b6e56d40c416557a8d8ce'
 XZ_LICENSE_REF = 'LicenseRef-xi2-xz-public-domain'
 PATENT_GRANT = 'Go-patent-grant'
+SQLITE_PUBLIC_DOMAIN = 'LicenseRef-SQLite-Public-Domain'
 # Reviewed exceptions: (module path, legal file) -> (sha256 of the reviewed
-# content, why it is allowed). Bound to the content: if the file changes in a
-# later version of the module, the gate fails again and asks for a review.
+# content, the licence the file grants or None if it grants none, why it is
+# allowed). Bound to the content: if the file changes in a later version of
+# the module, the gate fails again and asks for a review.
 EXCEPTIONS = {
     ('modernc.org/memory', 'LICENSE-LOGO'): (
-        '5ae5bee3072a841376451b48d8cfcec7188e10543926d5870828d36c8a750dc5',
+        '5ae5bee3072a841376451b48d8cfcec7188e10543926d5870828d36c8a750dc5', None,
         'attribution pointer for a logo image that is not compiled or shipped'),
+    ('modernc.org/sqlite', 'LICENSE-3RD-PARTY.md'): (
+        'f4a00ade8f4057ab0ea49097d9c459df8559fcf10ca78da0c950343fb7428d37', None,
+        'inventory of the licences of what the driver carries; its MPL-2.0 text is for '
+        'hashicorp/golang-lru/v2, which it lists as compiled into nothing, and the GNU '
+        'licences it names are the Secondary Licenses that MPL-2.0 defines'),
+    ('modernc.org/sqlite', 'LICENSE-SQLITE'): (
+        '8438c9c89b849131ead81d5435cb97fcf052df5b0b286dda8a2d4c29e6cb3fd0', SQLITE_PUBLIC_DOMAIN,
+        'public-domain dedication of SQLite, which the driver carries translated to Go'),
 }
+# Import path prefixes of packages that the reviews above assume no binary
+# links: the MPL-2.0 text in modernc.org/sqlite's LICENSE-3RD-PARTY.md is for
+# golang-lru, and the driver links sqlite-vec only through its vec package.
+# If one is in the build, the gate fails: review the licences again rather
+# than widen an exception.
+NOT_LINKED = ('github.com/hashicorp/golang-lru', 'modernc.org/sqlite/vec')
 # (SPDX id, predicate over whitespace-normalised text). A file may match more
 # than one: dual-licensed files record every licence they grant.
 SIGNATURES = [
@@ -73,24 +93,28 @@ def problems(module, licenses, digests=None):
     """Why a module's licences fail the gate; empty when they pass. digests
     maps a legal file to the sha256 of its content, for the exceptions."""
     path = module.split('@')[0]
-    found, issues = set(), []
+    found, reviewed, issues = set(), set(), []
     if path == 'github.com/xi2/xz':
         if module != XZ_MODULE or (digests or {}).get('LICENSE') != XZ_LICENSE_SHA256:
             issues.append('xi2/xz version or LICENSE changed since review')
     for name, ids in licenses.items():
         exception = EXCEPTIONS.get((path, name))
         if exception and (digests or {}).get(name) == exception[0]:
+            # The licence its review recorded, whatever the text matched.
+            if exception[1]:
+                reviewed.add(exception[1])
             continue
         if exception:
             issues.append(f'{name} changed since its licence exception was reviewed')
         found.update(ids)
+    found |= reviewed
     if not found:
-        # Only NOTICE files, or only a reviewed exception: there is no licence
-        # text at all, which is worse than an unknown one.
+        # Only NOTICE files, or only reviewed exceptions that grant nothing:
+        # there is no licence text at all, which is worse than an unknown one.
         issues.append('no licence text found')
-    allowed = ALLOWED
+    allowed = ALLOWED | reviewed
     if module == XZ_MODULE and (digests or {}).get('LICENSE') == XZ_LICENSE_SHA256:
-        allowed = ALLOWED | {XZ_LICENSE_REF}
+        allowed = allowed | {XZ_LICENSE_REF}
     for spdx in sorted(found - allowed - {PATENT_GRANT}):
         issues.append(f'{spdx} is not an allowed licence')
     if PATENT_GRANT in found and 'BSD-3-Clause' not in found:
@@ -113,17 +137,24 @@ def objects(raw):
 
 
 def generate():
-    modules = {}
+    modules, linked = {}, {}
     for platform in PLATFORMS:
         goos, goarch = platform.split('/')
         env = dict(os.environ, GOOS=goos, GOARCH=goarch, CGO_ENABLED='0')
         for package in objects(go('list', '-mod=readonly', '-deps', '-json', *COMMANDS, env=env)):
+            imported = package.get('ImportPath', '')
+            if any(imported == prefix or imported.startswith(prefix + '/') for prefix in NOT_LINKED):
+                linked.setdefault(imported, []).append(platform)
             module = package.get('Module')
             if not module or module.get('Main'):
                 continue
             actual = module.get('Replace', module)
             identity = module['Path'] + '@' + actual.get('Version', 'local')
             modules[identity] = Path(actual['Dir'])
+    if linked:
+        raise SystemExit('Licence gate: the build links packages that the licence reviews assume no binary '
+                         'links (NOT_LINKED); review the licences again:\n  '
+                         + '\n  '.join(f"{name}: {', '.join(platforms)}" for name, platforms in sorted(linked.items())))
     goroot = Path(go('env', 'GOROOT').strip())
     if not (goroot / 'LICENSE').is_file():
         # Homebrew's Go, for one, keeps LICENSE beside GOROOT, not in it: the
@@ -138,7 +169,7 @@ def generate():
                'This product includes software developed by Andrii Petruk and the KubeNeuron contributors (https://github.com/kubeneuron/kubeneuron).\n\n'
                'Third-party notices (generated by hack/third-party-licenses.py v1).\n'
                'Full upstream license texts are in THIRD_PARTY_LICENSES.\n']
-    inventory = []
+    inventory, blocked = [], []
     for identity, directory in sorted(modules.items()):
         # GOROOT contains test fixtures under src; its root license covers stdlib.
         paths = (directory.iterdir() if identity == 'Go standard library'
@@ -148,24 +179,42 @@ def generate():
                                    for part in p.relative_to(directory).parts))
         if not files:
             raise RuntimeError(f'No legal files for {identity}')
-        licenses, digests = {}, {}
+        licenses, digests, notes = {}, {}, []
         for path in files:
             raw = path.read_bytes()
             data = raw.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
             name = str(path.relative_to(directory))
             label = f'{identity}/{name}'
-            chunks.append(f'\n===== {label} =====\n{data}\n')
+            digest = hashlib.sha256(raw).hexdigest()
+            exception = EXCEPTIONS.get((identity.split('@')[0], name))
+            if exception and exception[0] != digest:
+                # Changed since its review: classified as any file, and
+                # problems() names it.
+                exception = None
+            note = f"[KubeNeuron's licence review, not part of the upstream file: {exception[2]}.]\n\n" if exception else ''
+            chunks.append(f'\n===== {label} =====\n{note}{data}\n')
             if path.name.lower().startswith('notice'):
                 # Attribution, not a grant: kept verbatim, not classified.
                 notices.append(f'\n===== {label} =====\n{data}\n')
+                continue
+            digests[name] = digest
+            if exception:
+                # Counts as the licence its review recorded, or as none.
+                notes.append(f'{name} (sha256 {digest}): {exception[2]}')
+                if exception[1]:
+                    licenses[name] = [exception[1]]
             else:
                 licenses[name] = classify(data)
-                digests[name] = hashlib.sha256(raw).hexdigest()
-                if identity == XZ_MODULE and name == 'LICENSE' and digests[name] == XZ_LICENSE_SHA256:
+                if identity == XZ_MODULE and name == 'LICENSE' and digest == XZ_LICENSE_SHA256:
                     licenses[name] = [XZ_LICENSE_REF]
+        issues = problems(identity, licenses, digests)
+        if issues:
+            blocked.append(f"{identity}: {'; '.join(issues)}")
         spdx = sorted({i for ids in licenses.values() for i in ids})
         inventory.append({'module': identity, 'files': [str(p.relative_to(directory)) for p in files],
-                          'spdx': spdx, 'licenses': licenses, 'review': problems(identity, licenses, digests)})
+                          'spdx': spdx, 'licenses': licenses, 'review': notes})
+    if blocked:
+        raise SystemExit('Licence gate: dependencies with licences outside the allowlist:\n  ' + '\n  '.join(blocked))
     return {'THIRD_PARTY_LICENSES': ''.join(chunks), 'NOTICE': ''.join(notices),
             'third-party-inventory.json': json.dumps(inventory, indent=2) + '\n'}
 
@@ -176,10 +225,6 @@ def main():
     args = parser.parse_args()
     stale = []
     outputs = generate()
-    blocked = [f"{entry['module']}: {'; '.join(entry['review'])}"
-               for entry in json.loads(outputs.get('third-party-inventory.json', '[]')) if entry['review']]
-    if blocked:
-        sys.exit('Licence gate: dependencies with licences outside the allowlist:\n  ' + '\n  '.join(blocked))
     for name, content in outputs.items():
         path = ROOT / name
         if args.check:

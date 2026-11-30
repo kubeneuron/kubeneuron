@@ -124,6 +124,10 @@ jobs:
         if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
         run: make verify-licenses
 
+      - name: SQLite driver with the modernc.org/libc version it requires
+        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
+        run: make verify-sqlite-libc
+
       - name: Build
         if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
         run: make build

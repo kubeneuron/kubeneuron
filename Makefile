@@ -171,7 +171,7 @@ verify-tls-scripts:
 mirror:
 	bash hack/mirror.sh
 
-lint: verify-licenses
+lint: verify-licenses verify-sqlite-libc
 	$(GO) vet ./...
 	python3 -I hack/verify-spdx.py
 	$(MAKE) verify-adapter-modules
@@ -475,6 +475,10 @@ licenses:
 verify-licenses:
 	python3 -I hack/test_third_party_licenses.py
 	GO=$(GO) python3 -I hack/third-party-licenses.py --check
+
+.PHONY: verify-sqlite-libc
+verify-sqlite-libc:
+	GO=$(GO) bash hack/verify-sqlite-libc.sh
 
 .PHONY: test-install-manifest-namespaces
 test-install-manifest-namespaces:

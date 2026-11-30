@@ -43,6 +43,13 @@ updates:
           - "cloud.google.com/go/*"
           - "google.golang.org/api"
           - "github.com/googleapis/gax-go/*"
+      # The SQLite driver and modernc.org/libc in one pull request: the
+      # driver asks for exactly the libc version that its own go.mod names,
+      # and hack/verify-sqlite-libc.sh fails the build with any other.
+      sqlite:
+        patterns:
+          - "modernc.org/sqlite"
+          - "modernc.org/libc"
       # Every other module comes in a pull request of its own.
     ignore:
       # Patch updates only for the Kubernetes client line and its

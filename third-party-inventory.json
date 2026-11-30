@@ -2353,8 +2353,7 @@
       "LICENSE-MMAP-GO"
     ],
     "spdx": [
-      "BSD-3-Clause",
-      "UNKNOWN"
+      "BSD-3-Clause"
     ],
     "licenses": {
       "LICENSE": [
@@ -2363,29 +2362,42 @@
       "LICENSE-GO": [
         "BSD-3-Clause"
       ],
-      "LICENSE-LOGO": [
-        "UNKNOWN"
-      ],
       "LICENSE-MMAP-GO": [
         "BSD-3-Clause"
       ]
     },
-    "review": []
+    "review": [
+      "LICENSE-LOGO (sha256 5ae5bee3072a841376451b48d8cfcec7188e10543926d5870828d36c8a750dc5): attribution pointer for a logo image that is not compiled or shipped"
+    ]
   },
   {
-    "module": "modernc.org/sqlite@v1.53.0",
+    "module": "modernc.org/sqlite@v1.63.0",
     "files": [
-      "LICENSE"
+      "LICENSE",
+      "LICENSE-3RD-PARTY.md",
+      "LICENSE-SQLITE",
+      "LICENSE-SQLITE_VEC"
     ],
     "spdx": [
-      "BSD-3-Clause"
+      "BSD-3-Clause",
+      "LicenseRef-SQLite-Public-Domain",
+      "MIT"
     ],
     "licenses": {
       "LICENSE": [
         "BSD-3-Clause"
+      ],
+      "LICENSE-SQLITE": [
+        "LicenseRef-SQLite-Public-Domain"
+      ],
+      "LICENSE-SQLITE_VEC": [
+        "MIT"
       ]
     },
-    "review": []
+    "review": [
+      "LICENSE-3RD-PARTY.md (sha256 f4a00ade8f4057ab0ea49097d9c459df8559fcf10ca78da0c950343fb7428d37): inventory of the licences of what the driver carries; its MPL-2.0 text is for hashicorp/golang-lru/v2, which it lists as compiled into nothing, and the GNU licences it names are the Secondary Licenses that MPL-2.0 defines",
+      "LICENSE-SQLITE (sha256 8438c9c89b849131ead81d5435cb97fcf052df5b0b286dda8a2d4c29e6cb3fd0): public-domain dedication of SQLite, which the driver carries translated to Go"
+    ]
   },
   {
     "module": "sigs.k8s.io/controller-runtime@v0.22.5",

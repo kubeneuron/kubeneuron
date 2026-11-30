@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Offline regression tests for the dependency legal-file collector."""
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -11,6 +12,29 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location('collector', Path(__file__).with_name('third-party-licenses.py'))
 collector = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(collector)
+
+
+def sha256(text):
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def module_tree(root, module, files):
+    """A GOROOT with the Go licence and one dependency module with these legal
+    files; returns a fake go command that lists a package of that module for
+    every platform."""
+    stdlib = root / 'go'
+    stdlib.mkdir()
+    (stdlib / 'LICENSE').write_text(BSD3)
+    directory = root / 'dep'
+    directory.mkdir()
+    for name, text in files.items():
+        (directory / name).write_text(text)
+    path, version = module.split('@')
+    listed = json.dumps({'ImportPath': path, 'Module': {'Path': path, 'Version': version, 'Dir': str(directory)}})
+
+    def go(*args, env=None):
+        return str(stdlib) if args == ('env', 'GOROOT') else listed
+    return go
 
 
 class CollectorTest(unittest.TestCase):
@@ -41,7 +65,14 @@ class CollectorTest(unittest.TestCase):
                 return json.dumps({'Module': {'Path': 'example.org/dep', 'Version': 'v1.0.0', 'Dir': str(dep)}})
 
             with patch.object(collector, 'go', side_effect=fake_go):
-                result = collector.generate()
+                # The fixture's nested files are not real licence texts:
+                # UNKNOWN, and the gate stops the build, naming the module.
+                with self.assertRaises(SystemExit) as stop:
+                    collector.generate()
+                self.assertIn('example.org/dep@v1.0.0: UNKNOWN is not an allowed licence', str(stop.exception.code))
+                seen.clear()
+                with patch.object(collector, 'problems', return_value=[]):
+                    result = collector.generate()
             self.assertEqual(len(seen), 4)
             self.assertIn(license_text, result['THIRD_PARTY_LICENSES'])
             self.assertIn('nested license\n', result['THIRD_PARTY_LICENSES'])
@@ -55,12 +86,10 @@ class CollectorTest(unittest.TestCase):
             self.assertNotIn('not a legal file', result['THIRD_PARTY_LICENSES'])
             inventory = json.loads(result['third-party-inventory.json'])
             self.assertEqual(len(inventory), 2)
-            # The fixture's nested files are not real licence texts: UNKNOWN,
-            # and the gate says so.
             self.assertEqual(inventory[1]['spdx'], ['Apache-2.0', 'UNKNOWN'])
             self.assertEqual(inventory[1]['licenses']['LICENSE'], ['Apache-2.0'])
             self.assertNotIn('NOTICE', inventory[1]['licenses'])
-            self.assertEqual(inventory[1]['review'], ['UNKNOWN is not an allowed licence'])
+            self.assertEqual(inventory[1]['review'], [])
 
     def test_check_rejects_missing_or_changed_output(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -149,12 +178,75 @@ class GateTest(unittest.TestCase):
         self.assertIn('toolchain of go.mod', str(stop.exception.code))
 
     def test_gate_stops_the_build_with_the_module_name(self):
-        inventory = json.dumps([{'module': 'example.org/gpl@v1', 'review': ['GPL-family is not an allowed licence']}])
-        with patch.object(collector, 'generate', return_value={'third-party-inventory.json': inventory}), \
-                patch('sys.argv', ['collector', '--check']):
-            with self.assertRaises(SystemExit) as stop:
-                collector.main()
-        self.assertIn('example.org/gpl@v1', str(stop.exception.code))
+        with tempfile.TemporaryDirectory() as temporary:
+            fake_go = module_tree(Path(temporary), 'example.org/gpl@v1.0.0', {'LICENSE': GPL})
+            with patch.object(collector, 'go', side_effect=fake_go), patch('sys.argv', ['collector', '--check']):
+                with self.assertRaises(SystemExit) as stop:
+                    collector.main()
+        self.assertIn('example.org/gpl@v1.0.0: GPL-family is not an allowed licence', str(stop.exception.code))
+
+    def test_reviewed_licence_is_allowed_only_for_its_file_and_content(self):
+        reviewed = collector.EXCEPTIONS[('modernc.org/sqlite', 'LICENSE-SQLITE')][0]
+        driver = 'modernc.org/sqlite@v1.63.0'
+        self.assertEqual(collector.problems(driver, {'LICENSE': ['BSD-3-Clause'], 'LICENSE-SQLITE': ['UNKNOWN']},
+                                            {'LICENSE-SQLITE': reviewed}), [])
+        self.assertEqual(collector.problems(driver, {'LICENSE-SQLITE': [collector.SQLITE_PUBLIC_DOMAIN]},
+                                            {'LICENSE-SQLITE': reviewed}), [])
+        changed = collector.problems(driver, {'LICENSE': ['BSD-3-Clause'], 'LICENSE-SQLITE': ['UNKNOWN']},
+                                     {'LICENSE-SQLITE': 'f' * 64})
+        self.assertEqual(changed, ['LICENSE-SQLITE changed since its licence exception was reviewed',
+                                   'UNKNOWN is not an allowed licence'])
+        self.assertEqual(collector.problems('example.org/dep@v1', {'LICENSE': [collector.SQLITE_PUBLIC_DOMAIN]}),
+                         ['LicenseRef-SQLite-Public-Domain is not an allowed licence'])
+
+    def test_reviewed_exception_counts_as_its_recorded_licence_and_says_why(self):
+        listing = GPL + 'Mozilla Public License Version 2.0\n' + APACHE
+        dedication = 'The author disclaims copyright to this source code.\n'
+        exceptions = {
+            ('example.org/dep', 'LICENSE-3RD-PARTY.md'): (sha256(listing), None, 'an inventory of other licences'),
+            ('example.org/dep', 'LICENSE-PD'): (sha256(dedication), 'LicenseRef-Example-PD', 'a public-domain dedication'),
+        }
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(collector.EXCEPTIONS, exceptions):
+            fake_go = module_tree(Path(temporary), 'example.org/dep@v1.0.0',
+                                  {'LICENSE': BSD3, 'LICENSE-3RD-PARTY.md': listing, 'LICENSE-PD': dedication})
+            with patch.object(collector, 'go', side_effect=fake_go):
+                result = collector.generate()
+        entry = json.loads(result['third-party-inventory.json'])[1]
+        self.assertEqual(entry['files'], ['LICENSE', 'LICENSE-3RD-PARTY.md', 'LICENSE-PD'])
+        # The inventory's GPL, MPL and Apache texts are not the module's.
+        self.assertEqual(entry['spdx'], ['BSD-3-Clause', 'LicenseRef-Example-PD'])
+        self.assertEqual(entry['licenses'], {'LICENSE': ['BSD-3-Clause'], 'LICENSE-PD': ['LicenseRef-Example-PD']})
+        self.assertEqual(entry['review'], [
+            f'LICENSE-3RD-PARTY.md (sha256 {sha256(listing)}): an inventory of other licences',
+            f'LICENSE-PD (sha256 {sha256(dedication)}): a public-domain dedication'])
+        self.assertIn('===== example.org/dep@v1.0.0/LICENSE-3RD-PARTY.md =====\n'
+                      "[KubeNeuron's licence review, not part of the upstream file: an inventory of other licences.]\n\n"
+                      + listing, result['THIRD_PARTY_LICENSES'])
+        self.assertIn('===== example.org/dep@v1.0.0/LICENSE =====\n' + BSD3, result['THIRD_PARTY_LICENSES'])
+
+    def test_changed_exception_file_stops_the_build(self):
+        exceptions = {('example.org/dep', 'LICENSE-PD'): ('0' * 64, 'LicenseRef-Example-PD', 'a public-domain dedication')}
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(collector.EXCEPTIONS, exceptions):
+            fake_go = module_tree(Path(temporary), 'example.org/dep@v1.0.0',
+                                  {'LICENSE': BSD3, 'LICENSE-PD': 'The author disclaims copyright.\n'})
+            with patch.object(collector, 'go', side_effect=fake_go), self.assertRaises(SystemExit) as stop:
+                collector.generate()
+        self.assertIn('example.org/dep@v1.0.0: LICENSE-PD changed since its licence exception was reviewed; '
+                      'UNKNOWN is not an allowed licence', str(stop.exception.code))
+
+    def test_packages_that_reviews_assume_unlinked_stop_the_build(self):
+        listed = ''.join(json.dumps({'ImportPath': path}) for path in (
+            'modernc.org/sqlite', 'modernc.org/sqlite/vfs', 'modernc.org/sqlite/vec',
+            'github.com/hashicorp/golang-lru/v2', 'github.com/hashicorp/golang-lru/v2/simplelru'))
+        with patch.object(collector, 'go', side_effect=lambda *args, env=None: listed), \
+                self.assertRaises(SystemExit) as stop:
+            collector.generate()
+        message = str(stop.exception.code)
+        self.assertIn('modernc.org/sqlite/vec: linux/amd64, linux/arm64, darwin/amd64, darwin/arm64', message)
+        self.assertIn('github.com/hashicorp/golang-lru/v2: linux/amd64', message)
+        self.assertIn('github.com/hashicorp/golang-lru/v2/simplelru: linux/amd64', message)
+        self.assertNotIn('modernc.org/sqlite:', message)
+        self.assertNotIn('modernc.org/sqlite/vfs', message)
 
 
 if __name__ == '__main__':

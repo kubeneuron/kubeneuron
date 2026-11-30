@@ -277,6 +277,8 @@ API is `v1alpha1`.
 
 - The Kubernetes clients now use v0.34.13 with controller-runtime v0.22.5. Release binaries and images are built with Go 1.27.4. The GODEBUG settings that re-enabled legacy TLS (tlsrsakex, tls3des, tls10server) no longer have any effect: the [Go 1.27 release notes](https://go.dev/doc/go1.27) say that they have been removed permanently. If you set one of them on the controller, agent or CLI to reach an old proxy or webhook receiver, check that the other side supports current TLS before you upgrade.
 
+- The SQLite store now runs on SQLite 3.54.1, which the controller carries in the Go driver `modernc.org/sqlite` v1.63.0. v1.0.0-rc.1 and v1.0.0-rc.2 carry SQLite 3.53.2 in driver v1.53.0.
+
 - The agent image's `nsenter` is now built on Alpine 3.24 and statically linked against musl 1.2.6. It was built on Alpine 3.20, whose support ended on 1 April 2026, with musl 1.2.5. toybox stays at 0.8.13, and the agent calls `nsenter` as before. Upgrading needs no step.
 
 - The release workflow's upgrade and rollback rehearsal now starts from `v1.0.0-rc.2`, the previous release, as well as from `v1.0.0-rc.1`, each time on both workflow stores.
