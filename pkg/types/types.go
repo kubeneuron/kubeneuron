@@ -790,6 +790,31 @@ type GPUInfo struct {
 	Model string `json:"model,omitempty"`
 }
 
+// GPUVendor is the vendor that every one of gpus names by its model or UUID:
+// NVIDIA for a model that starts "NVIDIA" or a GPU-… or MIG-… UUID, AMD for
+// a model that starts "AMD". Empty for no GPUs, for a GPU that names
+// neither, and for GPUs of both.
+func GPUVendor(gpus []GPUInfo) AcceleratorVendor {
+	var vendor AcceleratorVendor
+	for _, g := range gpus {
+		var v AcceleratorVendor
+		model := strings.ToUpper(g.Model)
+		switch {
+		case strings.HasPrefix(model, "NVIDIA"), strings.HasPrefix(g.UUID, "GPU-"), strings.HasPrefix(g.UUID, "MIG-"):
+			v = AcceleratorVendorNVIDIA
+		case strings.HasPrefix(model, "AMD"):
+			v = AcceleratorVendorAMD
+		default:
+			return ""
+		}
+		if vendor != "" && v != vendor {
+			return ""
+		}
+		vendor = v
+	}
+	return vendor
+}
+
 // Node is an inventory entry: everything the controller knows about a node.
 type Node struct {
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`

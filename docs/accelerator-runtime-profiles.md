@@ -62,9 +62,13 @@ under its table among the nodes with no GPUs detected, not as a row. This is
 checked in unit tests; it has not run in kind or on a live cluster. Use the
 resource's `Ready` condition to check that the profile compiled.
 
-With the operator-managed NVIDIA agent, the first accelerator report can
-arrive after the controller selects a profile. Before that first report,
-Readiness can show `Unknown` / `EvidenceStale` and **Profile** can be empty.
+With the operator-managed NVIDIA agent, the first accelerator report arrives
+only after the controller selects a profile for the node. Until then,
+**Readiness** shows a GPU node whose agent registered its GPUs as
+`ObservedOnly` / `ProfileMismatch`, with the grey **no runtime profile**
+badge. After a profile selects the node and before that first report,
+Readiness shows `Unknown` / `EvidenceStale` and **Profile** is empty. This is
+checked in unit tests; it has not run in kind or on a live cluster.
 
 In kind with a simulated NVIDIA GPU, applying the example made
 `kind-profile-demo` appear in **Profile** once the agent reported. Readiness

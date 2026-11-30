@@ -157,8 +157,8 @@ type Limits struct {
 }
 
 // ProfileSelection says why a snapshot has no Profile: no profile selects the
-// node, or more than one does. It is empty where a profile is selected and on
-// a snapshot captured before it existed.
+// node, or more than one does. It is empty where a profile is selected, where
+// the builder could not tell, and on a snapshot captured before it existed.
 type ProfileSelection string
 
 const (
@@ -183,7 +183,9 @@ const AcceleratorPresenceNone AcceleratorPresence = "none"
 //
 // A nil Profile is meaningful: it means this node can be observed but no
 // reviewed runtime contract was selected.  A nil Report means evidence was
-// unavailable, which is Unknown rather than a permissive default.
+// unavailable, which is Unknown rather than a permissive default, except for
+// a request that only observes a node with no accelerator detected or one
+// that no profile selects (see AcceleratorPresence and ProfileSelection).
 type Snapshot struct {
 	Version      string    `json:"version"`
 	EvaluatedAt  time.Time `json:"evaluated_at"`
@@ -197,8 +199,11 @@ type Snapshot struct {
 	Report               *types.AgentAcceleratorReport     `json:"report,omitempty"`
 	Profile              *config.AcceleratorRuntimeProfile `json:"profile,omitempty"`
 	// ProfileSelection is set by the builder where Profile is nil because no
-	// profile, or more than one, selects the node. It changes what the
-	// decision says, not the decision.
+	// profile, or more than one, selects the node: for its report's vendor,
+	// or, for a request that observes a node that never reported, for the
+	// vendor of the GPUs its agent registered. With a Report it changes what
+	// the decision says, not the decision; without one, such a request is
+	// ObservedOnly rather than Unknown.
 	ProfileSelection ProfileSelection `json:"profile_selection,omitempty"`
 	// AcceleratorPresence is set by the builder, for a request that observes
 	// the node, where Report is nil because no accelerator was detected on
@@ -329,11 +334,17 @@ func Evaluate(s Snapshot) Result {
 		return finalize(result, StateUnknown, []ReasonCode{ReasonNoHealthyAgent}, s)
 	}
 	if s.Report == nil {
-		// A node with no accelerator detected has nothing to assess. That is
-		// an answer for observing it only: any other request still finds no
-		// evidence.
-		if observing(s.Request) && s.AcceleratorPresence == AcceleratorPresenceNone {
-			return finalize(result, StateNotApplicable, []ReasonCode{ReasonNoAccelerators}, s)
+		// A node with no accelerator detected has nothing to assess, and a
+		// GPU node that no profile selects can only be observed: its agent
+		// sends no report until one does. Those are answers for observing the
+		// node only: any other request still finds no evidence.
+		if observing(s.Request) {
+			switch {
+			case s.AcceleratorPresence == AcceleratorPresenceNone:
+				return finalize(result, StateNotApplicable, []ReasonCode{ReasonNoAccelerators}, s)
+			case s.Profile == nil && (s.ProfileSelection == ProfileSelectionNone || s.ProfileSelection == ProfileSelectionAmbiguous):
+				return finalize(result, StateObservedOnly, []ReasonCode{ReasonProfileMismatch}, s)
+			}
 		}
 		return finalize(result, StateUnknown, []ReasonCode{ReasonEvidenceStale}, s)
 	}

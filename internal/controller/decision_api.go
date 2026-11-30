@@ -125,10 +125,12 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 		return decision.Snapshot{}, fmt.Errorf("decision snapshot: list accelerator reports: %w", err)
 	}
 	if len(allReports) == 0 {
-		// Readiness tells a node with no accelerator detected from one whose
-		// evidence is missing; every other request is captured as before.
+		// Readiness tells a node with no accelerator detected, and a GPU node
+		// that no profile selects, from one whose evidence is missing; every
+		// other request is captured as before.
 		if request.Class == decision.ActionObserve {
 			snapshot.AcceleratorPresence = c.acceleratorPresence(ctx, node)
+			snapshot.ProfileSelection = unreportedProfileSelection(rc.AcceleratorProfiles, node)
 		}
 		return snapshot, nil
 	}
@@ -214,6 +216,29 @@ func (c *Controller) acceleratorPresence(ctx context.Context, node *types.Node) 
 		return ""
 	}
 	return decision.AcceleratorPresenceNone
+}
+
+// unreportedProfileSelection says, for a node from which no accelerator
+// report was ever stored, whether no AcceleratorRuntimeProfile, or more than
+// one, selects it for the vendor of the GPUs its agent registered. The
+// operator-managed agent asks the controller the same question and sends no
+// report while no profile selects its node, so such a node waits for a
+// profile, not for evidence. It is empty where the agent registered no GPU
+// of a known vendor, and where exactly one profile selects the node: that
+// node's first report is due.
+func unreportedProfileSelection(profiles []config.AcceleratorRuntimeProfile, node *types.Node) decision.ProfileSelection {
+	vendor := types.GPUVendor(node.GPUs)
+	if vendor == "" {
+		return ""
+	}
+	_, err := (config.Config{AcceleratorProfiles: profiles}).ResolveAcceleratorRuntimeProfile(node.Labels, vendor)
+	switch {
+	case errors.Is(err, config.ErrNoAcceleratorRuntimeProfile):
+		return decision.ProfileSelectionNone
+	case errors.Is(err, config.ErrAmbiguousAcceleratorRuntimeProfile):
+		return decision.ProfileSelectionAmbiguous
+	}
+	return ""
 }
 
 func firstNonEmpty(values ...string) string {

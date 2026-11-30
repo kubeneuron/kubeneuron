@@ -489,6 +489,37 @@ func TestPreviewRuntimeContractImpactIsDeterministicAndReplayable(t *testing.T) 
 	}
 }
 
+// A node that never reported is assessed for the vendor of the GPUs its
+// agent registered: the vendor its agent asks a profile for before its first
+// report. A report's vendor is taken over the GPUs, and a node with neither
+// has no vendor, as before.
+func TestPreviewAssessesANodeThatNeverReportedForItsRegisteredGPUs(t *testing.T) {
+	mgr, st, now := newOperationManager(t)
+	defer func() { _ = st.Close() }()
+	candidate := uploadPreviewCandidate(t, mgr, "unreported", previewProfileHeader+previewProfileYAML("nvidia-a100", "a100", liveProfileDigest, "550.54.15", "profile-uid", 1))
+
+	unreported := operationSnapshot(now, decision.Request{Class: decision.ActionObserve})
+	unreported.Report, unreported.Node.GPUs = nil, []types.GPUInfo{{Index: 0, UUID: "GPU-a"}}
+	got := assessCandidateRuntimeContract(unreported, candidate)
+	if got.impact.Vendor != types.AcceleratorVendorNVIDIA || got.impact.StaticSelection != RuntimeContractStaticSelectionExact || got.profile == nil ||
+		got.impact.AfterDecisionEvidence != RuntimeContractAfterEvidenceCandidateProfileNoReport {
+		t.Fatalf("a node that never reported: %#v", got.impact)
+	}
+
+	reported := operationSnapshot(now, decision.Request{Class: decision.ActionObserve})
+	reported.Node.GPUs = []types.GPUInfo{{Index: 0, UUID: "dev-0", Model: "AMD Instinct MI300X"}}
+	if got := assessCandidateRuntimeContract(reported, candidate); got.impact.Vendor != types.AcceleratorVendorNVIDIA {
+		t.Fatalf("a node that reported is assessed for %q, want its report's vendor", got.impact.Vendor)
+	}
+
+	unreported.Node.GPUs = nil
+	got = assessCandidateRuntimeContract(unreported, candidate)
+	if got.impact.Vendor != "" || got.impact.StaticSelection != RuntimeContractStaticSelectionInvalid || got.profile != nil ||
+		!reflect.DeepEqual(got.impact.Reasons, []RuntimeContractImpactReason{RuntimeContractImpactReasonCandidateProfilesPresent, RuntimeContractImpactReasonVendorUnknown}) {
+		t.Fatalf("a node with no GPUs and no report: %#v", got.impact)
+	}
+}
+
 func TestPreviewWithoutRuntimeContractImpactRemainsReadable(t *testing.T) {
 	mgr, st, now := newOperationManager(t)
 	defer func() { _ = st.Close() }()

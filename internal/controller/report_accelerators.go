@@ -5,7 +5,6 @@ package controller
 import (
 	"math"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/config"
@@ -52,30 +51,16 @@ func incidentAccelerators(node *types.Node, inc *types.Incident) []types.Inciden
 // incident's vendor, else from what every GPU's model or UUID says. Empty
 // when they do not say.
 func agentGPUResource(vendor types.AcceleratorVendor, gpus []types.GPUInfo) string {
+	if vendor != types.AcceleratorVendorNVIDIA && vendor != types.AcceleratorVendorAMD {
+		vendor = types.GPUVendor(gpus)
+	}
 	switch vendor {
 	case types.AcceleratorVendorNVIDIA:
 		return "nvidia.com/gpu"
 	case types.AcceleratorVendorAMD:
 		return "amd.com/gpu"
 	}
-	resource := ""
-	for _, g := range gpus {
-		var r string
-		model := strings.ToUpper(g.Model)
-		switch {
-		case strings.HasPrefix(model, "NVIDIA"), strings.HasPrefix(g.UUID, "GPU-"), strings.HasPrefix(g.UUID, "MIG-"):
-			r = "nvidia.com/gpu"
-		case strings.HasPrefix(model, "AMD"):
-			r = "amd.com/gpu"
-		default:
-			return ""
-		}
-		if resource != "" && r != resource {
-			return ""
-		}
-		resource = r
-	}
-	return resource
+	return ""
 }
 
 // recordedGPUs is how many GPUs an incident recorded when it opened, the

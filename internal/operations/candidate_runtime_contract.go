@@ -174,7 +174,10 @@ type candidateRuntimeContract struct {
 // assessCandidateRuntimeContract deterministically classifies how a
 // candidate's profile set relates to one captured node. Only the candidate
 // profiles, node name, node labels, and the captured vendor participate; the
-// report body and the heartbeat are deliberately not inputs.
+// report body and the heartbeat are deliberately not inputs. The captured
+// vendor is the report's or, for a node that never reported, that of the
+// GPUs its agent registered: the vendor its agent asks a profile for before
+// its first report.
 func assessCandidateRuntimeContract(before decision.Snapshot, candidate *CandidateConfiguration) candidateRuntimeContract {
 	reasons := make(map[RuntimeContractImpactReason]struct{})
 	impact := CandidateRuntimeContractImpact{
@@ -182,7 +185,10 @@ func assessCandidateRuntimeContract(before decision.Snapshot, candidate *Candida
 		Assessment: RuntimeContractImpactPreDeployStatic,
 		Node:       before.Node.Name,
 	}
-	if before.Report != nil && before.Report.Vendor.Valid() {
+	switch {
+	case before.Report == nil:
+		impact.Vendor = types.GPUVendor(before.Node.GPUs)
+	case before.Report.Vendor.Valid():
 		impact.Vendor = before.Report.Vendor
 	}
 

@@ -297,13 +297,30 @@ any other request finds no evidence there, as before: `Unknown` with
 `EvidenceStale`. A node that may have an accelerator stays `Unknown` with
 `EvidenceStale` until its first report: one that advertises an accelerator
 resource or carries such a label, one that reported before, and one whose
-Node the controller cannot read. Fleet readiness returns a node with no GPUs
-detected for `state=NotApplicable`, and not for `state=Unknown` or
-`stale=true`; `kubeneuronctl readiness` and the panel name such nodes under
-their table rather than in it. A candidate preview lists the node as
-unchanged unless the candidate changes its decision. A snapshot captured by
-an earlier controller has no such field and is evaluated as before. This is
-checked in unit tests; it has not run on a live cluster.
+Node the controller cannot read; a node whose agent registered GPUs can be
+`ObservedOnly` instead, as the next paragraph says. Fleet readiness returns
+a node with no GPUs detected for `state=NotApplicable`, and not for
+`state=Unknown` or `stale=true`; `kubeneuronctl readiness` and the panel name
+such nodes under their table rather than in it. A candidate preview lists
+the node as unchanged unless the candidate changes its decision. A snapshot
+captured by an earlier controller has no such field and is evaluated as
+before. This is checked in unit tests; it has not run on a live cluster.
+
+A GPU node that has never sent an accelerator report is `ObservedOnly` with
+reason `ProfileMismatch` and required action `review_runtime_profile` for an
+`observe` request when no `AcceleratorRuntimeProfile` selects it for the
+vendor of the GPUs its agent registered, or more than one does: the
+operator-managed NVIDIA agent sends no report until exactly one profile
+selects its node. The agent registers the GPUs that nvidia-smi lists, so that
+vendor is NVIDIA. The snapshot says which case it is in `profile_selection`,
+and the explanation and the panel are those of such a node that reported
+(see `profile_selection` below). A node that exactly one profile selects
+stays `Unknown` with `EvidenceStale` until its first report, and so does a
+node that reported before. Any other request on such a node finds no
+evidence there, as before. A candidate preview assesses a candidate profile
+on such a node for the same vendor (see
+[Candidate runtime contract impact](#candidate-runtime-contract-impact-pre-deploy-static-non-authorizing)).
+This is checked in unit tests; it has not run on a live cluster.
 
 When no healthy agent runs on a node, an `observe` request is `Unknown` with
 reason `NoHealthyAgent`, as before, and the explanation says which case it
@@ -381,7 +398,9 @@ cluster.
 
 A node that no `AcceleratorRuntimeProfile` selects is `ObservedOnly` with
 reason `ProfileMismatch` and required action `review_runtime_profile` for
-every request, as a node that more than one profile selects is. The snapshot
+every request, as a node that more than one profile selects is; a GPU node
+that has never sent an accelerator report is so only for an `observe`
+request, as [Readiness and evidence](#readiness-and-evidence) says. The snapshot
 says which in `profile_selection`: `none` where no profile selects the node
 and `ambiguous` where more than one does; it is absent otherwise. On `none`
 the explanation says that KubeNeuron runs no GPU reset and no DCGM diagnostic
@@ -614,7 +633,14 @@ identity. That vendor identity is taken from the captured report, and it is
 the **only** thing the captured report contributes: the report's attestation
 content (profile digest and revision, driver and runtime versions,
 readiness), its observation time, and the agent heartbeat are not inputs and
-never prove a candidate. The impact never states that a candidate is
+never prove a candidate. For a node that has never sent an accelerator
+report, the vendor is that of the GPUs its agent registered, which is the
+vendor its agent asks a profile for before its first report; a node with
+neither has no vendor (`Invalid`, reason `VendorUnknown`). A GPU node that
+has never reported and that no live profile selects is `ObservedOnly` before
+the candidate, so a candidate profile that selects it lists it in
+`changed_observed_only`. This is checked in unit tests; it has not run on a
+live cluster. The impact never states that a candidate is
 deployed, attested, or qualified: `assessment` is always `PreDeployStatic`.
 It distinguishes two different things by design — the **static pre-deploy
 selection** the candidate profile set would make, which can be computed now,
