@@ -4,9 +4,12 @@
 
 With execution enabled, a KubeNeuron recovery policy can terminate a cloud
 instance to replace the node. A fresh installation selects the cloud recovery pack and DryRun. Cloud recovery
-uses provider APIs. Reboot through the node agent requires the explicit
-`--policy-pack bare-metal-alpha` option (Alpha, not validated on real hardware). The cluster operator is responsible for enabling execution and
-reviewing the policies that can act on workloads.
+uses provider APIs. Reboot through the node agent requires node-level actions,
+allowed both by the operator flag `--allow-node-level-actions` and by
+`spec.safety.nodeLevelActions: true` on the installation. `deploy/install.sh`
+sets both with the explicit `--policy-pack bare-metal-alpha` option (Alpha,
+not validated on real hardware). The cluster operator is responsible for
+enabling execution and reviewing the policies that can act on workloads.
 
 ```sh
 curl -fsSL https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.2/install.sh | bash -s -- --version v1.0.0-rc.2

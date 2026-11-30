@@ -4,7 +4,7 @@ KubeNeuron helps teams that train models on Kubernetes recover cloud capacity af
 
 ## v1.0.0-rc.2 candidate scope and evidence
 
-The cloud policies are written for fleets using NVIDIA GPUs, AMD Instinct on Azure, Google TPU and AWS Trainium. AMD Instinct, Google TPU and AWS Trainium have not been used in a live run of this candidate. In DryRun, operators can inspect proposed actions. Approval mode asks an operator to authorize disruptive steps. Automatic mode executes eligible steps under the configured policy.
+The cloud policies are written for fleets using NVIDIA GPUs, AMD Instinct on Azure, Google TPU and AWS Trainium. AMD Instinct, Google TPU and AWS Trainium have not been used in a live run of this candidate. In DryRun, operators can inspect proposed actions. With the shipped ladders, Approval mode cordons the node at once and asks an operator before any step that moves or stops workloads. Under add-first replacement, the default, the cordon waits for approval as well: the additional node is created at that step. Automatic mode executes eligible steps under the configured policy.
 
 | Cloud | Simulated provider | Live CPU replacement with synthetic accelerator resource | Live accelerator validation |
 |---|---|---|---|
@@ -53,9 +53,11 @@ The repository builds four custom binaries:
 
 VictoriaMetrics, vmalert, Alertmanager, Grafana, dcgm-exporter, and
 node_exporter are integrations rather than KubeNeuron binaries. The
-KubeNeuron operator does not deploy VictoriaMetrics, Alertmanager, PostgreSQL,
-or ClickHouse; those dependencies remain external or are owned by their
-dedicated upstream operators.
+KubeNeuron operator deploys VictoriaMetrics and vmalert only for a metrics
+store in `Managed` mode (`spec.observability.store`, the `deploy/install.sh`
+default). It does not deploy Alertmanager, PostgreSQL, or ClickHouse; those
+dependencies remain external or are owned by their dedicated upstream
+operators.
 
 See the [design document](docs/design.md) for the target architecture and its
 explicit implementation boundaries.
@@ -71,7 +73,7 @@ custom resources:
 | `GPURemediationPolicy` | Maps a normalized problem class to a playbook. |
 | `GPUPlaybook` | Defines a typed sequence of allow-listed remediation actions. |
 | `GPUSignalMapping` | Declarative XID/alert classification overrides, compiled into the detection catalog (xid/alertmanager sources; label matchers rejected fail-closed). |
-| `GPUMaintenanceWindow` | Bounded automation pause for selected nodes; compiled into the runtime and enforced by the reconcile walk (matchLabels selectors, pauseAutomation only). |
+| `GPUMaintenanceWindow` | Bounded automation pause for selected nodes; compiled into the runtime and enforced by the reconcile walk (matchLabels selectors, pauseAutomation only). A window holds new steps; a cloud operation that already started (a remove-first delete or resize, an add-first successor delete) is carried to its end even while a window is active. |
 | `GPUNodeConfig` | Per-node settings; `paused` is enforced by the walk (SSH/BMC credential refs rejected fail-closed until an actuator consumes them). |
 | `AcceleratorRuntimeProfile` | Server-owned accelerator runtime contract (selector, pinned driver/DCGM versions, allowed semantic actions); gates physical reset eligibility, never enables execution. |
 | `GPUAutonomyPlan` | A narrow, expiring, declarative envelope for one approved action class; validation/status are CRD-native, while frozen simulation, approvals, rollout observations, and effects remain durable controller records. |
@@ -84,8 +86,11 @@ digest, and reports validation/readiness on the root `KubeNeuron` status.
 All eight kinds are consumed or reconciled: signal mappings override the
 detection catalog, maintenance windows and node-config pauses hold automation,
 accelerator profiles narrow action authority, and autonomy plans receive a
-fail-closed status projection. Unsupported sub-fields still fail validation
-rather than being silently serialized.
+fail-closed status projection. A maintenance window holds new steps; a cloud
+operation that already started (a remove-first delete or resize, an add-first
+successor delete) is carried to its end even while a window is active.
+Unsupported sub-fields still fail validation rather than being silently
+serialized.
 The API is `v1alpha1` and may change without compatibility guarantees.
 
 ## Build and local checks
@@ -215,7 +220,7 @@ bootstrap creates the root, reads `.metadata.uid`, issues the fleet leaf, and
 then creates the four referenced Secrets. The kind harness demonstrates this
 with ephemeral local CAs. The shared leaf proves installation membership, not
 node identity. Every agent request also carries an explicitly projected,
-one-hour Pod-bound ServiceAccount token with audience
+20-minute Pod-bound ServiceAccount token with audience
 `kubeneuron-controller`. The controller reuses a successful token review for
 up to 60 seconds and never past the token's expiry; after that it asks the
 Kubernetes API again. On every request it checks the Pod and ServiceAccount
@@ -236,9 +241,10 @@ by itself.
 Certificates and trust bundles are loaded only at process start. The supported
 routine lifecycle deliberately uses new, uniquely versioned Secrets with
 `immutable: true`; changing a Secret reference changes only the consuming Pod
-template and lets the operator perform a controlled process rollout. Do not
-mutate Secret data under an existing name: there is no content watcher or hot
-reload, and such a change does not trigger a rollout.
+template and lets the operator perform a controlled process rollout. There is
+no content watcher or hot reload: a change of Secret data under an existing
+name is seen at the next reconcile, at the latest at the periodic one, and the
+operator then rolls the workloads that mount that Secret.
 
 [`hack/tls-rotate.sh`](hack/tls-rotate.sh) applies one resumable phase at a
 time. Root annotations record the current rotation ID, direction, phase,
@@ -296,8 +302,8 @@ mTLS material itself and renews it automatically before expiry — reissuing the
 managed Secrets (marked by provenance so material it does not own is reported
 but never touched) and rolling the consumers, since certificates are still
 read only at process start. CA recovery/revocation orchestration and CRL/OCSP
-remain unimplemented. A controller TLS rollout uses the single-replica
-`Recreate` Deployment and causes real ingress downtime.
+remain unimplemented. A controller TLS rollout uses the `Recreate` Deployment
+(one replica with SQLite, two with Postgres) and causes real ingress downtime.
 Replacing only a leaf under the same retained CA is renewal, not revocation of
 a stolen old leaf; effective revocation in this contract rotates/removes the
 issuing CA and replaces every old consumer process.
@@ -339,7 +345,8 @@ completed safety case:
   selector and the exact acknowledgement sentence — and arms exclusively the
   agents on the named nodes, so the blast radius is declared, not global;
 - the API accepts `SQLite` (single controller) and `Postgres` (two replicas
-  with Lease-based leader election and readiness that follows leadership);
+  with Lease-based leader election; the leader is Ready, and a standby is
+  Ready while it reaches PostgreSQL and the leader);
 - the metrics path (`spec.observability`) is `Managed` (Collector, metrics
   store with its rules, Grafana), `External` or `Disabled`; an External
   Collector with the Managed store is not offered (docs/observability.md);
@@ -357,7 +364,8 @@ resolution, and the pause/resume control path are implemented. The EKS, AKS and 
 - [`config/crd/bases/`](config/crd/bases/) — generated CRD manifests.
 - [`config/samples/`](config/samples/) — development custom-resource examples.
 - [Cloud recovery policies](config/cloud-policies/) are the default for a fresh
-  installation.
+  installation with `deploy/install.sh`. The Helm chart and the release
+  manifest install no policies; `config/samples` adds one observe-only example.
 - [`configs/policies.yaml`](configs/policies.yaml) and
   [`configs/playbooks/`](configs/playbooks/) — current file-based controller
   input used by local and bare-metal development.
