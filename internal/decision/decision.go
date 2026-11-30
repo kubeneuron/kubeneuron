@@ -958,11 +958,11 @@ func driverExplanation(s Snapshot) string {
 	switch {
 	case s.Report.DriverVersion != s.Profile.DriverVersion:
 		return fmt.Sprintf("the agent reports NVIDIA driver %s on this node, and the AcceleratorRuntimeProfile %s names driver %s. "+until+
-			"If the node runs the driver you want, set driver_version in the profile to it; otherwise install the driver the profile names",
+			"If the node runs the driver you want, set spec.driverVersion of the profile to it; otherwise install the driver the profile names",
 			reported(s.Report.DriverVersion), s.Profile.Name, s.Profile.DriverVersion)
 	case !config.RuntimeVersionSatisfies(s.Report.RuntimeVersion, s.Profile.RuntimeVersion):
 		return fmt.Sprintf("the agent reports runtime %s on this node, and the AcceleratorRuntimeProfile %s names runtime %s. "+until+
-			"If the node runs the runtime you want, set runtime_version in the profile to it; otherwise install the runtime the profile names",
+			"If the node runs the runtime you want, set spec.runtimeVersion of the profile to it; otherwise install the runtime the profile names",
 			reported(s.Report.RuntimeVersion), s.Profile.Name, s.Profile.RuntimeVersion)
 	}
 	return ""

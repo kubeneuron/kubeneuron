@@ -19,11 +19,11 @@ func TestDriverUnsupportedNamesBothVersions(t *testing.T) {
 		name, driver, runtime, explanation string
 	}{
 		{"driver", "580.178.04", "dcgm-3.3.5", "the agent reports NVIDIA driver 580.178.04 on this node, and the AcceleratorRuntimeProfile nvidia-a100 names driver 550.54.15. " + until +
-			"If the node runs the driver you want, set driver_version in the profile to it; otherwise install the driver the profile names"},
+			"If the node runs the driver you want, set spec.driverVersion of the profile to it; otherwise install the driver the profile names"},
 		{"no driver", "", "dcgm-3.3.5", "the agent reports NVIDIA driver (none) on this node, and the AcceleratorRuntimeProfile nvidia-a100 names driver 550.54.15. " + until +
-			"If the node runs the driver you want, set driver_version in the profile to it; otherwise install the driver the profile names"},
+			"If the node runs the driver you want, set spec.driverVersion of the profile to it; otherwise install the driver the profile names"},
 		{"runtime", "550.54.15", "dcgm-4.1.0", "the agent reports runtime dcgm-4.1.0 on this node, and the AcceleratorRuntimeProfile nvidia-a100 names runtime dcgm-3.3.5. " + until +
-			"If the node runs the runtime you want, set runtime_version in the profile to it; otherwise install the runtime the profile names"},
+			"If the node runs the runtime you want, set spec.runtimeVersion of the profile to it; otherwise install the runtime the profile names"},
 	} {
 		for _, request := range []Request{{Class: ActionObserve}, {Class: ActionDiagnostic}, testSnapshot(now).Request} {
 			s := testSnapshot(now)
