@@ -23,6 +23,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
+	"github.com/kubeneuron/kubeneuron/internal/spoken"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -268,27 +269,10 @@ func (c *Controller) advanceObserving(ctx context.Context, inc *types.Incident) 
 		}
 		return c.notifier.Notify(ctx, notify.NotifyEvent{
 			Kind: notify.EventResolved, Incident: inc,
-			Message: "observed incident resolved: quiet for " + spokenDuration(window),
+			Message: "observed incident resolved: quiet for " + spoken.Duration(window),
 		})
 	}
 	return nil
-}
-
-// spokenDuration is d in whole hours, minutes or seconds, as a person says it.
-func spokenDuration(d time.Duration) string {
-	count := func(n int64, unit string) string {
-		if n == 1 {
-			return "1 " + unit
-		}
-		return strconv.FormatInt(n, 10) + " " + unit + "s"
-	}
-	switch {
-	case d >= time.Hour && d%time.Hour == 0:
-		return count(int64(d/time.Hour), "hour")
-	case d >= time.Minute && d%time.Minute == 0:
-		return count(int64(d/time.Minute), "minute")
-	}
-	return count(int64(d.Round(time.Second)/time.Second), "second")
 }
 
 // advanceEvaluating picks the next step and either parks the incident for

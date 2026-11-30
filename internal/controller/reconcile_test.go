@@ -471,21 +471,6 @@ func TestWalkObserveQuietResolves(t *testing.T) {
 	}
 }
 
-func TestSpokenDuration(t *testing.T) {
-	for d, want := range map[time.Duration]string{
-		24 * time.Hour:          "24 hours",
-		time.Hour:               "1 hour",
-		90 * time.Minute:        "90 minutes",
-		time.Minute:             "1 minute",
-		45 * time.Second:        "45 seconds",
-		1500 * time.Millisecond: "2 seconds",
-	} {
-		if got := spokenDuration(d); got != want {
-			t.Errorf("spokenDuration(%s) = %q, want %q", d, got, want)
-		}
-	}
-}
-
 func TestWalkFlapQuarantine(t *testing.T) {
 	c, st, _ := walkFixture(t, true)
 	c.SetTimings(time.Millisecond, 0)

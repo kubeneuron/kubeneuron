@@ -19,12 +19,12 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
+	"github.com/kubeneuron/kubeneuron/internal/spoken"
 	"github.com/kubeneuron/kubeneuron/internal/topology"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -866,25 +866,8 @@ func staleReportExplanation(s Snapshot) string {
 	if s.Profile != nil && s.Profile.MaxReportAge.Std() > 0 && s.Profile.MaxReportAge.Std() < maxAge {
 		maxAge = s.Profile.MaxReportAge.Std()
 	}
-	return "the last accelerator report from this node's agent is from " + at + ", older than " + spokenDuration(maxAge) +
+	return "the last accelerator report from this node's agent is from " + at + ", older than " + spoken.Duration(maxAge) +
 		". The agent still reports in, but has sent no newer accelerator report. Check the agent log on this node"
-}
-
-// spokenDuration is d in whole hours, minutes or seconds, as a person says it.
-func spokenDuration(d time.Duration) string {
-	count := func(n int64, unit string) string {
-		if n == 1 {
-			return "1 " + unit
-		}
-		return strconv.FormatInt(n, 10) + " " + unit + "s"
-	}
-	switch {
-	case d >= time.Hour && d%time.Hour == 0:
-		return count(int64(d/time.Hour), "hour")
-	case d >= time.Minute && d%time.Minute == 0:
-		return count(int64(d/time.Minute), "minute")
-	}
-	return count(int64(d.Round(time.Second)/time.Second), "second")
 }
 
 // agentSeesNoGPUs reports whether an observe request finds no report on a node
