@@ -4,6 +4,7 @@ package decision
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,5 +79,67 @@ func TestAGPUNodeThatNoProfileSelectsWaitsForAProfile(t *testing.T) {
 	s.GlobalPaused = true
 	if got := Evaluate(s); got.State != StateBlocked || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonEmergencyStopActive}) {
 		t.Errorf("paused: %s %v", got.State, got.ReasonCodes)
+	}
+}
+
+// A GPU node that one AcceleratorRuntimeProfile selects and that never
+// reported still has no evidence when it is observed, and its explanation
+// says that its first report is due and what to check if it does not come.
+// Only such a node is said to wait for it: not one whose report is stale,
+// not one whose report a preview withholds from a candidate profile, and not
+// to any other request.
+func TestAGPUNodeThatAProfileSelectsWaitsForItsFirstReport(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	due := func(request Request) Snapshot {
+		s := testSnapshot(now)
+		s.Node.GPUs = []types.GPUInfo{{Index: 0, UUID: "GPU-a"}}
+		s.Report, s.FirstReportDue, s.Request = nil, true, request
+		return s
+	}
+	const said = "a runtime profile selects this node; its agent has not sent the first accelerator report yet. " +
+		"If this does not change in a few minutes, check the agent pod on this node and its log"
+	for _, request := range []Request{{}, {Class: ActionObserve}} {
+		got := Evaluate(due(request))
+		if got.State != StateUnknown || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonEvidenceStale}) ||
+			!reflect.DeepEqual(got.RequiredActions, []string{"refresh_evidence"}) || len(got.AllowedActions) != 0 || got.Permitted() {
+			t.Errorf("%q: %s %v %v %v, permitted %v", request.Class, got.State, got.ReasonCodes, got.RequiredActions, got.AllowedActions, got.Permitted())
+		}
+		if got.Explanation != said || got.HumanSummary != "Unknown: EvidenceStale — "+said {
+			t.Errorf("%q explains %q", request.Class, got.HumanSummary)
+		}
+	}
+
+	observe := Request{Class: ActionObserve}
+	withheld := due(observe)
+	withheld.FirstReportDue = false
+	if got := Evaluate(withheld); got.State != StateUnknown || got.HumanSummary != "Unknown: EvidenceStale" {
+		t.Errorf("a profile whose report is withheld: %s %q", got.State, got.HumanSummary)
+	}
+	stale := testSnapshot(now)
+	stale.Report.ObservedAt = now.Add(-time.Hour)
+	stale.FirstReportDue, stale.Request = true, observe
+	if got := Evaluate(stale); got.State != StateUnknown || got.HumanSummary != "Unknown: EvidenceStale" {
+		t.Errorf("a stale report: %s %q", got.State, got.HumanSummary)
+	}
+
+	reset := Request{
+		Class: ActionRemediate, AcceleratorAction: types.AcceleratorActionResetDevice,
+		Scope: types.AcceleratorScopePhysicalDevice, TargetDeviceID: "GPU-a",
+	}
+	simulate, autonomous := reset, reset
+	simulate.Class, autonomous.Class = ActionSimulate, ActionAutonomous
+	for _, request := range []Request{{Class: ActionDiagnostic}, reset, simulate, autonomous} {
+		before := due(request)
+		before.FirstReportDue = false
+		if got, want := Evaluate(due(request)), Evaluate(before); !reflect.DeepEqual(got, want) || got.Explanation != "" {
+			t.Errorf("%q reads FirstReportDue:\n got %#v\nwant %#v", request.Class, got, want)
+		}
+	}
+
+	s := due(observe)
+	s.Node.AgentLastSeen = now.Add(-11 * time.Minute)
+	if got := Evaluate(s); !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonNoHealthyAgent}) ||
+		!strings.HasPrefix(got.Explanation, "the agent on this node has not reported since ") {
+		t.Errorf("silent agent: %v %q", got.ReasonCodes, got.Explanation)
 	}
 }

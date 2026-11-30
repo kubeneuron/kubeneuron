@@ -205,6 +205,13 @@ type Snapshot struct {
 	// the decision says, not the decision; without one, such a request is
 	// ObservedOnly rather than Unknown.
 	ProfileSelection ProfileSelection `json:"profile_selection,omitempty"`
+	// FirstReportDue is set by the builder, for a request that observes a
+	// node that never reported, where exactly one profile selects it for the
+	// vendor of the GPUs its agent registered: Profile is that profile, and
+	// the agent's first report is due now that a profile selects its node.
+	// The node's evidence is missing all the same; only the explanation reads
+	// it.
+	FirstReportDue bool `json:"first_report_due,omitempty"`
 	// AcceleratorPresence is set by the builder, for a request that observes
 	// the node, where Report is nil because no accelerator was detected on
 	// the node. Only such a request reads it.
@@ -754,6 +761,11 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 		case ReasonNoHealthyAgent:
 			if observing(s.Request) {
 				out = append(out, agentExplanation(s))
+			}
+		case ReasonEvidenceStale:
+			if observing(s.Request) && s.Report == nil && s.FirstReportDue {
+				out = append(out, "a runtime profile selects this node; its agent has not sent the first accelerator report yet. "+
+					"If this does not change in a few minutes, check the agent pod on this node and its log")
 			}
 		}
 	}

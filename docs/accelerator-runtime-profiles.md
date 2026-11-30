@@ -67,8 +67,9 @@ only after the controller selects a profile for the node. Until then,
 **Readiness** shows a GPU node whose agent registered its GPUs as
 `ObservedOnly` / `ProfileMismatch`, with the grey **no runtime profile**
 badge. After a profile selects the node and before that first report,
-Readiness shows `Unknown` / `EvidenceStale` and **Profile** is empty. This is
-checked in unit tests; it has not run in kind or on a live cluster.
+Readiness shows `Unknown` / `EvidenceStale`, names the profile in
+**Profile**, and says that the agent has not sent its first report yet. This
+is checked in unit tests; it has not run in kind or on a live cluster.
 
 In kind with a simulated NVIDIA GPU, applying the example made
 `kind-profile-demo` appear in **Profile** once the agent reported. Readiness

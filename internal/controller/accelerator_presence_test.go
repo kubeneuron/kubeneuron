@@ -221,8 +221,10 @@ spec:
 // it for the vendor of the GPUs its agent registered, the question its agent
 // asks before its first report, read from the node's live labels. No
 // profile, or two, and it is observed only, as such a node that reported;
-// one, and its first report is due, so its evidence is missing, as before,
-// and so it is for GPUs of no known vendor and for a node that reported.
+// one, and the snapshot names it and says that the node's first report is
+// due: its evidence is missing, as before, and the explanation says what to
+// check if it does not come. The evidence of a node with GPUs of no known
+// vendor, and of a node that reported, is missing as before, unexplained.
 // Every other request is captured as before.
 func TestTheReadinessSnapshotOfAGPUNodeThatNeverReported(t *testing.T) {
 	other := runtimeContractProfile()
@@ -234,20 +236,21 @@ func TestTheReadinessSnapshotOfAGPUNodeThatNeverReported(t *testing.T) {
 		gpus      []types.GPUInfo
 		report    bool
 		selection decision.ProfileSelection
+		profile   string
 		state     decision.State
 		reason    decision.ReasonCode
 		says      string
 	}{
 		{"no profile selects the node", map[string]string{"pool": "h100"}, nvidia, false,
-			decision.ProfileSelectionNone, decision.StateObservedOnly, decision.ReasonProfileMismatch, "no AcceleratorRuntimeProfile selects this node"},
+			decision.ProfileSelectionNone, "", decision.StateObservedOnly, decision.ReasonProfileMismatch, "no AcceleratorRuntimeProfile selects this node"},
 		{"two profiles select the node", map[string]string{"pool": "a100", "gpu": "nvidia"}, nvidia, false,
-			decision.ProfileSelectionAmbiguous, decision.StateObservedOnly, decision.ReasonProfileMismatch, "more than one AcceleratorRuntimeProfile selects this node"},
+			decision.ProfileSelectionAmbiguous, "", decision.StateObservedOnly, decision.ReasonProfileMismatch, "more than one AcceleratorRuntimeProfile selects this node"},
 		{"one profile selects the node", map[string]string{"pool": "a100"}, nvidia, false,
-			"", decision.StateUnknown, decision.ReasonEvidenceStale, ""},
+			"", "nvidia-a100", decision.StateUnknown, decision.ReasonEvidenceStale, "a runtime profile selects this node; its agent has not sent the first accelerator report yet"},
 		{"GPUs of no known vendor", map[string]string{"pool": "h100"}, []types.GPUInfo{{Index: 0, UUID: "dev-0", Model: "Gaudi 3"}}, false,
-			"", decision.StateUnknown, decision.ReasonEvidenceStale, ""},
+			"", "", decision.StateUnknown, decision.ReasonEvidenceStale, ""},
 		{"no profile selects a node that reported", map[string]string{"pool": "h100"}, nvidia, true,
-			decision.ProfileSelectionNone, decision.StateUnknown, decision.ReasonEvidenceStale, ""},
+			decision.ProfileSelectionNone, "", decision.StateUnknown, decision.ReasonEvidenceStale, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// The platform shows no accelerator on the node: only the
@@ -272,8 +275,10 @@ func TestTheReadinessSnapshotOfAGPUNodeThatNeverReported(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if snapshot.ProfileSelection != tc.selection || snapshot.Profile != nil || snapshot.AcceleratorPresence != "" || (snapshot.Report != nil) != tc.report {
-				t.Fatalf("selection %q, profile %v, presence %q, report %v", snapshot.ProfileSelection, snapshot.Profile, snapshot.AcceleratorPresence, snapshot.Report)
+			if snapshot.ProfileSelection != tc.selection || profileName(snapshot.Profile) != tc.profile || snapshot.FirstReportDue != (tc.profile != "") ||
+				snapshot.AcceleratorPresence != "" || (snapshot.Report != nil) != tc.report {
+				t.Fatalf("selection %q, profile %q, first report due %v, presence %q, report %v",
+					snapshot.ProfileSelection, profileName(snapshot.Profile), snapshot.FirstReportDue, snapshot.AcceleratorPresence, snapshot.Report)
 			}
 			got := decision.Evaluate(snapshot)
 			if got.State != tc.state || len(got.ReasonCodes) != 1 || got.ReasonCodes[0] != tc.reason {
@@ -281,6 +286,13 @@ func TestTheReadinessSnapshotOfAGPUNodeThatNeverReported(t *testing.T) {
 			}
 			if !strings.HasPrefix(got.Explanation, tc.says) || (tc.says == "") != (got.Explanation == "") {
 				t.Fatalf("readiness explains %q", got.Explanation)
+			}
+			page, _, err := c.Operations().FleetReadinessPage(ctx, operations.ReadinessFilter{Profile: "nvidia-a100"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (len(page) == 1 && page[0].Node == "node-a") != (tc.profile == "nvidia-a100") {
+				t.Fatalf("readiness for profile=nvidia-a100 = %d nodes", len(page))
 			}
 			if tc.report {
 				return
@@ -294,8 +306,9 @@ func TestTheReadinessSnapshotOfAGPUNodeThatNeverReported(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if snapshot.ProfileSelection != "" || strings.Contains(string(blob), "profile_selection") {
-					t.Errorf("%q: selection %q", class, snapshot.ProfileSelection)
+				if snapshot.ProfileSelection != "" || snapshot.Profile != nil || snapshot.FirstReportDue ||
+					strings.Contains(string(blob), "profile_selection") || strings.Contains(string(blob), "first_report_due") {
+					t.Errorf("%q: selection %q, profile %q, first report due %v", class, snapshot.ProfileSelection, profileName(snapshot.Profile), snapshot.FirstReportDue)
 				}
 				if got := decision.Evaluate(snapshot); got.State != decision.StateUnknown {
 					t.Errorf("%q: %s %v, want Unknown", class, got.State, got.ReasonCodes)
@@ -309,9 +322,10 @@ func TestTheReadinessSnapshotOfAGPUNodeThatNeverReported(t *testing.T) {
 // takes a GPU node that never reported and that no profile selects. A
 // candidate with no profile leaves it unchanged, observed only; one whose
 // profile selects it shows its decision change, waiting for the first report
-// that the profile asks for, as for a node that reported. Before, such a
-// node made every preview fail as one whose inventory is incomplete. A GPU
-// node that one profile selects and that has not reported still does.
+// that the profile asks for, as for a node that reported, and not said to
+// wait for it on its own. Before, such a node made every preview fail as one
+// whose inventory is incomplete. A GPU node that one profile selects and that
+// has not reported still does, and the error says what to check.
 func TestTheCandidatePreviewOfAGPUNodeThatNeverReported(t *testing.T) {
 	const policy = `
 apiVersion: kubeneuron.io/v1alpha1
@@ -396,7 +410,7 @@ spec:
 		t.Fatalf("profile preview with a GPU node that no profile selects: %v", err)
 	}
 	n := find(got.ChangedObservedOnly, "gpu-n")
-	if n == nil || !observedOnly(n.Before) || n.After.State != decision.StateUnknown || n.RuntimeContractImpact == nil {
+	if n == nil || !observedOnly(n.Before) || n.After.State != decision.StateUnknown || n.After.HumanSummary != "Unknown: EvidenceStale" || n.RuntimeContractImpact == nil {
 		t.Fatalf("gpu-n does not change from ObservedOnly to Unknown: %#v", got)
 	}
 	if impact := n.RuntimeContractImpact; impact.Vendor != types.AcceleratorVendorNVIDIA ||
@@ -412,7 +426,16 @@ spec:
 	if err := st.UpsertNode(ctx, &types.Node{Name: "gpu-b", UID: "gpu-b-uid", AgentLastSeen: now, GPUs: []types.GPUInfo{{Index: 0, UUID: "GPU-b"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := preview("selected", policy); !errors.Is(err, operations.ErrIncompleteInventory) || !strings.Contains(err.Error(), "node gpu-b: Unknown: EvidenceStale") {
+	if _, err := preview("selected", policy); !errors.Is(err, operations.ErrIncompleteInventory) ||
+		!strings.Contains(err.Error(), "node gpu-b: Unknown: EvidenceStale — a runtime profile selects this node; its agent has not sent the first accelerator report yet") {
 		t.Fatalf("preview with a GPU node that a profile selects and that has not reported = %v, want it refused for gpu-b", err)
 	}
+}
+
+// profileName is the name of a snapshot's profile, empty for none.
+func profileName(profile *config.AcceleratorRuntimeProfile) string {
+	if profile == nil {
+		return ""
+	}
+	return profile.Name
 }

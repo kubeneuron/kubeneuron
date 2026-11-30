@@ -316,7 +316,13 @@ vendor is NVIDIA. The snapshot says which case it is in `profile_selection`,
 and the explanation and the panel are those of such a node that reported
 (see `profile_selection` below). A node that exactly one profile selects
 stays `Unknown` with `EvidenceStale` until its first report, and so does a
-node that reported before. Any other request on such a node finds no
+node that reported before. For an `observe` request, the snapshot of a node
+that one profile selects carries that profile in `profile` and says
+`first_report_due`: `true`, which is absent otherwise, so fleet readiness
+returns the node for `profile=<name>`; the explanation says that a runtime
+profile selects the node and its agent has not sent the first accelerator
+report yet, and to check the agent's Pod on the node and its log if that
+does not change in a few minutes. Any other request on such a node finds no
 evidence there, as before. A candidate preview assesses a candidate profile
 on such a node for the same vendor (see
 [Candidate runtime contract impact](#candidate-runtime-contract-impact-pre-deploy-static-non-authorizing)).

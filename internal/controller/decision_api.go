@@ -126,11 +126,13 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 	}
 	if len(allReports) == 0 {
 		// Readiness tells a node with no accelerator detected, and a GPU node
-		// that no profile selects, from one whose evidence is missing; every
+		// that no profile selects, from one whose evidence is missing, and
+		// names the profile of a GPU node whose first report is due; every
 		// other request is captured as before.
 		if request.Class == decision.ActionObserve {
 			snapshot.AcceleratorPresence = c.acceleratorPresence(ctx, node)
-			snapshot.ProfileSelection = unreportedProfileSelection(rc.AcceleratorProfiles, node)
+			snapshot.Profile, snapshot.ProfileSelection = unreportedProfile(rc.AcceleratorProfiles, node)
+			snapshot.FirstReportDue = snapshot.Profile != nil
 		}
 		return snapshot, nil
 	}
@@ -218,27 +220,29 @@ func (c *Controller) acceleratorPresence(ctx context.Context, node *types.Node) 
 	return decision.AcceleratorPresenceNone
 }
 
-// unreportedProfileSelection says, for a node from which no accelerator
-// report was ever stored, whether no AcceleratorRuntimeProfile, or more than
-// one, selects it for the vendor of the GPUs its agent registered. The
-// operator-managed agent asks the controller the same question and sends no
-// report while no profile selects its node, so such a node waits for a
-// profile, not for evidence. It is empty where the agent registered no GPU
-// of a known vendor, and where exactly one profile selects the node: that
-// node's first report is due.
-func unreportedProfileSelection(profiles []config.AcceleratorRuntimeProfile, node *types.Node) decision.ProfileSelection {
+// unreportedProfile says, for a node from which no accelerator report was
+// ever stored, which AcceleratorRuntimeProfile selects it for the vendor of
+// the GPUs its agent registered: the one that does, or that none does, or
+// more than one. The operator-managed agent asks the controller the same
+// question and sends no report while no profile selects its node, so such a
+// node waits for a profile, not for evidence; a node that one profile
+// selects waits for its first report. Both are empty where the agent
+// registered no GPU of a known vendor.
+func unreportedProfile(profiles []config.AcceleratorRuntimeProfile, node *types.Node) (*config.AcceleratorRuntimeProfile, decision.ProfileSelection) {
 	vendor := types.GPUVendor(node.GPUs)
 	if vendor == "" {
-		return ""
+		return nil, ""
 	}
-	_, err := (config.Config{AcceleratorProfiles: profiles}).ResolveAcceleratorRuntimeProfile(node.Labels, vendor)
+	profile, err := (config.Config{AcceleratorProfiles: profiles}).ResolveAcceleratorRuntimeProfile(node.Labels, vendor)
 	switch {
+	case err == nil:
+		return profile, ""
 	case errors.Is(err, config.ErrNoAcceleratorRuntimeProfile):
-		return decision.ProfileSelectionNone
+		return nil, decision.ProfileSelectionNone
 	case errors.Is(err, config.ErrAmbiguousAcceleratorRuntimeProfile):
-		return decision.ProfileSelectionAmbiguous
+		return nil, decision.ProfileSelectionAmbiguous
 	}
-	return ""
+	return nil, ""
 }
 
 func firstNonEmpty(values ...string) string {
