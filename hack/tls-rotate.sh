@@ -367,6 +367,34 @@ require_bound_plan() {
 	done
 }
 
+# require_phase_uids checks, for a phase already recorded, that the Secrets the
+# root references in that phase are still the ones the plan bound.
+require_phase_uids() {
+	local recorded_phase=$1
+	case $recorded_phase in
+	TrustExpanded)
+		require_uid "overlap CA" "$(require_ca_secret "$overlap_ca_secret" "$overlap_ca_key" true)" "$recorded_overlap_ca_uid"
+		;;
+	LeafActivated)
+		require_uid "new leaf" "$(require_key_pair_secret "$new_leaf_secret" true)" "$recorded_new_leaf_uid"
+		require_uid "overlap CA" "$(require_ca_secret "$overlap_ca_secret" "$overlap_ca_key" true)" "$recorded_overlap_ca_uid"
+		;;
+	OldTrustRetired)
+		require_uid "new leaf" "$(require_key_pair_secret "$new_leaf_secret" true)" "$recorded_new_leaf_uid"
+		require_uid "final CA" "$(require_ca_secret "$final_ca_secret" "$final_ca_key" true)" "$recorded_final_ca_uid"
+		;;
+	LeafRolledBack)
+		require_uid "old leaf" "$(require_key_pair_secret "$from_leaf_secret" false)" "$recorded_from_leaf_uid"
+		require_uid "overlap CA" "$(require_ca_secret "$overlap_ca_secret" "$overlap_ca_key" true)" "$recorded_overlap_ca_uid"
+		;;
+	RolledBack)
+		require_uid "old leaf" "$(require_key_pair_secret "$from_leaf_secret" false)" "$recorded_from_leaf_uid"
+		require_uid "old CA" "$(require_ca_secret "$from_ca_secret" "$from_ca_key" false)" "$recorded_from_ca_uid"
+		;;
+	*) die "cannot verify unknown recorded phase $recorded_phase" ;;
+	esac
+}
+
 load_initial_plan() {
 	recorded_from_leaf_uid=$(require_key_pair_secret "$from_leaf_secret" false)
 	recorded_from_ca_uid=$(require_ca_secret "$from_ca_secret" "$from_ca_key" false)
@@ -427,11 +455,14 @@ require_transaction() {
 	require_bound_plan
 }
 
+# ca_ref_json is the merge patch value of a CA reference. For the default key
+# it sends key: null, which removes a key the reference had: a merge patch of
+# the name alone would keep a reference on another key there.
 ca_ref_json() {
 	local name=$1
 	local key=$2
 	if [[ $key == ca.crt ]]; then
-		$JQ_BIN -cn --arg name "$name" '{name:$name}'
+		$JQ_BIN -cn --arg name "$name" '{name:$name,key:null}'
 	else
 		$JQ_BIN -cn --arg name "$name" --arg key "$key" '{name:$name,key:$key}'
 	fi
@@ -534,8 +565,8 @@ apply_phase() {
 	validated_view=$(rotation_view <<<"$root_json")
 	# The root as it must look if this exact patch has already landed: the
 	# validated root with the patch merged the way a JSON merge patch merges
-	# (objects recursively, so a {name} ref keeps an existing key), without the
-	# generation the server assigns to that write.
+	# (objects recursively; a null key reads as the default ca.crt in the
+	# view), without the generation the server assigns to that write.
 	expected_view=$($JQ_BIN -c --argjson patch "$desired_patch" '. * $patch' <<<"$root_json" |
 		rotation_view | $JQ_BIN -cS 'del(.generation)')
 	deadline=$((SECONDS + TIMEOUT_SECONDS))
@@ -718,13 +749,16 @@ wait_fresh_agent_acknowledgments() {
 	local controller_json controller_started_at
 	controller_json=$(kubectl_run -n "$namespace" get pods \
 		-l "app.kubernetes.io/instance=${root_name},app.kubernetes.io/component=controller" -o json)
+	# One ready replica with SQLite, two with PostgreSQL; after the rollout
+	# every ready one is a replacement, and the last of them to start is the
+	# one the baseline must follow.
 	controller_started_at=$($JQ_BIN -r '
 	  [.items[] | select(
 	    .metadata.deletionTimestamp == null and
 	    any(.status.conditions[]?; .type == "Ready" and .status == "True")
-	  )] | if length == 1 then .[0].status.startTime else empty end
+	  ) | .status.startTime] | max // empty
 	' <<<"$controller_json")
-	[[ -n $controller_started_at ]] || die "could not identify the one ready controller Pod after rollout"
+	[[ -n $controller_started_at ]] || die "could not identify a ready controller Pod after rollout"
 
 	local deadline=$((SECONDS + TIMEOUT_SECONDS))
 	local daemonset_json daemonset_uid agent_owners desired pods_json pod_name pod_uid response sequence all_fresh
@@ -825,15 +859,15 @@ wait_fresh_agent_acknowledgments() {
 	die "agents did not advance their registration acknowledgment sequences after controller replacement"
 }
 
-wait_rollout_and_ready() {
+# wait_workload_rollout waits until a workload mounts the Secret in the volume
+# and its rollout is complete.
+wait_workload_rollout() {
 	local kind=$1
 	local name=$2
 	local field=$3
-	local secret=$4
-	local key=$5
-	local recorded_phase=$6
-	local volume deadline workload_json
-	volume=$(volume_name_for_field "$field")
+	local volume=$4
+	local secret=$5
+	local deadline workload_json
 	deadline=$((SECONDS + TIMEOUT_SECONDS))
 	while ((SECONDS < deadline)); do
 		workload_json=$(kubectl_run -n "$namespace" get "$kind" "$name" -o json 2>/dev/null || true)
@@ -849,6 +883,29 @@ wait_rollout_and_ready() {
 	if ! kubectl_run -n "$namespace" rollout status "$kind/$name" --timeout="${TIMEOUT_SECONDS}s" >/dev/null; then
 		report_root_status
 		die "$kind/$namespace/$name did not complete its rollout; run the matching rollback phase"
+	fi
+}
+
+wait_rollout_and_ready() {
+	local kind=$1
+	local name=$2
+	local field=$3
+	local secret=$4
+	local key=$5
+	local recorded_phase=$6
+	local volume deadline workload_json
+	local -a workloads=("$kind/$name")
+	volume=$(volume_name_for_field "$field")
+	wait_workload_rollout "$kind" "$name" "$field" "$volume" "$secret"
+	# With a PostgreSQL store the controller mounts the server CA as well,
+	# for the standby's connection to the leader, and rolls with it.
+	if [[ $field == serverCASecretRef ]]; then
+		workload_json=$(kubectl_run -n "$namespace" get deployment "${root_name}-controller" -o json 2>/dev/null || true)
+		if [[ -n $workload_json ]] && $JQ_BIN -e --arg volume "$volume" '
+		  any(.spec.template.spec.volumes[]?; .name == $volume)' <<<"$workload_json" >/dev/null; then
+			wait_workload_rollout deployment "${root_name}-controller" "$field" "$volume" "$secret"
+			workloads+=("deployment/${root_name}-controller")
+		fi
 	fi
 	if [[ $kind == daemonset && $name == "${root_name}-agent" ]]; then
 		# Every other agent DaemonSet mounts the same Secrets.
@@ -878,17 +935,26 @@ wait_rollout_and_ready() {
 	while ((SECONDS < deadline)); do
 		json=$(kubectl_run get kubeneuron "$root_name" -o json)
 		if root_ready "$json" && root_matches_target "$json" "$field" "$secret" "$key" "$recorded_phase"; then
-			workload_json=$(kubectl_run -n "$namespace" get "$kind" "$name" -o json)
-			$JQ_BIN -e '.metadata.generation == .status.observedGeneration' <<<"$workload_json" >/dev/null || {
+			local settled=1 workload
+			for workload in "${workloads[@]}"; do
+				workload_json=$(kubectl_run -n "$namespace" get "${workload%%/*}" "${workload#*/}" -o json)
+				if ! $JQ_BIN -e '.metadata.generation == .status.observedGeneration' <<<"$workload_json" >/dev/null; then
+					settled=0
+					break
+				fi
+				workload_uses_secret "$workload_json" "$volume" "$secret" || \
+					die "${workload%%/*}/$namespace/${workload#*/} changed away from expected Secret $secret"
+			done
+			if ((!settled)); then
 				sleep 2
 				continue
-			}
-			workload_uses_secret "$workload_json" "$volume" "$secret" || \
-				die "$kind/$namespace/$name changed away from expected Secret $secret"
-			if [[ $kind == deployment && $name == "${root_name}-controller" ]]; then
-				wait_fresh_agent_acknowledgments
 			fi
-			note "$kind/$namespace/$name is rolled out and KubeNeuron $root_name is Ready"
+			for workload in "${workloads[@]}"; do
+				if [[ $workload == "deployment/${root_name}-controller" ]]; then
+					wait_fresh_agent_acknowledgments
+				fi
+				note "${workload%%/*}/$namespace/${workload#*/} is rolled out and KubeNeuron $root_name is Ready"
+			done
 			return 0
 		fi
 		sleep 2
@@ -902,6 +968,7 @@ expand-trust)
 	if [[ $current_leaf == "$from_leaf_secret" && $current_ca == "$overlap_ca_secret" && $current_ca_key == "$overlap_ca_key" && \
 		$active_id == "$rotation_id" && $active_direction == "$direction" && $active_phase == TrustExpanded ]]; then
 		require_bound_plan
+		require_phase_uids TrustExpanded
 		target_root_generation=$($JQ_BIN -r '.metadata.generation' <<<"$root_json")
 		note "$direction rotation $rotation_id trust target is already recorded; verifying rollout and readiness"
 		wait_rollout_and_ready "$consumer_kind" "$consumer_name" "$ca_field" "$overlap_ca_secret" "$overlap_ca_key" TrustExpanded
@@ -926,6 +993,7 @@ activate-leaf)
 	if [[ $current_leaf == "$new_leaf_secret" && $current_ca == "$overlap_ca_secret" && $current_ca_key == "$overlap_ca_key" && \
 		$active_id == "$rotation_id" && $active_direction == "$direction" && $active_phase == LeafActivated ]]; then
 		require_bound_plan
+		require_phase_uids LeafActivated
 		target_root_generation=$($JQ_BIN -r '.metadata.generation' <<<"$root_json")
 		note "$direction rotation $rotation_id leaf target is already recorded; verifying rollout and readiness"
 		wait_rollout_and_ready "$producer_kind" "$producer_name" "$leaf_field" "$new_leaf_secret" '' LeafActivated
@@ -946,6 +1014,7 @@ retire-old-trust)
 	if [[ $current_leaf == "$new_leaf_secret" && $current_ca == "$final_ca_secret" && $current_ca_key == "$final_ca_key" && \
 		$active_id == "$rotation_id" && $active_direction == "$direction" && $active_phase == OldTrustRetired ]]; then
 		require_bound_plan
+		require_phase_uids OldTrustRetired
 		target_root_generation=$($JQ_BIN -r '.metadata.generation' <<<"$root_json")
 		note "$direction rotation $rotation_id retirement target is already recorded; verifying rollout and readiness"
 		wait_rollout_and_ready "$consumer_kind" "$consumer_name" "$ca_field" "$final_ca_secret" "$final_ca_key" OldTrustRetired
@@ -966,6 +1035,7 @@ retire-old-trust)
 	if [[ $current_leaf == "$new_leaf_secret" && $current_ca == "$overlap_ca_secret" && $current_ca_key == "$overlap_ca_key" && \
 		$active_id == "$rotation_id" && $active_direction == "$direction" && $active_phase == LeafActivated ]]; then
 		require_bound_plan
+		require_phase_uids LeafActivated
 		target_root_generation=$($JQ_BIN -r '.metadata.generation' <<<"$root_json")
 		note "$direction rotation $rotation_id overlap target is already recorded; verifying rollout and readiness"
 		wait_rollout_and_ready "$consumer_kind" "$consumer_name" "$ca_field" "$overlap_ca_secret" "$overlap_ca_key" LeafActivated
@@ -983,6 +1053,7 @@ retire-old-trust)
 	if [[ $current_leaf == "$from_leaf_secret" && $current_ca == "$overlap_ca_secret" && $current_ca_key == "$overlap_ca_key" && \
 		$active_id == "$rotation_id" && $active_direction == "$direction" && $active_phase == LeafRolledBack ]]; then
 		require_bound_plan
+		require_phase_uids LeafRolledBack
 		target_root_generation=$($JQ_BIN -r '.metadata.generation' <<<"$root_json")
 		note "$direction rotation $rotation_id old leaf target is already recorded; verifying rollout and readiness"
 		wait_rollout_and_ready "$producer_kind" "$producer_name" "$leaf_field" "$from_leaf_secret" '' LeafRolledBack
@@ -1000,6 +1071,7 @@ rollback-trust)
 	if [[ $current_leaf == "$from_leaf_secret" && $current_ca == "$from_ca_secret" && $current_ca_key == "$from_ca_key" && \
 		$active_id == "$rotation_id" && $active_direction == "$direction" && $active_phase == RolledBack ]]; then
 		require_bound_plan
+		require_phase_uids RolledBack
 		target_root_generation=$($JQ_BIN -r '.metadata.generation' <<<"$root_json")
 		note "$direction rotation $rotation_id old trust target is already recorded; verifying rollout and readiness"
 		wait_rollout_and_ready "$consumer_kind" "$consumer_name" "$ca_field" "$from_ca_secret" "$from_ca_key" RolledBack

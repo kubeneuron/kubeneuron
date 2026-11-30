@@ -26,7 +26,12 @@
 #   - a foreign transaction, a plan lookalike with a different Secret UID, a
 #     spec change, or a root that became Ready during emergency recovery fails
 #     closed with an explicit drift diagnostic and no further patch;
-#   - the retry bound and a non-conflict error are reported explicitly.
+#   - the retry bound and a non-conflict error are reported explicitly;
+#   - a server-CA phase waits for the controller only where it mounts the
+#     server CA (PostgreSQL), and a controller rollout completes with two
+#     ready replicas;
+#   - a CA reference moved to the default key loses its old key, and a resume
+#     refuses a referenced Secret replaced under the same name.
 # No cluster, no network; a few seconds.
 # shellcheck disable=SC2016 # Single-quoted jq programs expand jq, not shell.
 set -euo pipefail
@@ -233,9 +238,14 @@ decrement() {
 }
 args=()
 patch=''
+output=''
 while (($#)); do
 	case $1 in
-	-n | --kubeconfig | -o) shift 2 ;;
+	-n | --kubeconfig) shift 2 ;;
+	-o)
+		output=$2
+		shift 2
+		;;
 	-p)
 		patch=$2
 		shift 2
@@ -266,13 +276,45 @@ case "${args[*]}" in
 	fi
 	;;
 "get daemonset "* | "get deployment "*)
-	jq --arg kind "${args[1]}" --arg name "${args[2]}" '
+	# What resources.go mounts: the controller serves and verifies agents,
+	# and with a PostgreSQL store also trusts the server CA for its pair
+	# connection; the agents present their leaf and trust the server CA.
+	postgres=false
+	[[ ! -e $state/postgres ]] || postgres=true
+	jq --arg kind "${args[1]}" --arg name "${args[2]}" --argjson postgres "$postgres" '
+	  {name:"server-tls", secret:{secretName:.spec.tls.serverSecretRef.name}} as $server_tls |
+	  {name:"server-ca", secret:{secretName:.spec.tls.serverCASecretRef.name}} as $server_ca |
+	  {name:"client-tls", secret:{secretName:.spec.tls.clientSecretRef.name}} as $client_tls |
+	  {name:"client-ca", secret:{secretName:.spec.tls.clientCASecretRef.name}} as $client_ca |
 	  {apiVersion:"apps/v1", kind:$kind, metadata:{name:$name, generation:1}, status:{observedGeneration:1},
-	   spec:{template:{spec:{volumes:[
-	     {name:"server-tls", secret:{secretName:.spec.tls.serverSecretRef.name}},
-	     {name:"server-ca", secret:{secretName:.spec.tls.serverCASecretRef.name}},
-	     {name:"client-tls", secret:{secretName:.spec.tls.clientSecretRef.name}},
-	     {name:"client-ca", secret:{secretName:.spec.tls.clientCASecretRef.name}}]}}}}' "$root"
+	   spec:{template:{spec:{volumes:(
+	     if $kind == "deployment" then [$server_tls, $client_ca] + (if $postgres then [$server_ca] else [] end)
+	     else [$client_tls, $server_ca] end)}}}}' "$root"
+	;;
+"get pods -l app.kubernetes.io/instance=integration-smoke,app.kubernetes.io/component=controller")
+	# Two ready replicas with a PostgreSQL store, one with SQLite.
+	replicas=1
+	[[ ! -e $state/postgres ]] || replicas=2
+	jq -n --argjson replicas "$replicas" '
+	  {items:[range($replicas) as $i | {metadata:{name:"integration-smoke-controller-\($i)"},
+	    status:{startTime:"2026-11-30T10:0\($i):00Z", conditions:[{type:"Ready", status:"True"}]}}]}'
+	;;
+"get daemonsets -l app.kubernetes.io/instance=integration-smoke,kubeneuron.io/agent=true")
+	if [[ $output == json ]]; then
+		jq -n '{items:[{metadata:{name:"integration-smoke-agent", uid:"ds-uid"}, status:{desiredNumberScheduled:1}}]}'
+	else
+		printf 'integration-smoke-agent\n'
+	fi
+	;;
+"get pods -l app.kubernetes.io/instance=integration-smoke,kubeneuron.io/agent=true")
+	jq -n '{items:[{metadata:{name:"integration-smoke-agent-0", uid:"agent-pod-uid",
+	  ownerReferences:[{controller:true, kind:"DaemonSet", name:"integration-smoke-agent", uid:"ds-uid"}]}}]}'
+	;;
+"get --raw /api/v1/namespaces/kubeneuron-system/pods/integration-smoke-agent-0:9402/proxy/readyz")
+	# Each read finds one more durable acknowledgment.
+	acks=$(($(counter acks) + 1))
+	printf '%s\n' "$acks" >"$state/acks"
+	printf 'ok\nack_sequence=%s\n' "$acks"
 	;;
 "rollout status "*) exit 0 ;;
 "patch kubeneuron integration-smoke")
@@ -305,6 +347,7 @@ case "${args[*]}" in
 	jq --argjson patch "$patch" '
 	  .spec as $before
 	  | . * ($patch | del(.metadata.resourceVersion))
+	  | .spec.tls |= with_entries(.value |= if type == "object" then with_entries(select(.value != null)) else . end)
 	  | .metadata.resourceVersion |= ((tonumber + 1) | tostring)
 	  | if .spec != $before then .metadata.generation += 1 else . end
 	  | .status.observedGeneration = .metadata.generation
@@ -380,7 +423,9 @@ successes() { wc -l <"$state/patch.success.log"; }
 root_field() { $JQ_BIN -r "$1" "$state/root.json"; }
 
 rotate_rc=0
-# run_rotate <direction> <phase> <rotation-id> [ENV=value ...]
+rotate_args=()
+# run_rotate <direction> <phase> <rotation-id> [ENV=value ...]; rotate_args
+# holds further arguments of the script.
 run_rotate() {
 	local direction=$1 phase=$2 rotation_id=$3
 	shift 3
@@ -399,10 +444,11 @@ run_rotate() {
 	set +e
 	env PATH="$fakebin:$PATH" FAKE_STATE="$state" JQ_BIN="$JQ_BIN" "$@" \
 		timeout 90 bash "$rotate_script" "$direction" --phase "$phase" --root "$root_name" \
-		--rotation-id "$rotation_id" "${material[@]}" --timeout-seconds 20 \
+		--rotation-id "$rotation_id" "${material[@]}" --timeout-seconds 20 "${rotate_args[@]}" \
 		>"$state/stdout" 2>"$state/stderr"
 	rotate_rc=$?
 	set -e
+	rotate_args=()
 }
 run_emergency() {
 	set +e
@@ -567,6 +613,68 @@ expect_rc other-direction-ref 1
 expect_attempts other-direction-ref 1 0
 expect_out other-direction-ref stderr 'spec.tls.clientSecretRef: validated {"key":"ca.crt","name":"integration-smoke-agent-tls"}, now {"key":"ca.crt","name":"integration-smoke-agent-tls-v2"}'
 expect_server_untouched other-direction-ref
+
+# --- tls-rotate.sh: the stores and the CA key -------------------------------
+note "rotate: with SQLite, server expand-trust rolls the agents and not the controller"
+stage sqlite-scope root-fresh.json 0 -
+run_rotate server expand-trust server-routine-v2
+expect_rc sqlite-scope 0
+expect_out sqlite-scope stdout 'daemonset/kubeneuron-system/integration-smoke-agent is rolled out'
+if grep -qF 'integration-smoke-controller is rolled out' "$state/stdout"; then
+	bad "sqlite-scope: the helper waited for the controller, which does not mount the server CA"
+fi
+
+note "rotate: with PostgreSQL, server expand-trust also waits for both controller replicas and fresh agent acknowledgments"
+stage postgres-scope root-fresh.json 0 -
+: >"$state/postgres"
+run_rotate server expand-trust server-routine-v2
+expect_rc postgres-scope 0
+expect_out postgres-scope stdout 'every managed agent completed a durable registration heartbeat after replacement controller 2026-11-30T10:01:00Z'
+expect_out postgres-scope stdout 'deployment/kubeneuron-system/integration-smoke-controller is rolled out'
+expect_out postgres-scope stdout 'daemonset/kubeneuron-system/integration-smoke-agent is rolled out'
+expect_server_trust_expanded postgres-scope
+
+note "rotate: with PostgreSQL, server activate-leaf completes with two ready controller replicas"
+stage postgres-activate root-fresh.json 0 -
+$JQ_BIN --argjson plan "$server_expand_annotations" --arg name "$root_name" '
+  .metadata.annotations += $plan
+  | .spec.tls.serverCASecretRef = {name:($name+"-controller-server-ca-overlap-v2")}' \
+	"$fixture/root-fresh.json" >"$state/root.json"
+: >"$state/postgres"
+run_rotate server activate-leaf server-routine-v2
+expect_rc postgres-activate 0
+expect_attempts postgres-activate 1 1
+expect_out postgres-activate stdout 'deployment/kubeneuron-system/integration-smoke-controller is rolled out'
+[[ $(root_field '.spec.tls.serverSecretRef.name') == "$root_name-controller-tls-v2" ]] ||
+	bad "postgres-activate: root did not end on the new server leaf"
+
+note "rotate: moving a CA reference from another key to ca.crt removes the old key"
+stage ca-key-move root-fresh.json 0 -
+$JQ_BIN '.data = {"bundle.pem": .data["ca.crt"]}' "$fixture/secrets/$root_name-controller-server-ca.json" \
+	>"$state/secrets/$root_name-controller-server-ca.json"
+$JQ_BIN --arg name "$root_name" '.spec.tls.serverCASecretRef = {name:($name+"-controller-server-ca"), key:"bundle.pem"}' \
+	"$fixture/root-fresh.json" >"$state/root.json"
+rotate_args=(--from-ca-key bundle.pem)
+run_rotate server expand-trust server-routine-v2
+expect_rc ca-key-move 0
+expect_attempts ca-key-move 1 1
+[[ $(root_field '.spec.tls.serverCASecretRef | keys | join(",")') == name ]] ||
+	bad "ca-key-move: the root kept a key on the overlap CA reference: $(root_field '.spec.tls.serverCASecretRef')"
+[[ $($JQ_BIN -c '.spec.tls.serverCASecretRef' "$state/patch.log") == '{"name":"integration-smoke-controller-server-ca-overlap-v2","key":null}' ]] ||
+	bad "ca-key-move: the patch did not remove the key: $($JQ_BIN -c '.spec.tls.serverCASecretRef' "$state/patch.log")"
+
+note "rotate: a resume of a recorded phase refuses a referenced Secret that was replaced under the same name"
+stage resume-uid root-fresh.json 0 -
+$JQ_BIN --argjson plan "$server_expand_annotations" --arg name "$root_name" '
+  .metadata.annotations += $plan
+  | .spec.tls.serverCASecretRef = {name:($name+"-controller-server-ca-overlap-v2")}' \
+	"$fixture/root-fresh.json" >"$state/root.json"
+$JQ_BIN '.metadata.uid = "uid-replaced-overlap"' "$fixture/secrets/$root_name-controller-server-ca-overlap-v2.json" \
+	>"$state/secrets/$root_name-controller-server-ca-overlap-v2.json"
+run_rotate server expand-trust server-routine-v2
+expect_rc resume-uid 1
+expect_attempts resume-uid 0 0
+expect_out resume-uid stderr 'overlap CA Secret UID changed from uid-overlap-server-ca to uid-replaced-overlap'
 
 # --- tls-rotate.sh: a rollback phase does not wait for Ready -----------------
 note "rotate: rollback-leaf on an unready root retries a status-race conflict without waiting for Ready"

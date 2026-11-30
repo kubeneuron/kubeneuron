@@ -264,7 +264,9 @@ and client directions must be rotated separately:
 
 Each phase waits for the exact Secret reference to reach the affected
 Deployment or DaemonSet, its rollout, the exact root generation/phase, and
-root readiness. Any controller replacement additionally requires every
+root readiness. With `spec.workflowStore.type: Postgres` the controller also
+mounts the server CA, and a server-CA phase waits for both controller
+replicas as well. Any controller replacement additionally requires every
 managed agent's `/readyz` acknowledgment sequence to advance after the
 replacement is ready, proving a fresh durable heartbeat without comparing
 clocks across nodes. Trust retirement requires
@@ -272,7 +274,8 @@ clocks across nodes. Trust retirement requires
 `rollback-trust` restores the starting references in safe order. After a
 failed contraction, `rollback-retirement` first restores overlap trust, after
 which the same leaf/trust rollback remains safe. Re-running a recorded phase
-performs the same convergence checks without repatching it. Rollback only
+performs the same convergence checks without repatching it, and refuses a
+Secret of that phase replaced under the same name. Rollback only
 requires material needed by that rollback, so an administrator can quarantine
 a failed or unused candidate. Each phase is recorded with a patch checked
 against the root `resourceVersion` the helper validated; the operator's own

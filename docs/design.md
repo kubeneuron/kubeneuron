@@ -149,11 +149,10 @@ agent client) before they expire. It does not renew a CA (ten years): from 45
 days before a CA expires, the root reports `TLSMaterialValid=False` with
 `CARotationRequired`, nothing else in the installation converges, and a
 person issues new CAs as `docs/operations.md` describes. Per-workload TLS
-revisions roll exactly the consumers that mount changed material, with one
-exception: with `spec.workflowStore.type: Postgres` the controller also
-mounts the server-CA bundle for its pair connection, but its revision leaves
-that bundle out, so a change of the server CA alone rolls only the agents and
-both controller replicas keep the bundle they read at start. The operator
+revisions roll exactly the consumers that mount changed material. With
+`spec.workflowStore.type: Postgres` the controller also mounts the server-CA
+bundle, with which the standby verifies the leader on its pair connection, so
+a change of the server CA rolls the controller as well as the agents. The operator
 does not check the availability of an `External` collector or store: their
 condition says so with the reason `External`. Store backup is a controller
 API (`GET /api/v1/backup`), not an operator-scheduled policy. When the root
@@ -316,7 +315,7 @@ independent client-certificate gate.
 Certificates and CA pools are loaded at process start; there is no hot
 reload. When the data of a mounted TLS Secret changes under the same name, the
 operator rolls, at its next reconcile, exactly the workloads that mount it
-(with the server-CA exception of the PostgreSQL pair above). Routine renewal
+(with a PostgreSQL store, the server CA rolls the controller too). Routine renewal
 with `issuer: Operator` works that way. For Secrets of your own,
 `hack/tls-rotate.sh` rotates through immutable, uniquely versioned Secrets and
 reference-driven process rollouts; it refuses a TLS Secret that has an
@@ -327,23 +326,19 @@ current transaction marker also binds the declared Secret names, CA keys, and
 UIDs; it rejects opposite-direction/same-ID collisions,
 plan substitution, phase-relevant target replacement under the same name/with
 a new UID when a phase is applied, and reuse of the currently recorded
-terminal ID. A resume run of a phase already recorded checks only that the
-plan's UIDs are recorded, not that they still match the live Secrets: a
-target replaced after its phase was recorded is caught at the next phase, and
-the final CA after `OldTrustRetired` is not compared again. IDs must be
+terminal ID. A resume run of a phase already recorded also checks that the
+Secrets the root references in that phase still have the UIDs the plan
+bound. IDs must be
 globally unique because the marker is overwritten by the next transaction.
 It validates Secret shape, immutability, and non-ownership, then waits for the
 exact workload Secret reference, rollout, root generation/phase, and root
-readiness. With one controller replica (SQLite), a controller rollout is
-complete only after every managed agent's registration acknowledgment
-sequence advances from a baseline taken after the replacement is ready,
-avoiding cross-node clock comparisons. The sequence counts durable
-acknowledgments in the agent's memory, so an agent Pod that replaced one in
-the baseline passes with its first acknowledgment. With
-`spec.workflowStore.type: Postgres` both controller replicas are ready, the
-helper does not find the one ready controller Pod it expects, and every phase
-that rolls the controller exits with an error after its patch is recorded:
-the helper does not complete a rotation phase of the controller there.
+readiness; with `spec.workflowStore.type: Postgres` a server-CA phase waits
+for the controller as well. A controller rollout is complete only after every
+managed agent's registration acknowledgment sequence advances from a baseline
+taken after the replacements are ready (one replica with SQLite, two with
+PostgreSQL), avoiding cross-node clock comparisons. The sequence counts
+durable acknowledgments in the agent's memory, so an agent Pod that replaced
+one in the baseline passes with its first acknowledgment.
 Recorded phases are resumable convergence checks. A phase patch is a
 `resourceVersion` compare-and-swap against the root the helper validated; when
 the operator's status write wins that race, the helper re-reads the root and
@@ -353,11 +348,8 @@ exactly the planned result, and otherwise fails closed with a drift diagnostic.
 Ordered rollback works before contraction, while `rollback-retirement`
 restores overlap trust after a failed final contraction before leaf/trust
 rollback. Rollback validates only the remaining material it needs, and the
-helper never owns or deletes input Secrets. Rollback relies on each CA
-reference keeping its key: a step that moves a CA reference from another key
-to the default `ca.crt` leaves the old key in the root, because the merge
-patch sends only the name; the phase then times out, rollback refuses, and
-`spec.tls` needs a manual patch.
+helper never owns or deletes input Secrets. A step that moves a CA reference
+from another key to the default `ca.crt` removes the old key from the root.
 
 Routine server ordering is agents trusting old+new server CAs, controller
 activation of the new server leaf, then agents trusting only the new server
@@ -365,7 +357,8 @@ CA. Routine client ordering is the controller trusting old+new client CAs,
 agents activating the new fleet leaf, then the controller trusting only the
 new client CA. Only one direction may be active in the helper at a time. Ref
 changes naturally map server-leaf/client-CA changes to the controller
-Deployment and client-leaf/server-CA changes to the agent DaemonSet. With
+Deployment and client-leaf/server-CA changes to the agent DaemonSet, and,
+with a PostgreSQL store, server-CA changes to the controller too. With
 SQLite the controller is a single `Recreate` replica, so its TLS phases cause
 real ingress downtime; this is not zero-downtime rotation.
 
