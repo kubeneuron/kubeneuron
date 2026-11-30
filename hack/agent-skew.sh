@@ -25,13 +25,17 @@ set -euo pipefail
 # The tests run in one privileged Linux container: the agent reads its boot
 # ID from /proc/sys/kernel/random/boot_id, and the container binds a file
 # over it that the tests write. Writes to /dev/kmsg go to the kernel log of
-# the container's host.
+# the container's host: agents of a kind cluster on the same Docker host read
+# them as faults of their nodes. Do not run it next to kind clusters; the
+# script refuses to start while a kind node container runs, unless
+# SKEW_WITH_KIND=1.
 #
 # Env:
 #   EARLIER     release tag whose agent and controller are tested (default
 #               v1.0.0-rc.2)
 #   OUT_DIR     where the test output and agent logs go (default
 #               bin/agent-skew, which git ignores)
+#   SKEW_WITH_KIND  1 to run next to kind clusters anyway
 #   GO_BIN, DOCKER_BIN
 
 EARLIER=${EARLIER:-v1.0.0-rc.2}
@@ -51,6 +55,9 @@ die() {
 }
 
 arch=$("$DOCKER_BIN" version --format '{{.Server.Arch}}') || die "docker is not available"
+if [[ ${SKEW_WITH_KIND:-} != 1 ]] && [[ -n $("$DOCKER_BIN" ps -q --filter label=io.x-k8s.kind.cluster) ]]; then
+	die "a kind cluster runs on this Docker host, and its agents would read the test's faults from the kernel log; stop it or set SKEW_WITH_KIND=1"
+fi
 mkdir -p "$work/bin" "$work/earlier"
 git -C "$root" archive "$EARLIER" | tar -x -C "$work/earlier" || die "cannot read $EARLIER from git"
 
