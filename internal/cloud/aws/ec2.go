@@ -25,6 +25,7 @@ import (
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/smithy-go"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
@@ -144,16 +145,15 @@ func (r *Recycler) Recycle(ctx context.Context, instanceID string) error {
 	if _, err := r.api.StartInstances(startCtx, &ec2.StartInstancesInput{
 		InstanceIds: []string{instanceID},
 	}); err != nil {
-		err = fmt.Errorf("aws: INSTANCE %s IS STOPPED AND WAS NOT RESTARTED: starting it failed: %w", instanceID, err)
 		if stopErr != nil {
-			return errors.Join(stopErr, err)
+			return &mutation.Failure{Reason: "aws: the stop could not be confirmed and starting the instance failed", Cause: errors.Join(stopErr, err)}
 		}
-		return err
+		return &mutation.Failure{Reason: "aws: the instance stopped and starting it failed", Cause: err}
 	}
 	if stopErr != nil {
 		// The start was issued, so the machine is coming back; the recycle
 		// still failed and the caller must not treat it as done.
-		return errors.Join(stopErr, fmt.Errorf("aws: a start was issued for %s to avoid leaving it stopped", instanceID))
+		return &mutation.Failure{Reason: "aws: a start was issued to avoid leaving the instance stopped", Cause: stopErr}
 	}
 	if err := r.waitForState(ctx, instanceID, ec2types.InstanceStateNameRunning); err != nil {
 		return fmt.Errorf("aws: waiting for %s to run: %w", instanceID, err)

@@ -4,6 +4,7 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
@@ -73,7 +75,7 @@ func (p *Provider) successorPool(ctx context.Context, instanceID string) (target
 	}
 	pl, err := p.api.Pool(ctx, t.pool)
 	if err != nil {
-		return t, nil, pool{}, fmt.Errorf("azure: reading agent pool %s: %w", t.pool, err)
+		return t, nil, pool{}, &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s", t.pool), Cause: err}
 	}
 	return t, machines, pl, nil
 }
@@ -166,7 +168,7 @@ func (p *Provider) requestSuccessor(ctx context.Context, s cloud.Successor, t ta
 	}
 	tags[successorTag] = poolmarker.SuccessorToken(s.Operation) + ":" + strconv.Itoa(int(before))
 	if err := p.api.WritePool(ctx, t.pool, pl, before+1, tags); err != nil {
-		err = fmt.Errorf("azure: growing agent pool %s for a successor of %s: %w", t.pool, t.machine, err)
+		err = &mutation.Failure{Reason: fmt.Sprintf("azure: growing agent pool %s for a successor of %s", t.pool, t.machine), Cause: err}
 		if failure := capacityFailure(err); failure != nil {
 			return s, failure
 		}
@@ -254,7 +256,7 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 			return fmt.Errorf("azure: agent pool %s does not hold just the successor %s of operation %s: %w", t.pool, s.ProviderID, s.Operation, cloud.ErrNeedsOperator)
 		}
 		if err := p.api.DeleteMachines(ctx, t.pool, []string{successor.Name}); err != nil {
-			return fmt.Errorf("azure: deleting successor %s from agent pool %s: the result is unknown: %w: %w", successor.Name, t.pool, cloud.ErrNeedsOperator, err)
+			return &mutation.Failure{Reason: fmt.Sprintf("azure: deleting successor %s from agent pool %s: the result is unknown", successor.Name, t.pool), Cause: errors.Join(cloud.ErrNeedsOperator, err)}
 		}
 		return p.closeSuccessor(ctx, t.pool, s.Operation, before)
 	}
@@ -265,7 +267,7 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 	tags := maps.Clone(pl.Tags)
 	delete(tags, successorTag)
 	if err := p.api.WritePool(ctx, t.pool, pl, before, tags); err != nil {
-		return fmt.Errorf("azure: restoring agent pool %s to size %d: %w", t.pool, before, err)
+		return &mutation.Failure{Reason: fmt.Sprintf("azure: restoring agent pool %s to size %d", t.pool, before), Cause: err}
 	}
 	return nil
 }
@@ -297,7 +299,7 @@ func (p *Provider) ReplaceWithSuccessor(ctx context.Context, s cloud.Successor) 
 			return fmt.Errorf("azure: instance %s is machine %s, not the planned %s: %w", s.Instance, t.machine, s.State[stateMachine], cloud.ErrNeedsOperator)
 		}
 		if err := p.api.DeleteMachines(ctx, t.pool, []string{t.machine}); err != nil {
-			return fmt.Errorf("azure: deleting machine %s from agent pool %s: the result is unknown: %w: %w", t.machine, t.pool, cloud.ErrNeedsOperator, err)
+			return &mutation.Failure{Reason: fmt.Sprintf("azure: deleting machine %s from agent pool %s: the result is unknown", t.machine, t.pool), Cause: errors.Join(cloud.ErrNeedsOperator, err)}
 		}
 	}
 	return p.closeSuccessor(ctx, t.pool, s.Operation, before)
@@ -309,7 +311,7 @@ func (p *Provider) ReplaceWithSuccessor(ctx context.Context, s cloud.Successor) 
 func (p *Provider) closeSuccessor(ctx context.Context, name, operation string, before int32) error {
 	pl, err := p.api.Pool(ctx, name)
 	if err != nil {
-		return fmt.Errorf("azure: reading agent pool %s: %w", name, err)
+		return &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s", name), Cause: err}
 	}
 	if pl.Count != before {
 		return fmt.Errorf("azure: agent pool %s has %d nodes after operation %s, not %d; it was not shrunk: %w", name, pl.Count, operation, before, cloud.ErrNeedsOperator)
@@ -317,7 +319,7 @@ func (p *Provider) closeSuccessor(ctx context.Context, name, operation string, b
 	tags := maps.Clone(pl.Tags)
 	delete(tags, successorTag)
 	if err := p.api.WritePool(ctx, name, pl, pl.Count, tags); err != nil {
-		return fmt.Errorf("azure: operation %s is done; clearing the %s tag of agent pool %s failed: %w", operation, successorTag, name, err)
+		return &mutation.Failure{Reason: fmt.Sprintf("azure: the operation is done; clearing the %s tag of agent pool %s failed", successorTag, name), Cause: err}
 	}
 	return nil
 }

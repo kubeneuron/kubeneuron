@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
@@ -117,6 +118,10 @@ func takesNodeOutOfService(action string) bool {
 const cloudLogHint = ". See the controller log for the full provider message."
 
 func cloudDiagnosticCause(err error) error {
+	var mutation *mutation.Failure
+	if errors.As(err, &mutation) {
+		return mutation.Cause
+	}
 	var hold *cloud.RecoveryHold
 	if errors.As(err, &hold) && hold.Cause != nil {
 		return hold.Cause

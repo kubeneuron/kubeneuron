@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -27,6 +28,7 @@ type failure struct {
 	// cloud refused (ladderEnd).
 	denied                *deniedSuccessor
 	cloudDiagnosticLogged bool
+	mutationOutcome       string
 }
 
 // ownFailure is a reason KubeNeuron wrote itself, with nothing from a cloud or
@@ -44,6 +46,10 @@ func errorFailure(what string, err error, machine string) failure {
 		said += ": " + why
 	}
 	f := failure{said: said, full: what + ": " + err.Error()}
+	var outcome *mutation.Failure
+	if errors.As(err, &outcome) {
+		f.mutationOutcome = outcome.Reason
+	}
 	var mutation cloudMutationError
 	if errors.As(err, &mutation) && mutation.logged {
 		f.said += cloudLogHint
@@ -81,9 +87,12 @@ func stepDoneMessage(step string, reported bool, id string) string {
 // errorKind is a sentence for the kind of err that the channels may carry, or
 // "" when err is of no kind KubeNeuron knows.
 func errorKind(err error) string {
+	var outcome *mutation.Failure
 	switch {
 	case errors.Is(err, cloud.ErrReplacementCapacity):
 		return "the cloud did not give a machine for the replacement (capacity or quota), and nothing was deleted"
+	case errors.As(err, &outcome):
+		return outcome.Reason
 	case errors.Is(err, addfirst.ErrOldInstanceGone):
 		return "the old machine is gone, and its replacement serves in its place"
 	case errors.Is(err, cloud.ErrNeedsOperator):

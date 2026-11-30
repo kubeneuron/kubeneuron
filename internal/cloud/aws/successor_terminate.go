@@ -16,6 +16,7 @@ import (
 	et "github.com/aws/aws-sdk-go-v2/service/eks/types"
 	"github.com/aws/smithy-go"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
@@ -33,9 +34,9 @@ func terminatePinned(ctx context.Context, client instanceTerminator, instance st
 	if err != nil {
 		var api smithy.APIError
 		if errors.As(err, &api) && (api.ErrorCode() == "AccessDenied" || api.ErrorCode() == "AccessDeniedException") {
-			return fmt.Errorf("%w: autoscaling:TerminateInstanceInAutoScalingGroup denied; group may retain one extra instance: %w", cloud.ErrNeedsOperator, err)
+			return &mutation.Failure{Reason: "autoscaling:TerminateInstanceInAutoScalingGroup denied; group may retain one extra instance", Cause: errors.Join(cloud.ErrNeedsOperator, err)}
 		}
-		return fmt.Errorf("%w: termination of %s has an unconfirmed outcome: %w", cloud.ErrNeedsOperator, instance, err)
+		return &mutation.Failure{Reason: "termination of the pinned instance has an unconfirmed outcome", Cause: errors.Join(cloud.ErrNeedsOperator, err)}
 	}
 	if out == nil || out.Activity == nil || sdk.ToString(out.Activity.ActivityId) == "" {
 		return fmt.Errorf("%w: missing activity ID for termination of %s", cloud.ErrNeedsOperator, instance)

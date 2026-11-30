@@ -15,6 +15,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
@@ -93,7 +94,7 @@ func (p *Provider) planSuccessor(ctx context.Context, s cloud.Successor) (cloud.
 	}
 	ops, err := p.api.Operations(ctx)
 	if err != nil {
-		return s, fmt.Errorf("gcp: listing GKE operations: %w", err)
+		return s, &mutation.Failure{Reason: "gcp: listing GKE operations", Cause: err}
 	}
 	if op, ok := p.running(ops, t.pool.Name); ok {
 		return s, fmt.Errorf("gcp: node pool %s has GKE operation %s running (%s); waiting", t.pool.Name, op.Name, op.Type)
@@ -125,7 +126,7 @@ func (p *Provider) requestSuccessor(ctx context.Context, s cloud.Successor) (clo
 	}
 	ops, err := p.api.Operations(ctx)
 	if err != nil {
-		return s, fmt.Errorf("gcp: listing GKE operations: %w", err)
+		return s, &mutation.Failure{Reason: "gcp: listing GKE operations", Cause: err}
 	}
 	gr, err := p.api.Group(ctx, g)
 	if err != nil {
@@ -158,7 +159,7 @@ func (p *Provider) requestSuccessor(ctx context.Context, s cloud.Successor) (clo
 	}
 	name, err := p.api.SetPoolSize(ctx, pl.Name, before+1)
 	if err != nil {
-		err = fmt.Errorf("gcp: growing node pool %s for a successor: %w", pl.Name, err)
+		err = &mutation.Failure{Reason: fmt.Sprintf("gcp: growing node pool %s for a successor", pl.Name), Cause: err}
 		if failure := capacityFailure(err); failure != nil {
 			return s, failure
 		}
@@ -184,7 +185,7 @@ func (p *Provider) settleSuccessor(ctx context.Context, s cloud.Successor) (clou
 		return s, err
 	}
 	if op.Status == opDone && op.Error != "" && len(added) == 0 {
-		err := fmt.Errorf("gcp: growing node pool %s failed: %s", pl.Name, op.Error)
+		var err error = &mutation.Failure{Reason: fmt.Sprintf("gcp: growing node pool %s failed", pl.Name), Cause: errors.New(op.Error)}
 		if op.ErrorCode == codes.ResourceExhausted {
 			err = &capacityreason.Failure{Reason: capacityreason.Unspecified, Cause: err}
 		}
@@ -229,7 +230,7 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 	}
 	ops, err := p.api.Operations(ctx)
 	if err != nil {
-		return fmt.Errorf("gcp: listing GKE operations: %w", err)
+		return &mutation.Failure{Reason: "gcp: listing GKE operations", Cause: err}
 	}
 	mine, err := p.ownResize(s, ops, gr.TargetSize)
 	if errors.Is(err, cloud.ErrAddFirstUnavailable) {
@@ -270,7 +271,7 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 			return fmt.Errorf("gcp: node pool %s does not hold just the successor %s of operation %s: %w", pl.Name, s.ProviderID, s.Operation, cloud.ErrNeedsOperator)
 		}
 		if err := p.api.DeleteInstances(ctx, g, []string{added[0].Name}, requestID("release", s.Operation, added[0].Name)); err != nil {
-			return fmt.Errorf("gcp: deleting successor %s from node pool %s: the result is unknown: %w: %w", added[0].Name, pl.Name, cloud.ErrNeedsOperator, err)
+			return &mutation.Failure{Reason: fmt.Sprintf("gcp: deleting successor %s from node pool %s: the result is unknown", added[0].Name, pl.Name), Cause: errors.Join(cloud.ErrNeedsOperator, err)}
 		}
 		return nil
 	default:
@@ -311,7 +312,7 @@ func (p *Provider) ReplaceWithSuccessor(ctx context.Context, s cloud.Successor) 
 		return nil // replaced on an earlier call
 	}
 	if err := p.api.DeleteInstances(ctx, g, []string{old.name}, requestID("replace", s.Operation, old.name)); err != nil {
-		return fmt.Errorf("gcp: deleting instance %s from node pool %s: the result is unknown: %w: %w", old.name, pl.Name, cloud.ErrNeedsOperator, err)
+		return &mutation.Failure{Reason: fmt.Sprintf("gcp: deleting instance %s from node pool %s: the result is unknown", old.name, pl.Name), Cause: errors.Join(cloud.ErrNeedsOperator, err)}
 	}
 	return nil
 }

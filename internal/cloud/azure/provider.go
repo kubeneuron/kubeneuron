@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
@@ -177,7 +178,7 @@ func (p *Provider) resolve(ctx context.Context, instanceID string) (target, []ma
 	t.pool = m[1]
 	machines, err := p.api.Machines(ctx, t.pool)
 	if err != nil {
-		return t, nil, fmt.Errorf("azure: listing machines of agent pool %s: %w", t.pool, err)
+		return t, nil, &mutation.Failure{Reason: fmt.Sprintf("azure: listing machines of agent pool %s", t.pool), Cause: err}
 	}
 	for _, mc := range machines {
 		if strings.EqualFold(mc.ResourceID, instanceID) {

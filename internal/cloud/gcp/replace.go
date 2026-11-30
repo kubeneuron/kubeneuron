@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
@@ -87,7 +88,7 @@ func (p *Provider) ReplaceNamedWithIntent(ctx context.Context, instanceID string
 	}
 	ops, err := p.api.Operations(ctx)
 	if err != nil {
-		return "", fmt.Errorf("gcp: listing GKE operations: %w", err)
+		return "", &mutation.Failure{Reason: "gcp: listing GKE operations", Cause: err}
 	}
 	if op, ok := p.running(ops, t.pool.Name); ok {
 		return "", fmt.Errorf("gcp: node pool %s has GKE operation %s running (%s); waiting", t.pool.Name, op.Name, op.Type)
@@ -115,7 +116,7 @@ func (p *Provider) ReplaceNamedWithIntent(ctx context.Context, instanceID string
 				return "", nil
 			}
 		}
-		return "", fmt.Errorf("gcp: deleting instance %s from node pool %s: %w", t.name, t.pool.Name, err)
+		return "", &mutation.Failure{Reason: fmt.Sprintf("gcp: deleting instance %s from node pool %s", t.name, t.pool.Name), Cause: err}
 	}
 	return "", nil
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/safety"
@@ -292,12 +293,18 @@ func TestCloudMutationRejectsMissingOrForeignPin(t *testing.T) {
 
 func TestDirectReplaceDiagnostic(t *testing.T) {
 	for provider, diagnostic := range map[string]string{
-		"aws":   "arn:aws:iam::123456789012:role/test",
-		"gcp":   "controller@example-project.iam.gserviceaccount.com",
-		"azure": "/subscriptions/00000000-1111-2222-3333-444444444444",
+		"aws":       "arn:aws:iam::123456789012:role/test",
+		"gcp":       "controller@example-project.iam.gserviceaccount.com",
+		"azure-tag": "/subscriptions/private-provider-text",
+		"azure":     "/subscriptions/00000000-1111-2222-3333-444444444444",
 	} {
 		t.Run(provider, func(t *testing.T) {
-			cause := errors.New(diagnostic)
+			var cause error = errors.New(diagnostic)
+			reason := "cloud operation failed"
+			if provider == "azure-tag" {
+				reason = "azure: machine X is replaced; clearing the replacement tag of agent pool P failed"
+				cause = &mutation.Failure{Reason: reason, Cause: cause}
+			}
 			c := recycleController(t, &recyclePlatform{configured: true, replaceErr: cause})
 			inc := &types.Incident{ID: "i", Target: types.Target{Node: "node-a"}, CloudIdentity: recycleTestPin()}
 			inc.State = types.StateExecuting
@@ -329,8 +336,23 @@ func TestDirectReplaceDiagnostic(t *testing.T) {
 			if err := st.UpdateIncident(t.Context(), incident); err != nil {
 				t.Fatal(err)
 			}
+			messages := &recordingNotifier{}
+			controller.notifier = messages
 			controller.runStep(t.Context(), controller.runtimeConfig(t.Context()).Engine, incident, &step)
-			requireCleanIncidentResponse(t, controller, incident.ID, "cloud operation failed"+cloudLogHint, diagnostic)
+			if provider == "azure-tag" && (!messages.hasMessage(reason) || messages.hasMessage(diagnostic)) {
+				t.Errorf("handover omitted outcome or exposed diagnostic: %v", messages.events)
+			}
+			requireCleanIncidentResponse(t, controller, incident.ID, reason+cloudLogHint, diagnostic)
+			rows, err := st.AuditTrail(t.Context(), incident.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range rows {
+				if row.Action == step.Name && strings.Contains(row.Result, reason+cloudLogHint) && !strings.Contains(row.Result, diagnostic) {
+					return
+				}
+			}
+			t.Fatal("missing classified replacement failure in the step audit row")
 
 		})
 	}

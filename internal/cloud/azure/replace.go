@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/resizediff"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
@@ -143,7 +144,7 @@ func (p *Provider) replacement(ctx context.Context, instanceID string) (*replace
 	}
 	pl, err := p.api.Pool(ctx, t.pool)
 	if err != nil {
-		return nil, fmt.Errorf("azure: reading agent pool %s: %w", t.pool, err)
+		return nil, &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s", t.pool), Cause: err}
 	}
 	r := &replacement{target: t, machines: machines, state: pl}
 	marked, before, err := parseMarker(pl.Tags)
@@ -189,7 +190,7 @@ func (p *Provider) ensureSuccessor(ctx context.Context, r *replacement) error {
 		}
 		tags[replacingTag] = marker(r.machine, r.before)
 		if err := p.api.WritePool(ctx, r.pool, r.state, r.before+1, tags); err != nil {
-			err = fmt.Errorf("azure: growing agent pool %s to replace %s: %w; nothing was deleted", r.pool, r.machine, err)
+			err = &mutation.Failure{Reason: fmt.Sprintf("azure: growing agent pool %s to replace %s failed; nothing was deleted", r.pool, r.machine), Cause: err}
 			if failure := capacityFailure(err); failure != nil {
 				return failure
 			}
@@ -198,10 +199,10 @@ func (p *Provider) ensureSuccessor(ctx context.Context, r *replacement) error {
 		r.started = true
 		var err error
 		if r.state, err = p.api.Pool(ctx, r.pool); err != nil {
-			return fmt.Errorf("azure: reading agent pool %s: %w", r.pool, err)
+			return &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s", r.pool), Cause: err}
 		}
 		if r.machines, err = p.api.Machines(ctx, r.pool); err != nil {
-			return fmt.Errorf("azure: listing machines of agent pool %s: %w", r.pool, err)
+			return &mutation.Failure{Reason: fmt.Sprintf("azure: listing machines of agent pool %s", r.pool), Cause: err}
 		}
 	}
 	want := r.before + 1
@@ -224,14 +225,14 @@ func (p *Provider) deleteMachine(ctx context.Context, r *replacement) error {
 			}
 			err = detail
 		}
-		return fmt.Errorf("azure: deleting machine %s from agent pool %s: %w", r.machine, r.pool, err)
+		return &mutation.Failure{Reason: fmt.Sprintf("azure: deleting machine %s from agent pool %s", r.machine, r.pool), Cause: err}
 	}
 	if r.state.Autoscaling {
 		return nil
 	}
 	pl, err := p.api.Pool(ctx, r.pool)
 	if err != nil {
-		return fmt.Errorf("azure: reading agent pool %s: %w", r.pool, err)
+		return &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s", r.pool), Cause: err}
 	}
 	return p.finish(ctx, r.pool, pl, r.machine, r.before)
 }
@@ -246,7 +247,7 @@ func (p *Provider) finish(ctx context.Context, pool string, pl pool, machine str
 	tags := maps.Clone(pl.Tags)
 	delete(tags, replacingTag)
 	if err := p.api.WritePool(ctx, pool, pl, pl.Count, tags); err != nil {
-		return fmt.Errorf("azure: machine %s is replaced; clearing the replacement tag of agent pool %s failed: %w", machine, pool, err)
+		return &mutation.Failure{Reason: fmt.Sprintf("azure: machine %s is replaced; clearing the replacement tag of agent pool %s failed", machine, pool), Cause: err}
 	}
 	return nil
 }

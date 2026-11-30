@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
 )
 
@@ -21,7 +22,7 @@ func (p *Provider) PoolMarkers(ctx context.Context, instanceID string) ([]poolma
 	}
 	pl, err := p.api.Pool(ctx, t.pool)
 	if err != nil {
-		return nil, fmt.Errorf("azure: reading agent pool %s: %w", t.pool, err)
+		return nil, &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s", t.pool), Cause: err}
 	}
 	return poolMarkers(t.pool, pl.Tags), nil
 }
