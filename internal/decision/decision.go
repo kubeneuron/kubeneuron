@@ -714,7 +714,7 @@ func profileExplanation(s Snapshot) string {
 	case ProfileSelectionNone:
 		return "no AcceleratorRuntimeProfile selects this node, so KubeNeuron runs no GPU reset and no DCGM diagnostic on it. " +
 			"Observation and node replacement do not need a profile. " +
-			`To allow those actions, create an AcceleratorRuntimeProfile that selects the node; see "DCGM runtime attestation" in the Operations guide`
+			`To allow those actions, create an AcceleratorRuntimeProfile that selects the node; see "Allow actions on a GPU node" in docs/accelerator-runtime-profiles.md`
 	case ProfileSelectionAmbiguous:
 		return "more than one AcceleratorRuntimeProfile selects this node, so KubeNeuron applies none. " +
 			"Change their selectors so that only one selects it"

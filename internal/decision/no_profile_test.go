@@ -3,7 +3,10 @@
 package decision
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"testing"
 	"time"
 
@@ -20,7 +23,7 @@ func TestANodeWithoutASelectedProfileIsExplained(t *testing.T) {
 	const (
 		none = "ObservedOnly: ProfileMismatch — no AcceleratorRuntimeProfile selects this node, " +
 			"so KubeNeuron runs no GPU reset and no DCGM diagnostic on it. Observation and node replacement do not need a profile. " +
-			`To allow those actions, create an AcceleratorRuntimeProfile that selects the node; see "DCGM runtime attestation" in the Operations guide`
+			`To allow those actions, create an AcceleratorRuntimeProfile that selects the node; see "Allow actions on a GPU node" in docs/accelerator-runtime-profiles.md`
 		ambiguous = "ObservedOnly: ProfileMismatch — more than one AcceleratorRuntimeProfile selects this node, " +
 			"so KubeNeuron applies none. Change their selectors so that only one selects it"
 	)
@@ -61,5 +64,22 @@ func TestANodeWithoutASelectedProfileIsExplained(t *testing.T) {
 		if got := Evaluate(s); got.State != StateBlocked || got.HumanSummary != "Blocked: ProfileMismatch" {
 			t.Errorf("a selected profile the report does not match, %q: %s %q", selection, got.State, got.HumanSummary)
 		}
+	}
+}
+
+// The explanation of a node no profile selects sends the reader to a section
+// of a docs page by its heading, so that page must have the heading.
+func TestTheNoProfileExplanationNamesASectionThatExists(t *testing.T) {
+	text := profileExplanation(Snapshot{ProfileSelection: ProfileSelectionNone})
+	pointer := regexp.MustCompile(`see "([^"]+)" in (docs/[a-z-]+\.md)$`).FindStringSubmatch(text)
+	if pointer == nil {
+		t.Fatalf("the explanation names no docs section: %q", text)
+	}
+	page, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(pointer[2])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^#+ ` + regexp.QuoteMeta(pointer[1]) + `$`).Match(page) {
+		t.Errorf("%s has no heading %q", pointer[2], pointer[1])
 	}
 }
