@@ -384,10 +384,13 @@ because the weaker fact is the one that executes.
 been observed.** `SMI.ResetGPUByUUID` shells out to `nvidia-smi --gpu-reset`. On
 every cloud instance tested the hypervisor exposes no PCI reset
 (`/sys/bus/pci/devices/<addr>/reset` absent), so `nvml.ResetCapability` returns
-unsupported and the NVIDIA adapter withholds the capability, the controller gate
-refuses, and the ladder routes to reboot/replace. **That refusal is
-hardware-validated on g4dn; the reset itself is not.** Bare metal is required to
-change this cell.
+unsupported and the NVIDIA adapter withholds the capability. **That refusal is
+hardware-validated on g4dn; the reset itself is not.** When the node's fresh
+report says so, the controller does not start a playbook with a GPU reset on
+the node and moves the incident on to the next playbook, such as reboot; the
+[Operations guide](operations.md#resetting-a-gpu-means-stopping-nvidias-own-monitoring)
+lists the conditions. This is checked in unit tests; it has not run on a live
+cluster. Bare metal is required to change this cell.
 
 **Quiesce / restore — hardware-validated, on weaker evidence than the rest.**
 [playbook-authoring.md](playbook-authoring.md) states both steps have been

@@ -315,6 +315,10 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 			if errors.As(err, &reset) {
 				return c.quarantine(ctx, inc, reset.handover)
 			}
+			var unavailable resetUnavailableError
+			if errors.As(err, &unavailable) {
+				return c.escalateUnavailableReset(ctx, inc, unavailable, nil)
+			}
 			// Only a holder refusal counts as protection: it prevents disruption to
 			// processes using the device. An infeasible reset provides no such protection.
 			c.deferPlaybook(ctx, inc, metrics.DeferDeviceHolders)
@@ -425,6 +429,13 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 	if reason, refused := c.refuseUnrecyclableNode(ctx, inc, step); refused {
 		c.deferStep(inc, step, metrics.DeferRecycleNotViable)
 		return c.escalate(ctx, inc, reason)
+	}
+	// So does a reset the node's report has since said cannot succeed; at
+	// the first step the playbook was judged as a whole above.
+	if inc.StepIndex > 0 {
+		if refused, err := c.refuseUnavailableReset(ctx, inc, step); refused || err != nil {
+			return err
+		}
 	}
 	if reason, verdict := c.refuseUnarmedAgent(ctx, inc, step); verdict == armingHold {
 		c.deferStep(inc, step, metrics.DeferUnarmedAgent)

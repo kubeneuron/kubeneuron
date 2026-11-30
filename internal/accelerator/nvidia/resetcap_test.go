@@ -5,6 +5,7 @@ package nvidia
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -63,6 +64,10 @@ func TestResetIsNotAdvertisedWhenThePlatformCannotDoIt(t *testing.T) {
 		// configuration mistake that does not exist.
 		t.Fatalf("reasons = %q, want the platform cause named", joined)
 	}
+	// The controller moves a ladder on from a reset step only on this answer.
+	if !slices.ContainsFunc(report.Reasons, types.ResetUnsupported) {
+		t.Fatalf("reasons = %q, want the probe's answer that the GPU cannot be reset", joined)
+	}
 }
 
 func TestResetIsAdvertisedWhenThePlatformSupportsIt(t *testing.T) {
@@ -88,6 +93,13 @@ func TestResetProbeFailureIsTreatedAsNoReset(t *testing.T) {
 	}
 	if capabilities.Supports(accelerator.ActionResetDevice, accelerator.ScopePhysicalDevice) {
 		t.Fatal("an unanswerable probe must fail closed")
+	}
+	// Withheld, but not as an answer that the node offers no reset: the
+	// controller holds the step for this reason instead of moving on.
+	report := adapter.Preflight(context.Background())
+	joined := strings.Join(report.Reasons, " | ")
+	if !slices.ContainsFunc(report.Reasons, types.ResetUnavailable) || slices.ContainsFunc(report.Reasons, types.ResetUnsupported) {
+		t.Fatalf("reasons = %q, want the reset withheld without the probe's answer", joined)
 	}
 }
 

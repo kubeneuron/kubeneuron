@@ -1668,12 +1668,29 @@ notification that the restore keeps failing.
     the hypervisor withholds it and no GPU reset can succeed
     ```
 
-    A playbook with a GPU reset is not refused on such a node before it
-    starts: its earlier steps, such as a cordon and a drain, run, and then the
-    reset step is held. When the step is still held at the evidence deadline
-    (three quiet windows, at least 10 minutes), the incident goes to a person
-    (`NEEDS_HUMAN`) with the node still cordoned. Route those clusters through
-    reboot and node replacement instead.
+    A playbook with a GPU reset is not started on such a node when a fresh
+    report of the node's agent says that a GPU of the node cannot be reset,
+    the report is bound to the node by its UID and matches the node's
+    `AcceleratorRuntimeProfile`, the topology is verified unpartitioned, and
+    the report gives no other reason why the node is not ready, apart from an
+    agent without a DCGM client. KubeNeuron then moves the incident on to the
+    next playbook (`on_failure.escalate_to`) before the first step: with the
+    shipped playbooks, `gpu-reset` and `drain-and-reset` move on to `reboot`.
+    When no next playbook is configured, the incident goes to a person
+    (`NEEDS_HUMAN`) and the node is not cordoned; the handover gives the
+    command to cordon it. When such a report comes only after earlier steps
+    of the playbook ran, the reset step is not started and the incident moves
+    on from it in the same way. A reset step that already waits for approval
+    is not started either: once it is approved, the incident goes to a
+    person. This is checked in unit tests; it has not run on a live cluster.
+
+    A stale or missing report, a reset probe that failed instead of finding
+    no reset, or a report that gives another reason as well still holds the
+    reset step: the step waits for approval, and when it is still held at the
+    evidence deadline (three quiet windows, at least 10 minutes), the
+    incident goes to a person; a node that earlier steps cordoned stays
+    cordoned. Route those clusters through reboot and node replacement: make
+    one of them the next playbook after every playbook with a GPU reset.
 
     A Quick or Extended health check is not refused on such a node: a
     diagnostic needs an unpartitioned GPU, a DCGM that answers the agent, and

@@ -1204,6 +1204,29 @@ func ResetUnavailable(reason string) bool {
 	return strings.HasPrefix(reason, ReasonPrefixResetUnavailable)
 }
 
+// ResetUnsupported reports whether a readiness reason is an NVIDIA agent's
+// answer that the node offers no reset for one of its GPUs, as in
+// "physical-device reset unavailable: GPU 0 cannot be reset: the kernel
+// exposes no PCI reset for device 0000:00:1e.0; …": its PCI reset probe
+// answered, and the answer was no. A probe that could not answer, a partition
+// topology, and a capability the adapter did not declare are not this answer.
+func ResetUnsupported(reason string) bool {
+	rest, ok := strings.CutPrefix(reason, ReasonPrefixResetUnavailable+"GPU ")
+	if !ok {
+		return false
+	}
+	index, detail, ok := strings.Cut(rest, " cannot be reset: ")
+	if !ok || index == "" || strings.TrimSpace(detail) == "" {
+		return false
+	}
+	for _, digit := range index {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // AgentAcceleratorReport is the vendor-neutral, agent-owned runtime report
 // for one vendor on one node. It intentionally carries no execution request.
 // All topology and capability data is declarative and is later subject to

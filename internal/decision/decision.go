@@ -538,6 +538,38 @@ func notReadyReasons(s Snapshot) []ReasonCode {
 	}
 }
 
+// ResetUnavailable reports whether the snapshot shows that a physical-device
+// reset cannot succeed on the node, as a fact the agent reports rather than
+// evidence still to come: Evaluate refuses the reset request it holds with
+// ReasonResetUnavailable alone once only the evidence decides. That is a
+// healthy agent's fresh report for the selected profile, degraded only
+// because its reset probe found that the node offers no reset for its GPUs
+// (types.ResetUnsupported), and at most because the agent has no DCGM
+// client, on a topology verified unpartitioned. A probe that could not
+// answer is not such a fact, and neither is any other reset-unavailable
+// reason.
+//
+// The stops, windows, conflicts and approvals of the snapshot are not read:
+// they decide whether an action may start now, not whether a reset can work
+// on this node.
+func ResetUnavailable(s Snapshot) bool {
+	if !deviceScopedReset(s.Request) || observing(s.Request) || s.EvaluatedAt.IsZero() ||
+		strings.TrimSpace(s.Node.Name) == "" || strings.TrimSpace(s.Node.UID) == "" ||
+		!agentHealthy(s) || s.Report == nil || !reportFresh(s) || len(missingEvidenceSources(s)) > 0 || s.Profile == nil {
+		return false
+	}
+	if err := s.Profile.CheckReportIdentity(s.EvaluatedAt, *s.Report); err != nil && !runtimeUnattested(err, *s.Report) {
+		return false
+	}
+	for _, reason := range s.Report.ReadinessReasons {
+		if types.ResetUnavailable(reason) && !types.ResetUnsupported(reason) {
+			return false
+		}
+	}
+	reasons := notReadyReasons(s)
+	return len(reasons) == 1 && reasons[0] == ReasonResetUnavailable
+}
+
 // deviceScopedReset reports whether a request asks for the one action the
 // topology classifier gates: a physical-device reset.
 func deviceScopedReset(request Request) bool {

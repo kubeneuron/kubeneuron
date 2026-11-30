@@ -177,6 +177,15 @@ func (c *Controller) startStepThen(ctx context.Context, inc *types.Incident, ste
 				auditParams: map[string]string{"cause": err.Error()},
 			})
 		}
+		// Nor is a fresh report that the node offers no GPU reset: that is an
+		// answer, and holding the step would only wait for the deadline.
+		if reason, unavailable := c.resetUnavailable(ctx, inc); unavailable {
+			refusal := resetUnavailableError{playbook: inc.Playbook, node: inc.Target.Node, reason: reason}
+			if inc.State == types.StateAwaitingApproval {
+				return c.refuseApprovedUnavailableReset(ctx, inc, refusal, step)
+			}
+			return c.escalateUnavailableReset(ctx, inc, refusal, step)
+		}
 		// Everything else here is missing/stale/mismatched evidence: the step is
 		// HELD, so the device keeps running whatever it is running. That is a
 		// deferral, not a failure, and it is the most common reason a reset does
@@ -191,8 +200,8 @@ func (c *Controller) startStepThen(ctx context.Context, inc *types.Incident, ste
 		// that is never coming, and the two are indistinguishable from here.
 		// This one held forever, and the shipped drain-and-reset ladder reaches
 		// the reset rung AFTER cordon and drain. So a node whose evidence can
-		// never arrive — no PCI reset on a virtualised instance, MIG enabled
-		// after the incident opened, a relabelled profile, a dead agent — sat
+		// never arrive — MIG enabled after the incident opened, a relabelled
+		// profile, a dead agent — sat
 		// cordoned and emptied of work indefinitely, in EVALUATING rather than
 		// NEEDS_HUMAN, on no alert and in nobody's queue. A metric counter
 		// climbed and nothing else said anything.

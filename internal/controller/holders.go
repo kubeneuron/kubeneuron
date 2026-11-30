@@ -184,8 +184,9 @@ func (c *Controller) refuseInfeasibleReset(ctx context.Context, inc *types.Incid
 	}
 	// The STRUCTURAL refusals below run for a dry-run incident too. They read
 	// permanent reported facts — no device UUID, a reset scoped to a vendor
-	// this incident is not about — and refusing costs nothing, because a
-	// dry-run ladder disrupts nothing either way.
+	// this incident is not about, a node whose report says it offers no GPU
+	// reset — and refusing costs nothing, because a dry-run ladder disrupts
+	// nothing either way.
 	//
 	// Skipping them made the simulation model a strictly MORE capable system
 	// than the live one: on AMD silicon, ecc-dbe walked its whole ladder in
@@ -228,6 +229,12 @@ func (c *Controller) refuseInfeasibleReset(ctx context.Context, inc *types.Incid
 		return mismatchedResetHandover(inc, book.Name, fmt.Errorf("playbook %q resets a %s GPU but node %s reports no %s runtime; that reset can never run: %w",
 			book.Name, vendor, inc.Target.Node, vendor, errResetVendorMismatch))
 	}
+	// A node whose fresh report says no GPU reset can succeed there, as on the
+	// cloud VMs tested so far: the ladder moves on before the cordon and drain
+	// a reset step would otherwise follow and then be held after.
+	if reason, unavailable := c.resetUnavailable(ctx, inc); unavailable {
+		return resetUnavailableError{playbook: book.Name, node: inc.Target.Node, reason: reason}
+	}
 	if c.simulating(ctx, inc) {
 		return nil // the holder check below reads live state; see above
 	}
@@ -264,12 +271,19 @@ func (c *Controller) refuseInfeasibleReset(ctx context.Context, inc *types.Incid
 // physical reset — a registry fact, so a second gated reset action (another
 // vendor's) is covered without editing this function.
 func playbookResetsAGPU(book *playbook.Playbook) bool {
-	for _, step := range book.Steps {
-		if def, ok := action.ByWire(step.Action); ok && def.CapabilityGate == action.CapabilityNVIDIAReset {
+	for i := range book.Steps {
+		if resetGated(&book.Steps[i]) {
 			return true
 		}
 	}
 	return false
+}
+
+// resetGated reports whether the step performs a capability-gated physical
+// reset.
+func resetGated(step *playbook.Step) bool {
+	def, ok := action.ByWire(step.Action)
+	return ok && def.CapabilityGate == action.CapabilityNVIDIAReset
 }
 
 // resetVendorAbsentFromNode catches the same impossibility as
