@@ -213,7 +213,13 @@ Three independent mechanisms, all fail toward not acting:
 2. **Per-node pause:** create a `GPUNodeConfig` with `paused: true` for the
    node. The compiled set is authoritative: deleting the CR unpauses.
 3. **Maintenance windows:** `GPUMaintenanceWindow` with a time range and
-   optional `matchLabels` node selector. Incidents hold their position and
+   optional `matchLabels` node selector. The API rejects a window with a nonempty
+   `matchExpressions` list. A window saved with expressions before upgrading blocks publication of
+   all new or changed windows for the same installation until it is corrected
+   or removed. Previously published windows keep their original selectors and
+   schedules. Check the invalid window's
+   Ready condition. If it reports `CompilationFailed` for the selector, replace
+   the expressions with labels that select the intended nodes. Incidents hold their position and
    continue after the window closes; recorded approvals survive the wait.
 
 ## When a configuration change takes effect

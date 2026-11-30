@@ -113,6 +113,10 @@ spec:
             x-kubernetes-validations:
             - message: startsAt must be before endsAt
               rule: self.startsAt < self.endsAt
+            - message: nodeSelector.matchExpressions is not supported for maintenance
+                windows; use matchLabels
+              rule: '!has(self.nodeSelector.matchExpressions) || size(self.nodeSelector.matchExpressions)
+                == 0'
           status:
             description: GPUMaintenanceWindowStatus records whether a maintenance
               window is active.

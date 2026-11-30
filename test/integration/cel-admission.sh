@@ -428,6 +428,11 @@ MAINTENANCE_VALID=$("$JQ_BIN" -cn '{
   }
 }')
 check_document "ordered maintenance window" "" "$MAINTENANCE_VALID"
+check_document "maintenance window with selector expressions" \
+	"nodeSelector.matchExpressions is not supported for maintenance windows" \
+	"$("$JQ_BIN" -c '.spec.nodeSelector.matchExpressions=[{key:"maintenance",operator:"Exists"}]' <<<"$MAINTENANCE_VALID")"
+check_document "maintenance window with empty selector expressions" "" \
+	"$("$JQ_BIN" -c '.spec.nodeSelector.matchExpressions=[]' <<<"$MAINTENANCE_VALID")"
 check_document "reversed maintenance window" \
 	"startsAt must be before endsAt" \
 	"$("$JQ_BIN" -c '.metadata.name="cel-maintenance-reversed" | .spec.endsAt="2026-07-11T23:00:00Z"' <<<"$MAINTENANCE_VALID")"
@@ -525,5 +530,5 @@ if "$KUBECTL_BIN" get kubeneuron "$FIXTURE_NAME" >/dev/null 2>&1; then
 fi
 pass "persisted CEL fixture cleaned up"
 
-((passed == 106)) || fail "internal check count is $passed, want 106"
+((passed == 108)) || fail "internal check count is $passed, want 108"
 log "admission matrix complete: $passed checks passed on server $server_version"

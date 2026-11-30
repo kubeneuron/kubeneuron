@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -159,4 +160,39 @@ func conditionsOf(t *testing.T, obj client.Object) []metav1.Condition {
 	}
 	out, _ := conditions.Interface().([]metav1.Condition)
 	return out
+}
+
+func TestStoredMaintenanceWindowWithExpressionsReportsReason(t *testing.T) {
+	installation := testKubeNeuron()
+	start := metav1.Now()
+	end := metav1.NewTime(start.Add(time.Hour))
+	window := &kubeneuronv1alpha1.GPUMaintenanceWindow{
+		ObjectMeta: metav1.ObjectMeta{Name: "legacy-window", Generation: 3},
+		Spec: kubeneuronv1alpha1.GPUMaintenanceWindowSpec{
+			KubeNeuronRef: installation.Name,
+			StartsAt:      &start, EndsAt: &end, PauseAutomation: true,
+			NodeSelector: metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "maintenance", Operator: metav1.LabelSelectorOpExists},
+			}},
+		},
+	}
+	scheme := runtime.NewScheme()
+	if err := kubeneuronv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(window).WithObjects(window).Build()
+	r := &KubeNeuronReconciler{Client: c, Scheme: scheme}
+	windows := []kubeneuronv1alpha1.GPUMaintenanceWindow{*window}
+	_, compileErr := compileMaintenanceWindows(installation.Name, windows)
+	if err := r.updateChildConfigurationStatuses(t.Context(), installation, nil, nil, nil, nil, windows, nil, nil, compileErr); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(window), window); err != nil {
+		t.Fatal(err)
+	}
+	ready := meta.FindStatusCondition(window.Status.Conditions, "Ready")
+	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != "CompilationFailed" ||
+		ready.ObservedGeneration != window.Generation || !strings.Contains(ready.Message, "use matchLabels") {
+		t.Fatalf("unexpected Ready condition for legacy selector: %+v", ready)
+	}
 }

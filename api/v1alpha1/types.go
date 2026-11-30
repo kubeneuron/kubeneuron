@@ -1738,6 +1738,7 @@ type GPUSignalMappingList struct {
 // GPUMaintenanceWindowSpec pauses automation for nodes selected during a
 // bounded maintenance window.
 // +kubebuilder:validation:XValidation:rule="self.startsAt < self.endsAt",message="startsAt must be before endsAt"
+// +kubebuilder:validation:XValidation:rule="!has(self.nodeSelector.matchExpressions) || size(self.nodeSelector.matchExpressions) == 0",message="nodeSelector.matchExpressions is not supported for maintenance windows; use matchLabels"
 type GPUMaintenanceWindowSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	KubeNeuronRef   string               `json:"kubeNeuronRef"`

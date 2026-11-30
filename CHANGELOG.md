@@ -303,6 +303,8 @@ API is `v1alpha1`.
 
 ### Fixed
 
+- The API now rejects a maintenance window whose `nodeSelector` has a nonempty `matchExpressions` list, with a message that points to `matchLabels`. In v1.0.0-rc.1 and v1.0.0-rc.2 the API accepted such a window, but the operator could not compile it. The previous configuration stayed active, so automation could act on nodes the new or edited window was meant to hold. A window saved with expressions before the upgrade blocks publication of all new or changed windows for the same installation until it is corrected or removed. Check its Ready condition and, if it reports `CompilationFailed` for the selector, replace the expressions with labels that select the intended nodes. The behaviour of v1.0.0-rc.1 and v1.0.0-rc.2 is read from their CRDs and operator code. The new rule was checked in kind against the Kubernetes API server. It has not run on a live cluster.
+
 - `configs/vmalert/self-rules.yaml`, the self-health alerts for your own
   Prometheus, now has the five alerts of the deployed observability profile
   that it lacked: `KubeNeuronControllerDown`, `KubeNeuronIncidentNeedsHuman`,
