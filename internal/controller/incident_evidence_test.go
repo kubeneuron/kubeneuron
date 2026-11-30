@@ -263,6 +263,36 @@ func manualSignal(class types.ProblemClass, node string) types.Signal {
 	return sig
 }
 
+// The person who triggers an incident by hand opens it; a detector's
+// incident is opened by the system.
+func TestManualSignalIsOpenedByItsSender(t *testing.T) {
+	ctx := context.Background()
+	// A detector's evidence may carry an "actor" of its own, such as an alert
+	// label: only a manual signal's names who opened the incident.
+	labelled := signal(types.ClassFellOffBus, "n1", "GPU-n1")
+	labelled.Evidence = map[string]string{"actor": "mallory"}
+	for name, sig := range map[string]types.Signal{
+		"manual":                 manualSignal(types.ClassFellOffBus, "n1"),
+		"detector":               signal(types.ClassFellOffBus, "n1", "GPU-n1"),
+		"detector with an actor": labelled,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 4)
+			if err := c.ingest(ctx, sig); err != nil {
+				t.Fatal(err)
+			}
+			opened, err := st.AuditEntries(ctx, incidentOn(t, st, "n1"), "open")
+			if err != nil || len(opened) != 1 {
+				t.Fatalf("open rows = %v (err %v)", opened, err)
+			}
+			want := map[string]string{"manual": "alice", "detector": "system", "detector with an actor": "system"}[name]
+			if opened[0].Actor != want {
+				t.Fatalf("opened by %q, want %q", opened[0].Actor, want)
+			}
+		})
+	}
+}
+
 // A manual signal names the class but does not locate a fault on the node:
 // an Automatic policy waits for approval, also when a detector reports the
 // fault later. A detector-opened incident that a manual signal joins keeps

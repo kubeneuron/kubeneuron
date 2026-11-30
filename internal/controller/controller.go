@@ -1086,10 +1086,15 @@ func (c *Controller) openIncidentTx(ctx context.Context, tx store.Tx, sig types.
 	if err := tx.CreateIncident(ctx, inc); err != nil {
 		return nil, err
 	}
+	// A manual trigger is opened by the person who sent it.
+	opener := "system"
+	if sig.Source == types.SourceManual && sig.Evidence["actor"] != "" {
+		opener = sig.Evidence["actor"]
+	}
 	if err := tx.AppendAudit(ctx, &types.AuditEntry{
 		IncidentID: inc.ID, Time: now,
 		FromState: inc.State, ToState: inc.State,
-		Actor: "system", Action: "open",
+		Actor: opener, Action: "open",
 		Params: sig.Evidence, DryRun: inc.DryRun,
 	}); err != nil {
 		return nil, err

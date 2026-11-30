@@ -622,7 +622,10 @@ them reintroduces a defect a past review round removed.
   acquisition. The refcounts never persist; the bit never caches. A new cap
   must follow the same shape. Cooldowns, flap history, and the pause are kept
   differently: the gate writes them through to the store, so a restart keeps
-  them, and a failed cooldown or flap write is only logged.
+  them, and a failed cooldown or flap write is only logged. A change of the
+  pause also appends an `automation-pause` operational audit event in the
+  transaction that writes it; pausing what is paused, or resuming what runs,
+  changes and appends nothing.
 - **Approvals are rounds.** Each park mints `Incident.ApprovalEpoch` and its
   `park_epoch`-stamped request record in one transaction; decisions inherit
   the round's request identity and epoch; resume consults only the current

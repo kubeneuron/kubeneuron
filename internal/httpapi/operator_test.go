@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -300,6 +301,45 @@ func TestManualIncidentTriggersSignal(t *testing.T) {
 	}
 	if len(backend.signals) != 1 || backend.signals[0].Source != types.SourceManual {
 		t.Fatalf("signals = %+v, want one manual signal", backend.signals)
+	}
+}
+
+// The actor of a manual incident is the server's: the authenticated identity
+// when there is one, the claimed name marked as the static token's otherwise.
+// A request cannot put its own actor or evidence into the signal.
+func TestManualIncidentActorIsTheServers(t *testing.T) {
+	for _, tc := range []struct {
+		name, token, body string
+		status            int
+		actor             string
+	}{
+		{"static token", "secret", `{"node":"n1","class":"ecc-dbe","actor":"alice"}`, http.StatusAccepted, "token:alice"},
+		{"authenticated identity", "valid-sar-token", `{"node":"n1","class":"ecc-dbe","actor":"mallory"}`, http.StatusAccepted, "system:serviceaccount:ops:sre-bot"},
+		{"evidence in the body", "secret", `{"node":"n1","class":"ecc-dbe","actor":"alice","evidence":{"actor":"mallory"}}`, http.StatusBadRequest, ""},
+		{"params in the body", "secret", `{"node":"n1","class":"ecc-dbe","actor":"alice","params":{"actor":"mallory"}}`, http.StatusBadRequest, ""},
+		{"no actor with the static token", "secret", `{"node":"n1","class":"ecc-dbe"}`, http.StatusBadRequest, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &registrationBackend{}
+			s := New(backend)
+			s.EnableOperatorAPI(&fakeOperator{}, "secret")
+			s.SetOperatorAuthenticator(fakeSARAuth{good: "valid-sar-token"})
+			rec := httptest.NewRecorder()
+			s.Routes().ServeHTTP(rec, operatorRequest("POST", "/api/v1/incidents", tc.token, tc.body))
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d %s, want %d", rec.Code, rec.Body.String(), tc.status)
+			}
+			if tc.status != http.StatusAccepted {
+				if len(backend.signals) != 0 {
+					t.Fatalf("a refused request sent %+v", backend.signals)
+				}
+				return
+			}
+			want := map[string]string{"actor": tc.actor, "trigger": "manual"}
+			if len(backend.signals) != 1 || !reflect.DeepEqual(backend.signals[0].Evidence, want) {
+				t.Fatalf("signals = %+v, want evidence %v", backend.signals, want)
+			}
+		})
 	}
 }
 

@@ -359,7 +359,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		return fmt.Errorf("restore flap history: %w", err)
 	}
 	if startPaused {
-		if err := gate.SetPaused(context.Background(), true, "startup"); err != nil {
+		if err := gate.SetPausedBecause(context.Background(), true, "startup", "start-paused"); err != nil {
 			return fmt.Errorf("persist start-paused state: %w", err)
 		}
 		log.Warn("starting with automated remediation PAUSED; resume via the operator API or kubeneuronctl resume")

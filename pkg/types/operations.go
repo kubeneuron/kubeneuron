@@ -7,6 +7,10 @@ import (
 	"time"
 )
 
+// AutomationPauseResource is the resource ID of the global automation pause's
+// audit chain.
+const AutomationPauseResource = "global"
+
 // OperationalResourceKind names a durable product resource.  These
 // values are intentionally stable because they are used as storage partitions,
 // audit filters, and API link targets.
@@ -31,6 +35,9 @@ const (
 	// ResourceRecoveryPolicy records automatic-policy events that must
 	// outlive a restart, such as a tripped circuit breaker.
 	ResourceRecoveryPolicy OperationalResourceKind = "recovery-policy"
+	// ResourceAutomationPause records every change of the global automation
+	// pause under the one resource AutomationPauseResource.
+	ResourceAutomationPause OperationalResourceKind = "automation-pause"
 	// ResourceRuntimeContractQualification is the durable, observation-only
 	// record of a fixed node cohort being watched for sustained Full runtime
 	// contract coverage. It is evidence for a later human decision and is

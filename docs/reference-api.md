@@ -853,6 +853,13 @@ Operational audit events form a per-resource SHA-256 chain (`prev_hash`,
 `hash`) and are stored separately from raw diagnostic payloads. The API never
 renders raw diagnostic blobs in these generic responses.
 
+Every change of the global automation pause is an event of kind
+`automation-pause` and resource `global`, with `action` `pause` or `resume`
+and `params.reason`: `operator` for `/api/v1/pause`, `start-paused` for
+`--start-paused` (actor `startup`), and `store-older` when the controller
+pauses because a restored store is older than the one it last used (actor
+`controller`).
+
 ## Not implemented
 
 Slack interactive approvals, SSE streaming, a metrics query proxy, and

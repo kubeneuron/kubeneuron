@@ -543,14 +543,14 @@ func (c *Controller) SetPaused(ctx context.Context, paused bool, actor string) e
 		if err := c.cancelUndeliveredActionsForSafetyStop(ctx); err != nil {
 			return fmt.Errorf("cancel queued actions before resuming automation: %w", err)
 		}
-		if err := c.gate.SetPaused(ctx, false, actor); err != nil {
+		if err := c.gate.SetPausedBecause(ctx, false, actor, "operator"); err != nil {
 			return err
 		}
 	} else {
 		// Persist the red button before acknowledging it. Once that succeeds the
 		// controller is fail-closed even if queue cancellation has a transient
 		// store error and the caller receives a retryable response.
-		if err := c.gate.SetPaused(ctx, true, actor); err != nil {
+		if err := c.gate.SetPausedBecause(ctx, true, actor, "operator"); err != nil {
 			return err
 		}
 		if err := c.cancelUndeliveredActionsForSafetyStop(ctx); err != nil {

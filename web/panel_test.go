@@ -868,3 +868,37 @@ process.stdout.write(JSON.stringify({None: latestLine({items: []}, "kubeneuronct
 		t.Errorf("audit command: %s, want %s", got.Audit, want)
 	}
 }
+
+// The audit explorer shows a kind the panel does not know, such as the
+// automation pause, as it shows any other: a row, escaped.
+func TestPanelShowsAnAuditKindItDoesNotKnow(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed; the rows are not rendered")
+	}
+	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
+	script := escLine + "\n" + panelFunction(t, page, "utcTime") + "\n" + panelFunction(t, page, "renderAudit") + `
+const rows = {innerHTML: ""};
+const $ = () => rows;
+const cache = {audit: [
+  {kind: "automation-pause", resource_id: "global", time: "2026-11-30T10:00:00Z", actor: "alice", action: "pause", params: {reason: "operator"}},
+  {kind: "<b>later", resource_id: "r", time: "2026-11-30T10:01:00Z", actor: "controller", action: "x"},
+]};
+renderAudit();
+process.stdout.write(rows.innerHTML);
+`
+	out, err := exec.Command(node, "-e", script).Output()
+	if err != nil {
+		t.Fatalf("node: %v", err)
+	}
+	got := string(out)
+	if strings.Count(got, "<tr>") != 2 || !strings.Contains(got, ">automation-pause<") || !strings.Contains(got, ">alice<") ||
+		!strings.Contains(got, ">pause<") || !strings.Contains(got, "&lt;b&gt;later") {
+		t.Fatalf("rows: %s", got)
+	}
+}

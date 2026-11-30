@@ -244,6 +244,29 @@ func (c *Core) SaveSafetyState(ctx context.Context, kind string, payload []byte)
 	return err
 }
 
+// SaveSafetyStateWithAudit saves the safety state and appends its audit event
+// in one transaction: neither is kept without the other.
+func (c *Core) SaveSafetyStateWithAudit(ctx context.Context, kind string, payload []byte, event *types.OperationalAuditEvent) error {
+	tx, err := c.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	_, err = c.wrap(tx).ExecContext(ctx,
+		`INSERT INTO safety_state (kind, payload, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(kind) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at`,
+		kind, string(payload), ts(time.Now()))
+	if err == nil {
+		err = c.txQueries(tx).AppendOperationalAudit(ctx, event)
+	}
+	if err != nil {
+		if rollbackErr := tx.Rollback(); rollbackErr != nil && rollbackErr != sql.ErrTxDone {
+			return fmt.Errorf("%w (rollback failed: %v)", err, rollbackErr)
+		}
+		return err
+	}
+	return tx.Commit()
+}
+
 func (c *Core) LoadSafetyState(ctx context.Context, kind string) ([]byte, error) {
 	var payload string
 	err := c.db.QueryRowContext(ctx,

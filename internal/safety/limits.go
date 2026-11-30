@@ -141,9 +141,13 @@ func (g *Gate) PauseForOlderStore(ctx context.Context) error {
 		pause = pauseSnapshot{Paused: true, Actor: "controller", ChangedAt: g.now().UTC()}
 	}
 	pause.StoreOlder = true
+	event := g.pauseEvent(pause, "")
+	if event != nil {
+		event.Time = g.now().UTC()
+	}
 	persistCtx, cancel := boundedStateContext(ctx)
 	defer cancel()
-	if err := g.persistPauseLocked(persistCtx, pause); err != nil {
+	if err := g.persistPauseChangeLocked(persistCtx, pause, event); err != nil {
 		return err
 	}
 	g.setPauseLocked(pause)
@@ -165,16 +169,27 @@ func (g *Gate) Limits() Limits { g.mu.Lock(); defer g.mu.Unlock(); return g.limi
 // it.  Store attachment happens in RestoreAndPersist before the controller API
 // is exposed.
 func (g *Gate) SetPaused(ctx context.Context, paused bool, actor string) error {
+	return g.SetPausedBecause(ctx, paused, actor, "")
+}
+
+// SetPausedBecause is SetPaused with the reason the audit records. Pausing
+// what is already paused keeps the first pause, its actor and its time, and
+// resuming what runs changes nothing: only a change writes state and an audit
+// row, so the actor in the pause state is always the one its row names.
+func (g *Gate) SetPausedBecause(ctx context.Context, paused bool, actor, reason string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.store == nil {
 		return errors.New("global pause persistence is unavailable")
 	}
-	// Pausing again keeps the controller's reason; resuming clears it.
-	pause := pauseSnapshot{Paused: paused, Actor: actor, ChangedAt: g.now().UTC(), StoreOlder: paused && g.storeOlder}
+	if paused == g.paused {
+		return nil
+	}
+	// Resuming clears the controller's reason.
+	pause := pauseSnapshot{Paused: paused, Actor: actor, ChangedAt: g.now().UTC()}
 	persistCtx, cancel := boundedStateContext(ctx)
 	defer cancel()
-	if err := g.persistPauseLocked(persistCtx, pause); err != nil {
+	if err := g.persistPauseChangeLocked(persistCtx, pause, g.pauseEvent(pause, reason)); err != nil {
 		return err
 	}
 	g.setPauseLocked(pause)

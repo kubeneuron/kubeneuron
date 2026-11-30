@@ -839,7 +839,9 @@ moves its deletion later. These are not deleted by age:
   depends on, until that ends;
 - circuit-breaker trips, which are kept until the store is deleted. Each
   records the policy, its revision, the incident and the reason, and names no
-  person.
+  person;
+- the audit of the global automation pause while automation is paused. After a
+  resume it is deleted by age, like any other audit chain.
 
 The controller reads recent history for its own decisions, so the period that
 applies is never shorter than the longest `nodeCooldown` of your Automatic

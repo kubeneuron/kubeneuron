@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 // StateStore persists small safety-state snapshots so cooldowns and flap
@@ -112,6 +114,20 @@ func (g *Gate) persistLocked(ctx context.Context) {
 // held. Unlike cooldown persistence, its error reaches SetPaused so the API
 // never acknowledges a pause that cannot survive failover.
 func (g *Gate) persistPauseLocked(ctx context.Context, pause pauseSnapshot) error {
+	return g.persistPauseChangeLocked(ctx, pause, nil)
+}
+
+// PauseAuditStore writes the pause state and the operational audit event of
+// its change in one transaction: the state never names an actor the audit
+// does not, and a failed write leaves neither.
+type PauseAuditStore interface {
+	SaveSafetyStateWithAudit(ctx context.Context, kind string, payload []byte, event *types.OperationalAuditEvent) error
+}
+
+// persistPauseChangeLocked writes pause, and with it event when the change is
+// one the audit records. A store without PauseAuditStore keeps the state
+// only.
+func (g *Gate) persistPauseChangeLocked(ctx context.Context, pause pauseSnapshot, event *types.OperationalAuditEvent) error {
 	if g.store == nil {
 		return fmt.Errorf("global pause persistence is unavailable")
 	}
@@ -119,7 +135,37 @@ func (g *Gate) persistPauseLocked(ctx context.Context, pause pauseSnapshot) erro
 	if err != nil {
 		return err
 	}
+	if audited, ok := g.store.(PauseAuditStore); ok && event != nil {
+		return audited.SaveSafetyStateWithAudit(ctx, stateKindPause, payload, event)
+	}
 	return g.store.SaveSafetyState(ctx, stateKindPause, payload)
+}
+
+// pauseEvent is the audit event of a change from the gate's current pause to
+// next, or nil when nothing the audit records changed: pausing what is paused
+// or resuming what runs writes no row.
+func (g *Gate) pauseEvent(next pauseSnapshot, reason string) *types.OperationalAuditEvent {
+	action := ""
+	switch {
+	case next.Paused && !g.paused:
+		action = "pause"
+	case !next.Paused && g.paused:
+		action = "resume"
+	case next.Paused && next.StoreOlder && !g.storeOlder:
+		action = "pause"
+	default:
+		return nil
+	}
+	event := &types.OperationalAuditEvent{Kind: types.ResourceAutomationPause, ResourceID: types.AutomationPauseResource,
+		Time: next.ChangedAt, Actor: next.Actor, Action: action}
+	if action == "pause" && next.StoreOlder && !g.storeOlder {
+		event.Actor = "controller"
+		reason = "store-older"
+	}
+	if reason != "" {
+		event.Params = map[string]string{"reason": reason}
+	}
+	return event
 }
 
 func (g *Gate) pauseLocked() pauseSnapshot {

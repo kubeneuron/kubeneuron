@@ -189,6 +189,10 @@ func pruneIncidentRows(n int) []string {
 // meanwhile, so an age rule would return the policy to automatic
 // by itself.
 //
+// The automation pause's chain is kept while its newest event is a pause:
+// the pause lasts until someone resumes, and the state names the actor that
+// event records. Once resumed, the chain goes by age like any other.
+//
 // Every chain has a head row, written with its first event, so the pass
 // walks the heads in key order, a window at a time, and says of each whether
 // its chain goes. A head left without events goes too. Every head has a
@@ -203,7 +207,11 @@ const (
 			WHERE event.kind=head.kind AND event.resource_id=head.resource_id)
 		OR (head.kind <> ? AND NOT EXISTS (
 			SELECT 1 FROM operational_resources AS resource
-			WHERE resource.kind=head.kind AND resource.id=head.resource_id)))
+			WHERE resource.kind=head.kind AND resource.id=head.resource_id)
+			AND (head.kind <> ? OR (
+				SELECT last.action FROM operational_audit AS last
+				WHERE last.kind=head.kind AND last.resource_id=head.resource_id
+				ORDER BY last.id DESC LIMIT 1) <> 'pause')))
 		THEN 1 ELSE 0 END
 		FROM operational_audit_heads AS head
 		WHERE (head.kind, head.resource_id) > (?, ?)
@@ -386,7 +394,7 @@ func (c *Core) pruneChains(ctx context.Context, boundary string, stats *PruneSta
 		err := c.WithTx(ctx, func(tx store.Tx) error {
 			q := tx.(*Queries)
 			rows, err := q.db.QueryContext(ctx, pruneChainWindow+c.SkipLocked,
-				boundary, string(types.ResourceRecoveryPolicy), after[0], after[1], limit)
+				boundary, string(types.ResourceRecoveryPolicy), string(types.ResourceAutomationPause), after[0], after[1], limit)
 			if err != nil {
 				return err
 			}
@@ -471,7 +479,7 @@ func (c *Core) PruneStatements() []PruneStatement {
 		{"idempotency", c.pruneIdempotency(), []any{cutoff, 5000}},
 		{"resources", c.pruneResources(), []any{cutoff, 5000}},
 		{"incident batch", pruneIncidentBatch + c.SkipLocked, []any{cutoff, 500}},
-		{"chain window", pruneChainWindow + c.SkipLocked, []any{boundary, recovery, "", "", 500}},
+		{"chain window", pruneChainWindow + c.SkipLocked, []any{boundary, recovery, string(types.ResourceAutomationPause), "", "", 500}},
 	}
 	for i, query := range pruneIncidentRows(2) {
 		statements = append(statements, PruneStatement{fmt.Sprintf("incident rows %d", i), query, []any{"inc-1", "inc-2"}})
