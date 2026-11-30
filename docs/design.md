@@ -1,31 +1,18 @@
 # KubeNeuron — Design Document
 
-This historical design record describes decisions made for 0.x. See the [capability matrix](reference-capabilities.md) for current behavior and validation.
-
-Status: **accepted target architecture at the time of review**.
-
-Last updated: 2026-09-20 (v0.5.0 released; claims last
-re-audited against v0.5.0)
-
 > This document is the architecture and its invariants (see §2.4): the seams,
-> the concurrency/lifecycle rules, and the reasoning behind them. It is kept
-> in sync with the code — the stale-status freeze notice that used to sit
-> here is gone because the claims below were re-audited against v0.5.0. For
-> the current capability surface, `README.md` and the
+> the concurrency/lifecycle rules, and the reasoning behind them. For the
+> current capability surface, `README.md` and the
 > [capability matrix](reference-capabilities.md) are the quickest references.
 
 KubeNeuron monitors NVIDIA GPU clusters for hardware and driver failures and
-drives a configurable, audited escalation ladder. Kubernetes and bare metal are
-the first target environments; other schedulers and machine types remain future
-extensions.
+drives a configurable, audited escalation ladder. The controller runs on
+Kubernetes: it accepts no other platform.
 
-Unless a section explicitly says that a path is implemented, this document
-describes the target design. The Kubernetes control-plane paths (workflow walk,
-action queue, operator API, CLI, approvals, authenticated registration) are
-implemented; `executionMode: Enabled` is a supported, off-by-default mode gated
-by `spec.safety.destructiveExecution`. Dry-run remains the default. Consult the
-authoritative documents above before relying on any "implemented" or "rejected"
-annotation in the sections that follow.
+The Kubernetes control-plane paths (workflow walk, action queue, operator API,
+CLI, approvals, authenticated registration) are implemented;
+`executionMode: Enabled` is a supported, off-by-default mode gated by
+`spec.safety.destructiveExecution`. Dry-run remains the default.
 
 ## 1. Goals and non-goals
 
@@ -51,9 +38,11 @@ annotation in the sections that follow.
   Intel is a seam; the per-vendor grading lives in
   `docs/reference-capabilities.md`, which CI machine-checks against the
   code in both directions.
-- The KubeNeuron operator does not own the lifecycle of VictoriaMetrics,
-  Alertmanager, PostgreSQL, or ClickHouse. External installations or their
-  dedicated upstream operators own storage, backup, and upgrades.
+- The KubeNeuron operator does not run Alertmanager, PostgreSQL, or
+  ClickHouse. External installations or their dedicated upstream operators
+  own their storage, backup, and upgrades. Metrics are the exception when
+  `spec.observability` asks for it: a `Managed` collector, store, or Grafana
+  is run by the operator (§2.3).
 
 ## 2. Architecture
 
@@ -65,22 +54,22 @@ control plane.
 
 | Component | Runs on | Responsibility | Current state |
 |---|---|---|---|
-| **`kubeneuron-operator`** | Kubernetes control plane | Watch KubeNeuron CRDs, validate and compile configuration, reconcile runtime ConfigMaps and controller/agent workloads. | First controller-runtime reconciler exists. |
+| **`kubeneuron-operator`** | Kubernetes control plane | Watch KubeNeuron CRDs, validate and compile configuration, reconcile runtime ConfigMaps and controller/agent workloads. | Implemented: compiles the configuration kinds into runtime ConfigMaps, reconciles the controller and agent workloads, issues TLS material with `spec.tls.issuer: Operator`, and runs the `Managed` observability components. |
 | **`kubeneuron-controller`** | Runtime control plane | Ingest signals, correlate incidents, select playbooks, apply safety gates, execute and verify steps, persist audit data. | Implemented: full state walk, durable action queue, approvals, escalation, transactional audit, operator REST API. |
 | **`kubeneuron-agent`** | Every GPU node | Watch kernel events, publish inventory and signals, spool during outages, execute local actions. | Registration/events use mTLS plus Pod-bound Kubernetes identity. Kernel watcher with reopen, fsynced spool with replay dedup, action-queue polling, a node-local exclusive action journal (intent/lease/outcome recovery), nvidia-smi driver with idle-check, diag/bundle/guarded-reboot actions. |
 | **`kubeneuronctl`** | Operator workstation | Inspect state, decide approvals, trigger supported operations, and pause/resume automation. | All declared commands implemented against the operator REST API. |
 
 Supporting integrations are not KubeNeuron binaries:
 
-| Integration | Target responsibility | Current repository state |
+| Integration | Responsibility | Current repository state |
 |---|---|---|
 | dcgm-exporter / node_exporter | GPU and host metrics | A pinned GPU Operator profile supplies dcgm-exporter; node_exporter remains outside the reference dependency profile. |
-| VictoriaMetrics / vmagent / vmalert | Metric storage, scraping, and rule evaluation | A pinned upstream-operator profile exists; the KubeNeuron operator does not create these systems. |
-| Alertmanager | Group and route alerts to the controller and humans | The pinned profile routes to the implemented webhook; approval interaction does not exist. |
+| VictoriaMetrics / vmagent / vmalert | Metric storage, scraping, and rule evaluation | With `spec.observability.store.mode: Managed` the operator runs a single-node VictoriaMetrics on a PersistentVolumeClaim and vmalert with the shipped rules; the installer asks for it on a new installation. The pinned upstream-operator profile under `deploy/kubernetes/dependencies` (vmagent, VMSingle, vmalert, Alertmanager) is a separate administrator workflow for an `External` store. |
+| Alertmanager | Group and route alerts to the controller and humans | Nothing in KubeNeuron runs one. The pinned profile routes to the implemented webhook; a `Managed` store's vmalert sends its alerts to the controller without one. Approval interaction does not exist. |
 | SQLite | Single-process development store | Implemented for controller incidents/audit foundations. |
 | PostgreSQL | Durable workflow store for HA operation | Implemented and operator-accepted: DSN from a mounted Secret, leader-elected controller pair, same conformance suite as SQLite. |
-| ClickHouse | Optional raw-event archive | Future work. |
-| Grafana | Dashboards and external drill-through | External visualization integration; remediation decisions, evidence, and audit remain in the native controller console. |
+| ClickHouse | Optional raw-event archive | Not implemented: `spec.archive.clickHouse` may only be omitted or `Disabled`. |
+| Grafana | Dashboards and external drill-through | `Managed` runs the official Grafana image with the store as its datasource and the KubeNeuron dashboards provisioned; `External` is the administrator's own Grafana. Remediation decisions, evidence, and audit remain in the native controller console. |
 
 ### 2.2 Kubernetes API and operator reconciliation
 
@@ -94,8 +83,8 @@ configuration kind.
 | `KubeNeuron` | Root installation: target namespace, images, execution mode, safety settings, workflow store, TLS references, and observability/archive integration declarations. |
 | `GPURemediationPolicy` | Priority-ordered mapping from a normalized problem class to a playbook. |
 | `GPUPlaybook` | Typed steps selected from a closed action enum, with approval and failure/escalation metadata. |
-| `GPUSignalMapping` | Declarative XID / alert / neutral-fault-code overrides compiled into signal-mappings.yaml and applied by the detection catalog (label matchers rejected fail-closed). |
-| `GPUMaintenanceWindow` | Time-bounded automation pause for selected nodes; compiled into windows.yaml and enforced by the reconcile walk (matchLabels only; matchExpressions rejected fail-closed). |
+| `GPUSignalMapping` | Declarative XID / alert / neutral-fault-code overrides compiled into signal-mappings.yaml and applied by the detection catalog to agent events and alerts; signals read from Node conditions and DRA device taints keep their built-in class (§2.4c). Label matchers are rejected when the configuration compiles. |
+| `GPUMaintenanceWindow` | Time-bounded automation pause for selected nodes; compiled into windows.yaml and enforced by the reconcile walk. The node selector takes `matchLabels` only: the API rejects a nonempty `matchExpressions` list. |
 | `GPUNodeConfig` | Per-node settings compiled into node-configs.yaml; `paused` is the complete per-node pause set (SSH/BMC refs rejected fail-closed). |
 | `AcceleratorRuntimeProfile` | Server-owned driver/DCGM/capability contract that narrows accelerator actions; it never enables execution by itself. |
 | `GPUAutonomyPlan` | Declarative, time-bounded autonomy envelope validated and status-projected by the operator; durable simulations, approvals, effects, and audit remain controller-owned. |
@@ -122,15 +111,27 @@ KubeNeuron + referenced configuration CRs
 
 The current reconciler performs that core compile/converge path. It rejects
 several values the runtime cannot consume rather than silently ignoring them,
-defaults an omitted execution mode to `DryRun`, and rolls managed workloads
-when the compiled digest changes. It watches all eight kinds. Runtime
-configuration kinds compile into policies/playbooks YAML, `windows.yaml`,
-`signal-mappings.yaml`, `node-configs.yaml`, and accelerator-profile data —
-every runtime file is digest-covered so any change rolls the controller.
-`GPUAutonomyPlan` is validated and receives a status projection, while the
-controller's durable v0.4 operational API owns its frozen simulation,
-distinct approvals, rollout observations, and effect hand-off. Unsupported
-sub-fields (matchExpressions, label matchers, SSH/BMC refs) still fail closed.
+defaults an omitted execution mode to `DryRun`, and watches all eight kinds.
+Runtime configuration kinds compile into policies/playbooks YAML,
+`windows.yaml`, `signal-mappings.yaml`, `node-configs.yaml`, and
+accelerator-profile data, and the configuration digest covers every runtime
+file. A change of the compiled configuration does not roll a workload: the
+kubelet updates the mounted ConfigMaps, the controller re-reads them every 15
+seconds and applies a new digest in place on every replica, and a file that
+fails to parse leaves the previous configuration in force. The agents do not
+read the configuration snapshot. `GPUAutonomyPlan` is validated and receives
+a status projection, while the controller's durable operational API owns its
+frozen simulation, distinct approvals, rollout observations, and effect
+hand-off. A value the runtime cannot consume fails closed: the API rejects
+SSH/BMC references and a maintenance window's nonempty `matchExpressions`,
+and the compile rejects signal-mapping label matchers. A configuration that
+fails to compile publishes nothing for its installation: the root and every
+configuration object of the installation report `Ready=False` with
+`CompilationFailed` and the error, and the controller keeps the configuration
+published before. A maintenance window saved with `matchExpressions` before
+the API rejected them therefore holds back every configuration change of its
+installation until it is corrected or removed; the windows published before
+keep their selectors and schedules.
 SQLite state is mounted from an owned, grow-only PersistentVolumeClaim.
 Readiness requires a Bound, fully resized claim and current observed
 Deployment/DaemonSet generations; the agent readiness endpoint specifically
@@ -140,27 +141,43 @@ configured stale window, and the Pod propagates a failure after its next
 narrow-payload agent from posting to a legacy full-node registration endpoint;
 coordinated rolling-upgrade behavior is not implemented. Reconciliation
 failures overwrite stale Ready state. The reconciler wires the authenticated
-agent ingress described below, issues and renews the installation's TLS
-material when `spec.tls.issuer: Operator` (foreign material is read and
-warned about, never replaced; per-workload TLS revisions roll exactly the
-consumers that mount changed material), and publishes generation-bound Ready
-status on every selected child configuration kind. External dependency
-readiness (metrics stack, Alertmanager) remains owned by their upstream
-operators; store backup is a controller API (`GET /api/v1/backup`), not an
-operator-scheduled policy; deletion behavior beyond owner-reference garbage
-collection is not implemented.
+agent ingress described below, issues the installation's TLS material when
+`spec.tls.issuer: Operator` (foreign material is read and warned about, never
+replaced), and publishes generation-bound Ready status on every selected child
+configuration kind. It renews the two 90-day leaves (controller server and
+agent client) before they expire. It does not renew a CA (ten years): from 45
+days before a CA expires, the root reports `TLSMaterialValid=False` with
+`CARotationRequired`, nothing else in the installation converges, and a
+person issues new CAs as `docs/operations.md` describes. Per-workload TLS
+revisions roll exactly the consumers that mount changed material, with one
+exception: with `spec.workflowStore.type: Postgres` the controller also
+mounts the server-CA bundle for its pair connection, but its revision leaves
+that bundle out, so a change of the server CA alone rolls only the agents and
+both controller replicas keep the bundle they read at start. The operator
+does not check the availability of an `External` collector or store: their
+condition says so with the reason `External`. Store backup is a controller
+API (`GET /api/v1/backup`), not an operator-scheduled policy. When the root
+is deleted, owner-reference garbage collection removes what it owns; a
+retained SQLite claim (§8) and the claim of a `Managed` store have no owner
+and stay.
 
-The preview runtime accepts credential-free `External` VictoriaMetrics and
-Alertmanager declarations only. `Managed` remains an API-reserved value but is
-rejected until upstream-resource discovery and readiness exist. ClickHouse may
-only be omitted or explicitly disabled. KubeNeuron never creates these
-dependencies; the version-pinned reference profile under
-[`deploy/kubernetes/dependencies`](https://github.com/kubeneuron/kubeneuron/tree/main/deploy/kubernetes/dependencies) is an
-independent cluster-administrator workflow.
+`spec.observability` declares each metrics component as `Managed`, `External`,
+or `Disabled`. With `Managed` the operator runs it in the installation
+namespace: an OpenTelemetry Collector for `collector`, a single-node
+VictoriaMetrics on a PersistentVolumeClaim plus vmalert with the shipped
+rules for `store`, and Grafana for `grafana`. An `External` collector or
+store may carry a credential Secret (`authorizationSecretRef`) that the
+operator never reads. The `alertmanager` block is informational and the
+deprecated `victoriaMetrics` block is never a metrics destination. ClickHouse
+may only be omitted or explicitly disabled. The installer asks for `Managed`
+on a new installation. The version-pinned reference profile under
+[`deploy/kubernetes/dependencies`](https://github.com/kubeneuron/kubeneuron/tree/main/deploy/kubernetes/dependencies)
+is a separate cluster-administrator workflow: nothing in KubeNeuron applies
+it.
 
-After verifying the separately owned dependencies, the KubeNeuron preview
-install order is shown below. The generated CRDs use Kubernetes quantity CEL
-functions and conservatively require Kubernetes 1.29 or newer.
+The manual install order from a source tree is shown below. The generated
+CRDs use Kubernetes quantity CEL functions and conservatively require
+Kubernetes 1.29 or newer.
 
 ```sh
 kubectl apply -k config/default
@@ -175,7 +192,15 @@ signal.
 
 ### 2.3 Runtime data flows
 
-The target metrics path is:
+The metrics path follows `spec.observability`. With the `Managed` components:
+
+```text
+kubeneuron-agent / controller / operator metrics (OTLP), dcgm-exporter (scraped)
+  -> OpenTelemetry Collector -> VictoriaMetrics -> vmalert
+  -> POST /api/v1/webhooks/vmalert/api/v2/alerts on kubeneuron-controller
+```
+
+With the pinned upstream-operator profile:
 
 ```text
 dcgm-exporter / node_exporter / kubeneuron-agent metrics
@@ -183,42 +208,51 @@ dcgm-exporter / node_exporter / kubeneuron-agent metrics
   -> POST /api/v1/webhooks/alertmanager on kubeneuron-controller
 ```
 
-The Alertmanager receiver is implemented and authenticated: operator-managed
-installations require a bearer token (`spec.notifications.webhookToken`), the
-route fails closed when the token is unconfigured, and payload severity/node
-fields are validated. Scraping, rules, and routing are still assembled
-through the pinned upstream-operator profile rather than reconciled by the
-KubeNeuron operator.
+Both receivers are implemented and authenticated: operator-managed
+installations require a bearer token (`spec.notifications.webhookToken`), and
+the routes fail closed when the token is unconfigured. An unknown severity
+label falls back to the class's default severity. An alert for a node the
+controller does not know is dropped only while the operator API is enabled
+(`spec.notifications.operatorAPIToken`, which the installer and the sample
+set): without it the controller cannot read its inventory and accepts the
+node name from the alert labels.
 
-The target discrete-event path is:
+The discrete-event path is:
 
 ```text
-kernel /dev/kmsg + NVML event set
+kernel /dev/kmsg, DCGM and nvidia-smi reads (and the AMD and AWS Neuron sources)
   -> kubeneuron-agent parses and classifies
   -> POST /api/v1/events on kubeneuron-controller
   -> durable incident/event handling
 ```
 
 The HTTP event and registration receivers, kernel watcher, and on-disk spool
-foundations exist. Registration uses a versioned narrow agent-owned payload,
-returns success only after a SQLite upsert, server-stamps the heartbeat, and
-drives agent readiness from a recent acknowledgment. It preserves
-controller-owned node metadata and fails closed against a legacy full-node
-registration route. Spool replay is bounded, FIFO, and leaves a failed tail on
-disk. Registration and event transport authentication plus Kubernetes node
-authorization exist on the operator path, but real NVML, immutable Node UID
-persistence, and the complete durable event-processing contract do not. In
-particular, HTTP 202 for an event is not a crash-safe commit guarantee:
-archival failures are currently logged rather than returned to the agent, and
-the in-process signal path can still drop work.
+exist. Registration uses a versioned narrow agent-owned payload, returns
+success only after a store upsert, server-stamps the heartbeat, and drives
+agent readiness from a recent acknowledgment. It preserves controller-owned
+node metadata and fails closed against a legacy full-node registration route.
+Spool replay is bounded, FIFO, and leaves a failed tail on disk. Registration
+and event transport authentication plus Kubernetes node authorization exist
+on the operator path, and the store keeps the Kubernetes Node UID of each node
+and of each accelerator report. HTTP 202 for an event means it is committed:
+the event row and its outbox entry are written in one store transaction
+before the answer, and a failed write answers 503, so the agent keeps the
+event and sends it again. The controller classifies the row read back from
+the outbox, so an event committed before a restart still opens its incident.
+The agent does not link NVML: its NVIDIA readings come from the kernel log,
+DCGM, and nvidia-smi.
 
 #### Agent identity boundary
 
 The controller separates public HTTP on port 8080 from agent ingress on port
-8443. Health and the Alertmanager webhook are registered only on 8080;
-registration capability/heartbeat and events are registered only on 8443.
-The agent listener requires TLS 1.3 and a client certificate signed by the
-configured agent-client CA bundle. There is no plaintext redirect or fallback.
+8443. Health and the alert webhooks are registered only on the public
+listener; registration capability/heartbeat and events are registered only on
+8443. With `spec.workflowStore.type: Postgres` the public routes are also
+served on Pod port 8090, which the controller Service targets there and which
+the standby carries to the leader; probes and metrics stay on 8080 on every
+replica. The agent listener requires TLS 1.3 and a client certificate signed
+by the configured agent-client CA bundle. There is no plaintext redirect or
+fallback.
 
 Four installation-local Secret references are required on the root CR. Their
 `namespace` fields must be omitted; the operator always resolves them in
@@ -233,17 +267,27 @@ Four installation-local Secret references are required on the root CR. Their
 4. the controller-server CA bundle used by agents.
 
 CA references default to the key `ca.crt` and may select another key. Key-pair
-references may not select a single key. The operator does not read or own these
-Secrets, and it has no Secret RBAC. This design requires no service mesh,
-cert-manager, or external PKI service; an installer may use an existing PKI or
-generate installation-local CAs. Issuance is outside the operator today.
+references may not select a single key. This design requires no service mesh,
+cert-manager, or external PKI service. Who issues the material follows
+`spec.tls.issuer`. With `Operator`, which the installer sets, the operator
+issues the CAs and leaves itself, keeps each CA's signing key in a Secret of
+its own, and owns what it issues: those Secrets are deleted with the
+`KubeNeuron` resource. With `External`, the API default, the four Secrets come
+from an existing PKI or another issuer; the operator reads them, warns about
+material it cannot use, and never replaces a Secret it does not own. The
+operator reads Secrets by name and live: it neither caches nor watches them.
+Its Role grants `get`, `create`, and `update` on Secrets only in the
+installation namespaces, without `list`, `watch`, or `delete`. Beyond TLS it
+also creates and owns the admin Secret of a `Managed` Grafana.
 
-First installation therefore creates `spec.namespace`, installs the
-CRDs/operator, creates the root with the intended four Secret names, and reads
-the root UID. The installer then issues the server and fleet leaves, creates
-the two key-pair and two CA-bundle Secrets, and lets the pending managed
-workloads start. The kind harness performs exactly this bootstrap with
-ephemeral local CAs.
+With `issuer: Operator` a first installation has no TLS step of its own: the
+operator issues the material once the root exists, and the pending managed
+workloads start. With `issuer: External` a first installation creates
+`spec.namespace`, installs the CRDs/operator, creates the root with the
+intended four Secret names, and reads the root UID. The administrator then
+issues the server and fleet leaves, creates the two key-pair and two CA-bundle
+Secrets, and lets the pending managed workloads start. The kind harness
+performs exactly this `External` bootstrap with ephemeral local CAs.
 
 The shared fleet leaf proves installation membership only. Node authorization
 comes from a second proof on every request: a twenty-minute projected,
@@ -269,21 +313,37 @@ gates installation membership but is shared, while the Pod-bound token
 identifies the current workload/node but is not accepted without that
 independent client-certificate gate.
 
-Certificates and CA pools are loaded at process start. Routine rotation uses
-immutable, uniquely versioned external Secrets and reference-driven process
-rollouts; same-name Secret data changes and hot reload are unsupported.
-`hack/tls-rotate.sh` advances exactly one server or client direction through
-`TrustExpanded`, `LeafActivated`, and explicitly approved `OldTrustRetired`
-annotations. The current transaction marker also binds the declared Secret
-names, CA keys, and UIDs; it rejects opposite-direction/same-ID collisions,
+Certificates and CA pools are loaded at process start; there is no hot
+reload. When the data of a mounted TLS Secret changes under the same name, the
+operator rolls, at its next reconcile, exactly the workloads that mount it
+(with the server-CA exception of the PostgreSQL pair above). Routine renewal
+with `issuer: Operator` works that way. For Secrets of your own,
+`hack/tls-rotate.sh` rotates through immutable, uniquely versioned Secrets and
+reference-driven process rollouts; it refuses a TLS Secret that has an
+owner, so it does not rotate the material the operator issued. It advances
+exactly one server or client direction through `TrustExpanded`,
+`LeafActivated`, and explicitly approved `OldTrustRetired` annotations. The
+current transaction marker also binds the declared Secret names, CA keys, and
+UIDs; it rejects opposite-direction/same-ID collisions,
 plan substitution, phase-relevant target replacement under the same name/with
-a new UID, and reuse of the currently recorded terminal ID. IDs must be
+a new UID when a phase is applied, and reuse of the currently recorded
+terminal ID. A resume run of a phase already recorded checks only that the
+plan's UIDs are recorded, not that they still match the live Secrets: a
+target replaced after its phase was recorded is caught at the next phase, and
+the final CA after `OldTrustRetired` is not compared again. IDs must be
 globally unique because the marker is overwritten by the next transaction.
 It validates Secret shape, immutability, and non-ownership, then waits for the
 exact workload Secret reference, rollout, root generation/phase, and root
-readiness. A controller rollout is complete only after every managed agent's
-durable registration acknowledgment sequence advances from a baseline taken
-after the replacement is ready, avoiding cross-node clock comparisons.
+readiness. With one controller replica (SQLite), a controller rollout is
+complete only after every managed agent's registration acknowledgment
+sequence advances from a baseline taken after the replacement is ready,
+avoiding cross-node clock comparisons. The sequence counts durable
+acknowledgments in the agent's memory, so an agent Pod that replaced one in
+the baseline passes with its first acknowledgment. With
+`spec.workflowStore.type: Postgres` both controller replicas are ready, the
+helper does not find the one ready controller Pod it expects, and every phase
+that rolls the controller exits with an error after its patch is recorded:
+the helper does not complete a rotation phase of the controller there.
 Recorded phases are resumable convergence checks. A phase patch is a
 `resourceVersion` compare-and-swap against the root the helper validated; when
 the operator's status write wins that race, the helper re-reads the root and
@@ -293,7 +353,11 @@ exactly the planned result, and otherwise fails closed with a drift diagnostic.
 Ordered rollback works before contraction, while `rollback-retirement`
 restores overlap trust after a failed final contraction before leaf/trust
 rollback. Rollback validates only the remaining material it needs, and the
-helper never owns or deletes input Secrets.
+helper never owns or deletes input Secrets. Rollback relies on each CA
+reference keeping its key: a step that moves a CA reference from another key
+to the default `ca.crt` leaves the old key in the root, because the merge
+patch sends only the name; the phase then times out, rollback refuses, and
+`spec.tls` needs a manual patch.
 
 Routine server ordering is agents trusting old+new server CAs, controller
 activation of the new server leaf, then agents trusting only the new server
@@ -301,9 +365,9 @@ CA. Routine client ordering is the controller trusting old+new client CAs,
 agents activating the new fleet leaf, then the controller trusting only the
 new client CA. Only one direction may be active in the helper at a time. Ref
 changes naturally map server-leaf/client-CA changes to the controller
-Deployment and client-leaf/server-CA changes to the agent DaemonSet. The
-controller is a single `Recreate` replica, so its TLS phases cause real ingress
-downtime; this is not zero-downtime rotation.
+Deployment and client-leaf/server-CA changes to the agent DaemonSet. With
+SQLite the controller is a single `Recreate` replica, so its TLS phases cause
+real ingress downtime; this is not zero-downtime rotation.
 
 The helper is an operator-adjacent offline procedure, not an operator-enforced
 transaction or candidate validator. Direct root edits can bypass it. It does
@@ -312,11 +376,11 @@ certificates, schedule expiry, implement CRL/OCSP, pin leaves, or orchestrate
 emergency revocation. Bad material fails through workload/root readiness and
 can be rolled back while overlap trust remains. Leaf renewal under an unchanged
 CA does not revoke a stolen old leaf; effective revocation requires removing
-the old CA and terminating all processes that loaded it. The future
-controller-to-agent action RPC is also outside this authenticated HTTP
-boundary.
+the old CA and terminating all processes that loaded it. Actions reach the
+agent over this same authenticated channel: the agent polls the durable
+action queue.
 
-The target remediation path is:
+The remediation path is:
 
 ```text
 signal -> correlate incident -> policy/playbook selection
@@ -354,19 +418,19 @@ Actuation is split into three concerns:
    `internal/platform` interface. A Kubernetes implementation exists; wider
    workflow integration is incomplete.
 3. **Node actuation** — typed local actions through `internal/actuator`.
-   Agent RPC is the intended primary path; SSH and BMC/Redfish are future
-   fallbacks and must remain allow-listed rather than accepting arbitrary CRD
-   commands.
+   The agent, through the durable action queue, is the node-action path. The
+   API rejects SSH and BMC references, which no actuator consumes, and a CRD
+   cannot carry an arbitrary node command.
 
 Deployment mapping:
 
 | Concern | Kubernetes operator path | Bare metal / local path |
 |---|---|---|
 | desired configuration | cluster-scoped CRDs | YAML configuration files |
-| agent | operator-managed DaemonSet | target: systemd unit; currently unsupported |
-| controller | operator-managed Deployment | target: systemd/Compose; currently unsupported |
-| metrics/alerting | external/upstream-managed services | Compose or external services |
-| node discovery | Kubernetes API plus agent registration target | inventory file plus registration target |
+| agent | operator-managed DaemonSet | not supported |
+| controller | operator-managed Deployment | not supported: the controller accepts only the Kubernetes platform |
+| metrics/alerting | `Managed` components run by the operator, or external services | Compose or external services |
+| node discovery | Kubernetes API plus agent registration | inventory file plus agent registration |
 
 Only the operator-managed Kubernetes column has the current authenticated
 identity wiring. Legacy static Kubernetes, Compose, and systemd assets still
@@ -382,9 +446,12 @@ rest of the system needs to know about the action:
 
 - **Executor kind** (platform / agent / verify / notify) — controller dispatch
   derives from it, not from string prefixes.
-- **Safety-gate class** (`GateAction`) — which concurrency cap the step
-  consumes, including the reboot class.
-- **`ForcesApproval`** — the compiler injects a required approval on the step.
+- **Safety-gate class** (`GateAction`) — every gated step takes the global
+  remediation slot of its target; the class decides whether the reboot cap
+  applies too and keys the step's cooldown.
+- **`ForcesApproval`** — the compiler refuses the step unless it declares
+  `approval: Required`, and the walk parks the step for approval whatever the
+  playbook says.
 - **`Destructive`** — the controller's blast-radius confinement
   (`spec.safety.destructiveExecution.nodeSelector`) refuses the step on any
   node it cannot prove is inside the declared scope. Quiesce is in this set:
@@ -395,9 +462,15 @@ rest of the system needs to know about the action:
   operator rejects a playbook whose configured provider lacks it.
 
 The operator compiler, controller dispatch, playbook validation, safety gate,
-and confinement all read the registry; none keeps a private copy of these
-facts. Adding an action is one registry record plus its executor — tests pin
-the CRD enum ↔ registry bijection and the exact destructive set.
+and confinement all read the registry. A few controller paths also name
+actions by wire string, for behavior the registry does not declare: which
+steps take a node out of service, which node steps claim repair ownership,
+the steps around a cloud recycle or replacement, and the add-first
+successor. The reboot cap also lists
+`power_cycle`, which has no record: no playbook or actuator emits it. Adding
+an action is one registry record plus its executor, and an entry in those
+lists where it applies — tests pin the CRD enum ↔ registry bijection and the
+exact destructive set.
 
 ### 2.4b The cloud provider seam (`pkg/cloud`)
 
@@ -470,10 +543,10 @@ a recurrence, and a fault of another class opens its own incident.
 ### 2.4c The fault envelope (`AgentEvent.Fault`)
 
 XID stays the NVIDIA-native fault encoding for sources that observe a genuine
-XID (the kmsg NVRM line, DCGM's last-XID field). Every other fault — the
-nvidia-smi ECC/row-remap counter fallback today, AMD/Intel sources tomorrow —
-travels as a vendor-neutral `FaultSignal{vendor, source, code, attributes}`
-beside it. The invariants:
+XID (the kmsg NVRM line, DCGM's last-XID field). Every other fault the agent
+reports — the nvidia-smi ECC/row-remap counter fallback, the AMD kernel and
+health sources, the AWS Neuron sysfs reader — travels as a vendor-neutral
+`FaultSignal{vendor, source, code, attributes}` beside it. The invariants:
 
 - **Exactly one identity per event.** Classification is Fault-first, and the
   controller rejects an event carrying both a nonzero XID and a Fault at
@@ -485,8 +558,19 @@ beside it. The invariants:
 - **One policy surface.** `internal/detect/fault.go` maps `(vendor, code)`
   into the same `ProblemClass` vocabulary as the XID catalog, cross-source
   dedup keys on the shared class, and `GPUSignalMapping` overrides cover both
-  encodings (`xidCodes` and `faults`), so remapping a condition applies to
-  every source that observes it.
+  encodings of agent events (`xidCodes` and `faults`) and, by alert name,
+  Alertmanager and vmalert alerts. They do not reach the signals the
+  controller reads from Node conditions or DRA device taints: an XID there
+  (the EKS node monitoring agent's `NvidiaXID<code>Error`, the NVIDIA DRA
+  driver's `gpu.nvidia.com/xid` taint) keeps its class from the built-in
+  table, and the EKS reasons `NvidiaDoubleBitError` and `NvidiaNVLinkError`
+  keep `ecc-dbe` and `nvlink` when the neutral codes `nvidia/ecc-dbe` and
+  `nvidia/nvlink-error` are remapped. After a remap, such a report of the same
+  condition has another class than the agent's incident and opens an incident
+  of its own. The agent
+  deduplicates an XID and a neutral event of one condition by the built-in
+  class, so when only one of the two encodings is remapped, the class of the
+  incident depends on which event arrives first.
 
 **Vendor seam ledger.** The data model is vendor-neutral, but a real second
 accelerator vendor hits these NVIDIA-specific joints, in the order it would
@@ -498,8 +582,11 @@ adapter now verifies on the agent heartbeat, at reduced depth, and says so;
 requires the concrete `*nvml.SMI` driver (constructor guard and served-arming
 adoption); (3) the physical-reset gate is
 `CapabilityNVIDIAReset`/`allowNVIDIAReset` only; (4) the device-holder
-preflight reads an NVIDIA report, so it silently no-ops elsewhere; (5) the
-quiesce stack manipulates NVIDIA components.
+preflight reads the report of the incident's own vendor, and a reset playbook
+for an incident of another vendor, or for a node that reports no runtime of
+the reset's vendor, is refused before any step and handed to a person; with
+no report, or no device holders in it, the node-side preflight is the
+backstop; (5) the quiesce stack manipulates NVIDIA components.
 
 Joint (1) was qualitatively different from the rest: the others withhold a
 CAPABILITY a second vendor does not have yet, while (1) broke the lifecycle
@@ -513,9 +600,11 @@ for what it strands.
 The seam itself is also positioned lower than the decisions that need it:
 `pkg/accelerator` (formerly `internal/accelerator`) is consumed by the AGENT, which translates its model
 into wire structs, while the CONTROLLER — where every vendor-dependent
-decision is actually made — never imports it and answers `nvidia` at four
-call sites. A second vendor therefore needs a dispatch point invented, not
-merely an adapter written. None of this should be generalized speculatively;
+decision is actually made — never imports it and names NVIDIA itself in many
+places: fixed and fallback vendors, filters on an NVIDIA report, tables that
+list NVIDIA, dispatches on NVIDIA or AMD, and resource and label strings such
+as `nvidia.com/gpu`. A second vendor therefore needs a dispatch point
+invented, not merely an adapter written. None of this should be generalized speculatively;
 this ledger exists so the cost is a known quantity when a vendor lands.
 
 ### 2.4d Concurrency and lifecycle invariants (rounds 7–9)
@@ -527,8 +616,10 @@ them reintroduces a defect a past review round removed.
   `Incident.RemediationSlotHeld` is set atomically with the first EXECUTING
   transition and cleared atomically with the halting one; the in-memory
   `safety.Gate` refcounts are rebuilt from the bits on leadership
-  acquisition. The gate never persists; the bit never caches. A new cap must
-  follow the same shape.
+  acquisition. The refcounts never persist; the bit never caches. A new cap
+  must follow the same shape. Cooldowns, flap history, and the pause are kept
+  differently: the gate writes them through to the store, so a restart keeps
+  them, and a failed cooldown or flap write is only logged.
 - **Approvals are rounds.** Each park mints `Incident.ApprovalEpoch` and its
   `park_epoch`-stamped request record in one transaction; decisions inherit
   the round's request identity and epoch; resume consults only the current
@@ -552,14 +643,19 @@ them reintroduces a defect a past review round removed.
   twice; never install piecewise.
 - **Arming is served, and undo is always allowed.** The controller answers
   each v2 registration with the node's arming, computed by the same
-  selector-vs-labels match as blast-radius confinement; the agent adopts it
-  live and its executor consults it per dispatch. `restore_accelerator_host`
+  selector-vs-labels match as blast-radius confinement. An agent started
+  without `--enable-destructive-actions` adopts it live, and its executor
+  consults it per dispatch; an agent started with that flag stays armed and
+  ignores a served "unarmed". The operator never renders the flag.
+  `restore_accelerator_host`
   executes even unarmed — it can only replay a prior quiesce's snapshot —
   so shrinking the blast radius can never strand a quiesced node. The
   arming-in-flight hold (in scope, agent freshly unarmed) is bounded by a
-  propagation grace anchored to the FIRST hold observation, kept in memory
-  and cleared on every transition — never to `StateChangedAt`, which
-  pre-ages behind pauses, windows, and cooldowns.
+  propagation grace anchored to the FIRST hold observation — never to
+  `StateChangedAt`, which pre-ages behind pauses, windows, and cooldowns. The
+  anchor is kept in memory; a verdict other than a hold clears it, and so
+  does every transition committed through `transitionWithRepairStep`, the
+  path of every way back into EVALUATING.
 - **Loaded configuration is identifiable.** The controller publishes the
   operator-compiled snapshot digest it is actually running (`/readyz`
   suffix, `kubeneuron_runtime_config_info`, `GET /api/v1/runtime-config`);
@@ -586,14 +682,30 @@ them reintroduces a defect a past review round removed.
 
 ### 2.5 Scale posture
 
-The target is roughly 10 to 500+ nodes without changing the incident model.
-
 - SQLite is the single-replica default; **PostgreSQL is an implemented,
   conformance-tested HA store** (shared `sqlcore` engine, advisory-locked
-  migrations, no-double-lease semantics) with Lease-based leader election, so
-  an active/standby pair keeps exactly one writer; the standby passes the
-  connections it receives on to the leader. Failover loses only in-memory projections that are rebuilt from
-  durable state (gate occupancy, evidence pins).
+  migrations, no-double-lease semantics) with Lease-based leader election
+  (lease 15 s, renew deadline 10 s); the standby passes the connections it
+  receives on to the leader. The walk and every route fenced to the leader
+  write only on the leader, but the pair does not have exactly one writer.
+  The election does no fencing, no store write carries a leadership term,
+  and a standby writes to the shared store too: at start, before the
+  election, it writes the gate's cooldowns, the flap history and, with
+  `--start-paused`, the pause; when it applies a configuration that enters
+  dry-run, or while the pause is on, it cancels the undelivered actions in
+  the shared queue. Incident updates are version-checked, so two writers of
+  one incident conflict instead of overwriting each other. A controller that
+  loses the Lease exits.
+- On failover the new leader rebuilds gate occupancy from the durable slot
+  bits, and reads node marks, the approval redelivery schedule, and which
+  policies it already assessed back from the store. Other in-memory state
+  starts over: evidence pins (an incident left quiesced goes back to its
+  quiesce step and attests again from scratch), the repeat schedule of an
+  add-first delete (the next repeat comes after one minute; the one-hour
+  deadline from the durable delete intent still applies), the arming hold
+  anchor, cooldowns and flap history whose write had failed, what the
+  controller had read of node health, notifications still queued in memory,
+  and the sign-in sessions of the panel.
 - The design avoids requiring a message broker: Alertmanager retry, the
   durable agent spool, and the controller-side event outbox cover their
   respective delivery boundaries, with system tests crossing the seams.
@@ -603,9 +715,11 @@ The target is roughly 10 to 500+ nodes without changing the incident model.
 Static XID classification lives in `internal/detect/xid.go`; rationale is in
 [xid-catalog.md](xid-catalog.md). Alert rules live in
 `configs/vmalert/gpu-rules.yaml`. `GPUSignalMapping` overrides the built-in
-classification declaratively for all three encodings — XID codes, alert
-names, and vendor-neutral fault codes — and is compiled by the operator into
-`signal-mappings.yaml` for the detection catalog.
+classification declaratively for all three encodings of agent events and
+alerts — XID codes, alert names, and vendor-neutral fault codes — and is
+compiled by the operator into `signal-mappings.yaml` for the detection
+catalog. Signals the controller reads from Node conditions and DRA device
+taints keep the built-in classification (§2.4c).
 
 The table records intended default policy, not a claim that every response is
 currently executable:
@@ -627,6 +741,11 @@ currently executable:
 | Exporter down | liveness | observe only: recorded and notified, never acted on |
 | Agent heartbeat stale | meta | observe only: recorded and notified, never acted on |
 
+An observe-only signal is recorded and notified only while its Node exists
+with the UID the controller knows, or cannot be read. For a Node that is
+gone, or registered again with another UID, the signal is dropped with a log
+line: nothing is recorded or notified.
+
 ## 4. Remediation design
 
 ### 4.1 Incident state machine
@@ -647,14 +766,21 @@ signal -> OPEN -> EVALUATING -> EXECUTING -> VERIFYING -> RESOLVED
 
 A confirmed live change of the pinned Node UID, provider/instance identity, or
 boot ends the old incident as `SUPERSEDED` ("target changed; recovery
-unverified"). A changed Node UID while no cloud work of the incident's own has
-started means the Node was registered again as another object and KubeNeuron
-did not remove it: the incident ends as `SUPERSEDED` with audit action
-`node-recreated-outside` and sends the closing notification. This terminal
+unverified"). For an incident whose playbook has a cloud recycle or replace
+step, a changed Node UID while no cloud work of the incident's own has started
+means the Node was registered again as another object and KubeNeuron did not
+remove it: the incident ends as `SUPERSEDED` with audit action
+`node-recreated-outside` and sends the closing notification. Without a pinned
+cloud identity, only a Node created after the incident opened counts as
+another object. An incident whose playbook has no cloud step does not end this
+way: each destructive node step it reaches is refused with "node identity
+changed since the incident opened", and the incident escalates as after a
+failed step, to `NEEDS_HUMAN` at the end of the ladder. This terminal
 state permits a new signal to open a fresh incident. Incomplete evidence and
-read errors remain holds, not proof of a changed target. A missing Node is
-proof only from two live reads at least a minute apart, and only while no
-cloud work of the incident's own has started: the first read that finds no
+read errors remain holds, not proof of a changed target. For an incident whose
+playbook has a cloud recycle or replace step, or that started one, a missing
+Node is proof only from two live reads at least a minute apart, and only while
+no cloud work of the incident's own has started: the first read that finds no
 Node is recorded (`node-not-found`), the second ends the incident as
 `SUPERSEDED` (`node-removed-outside`) with the closing notification, a read
 that finds the Node starts over (`node-found`), and a read error changes
@@ -669,14 +795,23 @@ on it ends with that incident (audit action `machine-replaced-by-incident`). If
 the other incident resolved after verifying its replacement, this one ends as
 `SUPERSEDED` and sends the closing notification for the one it sent at open.
 If the other incident ended any other way, this one goes to `NEEDS_HUMAN`.
-Until the other incident ends, this one holds. Superseded incidents have a
+Until the other incident ends, this one holds. Any other incident whose Node
+is missing is closed on one live read as `RESOLVED` with audit action
+`node-replaced` (`node-unknown` when no inventory row named the node when the
+incident opened) and a resolved notification. The report counts a resolved
+incident as recovered only when the controller resolved it after
+verification, so such a close is not a recovery. Superseded incidents have a
 separate count and degraded GPU-hours category in the report; they never count
 as recovered or enter MTTR.
 
 Our own guarded recycle may update the pin only after the same Node and instance
 return Ready with a new boot. The verified operation result, new pin, and audit
 are committed atomically with a stale-state check. This proves a new boot, not
-accelerator recovery: fresh inventory and health verification are still needed.
+accelerator recovery: a fresh inventory report from the new boot is still
+required. Device health is verified only for NVIDIA, as a `Ready` report or a
+fresh driver probe. For other vendors (AWS Neuron, for example), the devices
+being present is enough for an incident without a device ID, and the resolve
+audit entry names that reduced depth.
 For an incident without a GPU UUID, one observed physical GPU can satisfy the inventory check. A node can therefore pass with fewer GPUs than before the restart because the incident does not retain a pre-restart device count.
 If the controller crashes before saving the result, it does not infer ownership
 of a later boot change.
@@ -688,7 +823,12 @@ After checking the node identity, health, and all remaining incident owners, an
 operator must release the retained cordon manually through Kubernetes, using
 `kubectl uncordon <node-name>`. Do not do this while another incident or operator
 still requires the node to remain cordoned. This is an operator decision, not an
-automatic recovery outcome.
+automatic recovery outcome. `kubectl uncordon` returns the node to service, but
+KubeNeuron's record of the retained hold stays on the Node: the next time
+KubeNeuron cordons that Node for another incident, the retained hold applies
+again, and the node stays cordoned after that incident ends. The notification
+about a node left cordoned is sent once per controller process; a restarted
+controller sends it again.
 An initially external cordon is never converted into permission to uncordon.
 
 Any active state may fail closed to `NEEDS_HUMAN`. The controller's periodic
@@ -708,6 +848,17 @@ provider sees no repair under way and its permission check passes. In
 `on`, `per-node-veto` without evidence of an effective veto, or `unknown`,
 recovery holds.
 
+While recovery holds, an incident whose ladder, from its current playbook on,
+has a cloud recycle or replace step waits before each of its steps, the steps
+on the node included. An incident with a pinned cloud identity also waits
+before its cordon, drain and GPU-workload eviction. The mode does not hold the
+steps on the node itself (GPU reset, reboot, driver reload or reinstall, a
+script, quiescing the accelerator stack) of an incident whose ladder has no
+cloud step. The shipped default ladder in `configs/playbooks` has no cloud
+step, and its `gpu-reset` and `reset-when-idle` playbooks reset the GPU
+without a cordon; the playbooks in `configs/cloud-playbooks` recycle and
+replace.
+
 A provider that judges repair from node events names their sources; the
 platform then reads the node's events from the `default` namespace, keeps
 those sources' reason and time from the last hour (and any event with no
@@ -726,8 +877,13 @@ agent pool API; there is no supported single-node restart, so it declares no
 recycle. On a fixed-size pool it first grows the pool by one under an
 `If-Match` write that also tags the pool with the replacement, and deletes
 the old machine only once AKS lists the new one and the pool has settled; a
-missing successor fails as `ErrReplacementCapacity` with nothing deleted. An
-autoscaled pool keeps its size. It reports `not-ready-only`: AKS auto-repair
+missing successor fails as `ErrReplacementCapacity` with nothing deleted. On
+an autoscaled pool the provider sets no size: it deletes the machine and
+leaves the size to the cluster autoscaler, so the pool can be one node short
+until the autoscaler adds one, if it does. Add-first is refused on an
+autoscaled pool, and so is a replacement on an autoscaled pool that still
+carries a replacement tag, which needs an operator. It reports
+`not-ready-only`: AKS auto-repair
 cannot be turned off and acts on NotReady nodes, so recovery needs a Ready
 node, fully read node events with no `aks-auto-repair` event in the last hour,
 and a settled pool. That check runs once before the step: between the
@@ -748,7 +904,8 @@ failures.
 The GCP provider replaces a node on GKE Standard by deleting its instance
 from the node pool's managed instance group (`deleteInstances`, a Compute
 Engine call GKE does not document for node pools), with a request ID derived
-from the operation. Sizes change only through GKE `nodePools.setSize`, as an
+from the operation; on an autoscaled pool the ID comes from the instance
+alone, so every delete of the same instance name sends the same ID. Sizes change only through GKE `nodePools.setSize`, as an
 absolute node count that never lowers a zone: add-first grows a fixed-size
 single-zone pool by one, and remove-first on a fixed-size pool, whose zones
 must all have the same count, sets the pool back to that count once the
@@ -762,10 +919,14 @@ it records the instance on the incident, deletes it by name, and leaves the
 size to the autoscaler. Neither plan writes a marker into Google Cloud: the
 add-first plan records the pool's members and its resize operations, and a
 lost answer is recognised as the one resize the plan had not seen, started
-after the request time and growing the pool by exactly one. It reports
+after the request time (a minute is allowed for the clocks) and leaving the
+group's target size one above the planned size. It reports
 `not-ready-only` where auto-repair is on, which GKE documents for NotReady,
-no-status and full-boot-disk nodes only, and refuses while any auto-repair or
-other GKE operation is running on the pool or cluster. Autopilot reports
+no-status and full-boot-disk nodes only. It refuses while a GKE auto-repair
+runs that is not clearly on another pool or cluster (one that names the
+cluster, a node or an instance alone counts), while any other GKE operation
+runs on the pool or one of its nodes, and while the pool's instance group acts
+on the instance. Autopilot reports
 `on` and is observe-only. Host maintenance holds recovery.
 
 Open questions for a live GKE run: whether GKE accepts a member deleted from a
@@ -791,7 +952,11 @@ size change, then reads the policy, membership, launch template, version and
 update history again. It does not use the nodegroup's `modifiedAt`, which EKS
 moves without an update. A repair started before native repair was disabled
 could outlast that window. Each hold carries an operator-facing reason and
-action; the raw AWS error goes only to the controller log. Replacement requires EC2 to confirm a TerminateInstances DryRun for the
+action. A hold met before the step starts leaves the raw AWS error in the
+controller log only. A hold first met at the re-check inside the step, or
+inside the replace step itself, also puts the provider's error text into the
+incident's audit record; the text of a denied call can carry the ARN of the
+controller's role. Replacement requires EC2 to confirm a TerminateInstances DryRun for the
 pinned instance before disruption and again before termination. Managed groups
 remain ineligible for stop/start recycle.
 
@@ -804,9 +969,9 @@ On accelerator hardware, each was run once on a Tesla T4 node pool on images bui
 successor. Add-first raises the group's desired size first, on a single-zone
 group whose size is declared fixed (see [cloud-aws.md](cloud-aws.md)).
 
-### 4.2 Target escalation ladder
+### 4.2 Escalation ladder
 
-YAML and CRD playbooks describe the following target rungs:
+YAML and CRD playbooks describe the following rungs:
 
 1. **observe** — record and notify at a threshold.
 2. **workload-restart** — evict only an affected workload.
@@ -817,9 +982,16 @@ YAML and CRD playbooks describe the following target rungs:
 7. **hardware escalation** — approval, quarantine, diagnostics, ticket/RMA.
 
 The playbook loader and typed CRD compiler implement useful validation, but
-execution and verification for this ladder are incomplete. In particular,
-agent RPC, diagnostics, bundles, reboot, SSH, and ticket integration include
-placeholders.
+execution and verification for this ladder are incomplete. Actions reach the
+agent through the durable action queue; the gRPC contract in
+`api/proto/agent/v1/agent.proto` is not wired. Diagnostics (`dcgmi diag`) run
+as a playbook step or on demand through `kubeneuronctl health-check`. The
+agent collects a bug-report bundle on the node and returns its path as the
+step's output; nothing ships the bundle off the node. A reboot needs the boot
+ID the controller recorded and does not run again on a node that has already
+booted since. SSH is a skeleton, and the API rejects SSH and BMC references.
+Ticket integration is a placeholder: `notify.ticket` sends a notification and
+opens no ticket.
 
 ### 4.3 Safety mechanisms and implementation boundary
 
@@ -831,8 +1003,8 @@ placeholders.
 | flap detection | Repeated reopen cycles stop automation. | Detector and reconcile hold/quarantine path are wired. |
 | approvals | Risky steps wait for authenticated, expiring human decisions. | REST, CLI, browser-session and Kubernetes-identity paths record audited decisions; external interactive channels remain optional integrations. |
 | pause | Global and per-node maintenance controls fail closed. | Durable global pause plus maintenance windows are enforced; authenticated REST/CLI controls are implemented. |
-| idempotency | Retries reuse an action ID and replay prior results. | Leased action IDs and v0.4 durable operational idempotency records fence retries; external hardware adapters must honor their deterministic effect ID. |
-| audit | Persist actor, transition, action parameters/result, and dry-run state. | Incident transitions are transactional with audit rows; v0.4 adds per-resource hash-chained operational audit records. |
+| idempotency | Retries reuse an action ID and replay prior results. | Leased action IDs and durable operational idempotency records fence retries; external hardware adapters must honor their deterministic effect ID. |
+| audit | Persist actor, transition, action parameters/result, and dry-run state. | Incident transitions are transactional with audit rows; operational audit records are hash-chained per resource. |
 | verification | Require agent/driver/DCGM health and a quiet window before resolve. | Current agent/runtime evidence and verification windows gate supported actions; hardware qualification remains deployment-specific. |
 
 Both `Postgres` and `executionMode: Enabled` are implemented, but remain
@@ -847,12 +1019,10 @@ The native control panel has these product surfaces:
 1. Fleet and GPU health.
 2. Incidents, audit history, and approvals.
 3. Manual operations and pause/resume.
-4. Validated, versioned configuration.
 
 Every mutation carries an audited actor. The panel supports password/OIDC
 sessions and the break-glass token path; Kubernetes RBAC provides the
-recommended API authorization. SSE updates, a metrics query proxy, and
-versioned configuration editing remain future capabilities.
+recommended API authorization.
 
 Current state: `web/dist/index.html` is a deliberately dependency-free native
 operations console embedded and served by the controller. It covers fleet
@@ -865,6 +1035,7 @@ autonomy lifecycle controls, and the audit explorer. See
 | Route | Purpose | State |
 |---|---|---|
 | `POST /api/v1/webhooks/alertmanager` on 8080 | slow-path alert ingestion | implemented; bearer token required for operator-managed installations (`spec.notifications.webhookToken`); a directly started development binary may opt out only with explicit `-allow-insecure-webhook` |
+| `POST /api/v1/webhooks/vmalert/api/v2/alerts` on 8080 | alerts from vmalert (Alertmanager API v2 body), mapped as the Alertmanager webhook maps them | implemented; the same bearer token |
 | `POST /api/v1/events` on 8443 | agent event ingestion; replay-deduplicated by capture event ID | implemented; mTLS plus Pod/node authorization |
 | `GET /api/v1/agents/register/narrow-v1` on 8443 | exact narrow-registration capability preflight | implemented; mTLS plus Pod/node authorization |
 | `POST /api/v1/agents/register/narrow-v1` on 8443 | narrow agent registration/heartbeat; durable acknowledgment | implemented; mTLS plus Pod/node authorization |
@@ -879,20 +1050,17 @@ autonomy lifecycle controls, and the audit explorer. See
 | `GET /metrics` | controller Prometheus telemetry | implemented |
 | `POST /api/v1/login`, `GET /api/v1/auth/oidc/*`, `GET /api/v1/session` | operator identity: password users (`spec.auth.users`) and OIDC, server-side sessions; decisions audited under the verified identity | implemented |
 | `GET /api/v1/runtime-config` | identity and shape of the configuration live in this controller (`/readyz` carries the same digest unauthenticated) | implemented; operator bearer token |
-| summary/stream proxy APIs | Web UI data beyond the incident/node reads above | planned |
-| configuration/version APIs | validated UI administration | planned |
-| critical v0.4 role authorization | Extended diagnostics and autonomy approvals require verified Kubernetes TokenReview group membership; shared tokens and browser sessions cannot self-assert these grants | implemented |
-| general per-role authorization beyond the critical v0.4 operations | granular access control for every operator action | planned |
+| role authorization for critical operations | Extended diagnostics and autonomy approvals require verified Kubernetes TokenReview group membership; shared tokens and browser sessions cannot self-assert these grants | implemented |
 
 Controller→agent actions flow through the durable store-backed work queue
 above: the agent polls over its authenticated channel and posts results, so
 no per-node listener or serving certificate exists.
-`api/proto/agent/v1/agent.proto` records a possible future push-style
+`api/proto/agent/v1/agent.proto` defines an
 `ExecuteAction`/`GetHealth`/`GetInventory` gRPC contract; it is not wired.
 
 `kubeneuronctl` implements incident control, pause/resume, readiness,
 candidates/previews, health checks, simulations/incidents, autonomy plans and
-the v0.4 audit explorer against the authenticated operator REST API.
+the audit explorer against the authenticated operator REST API.
 
 ## 7. Repository layout
 
@@ -938,54 +1106,23 @@ rejects intent changes or shrink attempts. The API requires a stable
 transition validation cannot be bypassed by removal/re-addition. Storage
 growth rolls the single controller and readiness waits for reported capacity
 and cleared resize state. The claim is controller-owned by the root
-`KubeNeuron`, so deleting that root triggers claim garbage collection; the
-PersistentVolume reclaim policy then controls data retention. The controller
+`KubeNeuron`, so deleting that root triggers claim garbage collection, and the
+PersistentVolume reclaim policy then controls data retention. The supported
+uninstall (`deploy/install.sh --uninstall` without `--delete-data`) keeps the
+claim instead: it marks the claim for this root's name and UID and waits for
+the operator to remove its owner reference, and if that does not happen within
+two minutes it does not remove the installation. A later root of the same name
+adopts the marked claim; the operator does not adopt a claim marked for
+another name or one that another object owns. The controller
 offers a SQLite snapshot endpoint and the operations runbook defines a
 stop/restore procedure. Schema migrations remain forward-only: rollback after
 a migration restores a pre-upgrade snapshot rather than running an old binary
-against a new schema. Explicit retain/existing-claim lifecycle policy remains
-an installer responsibility.
+against a new schema.
 
-ClickHouse remains optional. It may become useful for multi-year raw XID
-analytics, fleet-wide hardware/firmware comparisons, or high-volume raw event
-retention. It must never become the incident lock or workflow authority.
+ClickHouse is not implemented: `spec.archive.clickHouse` may only be omitted
+or `Disabled`.
 
-## 9. Delivery phases
-
-### Current foundation
-
-- Four build targets and package skeletons.
-- Eight `v1alpha1` CRDs and an operator reconciliation path, including the
-  GPUAutonomyPlan validation/status projection.
-- TLS 1.3 agent HTTP ingress with fleet certificates and live Pod-bound
-  Kubernetes authorization for registration/events on the operator path.
-- File and CRD configuration validation, playbook model, state transitions,
-  in-memory safety primitives, SQLite store, event ingestion, watcher/spool,
-  and development deployment assets.
-
-### Phase 1 — executable dry-run runtime
-
-- Wire real NVML, agent RPC with authentication, controller state advancement,
-  verification, supported action implementations, REST/CLI operations, and an
-  approval channel.
-- Prove retry/idempotency and audit behavior in an end-to-end dry-run suite.
-- Add PKI issuance, candidate preflight, expiry/emergency-rotation status, and
-  stronger operator-enforced transaction behavior; authenticate the
-  Alertmanager and action-RPC boundaries, and continue hardening dependency,
-  deletion/update, and Kubernetes upgrade behavior.
-
-### Phase 2 — controlled risky actions and UI
-
-- Add guarded reboot/repair paths, complete flap and maintenance integration,
-  scheduled diagnostics, dashboards, and the authenticated control panel only
-  after Phase 1 safety behavior is testable.
-
-### Phase 3 — scale and breadth
-
-- Evaluate PostgreSQL/HA, ClickHouse archival, Slurm, ticketing/RMA systems,
-  OIDC/SSO, and predictive draining based on demonstrated operational needs.
-
-## 10. Testing strategy
+## 9. Testing strategy
 
 Existing unit coverage includes selected XID parsing/mapping, playbook/state
 validation, safety behavior, kernel parsing, operator snapshot compilation,
@@ -993,12 +1130,18 @@ PVC mutation rules, generation-aware runtime readiness, ownership collisions,
 and stale Ready-condition clearing. Registration tests cover strict HTTP
 acknowledgment, preservation of controller-owned node fields, staleness, and
 loss/recovery transitions. A checked-in, CPU-only kind target installs and
-establishes all eight CRDs, exercises the CEL admission matrix across `KubeNeuron`,
-`GPUSignalMapping`, and `GPUMaintenanceWindow`, and reconciles `GPUPlaybook` and
-`GPURemediationPolicy` fixtures. It also verifies minimal operator RBAC, durable
-registration-readiness loss/recovery, all 11 managed ownership references,
-root readiness, collision non-adoption/failure status, recovery, and an
-acknowledged no-op reconciliation on a digest-pinned Kubernetes v1.33.12 node.
+establishes all eight CRDs, exercises the CEL admission matrix of every kind
+except `AcceleratorRuntimeProfile`, whose CEL rules no harness checks, and
+reconciles `GPUPlaybook` and `GPURemediationPolicy` fixtures. It also verifies
+minimal operator RBAC, durable registration-readiness loss/recovery, the
+controller owner of the core managed objects (the ConfigMaps, ServiceAccounts,
+Service, claim, Deployment, DaemonSet, PodDisruptionBudget, Role, RoleBinding
+and ClusterRoleBinding), root readiness, collision non-adoption/failure
+status, recovery, and an acknowledged no-op reconciliation. The owner check
+does not cover the inventory-summary ConfigMap and the reader Roles and
+RoleBindings the operator also owns, nor the objects only some installations
+have. The default cluster has one control-plane and two worker nodes, all on
+the digest-pinned Kubernetes v1.33.12 image.
 Authentication coverage includes distinct bearer-token checks for the public
 operator API and Alertmanager webhook, public/plaintext separation, valid and
 invalid certificate chains, another installation URI, malformed,
@@ -1019,18 +1162,8 @@ convergence, fresh post-controller agent acknowledgments, workload-scoped
 rollouts, terminal idempotence, bound plan/Secret UIDs, absence of Secret data
 in last-applied annotations, new-identity success, and rejection of both
 retired trust directions.
-The verified cluster has one Kubernetes v1.33.12 node: it proves rejection of
-an arbitrary mismatched node name, not node-A credentials against a real node
-B, and it does not directly exercise the documented Kubernetes 1.29 minimum.
-
-Still required:
-
-- envtest coverage for API admission/CEL and reconciler deletion/update races;
-- integration coverage from event ingestion through durable state transitions
-  and dry-run action verification;
-- authenticated agent action RPC, crash-safe event delivery, and action
-  idempotency/replay tests;
-- additional kind coverage for the minimum supported Kubernetes release,
-  upgrades, deletion races, multi-node impersonation, mixed multi-node
-  rotation, emergency revocation, and rotation-resume races;
-- induced-failure E2E tests before any claim of production remediation.
+The node-identity checks prove rejection of an arbitrary mismatched node
+name, not node-A credentials against a real node B. CI also runs the
+`functional` suite on a digest-pinned Kubernetes v1.29.14 image, the
+documented minimum; that job reports and does not block, and it runs no TLS
+rotation, readiness-outage or collision scenario.

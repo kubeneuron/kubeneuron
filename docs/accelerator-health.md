@@ -89,6 +89,10 @@ The shipped policy packs bind `accelerator-fault` to the RMA ladder (the cloud
 pack: to replacement, with approval), and `accelerator-unallocatable` to
 observe.
 
+A `GPUSignalMapping` does not change these classes: it applies to the agent's
+events and to alerts, not to the Node conditions and DRA device taints this
+page describes.
+
 ## Profiles
 
 Signal names are taken from vendor documentation on 2026-11-18; not validated
