@@ -62,6 +62,25 @@ API is `v1alpha1`.
 
 - Two kinds of node are no longer `Unknown` in readiness and in candidate previews. A node with no GPUs detected is `NotApplicable` with reason `NoAccelerators`. A GPU node that has never sent an accelerator report, and that no runtime profile selects or more than one does, is `ObservedOnly` with reason `ProfileMismatch`. The fleet readiness filters `state=Unknown` and `stale=true` no longer return these nodes; `state=NotApplicable` and `state=ObservedOnly` do. `kubeneuron_decision_evaluations_total` counts them with `state="NotApplicable"` and `state="ObservedOnly"` for the adapters `readiness` and `preview`, not with `state="Unknown"`, and `kubeneuron_decision_stale_evidence_total` no longer counts them. If you alert on these counts or filter on `Unknown`, expect them to drop after the upgrade. `kubeneuronctl readiness` names the nodes with no GPUs detected on one line under its table, not in it; `kubeneuronctl readiness --json` prints every node.
 
+- Until the agent of a node is upgraded, the controller of this release
+  handles that node's agent as in v1.0.0-rc.2: a GPU reset or a reboot that
+  the earlier agent refused without a refusal code is handed to an operator
+  as one whose outcome is unknown, and a `RunDiag` step on a node without a
+  DCGM client is counted as a failed repair and the incident moves on to the
+  next playbook. A reset refused because the GPU is still in use is reported
+  as such with either agent. Do not start Quick or Extended health checks,
+  and keep `RunDiag` out of your playbooks, until every agent is upgraded. A
+  reboot that ran is counted as done with an agent of either release once the
+  node comes back with a new boot ID. Checked in a Linux container with the
+  v1.0.0-rc.2 agent built from source; it has not run on a live cluster.
+
+  To check that every agent is upgraded, see that each agent DaemonSet has
+  rolled out, with UP-TO-DATE equal to DESIRED:
+
+  ```sh
+  kubectl -n <namespace> get daemonsets -l kubeneuron.io/agent=true
+  ```
+
 ### Security
 
 - In v1.0.0-rc.1 and v1.0.0-rc.2, an alert alone, genuine or sent by anyone who has the webhook token, could lead an Automatic policy to replace a node without confirmation by the agent. An Automatic policy no longer replaces a node for an incident that only metric alerts reported: the replacement waits for approval, and the incident says what to check. When the agent or the node's health profile reports the same class on that node, the approval request is withdrawn and the policy re-evaluates the step. If you relied on a replacement from an alert alone, for example where the agent does not report that class, approve those steps or expect them to wait.
@@ -360,7 +379,7 @@ API is `v1alpha1`.
 
 - The controller no longer hands the diagnostic of a Quick or Extended `kubeneuronctl health-check` to the agent again after the health check has ended as `timed_out`. Before, when the agent held the diagnostic at the deadline and its result never arrived, for example because the agent lost it or the node could not be reached, the controller handed the diagnostic out again each time the lease expired, up to eight times, and each time held the node's place for an hour and 15 seconds. Now, once the lease has expired, the controller cancels the diagnostic and records `cancel-action` in the health check's audit trail. While the lease lasts, the diagnostic stays with the agent, which may still be running it. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
 
-- A GPU reset that the agent refused before it started — the GPU was still in use, had moved, was a MIG instance, or the node was not armed for it — was handed to an operator as a reset whose outcome is unknown, with advice to compare the action with the device. The operator is now told that the agent did not start the reset and why, and that the reset did not change the device; the repair is not escalated. A reset that failed once it was issued is handled as before. This needs the agent and the controller of this release; with an earlier agent, a refused reset is handed over as before. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
+- A GPU reset that the agent refused before it started — the GPU was still in use, had moved, was a MIG instance, or the node was not armed for it — was handed to an operator as a reset whose outcome is unknown, with advice to compare the action with the device. The operator is now told that the agent did not start the reset and why, and that the reset did not change the device; the repair is not escalated. A reset that failed once it was issued is handled as before. This needs the agent and the controller of this release; with an earlier agent, a refused reset is handed over as before, except one refused because the GPU was still in use, which the operator is told about as above. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
 
 - A reboot whose command failed, or that the agent did not answer, was treated as a failed step, and the repair escalated to the next playbook while the node may have been rebooting. KubeNeuron now waits within the step's timeout for the node to come back with a new boot ID, and then counts the reboot as done. If the node does not come back, the repair escalates only when no step of the next playbook runs through the node's agent, as in a node replacement. Otherwise the incident is handed to an operator, and KubeNeuron starts no other repair on the node until the incident is resolved or the node comes back with a new boot ID. A reboot that the agent refused before running its command is handed to an operator with the reason and is not escalated. With an earlier agent, a refused reboot is handled as one whose outcome is unknown. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
 

@@ -431,10 +431,16 @@ Always: **CRDs → operator → controller/agent images.**
 
 ## Version skew
 
-The agent posts with an exact versioned capability token: an upgraded agent
-against an older controller (or vice versa) fails closed on registration
-rather than corrupting inventory. Complete the controller rollout before or
-together with the agent rollout inside one release; do not run mixed
+Before it registers, the agent asks the controller which registration
+protocol it serves, and registers only with a protocol of its own
+(`kubeneuron-agent-registration/v2`, or `/v1` with an older controller). An
+agent and a controller that have no protocol in common do not register: the
+agent stays not Ready instead of reporting to a controller that would read it
+wrongly. v1.0.0-rc.2 and this release have the same protocols: during the
+upgrade, an agent of v1.0.0-rc.2 registers with the new controller and
+carries out its actions, with the limits in the changelog's "Read before
+upgrading". Mixed versions with v1.0.0-rc.1 were not checked. Upgrade the
+controller first, then the agents, as described above; do not run mixed
 versions longer than a rolling upgrade needs.
 
 ## Rolling back
