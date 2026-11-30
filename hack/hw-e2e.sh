@@ -624,41 +624,40 @@ cmd_deploy() {
 	[ "$install_rc" -eq 0 ] || die "install.sh failed with $install_rc"
 	assert_kube_target
 
-	# Arm the agent's host tooling. THIS IS THE STEP THAT MAKES THIS TARGET
-	# ABOUT NVIDIA AT ALL, and it was missing for every run this stand has ever
-	# done.
+	# Point the agent at the GPU nodes and at their DCGM.
 	#
 	# install.sh writes an agent block of image + tolerations and nothing else,
 	# because it also installs onto CPU-only clusters. The shipped agent image is
 	# distroless and carries exactly three executables — its own binary, dcgmi
-	# and nsenter — so with no host mounts there is no nvidia-smi on PATH, and
-	# cmd/kubeneuron-agent/main.go takes its default branch: warn once, run on
-	# nvml.Fake. Everything this target claims to prove then unravels quietly:
-	# the DCGM/nvidia-smi watcher is only built for a real driver, NVIDIA
-	# observation is switched off so no accelerator report is ever produced,
-	# GPUByPCIAddr finds nothing so every incident is node-scoped rather than
-	# device-scoped, and the agent refuses the controller's armed answer. The run
-	# stays green throughout, on a real T4, having exercised a simulator.
+	# and nsenter — so nvidia-smi has to come from outside the image. This run
+	# enables no node-level actions, so with the default deviceAccess
+	# NvidiaRuntime the operator passes --nvidia-runtime-devices and the NVIDIA
+	# container runtime gives the agent the GPUs and nvidia-smi. An agent that
+	# gets no GPUs from the runtime runs with none; an agent with no nvidia-smi
+	# on PATH and without that flag takes the default branch of
+	# cmd/kubeneuron-agent/main.go: warn once, run on nvml.Fake. Either way
+	# everything this target claims to prove unravels quietly: the
+	# DCGM/nvidia-smi watcher is only built for a real driver, no accelerator
+	# report names a GPU, and every incident is node-scoped rather than
+	# device-scoped. The run stays green throughout, on a real T4, having
+	# proved nothing about it.
 	#
-	# Declaring hostTooling is also what arms --require-real-driver, which turns
-	# that silent fallback into a startup failure. That is the real assertion
-	# here; assert_real_driver below is the second one, for a regression in the
-	# wiring itself rather than in the node.
-	# The nodeSelector is not optional here, and leaving it out breaks the run
-	# before the assertion below can say anything useful.
+	# Declaring hostTooling arms --require-real-driver only with node-level
+	# actions, and this run enables none (install.sh runs without
+	# --policy-pack): the operator drops hostTooling except dcgmEndpoint and
+	# renders no --require-real-driver. assert_real_driver below is the
+	# assertion: it fails the run when the agent logs the fallback.
 	#
 	# hostTooling is a property of the ONE agent DaemonSet, and install.sh gives
 	# that DaemonSet no nodeSelector at all — it tolerates everything, because it
 	# also installs onto CPU-only clusters. This stand's cluster has a two-node
-	# m6i.large CPU nodegroup beside the GPU one. Arming host tooling fleet-wide
-	# therefore hands --require-real-driver to the CPU agents too, and that flag
-	# does exactly what it promises: no nvidia-smi, exit 1, CrashLoopBackOff.
-	#
-	# The operator's Ready condition requires every scheduled agent to be
-	# available, so wait_for_installation_ready below would time out after five
-	# minutes with "condition never met" — after paying for a cluster and three
-	# image builds, and without ever reaching assert_real_driver, whose whole
-	# job is to name this class of failure.
+	# m6i.large CPU nodegroup beside the GPU one. The nodeSelector keeps the
+	# agent on the GPU nodes. With node-level actions, host tooling armed
+	# fleet-wide would hand --require-real-driver to the CPU agents too: no
+	# nvidia-smi, exit 1, CrashLoopBackOff. The operator's Ready condition
+	# requires every scheduled agent to be available, so
+	# wait_for_installation_ready below would then time out after five minutes
+	# with "condition never met", without ever reaching assert_real_driver.
 	log "deploy: arming host tooling on the GPU nodes so the agent runs on a real driver"
 	kubectl -n "$RUNTIME_NAMESPACE" patch kubeneuron "$ROOT_NAME" --type merge \
 		-p '{"spec":{"agent":{"nodeSelector":{"nvidia.com/gpu.present":"true"},"hostTooling":{"binDir":"/usr/bin","libDirs":["/usr/lib64"],"dcgmEndpoint":"nvidia-dcgm.gpu-operator.svc:5555"}}}}'
@@ -685,20 +684,18 @@ cmd_deploy() {
 	log "deploy: KubeNeuron Ready"
 }
 
-# assert_real_driver refuses to let the NVIDIA phases run against nvml.Fake.
+# assert_real_driver refuses to let the NVIDIA phases run against nvml.Fake or
+# with no GPUs.
 #
-# Two independent checks, because they fail for different reasons:
+# Two checks, because they fail for different reasons:
 #
-#   1. The DaemonSet rolls out. With hostTooling declared the agent runs with
-#      --require-real-driver, so an agent that cannot find nvidia-smi crash-loops
-#      instead of falling back. If the node's NVIDIA userspace is not where
-#      binDir/libDirs say it is, this is where the run stops — at deploy, for a
-#      nameable reason, rather than fifty minutes later in an assertion about
-#      something else.
-#   2. No pod logged the fallback. Check (1) cannot see a regression in the
-#      operator's own wiring: if agentHostToolingWiring stopped emitting
-#      --require-real-driver, the agent would start happily on Fake and roll out
-#      clean. The warning is the only evidence of that, and it is one grep.
+#   1. The DaemonSet rolls out. An agent that does not start stops the run here,
+#      at deploy, for a nameable reason, rather than fifty minutes later in an
+#      assertion about something else.
+#   2. The agent on the GPU node logged no fallback. This run renders no
+#      --require-real-driver, so an agent on nvml.Fake, or one the container
+#      runtime gave no GPUs, starts and rolls out clean. Its warning is the
+#      only evidence of that, and it is one grep.
 assert_real_driver() {
 	local node agent_pod
 	node=$(gpu_node)
@@ -706,7 +703,7 @@ assert_real_driver() {
 
 	log "deploy: asserting the agent on $node is on the node's real driver"
 	kubectl -n "$RUNTIME_NAMESPACE" rollout status "daemonset/${ROOT_NAME}-agent" --timeout=5m ||
-		die "the agent DaemonSet did not roll out after host tooling was armed; --require-real-driver refuses to start without nvidia-smi, so check binDir/libDirs against this AMI's NVIDIA userspace layout"
+		die "the agent DaemonSet did not roll out after the agent was pointed at the GPU nodes; check the events and logs of its Pods"
 
 	agent_pod=$(kubectl -n "$RUNTIME_NAMESPACE" get pods \
 		-l "app.kubernetes.io/instance=${ROOT_NAME},kubeneuron.io/agent=true" \
