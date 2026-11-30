@@ -299,7 +299,7 @@ func TestDirectReplaceDiagnostic(t *testing.T) {
 		"azure":     "/subscriptions/00000000-1111-2222-3333-444444444444",
 	} {
 		t.Run(provider, func(t *testing.T) {
-			var cause error = errors.New(diagnostic)
+			cause := errors.New(diagnostic)
 			reason := "cloud operation failed"
 			if provider == "azure-tag" {
 				reason = "azure: machine X is replaced; clearing the replacement tag of agent pool P failed"
