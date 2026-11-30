@@ -501,6 +501,33 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 			c.endIfNodeRemovedOutside(ctx, inc)
 			continue
 		}
+		// Another incident replaced the machine this one opened on: this one
+		// ends with that one, whatever its own ladder (endWithRemovedMachine),
+		// and holds while that one still verifies its replacement.
+		if owner, _, err := c.machineReplacer(ctx, inc); err != nil || owner != nil {
+			if err == nil {
+				if _, err = c.endWithRemovedMachine(ctx, inc); err != nil {
+					c.log.Warn("ending an incident whose machine another incident replaced failed", "incident", inc.ID, "err", err)
+				}
+			}
+			continue
+		}
+		// It waited on another incident's repair of this node, and retention
+		// has since deleted that incident: nothing says how its repair ended.
+		if ownerID, err := c.deletedRepairOwner(ctx, inc); err != nil || ownerID != "" {
+			if err == nil {
+				err = c.quarantine(ctx, inc, handover{
+					What:        fmt.Sprintf("Incident %s was repairing this node and is no longer in the store, so KubeNeuron cannot tell how its repair ended; the Node no longer exists.", ownerID),
+					Check:       "Check that the pool has the node you expect, then run",
+					Command:     "kubeneuronctl resolve " + inc.ID,
+					auditParams: map[string]string{"owner_id": ownerID},
+				})
+			}
+			if err != nil {
+				c.log.Warn("ending an incident whose repair owner was deleted failed", "incident", inc.ID, "err", err)
+			}
+			continue
+		}
 		message := fmt.Sprintf("node %s no longer exists; the incident cannot be remediated and is closed as replaced", inc.Target.Node)
 		action := "node-replaced"
 		if inc.RepairNodeUID == "" {
@@ -698,4 +725,32 @@ func (c *Controller) playbookHasCloudStep(ctx context.Context, inc *types.Incide
 
 func cloudRecoveryAction(wire string) bool {
 	return wire == "platform.recycle_node" || wire == "platform.replace_node"
+}
+
+// deletedRepairOwner is the incident inc last waited on for the repair of its
+// node when that incident is no longer in the store, or "". An incident that
+// ran a step of its own after the wait repaired the node itself.
+func (c *Controller) deletedRepairOwner(ctx context.Context, inc *types.Incident) (string, error) {
+	entries, err := c.store.AuditTrail(ctx, inc.ID)
+	if err != nil {
+		return "", err
+	}
+	owner := ""
+	for _, entry := range entries {
+		switch {
+		case entry.Action == "wait-for-node-repair" && entry.Params["owner_id"] != "":
+			owner = entry.Params["owner_id"]
+		case entry.ToState == types.StateExecuting:
+			owner = ""
+		}
+	}
+	if owner == "" {
+		return "", nil
+	}
+	if _, err := c.store.GetIncident(ctx, owner); errors.Is(err, store.ErrNotFound) {
+		return owner, nil
+	} else if err != nil {
+		return "", err
+	}
+	return "", nil
 }
