@@ -49,9 +49,9 @@ AKS:
       written for it: a retry or a controller restart between the growth and
       the delete finds the new node as the only one that joined the pool
       (`pool`). It has been exercised with simulated providers only.
-    - On a pool under the **cluster autoscaler**, the pool's size is left
-      alone. The machine is deleted and the autoscaler decides whether a new
-      one comes.
+    - On a pool under the **cluster autoscaler**, KubeNeuron deletes the
+      machine and does not grow the pool. The pool has one node fewer until
+      the autoscaler adds one, and the autoscaler decides whether it does.
 - One replacement runs per pool at a time. KubeNeuron marks a pool it has
   grown with the `kubeneuron-replacing` tag. A retry continues the same
   replacement and never grows the pool twice. Before the resize is sent, the
@@ -133,6 +133,13 @@ after every check, no `aks-auto-repair` event on the node in the last hour
 has been seen, the node's events could be read in full and the pool has no
 operation running. Otherwise recovery holds. KubeNeuron does not use AKS
 system labels, taints or annotations to keep auto-repair away from a node.
+
+These checks hold an incident whose ladder, from its current playbook on, has
+a `ReplaceNode` or `RecycleNode` step, also before its steps on the node. An
+incident of a ladder without such a step runs its steps on the node, such as
+a GPU reset or a reboot, without them. Its cordon, drain and eviction of GPU
+workloads wait for them if KubeNeuron matched the node to its machine when the
+incident opened.
 
 This rests on the AKS documentation and still has to be shown on a live
 cluster.

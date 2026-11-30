@@ -1,7 +1,8 @@
 # The workhorse playbook for hardware-critical GPU errors (XID 48/95,
 # NVLink, driver hang): move workloads off, reset the GPU, verify, return
 # the node to service. A human approves the drain, the first step that ends
-# running work; the reset that follows runs without asking again.
+# running work, and then the reset: KubeNeuron asks before every step on the
+# node, whatever the step's approval says.
 name: drain-and-reset
 target: gpu
 cooldown: 1h

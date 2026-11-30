@@ -13,6 +13,11 @@ spec.reliability.targets
 # a KubeNeuron field.
 spec.template.spec.containers
 
+# A core Kubernetes Node field inside a kubectl custom-columns expression: the
+# operations guide lists the nodes someone uncordoned by hand. Not a
+# KubeNeuron field.
+spec.unschedulable
+
 # A POD's spec, not KubeNeuron's. The documented check reads the DCGM
 # engine's image out of the gpu-operator DaemonSet to compare its version
 # against the agent's dcgmi client — the check that stops the second

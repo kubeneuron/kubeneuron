@@ -22,17 +22,18 @@
 # WHERE THE APPROVAL GATES ARE, AND WHY
 #
 # One rule, applied everywhere: a human decides before the first step that ENDS
-# RUNNING WORK. Cordon, the idle guards, bundle collection and verification run
-# unattended — they protect or observe, and every one of them is reversible.
-# Drain, targeted eviction, a device reset and a reboot are not, so each ladder
-# parks at the first of those it reaches.
+# RUNNING WORK. Cordon and verification run unattended — they protect or
+# observe, and both are reversible. Drain, targeted eviction, a device reset and
+# a reboot are not, so each ladder carries approval: Required at the first of
+# those it reaches.
 #
-# A ladder does NOT re-ask further down. Once a human has agreed to empty a
-# node, stopping again before touching the now-idle device would leave the node
-# out of service waiting for a second click — a real cost paid for no extra
-# decision. The exception is Reboot, which the CRD schema itself requires an
-# approval for and which cannot be waived here; that gate is also the right
-# place to reconsider, because the reboot is what takes the machine away.
+# The controller asks more often than this pack says. Every step that runs ON
+# THE NODE — the idle guards, a device reset, bundle collection, a reboot — asks
+# for approval whatever its approval field says, and a policy in Automatic mode
+# cannot use a ladder with such a step. So a ladder DOES re-ask further down:
+# the reset of kubeneuron-drain-and-reset asks again after its drain, and the
+# node stays cordoned while it waits. Reboot also needs approval: Required in
+# the playbook itself; the CRD schema refuses a Reboot step without it.
 #
 # The net effect: an installation that applies this pack and then switches
 # spec.safety.executionMode to Enabled has automated detection, protection,
@@ -152,8 +153,9 @@ spec:
 # before it unattended, because closing a node to NEW work while a human is
 # deciding is protection, and it is undone by the uncordon at the end.
 #
-# The reset does not ask again: by the time it runs, a human has already agreed
-# to empty this node, and pausing a second time would strand a drained node.
+# The reset asks again although it carries no approval of its own: a device
+# reset, like every step on the node, asks whatever its approval says (see the
+# top of this file). The drained node stays cordoned while it waits.
 #
 # effects: [nodeScheduling] is required by the compiler — the target is a GPU
 # but the ladder changes the whole node's scheduling, and that has to be
@@ -187,10 +189,11 @@ spec:
 ---
 # Take the whole machine down and bring it back.
 #
-# Blast radius: the node. Two approvals, and the second one is not this pack's
-# choice — the CRD schema refuses a Reboot step that does not require one. The
-# bundle is collected between them so the evidence survives the reboot that
-# destroys the kernel log it came from.
+# Blast radius: the node. It asks three times: before the drain, before the
+# bundle collection, a step on the node, and before the reboot, which is not
+# this pack's choice — the CRD schema refuses a Reboot step that does not
+# require approval. The bundle is collected before the reboot so the evidence
+# survives the reboot that destroys the kernel log it came from.
 apiVersion: kubeneuron.io/v1alpha1
 kind: GPUPlaybook
 metadata:

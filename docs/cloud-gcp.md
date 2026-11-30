@@ -248,6 +248,13 @@ the node's pool or one of its nodes; one on the cluster does not. A pool with
 auto-repair turned off has the same checks, but the node's Ready state is
 not read again after them.
 
+These checks hold an incident whose ladder, from its current playbook on, has
+a `ReplaceNode` or `RecycleNode` step, also before its steps on the node. An
+incident of a ladder without such a step runs its steps on the node, such as
+a GPU reset or a reboot, without them. Its cordon, drain and eviction of GPU
+workloads wait for them if KubeNeuron matched the node to its instance when the
+incident opened.
+
 While the node's host is under or due for maintenance (the
 `cloud.google.com/active-node-maintenance` label, or upcoming maintenance on
 the VM), the incident records it and no recovery step starts.

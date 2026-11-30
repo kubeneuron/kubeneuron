@@ -1529,6 +1529,37 @@ func TestARetainedHoldOutlivesAManualUncordon(t *testing.T) {
 	}
 }
 
+// TestAManualUncordonLeavesTheMarksOfAKnownIncident: after `kubectl
+// uncordon` of a node that an incident still holds, nothing here lists the
+// node or clears it, so KubeNeuron's annotations and the Karpenter pin stay.
+// Only the holds of unknown incidents are cleared after a release by hand.
+func TestAManualUncordonLeavesTheMarksOfAKnownIncident(t *testing.T) {
+	client := fake.NewSimpleClientset(gpuNode("gpu-1", "8"))
+	applyAPIServerPatchSemantics(client)
+	p := &Platform{client: client}
+	ctx := context.Background()
+	if err := p.CordonForOwner(ctx, "gpu-1", "inc-1", "kubeneuron: ecc-dbe (inc-1)"); err != nil {
+		t.Fatal(err)
+	}
+	node := nodeState(t, client, "gpu-1")
+	node.Spec.Unschedulable = false
+	if _, err := client.CoreV1().Nodes().Update(ctx, node, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if listed, err := p.CordonedNodes(ctx); err != nil || len(listed) != 0 {
+		t.Fatalf("after the manual uncordon: cordoned=%+v err=%v, want none", listed, err)
+	}
+	if cleared, err := p.ClearUnknownCordonsReleasedByHand(ctx); err != nil || len(cleared) != 0 {
+		t.Fatalf("cleared=%v err=%v, want the hold of a known incident left alone", cleared, err)
+	}
+	got := nodeState(t, client, "gpu-1")
+	for _, ann := range []string{cordonOwnersAnnotation, cordonReasonAnnotation, cordonRestoreAnnotation, doNotDisruptAnnotation} {
+		if _, present := got.Annotations[ann]; !present {
+			t.Fatalf("%s was removed from a node uncordoned by hand: %v", ann, got.Annotations)
+		}
+	}
+}
+
 // TestUncordonTakesTheHeldMarkWithIt: the mark is designed to outlive the
 // incident row, so one left on a node that is back in service is read by the
 // next janitor pass as "a human owns this cordon" — and the next incident to

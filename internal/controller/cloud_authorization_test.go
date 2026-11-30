@@ -272,3 +272,47 @@ func TestCloudWaitingAssessmentCacheDoesNotCacheExecutionGate(t *testing.T) {
 		t.Fatalf("calls=%d audit=%d", p.calls, counted.reads)
 	}
 }
+
+// TestNativeRepairHoldsANodeStepOnlyOnACloudLadder covers a GPU reset. The
+// same holds for every step on the node of a ladder without a cloud step: it
+// runs without asking the provider, and a cordon waits for the provider only
+// when the incident's node was matched to its cloud instance.
+func TestNativeRepairLeavesEveryStepOnTheNodeOfALadderWithoutACloudStep(t *testing.T) {
+	pin := cloud.NodeIdentity{Node: "node-a", NodeUID: "uid", ProviderID: "aws:///zone/i-1", InstanceID: "i-1", BootID: "boot"}
+	p := &changingEligibilityPlatform{verdict: cloud.RecoveryEligibility{Identity: pin, Mode: cloud.RepairOn, ReplaceAllowed: true, Reason: "the provider repairs this node itself"}}
+	c, st := stackTestController(t, p)
+	ctx := context.Background()
+	cordon := playbook.Step{Name: "cordon", Action: "platform.cordon"}
+	nodeSteps := []playbook.Step{
+		{Name: "reboot", Action: "agent.reboot"},
+		{Name: "driver", Action: "agent.driver_reinstall"},
+		{Name: "script", Action: "agent.run_script"},
+	}
+	engine, err := playbook.NewEngine(map[string]*playbook.Playbook{
+		"node": {Name: "node", Steps: append([]playbook.Step{cordon}, nodeSteps...)},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetEngine(engine)
+	inc := &types.Incident{ID: "node-ladder", Playbook: "node", State: types.StateEvaluating, Target: types.Target{Node: "node-a"}, CloudIdentity: &pin}
+	if err := st.CreateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range nodeSteps {
+		if held, _, err := c.holdUnavailableCloudRecovery(ctx, inc, &step); err != nil || held {
+			t.Fatalf("%s: held=%v err=%v", step.Action, held, err)
+		}
+		if err := c.requireCloudRecovery(ctx, inc, &step); err != nil {
+			t.Fatalf("%s refused at the final boundary: %v", step.Action, err)
+		}
+	}
+	if p.calls != 0 {
+		t.Fatalf("the provider was asked %d times about steps on the node", p.calls)
+	}
+	unmatched := *inc
+	unmatched.CloudIdentity = nil
+	if err := c.requireCloudRecovery(ctx, &unmatched, &cordon); err != nil || p.calls != 0 {
+		t.Fatalf("cordon of a node not matched to its instance: err=%v provider calls=%d", err, p.calls)
+	}
+}

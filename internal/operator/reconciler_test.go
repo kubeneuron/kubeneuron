@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -241,6 +243,156 @@ func TestReconcileClearsChildSuccessStatusWhenConfigurationIsInvalid(t *testing.
 		policyReady.Status != metav1.ConditionFalse || policyReady.Reason != "CompilationFailed" ||
 		policyReady.ObservedGeneration != policy.Generation {
 		t.Fatalf("GPURemediationPolicy status = %#v, want current failed status", actualPolicy.Status)
+	}
+}
+
+// A window stored with matchExpressions before the API rejected them fails
+// the whole snapshot, not only the windows: until it is fixed, a new per-node
+// pause is not published and the controller Deployment does not take a new
+// execution mode either. Removing the window publishes both.
+func TestStoredWindowWithExpressionsHoldsBackEveryConfigurationChange(t *testing.T) {
+	ctx := context.Background()
+	scheme := newOperatorScheme(t)
+	installation := testKubeNeuron()
+	installation.UID = types.UID("fleet-uid")
+	playbook, policy := reconcileConfiguration(installation)
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: installation.Spec.Namespace}}
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(
+			&kubeneuronv1alpha1.KubeNeuron{},
+			&kubeneuronv1alpha1.GPUPlaybook{},
+			&kubeneuronv1alpha1.GPURemediationPolicy{},
+			&kubeneuronv1alpha1.GPUMaintenanceWindow{},
+			&kubeneuronv1alpha1.GPUNodeConfig{},
+			&appsv1.Deployment{},
+			&appsv1.DaemonSet{},
+		).
+		WithObjects(installation, namespace, playbook, policy).
+		Build()
+	reconciler := &KubeNeuronReconciler{Client: fakeClient, Scheme: scheme}
+	request := ctrl.Request{NamespacedName: types.NamespacedName{Name: installation.Name}}
+	if _, err := reconciler.Reconcile(ctx, request); err != nil {
+		t.Fatalf("Reconcile() error = %v", err)
+	}
+	runtimeKey := client.ObjectKey{Name: installation.Name + RuntimeConfigSuffix, Namespace: installation.Spec.Namespace}
+	deploymentKey := client.ObjectKey{Name: installation.Name + "-controller", Namespace: installation.Spec.Namespace}
+	var published corev1.ConfigMap
+	if err := fakeClient.Get(ctx, runtimeKey, &published); err != nil {
+		t.Fatal(err)
+	}
+
+	start := metav1.Now()
+	end := metav1.NewTime(start.Add(time.Hour))
+	window := &kubeneuronv1alpha1.GPUMaintenanceWindow{
+		ObjectMeta: metav1.ObjectMeta{Name: "legacy-window"},
+		Spec: kubeneuronv1alpha1.GPUMaintenanceWindowSpec{
+			KubeNeuronRef: installation.Name,
+			StartsAt:      &start, EndsAt: &end, PauseAutomation: true,
+			NodeSelector: metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "maintenance", Operator: metav1.LabelSelectorOpExists},
+			}},
+		},
+	}
+	pause := &kubeneuronv1alpha1.GPUNodeConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-a"},
+		Spec:       kubeneuronv1alpha1.GPUNodeConfigSpec{KubeNeuronRef: installation.Name, NodeName: "node-a", Paused: true},
+	}
+	for _, obj := range []client.Object{window, pause} {
+		if err := fakeClient.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var root kubeneuronv1alpha1.KubeNeuron
+	if err := fakeClient.Get(ctx, client.ObjectKey{Name: installation.Name}, &root); err != nil {
+		t.Fatal(err)
+	}
+	root.Spec.Safety.ExecutionMode = kubeneuronv1alpha1.ExecutionModePaused
+	if err := fakeClient.Update(ctx, &root); err != nil {
+		t.Fatal(err)
+	}
+
+	startPaused := func() bool {
+		t.Helper()
+		var deployment appsv1.Deployment
+		if err := fakeClient.Get(ctx, deploymentKey, &deployment); err != nil {
+			t.Fatal(err)
+		}
+		return slices.Contains(deployment.Spec.Template.Spec.Containers[0].Args, "--start-paused")
+	}
+	runtimeData := func() map[string]string {
+		t.Helper()
+		var cm corev1.ConfigMap
+		if err := fakeClient.Get(ctx, runtimeKey, &cm); err != nil {
+			t.Fatal(err)
+		}
+		return cm.Data
+	}
+	versions := func() map[string]string {
+		t.Helper()
+		out := map[string]string{}
+		for _, list := range []client.ObjectList{&corev1.ConfigMapList{}, &appsv1.DeploymentList{}, &appsv1.DaemonSetList{}} {
+			if err := fakeClient.List(ctx, list, client.InNamespace(installation.Spec.Namespace)); err != nil {
+				t.Fatal(err)
+			}
+			items, err := meta.ExtractList(list)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, item := range items {
+				obj := item.(client.Object)
+				out[fmt.Sprintf("%T %s", obj, obj.GetName())] = obj.GetResourceVersion()
+			}
+		}
+		return out
+	}
+	before := versions()
+
+	if _, err := reconciler.Reconcile(ctx, request); err != nil {
+		t.Fatalf("Reconcile() with the stored window error = %v", err)
+	}
+	if got := runtimeData(); !reflect.DeepEqual(got, published.Data) {
+		t.Fatalf("runtime ConfigMap changed while a window does not compile: %#v, want %#v", got, published.Data)
+	}
+	if got := versions(); !reflect.DeepEqual(got, before) {
+		t.Fatalf("the operator wrote runtime objects while a window does not compile: %v, before %v", got, before)
+	}
+	if startPaused() {
+		t.Fatal("controller Deployment took the new execution mode while a window does not compile")
+	}
+	if err := fakeClient.Get(ctx, client.ObjectKey{Name: installation.Name}, &root); err != nil {
+		t.Fatal(err)
+	}
+	valid := meta.FindStatusCondition(root.Status.Conditions, "ConfigurationValid")
+	if valid == nil || valid.Status != metav1.ConditionFalse || valid.Reason != "ValidationFailed" ||
+		!strings.Contains(valid.Message, `maintenance window "legacy-window"`) {
+		t.Fatalf("root ConfigurationValid = %#v, want False/ValidationFailed naming the window", valid)
+	}
+	ready := meta.FindStatusCondition(root.Status.Conditions, "Ready")
+	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != "ConfigurationInvalid" {
+		t.Fatalf("root Ready = %#v, want False/ConfigurationInvalid", ready)
+	}
+	for _, obj := range []client.Object{window, pause, playbook, policy} {
+		if err := fakeClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+			t.Fatal(err)
+		}
+		if c := meta.FindStatusCondition(conditionsOf(t, obj), "Ready"); c == nil || c.Status != metav1.ConditionFalse ||
+			c.Reason != "CompilationFailed" || !strings.Contains(c.Message, `maintenance window "legacy-window"`) {
+			t.Fatalf("%T %s Ready = %#v, want False/CompilationFailed naming the window", obj, obj.GetName(), c)
+		}
+	}
+
+	if err := fakeClient.Delete(ctx, window); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(ctx, request); err != nil {
+		t.Fatalf("Reconcile() after removing the window error = %v", err)
+	}
+	if got := runtimeData()["node-configs.yaml"]; !strings.Contains(got, "node-a") {
+		t.Fatalf("node-configs.yaml = %q, want the pause of node-a once the window is gone", got)
+	}
+	if !startPaused() {
+		t.Fatal("controller Deployment lacks --start-paused once the window is gone")
 	}
 }
 

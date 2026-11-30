@@ -354,9 +354,13 @@ The controller applies the whole-node rule to file playbooks too (the
 `-playbooks` directory, read at start and on every reload): a step with
 `agent.reboot`, `platform.recycle_node` or `platform.replace_node` that does
 not say `approval: required` is refused, and the reload keeps the running
-configuration. The shipped file ladders in `configs/playbooks` ask a human at
-the same steps as the CRD pack in `config/policies`: at the first step that
-ends running work (drain, eviction or device reset), and at every reboot.
+configuration. The shipped file ladders in `configs/playbooks` set
+`approval: required` at the same steps as the CRD pack in `config/policies`:
+at the first step that ends running work (drain, eviction or device reset),
+and at every reboot. KubeNeuron also asks for approval before every step that
+runs on the node, whatever the step says: an idle check, a wait for an idle
+GPU, a GPU reset, a bundle collection or a reboot. In `drain-and-reset` the
+reset asks again after the drain, and the node stays cordoned while it waits.
 
 File playbooks are decoded strictly: an unknown or misspelt key (for example
 `approve: required`) and a second YAML document in one file are errors at

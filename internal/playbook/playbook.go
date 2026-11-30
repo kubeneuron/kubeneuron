@@ -45,11 +45,13 @@ type Step struct {
 }
 
 // NeedsApproval reports whether the step requires human approval: when the
-// step says so, and always for an action the registry marks ForcesApproval
-// (reboot, recycle_node, replace_node), whatever the playbook text says.
-// Validate rejects such a step without `approval: required`; this is the
-// second line, so a playbook that reached the engine by another path still
-// cannot restart or destroy a node unattended.
+// step says so, and always, whatever the playbook text says, for an action
+// that runs on the node (IsNodeLevelAction: an idle check, a GPU reset, a
+// bundle collection, a reboot, ...) and for an action the registry marks
+// ForcesApproval (reboot, recycle_node, replace_node). Validate rejects a
+// ForcesApproval step without `approval: required`; this is the second line,
+// so a playbook that reached the engine by another path still cannot restart
+// or destroy a node unattended.
 func (s Step) NeedsApproval() bool {
 	if s.Approval == "required" || IsNodeLevelAction(s.Action) {
 		return true

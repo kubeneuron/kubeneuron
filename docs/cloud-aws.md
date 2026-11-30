@@ -123,9 +123,14 @@ After replacement, the last desired size requested through EKS is the original s
 
 ## When EKS's own repair holds a replacement
 
-KubeNeuron and EKS node auto repair do not act on the same node group. While
-auto repair is enabled, KubeNeuron opens incidents for the group's nodes but
-does not replace them. Turning auto repair off is your decision: EKS then
+While EKS node auto repair is enabled for a node group, KubeNeuron opens
+incidents for the group's nodes but does not replace them. An incident whose
+ladder, from its current playbook on, has a `ReplaceNode` or `RecycleNode`
+step waits, also before its steps on the node. An incident of a ladder
+without such a step runs its steps on the node, such as a GPU reset or a
+reboot, while EKS can repair the same node. Its cordon, drain and eviction of
+GPU workloads wait if KubeNeuron matched the node to its EC2 instance when the
+incident opened. Turning auto repair off is your decision: EKS then
 stops repairing nodes in that group, including for conditions KubeNeuron does
 not detect. KubeNeuron does not change this setting.
 

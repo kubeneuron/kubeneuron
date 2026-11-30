@@ -155,3 +155,40 @@ func TestDegradedInventoryRequiresFreshDriverHealth(t *testing.T) {
 		})
 	}
 }
+
+// Only an NVIDIA report vouches for the GPUs' health after a recycle. An AWS
+// Neuron report, observation only, shows that the devices are present: enough
+// for an incident of the node, never for an incident of one device. Another
+// vendor has no adapter in this build, so its report is not ready and lists no
+// device, or at best degraded, and never verifies a recycle.
+func TestRecycleInventoryChecksHealthOnlyOnNVIDIA(t *testing.T) {
+	now := time.Now().UTC()
+	completed := now.Add(-time.Minute)
+	pin := cloud.NodeIdentity{Node: "node-a", NodeUID: "uid", ProviderID: "p", InstanceID: "i", BootID: "new"}
+	neuron := []types.AgentAcceleratorDevice{{ID: "neuron0", Kind: types.AcceleratorDevicePhysical, Family: types.AcceleratorFamilyNeuron}}
+	gpu := []types.AgentAcceleratorDevice{{ID: "gpu", Kind: types.AcceleratorDevicePhysical, Family: types.AcceleratorFamilyGPU, DriverHealthyAt: &now}}
+	for _, tc := range []struct {
+		name      string
+		vendor    types.AcceleratorVendor
+		readiness types.AcceleratorReadiness
+		devices   []types.AgentAcceleratorDevice
+		target    string
+		want      bool
+	}{
+		{"neuron present, node incident", types.AcceleratorVendorAWS, types.AcceleratorReadinessObserved, neuron, "", true},
+		{"neuron present, device incident", types.AcceleratorVendorAWS, types.AcceleratorReadinessObserved, neuron, "neuron0", false},
+		{"neuron device unreadable", types.AcceleratorVendorAWS, types.AcceleratorReadinessDegraded, neuron, "", false},
+		{"other vendor without an adapter", types.AcceleratorVendorAMD, types.AcceleratorReadinessNotReady, nil, "", false},
+		{"other vendor degraded, driver probed since", types.AcceleratorVendorAMD, types.AcceleratorReadinessDegraded, gpu, "", false},
+		{"nvidia present only", types.AcceleratorVendorNVIDIA, types.AcceleratorReadinessObserved, gpu, "", false},
+		{"nvidia degraded, driver probed since", types.AcceleratorVendorNVIDIA, types.AcceleratorReadinessDegraded, gpu, "gpu", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &types.AgentAcceleratorReport{Node: pin.Node, NodeUID: pin.NodeUID, BootID: pin.BootID, ObservedAt: now,
+				Vendor: tc.vendor, Readiness: tc.readiness, Devices: tc.devices}
+			if got := recycleInventoryMatches(r, pin, tc.target, completed, now); got != tc.want {
+				t.Fatalf("matches = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}

@@ -218,14 +218,28 @@ Three independent mechanisms, all fail toward not acting:
 2. **Per-node pause:** create a `GPUNodeConfig` with `paused: true` for the
    node. The compiled set is authoritative: deleting the CR unpauses.
 3. **Maintenance windows:** `GPUMaintenanceWindow` with a time range and
-   optional `matchLabels` node selector. The API rejects a window with a nonempty
-   `matchExpressions` list. A window saved with expressions before upgrading blocks publication of
-   all new or changed windows for the same installation until it is corrected
-   or removed. Previously published windows keep their original selectors and
-   schedules. Check the invalid window's
-   Ready condition. If it reports `CompilationFailed` for the selector, replace
-   the expressions with labels that select the intended nodes. Incidents hold their position and
+   optional `matchLabels` node selector. Incidents hold their position and
    continue after the window closes; recorded approvals survive the wait.
+   The API rejects a window with a nonempty `matchExpressions` list.
+
+    A window saved with expressions before upgrading holds back every
+    configuration change of the same installation, not only changes of
+    windows, until the window is corrected or removed:
+
+    - New or changed policies, playbooks, signal mappings, accelerator runtime
+      profiles, windows and `GPUNodeConfig` pauses do not reach the controller,
+      and a change of `spec.safety.executionMode` does not take effect. The
+      operator does not update the controller, the agents or anything else it
+      runs for the installation either; it only renews their TLS certificates.
+      What was published before stays in force.
+    - The root `KubeNeuron` reports `Ready=False` with reason
+      `ConfigurationInvalid`, and `ConfigurationValid=False` with reason
+      `ValidationFailed` and a message that names the window and says that
+      `nodeSelector.matchExpressions` is not supported. The window and the other
+      configuration objects of the installation report `Ready=False` with
+      reason `CompilationFailed` and the same message. Replace the expressions
+      with labels that select the intended nodes.
+    - To stop automation meanwhile, use `kubeneuronctl pause`.
 
 ## When a configuration change takes effect
 
@@ -431,6 +445,49 @@ What the handoff does and does not do:
 The check is made against the live object at the moment of the write, so
 annotating a node while a release is already in flight is safe: the write is
 rejected and retried, and the retry sees your claim.
+
+### Returning a node to service yourself
+
+To put a node that KubeNeuron cordoned back into service, resolve each
+incident that holds it while the node is still cordoned:
+
+```sh
+kubeneuronctl resolve <id>
+```
+
+When the last of them is resolved, KubeNeuron uncordons the node and removes
+its `kubeneuron.io/cordon-*` annotations. It also removes
+`karpenter.sh/do-not-disrupt` unless the node had that annotation before
+KubeNeuron cordoned it.
+
+A `kubectl uncordon` does not do this. The annotations of the incidents that
+hold the node stay on it, and so does `karpenter.sh/do-not-disrupt`. KubeNeuron
+removes them from a node that is schedulable again only for a hold it had
+already handed to a person because it found no record of its incident.
+Karpenter does not consolidate a node with `karpenter.sh/do-not-disrupt`. If
+KubeNeuron cordons the node again, the node can stay cordoned after that
+incident ends, held for the earlier incident.
+
+To find such nodes, list the incidents recorded on each node. A node that
+shows incident IDs under OWNERS and `<none>` under UNSCHEDULABLE was
+uncordoned outside KubeNeuron, for example with `kubectl uncordon`:
+
+```sh
+kubectl get nodes -o custom-columns='NODE:.metadata.name,UNSCHEDULABLE:.spec.unschedulable,OWNERS:.metadata.annotations.kubeneuron\.io/cordon-owners'
+```
+
+Run `kubeneuronctl incidents show <id>` for each ID under OWNERS. When each of
+them is `RESOLVED`, `EXPIRED` or `SUPERSEDED`, or no longer found because
+retention deleted it, remove the annotations. Leave out
+`karpenter.sh/do-not-disrupt-` if `kubeneuron.io/cordon-restore` lists
+`do-not-disrupt`: the node had the annotation before KubeNeuron cordoned it.
+
+```sh
+kubectl annotate node <node> kubeneuron.io/cordon-owners- \
+  kubeneuron.io/cordon-reason- kubeneuron.io/cordon-restore- \
+  kubeneuron.io/cordon-held- kubeneuron.io/cordon-held-owners- \
+  kubeneuron.io/cordon-unknown-owners- karpenter.sh/do-not-disrupt-
+```
 
 ## Bare-metal status
 
@@ -1739,7 +1796,13 @@ reinitialize the instance itself:
 
 Because a recycle is not done when the instance is merely powered on — the OS,
 kubelet and agent take minutes more to return — RecycleNode waits for the node
-to become `Ready` again before the ladder advances to `verify`. On AWS the
+to become `Ready` again before the ladder advances to `verify`. Verification
+then needs a report of the node's agent from the new boot. It checks the
+GPUs' health only on NVIDIA nodes: the report must say ready, or degraded with
+a driver check that passed after the recycle. On an AWS Neuron node the report
+shows only that the devices are present, and the resolution says
+`runtime not attested`. On a node with accelerators of another vendor,
+verification after a recycle does not pass. On AWS the
 step is refused before anything is stopped, because stop/start recycle is
 disabled there (see below). When the controller can read that the instance is
 a member of an Auto Scaling group, the refusal comes before approval is

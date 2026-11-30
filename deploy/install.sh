@@ -1367,13 +1367,15 @@ create_pack() {
 # pins the two together on the thing that must never differ: which class gets
 # which ladder.
 #
-# NOTHING HERE IS ARMED. Every step that ends running work — drain, targeted
-# eviction, device reset, reboot — carries approval: Required, so the ladders
-# cordon, collect evidence, verify and close on their own and stop for a human
-# before they cost anybody a job. That holds after executionMode is switched
-# away from DryRun, which is the point: dry-run is a phase, the approval gates
-# are the design. See config/policies/playbooks.yaml for the reasoning per
-# ladder and config/policies/policies.yaml for the reasoning per class.
+# NOTHING HERE IS ARMED. The ladders cordon, verify and close on their own and
+# stop for a human before they cost anybody a job: the first step that ends
+# running work — drain, targeted eviction, device reset — carries approval:
+# Required, and the controller asks before every step on the node (idle check,
+# device reset, bundle collection, reboot), whatever its approval says. That
+# holds after executionMode is switched away from DryRun, which is the point:
+# dry-run is a phase, the approval gates are the design. See
+# config/policies/playbooks.yaml for the reasoning per ladder and
+# config/policies/policies.yaml for the reasoning per class.
 root=$(kubectl get kubeneuron "$NAME" --ignore-not-found -o name)
 node_level_actions=false
 pack_label=""
