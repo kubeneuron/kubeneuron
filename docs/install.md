@@ -37,6 +37,12 @@ prerequisites and hardware validation status.
 
 ## Nodes without GPUs for the operator and the controller
 
+With the default observability stack, allow room across untainted, non-GPU
+nodes for six Pods: one each for the operator, controller, Grafana, metrics
+store, metrics rules and OpenTelemetry Collector. The agent DaemonSet also
+runs one Pod on each eligible node, including these nodes. Leave room for
+one more operator Pod during a rolling upgrade.
+
 On a cluster where every node has a GPU, run install.sh with
 `--allow-gpu-nodes`.
 It applies the operator without its `affinity` and sets

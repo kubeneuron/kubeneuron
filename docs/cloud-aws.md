@@ -9,6 +9,16 @@ healthy GPU; see the [live cloud evidence table](reference-capabilities.md#live-
 
 When a replacement fails for lack of capacity, check the incident for a suggested action. The incident names the provider's reported cause only when the EKS node group update returned one; a failed launch by the Auto Scaling group names no cause and gets the advice for an ambiguous code. If the error code leaves capacity and quota ambiguous, check the account quota for the machine type, then the provider's status for the zone.
 
+## Check Pod capacity on system nodes
+
+On EKS with the Amazon VPC CNI, the Pod limit on each node depends on
+its EC2 instance type and networking configuration. On smaller instances,
+the default KubeNeuron installation, GPU Operator and EKS system Pods can
+fill the available Pod slots even when CPU and memory remain. Check
+`kubectl describe node <system-node>` for the allocatable Pod count and the
+Pods already assigned there. Include space for the extra operator Pod during
+a rolling update. See [Amazon EKS Pod density guidance](https://docs.aws.amazon.com/eks/latest/best-practices/vpc-cni.html).
+
 ## Declare who controls the group size
 
 Before configuring add-first, confirm that no autoscaler or other automation
