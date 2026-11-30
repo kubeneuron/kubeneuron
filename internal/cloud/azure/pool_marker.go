@@ -22,7 +22,7 @@ func (p *Provider) PoolMarkers(ctx context.Context, instanceID string) ([]poolma
 	}
 	pl, err := p.api.Pool(ctx, t.pool)
 	if err != nil {
-		return nil, &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s", t.pool), Cause: err}
+		return nil, &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s failed", t.pool), Cause: err}
 	}
 	return poolMarkers(t.pool, pl.Tags), nil
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
@@ -355,6 +356,21 @@ func TestDirectReplaceDiagnostic(t *testing.T) {
 			t.Fatal("missing classified replacement failure in the step audit row")
 
 		})
+	}
+}
+
+func TestMutationFailureClassification(t *testing.T) {
+	c := recycleController(t, &recyclePlatform{})
+	failed := &mutation.Failure{Reason: "deleting the machine: the result is unknown", Cause: errors.Join(cloud.ErrNeedsOperator, errors.New("provider diagnostic"))}
+	err := c.cloudMutationFailure("incident", "replace", failed)
+	if !errors.Is(err, cloud.ErrNeedsOperator) || errorKind(err) != failed.Reason {
+		t.Fatalf("unexpected handover classification: %v", err)
+	}
+	capacity := &capacityreason.Failure{Reason: capacityreason.Quota, Cause: failed}
+	err = c.cloudMutationFailure("incident", "replace", capacity)
+	const want = "the cloud did not give a machine for the replacement (capacity or quota), and nothing was deleted"
+	if !errors.Is(err, cloud.ErrReplacementCapacity) || errorKind(err) != want || !strings.Contains(err.Error(), want) {
+		t.Fatalf("unexpected capacity classification: %v", err)
 	}
 }
 

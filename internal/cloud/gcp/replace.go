@@ -88,7 +88,7 @@ func (p *Provider) ReplaceNamedWithIntent(ctx context.Context, instanceID string
 	}
 	ops, err := p.api.Operations(ctx)
 	if err != nil {
-		return "", &mutation.Failure{Reason: "gcp: listing GKE operations", Cause: err}
+		return "", &mutation.Failure{Reason: "gcp: listing GKE operations failed", Cause: err}
 	}
 	if op, ok := p.running(ops, t.pool.Name); ok {
 		return "", fmt.Errorf("gcp: node pool %s has GKE operation %s running (%s); waiting", t.pool.Name, op.Name, op.Type)
@@ -116,7 +116,7 @@ func (p *Provider) ReplaceNamedWithIntent(ctx context.Context, instanceID string
 				return "", nil
 			}
 		}
-		return "", &mutation.Failure{Reason: fmt.Sprintf("gcp: deleting instance %s from node pool %s", t.name, t.pool.Name), Cause: err}
+		return "", &mutation.Failure{Reason: fmt.Sprintf("gcp: deleting instance %s from node pool %s failed", t.name, t.pool.Name), Cause: err}
 	}
 	return "", nil
 }

@@ -94,7 +94,7 @@ func (p *Provider) planSuccessor(ctx context.Context, s cloud.Successor) (cloud.
 	}
 	ops, err := p.api.Operations(ctx)
 	if err != nil {
-		return s, &mutation.Failure{Reason: "gcp: listing GKE operations", Cause: err}
+		return s, &mutation.Failure{Reason: "gcp: listing GKE operations failed", Cause: err}
 	}
 	if op, ok := p.running(ops, t.pool.Name); ok {
 		return s, fmt.Errorf("gcp: node pool %s has GKE operation %s running (%s); waiting", t.pool.Name, op.Name, op.Type)
@@ -126,7 +126,7 @@ func (p *Provider) requestSuccessor(ctx context.Context, s cloud.Successor) (clo
 	}
 	ops, err := p.api.Operations(ctx)
 	if err != nil {
-		return s, &mutation.Failure{Reason: "gcp: listing GKE operations", Cause: err}
+		return s, &mutation.Failure{Reason: "gcp: listing GKE operations failed", Cause: err}
 	}
 	gr, err := p.api.Group(ctx, g)
 	if err != nil {
@@ -159,7 +159,7 @@ func (p *Provider) requestSuccessor(ctx context.Context, s cloud.Successor) (clo
 	}
 	name, err := p.api.SetPoolSize(ctx, pl.Name, before+1)
 	if err != nil {
-		err = &mutation.Failure{Reason: fmt.Sprintf("gcp: growing node pool %s for a successor", pl.Name), Cause: err}
+		err = &mutation.Failure{Reason: fmt.Sprintf("gcp: growing node pool %s for a successor failed", pl.Name), Cause: err}
 		if failure := capacityFailure(err); failure != nil {
 			return s, failure
 		}
@@ -230,7 +230,7 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 	}
 	ops, err := p.api.Operations(ctx)
 	if err != nil {
-		return &mutation.Failure{Reason: "gcp: listing GKE operations", Cause: err}
+		return &mutation.Failure{Reason: "gcp: listing GKE operations failed", Cause: err}
 	}
 	mine, err := p.ownResize(s, ops, gr.TargetSize)
 	if errors.Is(err, cloud.ErrAddFirstUnavailable) {

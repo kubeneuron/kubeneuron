@@ -118,9 +118,9 @@ func takesNodeOutOfService(action string) bool {
 const cloudLogHint = ". See the controller log for the full provider message."
 
 func cloudDiagnosticCause(err error) error {
-	var mutation *mutation.Failure
-	if errors.As(err, &mutation) {
-		return mutation.Cause
+	var failed *mutation.Failure
+	if errors.As(err, &failed) {
+		return failed.Cause
 	}
 	var hold *cloud.RecoveryHold
 	if errors.As(err, &hold) && hold.Cause != nil {

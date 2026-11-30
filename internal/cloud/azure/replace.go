@@ -144,7 +144,7 @@ func (p *Provider) replacement(ctx context.Context, instanceID string) (*replace
 	}
 	pl, err := p.api.Pool(ctx, t.pool)
 	if err != nil {
-		return nil, &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s", t.pool), Cause: err}
+		return nil, &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s failed", t.pool), Cause: err}
 	}
 	r := &replacement{target: t, machines: machines, state: pl}
 	marked, before, err := parseMarker(pl.Tags)
@@ -199,10 +199,10 @@ func (p *Provider) ensureSuccessor(ctx context.Context, r *replacement) error {
 		r.started = true
 		var err error
 		if r.state, err = p.api.Pool(ctx, r.pool); err != nil {
-			return &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s", r.pool), Cause: err}
+			return &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s failed", r.pool), Cause: err}
 		}
 		if r.machines, err = p.api.Machines(ctx, r.pool); err != nil {
-			return &mutation.Failure{Reason: fmt.Sprintf("azure: listing machines of agent pool %s", r.pool), Cause: err}
+			return &mutation.Failure{Reason: fmt.Sprintf("azure: listing machines of agent pool %s failed", r.pool), Cause: err}
 		}
 	}
 	want := r.before + 1
@@ -225,14 +225,14 @@ func (p *Provider) deleteMachine(ctx context.Context, r *replacement) error {
 			}
 			err = detail
 		}
-		return &mutation.Failure{Reason: fmt.Sprintf("azure: deleting machine %s from agent pool %s", r.machine, r.pool), Cause: err}
+		return &mutation.Failure{Reason: fmt.Sprintf("azure: deleting machine %s from agent pool %s failed", r.machine, r.pool), Cause: err}
 	}
 	if r.state.Autoscaling {
 		return nil
 	}
 	pl, err := p.api.Pool(ctx, r.pool)
 	if err != nil {
-		return &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s", r.pool), Cause: err}
+		return &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s failed", r.pool), Cause: err}
 	}
 	return p.finish(ctx, r.pool, pl, r.machine, r.before)
 }

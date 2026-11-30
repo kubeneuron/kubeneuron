@@ -75,7 +75,7 @@ func (p *Provider) successorPool(ctx context.Context, instanceID string) (target
 	}
 	pl, err := p.api.Pool(ctx, t.pool)
 	if err != nil {
-		return t, nil, pool{}, &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s", t.pool), Cause: err}
+		return t, nil, pool{}, &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s failed", t.pool), Cause: err}
 	}
 	return t, machines, pl, nil
 }
@@ -168,7 +168,7 @@ func (p *Provider) requestSuccessor(ctx context.Context, s cloud.Successor, t ta
 	}
 	tags[successorTag] = poolmarker.SuccessorToken(s.Operation) + ":" + strconv.Itoa(int(before))
 	if err := p.api.WritePool(ctx, t.pool, pl, before+1, tags); err != nil {
-		err = &mutation.Failure{Reason: fmt.Sprintf("azure: growing agent pool %s for a successor of %s", t.pool, t.machine), Cause: err}
+		err = &mutation.Failure{Reason: fmt.Sprintf("azure: growing agent pool %s for a successor of %s failed", t.pool, t.machine), Cause: err}
 		if failure := capacityFailure(err); failure != nil {
 			return s, failure
 		}
@@ -267,7 +267,7 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 	tags := maps.Clone(pl.Tags)
 	delete(tags, successorTag)
 	if err := p.api.WritePool(ctx, t.pool, pl, before, tags); err != nil {
-		return &mutation.Failure{Reason: fmt.Sprintf("azure: restoring agent pool %s to size %d", t.pool, before), Cause: err}
+		return &mutation.Failure{Reason: fmt.Sprintf("azure: restoring agent pool %s to size %d failed", t.pool, before), Cause: err}
 	}
 	return nil
 }
@@ -311,7 +311,7 @@ func (p *Provider) ReplaceWithSuccessor(ctx context.Context, s cloud.Successor) 
 func (p *Provider) closeSuccessor(ctx context.Context, name, operation string, before int32) error {
 	pl, err := p.api.Pool(ctx, name)
 	if err != nil {
-		return &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s", name), Cause: err}
+		return &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s failed", name), Cause: err}
 	}
 	if pl.Count != before {
 		return fmt.Errorf("azure: agent pool %s has %d nodes after operation %s, not %d; it was not shrunk: %w", name, pl.Count, operation, before, cloud.ErrNeedsOperator)

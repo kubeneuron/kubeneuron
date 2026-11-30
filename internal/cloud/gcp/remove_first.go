@@ -103,7 +103,7 @@ func (p *Provider) PlanRemoveFirst(ctx context.Context, instanceID, operation st
 	}
 	ops, err := p.api.Operations(ctx)
 	if err != nil {
-		return plan, &mutation.Failure{Reason: "gcp: listing GKE operations", Cause: err}
+		return plan, &mutation.Failure{Reason: "gcp: listing GKE operations failed", Cause: err}
 	}
 	if op, ok := p.running(ops, t.pool.Name); ok {
 		return plan, fmt.Errorf("gcp: node pool %s has GKE operation %s running (%s); waiting", t.pool.Name, op.Name, op.Type)
@@ -203,7 +203,7 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 	}
 	ops, err := p.api.Operations(ctx)
 	if err != nil {
-		return plan, &mutation.Failure{Reason: "gcp: listing GKE operations", Cause: err}
+		return plan, &mutation.Failure{Reason: "gcp: listing GKE operations failed", Cause: err}
 	}
 	if _, ok := p.running(ops, pl.Name); ok {
 		return plan, nil // another operation, or the plan's own resize, runs
@@ -254,7 +254,7 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 		// A delete resent after a lost answer has the same request ID, so
 		// Compute Engine runs it once.
 		if err := p.api.DeleteInstances(ctx, g, []string{old.name}, requestID("remove-first", plan.Operation, old.name)); err != nil {
-			return plan, &mutation.Failure{Reason: fmt.Sprintf("gcp: deleting instance %s from node pool %s", old.name, pl.Name), Cause: err}
+			return plan, &mutation.Failure{Reason: fmt.Sprintf("gcp: deleting instance %s from node pool %s failed", old.name, pl.Name), Cause: err}
 		}
 		return plan, nil
 	}
@@ -313,7 +313,7 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 	}
 	name, err := p.api.SetPoolSize(ctx, pl.Name, int32(before))
 	if err != nil {
-		return plan, &mutation.Failure{Reason: fmt.Sprintf("gcp: setting node pool %s back to %d nodes per zone", pl.Name, before), Cause: err}
+		return plan, &mutation.Failure{Reason: fmt.Sprintf("gcp: setting node pool %s back to %d nodes per zone failed", pl.Name, before), Cause: err}
 	}
 	plan.State = withState(plan.State, stateOperation, name)
 	plan.State = withState(plan.State, stateOperationLocation, p.location)

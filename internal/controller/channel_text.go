@@ -50,8 +50,8 @@ func errorFailure(what string, err error, machine string) failure {
 	if errors.As(err, &outcome) {
 		f.mutationOutcome = outcome.Reason
 	}
-	var mutation cloudMutationError
-	if errors.As(err, &mutation) && mutation.logged {
+	var failed cloudMutationError
+	if errors.As(err, &failed) && failed.logged {
 		f.said += cloudLogHint
 		f.cloudDiagnosticLogged = true
 	}
