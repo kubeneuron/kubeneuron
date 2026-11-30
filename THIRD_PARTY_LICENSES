@@ -5882,7 +5882,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 
-===== github.com/dustin/go-humanize@v1.0.1/LICENSE =====
+===== github.com/dustin/go-humanize@v1.1.0/LICENSE =====
 Copyright (c) 2005-2008  Dustin Sallings <dustin@spy.net>
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -10873,7 +10873,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
-===== github.com/jackc/pgx/v5@v5.9.2/LICENSE =====
+===== github.com/jackc/pgx/v5@v5.13.0/LICENSE =====
 Copyright (c) 2013-2021 Jack Christensen
 
 MIT License
@@ -10898,7 +10898,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
-===== github.com/jackc/puddle/v2@v2.2.2/LICENSE =====
+===== github.com/jackc/puddle/v2@v2.2.3/LICENSE =====
 Copyright (c) 2018 Jack Christensen
 
 MIT License
@@ -12280,7 +12280,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
    limitations under the License.
 
 
-===== github.com/mattn/go-isatty@v0.0.20/LICENSE =====
+===== github.com/mattn/go-isatty@v0.0.24/LICENSE =====
 Copyright (c) Yasuhiro MATSUMOTO <mattn.jp@gmail.com>
 
 MIT License (Expat)
@@ -12734,7 +12734,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-===== github.com/ncruces/go-strftime@v1.0.0/LICENSE =====
+===== github.com/ncruces/go-strftime@v1.1.0/LICENSE =====
 MIT License
 
 Copyright (c) 2022 Nuno Cruces
@@ -21628,7 +21628,7 @@ shall terminate as of the date such litigation is filed.
    See the License for the specific language governing permissions and
    limitations under the License.
 
-===== modernc.org/libc@v1.73.4/LICENSE =====
+===== modernc.org/libc@v1.80.1/LICENSE =====
 Copyright (c) 2017 The Libc Authors. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
@@ -21658,7 +21658,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-===== modernc.org/libc@v1.73.4/LICENSE-3RD-PARTY.md =====
+===== modernc.org/libc@v1.80.1/LICENSE-3RD-PARTY.md =====
 # Third-Party Software Notices
 
 This repository contains code and assets acquired from third-party sources.
@@ -22026,7 +22026,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-===== modernc.org/memory@v1.11.0/LICENSE =====
+===== modernc.org/memory@v1.12.1/LICENSE =====
 Copyright (c) 2017 The Memory Authors. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
@@ -22056,7 +22056,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-===== modernc.org/memory@v1.11.0/LICENSE-GO =====
+===== modernc.org/memory@v1.12.1/LICENSE-GO =====
 Copyright (c) 2009 The Go Authors. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
@@ -22086,11 +22086,11 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-===== modernc.org/memory@v1.11.0/LICENSE-LOGO =====
+===== modernc.org/memory@v1.12.1/LICENSE-LOGO =====
 https://commons.wikimedia.org/wiki/File:Memory_infra_logo.png
 
 
-===== modernc.org/memory@v1.11.0/LICENSE-MMAP-GO =====
+===== modernc.org/memory@v1.12.1/LICENSE-MMAP-GO =====
 Copyright (c) 2011, Evan Shaw <edsrzf@gmail.com>
 All rights reserved.
 

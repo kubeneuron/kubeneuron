@@ -577,7 +577,7 @@
     "review": []
   },
   {
-    "module": "github.com/dustin/go-humanize@v1.0.1",
+    "module": "github.com/dustin/go-humanize@v1.1.0",
     "files": [
       "LICENSE"
     ],
@@ -1113,7 +1113,7 @@
     "review": []
   },
   {
-    "module": "github.com/jackc/pgx/v5@v5.9.2",
+    "module": "github.com/jackc/pgx/v5@v5.13.0",
     "files": [
       "LICENSE"
     ],
@@ -1128,7 +1128,7 @@
     "review": []
   },
   {
-    "module": "github.com/jackc/puddle/v2@v2.2.2",
+    "module": "github.com/jackc/puddle/v2@v2.2.3",
     "files": [
       "LICENSE"
     ],
@@ -1258,7 +1258,7 @@
     "review": []
   },
   {
-    "module": "github.com/mattn/go-isatty@v0.0.20",
+    "module": "github.com/mattn/go-isatty@v0.0.24",
     "files": [
       "LICENSE"
     ],
@@ -1318,7 +1318,7 @@
     "review": []
   },
   {
-    "module": "github.com/ncruces/go-strftime@v1.0.0",
+    "module": "github.com/ncruces/go-strftime@v1.1.0",
     "files": [
       "LICENSE"
     ],
@@ -2305,7 +2305,7 @@
     "review": []
   },
   {
-    "module": "modernc.org/libc@v1.73.4",
+    "module": "modernc.org/libc@v1.80.1",
     "files": [
       "LICENSE",
       "LICENSE-3RD-PARTY.md"
@@ -2345,7 +2345,7 @@
     "review": []
   },
   {
-    "module": "modernc.org/memory@v1.11.0",
+    "module": "modernc.org/memory@v1.12.1",
     "files": [
       "LICENSE",
       "LICENSE-GO",
