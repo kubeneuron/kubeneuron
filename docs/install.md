@@ -39,7 +39,9 @@ prerequisites and hardware validation status.
 
 With the default observability stack, allow room across untainted, non-GPU
 nodes for six Pods: one each for the operator, controller, Grafana, metrics
-store, metrics rules and OpenTelemetry Collector. The agent DaemonSet also
+store, metrics rules and OpenTelemetry Collector. With PostgreSQL as the workflow
+store, the controller runs two Pods, bringing the total to seven before counting
+agents. The agent DaemonSet also
 runs one Pod on each eligible node, including these nodes. Leave room for
 one more operator Pod during a rolling upgrade.
 
