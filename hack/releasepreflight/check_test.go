@@ -42,6 +42,8 @@ func TestCheckReportsDrift(t *testing.T) {
 		{"input check moved after signing", strings.Replace(strings.Replace(release, "          bash hack/check-release-inputs.sh collected \"$version\"\n", "", 1), "          )\n          {\n", "          )\n          bash hack/check-release-inputs.sh collected \"$version\"\n          {\n", 1), preflight, "after cosign sign-blob; check the inputs before signing"},
 		{"input check job removed", release, strings.Replace(preflight, "\n  check-release-inputs:\n", "\n  removed-check:\n", 1), "release-preflight.yaml has no job check-release-inputs"},
 		{"preflight input check runs another command", release, strings.Replace(preflight, "bash hack/check-release-inputs.sh collected", "true", 1), "job check-release-inputs does not run"},
+		{"skew test runs another command", release, strings.Replace(preflight, "make test-agent-skew", "true", 1), "job agent-skew does not run make test-agent-skew"},
+		{"skew test job removed", release, strings.Replace(preflight, "\n  agent-skew:\n", "\n  removed-skew:\n", 1), "release-preflight.yaml has no job agent-skew"},
 		{"tag push trigger", release, strings.Replace(preflight, "on:\n  workflow_dispatch:", "on:\n  push:\n    tags: [\"v*\"]\n  workflow_dispatch:", 1), "workflow_dispatch only"},
 		{"write permission", release, strings.Replace(preflight, "    outputs:\n      digests:", "      packages: write\n    outputs:\n      digests:", 1), `contains ": write"`},
 		{"registry login", release, strings.Replace(preflight, "      - uses: anchore/sbom-action", "      - uses: docker/login-action@0000000000000000000000000000000000000000\n      - uses: anchore/sbom-action", 1), `contains "docker/login-action"`},

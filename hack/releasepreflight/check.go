@@ -36,6 +36,13 @@ var preflightVerifies = map[string]struct{ command, releaseJob string }{
 	"verify-published-release": {"bash hack/verify-release.sh", "release-verify"},
 }
 
+// Jobs only the preflight has that run, with the command given here, a test
+// of the tree that the release does not run again: it gates the commit
+// before the tag, as the CI gates do.
+var preflightTests = map[string]string{
+	"agent-skew": "make test-agent-skew",
+}
+
 // signing is the release job's command that signs the checksums.
 const signing = "cosign sign-blob"
 
@@ -111,6 +118,10 @@ func Check(release, preflight []byte) []string {
 			if len(stepsUsing(mapOf(preJobs[name]), cosignInstaller)) == 0 {
 				fail("release-preflight.yaml job %s does not install cosign with %s", name, cosignInstaller)
 			}
+		} else if command, ok := preflightTests[name]; ok {
+			if !strings.Contains(runText(mapOf(preJobs[name])), command) {
+				fail("release-preflight.yaml job %s does not run %s", name, command)
+			}
 		} else if !slices.Contains(shared, name) && name != "images" {
 			fail("release-preflight.yaml job %s is not a release job", name)
 		}
@@ -121,7 +132,7 @@ func Check(release, preflight []byte) []string {
 		}
 	}
 	problems = append(problems, samePins(relJobs, preJobs)...)
-	for _, name := range slices.Concat(slices.Sorted(maps.Keys(preflightChecks)), slices.Sorted(maps.Keys(preflightVerifies))) {
+	for _, name := range slices.Concat(slices.Sorted(maps.Keys(preflightChecks)), slices.Sorted(maps.Keys(preflightVerifies)), slices.Sorted(maps.Keys(preflightTests))) {
 		if preJobs[name] == nil {
 			fail("release-preflight.yaml has no job %s", name)
 		}
