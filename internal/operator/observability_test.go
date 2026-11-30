@@ -1309,8 +1309,8 @@ func TestManagedGrafana(t *testing.T) {
 		"GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES": "false", "GF_ANALYTICS_FEEDBACK_LINKS_ENABLED": "false",
 		"GF_PLUGINS_PREINSTALL_DISABLED": "true", "GF_PLUGINS_PLUGIN_ADMIN_ENABLED": "false",
 		"GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED": "true", "GF_NEWS_NEWS_FEED_ENABLED": "false",
-		"GF_SECURITY_DISABLE_GRAVATAR": "true", "GF_SNAPSHOTS_EXTERNAL_ENABLED": "false",
-		"GF_PUBLIC_DASHBOARDS_ENABLED": "false",
+		"GF_SECURITY_DISABLE_GRAVATAR": "true", "GF_SNAPSHOTS_ENABLED": "false",
+		"GF_SNAPSHOTS_EXTERNAL_ENABLED": "false", "GF_PUBLIC_DASHBOARDS_ENABLED": "false",
 	}
 	for name, value := range want {
 		if e, i := envValue(container.Env, name); i < 0 || e.Value != value {

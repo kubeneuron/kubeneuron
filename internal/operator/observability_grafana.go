@@ -219,6 +219,7 @@ func grafanaEnv(installation *kubeneuronv1alpha1.KubeNeuron) []corev1.EnvVar {
 		plainEnv("GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED", "true"),
 		plainEnv("GF_NEWS_NEWS_FEED_ENABLED", "false"),
 		plainEnv("GF_SECURITY_DISABLE_GRAVATAR", "true"),
+		plainEnv("GF_SNAPSHOTS_ENABLED", "false"),
 		plainEnv("GF_SNAPSHOTS_EXTERNAL_ENABLED", "false"),
 		plainEnv("GF_PUBLIC_DASHBOARDS_ENABLED", "false"),
 	}
