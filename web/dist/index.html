@@ -678,10 +678,12 @@ function renderOverview(){
       <span class="mono">${esc(e.cls)}</span><span class="dimmer">on</span><span class="mono">${esc(e.node)}</span>
     </div>`).join("") || `<div class="feeditem dimmer">no activity yet</div>`;
 }
-/* Node topology classification (read-only, GET /nodes/{node}/topology).
-   Fetched only while the Fleet view is on screen and cached per node for
-   60 s so the 5 s tick does not refetch; a 404/503/error renders as
-   "unclassified" rather than failing the table. */
+/* Node topology classification (read-only, GET /nodes/{node}/readiness,
+   which carries the classification and whether a runtime profile selects
+   the node). Fetched only while the Fleet view is on screen and cached per
+   node for 60 s so the 5 s tick does not refetch; a 404/503/error, or an
+   answer without a classification, renders as "unclassified" rather than
+   failing the table. */
 const topoSeen = {}; // node -> {at, doc|null, pending}
 const TOPO_TTL = 60000;
 function currentView(){ return location.hash.replace("#/","") || "overview"; }
@@ -689,8 +691,8 @@ function ensureTopology(node){
   const t = topoSeen[node];
   if(t && (t.pending || Date.now() - t.at < TOPO_TTL)) return;
   topoSeen[node] = {at: Date.now(), doc: t ? t.doc : null, pending: true};
-  api(`/api/v1/nodes/${encodeURIComponent(node)}/topology`)
-    .then(doc => { topoSeen[node] = {at: Date.now(), doc, pending: false}; })
+  api(`/api/v1/nodes/${encodeURIComponent(node)}/readiness`)
+    .then(item => { topoSeen[node] = {at: Date.now(), doc: (item && item.topology) || null, unprofiled: !!(item && item.snapshot && item.snapshot.profile_selection === "none"), pending: false}; })
     .catch(() => { topoSeen[node] = {at: Date.now(), doc: null, pending: false}; })
     .then(() => { const v = currentView(); if(v === "fleet") renderFleet(); else if(v === "overview") renderOverview(); });
 }
@@ -699,6 +701,9 @@ function topologyCell(node){
   if(!t || !t.doc) return `<span class="dimmer small">${t && t.pending ? "classifying…" : "unclassified"}</span>`;
   const c = t.doc;
   if(c.device_actions === "not-applicable") return `<span class="dimmer small" title="${esc(c.summary || "")}">no GPUs</span>`;
+  // A GPU node that no runtime profile selects is observed as configured:
+  // its refusal is no cause for attention, and the reasons stay in the title.
+  if(t.unprofiled && c.device_actions !== "eligible") return `<span class="topo dimmer small" title="${esc([c.summary, ...(c.reasons || [])].filter(Boolean).join(" · "))}"><span class="mono">${esc(c.topology || "unknown")}</span> / ${esc(c.device_actions || "unknown")}<div>no runtime profile</div></span>`;
   const pills = (c.reasons || []).map(code => `<span class="reason">${esc(code)}</span>`).join("");
   const tone = c.device_actions === "eligible" ? "color:var(--ok)" : "color:var(--warn)";
   return `<span class="topo" title="${esc(c.summary || "")}"><span class="mono small">${esc(c.topology || "unknown")}</span> <span class="small" style="${tone}">/ ${esc(c.device_actions || "unknown")}</span>${pills}</span>`;
@@ -743,12 +748,16 @@ function explanation(result){
 // AcceleratorRuntimeProfile selects is observed as configured, so neither is
 // marked as one that needs attention. One that more than one profile selects
 // is: their selectors need a change.
-function decisionCell(result, snapshot){
+function quietObservation(result, snapshot){
   const state = (result && result.state) || "";
   const codes = (result && result.reason_codes) || [];
   const only = code => state === "ObservedOnly" && codes.length === 1 && codes[0] === code;
-  const [quiet, note] = only("ResetUnavailable") ? ["replaced", "repaired by replacement"] :
+  return only("ResetUnavailable") ? ["replaced", "repaired by replacement"] :
     only("ProfileMismatch") && snapshot && snapshot.profile_selection === "none" ? ["unprofiled", "no runtime profile"] : ["", ""];
+}
+function decisionCell(result, snapshot){
+  const state = (result && result.state) || "";
+  const [quiet, note] = quietObservation(result, snapshot);
   return `<td class="state ${esc(state)}${quiet ? " " + quiet : ""}">${statePill(state)}${note ? `<div class="small dim" style="margin-top:.2rem">${note}</div>` : ""}</td>`;
 }
 function evidenceAge(snapshot){
@@ -780,7 +789,10 @@ function renderReadiness(){
   const assessed = all.filter(item => !noGPUs.includes(item));
   const counts = {Eligible:0,ObservedOnly:0,Blocked:0,Unknown:0};
   assessed.forEach(item => { const state=item.decision && item.decision.state; if(Object.prototype.hasOwnProperty.call(counts,state)) counts[state]++; });
-  $("readinessStats").innerHTML = statCard(counts.Eligible,"eligible",counts.Eligible ? "ok":"") + statCard(counts.ObservedOnly,"observed only",counts.ObservedOnly ? "attn":"") + statCard(counts.Blocked,"blocked",counts.Blocked ? "bad":"") + statCard(counts.Unknown,"unknown",counts.Unknown ? "bad":"");
+  // The observed-only card is yellow only for a row that is: on a default
+  // install no profile selects any node, and that is no cause for attention.
+  const attention = assessed.some(item => item.decision && item.decision.state === "ObservedOnly" && !quietObservation(item.decision, item.snapshot)[0]);
+  $("readinessStats").innerHTML = statCard(counts.Eligible,"eligible",counts.Eligible ? "ok":"") + statCard(counts.ObservedOnly,"observed only",attention ? "attn":"") + statCard(counts.Blocked,"blocked",counts.Blocked ? "bad":"") + statCard(counts.Unknown,"unknown",counts.Unknown ? "bad":"");
   $("readinessRows").innerHTML = assessed.map(item => {
     const snap=item.snapshot||{}, decision=item.decision||{}, profile=snap.profile||{};
     return `<tr><td class="mono">${esc(item.node)}</td>${decisionCell(decision, snap)}<td>${reasons(decision)}</td><td class="small"><span class="mono">${esc(evidenceAge(snap))}</span><br><span class="dim">${esc(((decision.evidence_refs||[]).map(ref=>ref.source).join(", ")) || "—")}</span></td><td>${esc(profile.name || "—")}</td><td class="mono small" title="${esc(decision.config_digest||"")}">${esc((decision.config_digest||"—").slice(0,18))}</td></tr>`;

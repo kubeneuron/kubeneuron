@@ -66,8 +66,10 @@ With the operator-managed NVIDIA agent, the first accelerator report arrives
 only after the controller selects a profile for the node. Until then,
 **Readiness** shows a GPU node whose agent registered its GPUs as
 `ObservedOnly` / `ProfileMismatch`, with the grey **no runtime profile**
-badge. The controller picks a compiled profile up a little after the
-operator reports `Compiled`. If you still see this badge right after that,
+badge, and **Fleet** shows its topology in grey with **no runtime profile**.
+Neither is a cause for attention: the **observed only** card stays grey
+while every node observed only is one of these. The controller picks a
+compiled profile up a little after the operator reports `Compiled`. If you still see this badge right after that,
 check Readiness again. After a profile selects the node and before that
 first report, Readiness shows `Unknown` / `EvidenceStale`, names the profile
 in **Profile**, and says that the agent has not sent its first report yet.

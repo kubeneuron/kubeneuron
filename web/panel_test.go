@@ -600,6 +600,71 @@ process.stdout.write(JSON.stringify([topologyCell("cpu"), topologyCell("gpu")]))
 	}
 }
 
+// Fleet shows a GPU node that no runtime profile selects, and whose layout is
+// therefore refused, in grey with "no runtime profile" and its reasons in the
+// title; a node that a profile selects keeps the warning colour of a refusal.
+// The value is the API's: unknown / refused.
+func TestPanelFleetShowsAGPUNodeWithoutAProfileInGrey(t *testing.T) {
+	var got []string
+	panelScript(t, []string{"topologyCell"}, `
+const refused = {topology: "unknown", device_actions: "refused", reasons: ["ReportMissing", "TopologyUnknown"], summary: "topology=unknown <x>"};
+const topoSeen = {
+  none: {doc: refused, unprofiled: true},
+  profiled: {doc: refused, unprofiled: false},
+  eligible: {doc: {topology: "whole-device", device_actions: "eligible", reasons: []}, unprofiled: true},
+};
+process.stdout.write(JSON.stringify([topologyCell("none"), topologyCell("profiled"), topologyCell("eligible")]));
+`, nil, &got)
+	want := `<span class="topo dimmer small" title="topology=unknown &lt;x&gt; · ReportMissing · TopologyUnknown"><span class="mono">unknown</span> / refused<div>no runtime profile</div></span>`
+	if got[0] != want {
+		t.Errorf("a GPU node no profile selects:\n got %s\nwant %s", got[0], want)
+	}
+	if !strings.Contains(got[1], "color:var(--warn)") || strings.Contains(got[1], "no runtime profile") {
+		t.Errorf("a refused node a profile selects: %s", got[1])
+	}
+	if !strings.Contains(got[2], "color:var(--ok)") || strings.Contains(got[2], "no runtime profile") {
+		t.Errorf("an eligible node: %s", got[2])
+	}
+}
+
+// Fleet reads a node's topology from its readiness, which says whether a
+// runtime profile selects the node, and shows an answer without a
+// classification as unclassified.
+func TestPanelFleetReadsTheTopologyFromTheNodeReadiness(t *testing.T) {
+	var got struct {
+		Paths []string
+		Seen  map[string]struct {
+			Doc        map[string]any
+			Unprofiled bool
+		}
+	}
+	panelScript(t, []string{"ensureTopology"}, `
+const topoSeen = {}, paths = [];
+const TOPO_TTL = 60000;
+const currentView = () => "other";
+const answers = {
+  "/api/v1/nodes/gpu-a/readiness": {node: "gpu-a", snapshot: {profile_selection: "none"}, topology: {topology: "unknown", device_actions: "refused"}},
+  "/api/v1/nodes/gpu-b/readiness": {node: "gpu-b", snapshot: {}, topology: {topology: "whole-device", device_actions: "eligible"}},
+  "/api/v1/nodes/gpu-c/readiness": {node: "gpu-c", snapshot: {profile_selection: "none"}},
+};
+const api = path => { paths.push(path); return Promise.resolve(answers[path]); };
+["gpu-a", "gpu-b", "gpu-c"].forEach(ensureTopology);
+setTimeout(() => process.stdout.write(JSON.stringify({Paths: paths, Seen: Object.fromEntries(Object.entries(topoSeen).map(([node, t]) => [node, {Doc: t.doc, Unprofiled: t.unprofiled}]))})));
+`, nil, &got)
+	if want := []string{"/api/v1/nodes/gpu-a/readiness", "/api/v1/nodes/gpu-b/readiness", "/api/v1/nodes/gpu-c/readiness"}; !reflect.DeepEqual(got.Paths, want) {
+		t.Errorf("paths %v", got.Paths)
+	}
+	if a := got.Seen["gpu-a"]; a.Doc["device_actions"] != "refused" || !a.Unprofiled {
+		t.Errorf("gpu-a: %+v", a)
+	}
+	if b := got.Seen["gpu-b"]; b.Doc["device_actions"] != "eligible" || b.Unprofiled {
+		t.Errorf("gpu-b: %+v", b)
+	}
+	if c := got.Seen["gpu-c"]; c.Doc != nil {
+		t.Errorf("gpu-c: %+v", c)
+	}
+}
+
 // Readiness shows a node observed only because its GPUs cannot be reset in
 // grey, as repaired by replacement, and the explanation of every decision,
 // escaped. Other decisions keep their colour and get no such label.
@@ -619,7 +684,7 @@ func TestPanelReadinessShowsAResetlessNodeAsReplaced(t *testing.T) {
 		"blocked":  {"state": "Blocked", "reason_codes": []string{"ResetUnavailable"}, "human_summary": "Blocked: ResetUnavailable — the GPUs cannot be reset"},
 	}
 	var got map[string]map[string]string
-	panelScript(t, []string{"explanation", "reasons", "decisionCell"}, pill+`
+	panelScript(t, []string{"explanation", "reasons", "quietObservation", "decisionCell"}, pill+`
 const cases = JSON.parse(process.argv[1]);
 process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(cases).map(([k, v]) => [k, {cell: decisionCell(v), reasons: reasons(v)}]))));
 `, cases, &got)
@@ -685,7 +750,7 @@ func renderReadiness(t *testing.T, state string, items []operations.Readiness) r
 		t.Fatal("panel has no function statePill")
 	}
 	var view readinessView
-	panelScript(t, []string{"explanation", "reasons", "decisionCell", "evidenceAge", "noGPUsLine", "renderReadiness"}, pill+`
+	panelScript(t, []string{"explanation", "reasons", "quietObservation", "decisionCell", "evidenceAge", "noGPUsLine", "renderReadiness"}, pill+`
 const [items, state] = JSON.parse(process.argv[1]);
 const elements = {readyState: {value: state}};
 const $ = id => elements[id] || (elements[id] = {});
@@ -770,6 +835,31 @@ func TestPanelReadinessColoursOnlyTheCardsThatCount(t *testing.T) {
 		item("c", decision.StateBlocked), item("d", decision.StateUnknown), item("e", decision.StateUnknown)})
 	if view.Stats != "eligible=1:ok;observed only=1:attn;blocked=1:bad;unknown=2:bad;" {
 		t.Errorf("a node in every state: %s", view.Stats)
+	}
+}
+
+// Readiness keeps the observed-only card grey while every node observed only
+// is one its row shows in grey, as a node that no runtime profile selects on
+// a default install, and colours it once a node is observed only for another
+// reason.
+func TestPanelReadinessColoursTheObservedOnlyCardOnlyForANodeThatNeedsAttention(t *testing.T) {
+	observed := func(node string, selection decision.ProfileSelection, code decision.ReasonCode) operations.Readiness {
+		return operations.Readiness{Node: node, Snapshot: decision.Snapshot{ProfileSelection: selection},
+			Decision: decision.Result{State: decision.StateObservedOnly, ReasonCodes: []decision.ReasonCode{code}, HumanSummary: "ObservedOnly: " + string(code)}}
+	}
+	unprofiled := observed("gpu-a", decision.ProfileSelectionNone, decision.ReasonProfileMismatch)
+	replaced := observed("gpu-b", "", decision.ReasonResetUnavailable)
+	if view := renderReadiness(t, "", []operations.Readiness{unprofiled, replaced}); view.Stats != "eligible=0;observed only=2;blocked=0;unknown=0;" {
+		t.Errorf("nodes observed only as configured: %s", view.Stats)
+	}
+	for name, other := range map[string]operations.Readiness{
+		"two profiles":   observed("gpu-c", decision.ProfileSelectionAmbiguous, decision.ReasonProfileMismatch),
+		"no selection":   observed("gpu-c", "", decision.ReasonProfileMismatch),
+		"another reason": observed("gpu-c", decision.ProfileSelectionNone, decision.ReasonEvidenceStale),
+	} {
+		if view := renderReadiness(t, "", []operations.Readiness{unprofiled, other}); view.Stats != "eligible=0;observed only=2:attn;blocked=0;unknown=0;" {
+			t.Errorf("%s: %s", name, view.Stats)
+		}
 	}
 }
 
@@ -896,7 +986,7 @@ type readinessLoad struct {
 func loadReadinessWith(t *testing.T, nodes, fail int, script string) readinessLoad {
 	t.Helper()
 	var out readinessLoad
-	panelScript(t, []string{"explanation", "reasons", "decisionCell", "evidenceAge", "noGPUsLine", "renderReadiness", "loadReadiness", "readReadiness"},
+	panelScript(t, []string{"explanation", "reasons", "quietObservation", "decisionCell", "evidenceAge", "noGPUsLine", "renderReadiness", "loadReadiness", "readReadiness"},
 		panelLine(t, `(?m)^function statePill\(.*$`)+"\n"+panelLine(t, `(?m)^const readinessCeiling = .*$`)+"\n"+panelLine(t, `(?m)^let readinessLoading = .*$`)+`
 const [nodes, fail] = JSON.parse(process.argv[1]);
 const elements = {readyState: {value: ""}, readyVendor: {value: ""}, readyTenant: {value: ""}, readyCluster: {value: ""}, readyStale: {checked: false}};
