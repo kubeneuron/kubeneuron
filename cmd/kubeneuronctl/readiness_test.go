@@ -26,15 +26,15 @@ func TestReadinessCommandExplainsTheDecisions(t *testing.T) {
 		`To allow those actions, create an AcceleratorRuntimeProfile that selects the node; see \"Allow actions on a GPU node\" in docs/accelerator-runtime-profiles.md`
 	two := "more than one AcceleratorRuntimeProfile selects this node, so KubeNeuron applies none. Change their selectors so that only one selects it"
 	earlier := `{"items":[
- {"node":"gpu-a","decision":{"state":"ObservedOnly","reason_codes":["ResetUnavailable"],"human_summary":"ObservedOnly: ResetUnavailable — ` + reset + `"}},
- {"node":"gpu-c","decision":{"state":"ObservedOnly","reason_codes":["ResetUnavailable"],"human_summary":"ObservedOnly: ResetUnavailable — ` + reset + `"}},
- {"node":"gpu-d","decision":{"state":"Blocked","reason_codes":["RuntimeNotReady"],"human_summary":"Blocked: RuntimeNotReady — the agent could not confirm the GPU runtime on this node: DCGM does not answer the agent. Check that the driver and DCGM on the node are the ones the node's AcceleratorRuntimeProfile names, then run kubeneuronctl health gpu-d"}},
- {"node":"gpu-e","decision":{"state":"Unknown","reason_codes":["EvidenceStale"],"human_summary":"Unknown: EvidenceStale"}},
- {"node":"gpu-f","decision":{"state":"ObservedOnly","reason_codes":["ResetUnavailable"],"human_summary":"ObservedOnly: ResetUnavailable — ` + reset + `"}},
- {"node":"gpu-g","decision":{"state":"ObservedOnly","reason_codes":["ProfileMismatch"],"human_summary":"ObservedOnly: ProfileMismatch — ` + none + `"}},
- {"node":"gpu-h","decision":{"state":"ObservedOnly","reason_codes":["ProfileMismatch"],"human_summary":"ObservedOnly: ProfileMismatch — ` + two + `"}},
- {"node":"gpu-i","decision":{"state":"ObservedOnly","reason_codes":["ProfileMismatch"],"human_summary":"ObservedOnly: ProfileMismatch — ` + none + `"}},
- {"node":"gpu-j","decision":{"state":"ObservedOnly","reason_codes":["ProfileMismatch"],"human_summary":"ObservedOnly: ProfileMismatch"}}]}`
+ {"node":"gpu-a","snapshot":{"profile":{"name":"a10g-reviewed"}},"decision":{"state":"ObservedOnly","reason_codes":["ResetUnavailable"],"human_summary":"ObservedOnly: ResetUnavailable — ` + reset + `"}},
+ {"node":"gpu-c","snapshot":{"profile":{"name":"a10g-reviewed"}},"decision":{"state":"ObservedOnly","reason_codes":["ResetUnavailable"],"human_summary":"ObservedOnly: ResetUnavailable — ` + reset + `"}},
+ {"node":"gpu-d","snapshot":{"profile":{"name":"h100-reviewed"}},"decision":{"state":"Blocked","reason_codes":["RuntimeNotReady"],"human_summary":"Blocked: RuntimeNotReady — the agent could not confirm the GPU runtime on this node: DCGM does not answer the agent. Check that the driver and DCGM on the node are the ones the node's AcceleratorRuntimeProfile names, then run kubeneuronctl health gpu-d"}},
+ {"node":"gpu-e","snapshot":{"profile":{"name":"h100-reviewed"}},"decision":{"state":"Unknown","reason_codes":["EvidenceStale"],"human_summary":"Unknown: EvidenceStale"}},
+ {"node":"gpu-f","snapshot":{"profile":{"name":"a10g-reviewed"}},"decision":{"state":"ObservedOnly","reason_codes":["ResetUnavailable"],"human_summary":"ObservedOnly: ResetUnavailable — ` + reset + `"}},
+ {"node":"gpu-g","snapshot":{"profile_selection":"none"},"decision":{"state":"ObservedOnly","reason_codes":["ProfileMismatch"],"human_summary":"ObservedOnly: ProfileMismatch — ` + none + `"}},
+ {"node":"gpu-h","snapshot":{"profile_selection":"ambiguous"},"decision":{"state":"ObservedOnly","reason_codes":["ProfileMismatch"],"human_summary":"ObservedOnly: ProfileMismatch — ` + two + `"}},
+ {"node":"gpu-i","snapshot":{"profile_selection":"none"},"decision":{"state":"ObservedOnly","reason_codes":["ProfileMismatch"],"human_summary":"ObservedOnly: ProfileMismatch — ` + none + `"}},
+ {"node":"gpu-j","snapshot":{"profile_selection":"none"},"decision":{"state":"ObservedOnly","reason_codes":["ProfileMismatch"],"human_summary":"ObservedOnly: ProfileMismatch"}}]}`
 	for _, tc := range []struct{ name, body string }{
 		{"as an earlier controller sends them", earlier},
 		{"with the explanation beside the summary", withExplanations(t, earlier, false)},
@@ -76,8 +76,9 @@ func withExplanations(t *testing.T, body string, alone bool) string {
 	t.Helper()
 	var response struct {
 		Items []struct {
-			Node     string         `json:"node"`
-			Decision map[string]any `json:"decision"`
+			Node     string          `json:"node"`
+			Snapshot json.RawMessage `json:"snapshot,omitempty"`
+			Decision map[string]any  `json:"decision"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal([]byte(body), &response); err != nil {

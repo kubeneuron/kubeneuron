@@ -1,5 +1,5 @@
-NODE   STATE    REASONS
-gpu-a  Blocked  RuntimeNotReady
-gpu-b  Unknown  EvidenceStale
+NODE   STATE    PROFILE  REASONS
+gpu-a  Blocked  -        RuntimeNotReady
+gpu-b  Unknown  -        EvidenceStale
 
 12 nodes with no GPUs detected — nothing to assess: cpu-01, cpu-02, cpu-03, cpu-04, cpu-05, cpu-06, cpu-07, cpu-08, cpu-09, cpu-10 and 2 more; --json lists them

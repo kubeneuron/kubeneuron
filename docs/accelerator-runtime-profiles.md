@@ -55,6 +55,8 @@ kubeneuronctl --server http://127.0.0.1:8080 readiness "$worker"
 
 Under `status.conditions`, look for `type: Ready`, `status: "True"` and
 `reason: Compiled`. In the panel, open **Readiness** and find the worker.
+Without the panel, run `kubeneuronctl readiness` without a node name: its
+`PROFILE` column names the profile that selects each node in the table.
 
 On a CPU-only worker the agent sends no accelerator report. Expect
 `NotApplicable` with reason `NoAccelerators`: **Readiness** names the worker

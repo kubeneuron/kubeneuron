@@ -1,13 +1,13 @@
-NODE   STATE         REASONS
-gpu-a  ObservedOnly  ResetUnavailable
-gpu-c  ObservedOnly  ResetUnavailable
-gpu-d  Blocked       RuntimeNotReady
-gpu-e  Unknown       EvidenceStale
-gpu-f  ObservedOnly  ResetUnavailable
-gpu-g  ObservedOnly  ProfileMismatch
-gpu-h  ObservedOnly  ProfileMismatch
-gpu-i  ObservedOnly  ProfileMismatch
-gpu-j  ObservedOnly  ProfileMismatch
+NODE   STATE         PROFILE        REASONS
+gpu-a  ObservedOnly  a10g-reviewed  ResetUnavailable
+gpu-c  ObservedOnly  a10g-reviewed  ResetUnavailable
+gpu-d  Blocked       h100-reviewed  RuntimeNotReady
+gpu-e  Unknown       h100-reviewed  EvidenceStale
+gpu-f  ObservedOnly  a10g-reviewed  ResetUnavailable
+gpu-g  ObservedOnly  -              ProfileMismatch
+gpu-h  ObservedOnly  -              ProfileMismatch
+gpu-i  ObservedOnly  -              ProfileMismatch
+gpu-j  ObservedOnly  -              ProfileMismatch
 
 ResetUnavailable (3 nodes): the GPUs on this node cannot be reset: the node offers no device reset for them, as on the cloud VMs tested so far. KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it
 gpu-d: the agent could not confirm the GPU runtime on this node: DCGM does not answer the agent. Check that the driver and DCGM on the node are the ones the node's AcceleratorRuntimeProfile names, then run kubeneuronctl health gpu-d

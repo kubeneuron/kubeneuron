@@ -73,10 +73,14 @@ func cmdReadiness() *cobra.Command {
 					assessed = append(assessed, item)
 				}
 			}
+			// PROFILE is the runtime profile that selects the node, as its
+			// snapshot names it, or "-" where the snapshot names none: for
+			// example where no profile selects the node or more than one
+			// does, which the explanation under the table tells apart.
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-			_, _ = fmt.Fprintln(w, "NODE\tSTATE\tREASONS")
+			_, _ = fmt.Fprintln(w, "NODE\tSTATE\tPROFILE\tREASONS")
 			for _, item := range assessed {
-				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", item.Node, item.Decision.State, strings.Join(item.Decision.ReasonCodes, ","))
+				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", item.Node, item.Decision.State, dash(item.Snapshot.Profile.Name), strings.Join(item.Decision.ReasonCodes, ","))
 			}
 			if err := w.Flush(); err != nil {
 				return err
@@ -115,6 +119,9 @@ type readinessItem struct {
 	Node     string `json:"node"`
 	Snapshot struct {
 		AgentSilentSince string `json:"agent_silent_since"`
+		Profile          struct {
+			Name string `json:"name"`
+		} `json:"profile"`
 	} `json:"snapshot"`
 	Decision struct {
 		State        string   `json:"state"`
