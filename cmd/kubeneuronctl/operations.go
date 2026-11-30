@@ -81,7 +81,7 @@ func cmdReadiness() *cobra.Command {
 			return nil
 		},
 	}
-	command.Flags().Bool("json", false, "print the fleet's readiness as JSON, every node included")
+	command.Flags().Bool("json", false, "print the fleet's readiness as JSON, up to 10000 nodes")
 	return command
 }
 
