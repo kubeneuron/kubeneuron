@@ -4,6 +4,7 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"reflect"
@@ -487,9 +488,17 @@ process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(cases).map
 	}
 }
 
-// readinessRows renders the panel's Readiness rows from items as the API
-// serializes them.
-func readinessRows(t *testing.T, items []operations.Readiness) []string {
+// readinessView is the panel's Readiness view: its rows, its stat cards as
+// label=count, and what it says under the table.
+type readinessView struct {
+	Rows   []string `json:"rows"`
+	Stats  string   `json:"stats"`
+	NoGPUs string   `json:"no_gpus"`
+}
+
+// renderReadiness renders the panel's Readiness view from items as the API
+// serializes them, with its state filter set to state.
+func renderReadiness(t *testing.T, state string, items []operations.Readiness) readinessView {
 	t.Helper()
 	raw, err := os.ReadFile("dist/index.html")
 	if err != nil {
@@ -499,15 +508,24 @@ func readinessRows(t *testing.T, items []operations.Readiness) []string {
 	if pill == "" {
 		t.Fatal("panel has no function statePill")
 	}
-	var rows []string
-	panelScript(t, []string{"explanation", "reasons", "decisionCell", "evidenceAge", "renderReadiness"}, pill+`
-const elements = {};
+	var view readinessView
+	panelScript(t, []string{"explanation", "reasons", "decisionCell", "evidenceAge", "noGPUsLine", "renderReadiness"}, pill+`
+const [items, state] = JSON.parse(process.argv[1]);
+const elements = {readyState: {value: state}};
 const $ = id => elements[id] || (elements[id] = {});
-const statCard = () => "";
-const cache = {readiness: JSON.parse(process.argv[1])};
+const statCard = (n, label) => label + "=" + n + ";";
+const cache = {readiness: items};
 renderReadiness();
-process.stdout.write(JSON.stringify(elements.readinessRows.innerHTML.split("</tr>").filter(row => row !== "")));
-`, items, &rows)
+process.stdout.write(JSON.stringify({rows: elements.readinessRows.innerHTML.split("</tr>").filter(row => row !== ""),
+  stats: elements.readinessStats.innerHTML, no_gpus: elements.readinessNoGPUs.innerHTML}));
+`, []any{items, state}, &view)
+	return view
+}
+
+// readinessRows renders the panel's Readiness rows from items, a row each.
+func readinessRows(t *testing.T, items []operations.Readiness) []string {
+	t.Helper()
+	rows := renderReadiness(t, "", items).Rows
 	if len(rows) != len(items) {
 		t.Fatalf("%d rows for %d items: %v", len(rows), len(items), rows)
 	}
@@ -560,5 +578,61 @@ func TestPanelReadinessNamesTheProfile(t *testing.T) {
 	}
 	if !strings.Contains(rows[1], "<td>—</td>") {
 		t.Errorf("a node no profile selects: %s", rows[1])
+	}
+}
+
+// Readiness names the nodes with no GPUs detected under the table, the first
+// ten, and every one with the explanation once when opened; it shows them
+// neither as rows nor in the stat cards. It opens when the filter asks for
+// them.
+func TestPanelReadinessNamesTheNodesWithNoGPUsUnderTheTable(t *testing.T) {
+	const said = "no GPUs detected on this node: <x>"
+	noGPUs := func(nodes ...string) []operations.Readiness {
+		var items []operations.Readiness
+		for _, node := range nodes {
+			items = append(items, operations.Readiness{Node: node, Decision: decision.Result{State: decision.StateNotApplicable,
+				ReasonCodes: []decision.ReasonCode{decision.ReasonNoAccelerators}, HumanSummary: "NotApplicable: NoAccelerators — " + said, Explanation: said}})
+		}
+		return items
+	}
+	var twelve []string
+	for i := 1; i <= 12; i++ {
+		twelve = append(twelve, fmt.Sprintf("cpu-%02d", i))
+	}
+	gpu := operations.Readiness{Node: "gpu-a", Decision: decision.Result{State: decision.StateUnknown,
+		ReasonCodes: []decision.ReasonCode{decision.ReasonEvidenceStale}, HumanSummary: "Unknown: EvidenceStale"}}
+
+	view := renderReadiness(t, "", append([]operations.Readiness{gpu}, noGPUs(twelve...)...))
+	if len(view.Rows) != 1 || !strings.Contains(view.Rows[0], "gpu-a") {
+		t.Fatalf("rows: %v", view.Rows)
+	}
+	if view.Stats != "eligible=0;observed only=0;blocked=0;unknown=1;" {
+		t.Errorf("stat cards: %s", view.Stats)
+	}
+	summary := "<summary>12 nodes with no GPUs detected — nothing to assess: " + strings.Join(twelve[:10], ", ") + " and 2 more</summary>"
+	if !strings.HasPrefix(view.NoGPUs, `<details class="card panel small">`+summary) ||
+		!strings.Contains(view.NoGPUs, ">"+strings.Join(twelve, ", ")+"</div>") ||
+		strings.Count(view.NoGPUs, "no GPUs detected on this node: &lt;x&gt;") != 1 || strings.Contains(view.NoGPUs, "<x>") {
+		t.Errorf("twelve nodes with no GPUs: %s", view.NoGPUs)
+	}
+
+	view = renderReadiness(t, "NotApplicable", noGPUs("cpu-01"))
+	if len(view.Rows) != 1 || !strings.Contains(view.Rows[0], ">no node to assess matches these filters</td>") {
+		t.Errorf("rows: %v", view.Rows)
+	}
+	if want := `<details class="card panel small" open><summary>1 node with no GPUs detected — nothing to assess: cpu-01</summary>` +
+		`<div class="dim" style="margin-top:.4rem">no GPUs detected on this node: &lt;x&gt;</div></details>`; view.NoGPUs != want {
+		t.Errorf("one node with no GPUs:\n%s\nwant\n%s", view.NoGPUs, want)
+	}
+
+	if view := renderReadiness(t, "", noGPUs(twelve[:10]...)); !strings.Contains(view.NoGPUs, strings.Join(twelve[:10], ", ")+"</summary>") ||
+		strings.Contains(view.NoGPUs, "more") || strings.Contains(view.NoGPUs, `class="mono"`) {
+		t.Errorf("ten nodes with no GPUs: %s", view.NoGPUs)
+	}
+	if view := renderReadiness(t, "", []operations.Readiness{gpu}); view.NoGPUs != "" {
+		t.Errorf("no node with no GPUs: %s", view.NoGPUs)
+	}
+	if view := renderReadiness(t, "", nil); len(view.Rows) != 1 || !strings.Contains(view.Rows[0], ">no managed nodes match these filters</td>") {
+		t.Errorf("no node: %v", view.Rows)
 	}
 }

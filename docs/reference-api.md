@@ -272,10 +272,45 @@ rule, or store migration.
 | `GET /api/v1/nodes/{node}/evidence` | redacted evidence-reference timeline for the current node decision |
 
 Fleet readiness accepts `limit` (1–500), opaque `cursor`, `state`
-(`Eligible`, `ObservedOnly`, `Blocked`, `Unknown`), `vendor`, `profile`,
+(`Eligible`, `ObservedOnly`, `Blocked`, `Unknown`, `NotApplicable`), `vendor`, `profile`,
 `tenant`, `cluster`, and `stale=true`. Tenant and cluster filters map to the
 node labels `kubeneuron.io/tenant` and `kubeneuron.io/cluster`; they are a
 filtering contract, not a substitute for Kubernetes RBAC on the API itself.
+
+A node with no GPUs detected is `NotApplicable` with reason `NoAccelerators`
+and no required action for an `observe` request, which readiness and
+candidate previews make. On such a node the agent runs, it registered no GPU
+and has never sent an accelerator report, and the Kubernetes Node advertises
+no accelerator resource, at any count, and carries none of the labels that
+nodes with GPUs or TPUs carry: `nvidia.com/gpu.present`,
+`cloud.google.com/gke-accelerator`, `cloud.google.com/gke-tpu-accelerator`,
+`eks.amazonaws.com/instance-gpu-count`, `karpenter.k8s.aws/instance-gpu-count`,
+`karpenter.k8s.aws/instance-accelerator-count`, `k8s.amazonaws.com/accelerator`,
+`kubernetes.azure.com/accelerator`, `karpenter.azure.com/sku-gpu-manufacturer`
+and `karpenter.azure.com/sku-gpu-name`, whatever their value, and a Node
+Feature Discovery `feature.node.kubernetes.io/pci-….present` label of an
+NVIDIA or AMD device. The snapshot says so in `accelerator_presence`: `none`;
+it is absent otherwise. The explanation says that no GPUs were detected and,
+if the node has a GPU, to check that its driver and device plugin are
+installed. Nothing is assessed on the node and no action is permitted on it;
+any other request finds no evidence there, as before: `Unknown` with
+`EvidenceStale`. A node that may have an accelerator stays `Unknown` with
+`EvidenceStale` until its first report: one that advertises an accelerator
+resource or carries such a label, one that reported before, and one whose
+Node the controller cannot read. Fleet readiness returns a node with no GPUs
+detected for `state=NotApplicable`, and not for `state=Unknown` or
+`stale=true`; `kubeneuronctl readiness` and the panel name such nodes under
+their table rather than in it. A candidate preview lists the node as
+unchanged unless the candidate changes its decision. A snapshot captured by
+an earlier controller has no such field and is evaluated as before. This is
+checked in unit tests; it has not run on a live cluster.
+
+When no healthy agent runs on a node, an `observe` request is `Unknown` with
+reason `NoHealthyAgent`, as before, and the explanation says which case it
+is: that no KubeNeuron agent runs on the node, and that the node selector and
+tolerations of the agent DaemonSet decide where it runs; or when, in UTC, the
+agent on the node last reported, and to check that agent's Pod and log. Other
+requests carry no such explanation.
 
 ### Device topology (read-only)
 

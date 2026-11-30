@@ -726,10 +726,8 @@ func readinessFilterFromRequest(r *http.Request) (operations.ReadinessFilter, er
 	}
 	if state := strings.TrimSpace(r.URL.Query().Get("state")); state != "" {
 		filter.State = decision.State(state)
-		switch filter.State {
-		case decision.StateEligible, decision.StateObservedOnly, decision.StateBlocked, decision.StateUnknown:
-		default:
-			return operations.ReadinessFilter{}, errors.New("state must be Eligible, ObservedOnly, Blocked, or Unknown")
+		if !filter.State.Valid() {
+			return operations.ReadinessFilter{}, errors.New("state must be Eligible, ObservedOnly, Blocked, Unknown, or NotApplicable")
 		}
 	}
 	if filter.Vendor != "" && !filter.Vendor.Valid() {

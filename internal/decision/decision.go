@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -39,7 +40,17 @@ const (
 	StateObservedOnly State = "ObservedOnly"
 	StateBlocked      State = "Blocked"
 	StateUnknown      State = "Unknown"
+	// StateNotApplicable says there is nothing to assess on the node: no
+	// accelerator was detected on it. Only a request that observes the node
+	// gets it, and it permits nothing.
+	StateNotApplicable State = "NotApplicable"
 )
+
+// States are every state, in the order readers list them.
+var States = []State{StateEligible, StateObservedOnly, StateBlocked, StateUnknown, StateNotApplicable}
+
+// Valid reports whether s is one of States.
+func (s State) Valid() bool { return slices.Contains(States, s) }
 
 // ReasonCode is a stable machine-readable explanation.  Do not rename a
 // value: APIs, CLI output, audit exports, and policy automation use these as a
@@ -87,6 +98,11 @@ const (
 	// it, it has no DCGM client, DCGM and the driver disagree, or the report
 	// is not ready.
 	ReasonRuntimeNotReady ReasonCode = "RuntimeNotReady"
+	// ReasonNoAccelerators says no accelerator was detected on the node: its
+	// agent registered no GPU and never sent an accelerator report, and the
+	// node advertises no accelerator resource or label (see
+	// AcceleratorPresence).
+	ReasonNoAccelerators ReasonCode = "NoAccelerators"
 )
 
 // ActionClass tells the evaluator why a decision is being requested.  The
@@ -150,6 +166,17 @@ const (
 	ProfileSelectionAmbiguous ProfileSelection = "ambiguous"
 )
 
+// AcceleratorPresence says what the builder found out about the node's
+// accelerators where the snapshot has no Report. It is empty where it found
+// nothing out, and on a snapshot captured before it existed.
+type AcceleratorPresence string
+
+// AcceleratorPresenceNone says that no accelerator was detected on the node:
+// its agent registered no GPU, no accelerator report from it was ever stored,
+// and the platform says the node advertises no accelerator resource, at any
+// count, and carries no label that GPU or TPU nodes carry.
+const AcceleratorPresenceNone AcceleratorPresence = "none"
+
 // Snapshot is the immutable, versioned input to Evaluate.  The builder that
 // captures live state owns data access and time; this type owns only the
 // semantics of evaluating it.
@@ -173,7 +200,11 @@ type Snapshot struct {
 	// profile, or more than one, selects the node. It changes what the
 	// decision says, not the decision.
 	ProfileSelection ProfileSelection `json:"profile_selection,omitempty"`
-	Request          Request          `json:"request"`
+	// AcceleratorPresence is set by the builder, for a request that observes
+	// the node, where Report is nil because no accelerator was detected on
+	// the node. Only such a request reads it.
+	AcceleratorPresence AcceleratorPresence `json:"accelerator_presence,omitempty"`
+	Request             Request             `json:"request"`
 	// EvidenceRefs records the individual immutable source facts selected by
 	// the live adapter. Source names power explicit autonomy requirements.
 	EvidenceRefs            []EvidenceRef `json:"evidence_refs,omitempty"`
@@ -228,8 +259,8 @@ type Result struct {
 }
 
 // Permitted reports whether this result may be used to start the requested
-// operation.  ObservedOnly is deliberately false: read access is not action
-// authority.
+// operation.  ObservedOnly and NotApplicable are deliberately false: read
+// access is not action authority.
 func (r Result) Permitted() bool { return r.State == StateEligible }
 
 // Evaluate makes one deterministic decision from a captured snapshot.
@@ -298,6 +329,12 @@ func Evaluate(s Snapshot) Result {
 		return finalize(result, StateUnknown, []ReasonCode{ReasonNoHealthyAgent}, s)
 	}
 	if s.Report == nil {
+		// A node with no accelerator detected has nothing to assess. That is
+		// an answer for observing it only: any other request still finds no
+		// evidence.
+		if observing(s.Request) && s.AcceleratorPresence == AcceleratorPresenceNone {
+			return finalize(result, StateNotApplicable, []ReasonCode{ReasonNoAccelerators}, s)
+		}
 		return finalize(result, StateUnknown, []ReasonCode{ReasonEvidenceStale}, s)
 	}
 	if !reportFresh(s) {
@@ -608,6 +645,7 @@ var reasonOrder = map[ReasonCode]int{
 	ReasonTopologyUnqualified:     15,
 	ReasonResetUnavailable:        16,
 	ReasonRuntimeNotReady:         17,
+	ReasonNoAccelerators:          18,
 }
 
 func canonicalReasons(in []ReasonCode) []ReasonCode {
@@ -699,9 +737,27 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 			if text := profileExplanation(s); text != "" {
 				out = append(out, text)
 			}
+		case ReasonNoAccelerators:
+			out = append(out, "no GPUs detected on this node: its agent reports none, and the node advertises no accelerator resources or labels, "+
+				"so there is nothing to assess here. If the node has a GPU, check that its driver and device plugin are installed")
+		case ReasonNoHealthyAgent:
+			if observing(s.Request) {
+				out = append(out, agentExplanation(s))
+			}
 		}
 	}
 	return strings.Join(out, ". ")
+}
+
+// agentExplanation says that no agent runs on the node, or since when the
+// one that does has not reported.
+func agentExplanation(s Snapshot) string {
+	if s.Node.AgentLastSeen.IsZero() {
+		return "no KubeNeuron agent runs on this node. Check that the agent DaemonSet has a pod on it: " +
+			"its node selector and tolerations decide where the agent runs"
+	}
+	return "the agent on this node has not reported since " + s.Node.AgentLastSeen.UTC().Format(time.RFC3339) +
+		". Check the agent pod on this node and its log"
 }
 
 // profileExplanation says why no profile applies to a node where the builder

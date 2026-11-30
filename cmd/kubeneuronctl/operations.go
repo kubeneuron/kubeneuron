@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
+	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/internal/operations"
 )
 
@@ -27,7 +28,7 @@ func printOperationJSON(cmd *cobra.Command, value any) error {
 }
 
 func cmdReadiness() *cobra.Command {
-	return &cobra.Command{
+	command := &cobra.Command{
 		Use:   "readiness [node]",
 		Short: "Explain fleet or node remediation readiness",
 		Args:  cobra.MaximumNArgs(1),
@@ -43,24 +44,62 @@ func cmdReadiness() *cobra.Command {
 				}
 				return printOperationJSON(cmd, item)
 			}
+			if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+				var page any
+				if err := client.do("GET", "/api/v1/readiness", nil, &page); err != nil {
+					return err
+				}
+				return printOperationJSON(cmd, page)
+			}
 			var response struct {
 				Items []readinessItem `json:"items"`
 			}
 			if err := client.do("GET", "/api/v1/readiness", nil, &response); err != nil {
 				return err
 			}
+			// A node with no GPUs detected has nothing to assess: it is named
+			// at the bottom, not in the table.
+			var assessed []readinessItem
+			var noGPUs []string
+			for _, item := range response.Items {
+				if item.Decision.State == "NotApplicable" {
+					noGPUs = append(noGPUs, item.Node)
+				} else {
+					assessed = append(assessed, item)
+				}
+			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
 			_, _ = fmt.Fprintln(w, "NODE\tSTATE\tREASONS")
-			for _, item := range response.Items {
+			for _, item := range assessed {
 				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", item.Node, item.Decision.State, strings.Join(item.Decision.ReasonCodes, ","))
 			}
 			if err := w.Flush(); err != nil {
 				return err
 			}
-			printReadinessExplanations(cmd, response.Items)
+			printReadinessExplanations(cmd, assessed)
+			printNodesWithNoGPUs(cmd, noGPUs)
 			return nil
 		},
 	}
+	command.Flags().Bool("json", false, "print the fleet's readiness as JSON, every node included")
+	return command
+}
+
+// noGPUsNamed is how many nodes with no GPUs detected the line under the
+// readiness table names.
+const noGPUsNamed = 10
+
+// printNodesWithNoGPUs prints, at the bottom, one line for the nodes on which
+// no GPU was detected: how many there are and the first noGPUsNamed of them.
+func printNodesWithNoGPUs(cmd *cobra.Command, nodes []string) {
+	if len(nodes) == 0 {
+		return
+	}
+	names := strings.Join(nodes[:min(len(nodes), noGPUsNamed)], ", ")
+	if rest := len(nodes) - noGPUsNamed; rest > 0 {
+		names += fmt.Sprintf(" and %d more; --json lists them", rest)
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n%d %s with no GPUs detected — nothing to assess: %s\n", len(nodes), inventory.Plural(len(nodes), "node", "nodes"), names)
 }
 
 type readinessItem struct {

@@ -16,6 +16,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/operations"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -124,6 +125,11 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 		return decision.Snapshot{}, fmt.Errorf("decision snapshot: list accelerator reports: %w", err)
 	}
 	if len(allReports) == 0 {
+		// Readiness tells a node with no accelerator detected from one whose
+		// evidence is missing; every other request is captured as before.
+		if request.Class == decision.ActionObserve {
+			snapshot.AcceleratorPresence = c.acceleratorPresence(ctx, node)
+		}
 		return snapshot, nil
 	}
 	sort.Slice(allReports, func(i, j int) bool { return allReports[i].Vendor < allReports[j].Vendor })
@@ -183,6 +189,31 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 		return snapshot, nil
 	}
 	return decision.Snapshot{}, fmt.Errorf("decision snapshot: select runtime profile: %w", err)
+}
+
+// acceleratorPresence says, for a node from which no accelerator report was
+// ever stored, whether no accelerator was detected on it: its agent
+// registered no GPU, and the platform says the node advertises no
+// accelerator resource and carries no label that GPU or TPU nodes carry. It
+// is empty where the platform cannot tell, does not find the node, or fails
+// to read it: the node's evidence is then missing, as before.
+func (c *Controller) acceleratorPresence(ctx context.Context, node *types.Node) decision.AcceleratorPresence {
+	if len(node.GPUs) > 0 {
+		return ""
+	}
+	observer, ok := c.platform.(platform.AcceleratorSignObserver)
+	if !ok {
+		return ""
+	}
+	signs, found, err := observer.NodeAcceleratorSigns(ctx, node.Name)
+	if err != nil {
+		c.log.Debug("decision snapshot: accelerator signs unavailable", "node", node.Name, "err", err)
+		return ""
+	}
+	if !found || len(signs) > 0 {
+		return ""
+	}
+	return decision.AcceleratorPresenceNone
 }
 
 func firstNonEmpty(values ...string) string {

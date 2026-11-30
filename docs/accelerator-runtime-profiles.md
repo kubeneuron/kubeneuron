@@ -57,8 +57,10 @@ Under `status.conditions`, look for `type: Ready`, `status: "True"` and
 `reason: Compiled`. In the panel, open **Readiness** and find the worker.
 
 On a CPU-only worker the agent sends no accelerator report. Expect
-`Unknown` with reason `EvidenceStale` and an empty **Profile** column (—).
-Use the resource's `Ready` condition to check that the profile compiled.
+`NotApplicable` with reason `NoAccelerators`: **Readiness** names the worker
+under its table among the nodes with no GPUs detected, not as a row. This is
+checked in unit tests; it has not run in kind or on a live cluster. Use the
+resource's `Ready` condition to check that the profile compiled.
 
 With the operator-managed NVIDIA agent, the first accelerator report can
 arrive after the controller selects a profile. Before that first report,

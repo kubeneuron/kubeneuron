@@ -253,6 +253,7 @@ var _ platform.Platform = (*Platform)(nil)
 var _ platform.NodePresence = (*Platform)(nil)
 var _ platform.NodeLabeler = (*Platform)(nil)
 var _ platform.NodeResourceObserver = (*Platform)(nil)
+var _ platform.AcceleratorSignObserver = (*Platform)(nil)
 var _ platform.DRAObserver = (*Platform)(nil)
 
 // New builds a Platform from an in-cluster config, falling back to the given

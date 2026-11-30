@@ -682,6 +682,18 @@ type NodeResourceObserver interface {
 	NodeResources(ctx context.Context, node string) (resources topology.Resources, found bool, err error)
 }
 
+// AcceleratorSignObserver is implemented by platforms that can say what on a
+// node shows that it has an accelerator: a device resource it advertises, at
+// any count, or a label that nodes with GPUs or TPUs carry. Readiness reads
+// it only to tell a node with no accelerator detected from one whose
+// evidence is missing; no admission, gate or step reads it.
+//
+// A node that is not found is (nil, false, nil), like NodeLabeler. On a
+// platform without the interface every node may have an accelerator.
+type AcceleratorSignObserver interface {
+	NodeAcceleratorSigns(ctx context.Context, node string) (signs []string, found bool, err error)
+}
+
 // ContextSelection says which read-only context resolvers an installation
 // opted into (spec.safety.impactPreview.workloadContext).
 type ContextSelection struct {
