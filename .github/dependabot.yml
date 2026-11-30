@@ -1,7 +1,9 @@
 version: 2
+# Groups apply to version updates only: each security update comes in a pull
+# request of its own.
 updates:
-  # Go modules: the root module and the two nested ones. At most three open
-  # pull requests, one a week.
+  # Go modules: the root module and the two nested ones, once a week. At most
+  # five open pull requests.
   - package-ecosystem: gomod
     directories:
       - /
@@ -9,26 +11,39 @@ updates:
       - /pkg/cloud
     schedule:
       interval: weekly
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 5
     groups:
-      # The Kubernetes client libraries, controller-runtime and
-      # controller-tools move together in one pull request.
+      # The modules of k8s.io and sigs.k8s.io move together in one pull
+      # request.
       kubernetes:
         patterns:
           - "k8s.io/*"
-          - "sigs.k8s.io/controller-runtime"
-          - "sigs.k8s.io/controller-tools"
-      # Every other module, minor and patch updates, in one pull request.
-      go-dependencies:
+          - "sigs.k8s.io/*"
+      # The golang.org/x modules in one pull request.
+      golang-x:
         patterns:
-          - "*"
-        exclude-patterns:
-          - "k8s.io/*"
-          - "sigs.k8s.io/controller-runtime"
-          - "sigs.k8s.io/controller-tools"
-        update-types:
-          - minor
-          - patch
+          - "golang.org/x/*"
+      # The modules of one SDK family are released together, each family
+      # in one pull request: the AWS SDK with smithy-go, OpenTelemetry, the
+      # Azure SDK, and the Google Cloud client libraries with their API and
+      # gax modules.
+      aws:
+        patterns:
+          - "github.com/aws/aws-sdk-go-v2"
+          - "github.com/aws/aws-sdk-go-v2/*"
+          - "github.com/aws/smithy-go"
+      opentelemetry:
+        patterns:
+          - "go.opentelemetry.io/*"
+      azure:
+        patterns:
+          - "github.com/Azure/azure-sdk-for-go/*"
+      google-cloud:
+        patterns:
+          - "cloud.google.com/go/*"
+          - "google.golang.org/api"
+          - "github.com/googleapis/gax-go/*"
+      # Every other module comes in a pull request of its own.
     ignore:
       # Patch updates only for the Kubernetes client line and its
       # controller-runtime and controller-tools: a new minor or major of
@@ -47,19 +62,26 @@ updates:
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   # Actions are pinned by commit SHA with the version in a comment; an
-  # update rewrites both. All of them in one pull request a week.
+  # update rewrites both. The workflows (read from /) and the kind-suite
+  # composite action use the same actions: each action comes in a pull
+  # request of its own that covers both, once a week. At most three open
+  # pull requests.
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/kind-suite
     schedule:
       interval: weekly
     open-pull-requests-limit: 3
     groups:
       actions:
+        group-by: dependency-name
         patterns:
           - "*"
 
-  # Base images, pinned by tag and digest; an update rewrites both. All of
-  # them in one pull request a week.
+  # Base images, pinned by tag and digest; an update rewrites both. Each
+  # image comes in a pull request of its own, once a week. At most three
+  # open pull requests.
   - package-ecosystem: docker
     directories:
       - /build
@@ -67,10 +89,6 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 3
-    groups:
-      images:
-        patterns:
-          - "*"
     ignore:
       # The Go image moves with the toolchain line of go.mod, in the same
       # change.
