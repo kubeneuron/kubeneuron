@@ -10947,7 +10947,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-===== github.com/klauspost/compress@v1.20.2/LICENSE =====
+===== github.com/klauspost/compress@v1.20.5/LICENSE =====
 Copyright (c) 2012 The Go Authors. All rights reserved.
 Copyright (c) 2019 Klaus Post. All rights reserved.
 
@@ -11254,7 +11254,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
-===== github.com/klauspost/compress@v1.20.2/gzhttp/LICENSE =====
+===== github.com/klauspost/compress@v1.20.5/gzhttp/LICENSE =====
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -11458,7 +11458,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
    limitations under the License.
 
 
-===== github.com/klauspost/compress@v1.20.2/internal/lz4ref/LICENSE =====
+===== github.com/klauspost/compress@v1.20.5/internal/lz4ref/LICENSE =====
 Copyright (c) 2015, Pierre Curto
 All rights reserved.
 
@@ -11489,7 +11489,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 
-===== github.com/klauspost/compress@v1.20.2/internal/snapref/LICENSE =====
+===== github.com/klauspost/compress@v1.20.5/internal/snapref/LICENSE =====
 Copyright (c) 2011 The Snappy-Go Authors. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
@@ -11519,7 +11519,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-===== github.com/klauspost/compress@v1.20.2/s2/LICENSE =====
+===== github.com/klauspost/compress@v1.20.5/s2/LICENSE =====
 Copyright (c) 2011 The Snappy-Go Authors. All rights reserved.
 Copyright (c) 2019 Klaus Post. All rights reserved.
 
@@ -11550,7 +11550,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-===== github.com/klauspost/compress@v1.20.2/s2/cmd/internal/filepathx/LICENSE =====
+===== github.com/klauspost/compress@v1.20.5/s2/cmd/internal/filepathx/LICENSE =====
 Copyright 2016 The filepathx Authors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
@@ -11560,7 +11560,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
-===== github.com/klauspost/compress@v1.20.2/s2/cmd/internal/readahead/LICENSE =====
+===== github.com/klauspost/compress@v1.20.5/s2/cmd/internal/readahead/LICENSE =====
 The MIT License (MIT)
 
 Copyright (c) 2015 Klaus Post
@@ -11585,7 +11585,7 @@ SOFTWARE.
 
 
 
-===== github.com/klauspost/compress@v1.20.2/snappy/LICENSE =====
+===== github.com/klauspost/compress@v1.20.5/snappy/LICENSE =====
 Copyright (c) 2011 The Snappy-Go Authors. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
@@ -11615,7 +11615,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-===== github.com/klauspost/compress@v1.20.2/snappy/xerial/LICENSE =====
+===== github.com/klauspost/compress@v1.20.5/snappy/xerial/LICENSE =====
 The MIT License (MIT)
 
 Copyright (c) 2016 Evan Huus
@@ -11640,7 +11640,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-===== github.com/klauspost/compress@v1.20.2/zstd/internal/xxhash/LICENSE.txt =====
+===== github.com/klauspost/compress@v1.20.5/zstd/internal/xxhash/LICENSE.txt =====
 Copyright (c) 2016 Caleb Spare
 
 MIT License
@@ -12758,7 +12758,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-===== github.com/pierrec/lz4/v4@v4.1.33/LICENSE =====
+===== github.com/pierrec/lz4/v4@v4.1.34/LICENSE =====
 Copyright (c) 2015, Pierre Curto
 All rights reserved.
 
@@ -12871,7 +12871,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-===== github.com/prometheus/client_golang@v1.24.1/LICENSE =====
+===== github.com/prometheus/client_golang@v1.25.0/LICENSE =====
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -13075,7 +13075,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
    limitations under the License.
 
 
-===== github.com/prometheus/client_golang@v1.24.1/NOTICE =====
+===== github.com/prometheus/client_golang@v1.25.0/NOTICE =====
 Prometheus instrumentation library for Go applications
 Copyright 2012-2015 The Prometheus Authors
 
@@ -13096,7 +13096,7 @@ Copyright 2010 The Go Authors
 See source code for license details.
 
 
-===== github.com/prometheus/client_golang@v1.24.1/internal/github.com/golang/gddo/LICENSE =====
+===== github.com/prometheus/client_golang@v1.25.0/internal/github.com/golang/gddo/LICENSE =====
 Copyright (c) 2013 The Go Authors. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
@@ -16582,7 +16582,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-===== go.opentelemetry.io/proto/otlp@v1.11.0/LICENSE =====
+===== go.opentelemetry.io/proto/otlp@v1.11.1/LICENSE =====
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/

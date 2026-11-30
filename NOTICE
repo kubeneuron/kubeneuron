@@ -108,7 +108,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 
-===== github.com/prometheus/client_golang@v1.24.1/NOTICE =====
+===== github.com/prometheus/client_golang@v1.25.0/NOTICE =====
 Prometheus instrumentation library for Go applications
 Copyright 2012-2015 The Prometheus Authors
 
