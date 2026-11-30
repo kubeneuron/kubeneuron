@@ -223,14 +223,21 @@ func (c *Controller) advanceObserving(ctx context.Context, inc *types.Incident) 
 			// Field-only rewrite: bump StateChangedAt — the WRITE-FENCE —
 			// so a concurrent transition off a stale snapshot conflicts
 			// instead of silently overwriting the bind.
-			inc.StateChangedAt = time.Now()
+			// The bind and its audit entry are one transaction.
+			now := time.Now()
+			inc.StateChangedAt = now
 			inc.Playbook = book.Name
-			if err := c.store.UpdateIncident(ctx, inc); err != nil {
+			if err := c.store.WithTx(ctx, func(tx store.Tx) error {
+				if err := tx.UpdateIncident(ctx, inc); err != nil {
+					return err
+				}
+				return tx.AppendAudit(ctx, &types.AuditEntry{
+					IncidentID: inc.ID, Time: now, FromState: inc.State, ToState: inc.State,
+					Actor: "system", Action: "bind-playbook", DryRun: inc.DryRun,
+					Result: fmt.Sprintf("policy for class %s appeared after open; bound playbook %q", inc.Class, book.Name),
+				})
+			}); err != nil {
 				return err // conflict: the next pass re-reads and retries
-			}
-			if err := c.appendAudit(ctx, inc, "system", "bind-playbook",
-				fmt.Sprintf("policy for class %s appeared after open; bound playbook %q", inc.Class, book.Name)); err != nil {
-				c.log.Error("bind-playbook audit append failed", "incident", inc.ID, "err", err)
 			}
 			c.log.Info("late-bound playbook to incident opened before its policy existed",
 				"incident", inc.ID, "class", inc.Class, "playbook", book.Name)
@@ -1445,6 +1452,13 @@ func (c *Controller) transition(ctx context.Context, inc *types.Incident, to typ
 }
 
 func (c *Controller) transitionWithRepairStep(ctx context.Context, inc *types.Incident, to types.IncidentState, actor, action, result string, params map[string]string, wire string, completed bool) error {
+	return c.transitionWithAudit(ctx, inc, to, actor, action, result, params, wire, completed, nil)
+}
+
+// transitionWithAudit is transitionWithRepairStep with also, audit entries
+// appended after the transition's own in its transaction: written with the
+// transition or not at all. An entry without a time gets the transition's.
+func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Incident, to types.IncidentState, actor, action, result string, params map[string]string, wire string, completed bool, also []*types.AuditEntry) error {
 	from := inc.State
 	if err := playbook.Transition(inc, to); err != nil {
 		return err
@@ -1591,12 +1605,23 @@ func (c *Controller) transitionWithRepairStep(ctx context.Context, inc *types.In
 				return err
 			}
 		}
-		return tx.AppendAudit(ctx, &types.AuditEntry{
+		if err := tx.AppendAudit(ctx, &types.AuditEntry{
 			IncidentID: inc.ID, Time: now,
 			FromState: from, ToState: to,
 			Actor: actor, Action: action,
 			Params: params, Result: result, DryRun: inc.DryRun,
-		})
+		}); err != nil {
+			return err
+		}
+		for _, entry := range also {
+			if entry.Time.IsZero() {
+				entry.Time = now
+			}
+			if err := tx.AppendAudit(ctx, entry); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		if to.Halted() {
 			// The halting write never committed; restore the caller's snapshot.

@@ -254,12 +254,15 @@ const standbyReadyTimeout = 2 * time.Second
 func (s *Server) SetStandbyReadyCheck(check func(context.Context) error) { s.standbyCheck = check }
 
 // UnavailableHeader names why a 503 was returned when a client can act on the
-// reason: UnavailableStandby (this Pod is not the elected leader) or
-// UnavailableOperatorAPIDisabled (no operator API token is configured).
+// reason: UnavailableStandby (this Pod is not the elected leader),
+// UnavailableOperatorAPIDisabled (no operator API token is configured) or
+// UnavailableDecisionNotRecorded (an approve or reject was not written and
+// must be made again).
 const (
 	UnavailableHeader              = "KubeNeuron-Unavailable"
 	UnavailableStandby             = "standby"
 	UnavailableOperatorAPIDisabled = "operator-api-disabled"
+	UnavailableDecisionNotRecorded = "decision-not-recorded"
 )
 
 // TooManyFailedAuthentications is the 429 body after repeated failed sign-ins

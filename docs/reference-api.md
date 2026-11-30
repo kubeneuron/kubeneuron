@@ -110,6 +110,10 @@ headers added next to it, `X-Approval-Actor` (the operator identifier recorded
 in the incident's audit trail), `X-Approval-Channel` (both percent-encoded)
 and, when recorded, `X-Approval-Decided-At` (RFC 3339, UTC). Only an
 authenticated caller receives them.
+A decision is written with its audit record in one transaction. When that
+write fails, the decision is not recorded: the answer is `503` with the
+header `KubeNeuron-Unavailable: decision-not-recorded` and a body that says
+so, and the round stays open, so make the decision again.
 With a Kubernetes credential the audit
 actor is the authenticated principal and the body `actor` is ignored; with
 the static token the claim is recorded as `token:<actor>`.

@@ -88,11 +88,11 @@ type refusingPreviewStore struct {
 	refuse bool
 }
 
-func (s *refusingPreviewStore) PutImpactPreview(ctx context.Context, p *types.ImpactPreview) error {
+func (s *refusingPreviewStore) PutImpactPreviewWithAudit(ctx context.Context, p *types.ImpactPreview, audit *types.AuditEntry) error {
 	if s.refuse {
 		return fmt.Errorf("disk full")
 	}
-	return s.Store.PutImpactPreview(ctx, p)
+	return s.Store.PutImpactPreviewWithAudit(ctx, p, audit)
 }
 
 // A recompute key answers with the preview THAT key computed, not the

@@ -229,8 +229,10 @@ type Store interface {
 	// the round's decision and whether that is a: recorded is false when
 	// another decision was recorded first. The check and the write are one
 	// step on every store, so of concurrent decisions exactly one is
-	// recorded.
-	DecideApprovalRound(ctx context.Context, a *types.Approval) (first *types.Approval, recorded bool, err error)
+	// recorded. audit, when set, is the decision's audit entry: it is
+	// appended in the same transaction, so a decision is recorded with its
+	// entry or not at all, and a decision not recorded appends none.
+	DecideApprovalRound(ctx context.Context, a *types.Approval, audit *types.AuditEntry) (first *types.Approval, recorded bool, err error)
 
 	// Action queue (controller -> agent dispatch). EnqueueAction is
 	// idempotent on Action.ID; the owning incident is Action.IncidentID
@@ -442,6 +444,10 @@ type ImpactPreviewStore interface {
 	// PutImpactPreview appends one record. (incident, epoch, computed_at) is
 	// the key; a replay of the same triple is ErrConflict.
 	PutImpactPreview(ctx context.Context, preview *types.ImpactPreview) error
+	// PutImpactPreviewWithAudit is PutImpactPreview with the record's audit
+	// entry appended in the same transaction: neither is kept without the
+	// other.
+	PutImpactPreviewWithAudit(ctx context.Context, preview *types.ImpactPreview, audit *types.AuditEntry) error
 	// LatestImpactPreview returns the newest record of one approval round by
 	// ComputedAt, or ErrNotFound when the round has none.
 	LatestImpactPreview(ctx context.Context, incidentID string, epoch int) (*types.ImpactPreview, error)

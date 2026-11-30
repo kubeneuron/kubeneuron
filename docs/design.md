@@ -631,7 +631,11 @@ These are the rules the controller's correctness rests on.
   also travels to the click: notifications render it, and a decision that
   carries the round it displayed (`park_epoch` in the decision body,
   `--round` on the CLI, automatic in the panel) is refused if a re-park has
-  superseded it. A round-less decision binds to the current round.
+  superseded it. A round-less decision binds to the current round. A
+  decision, a person's or the controller's withdrawal, is written with its
+  audit row in one transaction (`Store.DecideApprovalRound`); a person's
+  decision whose write fails is answered `503`
+  `decision-not-recorded` and the round stays open.
 - **`StateChangedAt` is the write-fence.** Signal ingest owns
   `SignalSeen`/`UpdatedAt` and never touches `StateChangedAt`; every
   field-level rewrite that changes an incident's playbook position without a
@@ -1027,7 +1031,7 @@ opens no ticket.
 | approvals | A step that needs approval parks its incident until a person approves or rejects it through the operator API, which the CLI and the panel call (§5 names the actor). A decision after the request's TTL, 12 hours by default, is not honoured, and the request expires. Slack, PagerDuty and webhook notifications are one-way; a Slack approval request names the `kubeneuronctl` command. |
 | pause | The global pause holds every step. It changes only after it is stored, and a controller that cannot read the stored pause does not start or take the lead. A per-node pause and a maintenance window hold their node's steps; an unreadable node pause, or window labels that cannot be resolved, hold too. The operator API, and through it the CLI and the panel, controls only the global pause; per-node pauses and windows come from configuration (`GPUNodeConfig` `spec.paused`, `GPUMaintenanceWindow`). The global pause still lets an incident's compensating accelerator-stack restore start. |
 | idempotency | A step attempt keeps its action ID when it is dispatched again, after a controller restart or a poll retry; the agent answers a completed ID with its cached result for 24 hours, from memory, so the cache does not survive an agent restart. Escalation to the next playbook gets a new ID. An agent claims an action under a lease and completes it with the lease token; operational mutations need an `Idempotency-Key`, stored with the change. |
-| audit | An incident transition and its audit row, with actor, transition, step parameters and the dry-run flag, are written in one transaction. A step's outcome and an approval decision are appended separately, and a failed append is logged. Operational audit records are hash-chained per resource; incident audit rows are not. |
+| audit | An incident transition and its audit row, with actor, transition, step parameters and the dry-run flag, are written in one transaction. So are an approval decision, a person's or the controller's withdrawal, with its row; the start of a step an Automatic policy authorised with the policy's row; a late playbook binding with its row; and an impact preview record with its row. A step's outcome is appended separately, and a failed append is logged. Rows about actions outside the store, in Kubernetes, the cloud and notifications, are written after the action and are missing if the store fails at that moment. Operational audit records are hash-chained per resource; incident audit rows are not. |
 | verification | An incident resolves once its quiet window passes without the signal and, outside dry-run, the node's agent heartbeat is fresh. A GPU incident of NVIDIA, or of no named vendor, also needs a fresh NVIDIA accelerator report that is ready and lists the GPU, or that is degraded only because the GPU cannot be reset (and DCGM may not answer), on an unpartitioned topology, with a healthy driver probe taken after verification began. A GPU incident of another vendor resolves on that vendor's observation report or the heartbeat. A signal during verification escalates; missing evidence goes to a person at the evidence deadline. |
 
 Neither `Postgres` nor `executionMode: Enabled` is a default: the `KubeNeuron`

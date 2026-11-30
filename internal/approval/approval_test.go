@@ -68,7 +68,7 @@ func TestDecideRecordsOnlyForAwaitingApproval(t *testing.T) {
 	}
 
 	m := New(st, time.Hour)
-	if err := m.Decide(ctx, "inc-1", StepIdentity{StepName: "reboot", StepAction: "agent.reboot", PlaybookName: "pb", StepHash: "h"}, "alice", "api", types.ApprovalApproved); err != nil {
+	if err := m.Decide(ctx, "inc-1", StepIdentity{StepName: "reboot", StepAction: "agent.reboot", PlaybookName: "pb", StepHash: "h"}, "alice", "api", types.ApprovalApproved, nil); err != nil {
 		t.Fatalf("Decide: %v", err)
 	}
 	recorded, err := st.LatestApproval(ctx, "inc-1")
@@ -82,7 +82,7 @@ func TestDecideRecordsOnlyForAwaitingApproval(t *testing.T) {
 	}
 
 	// A decision for an unknown incident fails loudly.
-	if err := m.Decide(ctx, "missing", StepIdentity{StepName: "reboot"}, "alice", "api", types.ApprovalApproved); err == nil {
+	if err := m.Decide(ctx, "missing", StepIdentity{StepName: "reboot"}, "alice", "api", types.ApprovalApproved, nil); err == nil {
 		t.Fatal("decision for an unknown incident must fail")
 	}
 
@@ -96,7 +96,7 @@ func TestDecideRecordsOnlyForAwaitingApproval(t *testing.T) {
 	if err := st.CreateIncident(ctx, executing); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Decide(ctx, "inc-2", StepIdentity{StepName: "reboot"}, "alice", "api", types.ApprovalRejected); err == nil {
+	if err := m.Decide(ctx, "inc-2", StepIdentity{StepName: "reboot"}, "alice", "api", types.ApprovalRejected, nil); err == nil {
 		t.Fatal("decision outside AWAITING_APPROVAL must be rejected")
 	}
 	if _, err := st.LatestApproval(ctx, "inc-2"); err == nil {

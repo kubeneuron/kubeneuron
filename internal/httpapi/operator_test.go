@@ -813,3 +813,17 @@ func TestPeopleDoNotWithdrawARound(t *testing.T) {
 		t.Fatalf("withdrawn round: %d %v %q", rec.Code, rec.Header(), rec.Body.String())
 	}
 }
+
+// A decision the store did not write is answered so that the person decides
+// again: 503 with the reason header and the controller's sentence.
+func TestDecisionNotRecordedAsksToDecideAgain(t *testing.T) {
+	rec := httptest.NewRecorder()
+	operatorServer(&fakeOperator{decisionErr: approval.NotRecorded{IncidentID: "inc", Round: 2, Err: errors.New("disk full")}}, "secret").
+		ServeHTTP(rec, operatorRequest("POST", "/api/v1/incidents/inc/approve", "secret", `{"actor":"test"}`))
+	body := rec.Body.String()
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get(UnavailableHeader) != UnavailableDecisionNotRecorded ||
+		!strings.Contains(body, "approval round 2 of incident inc was not recorded") || !strings.Contains(body, "make the decision again") ||
+		strings.Contains(body, "disk full") {
+		t.Fatalf("%d %v %q", rec.Code, rec.Header(), body)
+	}
+}

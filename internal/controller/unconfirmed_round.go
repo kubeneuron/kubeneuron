@@ -68,13 +68,15 @@ func (c *Controller) withdrawUnconfirmedRound(ctx context.Context, inc *types.In
 		PlaybookName: request.PlaybookName, StepAction: request.StepAction, StepHash: request.StepHash,
 		ParkEpoch: inc.ApprovalEpoch,
 	}
+	entry, notice := withdrawalAnnouncement(trail, inc, request.StepName)
 	var decided approval.AlreadyDecided
-	switch err := approval.Record(ctx, c.store, withdrawal); {
+	switch err := approval.Record(ctx, c.store, withdrawal, entry); {
 	case errors.As(err, &decided):
 		return decided.Prior, nil
 	case err != nil:
 		return nil, err
 	}
+	c.sendWithdrawalNotice(ctx, inc, notice)
 	return withdrawal, nil
 }
 
@@ -102,7 +104,10 @@ func (c *Controller) resumeWithdrawnRound(ctx context.Context, inc *types.Incide
 }
 
 // announceWithdrawal writes the withdrawal's audit entry and sends its
-// notice, once per round: a pass that restarts after either finds the entry.
+// notice where the round has no entry yet: a round withdrawn by a release
+// that wrote the entry after the withdrawal, and stopped between the two. A
+// round withdrawn now has its entry from the withdrawal's transaction, and
+// its notice was sent when it was withdrawn.
 func (c *Controller) announceWithdrawal(ctx context.Context, inc *types.Incident, stepName string) error {
 	round := strconv.Itoa(inc.ApprovalEpoch)
 	trail, err := c.store.AuditTrail(ctx, inc.ID)
@@ -114,19 +119,30 @@ func (c *Controller) announceWithdrawal(ctx context.Context, inc *types.Incident
 			return nil
 		}
 	}
+	entry, notice := withdrawalAnnouncement(trail, inc, stepName)
+	if err := c.store.AppendAudit(ctx, entry); err != nil {
+		return err
+	}
+	c.sendWithdrawalNotice(ctx, inc, notice)
+	return nil
+}
+
+// withdrawalAnnouncement is the audit entry and the notice of the withdrawal
+// of inc's current round.
+func withdrawalAnnouncement(trail []*types.AuditEntry, inc *types.Incident, stepName string) (*types.AuditEntry, string) {
 	source, who := evidence.Confirmer(trail)
 	msg := fmt.Sprintf("The approval request for step %s of incident %s is withdrawn: %s confirmed the fault on node %s, so the Automatic policy decides the step again.",
 		stepName, inc.ID, who, inc.Target.Node)
 	notice := msg + " You do not need to answer the request; if the policy still needs a person, a new request follows. To follow the incident, run kubeneuronctl incidents show " + inc.ID
-	if err := c.store.AppendAudit(ctx, &types.AuditEntry{
+	return &types.AuditEntry{
 		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
 		Actor: "system", Action: withdrawnAction, DryRun: inc.DryRun, Result: msg,
-		Params: map[string]string{approvalRoundParam: round, "source": source},
-	}); err != nil {
-		return err
-	}
+		Params: map[string]string{approvalRoundParam: strconv.Itoa(inc.ApprovalEpoch), "source": source},
+	}, notice
+}
+
+func (c *Controller) sendWithdrawalNotice(ctx context.Context, inc *types.Incident, notice string) {
 	if err := c.notifier.Notify(ctx, notify.NotifyEvent{Kind: notify.EventActionTaken, Incident: inc, Message: notice}); err != nil {
 		c.log.Warn("withdrawal notice failed", "incident", inc.ID, "round", inc.ApprovalEpoch, "err", err)
 	}
-	return nil
 }

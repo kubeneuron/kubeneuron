@@ -34,6 +34,22 @@ func (e InvalidDecision) Error() string {
 	return fmt.Sprintf("%q is not a decision a person can record; use approve or reject", string(e))
 }
 
+// NotRecorded is a person's decision the store did not write: the decision
+// and its audit entry are written together, and that write failed, so the
+// round is still undecided and the decision must be made again.
+type NotRecorded struct {
+	IncidentID string
+	Round      int
+	Err        error
+}
+
+func (e NotRecorded) Error() string {
+	//nolint:staticcheck // This operator-facing message is complete sentences.
+	return fmt.Sprintf("Your decision on approval round %d of incident %s was not recorded: the controller could not write it together with its audit entry. The round is still open; make the decision again. To see the incident, run kubeneuronctl incidents show %s", e.Round, e.IncidentID, e.IncidentID)
+}
+
+func (e NotRecorded) Unwrap() error { return e.Err }
+
 type AlreadyDecided struct {
 	IncidentID string
 	Round      int
@@ -89,7 +105,10 @@ type StepIdentity struct {
 // is refused rather than recorded, so a reject can never be overridden by a
 // later approve. A request older than the TTL is refused too — it is expired
 // even if the reconcile walk has not moved it to EXPIRED yet.
-func (m *Manager) Decide(ctx context.Context, incidentID string, step StepIdentity, actor, channel string, decision types.ApprovalDecision) error {
+//
+// audit is the decision's audit entry, written in the decision's
+// transaction; a failed write records neither and returns NotRecorded.
+func (m *Manager) Decide(ctx context.Context, incidentID string, step StepIdentity, actor, channel string, decision types.ApprovalDecision, audit *types.AuditEntry) error {
 	if decision != types.ApprovalApproved && decision != types.ApprovalRejected {
 		return InvalidDecision(decision)
 	}
@@ -113,7 +132,7 @@ func (m *Manager) Decide(ctx context.Context, incidentID string, step StepIdenti
 	if m.expiredAt(inc, now) {
 		return ExpiredRequest(incidentID)
 	}
-	return Record(ctx, m.store, &types.Approval{
+	err = Record(ctx, m.store, &types.Approval{
 		IncidentID:   incidentID,
 		StepName:     step.StepName,
 		Decision:     decision,
@@ -125,15 +144,21 @@ func (m *Manager) Decide(ctx context.Context, incidentID string, step StepIdenti
 		StepHash:     step.StepHash,
 		ParkEpoch:    step.ParkEpoch,
 		ImpactDigest: step.ImpactDigest,
-	})
+	}, audit)
+	var decided AlreadyDecided
+	if err != nil && !errors.As(err, &decided) {
+		return NotRecorded{incidentID, step.ParkEpoch, err}
+	}
+	return err
 }
 
-// Record writes a decision for its round and reports whether it is the
-// round's first: of two decisions racing past the check in Decide, or a
-// decision and the controller's withdrawal of the round, the one written
-// first is final and the other gets AlreadyDecided.
-func Record(ctx context.Context, s store.Store, a *types.Approval) error {
-	first, recorded, err := s.DecideApprovalRound(ctx, a)
+// Record writes a decision for its round, with its audit entry in the same
+// transaction, and reports whether it is the round's first: of two
+// decisions racing past the check in Decide, or a decision and the
+// controller's withdrawal of the round, the one written first is final and
+// the other gets AlreadyDecided and appends no entry.
+func Record(ctx context.Context, s store.Store, a *types.Approval, audit *types.AuditEntry) error {
+	first, recorded, err := s.DecideApprovalRound(ctx, a, audit)
 	if err != nil {
 		return err
 	}

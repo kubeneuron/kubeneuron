@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -122,8 +123,15 @@ func (c *Controller) withdrawUnavailableReset(ctx context.Context, inc *types.In
 		PlaybookName: request.PlaybookName, StepAction: request.StepAction, StepHash: request.StepHash,
 		ParkEpoch: inc.ApprovalEpoch,
 	}
+	entry := &types.AuditEntry{
+		IncidentID: inc.ID, Time: withdrawal.At, FromState: inc.State, ToState: inc.State,
+		Actor: "system", Action: withdrawnAction, DryRun: inc.DryRun,
+		Result: fmt.Sprintf("The approval request for step %s of incident %s is withdrawn: the step cannot succeed, because a GPU reset is not possible on node %s, so the incident goes to a person.",
+			request.StepName, inc.ID, inc.Target.Node),
+		Params: map[string]string{approvalRoundParam: strconv.Itoa(inc.ApprovalEpoch), "channel": types.ApprovalChannelResetUnavailable},
+	}
 	var decided approval.AlreadyDecided
-	switch err := approval.Record(ctx, c.store, withdrawal); {
+	switch err := approval.Record(ctx, c.store, withdrawal, entry); {
 	case errors.As(err, &decided):
 		return decided.Prior, nil
 	case err != nil:

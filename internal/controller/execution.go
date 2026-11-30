@@ -35,14 +35,14 @@ var errDeviceOutcomeUnknown = errors.New("device action outcome is unknown")
 // startStep reserves a gate slot, moves the incident to EXECUTING, and runs
 // the step in its own goroutine.
 func (c *Controller) startStep(ctx context.Context, inc *types.Incident, step *playbook.Step, actor string) error {
-	return c.startStepThen(ctx, inc, step, actor, nil)
+	return c.startStepWithAudit(ctx, inc, step, actor, nil)
 }
 
-// startStepThen is startStep with started, which runs once the step has
-// durably entered EXECUTING and before its goroutine exists: the last point
-// at which the caller may still read or write inc. After startStepThen
-// returns, the step goroutine owns inc.
-func (c *Controller) startStepThen(ctx context.Context, inc *types.Incident, step *playbook.Step, actor string, started func()) error {
+// startStepWithAudit is startStep with also, an audit entry written in the
+// transaction that moves the step into EXECUTING, after the transition's
+// own: the step starts with the entry or not at all. After it returns, the
+// step goroutine owns inc.
+func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident, step *playbook.Step, actor string, also *types.AuditEntry) error {
 	// A reload is a writer; admission is a reader.  Holding the read lock until
 	// the step has acquired its gate slot and durably entered EXECUTING gives the
 	// reload a linearization point: when a DryRun reload returns, every later
@@ -290,8 +290,12 @@ func (c *Controller) startStepThen(ctx context.Context, inc *types.Incident, ste
 	if c.simulating(ctx, inc) {
 		wire = ""
 	}
-	if err := c.transitionWithRepairStep(ctx, inc, types.StateExecuting, actor, step.Name,
-		auditStepStartResult(step.Action), step.Params, wire, false); err != nil {
+	var alsoEntries []*types.AuditEntry
+	if also != nil {
+		alsoEntries = []*types.AuditEntry{also}
+	}
+	if err := c.transitionWithAudit(ctx, inc, types.StateExecuting, actor, step.Name,
+		auditStepStartResult(step.Action), step.Params, wire, false, alsoEntries); err != nil {
 		if warning {
 			return err
 		}
@@ -307,9 +311,6 @@ func (c *Controller) startStepThen(ctx context.Context, inc *types.Incident, ste
 			return nil
 		}
 		return err
-	}
-	if started != nil {
-		started()
 	}
 	c.setInFlight(inc.ID, true)
 	// The step goroutine pins the engine that ADMITTED the step: it may run

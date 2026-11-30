@@ -209,12 +209,12 @@ func TestPersonAndConfirmationDecideTheRoundOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		person := &types.Approval{IncidentID: id, Decision: types.ApprovalApproved, Actor: "bob", Channel: "cli", At: inc.StateChangedAt, ParkEpoch: inc.ApprovalEpoch}
-		if err := approval.Record(ctx, st, person); err != nil {
+		if err := approval.Record(ctx, st, person, nil); err != nil {
 			t.Fatal(err)
 		}
 		withdrawal := &types.Approval{IncidentID: id, Decision: types.ApprovalWithdrawn, Actor: "system", Channel: "system", At: inc.StateChangedAt, ParkEpoch: inc.ApprovalEpoch}
 		var decided approval.AlreadyDecided
-		if err := approval.Record(ctx, st, withdrawal); !errors.As(err, &decided) || decided.Prior.Actor != "bob" {
+		if err := approval.Record(ctx, st, withdrawal, nil); !errors.As(err, &decided) || decided.Prior.Actor != "bob" {
 			t.Fatalf("second writer: %v, want already decided by bob", err)
 		}
 	})
@@ -376,7 +376,7 @@ func TestAPersonCannotWithdrawARound(t *testing.T) {
 	if err := c.DecideApproval(ctx, id, "alice", "cli", types.ApprovalWithdrawn, round, "", ""); !errors.As(err, &invalid) {
 		t.Fatalf("withdrawal by a person = %v, want it refused", err)
 	}
-	if err := approval.New(st, time.Hour).Decide(ctx, id, approval.StepIdentity{ParkEpoch: round}, "alice", "cli", types.ApprovalWithdrawn); !errors.As(err, &invalid) {
+	if err := approval.New(st, time.Hour).Decide(ctx, id, approval.StepIdentity{ParkEpoch: round}, "alice", "cli", types.ApprovalWithdrawn, nil); !errors.As(err, &invalid) {
 		t.Fatalf("Decide = %v, want it refused", err)
 	}
 	if decision, err := st.FirstApprovalDecision(ctx, id, round); !errors.Is(err, store.ErrNotFound) {

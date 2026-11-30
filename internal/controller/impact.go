@@ -224,8 +224,9 @@ func (c *Controller) downstreamDisruptions(ctx context.Context, inc *types.Incid
 	return downstream, op, force, budget
 }
 
-// storeImpact persists the rendered preview, counts it and audits it. The
-// audit row outlives the round's budget the way the advisory's does. The
+// storeImpact persists the rendered preview with its audit row, in one
+// transaction, and counts it. The audit row outlives the round's budget the
+// way the advisory's does. The
 // returned error is the persistence failure, when the store refused the
 // record: the preview is still returned (it was computed and is what the
 // notification may carry), and the caller decides whether a preview that
@@ -253,14 +254,31 @@ func (c *Controller) storeImpact(ctx context.Context, inc *types.Incident, p imp
 	metrics.ImpactPreviews.WithLabelValues(result).Inc()
 	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), impactAuditTimeout)
 	defer cancel()
+	actionName := auditActionImpactComputed
+	text := fmt.Sprintf("round %d: %s %s; %d workload(s), %d GPU holder(s), %d eligible for checkpoint, topology %s",
+		p.Round, trigger, p.Digest, p.Workloads.Total, p.Workloads.GPUHolders, p.Workloads.EligibleForCheckpoint, impactTopology(p))
+	if p.Unavailable != nil {
+		actionName = auditActionImpactUnavailable
+		text = fmt.Sprintf("round %d: %s %s; unavailable (%s)", p.Round, trigger, p.Digest, p.Unavailable.Reason)
+	}
+	if len(p.Warnings) > 0 {
+		text += "; warnings " + strings.Join(p.Warnings, ", ")
+	}
+	entry := &types.AuditEntry{
+		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
+		Actor: "system", Action: actionName, Result: text, DryRun: inc.DryRun,
+	}
 	var stored error
 	if previews, ok := c.impactStore(); ok {
-		switch err := previews.PutImpactPreview(auditCtx, rec); {
+		// The record and its audit entry are one transaction: a record the
+		// store refused has no entry either.
+		switch err := previews.PutImpactPreviewWithAudit(auditCtx, rec, entry); {
 		case err == nil:
 		case errors.Is(err, store.ErrConflict):
-			// The same (incident, round, computed_at) is already there. It is
-			// this record only if its digest matches; a different document at
-			// the same instant was NOT stored and must not be reported as such.
+			// The same (incident, round, computed_at) is already there, with
+			// its entry. It is this record only if its digest matches; a
+			// different document at the same instant was NOT stored and must
+			// not be reported as such.
 			if existing, getErr := c.impactPreviewByDigest(auditCtx, previews, inc.ID, inc.ApprovalEpoch, rec.Digest); getErr != nil || existing == nil {
 				stored = fmt.Errorf("impact preview %s collides with another record computed at the same instant", rec.Digest)
 				c.log.Error("impact preview: store refused a colliding record", "incident", inc.ID, "round", inc.ApprovalEpoch, "err", stored)
@@ -272,19 +290,9 @@ func (c *Controller) storeImpact(ctx context.Context, inc *types.Incident, p imp
 	} else {
 		c.log.Warn("impact preview: the workflow store retains no previews; nothing durable", "incident", inc.ID)
 		stored = fmt.Errorf("%w: the workflow store retains no impact previews", ErrImpactPreviewUnavailable)
-	}
-	actionName := auditActionImpactComputed
-	text := fmt.Sprintf("round %d: %s %s; %d workload(s), %d GPU holder(s), %d eligible for checkpoint, topology %s",
-		p.Round, trigger, p.Digest, p.Workloads.Total, p.Workloads.GPUHolders, p.Workloads.EligibleForCheckpoint, impactTopology(p))
-	if p.Unavailable != nil {
-		actionName = auditActionImpactUnavailable
-		text = fmt.Sprintf("round %d: %s %s; unavailable (%s)", p.Round, trigger, p.Digest, p.Unavailable.Reason)
-	}
-	if len(p.Warnings) > 0 {
-		text += "; warnings " + strings.Join(p.Warnings, ", ")
-	}
-	if err := c.appendAudit(auditCtx, inc, "system", actionName, text); err != nil {
-		c.log.Error("impact preview audit append failed", "incident", inc.ID, "err", err)
+		if err := c.store.AppendAudit(auditCtx, entry); err != nil {
+			c.log.Error("impact preview audit append failed", "incident", inc.ID, "err", err)
+		}
 	}
 	return &p, stored
 }

@@ -580,8 +580,11 @@ func TestWithdrawnResetRoundIsHandedOverAfterARestart(t *testing.T) {
 		!strings.HasPrefix(last.Result, "KubeNeuron withdrew the approval request for step reset") || strings.Contains(last.Result, "The agent reports") {
 		t.Fatalf("%s, last audit %s %q", got.State, last.Action, last.Result)
 	}
-	if auditHas(entries, "approval-withdrawn", "") || stepStarted(entries, "reset") {
+	if auditHas(entries, "approval-withdrawn", "Automatic policy") || stepStarted(entries, "reset") {
 		t.Fatalf("taken for another withdrawal or started: %s", dump(entries))
+	}
+	if !auditHasParam(entries, "approval-withdrawn", "channel", types.ApprovalChannelResetUnavailable) {
+		t.Fatalf("the withdrawal has no audit entry: %s", dump(entries))
 	}
 }
 

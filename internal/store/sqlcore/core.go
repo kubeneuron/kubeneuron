@@ -969,7 +969,7 @@ func (q *Queries) FirstApprovalDecision(ctx context.Context, incidentID string, 
 // DecideApprovalRound: see store.Store. On PostgreSQL the round is locked
 // for the transaction, so a second decision waits and then reads the first;
 // SQLite's single writer connection serializes the transaction already.
-func (c *Core) DecideApprovalRound(ctx context.Context, a *types.Approval) (*types.Approval, bool, error) {
+func (c *Core) DecideApprovalRound(ctx context.Context, a *types.Approval, audit *types.AuditEntry) (*types.Approval, bool, error) {
 	if a.Decision == types.ApprovalRequested {
 		return nil, false, fmt.Errorf("decide approval round: %q is not a decision", a.Decision)
 	}
@@ -995,6 +995,11 @@ func (c *Core) DecideApprovalRound(ctx context.Context, a *types.Approval) (*typ
 	if err := q.RecordApproval(ctx, a); err != nil {
 		return nil, false, err
 	}
+	if audit != nil {
+		if err := q.AppendAudit(ctx, audit); err != nil {
+			return nil, false, fmt.Errorf("decide approval round: audit: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, false, fmt.Errorf("decide approval round: commit: %w", err)
 	}
@@ -1018,6 +1023,23 @@ func scanApproval(row *sql.Row) (*types.Approval, error) {
 }
 
 // --- impact previews ---
+
+// PutImpactPreviewWithAudit: see store.ImpactPreviewStore.
+func (c *Core) PutImpactPreviewWithAudit(ctx context.Context, p *types.ImpactPreview, audit *types.AuditEntry) error {
+	tx, err := c.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := c.txQueries(tx)
+	if err := q.PutImpactPreview(ctx, p); err != nil {
+		return err
+	}
+	if err := q.AppendAudit(ctx, audit); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
 func (q *Queries) PutImpactPreview(ctx context.Context, p *types.ImpactPreview) error {
 	var payload any

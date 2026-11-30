@@ -94,9 +94,9 @@ func (c *Controller) authorizeAutomatic(ctx context.Context, inc *types.Incident
 	verdict, reason := c.authorizeByPolicy(ctx, inc, step, pol)
 	switch verdict {
 	case policyRun:
-		// Recorded once the step has started and before its goroutine
-		// runs, so every step the policy started names the policy, however
-		// fast the step finishes.
+		// Recorded in the transaction that starts the step, so every step
+		// the policy started names the policy, however fast the step
+		// finishes, and no step names it without having started.
 		if held, err := c.holdForRepairOwner(ctx, inc, step); held || err != nil {
 			return err
 		}
@@ -105,15 +105,11 @@ func (c *Controller) authorizeAutomatic(ctx context.Context, inc *types.Incident
 			params = map[string]string{}
 		}
 		params["config_digest"] = c.runtimeConfig(ctx).SourceDigest
-		return c.startStepThen(ctx, inc, step, policyActor(pol.Name), func() {
-			now := time.Now()
-			if err := c.store.AppendAudit(ctx, &types.AuditEntry{
-				IncidentID: inc.ID, Time: now, FromState: inc.State, ToState: inc.State,
-				Actor: policyActor(pol.Name), Action: policyAuthorisedAction, Params: params,
-				Result: policyAuthorisationNote(pol, now) + ": " + step.Name, DryRun: inc.DryRun,
-			}); err != nil {
-				c.log.Error("policy authorisation audit append failed", "incident", inc.ID, "err", err)
-			}
+		now := time.Now()
+		return c.startStepWithAudit(ctx, inc, step, policyActor(pol.Name), &types.AuditEntry{
+			IncidentID: inc.ID, FromState: types.StateExecuting, ToState: types.StateExecuting,
+			Actor: policyActor(pol.Name), Action: policyAuthorisedAction, Params: params,
+			Result: policyAuthorisationNote(pol, now) + ": " + step.Name, DryRun: inc.DryRun,
 		})
 	case policyHold:
 		c.deferStep(inc, step, metrics.DeferAutomaticLimit)

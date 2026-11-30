@@ -182,21 +182,24 @@ func (c *Controller) DecideApproval(ctx context.Context, id, actor, channel stri
 		ImpactDigest: recordedDigest,
 	}
 	params := c.decisionNodeContext(ctx, inc.Target.Node, nil)
-	if err := approval.New(c.store, c.runtimeConfig(ctx).ApprovalTTL).Decide(ctx, id, step, actor, channel, decision); err != nil {
-		return err
-	}
-	metrics.ApprovalsBound.WithLabelValues(binding).Inc()
 	// The decision moment itself belongs in the audit trail — with the
 	// human's stated reason, which the API and CLI accept and promise to
-	// record (review F2: it used to be silently dropped). The resume pass
-	// later audits the resulting transition separately.
-	if err := c.store.AppendAudit(ctx, &types.AuditEntry{
+	// record — and is written with the decision: a decision is recorded with
+	// its entry or not at all. The resume pass later audits the resulting
+	// transition separately.
+	entry := &types.AuditEntry{
 		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
 		Actor: actor, Action: "approval-" + string(decision), Params: params, DryRun: inc.DryRun,
 		Result: firstNonBlank(reason, fmt.Sprintf("round %d %s via %s", inc.ApprovalEpoch, decision, channel)),
-	}); err != nil {
-		c.log.Error("decision audit append failed", "incident", id, "err", err)
 	}
+	if err := approval.New(c.store, c.runtimeConfig(ctx).ApprovalTTL).Decide(ctx, id, step, actor, channel, decision, entry); err != nil {
+		var notRecorded approval.NotRecorded
+		if errors.As(err, &notRecorded) {
+			c.log.Error("decision not recorded", "incident", id, "round", step.ParkEpoch, "err", notRecorded.Err)
+		}
+		return err
+	}
+	metrics.ApprovalsBound.WithLabelValues(binding).Inc()
 	return nil
 }
 

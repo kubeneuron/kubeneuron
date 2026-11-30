@@ -232,3 +232,23 @@ func TestErrorBodyIsCutOnACharacterBoundary(t *testing.T) {
 		t.Fatalf("firstLine = %q, want %q", line, want)
 	}
 }
+
+// An approve or reject the controller did not write is told as such, with
+// the controller's whole sentence, not as a bare 503.
+func TestDecisionNotRecordedIsExplained(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(httpapi.UnavailableHeader, httpapi.UnavailableDecisionNotRecorded)
+		http.Error(w, "Your decision on approval round 3 of incident inc-1 was not recorded: the controller could not write it together with its audit entry. The round is still open; make the decision again. To see the incident, run kubeneuronctl incidents show inc-1", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	cl := &client{base: srv.URL, http: srv.Client(), command: "approve"}
+	err := cl.do("POST", "/api/v1/incidents/inc-1/approve", map[string]string{"actor": "alice"}, nil)
+	if err == nil {
+		t.Fatal("no error")
+	}
+	msg := err.Error()
+	if !strings.HasPrefix(msg, "Your decision on approval round 3 of incident inc-1 was not recorded") ||
+		!strings.Contains(msg, "make the decision again") || !strings.Contains(msg, "kubeneuronctl incidents show inc-1") {
+		t.Fatalf("%s", msg)
+	}
+}

@@ -691,7 +691,7 @@ func TestConcurrentDecisionsOfOneRoundRecordOne(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			got[i], won[i], errs[i] = s.DecideApprovalRound(ctx, mine[i])
+			got[i], won[i], errs[i] = s.DecideApprovalRound(ctx, mine[i], nil)
 		}()
 	}
 	close(start)

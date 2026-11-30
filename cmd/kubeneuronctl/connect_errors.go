@@ -86,6 +86,10 @@ func explainResponse(resp *http.Response, body, command string, sentToken bool) 
 			return &connectError{"This controller Pod is not the elected leader. Connect through the controller Service", cause}
 		case httpapi.UnavailableOperatorAPIDisabled:
 			return &connectError{"The controller's operator API is off because the controller has no API token configured. Check the operator API token Secret of the installation and the controller's logs", cause}
+		case httpapi.UnavailableDecisionNotRecorded:
+			// The body is the whole answer: which round, that it is still
+			// open, and to decide again.
+			return &connectError{strings.TrimSpace(body), resp.Status}
 		}
 	case http.StatusNotFound:
 		// The mux's own 404, not a handler's: the route itself is missing.

@@ -1000,9 +1000,14 @@ func (s *Server) handleDecision(decision types.ApprovalDecision) http.HandlerFun
 			var decided approval.AlreadyDecided
 			var changed approval.ChangedRequest
 			var invalid approval.InvalidDecision
+			var notRecorded approval.NotRecorded
 			switch {
 			case errors.As(err, &invalid):
 				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			case errors.As(err, &notRecorded):
+				w.Header().Set(UnavailableHeader, UnavailableDecisionNotRecorded)
+				http.Error(w, notRecorded.Error(), http.StatusServiceUnavailable)
 				return
 			case errors.As(err, &decided):
 				w.Header().Set("X-Approval-Conflict", "already-decided")

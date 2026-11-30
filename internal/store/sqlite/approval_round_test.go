@@ -43,7 +43,7 @@ func TestConcurrentDecisionsOfOneRoundRecordOne(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			got[i], won[i], errs[i] = s.DecideApprovalRound(ctx, mine[i])
+			got[i], won[i], errs[i] = s.DecideApprovalRound(ctx, mine[i], nil)
 		}()
 	}
 	close(start)
@@ -71,7 +71,7 @@ func TestConcurrentDecisionsOfOneRoundRecordOne(t *testing.T) {
 	if first, err := s.FirstApprovalDecision(ctx, inc.ID, 1); err != nil || first.Actor != winner.Actor {
 		t.Fatalf("FirstApprovalDecision = %+v, %v; want %s", first, err, winner.Actor)
 	}
-	if _, _, err := s.DecideApprovalRound(ctx, &types.Approval{IncidentID: inc.ID, Decision: types.ApprovalRequested, ParkEpoch: 1}); err == nil {
+	if _, _, err := s.DecideApprovalRound(ctx, &types.Approval{IncidentID: inc.ID, Decision: types.ApprovalRequested, ParkEpoch: 1}, nil); err == nil {
 		t.Fatal("a request was accepted as a decision")
 	}
 }
