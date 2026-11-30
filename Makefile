@@ -304,7 +304,10 @@ generate-gpucatalog:
 verify-gpucatalog:
 	$(GO) run ./hack/gpucatalog -check
 
-test-integration-kind: build
+# The suites run only kubeneuronctl from bin/; the images compile in
+# build/Dockerfile. INTEGRATION_IMAGE_DOCKERFILE=test/integration/Dockerfile,
+# the faster local loop, packages the other three binaries from bin/ instead.
+test-integration-kind: $(if $(INTEGRATION_IMAGE_DOCKERFILE),build,kubeneuronctl)
 	CLUSTER_NAME="$(KIND_CLUSTER_NAME)" \
 	KUBECONFIG_PATH="$(KIND_KUBECONFIG)" \
 	KIND_BIN="$(KIND)" KUBECTL_BIN="$(KUBECTL)" \

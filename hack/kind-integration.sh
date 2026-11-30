@@ -27,7 +27,9 @@ Configuration is through environment variables:
   KEEP_CLUSTER          1 to retain a cluster created by this script
   KEEP_RESOURCES        1 to retain smoke fixtures for inspection
   BUILD_IMAGES          0 to use three already-present local images; the
-                        default packages binaries previously built under bin/
+                        default builds them from build/Dockerfile, or packages
+                        the binaries of make build under bin/ with
+                        INTEGRATION_IMAGE_DOCKERFILE=test/integration/Dockerfile
   OPERATOR_IMAGE        local operator image name/tag
   CONTROLLER_IMAGE      local controller image name/tag
   AGENT_IMAGE           local agent image name/tag
