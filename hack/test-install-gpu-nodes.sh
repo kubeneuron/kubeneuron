@@ -285,10 +285,24 @@ grep -Fq "the operator did not become ready within 180s" "$tmp/out" || fail "no 
 NODES="a:kubernetes.io/os=linux" install || fail "install on a cluster without GPU nodes failed"
 grep -Fxq "==> NVIDIA host tooling: not needed, no node has the label nvidia.com/gpu.present=true. This is not an error: KubeNeuron runs without GPU nodes." <(plain) ||
 	fail "no explanation of host tooling on a cluster without GPU nodes"
-NODES="a:nvidia.com/gpu.present=true,os-image=Ubuntu_24.04_LTS b:nvidia.com/gpu.present=true c:kubernetes.io/os=linux" install ||
-	fail "install on a cluster with mixed GPU node layouts failed"
-grep -Fxq "==> NVIDIA host tooling: not set, the GPU nodes have mixed or unrecognised layouts. By default the agent reads the GPUs through the NVIDIA container runtime; see docs/quickstart.md#check-gpu-visibility" <(plain) ||
-	fail "no explanation of host tooling on a cluster with mixed GPU node layouts"
+runtime="By default the agent reads the GPUs through the NVIDIA container runtime; see docs/quickstart.md#check-gpu-visibility"
+# GPU nodes that differ in architecture, OS image or driver label have mixed
+# layouts; GPU nodes that do not have one layout, which the installer does not
+# recognise: one node, two, or two that are not x86-64.
+for nodes in "a:nvidia.com/gpu.present=true,os-image=Ubuntu_24.04_LTS b:nvidia.com/gpu.present=true c:kubernetes.io/os=linux" \
+	"a:nvidia.com/gpu.present=true,kubernetes.io/arch=arm64 b:nvidia.com/gpu.present=true c:kubernetes.io/os=linux" \
+	"a:nvidia.com/gpu.present=true,os-image=Ubuntu_24.04_LTS,nvidia.com/gpu.deploy.driver=true b:nvidia.com/gpu.present=true,os-image=Ubuntu_24.04_LTS c:kubernetes.io/os=linux"; do
+	NODES=$nodes install || fail "install on a cluster with mixed GPU node layouts failed ($nodes)"
+	grep -Fxq "==> NVIDIA host tooling: not set, the GPU nodes have mixed layouts. $runtime" <(plain) ||
+		fail "no explanation of host tooling on a cluster with mixed GPU node layouts ($nodes)"
+done
+for nodes in "a:nvidia.com/gpu.present=true,os-image=Ubuntu_24.04_LTS c:kubernetes.io/os=linux" \
+	"a:nvidia.com/gpu.present=true,os-image=Ubuntu_24.04_LTS b:nvidia.com/gpu.present=true,os-image=Ubuntu_24.04_LTS c:kubernetes.io/os=linux" \
+	"a:nvidia.com/gpu.present=true,kubernetes.io/arch=arm64 b:nvidia.com/gpu.present=true,kubernetes.io/arch=arm64 c:kubernetes.io/os=linux"; do
+	NODES=$nodes install || fail "install on a cluster with one unrecognised GPU node layout failed ($nodes)"
+	grep -Fxq "==> NVIDIA host tooling: not set, the GPU nodes have a layout the installer does not recognise. $runtime" <(plain) ||
+		fail "no explanation of host tooling on a cluster with one unrecognised GPU node layout ($nodes)"
+done
 grep -Fxq "## Check GPU visibility" docs/quickstart.md || fail "docs/quickstart.md has no section Check GPU visibility"
 NODES="a:kubernetes.io/os=linux" install --profile none || fail "install with --profile none failed"
 grep -Fxq "==> NVIDIA host tooling profile: none (see docs/quickstart.md)" <(plain) || fail "--profile none changed its line"
@@ -301,8 +315,12 @@ hint=$(sed -n 's/^.*return "\(Node-level actions are on (spec\.safety\.nodeLevel
 [[ -n $hint ]] || fail "internal/inventory/summary.go has no text for HostToolingNotConfigured"
 mixed_layouts="a:nvidia.com/gpu.present=true,os-image=Ubuntu_24.04_LTS b:nvidia.com/gpu.present=true c:kubernetes.io/os=linux"
 NODES=$mixed_layouts install --policy-pack bare-metal-alpha || fail "bare-metal-alpha install on a cluster with mixed GPU node layouts failed"
-grep -Fxq "==> NVIDIA host tooling: not set, the GPU nodes have mixed or unrecognised layouts. $hint" <(plain) ||
+grep -Fxq "==> NVIDIA host tooling: not set, the GPU nodes have mixed layouts. $hint" <(plain) ||
 	fail "no host tooling hint for node-level actions on a cluster with mixed GPU node layouts"
+NODES="a:nvidia.com/gpu.present=true,os-image=Ubuntu_24.04_LTS c:kubernetes.io/os=linux" install --policy-pack bare-metal-alpha ||
+	fail "bare-metal-alpha install on a cluster with one unrecognised GPU node layout failed"
+grep -Fxq "==> NVIDIA host tooling: not set, the GPU nodes have a layout the installer does not recognise. $hint" <(plain) ||
+	fail "no host tooling hint for node-level actions on a cluster with one unrecognised GPU node layout"
 if grep -Fq "reads the GPUs through the NVIDIA container runtime" "$tmp/out"; then fail "bare-metal-alpha says that the runtime gives the agent the GPUs"; fi
 if grep -Fq generated-secret "$tmp/out"; then fail "the installer printed a generated token or password"; fi
 NODES="a:kubernetes.io/os=linux" install --policy-pack bare-metal-alpha --profile none || fail "bare-metal-alpha install with --profile none failed"
@@ -326,7 +344,6 @@ rerun() { # $1 = node-level actions|host tooling of the installation, $2 = opera
 	ALLOWED=true EXISTING_SPEC=$spec OPERATOR_ARGS=$args NODES=$nodes install "$@"
 }
 existing="==> NVIDIA host tooling of the existing installation, which a re-run does not change:"
-runtime="By default the agent reads the GPUs through the NVIDIA container runtime; see docs/quickstart.md#check-gpu-visibility"
 al2023_layout="a:nvidia.com/gpu.present=true c:kubernetes.io/os=linux"
 for run in "$mixed_layouts|--policy-pack bare-metal-alpha" "$al2023_layout|--policy-pack bare-metal-alpha" "$mixed_layouts|--profile host-al2023"; do
 	read -ra flags <<<"${run#*|}"

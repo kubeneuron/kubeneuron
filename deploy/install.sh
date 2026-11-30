@@ -1162,10 +1162,17 @@ if [[ $PROFILE == auto ]]; then
             PROFILE='host-al2023'
         elif ! grep -Evq '^amd64\|Ubuntu [^|]*\|true$' <<<"$gpu_nodes"; then
             PROFILE=gpu-operator-ubuntu
-        elif [[ $node_actions == true ]]; then
-            profile_note="NVIDIA host tooling: not set, the GPU nodes have mixed or unrecognised layouts. $host_tooling_hint"
         else
-            profile_note="NVIDIA host tooling: not set, the GPU nodes have mixed or unrecognised layouts. $runtime_note"
+            # GPU nodes that differ in architecture, OS image or driver label
+            # have mixed layouts; GPU nodes that do not, one that is not
+            # recognised.
+            layouts='mixed layouts'
+            [[ $(LC_ALL=C sort -u <<<"$gpu_nodes") == *$'\n'* ]] || layouts='a layout the installer does not recognise'
+            if [[ $node_actions == true ]]; then
+                profile_note="NVIDIA host tooling: not set, the GPU nodes have $layouts. $host_tooling_hint"
+            else
+                profile_note="NVIDIA host tooling: not set, the GPU nodes have $layouts. $runtime_note"
+            fi
         fi
     fi
 fi
