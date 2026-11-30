@@ -741,11 +741,12 @@ pause_url() { printf 'http://127.0.0.1:%s/api/v1/pause' "$public_port"; }
 
 # assert_pause waits up to a minute for GET /api/v1/pause to answer exactly
 # the wanted JSON: the controller checks the store generation when it starts
-# or becomes leader, which can finish after the API answers.
+# or becomes leader, which can finish after the API answers. Who changed the
+# pause last and when, which HEAD also reports, are left out.
 assert_pause() {
 	local store=$1 want=$2 label=$3 got=
 	for _ in $(seq 60); do
-		got=$(api "$store" "$(pause_url)" | "$JQ_BIN" -c . 2>/dev/null || true)
+		got=$(api "$store" "$(pause_url)" | "$JQ_BIN" -c 'del(.actor, .changed_at)' 2>/dev/null || true)
 		[[ $got == "$want" ]] && {
 			note "[$store] $label: GET /api/v1/pause answers $got"
 			return
