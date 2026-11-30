@@ -4,6 +4,6 @@ incidents: 3 total
   OBSERVING          1
   NEEDS_HUMAN        1
   RESOLVED           1
-2 GPUs have a history of double-bit ECC errors (observed, no action), not counted above. Their incidents are listed as ecc-dbe-history by: kubeneuronctl incidents --state OBSERVING
+2 GPUs have a history of double-bit ECC errors (observed, no action), not counted above. To list their incidents, run: kubeneuronctl incidents --class ecc-dbe-history --state OBSERVING
 store retention: not reported (this controller is from a release that does not report it)
 GPU inventory unknown: controller summary unavailable

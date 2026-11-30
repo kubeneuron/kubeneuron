@@ -120,13 +120,11 @@ func ObservedLifetimeCount(inc *types.Incident) bool {
 // LifetimeCountLine is that line for n GPUs. It names double-bit ECC errors,
 // the one lifetime count; the panel builds the same text.
 func LifetimeCountLine(n int) string {
-	const list = " by: kubeneuronctl incidents --state OBSERVING"
+	list := "kubeneuronctl incidents --class " + string(types.ClassECCDBEHistory) + " --state OBSERVING"
 	if n == 1 {
-		return "1 GPU has a history of double-bit ECC errors (observed, no action), not counted above. Its incident is listed as " +
-			string(types.ClassECCDBEHistory) + list
+		return "1 GPU has a history of double-bit ECC errors (observed, no action), not counted above. To list its incident, run: " + list
 	}
-	return strconv.Itoa(n) + " GPUs have a history of double-bit ECC errors (observed, no action), not counted above. Their incidents are listed as " +
-		string(types.ClassECCDBEHistory) + list
+	return strconv.Itoa(n) + " GPUs have a history of double-bit ECC errors (observed, no action), not counted above. To list their incidents, run: " + list
 }
 
 // AlertClasses returns every problem class the metric-alert path can produce.

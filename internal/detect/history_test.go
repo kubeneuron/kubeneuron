@@ -71,8 +71,8 @@ func TestObservedLifetimeCount(t *testing.T) {
 		}
 	}
 	for n, want := range map[int]string{
-		1: "1 GPU has a history of double-bit ECC errors (observed, no action), not counted above. Its incident is listed as ecc-dbe-history by: kubeneuronctl incidents --state OBSERVING",
-		3: "3 GPUs have a history of double-bit ECC errors (observed, no action), not counted above. Their incidents are listed as ecc-dbe-history by: kubeneuronctl incidents --state OBSERVING",
+		1: "1 GPU has a history of double-bit ECC errors (observed, no action), not counted above. To list its incident, run: kubeneuronctl incidents --class ecc-dbe-history --state OBSERVING",
+		3: "3 GPUs have a history of double-bit ECC errors (observed, no action), not counted above. To list their incidents, run: kubeneuronctl incidents --class ecc-dbe-history --state OBSERVING",
 	} {
 		if got := LifetimeCountLine(n); got != want {
 			t.Errorf("LifetimeCountLine(%d) = %q, want %q", n, got, want)

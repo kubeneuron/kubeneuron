@@ -647,10 +647,10 @@ function removeFirstHeld(incs){
 // records a lifetime count of errors; the controller marks those incidents,
 // and they count neither as active nor on the GPU's square.
 function lifetimeCountLine(n){
-  const list = " by: kubeneuronctl incidents --state OBSERVING";
+  const list = "kubeneuronctl incidents --class ecc-dbe-history --state OBSERVING";
   return n === 1
-    ? "1 GPU has a history of double-bit ECC errors (observed, no action), not counted above. Its incident is listed as ecc-dbe-history" + list
-    : `${n} GPUs have a history of double-bit ECC errors (observed, no action), not counted above. Their incidents are listed as ecc-dbe-history` + list;
+    ? "1 GPU has a history of double-bit ECC errors (observed, no action), not counted above. To list its incident, run: " + list
+    : `${n} GPUs have a history of double-bit ECC errors (observed, no action), not counted above. To list their incidents, run: ` + list;
 }
 function renderOverview(){
   const incs = cache.incidents, nodes = cache.nodes;

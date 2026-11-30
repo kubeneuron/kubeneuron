@@ -2,14 +2,13 @@
 
 One entry per shipped alert. `runbook_url` on every rule points at the
 matching heading. General triage order: check the incident the alert opened
-(find the node in the NODE column of `kubeneuronctl incidents`), then the
-dashboard, then this page. In DryRun mode every "playbook" reference below
-is a logged plan, not an executed action. An alert alone does not let an
-Automatic policy replace the node: until the agent or the node's health
-profile reports the same class on that node, the replacement waits for
-approval, and the incident says what to check. When the agent or the node's
-health profile confirms, the request is withdrawn and the policy
-re-evaluates the step.
+(`kubeneuronctl incidents --node <node>`), then the dashboard, then this
+page. In DryRun mode every "playbook" reference below is a logged plan, not
+an executed action. An alert alone does not let an Automatic policy replace
+the node: until the agent or the node's health profile reports the same
+class on that node, the replacement waits for approval, and the incident
+says what to check. When the agent or the node's health profile confirms,
+the request is withdrawn and the policy re-evaluates the step.
 
 ## GPU signal alerts (feed the controller webhook)
 
@@ -155,9 +154,8 @@ Useful read-only starting points for all of them:
   (`deploy/grafana/`) show the firing series next to its peers; the
   **Remediation & Recovered Capacity** board has a "Shadow alerts (would have
   fired)" panel reading `ALERTS{kubeneuron_shadow="true"}`.
-- The incidents of the node, in the NODE column of `kubeneuronctl incidents`,
-  tell you whether a controller-facing rule or the agent has *also* seen
-  something on the node.
+- `kubeneuronctl incidents --node <node>` tells you whether a
+  controller-facing rule or the agent has *also* seen something on the node.
   A shadow alert with no incident is the expected state.
 - `kubectl -n gpu-operator logs ds/nvidia-dcgm-exporter --tail=200` shows
   whether the exporter is reporting the inputs at all.
@@ -256,8 +254,8 @@ same source and runs the `rma` playbook, so expect an incident alongside
 this alert; for `unrepairable` no controller rule reads field 1507, so this
 alert is the only signal and a person must decide. Read the device's ECC
 and remapped-row history on the Health & Errors and GPU Passport boards and
-the node's incidents in `kubeneuronctl incidents`. Field 1507 has not been
-observed on any GPU by this project.
+`kubeneuronctl incidents --node <node>`. Field 1507 has not been observed
+on any GPU by this project.
 
 ### ShadowGpuRowRemapPending
 
@@ -268,8 +266,8 @@ controller-facing `GpuRowRemapPending` rule, which reads the same DCGM
 field (396) from the raw series and schedules `reset-when-idle`; this one
 exists to show, in the same Alertmanager, what the canonical series sees.
 Expect the controller-facing incident to be the one that acts. If this
-fires and `kubeneuronctl incidents` lists no incident for the node, the gap
-is worth understanding before anything else (a rule evaluation difference, an
+fires and `kubeneuronctl incidents --node <node>` shows nothing, the gap is
+worth understanding before anything else (a rule evaluation difference, an
 inhibited alert, a paused node), and the `GpuRowRemapPending` runbook above
 applies. Row remapping is Ampere and later; the series is absent on a
 Tesla T4.
