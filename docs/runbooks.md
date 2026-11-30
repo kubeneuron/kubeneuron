@@ -23,8 +23,11 @@ RMA path.
 ### GpuDoubleBitEccAggregate
 
 Lifetime DBE count is elevated (>4). Not an active fault by itself — an
-RMA-evaluation signal. Check the trend on the ECC dashboard panel; pair
-with `GpuRemappedRowsHigh` to decide replacement.
+RMA-evaluation signal. Still, on the self-managed stack, or wherever
+`gpu-rules.yaml` is loaded, this alert opens an `ecc-dbe` incident whose
+ladder cordons the node; the operator-managed vmalert does not evaluate it.
+Check the trend on the ECC dashboard panel; pair with `GpuRemappedRowsHigh`
+to decide replacement.
 
 ### GpuRowRemapPending
 
@@ -176,8 +179,10 @@ peer score `kubeneuron_gpu_fail_slow_score_ratio` has been at or above
 the median of its `gpu_model` peers while it was throttled, and the model
 had at least three devices reporting. The score is recorded only when all
 three gates hold, so a device with no sample is unscored, not healthy; a
-peer group smaller than three (every single-GPU node) can never score. The
-formula is in the derived-signals table of the
+peer group smaller than three can never score. The peer group is the
+`gpu_model` across the fleet, not the node: the GPU of a single-GPU node is
+scored when at least three devices of its model report. The formula is in
+the derived-signals table of the
 [GPU metric catalog](reference-gpu-metrics.md). It has not been validated
 on any peer group larger than one by this project, so treat it as a
 pointer, not a verdict: open the Fail-slow Radar board, compare the
@@ -201,7 +206,10 @@ Overview (a rack pattern is cooling; one device is a fan or paste), read
 `kubeneuron_gpu_throttle_share_ratio{reason="thermal"}` to see whether it
 is already throttling, and do not reset the GPU: heat is not cleared by a
 reset. The controller-facing `GpuThermalThrottle` and `GpuTempCritical`
-rules decide whether a node is drained for temperature.
+rules open a `thermal` incident. The shipped policies bind that class to
+an observe playbook that records and notifies; a node is drained for
+temperature when a policy of your own binds `thermal` to a draining
+playbook.
 
 ### ShadowGpuMemoryThermalHeadroomLow
 
@@ -252,6 +260,9 @@ Both rules read counters that exist only on an installation that opted into
 ([operations](operations.md#checkpoint-coordination-opt-in)). They
 describe a courtesy that did not reach its audience, never a fault on a
 GPU: no remediation is slower, faster or different because they fired.
+One exception: with `impactPreview.requireForApproval` on, the unavailable
+preview that `KubeNeuronImpactPreviewUnavailable` reports holds the
+approve until a recompute succeeds, so that remediation starts later.
 KubeNeuron counts acknowledgements, exits and expiries; it does not
 measure saved or lost training progress, and no entry here does either.
 
@@ -307,9 +318,9 @@ receive the bounded request itself if the disruption is approved.
 
 The controller is unreachable (3m): no ingestion, no reconcile walk, no
 notifications. Downstream KubeNeuron alerts are inhibited while this fires.
-Check the Deployment (`Recreate` on SQLite installs — a rollout implies a
-short gap; PostgreSQL HA rolls without one), the PVC, and controller logs. Signals are not lost: Alertmanager retries and agents
-spool events durably.
+Check the Deployment (`Recreate` on SQLite and PostgreSQL HA installs — a
+rollout implies a short gap), the PVC, and controller logs. Signals are not
+lost: Alertmanager retries and agents spool events durably.
 
 ### KubeNeuronIncidentNeedsHuman
 
@@ -390,8 +401,10 @@ reliable signal.
 ### KubeNeuronAgentNeverAcked
 
 The agent process is alive and serving metrics, but the controller has
-never acknowledged its registration — so this node's faults are invisible
-and no remediation can execute on it, while the pod looks healthy.
+never acknowledged its registration — so the faults only this agent
+reports are invisible and no agent step can execute on it, while the pod
+looks healthy. Metric alerts for the node still open incidents, and their
+cordon, drain and replace steps still run.
 `KubeNeuronAgentDown` will NOT fire for this.
 
 1. Read the agent's own verdict:
@@ -402,11 +415,12 @@ and no remediation can execute on it, while the pod looks healthy.
    [troubleshooting](troubleshooting.md#agent-pods-are-running-but-not-ready): CA
    mismatch, expired leaf (hard 100-day ceiling), URI-SAN vs. a recreated
    root UID, Pod-token race.
-3. **If the whole fleet is affected at once** (expired or wrong CA), do not
-   reach for the phased rotation — that is a planned-change tool. Use
+3. **If the whole fleet is affected at once** (expired leaf or wrong CA),
+   do not reach for the phased rotation — that is a planned-change tool. Use
    `hack/tls-emergency-recover.sh` with explicitly approved replacement
    leaf Secrets; it retains both CA bundles and records recovery
-   annotations.
+   annotations. It cannot recover an expired CA: follow
+   [Issuing new CAs](operations.md#issuing-new-cas).
 
 ### KubeNeuronStackRestoreFailing
 
@@ -432,10 +446,15 @@ itself. Act on this alert, not on the silence.
 
 More than ten rejected authentications in five minutes on the named API
 surface. Either a misconfigured client (a rotated token that some caller
-did not pick up) or someone probing. The per-source-IP limiter throttles
-online brute force, so this is a signal to investigate, not an outage.
-Check the controller log lines `operator authentication failed` for the
-source, and verify the token Secrets match what callers hold. On the `agent`
+did not pick up) or someone probing. On the `operator` and `webhook`
+surfaces the per-source-IP limiter throttles online brute force, so this
+is a signal to investigate, not an outage. The `agent` surface has no
+such limiter. Check the controller log lines for the source: on the
+`operator` surface `operator authentication failed`; on the `webhook`
+surface `webhook authentication failed`, `rejecting Alertmanager webhook` or
+`dropping Alertmanager alert for unknown node`. A failed panel sign-in,
+a request the limiter refuses and a failure on the `agent` surface log no
+line. Verify that the token Secrets match what callers hold. On the `agent`
 API, a node whose clock runs several minutes behind is another cause: agents'
 ServiceAccount tokens expire after 20 minutes, the kubelet of that node
 replaces a token late, and the agent presents it after it has expired. Check
@@ -455,9 +474,13 @@ expiring. Identify the node from the incident
 
 The controller semantically rejected events from this node's agent, so the
 agent dropped them rather than spooling forever. Detections are being
-discarded. Almost always a partial upgrade: a newer agent encoding that
-this controller does not understand. Compare image versions and complete
-the rollout.
+discarded. The controller rejects an event this way only for its content:
+it carries both an XID and a neutral fault, or a fault vendor id that is
+not valid. A partial upgrade does not raise this alert: an older
+controller's 400 carries no rejection marker, so the agent keeps spooling
+those events. Find the source in the log lines
+`event permanently rejected by the controller` of the agent pod on that
+node: `kubectl -n <ns> logs <agent-pod> | grep "permanently rejected"`.
 
 ### KubeNeuronReconcileSlow
 

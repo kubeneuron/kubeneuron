@@ -56,7 +56,7 @@ groups:
         annotations:
           runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuronagenteventsrejected"
           summary: "Agent on {{ $labels.node }} dropped {{ $value }} controller-rejected events"
-          description: "The controller semantically rejected these events, so detections are being discarded rather than spooled. Usually a malformed or unsupported encoding after a partial upgrade."
+          description: "The controller semantically rejected these events, so detections are being discarded rather than spooled. An event carried both an XID and a neutral fault, or a fault vendor id that is not valid; a partial upgrade keeps events spooled instead."
 
       - alert: KubeNeuronAgentNeverAcked
         # An agent whose registration is refused keeps serving /metrics, so

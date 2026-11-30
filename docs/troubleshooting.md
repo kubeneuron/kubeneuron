@@ -32,7 +32,10 @@ kubectl get kubeneuron <name> -o jsonpath='{range .status.conditions[*]}{.type}=
   operator requeues automatically.
 - `Ready=False/ReconciliationFailed` with an ownership message — a
   pre-existing object with a managed name is not owned by this
-  installation. The operator never adopts; rename or delete the collider.
+  installation. The operator does not adopt it; rename or delete the
+  collider. The one exception is the state PVC: an orphaned claim whose
+  retain-state annotations name this installation is adopted by a new root
+  of the same name.
 - Readiness waits on the PVC: it must be Bound, at requested capacity, with
   no resize in flight — check `kubectl -n <ns> describe pvc`.
 - `Ready=False/RuntimeUnavailable` and the controller Pod is in
@@ -64,7 +67,8 @@ Readiness = a durable controller registration acknowledgment in the last
 ## An incident is stuck
 
 `kubeneuronctl incidents show <id>` — the audit trail states the reason in
-plain text. Common holds (all deliberate, all retried every tick):
+plain text. Common holds (all deliberate; each tick retries all of them
+except the two `NEEDS_HUMAN` holds, which wait for `kubeneuronctl resolve`):
 
 | Stuck in | Likely hold |
 |---|---|
@@ -100,8 +104,10 @@ agent logs to establish what actually ran on an outcome-unknown action.
 
 `503 operator API disabled` — the controller has no `-api-token-file`.
 `401` — wrong token (constant-time compared; no partial match hints).
-`/metrics` and `/healthz` never require tokens; operator API routes require
-the API token, the Alertmanager webhook requires its distinct webhook token in
+`/metrics` and `/healthz` never require tokens; operator API routes take the
+API token, a panel session, or, with `-api-authn-kubernetes`, a Kubernetes
+token checked by TokenReview and RBAC on the KubeNeuron object; the
+Alertmanager webhook requires its distinct webhook token in
 an operator-managed installation, and agent routes use mTLS plus Pod-bound
 identity.
 
