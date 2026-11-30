@@ -3,9 +3,14 @@
 package sqlite
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -34,12 +39,73 @@ func migrateInChild(path string, env ...string) *exec.Cmd {
 	return child
 }
 
+// TestHelperSort is the other child process of
+// TestIndexBuildSortsInSQLiteTmpdir: it sorts the events of the store named
+// by KUBENEURON_TEST_SORT, as an index build does, in more than its sorter
+// holds in memory, and, while the temporary files of the sort are open, prints
+// those in SQLITE_TMPDIR, as /proc/self/fd names them, or that it cannot list
+// the files it has open.
+func TestHelperSort(t *testing.T) {
+	path := os.Getenv("KUBENEURON_TEST_SORT")
+	if path == "" {
+		t.Skip("child process of TestIndexBuildSortsInSQLiteTmpdir")
+	}
+	db, err := sql.Open("sqlite", sqliteURI(path, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	// The sorter holds in memory about what the page cache does, at least ten
+	// pages, and writes the rest to temporary files.
+	if _, err := conn.ExecContext(ctx, `PRAGMA cache_size = 10`); err != nil {
+		t.Fatal(err)
+	}
+	// No index holds this order.
+	rows, err := conn.QueryContext(ctx, `SELECT node || timestamp AS k FROM events ORDER BY k`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		t.Fatalf("nothing sorted: %v", rows.Err())
+	}
+	// The sort is done, and its temporary files stay open until the rows are
+	// closed.
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		fmt.Println("open files unknown:", err)
+		return
+	}
+	dir := os.Getenv("SQLITE_TMPDIR")
+	if dir == "" {
+		t.Fatal("SQLITE_TMPDIR is not set")
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	for _, fd := range fds {
+		if file, err := os.Readlink(filepath.Join("/proc/self/fd", fd.Name())); err == nil && strings.HasPrefix(file, dir+"/") {
+			fmt.Println("sorting in SQLITE_TMPDIR:", file)
+		}
+	}
+}
+
 // The operator sets SQLITE_TMPDIR to the directory of the store, so that the
 // sort for an index too large to build in memory writes its temporary files
 // on the volume whose free space Open checks, and not to /var/tmp or /tmp.
 // SQLite reads the variable as the process has it from the start, hence the
-// child process. A temporary file there changes the directory's modification
-// time, though SQLite removes the file as soon as it opens it.
+// child processes. A temporary file with a name changes the directory's
+// modification time, though SQLite removes the file as soon as it opens it.
+// On Linux SQLite opens it without a name (O_TMPFILE) where the file system
+// allows that, so nothing changes the directory: there a second child sorts
+// as the index build does and lists the files open in the directory while
+// they are.
 func TestIndexBuildSortsInSQLiteTmpdir(t *testing.T) {
 	path, _ := storeBeforeIndexBuild(t)
 	// Many times the events whose timestamps the sort holds in memory.
@@ -59,8 +125,21 @@ func TestIndexBuildSortsInSQLiteTmpdir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !info.ModTime().After(before) {
-		t.Fatalf("nothing written in SQLITE_TMPDIR %s: the sort put its temporary files elsewhere", tmp)
+	named := info.ModTime().After(before)
+
+	sorting := exec.Command(os.Args[0], "-test.run=^TestHelperSort$", "-test.count=1")
+	sorting.Env = append(os.Environ(), "KUBENEURON_TEST_SORT="+path, "SQLITE_TMPDIR="+tmp)
+	out, err := sorting.CombinedOutput()
+	if err != nil {
+		t.Fatalf("sorting with SQLITE_TMPDIR set: %v\n%s", err, out)
+	}
+	switch {
+	case bytes.Contains(out, []byte("open files unknown")):
+		if !named {
+			t.Fatalf("nothing written in SQLITE_TMPDIR %s: the sort put its temporary files elsewhere", tmp)
+		}
+	case !bytes.Contains(out, []byte("sorting in SQLITE_TMPDIR: ")):
+		t.Fatalf("no temporary file of the sort open in SQLITE_TMPDIR %s: the sort put its temporary files elsewhere\n%s", tmp, out)
 	}
 }
 
