@@ -3,7 +3,10 @@
 package httpapi
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -33,9 +36,10 @@ const (
 )
 
 type session struct {
-	actor   string
-	method  string
-	expires time.Time
+	actor               string
+	method              string
+	expires             time.Time
+	passwordFingerprint [sha256.Size]byte
 }
 
 type sessionStore struct {
@@ -48,7 +52,7 @@ func newSessionStore() *sessionStore {
 	return &sessionStore{sessions: make(map[string]session), now: time.Now}
 }
 
-func (st *sessionStore) create(actor, method string) (string, error) {
+func (st *sessionStore) create(value session) (string, error) {
 	raw := make([]byte, sessionIDBytes)
 	if _, err := rand.Read(raw); err != nil {
 		return "", err
@@ -61,7 +65,8 @@ func (st *sessionStore) create(actor, method string) (string, error) {
 			delete(st.sessions, key)
 		}
 	}
-	st.sessions[id] = session{actor: actor, method: method, expires: st.now().Add(sessionTTL)}
+	value.expires = st.now().Add(sessionTTL)
+	st.sessions[id] = value
 	return id, nil
 }
 
@@ -91,25 +96,29 @@ func (s *Server) SetBasicUsersDir(dir string) { s.basicUsersDir = dir }
 // BasicAuthEnabled reports whether password sign-in is configured.
 func (s *Server) BasicAuthEnabled() bool { return s.basicUsersDir != "" }
 
-func (s *Server) verifyBasicUser(username, password string) bool {
+func (s *Server) verifyBasicUser(username, password string) ([sha256.Size]byte, bool) {
 	if s.basicUsersDir == "" || username == "" || password == "" || len(password) > bcryptMaxSecret {
-		return false
+		return [sha256.Size]byte{}, false
 	}
 	// The username becomes a filename: refuse anything path-like outright.
 	if strings.ContainsAny(username, "/\\") || strings.HasPrefix(username, ".") {
-		return false
+		return [sha256.Size]byte{}, false
 	}
 	hash, err := os.ReadFile(filepath.Join(s.basicUsersDir, username))
 	if err != nil {
 		// Equalize timing between unknown users and wrong passwords.
 		_ = bcrypt.CompareHashAndPassword([]byte("$2a$10$0123456789012345678901uGZwLBIV1i6Sw2Qh6ePGXH7Vc7XG8om"), []byte(password))
-		return false
+		return [sha256.Size]byte{}, false
 	}
-	return bcrypt.CompareHashAndPassword([]byte(strings.TrimSpace(string(hash))), []byte(password)) == nil
+	hash = bytes.TrimSpace(hash)
+	if bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil {
+		return [sha256.Size]byte{}, false
+	}
+	return sha256.Sum256(hash), true
 }
 
-func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, actor, method string) error {
-	id, err := s.sessions.create(actor, method)
+func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, value session) error {
+	id, err := s.sessions.create(value)
 	if err != nil {
 		return err
 	}
@@ -130,6 +139,14 @@ func (s *Server) sessionIdentity(r *http.Request) (OperatorIdentity, bool) {
 	got, ok := s.sessions.lookup(cookie.Value)
 	if !ok {
 		return OperatorIdentity{}, false
+	}
+	if got.method == "basic" {
+		hash, err := os.ReadFile(filepath.Join(s.basicUsersDir, strings.TrimPrefix(got.actor, "user:")))
+		fingerprint := sha256.Sum256(bytes.TrimSpace(hash))
+		if err != nil || subtle.ConstantTimeCompare(fingerprint[:], got.passwordFingerprint[:]) != 1 {
+			s.sessions.revoke(cookie.Value)
+			return OperatorIdentity{}, false
+		}
 	}
 	return OperatorIdentity{Actor: got.actor, Method: got.method}, true
 }
@@ -180,7 +197,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many sign-in attempts in flight", http.StatusServiceUnavailable)
 		return
 	}
-	if !s.verifyBasicUser(strings.TrimSpace(req.Username), req.Password) {
+	actor := "user:" + strings.TrimSpace(req.Username)
+	fingerprint, ok := s.verifyBasicUser(strings.TrimSpace(req.Username), req.Password)
+	if !ok {
 		s.authLimiter.record(source)
 		metrics.AuthFailures.WithLabelValues("operator").Inc()
 		if s.authLimiter.blocked(source) {
@@ -190,11 +209,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid username or password", http.StatusUnauthorized)
 		return
 	}
-	if err := s.issueSession(w, r, "user:"+strings.TrimSpace(req.Username), "basic"); err != nil {
+	if err := s.issueSession(w, r, session{actor: actor, method: "basic", passwordFingerprint: fingerprint}); err != nil {
 		http.Error(w, "session unavailable", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, map[string]string{"actor": "user:" + strings.TrimSpace(req.Username)})
+	writeJSON(w, map[string]string{"actor": actor})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {

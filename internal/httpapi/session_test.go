@@ -3,12 +3,15 @@
 package httpapi
 
 import (
+	"crypto/rand"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -217,5 +220,73 @@ func TestOIDCEndpointsFailClosedWhenUnconfigured(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("%s = %d, want 404 when SSO is not configured", path, rec.Code)
 		}
+	}
+}
+
+func TestPasswordSessionRequiresCurrentUserEntry(t *testing.T) {
+	for _, change := range []string{"replace", "remove", "unreadable"} {
+		t.Run(change, func(t *testing.T) {
+			s, handler, dir := basicAuthServer(t)
+			now := time.Now()
+			s.sessions.now = func() time.Time { return now }
+			password := rand.Text()
+			hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+			if err != nil {
+				t.Fatal(err)
+			}
+			signIn := func(user string) *http.Request {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, user), hash, 0600); err != nil {
+					t.Fatal(err)
+				}
+				body, _ := json.Marshal(map[string]string{"username": user, "password": password})
+				rec := login(t, handler, string(body))
+				if rec.Code != http.StatusOK {
+					t.Fatalf("login returned %d", rec.Code)
+				}
+				req := httptest.NewRequest("GET", "/api/v1/incidents", nil)
+				req.AddCookie(rec.Result().Cookies()[0])
+				return req
+			}
+			first, other := signIn("first"), signIn("other")
+			path := filepath.Join(dir, "first")
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			switch change {
+			case "replace":
+				replacement, err := bcrypt.GenerateFromPassword([]byte(rand.Text()), bcrypt.MinCost)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, replacement, 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "unreadable":
+				if err := os.Mkdir(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, ok := s.sessionIdentity(first); ok {
+				t.Fatal("session accepted after user entry changed")
+			}
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, hash, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := s.sessionIdentity(first); ok {
+				t.Fatal("revoked session returned after restoring entry")
+			}
+			now = now.Add(12*time.Hour - time.Second)
+			if _, ok := s.sessionIdentity(other); !ok {
+				t.Fatal("other user's session ended early")
+			}
+			now = now.Add(2 * time.Second)
+			if _, ok := s.sessionIdentity(other); ok {
+				t.Fatal("session exceeded twelve hours")
+			}
+		})
 	}
 }

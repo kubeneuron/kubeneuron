@@ -171,7 +171,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	if err := s.issueSession(w, r, actor, "oidc"); err != nil {
+	if err := s.issueSession(w, r, session{actor: actor, method: "oidc"}); err != nil {
 		http.Error(w, "session unavailable", http.StatusInternalServerError)
 		return
 	}
