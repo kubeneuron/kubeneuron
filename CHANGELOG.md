@@ -286,6 +286,32 @@ API is `v1alpha1`.
 
 - The Operations guide and the installation guide said that the controller refuses a reboot on a node without DCGM runtime attestation. It does not: attestation gates a GPU reset only, and a reboot is held by arming on the node. The guides now say so. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.
 
+- The README said that Approval mode asks an operator to authorize disruptive steps. With the shipped ladders, Approval mode cordons the node at once and asks an operator before any step that moves or stops workloads; under add-first replacement, the default, the cordon waits for approval as well. The README now says so. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.
+
+- The installation guide said that the `CONTROLLER_IMAGE` and `AGENT_IMAGE` environment variables override the images that `deploy/install.sh` installs. The script does not read them, so an installation that mirrors its images still pulled the published ones; only the `--controller-image` and `--agent-image` flags set the images. The guide now names the flags. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.
+
+- The runbook for `KubeNeuronAgentNeverAcked` sent a fleet whose agents fail on an expired CA to `hack/tls-emergency-recover.sh`. The script cannot recover an expired CA; the runbook now sends that case to Issuing new CAs in the Operations guide. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.
+
+- The Operations guide said that a playbook with a GPU reset is refused on a node without a PCI reset before it cordons or drains anything. It is not: the playbook's cordon and drain run, the reset step is held, and at the evidence deadline the incident goes to a person with the node still cordoned. The guide now says so. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.
+
+- The README said that maintenance windows hold automation. A window holds new steps; a cloud operation that has already started, such as a remove-first delete or resize or the delete of an add-first successor, is carried to its end during the window. The README now says so. Present in the documentation of v1.0.0-rc.2.
+
+- The cloud interruptions guide said that an interruption incident whose node and notice are still there an hour after the deadline goes to a person. It does so only after its steps have run; in Approval mode, an incident whose approval expires without a decision is closed as `EXPIRED`. The guide now says so. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.
+
+- The Operations guide said that the agent probes the reboot mechanism at startup when destructive actions are armed. It does so only with the static `--enable-destructive-actions` flag; the agents that the operator manages are armed by the controller at registration and run no probe. The guide now says so. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.
+
+- The runbook called `GpuDoubleBitEccAggregate` an RMA-evaluation signal, not an active fault. On the self-managed stack, or wherever `gpu-rules.yaml` is loaded, the alert opens an `ecc-dbe` incident whose ladder cordons the node; the operator-managed vmalert does not evaluate it. The runbook now says so. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.
+
+- The AKS guide said that the playbook has already cordoned and drained the node before a replacement. The shipped playbooks do; a custom playbook must do so itself. The guide now says so. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.
+
+- The accelerator health guide said that a source not yet read in the current term holds every step that takes a node out of service. It holds the cordon, drain, evict, recycle and replace steps; other steps, such as a reboot, are not held. The guide now names the five steps. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.
+
+- The runbook for `KubeNeuronAgentNeverAcked` said that no remediation can execute on the node. No agent step runs there, but metric alerts for the node still open incidents, and their cordon, drain and replace steps run. The runbook now says so. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.
+
+- The GKE guide said that recovery runs only when no auto-repair or other GKE operation is running on the node's pool or cluster. At cluster level only an auto-repair holds recovery; any other operation holds it when it runs on the node's pool or one of its nodes. The guide now says so. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.
+
+- Documentation corrected against the code: the README, the quickstart, the installation, operations, upgrade and troubleshooting guides, the runbooks, the AWS, Azure, GKE and cloud interruption guides, the accelerator health guide, and the description of the `KubeNeuronAgentEventsRejected` alert rule.
+
 - `kubeneuronctl readiness` showed only the first 100 nodes of the fleet, and the panel's Readiness page only the first 200, without saying that more remained. Their counts and the line of nodes with no GPUs detected counted only those. Both now read every page of the API, up to 10000 nodes, and at that ceiling say that more remain. `kubeneuronctl candidates list`, `health-check list`, `simulate list` and `autonomy list` now read every page too. The panel's lists of candidates, health checks, simulations, autonomy plans and audit events still show the latest 100; under a list that has more, the panel now says so and names the command that lists the rest. Present in v1.0.0-rc.1 and v1.0.0-rc.2: tested there for `kubeneuronctl readiness`; for the panel and the four lists, read from their code. Checked in tests against the controller's API; it has not run on a live cluster.
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.
