@@ -316,3 +316,64 @@ func TestNativeRepairLeavesEveryStepOnTheNodeOfALadderWithoutACloudStep(t *testi
 		t.Fatalf("cordon of a node not matched to its instance: err=%v provider calls=%d", err, p.calls)
 	}
 }
+
+// A node the provider cannot confirm is clear of the cloud's own repair, as
+// on AWS a node outside an EKS managed node group, holds a recycle-first
+// ladder before its cordon, also when checked again a minute later: no
+// approval is asked, the audit gives the provider's reason once, and no
+// notification is sent.
+func TestUnconfirmedCloudRecoveryHoldsWithoutApprovalOrNotification(t *testing.T) {
+	pin := cloud.NodeIdentity{Node: "node-a", NodeUID: "uid", ProviderID: "aws:///zone/i-1", InstanceID: "i-1", BootID: "boot"}
+	hold := &cloud.RecoveryHold{Code: cloud.HoldUnconfirmed,
+		Reason: "KubeNeuron could not confirm that EKS is not repairing the node's EKS node group: EKS, Auto Scaling or EC2 did not confirm the node's group and state.",
+		Action: "KubeNeuron checks again every minute."}
+	p := &changingEligibilityPlatform{verdict: cloud.RecoveryEligibility{Identity: pin, Mode: cloud.RepairUnknown, Reason: hold.Message()}, err: hold}
+	c, st := stackTestController(t, p)
+	notifier := &recordingNotifier{}
+	c.notifier = notifier
+	ctx := context.Background()
+	cordon := playbook.Step{Name: "cordon", Action: "platform.cordon"}
+	engine, err := playbook.NewEngine(map[string]*playbook.Playbook{
+		"recycle": {Name: "recycle", Steps: []playbook.Step{cordon, {Name: "drain", Action: "platform.drain"}, {Name: "recycle", Action: "platform.recycle_node"}},
+			OnFailure: playbook.OnFailure{EscalateTo: "replace"}},
+		"replace": {Name: "replace", Steps: []playbook.Step{cordon, {Name: "replace", Action: "platform.replace_node"}}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetEngine(engine)
+	inc := &types.Incident{ID: "unconfirmed", Playbook: "recycle", State: types.StateEvaluating, Target: types.Target{Node: "node-a"}, CloudIdentity: &pin}
+	if err := st.CreateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if i > 0 {
+			c.cloudAssessments[inc.ID].at = time.Now().Add(-time.Minute)
+		}
+		if err := c.authorizeAndStartStep(ctx, inc, &cordon); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p.calls != 2 {
+		t.Fatalf("eligibility asked %d times, want 2", p.calls)
+	}
+	got, err := st.GetIncident(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != types.StateEvaluating || got.StepIndex != 0 || got.Playbook != "recycle" {
+		t.Fatalf("incident moved: %+v", got)
+	}
+	trail, err := st.AuditTrail(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trail) != 1 || trail[0].Action != "provider-recovery-unavailable" || trail[0].Result != hold.Message() {
+		t.Fatalf("audit=%+v", trail)
+	}
+	notifier.mu.Lock()
+	defer notifier.mu.Unlock()
+	if len(notifier.events) != 0 || len(notifier.approvals) != 0 {
+		t.Fatalf("notified: events %+v, approval requests %v", notifier.events, notifier.approvals)
+	}
+}

@@ -48,7 +48,7 @@ not, because no cloud VM tested so far permits one (see below).
 | `RunDiag` | `dcgmi diag -r <params.diag_level>` | levels 1–3; runs the node's dcgmi client named in `spec.agent.hostTooling.dcgmiPath`. A diagnostic that cannot start hands the incident to an operator (`NEEDS_HUMAN`) instead of escalating |
 | `CollectBundle` | `nvidia-bug-report.sh` | the agent runs it host-side into a bundle |
 | `Reboot` | asks the host's init to reboot, from PID 1's namespaces | **must** set `approval: Required`; idempotent on `boot_id` so a retry cannot bounce the node twice |
-| `RecycleNode` | cloud stop/start of the instance | approval-forced; AWS via scoped IRSA; refuses ASG members |
+| `RecycleNode` | cloud stop/start of the instance | approval-forced; no provider shipped with KubeNeuron runs it: disabled on AWS for every node, and the operator rejects it on GKE and AKS |
 | `ReplaceNode` | terminates the instance for the autoscaler to replace | approval-forced; AWS via scoped IRSA |
 | `IdleCheck` / `WaitIdle` | GPU idleness probes | the action journal persists intent and outcome across agent restarts |
 | `VerifyGPUHealth` / `VerifyNodeHealth` | health probes | agent heartbeat freshness is exercised; DCGM verification is roadmap |

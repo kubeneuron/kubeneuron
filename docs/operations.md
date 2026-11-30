@@ -1802,7 +1802,10 @@ reinitialize the instance itself:
 - **RecycleNode** stops and starts the *same* EC2 instance. Stop/start detaches
   it from its physical host and reattaches it, so the GPU passthrough is torn
   down and re-established from scratch — same node, EBS volumes and IP, a clean
-  GPU. Use it **only on nodes that are not under an autoscaler.** On an ASG-backed
+  GPU. **None of the providers shipped with KubeNeuron runs it:** on AWS
+  stop/start recycle is disabled for every node (see below), and on GKE and
+  AKS the operator rejects a playbook with `RecycleNode` that a policy
+  reaches. On an ASG-backed
   group (which includes every EKS managed node group) the group's health check
   reaps the instance the moment it stops and launches a replacement — measured
   live: a recycle of a managed-node-group instance was overtaken by the ASG,
@@ -1821,7 +1824,12 @@ verification after a recycle does not pass. On AWS the
 step is refused before anything is stopped, because stop/start recycle is
 disabled there (see below). When the controller can read that the instance is
 a member of an Auto Scaling group, the refusal comes before approval is
-requested, with a message telling you to use ReplaceNode.
+requested, with a message telling you to use ReplaceNode. A playbook whose
+only cloud step is the recycle, such as `cloud-recycle`, does not start on
+AWS: on a node KubeNeuron may replace, it is skipped before its cordon
+(`recycle-skipped`) and the incident goes on with the next playbook of its
+ladder; on a node outside an EKS managed node group, the incident waits
+before the cordon (see below).
 
 Both restart or destroy the whole VM, so the compiler forces `approval:
 Required` on them, exactly as for `Reboot`. Both are driven by the controller,
@@ -1866,10 +1874,30 @@ mode.
 The operator accepts AWS playbooks containing recycle or replace. At runtime,
 EKS managed nodegroups support remove-first replacement, and add-first on a
 group whose size is declared fixed: in one zone, or in several zones with
-`replacement.successorZone: AnyPoolZone`. Stop/start recycle is disabled
-because the Auto Scaling group can replace a stopped node.
+`replacement.successorZone: AnyPoolZone`. Stop/start recycle is disabled for
+every node, in an Auto Scaling group or not; in a managed node group, the
+Auto Scaling group can replace a stopped node.
 The [EKS add-first guide](cloud-aws.md) describes the experimental provider
 checks and the conditions that require operator inspection.
+
+KubeNeuron replaces through EC2 only nodes of EKS managed node groups, which
+it recognises by their `eks.amazonaws.com/nodegroup` label. Before it acts,
+it reads the node's group to confirm that EKS is not repairing the node. A
+node outside a managed node group, for example one that Karpenter or a
+self-managed Auto Scaling group launched, or a standalone EC2 instance, has
+no such group, so KubeNeuron cannot confirm it. An incident on such a node
+whose ladder, from its current playbook on, has a `ReplaceNode` or
+`RecycleNode` step waits before each of its steps, its cordon included, and
+no approval is requested: an approval cannot supply what the provider did
+not confirm. `kubeneuronctl incidents show <id>` gives the reason with the
+audit action `provider-recovery-unavailable`: "KubeNeuron could not confirm
+that EKS is not repairing the node's EKS node group: EKS, Auto Scaling or EC2
+did not confirm the node's group and state. KubeNeuron checks again every
+minute." KubeNeuron sends no notification about this wait. Recover such a
+node yourself, for example through Karpenter or its Auto Scaling group: once
+its Node is deleted, the incident ends as `SUPERSEDED` (see
+[When two incidents need to repair the same node](#when-two-incidents-need-to-repair-the-same-node)).
+Or close the incident with `kubeneuronctl resolve <incident-id>`.
 
 On AKS (experimental; add-first and remove-first each completed once on a live
 cluster, see [Replacing GPU nodes on AKS](cloud-azure.md)), replacement
@@ -1913,18 +1941,10 @@ steps:
 # The ASG launches a successor after termination. Its readiness is unconfirmed.
 ```
 
-Only on a fleet whose nodes are *not* under an autoscaler does recycle-first make
-sense, with replace as the escalation rung:
-
-```yaml
-steps:
-  - {name: cordon,   action: Cordon}
-  - {name: drain,    action: Drain, timeout: "10m"}
-  - {name: recycle,  action: RecycleNode, approval: Required, timeout: "10m"}
-  - {name: verify,   action: VerifyNodeHealth, timeout: "10m"}
-  - {name: uncordon, action: Uncordon}
-onFailure: {playbookRef: replace-node}   # ReplaceNode as the next rung
-```
+A recycle-first ladder, which restarts the instance and replaces it only if
+the restart fails, runs on none of the providers shipped with KubeNeuron: on
+AWS its recycle playbook is skipped or held before its cordon, and on GKE and
+AKS the operator rejects a playbook with `RecycleNode` that a policy reaches.
 
 ## Rebooting a node from the agent container
 

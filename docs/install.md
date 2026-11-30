@@ -13,7 +13,10 @@ use `Approval`. Five classes select the replacement playbook: `fell-off-bus`, `g
 To choose a ladder for one class, edit its `GPURemediationPolicy`.
 Set `spec.playbookRef` to the installation's observe, cloud-replace or
 cloud-recycle playbook. The recycle ladder additionally requires
-`spec.recycle.enabled: true` and escalates to replacement. The default
+`spec.recycle.enabled: true` and escalates to replacement. None of the
+providers shipped with KubeNeuron runs its recycle: on AWS the recycle
+playbook is skipped or held before its cordon, and on GKE and AKS the
+operator rejects it. The default
 replacement strategy is `AddFirst`, which needs a provider that can prepare
 a replacement first: today, AWS on a single-zone EKS managed node group
 whose size is declared fixed, Azure on a fixed-size AKS node pool and GCP on

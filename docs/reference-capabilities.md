@@ -175,7 +175,7 @@ The table below records the evidence for each action.
 | Uncordon | shipped, not hardware-validated | Same file. Every hardware run either ended in a dry-run ladder or terminated the node, so the real uncordon (and the cordon janitor's recovery path) has not executed on hardware. |
 | Node reboot | shipped, not hardware-validated | `internal/agent/executor/executor.go`. See the note below — this cell surprises people. |
 | Cloud node replacement | See [live cloud evidence](#live-cloud-evidence) for provider-specific test coverage. | Historical and current paths are listed separately there. |
-| Cloud node recycle (stop/start in place) | shipped, not hardware-validated (AWS only) | Same files. The AWS provider refuses autoscaling-group members (`cloud.ErrRecycleNotViable`), and every hardware node so far has been an ASG member, so the successful path has never run. |
+| Cloud node recycle (stop/start in place) | not available on the shipped providers | `internal/platform/kubernetes/cloud_guard.go`, `internal/cloud/aws/ec2.go`. On AWS stop/start recycle is disabled for every node: KubeNeuron refuses a recycle before it calls EC2, and refuses a member of an Auto Scaling group already before approval (`cloud.ErrRecycleNotViable`). GKE and AKS have no recycle, and the operator rejects a playbook with `RecycleNode` that a policy reaches. The successful path has never run. |
 
 ## Table 3 — GPU reliability observability (NVIDIA / DCGM only)
 

@@ -497,7 +497,12 @@ autoscaling-group members, whose group would terminate a stopped instance
 mid-recycle. The controller consults it when a `recycle_node` step becomes
 current and escalates at admission instead of asking a human to approve a
 step that will fail by timeout; `RecycleNode` re-checks before issuing the
-stop. Before it asks the cloud, the step writes a `cloud-recycle-requested`
+stop. On AWS no recycle reaches EC2, whatever the instance: the registry
+declares stop/start, so the operator accepts such a playbook, but the
+provider the controller builds does not offer it, so the guard refuses every
+recycle before it calls the provider; the verdict only brings the refusal of
+an autoscaling-group member forward to admission.
+Before it asks the cloud, the step writes a `cloud-recycle-requested`
 row with its action ID, and the pin update after the recycle carries the same
 ID. A step recovered after a restart is done if its pin update is there, and
 goes to a person if only its request is: the cloud is not asked twice for one
