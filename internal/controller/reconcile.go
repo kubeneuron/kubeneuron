@@ -1496,7 +1496,13 @@ func (c *Controller) transitionWithRepairStep(ctx context.Context, inc *types.In
 			return store.ErrConflict
 		}
 		if to.Halted() && !cloudOperationUnsettled(fresh) {
-			if err := tx.ReleaseNodeRepairStep(ctx, inc.ID); err != nil {
+			release := tx.ReleaseNodeRepairStep
+			if to.Terminal() {
+				// Closing the incident is the operator's decision about a
+				// reboot whose outcome was unknown.
+				release = tx.ReleaseHeldRepairStep
+			}
+			if err := release(ctx, inc.ID); err != nil {
 				return err
 			}
 		}
@@ -1508,7 +1514,7 @@ func (c *Controller) transitionWithRepairStep(ctx context.Context, inc *types.In
 			device, guarded := repairStepScope(wire)
 			if uid := repairNodeUID(fresh); guarded && uid != "" {
 				var agentActionID string
-				if wire == "agent.gpu_reset" {
+				if wire == "agent.gpu_reset" || wire == "agent.reboot" {
 					agentActionID = actionID(inc)
 				}
 				admitted, err := tx.ClaimRepairStep(ctx, fresh.Target.Node, uid, inc.ID, agentActionID, device, now)

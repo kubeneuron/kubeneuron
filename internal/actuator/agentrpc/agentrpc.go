@@ -66,6 +66,19 @@ func (a *Actuator) Capabilities() []types.ActionType {
 	}
 }
 
+// rebootedSince reports whether the node of a reboot that an agent took has
+// registered since with another boot ID, and which.
+func (a *Actuator) rebootedSince(ctx context.Context, node types.Node, act types.Action, queued *types.QueuedAction) (string, bool) {
+	if act.Type != types.ActionReboot || queued.ExecutorBootID == "" {
+		return "", false
+	}
+	current, err := a.store.GetNode(ctx, node.Name)
+	if err != nil || current.BootID == "" || current.BootID == queued.ExecutorBootID {
+		return "", false
+	}
+	return current.BootID, true
+}
+
 // Execute enqueues the action for the node's agent and waits for its result.
 // Enqueue is idempotent on the deterministic action ID: a replay after a
 // controller restart re-attaches to the same queued action, and an
@@ -79,9 +92,20 @@ func (a *Actuator) Execute(ctx context.Context, node types.Node, act types.Actio
 	}
 	tick := time.NewTicker(resultPollInterval)
 	defer tick.Stop()
+	// failed is a reboot's failure without a refusal code: its command may
+	// have begun a shutdown, so the wait for the node's new boot goes on until
+	// the deadline, and only then is the failure returned.
+	var failed *types.ActionResult
+	failedReboot := func() (*types.ActionResult, error) {
+		return failed, fmt.Errorf("agentrpc: %s on %s failed and the node did not come back with a new boot: %s",
+			act.Type, node.Name, failed.Error)
+	}
 	for {
 		queued, err := a.store.GetAction(ctx, act.ID)
 		if err != nil {
+			if failed != nil && ctx.Err() != nil {
+				return failedReboot()
+			}
 			return nil, fmt.Errorf("agentrpc: reading action state: %w", err)
 		}
 		if queued.Cancelled {
@@ -106,6 +130,14 @@ func (a *Actuator) Execute(ctx context.Context, node types.Node, act types.Actio
 			return nil, fmt.Errorf("agentrpc: %s on %s exhausted its attempt budget after %d claims and was dead-lettered; no agent completed it",
 				act.Type, node.Name, queued.Attempts)
 		}
+		if bootID, ok := a.rebootedSince(ctx, node, act, queued); ok {
+			// The node came back on another boot than the one whose agent
+			// took the reboot: the reboot ran. Its own answer, if any, was
+			// posted on the old boot or is refused from the new one.
+			now := a.now()
+			return &types.ActionResult{ActionID: act.ID, OK: true, StartedAt: now, FinishedAt: now,
+				Output: "node " + node.Name + " came back with boot ID " + bootID}, nil
+		}
 		if queued.Done && queued.Result == nil {
 			// A completed action with no recorded result cannot be waited on
 			// either: the loop below would poll it until the caller's deadline.
@@ -113,13 +145,20 @@ func (a *Actuator) Execute(ctx context.Context, node types.Node, act types.Actio
 		}
 		if queued.Done {
 			if !queued.Result.OK {
-				return queued.Result, fmt.Errorf("agentrpc: %s on %s failed: %s",
-					act.Type, node.Name, queued.Result.Error)
+				if act.Type != types.ActionReboot || types.KnownRefusal(queued.Result.Refusal) {
+					return queued.Result, fmt.Errorf("agentrpc: %s on %s failed: %s",
+						act.Type, node.Name, queued.Result.Error)
+				}
+				failed = queued.Result
+			} else {
+				return queued.Result, nil
 			}
-			return queued.Result, nil
 		}
 		select {
 		case <-ctx.Done():
+			if failed != nil {
+				return failedReboot()
+			}
 			// The action stays queued; a replay with the same ID re-attaches
 			// and the agent-side idempotency cache prevents double execution.
 			return nil, fmt.Errorf("agentrpc: waiting for %s on %s: %w", act.Type, node.Name, ctx.Err())

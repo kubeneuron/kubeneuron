@@ -369,6 +369,16 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 			return
 		}
 		if errors.Is(err, errDeviceOutcomeUnknown) {
+			if step.Action == "agent.reboot" && c.nextPlaybookAvoidsTheAgent(ctx, inc) {
+				// The node did not come back on a new boot within the step's
+				// time, and nothing that follows acts through its agent: a
+				// replacement does not care whether the node is rebooting.
+				// The incident keeps the node's claim while it escalates.
+				if escErr := c.escalateAfterStep(ctx, inc, errorFailure("step "+step.Name+" failed", err, cloudMachine(inc, step.Action)), false); escErr != nil {
+					c.log.Error("escalation failed", "incident", inc.ID, "err", escErr)
+				}
+				return
+			}
 			if qErr := c.quarantine(ctx, inc, outcomeUnknownHandover(inc, step, err)); qErr != nil {
 				c.log.Error("device action handoff failed", "incident", inc.ID, "err", qErr)
 			}
@@ -977,6 +987,24 @@ func sideEffectOnTheAgent(wire string) bool {
 	return guarded && (device || wire == "agent.reboot")
 }
 
+// nextPlaybookAvoidsTheAgent reports whether the incident may escalate, and
+// to a playbook none of whose steps the node's agent executes.
+func (c *Controller) nextPlaybookAvoidsTheAgent(ctx context.Context, inc *types.Incident) bool {
+	if inc.Attempt >= maxEscalationAttempts {
+		return false
+	}
+	next, ok := c.runtimeConfig(ctx).Engine.Escalation(inc.Playbook)
+	if !ok || len(next.Steps) == 0 {
+		return false
+	}
+	for _, step := range next.Steps {
+		if def, ok := action.ByWire(step.Action); !ok || def.Kind == action.KindAgent {
+			return false
+		}
+	}
+	return true
+}
+
 // outcomeUnknownHandover is the handover for such a step whose outcome is
 // unknown.
 func outcomeUnknownHandover(inc *types.Incident, step *playbook.Step, err error) handover {
@@ -987,8 +1015,8 @@ func outcomeUnknownHandover(inc *types.Incident, step *playbook.Step, err error)
 		auditParams: map[string]string{"cause": err.Error()},
 	}
 	if step.Action == "agent.reboot" {
-		h.What = fmt.Sprintf("KubeNeuron requested a reboot of node %s but cannot confirm whether it ran.", inc.Target.Node)
-		h.Check = "Before anything is repeated, check whether the node restarted after the time of the step in the incident history. Then run"
+		h.What = fmt.Sprintf("KubeNeuron asked the agent to reboot node %s in step %s but cannot confirm whether the reboot ran. The next step was not run, and KubeNeuron starts no other repair on this node until you resolve this incident or the node comes back with a new boot ID.", inc.Target.Node, step.Name)
+		h.Check = "Check whether the node rebooted and whether it is Ready. After you handle it, run"
 	}
 	return h
 }
@@ -1005,9 +1033,9 @@ func agentStepRefusal(inc *types.Incident, step *playbook.Step, result *types.Ac
 	}
 	if step.Action == "agent.reboot" {
 		return handover{
-			What: fmt.Sprintf("KubeNeuron stopped after step %s on node %s: the agent did not start it because %s. This step did not restart the node, and the next, more disruptive step was not run.",
+			What: fmt.Sprintf("KubeNeuron stopped after step %s on node %s: the agent did not start the reboot because %s. This step did not reboot the node, and the next, more disruptive step was not run.",
 				step.Name, inc.Target.Node, why),
-			Check:   "Check the node, and whether earlier steps of this incident left it cordoned or drained. After you handle it, run",
+			Check:   "Check the node and whether earlier steps of this incident left it cordoned or drained. After you handle it, run",
 			Command: "kubeneuronctl resolve " + inc.ID,
 		}, true
 	}

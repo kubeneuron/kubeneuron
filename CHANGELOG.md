@@ -354,6 +354,10 @@ API is `v1alpha1`.
 
 - A GPU reset that the agent refused before it started — the GPU was still in use, had moved, was a MIG instance, or the node was not armed for it — was handed to an operator as a reset whose outcome is unknown, with advice to compare the action with the device. The operator is now told that the agent did not start the reset and why, and that the reset did not change the device; the repair is not escalated. A reset that failed once it was issued is handled as before. This needs the agent and the controller of this release; with an earlier agent, a refused reset is handed over as before. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
 
+- A reboot whose command failed, or that the agent did not answer, was treated as a failed step, and the repair escalated to the next playbook while the node may have been rebooting. KubeNeuron now waits within the step's timeout for the node to come back with a new boot ID, and then counts the reboot as done. If the node does not come back, the repair escalates only when no step of the next playbook runs through the node's agent, as in a node replacement. Otherwise the incident is handed to an operator, and KubeNeuron starts no other repair on the node until the incident is resolved or the node comes back with a new boot ID. A reboot that the agent refused before running its command is handed to an operator with the reason and is not escalated. With an earlier agent, a refused reboot is handled as one whose outcome is unknown. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
+
+- A reboot that ran could be counted as failed: when the agent posted its result from the node's new boot, the controller did not accept it, waited for the step to time out and escalated to the next playbook. The reboot now counts as done once the node comes back with a new boot ID. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading

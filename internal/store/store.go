@@ -95,7 +95,12 @@ type Tx interface {
 	ReleaseVanishedRepairNode(ctx context.Context, node, uid string) error
 	ClaimRepairStep(ctx context.Context, node, uid, incident, actionID string, device bool, now time.Time) (bool, error)
 	ReleaseRepairStep(ctx context.Context, incident string) error
+	// ReleaseNodeRepairStep drops the incident's node-wide claim, unless it
+	// is held for a reboot whose outcome is unknown.
 	ReleaseNodeRepairStep(ctx context.Context, incident string) error
+	// ReleaseHeldRepairStep drops the incident's node-wide claim, also when
+	// it is held for a reboot.
+	ReleaseHeldRepairStep(ctx context.Context, incident string) error
 	// ClaimNodeRemediation returns the winning incident ID for this Node identity.
 	ClaimNodeRemediation(ctx context.Context, node, uid, incidentID string, at time.Time) (string, error)
 	ReleaseNodeRemediation(ctx context.Context, incidentID string) error

@@ -152,3 +152,53 @@ func TestHealthyRefusesANodeWithoutAnAgent(t *testing.T) {
 		t.Fatal("a node without an agent must be unhealthy")
 	}
 }
+
+// A reboot whose command failed without a refusal code may still have shut
+// the node down. Its failure stands only if the node does not come back on
+// another boot than the one whose agent took it before the deadline.
+func TestFailedRebootWaitsForTheNodesNewBoot(t *testing.T) {
+	for _, tc := range []struct {
+		name, boot string
+		ok         bool
+	}{
+		{"node came back", "boot-2", true},
+		{"same boot", "boot-1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openStore(t)
+			a := New(st, 0)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := st.UpsertNode(ctx, &types.Node{Name: "n1", BootID: "boot-1"}); err != nil {
+				t.Fatal(err)
+			}
+			action := types.Action{ID: "act-reboot", Type: types.ActionReboot, Timeout: time.Second}
+			if err := st.EnqueueAction(ctx, "n1", action); err != nil {
+				t.Fatal(err)
+			}
+			queued, err := st.ClaimNextAction(ctx, "n1", "boot-1", time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.CompleteClaimedAction(ctx, action.ID, queued.LeaseToken, "boot-1", types.ActionResult{
+				ActionID: action.ID, Error: "systemctl reboot: exit status 1",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				// The failure is in before the node registers again.
+				time.Sleep(700 * time.Millisecond)
+				if err := st.UpsertNode(ctx, &types.Node{Name: "n1", BootID: tc.boot}); err != nil {
+					t.Error(err)
+				}
+			}()
+			res, err := a.Execute(ctx, types.Node{Name: "n1"}, action)
+			<-done
+			if tc.ok != (err == nil) || res == nil || res.OK != tc.ok {
+				t.Fatalf("result = %+v, %v", res, err)
+			}
+		})
+	}
+}

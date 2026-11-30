@@ -41,6 +41,11 @@ type rigAgent struct {
 	// answer, when set, is what the agent reports for an action; without
 	// it every action succeeds.
 	answer func(types.Action) types.ActionResult
+	// silent takes actions and answers none, like an agent whose node went
+	// down under it.
+	silent bool
+	// took, when set, runs once the agent took an action.
+	took func(types.Action)
 
 	mu       sync.Mutex
 	executed []types.Action
@@ -70,6 +75,12 @@ func (a *rigAgent) poll() (bool, error) {
 	a.mu.Lock()
 	a.executed = append(a.executed, queued.Action)
 	a.mu.Unlock()
+	if a.took != nil {
+		a.took(queued.Action)
+	}
+	if a.silent {
+		return true, nil
+	}
 	result := types.ActionResult{OK: true, Output: "rig: " + string(queued.Action.Type)}
 	if a.answer != nil {
 		result = a.answer(queued.Action)

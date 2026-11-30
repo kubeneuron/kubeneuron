@@ -128,6 +128,20 @@ func (q *Queries) ClaimRepairStep(ctx context.Context, node, uid, incident, acti
 			(a.state='done' OR (a.state='cancelled' AND a.lease_expires_at_ns>0 AND a.lease_expires_at_ns<=?)))`, node, uid, now.Add(-types.AgentResultGrace).UnixNano()); err != nil {
 		return false, err
 	}
+	// A reboot whose outcome was unknown when its incident was handed over
+	// ran once the node registers on another boot than the one whose agent
+	// took it; one that no agent ever took, or that was never queued, did
+	// not run.
+	if _, err := q.db.ExecContext(ctx, `DELETE FROM repair_step_claims
+		WHERE node=? AND node_uid=? AND device_step=0 AND action_id<>''
+		AND EXISTS (SELECT 1 FROM incidents i WHERE i.id=repair_step_claims.incident_id AND i.state='NEEDS_HUMAN')
+		AND (NOT EXISTS (SELECT 1 FROM actions a WHERE a.id=repair_step_claims.action_id
+				AND a.incident_id=repair_step_claims.incident_id AND NOT (a.state='cancelled' AND a.attempts=0))
+			OR EXISTS (SELECT 1 FROM actions a JOIN nodes n ON n.name=a.node
+				WHERE a.id=repair_step_claims.action_id AND a.incident_id=repair_step_claims.incident_id
+				AND a.executor_boot_id<>'' AND n.boot_id<>'' AND n.boot_id<>a.executor_boot_id))`, node, uid); err != nil {
+		return false, err
+	}
 	var blocker string
 	err := q.db.QueryRowContext(ctx, `SELECT incident_id FROM repair_step_claims
 		WHERE node=? AND node_uid=? AND incident_id<>? AND (device_step=0 OR ?=0)
@@ -163,7 +177,15 @@ func (q *Queries) ClaimRepairStep(ctx context.Context, node, uid, incident, acti
 	return err == nil, err
 }
 
+// ReleaseNodeRepairStep keeps a node-wide claim that names an action: the
+// claim of a reboot, which may be under way though its outcome is unknown.
+// Only a new boot of the node, or the incident's close, releases it.
 func (q *Queries) ReleaseNodeRepairStep(ctx context.Context, incident string) error {
+	_, err := q.db.ExecContext(ctx, "DELETE FROM repair_step_claims WHERE incident_id=? AND device_step=0 AND action_id=''", incident)
+	return err
+}
+
+func (q *Queries) ReleaseHeldRepairStep(ctx context.Context, incident string) error {
 	_, err := q.db.ExecContext(ctx, "DELETE FROM repair_step_claims WHERE incident_id=? AND device_step=0", incident)
 	return err
 }
