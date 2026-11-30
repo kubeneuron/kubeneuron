@@ -13,11 +13,20 @@ on:
 permissions:
   contents: read
 
-# A newer push supersedes the running build of the same ref; finishing the
-# stale one only burns minutes.
+# Only pull requests cancel builds. A newer push to a pull request supersedes
+# its running build, and a newer pull request of a stack (a branch stack/* of
+# this repository) supersedes the running build of the stack's older one, so
+# the top of a stack is pushed last: only the top is merged, and finishing
+# the others only burns minutes. A push to main and a release workflow that
+# calls this one get a group of their own run, so nothing cancels them.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: >-
+    ci-${{ github.workflow }}-${{
+    github.event_name != 'pull_request' && format('run-{0}', github.run_id) ||
+    startsWith(github.head_ref, 'stack/') &&
+    github.event.pull_request.head.repo.full_name == github.repository && 'stack' ||
+    format('pr-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-and-test:
