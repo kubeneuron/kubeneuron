@@ -1,0 +1,20 @@
+# What hack/test-install-quiet.sh accepts as not quiet after the default
+# installation, one entry per line:
+#   <phases> | <item> | <why it is expected>
+# The phases are those of the test: a, A, B, C and C-stale. The item is
+# exactly the line the test prints for it, with no patterns. An entry that a
+# phase it names does not show fails the test: when its cause is fixed,
+# drop that phase, or the line.
+
+# Root conditions about what the default installation leaves off. Ready is
+# True with them.
+a A B C C-stale | condition CloudRecoveryAvailable=False/ProviderNotConfigured | spec.cloud.provider is unset, as kind has no cloud provider
+a A B C C-stale | condition KernelLogSource=Unknown/JournalAccessUnverified | the operator has no confirmation that the agent reads the node's journal; kubeneuronctl health shows it per node
+a A B C C-stale | condition NodeLevelActionsAllowed=False/InstallationOptInRequired | node-level actions stay off until the installation opts in
+a A B C C-stale | condition NotificationChannelsConfigured=False/LogOnly | no notification channel is configured, so notifications go only to the controller log
+a A B C C-stale | condition ObservabilityGPUMetricsReady=False/NotFound | the cluster runs no dcgm-exporter to scrape
+
+# Metrics.
+A C C-stale | metric kubeneuron_accelerator_health_nodes{profile="nvidia",source="kubernetes-node",state="unknown"} | nothing on kind publishes a GPU health condition for the node, which kubeneuronctl health says
+A C-stale | metric kubeneuron_topology_classifications_total{result="refused",topology="unknown"} | docs/reference-metrics.md describes it as a rate of classifications: each read of the GPU node's topology or readiness, by Fleet and by this test, counts one, refused while the node has no fresh report, which it gets only with a profile
+C | metric kubeneuron_topology_classifications_total{result="refused",topology="whole-device"} | the same rate of classifications: refused as the node's last report, from the removed profile, is not ready
