@@ -58,12 +58,17 @@ func cmdReadiness() *cobra.Command {
 				}
 			}
 			// A node with no GPUs detected has nothing to assess: it is named
-			// at the bottom, not in the table.
+			// at the bottom, not in the table, and counted there if no agent
+			// reports from it.
 			var assessed []readinessItem
 			var noGPUs []string
+			silent := 0
 			for _, item := range items {
 				if item.Decision.State == "NotApplicable" {
 					noGPUs = append(noGPUs, item.Node)
+					if item.Snapshot.AgentSilentSince != "" {
+						silent++
+					}
 				} else {
 					assessed = append(assessed, item)
 				}
@@ -77,7 +82,7 @@ func cmdReadiness() *cobra.Command {
 				return err
 			}
 			printReadinessExplanations(cmd, assessed)
-			printNodesWithNoGPUs(cmd, noGPUs)
+			printNodesWithNoGPUs(cmd, noGPUs, silent)
 			return nil
 		},
 	}
@@ -90,8 +95,9 @@ func cmdReadiness() *cobra.Command {
 const noGPUsNamed = 10
 
 // printNodesWithNoGPUs prints, at the bottom, one line for the nodes on which
-// no GPU was detected: how many there are and the first noGPUsNamed of them.
-func printNodesWithNoGPUs(cmd *cobra.Command, nodes []string) {
+// no GPU was detected: how many there are, the first noGPUsNamed of them,
+// and how many of them have no agent that reports.
+func printNodesWithNoGPUs(cmd *cobra.Command, nodes []string, silent int) {
 	if len(nodes) == 0 {
 		return
 	}
@@ -99,11 +105,17 @@ func printNodesWithNoGPUs(cmd *cobra.Command, nodes []string) {
 	if rest := len(nodes) - noGPUsNamed; rest > 0 {
 		names += fmt.Sprintf(" and %d more; --json lists them", rest)
 	}
+	if silent > 0 {
+		names += fmt.Sprintf(" (%d without a reporting agent)", silent)
+	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n%d %s with no GPUs detected — nothing to assess: %s\n", len(nodes), inventory.Plural(len(nodes), "node", "nodes"), names)
 }
 
 type readinessItem struct {
 	Node     string `json:"node"`
+	Snapshot struct {
+		AgentSilentSince string `json:"agent_silent_since"`
+	} `json:"snapshot"`
 	Decision struct {
 		State        string   `json:"state"`
 		ReasonCodes  []string `json:"reason_codes"`

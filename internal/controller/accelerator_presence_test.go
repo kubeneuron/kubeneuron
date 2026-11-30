@@ -14,6 +14,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/operations"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
+	storesqlite "github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -134,6 +135,131 @@ func TestTheReadinessSnapshotOfANodeThatMayHaveAccelerators(t *testing.T) {
 	}
 }
 
+// A node with no accelerator detected whose agent no longer reports, as a
+// CPU node from which the agent was removed, is captured for readiness as
+// one with no accelerator detected, with the time of the agent's last
+// registration as agent_silent_since, and is NotApplicable: the explanation
+// says when the agent last reported. A node whose agent reports carries no
+// agent_silent_since. Every other request is captured as before, without
+// reading the platform, and finds no healthy agent.
+func TestTheReadinessSnapshotOfANodeWithNoAcceleratorDetectedWhoseAgentIsSilent(t *testing.T) {
+	ctx := context.Background()
+	plat := signsPlatform(true, nil)
+	c, st := newLabeledRuntimeContractController(t, plat)
+	seen := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	if err := st.UpsertNode(ctx, &types.Node{Name: "cpu-a", UID: "cpu-a-uid", AgentLastSeen: seen}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := c.BuildDecisionSnapshot(ctx, "cpu-a", decision.Request{Class: decision.ActionObserve})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.AcceleratorPresence != decision.AcceleratorPresenceNone || !snapshot.AgentSilentSince.Equal(seen) || snapshot.Report != nil || plat.signCalls != 1 {
+		t.Fatalf("presence %q, agent silent since %v, report %v, %d reads", snapshot.AcceleratorPresence, snapshot.AgentSilentSince, snapshot.Report, plat.signCalls)
+	}
+	blob, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(blob), `"agent_silent_since":"`+seen.Format(time.RFC3339)+`"`) {
+		t.Errorf("snapshot JSON has no agent_silent_since: %s", blob)
+	}
+	got := decision.Evaluate(snapshot)
+	if got.State != decision.StateNotApplicable || len(got.ReasonCodes) != 1 || got.ReasonCodes[0] != decision.ReasonNoAccelerators ||
+		!strings.HasPrefix(got.Explanation, "no GPUs detected on this node: when its agent last reported, at "+seen.Format(time.RFC3339)+", it found none") {
+		t.Fatalf("readiness = %s %v %q", got.State, got.ReasonCodes, got.Explanation)
+	}
+
+	for _, class := range []decision.ActionClass{"", decision.ActionDiagnostic, decision.ActionSimulate, decision.ActionRemediate, decision.ActionAutonomous} {
+		snapshot, err := c.BuildDecisionSnapshot(ctx, "cpu-a", decision.Request{Class: class})
+		if err != nil {
+			t.Fatal(err)
+		}
+		blob, err := json.Marshal(snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snapshot.AcceleratorPresence != "" || !snapshot.AgentSilentSince.IsZero() || plat.signCalls != 1 ||
+			strings.Contains(string(blob), "accelerator_presence") || strings.Contains(string(blob), "agent_silent_since") {
+			t.Errorf("%q: presence %q, agent silent since %v, %d reads", class, snapshot.AcceleratorPresence, snapshot.AgentSilentSince, plat.signCalls)
+		}
+		if got := decision.Evaluate(snapshot); got.State != decision.StateUnknown || len(got.ReasonCodes) != 1 || got.ReasonCodes[0] != decision.ReasonNoHealthyAgent {
+			t.Errorf("%q: %s %v, want Unknown NoHealthyAgent", class, got.State, got.ReasonCodes)
+		}
+	}
+
+	if err := st.UpsertNode(ctx, &types.Node{Name: "cpu-b", UID: "cpu-b-uid", AgentLastSeen: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = c.BuildDecisionSnapshot(ctx, "cpu-b", decision.Request{Class: decision.ActionObserve})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blob, err = json.Marshal(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.AcceleratorPresence != decision.AcceleratorPresenceNone || !snapshot.AgentSilentSince.IsZero() || strings.Contains(string(blob), "agent_silent_since") {
+		t.Errorf("a node whose agent reports: presence %q, agent silent since %v", snapshot.AcceleratorPresence, snapshot.AgentSilentSince)
+	}
+}
+
+// A node whose agent no longer reports and that may have an accelerator
+// finds no healthy agent, as before, and is never taken for a node without
+// GPUs: one that reported before, one on which its agent registered a GPU,
+// one that advertises an accelerator resource or carries a GPU label, one
+// the platform cannot tell about, does not find or fails to read, and one
+// on which no agent ever registered. None of them carries
+// agent_silent_since or an accelerator presence.
+func TestTheReadinessSnapshotOfANodeThatMayHaveAcceleratorsWhoseAgentIsSilent(t *testing.T) {
+	ctx := context.Background()
+	gpus := []types.GPUInfo{{Index: 0, UUID: "GPU-a", Model: "NVIDIA A100-SXM4-80GB"}}
+	cases := []struct {
+		name       string
+		plat       platform.Platform
+		gpus       []types.GPUInfo
+		report     bool
+		registered bool
+	}{
+		{"reported before", signsPlatform(true, nil), nil, true, true},
+		{"agent registered a GPU", signsPlatform(true, nil), gpus, false, true},
+		{"advertises a device resource", signsPlatform(true, nil, "nvidia.com/gpu"), nil, false, true},
+		{"carries a GPU label", signsPlatform(true, nil, "nvidia.com/gpu.present"), nil, false, true},
+		{"read fails", signsPlatform(false, errors.New("apiserver unavailable")), nil, false, true},
+		{"not found", signsPlatform(false, nil), nil, false, true},
+		{"platform cannot tell", &labelingPlatform{labels: map[string]string{"pool": "cpu"}, found: true}, nil, false, true},
+		{"no agent ever registered", signsPlatform(true, nil), nil, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, st := newLabeledRuntimeContractController(t, tc.plat)
+			seen := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+			node := &types.Node{Name: "node-a", UID: "node-a-uid", GPUs: tc.gpus}
+			if tc.registered {
+				node.AgentLastSeen = seen
+			}
+			if err := st.UpsertNode(ctx, node); err != nil {
+				t.Fatal(err)
+			}
+			if tc.report {
+				report := runtimeContractReport("node-a", "node-a-uid", seen)
+				if err := st.UpsertAcceleratorReport(ctx, &report); err != nil {
+					t.Fatal(err)
+				}
+			}
+			snapshot, err := c.BuildDecisionSnapshot(ctx, "node-a", decision.Request{Class: decision.ActionObserve})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snapshot.AcceleratorPresence != "" || !snapshot.AgentSilentSince.IsZero() {
+				t.Fatalf("presence %q, agent silent since %v", snapshot.AcceleratorPresence, snapshot.AgentSilentSince)
+			}
+			if got := decision.Evaluate(snapshot); got.State != decision.StateUnknown || len(got.ReasonCodes) != 1 || got.ReasonCodes[0] != decision.ReasonNoHealthyAgent {
+				t.Fatalf("readiness = %s %v, want Unknown NoHealthyAgent", got.State, got.ReasonCodes)
+			}
+		})
+	}
+}
+
 // fleetPlatform stands in for a Kubernetes platform with each node's labels
 // and what on it shows an accelerator.
 type fleetPlatform struct {
@@ -214,6 +340,106 @@ spec:
 	}
 	if _, err := preview("gpu"); !errors.Is(err, operations.ErrIncompleteInventory) || !strings.Contains(err.Error(), "node gpu-b: Unknown: EvidenceStale") {
 		t.Fatalf("preview with a GPU node that has not reported = %v, want it refused for gpu-b", err)
+	}
+}
+
+// The preview of a candidate, through the controller's own snapshot builder,
+// lists a node with no accelerator detected whose agent no longer reports,
+// as a CPU node from which the agent was removed, as unchanged. Before, such
+// a node made every preview fail as one whose inventory is incomplete. A
+// node whose agent no longer reports and that may have a GPU still does,
+// and the error says since when its agent has not reported: one that
+// reported before, one on which its agent registered a GPU, and one that
+// carries a GPU label.
+func TestTheCandidatePreviewOfAFleetWithANodeWhoseAgentIsSilent(t *testing.T) {
+	const policy = `
+apiVersion: kubeneuron.io/v1alpha1
+kind: GPURemediationPolicy
+metadata:
+  name: ecc-dbe-reset
+spec:
+  match:
+    class: ecc-dbe
+  playbookRef: reset-device
+`
+	now := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	seen := now.Add(-time.Hour)
+	fleet := func(t *testing.T, dead *types.Node, report bool) (*Controller, *storesqlite.Store) {
+		t.Helper()
+		labels := map[string]map[string]string{"gpu-a": {"pool": "a100"}, "cpu-a": {"pool": "cpu"}}
+		signs := map[string][]string{}
+		if dead != nil {
+			labels[dead.Name] = map[string]string{"pool": "a100"}
+			if dead.Name == "gpu-label" {
+				signs[dead.Name] = []string{"nvidia.com/gpu.present"}
+			}
+		}
+		c, st := newLabeledRuntimeContractController(t, fleetPlatform{labels: labels, signs: signs})
+		ctx := context.Background()
+		nodes := []*types.Node{{Name: "gpu-a", UID: "node-uid", AgentLastSeen: now}, {Name: "cpu-a", UID: "cpu-uid", AgentLastSeen: seen}}
+		if dead != nil {
+			nodes = append(nodes, dead)
+		}
+		for _, node := range nodes {
+			if err := st.UpsertNode(ctx, node); err != nil {
+				t.Fatal(err)
+			}
+		}
+		live := runtimeContractReport("gpu-a", "node-uid", now)
+		if err := st.UpsertAcceleratorReport(ctx, &live); err != nil {
+			t.Fatal(err)
+		}
+		if report {
+			old := runtimeContractReport(dead.Name, dead.UID, seen)
+			if err := st.UpsertAcceleratorReport(ctx, &old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return c, st
+	}
+	preview := func(t *testing.T, c *Controller) (*operations.PolicyImpactPreview, error) {
+		t.Helper()
+		ctx := context.Background()
+		candidate, _, err := c.Operations().CreateCandidate(ctx, "alice", operations.CandidateUpload{Content: []byte(policy), IdempotencyKey: "policy"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := c.Operations().CreatePreview(ctx, "alice", candidate.ID, "policy-preview")
+		return got, err
+	}
+
+	c, _ := fleet(t, nil, false)
+	got, err := preview(t, c)
+	if err != nil {
+		t.Fatalf("preview with a node with no accelerator detected whose agent is silent: %v", err)
+	}
+	var cpu *operations.NodeDecisionDelta
+	for i := range got.Unchanged {
+		if got.Unchanged[i].Node == "cpu-a" {
+			cpu = &got.Unchanged[i]
+		}
+	}
+	if cpu == nil || cpu.Before.State != decision.StateNotApplicable || cpu.After.State != decision.StateNotApplicable ||
+		!strings.HasPrefix(cpu.Before.Explanation, "no GPUs detected on this node: when its agent last reported, at "+seen.Format(time.RFC3339)) {
+		t.Fatalf("cpu-a is not unchanged NotApplicable: %#v", got)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		node   *types.Node
+		report bool
+	}{
+		{"reported before", &types.Node{Name: "gpu-reported", UID: "gpu-reported-uid", AgentLastSeen: seen}, true},
+		{"agent registered a GPU", &types.Node{Name: "gpu-registered", UID: "gpu-registered-uid", AgentLastSeen: seen, GPUs: []types.GPUInfo{{Index: 0, UUID: "GPU-r"}}}, false},
+		{"carries a GPU label", &types.Node{Name: "gpu-label", UID: "gpu-label-uid", AgentLastSeen: seen}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := fleet(t, tc.node, tc.report)
+			want := "node " + tc.node.Name + ": Unknown: NoHealthyAgent — the agent on this node has not reported since " + seen.Format(time.RFC3339)
+			if _, err := preview(t, c); !errors.Is(err, operations.ErrIncompleteInventory) || !strings.Contains(err.Error(), want) {
+				t.Fatalf("preview with a GPU node whose agent is silent = %v, want it refused for %s", err, tc.node.Name)
+			}
+		})
 	}
 }
 

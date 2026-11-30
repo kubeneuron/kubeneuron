@@ -99,9 +99,9 @@ const (
 	// is not ready.
 	ReasonRuntimeNotReady ReasonCode = "RuntimeNotReady"
 	// ReasonNoAccelerators says no accelerator was detected on the node: its
-	// agent registered no GPU and never sent an accelerator report, and the
-	// node advertises no accelerator resource or label (see
-	// AcceleratorPresence).
+	// agent registered no GPU when it last reported, whether or not it still
+	// reports, and never sent an accelerator report, and the node advertises
+	// no accelerator resource or label (see AcceleratorPresence).
 	ReasonNoAccelerators ReasonCode = "NoAccelerators"
 )
 
@@ -216,7 +216,13 @@ type Snapshot struct {
 	// the node, where Report is nil because no accelerator was detected on
 	// the node. Only such a request reads it.
 	AcceleratorPresence AcceleratorPresence `json:"accelerator_presence,omitempty"`
-	Request             Request             `json:"request"`
+	// AgentSilentSince is set by the builder where AcceleratorPresence is
+	// none and the node's agent no longer reports (see AgentSilent): it is
+	// the time of the agent's last registration, at which it registered no
+	// GPU, so the snapshot shows that the presence was found out without an
+	// agent that reports. The evaluator reads the node's AgentLastSeen.
+	AgentSilentSince time.Time `json:"agent_silent_since,omitzero"`
+	Request          Request   `json:"request"`
 	// EvidenceRefs records the individual immutable source facts selected by
 	// the live adapter. Source names power explicit autonomy requirements.
 	EvidenceRefs            []EvidenceRef `json:"evidence_refs,omitempty"`
@@ -337,21 +343,24 @@ func Evaluate(s Snapshot) Result {
 		return finalize(result, StateBlocked, []ReasonCode{ReasonApprovalMissing}, s)
 	}
 
+	// A node with no accelerator detected has nothing to assess, whether or
+	// not its agent still reports: the builder finds that out from what the
+	// agent registered when it last reported and from what the node shows
+	// now. That is an answer for observing the node only; a node on which no
+	// agent ever registered, and any other request, still needs an agent
+	// that reports.
+	if observing(s.Request) && s.Report == nil && s.AcceleratorPresence == AcceleratorPresenceNone && agentRegistered(s) {
+		return finalize(result, StateNotApplicable, []ReasonCode{ReasonNoAccelerators}, s)
+	}
 	if !agentHealthy(s) {
 		return finalize(result, StateUnknown, []ReasonCode{ReasonNoHealthyAgent}, s)
 	}
 	if s.Report == nil {
-		// A node with no accelerator detected has nothing to assess, and a
-		// GPU node that no profile selects can only be observed: its agent
-		// sends no report until one does. Those are answers for observing the
-		// node only: any other request still finds no evidence.
-		if observing(s.Request) {
-			switch {
-			case s.AcceleratorPresence == AcceleratorPresenceNone:
-				return finalize(result, StateNotApplicable, []ReasonCode{ReasonNoAccelerators}, s)
-			case s.Profile == nil && (s.ProfileSelection == ProfileSelectionNone || s.ProfileSelection == ProfileSelectionAmbiguous):
-				return finalize(result, StateObservedOnly, []ReasonCode{ReasonProfileMismatch}, s)
-			}
+		// A GPU node that no profile selects can only be observed: its agent
+		// sends no report until one does. That is an answer for observing
+		// the node only: any other request still finds no evidence.
+		if observing(s.Request) && s.Profile == nil && (s.ProfileSelection == ProfileSelectionNone || s.ProfileSelection == ProfileSelectionAmbiguous) {
+			return finalize(result, StateObservedOnly, []ReasonCode{ReasonProfileMismatch}, s)
 		}
 		return finalize(result, StateUnknown, []ReasonCode{ReasonEvidenceStale}, s)
 	}
@@ -562,8 +571,18 @@ func finalize(result Result, state State, reasons []ReasonCode, s Snapshot) Resu
 	return result
 }
 
+// AgentSilent reports whether the node's agent registered before the
+// snapshot was taken and has not reported since, within the agent max age.
+func AgentSilent(s Snapshot) bool { return agentRegistered(s) && !agentHealthy(s) }
+
+// agentRegistered reports whether the node's agent registered before the
+// snapshot was taken, whether or not it still reports.
+func agentRegistered(s Snapshot) bool {
+	return !s.Node.AgentLastSeen.IsZero() && !s.Node.AgentLastSeen.After(s.EvaluatedAt)
+}
+
 func agentHealthy(s Snapshot) bool {
-	if s.Node.AgentLastSeen.IsZero() || s.Node.AgentLastSeen.After(s.EvaluatedAt) {
+	if !agentRegistered(s) {
 		return false
 	}
 	maxAge := s.AgentMaxAge
@@ -756,8 +775,7 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 				out = append(out, text)
 			}
 		case ReasonNoAccelerators:
-			out = append(out, "no GPUs detected on this node: its agent reports none, and the node advertises no accelerator resources or labels, "+
-				"so there is nothing to assess here. If the node has a GPU, check that its driver and device plugin are installed")
+			out = append(out, noAcceleratorsExplanation(s))
 		case ReasonNoHealthyAgent:
 			if observing(s.Request) {
 				out = append(out, agentExplanation(s))
@@ -770,6 +788,18 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 		}
 	}
 	return strings.Join(out, ". ")
+}
+
+// noAcceleratorsExplanation says that no GPU was detected on the node and,
+// where its agent no longer reports, when it last did.
+func noAcceleratorsExplanation(s Snapshot) string {
+	if agentHealthy(s) {
+		return "no GPUs detected on this node: its agent reports none, and the node advertises no accelerator resources or labels, " +
+			"so there is nothing to assess here. If the node has a GPU, check that its driver and device plugin are installed"
+	}
+	return "no GPUs detected on this node: when its agent last reported, at " + s.Node.AgentLastSeen.UTC().Format(time.RFC3339) +
+		", it found none, and the node advertises no accelerator resources or labels, so there is nothing to assess here. " +
+		"No KubeNeuron agent has reported from this node since then. If you did not remove the agent on purpose, check the agent pod on this node"
 }
 
 // agentExplanation says that no agent runs on the node, or since when the

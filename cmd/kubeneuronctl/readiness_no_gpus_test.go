@@ -103,3 +103,50 @@ func TestReadinessCommandNamesTheNodesWithNoGPUs(t *testing.T) {
 		t.Fatalf("--json = %d items, %v:\n%s", len(page.Items), err, got)
 	}
 }
+
+// The line under the readiness table ends with how many of the nodes with no
+// GPUs detected have no agent that reports, if any has none.
+func TestReadinessCommandCountsTheNodesWithNoGPUsWithoutAReportingAgent(t *testing.T) {
+	const explanation = "no GPUs detected on this node: when its agent last reported, at 2026-11-29T11:00:00Z, it found none, " +
+		"and the node advertises no accelerator resources or labels, so there is nothing to assess here. " +
+		"No KubeNeuron agent has reported from this node since then. If you did not remove the agent on purpose, check the agent pod on this node"
+	page := func(nodes []string, silent int) string {
+		var items []string
+		for i, node := range nodes {
+			snapshot := `{}`
+			if i < silent {
+				snapshot = `{"accelerator_presence":"none","agent_silent_since":"2026-11-29T11:00:00Z"}`
+			}
+			items = append(items, fmt.Sprintf(`{"node":%q,"snapshot":%s,"decision":{"state":"NotApplicable","reason_codes":["NoAccelerators"],`+
+				`"human_summary":"NotApplicable: NoAccelerators — %s","explanation":%q}}`, node, snapshot, explanation, explanation))
+		}
+		return `{"items":[` + strings.Join(items, ",") + `]}`
+	}
+	var twelve []string
+	for i := 1; i <= 12; i++ {
+		twelve = append(twelve, fmt.Sprintf("cpu-%02d", i))
+	}
+	for _, tc := range []struct {
+		nodes  []string
+		silent int
+		line   string
+	}{
+		{twelve[:1], 1, "1 node with no GPUs detected — nothing to assess: cpu-01 (1 without a reporting agent)"},
+		{twelve[:3], 1, "3 nodes with no GPUs detected — nothing to assess: cpu-01, cpu-02, cpu-03 (1 without a reporting agent)"},
+		{twelve[:3], 0, "3 nodes with no GPUs detected — nothing to assess: cpu-01, cpu-02, cpu-03"},
+		{twelve, 12, "12 nodes with no GPUs detected — nothing to assess: " + strings.Join(twelve[:10], ", ") +
+			" and 2 more; --json lists them (12 without a reporting agent)"},
+	} {
+		got, err := runCommand(t, readinessServer(t, page(tc.nodes, tc.silent)).URL, "readiness")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+		if last := lines[len(lines)-1]; last != tc.line {
+			t.Errorf("%d nodes, %d silent: output ends %q, want %q", len(tc.nodes), tc.silent, last, tc.line)
+		}
+		if strings.Contains(got, "NotApplicable") || strings.Contains(got, "when its agent last reported") {
+			t.Errorf("%d nodes, %d silent: a node with no GPUs detected is in the table or explained:\n%s", len(tc.nodes), tc.silent, got)
+		}
+	}
+}

@@ -287,10 +287,11 @@ as `DriverVersion`.
 
 A node with no GPUs detected is `NotApplicable` with reason `NoAccelerators`
 and no required action for an `observe` request, which readiness and
-candidate previews make. On such a node the agent runs, it registered no GPU
-and has never sent an accelerator report, and the Kubernetes Node advertises
-no accelerator resource, at any count, and carries none of the labels that
-nodes with GPUs or TPUs carry: `nvidia.com/gpu.present`,
+candidate previews make, whether or not its agent still reports. On such a
+node the agent registered no GPU when it last reported, the node has never
+sent an accelerator report, and the Kubernetes Node advertises no
+accelerator resource, at any count, and carries none of the labels that
+KubeNeuron checks for as signs of a GPU or TPU: `nvidia.com/gpu.present`,
 `cloud.google.com/gke-accelerator`, `cloud.google.com/gke-tpu-accelerator`,
 `eks.amazonaws.com/instance-gpu-count`, `karpenter.k8s.aws/instance-gpu-count`,
 `karpenter.k8s.aws/instance-accelerator-count`, `k8s.amazonaws.com/accelerator`,
@@ -298,21 +299,30 @@ nodes with GPUs or TPUs carry: `nvidia.com/gpu.present`,
 and `karpenter.azure.com/sku-gpu-name`, whatever their value, and a Node
 Feature Discovery `feature.node.kubernetes.io/pci-….present` label of an
 NVIDIA or AMD device. The snapshot says so in `accelerator_presence`: `none`;
-it is absent otherwise. The explanation says that no GPUs were detected and,
-if the node has a GPU, to check that its driver and device plugin are
-installed. Nothing is assessed on the node and no action is permitted on it;
-any other request finds no evidence there, as before: `Unknown` with
-`EvidenceStale`. A node that may have an accelerator stays `Unknown` with
-`EvidenceStale` until its first report: one that advertises an accelerator
-resource or carries such a label, one that reported before, and one whose
-Node the controller cannot read; a node whose agent registered GPUs can be
-`ObservedOnly` instead, as the next paragraph says. Fleet readiness returns
-a node with no GPUs detected for `state=NotApplicable`, and not for
-`state=Unknown` or `stale=true`; `kubeneuronctl readiness` and the panel name
-such nodes under their table rather than in it. A candidate preview lists
-the node as unchanged unless the candidate changes its decision. A snapshot
-captured by an earlier controller has no such field and is evaluated as
-before. This is checked in unit tests; it has not run on a live cluster.
+it is absent otherwise. Where the agent no longer reports, the snapshot also
+carries `agent_silent_since`: the time, in UTC, of the agent's last
+registration, at which it registered no GPU; it is absent otherwise. The
+explanation says that no GPUs were detected and, if the node has a GPU, to
+check that its driver and device plugin are installed; where the agent no
+longer reports, it says instead when, in UTC, the agent last reported and
+found none, that no KubeNeuron agent has reported from the node since, and,
+if the agent was not removed on purpose, to check the agent pod on the node.
+Nothing is assessed on the node and no action is permitted on it; any other
+request finds no evidence there, as before: `Unknown` with `EvidenceStale`,
+or with `NoHealthyAgent` where the agent no longer reports. A node that may
+have an accelerator stays `Unknown` until its first report, with
+`EvidenceStale`, or with `NoHealthyAgent` where its agent no longer reports:
+one that advertises an accelerator resource or carries such a label, one
+that reported before, and one whose Node the controller cannot read; a node
+whose agent registered GPUs can be `ObservedOnly` instead while its agent
+reports, as the next paragraph says. Fleet readiness returns a node with no
+GPUs detected for `state=NotApplicable`, and not for `state=Unknown` or
+`stale=true`; `kubeneuronctl readiness` and the panel name such nodes under
+their table rather than in it, and say how many of them have no agent that
+reports. A candidate preview lists the node as unchanged unless the
+candidate changes its decision. A snapshot captured by an earlier controller
+has no `accelerator_presence` and is evaluated as before. This is checked in
+unit tests; it has not run on a live cluster.
 
 A GPU node that has never sent an accelerator report is `ObservedOnly` with
 reason `ProfileMismatch` and required action `review_runtime_profile` for an
@@ -341,7 +351,9 @@ reason `NoHealthyAgent`, as before, and the explanation says which case it
 is: that no KubeNeuron agent runs on the node, and that the node selector and
 tolerations of the agent DaemonSet decide where it runs; or when, in UTC, the
 agent on the node last reported, and to check that agent's Pod and log. Other
-requests carry no such explanation.
+requests carry no such explanation. An `observe` request on a node with no
+GPUs detected is `NotApplicable` instead, as above, whether or not its agent
+still reports.
 
 ### Device topology (read-only)
 

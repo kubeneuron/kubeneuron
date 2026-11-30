@@ -14,9 +14,10 @@ import (
 // A node with no accelerator detected has nothing to assess when it is
 // observed: NotApplicable, with no required action, and it permits nothing.
 // Any other request on it finds no evidence, exactly as before, and so does
-// observing a node the builder found nothing out about. A stop, and an agent
-// that does not report, still come first, so a node whose agent is silent is
-// never taken for a node without GPUs.
+// observing a node the builder found nothing out about. A stop still comes
+// first, and a node on which no agent ever registered is never taken for a
+// node without GPUs (for one whose agent no longer reports, see
+// TestANodeWithNoAcceleratorDetectedWhoseAgentIsSilent).
 func TestANodeWithNoAcceleratorDetectedIsNotApplicable(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	const explanation = "no GPUs detected on this node: its agent reports none, and the node advertises no accelerator resources or labels, " +
@@ -60,12 +61,6 @@ func TestANodeWithNoAcceleratorDetectedIsNotApplicable(t *testing.T) {
 	}
 
 	s := cpu(Request{Class: ActionObserve}, AcceleratorPresenceNone)
-	s.Node.AgentLastSeen = now.Add(-11 * time.Minute)
-	got = Evaluate(s)
-	if got.State != StateUnknown || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonNoHealthyAgent}) ||
-		got.Explanation != "the agent on this node has not reported since 2026-11-29T11:49:00Z. Check the agent pod on this node and its log" {
-		t.Errorf("silent agent: %s %v %q", got.State, got.ReasonCodes, got.Explanation)
-	}
 	s.Node.AgentLastSeen = time.Time{}
 	got = Evaluate(s)
 	if got.State != StateUnknown || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonNoHealthyAgent}) ||
@@ -87,6 +82,128 @@ func TestANodeWithNoAcceleratorDetectedIsNotApplicable(t *testing.T) {
 	s.AcceleratorPresence = AcceleratorPresenceNone
 	if got := Evaluate(s); !reflect.DeepEqual(got, withReport) || got.State != StateEligible {
 		t.Errorf("a report beside the presence: %s %v, want %s", got.State, got.ReasonCodes, withReport.State)
+	}
+}
+
+// A node with no accelerator detected whose agent no longer reports is
+// NotApplicable all the same when it is observed, from what its agent
+// registered when it last reported, and the explanation says when that was.
+// Only the node's AgentLastSeen decides, not AgentSilentSince. A node on
+// which no agent ever registered, or whose agent registered later than the
+// snapshot was taken, still needs an agent that reports, and so does any
+// other request on the node: it says what it said before, whatever the
+// presence. A stop still comes first.
+func TestANodeWithNoAcceleratorDetectedWhoseAgentIsSilent(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	const explanation = "no GPUs detected on this node: when its agent last reported, at 2026-11-29T11:49:00Z, it found none, " +
+		"and the node advertises no accelerator resources or labels, so there is nothing to assess here. " +
+		"No KubeNeuron agent has reported from this node since then. If you did not remove the agent on purpose, check the agent pod on this node"
+	silent := func(request Request, presence AcceleratorPresence) Snapshot {
+		s := testSnapshot(now)
+		s.Node.Name, s.Node.UID, s.Node.Labels = "cpu-a", "uid-cpu-a", map[string]string{"pool": "cpu"}
+		s.Node.AgentLastSeen = now.Add(-11 * time.Minute)
+		s.Report, s.Profile, s.AcceleratorPresence, s.Request = nil, nil, presence, request
+		if presence == AcceleratorPresenceNone {
+			s.AgentSilentSince = s.Node.AgentLastSeen
+		}
+		return s
+	}
+	for _, request := range []Request{{}, {Class: ActionObserve}} {
+		got := Evaluate(silent(request, AcceleratorPresenceNone))
+		if got.State != StateNotApplicable || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonNoAccelerators}) ||
+			len(got.RequiredActions) != 0 || len(got.AllowedActions) != 0 || got.Permitted() {
+			t.Errorf("%q: %s %v %v %v, permitted %v", request.Class, got.State, got.ReasonCodes, got.RequiredActions, got.AllowedActions, got.Permitted())
+		}
+		if got.Explanation != explanation || got.HumanSummary != "NotApplicable: NoAccelerators — "+explanation {
+			t.Errorf("%q explains %q / %q", request.Class, got.Explanation, got.HumanSummary)
+		}
+	}
+	s := silent(Request{Class: ActionObserve}, AcceleratorPresenceNone)
+	s.AgentSilentSince = time.Time{}
+	if got, want := Evaluate(s), Evaluate(silent(Request{Class: ActionObserve}, AcceleratorPresenceNone)); !reflect.DeepEqual(got, want) {
+		t.Errorf("AgentSilentSince is read:\n got %#v\nwant %#v", got, want)
+	}
+
+	reset := Request{
+		Class: ActionRemediate, AcceleratorAction: types.AcceleratorActionResetDevice,
+		Scope: types.AcceleratorScopePhysicalDevice, TargetDeviceID: "GPU-a",
+	}
+	simulate, autonomous := reset, reset
+	simulate.Class, autonomous.Class = ActionSimulate, ActionAutonomous
+	for _, request := range []Request{{Class: ActionDiagnostic}, reset, simulate, autonomous} {
+		got, before := Evaluate(silent(request, AcceleratorPresenceNone)), Evaluate(silent(request, ""))
+		if !reflect.DeepEqual(got, before) {
+			t.Errorf("%q reads the presence:\n got %#v\nwant %#v", request.Class, got, before)
+		}
+		if got.State != StateUnknown || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonNoHealthyAgent}) || got.HumanSummary != "Unknown: NoHealthyAgent" {
+			t.Errorf("%q: %s %v %q, want Unknown NoHealthyAgent", request.Class, got.State, got.ReasonCodes, got.HumanSummary)
+		}
+	}
+
+	got := Evaluate(silent(Request{Class: ActionObserve}, ""))
+	if got.State != StateUnknown || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonNoHealthyAgent}) ||
+		got.Explanation != "the agent on this node has not reported since 2026-11-29T11:49:00Z. Check the agent pod on this node and its log" {
+		t.Errorf("observing without a presence: %s %v %q", got.State, got.ReasonCodes, got.Explanation)
+	}
+	for _, seen := range []time.Time{{}, now.Add(time.Minute)} {
+		s := silent(Request{Class: ActionObserve}, AcceleratorPresenceNone)
+		s.Node.AgentLastSeen = seen
+		if got := Evaluate(s); got.State != StateUnknown || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonNoHealthyAgent}) {
+			t.Errorf("agent last seen %v: %s %v, want Unknown NoHealthyAgent", seen, got.State, got.ReasonCodes)
+		}
+	}
+
+	s = silent(Request{Class: ActionObserve}, AcceleratorPresenceNone)
+	s.GlobalPaused = true
+	if got := Evaluate(s); got.State != StateBlocked || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonEmergencyStopActive}) {
+		t.Errorf("paused: %s %v", got.State, got.ReasonCodes)
+	}
+
+	// A report is read as a report, whatever the presence says: with one, a
+	// silent agent is a silent agent.
+	s = testSnapshot(now)
+	s.Request, s.Node.AgentLastSeen = Request{Class: ActionObserve}, now.Add(-11*time.Minute)
+	withReport := Evaluate(s)
+	s.AcceleratorPresence, s.AgentSilentSince = AcceleratorPresenceNone, s.Node.AgentLastSeen
+	if got := Evaluate(s); !reflect.DeepEqual(got, withReport) || got.State != StateUnknown || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonNoHealthyAgent}) {
+		t.Errorf("a report beside the presence: %s %v, want Unknown NoHealthyAgent", got.State, got.ReasonCodes)
+	}
+
+	// Within the agent max age the agent reports, and the explanation says so.
+	s = silent(Request{Class: ActionObserve}, AcceleratorPresenceNone)
+	s.AgentMaxAge = 15 * time.Minute
+	if got := Evaluate(s); got.State != StateNotApplicable || !strings.HasPrefix(got.Explanation, "no GPUs detected on this node: its agent reports none,") {
+		t.Errorf("agent within its max age: %s %q", got.State, got.Explanation)
+	}
+}
+
+// An agent is silent when it registered before the snapshot was taken and
+// has not reported within the agent max age since. One that never
+// registered, or whose registration is later than the snapshot, is not.
+func TestAgentSilent(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name   string
+		seen   time.Time
+		maxAge time.Duration
+		silent bool
+	}{
+		{"never registered", time.Time{}, 0, false},
+		{"reports", now.Add(-time.Minute), 0, false},
+		{"at the default max age", now.Add(-10 * time.Minute), 0, false},
+		{"past the default max age", now.Add(-10*time.Minute - time.Second), 0, true},
+		{"within its max age", now.Add(-20 * time.Minute), 30 * time.Minute, false},
+		{"past its max age", now.Add(-20 * time.Minute), 5 * time.Minute, true},
+		{"registered after the snapshot", now.Add(time.Minute), 0, false},
+	} {
+		s := testSnapshot(now)
+		s.Node.AgentLastSeen, s.AgentMaxAge = tc.seen, tc.maxAge
+		if got := AgentSilent(s); got != tc.silent {
+			t.Errorf("%s: silent = %v, want %v", tc.name, got, tc.silent)
+		}
+		if tc.silent && agentHealthy(s) {
+			t.Errorf("%s: a silent agent is healthy", tc.name)
+		}
 	}
 }
 

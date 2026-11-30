@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/decision"
@@ -637,6 +638,45 @@ func TestPanelReadinessNamesTheNodesWithNoGPUsUnderTheTable(t *testing.T) {
 	}
 	if view := renderReadiness(t, "", nil); len(view.Rows) != 1 || !strings.Contains(view.Rows[0], ">no managed nodes match these filters</td>") {
 		t.Errorf("no node: %v", view.Rows)
+	}
+}
+
+// The line under the Readiness table ends with how many of the nodes with no
+// GPUs detected have no agent that reports. Opened, it says a text that
+// several nodes share once, and any other, as the one of a node whose agent
+// no longer reports, after its node's name.
+func TestPanelReadinessCountsTheNodesWithNoGPUsWithoutAReportingAgent(t *testing.T) {
+	const said = "no GPUs detected on this node: its agent reports none"
+	item := func(node string, silent bool) operations.Readiness {
+		text := said
+		snapshot := decision.Snapshot{AcceleratorPresence: decision.AcceleratorPresenceNone}
+		if silent {
+			text = "no GPUs detected on this node: when its agent last reported, at 2026-11-29T11:00:00Z, it found none <" + node + ">"
+			snapshot.AgentSilentSince = time.Date(2026, 11, 29, 11, 0, 0, 0, time.UTC)
+		}
+		return operations.Readiness{Node: node, Snapshot: snapshot, Decision: decision.Result{State: decision.StateNotApplicable,
+			ReasonCodes: []decision.ReasonCode{decision.ReasonNoAccelerators}, HumanSummary: "NotApplicable: NoAccelerators — " + text, Explanation: text}}
+	}
+
+	view := renderReadiness(t, "NotApplicable", []operations.Readiness{item("cpu-a", false), item("cpu-b", false), item("cpu-c", true), item("cpu-d", true)})
+	want := `<details class="card panel small" open><summary>4 nodes with no GPUs detected — nothing to assess: cpu-a, cpu-b, cpu-c, cpu-d (2 without a reporting agent)</summary>` +
+		`<div class="dim" style="margin-top:.4rem">` + said + `</div>` +
+		`<div class="dim" style="margin-top:.4rem">cpu-c: no GPUs detected on this node: when its agent last reported, at 2026-11-29T11:00:00Z, it found none &lt;cpu-c&gt;</div>` +
+		`<div class="dim" style="margin-top:.4rem">cpu-d: no GPUs detected on this node: when its agent last reported, at 2026-11-29T11:00:00Z, it found none &lt;cpu-d&gt;</div></details>`
+	if view.NoGPUs != want {
+		t.Errorf("nodes with no GPUs, two without a reporting agent:\n%s\nwant\n%s", view.NoGPUs, want)
+	}
+
+	view = renderReadiness(t, "NotApplicable", []operations.Readiness{item("cpu-c", true)})
+	want = `<details class="card panel small" open><summary>1 node with no GPUs detected — nothing to assess: cpu-c (1 without a reporting agent)</summary>` +
+		`<div class="dim" style="margin-top:.4rem">no GPUs detected on this node: when its agent last reported, at 2026-11-29T11:00:00Z, it found none &lt;cpu-c&gt;</div></details>`
+	if view.NoGPUs != want {
+		t.Errorf("one node with no GPUs without a reporting agent:\n%s\nwant\n%s", view.NoGPUs, want)
+	}
+
+	if view := renderReadiness(t, "", []operations.Readiness{item("cpu-a", false), item("cpu-b", false)}); strings.Contains(view.NoGPUs, "without a reporting agent") ||
+		strings.Count(view.NoGPUs, said) != 1 || strings.Contains(view.NoGPUs, "cpu-a: ") {
+		t.Errorf("nodes with no GPUs whose agents report: %s", view.NoGPUs)
 	}
 }
 

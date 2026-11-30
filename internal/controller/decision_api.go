@@ -126,11 +126,16 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 	}
 	if len(allReports) == 0 {
 		// Readiness tells a node with no accelerator detected, and a GPU node
-		// that no profile selects, from one whose evidence is missing, and
-		// names the profile of a GPU node whose first report is due; every
-		// other request is captured as before.
+		// that no profile selects, from one whose evidence is missing, says
+		// since when no agent has reported from a node with no accelerator
+		// detected whose agent is silent, and names the profile of a GPU node
+		// whose first report is due; every other request is captured as
+		// before.
 		if request.Class == decision.ActionObserve {
 			snapshot.AcceleratorPresence = c.acceleratorPresence(ctx, node)
+			if snapshot.AcceleratorPresence == decision.AcceleratorPresenceNone && decision.AgentSilent(snapshot) {
+				snapshot.AgentSilentSince = snapshot.Node.AgentLastSeen.UTC()
+			}
 			snapshot.Profile, snapshot.ProfileSelection = unreportedProfile(rc.AcceleratorProfiles, node)
 			snapshot.FirstReportDue = snapshot.Profile != nil
 		}
@@ -197,12 +202,13 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 
 // acceleratorPresence says, for a node from which no accelerator report was
 // ever stored, whether no accelerator was detected on it: its agent
-// registered no GPU, and the platform says the node advertises no
+// registered, with no GPU, and the platform says the node advertises no
 // accelerator resource and carries no label that GPU or TPU nodes carry. It
-// is empty where the platform cannot tell, does not find the node, or fails
-// to read it: the node's evidence is then missing, as before.
+// is empty where no agent ever registered on the node, and where the
+// platform cannot tell, does not find the node, or fails to read it: the
+// node's evidence is then missing, as before.
 func (c *Controller) acceleratorPresence(ctx context.Context, node *types.Node) decision.AcceleratorPresence {
-	if len(node.GPUs) > 0 {
+	if node.AgentLastSeen.IsZero() || len(node.GPUs) > 0 {
 		return ""
 	}
 	observer, ok := c.platform.(platform.AcceleratorSignObserver)

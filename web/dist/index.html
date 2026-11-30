@@ -757,12 +757,17 @@ function evidenceAge(snapshot){
 }
 // noGPUsLine names, under the readiness table, the nodes with no GPUs
 // detected: they have nothing to assess, so they are neither rows nor counted.
-// It names the first ten; opened, it names every one and says why once.
+// It names the first ten and says how many of them have no agent that
+// reports; opened, it names every one and says why: a text that several
+// nodes share once, and any other after its node's name.
 function noGPUsLine(items, open){
   if(!items.length) return "";
   const named = 10, names = items.map(item => item.node), rest = names.length - named;
-  const said = [...new Set(items.map(item => explanation(item.decision)).filter(Boolean))];
-  return `<details class="card panel small"${open ? " open" : ""}><summary>${names.length} ${names.length === 1 ? "node" : "nodes"} with no GPUs detected — nothing to assess: ${esc(names.slice(0, named).join(", "))}${rest > 0 ? ` and ${rest} more` : ""}</summary>` +
+  const silent = items.filter(item => item.snapshot && item.snapshot.agent_silent_since).length;
+  const nodesOf = new Map();
+  items.forEach(item => { const text = explanation(item.decision); if(!text) return; if(!nodesOf.has(text)) nodesOf.set(text, []); nodesOf.get(text).push(item.node); });
+  const said = [...nodesOf].map(([text, nodes]) => nodes.length > 1 || items.length === 1 ? text : `${nodes[0]}: ${text}`);
+  return `<details class="card panel small"${open ? " open" : ""}><summary>${names.length} ${names.length === 1 ? "node" : "nodes"} with no GPUs detected — nothing to assess: ${esc(names.slice(0, named).join(", "))}${rest > 0 ? ` and ${rest} more` : ""}${silent ? ` (${silent} without a reporting agent)` : ""}</summary>` +
     (rest > 0 ? `<div class="mono" style="margin-top:.4rem">${esc(names.join(", "))}</div>` : "") +
     said.map(text => `<div class="dim" style="margin-top:.4rem">${esc(text)}</div>`).join("") + `</details>`;
 }
