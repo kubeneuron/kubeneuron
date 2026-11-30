@@ -44,24 +44,24 @@ func cmdReadiness() *cobra.Command {
 				}
 				return printOperationJSON(cmd, item)
 			}
-			if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
-				var page any
-				if err := client.do("GET", "/api/v1/readiness", nil, &page); err != nil {
-					return err
-				}
-				return printOperationJSON(cmd, page)
-			}
-			var response struct {
-				Items []readinessItem `json:"items"`
-			}
-			if err := client.do("GET", "/api/v1/readiness", nil, &response); err != nil {
+			fleet, err := readAllPages(cmd, client, "/api/v1/readiness", nil, "nodes", "Use the filters on the panel's Readiness page to narrow the fleet")
+			if err != nil {
 				return err
+			}
+			if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+				return printOperationJSON(cmd, fleet)
+			}
+			items := make([]readinessItem, len(fleet.Items))
+			for i, raw := range fleet.Items {
+				if err := json.Unmarshal(raw, &items[i]); err != nil {
+					return fmt.Errorf("readiness of the fleet: %w", err)
+				}
 			}
 			// A node with no GPUs detected has nothing to assess: it is named
 			// at the bottom, not in the table.
 			var assessed []readinessItem
 			var noGPUs []string
-			for _, item := range response.Items {
+			for _, item := range items {
 				if item.Decision.State == "NotApplicable" {
 					noGPUs = append(noGPUs, item.Node)
 				} else {
@@ -272,11 +272,11 @@ func cmdCandidates() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		var response any
-		if err := client.do("GET", "/api/v1/candidates", nil, &response); err != nil {
+		list, err := readAllPages(cmd, client, "/api/v1/candidates", nil, "candidates", "")
+		if err != nil {
 			return err
 		}
-		return printOperationJSON(cmd, response)
+		return printOperationJSON(cmd, list)
 	}}
 	show := &cobra.Command{Use: "show <candidate-id>", Short: "Show one normalized candidate", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		client, err := newClient(cmd)
@@ -370,11 +370,11 @@ func cmdHealthCheck() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var response any
-			if err := client.do("GET", "/api/v1/health-checks", nil, &response); err != nil {
+			list, err := readAllPages(cmd, client, "/api/v1/health-checks", nil, "health checks", "")
+			if err != nil {
 				return err
 			}
-			return printOperationJSON(cmd, response)
+			return printOperationJSON(cmd, list)
 		}},
 		&cobra.Command{Use: "show <run-id>", Short: "Show one health-check run", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := newClient(cmd)
@@ -451,11 +451,11 @@ func cmdSimulate() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var response any
-			if err := client.do("GET", "/api/v1/simulations", nil, &response); err != nil {
+			list, err := readAllPages(cmd, client, "/api/v1/simulations", nil, "simulations", "")
+			if err != nil {
 				return err
 			}
-			return printOperationJSON(cmd, response)
+			return printOperationJSON(cmd, list)
 		}},
 		&cobra.Command{Use: "show <simulation-id>", Short: "Show one frozen remediation simulation", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := newClient(cmd)
@@ -505,11 +505,11 @@ func cmdAutonomy() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var response any
-			if err := client.do("GET", "/api/v1/autonomy/plans", nil, &response); err != nil {
+			list, err := readAllPages(cmd, client, "/api/v1/autonomy/plans", nil, "autonomy plans", "")
+			if err != nil {
 				return err
 			}
-			return printOperationJSON(cmd, response)
+			return printOperationJSON(cmd, list)
 		}},
 		autonomyShowCommand(), autonomyCreateCommand(), autonomyMutationCommand("approve <plan-id>", "Approve an autonomy plan for one required role", "approve", true),
 		autonomyAttachSimulationCommand(), autonomyRolloutCommand(),
@@ -662,7 +662,7 @@ func cmdAuditEvents() *cobra.Command {
 	for _, flag := range []string{"kind", "tenant", "cluster", "actor", "resource-id", "decision-id", "request-id", "action", "since", "until", "cursor"} {
 		command.Flags().String(flag, "", "audit filter")
 	}
-	command.Flags().Int("limit", 0, "maximum audit events to return (1-1000)")
+	command.Flags().Int("limit", 0, "maximum audit events to return (1-500)")
 	return command
 }
 
