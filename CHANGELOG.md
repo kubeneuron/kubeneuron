@@ -209,6 +209,8 @@ API is `v1alpha1`.
 
 ### Changed
 
+- The AWS adapter now uses AWS SDK for Go v2 v1.48.2, with config v1.33.23, Auto Scaling v1.82.2, EC2 v1.350.2, EKS v1.105.8 and SQS v1.53.2.
+
 - For custom cloud adapters, `pkg/cloud.RecoveryHold.Error()` now returns the hold reason and action. Use `errors.Unwrap(hold)` to read the underlying cause.
 
 - The device topology classification `topology-classification/v1` has new values: `topology` `none`, `device_actions` `not-applicable` and the reason `NoAccelerators`, for a node with no accelerator detected, the node that readiness shows as `NotApplicable` with `NoAccelerators`. A client that checks the document against a closed list of values must accept them; the version stays `topology-classification/v1`. Before, such a node, a CPU node for example, read `unknown` / `refused` with `ReportMissing` and `TopologyUnknown`, the Fleet page of the panel showed it in the warning colour, and every read added one to `kubeneuron_topology_classifications_total{topology="unknown",result="refused"}`. Now the panel shows `no GPUs` in grey, the counter does not count the node, and an impact preview does not warn that its device actions are refused. Checked in unit tests; it has not run on a live cluster.

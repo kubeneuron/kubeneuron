@@ -1815,7 +1815,7 @@ SOFTWARE.
     SOFTWARE
 
 
-===== github.com/aws/aws-sdk-go-v2/config@v1.33.22/LICENSE.txt =====
+===== github.com/aws/aws-sdk-go-v2/config@v1.33.23/LICENSE.txt =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2020,7 +2020,7 @@ SOFTWARE.
    limitations under the License.
 
 
-===== github.com/aws/aws-sdk-go-v2/credentials@v1.21.4/LICENSE.txt =====
+===== github.com/aws/aws-sdk-go-v2/credentials@v1.21.5/LICENSE.txt =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2225,7 +2225,7 @@ SOFTWARE.
    limitations under the License.
 
 
-===== github.com/aws/aws-sdk-go-v2/feature/ec2/imds@v1.20.10/LICENSE.txt =====
+===== github.com/aws/aws-sdk-go-v2/feature/ec2/imds@v1.20.11/LICENSE.txt =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2430,7 +2430,7 @@ SOFTWARE.
    limitations under the License.
 
 
-===== github.com/aws/aws-sdk-go-v2/internal/configsources@v1.5.13/LICENSE.txt =====
+===== github.com/aws/aws-sdk-go-v2/internal/configsources@v1.5.14/LICENSE.txt =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2635,7 +2635,7 @@ SOFTWARE.
    limitations under the License.
 
 
-===== github.com/aws/aws-sdk-go-v2/internal/endpoints/v2@v2.8.13/LICENSE.txt =====
+===== github.com/aws/aws-sdk-go-v2/internal/endpoints/v2@v2.8.14/LICENSE.txt =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2840,7 +2840,7 @@ SOFTWARE.
    limitations under the License.
 
 
-===== github.com/aws/aws-sdk-go-v2/internal/v4a@v1.5.13/LICENSE.txt =====
+===== github.com/aws/aws-sdk-go-v2/internal/v4a@v1.5.14/LICENSE.txt =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -3045,7 +3045,7 @@ SOFTWARE.
    limitations under the License.
 
 
-===== github.com/aws/aws-sdk-go-v2/service/autoscaling@v1.82.1/LICENSE.txt =====
+===== github.com/aws/aws-sdk-go-v2/service/autoscaling@v1.82.2/LICENSE.txt =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -3250,7 +3250,7 @@ SOFTWARE.
    limitations under the License.
 
 
-===== github.com/aws/aws-sdk-go-v2/service/ec2@v1.350.1/LICENSE.txt =====
+===== github.com/aws/aws-sdk-go-v2/service/ec2@v1.350.2/LICENSE.txt =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -3455,7 +3455,7 @@ SOFTWARE.
    limitations under the License.
 
 
-===== github.com/aws/aws-sdk-go-v2/service/eks@v1.105.7/LICENSE.txt =====
+===== github.com/aws/aws-sdk-go-v2/service/eks@v1.105.8/LICENSE.txt =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -3660,7 +3660,7 @@ SOFTWARE.
    limitations under the License.
 
 
-===== github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding@v1.13.26/LICENSE.txt =====
+===== github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding@v1.13.27/LICENSE.txt =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -3865,7 +3865,7 @@ SOFTWARE.
    limitations under the License.
 
 
-===== github.com/aws/aws-sdk-go-v2/service/internal/presigned-url@v1.14.13/LICENSE.txt =====
+===== github.com/aws/aws-sdk-go-v2/service/internal/presigned-url@v1.14.14/LICENSE.txt =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -4070,7 +4070,7 @@ SOFTWARE.
    limitations under the License.
 
 
-===== github.com/aws/aws-sdk-go-v2/service/signin@v1.14.1/LICENSE.txt =====
+===== github.com/aws/aws-sdk-go-v2/service/signin@v1.14.2/LICENSE.txt =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -4275,7 +4275,7 @@ SOFTWARE.
    limitations under the License.
 
 
-===== github.com/aws/aws-sdk-go-v2/service/sqs@v1.53.1/LICENSE.txt =====
+===== github.com/aws/aws-sdk-go-v2/service/sqs@v1.53.2/LICENSE.txt =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -4480,7 +4480,7 @@ SOFTWARE.
    limitations under the License.
 
 
-===== github.com/aws/aws-sdk-go-v2/service/sso@v1.39.6/LICENSE.txt =====
+===== github.com/aws/aws-sdk-go-v2/service/sso@v1.39.7/LICENSE.txt =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -4685,7 +4685,7 @@ SOFTWARE.
    limitations under the License.
 
 
-===== github.com/aws/aws-sdk-go-v2/service/ssooidc@v1.44.6/LICENSE.txt =====
+===== github.com/aws/aws-sdk-go-v2/service/ssooidc@v1.44.7/LICENSE.txt =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -4890,7 +4890,7 @@ SOFTWARE.
    limitations under the License.
 
 
-===== github.com/aws/aws-sdk-go-v2/service/sts@v1.53.1/LICENSE.txt =====
+===== github.com/aws/aws-sdk-go-v2/service/sts@v1.53.2/LICENSE.txt =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -5095,7 +5095,7 @@ SOFTWARE.
    limitations under the License.
 
 
-===== github.com/aws/aws-sdk-go-v2@v1.48.1/LICENSE.txt =====
+===== github.com/aws/aws-sdk-go-v2@v1.48.2/LICENSE.txt =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -5300,13 +5300,13 @@ SOFTWARE.
    limitations under the License.
 
 
-===== github.com/aws/aws-sdk-go-v2@v1.48.1/NOTICE.txt =====
+===== github.com/aws/aws-sdk-go-v2@v1.48.2/NOTICE.txt =====
 AWS SDK for Go
 Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 Copyright 2014-2015 Stripe, Inc.
 
 
-===== github.com/aws/aws-sdk-go-v2@v1.48.1/internal/sync/singleflight/LICENSE =====
+===== github.com/aws/aws-sdk-go-v2@v1.48.2/internal/sync/singleflight/LICENSE =====
 Copyright (c) 2009 The Go Authors. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
