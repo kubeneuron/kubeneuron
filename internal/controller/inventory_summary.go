@@ -209,14 +209,21 @@ func (c *Controller) notifyInventory() {
 // ConfigureInventoryDiagnostics binds startup diagnostics to the installed agent
 // DaemonSet. Call before serving requests or starting the publisher.
 func (c *Controller) ConfigureInventoryDiagnostics(kube kubernetes.Interface, namespace, installation, uid string) {
-	agents := func(ctx context.Context) (*appsv1.DaemonSet, []corev1.Pod, error) {
+	daemonSet := func(ctx context.Context) (*appsv1.DaemonSet, error) {
 		ds, err := kube.AppsV1().DaemonSets(namespace).Get(ctx, installation+"-agent", metav1.GetOptions{})
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		owner := metav1.GetControllerOf(ds)
 		if owner == nil || string(owner.UID) != uid {
-			return nil, nil, errors.New("agent DaemonSet belongs to another installation")
+			return nil, errors.New("agent DaemonSet belongs to another installation")
+		}
+		return ds, nil
+	}
+	agents := func(ctx context.Context) (*appsv1.DaemonSet, []corev1.Pod, error) {
+		ds, err := daemonSet(ctx)
+		if err != nil {
+			return nil, nil, err
 		}
 		pods, err := kube.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: labels.SelectorFromSet(ds.Spec.Selector.MatchLabels).String()})
 		if err != nil {
@@ -238,23 +245,20 @@ func (c *Controller) ConfigureInventoryDiagnostics(kube kubernetes.Interface, na
 		reason, nodes := runtimeClassDiagnostic(ds, pods, time.Now())
 		return reason, nodes, nil
 	}
+	c.agentGPUAccess = func(ctx context.Context) (string, error) {
+		ds, err := daemonSet(ctx)
+		if err != nil {
+			return "", err
+		}
+		return agentGPUAccessDiagnostic(ds), nil
+	}
 	c.inventoryDiagnostic = func(ctx context.Context) (string, error) {
 		ds, pods, err := agents(ctx)
 		if err != nil {
 			return "", err
 		}
-		for _, container := range ds.Spec.Template.Spec.Containers {
-			switch {
-			case container.Name != "agent" || slices.Contains(container.Args, "--require-real-driver"):
-			case slices.Contains(container.Args, "--enable-node-level-actions"):
-				return "HostToolingNotConfigured", nil
-			case slices.Contains(container.Args, "--nvidia-runtime-devices"):
-				// The agent runs on whatever the runtime gave it, so its
-				// Pods say nothing: no GPU is all there is to go by.
-				return "RuntimeDidNotExposeGPUs", nil
-			default:
-				return "DeviceAccessDisabled", nil
-			}
+		if diagnostic := agentGPUAccessDiagnostic(ds); diagnostic != "" {
+			return diagnostic, nil
 		}
 		for _, pod := range pods {
 			for _, container := range pod.Status.ContainerStatuses {
@@ -272,6 +276,55 @@ func (c *Controller) ConfigureInventoryDiagnostics(kube kubernetes.Interface, na
 		}
 		return "", nil
 	}
+}
+
+// agentGPUAccessDiagnostic is what the arguments of the agent DaemonSet say
+// about agents that read no NVIDIA GPU: that they read them only through host
+// tooling, with node-level actions, and none is declared; that they ask the
+// container runtime for them; or that they ask for none. It is "" where they
+// read the GPUs through declared host tooling: their Pods then say why not.
+func agentGPUAccessDiagnostic(ds *appsv1.DaemonSet) string {
+	for _, container := range ds.Spec.Template.Spec.Containers {
+		switch {
+		case container.Name != "agent" || slices.Contains(container.Args, "--require-real-driver"):
+		case slices.Contains(container.Args, "--enable-node-level-actions"):
+			return "HostToolingNotConfigured"
+		case slices.Contains(container.Args, "--nvidia-runtime-devices"):
+			// The agent runs on whatever the runtime gave it, so its
+			// Pods say nothing: no GPU is all there is to go by.
+			return "RuntimeDidNotExposeGPUs"
+		default:
+			return "DeviceAccessDisabled"
+		}
+	}
+	return ""
+}
+
+// gpuAccessReading is a reading of agentGPUAccessDiagnostic and its time.
+type gpuAccessReading struct {
+	at     time.Time
+	reason string
+}
+
+// agentGPUAccessReason is agentGPUAccessDiagnostic of the installation's agent
+// DaemonSet, read at most once per inventory interval, so that readiness for a
+// fleet of such nodes reads it once. It is "" where it is not configured or
+// the DaemonSet cannot be read.
+func (c *Controller) agentGPUAccessReason(ctx context.Context) string {
+	if c.agentGPUAccess == nil {
+		return ""
+	}
+	now := time.Now()
+	if last := c.gpuAccess.Load(); last != nil && !last.at.After(now) && now.Sub(last.at) < inventory.Interval {
+		return last.reason
+	}
+	reason, err := c.agentGPUAccess(ctx)
+	if err != nil {
+		c.log.Debug("decision snapshot: agent GPU access unavailable", "err", err)
+		return ""
+	}
+	c.gpuAccess.Store(&gpuAccessReading{at: now, reason: reason})
+	return reason
 }
 
 // sandboxGrace is how long an agent Pod may wait for its sandbox before a

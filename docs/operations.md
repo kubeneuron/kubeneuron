@@ -1497,7 +1497,19 @@ so (see [Verification after a replacement](playbook-authoring.md#verification-af
 
 With node-level actions enabled, the agent runs privileged and does not ask
 the runtime for GPUs: it reads them only through the host tooling you mount
-with `hostTooling`, and without it reports none (`HostToolingNotConfigured`).
+with `hostTooling`, and without it reports none. Set `hostTooling` when you
+enable node-level actions on NVIDIA nodes. Without it, as soon as a fresh
+inventory from the controller shows a node that advertises an accelerator
+resource, the operator sets `GPUVisibility` to `False` with reason
+`HostToolingNotConfigured` and records a Warning event with that reason on
+the KubeNeuron object. On a running installation with such a node, that is
+the first reconcile of that spec, before the agents restart. Until the
+controller has published a fresh inventory, and while no node advertises an
+accelerator resource, the condition says what the inventory shows, for
+example `NoGPUResource`. For a node that shows NVIDIA GPUs and whose agent
+reports, readiness stays `Unknown` with `EvidenceStale`, says that its agent
+registered none and why, and asks for `check_agent_gpu_access` (see
+[Readiness and evidence](reference-api.md#readiness-and-evidence)).
 Without node-level actions, `hostTooling` mounts nothing (`dcgmEndpoint` is
 still passed to the agent):
 
@@ -1523,6 +1535,13 @@ instead of silently running the fake driver, and a wrong `binDir`/`libDirs`
 keeps the Pod in `ContainerCreating` (`HostPathDirectory` requires the
 directory to exist on the node). Keep `hostTooling` unset on CPU-only node
 pools — use `nodeSelector` to split GPU and CPU installs if needed.
+
+The defaults are the directories of the EKS Amazon Linux 2023 NVIDIA AMI, on
+which an earlier release read a Tesla T4 through host tooling (see
+[Proven on real hardware](product-tour.md#proven-on-real-hardware)). The
+installer's other layout, `--profile gpu-operator-ubuntu`, has not run on
+real hardware. For any other node image, set the directories where it keeps
+`nvidia-smi` and the driver libraries.
 
 ## Accelerator adapters in the agent
 

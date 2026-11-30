@@ -40,6 +40,10 @@ func TestInventoryDiagnosticFromTheAgentDaemonSet(t *testing.T) {
 			if err != nil || got != args {
 				t.Fatalf("diagnostic = %q, %v; want %q", got, err, args)
 			}
+			// Readiness reads the same from the DaemonSet alone.
+			if got, err := c.agentGPUAccess(t.Context()); err != nil || got != args {
+				t.Fatalf("GPU access = %q, %v; want %q", got, err, args)
+			}
 		})
 	}
 }

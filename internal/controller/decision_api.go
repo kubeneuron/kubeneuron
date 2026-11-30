@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -128,13 +129,20 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 		// Readiness tells a node with no accelerator detected, and a GPU node
 		// that no profile selects, from one whose evidence is missing, says
 		// since when no agent has reported from a node with no accelerator
-		// detected whose agent is silent, and names the profile of a GPU node
-		// whose first report is due; every other request is captured as
-		// before.
+		// detected whose agent is silent, names the profile of a GPU node
+		// whose first report is due, and says why the agent that reports
+		// from a node with NVIDIA GPUs sees none; every other request is
+		// captured as before.
 		if request.Class == decision.ActionObserve {
 			snapshot.AcceleratorPresence = c.acceleratorPresence(ctx, node)
-			if snapshot.AcceleratorPresence == decision.AcceleratorPresenceNone && decision.AgentSilent(snapshot) {
+			switch {
+			case snapshot.AcceleratorPresence == decision.AcceleratorPresenceNone && decision.AgentSilent(snapshot):
 				snapshot.AgentSilentSince = snapshot.Node.AgentLastSeen.UTC()
+			case snapshot.AcceleratorPresence == decision.AcceleratorPresenceUnseen && decision.AgentSilent(snapshot):
+				// A silent agent says nothing about what it sees now.
+				snapshot.AcceleratorPresence = ""
+			case snapshot.AcceleratorPresence == decision.AcceleratorPresenceUnseen:
+				snapshot.GPUVisibilityReason = c.agentGPUAccessReason(ctx)
 			}
 			snapshot.Profile, snapshot.ProfileSelection = unreportedProfile(rc.AcceleratorProfiles, node)
 			snapshot.FirstReportDue = snapshot.Profile != nil
@@ -201,12 +209,15 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 }
 
 // acceleratorPresence says, for a node from which no accelerator report was
-// ever stored, whether no accelerator was detected on it: its agent
-// registered, with no GPU, and the platform says the node advertises no
-// accelerator resource and carries no label that GPU or TPU nodes carry. It
-// is empty where no agent ever registered on the node, and where the
-// platform cannot tell, does not find the node, or fails to read it: the
-// node's evidence is then missing, as before.
+// ever stored and whose agent registered with no GPU, whether no accelerator
+// was detected on it: the platform says the node advertises no accelerator
+// resource and carries no label that GPU or TPU nodes carry. Or whether the
+// agent does not see the node's NVIDIA GPUs: the node advertises an
+// nvidia.com/ resource or carries an nvidia.com/ label. It is empty where no
+// agent ever registered on the node, where the agent registered a GPU, where
+// the node shows only other accelerators, and where the platform cannot tell,
+// does not find the node, or fails to read it: the node's evidence is then
+// missing, as before.
 func (c *Controller) acceleratorPresence(ctx context.Context, node *types.Node) decision.AcceleratorPresence {
 	if node.AgentLastSeen.IsZero() || len(node.GPUs) > 0 {
 		return ""
@@ -220,10 +231,15 @@ func (c *Controller) acceleratorPresence(ctx context.Context, node *types.Node) 
 		c.log.Debug("decision snapshot: accelerator signs unavailable", "node", node.Name, "err", err)
 		return ""
 	}
-	if !found || len(signs) > 0 {
+	switch {
+	case !found:
 		return ""
+	case len(signs) == 0:
+		return decision.AcceleratorPresenceNone
+	case slices.ContainsFunc(signs, func(sign string) bool { return strings.HasPrefix(sign, "nvidia.com/") }):
+		return decision.AcceleratorPresenceUnseen
 	}
-	return decision.AcceleratorPresenceNone
+	return ""
 }
 
 // unreportedProfile says, for a node from which no accelerator report was

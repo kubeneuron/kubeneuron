@@ -356,6 +356,28 @@ on such a node for the same vendor (see
 [Candidate runtime contract impact](#candidate-runtime-contract-impact-pre-deploy-static-non-authorizing)).
 This is checked in unit tests; it has not run on a live cluster.
 
+A node that shows NVIDIA GPUs, whose agent reports and registered none, and
+that has never sent an accelerator report stays `Unknown` with
+`EvidenceStale` for an `observe` request, but its required action is
+`check_agent_gpu_access`, not `refresh_evidence`. The node shows NVIDIA GPUs
+when its Kubernetes Node advertises a resource or carries a label whose name
+begins with `nvidia.com/`, such as `nvidia.com/gpu` or
+`nvidia.com/gpu.present`. The snapshot says so in `accelerator_presence`:
+`unseen`. Where the arguments of the agent DaemonSet say why its agents read
+no NVIDIA GPU, the snapshot carries that reason in `gpu_visibility_reason`,
+as the `GPUVisibility` condition and `kubeneuronctl status` name it:
+`HostToolingNotConfigured`, `RuntimeDidNotExposeGPUs` or
+`DeviceAccessDisabled`; the controller reads the DaemonSet for it at most
+once a minute. The explanation says that the node shows NVIDIA GPUs but its
+agent registered none and has sent no accelerator report, followed by the
+text of that reason or, without one, what to check. Fleet readiness returns
+the node for `state=Unknown` and `stale=true`, as before. Where the agent no
+longer reports, the node is `Unknown` with `NoHealthyAgent`, as before, and
+its snapshot carries neither field. Any other request on such a node finds no
+evidence there, as before. A snapshot captured by an earlier controller has
+neither field and is evaluated as before. This is checked in unit tests; it
+has not run on a live cluster.
+
 When no healthy agent runs on a node, an `observe` request is `Unknown` with
 reason `NoHealthyAgent`, as before, and the explanation says which case it
 is: that no KubeNeuron agent runs on the node, and that the node selector and

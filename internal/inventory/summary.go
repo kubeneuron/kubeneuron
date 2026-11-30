@@ -32,7 +32,7 @@ func DiagnosticMessage(reason string) string {
 	case "DriverUnavailable":
 		return "The managed agent found nvidia-smi but could not initialize the NVIDIA driver inventory."
 	case "HostToolingNotConfigured":
-		return "NVIDIA host tooling is unset for the managed agent."
+		return "Node-level actions are on (spec.safety.nodeLevelActions). With them the agent reads NVIDIA GPUs only through the host tooling named in spec.agent.hostTooling, which is not set, so agents running with this setting report no NVIDIA GPUs. Set spec.agent.hostTooling for the node image (see docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset), or turn node-level actions off."
 	case "RuntimeDidNotExposeGPUs":
 		return fmt.Sprintf(runtimeExposedNone, "")
 	case "AgentRuntimeClassPodsNotCreated":

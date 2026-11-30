@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/config"
+	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/internal/topology"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -177,6 +178,12 @@ type AcceleratorPresence string
 // count, and carries no label that GPU or TPU nodes carry.
 const AcceleratorPresenceNone AcceleratorPresence = "none"
 
+// AcceleratorPresenceUnseen says that the node shows NVIDIA GPUs, with an
+// nvidia.com/ resource or label, and that its agent, which reports, registered
+// none: the agent does not see them. The node's evidence is missing all the
+// same; only the explanation and the required action read it.
+const AcceleratorPresenceUnseen AcceleratorPresence = "unseen"
+
 // Snapshot is the immutable, versioned input to Evaluate.  The builder that
 // captures live state owns data access and time; this type owns only the
 // semantics of evaluating it.
@@ -216,6 +223,12 @@ type Snapshot struct {
 	// the node, where Report is nil because no accelerator was detected on
 	// the node. Only such a request reads it.
 	AcceleratorPresence AcceleratorPresence `json:"accelerator_presence,omitempty"`
+	// GPUVisibilityReason is set by the builder where AcceleratorPresence is
+	// unseen and the agent DaemonSet says why its agents read no NVIDIA GPU:
+	// the GPUVisibility reason HostToolingNotConfigured,
+	// RuntimeDidNotExposeGPUs or DeviceAccessDisabled. Only the explanation
+	// reads it.
+	GPUVisibilityReason string `json:"gpu_visibility_reason,omitempty"`
 	// AgentSilentSince is set by the builder where AcceleratorPresence is
 	// none and the node's agent no longer reports (see AgentSilent): it is
 	// the time of the agent's last registration, at which it registered no
@@ -580,7 +593,7 @@ func deviceScopedReset(request Request) bool {
 func finalize(result Result, state State, reasons []ReasonCode, s Snapshot) Result {
 	result.State = state
 	result.ReasonCodes = canonicalReasons(reasons)
-	result.RequiredActions = requiredActions(result.ReasonCodes)
+	result.RequiredActions = requiredActions(result.ReasonCodes, s)
 	result.Explanation = explanation(result.ReasonCodes, s)
 	result.HumanSummary = summary(state, result.ReasonCodes)
 	if result.Explanation != "" {
@@ -735,11 +748,19 @@ func canonicalReasons(in []ReasonCode) []ReasonCode {
 	return out
 }
 
-func requiredActions(reasons []ReasonCode) []string {
+func requiredActions(reasons []ReasonCode, s Snapshot) []string {
 	var out []string
 	for _, reason := range reasons {
 		switch reason {
-		case ReasonEvidenceStale, ReasonNoHealthyAgent:
+		case ReasonEvidenceStale:
+			if agentSeesNoGPUs(s) {
+				// Fresh evidence cannot come from an agent that does not
+				// see the GPUs.
+				out = append(out, "check_agent_gpu_access")
+			} else {
+				out = append(out, "refresh_evidence")
+			}
+		case ReasonNoHealthyAgent:
 			out = append(out, "refresh_evidence")
 		case ReasonEvidenceSourceMissing:
 			out = append(out, "restore_required_evidence_source")
@@ -813,13 +834,35 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 				out = append(out, agentExplanation(s))
 			}
 		case ReasonEvidenceStale:
-			if observing(s.Request) && s.Report == nil && s.FirstReportDue {
+			switch {
+			case observing(s.Request) && s.Report == nil && s.FirstReportDue:
 				out = append(out, "a runtime profile selects this node; its agent has not sent the first accelerator report yet. "+
 					"If this does not change in a few minutes, check the agent pod on this node and its log")
+			case agentSeesNoGPUs(s):
+				out = append(out, unseenExplanation(s))
 			}
 		}
 	}
 	return strings.Join(out, ". ")
+}
+
+// agentSeesNoGPUs reports whether an observe request finds no report on a node
+// that shows NVIDIA GPUs and whose agent registered none.
+func agentSeesNoGPUs(s Snapshot) bool {
+	return observing(s.Request) && s.Report == nil && s.AcceleratorPresence == AcceleratorPresenceUnseen
+}
+
+// unseenExplanation says that the agent does not see the node's NVIDIA GPUs
+// and, where the agent DaemonSet says, why, in the words of the GPUVisibility
+// condition and kubeneuronctl status.
+func unseenExplanation(s Snapshot) string {
+	const unseen = "this node shows NVIDIA GPUs, but its agent registered none and has sent no accelerator report. "
+	switch s.GPUVisibilityReason {
+	case "HostToolingNotConfigured", "RuntimeDidNotExposeGPUs", "DeviceAccessDisabled":
+		return unseen + strings.TrimSuffix(inventory.DiagnosticMessage(s.GPUVisibilityReason), ".")
+	}
+	return unseen + "Check how the agent reads the GPUs (spec.agent.deviceAccess, and spec.agent.hostTooling with node-level actions; " +
+		"see docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset) and the agent log on this node"
 }
 
 // noAcceleratorsExplanation says that no GPU was detected on the node and,

@@ -1607,6 +1607,42 @@ func TestAgentRuntimeClassName(t *testing.T) {
 	}
 }
 
+// A deliberate contract: with node-level actions the agent runs privileged and
+// may act on the GPUs, so it reads them only through the host tooling its owner
+// declared, which arms --require-real-driver. Without spec.agent.hostTooling it
+// gets no GPU from the container runtime either, whatever deviceAccess says,
+// and reports none; the operator names that from the spec. Giving such an
+// agent the runtime's GPUs is a design change, not a fix of this render.
+func TestNodeLevelActionsWithoutHostToolingGiveTheAgentNoGPU(t *testing.T) {
+	for _, access := range []kubeneuronv1alpha1.AgentDeviceAccess{"", kubeneuronv1alpha1.DeviceAccessNvidiaRuntime, kubeneuronv1alpha1.DeviceAccessNone} {
+		installation := testKubeNeuron()
+		installation.Spec.Safety.NodeLevelActions = true
+		installation.Spec.Agent.HostTooling = nil
+		installation.Spec.Agent.DeviceAccess = access
+		for _, ds := range agentDaemonSets(installation, &Snapshot{Digest: "abc123"}) {
+			c := ds.Spec.Template.Spec.Containers[0]
+			if !*c.SecurityContext.Privileged || !slices.Contains(c.Args, "--enable-node-level-actions") {
+				t.Fatalf("deviceAccess %q, %s: not the privileged node-level agent: %v %+v", access, ds.Name, c.Args, c.SecurityContext)
+			}
+			for _, arg := range c.Args {
+				if arg == "--nvidia-runtime-devices" || arg == "--require-real-driver" || arg == "--fake-gpu" {
+					t.Fatalf("deviceAccess %q, %s: argument %s", access, ds.Name, arg)
+				}
+			}
+			for _, e := range c.Env {
+				if strings.HasPrefix(e.Name, "NVIDIA_") {
+					t.Fatalf("deviceAccess %q, %s: asks the container runtime for GPUs with %s=%s", access, ds.Name, e.Name, e.Value)
+				}
+			}
+			for _, m := range c.VolumeMounts {
+				if strings.HasPrefix(m.MountPath, "/host/nvidia") || m.MountPath == "/lib64" {
+					t.Fatalf("deviceAccess %q, %s: mounts host tooling at %s", access, ds.Name, m.MountPath)
+				}
+			}
+		}
+	}
+}
+
 func TestAgentDeviceAccess(t *testing.T) {
 	cases := []struct {
 		name        string

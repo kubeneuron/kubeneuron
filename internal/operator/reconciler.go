@@ -547,6 +547,11 @@ func (r *KubeNeuronReconciler) updateStatus(ctx context.Context, installation *k
 	before := installation.DeepCopy()
 	installation.Status.ObservedGeneration = installation.Generation
 	r.setInventoryConditions(ctx, installation, installation.Spec.Safety.NodeLevelActions)
+	if visibility := meta.FindStatusCondition(installation.Status.Conditions, "GPUVisibility"); visibility != nil && visibility.Reason == "HostToolingNotConfigured" {
+		if previous := meta.FindStatusCondition(before.Status.Conditions, "GPUVisibility"); previous == nil || previous.Reason != visibility.Reason {
+			r.event(installation, corev1.EventTypeWarning, visibility.Reason, visibility.Message)
+		}
+	}
 	recovery := cloudRecoveryCondition(installation)
 	if status, message := r.grantNotPermitted(installation); message != "" {
 		recovery.Status, recovery.Reason, recovery.Message = status, namespaceNotPermitted, message

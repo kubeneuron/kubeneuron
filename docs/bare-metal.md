@@ -24,6 +24,17 @@ back to observation. If the installation omits or disables
 `spec.safety.nodeLevelActions`, the condition reports
 `InstallationOptInRequired`.
 
+With node-level actions the agent reads NVIDIA GPUs only through the host
+tooling named in `spec.agent.hostTooling`: set it for your node image, or
+the agents report no NVIDIA GPUs. The installer sets it only for a new
+installation: when all nodes labelled `nvidia.com/gpu.present=true` have one
+layout it recognises, or for the layout you name with `--profile` (see
+[Check GPU visibility](quickstart.md#check-gpu-visibility)). Otherwise set it
+yourself, as [NVIDIA host tooling](operations.md#nvidia-host-tooling-in-the-agent-daemonset)
+shows. Until it is set, once a node advertises an accelerator resource, the
+`GPUVisibility` condition of the installation is `False` with reason
+`HostToolingNotConfigured`.
+
 Start in `DryRun` to inspect the proposed steps. For live node-level
 recovery use an approval policy. An Automatic policy that reaches an agent
 action through an escalation also fails validation.

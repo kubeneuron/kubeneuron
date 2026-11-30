@@ -12,6 +12,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/decision"
+	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/internal/operations"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	storesqlite "github.com/kubeneuron/kubeneuron/internal/store/sqlite"
@@ -86,11 +87,13 @@ func TestTheReadinessSnapshotOfANodeWithNoAcceleratorDetected(t *testing.T) {
 	}
 }
 
-// A node that shows an accelerator, or that reported before, and a node the
-// platform cannot tell about, keep their evidence missing, as before. A
-// failed read does not fail the capture. A node that the agent registered a
-// GPU on is captured as such (see
-// TestTheReadinessSnapshotOfAGPUNodeThatNeverReported).
+// A node that shows an accelerator other than an NVIDIA GPU, or that reported
+// before, and a node the platform cannot tell about, keep their evidence
+// missing, as before. A failed read does not fail the capture. A node that
+// the agent registered a GPU on is captured as such (see
+// TestTheReadinessSnapshotOfAGPUNodeThatNeverReported), and one that shows
+// NVIDIA GPUs as one whose agent does not see them (see
+// TestTheReadinessSnapshotOfANodeWhoseAgentSeesNoNVIDIAGPUs).
 func TestTheReadinessSnapshotOfANodeThatMayHaveAccelerators(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
@@ -98,8 +101,9 @@ func TestTheReadinessSnapshotOfANodeThatMayHaveAccelerators(t *testing.T) {
 		plat   platform.Platform
 		report bool
 	}{
-		{"advertises a device resource", signsPlatform(true, nil, "nvidia.com/gpu"), false},
-		{"carries a GPU label", signsPlatform(true, nil, "nvidia.com/gpu.present"), false},
+		{"advertises a device resource", signsPlatform(true, nil, "amd.com/gpu"), false},
+		{"carries a GPU label", signsPlatform(true, nil, "cloud.google.com/gke-accelerator"), false},
+		{"reported before, shows NVIDIA GPUs", signsPlatform(true, nil, "nvidia.com/gpu"), true},
 		{"read fails", signsPlatform(false, errors.New("apiserver unavailable")), false},
 		{"not found", signsPlatform(false, nil), false},
 		{"platform cannot tell", &labelingPlatform{labels: map[string]string{"pool": "cpu"}, found: true}, false},
@@ -130,6 +134,80 @@ func TestTheReadinessSnapshotOfANodeThatMayHaveAccelerators(t *testing.T) {
 			}
 			if got := decision.Evaluate(snapshot); got.State != decision.StateUnknown || len(got.ReasonCodes) != 1 || got.ReasonCodes[0] != decision.ReasonEvidenceStale {
 				t.Fatalf("readiness = %s %v, want Unknown EvidenceStale", got.State, got.ReasonCodes)
+			}
+		})
+	}
+}
+
+// A node that shows NVIDIA GPUs, with an nvidia.com/ resource or label, whose
+// agent reports and registered none, is captured for readiness as one whose
+// agent does not see them, with what the agent DaemonSet says about why, read
+// once per inventory interval for the fleet. Its readiness stays Unknown with
+// EvidenceStale, and says that and why; it asks to check how the agent reads
+// the GPUs, not for fresh evidence. Without a reading it says what to check.
+// Every other request is captured as before.
+func TestTheReadinessSnapshotOfANodeWhoseAgentSeesNoNVIDIAGPUs(t *testing.T) {
+	ctx := context.Background()
+	const unseen = "this node shows NVIDIA GPUs, but its agent registered none and has sent no accelerator report. "
+	for _, sign := range []string{"nvidia.com/gpu", "nvidia.com/gpu.present", "nvidia.com/mig-1g.10gb"} {
+		t.Run(sign, func(t *testing.T) {
+			plat := signsPlatform(true, nil, "cloud.google.com/gke-accelerator", sign)
+			c, st := newLabeledRuntimeContractController(t, plat)
+			for _, node := range []string{"gpu-a", "gpu-b"} {
+				if err := st.UpsertNode(ctx, &types.Node{Name: node, UID: node + "-uid", AgentLastSeen: time.Now().UTC()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Without the DaemonSet's reading.
+			snapshot, err := c.BuildDecisionSnapshot(ctx, "gpu-a", decision.Request{Class: decision.ActionObserve})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := decision.Evaluate(snapshot)
+			if snapshot.AcceleratorPresence != decision.AcceleratorPresenceUnseen || snapshot.GPUVisibilityReason != "" ||
+				got.State != decision.StateUnknown || len(got.ReasonCodes) != 1 || got.ReasonCodes[0] != decision.ReasonEvidenceStale ||
+				len(got.RequiredActions) != 1 || got.RequiredActions[0] != "check_agent_gpu_access" ||
+				!strings.HasPrefix(got.Explanation, unseen+"Check how the agent reads the GPUs") {
+				t.Fatalf("presence %q, reason %q: %s %v %v %q", snapshot.AcceleratorPresence, snapshot.GPUVisibilityReason,
+					got.State, got.ReasonCodes, got.RequiredActions, got.Explanation)
+			}
+
+			reads := 0
+			c.agentGPUAccess = func(context.Context) (string, error) {
+				reads++
+				return "HostToolingNotConfigured", nil
+			}
+			want := unseen + strings.TrimSuffix(inventory.DiagnosticMessage("HostToolingNotConfigured"), ".")
+			for _, node := range []string{"gpu-a", "gpu-b"} {
+				snapshot, err := c.BuildDecisionSnapshot(ctx, node, decision.Request{Class: decision.ActionObserve})
+				if err != nil {
+					t.Fatal(err)
+				}
+				blob, err := json.Marshal(snapshot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(blob), `"accelerator_presence":"unseen","gpu_visibility_reason":"HostToolingNotConfigured"`) {
+					t.Errorf("%s: snapshot JSON %s", node, blob)
+				}
+				got := decision.Evaluate(snapshot)
+				if got.State != decision.StateUnknown || len(got.ReasonCodes) != 1 || got.ReasonCodes[0] != decision.ReasonEvidenceStale ||
+					len(got.RequiredActions) != 1 || got.RequiredActions[0] != "check_agent_gpu_access" || got.Explanation != want {
+					t.Fatalf("%s: %s %v %v %q", node, got.State, got.ReasonCodes, got.RequiredActions, got.Explanation)
+				}
+			}
+			if reads != 1 {
+				t.Errorf("the agent DaemonSet was read %d times, want once", reads)
+			}
+
+			for _, class := range []decision.ActionClass{"", decision.ActionDiagnostic, decision.ActionSimulate, decision.ActionRemediate, decision.ActionAutonomous} {
+				snapshot, err := c.BuildDecisionSnapshot(ctx, "gpu-a", decision.Request{Class: class})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if snapshot.AcceleratorPresence != "" || snapshot.GPUVisibilityReason != "" {
+					t.Errorf("%q: presence %q, reason %q", class, snapshot.AcceleratorPresence, snapshot.GPUVisibilityReason)
+				}
 			}
 		})
 	}

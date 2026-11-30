@@ -114,14 +114,24 @@ func (r *KubeNeuronReconciler) setInventoryConditions(ctx context.Context, root 
 	key := client.ObjectKey{Namespace: root.Spec.Namespace, Name: root.Name + inventory.Suffix}
 	err := r.Get(ctx, key, &cm)
 	now := time.Now()
-	record := func(kind string, status metav1.ConditionStatus, reason, message string) {
-		if kind == "ResetAvailable" && !nodeActionsEnabled {
-			return
-		}
+	set := func(kind string, status metav1.ConditionStatus, reason, message string) {
 		apimeta.SetStatusCondition(&root.Status.Conditions, metav1.Condition{
 			Type: kind, Status: status, Reason: reason, Message: message + " See docs/quickstart.md#check-gpu-visibility.",
 			ObservedGeneration: root.Generation,
 		})
+	}
+	// visibilityFromSpec says that the spec decides GPUVisibility (see
+	// below). The summary then sets only ResetAvailable: GPUVisibility is set
+	// once, so that its transition time stays from one reconcile to the next.
+	visibilityFromSpec := false
+	record := func(kind string, status metav1.ConditionStatus, reason, message string) {
+		if kind == "ResetAvailable" && !nodeActionsEnabled {
+			return
+		}
+		if kind == "GPUVisibility" && visibilityFromSpec {
+			return
+		}
+		set(kind, status, reason, message)
 	}
 	unknown := func(reason, message string) {
 		record("GPUVisibility", metav1.ConditionUnknown, reason, message)
@@ -145,7 +155,17 @@ func (r *KubeNeuronReconciler) setInventoryConditions(ctx context.Context, root 
 		return
 	}
 	s, err := inventory.Parse(cm.Data, now)
-	if err == nil && now.Sub(s.ObservedAt) <= 3*inventory.Interval && s.UndeclaredEKSPool != "" {
+	fresh := err == nil && now.Sub(s.ObservedAt) <= 3*inventory.Interval
+	// With node-level actions the agent reads NVIDIA GPUs only through
+	// spec.agent.hostTooling (see agentVariantDaemonSet), so without it the
+	// spec says that no agent sees one where a node advertises an
+	// accelerator. That is said from the first reconcile of such a spec
+	// with a fresh summary, before the agents restart and report none.
+	if fresh && s.AdvertisedNodes > 0 && nodeActionsEnabled && root.Spec.Agent.HostTooling == nil {
+		visibilityFromSpec = true
+		set("GPUVisibility", metav1.ConditionFalse, "HostToolingNotConfigured", inventory.DiagnosticMessage("HostToolingNotConfigured"))
+	}
+	if fresh && s.UndeclaredEKSPool != "" {
 		apimeta.SetStatusCondition(&root.Status.Conditions, metav1.Condition{
 			Type: poolWarning, Status: metav1.ConditionTrue, Reason: "FixedSizeDeclarationMissing",
 			ObservedGeneration: root.Generation, Message: fmt.Sprintf("EKS node group %s has no fixed-size declaration. Set kubeneuron.io/fixed-size=true only if nothing else changes its size, or choose RemoveFirst. Run kubeneuronctl pools to see all affected groups.", s.UndeclaredEKSPool),

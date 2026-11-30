@@ -204,6 +204,11 @@ type Controller struct {
 	firstAlert             firstAlertRecord
 	published              publishedConfig
 	retention              configuredRetention
+
+	// agentGPUAccess reads agentGPUAccessDiagnostic of the agent DaemonSet;
+	// gpuAccess is its last reading (see agentGPUAccessReason).
+	agentGPUAccess func(context.Context) (string, error)
+	gpuAccess      atomic.Pointer[gpuAccessReading]
 }
 
 // SetSignalCatalog installs the declarative signal-override catalog.

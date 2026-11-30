@@ -538,9 +538,15 @@ unexpected generation change.
 After upgrading, existing bare-metal installations switch to observation until
 both node-level permissions are enabled. To resume node-level actions, set the Helm
 value `operator.allowNodeLevelActions=true` and set `spec.safety.nodeLevelActions: true`
-in each installation that requires them. With operator permission disabled, a
-request in the CR produces an `OperatorPermissionRequired` warning and affected
-playbooks run only their observation fallback.
+in each installation that requires them. With node-level actions the agent
+reads NVIDIA GPUs only through `spec.agent.hostTooling`: set it too. Without
+it the agents report no NVIDIA GPUs, and once a node advertises an
+accelerator resource, `GPUVisibility` is `False` with reason
+`HostToolingNotConfigured` (see
+[NVIDIA host tooling](operations.md#nvidia-host-tooling-in-the-agent-daemonset)).
+With operator permission disabled, a request in the CR produces an
+`OperatorPermissionRequired` warning and affected playbooks run only their
+observation fallback.
 
 A missing installation opt-in
 appears as `InstallationOptInRequired`. In file-based mode, the controller
