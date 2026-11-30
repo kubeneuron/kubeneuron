@@ -8,6 +8,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,6 +105,56 @@ func TestCloudEligibilityRestoredOnlyForPinnedIdentity(t *testing.T) {
 	}
 	if len(trail) != 2 || trail[0].Action != "provider-recovery-unavailable" || trail[1].Action != "provider-recovery-available" {
 		t.Fatalf("audit=%+v", trail)
+	}
+}
+
+// While the provider's own repair holds recovery, a step on the node itself
+// waits only on a ladder that reaches a cloud recycle or replace step. On a
+// ladder without one the GPU reset is not held at either boundary, while the
+// pinned identity still holds the cordon.
+func TestNativeRepairHoldsANodeStepOnlyOnACloudLadder(t *testing.T) {
+	pin := cloud.NodeIdentity{Node: "node-a", NodeUID: "uid", ProviderID: "aws:///zone/i-1", InstanceID: "i-1", BootID: "boot"}
+	reset := playbook.Step{Name: "reset", Action: "agent.gpu_reset"}
+	cordon := playbook.Step{Name: "cordon", Action: "platform.cordon"}
+	for _, tc := range []struct {
+		name string
+		next playbook.Step
+		held bool
+	}{
+		{"no cloud step", playbook.Step{Name: "reboot", Action: "agent.reboot"}, false},
+		{"replace in the next rung", playbook.Step{Name: "replace", Action: "platform.replace_node"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const reason = "the provider repairs this node itself"
+			p := &changingEligibilityPlatform{verdict: cloud.RecoveryEligibility{Identity: pin, Mode: cloud.RepairOn, ReplaceAllowed: true, Reason: reason}}
+			c, st := stackTestController(t, p)
+			ctx := context.Background()
+			engine, err := playbook.NewEngine(map[string]*playbook.Playbook{
+				"reset": {Name: "reset", Steps: []playbook.Step{reset}, OnFailure: playbook.OnFailure{EscalateTo: "next"}},
+				"next":  {Name: "next", Steps: []playbook.Step{cordon, tc.next}},
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.SetEngine(engine)
+			inc := &types.Incident{ID: "native", Playbook: "reset", State: types.StateEvaluating, Target: types.Target{Node: "node-a", GPUUUID: "GPU-1"}, CloudIdentity: &pin}
+			if err := st.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			held, _, err := c.holdUnavailableCloudRecovery(ctx, inc, &reset)
+			if err != nil || held != tc.held {
+				t.Fatalf("GPU reset: held=%v err=%v, want held=%v", held, err, tc.held)
+			}
+			if tc.held {
+				return
+			}
+			if err := c.requireCloudRecovery(ctx, inc, &reset); err != nil {
+				t.Fatalf("GPU reset refused at the final boundary: %v", err)
+			}
+			if err := c.requireCloudRecovery(ctx, inc, &cordon); !errors.Is(err, errCloudRecoveryUnavailable) || !strings.Contains(err.Error(), reason) {
+				t.Fatalf("cordon of a pinned incident: err=%v, want it held by the provider's repair", err)
+			}
+		})
 	}
 }
 

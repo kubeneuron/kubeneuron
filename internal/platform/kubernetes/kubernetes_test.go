@@ -1484,6 +1484,51 @@ func TestCordonedNodesReportsEveryHolder(t *testing.T) {
 	}
 }
 
+// TestARetainedHoldOutlivesAManualUncordon: `kubectl uncordon` returns the
+// node to service but leaves the record of a retained hold on the Node, so the
+// next incident's cordon brings that hold back and the node stays cordoned
+// after that incident releases its own.
+func TestARetainedHoldOutlivesAManualUncordon(t *testing.T) {
+	client := fake.NewSimpleClientset(gpuNode("gpu-1", "8"))
+	applyAPIServerPatchSemantics(client)
+	p := &Platform{client: client}
+	ctx := context.Background()
+	if err := p.CordonForOwner(ctx, "gpu-1", "inc-1", "kubeneuron: ecc-dbe (inc-1)"); err != nil {
+		t.Fatal(err)
+	}
+	if marked, err := p.MarkCordonHeldIfOwner(ctx, "gpu-1", "inc-1"); err != nil || !marked {
+		t.Fatalf("held mark for inc-1: marked=%v err=%v", marked, err)
+	}
+
+	// kubectl uncordon writes spec.unschedulable and nothing else.
+	node := nodeState(t, client, "gpu-1")
+	node.Spec.Unschedulable = false
+	if _, err := client.CoreV1().Nodes().Update(ctx, node, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if listed, err := p.CordonedNodes(ctx); err != nil || len(listed) != 0 {
+		t.Fatalf("after the manual uncordon: cordoned=%+v err=%v, want none", listed, err)
+	}
+
+	if err := p.CordonForOwner(ctx, "gpu-1", "inc-2", "kubeneuron: xid-79 (inc-2)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := p.ReleaseCordonOwners(ctx, "gpu-1", []string{"inc-2"}); err != nil {
+		t.Fatal(err)
+	}
+	if !nodeState(t, client, "gpu-1").Spec.Unschedulable {
+		t.Fatal("the node returned to service when inc-2 released its cordon, " +
+			"although the retained hold of inc-1 was still recorded on it")
+	}
+	listed, err := p.CordonedNodes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || !listed[0].HeldBy("inc-1") || listed[0].HeldBy("inc-2") {
+		t.Fatalf("cordoned nodes = %+v, want gpu-1 held for inc-1 only", listed)
+	}
+}
+
 // TestUncordonTakesTheHeldMarkWithIt: the mark is designed to outlive the
 // incident row, so one left on a node that is back in service is read by the
 // next janitor pass as "a human owns this cordon" — and the next incident to

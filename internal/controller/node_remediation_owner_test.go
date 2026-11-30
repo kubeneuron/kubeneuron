@@ -307,6 +307,57 @@ func checkInventoryRepairApproval(t *testing.T, ending string) {
 	}
 }
 
+// An incident whose ladder has no cloud step does not end as SUPERSEDED when
+// its Node is registered again as another object: each destructive node step
+// it reaches is refused because the node identity changed, the ladder
+// escalates as after a failed step, and its last rung hands the incident to a
+// person. No step starts and no approval is requested.
+func TestChangedNodeIdentityEscalatesALadderWithoutACloudStep(t *testing.T) {
+	c, st, notifier := walkFixture(t, false)
+	ctx := t.Context()
+	if err := st.UpsertNode(ctx, &types.Node{Name: "n1", UID: "uid-old"}); err != nil {
+		t.Fatal(err)
+	}
+	cordon := playbook.Step{Name: "cordon", Action: "platform.cordon", Approval: "required"}
+	books := map[string]*playbook.Playbook{
+		"repair": {Name: "repair", Target: "node", Steps: []playbook.Step{cordon}, OnFailure: playbook.OnFailure{EscalateTo: "second"}},
+		"second": {Name: "second", Target: "node", Steps: []playbook.Step{cordon}},
+	}
+	engine, err := playbook.NewEngine(books, []playbook.Policy{{Name: "fell-off-bus", Class: types.ClassFellOffBus, Playbook: "repair", Mode: recoverymode.Approval}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetEngine(engine)
+	sig := signal(types.ClassFellOffBus, "n1", "")
+	if err := c.IngestSignal(ctx, sig); err != nil {
+		t.Fatal(err)
+	}
+	inc, err := st.GetOpenIncident(ctx, sig.Target, sig.Class)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inc.RepairNodeUID != "uid-old" || inc.CloudIdentity != nil {
+		t.Fatalf("repair UID = %q, cloud identity = %v; want the inventory UID only", inc.RepairNodeUID, inc.CloudIdentity)
+	}
+	if err := st.UpsertNode(ctx, &types.Node{Name: "n1", UID: "uid-new"}); err != nil {
+		t.Fatal(err)
+	}
+	got := step(t, c, st, inc.ID, 10)
+	entries := trail(t, st, inc.ID)
+	if got.State != types.StateNeedsHuman || got.Playbook != "second" ||
+		!auditHas(entries, "escalate", "node identity changed since the incident opened") {
+		t.Fatalf("state=%s playbook=%s audit=%s", got.State, got.Playbook, dump(entries))
+	}
+	for _, e := range entries {
+		if e.ToState == types.StateExecuting || e.ToState == types.StateAwaitingApproval {
+			t.Fatalf("a step started or waited for approval on a node registered again: %s", dump(entries))
+		}
+	}
+	if len(notifier.approvals) != 0 {
+		t.Fatalf("approval requests = %d, want none", len(notifier.approvals))
+	}
+}
+
 type missingRepairInventory struct {
 	store.Store
 	missing string
