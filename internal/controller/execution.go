@@ -284,8 +284,9 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 	}
 	// Entering EXECUTING is durable before the goroutine can run, but it is not
 	// proof of a side effect: a DryRun reload may stop the action at its final
-	// boundary. runStep appends the actual outcome before it changes state; the
-	// recovery report reads that outcome rather than this start record.
+	// boundary. runStep records the actual outcome before, or with, the state
+	// change that ends the step; the recovery report reads that outcome
+	// rather than this start record.
 	wire := step.Action
 	if c.simulating(ctx, inc) {
 		wire = ""
@@ -333,11 +334,30 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 // the engine snapshot that admitted the step.
 func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *types.Incident, step *playbook.Step) {
 	result, err := c.executeStep(ctx, inc, step)
-	if auditErr := c.appendAudit(ctx, inc, "system", step.Name, c.stepOutcome(ctx, inc, step, result, err)); auditErr != nil {
-		// The start record remains, but intentionally does not count as a repair
-		// without this outcome. Logging and proceeding is safer than repeating a
-		// side effect merely because its audit write was temporarily unavailable.
-		c.log.Error("step outcome audit append failed", "incident", inc.ID, "step", step.Name, "err", auditErr)
+	outcome := &types.AuditEntry{
+		IncidentID: inc.ID, FromState: inc.State, ToState: inc.State,
+		Actor: "system", Action: step.Name, Result: c.stepOutcome(ctx, inc, step, result, err), DryRun: inc.DryRun,
+	}
+	var pending *pendingStepAudit
+	if outcomeWrittenAlone(step.Action) {
+		// A cloud step must not run again, and its outcome is the
+		// proof the reconcile pass reads, so the outcome is written now, on
+		// its own. Without it the step goes to a person rather than on.
+		outcome.Time = time.Now()
+		if auditErr := c.store.AppendAudit(ctx, outcome); auditErr != nil {
+			c.log.Error("step outcome audit append failed", "incident", inc.ID, "step", step.Name, "err", auditErr)
+			if qErr := c.quarantine(ctx, inc, outcomeNotRecordedHandover(inc, step, auditErr)); qErr != nil {
+				c.log.Error("handing over a step without its outcome failed", "incident", inc.ID, "err", qErr)
+			}
+			return
+		}
+	} else {
+		// The outcome is written by the transition that ends the step, in its
+		// transaction. If that transaction fails, the step is run again from
+		// EXECUTING with the same action ID, which these steps allow.
+		pending = &pendingStepAudit{incidentID: inc.ID, entries: []*types.AuditEntry{outcome}}
+		ctx = context.WithValue(ctx, pendingStepAuditKey{}, pending)
+		defer c.flushPendingStepAudit(ctx, inc, step, pending)
 	}
 
 	output := ""
@@ -368,8 +388,17 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		stopped := idleGuardStopped(step)
 		c.recordIdleRefusal(inc, step, result)
 		c.log.Warn("step failed", "incident", inc.ID, "step", step.Name, "err", err)
-		if auditErr := c.appendAudit(ctx, inc, "system", step.Name, "FAILED: "+err.Error()); auditErr != nil {
-			c.log.Error("audit append failed", "incident", inc.ID, "err", auditErr)
+		failed := &types.AuditEntry{
+			IncidentID: inc.ID, FromState: inc.State, ToState: inc.State,
+			Actor: "system", Action: step.Name, Result: "FAILED: " + err.Error(), DryRun: inc.DryRun,
+		}
+		if pending != nil {
+			pending.entries = append(pending.entries, failed)
+		} else {
+			failed.Time = time.Now()
+			if auditErr := c.store.AppendAudit(ctx, failed); auditErr != nil {
+				c.log.Error("audit append failed", "incident", inc.ID, "err", auditErr)
+			}
 		}
 		var kept keptLateSuccessor
 		if errors.As(err, &kept) {
@@ -1116,6 +1145,9 @@ func (c *Controller) ladderEnd(ctx context.Context, inc *types.Incident, reason 
 		c.log.Warn("reading the audit trail for the handover failed", "incident", inc.ID, "err", err)
 		return h
 	}
+	// The outcome of the step that failed is not written yet: the handover's
+	// transition writes it.
+	trail = append(trail, pendingStepEntries(ctx, inc)...)
 	if repairRan(trail) {
 		return h
 	}

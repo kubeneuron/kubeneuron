@@ -65,7 +65,17 @@ func (e AlreadyDecided) Error() string {
 		//nolint:staticcheck // This operator-facing message is complete sentences.
 		return fmt.Sprintf("Approval round %d of incident %s was withdrawn: the fault was confirmed on the node, so the Automatic policy decides the step again. Your decision was not recorded, and none is needed. To follow the incident, run kubeneuronctl incidents show %s", e.Round, e.IncidentID, e.IncidentID)
 	}
-	return fmt.Sprintf("approval round %d of %s is already decided (%s by %s); the first decision is final", e.Round, e.IncidentID, e.Prior.Decision, e.Prior.Actor)
+	// The decision names who made it, where and when: a person who repeats a
+	// decision whose answer they did not get, as after NotRecorded, can tell
+	// their own decision from another person's.
+	how := string(e.Prior.Decision) + " by " + e.Prior.Actor
+	if e.Prior.Channel != "" {
+		how += " via " + e.Prior.Channel
+	}
+	if !e.Prior.At.IsZero() {
+		how += " at " + e.Prior.At.UTC().Format(time.RFC3339)
+	}
+	return fmt.Sprintf("approval round %d of %s is already decided (%s); the first decision is final", e.Round, e.IncidentID, how)
 }
 
 // Manager records approval decisions and expires stale requests. The

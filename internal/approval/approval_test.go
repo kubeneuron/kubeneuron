@@ -103,3 +103,16 @@ func TestDecideRecordsOnlyForAwaitingApproval(t *testing.T) {
 		t.Fatal("rejected decision must not be recorded")
 	}
 }
+
+// A decision made again after an unclear answer is refused with the decision
+// already recorded: who made it, where and when, so the person can tell it is
+// their own.
+func TestAlreadyDecidedNamesTheRecordedDecision(t *testing.T) {
+	at := time.Date(2026, 11, 30, 9, 15, 0, 0, time.UTC)
+	err := AlreadyDecided{IncidentID: "inc-1", Round: 2, Prior: &types.Approval{
+		Decision: types.ApprovalApproved, Actor: "alice", Channel: "cli", At: at}}
+	want := "approval round 2 of inc-1 is already decided (approved by alice via cli at 2026-11-30T09:15:00Z); the first decision is final"
+	if err.Error() != want {
+		t.Fatalf("got %q, want %q", err.Error(), want)
+	}
+}

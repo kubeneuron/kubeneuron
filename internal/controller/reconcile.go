@@ -1509,6 +1509,7 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 		inc.RemediationSlotHeld = false
 	}
 	params = c.decisionNodeContext(ctx, inc.Target.Node, params)
+	ending := takePendingStepAudit(ctx, inc, from)
 	stepBusy := false
 	if err := c.store.WithTx(ctx, func(tx store.Tx) error {
 		// Re-read the row inside the transaction and apply the change to the
@@ -1527,6 +1528,16 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 		}
 		if fresh.State != from || !fresh.StateChangedAt.Equal(fence) {
 			return store.ErrConflict
+		}
+		if ending != nil {
+			// The ending step's outcome comes first: what reads the trail
+			// below, and later, sees it before the state that follows.
+			for _, entry := range ending.entries {
+				entry.Time = now
+				if err := tx.AppendAudit(ctx, entry); err != nil {
+					return err
+				}
+			}
 		}
 		if to.Halted() && !cloudOperationUnsettled(fresh) {
 			release := tx.ReleaseNodeRepairStep
