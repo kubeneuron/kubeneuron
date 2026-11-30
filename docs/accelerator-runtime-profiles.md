@@ -89,7 +89,10 @@ kubectl label node "$worker" kubeneuron.io/profile-demo-
 
 After cleanup, while the last GPU report was still fresh, the kind worker
 showed `ObservedOnly` / `ProfileMismatch`, the grey **no runtime profile**
-badge and an empty **Profile** column.
+badge and an empty **Profile** column. Readiness keeps that answer once the
+report is old: the agent sends no report while no profile selects its node,
+and its last report names the profile that selected the node then. This is
+checked in unit tests; it has not run in kind or on a live cluster.
 
 ## Allow actions on a GPU node
 

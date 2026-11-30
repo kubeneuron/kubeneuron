@@ -506,6 +506,8 @@ API is `v1alpha1`.
 
 - A reboot that ran could be counted as failed: when the agent posted its result from the node's new boot, the controller did not accept it, waited for the step to time out and escalated to the next playbook. The reboot now counts as done once the node comes back with a new boot ID. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
 
+- Once no `AcceleratorRuntimeProfile` selected a GPU node any more, because the profile that did was removed or its selector changed, or because another profile selected the node too, readiness for an `observe` request turned the node from `ObservedOnly` with `ProfileMismatch` to `Unknown` with `EvidenceStale` and required action `refresh_evidence` as soon as its last report was older than ten minutes, and every candidate preview failed with `inventory snapshot is incomplete or stale: node <node>: Unknown: EvidenceStale`. The operator-managed agent sends no report while no single profile selects its node, so that report only aged. Such a node now stays `ObservedOnly` with `ProfileMismatch` for an `observe` request whatever the age of its last report, where that report names the profile that selected the node then, as the NVIDIA reports of the operator-managed agent do: fleet readiness returns it for `state=ObservedOnly` instead of `state=Unknown` and `stale=true`, and previews include it. A node that a profile selects, a report that names no profile, and every other request still need a fresh report. Present in v1.0.0-rc.1 and v1.0.0-rc.2: for readiness tested there, for the preview read from their code. Checked in unit tests; it has not run on a live cluster.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading

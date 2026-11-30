@@ -368,16 +368,17 @@ func Evaluate(s Snapshot) Result {
 	if !agentHealthy(s) {
 		return finalize(result, StateUnknown, []ReasonCode{ReasonNoHealthyAgent}, s)
 	}
-	if s.Report == nil {
+	if !reportFresh(s) {
 		// A GPU node that no profile selects can only be observed: its agent
-		// sends no report until one does. That is an answer for observing
-		// the node only: any other request still finds no evidence.
-		if observing(s.Request) && s.Profile == nil && (s.ProfileSelection == ProfileSelectionNone || s.ProfileSelection == ProfileSelectionAmbiguous) {
+		// sends no report until one does, so the node has none, or the last
+		// one it sent, which names the profile the controller selected then,
+		// ages. That is an answer for observing the node only: any other
+		// request still finds no fresh evidence, and so does a report that
+		// names no profile, which an agent sends with or without one.
+		if observing(s.Request) && s.Profile == nil && (s.ProfileSelection == ProfileSelectionNone || s.ProfileSelection == ProfileSelectionAmbiguous) &&
+			(s.Report == nil || s.Report.ProfileUID != "") {
 			return finalize(result, StateObservedOnly, []ReasonCode{ReasonProfileMismatch}, s)
 		}
-		return finalize(result, StateUnknown, []ReasonCode{ReasonEvidenceStale}, s)
-	}
-	if !reportFresh(s) {
 		return finalize(result, StateUnknown, []ReasonCode{ReasonEvidenceStale}, s)
 	}
 	if len(missingEvidenceSources(s)) > 0 {

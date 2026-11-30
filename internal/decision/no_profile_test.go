@@ -67,6 +67,74 @@ func TestANodeWithoutASelectedProfileIsExplained(t *testing.T) {
 	}
 }
 
+// An agent that takes its profile from the controller sends no report while
+// no AcceleratorRuntimeProfile selects its node, so once the profile that did
+// is removed, the last report, which names it, ages. Observing such a node, or
+// one that more than one profile selects, answers as with a fresh report,
+// whatever the age of the report. A node that a profile selects, a snapshot
+// that does not say why it has no profile, a report that names no profile, as
+// agents send with or without one, and any other request still find the
+// report stale, and an agent that does not report still comes first.
+func TestAStaleReportOfANodeThatNoProfileSelectsIsObservedOnly(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	aged := func(request Request, selection ProfileSelection, age time.Duration) Snapshot {
+		s := testSnapshot(now)
+		s.Report.ObservedAt = now.Add(-age)
+		s.Profile, s.ProfileSelection, s.Request = nil, selection, request
+		return s
+	}
+	for _, request := range []Request{{}, {Class: ActionObserve}} {
+		for _, selection := range []ProfileSelection{ProfileSelectionNone, ProfileSelectionAmbiguous} {
+			fresh := Evaluate(aged(request, selection, time.Minute))
+			for _, age := range []time.Duration{11 * time.Minute, 30 * 24 * time.Hour} {
+				got := Evaluate(aged(request, selection, age))
+				if got.State != StateObservedOnly || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonProfileMismatch}) ||
+					!reflect.DeepEqual(got.RequiredActions, []string{"review_runtime_profile"}) || len(got.AllowedActions) != 0 || got.Permitted() {
+					t.Errorf("%q, %q, %s old: %s %v %v %v, permitted %v", request.Class, selection, age, got.State, got.ReasonCodes, got.RequiredActions, got.AllowedActions, got.Permitted())
+				}
+				if got.HumanSummary != fresh.HumanSummary || got.Explanation != fresh.Explanation {
+					t.Errorf("%q, %q, %s old explains %q, want %q as with a fresh report", request.Class, selection, age, got.HumanSummary, fresh.HumanSummary)
+				}
+			}
+		}
+	}
+
+	observe := Request{Class: ActionObserve}
+	selected := testSnapshot(now)
+	selected.Report.ObservedAt = now.Add(-11 * time.Minute)
+	selected.Request = observe
+	reset := Request{
+		Class: ActionRemediate, AcceleratorAction: types.AcceleratorActionResetDevice,
+		Scope: types.AcceleratorScopePhysicalDevice, TargetDeviceID: "GPU-a",
+	}
+	simulate, autonomous := reset, reset
+	simulate.Class, autonomous.Class = ActionSimulate, ActionAutonomous
+	unnamed := aged(observe, ProfileSelectionNone, 11*time.Minute)
+	unnamed.Report.ProfileUID, unnamed.Report.ProfileGeneration = "", 0
+	saidNone := selected
+	saidNone.ProfileSelection = ProfileSelectionNone
+	stale := map[string]Snapshot{
+		"a profile selects the node":                                 selected,
+		"a profile selects the node, though the selection says none": saidNone,
+		"no selection said":                                          aged(observe, "", 11*time.Minute),
+		"the report names no profile":                                unnamed,
+	}
+	for _, request := range []Request{{Class: ActionDiagnostic}, reset, simulate, autonomous} {
+		stale[string(request.Class)] = aged(request, ProfileSelectionNone, 11*time.Minute)
+	}
+	for name, s := range stale {
+		if got := Evaluate(s); got.State != StateUnknown || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonEvidenceStale}) {
+			t.Errorf("%s: %s %v, want Unknown EvidenceStale", name, got.State, got.ReasonCodes)
+		}
+	}
+
+	s := aged(observe, ProfileSelectionNone, 11*time.Minute)
+	s.Node.AgentLastSeen = now.Add(-11 * time.Minute)
+	if got := Evaluate(s); got.State != StateUnknown || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonNoHealthyAgent}) {
+		t.Errorf("silent agent: %s %v", got.State, got.ReasonCodes)
+	}
+}
+
 // The explanation of a node no profile selects sends the reader to a section
 // of a docs page by its heading, so that page must have the heading.
 func TestTheNoProfileExplanationNamesASectionThatExists(t *testing.T) {
