@@ -3,9 +3,12 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", "docs/**", "deploy/grafana/**"]
+    # Documentation as the changes job counts it. docs/quickstart.md is
+    # skipped here too: its pull request ran everything.
+    paths-ignore: ["**.md", "docs/**", "mkdocs.yml"]
+  # Every pull request runs, since a workflow skipped by its paths reports
+  # none of its required checks. The changes job decides what it builds.
   pull_request:
-    paths-ignore: ["**.md", "docs/**", "deploy/grafana/**"]
   # Lets release.yaml reuse this whole workflow as its gate: a tag must pass
   # exactly what every push passes before anything is signed or published.
   workflow_call:
@@ -29,8 +32,56 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Whether a pull request changes documentation only: Markdown, docs/ and
+  # mkdocs.yml, except docs/quickstart.md, whose demo recipe the installer
+  # suite runs. For such a pull request, a job that is a required check, or
+  # that one needs, skips its steps rather than being skipped: a skipped
+  # matrix job reports under its unexpanded name, and the required check
+  # would wait forever. A job that no required check needs is skipped whole.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.files.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+
+      - name: Changed files
+        id: files
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          docs_only=false
+          if [ "$EVENT_NAME" = pull_request ]; then
+            # The checkout is the pull request merged into its base, so the
+            # first parent is the base.
+            files="$(git diff --no-renames --name-only HEAD^1 HEAD)"
+            if [ -z "$files" ]; then
+              echo "no file changed"
+            else
+              docs_only=true
+              while IFS= read -r path; do
+                case "$path" in
+                  docs/quickstart.md) ;;
+                  *.md | docs/* | mkdocs.yml) continue ;;
+                esac
+                echo "needs every job: $path"
+                docs_only=false
+              done <<<"$files"
+            fi
+          fi
+          echo "docs_only=$docs_only" | tee -a "$GITHUB_OUTPUT"
+
   build-and-test:
     name: ${{ matrix.name }}
+    # Go tests read pages of docs/, so amd64 runs every step for a
+    # documentation-only change too.
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -60,23 +111,29 @@ jobs:
 
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
         with:
           go-version: "1.27.4"
           cache: true
 
       - name: Verify generated code
+        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
         run: make verify-generate
 
       - name: Third-party licenses are current
+        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
         run: make verify-licenses
 
       - name: Build
+        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
         run: make build
 
       - name: Vet
+        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
         run: go vet ./...
 
       - name: Adapter contract modules (pkg/accelerator, pkg/cloud)
+        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
         # Each has its own go.mod, so the root ./... does not reach them. They
         # must stay standard-library only and tidy.
         run: |
@@ -91,6 +148,7 @@ jobs:
           done
 
       - name: Test (both store backends)
+        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
         env:
           KUBENEURON_TEST_POSTGRES_DSN: postgres://postgres:test@127.0.0.1:5432/kubeneuron?sslmode=disable
         # -timeout 30m, not the default 10m per package. internal/controller
@@ -101,6 +159,7 @@ jobs:
 
   kind-amd64-groups:
     name: kind-integration (${{ matrix.suite }})
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -115,6 +174,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/kind-suite
+        if: needs.changes.outputs.docs_only != 'true'
         with:
           arch: ${{ matrix.arch }}
           kind_sha256: ${{ matrix.kind_sha256 }}
@@ -136,6 +196,7 @@ jobs:
 
   kind-arm64-groups:
     name: kind-integration-arm64 (${{ matrix.suite }})
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -150,6 +211,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/kind-suite
+        if: needs.changes.outputs.docs_only != 'true'
         with:
           arch: ${{ matrix.arch }}
           kind_sha256: ${{ matrix.kind_sha256 }}
@@ -172,6 +234,7 @@ jobs:
   kind-other:
     # Hosted runners: free and unlimited on public repositories.
     name: ${{ matrix.name }}
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -218,6 +281,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/kind-suite
+        if: needs.changes.outputs.docs_only != 'true'
         with:
           arch: ${{ matrix.arch }}
           kind_sha256: ${{ matrix.kind_sha256 }}
@@ -229,6 +293,8 @@ jobs:
 
   kind-replacement:
     name: kind-replacement (${{ matrix.provider }}${{ matrix.restart && format(', restart {0}', matrix.restart) || '' }}${{ matrix.removed_outside && ', node removed outside' || '' }}${{ matrix.tag && format(', {0}', matrix.tag) || '' }}${{ matrix.capacity && format(', {0}', matrix.capacity) || '' }})
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -594,6 +660,7 @@ jobs:
     # starts, that the agent still carries the host tools it shells out to,
     # and that the BuildKit path `make docker` uses has not broken.
     name: ${{ matrix.name }}
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -610,6 +677,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Verify the compiler stage is native
+        if: needs.changes.outputs.docs_only != 'true'
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
@@ -619,6 +687,7 @@ jobs:
           docker run --rm kubeneuron-build-check:ci uname -m
 
       - name: Verify the published image
+        if: needs.changes.outputs.docs_only != 'true'
         env:
           DOCKER_DEFAULT_PLATFORM: linux/${{ matrix.arch }}
         run: bash hack/verify-image.sh ci
