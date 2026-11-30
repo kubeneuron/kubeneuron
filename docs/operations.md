@@ -1478,7 +1478,7 @@ NVIDIA's packaged `dcgmi` or its libraries. With the GPU Operator installed,
 the node. KubeNeuron does not install the client: install it on the node
 yourself and set `hostTooling.dcgmiPath` to its path. Without a working
 client, the agent uses the narrower `nvidia-smi` source, runtime attestation
-stays `degraded`, and destructive actions remain blocked.
+stays `degraded`, and a GPU reset remains blocked.
 
 **If you already installed DCGM on your nodes**, that client is *not* picked up
 automatically, even though `hostTooling.binDir` comes first on the agent's PATH
