@@ -77,7 +77,7 @@ apart without parsing the error text.
 
 | Route | Purpose |
 |---|---|
-| `GET /api/v1/incidents` | list; filters `?state=OPEN,EXECUTING&node=<node>&limit=<n>`. An incident whose remove-first replacement waits carries `remove_first_held`, the line `kubeneuronctl status` prints for it |
+| `GET /api/v1/incidents` | list; filters `?state=OPEN,EXECUTING&node=<node>&limit=<n>`. An incident whose remove-first replacement waits carries `remove_first_held`, the line `kubeneuronctl status` prints for it. An `ecc-dbe-history` incident in `OBSERVING` carries `observed_lifetime_count: true`: `kubeneuronctl status` and the panel's Overview do not count it with the other incidents |
 | `GET /api/v1/incidents/{id}` | detail including the audit trail, the latest observed Kubernetes node conditions and the [incident evidence](#incident-evidence). Both provide context only and cannot trigger or authorize recovery. |
 | `POST /api/v1/incidents` | manual remediation trigger; body `{"node","class","actor?","gpu_uuid?","gpu_index?"}` — `node` and `class` are required; `actor` only with the static token |
 | `POST /api/v1/incidents/{id}/approve` | approve the pending step; body `{"actor","reason?","park_epoch?","impact_digest?"}` |

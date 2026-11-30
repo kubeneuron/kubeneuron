@@ -107,6 +107,28 @@ func LifetimeCount(class types.ProblemClass) bool {
 	return observeOnlyClasses[class].lifetime
 }
 
+// ObservedLifetimeCount reports whether inc only records a lifetime count:
+// its class is one and it is observed, with no step to run. Such an incident
+// can stay open for months, so kubeneuronctl status and the overview of the
+// panel do not count it with the other incidents or colour its GPU; they say
+// on one line, LifetimeCountLine, how many GPUs have one. In any other state
+// it counts as any incident.
+func ObservedLifetimeCount(inc *types.Incident) bool {
+	return LifetimeCount(inc.Class) && inc.State == types.StateObserving
+}
+
+// LifetimeCountLine is that line for n GPUs. It names double-bit ECC errors,
+// the one lifetime count; the panel builds the same text.
+func LifetimeCountLine(n int) string {
+	const list = " by: kubeneuronctl incidents --state OBSERVING"
+	if n == 1 {
+		return "1 GPU has a history of double-bit ECC errors (observed, no action), not counted above. Its incident is listed as " +
+			string(types.ClassECCDBEHistory) + list
+	}
+	return strconv.Itoa(n) + " GPUs have a history of double-bit ECC errors (observed, no action), not counted above. Their incidents are listed as " +
+		string(types.ClassECCDBEHistory) + list
+}
+
 // AlertClasses returns every problem class the metric-alert path can produce.
 // It is the third detection source beside XIDTable and FaultTable, and it
 // exists so a coverage audit can ask "what can this build emit?" without

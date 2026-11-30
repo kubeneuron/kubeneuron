@@ -15,6 +15,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/decision"
+	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/operations"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -425,6 +426,84 @@ process.stdout.write(JSON.stringify([
 	}
 	if got[1] != "" {
 		t.Fatalf("lines without a held replacement: %q", got[1])
+	}
+}
+
+// An observed incident that only records a GPU's lifetime count is not an
+// active incident on the overview and leaves its GPU's square green; a line
+// under the cards, dim, says how many GPUs have one, in the words of
+// kubeneuronctl status. Such an incident in another state counts as any
+// other, and a fault on the same GPU colours the square as before.
+func TestPanelOverviewCountsLifetimeCountsOnALineOfTheirOwn(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `<div id="lifetimeCounts" class="dimmer small" style="display:none;margin:.2rem 0 .6rem"></div>`) {
+		t.Fatal("the overview has no dim line for the lifetime counts")
+	}
+	incident := func(id string, class types.ProblemClass, state types.IncidentState, gpu string) map[string]any {
+		inc := map[string]any{"id": id, "class": class, "state": state, "updated_at": "2026-11-30T10:00:00Z",
+			"target": map[string]string{"node": "n1", "gpu_uuid": gpu}}
+		if detect.ObservedLifetimeCount(&types.Incident{Class: class, State: state}) {
+			inc["observed_lifetime_count"] = true
+		}
+		return inc
+	}
+	history, fault := types.ClassECCDBEHistory, types.ClassECCDBE
+	views := [][]map[string]any{
+		{
+			incident("h1", history, types.StateObserving, "GPU-1"),
+			incident("h2", history, types.StateObserving, "GPU-2"),
+			incident("fault", fault, types.StateExecuting, "GPU-2"),
+			incident("h3", history, types.StateNeedsHuman, "GPU-3"),
+		},
+		{incident("h1", history, types.StateObserving, "GPU-1")},
+		{incident("fault", fault, types.StateObserving, "GPU-1")},
+	}
+	type overview struct{ Stats, Display, Line, Grid string }
+	var got []overview
+	panelScript(t, []string{"statCard", "heartbeatFresh", "removeFirstHeld", "lifetimeCountLine", "gpuClassFor", "utcTime", "renderOverview"}, `
+const views = JSON.parse(process.argv[1]);
+const elements = {};
+const $ = id => elements[id] || (elements[id] = {style: {}});
+const topoSeen = {};
+let cache;
+const out = [];
+for(const incidents of views){
+  cache = {incidents, nodes: [{name: "n1", agent_last_seen: new Date().toISOString(),
+    gpus: ["GPU-1", "GPU-2", "GPU-3"].map((uuid, index) => ({index, uuid, model: "m"}))}]};
+  renderOverview();
+  out.push({Stats: $("stats").innerHTML, Display: $("lifetimeCounts").style.display,
+    Line: $("lifetimeCounts").textContent, Grid: $("fleetGrid").innerHTML});
+}
+process.stdout.write(JSON.stringify(out));
+`, views, &got)
+	active := regexp.MustCompile(`<div class="stat card ([a-z]*)"><div class="n">(\d+)</div><div class="l">active incidents</div>`)
+	squares := regexp.MustCompile(`<div class="gpu ([a-z]+)" title="#\d+ m\n(GPU-\d)"`)
+	for i, want := range []struct {
+		active, line string
+		squares      map[string]string
+	}{
+		{"attn 2", detect.LifetimeCountLine(2), map[string]string{"GPU-1": "okk", "GPU-2": "hot", "GPU-3": "crit"}},
+		{" 0", detect.LifetimeCountLine(1), map[string]string{"GPU-1": "okk", "GPU-2": "okk", "GPU-3": "okk"}},
+		{"attn 1", "", map[string]string{"GPU-1": "hot", "GPU-2": "okk", "GPU-3": "okk"}},
+	} {
+		view := got[i]
+		m := active.FindStringSubmatch(view.Stats)
+		if m == nil || m[1]+" "+m[2] != want.active {
+			t.Errorf("view %d: active incidents card %q, want %q", i, view.Stats, want.active)
+		}
+		if display := map[bool]string{true: "block", false: "none"}[want.line != ""]; view.Line != want.line || view.Display != display {
+			t.Errorf("view %d: line %q (%s), want %q (%s)", i, view.Line, view.Display, want.line, display)
+		}
+		colours := map[string]string{}
+		for _, sq := range squares.FindAllStringSubmatch(view.Grid, -1) {
+			colours[sq[2]] = sq[1]
+		}
+		if !reflect.DeepEqual(colours, want.squares) {
+			t.Errorf("view %d: squares %v, want %v", i, colours, want.squares)
+		}
 	}
 }
 

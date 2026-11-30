@@ -671,17 +671,21 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := make([]incidentRow, len(incidents))
 	for i, inc := range incidents {
-		rows[i] = incidentRow{Incident: inc, RemoveFirstHeld: types.RemoveFirstHeld(inc)}
+		rows[i] = incidentRow{Incident: inc, RemoveFirstHeld: types.RemoveFirstHeld(inc),
+			ObservedLifetimeCount: detect.ObservedLifetimeCount(inc)}
 	}
 	writeJSON(w, rows)
 }
 
 // incidentRow is one incident of the list. RemoveFirstHeld is the line
 // kubeneuronctl status prints for a remove-first replacement that waits;
-// absent otherwise.
+// absent otherwise. ObservedLifetimeCount marks an incident that only records
+// a lifetime count of errors, which the panel's overview, as kubeneuronctl
+// status, does not count as active; absent otherwise.
 type incidentRow struct {
 	*types.Incident
-	RemoveFirstHeld string `json:"remove_first_held,omitempty"`
+	RemoveFirstHeld       string `json:"remove_first_held,omitempty"`
+	ObservedLifetimeCount bool   `json:"observed_lifetime_count,omitempty"`
 }
 
 // IncidentDetail is the incident plus its full audit trail. ImpactPreviewDigest

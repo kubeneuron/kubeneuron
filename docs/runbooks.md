@@ -35,8 +35,10 @@ once the alert has not repeated for that window. A double-bit error the GPU
 reports now (XID 48 or `GpuDoubleBitEccVolatile`) opens an `ecc-dbe`
 incident of its own. `kubeneuronctl incidents show <id>` prints
 `opened by: alert GpuDoubleBitEccAggregate` for an incident this alert
-opened. Check the trend on the ECC dashboard panel; pair with
-`GpuRemappedRowsHigh` to decide replacement.
+opened. While the incident is `OBSERVING`, `kubeneuronctl status` and the
+Overview of the panel do not count it with the other incidents; one line
+says how many GPUs have such an incident. Check the trend on the ECC
+dashboard panel; pair with `GpuRemappedRowsHigh` to decide replacement.
 
 ### GpuRowRemapPending
 

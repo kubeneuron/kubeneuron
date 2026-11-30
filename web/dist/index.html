@@ -309,6 +309,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
       </div>
       <div id="recoveryReport" aria-live="polite">Loading recovery report…</div>
       <div class="stats" id="stats"></div>
+      <div id="lifetimeCounts" class="dimmer small" style="display:none;margin:.2rem 0 .6rem"></div>
       <div id="gpuVisibility" class="notice" style="display:none"></div>
       <div id="removeFirstHeld" class="notice" style="display:none"></div>
       <div id="providerHolds" class="notice" style="display:none"></div>
@@ -627,7 +628,7 @@ function renderIncidents(){
     || `<tr><td colspan="7" class="dimmer">nothing here — the fleet is healthy</td></tr>`;
 }
 function gpuClassFor(node, uuid){
-  const incs = cache.incidents.filter(i => i.target.node === node && ACTIVE(i.state));
+  const incs = cache.incidents.filter(i => i.target.node === node && ACTIVE(i.state) && !i.observed_lifetime_count);
   for(const i of incs){
     if(i.target.gpu_uuid === uuid)
       return ["AWAITING_APPROVAL","NEEDS_HUMAN"].includes(i.state) ? "crit" : "hot";
@@ -642,9 +643,19 @@ function heartbeatFresh(nodeSeen){
 function removeFirstHeld(incs){
   return incs.filter(i => i.remove_first_held).map(i => `<div>${esc(i.remove_first_held)}</div>`).join("");
 }
+// The line kubeneuronctl status prints for the GPUs whose incident only
+// records a lifetime count of errors; the controller marks those incidents,
+// and they count neither as active nor on the GPU's square.
+function lifetimeCountLine(n){
+  const list = " by: kubeneuronctl incidents --state OBSERVING";
+  return n === 1
+    ? "1 GPU has a history of double-bit ECC errors (observed, no action), not counted above. Its incident is listed as ecc-dbe-history" + list
+    : `${n} GPUs have a history of double-bit ECC errors (observed, no action), not counted above. Their incidents are listed as ecc-dbe-history` + list;
+}
 function renderOverview(){
   const incs = cache.incidents, nodes = cache.nodes;
-  const active = incs.filter(i => ACTIVE(i.state));
+  const active = incs.filter(i => ACTIVE(i.state) && !i.observed_lifetime_count);
+  const lifetimeCounts = incs.filter(i => i.observed_lifetime_count).length;
   const approvals = incs.filter(i => i.state === "AWAITING_APPROVAL").length;
   const stuck = incs.filter(i => i.state === "NEEDS_HUMAN").length;
   const gpus = nodes.reduce((a,n) => a + (n.gpus||[]).length, 0);
@@ -655,6 +666,8 @@ function renderOverview(){
     statCard(stuck, "needs human", stuck ? "bad":"") +
     statCard(nodes.length - staleAgents + "/" + nodes.length, "agents healthy", staleAgents ? "bad":"ok") +
     statCard(gpus, "GPUs watched", "");
+  $("lifetimeCounts").style.display = lifetimeCounts ? "block" : "none";
+  $("lifetimeCounts").textContent = lifetimeCounts ? lifetimeCountLine(lifetimeCounts) : "";
   const held = removeFirstHeld(incs);
   $("removeFirstHeld").style.display = held ? "block" : "none";
   $("removeFirstHeld").innerHTML = held;

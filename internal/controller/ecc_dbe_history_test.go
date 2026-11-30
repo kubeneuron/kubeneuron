@@ -129,7 +129,7 @@ func TestECCDBEHistoryRepeatsKeepOneQuietIncident(t *testing.T) {
 	if got, err := st.GetIncident(ctx, inc.ID); err != nil || got.State != types.StateResolved {
 		t.Fatalf("after the window: %+v, %v; want RESOLVED", got, err)
 	}
-	if !notifier.hasMessage("observed incident resolved: quiet for 24h0m0s") {
+	if !notifier.hasMessage("observed incident resolved: quiet for 24 hours") {
 		t.Fatalf("notifications = %+v, want the quiet resolution", notifier.events)
 	}
 }

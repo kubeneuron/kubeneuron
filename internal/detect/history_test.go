@@ -46,6 +46,40 @@ func TestAggregateDBEAlertOpensItsOwnObserveOnlyClass(t *testing.T) {
 	}
 }
 
+// Only an observed incident of the lifetime count is left out of the active
+// ones; the line about such GPUs names double-bit ECC errors, so that count
+// must stay the one lifetime count.
+func TestObservedLifetimeCount(t *testing.T) {
+	for _, tc := range []struct {
+		class types.ProblemClass
+		state types.IncidentState
+		want  bool
+	}{
+		{types.ClassECCDBEHistory, types.StateObserving, true},
+		{types.ClassECCDBEHistory, types.StateNeedsHuman, false},
+		{types.ClassECCDBEHistory, types.StateResolved, false},
+		{types.ClassECCDBE, types.StateObserving, false},
+		{types.ClassAgentDown, types.StateObserving, false},
+	} {
+		if got := ObservedLifetimeCount(&types.Incident{Class: tc.class, State: tc.state}); got != tc.want {
+			t.Errorf("%s in %s: %v, want %v", tc.class, tc.state, got, tc.want)
+		}
+	}
+	for class, c := range observeOnlyClasses {
+		if c.lifetime != (class == types.ClassECCDBEHistory) {
+			t.Errorf("%s: lifetime %v; LifetimeCountLine names only double-bit ECC errors", class, c.lifetime)
+		}
+	}
+	for n, want := range map[int]string{
+		1: "1 GPU has a history of double-bit ECC errors (observed, no action), not counted above. Its incident is listed as ecc-dbe-history by: kubeneuronctl incidents --state OBSERVING",
+		3: "3 GPUs have a history of double-bit ECC errors (observed, no action), not counted above. Their incidents are listed as ecc-dbe-history by: kubeneuronctl incidents --state OBSERVING",
+	} {
+		if got := LifetimeCountLine(n); got != want {
+			t.Errorf("LifetimeCountLine(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
 // The reason of ecc-dbe-history names the threshold of the rule that opens
 // it, in both copies of the rule.
 func TestAggregateDBEReasonNamesTheRuleThreshold(t *testing.T) {

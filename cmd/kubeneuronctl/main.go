@@ -22,6 +22,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/term"
 
+	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/httpapi"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -176,8 +177,14 @@ func cmdStatus() *cobra.Command {
 		if err := c.do("GET", "/api/v1/pause", nil, &pause); err != nil {
 			return err
 		}
-		byState := map[types.IncidentState]int{}
+		// An incident that only records a GPU's lifetime count of errors can
+		// stay open for months; it is counted on a line of its own.
+		byState, lifetimeCounts := map[types.IncidentState]int{}, 0
 		for _, inc := range incidents {
+			if detect.ObservedLifetimeCount(inc) {
+				lifetimeCounts++
+				continue
+			}
 			byState[inc.State]++
 		}
 		out := cmd.OutOrStdout()
@@ -202,7 +209,7 @@ func cmdStatus() *cobra.Command {
 		}
 		_, _ = fmt.Fprint(out, providerHoldLines(c))
 		_, _ = fmt.Fprint(out, notificationDropLines(c))
-		_, _ = fmt.Fprintf(out, "incidents: %d total\n", len(incidents))
+		_, _ = fmt.Fprintf(out, "incidents: %d total\n", len(incidents)-lifetimeCounts)
 		for _, state := range []types.IncidentState{
 			types.StateOpen, types.StateObserving, types.StateEvaluating,
 			types.StateAwaitingApproval, types.StateExecuting, types.StateVerifying,
@@ -211,6 +218,9 @@ func cmdStatus() *cobra.Command {
 			if n := byState[state]; n > 0 {
 				_, _ = fmt.Fprintf(out, "  %-18s %d\n", state, n)
 			}
+		}
+		if lifetimeCounts > 0 {
+			_, _ = fmt.Fprintln(out, detect.LifetimeCountLine(lifetimeCounts))
 		}
 		_, _ = fmt.Fprint(out, storeRetentionLines(c))
 		var data map[string]string

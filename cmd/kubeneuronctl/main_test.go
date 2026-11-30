@@ -595,6 +595,38 @@ func TestStatusHeldResize(t *testing.T) {
 	checkGolden(t, "status-held-resize.golden", []byte(out))
 }
 
+// status leaves an observed incident that only records a GPU's lifetime count
+// out of the incident counts and says on one line how many GPUs have one. In
+// another state such an incident counts as any other.
+func TestStatusCountsLifetimeCountsOnALineOfTheirOwn(t *testing.T) {
+	history := func(id, gpu string, state types.IncidentState) types.Incident {
+		return types.Incident{ID: id, Class: types.ClassECCDBEHistory, State: state, Target: types.Target{Node: "n1", GPUUUID: gpu}}
+	}
+	incidents := []types.Incident{
+		history("h1", "GPU-1", types.StateObserving),
+		history("h2", "GPU-2", types.StateObserving),
+		history("h3", "GPU-3", types.StateNeedsHuman),
+		history("h4", "GPU-4", types.StateResolved),
+		{ID: "fault", Class: types.ClassECCDBE, State: types.StateObserving, Target: types.Target{Node: "n1", GPUUUID: "GPU-1"}},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/incidents":
+			_ = json.NewEncoder(w).Encode(incidents)
+		case "/api/v1/pause":
+			_ = json.NewEncoder(w).Encode(map[string]bool{"paused": false})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	out, err := runCommand(t, server.URL, "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkGolden(t, "status-lifetime-counts.golden", []byte(out))
+}
+
 func TestShowMissingGPUIdentity(t *testing.T) {
 	inc := types.Incident{ID: "inc-amd", OpenedAt: time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC), SignalSeen: 1, Vendor: "amd", Class: types.ClassDriverHang, State: types.StateNeedsHuman, Playbook: "gpu-reset", Target: types.Target{Node: "n1", GPUIndex: -1, PCIAddr: "0000:c3:00"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
