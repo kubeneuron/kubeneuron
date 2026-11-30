@@ -12,6 +12,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/cloudtest"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/test/replacement/restartsim"
 )
@@ -103,5 +104,48 @@ func TestKindSimulatorRefusesForQuota(t *testing.T) {
 	g := api.(*rehearsalClient).fixture.groups[0]
 	if g.target != 1 || len(g.members) != 1 || g.members[0].Name != "replacement-test-worker" {
 		t.Fatalf("pool after the release: size %d, members %+v", g.target, g.members)
+	}
+}
+
+// With REHEARSAL_LOSE=delete on a pool under the cluster autoscaler, the
+// first delete finds its instance gone and the replacement finishes; the
+// second is applied with its answer lost, and the restarted provider reads
+// the recorded instance as deleted. The autoscaler adds one instance after
+// each.
+func TestKindSimulatorAutoscaledDelete(t *testing.T) {
+	t.Setenv("REHEARSAL_DELETE_SNAPSHOT", filepath.Join(t.TempDir(), "snapshot.json"))
+	t.Setenv("REHEARSAL_LOSE", "delete")
+	t.Setenv("REHEARSAL_FIRST_NODE", "replacement-test-worker")
+	t.Setenv("REHEARSAL_GKE_AUTOSCALER", "replacement-test-second,replacement-test-final")
+	s := settings{project: testProject, location: testLocation, cluster: testCluster}
+	api, err := newSDKAPI(t.Context(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := newWithAPI(s, api)
+	first := testProject + "/" + testZone + "/replacement-test-worker"
+	if err := p.Replace(t.Context(), first); err != nil {
+		t.Fatalf("replace of an instance gone before its delete: %v", err)
+	}
+	second := testProject + "/" + testZone + "/replacement-test-second"
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := p.ReplaceNamedWithIntent(ctx, second, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("response: %v", err)
+	}
+	if api, err = newSDKAPI(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	state, err := newWithAPI(s, api).ObserveRemoveFirstDelete(t.Context(), second, testPool, "replacement-test-second")
+	if err != nil || state != removefirst.Deleted {
+		t.Fatalf("after the restart: %v, %v", state, err)
+	}
+	var snap resizeSnapshot
+	if _, err := restartsim.Load(os.Getenv("REHEARSAL_DELETE_SNAPSHOT"), &snap); err != nil {
+		t.Fatal(err)
+	}
+	g := snap.Groups[0]
+	if snap.DeleteCalls != 2 || snap.DeleteEffects != 1 || g.Target != 1 || len(g.Members) != 1 || g.Members[0].Name != "replacement-test-final" {
+		t.Fatalf("snapshot %+v", snap)
 	}
 }

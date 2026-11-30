@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/test/replacement/restartsim"
 )
 
@@ -19,8 +21,11 @@ type rehearsalClient struct {
 	mu        sync.Mutex
 	fixture   *fakeGKE
 	firstNode string
-	path      string
-	snapshot  resizeSnapshot
+	// autoscaled are the instances the simulated cluster autoscaler adds to
+	// the pool, one after each delete from it, in order.
+	autoscaled []string
+	path       string
+	snapshot   resizeSnapshot
 }
 
 // resizeSnapshot is the simulated pool on the rehearsal volume: a restarted
@@ -28,7 +33,13 @@ type rehearsalClient struct {
 type resizeSnapshot struct {
 	// Calls are the resizes that set the pool back after a remove-first
 	// delete.
-	Calls      int             `json:"resize_calls"`
+	Calls int `json:"resize_calls"`
+	// DeleteCalls are the deletes of instances from the pool, and
+	// DeleteEffects those that removed one.
+	DeleteCalls   int `json:"delete_calls"`
+	DeleteEffects int `json:"delete_effects"`
+	// Autoscaled are the instances the simulated cluster autoscaler added.
+	Autoscaled int             `json:"autoscaled"`
 	Groups     []snapshotGroup `json:"groups"`
 	Ops        []operation     `json:"ops"`
 	Deleted    []string        `json:"deleted"`
@@ -50,6 +61,13 @@ func newSDKAPI(_ context.Context, _ settings) (gkeAPI, error) {
 		f.createMessages = []string{fmt.Sprintf("Instance '%s' creation failed: Quota 'PREEMPTIBLE_NVIDIA_T4_GPUS' exceeded.  Limit: 1.0 in region us-central1.", testName(testZone, f.groups[0].next))}
 	}
 	c := &rehearsalClient{fixture: f, firstNode: os.Getenv("REHEARSAL_FIRST_NODE"), path: os.Getenv("REHEARSAL_DELETE_SNAPSHOT")}
+	if names := os.Getenv("REHEARSAL_GKE_AUTOSCALER"); names != "" {
+		// The pool is under the cluster autoscaler: KubeNeuron only deletes
+		// from it, and the autoscaler adds the instance that takes the place
+		// of the one deleted.
+		f.autoscaling = true
+		c.autoscaled = strings.Split(names, ",")
+	}
 	found := false
 	if c.path != "" {
 		var err error
@@ -154,13 +172,57 @@ func (c *rehearsalClient) SetPoolSize(ctx context.Context, pool string, size int
 	return name, nil
 }
 
+// DeleteInstances deletes from the pool. With REHEARSAL_LOSE=delete on an
+// autoscaled pool the first delete finds its instance already gone, as when
+// its group removed it after the controller's checks, and is refused; the
+// second is applied and its answer never returns.
 func (c *rehearsalClient) DeleteInstances(ctx context.Context, g groupRef, names []string, requestID string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.snapshot.DeleteCalls++
+	lose := os.Getenv("REHEARSAL_LOSE") == "delete" && len(c.autoscaled) > 0
+	if lose && c.snapshot.DeleteCalls == 1 {
+		grp, err := c.fixture.group(g)
+		if err != nil {
+			return err
+		}
+		for _, n := range names {
+			grp.members = slices.DeleteFunc(grp.members, func(m member) bool { return m.Name == n })
+			grp.target--
+			c.fixture.deleted = append(c.fixture.deleted, n)
+		}
+		c.autoscale(grp)
+		if err := c.save(); err != nil {
+			return err
+		}
+		return fmt.Errorf("instance %s is not a member of instance group %s: %w", strings.Join(names, ","), g.name, removefirst.ErrRefused)
+	}
 	if err := c.fixture.DeleteInstances(ctx, g, names, requestID); err != nil {
+		return errors.Join(err, c.save())
+	}
+	c.snapshot.DeleteEffects++
+	if grp, err := c.fixture.group(g); err == nil {
+		c.autoscale(grp)
+	}
+	if err := c.save(); err != nil {
 		return err
 	}
-	return c.save()
+	if lose && c.snapshot.DeleteCalls == 2 {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
+
+// autoscale adds the next instance of the simulated cluster autoscaler to
+// group g, if it has one left.
+func (c *rehearsalClient) autoscale(g *fakeGroup) {
+	if c.snapshot.Autoscaled >= len(c.autoscaled) {
+		return
+	}
+	g.members = append(g.members, member{Name: c.autoscaled[c.snapshot.Autoscaled], Action: "NONE", Status: "RUNNING"})
+	g.target++
+	c.snapshot.Autoscaled++
 }
 
 func (c *rehearsalClient) Permissions(ctx context.Context, permissions []string) ([]string, error) {

@@ -46,6 +46,7 @@ REPLACEMENT_PROVIDER=aks make test-replacement-restart-kind
 REPLACEMENT_PROVIDER=aks RESTART_SCENARIO=identity-changed make test-replacement-restart-kind
 REPLACEMENT_PROVIDER=aks RESTART_SCENARIO=lost-grow make test-replacement-restart-kind
 REPLACEMENT_PROVIDER=gke RESTART_SCENARIO=lost-resize make test-replacement-restart-kind
+REPLACEMENT_PROVIDER=gke RESTART_SCENARIO=lost-delete make test-replacement-restart-kind
 ```
 
 During remove-first, the simulator records the accepted delete on the rehearsal
@@ -61,6 +62,14 @@ grow is applied and its answer lost; only the new controller deletes the
 machine. In `lost-resize` the GKE resize that sets the pool back is applied
 and its answer lost; the new controller sends no second resize and ends the
 plan on the pool's final state.
+In `lost-delete` the GKE pool is under the cluster autoscaler, which the
+simulator plays by adding one instance after each delete (only the rehearsal
+build reads `REHEARSAL_GKE_AUTOSCALER`). The first delete finds the worker's
+instance already gone, as when its group removed it after the controller's
+checks, and is refused: the incident must resolve on the next node without a
+person. The delete of that node is applied and its answer lost; the new
+controller must read the instance deleted from its group and from Compute
+Engine, send no second delete and resolve on the node the autoscaler added.
 Set `KIND_ARTIFACTS_DIR` to retain the simulator snapshot and incident audit.
 
 ## Controller restart during the add-first delete

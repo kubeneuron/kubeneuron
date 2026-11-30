@@ -89,6 +89,8 @@ case ${TAG_SCENARIO:-} in
 esac
 # The GKE simulator refuses every new node for GPU quota.
 gke_refuse=
+# The GKE pool is under the cluster autoscaler, which adds these instances.
+gke_autoscaler=
 case ${CAPACITY_SCENARIO:-} in
   "") ;;
   quota-refused) [[ ${REPLACEMENT_PROVIDER:-aws} == gke && -z ${RESTART_SCENARIO:-} ]] || exit 2
@@ -108,6 +110,9 @@ case ${RESTART_SCENARIO:-} in
     snapshot=/var/lib/kube-neuron/delete-snapshot.json; lose=grow ;;
   lost-resize) [[ ${REPLACEMENT_PROVIDER:-aws} == gke ]] || exit 2
     snapshot=/var/lib/kube-neuron/delete-snapshot.json; lose=resize ;;
+  lost-delete) [[ ${REPLACEMENT_PROVIDER:-aws} == gke ]] || exit 2
+    snapshot=/var/lib/kube-neuron/delete-snapshot.json; lose=delete
+    gke_autoscaler="$CLUSTER_NAME-successor,$CLUSTER_NAME-final" ;;
   identity-changed) [[ ${REPLACEMENT_PROVIDER:-aws} == aks ]] || exit 2
     snapshot=/var/lib/kube-neuron/delete-snapshot.json; reuse=1 ;;
   add-first-delete) [[ ${REPLACEMENT_PROVIDER:-aws} == aks ]] || exit 2
@@ -116,7 +121,7 @@ case ${RESTART_SCENARIO:-} in
 esac
 docker build ${controller_from:+--build-arg REHEARSAL_CONTROLLER_IMAGE="$controller_from"} --build-arg REHEARSAL_DELETE_SNAPSHOT="$snapshot" --build-arg REHEARSAL_REUSE_MACHINE="$reuse" --build-arg REHEARSAL_LOSE="$lose" --build-arg REHEARSAL_AWS_LEAVE="$aws_leave" --build-arg REHEARSAL_AWS_LAUNCH="${REHEARSAL_AWS_LAUNCH:-}" --build-arg REHEARSAL_FIRST_NODE="$CLUSTER_NAME-worker" \
   --build-arg REHEARSAL_AKS_GATE="$aks_gate" --build-arg REHEARSAL_AKS_GROW="$aks_grow" --build-arg REHEARSAL_AKS_DELETE="$aks_delete" \
-  --build-arg REHEARSAL_REMOVE_FIRST_DEADLINE="$deadline" --build-arg REHEARSAL_GKE_REFUSE="$gke_refuse" -f "$d/Dockerfile" -t "$control" .
+  --build-arg REHEARSAL_REMOVE_FIRST_DEADLINE="$deadline" --build-arg REHEARSAL_GKE_REFUSE="$gke_refuse" --build-arg REHEARSAL_GKE_AUTOSCALER="$gke_autoscaler" -f "$d/Dockerfile" -t "$control" .
 arch=$(docker image inspect "$base" --format '{{.Architecture}}')
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$work/nvidia-smi" "./$d/smi"
 docker build --build-arg AGENT_IMAGE="$base" -f "$d/smi/Dockerfile" -t "$AGENT_IMAGE" "$work"

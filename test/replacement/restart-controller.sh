@@ -20,9 +20,13 @@ dir=$("${k[@]}" get pv "$pv" -o json | jq -er '.spec.hostPath.path // .spec.loca
 # the delete of the old machine is applied and its answer lost. terminating:
 # the add-first decrement on EKS is applied and its answer lost, and the old
 # instance is still terminating in its group when the new controller reads it.
+# lost-delete: on a GKE pool under the cluster autoscaler, the delete of the
+# instance is applied and its answer lost, after the one before it found its
+# instance already gone.
 case $RESTART_SCENARIO in
   lost-grow) accepted='.grow_calls==1 and .grow_effects==1 and .delete_calls==0' ;;
   lost-resize) accepted='.resize_calls==1' ;;
+  lost-delete) accepted='.delete_calls==2 and .delete_effects==1' ;;
   *) accepted='.delete_calls==1 and .delete_effects==1' ;;
 esac
 snapshot() { docker exec "$host" cat "$dir/delete-snapshot.json" >"$EVIDENCE_DIR/delete.json" 2>/dev/null && jq -e "$accepted" "$EVIDENCE_DIR/delete.json" >/dev/null; }
@@ -74,6 +78,9 @@ elif [[ $RESTART_SCENARIO != identity-changed ]]; then
   if [[ ${REPLACEMENT_PROVIDER:-aws} == aks ]]; then
     final=aks-gpu-12345678-vmss000002
     final_id="${INITIAL_ID%/*}/2"
+  elif [[ $RESTART_SCENARIO == lost-delete ]]; then
+    # The instance the simulated autoscaler added after the delete.
+    final_id="${INITIAL_ID%/*}/$final"
   elif [[ ${REPLACEMENT_PROVIDER:-aws} == gke ]]; then
     plan_restored() { api "incidents/$id" >"$audit" && jq -e '.incident.remove_first.outcome=="restored" and (.incident.remove_first.state.resize_diff|strings|length)>0' "$audit" >/dev/null; }
     wait_until plan_restored
@@ -92,6 +99,12 @@ if [[ $RESTART_SCENARIO == lost-resize ]]; then
   # One resize, never sent again, and every zone back at its size.
   size=$(jq -er '.incident.remove_first.state.size' "$audit")
   accepted='.resize_calls==1 and all(.groups[]; .target=='"$size"')'
+elif [[ $RESTART_SCENARIO == lost-delete ]]; then
+  # No second delete: the new controller read the instance deleted from its
+  # group and from Compute Engine, with no person, and the pool kept its
+  # size through the autoscaler.
+  jq -e --arg node "$final" --arg correlation pool -f assert-resolution.jq "$audit" >/dev/null
+  accepted='.delete_calls==2 and .delete_effects==1 and .autoscaled==2 and all(.groups[]; .target==1)'
 elif [[ $RESTART_SCENARIO == add-first-delete ]]; then
   # The successor took the old node's place, and the pool is back at its
   # size without the successor tag, so the next replacement in it does not

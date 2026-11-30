@@ -217,6 +217,11 @@ worker="$CLUSTER_NAME-worker"
 successor="$CLUSTER_NAME-successor"
 final="$CLUSTER_NAME-final"
 audit="$EVIDENCE_DIR/A.json"
+if [[ ${RESTART_SCENARIO:-} == lost-delete ]]; then
+  # shellcheck source=test/replacement/autoscaled-delete.sh
+  source ./autoscaled-delete.sh
+  exit 0
+fi
 wait_until pool_ready AddFirst
 wait_until policy_loaded kind-nvidia
 initial_uid=$("${k[@]}" get node "$worker" -o jsonpath='{.metadata.uid}')

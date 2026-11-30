@@ -25,9 +25,9 @@ def entries($action): [.audit[] | select(.action == $action)];
   elif $scenario == "lost-resize" then
     .incident.state == "RESOLVED" and ($held | length) == 0
     and ($end[0].result | endswith(": confirmed by the pool's final state, not by the cloud operation"))
-  else ($scenario == "resolved" or $scenario == "lost-grow" or $addfirst) and .incident.state == "RESOLVED" and ($held | length) == 0
+  else ($scenario == "resolved" or $scenario == "lost-grow" or $scenario == "lost-delete" or $addfirst) and .incident.state == "RESOLVED" and ($held | length) == 0
     and ($scenario != "lost-grow" or (entries("remove-first-delete-intent") | length) == 0)
-    and (($addfirst | not) or all(.audit[]; .to_state != "NEEDS_HUMAN"))
+    and (($addfirst or $scenario == "lost-delete" | not) or all(.audit[]; .to_state != "NEEDS_HUMAN"))
     and ($recovered | length) == 1 and $recovered[0].id > $confirmed[0].id
     and $recovered[0].actor == "system" and $recovered[0].to_state == "VERIFYING"
   end)
