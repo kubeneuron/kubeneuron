@@ -197,14 +197,17 @@ func (c *Controller) pollInterruptions(ctx context.Context) {
 		if _, err := c.store.GetNode(ctx, n.Node); err != nil {
 			if !errors.Is(err, store.ErrNotFound) {
 				// The store could not say: the notice stays in force, so
-				// the node's incident is not closed on a failed read.
+				// the node's incident is not closed on a failed read. It
+				// is not written either, so it is not acknowledged: the
+				// queue keeps it for the next pass.
 				current[n.Node] = true
 				recorded[n.Key] = c.interruptions.seen(n.Key)
 				if c.logOnce.first("interruption-node/" + n.Node + "/" + err.Error()) {
 					c.log.Warn("could not read the node of an announced interruption", "node", n.Node, "err", err)
 				}
+				continue
 			}
-			// Otherwise not a node KubeNeuron manages.
+			// Not a node KubeNeuron manages.
 			ack(n)
 			continue
 		}

@@ -156,6 +156,34 @@ func TestQueuedNoticeIsAcknowledgedOnlyOnceRecorded(t *testing.T) {
 	}
 }
 
+// A queued notice for a node the store cannot read is not written, so it is
+// not acknowledged: it stays on the queue and opens the incident once the
+// store answers again.
+func TestQueuedNoticeIsNotAcknowledgedWhenTheNodeCannotBeRead(t *testing.T) {
+	c, st, plat := queueFixture(t)
+	ctx := context.Background()
+	failing := &countingStore{Store: st, getNodeErr: errors.New("database is locked")}
+	c.store = failing
+	n := queuedSpot("n1")
+	plat.deliver(n)
+	c.pollInterruptions(ctx)
+	if plat.wasAcked(n.Key) || !plat.pending(n.Key) {
+		t.Fatal("a notice for a node the store could not read was acknowledged")
+	}
+	if incidents, _ := st.ListIncidents(ctx, store.IncidentFilter{}); len(incidents) != 0 {
+		t.Fatalf("opened %d incidents on a failed node read", len(incidents))
+	}
+
+	failing.mu.Lock()
+	failing.getNodeErr = nil
+	failing.mu.Unlock()
+	c.pollInterruptions(ctx)
+	if !plat.wasAcked(n.Key) {
+		t.Fatal("the notice was not acknowledged once recorded")
+	}
+	interruptionIncident(t, st, "n1")
+}
+
 // A queue delivers a notice once: that it is no longer read does not end the
 // incident, also after a restart forgets what was read.
 func TestQueuedNoticeDoesNotEndWhenNoLongerRead(t *testing.T) {
