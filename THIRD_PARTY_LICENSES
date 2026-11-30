@@ -5337,7 +5337,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 
-===== github.com/aws/smithy-go@v1.28.10/LICENSE =====
+===== github.com/aws/smithy-go@v1.28.11/LICENSE =====
 
                                  Apache License
                            Version 2.0, January 2004
@@ -5515,11 +5515,11 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
       of your accepting any such warranty or additional liability.
 
 
-===== github.com/aws/smithy-go@v1.28.10/NOTICE =====
+===== github.com/aws/smithy-go@v1.28.11/NOTICE =====
 Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 
 
-===== github.com/aws/smithy-go@v1.28.10/internal/sync/singleflight/LICENSE =====
+===== github.com/aws/smithy-go@v1.28.11/internal/sync/singleflight/LICENSE =====
 Copyright (c) 2009 The Go Authors. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
@@ -5550,7 +5550,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 
-===== github.com/aws/smithy-go@v1.28.10/transport/http/protocol/internal/json/internal/stdlib/LICENSE =====
+===== github.com/aws/smithy-go@v1.28.11/transport/http/protocol/internal/json/internal/stdlib/LICENSE =====
 Copyright (c) 2009 The Go Authors. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without

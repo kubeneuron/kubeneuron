@@ -476,7 +476,7 @@
     "review": []
   },
   {
-    "module": "github.com/aws/smithy-go@v1.28.10",
+    "module": "github.com/aws/smithy-go@v1.28.11",
     "files": [
       "LICENSE",
       "NOTICE",
