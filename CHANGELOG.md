@@ -430,6 +430,8 @@ API is `v1alpha1`.
 
 - The runbook for `KubeNeuronAgentNeverAcked` said that no remediation can execute on the node. No agent step runs there, but metric alerts for the node still open incidents, and their cordon, drain and replace steps run. The runbook now says so. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.
 
+- The runbooks and the CLI reference gave `kubeneuronctl incidents --node <node>` to find the incidents of a node. The CLI has no such flag: the command fails with `error: unknown flag: --node`. The runbooks now say to find the node in the NODE column of `kubeneuronctl incidents`, and the CLI reference no longer names the flag. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2, whose CLI has no such flag either; this is read from their code.
+
 - The GKE guide said that recovery runs only when no auto-repair or other GKE operation is running on the node's pool or cluster. At cluster level only an auto-repair holds recovery; any other operation holds it when it runs on the node's pool or one of its nodes. The guide now says so. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.
 
 - Documentation corrected against the code: the README, the quickstart, the installation, operations, upgrade and troubleshooting guides, the runbooks, the AWS, Azure, GKE and cloud interruption guides, the accelerator health guide, the design document, and the description of the `KubeNeuronAgentEventsRejected` alert rule.
