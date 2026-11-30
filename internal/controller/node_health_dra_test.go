@@ -142,6 +142,39 @@ func TestDRAHealthFaultOpensAnIncident(t *testing.T) {
 	}
 }
 
+// A GPUSignalMapping classifies the XID of a DRA taint as it does the
+// agent's: mapped to a class no policy binds, it opens an incident of that
+// class with no playbook; mapped to a class with a policy, an incident with
+// that policy's playbook. Neither opens one of the XID's built-in class.
+func TestDRAHealthXIDFollowsTheSignalCatalog(t *testing.T) {
+	cases := []struct {
+		xid            string
+		builtIn, class types.ProblemClass
+		playbook       string
+	}{
+		{"79", types.ClassFellOffBus, "site-observe", ""},
+		{"48", types.ClassECCDBE, types.ClassXIDApp, "observe-suspect"},
+	}
+	for _, tc := range cases {
+		t.Run("xid "+tc.xid, func(t *testing.T) {
+			c, plat, clock := draFixture(t, true)
+			ctx := context.Background()
+			c.SetEngine(policyEngine(t))
+			c.SetSignalCatalog(xidMappings(t, 79, 48))
+			plat.setDevices("gpu-1", gpuDevice(types.DRATaint{Key: "gpu.nvidia.com/xid", Value: tc.xid, Effect: "NoSchedule", TimeAdded: clock.Now()}))
+			c.pollNodeHealth(ctx)
+			clock.Advance(30 * time.Second)
+			c.pollNodeHealth(ctx)
+			if inc := openGPUIncident(c, tc.class); inc == nil || inc.Playbook != tc.playbook {
+				t.Fatalf("incident %+v, want one of class %s with playbook %q", inc, tc.class, tc.playbook)
+			}
+			if inc := openGPUIncident(c, tc.builtIn); inc != nil {
+				t.Fatalf("the mapped XID opened an incident of its built-in class: %+v", inc)
+			}
+		})
+	}
+}
+
 // A device that loses its taint while still published clears the pending
 // fault; one that is no longer published, or a failed read, holds it.
 func TestDRAHealthOnlyAnUntaintedDeviceClears(t *testing.T) {

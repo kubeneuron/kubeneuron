@@ -604,14 +604,15 @@ mounted ConfigMaps, and the controller re-reads them every 15 seconds and
 applies them in place. Validation is fail-closed twice — at admission (CEL)
 and in the operator compiler.
 
-A `GPUSignalMapping` applies to the agent's events and to alerts. The signals
-the controller reads from Kubernetes Node conditions and DRA device taints do
-not use it: an XID there keeps its class from the built-in table, and the
-other reasons have fixed classes (see
-[accelerator health](accelerator-health.md#classes)). To keep KubeNeuron from
-acting on the DRA device taints, leave
+A `GPUSignalMapping` applies to the agent's events, to alerts, and to the
+signals the controller reads from Kubernetes Node conditions and DRA device
+taints that carry an XID or an NVIDIA fault code. The other Node conditions
+and DRA device taints, allocatable below capacity, and TPU health from Google
+Cloud Monitoring keep their class (see
+[accelerator health](accelerator-health.md#classes-from-a-gpusignalmapping)).
+To keep KubeNeuron from acting on the DRA device taints, leave
 `spec.safety.acceleratorHealth.dra.enabled` off, its default. KubeNeuron has
-no switch for the Node conditions: the policy of the built-in class decides
+no switch for the Node conditions: the policy of the signal's class decides
 what such an incident does.
 
 ## 6. Verify

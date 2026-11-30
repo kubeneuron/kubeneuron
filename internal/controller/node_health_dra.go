@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/nodehealth"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
@@ -44,7 +45,7 @@ type draHealthSource struct {
 
 func (draHealthSource) name() string { return draHealthSourceName }
 
-func (s draHealthSource) read(ctx context.Context) ([]nodehealth.NodeHealth, error) {
+func (s draHealthSource) read(ctx context.Context, catalog *detect.Catalog) ([]nodehealth.NodeHealth, error) {
 	snaps, err := s.reader.DRAHealth(ctx)
 	outcome := "ok"
 	if err != nil {
@@ -67,7 +68,7 @@ func (s draHealthSource) read(ctx context.Context) ([]nodehealth.NodeHealth, err
 	quiet := map[string][]draQuietDevice{}
 	for _, snap := range snaps {
 		exists[snap.Node] = true
-		h, states := nodehealth.EvaluateDRA(snap)
+		h, states := nodehealth.EvaluateDRA(snap, catalog)
 		for _, d := range snap.DRADevices {
 			published[snap.Node+"/"+nodehealth.DRADeviceKey(d)] = true
 			if profile := nodehealth.DRAProfile(d.Driver); profile != "" {

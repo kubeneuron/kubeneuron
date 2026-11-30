@@ -12,6 +12,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/kubeneuron/kubeneuron/internal/config"
+	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/nodehealth"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
@@ -80,6 +82,102 @@ func openHealthIncident(t *testing.T, st store.Store, class types.ProblemClass) 
 	return inc
 }
 
+// nvidiaNode is a GPU node whose EKS node monitoring agent reports reason
+// on AcceleratedHardwareReady=False, renewed a minute before now.
+func nvidiaNode(clock *fakeClock, name, reason string) types.NodeHealthSnapshot {
+	return types.NodeHealthSnapshot{
+		Node: name, UID: "uid-" + name,
+		Devices: []types.DeviceCount{{Resource: "nvidia.com/gpu", Capacity: 1, Allocatable: 1, Unit: types.DeviceUnitGPU}},
+		Conditions: []types.NodeHealthCondition{{Type: "AcceleratedHardwareReady", Status: "False", Reason: reason,
+			LastHeartbeatTime: clock.Now().Add(-time.Minute), LastTransitionTime: clock.Now().Add(-time.Hour)}},
+	}
+}
+
+// policyEngine binds the shipped playbooks to fell-off-bus, ecc-dbe and
+// xid-app, and nothing to any other class.
+func policyEngine(t *testing.T) *playbook.Engine {
+	t.Helper()
+	books, err := playbook.LoadDir("../../configs/playbooks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := playbook.NewEngine(books, []playbook.Policy{
+		{Class: types.ClassFellOffBus, Playbook: "fell-off-bus"},
+		{Class: types.ClassECCDBE, Playbook: "drain-and-reset"},
+		{Class: types.ClassXIDApp, Playbook: "observe-suspect"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return engine
+}
+
+// xidMappings maps one XID to a class no policy binds and another to
+// xid-app, as two GPUSignalMappings do.
+func xidMappings(t *testing.T, observed, app int) *detect.Catalog {
+	t.Helper()
+	catalog, err := detect.NewCatalog([]config.SignalOverride{
+		{Name: "observe", XIDCodes: []int{observed}, Class: "site-observe", Severity: types.SeverityInfo},
+		{Name: "app", XIDCodes: []int{app}, Class: types.ClassXIDApp, Severity: types.SeverityInfo},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return catalog
+}
+
+// A GPUSignalMapping classifies the XIDs node monitoring reports as it does
+// the agent's. An XID mapped to a class no policy binds opens an incident of
+// that class with no playbook, and none of its built-in class; one mapped
+// to a class with a policy opens an incident with that policy's playbook.
+// The read after a reload classifies with the reloaded catalog, and the
+// incident already open keeps its class.
+func TestNodeHealthXIDFollowsTheSignalCatalog(t *testing.T) {
+	c, st, plat, clock := healthFixture(t)
+	ctx := context.Background()
+	c.SetEngine(policyEngine(t))
+	c.SetSignalCatalog(xidMappings(t, 48, 79))
+	incident := func(node string, class types.ProblemClass) *types.Incident {
+		t.Helper()
+		inc, err := st.GetOpenIncident(ctx, types.Target{Node: node}, class)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return inc
+	}
+	plat.set(nvidiaNode(clock, "gpu-1", "NvidiaXID48Error"), nvidiaNode(clock, "gpu-2", "NvidiaXID79Error"))
+	c.pollNodeHealth(ctx)
+	clock.Advance(10 * time.Second)
+	c.pollNodeHealth(ctx)
+	observed := incident("gpu-1", "site-observe")
+	if observed == nil || observed.Playbook != "" {
+		t.Fatalf("XID 48 mapped to a class without a policy: incident %+v, want one with no playbook", observed)
+	}
+	if inc := incident("gpu-1", types.ClassECCDBE); inc != nil {
+		t.Fatalf("XID 48 mapped away opened an incident of its built-in class: %+v", inc)
+	}
+	if inc := incident("gpu-2", types.ClassXIDApp); inc == nil || inc.Playbook != "observe-suspect" {
+		t.Fatalf("XID 79 mapped to xid-app: incident %+v, want one with playbook observe-suspect", inc)
+	}
+	if inc := incident("gpu-2", types.ClassFellOffBus); inc != nil {
+		t.Fatalf("XID 79 mapped away opened an incident of its built-in class: %+v", inc)
+	}
+
+	c.SetSignalCatalog(nil)
+	clock.Advance(10 * time.Second)
+	c.pollNodeHealth(ctx)
+	if inc := incident("gpu-1", types.ClassECCDBE); inc == nil || inc.Playbook != "drain-and-reset" {
+		t.Fatalf("XID 48 without a mapping: incident %+v, want one of class ecc-dbe with playbook drain-and-reset", inc)
+	}
+	kept, err := st.GetIncident(ctx, observed.ID)
+	if err != nil || kept.Class != "site-observe" || kept.Playbook != "" || kept.State.Terminal() {
+		t.Fatalf("the incident open before the reload: %+v, %v; want it open with its class and no playbook", kept, err)
+	}
+}
+
 func TestNodeHealthFaultOpensAnIncidentWithItsEvidence(t *testing.T) {
 	c, st, plat, clock := healthFixture(t)
 	ctx := context.Background()
@@ -109,6 +207,168 @@ func TestNodeHealthFaultOpensAnIncidentWithItsEvidence(t *testing.T) {
 			t.Errorf("evidence %s = %q, want %q (all: %v)", k, got[k], v, got)
 		}
 	}
+}
+
+// When a GPUSignalMapping changes while an incident opened from a node's
+// report verifies a recovery, the node's next report of the same XID has the
+// new class: it opens an incident of that class and is not recorded on the
+// verifying incident, which resolves when its quiet window ends. With the
+// mapping unchanged, the same report is a recurrence of the verifying
+// incident, which then does not resolve.
+func TestNodeHealthMappingChangeWhileVerifying(t *testing.T) {
+	for _, remap := range []bool{true, false} {
+		t.Run(map[bool]string{true: "remapped", false: "unchanged"}[remap], func(t *testing.T) {
+			c, st, plat, clock := healthFixture(t)
+			ctx := context.Background()
+			c.SetEngine(policyEngine(t))
+			c.SetTimings(time.Millisecond, time.Hour)
+			// The node's reports are timed now, so that the condition the
+			// node renews below is renewed after the incident began verifying.
+			clock.Advance(time.Since(clock.Now()))
+			plat.set(nvidiaNode(clock, "gpu-1", "NvidiaXID48Error"))
+			c.pollNodeHealth(ctx)
+			clock.Advance(10 * time.Second)
+			c.pollNodeHealth(ctx)
+			inc, err := st.GetOpenIncident(ctx, types.Target{Node: "gpu-1"}, types.ClassECCDBE)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Its ladder ran, simulated: it has verified for two minutes, and
+			// its last signal came before.
+			changed := time.Now().Add(-2 * time.Minute)
+			inc.State, inc.DryRun, inc.StateChangedAt, inc.LastSignalAt = types.StateVerifying, true, changed, changed.Add(-time.Second)
+			if err := st.UpdateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			if remap {
+				c.SetSignalCatalog(xidMappings(t, 48, 79))
+			}
+			clock.Advance(10 * time.Second)
+			plat.set(nvidiaNode(clock, "gpu-1", "NvidiaXID48Error"))
+			c.pollNodeHealth(ctx)
+			got, err := st.GetIncident(ctx, inc.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mapped, err := st.GetOpenIncident(ctx, types.Target{Node: "gpu-1"}, "site-observe")
+			if remap {
+				if err != nil || mapped.Playbook != "" {
+					t.Fatalf("the report after the mapping changed: incident %+v, %v; want one of class site-observe with no playbook", mapped, err)
+				}
+				if got.SignalSeen != inc.SignalSeen || !got.LastSignalAt.Equal(inc.LastSignalAt) {
+					t.Fatalf("the report of the new class was recorded on the verifying incident: %+v", got)
+				}
+			} else {
+				if !errors.Is(err, store.ErrNotFound) {
+					t.Fatalf("an incident of class site-observe without a mapping: %+v, %v", mapped, err)
+				}
+				if !got.LastSignalAt.After(got.StateChangedAt) {
+					t.Fatalf("the report was not a recurrence of the verifying incident: %+v", got)
+				}
+			}
+			if err := c.advance(ctx, got); err != nil {
+				t.Fatal(err)
+			}
+			after, err := st.GetIncident(ctx, inc.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resolved := after.State == types.StateResolved; resolved != remap {
+				entries, _ := st.AuditTrail(ctx, inc.ID)
+				t.Fatalf("the verifying incident is %s after its quiet window: %s", after.State, dump(entries))
+			}
+		})
+	}
+}
+
+// A GPUSignalMapping reloaded while a pass reads the node's health sources
+// classifies from the next pass: within a pass, the node's condition and its
+// device taint give one XID one class.
+func TestNodeHealthPassClassifiesWithOneCatalog(t *testing.T) {
+	c, dra, clock := draFixture(t, true)
+	ctx := context.Background()
+	c.SetSignalCatalog(xidMappings(t, 48, 79))
+	plat := &reloadingPlatform{draHealthPlatform: dra, reload: func() { c.SetSignalCatalog(nil) }}
+	c.platform = plat
+	plat.set(nvidiaNode(clock, "gpu-1", "NvidiaXID48Error"))
+	plat.setDevices("gpu-1", gpuDevice(types.DRATaint{Key: "gpu.nvidia.com/xid", Value: "48", Effect: "NoSchedule", TimeAdded: clock.Now()}))
+	classes := func() (node, device types.ProblemClass) {
+		c.health.mu.Lock()
+		defer c.health.mu.Unlock()
+		for _, o := range c.health.latest["kubernetes-node/gpu-1"].Observations {
+			if o.State == nodehealth.StateFault {
+				node = o.Class
+			}
+		}
+		for _, o := range c.health.latest[draHealthSourceName+"/gpu-1"].Observations {
+			if o.State == nodehealth.StateFault {
+				device = o.Class
+			}
+		}
+		return node, device
+	}
+	c.pollNodeHealth(ctx)
+	if node, device := classes(); node != "site-observe" || device != "site-observe" {
+		t.Fatalf("the pass during which the mapping was removed: condition %q, taint %q; want both site-observe", node, device)
+	}
+	plat.reload = nil
+	clock.Advance(10 * time.Second)
+	c.pollNodeHealth(ctx)
+	if node, device := classes(); node != types.ClassECCDBE || device != types.ClassECCDBE {
+		t.Fatalf("the next pass: condition %q, taint %q; want both ecc-dbe", node, device)
+	}
+}
+
+// The rule sets a node-health signal's severity, not the class: an XID that a
+// GPUSignalMapping gives the class accelerator-unallocatable and the severity
+// info is still a critical fault, and allocatable below capacity is still a
+// warning.
+func TestNodeHealthSeverityFollowsTheRuleNotTheMapping(t *testing.T) {
+	catalog, err := detect.NewCatalog([]config.SignalOverride{{Name: "unallocatable", XIDCodes: []int{48},
+		Class: types.ClassAcceleratorUnallocatable, Severity: types.SeverityInfo}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := &fakeClock{now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)}
+	snap := nvidiaNode(clock, "gpu-1", "NvidiaXID48Error")
+	snap.Devices[0].Allocatable = 0
+	snap.ReadAt = clock.Now()
+	h := nodehealth.Evaluate(snap, catalog)
+	want := map[string]types.Severity{
+		"condition:AcceleratedHardwareReady=False": types.SeverityCritical,
+		"allocatable:nvidia.com/gpu":               types.SeverityWarning,
+	}
+	for _, o := range h.Observations {
+		severity, ok := want[o.Key]
+		if !ok {
+			continue
+		}
+		delete(want, o.Key)
+		if o.State != nodehealth.StateFault || o.Class != types.ClassAcceleratorUnallocatable {
+			t.Fatalf("%s: %+v, want a fault of class accelerator-unallocatable", o.Key, o)
+		}
+		if got := healthSignal("kubernetes-node", h, o, clock.Now()).Severity; got != severity {
+			t.Errorf("%s: severity %s, want %s", o.Key, got, severity)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("no observation %v in %+v", want, h.Observations)
+	}
+}
+
+// reloadingPlatform reloads the controller's configuration while a pass reads
+// the Node health, before the pass reads the DRA devices.
+type reloadingPlatform struct {
+	*draHealthPlatform
+	reload func()
+}
+
+func (p *reloadingPlatform) NodeHealth(ctx context.Context) ([]types.NodeHealthSnapshot, error) {
+	out, err := p.draHealthPlatform.NodeHealth(ctx)
+	if p.reload != nil {
+		p.reload()
+	}
+	return out, err
 }
 
 // A fault that goes away before it is confirmed starts over.

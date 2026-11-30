@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/nodehealth"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
@@ -25,8 +26,9 @@ type healthSource interface {
 	// of its pending signals.
 	name() string
 	// read returns what the source says about every node it covers. A node
-	// left out is not covered by this read.
-	read(ctx context.Context) ([]nodehealth.NodeHealth, error)
+	// left out is not covered by this read. catalog classifies the XIDs and
+	// fault codes the source reports.
+	read(ctx context.Context, catalog *detect.Catalog) ([]nodehealth.NodeHealth, error)
 }
 
 // nodeHealthSource reads the health profiles from the Kubernetes Node
@@ -35,14 +37,14 @@ type nodeHealthSource struct{ reader platform.NodeHealthReader }
 
 func (nodeHealthSource) name() string { return "kubernetes-node" }
 
-func (s nodeHealthSource) read(ctx context.Context) ([]nodehealth.NodeHealth, error) {
+func (s nodeHealthSource) read(ctx context.Context, catalog *detect.Catalog) ([]nodehealth.NodeHealth, error) {
 	snaps, err := s.reader.NodeHealth(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]nodehealth.NodeHealth, 0, len(snaps))
 	for _, snap := range snaps {
-		out = append(out, nodehealth.Evaluate(snap))
+		out = append(out, nodehealth.Evaluate(snap, catalog))
 	}
 	return out, nil
 }
@@ -74,7 +76,7 @@ type cloudHealthSource struct {
 
 func (cloudHealthSource) name() string { return "cloud-monitoring" }
 
-func (s cloudHealthSource) read(ctx context.Context) ([]nodehealth.NodeHealth, error) {
+func (s cloudHealthSource) read(ctx context.Context, _ *detect.Catalog) ([]nodehealth.NodeHealth, error) {
 	h := &s.c.health
 	now := s.c.checkpointNowFunc()()
 	h.mu.Lock()
@@ -186,8 +188,12 @@ func (c *Controller) healthSources() []healthSource {
 // status) is neither confirmed further nor forgotten: unknown is not healthy.
 // A failed read changes nothing.
 func (c *Controller) pollNodeHealth(ctx context.Context) {
+	// One catalog for every source of the pass, so that a GPUSignalMapping
+	// reloaded during the pass does not give one XID two classes. The
+	// reloaded catalog classifies from the next pass.
+	catalog := c.runtimeConfig(ctx).Catalog
 	for _, src := range c.healthSources() {
-		nodes, err := src.read(ctx)
+		nodes, err := src.read(ctx, catalog)
 		if err != nil {
 			if c.logOnce.first("health-read/" + src.name() + "/" + err.Error()) {
 				c.log.Warn("could not read accelerator health", "source", src.name(), "err", err)
@@ -356,8 +362,10 @@ func healthKey(source, node string, o nodehealth.Observation, signal string) str
 // healthSignal is the signal of one confirmed fault, with what the node
 // reported as its evidence. The condition's message is not part of it.
 func healthSignal(source string, n nodehealth.NodeHealth, o nodehealth.Observation, now time.Time) types.Signal {
+	// The rule sets the severity, not the class: a GPUSignalMapping can give
+	// an XID any class, accelerator-unallocatable included.
 	severity := types.SeverityCritical
-	if o.Class == types.ClassAcceleratorUnallocatable {
+	if o.Rule == nodehealth.RuleAllocatable {
 		severity = types.SeverityWarning
 	}
 	evidence := map[string]string{

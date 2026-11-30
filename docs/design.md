@@ -83,7 +83,7 @@ configuration kind.
 | `KubeNeuron` | Root installation: target namespace, images, execution mode, safety settings, workflow store, TLS references, and observability/archive integration declarations. |
 | `GPURemediationPolicy` | Priority-ordered mapping from a normalized problem class to a playbook. |
 | `GPUPlaybook` | Typed steps selected from a closed action enum, with approval and failure/escalation metadata. |
-| `GPUSignalMapping` | Declarative XID / alert / neutral-fault-code overrides compiled into signal-mappings.yaml and applied by the detection catalog to agent events and alerts; signals read from Node conditions and DRA device taints keep their built-in class (§2.4c). Label matchers are rejected when the configuration compiles. |
+| `GPUSignalMapping` | Declarative XID / alert / neutral-fault-code overrides compiled into signal-mappings.yaml and applied by the detection catalog to agent events, alerts, and the signals read from Node conditions and DRA device taints that carry an XID or an NVIDIA fault code; the others keep their built-in class (§2.4c). Label matchers are rejected when the configuration compiles. |
 | `GPUMaintenanceWindow` | Time-bounded automation pause for selected nodes; compiled into windows.yaml and enforced by the reconcile walk. The node selector takes `matchLabels` only: the API rejects a nonempty `matchExpressions` list. |
 | `GPUNodeConfig` | Per-node settings compiled into node-configs.yaml; `paused` is the complete per-node pause set (SSH/BMC refs rejected fail-closed). |
 | `AcceleratorRuntimeProfile` | Server-owned driver/DCGM/capability contract that narrows accelerator actions; it never enables execution by itself. |
@@ -558,19 +558,22 @@ health sources, the AWS Neuron sysfs reader — travels as a vendor-neutral
 - **One policy surface.** `internal/detect/fault.go` maps `(vendor, code)`
   into the same `ProblemClass` vocabulary as the XID catalog, cross-source
   dedup keys on the shared class, and `GPUSignalMapping` overrides cover both
-  encodings of agent events (`xidCodes` and `faults`) and, by alert name,
-  Alertmanager and vmalert alerts. They do not reach the signals the
-  controller reads from Node conditions or DRA device taints: an XID there
-  (the EKS node monitoring agent's `NvidiaXID<code>Error`, the NVIDIA DRA
-  driver's `gpu.nvidia.com/xid` taint) keeps its class from the built-in
-  table, and the EKS reasons `NvidiaDoubleBitError` and `NvidiaNVLinkError`
-  keep `ecc-dbe` and `nvlink` when the neutral codes `nvidia/ecc-dbe` and
-  `nvidia/nvlink-error` are remapped. After a remap, such a report of the same
-  condition has another class than the agent's incident and opens an incident
-  of its own. The agent
+  encodings of agent events (`xidCodes` and `faults`), by alert name
+  Alertmanager and vmalert alerts, and the signals the controller reads from
+  Node conditions or DRA device taints that carry an XID or an NVIDIA fault
+  code: `xidCodes` reach the EKS node monitoring agent's
+  `NvidiaXID<code>Error` and the NVIDIA DRA driver's `gpu.nvidia.com/xid`
+  taint, and the `faults` `nvidia/ecc-dbe` and `nvidia/nvlink-error` reach
+  the EKS reasons `NvidiaDoubleBitError` and `NvidiaNVLinkError`. When only
+  one of the two encodings is remapped, such a report can have another class
+  than the agent's incident of the same condition, and then opens an
+  incident of its own. The agent
   deduplicates an XID and a neutral event of one condition by the built-in
   class, so when only one of the two encodings is remapped, the class of the
-  incident depends on which event arrives first.
+  incident depends on which event arrives first. The signals of Node
+  conditions and DRA device taints that carry neither keep their class
+  ([accelerator-health.md](accelerator-health.md#classes-from-a-gpusignalmapping)
+  lists them).
 
 **Vendor seam ledger.** The data model is vendor-neutral, but a real second
 accelerator vendor hits these NVIDIA-specific joints, in the order it would
@@ -718,8 +721,9 @@ Static XID classification lives in `internal/detect/xid.go`; rationale is in
 classification declaratively for all three encodings of agent events and
 alerts — XID codes, alert names, and vendor-neutral fault codes — and is
 compiled by the operator into `signal-mappings.yaml` for the detection
-catalog. Signals the controller reads from Node conditions and DRA device
-taints keep the built-in classification (§2.4c).
+catalog. It also classifies the signals the controller reads from Node
+conditions and DRA device taints that carry an XID or an NVIDIA fault code;
+the other signals there keep the built-in classification (§2.4c).
 
 The table records intended default policy, not a claim that every response is
 currently executable:

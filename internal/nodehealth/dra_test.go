@@ -3,9 +3,11 @@
 package nodehealth
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -65,7 +67,7 @@ func TestEvaluateDRA(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h, devices := EvaluateDRA(tc.snap)
+			h, devices := EvaluateDRA(tc.snap, nil)
 			key := DRADeviceKey(tc.snap.DRADevices[0])
 			if devices[key] != tc.device {
 				t.Errorf("device state %q, want %q", devices[key], tc.device)
@@ -96,10 +98,75 @@ func TestEvaluateDRA(t *testing.T) {
 	}
 }
 
+// An XID taint takes the class the signal catalog gives the XID,
+// GPUSignalMapping included, as the agent's events of the same XID do. A
+// mapping does not make a taint that does not act a fault.
+func TestDRAXIDTaintFollowsTheSignalCatalog(t *testing.T) {
+	catalog := signalCatalog(t)
+	cases := []struct {
+		value, effect string
+		state         State
+		class         types.ProblemClass
+	}{
+		{"48", "NoExecute", StateFault, "site-observe"},
+		{"54", "NoSchedule", StateFault, "site-observe"},
+		{"79", "NoSchedule", StateFault, types.ClassXIDApp},
+		{"95", "NoSchedule", StateFault, types.ClassECCDBE},
+		{"62", "NoSchedule", StateFault, types.ClassAcceleratorFault},
+		{"48", "None", StateIgnored, ""},
+	}
+	for _, tc := range cases {
+		h, _ := EvaluateDRA(draSnap("gpu.nvidia.com", taint("gpu.nvidia.com/xid", tc.value, tc.effect, time.Minute)), catalog)
+		if len(h.Observations) != 1 {
+			t.Fatalf("xid %s %s: observations %+v, want one", tc.value, tc.effect, h.Observations)
+		}
+		if o := h.Observations[0]; o.State != tc.state || o.Class != tc.class {
+			t.Errorf("xid %s %s: got %+v, want state %s class %q", tc.value, tc.effect, o, tc.state, tc.class)
+		}
+	}
+}
+
+// Without a mapping an XID taint keeps the class of the built-in XID table,
+// and an XID the table does not know is an accelerator fault. A nil catalog
+// and a catalog without overrides read the same.
+func TestDRAXIDTaintWithoutAMappingKeepsTheBuiltInClass(t *testing.T) {
+	want := map[int]types.ProblemClass{54: types.ClassAcceleratorFault, 999: types.ClassAcceleratorFault}
+	for _, x := range detect.XIDTable() {
+		want[x.Code] = x.Class
+	}
+	empty, err := detect.NewCatalog(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for code, class := range want {
+		for name, catalog := range map[string]*detect.Catalog{"nil": nil, "empty": empty} {
+			h, _ := EvaluateDRA(draSnap("gpu.nvidia.com", taint("gpu.nvidia.com/xid", strconv.Itoa(code), "NoSchedule", time.Minute)), catalog)
+			if len(h.Observations) != 1 || h.Observations[0].State != StateFault || h.Observations[0].Class != class {
+				t.Errorf("xid %d, %s catalog: observations %+v, want a fault of class %s", code, name, h.Observations, class)
+			}
+		}
+	}
+}
+
+// A taint that carries no XID keeps its class whatever the mappings name:
+// the NVIDIA driver's gpu-lost and the Neuron driver's device-unhealthy.
+func TestDRATaintsWithoutAnXIDIgnoreTheSignalCatalog(t *testing.T) {
+	catalog := everyCodeCatalog(t)
+	for _, snap := range []types.NodeHealthSnapshot{
+		draSnap("gpu.nvidia.com", taint("gpu.nvidia.com/gpu-lost", "", "NoExecute", time.Minute)),
+		draSnap("neuron.aws.com", taint("neuron.aws.com/device-unhealthy", "hbm-uncorrectable-error", "NoExecute", time.Minute)),
+	} {
+		h, _ := EvaluateDRA(snap, catalog)
+		if len(h.Observations) != 1 || h.Observations[0].State != StateFault || h.Observations[0].Class != types.ClassAcceleratorFault {
+			t.Errorf("%s: observations %+v, want a fault of class accelerator-fault", snap.DRADevices[0].Taints[0].Key, h.Observations)
+		}
+	}
+}
+
 // The fault key names the device and the taint; the device key is its
 // prefix, so an unknown read of the device holds the fault.
 func TestDRAFaultKey(t *testing.T) {
-	h, _ := EvaluateDRA(draSnap("gpu.nvidia.com", taint("gpu.nvidia.com/xid", "79", "NoSchedule", time.Minute)))
+	h, _ := EvaluateDRA(draSnap("gpu.nvidia.com", taint("gpu.nvidia.com/xid", "79", "NoSchedule", time.Minute)), nil)
 	if got := h.Observations[0].Key; got != "dra:gpu.nvidia.com/n1/gpu-0=xid/79" {
 		t.Fatalf("key %q", got)
 	}

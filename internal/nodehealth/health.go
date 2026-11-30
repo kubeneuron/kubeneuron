@@ -26,6 +26,10 @@ import (
 // a rule is added, removed or remapped, and is recorded on every signal.
 const Version = "v1"
 
+// RuleAllocatable is the rule that compares how many of a node's devices
+// are allocatable with its capacity.
+const RuleAllocatable = "allocatable"
+
 // State is what one rule, or one node, says.
 type State string
 
@@ -124,6 +128,13 @@ type conditionRule struct {
 // verdict is what a condition at its fault status says, given its reason.
 type verdict struct {
 	class types.ProblemClass
+	// xid is the XID the reason names, when it names one. The class is then
+	// the XID's in the signal catalog, and class is not read.
+	xid int
+	// fault is the neutral fault code the reason names, when it names one.
+	// The class is then the code's in the signal catalog; class is kept
+	// for a catalog that does not know the code.
+	fault detect.FaultKey
 	// ignored, when set, says why the reason is read and not acted on.
 	ignored string
 	// known is false for a reason the source does not document.
@@ -220,7 +231,9 @@ var Profiles = []Profile{
 	},
 }
 
-// Classes is every class a profile can give a fault.
+// Classes is every class a profile can give a fault with the built-in
+// signal catalog. A GPUSignalMapping can give an XID or a fault code that a
+// profile reads another class.
 func Classes() []types.ProblemClass {
 	out := []types.ProblemClass{
 		types.ClassAcceleratorFault, types.ClassAcceleratorUnallocatable,
@@ -261,14 +274,16 @@ var eksXIDCodes = map[int]bool{
 }
 
 // eksNVIDIAReason maps the EKS node monitoring agent's documented NVIDIA
-// reasons to the class the same fault has when the agent reads it. DCGM's
+// reasons to the class the same fault has when the agent reads it: an XID
+// reason to the XID, and a double-bit or NVLink error to the neutral fault
+// code the agent reports for it, which the signal catalog classifies. DCGM's
 // own reasons are read and not acted on: the table gives them no repair.
 func eksNVIDIAReason(reason string) verdict {
 	switch reason {
 	case "NvidiaDoubleBitError":
-		return verdict{class: types.ClassECCDBE, known: true}
+		return verdict{class: types.ClassECCDBE, fault: detect.FaultKey{Vendor: "nvidia", Code: "ecc-dbe"}, known: true}
 	case "NvidiaNVLinkError":
-		return verdict{class: types.ClassNVLink, known: true}
+		return verdict{class: types.ClassNVLink, fault: detect.FaultKey{Vendor: "nvidia", Code: "nvlink-error"}, known: true}
 	}
 	if eksDCGMReason.MatchString(reason) {
 		return verdict{known: true, ignored: "DCGM reports its own failure or a diagnostic result; the EKS documentation gives it no repair action"}
@@ -281,14 +296,25 @@ func eksNVIDIAReason(reason string) verdict {
 	if err != nil || !eksXIDCodes[code] {
 		return verdict{}
 	}
-	if info, ok := detect.ClassifyXID(code); ok {
-		return verdict{class: info.Class, known: true}
-	}
-	return verdict{class: types.ClassAcceleratorFault, known: true}
+	return verdict{xid: code, known: true}
 }
 
-// Evaluate reads one Node with every profile that applies to it.
-func Evaluate(snap types.NodeHealthSnapshot) NodeHealth {
+// xidClass is the class of an XID that a node's health source reports: the
+// class the catalog gives the XID, GPUSignalMapping overrides included, as
+// for the same XID from the agent. An XID the catalog does not know is an
+// accelerator fault, since the source reports the device unhealthy. A nil
+// catalog is the built-in table.
+func xidClass(catalog *detect.Catalog, code int) types.ProblemClass {
+	if info, ok := catalog.ClassifyXID(code); ok && info.Class != "" {
+		return info.Class
+	}
+	return types.ClassAcceleratorFault
+}
+
+// Evaluate reads one Node with every profile that applies to it. catalog
+// classifies the XIDs and the fault codes the Node reports; nil is the
+// built-in table.
+func Evaluate(snap types.NodeHealthSnapshot, catalog *detect.Catalog) NodeHealth {
 	out := NodeHealth{Node: snap.Node, State: StateHealthy}
 	for _, p := range Profiles {
 		devices := p.devices(snap)
@@ -296,7 +322,7 @@ func Evaluate(snap types.NodeHealthSnapshot) NodeHealth {
 			continue
 		}
 		out.Profiles = append(out.Profiles, p.Name)
-		obs := p.evaluate(snap, devices)
+		obs := p.evaluate(snap, devices, catalog)
 		out.Observations = append(out.Observations, obs...)
 	}
 	for _, o := range out.Observations {
@@ -327,7 +353,7 @@ func (p Profile) devices(snap types.NodeHealthSnapshot) []types.DeviceCount {
 	return out
 }
 
-func (p Profile) evaluate(snap types.NodeHealthSnapshot, devices []types.DeviceCount) []Observation {
+func (p Profile) evaluate(snap types.NodeHealthSnapshot, devices []types.DeviceCount, catalog *detect.Catalog) []Observation {
 	var out []Observation
 	read := false
 	for _, rule := range p.conditions {
@@ -343,7 +369,7 @@ func (p Profile) evaluate(snap types.NodeHealthSnapshot, devices []types.DeviceC
 			continue
 		}
 		read = true
-		out = append(out, p.readCondition(rule, cond, snap.ReadAt))
+		out = append(out, p.readCondition(rule, cond, snap.ReadAt, catalog))
 	}
 	if !read && len(p.conditions) > 0 {
 		names := make([]string, 0, len(p.conditions))
@@ -356,7 +382,7 @@ func (p Profile) evaluate(snap types.NodeHealthSnapshot, devices []types.DeviceC
 			Why: "the node reports none of the conditions " + strings.Join(uniq(names), ", ")})
 	}
 	for _, d := range devices {
-		o := Observation{Profile: p.Name, Rule: "allocatable", Key: "allocatable:" + d.Resource, Hold: unallocatableHold, Reads: confirmReads,
+		o := Observation{Profile: p.Name, Rule: RuleAllocatable, Key: "allocatable:" + d.Resource, Hold: unallocatableHold, Reads: confirmReads,
 			Reason: fmt.Sprintf("%d of %d allocatable", d.Allocatable, d.Capacity)}
 		switch {
 		case d.Capacity <= 0:
@@ -373,7 +399,7 @@ func (p Profile) evaluate(snap types.NodeHealthSnapshot, devices []types.DeviceC
 	return out
 }
 
-func (p Profile) readCondition(rule conditionRule, cond types.NodeHealthCondition, readAt time.Time) Observation {
+func (p Profile) readCondition(rule conditionRule, cond types.NodeHealthCondition, readAt time.Time, catalog *detect.Catalog) Observation {
 	o := Observation{Profile: p.Name, Rule: rule.id, Key: "condition:" + cond.Type, Reason: cond.Reason,
 		Since: cond.LastTransitionTime, Heartbeat: cond.LastHeartbeatTime, Reads: confirmReads}
 	healthyStatus := "False"
@@ -397,6 +423,14 @@ func (p Profile) readCondition(rule conditionRule, cond types.NodeHealthConditio
 			o.State, o.Why = StateIgnored, v.ignored
 		default:
 			o.State, o.Class = StateFault, v.class
+			switch {
+			case v.xid > 0:
+				o.Class = xidClass(catalog, v.xid)
+			case v.fault.Code != "":
+				if info, ok := catalog.ClassifyFault(v.fault.Vendor, v.fault.Code); ok && info.Class != "" {
+					o.Class = info.Class
+				}
+			}
 			o.Key += "=" + cond.Status
 		}
 	case cond.Status == healthyStatus:

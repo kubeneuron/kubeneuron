@@ -99,8 +99,9 @@ func DRAProfile(driver string) string { return draDriverProfiles[driver] }
 // or one its driver does not monitor, gives no observation: it is neither
 // healthy nor unknown, holds nothing and clears no other source's fault.
 // devices is the state of every device read, by device key, for counting:
-// fault, unknown, ignored, unmonitored or no-health-taint.
-func EvaluateDRA(snap types.NodeHealthSnapshot) (h NodeHealth, devices map[string]string) {
+// fault, unknown, ignored, unmonitored or no-health-taint. catalog classifies
+// the XIDs the taints carry; nil is the built-in table.
+func EvaluateDRA(snap types.NodeHealthSnapshot, catalog *detect.Catalog) (h NodeHealth, devices map[string]string) {
 	h = NodeHealth{Node: snap.Node, State: StateHealthy}
 	devices = map[string]string{}
 	profiles := map[string]bool{}
@@ -112,7 +113,7 @@ func EvaluateDRA(snap types.NodeHealthSnapshot) (h NodeHealth, devices map[strin
 		var obs []Observation
 		unmonitored := false
 		for _, t := range d.Taints {
-			o, ok := evaluateDRATaint(snap.ReadAt, d, t)
+			o, ok := evaluateDRATaint(snap.ReadAt, d, t, catalog)
 			switch {
 			case o.State == "" && ok:
 				unmonitored = true
@@ -158,7 +159,7 @@ func EvaluateDRA(snap types.NodeHealthSnapshot) (h NodeHealth, devices map[strin
 // not about health at all and is skipped; an observation with no state and
 // ok true says the driver does not monitor the device. The taint's value is
 // kept only when the table lists it, or as an XID number.
-func evaluateDRATaint(readAt time.Time, d types.DRADevice, t types.DRATaint) (Observation, bool) {
+func evaluateDRATaint(readAt time.Time, d types.DRADevice, t types.DRATaint, catalog *detect.Catalog) (Observation, bool) {
 	o := Observation{Rule: RuleDRADeviceTaint, Key: DRADeviceKey(d), Device: d.Device, DeviceUUID: DRADeviceUUID(d),
 		Since: t.TimeAdded, Reads: confirmReads}
 	if !t.TimeAdded.IsZero() && readAt.Sub(t.TimeAdded) >= draConfirmAge {
@@ -184,11 +185,7 @@ func evaluateDRATaint(readAt time.Time, d types.DRADevice, t types.DRATaint) (Ob
 			return ignored(DRAReasonNonFatalXID)
 		}
 		o.Key += "=xid/" + strconv.Itoa(code)
-		if info, known := detect.ClassifyXID(code); known && info.Class != "" {
-			o.State, o.Class = StateFault, info.Class
-			return o, true
-		}
-		o.State, o.Class = StateFault, types.ClassAcceleratorFault
+		o.State, o.Class = StateFault, xidClass(catalog, code)
 		return o, true
 	case d.Driver == "gpu.nvidia.com" && t.Key == "gpu.nvidia.com/gpu-lost":
 		if !acting {

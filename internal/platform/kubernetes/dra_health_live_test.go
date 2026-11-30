@@ -43,7 +43,7 @@ func TestDRAHealthLive(t *testing.T) {
 	if len(tainted.Taints) != 1 || tainted.Taints[0].TimeAdded.IsZero() {
 		t.Fatalf("device %+v: the API server must keep the taint and set timeAdded", tainted)
 	}
-	h, states := nodehealth.EvaluateDRA(*snap)
+	h, states := nodehealth.EvaluateDRA(*snap, nil)
 	if len(h.Observations) != 1 || h.Observations[0].State != nodehealth.StateFault || h.Observations[0].DeviceUUID == "" {
 		t.Fatalf("observations %+v", h.Observations)
 	}

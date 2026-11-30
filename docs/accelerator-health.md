@@ -85,13 +85,12 @@ and its playbook continues from the current step.
 | `accelerator-unallocatable` | Fewer allocatable devices than capacity, for five minutes | Unknown: a stopped device plugin and a failed device look the same, so this class never leads to an automatic replacement |
 | an existing class | A signal that names one exactly: a double-bit ECC error (`ecc-dbe`), an NVLink error (`nvlink`), a missing GPU (`gpu-lost`), an XID by its code | As for that class |
 
+A [`GPUSignalMapping`](#classes-from-a-gpusignalmapping) can give a signal
+that carries an XID or an NVIDIA fault code another class.
+
 The shipped policy packs bind `accelerator-fault` to the RMA ladder (the cloud
 pack: to replacement, with approval), and `accelerator-unallocatable` to
 observe.
-
-A `GPUSignalMapping` does not change these classes: it applies to the agent's
-events and to alerts, not to the Node conditions and DRA device taints this
-page describes.
 
 ## Profiles
 
@@ -103,7 +102,7 @@ on real hardware.
 | `amd-instinct` | `amd.com/gpu` | condition `AMDGPUProblem` of the AMD GPU Operator's [Node Problem Detector integration](https://instinct.docs.amd.com/projects/gpu-operator/en/latest/npd/node-problem-detector.html) | `True` with reason `AMDGPUIsDown` | not named | `accelerator-fault` |
 | `aws-neuron` | `aws.amazon.com/neuron` (or the older `aws.amazon.com/neurondevice`) | condition `NeuronHealth` of the [Neuron node problem detector](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/deploy/infrastructure/problem-detector.html) | `True` with reason `NeuronHasError_DMA_ERROR`, the only reason a public document shows ([AWS blog](https://aws.amazon.com/blogs/machine-learning/node-problem-detection-and-recovery-for-aws-neuron-nodes-within-amazon-eks-clusters)) | not named | `accelerator-fault` |
 | `aws-neuron` | same | condition `AcceleratedHardwareReady` of the [EKS node monitoring agent](https://docs.aws.amazon.com/eks/latest/userguide/node-health-nma.html) | `False` with reason `NeuronDMAError`, `NeuronHBMUncorrectableError`, `NeuronNCUncorrectableError` or `NeuronSRAMUncorrectableError` | not named | `accelerator-fault` |
-| `nvidia` | `nvidia.com/gpu` | condition `AcceleratedHardwareReady` of the [EKS node monitoring agent](https://docs.aws.amazon.com/eks/latest/userguide/node-health-nma.html) | `False` | not named | by reason: `NvidiaDoubleBitError` → `ecc-dbe`, `NvidiaNVLinkError` → `nvlink`, `NvidiaXID<code>Error` for an XID the agent's table lists → the class of that XID |
+| `nvidia` | `nvidia.com/gpu` | condition `AcceleratedHardwareReady` of the [EKS node monitoring agent](https://docs.aws.amazon.com/eks/latest/userguide/node-health-nma.html) | `False` | not named | by reason: `NvidiaDoubleBitError` → `ecc-dbe`, `NvidiaNVLinkError` → `nvlink`, `NvidiaXID<code>Error` for an XID the agent's table lists → the class of that XID; a [`GPUSignalMapping`](#classes-from-a-gpusignalmapping) changes these classes |
 | `nvidia` | same | conditions `GPUMissing` and `NVLinkDown` of the AKS Node Problem Detector | `True` | not named | `gpu-lost`, `nvlink` |
 | `google-tpu` | `google.com/tpu` | GKE writes no TPU condition; only the allocatable count below, and, when turned on, [Google Cloud Monitoring](#tpu-health-from-google-cloud-monitoring-opt-in) | | | |
 | every profile | its resource | allocatable below capacity, for five minutes | | not named | `accelerator-unallocatable` |
@@ -136,6 +135,38 @@ the signal is not silent.
 Not read at all: conditions whose names a public document does not confirm,
 Kubernetes events, and DRA ResourceSlice device taints and cloud monitoring
 APIs other than the opt-in reads below.
+
+### Classes from a GPUSignalMapping
+
+A `GPUSignalMapping` classifies the signals below as it classifies the
+agent's events of the same XID or fault code:
+
+- `xidCodes` reach the EKS reason `NvidiaXID<code>Error` and the DRA taint
+  `gpu.nvidia.com/xid` of the same XID.
+- `faults` with vendor `nvidia` reach the EKS reasons `NvidiaDoubleBitError`
+  (code `ecc-dbe`) and `NvidiaNVLinkError` (code `nvlink-error`).
+
+The mapping sets their class only: their severity stays the one the source
+gives, critical, whatever `severity` the mapping names. A mapped class that
+no policy binds opens an incident with no playbook, and no incident of the
+signal's built-in class opens. A mapping adds no signal: an XID reason the
+EKS table does not list stays unknown, and an XID taint with the effect
+`None` stays ignored.
+
+No mapping can name the signals that carry neither an XID nor an NVIDIA
+fault code, so they keep their class: the AKS conditions `GPUMissing` and
+`NVLinkDown`, the AMD and Neuron conditions of the table above, the DRA
+taints `gpu.nvidia.com/gpu-lost` and `neuron.aws.com/device-unhealthy`, the
+TPU health from Google Cloud Monitoring, and allocatable below capacity.
+
+A changed mapping applies from the first controller pass after the
+controller loads it, and one pass reads every source with the same mapping.
+An incident that is open when the mapping changes keeps its class and its
+playbook. The next report of the signal has the new class, so it does not
+join that incident: it opens an incident of the new class. If the open
+incident was verifying a recovery, that report does not fail the
+verification, so the incident can resolve while the fault is still
+reported; the incident of the new class follows the fault.
 
 ## Sources off by default
 
@@ -238,7 +269,7 @@ run by hand; CI does not run it.
 
 | Driver (the slice's driver name) | Profile | Taint | Effect | Read as |
 |---|---|---|---|---|
-| `gpu.nvidia.com` ([NVIDIA DRA driver](https://github.com/kubernetes-sigs/dra-driver-nvidia-gpu) v0.4.0+, health checks behind its `NVMLDeviceHealthCheck` gate) | `nvidia` | `gpu.nvidia.com/xid`, value the XID | `NoSchedule` / `NoExecute` | fault, classed by the XID table |
+| `gpu.nvidia.com` ([NVIDIA DRA driver](https://github.com/kubernetes-sigs/dra-driver-nvidia-gpu) v0.4.0+, health checks behind its `NVMLDeviceHealthCheck` gate) | `nvidia` | `gpu.nvidia.com/xid`, value the XID | `NoSchedule` / `NoExecute` | fault, classed by the XID table and a [`GPUSignalMapping`](#classes-from-a-gpusignalmapping) |
 | | | `gpu.nvidia.com/xid` | `None` | ignored, `non-fatal-xid` |
 | | | `gpu.nvidia.com/gpu-lost` | `NoSchedule` / `NoExecute` | `accelerator-fault` |
 | | | `gpu.nvidia.com/unmonitored` | any | no signal (`unmonitored`) |
