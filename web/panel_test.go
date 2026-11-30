@@ -438,7 +438,7 @@ func TestPanelOverviewSaysWhatTheNotificationChannelsLost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page := string(raw); !strings.Contains(page, `if(view==="overview") return Promise.all([loadRecoveryReport(), loadNotificationDrops()]);`) ||
+	if page := string(raw); !strings.Contains(page, `if(view==="overview") return Promise.all([loadRecoveryReport(), loadNotificationDrops(), loadGPUVisibility()]);`) ||
 		!strings.Contains(page, `id="notificationDrops"`) {
 		t.Fatal("the overview does not show the lost notifications")
 	}
@@ -493,6 +493,57 @@ async function api(){
 	}
 	if !reflect.DeepEqual(got.Loads, want) {
 		t.Fatalf("blocks:\n%q\nwant:\n%q", got.Loads, want)
+	}
+}
+
+// When the agents see no GPUs that the nodes show, the overview says so in
+// the words the controller sends, escaped, which are those of kubeneuronctl
+// status. It reads them at most once a minute. Without the text, and when
+// the controller cannot say, it shows nothing.
+func TestPanelOverviewSaysTheAgentsSeeNoGPUs(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `<div id="gpuVisibility" class="notice" style="display:none"></div>`) {
+		t.Fatal("the overview does not show what the agents see")
+	}
+	type block struct{ Display, HTML string }
+	var got struct {
+		Loads []block
+		Calls int
+	}
+	panelScript(t, []string{"gpuVisibilityLines", "loadGPUVisibility"}, `
+const said = JSON.parse(process.argv[1]);
+const elements = {};
+const $ = id => elements[id] || (elements[id] = {style: {}});
+const gpuVisibility = {at: 0, lines: ""};
+let answer, calls = 0;
+async function api(path){
+  calls++;
+  if(path !== "/api/v1/inventory-summary") throw new Error(path);
+  if(answer.status){ const err = new Error(answer.text); err.status = answer.status; throw err; }
+  return answer.body;
+}
+(async () => {
+  const Loads = [];
+  const load = async () => { await loadGPUVisibility(); Loads.push({Display: $("gpuVisibility").style.display, HTML: $("gpuVisibility").innerHTML}); };
+  answer = {body: {diagnostic: "RuntimeDidNotExposeGPUs", diagnosticText: said}};
+  await load();
+  answer = {body: {gpuCount: "8"}};
+  await load();
+  for(const a of [{body: {gpuCount: "8"}}, {body: {diagnostic: "RuntimeDidNotExposeGPUs"}}, {status: 503, text: "inventory unavailable"}]){
+    answer = a;
+    gpuVisibility.at = 0;
+    await load();
+  }
+  process.stdout.write(JSON.stringify({Loads, Calls: calls}));
+})();
+`, "Kubernetes advertises NVIDIA GPUs on 1 node, but the agents see none. <x>", &got)
+	text := "<div>GPU inventory: Kubernetes advertises NVIDIA GPUs on 1 node, but the agents see none. &lt;x&gt;</div>"
+	want := []block{{"block", text}, {"block", text}, {"none", ""}, {"none", ""}, {"none", ""}}
+	if !reflect.DeepEqual(got.Loads, want) || got.Calls != 4 {
+		t.Fatalf("blocks after %d reads:\n%q\nwant:\n%q", got.Calls, got.Loads, want)
 	}
 }
 
@@ -585,7 +636,7 @@ func renderReadiness(t *testing.T, state string, items []operations.Readiness) r
 const [items, state] = JSON.parse(process.argv[1]);
 const elements = {readyState: {value: state}};
 const $ = id => elements[id] || (elements[id] = {});
-const statCard = (n, label) => label + "=" + n + ";";
+const statCard = (n, label, cls) => label + "=" + n + (cls ? ":" + cls : "") + ";";
 const cache = {readiness: items};
 renderReadiness();
 process.stdout.write(JSON.stringify({rows: elements.readinessRows.innerHTML.split("</tr>").filter(row => row !== ""),
@@ -653,6 +704,22 @@ func TestPanelReadinessNamesTheProfile(t *testing.T) {
 	}
 }
 
+// Readiness colours a stat card only when its count is not zero, as the
+// overview does.
+func TestPanelReadinessColoursOnlyTheCardsThatCount(t *testing.T) {
+	item := func(node string, state decision.State) operations.Readiness {
+		return operations.Readiness{Node: node, Decision: decision.Result{State: state, HumanSummary: string(state)}}
+	}
+	if view := renderReadiness(t, "", nil); view.Stats != "eligible=0;observed only=0;blocked=0;unknown=0;" {
+		t.Errorf("no node: %s", view.Stats)
+	}
+	view := renderReadiness(t, "", []operations.Readiness{item("a", decision.StateEligible), item("b", decision.StateObservedOnly),
+		item("c", decision.StateBlocked), item("d", decision.StateUnknown), item("e", decision.StateUnknown)})
+	if view.Stats != "eligible=1:ok;observed only=1:attn;blocked=1:bad;unknown=2:bad;" {
+		t.Errorf("a node in every state: %s", view.Stats)
+	}
+}
+
 // Readiness names the nodes with no GPUs detected under the table, the first
 // ten, and every one with the explanation once when opened; it shows them
 // neither as rows nor in the stat cards. It opens when the filter asks for
@@ -678,7 +745,7 @@ func TestPanelReadinessNamesTheNodesWithNoGPUsUnderTheTable(t *testing.T) {
 	if len(view.Rows) != 1 || !strings.Contains(view.Rows[0], "gpu-a") {
 		t.Fatalf("rows: %v", view.Rows)
 	}
-	if view.Stats != "eligible=0;observed only=0;blocked=0;unknown=1;" {
+	if view.Stats != "eligible=0;observed only=0;blocked=0;unknown=1:bad;" {
 		t.Errorf("stat cards: %s", view.Stats)
 	}
 	summary := "<summary>12 nodes with no GPUs detected — nothing to assess: " + strings.Join(twelve[:10], ", ") + " and 2 more</summary>"

@@ -213,6 +213,59 @@ func TestTheReadinessSnapshotOfANodeWhoseAgentSeesNoNVIDIAGPUs(t *testing.T) {
 	}
 }
 
+// A node whose agent does not see the NVIDIA GPUs it shows names the profile
+// that alone selects it for NVIDIA, as runtime-contract coverage does, and
+// readiness for that profile lists it. Its readiness stays that of an agent
+// that does not see the GPUs: no first report is due. Where no profile, or
+// more than one, selects it, it names none and its readiness is the same.
+func TestTheReadinessSnapshotOfANodeWhoseAgentSeesNoNVIDIAGPUsNamesItsProfile(t *testing.T) {
+	other := runtimeContractProfile()
+	other.Name, other.NodeSelector, other.ProfileUID = "nvidia-any", map[string]string{"gpu": "nvidia"}, "profile-uid-any"
+	for _, tc := range []struct {
+		name    string
+		labels  map[string]string
+		profile string
+	}{
+		{"one profile selects the node", map[string]string{"pool": "a100"}, "nvidia-a100"},
+		{"no profile selects the node", map[string]string{"pool": "h100"}, ""},
+		{"two profiles select the node", map[string]string{"pool": "a100", "gpu": "nvidia"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plat := &signPlatform{labelingPlatform: labelingPlatform{labels: tc.labels, found: true}, signs: []string{"nvidia.com/gpu"}, signsFound: true}
+			c, st := newLabeledRuntimeContractController(t, plat)
+			if err := c.SetAcceleratorRuntimeProfiles([]config.AcceleratorRuntimeProfile{runtimeContractProfile(), other}); err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			if err := st.UpsertNode(ctx, &types.Node{Name: "node-a", UID: "node-a-uid", AgentLastSeen: time.Now().UTC()}); err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := c.BuildDecisionSnapshot(ctx, "node-a", decision.Request{Class: decision.ActionObserve})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snapshot.AcceleratorPresence != decision.AcceleratorPresenceUnseen || profileName(snapshot.Profile) != tc.profile ||
+				snapshot.ProfileSelection != "" || snapshot.FirstReportDue {
+				t.Fatalf("presence %q, profile %q, selection %q, first report due %v",
+					snapshot.AcceleratorPresence, profileName(snapshot.Profile), snapshot.ProfileSelection, snapshot.FirstReportDue)
+			}
+			got := decision.Evaluate(snapshot)
+			if got.State != decision.StateUnknown || len(got.ReasonCodes) != 1 || got.ReasonCodes[0] != decision.ReasonEvidenceStale ||
+				len(got.RequiredActions) != 1 || got.RequiredActions[0] != "check_agent_gpu_access" ||
+				!strings.HasPrefix(got.Explanation, "this node shows NVIDIA GPUs, but its agent registered none") {
+				t.Fatalf("readiness = %s %v %v %q", got.State, got.ReasonCodes, got.RequiredActions, got.Explanation)
+			}
+			page, _, err := c.Operations().FleetReadinessPage(ctx, operations.ReadinessFilter{Profile: "nvidia-a100"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (len(page) == 1 && page[0].Node == "node-a") != (tc.profile == "nvidia-a100") {
+				t.Fatalf("readiness for profile=nvidia-a100 = %d nodes", len(page))
+			}
+		})
+	}
+}
+
 // A node with no accelerator detected whose agent no longer reports, as a
 // CPU node from which the agent was removed, is captured for readiness as
 // one with no accelerator detected, with the time of the agent's last

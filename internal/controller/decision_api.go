@@ -131,8 +131,8 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 		// since when no agent has reported from a node with no accelerator
 		// detected whose agent is silent, names the profile of a GPU node
 		// whose first report is due, and says why the agent that reports
-		// from a node with NVIDIA GPUs sees none; every other request is
-		// captured as before.
+		// from a node with NVIDIA GPUs sees none and which profile selects
+		// that node; every other request is captured as before.
 		if request.Class == decision.ActionObserve {
 			snapshot.AcceleratorPresence = c.acceleratorPresence(ctx, node)
 			switch {
@@ -146,6 +146,16 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 			}
 			snapshot.Profile, snapshot.ProfileSelection = unreportedProfile(rc.AcceleratorProfiles, node)
 			snapshot.FirstReportDue = snapshot.Profile != nil
+			if snapshot.AcceleratorPresence == decision.AcceleratorPresenceUnseen {
+				// The agent registered no GPU, so the profile is named for
+				// the NVIDIA GPUs the node shows, as runtime-contract
+				// coverage names it. Only one that alone selects the node is
+				// named; the decision stays that of an agent that does not
+				// see the GPUs.
+				if profile, err := (config.Config{AcceleratorProfiles: rc.AcceleratorProfiles}).ResolveAcceleratorRuntimeProfile(node.Labels, types.AcceleratorVendorNVIDIA); err == nil {
+					snapshot.Profile = profile
+				}
+			}
 		}
 		return snapshot, nil
 	}

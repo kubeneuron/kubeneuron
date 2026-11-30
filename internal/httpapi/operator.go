@@ -1439,5 +1439,12 @@ func (s *Server) handleInventorySummary(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "inventory unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	writeJSON(w, summary.Data())
+	// diagnosticText is the diagnostic in the words of kubeneuronctl status
+	// and the GPUVisibility condition, for the panel. It is not part of the
+	// published summary.
+	data := summary.Data()
+	if summary.Diagnostic != "" {
+		data["diagnosticText"] = inventory.DiagnosticText(summary)
+	}
+	writeJSON(w, data)
 }
