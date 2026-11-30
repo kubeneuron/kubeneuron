@@ -436,13 +436,36 @@ func cmdIncidents() *cobra.Command {
 			return listKeptMachines(cmd, cl)
 		}
 		state, _ := cmd.Flags().GetString("state")
-		path := "/api/v1/incidents"
+		node, _ := cmd.Flags().GetString("node")
+		class, _ := cmd.Flags().GetString("class")
+		query := url.Values{}
 		if state != "" {
-			path += "?state=" + strings.ToUpper(state)
+			query.Set("state", strings.ToUpper(state))
+		}
+		if node != "" {
+			query.Set("node", node)
+		}
+		path := "/api/v1/incidents"
+		if len(query) > 0 {
+			path += "?" + query.Encode()
 		}
 		var incidents []*types.Incident
 		if err := cl.do("GET", path, nil, &incidents); err != nil {
 			return err
+		}
+		// The API has no class filter: the list is read whole and filtered here.
+		if class != "" {
+			kept := incidents[:0]
+			for _, inc := range incidents {
+				if string(inc.Class) == class {
+					kept = append(kept, inc)
+				}
+			}
+			incidents = kept
+		}
+		if len(incidents) == 0 {
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No incidents.")
+			return nil
 		}
 		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
 		_, _ = fmt.Fprintln(w, "ID\tSTATE\tCLASS\tNODE\tGPU\tPLAYBOOK\tSIGNALS\tAGE")
@@ -454,8 +477,12 @@ func cmdIncidents() *cobra.Command {
 		return w.Flush()
 	}}
 	c.Flags().StringP("state", "s", "", "filter by state (comma-separated)")
+	c.Flags().String("node", "", "list only the incidents of this node, by its exact name")
+	c.Flags().String("class", "", "list only the incidents of this class, such as ecc-dbe-history; the controller sends the whole list and this command filters it")
 	c.Flags().Bool("kept-machines", false, "list the machines KubeNeuron added and left running for an operator; each is billed for as long as it runs, and stays in this list until you settle its incident")
 	c.MarkFlagsMutuallyExclusive("state", "kept-machines")
+	c.MarkFlagsMutuallyExclusive("node", "kept-machines")
+	c.MarkFlagsMutuallyExclusive("class", "kept-machines")
 
 	show := &cobra.Command{Use: "show <id>", Short: "Incident detail with audit trail", Args: incidentIDArg, RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient(cmd)

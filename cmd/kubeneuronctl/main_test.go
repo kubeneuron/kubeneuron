@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -802,6 +803,69 @@ func TestResolveSettledOnAnExpiredIncident(t *testing.T) {
 	}
 	if want := "Recorded: the cloud operation of incident inc is settled. The incident stays EXPIRED.\n"; out != want {
 		t.Fatalf("resolve printed %q, want %q", out, want)
+	}
+}
+
+// incidents --node asks the controller for the incidents of one node, with
+// --state as well when given; --class keeps the incidents of one class from
+// what the controller sends. A list with nothing left says so.
+func TestIncidentsFiltersByNodeAndClass(t *testing.T) {
+	opened := time.Now().Add(-90 * time.Minute)
+	all := []*types.Incident{
+		{ID: "inc-a", State: types.StateObserving, Class: types.ProblemClass("ecc-dbe-history"), Target: types.Target{Node: "gpu-7", GPUUUID: "GPU-a"}, Playbook: "observe", SignalSeen: 3, OpenedAt: opened},
+		{ID: "inc-b", State: types.StateNeedsHuman, Class: types.ClassECCDBE, Target: types.Target{Node: "gpu-7", GPUUUID: "GPU-b"}, Playbook: "drain-and-reset", SignalSeen: 1, OpenedAt: opened},
+		{ID: "inc-c", State: types.StateObserving, Class: types.ProblemClass("ecc-dbe-history"), Target: types.Target{Node: "gpu-9", GPUUUID: "GPU-c"}, Playbook: "observe", SignalSeen: 1, OpenedAt: opened},
+	}
+	var queries []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.RawQuery)
+		node, states := r.URL.Query().Get("node"), r.URL.Query().Get("state")
+		out := []*types.Incident{}
+		for _, inc := range all {
+			if (node == "" || inc.Target.Node == node) && (states == "" || strings.Contains(","+states+",", ","+string(inc.State)+",")) {
+				out = append(out, inc)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer server.Close()
+	age := regexp.MustCompile(`(?m)1h30m[0-9]+s$`)
+	for _, tc := range []struct {
+		args  []string
+		query string
+		want  string
+	}{
+		{[]string{"--node", "gpu-7"}, "node=gpu-7", `ID     STATE        CLASS            NODE   GPU    PLAYBOOK         SIGNALS  AGE
+inc-a  OBSERVING    ecc-dbe-history  gpu-7  GPU-a  observe          3        AGE
+inc-b  NEEDS_HUMAN  ecc-dbe          gpu-7  GPU-b  drain-and-reset  1        AGE
+`},
+		{[]string{"--class", "ecc-dbe-history"}, "", `ID     STATE      CLASS            NODE   GPU    PLAYBOOK  SIGNALS  AGE
+inc-a  OBSERVING  ecc-dbe-history  gpu-7  GPU-a  observe   3        AGE
+inc-c  OBSERVING  ecc-dbe-history  gpu-9  GPU-c  observe   1        AGE
+`},
+		{[]string{"--node", "gpu-7", "--class", "ecc-dbe-history", "--state", "observing,needs_human"}, "node=gpu-7&state=OBSERVING%2CNEEDS_HUMAN", `ID     STATE      CLASS            NODE   GPU    PLAYBOOK  SIGNALS  AGE
+inc-a  OBSERVING  ecc-dbe-history  gpu-7  GPU-a  observe   3        AGE
+`},
+		{[]string{"--node", "gpu-7", "--state", "needs_human"}, "node=gpu-7&state=NEEDS_HUMAN", `ID     STATE        CLASS    NODE   GPU    PLAYBOOK         SIGNALS  AGE
+inc-b  NEEDS_HUMAN  ecc-dbe  gpu-7  GPU-b  drain-and-reset  1        AGE
+`},
+		{[]string{"--node", "no-such-node"}, "node=no-such-node", "No incidents.\n"},
+		{[]string{"--node", "gpu-9", "--class", "ecc-dbe"}, "node=gpu-9", "No incidents.\n"},
+		{[]string{"--node", "gpu 7&state=RESOLVED"}, "node=gpu+7%26state%3DRESOLVED", "No incidents.\n"},
+	} {
+		queries = nil
+		out, err := runCommand(t, server.URL, append([]string{"incidents"}, tc.args...)...)
+		if err != nil {
+			t.Fatalf("%v: %v", tc.args, err)
+		}
+		if got := age.ReplaceAllString(out, "AGE"); got != tc.want || len(queries) != 1 || queries[0] != tc.query {
+			t.Errorf("%v: queries %q, printed:\n%s\nwant query %q and:\n%s", tc.args, queries, out, tc.query, tc.want)
+		}
+	}
+	for _, flag := range []string{"--node", "--class"} {
+		if _, err := runCommand(t, server.URL, "incidents", "--kept-machines", flag, "x"); err == nil || !strings.Contains(err.Error(), "kept-machines") {
+			t.Errorf("--kept-machines with %s: %v", flag, err)
+		}
 	}
 }
 
