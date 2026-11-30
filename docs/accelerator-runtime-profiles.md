@@ -109,7 +109,7 @@ values for the configuration you reviewed:
   on the node should report the same version.
 - `runtimeVersion` identifies the DCGM client configured for the agent.
   Run that client's `--version` and use the form `dcgm-X.Y` (for example,
-  `dcgm-4.1`). See [DCGM runtime attestation](operations.md#dcgm-runtime-attestation-required-for-destructive-actions)
+  `dcgm-4.1`). See [DCGM runtime attestation](operations.md#dcgm-runtime-attestation-required-for-gpu-resets)
   for client setup and the agent's check of the host engine.
 
 **Quick and Extended DCGM diagnostics** need a matching profile and current

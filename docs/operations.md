@@ -1450,12 +1450,19 @@ accelerator action for its vendor. Its report does name the devices it sees,
 and the controller uses it to verify that vendor's device-scoped incidents
 (see [reference capabilities](reference-capabilities.md)).
 
-## DCGM runtime attestation (required for destructive actions)
+## DCGM runtime attestation (required for GPU resets)
 
-Before the controller admits a real reset or reboot, the node's agent must
-attest the running DCGM version. Without that evidence the accelerator
-report stays `degraded` and every destructive step is refused — the system
-fails closed, which is why this section matters before you enable anything.
+Before the controller admits a real GPU reset, the node's agent must attest
+the running DCGM version. Without that evidence the accelerator report stays
+`degraded` and a GPU reset is refused before anything is sent to the agent.
+
+A node reboot does not need this attestation. A reboot step always waits for
+approval, and the agent runs it only on a node that is armed for destructive
+actions through `spec.safety.destructiveExecution.nodeSelector` (see
+[Remediation scripts on nodes](#remediation-scripts-on-nodes)). On a node that
+is not armed the agent refuses the reboot, and the incident goes to an
+operator. Drain the node first: the shipped `reboot` playbook cordons and
+drains it before the reboot step.
 
 **The engine is not there by default.** The NVIDIA GPU Operator ships the
 standalone host engine disabled (`dcgm.enabled=false`) because its metrics

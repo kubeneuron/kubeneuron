@@ -280,6 +280,8 @@ API is `v1alpha1`.
 
 ### Fixed
 
+- The Operations guide said that the controller refuses a reboot on a node without DCGM runtime attestation. It does not: attestation gates a GPU reset only, and a reboot is held by arming on the node. The guide now says so. Present in the documentation of v1.0.0-rc.1 and v1.0.0-rc.2.
+
 - `kubeneuronctl readiness` showed only the first 100 nodes of the fleet, and the panel's Readiness page only the first 200, without saying that more remained. Their counts and the line of nodes with no GPUs detected counted only those. Both now read every page of the API, up to 10000 nodes, and at that ceiling say that more remain. `kubeneuronctl candidates list`, `health-check list`, `simulate list` and `autonomy list` now read every page too. The panel's lists of candidates, health checks, simulations, autonomy plans and audit events still show the latest 100; under a list that has more, the panel now says so and names the command that lists the rest. Present in v1.0.0-rc.1 and v1.0.0-rc.2: tested there for `kubeneuronctl readiness`; for the panel and the four lists, read from their code. Checked in tests against the controller's API; it has not run on a live cluster.
 
 - With a PostgreSQL store, a healthy installation now reports Ready. Before, the Ready condition of the KubeNeuron resource stayed False (RuntimeUnavailable): only the leader of the two controller Pods answered readiness, so the controller Deployment never reported Available. Ready is now True when both Pods are Ready and neither has restarted after a failure in the last 10 minutes. After such a restart, the condition names the Pod and says how long ago it restarted.
