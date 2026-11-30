@@ -143,18 +143,22 @@ spec:
     - name: kubeneuron-self
       interval: 30s
       rules:
-        # up == 0 needs a target that the scrape still finds: a controller
-        # that is gone altogether, as after its Deployment is deleted or
-        # scaled to zero, leaves no up series, and this rule does not fire.
+        # up == 0 catches a controller target that the scrape finds and that
+        # does not answer. absent() catches a controller that is gone
+        # altogether, as after its Deployment is deleted or scaled to zero:
+        # the scrape finds no target, and no up series is left. absent() reads
+        # the whole job, so when the store holds the controllers of more than
+        # one installation or cluster, it fires only when none of them has a
+        # target left.
         - alert: KubeNeuronControllerDown
-          expr: up{job="kubeneuron-controller"} == 0
+          expr: up{job="kubeneuron-controller"} == 0 or absent(up{job="kubeneuron-controller"})
           for: 3m
           labels:
             severity: critical
           annotations:
             runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollerdown"
             summary: "KubeNeuron controller down"
-            description: "Controller metrics endpoint unreachable for 3m — no ingestion, no remediation walk."
+            description: "Controller metrics endpoint unreachable, or no target in the scrape job kubeneuron-controller, for 3m — no ingestion, no remediation walk."
 
         - alert: KubeNeuronIncidentNeedsHuman
           expr: kubeneuron_incidents{state="NEEDS_HUMAN"} > 0

@@ -1,0 +1,122 @@
+# Unit tests for KubeNeuronControllerDown in self-rules.yaml, which the
+# kubeneuron-self group of the deployed profile mirrors rule for rule.
+# hack/check-rules.sh runs these tests with both promtool and vmalert-tool:
+# self-rules.yaml is for your own Prometheus, and the profile evaluates the
+# rule in vmalert. A controller target that does not answer for 3m, a job
+# left with no controller target for 3m, and a scrape job for the
+# controller under another name, are alerts; one of two controller Pods
+# gone, and a Recreate rollout that leaves no target for less than 3m, are
+# none. The series of a target that leaves discovery end with a staleness
+# marker.
+rule_files:
+  - self-rules.yaml
+
+evaluation_interval: 30s
+
+tests:
+  - name: a controller target that answers opens nothing
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: KubeNeuronControllerDown
+        exp_alerts: []
+
+  - name: a controller target that does not answer for 3m opens the alert for that target
+    interval: 30s
+    input_series:
+      # Answers until 2m, then does not.
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x4 0x30"
+    alert_rule_test:
+      # Pending since 2m30s: it fires at 5m30s.
+      - eval_time: 5m
+        alertname: KubeNeuronControllerDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: KubeNeuronControllerDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: kubeneuron-controller
+              instance: controller-a:8080
+              installation: kube-neuron
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollerdown"
+              summary: "KubeNeuron controller down"
+              description: "Controller metrics endpoint unreachable, or no target in the scrape job kubeneuron-controller, for 3m — no ingestion, no remediation walk."
+
+  - name: a job with no controller target left for 3m opens the alert
+    interval: 30s
+    input_series:
+      # Both Pods of a PostgreSQL pair leave discovery at 5m30s.
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x10 stale"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "1x10 stale"
+    alert_rule_test:
+      # Pending since 5m30s: it fires at 8m30s.
+      - eval_time: 8m
+        alertname: KubeNeuronControllerDown
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: KubeNeuronControllerDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: kubeneuron-controller
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollerdown"
+              summary: "KubeNeuron controller down"
+              description: "Controller metrics endpoint unreachable, or no target in the scrape job kubeneuron-controller, for 3m — no ingestion, no remediation walk."
+
+  - name: a scrape job for the controller under another name opens the alert
+    interval: 30s
+    input_series:
+      - series: 'up{job="controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x20"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: KubeNeuronControllerDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: kubeneuron-controller
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollerdown"
+              summary: "KubeNeuron controller down"
+              description: "Controller metrics endpoint unreachable, or no target in the scrape job kubeneuron-controller, for 3m — no ingestion, no remediation walk."
+
+  - name: one of two controller Pods gone opens nothing
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "1x10 stale"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: KubeNeuronControllerDown
+        exp_alerts: []
+
+  - name: a Recreate rollout that leaves no target for less than 3m opens nothing
+    interval: 30s
+    input_series:
+      # The old Pod leaves discovery at 5m30s; the new one is found at 7m.
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x10 stale"
+      - series: 'up{job="kubeneuron-controller",instance="controller-c:8080",installation="kube-neuron"}'
+        values: "_x14 1x30"
+    alert_rule_test:
+      - eval_time: 6m30s
+        alertname: KubeNeuronControllerDown
+        exp_alerts: []
+      # Without the new Pod the alert would fire here, 3m after 5m30s.
+      - eval_time: 8m30s
+        alertname: KubeNeuronControllerDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: KubeNeuronControllerDown
+        exp_alerts: []

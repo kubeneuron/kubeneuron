@@ -95,6 +95,14 @@ metrics path its series stopped arriving. The incident is `agent-down`
 no step runs, in any mode and whatever policy binds the class. Check the agent pod (`kubectl -n <ns> logs ds/<name>-agent`),
 its `/readyz`, and the mTLS material if it logs TLS errors.
 
+The `up` rule of the dependency profile and of `configs/vmalert/gpu-rules.yaml`
+needs an agent target that the scrape finds: if the agent DaemonSet is gone
+altogether, it does not fire. Readiness then shows a GPU node whose agent
+stopped reporting as `Unknown` with the reason `NoHealthyAgent`, and says
+since when its agent has not reported (`kubeneuronctl readiness`, the
+panel's Readiness page). `kubeneuronctl nodes` shows, under
+`AGENT LAST SEEN`, how long ago each node's agent last registered.
+
 While KubeNeuron replaces a node, the alert also fires for the machine the
 replacement has already removed, until the cloud deletes its Node, which can
 take several minutes. That alert opens no incident: it is recorded, as
@@ -321,9 +329,16 @@ notifications. Downstream KubeNeuron alerts are inhibited while this fires.
 Check the Deployment (`Recreate` on SQLite and PostgreSQL HA installs — a
 rollout implies a short gap), the PVC, and controller logs. Signals are not
 lost: Alertmanager retries and agents spool events durably. The alert fires
-for a controller target that the scrape finds and that does not answer. A
-controller that is gone altogether, as after its Deployment is deleted or
-scaled to zero, leaves no `up` series, and the alert does not fire.
+for a controller target that the scrape finds and that does not answer. It
+also fires when the scrape job `kubeneuron-controller` has had no target for
+3m; that alert names no Pod. Then either no controller Pod runs, as after
+the Deployment is deleted or scaled to zero, or the scrape does not find the
+Pods, as when vmagent is down or, in your own Prometheus, the job that
+scrapes the controller has another name: name it `kubeneuron-controller`. A
+rollout that leaves the job without a target for less than 3m does not fire
+it. When the store holds the controllers of more than one installation or
+cluster, the alert for a controller that is gone fires only when none of
+them has a target left.
 
 ### KubeNeuronIncidentNeedsHuman
 

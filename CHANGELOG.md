@@ -313,9 +313,26 @@ API is `v1alpha1`.
   lacked them and `KubeNeuronNotificationsDropped`, although its header said
   that the profile mirrors it. The rules that read `up` need your scrape jobs
   named `kubeneuron-controller` and `kubeneuron-agent`, as the profile's
-  vmagent names them, and `KubeNeuronControllerDown` does not fire for a
-  controller target that is gone altogether. Checked in unit tests; it has
-  not run on a live cluster.
+  vmagent names them. Checked in unit tests; it has not run on a live
+  cluster.
+
+- `KubeNeuronControllerDown`, in the deployed observability profile and in
+  `configs/vmalert/self-rules.yaml`, now also fires when the scrape job
+  `kubeneuron-controller` has had no target for 3 minutes, as when no
+  controller Pod runs. Before, it fired only for a controller target that
+  the scrape found and that did not answer, so a controller that was gone
+  altogether, as after its Deployment was deleted or scaled to zero, fired no
+  alert. The rule was the same in v1.0.0-rc.1 and v1.0.0-rc.2, read from
+  their rule files. A rollout
+  that leaves the job without a target for less than 3 minutes does not fire
+  it. In your own Prometheus the alert fires as long as the job that scrapes
+  the controller has another name. When the store holds the controllers of
+  more than one installation or cluster, the alert for a controller that is
+  gone fires only when none of them has a target left. The runbook of
+  `KubeNeuronAgentDown` now says that its `up` rule does not fire for an
+  agent DaemonSet that is gone altogether, and where to see that the agents
+  stopped reporting. Checked in rule unit tests with promtool and
+  vmalert-tool; it has not run on a live cluster.
 
 - AWS interruption queue: when the controller could not read a node from its store, it still acknowledged the node's notice, so the queue deleted the message and the notice opened no incident. Such a notice now stays on the queue and is handled on a later pass, once the store answers. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Checked in unit tests; it has not run on a live cluster.
 

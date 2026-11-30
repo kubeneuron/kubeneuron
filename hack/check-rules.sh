@@ -3,9 +3,10 @@
 # The default rule pack and the dashboards are plain PromQL, checked on both
 # backends: promtool parses every rule file and every dashboard panel
 # expression, and so does vmalert -dryRun; the unit tests in
-# configs/vmalert/gpu-promql-rules.test.yaml run in promtool and in
-# vmalert-tool against the same inputs. Needs docker and python3; no network
-# once the images are present.
+# configs/vmalert/gpu-promql-rules.test.yaml and
+# configs/vmalert/self-rules.test.yaml run in promtool and in vmalert-tool
+# against the same inputs. Needs docker and python3; no network once the
+# images are present.
 set -euo pipefail
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 # Apache-2.0, referenced by digest, used only by this check; tags and
@@ -28,6 +29,8 @@ python3 -I "$REPO_ROOT/hack/dashboard-rules.py" >"$work/dashboards.yaml"
 sed 's/^\([[:space:]]*\)promql_expr_test:/\1metricsql_expr_test:/' \
 	"$REPO_ROOT/configs/vmalert/gpu-promql-rules.test.yaml" >"$work/vmalert-tool.test.yaml"
 cp "$REPO_ROOT/configs/vmalert/gpu-promql-rules.test.yaml" "$work/promtool.test.yaml"
+# Alert tests only: the same file in both tools.
+cp "$REPO_ROOT/configs/vmalert/self-rules.test.yaml" "$work/self-rules.test.yaml"
 # The images run as an unprivileged user (nobody in prom/prometheus) and
 # mktemp -d makes the directory 0700 for the caller: let them read it.
 chmod 755 "$work"
@@ -51,6 +54,6 @@ run "$VMALERT_IMAGE" -dryRun "${vmalert_args[@]}" >"$work/vmalert.log" 2>&1 || {
 	exit 1
 }
 echo "promtool test rules"
-run --entrypoint promtool "$PROMTOOL_IMAGE" test rules promtool.test.yaml
+run --entrypoint promtool "$PROMTOOL_IMAGE" test rules promtool.test.yaml self-rules.test.yaml
 echo "vmalert-tool unittest"
-run "$VMALERT_TOOL_IMAGE" unittest -disableAlertgroupLabel --files=/rules/vmalert-tool.test.yaml
+run "$VMALERT_TOOL_IMAGE" unittest -disableAlertgroupLabel --files=/rules/vmalert-tool.test.yaml --files=/rules/self-rules.test.yaml

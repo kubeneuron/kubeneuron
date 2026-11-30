@@ -218,12 +218,15 @@ Prometheus instead of the reference profile? Load
 it has the same rules, and every rule links to its [runbook](runbooks.md)
 entry. The rules that read `up` need your scrape jobs named
 `kubeneuron-controller` and `kubeneuron-agent`, as the profile's vmagent
-names them. `KubeNeuronControllerDown` fires for a controller target that the
-scrape finds and that does not answer, not for one that is gone altogether.
-`KubeNeuronAgentDown` is not a self-health alert: it is in the `gpu-liveness`
-group and goes to the controller webhook, like the GPU-signal alerts (`Gpu*`)
-of the `gpu-*` groups. Unit tests pin the deployed rules to both canonical
-files.
+names them. `KubeNeuronControllerDown` fires for a controller target that
+does not answer, and also when the job `kubeneuron-controller` has had no
+target for 3m: under another job name it fires until you rename the job.
+When the store holds the controllers of more than one installation or
+cluster, it fires for a controller that is gone only when none of them has a
+target left. `KubeNeuronAgentDown` is not a self-health alert: it is in the
+`gpu-liveness` group and goes to the controller webhook, like the GPU-signal
+alerts (`Gpu*`) of the `gpu-*` groups. Unit tests pin the deployed rules to
+both canonical files.
 
 Two more VMRules ship with the dependency profile, and neither
 feeds the controller. `kubeneuron-gpu-recording`
