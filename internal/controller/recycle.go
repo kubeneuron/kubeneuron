@@ -137,7 +137,7 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 				reason := c.capacityFailureReason(inc.ID, err)
 				return nil, fmt.Errorf("platform.replace_node: replacement capacity unavailable: %w: %s", cloud.ErrReplacementCapacity, reason.Guidance())
 			}
-			return nil, fmt.Errorf("platform.replace_node: %w", err)
+			return nil, c.cloudMutationFailure(inc.ID, "platform.replace_node", err)
 		}
 		if named != "" {
 			// Not written, the replacement is still found by its pool.
@@ -165,7 +165,7 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 	result, err := verified.RecyclePinnedNodeVerified(ctx, pin)
 	c.closeRefusedRequest(ctx, inc, recycleRequest, pin, err)
 	if err != nil {
-		return nil, fmt.Errorf("platform.recycle_node: %w", err)
+		return nil, c.cloudMutationFailure(inc.ID, "platform.recycle_node", err)
 	}
 	if err := c.repinAfterRecycle(ctx, inc, result); err != nil {
 		return nil, fmt.Errorf("persisting verified recycle identity: %w", err)
@@ -173,6 +173,42 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 	return okResult(inc, "recycled the pinned instance behind "+node+"; new Ready boot verified; accelerator recovery remains unverified"), nil
 
 }
+
+// cloudMutationFailure retains the provider cause for error classification
+// while giving the workflow a message suitable for the incident record.
+func (c *Controller) cloudMutationFailure(incident, action string, err error) error {
+	reason := errorKind(err)
+	if reason == "" {
+		reason = "cloud operation failed"
+	}
+	var hold *cloud.RecoveryHold
+	if errors.As(err, &hold) {
+		reason = hold.Message()
+	}
+	var pool *cloud.PoolRefusal
+	var restriction *removefirst.PoolRestriction
+	switch {
+	case errors.As(err, &pool):
+		return cloudMutationError{message: action + ": " + pool.Reason, cause: err}
+	case errors.As(err, &restriction):
+		return cloudMutationError{message: action + ": " + restriction.Reason, cause: err}
+	}
+	if action == "checking add-first availability" || action == "checking remove-first availability" {
+		c.cloudCheckWarning(incident, action, reason, err)
+	} else if c.log != nil {
+		c.log.Warn("cloud mutation failed", "incident", incident, "action", action, "err", cloudDiagnosticCause(err))
+	}
+	return cloudMutationError{message: action + ": " + reason + cloudLogHint, cause: err, logged: true}
+}
+
+type cloudMutationError struct {
+	logged  bool
+	message string
+	cause   error
+}
+
+func (e cloudMutationError) Error() string { return e.message }
+func (e cloudMutationError) Unwrap() error { return e.cause }
 
 // replaceWithSuccessor removes the pinned node once its accepted successor
 // has taken over, and closes the successor operation.
@@ -190,10 +226,10 @@ func (c *Controller) replaceWithSuccessor(ctx context.Context, inc *types.Incide
 			// The old instance may be gone: the successor stays, and nothing
 			// more is changed automatically.
 			if serr := c.handOverSuccessor(ctx, inc, err); serr != nil {
-				return nil, fmt.Errorf("platform.replace_node: %w; recording the hand-over failed: %v", err, serr)
+				return nil, errors.Join(c.cloudMutationFailure(inc.ID, "platform.replace_node", err), serr)
 			}
 		}
-		return nil, fmt.Errorf("platform.replace_node: %w", err)
+		return nil, c.cloudMutationFailure(inc.ID, "platform.replace_node", err)
 	}
 	if err := c.endSuccessor(ctx, inc, types.SuccessorReplaced, ""); err != nil {
 		return nil, fmt.Errorf("recording the replacement of %s: %w", pin.Node, err)

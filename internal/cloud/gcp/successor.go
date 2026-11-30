@@ -153,8 +153,8 @@ func (p *Provider) requestSuccessor(ctx context.Context, s cloud.Successor) (clo
 		return s, err
 	}
 	if gr.TargetSize != before || !slices.Equal(memberNames(members), planned) {
-		return s, fmt.Errorf("%w: node pool %s changed since the successor was planned (%d members at size %d, planned %d at %d)",
-			cloud.ErrAddFirstUnavailable, pl.Name, len(members), gr.TargetSize, len(planned), before)
+		return s, &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: fmt.Sprintf("node pool %s changed since the successor was planned (%d members at size %d, planned %d at %d)",
+			pl.Name, len(members), gr.TargetSize, len(planned), before)}
 	}
 	name, err := p.api.SetPoolSize(ctx, pl.Name, before+1)
 	if err != nil {

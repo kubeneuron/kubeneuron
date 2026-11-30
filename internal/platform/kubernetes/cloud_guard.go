@@ -78,7 +78,7 @@ func (p *Platform) PoolRecoveryEligibility(ctx context.Context, pin cloud.NodeId
 	}
 	if provider.Capabilities().Replace {
 		if err := provider.CheckReplacePermission(ctx, pin.InstanceID); err != nil {
-			v.Reason = holdMessage(err, err.Error())
+			v.Reason = holdMessage(err, "could not check permission to replace the node")
 			return v, nil, err
 		}
 		v.ReplaceAllowed = true

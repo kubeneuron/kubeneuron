@@ -414,7 +414,11 @@ func (c *Controller) refuseUnrecyclableNode(ctx context.Context, inc *types.Inci
 		return failure{}, false
 	}
 	if errors.Is(err, cloud.ErrRecycleNotViable) {
-		return errorFailure("refusing recycle_node before requesting approval", err, cloudMachine(inc, step.Action)), true
+		if c.log != nil {
+			c.log.Warn("cloud recycle refused", "incident", inc.ID, "err", cloudDiagnosticCause(err))
+		}
+		reason := errorFailure("refusing recycle_node before requesting approval", cloud.ErrRecycleNotViable, cloudMachine(inc, step.Action))
+		return reason, true
 	}
 	c.log.Debug("recycle viability could not be established; proceeding (RecycleNode re-checks before stopping)",
 		"incident", inc.ID, "node", inc.Target.Node, "err", err)

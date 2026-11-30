@@ -57,12 +57,11 @@ func (p *Provider) unequalZones(ctx context.Context, pl nodePool) error {
 		return err
 	}
 	if len(sizes) == 0 {
-		return fmt.Errorf("%w: node pool %s lists no instance groups", cloud.ErrRemoveFirstUnavailable, pl.Name)
+		return &removefirst.PoolRestriction{Reason: fmt.Sprintf("node pool %s lists no instance groups", pl.Name)}
 	}
 	for _, n := range sizes {
 		if n != sizes[0] {
-			return fmt.Errorf("%w: node pool %s has zones of different sizes (%s); GKE sets one node count for every zone, so its size could not be set back",
-				cloud.ErrRemoveFirstUnavailable, pl.Name, joinSizes(sizes))
+			return &removefirst.PoolRestriction{Reason: fmt.Sprintf("node pool %s has zones of different sizes (%s); GKE sets one node count for every zone, so its size could not be set back", pl.Name, joinSizes(sizes))}
 		}
 	}
 	return nil
@@ -97,7 +96,7 @@ func (p *Provider) PlanRemoveFirst(ctx context.Context, instanceID, operation st
 	}
 	switch {
 	case c.Autopilot:
-		return plan, fmt.Errorf("%w: GKE Autopilot manages its nodes; KubeNeuron only observes them", cloud.ErrRemoveFirstUnavailable)
+		return plan, &removefirst.PoolRestriction{Reason: "GKE Autopilot manages its nodes; KubeNeuron only observes them"}
 	case t.pool.Autoscaling:
 		return plan, fmt.Errorf("%w: node pool %s is under the cluster autoscaler", cloud.ErrRemoveFirstUnplanned, t.pool.Name)
 	}
@@ -119,7 +118,7 @@ func (p *Provider) PlanRemoveFirst(ctx context.Context, instanceID, operation st
 		return plan, fmt.Errorf("gcp: node pool %s is still changing; waiting", t.pool.Name)
 	}
 	if len(sizes) == 0 {
-		return plan, fmt.Errorf("%w: node pool %s lists no instance groups", cloud.ErrRemoveFirstUnavailable, t.pool.Name)
+		return plan, &removefirst.PoolRestriction{Reason: fmt.Sprintf("node pool %s lists no instance groups", t.pool.Name)}
 	}
 	groups := make([]string, 0, len(t.pool.Groups))
 	for _, g := range t.pool.Groups {
@@ -157,7 +156,7 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 	// delete nothing was changed; after it the size may be short.
 	refuse := func(format string, args ...any) error {
 		if !started {
-			return fmt.Errorf("%w: %s", cloud.ErrRemoveFirstUnavailable, fmt.Sprintf(format, args...))
+			return &removefirst.PoolRestriction{Reason: fmt.Sprintf(format, args...)}
 		}
 		return fmt.Errorf("gcp: %s: %w", fmt.Sprintf(format, args...), cloud.ErrNeedsOperator)
 	}

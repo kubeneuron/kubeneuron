@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"io"
 	"log/slog"
 	"slices"
@@ -881,7 +882,7 @@ func TestAddFirstAmbiguousSuccessorGoesToAnOperator(t *testing.T) {
 
 func TestAddFirstUnavailablePoolHoldsWithTheReason(t *testing.T) {
 	p := newSuccessorPlatform()
-	p.unavailable = fmt.Errorf("%w: agent pool train is at its maximum size", cloud.ErrAddFirstUnavailable)
+	p.unavailable = fmt.Errorf("%s: %w", poison, &cloud.PoolRefusal{Code: cloud.PoolAtMaximum, Reason: "agent pool train is at its maximum size"})
 	c, st, notifier := successorFixture(t, recoverymode.Automatic, p, "")
 	id := openOn(t, c, "n1")
 	inc := step(t, c, st, id, 20)
@@ -889,18 +890,18 @@ func TestAddFirstUnavailablePoolHoldsWithTheReason(t *testing.T) {
 	if inc.State != types.StateEvaluating || inc.StepIndex != 0 || inc.Successor != nil {
 		t.Fatalf("state=%s step=%d successor=%+v, want held before the cordon%s", inc.State, inc.StepIndex, inc.Successor, dump(entries))
 	}
-	if !auditHas(entries, "recovery-unavailable", "maximum size") {
+	if strings.Contains(dump(entries), poison) || !auditHas(entries, "recovery-unavailable", "maximum size") {
 		t.Fatalf("the hold does not carry the provider's reason%s", dump(entries))
 	}
 
-	// The channels get our own sentence; the provider's words stay in the audit.
+	// The audit and notifications keep the classified restriction.
 	holdNotices := func() int {
 		n := 0
 		for _, event := range notifier.events {
-			if strings.Contains(event.Message, "maximum size") || strings.Contains(event.Message, "several zones") {
+			if strings.Contains(event.Message, poison) {
 				t.Fatalf("a notification carries the provider's reason: %q", event.Message)
 			}
-			if strings.Contains(event.Message, "the node's pool cannot add a replacement first") {
+			if strings.Contains(event.Message, "maximum size") || strings.Contains(event.Message, "several zones") {
 				n++
 			}
 		}
@@ -929,14 +930,14 @@ func TestAddFirstUnavailablePoolHoldsWithTheReason(t *testing.T) {
 		entry.at = time.Now().Add(-2 * addFirstCheckTTL)
 		c.addFirst.entries[key] = entry
 	}
-	p.unavailable = fmt.Errorf("%w: node group spans several zones", cloud.ErrAddFirstUnavailable)
+	p.unavailable = fmt.Errorf("%s: %w", poison, &cloud.PoolRefusal{Code: cloud.PoolMultiZone, Reason: "node group spans several zones"})
 	expireCheck()
 	step(t, c, st, id, 10)
 	if !auditHas(trail(t, st, id), "recovery-unavailable", "several zones") {
 		t.Fatalf("the changed hold does not carry the provider's reason%s", dump(trail(t, st, id)))
 	}
-	// It reads the same in the channels, so the operator is not told again.
-	if notices := holdNotices() - 1; notices != 0 || p.cordonedNode("n1") {
+	// The restriction changed, so the operator gets the new explanation.
+	if notices := holdNotices(); notices != 2 || p.cordonedNode("n1") {
 		t.Fatalf("changed reason: notices=%d cordoned=%v", notices, p.cordonedNode("n1"))
 	}
 	if requests, released, replaced, plain, drained := p.counts(); requests+released+replaced+plain+drained != 0 {
@@ -966,7 +967,7 @@ func TestRemoveFirstStillReplacesDirectly(t *testing.T) {
 // cordon: the node is never drained for a replacement that cannot run.
 func TestRemoveFirstRefusedHoldsBeforeTheCordon(t *testing.T) {
 	p := newSuccessorPlatform()
-	p.removeFirstRefusal = fmt.Errorf("%w: node pool gpu is fixed-size", cloud.ErrRemoveFirstUnavailable)
+	p.removeFirstRefusal = &removefirst.PoolRestriction{Reason: "node pool gpu is fixed-size"}
 	c, st, _ := successorFixture(t, recoverymode.Automatic, p, recoverymode.RemoveFirst)
 	id := openOn(t, c, "n1")
 	inc := step(t, c, st, id, 20)
@@ -1293,7 +1294,7 @@ func TestReleaseRequestedSuccessorChecksWorkload(t *testing.T) {
 
 func TestReportIncludesHeldAddFirstIncidentAfterManualClosure(t *testing.T) {
 	p := newSuccessorPlatform()
-	p.unavailable = fmt.Errorf("%w: no room below maxSize", cloud.ErrAddFirstUnavailable)
+	p.unavailable = &cloud.PoolRefusal{Code: cloud.PoolAtMaximum, Reason: "no room below maxSize"}
 	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
 	id := openOn(t, c, "n1")
 	step(t, c, st, id, 10)
@@ -1413,5 +1414,16 @@ func TestZoneConstraintsAtApprovalPark(t *testing.T) {
 				t.Fatalf("resolution=%q reason=%q", found, reason)
 			}
 		})
+	}
+}
+
+func TestPoolHoldPlacesLogHintAfterConsequence(t *testing.T) {
+	for _, tc := range []struct{ reason, consequence, want string }{
+		{"the node's pool cannot replace the node by removing it first", "; nothing is removed", "recovery unavailable: the node's pool cannot replace the node by removing it first; nothing is removed. See the controller log for the full provider message."},
+		{"whether the node's pool can add a replacement first could not be read: cloud operation failed", "; the node is not cordoned or drained", "recovery unavailable: whether the node's pool can add a replacement first could not be read: cloud operation failed; the node is not cordoned or drained. See the controller log for the full provider message."},
+	} {
+		if got := poolHoldMessage(tc.reason+cloudLogHint, tc.consequence); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
 	}
 }

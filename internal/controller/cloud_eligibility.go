@@ -6,12 +6,50 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
+
+type cloudWarning struct {
+	reason string
+	at     time.Time
+}
+
+// cloudCheckWarning logs the first failure and changes in its classification.
+// Provider messages can change on every request.
+func (c *Controller) cloudCheckWarning(incident, action, reason string, err error) {
+	if c.log == nil {
+		return
+	}
+	key := [2]string{incident, action}
+	c.cloudWarnMu.Lock()
+	defer c.cloudWarnMu.Unlock()
+	if err == nil {
+		delete(c.cloudWarnings, key)
+		return
+	}
+	now := time.Now()
+	if now.Sub(c.cloudWarningsSwept) >= time.Minute {
+		for k, w := range c.cloudWarnings {
+			if now.Sub(w.at) > 10*time.Minute {
+				delete(c.cloudWarnings, k)
+			}
+		}
+		c.cloudWarningsSwept = now
+	}
+	if c.cloudWarnings == nil {
+		c.cloudWarnings = make(map[[2]string]cloudWarning)
+	}
+	previous, seen := c.cloudWarnings[key]
+	c.cloudWarnings[key] = cloudWarning{reason: reason, at: now}
+	if !seen || previous.reason != reason {
+		c.log.Warn(action, "incident", incident, "reason", reason, "err", cloudDiagnosticCause(err))
+	}
+}
 
 func (c *Controller) missingCloudIdentityReason(incidentID string) string {
 	recycler, ok := c.platform.(interface{ CloudRecyclingConfigured() bool })
@@ -66,6 +104,30 @@ func takesNodeOutOfService(action string) bool {
 	return false
 }
 
+// cloudRecoveryCheckError keeps errors.Is classification available to the
+// executor without serializing the underlying provider response into an audit.
+const cloudLogHint = ". See the controller log for the full provider message."
+
+type cloudRecoveryCheckError struct {
+	reason string
+	cause  error
+}
+
+func (e cloudRecoveryCheckError) Error() string {
+	return errCloudRecoveryUnavailable.Error() + ": " + e.reason + cloudLogHint
+}
+func (e cloudRecoveryCheckError) Unwrap() []error {
+	return []error{errCloudRecoveryUnavailable, e.cause}
+}
+
+func cloudDiagnosticCause(err error) error {
+	var hold *cloud.RecoveryHold
+	if errors.As(err, &hold) && hold.Cause != nil {
+		return hold.Cause
+	}
+	return err
+}
+
 func (c *Controller) requireCloudRecovery(ctx context.Context, inc *types.Incident, step *playbook.Step) error {
 	if !takesNodeOutOfService(step.Action) {
 		return nil // Observation and compensating cleanup must remain possible.
@@ -78,8 +140,9 @@ func (c *Controller) requireCloudRecovery(ctx context.Context, inc *types.Incide
 		return nil
 	}
 	v, err := c.cloudRecoveryEligibility(ctx, inc)
+	c.cloudCheckWarning(inc.ID, "cloud recovery check failed", v.Reason, err)
 	if err != nil {
-		return fmt.Errorf("%w: %s: %w", errCloudRecoveryUnavailable, v.Reason, err)
+		return cloudRecoveryCheckError{reason: v.Reason, cause: err}
 	}
 	if !cloudRecoveryAllowed(v, step.Action) {
 		return fmt.Errorf("%w: %s", errCloudRecoveryUnavailable, v.Reason)

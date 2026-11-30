@@ -11,6 +11,15 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
+// PoolRestriction describes a restriction established by the adapter.
+// Reason is operator-facing and must not contain a provider diagnostic.
+type PoolRestriction struct{ Reason string }
+
+func (r *PoolRestriction) Error() string {
+	return cloud.ErrRemoveFirstUnavailable.Error() + ": " + r.Reason
+}
+func (r *PoolRestriction) Unwrap() error { return cloud.ErrRemoveFirstUnavailable }
+
 // ErrRefused denotes an explicit rejection of the initial delete request.
 var ErrRefused = errors.New("delete request refused")
 

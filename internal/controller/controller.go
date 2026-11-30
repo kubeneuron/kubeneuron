@@ -174,8 +174,11 @@ type Controller struct {
 	firstJanitorPass     chan struct{}
 	firstJanitorPassOnce sync.Once
 
-	cloudAssessmentMu sync.Mutex
-	cloudAssessments  map[string]*cloudAssessment
+	cloudAssessmentMu  sync.Mutex
+	cloudAssessments   map[string]*cloudAssessment
+	cloudWarnMu        sync.Mutex
+	cloudWarnings      map[[2]string]cloudWarning
+	cloudWarningsSwept time.Time
 
 	// checkpointNow and checkpointPoll are the clock and the observation pace
 	// of the checkpoint coordination pre-phase (checkpoint.go). Both are nil /

@@ -25,7 +25,8 @@ type failure struct {
 	// denied is the refusal behind a failed add-first step whose successor
 	// the cloud refused. Where the ladder ends, the handover says what the
 	// cloud refused (ladderEnd).
-	denied *deniedSuccessor
+	denied                *deniedSuccessor
+	cloudDiagnosticLogged bool
 }
 
 // ownFailure is a reason KubeNeuron wrote itself, with nothing from a cloud or
@@ -43,6 +44,11 @@ func errorFailure(what string, err error, machine string) failure {
 		said += ": " + why
 	}
 	f := failure{said: said, full: what + ": " + err.Error()}
+	var mutation cloudMutationError
+	if errors.As(err, &mutation) && mutation.logged {
+		f.said += cloudLogHint
+		f.cloudDiagnosticLogged = true
+	}
 	var denied deniedSuccessor
 	if errors.As(err, &denied) {
 		f.denied = &denied

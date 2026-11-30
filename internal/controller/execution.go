@@ -1139,6 +1139,9 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 // refused the failed step's successor and no action of the incident ran:
 // then it is the handover that says the node is as it was, with h's audit.
 func (c *Controller) ladderEnd(ctx context.Context, inc *types.Incident, reason failure, h handover) handover {
+	if reason.cloudDiagnosticLogged {
+		h.Check = "See the controller log for the full provider message. " + h.Check
+	}
 	if reason.denied == nil {
 		return h
 	}

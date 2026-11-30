@@ -47,7 +47,7 @@ func (p *Provider) CheckRemoveFirst(ctx context.Context, instanceID string) erro
 		return err
 	}
 	if c.Autopilot {
-		return fmt.Errorf("%w: GKE Autopilot manages its nodes; KubeNeuron only observes them", cloud.ErrRemoveFirstUnavailable)
+		return &removefirst.PoolRestriction{Reason: "GKE Autopilot manages its nodes; KubeNeuron only observes them"}
 	}
 	if !t.pool.Autoscaling {
 		return p.unequalZones(ctx, t.pool)

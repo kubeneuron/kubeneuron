@@ -157,8 +157,8 @@ func (p *Provider) requestSuccessor(ctx context.Context, s cloud.Successor, t ta
 		return s, err
 	}
 	if pl.Count != before || !sameMembers(machineNames(machines), members) {
-		return s, fmt.Errorf("%w: agent pool %s changed since the successor was planned (%d machines at size %d, planned %d at %d)",
-			cloud.ErrAddFirstUnavailable, t.pool, len(machines), pl.Count, len(members), before)
+		return s, &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: fmt.Sprintf("agent pool %s changed since the successor was planned (%d machines at size %d, planned %d at %d)",
+			t.pool, len(machines), pl.Count, len(members), before)}
 	}
 	tags := maps.Clone(pl.Tags)
 	if tags == nil {

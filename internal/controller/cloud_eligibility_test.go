@@ -3,16 +3,22 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
-	"github.com/kubeneuron/kubeneuron/internal/checkpoint"
-	"github.com/kubeneuron/kubeneuron/internal/metrics"
-	"github.com/kubeneuron/kubeneuron/internal/platform"
-	"github.com/kubeneuron/kubeneuron/internal/playbook"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/checkpoint"
+	"github.com/kubeneuron/kubeneuron/internal/httpapi"
+	"github.com/kubeneuron/kubeneuron/internal/metrics"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
+	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -284,5 +290,61 @@ func TestConfirmedCloudMismatchSupersedesBeforeAuthorization(t *testing.T) {
 	}
 	if p.recycled != "" || p.replaced != "" {
 		t.Fatal("mismatch reached cloud mutation")
+	}
+}
+
+type failedRecoveryProbe struct {
+	checkpointRepairPlatform
+	diagnostic string
+}
+
+func (p *failedRecoveryProbe) RecoveryEligibility(_ context.Context, pin cloud.NodeIdentity) (cloud.RecoveryEligibility, error) {
+	return cloud.RecoveryEligibility{Identity: pin, Reason: "permission check failed"}, errors.New(p.diagnostic)
+}
+
+func TestRecoveryProbeDiagnosticStaysOutOfAudit(t *testing.T) {
+	for provider, diagnostic := range map[string]string{"aws": "arn:aws:iam::123456789012:role/test", "gcp": "controller@example-project.iam.gserviceaccount.com", "azure": "/subscriptions/00000000-1111-2222-3333-444444444444"} {
+		t.Run(provider, func(t *testing.T) {
+			ctx := context.Background()
+			c, inc, _ := checkpointFixture(t, &failedRecoveryProbe{diagnostic: diagnostic}, checkpoint.Policy{})
+			var logs bytes.Buffer
+			c.log = slog.New(slog.NewTextHandler(&logs, nil))
+			inc.CloudIdentity = recycleTestPin()
+			inc.CloudIdentity.Node = inc.Target.Node
+			inc.State = types.StateExecuting
+			if err := c.store.UpdateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			c.runStep(ctx, c.runtimeConfig(ctx).Engine, inc, drainStep())
+			trail, err := c.store.AuditTrail(ctx, inc.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(trail)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(encoded, []byte(diagnostic)) || !bytes.Contains(encoded, []byte("permission check failed")) {
+				t.Fatalf("unexpected audit: %s", encoded)
+			}
+			requireCleanIncidentResponse(t, c, inc.ID, cloudLogHint, diagnostic)
+			if !strings.Contains(logs.String(), diagnostic) {
+				t.Fatal("diagnostic missing from controller log")
+			}
+		})
+	}
+}
+
+func requireCleanIncidentResponse(t *testing.T, c *Controller, id, reason, diagnostic string) {
+	t.Helper()
+	api := httpapi.New(c)
+	api.EnableOperatorAPI(c, "test-token")
+	api.SetReadyCheck(func() bool { return true })
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/incidents/"+id, nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	resp := httptest.NewRecorder()
+	api.Routes().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), reason) || strings.Contains(resp.Body.String(), diagnostic) {
+		t.Fatalf("unexpected incident response: HTTP %d: %s", resp.Code, resp.Body.String())
 	}
 }

@@ -161,7 +161,10 @@ func TestChannelsGetNoErrorText(t *testing.T) {
 			if !notifier.hasMessage("the cloud cannot restart this machine in place") || !notifier.hasMessage("on machine i-old") {
 				t.Fatalf("the escalation does not say why: %+v%s", notifier.events, dump(trail(t, st, id)))
 			}
-			requireCleanChannels(t, notifier, st, id, true)
+			if strings.Contains(dump(trail(t, st, id)), poison) {
+				t.Fatalf("provider diagnostic in recycle refusal audit")
+			}
+			requireCleanChannels(t, notifier, st, id, false)
 		})
 		t.Run(provider+"/add-first pool unavailable", func(t *testing.T) {
 			p := newSuccessorPlatform()
@@ -169,7 +172,10 @@ func TestChannelsGetNoErrorText(t *testing.T) {
 			c, st, notifier := successorFixture(t, recoverymode.Automatic, p, "")
 			id := openOn(t, c, "n1")
 			step(t, c, st, id, 20)
-			requireCleanChannels(t, notifier, st, id, true)
+			if strings.Contains(dump(trail(t, st, id)), poison) {
+				t.Fatal("provider diagnostic in add-first pool audit")
+			}
+			requireCleanChannels(t, notifier, st, id, false)
 		})
 		t.Run(provider+"/successor needs an operator", func(t *testing.T) {
 			p := newSuccessorPlatform()
@@ -178,14 +184,15 @@ func TestChannelsGetNoErrorText(t *testing.T) {
 			p.ambiguousErr = fmt.Errorf("%s: %w", text, cloud.ErrNeedsOperator)
 			id := openOn(t, c, "n1")
 			inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.State == types.StateNeedsHuman })
-			// incidents show prints the record's reason and the audit's error.
-			if want := "the replacement was handed to an operator: " + errorKind(cloud.ErrNeedsOperator); inc.Successor == nil || inc.Successor.Reason != want {
+			// The handover and the audit both report the classified reason.
+			if want := "the replacement was handed to an operator: " + errorKind(cloud.ErrNeedsOperator) + cloudLogHint; inc.Successor == nil || inc.Successor.Reason != want {
 				t.Fatalf("successor = %+v, want the reason %q", inc.Successor, want)
 			}
-			if !auditHas(trail(t, st, id), "successor-"+types.SuccessorHandedOver, poison) {
-				t.Fatalf("the audit of the hand-over lost the error%s", dump(trail(t, st, id)))
+			if !auditHas(trail(t, st, id), "successor-"+types.SuccessorHandedOver, errorKind(cloud.ErrNeedsOperator)) || strings.Contains(dump(trail(t, st, id)), poison) {
+				t.Fatalf("unexpected handover audit%s", dump(trail(t, st, id)))
 			}
-			requireCleanChannels(t, notifier, st, id, true)
+			requireCleanIncidentResponse(t, c, id, inc.Successor.Reason, poison)
+			requireCleanChannels(t, notifier, st, id, false)
 		})
 		t.Run(provider+"/no capacity for a successor", func(t *testing.T) {
 			p := newSuccessorPlatform()

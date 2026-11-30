@@ -994,12 +994,11 @@ running instance and 30 minutes since the group's last update other than a
 size change, then reads the policy, membership, launch template, version and
 update history again. It does not use the nodegroup's `modifiedAt`, which EKS
 moves without an update. A repair started before native repair was disabled
-could outlast that window. Each hold carries an operator-facing reason and
-action. A hold met before the step starts leaves the raw AWS error in the
-controller log only. A hold first met at the re-check inside the step, or
-inside the replace step itself, also puts the provider's error text into the
-incident's audit record; the text of a denied call can carry the ARN of the
-controller's role. Replacement requires EC2 to confirm a TerminateInstances DryRun for the
+could outlast that window. Each hold carries KubeNeuron's reason and
+action. When a cloud recovery check holds a step, the controller records KubeNeuron's
+reason in the incident audit and writes the provider diagnostic
+to its log. Audit records for these checks written before the upgrade can still contain the text
+of a denied call, including the ARN of the controller's role. Replacement requires EC2 to confirm a TerminateInstances DryRun for the
 pinned instance before disruption and again before termination. Managed groups
 remain ineligible for stop/start recycle.
 

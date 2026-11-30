@@ -13,6 +13,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/impact"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
@@ -157,12 +158,21 @@ func (c *Controller) addFirstHold(ctx context.Context, inc *types.Incident, step
 			return hold, holdNotificationMessage(hold, poolRefusalAction(refusal))
 		case errors.Is(err, cloud.ErrAddFirstUnavailable):
 			said := "recovery unavailable: " + errorKind(err) + notDisrupted
-			return "recovery unavailable: " + addFirstReason(err) + notDisrupted,
+			return poolHoldMessage(addFirstReason(err), notDisrupted),
 				holdNotificationMessage(said, "Make this pool eligible for add-first, or set RemoveFirst in the remediation policy that applies to these nodes.") + " " + detailsHint(inc.ID)
 		}
-		return "recovery unavailable: " + addFirstReason(err) + notDisrupted, ""
+		return poolHoldMessage(addFirstReason(err), notDisrupted), ""
 	}
 	return "", ""
+}
+
+func poolHoldMessage(reason, consequence string) string {
+	reason, logged := strings.CutSuffix(reason, cloudLogHint)
+	message := "recovery unavailable: " + reason + consequence
+	if logged {
+		message += cloudLogHint
+	}
+	return message
 }
 
 func addFirstReason(err error) string {
@@ -207,6 +217,15 @@ func (c *Controller) addFirstAvailable(ctx context.Context, inc *types.Incident)
 	} else {
 		err = plat.AddFirstAvailable(ctx, *inc.CloudIdentity)
 	}
+	var refusal *cloud.PoolRefusal
+	if errors.As(err, &refusal) {
+		err = refusal
+	} else if err != nil {
+		err = c.cloudMutationFailure(inc.ID, "checking add-first availability", err)
+	}
+	if err == nil || refusal != nil {
+		c.cloudCheckWarning(inc.ID, "checking add-first availability", "", nil)
+	}
 	c.addFirst.mu.Lock()
 	if c.addFirst.entries == nil {
 		c.addFirst.entries = map[string]addFirstCheck{}
@@ -246,6 +265,15 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 	err := entry.err
 	if !cached || time.Since(entry.at) >= addFirstCheckTTL {
 		err = plat.RemoveFirstAvailable(ctx, *inc.CloudIdentity)
+		var refusal *removefirst.PoolRestriction
+		if errors.As(err, &refusal) {
+			err = refusal
+		} else if err != nil {
+			err = c.cloudMutationFailure(inc.ID, "checking remove-first availability", err)
+		}
+		if err == nil || refusal != nil {
+			c.cloudCheckWarning(inc.ID, "checking remove-first availability", "", nil)
+		}
 		c.removeFirst.mu.Lock()
 		if c.removeFirst.entries == nil {
 			c.removeFirst.entries = map[string]addFirstCheck{}
@@ -262,9 +290,9 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 		return "", ""
 	}
 	if errors.Is(err, cloud.ErrRemoveFirstUnavailable) {
-		return "recovery unavailable: " + err.Error() + suffix, ""
+		return poolHoldMessage(err.Error(), suffix), ""
 	}
-	return "recovery unavailable: whether the node can be replaced by removing it first could not be read: " + err.Error() + suffix, ""
+	return poolHoldMessage("whether the node can be replaced by removing it first could not be read: "+err.Error(), suffix), ""
 }
 
 // stepNeedsApproval is step.NeedsApproval, and also true for the step that
@@ -326,7 +354,7 @@ func (c *Controller) planSuccessor(ctx context.Context, inc *types.Incident) err
 	}
 	planned, err := plat.PrepareSuccessor(ctx, pin, request)
 	if err != nil {
-		return err
+		return c.cloudMutationFailure(inc.ID, "planning the replacement", err)
 	}
 	if planned.Phase != cloud.SuccessorPlanned || planned.Operation != successorOperation(inc) || planned.Instance != pin.InstanceID {
 		return fmt.Errorf("the provider returned phase %q for operation %q when asked to plan", planned.Phase, planned.Operation)
@@ -575,9 +603,13 @@ func (c *Controller) advanceSuccessor(ctx context.Context, inc *types.Incident, 
 		if serr := c.handOverSuccessor(ctx, inc, err); serr != nil {
 			return serr
 		}
-		return fmt.Errorf("add-first replacement: %w; %s was not cordoned or drained", err, inc.Target.Node)
+		return cloudMutationError{message: fmt.Sprintf("add-first replacement: %s; %s was not cordoned or drained%s", cloud.ErrNeedsOperator, inc.Target.Node, cloudLogHint), cause: err, logged: true}
 	case err != nil:
-		return fmt.Errorf("add-first replacement: %w", err)
+		var refused *poolmarker.Refused
+		if errors.As(err, &refused) {
+			return cloudMutationError{message: "another replacement holds the pool marker", cause: err}
+		}
+		return c.cloudMutationFailure(inc.ID, "add-first replacement", err)
 	}
 	if next.Operation != rec.Operation || next.Instance != rec.Instance {
 		return fmt.Errorf("add-first replacement: the provider answered for operation %q, not %q", next.Operation, rec.Operation)
@@ -704,9 +736,15 @@ func (c *Controller) endSuccessor(ctx context.Context, inc *types.Incident, outc
 
 // handOverSuccessor ends the operation for an operator because of err. The
 // record keeps KubeNeuron's sentence, which the webhook sends with the
-// incident; the audit keeps the error.
+// incident. The provider diagnostic stays in the controller log.
 func (c *Controller) handOverSuccessor(ctx context.Context, inc *types.Incident, err error) error {
-	return c.endSuccessorFor(ctx, inc, types.SuccessorHandedOver, errorFailure("the replacement was handed to an operator", err, ""))
+	if c.log != nil {
+		c.log.Warn("replacement handed to operator", "incident", inc.ID, "err", cloudDiagnosticCause(err))
+	}
+	reason := errorFailure("the replacement was handed to an operator", err, "")
+	reason.said += cloudLogHint
+	reason.full = reason.said
+	return c.endSuccessorFor(ctx, inc, types.SuccessorHandedOver, reason)
 }
 
 func (c *Controller) endSuccessorFor(ctx context.Context, inc *types.Incident, outcome string, reason failure) error {

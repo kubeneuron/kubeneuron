@@ -156,9 +156,6 @@ func (h *RecoveryHold) Transient() bool {
 }
 
 func (h *RecoveryHold) Error() string {
-	if h.Cause != nil {
-		return h.Message() + ": " + h.Cause.Error()
-	}
 	return h.Message()
 }
 

@@ -151,7 +151,7 @@ func (c *Controller) assessUnavailableCloudRecovery(ctx context.Context, inc *ty
 	}
 	if err != nil && c.log != nil {
 		// The raw provider error goes to the log, once per new reason.
-		c.log.Warn("cloud recovery held", "incident", inc.ID, "reason", reason, "err", err)
+		c.log.Warn("cloud recovery held", "incident", inc.ID, "reason", reason, "err", cloudDiagnosticCause(err))
 	}
 	if err := c.appendAudit(ctx, inc, "system", "provider-recovery-unavailable", reason); err != nil {
 		return true, "", err

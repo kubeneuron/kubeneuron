@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
+	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/safety"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
@@ -286,5 +287,78 @@ func TestCloudMutationRejectsMissingOrForeignPin(t *testing.T) {
 				t.Fatal("invalid pin reached cloud mutation")
 			}
 		}
+	}
+}
+
+func TestDirectReplaceDiagnostic(t *testing.T) {
+	for provider, diagnostic := range map[string]string{
+		"aws":   "arn:aws:iam::123456789012:role/test",
+		"gcp":   "controller@example-project.iam.gserviceaccount.com",
+		"azure": "/subscriptions/00000000-1111-2222-3333-444444444444",
+	} {
+		t.Run(provider, func(t *testing.T) {
+			cause := errors.New(diagnostic)
+			c := recycleController(t, &recyclePlatform{configured: true, replaceErr: cause})
+			inc := &types.Incident{ID: "i", Target: types.Target{Node: "node-a"}, CloudIdentity: recycleTestPin()}
+			inc.State = types.StateExecuting
+			inc.OpenedAt = time.Now()
+			inc.StateChangedAt = inc.OpenedAt
+			if err := c.store.CreateIncident(t.Context(), inc); err != nil {
+				t.Fatal(err)
+			}
+			_, err := c.recycleNodeStep(context.Background(), inc, true)
+			if !errors.Is(err, cause) {
+				t.Fatalf("missing replacement failure: %v", err)
+			}
+			if strings.Contains(err.Error(), diagnostic) {
+				t.Fatal("replacement step returned the provider diagnostic")
+			}
+			step := playbook.Step{Name: "replace", Action: "platform.replace_node"}
+			book := &playbook.Playbook{Name: "replace", Target: "node", Steps: []playbook.Step{step}}
+			controller, st, incident := protectionFixture(t, book, nil, &recyclePlatform{configured: true, replaceErr: cause}, nil)
+			engine, err := playbook.NewEngine(map[string]*playbook.Playbook{book.Name: book}, []playbook.Policy{{Class: incident.Class, Playbook: book.Name, ReplacementStrategy: recoverymode.RemoveFirst}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := controller.InstallRuntimeConfig(RuntimeConfig{Engine: engine}); err != nil {
+				t.Fatal(err)
+			}
+			incident.CloudIdentity = recycleTestPin()
+			incident.CloudIdentity.Node = incident.Target.Node
+			incident.State = types.StateExecuting
+			if err := st.UpdateIncident(t.Context(), incident); err != nil {
+				t.Fatal(err)
+			}
+			controller.runStep(t.Context(), controller.runtimeConfig(t.Context()).Engine, incident, &step)
+			requireCleanIncidentResponse(t, controller, incident.ID, "cloud operation failed"+cloudLogHint, diagnostic)
+
+		})
+	}
+}
+
+func TestJoinedCloudFailureRetainsClassification(t *testing.T) {
+	c := recycleController(t, &recyclePlatform{})
+	settlement := errors.New("could not record settlement")
+	for _, class := range []error{cloud.ErrReplacementCapacity, cloud.ErrNeedsOperator, cloud.ErrIdentityChanged} {
+		diagnostic := fmt.Errorf("provider diagnostic: %w", class)
+		joined := errors.Join(c.cloudMutationFailure("incident", "platform.replace_node", diagnostic), settlement)
+		if !errors.Is(joined, class) || !errors.Is(joined, settlement) || strings.Contains(joined.Error(), "provider diagnostic") {
+			t.Fatalf("joined failure for %v: %v", class, joined)
+		}
+	}
+}
+
+func TestCloudCheckLogsChangesInReason(t *testing.T) {
+	var log strings.Builder
+	c := &Controller{log: slog.New(slog.NewTextHandler(&log, nil))}
+	for _, reason := range []string{"permission", "permission", "read", "", "read"} {
+		var err error
+		if reason != "" {
+			err = errors.New("provider diagnostic")
+		}
+		c.cloudCheckWarning("one", "checking pool", reason, err)
+	}
+	if got := strings.Count(log.String(), "provider diagnostic"); got != 3 {
+		t.Fatalf("expected three diagnostics across repeat, change and recovery, got %d: %s", got, log.String())
 	}
 }

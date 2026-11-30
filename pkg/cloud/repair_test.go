@@ -79,3 +79,14 @@ func TestRecycleResultRequiresSameTargetNewBoot(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveryHoldKeepsProviderCauseOutOfPublicError(t *testing.T) {
+	cause := errors.New("provider failure for a synthetic private resource")
+	hold := &RecoveryHold{Code: HoldReadFailed, Reason: "The provider check failed.", Cause: cause}
+	if hold.Error() != hold.Message() {
+		t.Fatal("public error includes more than the operator-facing message")
+	}
+	if !errors.Is(hold, cause) {
+		t.Fatal("provider cause unavailable for diagnostics")
+	}
+}

@@ -29,10 +29,10 @@ func planSuccessor(s cloud.Successor, group at.AutoScalingGroup) (cloud.Successo
 		return s, &cloud.PoolRefusal{Code: cloud.PoolMultiZone, Reason: "EKS chooses the zone of a new node in this pool", Action: "use a single-zone node pool, set RemoveFirst in the remediation policy that applies to these nodes, or set replacement.successorZone: AnyPoolZone if workloads on these nodes do not need the original zone"}
 	}
 	if len(group.AvailabilityZones) == 0 || slices.Contains(group.AvailabilityZones, "") {
-		return s, fmt.Errorf("%w: add-first requires a known availability zone", cloud.ErrAddFirstUnavailable)
+		return s, &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: "add-first requires a known availability zone"}
 	}
 	if group.DesiredCapacity == nil || group.MaxSize == nil || *group.DesiredCapacity < 1 {
-		return s, fmt.Errorf("%w: group scaling limits are incomplete or desired capacity is below one", cloud.ErrAddFirstUnavailable)
+		return s, &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: "group scaling limits are incomplete or desired capacity is below one"}
 	}
 	if *group.DesiredCapacity >= *group.MaxSize {
 		return s, &cloud.PoolRefusal{Code: cloud.PoolAtMaximum, Reason: "no room below maxSize", Action: "provide room for one more node, or set RemoveFirst in the remediation policy that applies to these nodes"}
@@ -42,7 +42,7 @@ func planSuccessor(s cloud.Successor, group at.AutoScalingGroup) (cloud.Successo
 	for _, instance := range group.Instances {
 		id := sdk.ToString(instance.InstanceId)
 		if id == "" || instance.LifecycleState != at.LifecycleStateInService || !slices.Contains(group.AvailabilityZones, sdk.ToString(instance.AvailabilityZone)) {
-			return s, fmt.Errorf("%w: group membership is incomplete or changing", cloud.ErrAddFirstUnavailable)
+			return s, &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: "group membership is incomplete or changing"}
 		}
 		if id == s.Instance {
 			originalZone = sdk.ToString(instance.AvailabilityZone)
@@ -51,7 +51,7 @@ func planSuccessor(s cloud.Successor, group at.AutoScalingGroup) (cloud.Successo
 	}
 	slices.Sort(ids)
 	if len(slices.Compact(ids)) != int(*group.DesiredCapacity) || len(ids) != int(*group.DesiredCapacity) || !slices.Contains(ids, s.Instance) || sdk.ToString(group.AutoScalingGroupName) == "" || s.Operation == "" {
-		return s, fmt.Errorf("%w: group baseline does not confirm the pinned instance and desired membership", cloud.ErrAddFirstUnavailable)
+		return s, &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: "group baseline does not confirm the pinned instance and desired membership"}
 	}
 	s.Pool = sdk.ToString(group.AutoScalingGroupName)
 	s.State = map[string]string{"before": strconv.Itoa(len(ids)), "members": strings.Join(ids, ","), "zone": originalZone}
@@ -81,25 +81,25 @@ func (p *managedProvider) readSuccessorPlan(ctx context.Context, s cloud.Success
 
 func (p *managedProvider) readSuccessorPlanWithZones(ctx context.Context, s cloud.Successor, zones *[]string) (cloud.Successor, error) {
 	if s.Instance == "" || p.cluster == "" {
-		return s, fmt.Errorf("%w: missing pinned instance or configured cluster", cloud.ErrAddFirstUnavailable)
+		return s, &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: "missing pinned instance or configured cluster"}
 	}
 	membership, err := p.scaling.DescribeAutoScalingInstances(ctx, &autoscaling.DescribeAutoScalingInstancesInput{InstanceIds: []string{s.Instance}})
 	if err != nil {
 		return s, err
 	}
 	if membership == nil || sdk.ToString(membership.NextToken) != "" || len(membership.AutoScalingInstances) != 1 || sdk.ToString(membership.AutoScalingInstances[0].InstanceId) != s.Instance {
-		return s, fmt.Errorf("%w: no confirmed ASG for pinned instance", cloud.ErrAddFirstUnavailable)
+		return s, &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: "no confirmed ASG for pinned instance"}
 	}
 	name := sdk.ToString(membership.AutoScalingInstances[0].AutoScalingGroupName)
 	if name == "" {
-		return s, fmt.Errorf("%w: missing ASG name", cloud.ErrAddFirstUnavailable)
+		return s, &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: "missing ASG name"}
 	}
 	groups, err := p.scaling.DescribeAutoScalingGroups(ctx, &autoscaling.DescribeAutoScalingGroupsInput{AutoScalingGroupNames: []string{name}, IncludeInstances: sdk.Bool(true)})
 	if err != nil {
 		return s, err
 	}
 	if groups == nil || len(groups.AutoScalingGroups) != 1 || sdk.ToString(groups.NextToken) != "" || sdk.ToString(groups.AutoScalingGroups[0].AutoScalingGroupName) != name {
-		return s, fmt.Errorf("%w: ASG identity is unconfirmed", cloud.ErrAddFirstUnavailable)
+		return s, &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: "ASG identity is unconfirmed"}
 	}
 	group := groups.AutoScalingGroups[0]
 	var nodegroup string
@@ -109,7 +109,7 @@ func (p *managedProvider) readSuccessorPlanWithZones(ctx context.Context, s clou
 		}
 	}
 	if nodegroup == "" {
-		return s, fmt.Errorf("%w: missing EKS managed nodegroup identity", cloud.ErrAddFirstUnavailable)
+		return s, &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: "missing EKS managed nodegroup identity"}
 	}
 	// The tag is a discovery hint. Only EKS can confirm the backing ASG.
 	out, err := p.eks.DescribeNodegroup(ctx, &eks.DescribeNodegroupInput{ClusterName: &p.cluster, NodegroupName: &nodegroup})
@@ -117,18 +117,18 @@ func (p *managedProvider) readSuccessorPlanWithZones(ctx context.Context, s clou
 		return s, err
 	}
 	if out == nil || out.Nodegroup == nil {
-		return s, fmt.Errorf("%w: missing EKS nodegroup", cloud.ErrAddFirstUnavailable)
+		return s, &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: "missing EKS nodegroup"}
 	}
 	ng := out.Nodegroup
 	if sdk.ToString(ng.ClusterName) != p.cluster || sdk.ToString(ng.NodegroupName) != nodegroup || ng.Status != et.NodegroupStatusActive || ng.Resources == nil || len(ng.Resources.AutoScalingGroups) != 1 || sdk.ToString(ng.Resources.AutoScalingGroups[0].Name) != name {
-		return s, fmt.Errorf("%w: EKS must confirm exactly one backing ASG for the active nodegroup", cloud.ErrAddFirstUnavailable)
+		return s, &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: "EKS must confirm exactly one backing ASG for the active nodegroup"}
 	}
 	if zones != nil {
 		*zones = slices.Clone(group.AvailabilityZones)
 		slices.Sort(*zones)
 	}
 	if p.checkAutoscalerGroup == nil {
-		return s, fmt.Errorf("%w: Cluster Autoscaler status reader unavailable", cloud.ErrAddFirstUnavailable)
+		return s, &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: "Cluster Autoscaler status reader unavailable"}
 	}
 	managed, err := p.checkAutoscalerGroup(ctx, name)
 	if err != nil {
@@ -145,7 +145,7 @@ func (p *managedProvider) readSuccessorPlanWithZones(ctx context.Context, s clou
 	asgARN := sdk.ToString(group.AutoScalingGroupARN)
 	nodegroupARN := sdk.ToString(ng.NodegroupArn)
 	if asgARN == "" || nodegroupARN == "" {
-		return s, fmt.Errorf("%w: EKS or ASG resource identity is missing", cloud.ErrAddFirstUnavailable)
+		return s, &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: "EKS or ASG resource identity is missing"}
 	}
 	plan, err := planSuccessor(s, group)
 	if err == nil {
