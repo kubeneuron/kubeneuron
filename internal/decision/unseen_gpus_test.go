@@ -32,7 +32,7 @@ func TestReadinessSaysWhyTheAgentSeesNoGPUs(t *testing.T) {
 		{"HostToolingNotConfigured", unseen + "Node-level actions are on (spec.safety.nodeLevelActions). " +
 			"With them the agent reads NVIDIA GPUs only through the host tooling named in spec.agent.hostTooling, which is not set, " +
 			"so agents running with this setting report no NVIDIA GPUs. " +
-			"Set spec.agent.hostTooling for the node image (see docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset), or turn node-level actions off"},
+			"Set spec.agent.hostTooling for the node image (see docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset). If the cluster also has nodes without NVIDIA GPUs, first keep agents off them with spec.agent.nodeSelector: with host tooling set, an agent on a node without the NVIDIA driver does not start, and the installation stops being Ready. If you do not need node-level actions, turn them off instead"},
 		{"RuntimeDidNotExposeGPUs", unseen + strings.TrimSuffix(inventory.DiagnosticMessage("RuntimeDidNotExposeGPUs"), ".")},
 		{"DeviceAccessDisabled", unseen + strings.TrimSuffix(inventory.DiagnosticMessage("DeviceAccessDisabled"), ".")},
 		{"", unseen + "Check how the agent reads the GPUs (spec.agent.deviceAccess, and spec.agent.hostTooling with node-level actions; " +

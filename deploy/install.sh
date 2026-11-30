@@ -1149,7 +1149,7 @@ profile_note=''
 # label, its line is about the host tooling of the existing installation.
 node_actions=false
 [[ -n $existing_cr || $REQUESTED_PACK != bare-metal-alpha ]] || node_actions=true
-host_tooling_hint="Node-level actions are on (spec.safety.nodeLevelActions). With them the agent reads NVIDIA GPUs only through the host tooling named in spec.agent.hostTooling, which is not set, so agents running with this setting report no NVIDIA GPUs. Set spec.agent.hostTooling for the node image (see docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset), or turn node-level actions off."
+host_tooling_hint="Node-level actions are on (spec.safety.nodeLevelActions). With them the agent reads NVIDIA GPUs only through the host tooling named in spec.agent.hostTooling, which is not set, so agents running with this setting report no NVIDIA GPUs. Set spec.agent.hostTooling for the node image (see docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset). If the cluster also has nodes without NVIDIA GPUs, first keep agents off them with spec.agent.nodeSelector: with host tooling set, an agent on a node without the NVIDIA driver does not start, and the installation stops being Ready. If you do not need node-level actions, turn them off instead."
 runtime_note="By default the agent reads the GPUs through the NVIDIA container runtime; see docs/quickstart.md#check-gpu-visibility"
 if [[ $PROFILE == auto ]]; then
     PROFILE=none
