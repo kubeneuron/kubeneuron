@@ -550,7 +550,7 @@ awk -v command="                kubectl -n $namespace get secret $name-panel-adm
 bash "$work/panel-command" | cmp -s - "$work/panel-password" || fail "the printed command does not read the generated password"
 connect_api
 # Run the documented pipeline with this test installation's namespace and names.
-awk -v namespace="$namespace" '/^### Change a panel password$/{section=1} section && /^kubeneuronctl passwd [|]/{copy=1} copy && /^```$/{exit} copy{sub(/-n kube-neuron /, "-n " namespace " "); print}' \
+awk -v test_ns="$namespace" '/^### Change a panel password$/{section=1} section && /^kubeneuronctl passwd [|]/{copy=1} copy && /^```$/{exit} copy{sub(/-n kube-neuron /, "-n " test_ns " "); print}' \
 	"$REPO_ROOT/docs/install.md" >"$work/change-password"
 [[ -s "$work/change-password" ]] || fail "panel password command missing from install.md"
 rotate_panel_user() {
