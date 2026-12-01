@@ -698,6 +698,9 @@ jobs:
       - name: Installer on a cluster where every node has a GPU
         run: make test-install-gpu-nodes
 
+      - name: Installer allows node-level actions on the operator only
+        run: make test-install-node-level
+
       - name: Installer run again on an existing installation
         run: make test-install-upgrade
 

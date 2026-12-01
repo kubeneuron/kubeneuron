@@ -167,6 +167,8 @@ API is `v1alpha1`.
 
 ### Added
 
+- `deploy/install.sh --allow-node-level-actions` allows node-level actions on the operator, for every installation in the cluster, with a warning that says so. It does not change the installation: its `spec.safety.nodeLevelActions`, policy pack and execution mode stay as they are. A re-run without the flag keeps the permission; `--allow-node-level-actions=false` is refused with a pointer to [taking the permission back](docs/install.md#take-the-operator-permission-back) by hand. The installer's summary now has a `Node-level actions` line saying what the operator allows and what the installation asks for. [Allow node-level actions on a cloud cluster](docs/install.md#allow-node-level-actions-on-a-cloud-cluster) shows how to turn them on with host tooling in one edit. Checked in installer tests and on kind; it has not run on a live cloud cluster.
+
 - `kubeneuronctl incidents --node <node>` lists the incidents of one node, and `--class <class>` those of one class, such as `ecc-dbe-history`. Both combine with each other and with `--state`. A list that a filter leaves empty says which filter, for example `No incidents for node gpu-7.`; with no filter it says `No incidents.`, where it printed only the column headings before. Checked in unit tests; it has not run on a live cluster.
 
 - `kubeneuronctl status` and the Overview of the control panel list the

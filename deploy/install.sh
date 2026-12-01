@@ -58,6 +58,7 @@ OBSERVABILITY=""
 CONTROLLER_IMAGE=""
 AGENT_IMAGE=""
 ALLOW_GPU_NODES=0
+ALLOW_NODE_LEVEL=""
 
 usage() {
 	cat <<'USAGE'
@@ -90,6 +91,10 @@ Flags:
                          cloud.google.com/gke-accelerator, eks.amazonaws.com/instance-gpu-count
                          or karpenter.azure.com/sku-gpu-manufacturer
                          (spec.controller.allowGPUNodes). A re-run keeps it
+  --allow-node-level-actions   allow node-level actions on the operator, for every
+                         installation in this cluster; does not change this installation
+                         (docs/install.md#allow-node-level-actions-on-a-cloud-cluster).
+                         A re-run without it keeps the permission
   --skip-open-incident-check   uninstall even with unfinished cloud replacements; the check
                          still runs and lists them as a warning
   --yes                  confirm --delete-data without an interactive prompt
@@ -110,6 +115,8 @@ while (($#)); do
 	--observability) OBSERVABILITY=${2:?missing observability mode}; shift 2 ;;
 	--skip-open-incident-check) SKIP_INCIDENT_CHECK=1; shift ;;
 	--allow-gpu-nodes) ALLOW_GPU_NODES=1; shift ;;
+	--allow-node-level-actions) ALLOW_NODE_LEVEL=true; shift ;;
+	--allow-node-level-actions=*) ALLOW_NODE_LEVEL=${1#*=}; shift ;;
 	--uninstall) UNINSTALL=1; shift ;;
 	--delete-data) DELETE_DATA=1; shift ;;
 	--yes) ASSUME_YES=1; shift ;;
@@ -124,6 +131,14 @@ warn() { printf '\033[1;33mWARNING:\033[0m %s\n' "$*" >&2; }
 
 ((SKIP_INCIDENT_CHECK == 0 || UNINSTALL == 1)) || die "--skip-open-incident-check requires --uninstall"
 ((DELETE_DATA == 0 || UNINSTALL == 1)) || die "--delete-data requires --uninstall"
+# The operator is shared by every installation in the cluster: the installer
+# only adds its permission and never takes it back.
+case $ALLOW_NODE_LEVEL in
+''|true) ;;
+false) die "--allow-node-level-actions=false is not supported: the operator is shared by every installation in this cluster. To take the permission back, see docs/install.md#take-the-operator-permission-back" ;;
+*) die "--allow-node-level-actions takes no value, or =true" ;;
+esac
+[[ -z $ALLOW_NODE_LEVEL || $UNINSTALL == 0 ]] || die "--allow-node-level-actions cannot be used with --uninstall"
 ((ASSUME_YES == 0 || DELETE_DATA == 1)) || die "--yes requires --uninstall --delete-data"
 [[ $NAME =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ && ${#NAME} -le 63 ]] || die "invalid installation name"
 [[ $NS =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ && ${#NS} -le 63 ]] || die "invalid namespace"
@@ -929,6 +944,12 @@ done
 existing_cr=$(kubectl get kubeneuron "$NAME" --ignore-not-found -o name)
 if [[ -z $existing_cr && $REQUESTED_PACK == bare-metal-alpha ]]; then
  say "--policy-pack bare-metal-alpha enables node-level actions on the operator and on this installation (Alpha, not validated on real hardware). These actions can reboot hosts and reset GPUs."
+ previous_permission=true
+fi
+# Only the operator's permission: this installation's spec, policy pack and
+# execution mode stay as they are.
+if [[ $ALLOW_NODE_LEVEL == true ]]; then
+ warn "--allow-node-level-actions allows node-level actions on the operator, for every installation in this cluster. An installation uses them only once its spec.safety.nodeLevelActions and spec.agent.hostTooling are set; then a recovery policy can reboot a node and reset its GPUs, and the agent runs privileged. This does not change this installation, and its execution mode stays as it is."
  previous_permission=true
 fi
 current_args=$(operator_args)
@@ -2150,6 +2171,20 @@ if [[ $execution_mode == DryRun ]]; then
 	echo "  Mode          DryRun — detection, workflows, approvals, audit; no node is touched."
 else
 	echo "  Mode          $execution_mode (kept from the existing installation)"
+fi
+# Node-level actions need both permissions: the operator's and the installation's.
+node_level_docs="see docs/install.md#allow-node-level-actions-on-a-cloud-cluster"
+node_level_asked=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.spec.safety.nodeLevelActions}')
+if [[ $(operator_permission <<<"$(operator_args)") == true ]]; then
+	if [[ $node_level_asked == true ]]; then
+		echo "  Node-level actions  allowed by the operator and turned on for this installation"
+	else
+		echo "  Node-level actions  allowed by the operator; not turned on for this installation (spec.safety.nodeLevelActions): $node_level_docs"
+	fi
+elif [[ $node_level_asked == true ]]; then
+	echo "  Node-level actions  not allowed by the operator; this installation asks for them (spec.safety.nodeLevelActions): $node_level_docs"
+else
+	echo "  Node-level actions  not allowed by the operator"
 fi
 if [[ $(kubectl get kubeneuron "$NAME" -o jsonpath='{.spec.observability.grafana.mode}') == Managed ]]; then
 	cat <<EOF

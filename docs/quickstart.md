@@ -8,7 +8,9 @@ uses provider APIs. Reboot through the node agent requires node-level actions,
 allowed both by the operator flag `--allow-node-level-actions` and by
 `spec.safety.nodeLevelActions: true` on the installation. `deploy/install.sh`
 sets both with the explicit `--policy-pack bare-metal-alpha` option (Alpha,
-not validated on real hardware). The cluster operator is responsible for
+not validated on real hardware). On a cloud cluster, see
+[Allow node-level actions on a cloud cluster](install.md#allow-node-level-actions-on-a-cloud-cluster).
+The cluster operator is responsible for
 enabling execution and reviewing the policies that can act on workloads.
 
 ```sh

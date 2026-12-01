@@ -164,6 +164,82 @@ a GPU reset remains blocked; a node reboot does not need the attestation (see
 KubeNeuron does not install the client:
 install it on the node yourself and set `hostTooling.dcgmiPath` to its path.
 
+## Allow node-level actions on a cloud cluster
+
+A fresh installation selects the cloud recovery pack, which replaces nodes
+through the provider's API, and node-level actions stay off. A reboot through
+the node agent, a GPU reset and DCGM diagnostics are node-level actions. They
+need two permissions:
+
+- the operator's, for every installation in the cluster:
+  `--allow-node-level-actions` of `deploy/install.sh`;
+- the installation's: `spec.safety.nodeLevelActions: true`.
+
+```sh
+./deploy/install.sh --version <version> --allow-node-level-actions
+```
+
+The flag adds `--allow-node-level-actions=true` to the operator's Deployment
+and changes nothing else: the installation's spec, its policy pack and its
+execution mode stay as they are. A re-run without the flag keeps the
+permission. With Helm, set `operator.allowNodeLevelActions=true` instead.
+The installer's summary says what the operator allows and what the
+installation asks for.
+
+Then turn node-level actions on for the installation and set its host
+tooling in one edit:
+
+```sh
+kubectl patch kubeneuron kubeneuron --type merge -p '{"spec": {
+  "safety": {"nodeLevelActions": true},
+  "agent": {"nodeSelector": {"eks.amazonaws.com/nodegroup": "gpu"},
+            "hostTooling": {"binDir": "/usr/bin", "libDirs": ["/usr/lib64"]}}}}'
+```
+
+Set them together: with node-level actions the agent runs privileged and
+reads NVIDIA GPUs only through the host tooling, so without it the agents
+report no NVIDIA GPUs and `GPUVisibility` turns `False` with reason
+`HostToolingNotConfigured`. The paths above are the ones the EKS run below
+used on the Amazon EKS Amazon Linux 2023 NVIDIA AMI with a Tesla T4; for
+other node images see
+[NVIDIA host tooling](operations.md#nvidia-host-tooling-in-the-agent-daemonset).
+
+The `nodeSelector` is not needed with these paths, which exist on every
+node: an agent on a node without an NVIDIA GPU starts without GPUs. It keeps
+the agents on the GPU nodes, here the EKS managed node group `gpu`. It is
+needed where `binDir` or `libDirs` exist only on the nodes with NVIDIA GPUs:
+an agent Pod does not start on a node that lacks a directory it mounts, and
+the installation stops being Ready. For DCGM, add `dcgmiPath` and
+`dcgmEndpoint` (see [DCGM client](#dcgm-client)).
+
+Recovery policies still decide which actions run, and the execution mode
+still applies: in `DryRun` no node is touched.
+
+What has run on a live cluster: a reboot through the node agent, with
+approval, with these permissions and host tooling, run once on an EKS cluster
+with one NVIDIA T4. A GPU reset and
+DCGM diagnostics through these permissions have not run on a live cluster.
+
+### Take the operator permission back
+
+The installer does not take the permission back, because the operator is
+shared by every installation in the cluster; it refuses
+`--allow-node-level-actions=false`. First set
+`spec.safety.nodeLevelActions: false` on each installation that uses
+node-level actions. Then remove `--allow-node-level-actions=true` from the
+arguments of the `operator` container:
+
+```sh
+kubectl -n kube-neuron edit deployment kubeneuron-operator
+```
+
+With Helm, set `operator.allowNodeLevelActions=false`. A later run of
+`deploy/install.sh` keeps the permission off unless it is given
+`--allow-node-level-actions`. An installation that still asks for node-level
+actions then reports `NodeLevelActionsAllowed` `False` with reason
+`OperatorPermissionRequired`, and its node-level playbooks fall back to
+observation.
+
 ## 0. Dependencies (separately owned)
 
 Install and verify the version-pinned dependency profile first — GPU

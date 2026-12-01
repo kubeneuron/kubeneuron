@@ -13,7 +13,9 @@ For a separately managed operator, enable the operator permission explicitly. Wi
 Helm, set `operator.allowNodeLevelActions=true`. With a manifest-managed
 operator, add `--allow-node-level-actions=true` to the operator container's
 arguments in the Deployment manifest and apply it. Keep this setting in the
-manifest used for upgrades.
+manifest used for upgrades. With `deploy/install.sh`, pass
+`--allow-node-level-actions`: it sets only the operator permission (see
+[Allow node-level actions on a cloud cluster](install.md#allow-node-level-actions-on-a-cloud-cluster)).
 
 The installation owner must also set `spec.safety.nodeLevelActions: true` on
 each installation that needs node-level recovery. The installer sets this field

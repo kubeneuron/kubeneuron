@@ -502,6 +502,10 @@ test-install-latest:
 test-install-gpu-nodes:
 	bash hack/test-install-gpu-nodes.sh
 
+.PHONY: test-install-node-level
+test-install-node-level:
+	bash hack/test-install-node-level.sh
+
 .PHONY: test-install-upgrade
 test-install-upgrade:
 	bash hack/test-install-upgrade.sh
