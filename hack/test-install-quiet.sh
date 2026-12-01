@@ -276,6 +276,8 @@ wait_gpu() {
 	done
 }
 root_condition() { "$KUBECTL_BIN" get kubeneuron "$name" -o jsonpath="{.status.conditions[?(@.type==\"$1\")].status}/{.status.conditions[?(@.type==\"$1\")].reason}"; }
+# conditions <root JSON>: all conditions of the root, for a failure message.
+conditions() { jq -r '[.status.conditions[]? | "\(.type)=\(.status)/\(.reason): \(.message)"] | join("; ")' "$1"; }
 wait_condition() { # <type> <status/reason>
 	local deadline=$((SECONDS + 300))
 	until [[ $(root_condition "$1") == "$2" ]]; do
@@ -388,9 +390,13 @@ check() {
 	done
 	[[ $phase == B || $rows != *kind-profile-demo* ]] || fail "phase $phase: Readiness still names the profile kind-profile-demo"
 
+	# In A the agent Pod of the GPU node is new: it turns Ready at its next
+	# readiness probe, up to 10 seconds after the report that Readiness
+	# shows, and the root after the agent DaemonSet.
+	"$KUBECTL_BIN" wait --for=condition=Ready "kubeneuron/$name" --timeout=120s >/dev/null 2>&1 || true
 	"$KUBECTL_BIN" get kubeneuron "$name" -o json >"$work/root.json"
 	[[ $(jq -r '.status.conditions[] | select(.type == "Ready") | .status' "$work/root.json") == True ]] ||
-		fail "phase $phase: the installation is not Ready"
+		fail "phase $phase: the installation is not Ready within 120s: $(conditions "$work/root.json")"
 	jq -r '.status.conditions[] | select(.status != "True") | "condition \(.type)=\(.status)/\(.reason)"' "$work/root.json" >>"$seen"
 	firing=$(curl --silent --show-error --fail --noproxy '*' --max-time 30 "http://127.0.0.1:$rules_port/api/v1/alerts" |
 		jq -r '[.data.alerts[] | select(.state == "firing") | .name] | unique | join(", ")') ||
@@ -421,7 +427,10 @@ bash "$REPO_ROOT/deploy/install.sh" --manifest "$REPO_ROOT/config/default/namesp
 	"$KUBECTL_BIN" get kubeneuron "$name" -o jsonpath='{.status.conditions}' >&2 || true
 	fail "installation failed (credential-bearing log withheld)"
 }
-"$KUBECTL_BIN" wait --for=condition=Ready "kubeneuron/$name" --timeout=300s >/dev/null || fail "the installation is not Ready"
+"$KUBECTL_BIN" wait --for=condition=Ready "kubeneuron/$name" --timeout=300s >/dev/null || {
+	"$KUBECTL_BIN" get kubeneuron "$name" -o json >"$work/root.json"
+	fail "the installation is not Ready: $(conditions "$work/root.json")"
+}
 forward "service/$name-controller" 8080
 port=$fwd_port
 "$KUBECTL_BIN" -n "$namespace" get secret "$name-operator-api-token" -o jsonpath='{.data.token}' | base64 --decode >"$work/token"
