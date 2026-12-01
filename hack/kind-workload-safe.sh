@@ -498,6 +498,20 @@ PY
 		local_cleanup
 	fi
 
+	# The log waits must find a line that has more log after it than a pipe
+	# holds; kubectl is stubbed with such a log.
+	long_log() (
+		# shellcheck disable=SC2329 # Called by the log waits under test.
+		kc() {
+			printf 'needle\n'
+			head -c 262144 /dev/zero | tr '\0' x
+			printf '\n'
+		}
+		"$@"
+	)
+	assert_true "logs_have finds a line followed by a long log" long_log logs_have app=x "" needle
+	assert_true "pod_logs_have finds a line followed by a long log" long_log pod_logs_have pod-x "" needle
+
 	note "assertion self-check: fixtures with deliberate defects must FAIL"
 	local good="$tmp/preview.json" adv="$tmp/adv.json" req="$tmp/req.json" audit="$tmp/audit.txt" obj="$tmp/obj.json"
 	cat >"$good" <<'JSON'
@@ -901,14 +915,17 @@ pod_gone_or_terminal() {
 }
 logs_have() {
 	# logs_have <label selector> <container or ""> <pattern>
+	# grep reads the whole log. With -q it would leave at the first match,
+	# kubectl would die of SIGPIPE writing the rest, and pipefail would
+	# report a line that is there as absent.
 	local -a c=()
 	[[ -z $2 ]] || c=(-c "$2")
-	kc -n "$EXAMPLE_NAMESPACE" logs -l "$1" "${c[@]}" --tail=-1 2>/dev/null | grep -q -- "$3"
+	kc -n "$EXAMPLE_NAMESPACE" logs -l "$1" "${c[@]}" --tail=-1 2>/dev/null | grep -- "$3" >/dev/null
 }
 pod_logs_have() {
 	local -a c=()
 	[[ -z $2 ]] || c=(-c "$2")
-	kc -n "$EXAMPLE_NAMESPACE" logs "$1" "${c[@]}" --tail=-1 2>/dev/null | grep -q -- "$3"
+	kc -n "$EXAMPLE_NAMESPACE" logs "$1" "${c[@]}" --tail=-1 2>/dev/null | grep -- "$3" >/dev/null
 }
 incident_state() {
 	api "http://127.0.0.1:${public_port}/api/v1/incidents/${incident_id}" | "$JQ_BIN" -r '.incident.state // empty'
