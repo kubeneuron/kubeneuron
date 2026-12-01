@@ -842,11 +842,6 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 			return text
 		}
 	}
-	if s.NodeLevelDenial != "" && s.Report != nil && (onlyWithoutDCGMClient(*s.Report) || resetUnavailableWithoutDCGMClient(*s.Report)) {
-		if message := inventory.DiagnosticMessage(s.NodeLevelDenial); message != "" && (slices.Contains(reasons, ReasonResetUnavailable) || slices.Contains(reasons, ReasonRuntimeNotReady)) {
-			return message
-		}
-	}
 	var out []string
 	for _, reason := range reasons {
 		switch reason {
@@ -854,7 +849,9 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 			text := "the GPUs on this node cannot be reset: the node offers no device reset for them, as on the cloud VMs tested so far. " +
 				"KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it"
 			if s.Report != nil && resetUnavailableWithoutDCGMClient(*s.Report) {
-				if s.HostToolingDisabled {
+				if denial := denialExplanation(s); denial != "" {
+					text += ". " + denial
+				} else if s.HostToolingDisabled {
 					text += ". " + defaultDCGMExplanation
 				} else if s.DCGMIPathSet {
 					text += ". The agent reports no DCGM client. Check that the dcgmi client exists on the node at the path set in spec.agent.hostTooling.dcgmiPath"
@@ -1005,12 +1002,26 @@ func reported(version string) string {
 
 const defaultDCGMExplanation = "DCGM diagnostics are not set up on this node: the agent has no DCGM client. To run them, allow node-level actions and set host tooling with a dcgmi client: see docs/install.md#allow-node-level-actions-on-a-cloud-cluster"
 
+// denialExplanation is the text of the permission that the operator reports
+// missing for node-level actions, as status says it, or "" without one. For
+// an agent without a DCGM client it takes the place of the text on DCGM: the
+// agent runs without the host tooling mounts.
+func denialExplanation(s Snapshot) string {
+	if s.NodeLevelDenial == "" {
+		return ""
+	}
+	return inventory.DiagnosticMessage(s.NodeLevelDenial)
+}
+
 // runtimeExplanation says why the runtime is not confirmed. Where the agent
 // has no DCGM client and the report gives no other reason, it says what that
-// withholds and how to give the agent one; otherwise it names the report's
-// causes and what to check.
+// withholds and how to give the agent one, or which permission keeps the host
+// tooling from it; otherwise it names the report's causes and what to check.
 func runtimeExplanation(s Snapshot) string {
 	if s.Report != nil && onlyWithoutDCGMClient(*s.Report) {
+		if denial := denialExplanation(s); denial != "" {
+			return denial
+		}
 		if s.HostToolingDisabled {
 			return defaultDCGMExplanation
 		}

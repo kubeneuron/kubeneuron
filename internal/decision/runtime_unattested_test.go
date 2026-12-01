@@ -203,15 +203,28 @@ func TestAnAgentWithoutADCGMClientIsExplained(t *testing.T) {
 	}
 }
 
+// resetText is what a decision says for ResetUnavailable before it says what
+// keeps DCGM diagnostics from the node.
+const resetText = "the GPUs on this node cannot be reset: the node offers no device reset for them, as on the cloud VMs tested so far. " +
+	"KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it"
+
+// Where the operator reports a permission missing for node-level actions,
+// readiness and the health check say it in the words of status, in place of
+// what they say on DCGM: after the reset text where the node is observed,
+// alone where a diagnostic is refused for the client.
 func TestMissingDCGMClientExplainsInstallationPermission(t *testing.T) {
 	for _, class := range []ActionClass{ActionObserve, ActionDiagnostic} {
 		for _, reason := range []string{"OperatorPermissionRequired", "InstallationOptInRequired"} {
 			s := resetlessSnapshot(time.Now(), Request{Class: class})
 			noClient(&s)
 			s.NodeLevelDenial = reason
-			want := inventory.DiagnosticText(inventory.Summary{Diagnostic: reason})
-			if got := Evaluate(s).HumanSummary; want == "" || !strings.HasSuffix(got, " — "+want) {
-				t.Errorf("%s/%s: %q, want status explanation %q", class, reason, got, want)
+			status := inventory.DiagnosticText(inventory.Summary{Diagnostic: reason})
+			want := "Blocked: RuntimeNotReady — " + status
+			if class == ActionObserve {
+				want = "ObservedOnly: ResetUnavailable — " + resetText + ". " + status
+			}
+			if got := Evaluate(s).HumanSummary; status == "" || got != want {
+				t.Errorf("%s/%s: %q, want %q with the status explanation", class, reason, got, want)
 			}
 		}
 		for _, tc := range []struct {
@@ -238,5 +251,29 @@ func TestDefaultDCGMExplanationJoinsTwoReasons(t *testing.T) {
 	got := explanation(reasons, s)
 	if !strings.Contains(got, defaultDCGMExplanation+". "+topologyExplanation(s)) || strings.Contains(got, "..") {
 		t.Fatalf("joined explanation: %q", got)
+	}
+}
+
+// The permission text takes the place of the text on DCGM only: what the
+// decision says for the reset and for another reason stays, in its order.
+func TestPermissionTextKeepsTheOtherReasons(t *testing.T) {
+	for _, reason := range []string{"OperatorPermissionRequired", "InstallationOptInRequired"} {
+		s := resetlessSnapshot(time.Now(), Request{Class: ActionObserve})
+		noClient(&s)
+		s.NodeLevelDenial = reason
+		permission := inventory.DiagnosticMessage(reason)
+		topology := topologyExplanation(s)
+		for _, tc := range []struct {
+			reasons []ReasonCode
+			want    string
+		}{
+			{[]ReasonCode{ReasonResetUnavailable}, resetText + ". " + permission},
+			{[]ReasonCode{ReasonTopologyUnqualified, ReasonResetUnavailable}, topology + ". " + resetText + ". " + permission},
+			{[]ReasonCode{ReasonTopologyUnqualified, ReasonRuntimeNotReady}, topology + ". " + permission},
+		} {
+			if got := explanation(tc.reasons, s); permission == "" || got != tc.want {
+				t.Errorf("%s, %v: %q, want %q", reason, tc.reasons, got, tc.want)
+			}
+		}
 	}
 }
