@@ -44,7 +44,12 @@ kubectl -n <namespace> get secret <secret-name> -o jsonpath='{.data.ca\.crt}' | 
 | `kubeneuronctl pause` / `kubeneuronctl resume` | global automation pause (big red button) |
 
 `--actor` defaults to `$USER` and is recorded verbatim in the audit trail —
-use a real, attributable identity, not a shared team name. Decision commands
+use a real, attributable identity, not a shared team name. With the shared
+operator token the audit records this name as `token:<name>`. It is the name
+the client sent, by default the local user name of the workstation, and the
+controller does not verify it: anyone who holds the token can send any name.
+With a Kubernetes bearer token the audit records the identity that Kubernetes
+verified, and `--actor` is ignored. Decision commands
 also take `--reason`, recorded alongside the decision. `incidents` filters
 with `--state/-s` and shows detail via `incidents show <id>`; `remediate`
 targets a GPU with `--gpu-uuid`/`--gpu`.
