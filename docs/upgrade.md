@@ -59,6 +59,10 @@ these labels, or where you choose not to do either, allow GPU nodes:
 - with the install manifest, remove the `affinity` from its operator
   Deployment and set `spec.controller.allowGPUNodes: true`.
 
+If the controller uses a volume tied to a GPU node and an incident has cordoned
+that node, its replacement Pod stays Pending at either upgrade step until
+the node is uncordoned. Seen in an upgrade rehearsal on a kind cluster.
+
 With GPU nodes allowed, the kubelet of a GPU node that runs the operator or the controller holds their rights; see [Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run). See [Nodes without GPUs for the operator and the controller](install.md#nodes-without-gpus-for-the-operator-and-the-controller).
 
 The operator now manages KubeNeuron installations only in the namespaces of
@@ -156,15 +160,26 @@ If the port is blocked, part of the requests to the controller fail, then the
 standby stops being ready and the KubeNeuron object reports it in its Ready
 condition.
 
-With a PostgreSQL store, do step 2 (the images) right after step 1 (the
-operator). Between the two steps the new operator already sends the controller
-Service to the api port, which the rc.2 controller does not serve: requests to
-the controller API through the Service (kubeneuronctl, the web panel, alert
-webhooks) are refused, and the Ready condition of the KubeNeuron resource is
-False and names spec.controller.image as the cause. The controller Pods do not
-restart, and agents keep reporting. Once the images are updated, both
-controller Pods become Ready and the API answers again. A SQLite installation
-is not affected.
+Before step 1, a healthy v1.0.0-rc.2 PostgreSQL pair can report
+`Ready=False` with reason `RuntimeUnavailable` because only its leader is
+ready. Check that both controller Pods are Running, one is 1/1 Ready and
+the standby is 0/1, and that `kubeneuronctl status` answers through the
+controller Service for this installation. If those checks pass, this is how a
+healthy pair looks in v1.0.0-rc.2, and the upgrade can start. Seen in an
+upgrade rehearsal on a kind cluster.
+
+Step 1 replaces the controller and agent Pods of each installation once,
+still using the rc.2 images. Step 2 replaces them again with the new images.
+With the install manifest, plan for two interruptions to the API,
+panel and webhooks as the controller Pods are replaced. With PostgreSQL,
+do step 2 immediately after step 1: between the steps the Service already
+targets the new API port, which the rc.2 controller does not serve. Requests
+to the controller API through the Service (kubeneuronctl, the web panel and
+alert webhooks) are refused between the steps. The
+Ready condition names `spec.controller.image`. After step 2 both controller
+Pods become Ready and the API answers again. SQLite also has both Pod
+replacements, but its Service keeps the same port. Seen in an upgrade
+rehearsal on a kind cluster.
 
 This release has three store migrations, up to SQLite 0044 and PostgreSQL 0035.
 The first (SQLite 0042, PostgreSQL 0033) adds the indexes by which the hourly retention pass finds
@@ -385,8 +400,9 @@ If a policy's circuit breaker tripped on rc.1, upgrading preserves the trip for 
 2. Note the running versions: `kubectl -n kube-neuron get deployment
    kubeneuron-operator -o jsonpath='{.spec.template.spec.containers[0].image}'`
    and the `spec.controller.image` / `spec.agent.image` on your root object.
-3. Check `kubectl get kubeneurons -o yaml` status conditions are all
-   `Ready=True` — never start an upgrade from a degraded installation.
+3. Check the Ready condition of each installation with `kubectl get kubeneurons -o yaml`.
+   Resolve a degraded installation before upgrading. For a v1.0.0-rc.2 PostgreSQL
+   pair, use the standby check in [Upgrading from v1.0.0-rc.2](#upgrading-from-v100-rc2).
 
 ## Upgrade order
 
@@ -404,8 +420,11 @@ not a verified upgrade on a cluster.
 
    ```sh
    kubectl apply -f kubeneuron-install-vX.Y.Z.yaml
-   kubectl -n kube-neuron rollout status deployment/kubeneuron-operator
+   kubectl -n kube-neuron rollout status deployment/kubeneuron-operator --timeout=5m
    ```
+
+   If the rollout does not finish and the operator Pod is Pending, see
+   [Nodes without GPUs for the operator and the controller](install.md#nodes-without-gpus-for-the-operator-and-the-controller).
 
    CRD schema additions are backward-compatible within `v1alpha1`; the
    operator tolerates older stored objects. CEL rules added by a release
