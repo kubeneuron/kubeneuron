@@ -17,6 +17,7 @@ import (
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
 	"github.com/kubeneuron/kubeneuron/internal/checkpoint"
 	"github.com/kubeneuron/kubeneuron/internal/config"
+	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
@@ -1427,12 +1428,48 @@ func TestOperatorDeniesRebootAndKeepsInstallationCompilable(t *testing.T) {
 	books[0].Spec.Target = kubeneuronv1alpha1.PlaybookTargetNode
 	books[0].Spec.Steps[0].Action = kubeneuronv1alpha1.ActionReboot
 	installation.Spec.Safety.NodeLevelActions = false
-	observeDeniedPlaybooks(installation.Name, books)
+	observeDeniedPlaybooks(installation.Name, books, "InstallationOptInRequired", "Node-level actions are off in spec.safety.nodeLevelActions on this installation. To turn them on, follow docs/install.md#allow-node-level-actions-on-a-cloud-cluster")
 	if len(books[0].Spec.Steps) != 1 || books[0].Spec.Steps[0].Action != kubeneuronv1alpha1.ActionObserve {
 		t.Fatal("denied reboot must reduce the playbook to observation")
 	}
 	if _, err := CompileSnapshot(installation, policies, books, nil, nil, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The observe step that takes the place of a denied playbook says why, in the
+// words of the NodeLevelActionsAllowed condition for each cause, and the
+// compiled playbook keeps that note for the controller.
+func TestDeniedPlaybookStepSaysWhy(t *testing.T) {
+	const prefix = "Node-level actions are not allowed for this installation, so this step did not run; the incident is only observed. "
+	for _, tc := range []struct{ reason, message, step string }{
+		{"OperatorPermissionRequired", inventory.DiagnosticMessage("OperatorPermissionRequired"), "operator-permission-required"},
+		{"InstallationOptInRequired", inventory.DiagnosticMessage("InstallationOptInRequired"), "installation-opt-in-required"},
+		{"InstallationOptInRequired", "Node-level actions are off in spec.safety.nodeLevelActions on this installation. To turn them on, follow docs/install.md#allow-node-level-actions-on-a-cloud-cluster", "installation-opt-in-required"},
+	} {
+		installation := testKubeNeuron()
+		policies, books := testPolicyFixture()
+		books[0].Spec.Target = kubeneuronv1alpha1.PlaybookTargetNode
+		books[0].Spec.Steps[0].Action = kubeneuronv1alpha1.ActionReboot
+		installation.Spec.Safety.NodeLevelActions = false
+		observeDeniedPlaybooks(installation.Name, books, tc.reason, tc.message)
+		step := books[0].Spec.Steps[0]
+		if tc.message == "" || step.Name != tc.step || step.Params["note"] != prefix+tc.message {
+			t.Fatalf("%s: step %q note %q", tc.reason, step.Name, step.Params["note"])
+		}
+		snap, err := CompileSnapshot(installation, policies, books, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, content := range snap.Playbooks {
+			if text := string(content); strings.Contains(text, "notify.observe") && strings.Contains(text, tc.step) && strings.Contains(text, "did not run") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%s: the compiled playbooks lack the note: %v", tc.reason, snap.Playbooks)
+		}
 	}
 }
 
@@ -1457,7 +1494,7 @@ func TestControllerDeploymentCarriesHostToolingPermission(t *testing.T) {
 				root.Status.Conditions = []metav1.Condition{{Type: "NodeLevelActionsAllowed", Status: metav1.ConditionFalse, Reason: tc.condition, ObservedGeneration: root.Generation}}
 			}
 			policies, books := testPolicyFixture()
-			observeDeniedPlaybooks(root.Name, books)
+			observeDeniedPlaybooks(root.Name, books, tc.condition, inventory.DiagnosticMessage(tc.condition))
 			snap, err := CompileSnapshot(root, policies, books, nil, nil, nil)
 			if err != nil {
 				t.Fatal(err)

@@ -119,9 +119,18 @@ func (r *KubeNeuronReconciler) event(installation *kubeneuronv1alpha1.KubeNeuron
 	r.Recorder.Event(installation, eventType, reason, message)
 }
 
+// deniedStepNote is the note of the observe step that takes the place of a
+// denied playbook: the incident records it and its notification says it, so
+// that a person sees why a repair playbook only observes. message is the one
+// of the NodeLevelActionsAllowed condition.
+func deniedStepNote(message string) string {
+	return "Node-level actions are not allowed for this installation, so this step did not run; the incident is only observed. " + message
+}
+
 // observeDeniedPlaybooks disables entire recovery paths, including disruptive
 // preparation before a denied escalation. Only the in-memory config is changed.
-func observeDeniedPlaybooks(installation string, books []kubeneuronv1alpha1.GPUPlaybook) {
+// reason and message are those of the NodeLevelActionsAllowed condition.
+func observeDeniedPlaybooks(installation string, books []kubeneuronv1alpha1.GPUPlaybook, reason, message string) {
 	denied := map[string]bool{}
 	parents := map[string][]string{}
 	var pending []string
@@ -155,7 +164,14 @@ func observeDeniedPlaybooks(installation string, books []kubeneuronv1alpha1.GPUP
 			continue
 		}
 		b.Spec.OnFailure = nil
-		b.Spec.Steps = []kubeneuronv1alpha1.PlaybookStep{{Name: "operator-permission-required", Action: kubeneuronv1alpha1.ActionObserve}}
+		name := "operator-permission-required"
+		if reason == "InstallationOptInRequired" {
+			name = "installation-opt-in-required"
+		}
+		b.Spec.Steps = []kubeneuronv1alpha1.PlaybookStep{{
+			Name: name, Action: kubeneuronv1alpha1.ActionObserve,
+			Params: map[string]string{"note": deniedStepNote(message)},
+		}}
 		if b.Spec.Target == kubeneuronv1alpha1.PlaybookTargetNode {
 			b.Spec.Effects = []string{"node"}
 		}
@@ -186,9 +202,10 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, r.updateNamespaceNotPermitted(ctx, &installation, message)
 	}
 	denied := !installation.Spec.Safety.NodeLevelActions || !r.AllowNodeLevelActions
+	var reason, message string
 	if denied {
-		reason := "InstallationOptInRequired"
-		message := "Node-level actions require spec.safety.nodeLevelActions on this installation."
+		reason = "InstallationOptInRequired"
+		message = "Node-level actions are off in spec.safety.nodeLevelActions on this installation. To turn them on, follow docs/install.md#allow-node-level-actions-on-a-cloud-cluster"
 		if installation.Spec.Safety.NodeLevelActions {
 			reason = "OperatorPermissionRequired"
 			message = inventory.DiagnosticMessage(reason)
@@ -233,7 +250,7 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, nil, err)
 	}
 	if denied {
-		observeDeniedPlaybooks(installation.Name, playbooks)
+		observeDeniedPlaybooks(installation.Name, playbooks, reason, message)
 	}
 	snapshot, err := CompileSnapshot(&installation, policies, playbooks, mappings, maintenance, nodeConfigs, acceleratorProfiles)
 	if err != nil {

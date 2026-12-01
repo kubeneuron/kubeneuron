@@ -199,7 +199,18 @@ func (c *Controller) advanceOpen(ctx context.Context, inc *types.Incident) (err 
 	}
 	book, hasBook := c.runtimeConfig(ctx).Engine.Playbook(inc.Playbook)
 	if !hasBook || isObservePlaybook(book) {
-		return c.transition(ctx, inc, types.StateObserving, "system", "observe", "", nil)
+		// The note of an observe playbook says why it only observes, as the
+		// one the operator puts in place of a playbook whose node-level
+		// actions are not allowed does: the incident records it, and its
+		// notification says it once.
+		var note string
+		if hasBook {
+			note = strings.TrimSpace(book.Steps[0].Params["note"])
+		}
+		if err := c.transition(ctx, inc, types.StateObserving, "system", "observe", note, nil); err != nil || note == "" {
+			return err
+		}
+		return c.notify(ctx, notify.NotifyEvent{Kind: notify.EventActionTaken, Incident: inc, Message: note})
 	}
 	return c.transition(ctx, inc, types.StateEvaluating, "system", "evaluate", "", nil)
 }

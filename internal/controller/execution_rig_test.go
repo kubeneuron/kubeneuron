@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/actuator/agentrpc"
+	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
@@ -461,6 +462,63 @@ func TestRigObserveStepMessages(t *testing.T) {
 				t.Fatalf("action_taken messages = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// An incident whose playbook only observes records the note of its step on
+// the "observe" entry of its audit trail and says it once in a notification:
+// the operator puts such a step, with the reason, in place of a playbook
+// whose node-level actions are not allowed. Without a note it says nothing.
+func TestRigObservePlaybookSaysItsNote(t *testing.T) {
+	for _, note := range []string{
+		"Node-level actions are not allowed for this installation, so this step did not run; the incident is only observed. " +
+			inventory.DiagnosticMessage("OperatorPermissionRequired"),
+		"Node-level actions are not allowed for this installation, so this step did not run; the incident is only observed. " +
+			inventory.DiagnosticMessage("InstallationOptInRequired"),
+		"",
+	} {
+		var params map[string]string
+		if note != "" {
+			params = map[string]string{"note": note}
+		}
+		c, st, notifier := executionRig(t, []playbook.Step{{Name: "operator-permission-required", Action: "notify.observe", Params: params}})
+		ctx := context.Background()
+		inc := rigIncident()
+		inc.State = types.StateOpen
+		if err := st.CreateIncident(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+		c.reconcile(ctx)
+		waitForIncident(t, st, inc.ID, func(i *types.Incident) bool { return i.State == types.StateObserving })
+		c.reconcile(ctx)
+		trail, err := st.AuditTrail(ctx, inc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var results []string
+		for _, entry := range trail {
+			if entry.Action == "observe" {
+				results = append(results, entry.Result)
+			}
+		}
+		if !slices.Equal(results, []string{note}) {
+			t.Fatalf("observe entries %q, want one with %q", results, note)
+		}
+		notifier.mu.Lock()
+		var got []string
+		for _, ev := range notifier.events {
+			if ev.Kind == notify.EventActionTaken {
+				got = append(got, ev.Message)
+			}
+		}
+		notifier.mu.Unlock()
+		want := []string{note}
+		if note == "" {
+			want = nil
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("action_taken messages = %q, want %q", got, want)
+		}
 	}
 }
 
