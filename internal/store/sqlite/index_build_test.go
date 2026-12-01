@@ -111,7 +111,9 @@ func TestIndexBuildSortsInSQLiteTmpdir(t *testing.T) {
 	// Many times the events whose timestamps the sort holds in memory.
 	execRaw(t, path, addEvents(60000))
 	tmp := t.TempDir()
-	before := time.Now().Add(-time.Hour)
+	// A time long past rather than one read from time.Now: the system sets
+	// the directory's modification time by its own clock.
+	before := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
 	if err := os.Chtimes(tmp, before, before); err != nil {
 		t.Fatal(err)
 	}

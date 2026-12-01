@@ -154,8 +154,12 @@ func (q *Queries) ListOperationalResources(ctx context.Context, filter types.Ope
 		args = append(args, ts(filter.CreatedUntil))
 	}
 	if !filter.IncludeExpired {
+		now := filter.Now
+		if now.IsZero() {
+			now = time.Now()
+		}
 		clauses = append(clauses, "(expires_at IS NULL OR expires_at > ?)")
-		args = append(args, ts(time.Now()))
+		args = append(args, ts(now))
 	}
 	if !filter.AfterCreatedAt.IsZero() {
 		// Resume after the stored key even if normalization stopped midway.

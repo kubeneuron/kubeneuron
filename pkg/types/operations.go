@@ -96,6 +96,11 @@ type OperationalResourceFilter struct {
 	AfterCreatedAt time.Time
 	AfterID        string
 	IncludeExpired bool
+	// Now is the instant expiry is judged at when IncludeExpired is false:
+	// a resource whose expiry is not after it is left out. A caller with a
+	// clock of its own passes its reading, so that the store and the caller
+	// agree on what has expired. The zero time means the store's wall clock.
+	Now time.Time
 }
 
 // OperationalAuditEvent is append-only evidence of a product operation.  Hash

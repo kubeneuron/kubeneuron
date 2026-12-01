@@ -268,6 +268,7 @@ func (m *Manager) listOperationalResources(ctx context.Context, kind types.Opera
 		Kind: kind, State: options.State, Tenant: options.Tenant, Cluster: options.Cluster,
 		Limit: options.Limit, CreatedSince: options.CreatedSince, CreatedUntil: options.CreatedUntil,
 		AfterCreatedAt: options.AfterCreatedAt, AfterID: options.AfterID, IncludeExpired: options.IncludeExpired,
+		Now: m.now(),
 	})
 }
 

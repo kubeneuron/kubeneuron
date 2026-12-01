@@ -116,7 +116,7 @@ func storeLegacyCandidate(t *testing.T, st *sqlite.Store) []byte {
 // wrote it; uploading the same file again gives the current compiler's text
 // and another digest.
 func TestACandidateStoredWithTheOldKeysReadsAsTheSameConfiguration(t *testing.T) {
-	mgr, st, _ := newOperationManager(t)
+	mgr, st, now := newOperationManager(t)
 	ctx := context.Background()
 	payload := storeLegacyCandidate(t, st)
 	var fixture struct {
@@ -149,10 +149,13 @@ func TestACandidateStoredWithTheOldKeysReadsAsTheSameConfiguration(t *testing.T)
 		t.Fatal(err)
 	}
 	unchanged("get", got)
-	// The store leaves out a candidate past its expiry by the wall clock, not
-	// by the manager's clock, and the fixture keeps the expiry the earlier
-	// version wrote.
-	listed, err := mgr.ListCandidates(ctx, OperationalListOptions{IncludeExpired: true})
+	// A list leaves out a candidate from its expiry on, by the manager's
+	// clock. The fixture keeps the expiry the earlier version wrote, and the
+	// manager's clock is before it.
+	if !now.Before(got.ExpiresAt) {
+		t.Fatalf("the manager's clock %s is not before the candidate's expiry %s", now, got.ExpiresAt)
+	}
+	listed, err := mgr.ListCandidates(ctx, OperationalListOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
