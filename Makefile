@@ -510,6 +510,10 @@ test-install-node-level:
 test-install-upgrade:
 	bash hack/test-install-upgrade.sh
 
+.PHONY: test-install-pack-revision
+test-install-pack-revision:
+	bash hack/test-install-pack-revision.sh
+
 .PHONY: test-install-pending
 test-install-pending:
 	bash hack/test-install-pending.sh

@@ -704,6 +704,9 @@ jobs:
       - name: Installer run again on an existing installation
         run: make test-install-upgrade
 
+      - name: Installer adds the policies new to the pack of an existing installation
+        run: make test-install-pack-revision
+
       - name: Installer names the Pods it installed that do not run
         run: make test-install-pending
 

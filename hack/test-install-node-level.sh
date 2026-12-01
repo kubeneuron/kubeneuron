@@ -69,6 +69,8 @@ warning="WARNING: --allow-node-level-actions allows node-level actions on the op
 install || fail "a fresh install without the flag failed"
 installation >"$tmp/plain-installation"
 ! allowed || fail "a fresh install without the flag allowed node-level actions"
+# A fresh install records the revision of its pack (test-install-pack-revision.sh).
+[[ $(installation | yq '.metadata.annotations["kubeneuron.io/policy-pack-revision"]') == 2 ]] || fail "a fresh cloud install did not record its pack revision"
 [[ $(summary) == "  Node-level actions  not allowed by the operator" ]] || fail "wrong summary without the flag: $(summary)"
 for flag in --allow-node-level-actions --allow-node-level-actions=true; do
 	install "$flag" || fail "a fresh install with $flag failed"
@@ -108,6 +110,7 @@ if install --uninstall --allow-node-level-actions; then fail "--allow-node-level
 install --policy-pack bare-metal-alpha || fail "a fresh bare-metal-alpha install failed"
 allowed || fail "bare-metal-alpha did not allow node-level actions on the operator"
 [[ $(installation | yq '.spec.safety.nodeLevelActions') == true ]] || fail "bare-metal-alpha did not turn on node-level actions for the installation"
+[[ $(installation | yq '.metadata.annotations["kubeneuron.io/policy-pack-revision"]') == 2 ]] || fail "a fresh bare-metal-alpha install did not record its pack revision"
 ! plain | grep -Fq -- "$warning" || fail "bare-metal-alpha printed the flag's warning"
 [[ $(summary) == "  Node-level actions  allowed by the operator and turned on for this installation" ]] || fail "wrong summary for bare-metal-alpha: $(summary)"
 

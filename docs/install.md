@@ -34,7 +34,10 @@ add-first and the policy has not selected remove-first. See
 incident for the eligibility decision on its node.
 
 A repeat install preserves edited policies and reports missing cloud pack
-objects. On a fresh installation, `--policy-pack bare-metal-alpha` explicitly
+objects. It adds the policies that the installation's pack gained since the
+installation was created, and says so; a policy you deleted stays deleted.
+The annotation `kubeneuron.io/policy-pack-revision` of the `KubeNeuron`
+object records the pack revision the installation has. On a fresh installation, `--policy-pack bare-metal-alpha` explicitly
 selects the node-level pack (Alpha, not validated on real hardware). See [Bare metal (alpha)](bare-metal.md) for its
 prerequisites and hardware validation status.
 

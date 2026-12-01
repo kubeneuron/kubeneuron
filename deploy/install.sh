@@ -1476,33 +1476,8 @@ create_pack() {
 # dry-run is a phase, the approval gates are the design. See
 # config/policies/playbooks.yaml for the reasoning per ladder and
 # config/policies/policies.yaml for the reasoning per class.
-root=$(kubectl get kubeneuron "$NAME" --ignore-not-found -o name)
-node_level_actions=false
-pack_label=""
-if [[ -n $root ]]; then
-  selected=$(kubectl get "$root" -o jsonpath='{.metadata.labels.kubeneuron\.io/policy-pack}')
-  if [[ $selected == cloud ]]; then
-    pack_label="  labels: {kubeneuron.io/policy-pack: cloud}"
-    report_cloud_pack_changes
-  fi
-  # Existing installations may have edited or intentionally removed any binding.
-  # A normal installer rerun must preserve those choices, including an empty pack.
-  [[ -z $REQUESTED_PACK ]] || say "Existing installation: preserving its policy objects; --policy-pack selects policies on first install."
-  say "Preserving recovery policies for existing installation $NAME."
-else
-  # A root may be absent after an interrupted install or a manual uninstall.
-  # Check spec.kubeNeuronRef even for objects without installer labels.
-  if [[ ${REQUESTED_PACK:-cloud} == cloud ]]; then
-    pack_label="  labels: {kubeneuron.io/policy-pack: cloud}"
-    render_cloud_pack > "$work/cloud-pack.yaml"
-    create_pack "$work/cloud-pack.yaml" cloud
-    say "Cloud recovery supports observation and dry-run. Live replacement requires a configured provider with add-first support."
-    say "$(cloud_setup_note)"
-  else
-    node_level_actions=true
-    pack_label="  labels: {kubeneuron.io/policy-pack: bare-metal-alpha}"
-    say "Node-level recovery: Alpha, not validated on real hardware."
-    cat > "$work/bare-metal-pack.yaml" <<EOF
+render_baseline_pack() {
+  cat <<EOF
 apiVersion: kubeneuron.io/v1alpha1
 kind: GPUPlaybook
 metadata:
@@ -1885,6 +1860,83 @@ spec:
   match: {class: row-remap-budget}
   playbookRef: $NAME-rma
 EOF
+}
+
+# The members each pack gained, by the pack revision that added them. The
+# root records the revision its pack is at in
+# kubeneuron.io/policy-pack-revision; a root without it is at revision 1, as
+# every installation of v1.0.0-rc.1 and v1.0.0-rc.2 is. A member missing
+# from an installation at an earlier revision is new to it and is added; one
+# missing from an installation at this revision was deleted by a person and
+# stays deleted.
+PACK_REVISION=2
+pack_members_added() { # $1 = pack, $2 = the installation's revision
+  (($2 < 2)) || return 0
+  case $1 in
+  cloud) echo "gpuremediationpolicy.kubeneuron.io/$NAME-cloud-ecc-dbe-history" ;;
+  baseline) echo "gpuremediationpolicy.kubeneuron.io/$NAME-ecc-dbe-history" ;;
+  esac
+}
+
+# add_new_pack_members PACK TITLE RENDER creates the members of PACK newer
+# than the installation's revision that it does not have, then records the
+# revision: only once all of them exist, so that a failed run is repeated.
+add_new_pack_members() {
+  local pack=$1 title=$2 render=$3 revision added file ref owner
+  local dir="$work/pack-new-$pack"
+  revision=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.metadata.annotations.kubeneuron\.io/policy-pack-revision}')
+  revision=${revision:-1}
+  [[ $revision =~ ^[0-9]+$ ]] || die "KubeNeuron $NAME has kubeneuron.io/policy-pack-revision $revision; expected a number."
+  ((revision < PACK_REVISION)) || return 0
+  added=$(pack_members_added "$pack" "$revision")
+  mkdir -p "$dir"
+  "$render" | awk -v dir="$dir" '/^---$/ {close(path); n++; next} {path=dir "/" (n+1) ".yaml"; print >path}'
+  for file in "$dir"/*.yaml; do
+    ref=$(kubectl create --dry-run=client -f "$file" -o name)
+    grep -Fxq -- "$ref" <<<"$added" || continue
+    if [[ -n $(kubectl get "$ref" --ignore-not-found -o name) ]]; then
+      owner=$(kubectl get "$ref" -o jsonpath='{.spec.kubeNeuronRef}')
+      [[ $owner == "$NAME" ]] || die "Conflicting recovery object $ref belongs to $owner."
+      continue
+    fi
+    kubectl create -f "$file" >/dev/null
+    say "Added $ref: new in the $title since this installation was created."
+  done
+  kubectl annotate kubeneuron "$NAME" --overwrite "kubeneuron.io/policy-pack-revision=$PACK_REVISION" >/dev/null
+}
+
+root=$(kubectl get kubeneuron "$NAME" --ignore-not-found -o name)
+node_level_actions=false
+pack_label=""
+if [[ -n $root ]]; then
+  selected=$(kubectl get "$root" -o jsonpath='{.metadata.labels.kubeneuron\.io/policy-pack}')
+  if [[ $selected == cloud ]]; then
+    pack_label="  labels: {kubeneuron.io/policy-pack: cloud}"
+    add_new_pack_members cloud "cloud pack" render_cloud_pack
+    report_cloud_pack_changes
+  elif [[ $selected == bare-metal-alpha ]]; then
+    add_new_pack_members baseline "bare-metal-alpha pack" render_baseline_pack
+  fi
+  # Existing installations may have edited or intentionally removed any binding.
+  # A normal installer rerun must preserve those choices, including an empty pack.
+  [[ -z $REQUESTED_PACK ]] || say "Existing installation: preserving its policy objects; --policy-pack selects policies on first install."
+  say "Preserving recovery policies for existing installation $NAME."
+else
+  # A root may be absent after an interrupted install or a manual uninstall.
+  # Check spec.kubeNeuronRef even for objects without installer labels.
+  if [[ ${REQUESTED_PACK:-cloud} == cloud ]]; then
+    pack_label="  labels: {kubeneuron.io/policy-pack: cloud}"
+    pack_label+=$'\n'"  annotations: {kubeneuron.io/policy-pack-revision: \"$PACK_REVISION\"}"
+    render_cloud_pack > "$work/cloud-pack.yaml"
+    create_pack "$work/cloud-pack.yaml" cloud
+    say "Cloud recovery supports observation and dry-run. Live replacement requires a configured provider with add-first support."
+    say "$(cloud_setup_note)"
+  else
+    node_level_actions=true
+    pack_label="  labels: {kubeneuron.io/policy-pack: bare-metal-alpha}"
+    pack_label+=$'\n'"  annotations: {kubeneuron.io/policy-pack-revision: \"$PACK_REVISION\"}"
+    say "Node-level recovery: Alpha, not validated on real hardware."
+    render_baseline_pack > "$work/bare-metal-pack.yaml"
     create_pack "$work/bare-metal-pack.yaml" baseline
   fi
 fi

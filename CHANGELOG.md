@@ -11,6 +11,15 @@ API is `v1alpha1`.
 
 ### Read before upgrading
 
+- If you applied `config/cloud-policies` yourself, without install.sh, the upgrade
+  adds nothing to it. This release adds one policy there,
+  `kubeneuron-cloud-ecc-dbe-history`: copy it from `config/cloud-policies/policies.yaml`
+  of this release into your own set. Applying the whole directory again would also
+  overwrite the changes you made to the other policies. Without this policy an
+  `ecc-dbe-history` incident is still only observed, with no action. Seen in an
+  upgrade rehearsal on a kind cluster, on an installation that install.sh had left
+  without this policy.
+
 - Upgrading from v1.0.0-rc.1: run both upgrade steps without a pause; install.sh does
   both in one call. Between step 1 and step 2 the v1.0.0-rc.1 controller does not run
   if any policy has a replacement block, which the default cloud pack has: the API,
@@ -241,7 +250,7 @@ API is `v1alpha1`.
 
 - The `kubeneuronctl readiness` table has a `PROFILE` column between `STATE` and `REASONS`. It names the AcceleratorRuntimeProfile that selects the node, as the **Profile** column of the panel's Readiness page does, and shows `-` where readiness names no profile, for example where no profile selects the node or more than one does. If you parse the table, `REASONS` is now the fourth column. `kubeneuronctl readiness --json` is unchanged. Checked in unit tests; it has not run on a live cluster.
 
-- `GpuDoubleBitEccAggregate` opens the new class `ecc-dbe-history` instead of `ecc-dbe` (see Fixed). The shipped packs bind it to observation: `kubeneuron-ecc-dbe-history` in `config/policies`, `kubeneuron-cloud-ecc-dbe-history` in `config/cloud-policies`, `<name>-ecc-dbe-history` and `<name>-cloud-ecc-dbe-history` from install.sh, and `configs/policies.yaml`. An existing installation keeps its policies: install.sh run again adds no binding, and with the cloud pack it names the new one as missing. Without a binding the class is observe only all the same, and its notification names the playbook as `none (observe only)`. `kubeneuronctl incidents show` prints `opened by: alert <name>` for an incident that a metric alert opened.
+- `GpuDoubleBitEccAggregate` opens the new class `ecc-dbe-history` instead of `ecc-dbe` (see Fixed). The shipped packs bind it to observation: `kubeneuron-ecc-dbe-history` in `config/policies`, `kubeneuron-cloud-ecc-dbe-history` in `config/cloud-policies`, `<name>-ecc-dbe-history` and `<name>-cloud-ecc-dbe-history` from install.sh, and `configs/policies.yaml`. install.sh run again adds the binding to an installation whose pack it installed (see Fixed); if you applied the policies yourself, see Read before upgrading. Without a binding the class is observe only all the same, and its notification names the playbook as `none (observe only)`. `kubeneuronctl incidents show` prints `opened by: alert <name>` for an incident that a metric alert opened.
 
 - `kubeneuron_degraded_gpus`, `kubeneuron_degraded_gpu_seconds_total` and `kubeneuron_degraded_accelerator_seconds_total` no longer count `ecc-dbe-history` incidents, and `kubeneuronctl report` and the recovery report of the panel's Overview leave them out of every number, without a count: such an incident can stay open for as long as the GPU, which keeps serving. An incident of another class on the same GPU counts as before. Checked in unit tests; it has not run on a live cluster.
 
@@ -358,6 +367,8 @@ API is `v1alpha1`.
 - On a node matched to its cloud instance, an incident whose ladder has no `ReplaceNode` or `RecycleNode` step now waits for the cloud provider before its `Cordon`, `Drain` or `EvictGPUWorkload` step as one with such a step does: before the step's approval is requested, with the reason in `kubeneuronctl incidents show` and an audit row, and with the notification above. Before, such a step was refused only when it was to start, after its approval if it needed one, and only the controller log and a metric said why. An approval round already open for a step that waits for a reason a person has to act on is now withdrawn, with the reason in the notification unless the incident is simulated: approve or reject of it is answered `409` `already-decided` with the decision `withdrawn`, and when the step can run, KubeNeuron requests a new approval if the step still needs one. A decision recorded before the withdrawal stands. Checked in unit tests; it has not run on a live cluster.
 
 ### Fixed
+
+- install.sh, run again on an installation of v1.0.0-rc.2, printed `Missing gpuremediationpolicy.kubeneuron.io/<name>-cloud-ecc-dbe-history (pack version 1); preserving deletion.` for a policy that the installation never had, and left the class `ecc-dbe-history` without a policy. Seen in an upgrade rehearsal on a kind cluster from v1.0.0-rc.2. install.sh now adds the policies that the pack of the installation, cloud or bare-metal-alpha, gained since the installation was created, and says `Added <policy>: new in the <pack> pack since this installation was created.` A policy that you deleted stays deleted. install.sh records the revision of the pack in the annotation `kubeneuron.io/policy-pack-revision` of the `KubeNeuron` object; an installation without it, as every installation of v1.0.0-rc.1 and v1.0.0-rc.2 is, is at the first revision. An installation whose policies install.sh did not install gets nothing. Checked with installer tests against a kubectl stand-in; it has not run on a cluster.
 
 - An `Observe` or `OpenTicket` step without a `note` sent the channels a message that was only its internal name, `notify.observe` or `notify.ticket`, before the message that the step was done. Such a step now sends no message of its own; the channels get only "step <name> done". With a `note`, the step still sends the note. Present in v1.0.0-rc.1 and v1.0.0-rc.2, read from their code; there the second message was "step <name>: notify.observe delivered". Checked in unit tests; it has not run on a live cluster.
 
