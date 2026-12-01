@@ -336,6 +336,10 @@ verify_offline() {
 
 	note "static checks"
 	assert_true "bash -n $(basename "${BASH_SOURCE[0]}")" bash -n "${BASH_SOURCE[0]}"
+	# cleanup can stop only a process whose own PID it holds; see the
+	# port-forward in run_cluster.
+	assert_true "no kc call is sent to the background" \
+		test_fails grep -qE '^[[:space:]]*kc .*[^&]&[[:space:]]*$' "${BASH_SOURCE[0]}"
 	if command -v shellcheck >/dev/null 2>&1; then
 		assert_true "shellcheck $(basename "${BASH_SOURCE[0]}")" shellcheck "${BASH_SOURCE[0]}"
 		assert_true "shellcheck -s sh scripts/{trainer,sidecar}.sh" shellcheck -s sh "$EXAMPLES_DIR/scripts/trainer.sh" "$EXAMPLES_DIR/scripts/sidecar.sh"
@@ -534,6 +538,37 @@ PY
 	assert_true "logs_have finds a line followed by a long log" long_log logs_have app=x "" needle
 	assert_true "pod_logs_have finds a line followed by a long log" long_log pod_logs_have pod-x "" needle
 
+	# Phase C starts only once the earlier Job's Pods are gone; kubectl is
+	# stubbed with a listing and an exit status.
+	pod_listing() (
+		local listing=$1 status=$2
+		shift 2
+		# shellcheck disable=SC2329 # Called by no_pods under test.
+		kc() {
+			printf '%s' "$listing"
+			return "$status"
+		}
+		"$@"
+	)
+	assert_true "no_pods holds when nothing is listed" pod_listing "" 0 no_pods job-name=x
+	assert_true "no_pods fails while a Pod is still listed" test_fails pod_listing $'pod/x-0-abc\n' 0 no_pods job-name=x
+	assert_true "no_pods fails when the listing fails" test_fails pod_listing "" 1 no_pods job-name=x
+
+	# A Ray worker that acknowledged stays counted after its Pod is gone;
+	# annotations_pass is stubbed with the workers that acknowledge on each
+	# of two passes.
+	two_passes() (
+		local passing=$1
+		# shellcheck disable=SC2329 # Called by all_acknowledged under test.
+		annotations_pass() { [[ " $passing " == *" $1 "* ]]; }
+		acked_workers=()
+		all_acknowledged inc-1 w1 w2 || true
+		passing=$2
+		all_acknowledged inc-1 w1 w2
+	)
+	assert_true "a Ray worker counts as acknowledged after its Pod is gone" two_passes w1 w2
+	assert_true "a Ray worker that never acknowledged fails the wait" test_fails two_passes w1 w1
+
 	note "assertion self-check: fixtures with deliberate defects must FAIL"
 	local good="$tmp/preview.json" adv="$tmp/adv.json" req="$tmp/req.json" audit="$tmp/audit.txt" obj="$tmp/obj.json"
 	cat >"$good" <<'JSON'
@@ -726,6 +761,7 @@ installed_kueue=0
 installed_kuberay=0
 incident_id=
 declare -a cordoned_by_us=()
+declare -A acked_workers=()
 
 # collect_diagnostics: on a failed run, before cleanup deletes anything, save
 # what explains the failure: the example namespace's Pods (node, IP, container
@@ -943,9 +979,14 @@ resume_check() {
 	local first second step
 	note "phase C: the plain-job-pvc overlay must resume from its checkpoint after the request"
 	kc -n "$EXAMPLE_NAMESPACE" delete job plain-job-run --ignore-not-found --wait=true >/dev/null 2>&1 || true
+	# Deleting the Job does not wait for its Pods: until they are gone they
+	# still match job-name=plain-job-run, and the Pod taken below could be one
+	# of them, or none.
+	wait_until "the earlier plain-job-run Pods to go" no_pods job-name=plain-job-run
 	kc apply -k "$EXAMPLES_DIR/plain-job-pvc" >/dev/null
 	wait_until "the plain-job-pvc Pod Running (claim bound)" count_running job-name=plain-job-run 1
 	first=$(running_pods job-name=plain-job-run | head -n 1)
+	[[ -n $first ]] || fail "no plain-job-pvc Pod is Running"
 	wait_until "$first to take its first periodic checkpoint" pod_logs_have "$first" trainer 'trainer: checkpoint at step [0-9]* (periodic)'
 	kc -n "$EXAMPLE_NAMESPACE" annotate pod "$first" --overwrite \
 		kubeneuron.io/checkpoint-incident=inc-resume-check \
@@ -972,6 +1013,12 @@ running_pods() {
 		-o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null
 }
 count_running() { [[ "$(running_pods "$1" | grep -c .)" -ge "$2" ]]; }
+no_pods() {
+	# no_pods <label selector>: no Pod matches, not even one still terminating
+	local out
+	out=$(kc -n "$EXAMPLE_NAMESPACE" get pods -l "$1" -o name 2>/dev/null) || return 1
+	[[ -z $out ]]
+}
 pod_node() { kc -n "$EXAMPLE_NAMESPACE" get pod "$1" -o jsonpath='{.spec.nodeName}' 2>/dev/null; }
 pod_annotations_json() { kc -n "$EXAMPLE_NAMESPACE" get pod "$1" -o json 2>/dev/null | "$JQ_BIN" '.metadata.annotations // {}'; }
 pod_phase() { kc -n "$EXAMPLE_NAMESPACE" get pod "$1" -o jsonpath='{.status.phase}' 2>/dev/null || true; }
@@ -1018,6 +1065,22 @@ annotations_pass() {
 	shift 2
 	pod_annotations_json "$pod" >"$work_dir/ann-$pod.json" || return 1
 	"$fn" "$work_dir/ann-$pod.json" "$@"
+}
+
+all_acknowledged() {
+	# all_acknowledged <incident> <pod...>: every Pod has carried the
+	# acknowledgement of the incident. A Pod seen with it stays counted in
+	# acked_workers: KubeRay may remove it soon after.
+	local incident=$1 pod
+	shift
+	for pod in "$@"; do
+		if [[ -z ${acked_workers[$pod]:-} ]] && annotations_pass "$pod" assert_acknowledged "$incident"; then
+			acked_workers[$pod]=1
+		fi
+	done
+	for pod in "$@"; do
+		[[ -n ${acked_workers[$pod]:-} ]] || return 1
+	done
 }
 
 pick_target_node() {
@@ -1072,8 +1135,12 @@ run_cluster() {
 	saved_safety=$(kc get kubeneuron "$ROOT_NAME" -o json | "$JQ_BIN" -c '.spec.safety // null')
 
 	# The controller API, through a port-forward, before anything is changed.
+	# kubectl runs directly, not through kc: a function sent to the background
+	# runs in a subshell, $! names that subshell, and the kill in cleanup would
+	# leave kubectl itself running.
 	: >"$work_dir/pf.log"
-	kc -n "$ROOT_NAMESPACE" port-forward "service/${ROOT_NAME}-controller" ":${controllerPort}" >"$work_dir/pf.log" 2>&1 &
+	"$KUBECTL_BIN" --kubeconfig "$KUBECONFIG_PATH" --request-timeout=30s -n "$ROOT_NAMESPACE" \
+		port-forward "service/${ROOT_NAME}-controller" ":${controllerPort}" >"$work_dir/pf.log" 2>&1 &
 	pf_pid=$!
 	local end=$((SECONDS + 30))
 	while ((SECONDS < end)); do
@@ -1290,11 +1357,14 @@ run_cluster() {
 		wait_until "the request on $n" annotations_pass "$n" assert_request_annotations "$incident_id"
 	done
 	note "request stamped on ${#opted[@]} Pods after the digest-bound approve"
+	# The Ray workers acknowledge through the API and return from the
+	# training loop, and KubeRay may then remove their Pods with the
+	# RayCluster (see below) before the last Job Pod has left. So the
+	# acknowledgements are read first, every worker on each pass.
+	acked_workers=()
+	wait_until "the Ray workers to acknowledge with checkpoint-state" all_acknowledged "$incident_id" "${ray_workers[@]}"
 	for n in "${job_pods[@]}"; do
 		wait_until "$n to checkpoint and leave" pod_gone_or_terminal "$n"
-	done
-	for n in "${ray_workers[@]}"; do
-		wait_until "$n to acknowledge with checkpoint-state" annotations_pass "$n" assert_acknowledged "$incident_id"
 	done
 	wait_until "the incident to pass the drain (VERIFYING or RESOLVED)" incident_in VERIFYING RESOLVED
 	audit_to "$work_dir/audit-b.txt"
