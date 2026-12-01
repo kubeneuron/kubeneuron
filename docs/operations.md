@@ -710,9 +710,11 @@ kubectl -n <ns> exec kubeneuron-restore-helper -- \
 #    Deployment by hand here would be undone by the next reconcile anyway.
 kubectl -n <ns> delete pod kubeneuron-restore-helper --wait=true
 kubectl -n kube-neuron scale deploy/kubeneuron-operator --replicas=1
-#    Again: not `rollout status`. Until the operator reconciles, the controller
-#    is still at zero replicas, and rollout status calls that rolled out.
-kubectl -n <ns> wait --for=condition=Available deploy/<name>-controller --timeout=5m
+#    Then repeat this until a controller Pod shows READY 1/1. Again: not
+#    `rollout status`, and not a wait for the Available condition. Until the
+#    operator reconciles, the controller is still at zero replicas, and both
+#    report that as done.
+kubectl -n <ns> get pods -l app.kubernetes.io/component=controller
 ```
 
 The controller applies schema migrations forward automatically on start
@@ -764,7 +766,10 @@ details. The same schema-version restriction applies to PostgreSQL.
    `--clean --if-exists`, and rerun the check.
 
 4. Restart the operator and wait for the controller using the last two
-   commands in SQLite step 4 above. Check the controller logs for `duplicate key` errors
+   commands in SQLite step 4 above. Under v1.0.0-rc.1 and v1.0.0-rc.2 only
+   one of the two controller Pods becomes Ready, and the other stays 0/1:
+   that is how a healthy pair of those versions looks. Seen in upgrade
+   rehearsals on a kind cluster. Check the controller logs for `duplicate key` errors
    on audit writes:
 
    ```sh
@@ -775,7 +780,7 @@ details. The same schema-version restriction applies to PostgreSQL.
    operator and controller again and repeat the restore from the backup
    with `--clean --if-exists`.
 
-**Verify after either restore.** As soon as the controller is available, run
+**Verify after either restore.** As soon as a controller Pod is Ready, run
 `kubeneuronctl status`. The automation pause and cooldowns return to their
 state at backup time. If the restored copy was made through the backup
 endpoint, the controller has already paused automation and

@@ -309,13 +309,20 @@ upgrade moves the keys out again. The Secrets `<CA Secret>-signing-key` remain
 until you delete them or the KubeNeuron resource.
 
 Under issuer Operator, the rc.2 operator then carries on by itself, with no
-further step: `TLSMaterialValid` goes away, the controller and the agents
-restart once, and the KubeNeuron resource is Ready again. Once it is, this
-prints `True`:
+further step: `TLSMaterialValid` goes away, and the controller and the
+agents restart once. With a SQLite store the KubeNeuron resource is then
+Ready again. Once it is, this prints `True`:
 
 ```sh
 kubectl get kubeneuron <name> -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
 ```
+
+With a PostgreSQL store it prints `False`, also after the restore: under the
+rc.2 operator only one of the two controller Pods is ready, as before the
+upgrade, and the KubeNeuron resource reports `Ready=False` with reason
+`RuntimeUnavailable`. After the restore, check instead that one controller
+Pod is 1/1 Ready, the other is 0/1, and `kubeneuronctl status` answers.
+Seen in an upgrade rehearsal on a kind cluster with a PostgreSQL store.
 
 When the rc.2 operator runs, it makes the ClusterRole and ClusterRoleBinding
 `<name>-controller` again. Applying the rc.2 install manifest deletes nothing
@@ -541,8 +548,12 @@ steps in order.
    After the rollback, check the nodes and pools that had incidents since the
    backup, and compare each affected pool’s actual size with its planned size
    before resuming remediation.
-6. Restart the rc.1 operator. Verify the rc.1 controller and agent pods
-   become Ready.
+6. Restart the rc.1 operator. Verify that the rc.1 agent Pods and a
+   controller Pod become Ready and that `kubeneuronctl status` answers. With
+   a PostgreSQL store only one of the two rc.1 controller Pods becomes Ready:
+   the other stays 0/1, and the KubeNeuron resource reports `Ready=False`
+   with reason `RuntimeUnavailable`, as before the upgrade from rc.1. Seen in
+   an upgrade rehearsal on a kind cluster.
 
 The rc.1 CRD drops `spec.agent.deviceAccess` from the KubeNeuron object.
 If you set it to `None`, reapply that setting when you upgrade again.
