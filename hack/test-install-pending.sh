@@ -9,8 +9,9 @@
 # The same goes for a re-run. Observability that the operator does not run is
 # not waited for and not mentioned. An installation that is not Ready names
 # its Pods that cannot be scheduled and fails. A message of a condition or of
-# the scheduler is one line of plain text, whatever it holds. Runs the
-# installer against a kubectl stand-in, without a cluster.
+# the scheduler is one line of plain text, whatever it holds, and a long one
+# is cut at the end of a character, also in the C locale. Runs the installer
+# against a kubectl stand-in, without a cluster.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
@@ -309,4 +310,47 @@ NOT_RUNNING=grafana UNSCHEDULED=$(unscheduled "$long" grafana:kubeneuron-grafana
 	fail "the installation with a very long scheduler message ended with an error"
 cut=${long:0:999}
 plain | grep -Fqx "  Grafana          cannot be scheduled: ${cut% }…" || fail "a scheduler message of ${#long} characters is not cut to 1000 with …"
+
+# A long message of characters outside ASCII is cut at the end of a
+# character, also in the C locale, where bash counts bytes: there after the
+# last whole character in its first 999 bytes, in a UTF-8 locale after 999
+# characters. Its characters here have four bytes (𝄞), three (→) and two (ї),
+# and the 999th byte is the third, the second and the first byte of one. The
+# same as in C in a locale of ISO 8859-1, where the system has one, as macOS
+# does: bash counts bytes there too, and bash 3.2 orders a range of bytes as
+# that locale sorts.
+repeat() { # $1, $2 times
+	local out="" i
+	for ((i = 0; i < $2; i++)); do out+=$1; done
+	printf '%s' "$out"
+}
+clefs=$(repeat 𝄞 1100) arrows="nodes: $(repeat → 1100)" yi=$(repeat ї 1200)
+utf8=""
+for locale in C.UTF-8 en_US.UTF-8; do
+	# shellcheck disable=SC2016 # the bash in that locale counts the characters
+	[[ $(LC_ALL=$locale bash -c 'printf %s "${#1}"' _ ї 2>/dev/null) != 1 ]] || { utf8=$locale; break; }
+done
+[[ -n $utf8 ]] || fail "bash has no UTF-8 locale here, neither C.UTF-8 nor en_US.UTF-8"
+latin1=$(locale -a 2>/dev/null | grep -x -e en_US.ISO8859-1 -e en_US.iso88591) || latin1=""
+latin1=${latin1%%$'\n'*}
+for locale in C "$utf8" ${latin1:+"$latin1"}; do
+	LC_ALL=$locale NOT_RUNNING="grafana metrics-store otel-collector" MESSAGE=$yi UNSCHEDULED="$(unscheduled "$clefs" grafana:kubeneuron-grafana-5d8f7c9b4-abcde)
+$(unscheduled "$arrows" metrics-store:kubeneuron-metrics-store-6c9d8-fghij)" install ||
+		fail "the installation with long messages outside ASCII in the locale $locale ended with an error"
+	if [[ $locale != "$utf8" ]]; then
+		lines="  Grafana          cannot be scheduled: $(repeat 𝄞 249)…
+  metrics store    cannot be scheduled: nodes: $(repeat → 330)…
+  OTel Collector   not available yet: $(repeat ї 499)…"
+	else
+		lines="  Grafana          cannot be scheduled: $(repeat 𝄞 999)…
+  metrics store    cannot be scheduled: nodes: $(repeat → 992)…
+  OTel Collector   not available yet: $(repeat ї 999)…"
+	fi
+	block="WARNING: These observability components are not running yet:
+$lines
+$meaning
+  To see why a Pod is not scheduled, run kubectl -n kube-neuron describe pod kubeneuron-grafana-5d8f7c9b4-abcde
+$check_later"
+	[[ $(plain | tail -n 7) == "$block" ]] || fail "the long messages outside ASCII in the locale $locale are not cut at the end of a character with …"
+done
 echo "install pending: OK"

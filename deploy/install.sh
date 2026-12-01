@@ -1058,8 +1058,9 @@ if [[ -n $patch ]]; then
 fi
 
 # The longest message of a condition or of the scheduler that the installer
-# prints, in characters; a longer one is cut and ends in "…". Messages of the
-# operator and of the scheduler are usually shorter.
+# prints, in characters, or in bytes in a locale such as C or POSIX where bash
+# counts bytes; a longer one is cut at the end of a character and ends in "…".
+# Messages of the operator and of the scheduler are usually shorter.
 message_limit=1000
 
 # A message that kubectl printed with the go-template function urlquery, as
@@ -1076,6 +1077,17 @@ plain_message() {
 	printf -v message '%b' "$message"
 	if ((${#message} > message_limit)); then
 		message=${message:0:message_limit-1}
+		# Where bash counts bytes, as in the C locale, the cut can end inside
+		# a character of UTF-8: after its first byte (C0 to FF), after the
+		# first two of one of three or four bytes (E0 to FF and a continuation
+		# byte, 80 to BF), or after the first three of one of four (F0 to FF
+		# and two). Those bytes are left out. They are compared in the C
+		# locale, since in another locale bash 3.2 orders a range as that
+		# locale sorts.
+		local LC_ALL=C
+		message=${message%[$'\xc0'-$'\xff']}
+		message=${message%[$'\xe0'-$'\xff'][$'\x80'-$'\xbf']}
+		message=${message%[$'\xf0'-$'\xff'][$'\x80'-$'\xbf'][$'\x80'-$'\xbf']}
 		message="${message% }…"
 	fi
 	printf '%s\n' "$message"
