@@ -2099,9 +2099,42 @@ The action is idempotent on `boot_id`: if the controller stamped the boot ID it
 observed and the node has since rebooted, a retry reports success without
 rebooting again.
 
-## TLS material and its renewal
+## Agent updates
 
 When waiting for agent rollouts, select all agent DaemonSets for the installation with `app.kubernetes.io/instance=<name>,kubeneuron.io/agent=true`. This includes the variants that mount a journal directory.
+
+Each agent DaemonSet updates its Pods with at most one unavailable at a time.
+If an updated agent keeps restarting, the update stops on the remaining nodes
+of that DaemonSet. Agents that have yet to update keep running the previous
+version. This limits how far a faulty setting can spread. Read from the code.
+
+To read the `Ready` condition and its message, run
+
+```bash
+kubectl get kubeneuron kubeneuron -o jsonpath='{range .status.conditions[?(@.type=="Ready")]}{.status}{" "}{.reason}{": "}{.message}{"\n"}{end}'
+```
+
+Seen on a kind cluster. One updated agent kept restarting and one node still
+ran the previous version. The `Ready` condition was `False` with reason
+`RuntimeUnavailable`. On timeout, `install.sh` printed the condition's message
+last (node and Pod names changed, other conditions omitted).
+
+```text
+ERROR: KubeNeuron did not become Ready in 5 minutes.
+Other conditions that are not True (they do not block Ready):
+  ...
+Not Ready because:
+  the agent on node gpu-1 keeps restarting, so the agent update has stopped: 2 of 3 agents run the new version, and the rest still run the previous one. To see why: kubectl -n kube-neuron logs kubeneuron-agent-x7k2p --previous
+```
+
+Fix the setting that prevented the agent from starting, or use
+`spec.agent.nodeSelector` to exclude the affected node if it should run
+without an agent. Seen on a kind cluster. Restoring the working
+`binDir` brought all three agents up to date and available. When the update
+stopped again, excluding the affected node brought both remaining agents up
+to date and available. The installation reported `Ready=True` in both cases.
+
+## TLS material and its renewal
 
 The controller and its agents authenticate to each other with mTLS. The operator
 issues that material and renews it: a long-lived authority (10 years) signs
