@@ -38,7 +38,7 @@ tests:
               k8s.node.name: n2
             exp_annotations:
               summary: kubeneuron-agent down on n2
-              description: "No data from the node's agent for 5m: KubeNeuron records it and runs no step on that node."
+              description: "No data from the node's agent for 5m: KubeNeuron records it and runs no step on that node. If spec.agent.nodeSelector no longer selects the node, KubeNeuron opens no incident for it."
       - eval_time: 25m
         groupname: gpu-liveness-alerts
         alertname: GpuExporterDown
