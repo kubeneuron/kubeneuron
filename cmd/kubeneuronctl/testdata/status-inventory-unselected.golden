@@ -1,0 +1,8 @@
+controller: v1.0.0-rc.3
+automation paused: false
+incidents: 0 total
+store retention:
+  incidents: kept until the store is deleted
+  events: 2160h
+GPU inventory: 2 GPUs across 1 reporting node
+2 nodes with GPUs are outside spec.agent.nodeSelector: no agent runs on them and KubeNeuron does not watch them

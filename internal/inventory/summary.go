@@ -18,7 +18,7 @@ const Suffix = "-inventory-summary"
 const FirstAlertAcceptedAt = "firstAlertAcceptedAt"
 
 // schemaKeys are the keys Data may write; Merge replaces exactly these.
-var schemaKeys = []string{"advertisedNodes", "schemaVersion", "observedAt", "reportingNodes", "gpuCount", "resetConfirmed", "diagnostic", "lastReportAt", "undeclaredEKSPool", "nvidiaNodes", "diagnosticNodes", "nodeLevelActions"}
+var schemaKeys = []string{"advertisedNodes", "schemaVersion", "observedAt", "reportingNodes", "gpuCount", "resetConfirmed", "diagnostic", "lastReportAt", "undeclaredEKSPool", "nvidiaNodes", "diagnosticNodes", "nodeLevelActions", "unselectedNodes"}
 
 const (
 	ExitSMIMissing        = 78
@@ -68,6 +68,15 @@ func DiagnosticText(s Summary) string {
 	return DiagnosticMessage(s.Diagnostic)
 }
 
+// UnselectedNodesText says that n nodes with GPUs have no agent because
+// spec.agent.nodeSelector does not select them.
+func UnselectedNodesText(n int) string {
+	if n == 1 {
+		return "1 node with GPUs is outside spec.agent.nodeSelector: no agent runs on it and KubeNeuron does not watch it"
+	}
+	return fmt.Sprintf("%d nodes with GPUs are outside spec.agent.nodeSelector: no agent runs on them and KubeNeuron does not watch them", n)
+}
+
 // AgentRuntimeClassDiagnostic is whether reason says agent Pods do not run
 // with the RuntimeClass the owner named: true also while other agents report.
 func AgentRuntimeClassDiagnostic(reason string) bool {
@@ -94,9 +103,13 @@ type Summary struct {
 	UndeclaredEKSPool string
 	Diagnostic        string
 	AdvertisedNodes   int
-	// NVIDIANodes are the nodes that advertise nvidia.com/gpu; 0 also when
-	// the controller did not count them.
+	// NVIDIANodes are the nodes that advertise nvidia.com/gpu and that
+	// spec.agent.nodeSelector selects; 0 also when the controller did not
+	// count them.
 	NVIDIANodes int
+	// UnselectedNodes are the nodes that advertise an accelerator and that a
+	// set spec.agent.nodeSelector does not select: no agent runs on them.
+	UnselectedNodes int
 	// DiagnosticNodes are the nodes the diagnostic is about, where it counts
 	// them; 0 otherwise.
 	DiagnosticNodes  int
@@ -131,6 +144,9 @@ func (s Summary) Data() map[string]string {
 	}
 	if s.DiagnosticNodes > 0 {
 		data["diagnosticNodes"] = strconv.Itoa(s.DiagnosticNodes)
+	}
+	if s.UnselectedNodes > 0 {
+		data["unselectedNodes"] = strconv.Itoa(s.UnselectedNodes)
 	}
 	if !s.LastReportAt.IsZero() {
 		data["lastReportAt"] = s.LastReportAt.UTC().Format(time.RFC3339Nano)
@@ -196,6 +212,13 @@ func Parse(data map[string]string, now time.Time) (Summary, error) {
 			return s, invalid
 		}
 		s.DiagnosticNodes = int(count)
+	}
+	if n := data["unselectedNodes"]; n != "" {
+		count, err := strconv.ParseUint(n, 10, 31)
+		if err != nil || count == 0 || int(count) > s.AdvertisedNodes {
+			return s, invalid
+		}
+		s.UnselectedNodes = int(count)
 	}
 	nodes, err := strconv.ParseUint(data["reportingNodes"], 10, 31)
 	if err != nil {

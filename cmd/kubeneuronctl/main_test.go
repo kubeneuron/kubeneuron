@@ -580,12 +580,17 @@ func TestStatusInventoryGolden(t *testing.T) {
 		name        string
 		gpus, nodes int
 		mode        inventory.ActionMode
+		// nodes that advertise an accelerator, and those of them outside
+		// the agent selector
+		advertised, unselected int
 	}{
-		{"disabled", 1, 2, inventory.ActionsDisabled}, {"enabled", 2, 1, inventory.ActionsEnabled}, {"legacy", 1, 1, ""},
+		{"disabled", 1, 2, inventory.ActionsDisabled, 0, 0}, {"enabled", 2, 1, inventory.ActionsEnabled, 0, 0}, {"legacy", 1, 1, "", 0, 0},
+		{"unselected", 2, 1, inventory.ActionsDisabled, 3, 2}, {"all-unselected", 0, 0, inventory.ActionsDisabled, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now()
-			summary := inventory.Summary{ObservedAt: now, LastReportAt: now, ReportingNodes: tc.nodes, GPUs: tc.gpus, NodeLevelActions: tc.mode}
+			summary := inventory.Summary{ObservedAt: now, LastReportAt: now, ReportingNodes: tc.nodes, GPUs: tc.gpus, NodeLevelActions: tc.mode,
+				AdvertisedNodes: tc.advertised, UnselectedNodes: tc.unselected}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/v1/version":

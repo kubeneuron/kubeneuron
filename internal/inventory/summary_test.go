@@ -50,6 +50,34 @@ func TestNVIDIANodesAndDiagnosticText(t *testing.T) {
 	}
 }
 
+// The nodes outside the agent selector are written only when there are
+// some, read back, and refused when they are not a count of the advertised
+// nodes. Their line says them in the singular and the plural.
+func TestUnselectedNodes(t *testing.T) {
+	now := time.Now().UTC()
+	want := Summary{ObservedAt: now, LastReportAt: now, ReportingNodes: 1, AdvertisedNodes: 3, UnselectedNodes: 2}
+	got, err := Parse(want.Data(), now)
+	if err != nil || got != want {
+		t.Fatalf("round trip: %+v, %v", got, err)
+	}
+	if _, ok := (Summary{ObservedAt: now, AdvertisedNodes: 3}).Data()["unselectedNodes"]; ok {
+		t.Error("wrote a zero count of nodes outside the agent selector")
+	}
+	for _, value := range []string{"0", "-1", "4", "two", "2147483648"} {
+		data := want.Data()
+		data["unselectedNodes"] = value
+		if _, err := Parse(data, now); err == nil {
+			t.Errorf("accepted unselectedNodes=%q", value)
+		}
+	}
+	if got := UnselectedNodesText(1); got != "1 node with GPUs is outside spec.agent.nodeSelector: no agent runs on it and KubeNeuron does not watch it" {
+		t.Errorf("text = %q", got)
+	}
+	if got := UnselectedNodesText(2); got != "2 nodes with GPUs are outside spec.agent.nodeSelector: no agent runs on them and KubeNeuron does not watch them" {
+		t.Errorf("text = %q", got)
+	}
+}
+
 // Where host tooling waits for the installation's opt-in, the text gives both
 // ways out: remove the host tooling, or set the two together, with the link
 // last and no full stop after it.

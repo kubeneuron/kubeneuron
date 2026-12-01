@@ -1448,11 +1448,15 @@ func (s *Server) handleInventorySummary(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// diagnosticText is the diagnostic in the words of kubeneuronctl status
-	// and the GPUVisibility condition, for the panel. It is not part of the
-	// published summary.
+	// and the GPUVisibility condition, and unselectedText the line of
+	// kubeneuronctl status about nodes outside the agent selector, for the
+	// panel. Neither is part of the published summary.
 	data := summary.Data()
 	if summary.Diagnostic != "" {
 		data["diagnosticText"] = inventory.DiagnosticText(summary)
+	}
+	if summary.UnselectedNodes > 0 {
+		data["unselectedText"] = inventory.UnselectedNodesText(summary.UnselectedNodes)
 	}
 	writeJSON(w, data)
 }

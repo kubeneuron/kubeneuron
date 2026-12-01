@@ -1073,13 +1073,16 @@ async function loadNotificationDrops(){
   $("notificationDrops").innerHTML = lines;
 }
 // When the agents see no GPUs that the nodes show, the overview says so in the
-// words of kubeneuronctl status and the GPUVisibility condition. The
-// controller works the summary out afresh, so it is read at most once a
-// minute. A controller that cannot say, or does not send the text, shows
-// nothing.
+// words of kubeneuronctl status and the GPUVisibility condition, and it gives
+// the line of kubeneuronctl status about nodes with GPUs outside the agent
+// selector. The controller works the summary out afresh, so it is read at
+// most once a minute. A controller that cannot say, or does not send the
+// text, shows nothing.
 const gpuVisibility = {at: 0, lines: ""};
 function gpuVisibilityLines(summary){
-  return summary && summary.diagnosticText ? `<div>${esc("GPU inventory: " + summary.diagnosticText)}</div>` : "";
+  if(!summary) return "";
+  return (summary.diagnosticText ? `<div>${esc("GPU inventory: " + summary.diagnosticText)}</div>` : "") +
+    (summary.unselectedText ? `<div>${esc(summary.unselectedText)}</div>` : "");
 }
 async function loadGPUVisibility(){
   if(Date.now() - gpuVisibility.at >= 60000){

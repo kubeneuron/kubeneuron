@@ -22,18 +22,22 @@ func (f *inventorySummaryOperator) InventorySummary(context.Context) (inventory.
 	return f.summary, nil
 }
 
-// The inventory summary says its diagnostic in the words of kubeneuronctl
-// status, and says nothing more without one.
+// The inventory summary says its diagnostic, and the nodes outside the agent
+// selector, in the words of kubeneuronctl status, and says nothing more
+// without them.
 func TestInventorySummarySaysItsDiagnostic(t *testing.T) {
 	now := time.Now().UTC()
 	for name, tc := range map[string]struct {
-		summary inventory.Summary
-		text    string
+		summary    inventory.Summary
+		text       string
+		unselected string
 	}{
-		"unseen":              {inventory.Summary{ObservedAt: now, LastReportAt: now, ReportingNodes: 3, AdvertisedNodes: 3, NVIDIANodes: 1, Diagnostic: "RuntimeDidNotExposeGPUs"}, "Kubernetes advertises NVIDIA GPUs on 1 node, but the agents see none."},
-		"operator permission": {inventory.Summary{ObservedAt: now, Diagnostic: "OperatorPermissionRequired"}, "Node-level actions are set"},
-		"installation opt-in": {inventory.Summary{ObservedAt: now, Diagnostic: "InstallationOptInRequired"}, "Host tooling is configured"},
-		"healthy":             {inventory.Summary{ObservedAt: now, LastReportAt: now, ReportingNodes: 1, AdvertisedNodes: 1, GPUs: 8}, ""},
+		"unseen":              {inventory.Summary{ObservedAt: now, LastReportAt: now, ReportingNodes: 3, AdvertisedNodes: 3, NVIDIANodes: 1, Diagnostic: "RuntimeDidNotExposeGPUs"}, "Kubernetes advertises NVIDIA GPUs on 1 node, but the agents see none.", ""},
+		"operator permission": {inventory.Summary{ObservedAt: now, Diagnostic: "OperatorPermissionRequired"}, "Node-level actions are set", ""},
+		"installation opt-in": {inventory.Summary{ObservedAt: now, Diagnostic: "InstallationOptInRequired"}, "Host tooling is configured", ""},
+		"healthy":             {inventory.Summary{ObservedAt: now, LastReportAt: now, ReportingNodes: 1, AdvertisedNodes: 1, GPUs: 8}, "", ""},
+		"outside the agent selector": {inventory.Summary{ObservedAt: now, LastReportAt: now, ReportingNodes: 1, AdvertisedNodes: 3, NVIDIANodes: 1, UnselectedNodes: 2, Diagnostic: "RuntimeDidNotExposeGPUs"},
+			"Kubernetes advertises NVIDIA GPUs on 1 node, but the agents see none.", "2 nodes with GPUs are outside spec.agent.nodeSelector: no agent runs on them and KubeNeuron does not watch them"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := New(&registrationBackend{})
@@ -49,6 +53,9 @@ func TestInventorySummarySaysItsDiagnostic(t *testing.T) {
 			}
 			if got := data["diagnosticText"]; got != inventory.DiagnosticText(tc.summary) || len(got) < len(tc.text) || got[:len(tc.text)] != tc.text {
 				t.Fatalf("diagnosticText = %q", got)
+			}
+			if got := data["unselectedText"]; got != tc.unselected {
+				t.Fatalf("unselectedText = %q", got)
 			}
 			if parsed, err := inventory.Parse(data, now); err != nil || parsed != tc.summary {
 				t.Fatalf("parsed %+v, %v", parsed, err)

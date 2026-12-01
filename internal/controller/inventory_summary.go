@@ -116,6 +116,21 @@ func (c *Controller) InventorySummary(ctx context.Context) (inventory.Summary, e
 			}
 		}
 	}
+	// No agent runs on a node that a set agent selector does not select: it
+	// is counted apart, and not among the nodes whose agents see no GPU
+	// below. As for an agent-down signal, only a platform that reads node
+	// labels decides it, and only for the nodes it read.
+	var selector map[string]string
+	if _, ok := c.platform.(platform.NodeLabeler); ok {
+		selector = c.agentNodeSelector(ctx)
+	}
+	if len(selector) > 0 {
+		for _, n := range currentNodes {
+			if !labelsMatchSelector(selector, n.Labels) {
+				s.UnselectedNodes++
+			}
+		}
+	}
 	// Live labels and diagnostics are unavailable during an API outage.
 	if liveReadFailed {
 		return s, nil
@@ -142,7 +157,7 @@ func (c *Controller) InventorySummary(ctx context.Context) (inventory.Summary, e
 			return s, err
 		}
 		if s.Diagnostic == "RuntimeDidNotExposeGPUs" || s.Diagnostic == "DeviceAccessDisabled" {
-			if s.NVIDIANodes, err = c.nvidiaNodes(ctx, s.AdvertisedNodes); err != nil {
+			if s.NVIDIANodes, err = c.nvidiaNodes(ctx, s.AdvertisedNodes, selector); err != nil {
 				return s, err
 			}
 		}
@@ -150,8 +165,8 @@ func (c *Controller) InventorySummary(ctx context.Context) (inventory.Summary, e
 		case (s.Diagnostic == "RuntimeDidNotExposeGPUs" || s.Diagnostic == "DeviceAccessDisabled") && s.NVIDIANodes == 0,
 			s.Diagnostic == "RuntimeDidNotExposeGPUs" && s.ReportingNodes == 0:
 			// About the NVIDIA devices agents report: a fleet that
-			// advertises none, or whose agents have not reported yet, is
-			// left to the summary's counts.
+			// advertises none where agents run, or whose agents have not
+			// reported yet, is left to the summary's counts.
 			s.Diagnostic = ""
 		}
 	}
@@ -370,11 +385,12 @@ func runtimeClassDiagnostic(ds *appsv1.DaemonSet, pods []corev1.Pod, now time.Ti
 	return "", 0
 }
 
-// nvidiaNodes counts the nodes that advertise nvidia.com/gpu. ListNodes does
-// not say which resource a node advertises, so it is read only for the
-// diagnostic that names them, and never above advertised: the two reads may
-// see the cache a moment apart.
-func (c *Controller) nvidiaNodes(ctx context.Context, advertised int) (int, error) {
+// nvidiaNodes counts the nodes that advertise nvidia.com/gpu and that a set
+// agent selector selects: an agent runs only there. ListNodes does not say
+// which resource a node advertises, so it is read only for the diagnostic
+// that names them, and never above advertised: the two reads may see the
+// cache a moment apart.
+func (c *Controller) nvidiaNodes(ctx context.Context, advertised int, selector map[string]string) (int, error) {
 	devices, ok := c.platform.(platform.AcceleratorInventory)
 	if !ok || advertised == 0 {
 		return 0, nil
@@ -385,7 +401,7 @@ func (c *Controller) nvidiaNodes(ctx context.Context, advertised int) (int, erro
 	}
 	n := 0
 	for _, node := range all {
-		if advertisesNVIDIA(node) {
+		if advertisesNVIDIA(node) && (len(selector) == 0 || labelsMatchSelector(selector, node.Labels)) {
 			n++
 		}
 	}

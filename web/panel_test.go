@@ -630,8 +630,9 @@ async function api(){
 
 // When the agents see no GPUs that the nodes show, the overview says so in
 // the words the controller sends, escaped, which are those of kubeneuronctl
-// status. It reads them at most once a minute. Without the text, and when
-// the controller cannot say, it shows nothing.
+// status, and so it says the nodes with GPUs outside the agent selector. It
+// reads them at most once a minute. Without the text, and when the
+// controller cannot say, it shows nothing.
 func TestPanelOverviewSaysTheAgentsSeeNoGPUs(t *testing.T) {
 	raw, err := os.ReadFile("dist/index.html")
 	if err != nil {
@@ -646,7 +647,7 @@ func TestPanelOverviewSaysTheAgentsSeeNoGPUs(t *testing.T) {
 		Calls int
 	}
 	panelScript(t, []string{"gpuVisibilityLines", "loadGPUVisibility"}, `
-const said = JSON.parse(process.argv[1]);
+const {said, unselected} = JSON.parse(process.argv[1]);
 const elements = {};
 const $ = id => elements[id] || (elements[id] = {style: {}});
 const gpuVisibility = {at: 0, lines: ""};
@@ -664,17 +665,23 @@ async function api(path){
   await load();
   answer = {body: {gpuCount: "8"}};
   await load();
-  for(const a of [{body: {gpuCount: "8"}}, {body: {diagnostic: "RuntimeDidNotExposeGPUs"}}, {status: 503, text: "inventory unavailable"}]){
+  for(const a of [{body: {gpuCount: "8"}}, {body: {diagnostic: "RuntimeDidNotExposeGPUs"}}, {status: 503, text: "inventory unavailable"},
+    {body: {gpuCount: "8", unselectedNodes: "2", unselectedText: unselected}},
+    {body: {diagnostic: "RuntimeDidNotExposeGPUs", diagnosticText: said, unselectedNodes: "2", unselectedText: unselected}}]){
     answer = a;
     gpuVisibility.at = 0;
     await load();
   }
   process.stdout.write(JSON.stringify({Loads, Calls: calls}));
 })();
-`, "Kubernetes advertises NVIDIA GPUs on 1 node, but the agents see none. <x>", &got)
+`, map[string]string{
+		"said":       "Kubernetes advertises NVIDIA GPUs on 1 node, but the agents see none. <x>",
+		"unselected": "2 nodes with GPUs are outside spec.agent.nodeSelector: no agent runs on them and KubeNeuron does not watch them <y>",
+	}, &got)
 	text := "<div>GPU inventory: Kubernetes advertises NVIDIA GPUs on 1 node, but the agents see none. &lt;x&gt;</div>"
-	want := []block{{"block", text}, {"block", text}, {"none", ""}, {"none", ""}, {"none", ""}}
-	if !reflect.DeepEqual(got.Loads, want) || got.Calls != 4 {
+	unselected := "<div>2 nodes with GPUs are outside spec.agent.nodeSelector: no agent runs on them and KubeNeuron does not watch them &lt;y&gt;</div>"
+	want := []block{{"block", text}, {"block", text}, {"none", ""}, {"none", ""}, {"none", ""}, {"block", unselected}, {"block", text + unselected}}
+	if !reflect.DeepEqual(got.Loads, want) || got.Calls != 6 {
 		t.Fatalf("blocks after %d reads:\n%q\nwant:\n%q", got.Calls, got.Loads, want)
 	}
 }

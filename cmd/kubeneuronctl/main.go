@@ -244,6 +244,9 @@ func cmdStatus() *cobra.Command {
 		default:
 			_, _ = fmt.Fprintf(out, "GPU inventory: %d %s across %d reporting %s\n", s.GPUs, inventory.Plural(s.GPUs, "GPU", "GPUs"), s.ReportingNodes, inventory.Plural(s.ReportingNodes, "node", "nodes"))
 		}
+		if s.UnselectedNodes > 0 {
+			_, _ = fmt.Fprintln(out, inventory.UnselectedNodesText(s.UnselectedNodes))
+		}
 		if s.ResetConfirmed {
 			_, _ = fmt.Fprintln(out, "Reset attested on at least one GPU")
 		} else if s.NodeLevelActions != inventory.ActionsDisabled {

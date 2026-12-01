@@ -139,6 +139,52 @@ func TestInventoryConditionsRejectStaleMalformedAndMissingEvidence(t *testing.T)
 	}
 }
 
+// Nodes with GPUs outside the agent selector change GPUVisibility only by
+// the count of nodes in its diagnostic. Where all of them are outside, it
+// says what it said before: the agents report no GPU, or none reports.
+func TestGPUVisibilityWithNodesOutsideTheAgentSelector(t *testing.T) {
+	root := testKubeNeuron()
+	root.UID = "installation-a"
+	root.Spec.Agent.HostTooling = &api.HostToolingSpec{}
+	scheme := newOperatorScheme(t)
+	r := &KubeNeuronReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), Scheme: scheme}
+	ctx := t.Context()
+	if err := r.ensureInventorySummary(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	key := client.ObjectKey{Namespace: root.Spec.Namespace, Name: root.Name + inventory.Suffix}
+	now := time.Now()
+	for _, tc := range []struct {
+		name    string
+		summary inventory.Summary
+		status  metav1.ConditionStatus
+		reason  string
+		message string
+	}{
+		{"one of two outside", inventory.Summary{ObservedAt: now, LastReportAt: now, ReportingNodes: 1, AdvertisedNodes: 2, NVIDIANodes: 1, UnselectedNodes: 1, Diagnostic: "RuntimeDidNotExposeGPUs"},
+			metav1.ConditionFalse, "RuntimeDidNotExposeGPUs", "Kubernetes advertises NVIDIA GPUs on 1 node, but the agents see none."},
+		{"all outside, agents on nodes without GPUs", inventory.Summary{ObservedAt: now, LastReportAt: now, ReportingNodes: 1, AdvertisedNodes: 2, UnselectedNodes: 2},
+			metav1.ConditionFalse, "NoGPUsReported", "Agents report zero GPUs."},
+		{"all outside, no agent", inventory.Summary{ObservedAt: now, AdvertisedNodes: 2, UnselectedNodes: 2},
+			metav1.ConditionUnknown, "AwaitingGPUAgents", "Kubernetes advertises accelerator resources, but no agent has a fresh report."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cm corev1.ConfigMap
+			if err := r.Get(ctx, key, &cm); err != nil {
+				t.Fatal(err)
+			}
+			cm.Data = tc.summary.Data()
+			if err := r.Update(ctx, &cm); err != nil {
+				t.Fatal(err)
+			}
+			r.setInventoryConditions(ctx, root, true)
+			if c := meta.FindStatusCondition(root.Status.Conditions, "GPUVisibility"); c == nil || c.Status != tc.status || c.Reason != tc.reason || !strings.HasPrefix(c.Message, tc.message) {
+				t.Fatalf("GPUVisibility = %+v", c)
+			}
+		})
+	}
+}
+
 // GPUVisibility ends the last sentence of the diagnostic before it points to
 // the quickstart, also where that sentence ends with a link, and does not
 // double the full stop of a sentence that has one.
