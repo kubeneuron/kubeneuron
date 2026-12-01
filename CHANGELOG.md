@@ -249,6 +249,8 @@ API is `v1alpha1`.
 
 - The kind workload-safe suite (`hack/kind-workload-safe.sh`) now installs Kueue v0.20.9 instead of v0.20.4, by its release manifest; see the [release notes](https://github.com/kubernetes-sigs/kueue/releases/tag/v0.20.9) and those of v0.20.5 to v0.20.8. Kueue is not a KubeNeuron dependency; the suite only reads its objects.
 
+- The PostgreSQL store tests in CI and the kind pair-failover and upgrade-rollback suites now pin the `postgres:16-alpine` image at digest `sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d`, the image that tag now names, instead of `sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e`.
+
 - The AWS adapter now uses AWS SDK for Go v2 v1.48.2, with config v1.33.23, Auto Scaling v1.82.2, EC2 v1.350.2, EKS v1.105.8 and SQS v1.53.2.
 
 - For custom cloud adapters, `pkg/cloud.RecoveryHold.Error()` now returns the hold reason and action. Use `errors.Unwrap(hold)` to read the underlying cause.
