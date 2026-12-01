@@ -21,8 +21,10 @@
 #      NoAccelerators;
 #   4. the agent on the first worker registers the synthetic GPU and is
 #      armed; the agents on the second worker and on the control plane
-#      register no GPU and stay unarmed, and their log shows that they
-#      refused the armed answer the controller served them.
+#      register no GPU and stay unarmed, and though the controller serves
+#      them an armed answer at every registration, each said once that its
+#      node is selected for destructive actions; no agent logged the error
+#      of a driver that is not real.
 #
 # kind nodes share the PCI bus of the machine that runs them. On a machine
 # with an NVIDIA GPU, such as a developer's, the agents on the second worker
@@ -53,9 +55,11 @@ readonly TOOLS=/opt/kubeneuron-agent-without-gpu
 readonly NODE_LABEL=kubeneuron.io/agent-without-gpu
 # What the agent logs, once, when it starts without GPUs.
 readonly IDLE='; no NVIDIA GPU on the PCI bus. The agent runs without GPUs'
-# What an agent that cannot arm logs when the controller serves it an armed
-# answer.
-readonly REFUSED='controller served an armed answer but this agent runs a non-real GPU driver; staying unarmed'
+# What an agent without GPUs logs once when the controller serves it an armed
+# answer, and what an agent on a driver that is not real logs at every such
+# answer instead.
+readonly SELECTED='this node is selected for destructive actions (spec.safety.destructiveExecution.nodeSelector), but the agent found no NVIDIA GPU on it, so it stays unarmed'
+readonly NOT_REAL='controller served an armed answer but this agent runs a non-real GPU driver; staying unarmed'
 tag=agent-without-gpu-$$
 
 note() { printf 'kind-agent-without-gpu: %s\n' "$*"; }
@@ -260,16 +264,30 @@ agent_pod() {
 	"$KUBECTL_BIN" -n "$NS" get pods -l "$AGENTS" -o json | "$JQ_BIN" -r --arg node "$1" \
 		'.items[] | select(.metadata.deletionTimestamp == null and .spec.nodeName == $node) | .metadata.name'
 }
-# unarmed <node>: the node's agent registered no GPU and is unarmed, and it
-# refused an armed answer: the same selector selects the node.
-unarmed() {
+# selected <node>: the node's agent registered no GPU and is unarmed, and it
+# said that the node is selected for destructive actions: the same selector
+# selects every node.
+selected() {
 	api "nodes/$1" >"$work/node.json" &&
 		"$JQ_BIN" -e '.inventory_source == "agent" and (.gpus // [] | length) == 0 and .agent_arming == "unarmed"' "$work/node.json" >/dev/null &&
-		"$KUBECTL_BIN" -n "$NS" logs "$(agent_pod "$1")" -c agent --tail=-1 >"$work/unarmed.log" &&
-		grep -qF -- "$REFUSED" "$work/unarmed.log"
+		"$KUBECTL_BIN" -n "$NS" logs "$(agent_pod "$1")" -c agent --tail=-1 >"$work/selected.log" &&
+		grep -qF -- "$SELECTED" "$work/selected.log"
+}
+# registered_again <node>: the controller registered the node's agent again,
+# with another armed answer, after the agent said so; compared in whole
+# seconds.
+registered_again() {
+	local said
+	"$KUBECTL_BIN" -n "$NS" logs "$(agent_pod "$1")" -c agent --tail=-1 >"$work/selected.log" &&
+		said=$("$JQ_BIN" -nrR --arg selected "$SELECTED" '[inputs | fromjson? |
+		  select(.msg? | type == "string" and contains($selected)) | .time] | first // empty' "$work/selected.log") &&
+		[[ -n $said ]] && api "nodes/$1" >"$work/node.json" &&
+		"$JQ_BIN" -e --arg said "$said" 'def seconds: sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601;
+		  (.agent_last_seen | seconds) > ($said | seconds)' "$work/node.json" >/dev/null
 }
 for node in "$cpu_worker" "$control_plane"; do
-	wait_for "the agent on $node to register no GPU and refuse to arm" unarmed "$node"
+	wait_for "the agent on $node to register no GPU and say that it stays unarmed" selected "$node"
+	wait_for "another registration of the agent on $node" registered_again "$node"
 done
 note "PASS: the agents on $cpu_worker and $control_plane register no GPU and stay unarmed, though the controller serves them an armed answer"
 
@@ -285,8 +303,11 @@ for node in "$control_plane" "$gpu_worker" "$cpu_worker"; do
 	want=1
 	[[ $node != "$gpu_worker" ]] || want=0
 	[[ $said == "$want" ]] || die "the agent on $node said $said times, not $want, that it runs without GPUs"
-	[[ $node != "$gpu_worker" ]] || ! grep -qF -- "$REFUSED" "$work/agent-$node.log" ||
-		die "the agent on $node, which has nvidia-smi, refused to arm"
+	said=$(grep -cF -- "$SELECTED" "$work/agent-$node.log" || true)
+	[[ $said == "$want" ]] || die "the agent on $node said $said times, not $want, that its node is selected for destructive actions but has no NVIDIA GPU"
+	! grep -qF -- "$NOT_REAL" "$work/agent-$node.log" || die "the agent on $node logged the error of a driver that is not real"
 done
-note "the agent on $cpu_worker said: $("$JQ_BIN" -rR --arg idle "$IDLE" 'fromjson? | .msg? // "" | select(type == "string" and contains($idle))' "$work/agent-$cpu_worker.log")"
-note "PASS: the agents without nvidia-smi on $cpu_worker and $control_plane did not restart and said once that they run without GPUs; the agent on $gpu_worker did not say it"
+for line in "$IDLE" "$SELECTED"; do
+	note "the agent on $cpu_worker said: $("$JQ_BIN" -rR --arg line "$line" 'fromjson? | .msg? // "" | select(type == "string" and contains($line))' "$work/agent-$cpu_worker.log")"
+done
+note "PASS: the agents without nvidia-smi on $cpu_worker and $control_plane did not restart, and each said once that it runs without GPUs and once that its node is selected for destructive actions; the agent on $gpu_worker said neither, and no agent logged the error of a driver that is not real"

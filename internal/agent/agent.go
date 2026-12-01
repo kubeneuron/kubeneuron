@@ -244,6 +244,10 @@ type Agent struct {
 	cfg      Config
 	driver   nvml.GPUDriver
 	executor *executor.Executor
+	// servedArmedWithoutGPU is set once an agent without an NVIDIA GPU has
+	// said that the controller served it an armed answer, and cleared by an
+	// unarmed answer, so that it says so again only when the answer changes.
+	servedArmedWithoutGPU atomic.Bool
 	// armed is the LIVE arming state the executor consults per dispatch.
 	// Seeded from cfg.EnableDestructiveActions; when that flag is false, each
 	// v2 registration response's controller-served answer is adopted here. A
@@ -1828,11 +1832,20 @@ func (a *Agent) register(ctx context.Context) error {
 	if v2 && !a.cfg.EnableDestructiveActions {
 		switch types.AgentArming(served) {
 		case types.AgentArmingArmed:
+			if _, noGPU := a.driver.(nvml.NoGPU); noGPU {
+				// A node without an NVIDIA GPU has nothing to arm, and a
+				// selector that takes it in is no fault: said once, not at
+				// every registration. hack/kind-agent-without-gpu.sh looks
+				// for this text.
+				if a.servedArmedWithoutGPU.CompareAndSwap(false, true) {
+					a.log.Info("this node is selected for destructive actions (spec.safety.destructiveExecution.nodeSelector), but the agent found no NVIDIA GPU on it, so it stays unarmed. If the node should have an NVIDIA GPU, check that its PCI bus lists it.")
+				}
+				break
+			}
 			if _, realSMI := a.driver.(*nvml.SMI); !realSMI {
 				// The same defense-in-depth as the static flag's constructor
 				// guard: nothing may arm destructive actions against a driver
-				// that fakes success. hack/kind-agent-without-gpu.sh looks for
-				// this text in the log of the agents without GPUs.
+				// that fakes success.
 				a.log.Error("controller served an armed answer but this agent runs a non-real GPU driver; staying unarmed")
 				break
 			}
@@ -1841,6 +1854,7 @@ func (a *Agent) register(ctx context.Context) error {
 					"reason", "node matches spec.safety.destructiveExecution.nodeSelector")
 			}
 		case types.AgentArmingUnarmed:
+			a.servedArmedWithoutGPU.Store(false)
 			if a.armed.CompareAndSwap(true, false) {
 				a.log.Warn("controller DISARMED this node's destructive executor",
 					"reason", "node no longer matches spec.safety.destructiveExecution.nodeSelector")

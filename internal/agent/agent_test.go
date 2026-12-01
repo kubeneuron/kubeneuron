@@ -1852,36 +1852,65 @@ func TestAgentAdoptsControllerServedArming(t *testing.T) {
 		}
 	})
 	t.Run("fake driver never arms from an answer", func(t *testing.T) {
-		a := newTestAgent(t, controller.URL, clock, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		var logs bytes.Buffer
+		a := newTestAgent(t, controller.URL, clock, slog.New(slog.NewJSONHandler(&logs, nil)))
 		mu.Lock()
 		serve = types.AgentArmingArmed
 		mu.Unlock()
-		if err := a.register(context.Background()); err != nil {
-			t.Fatal(err)
+		for range 2 {
+			if err := a.register(context.Background()); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if a.armed.Load() {
 			t.Fatal("a non-real driver must never be armed, whatever the controller serves")
 		}
+		// Unlike an agent without an NVIDIA GPU, it says so at every answer.
+		refused := `"level":"ERROR","msg":"controller served an armed answer but this agent runs a non-real GPU driver; staying unarmed"`
+		if got := strings.Count(logs.String(), refused); got != 2 {
+			t.Fatalf("refusal logged %d times after two armed answers, want 2; logs: %s", got, logs.String())
+		}
 	})
-	t.Run("agent without an NVIDIA GPU never arms from an answer", func(t *testing.T) {
+	t.Run("agent without an NVIDIA GPU never arms from an answer and says so once", func(t *testing.T) {
+		var logs bytes.Buffer
 		a, err := New(Config{
 			NodeName: "cpu-node-1", ControllerURL: controller.URL, AllowInsecureHTTP: true,
 			SpoolPath: t.TempDir() + "/spool.jsonl", ActionJournalPath: t.TempDir() + "/actions.jsonl",
 			HealthListenAddress: "127.0.0.1:0", RegistrationInterval: 10 * time.Second,
 			RegistrationStaleAfter: 30 * time.Second, NodeLevelActions: true,
-		}, nvml.NoGPU{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		}, nvml.NoGPU{}, slog.New(slog.NewJSONHandler(&logs, nil)))
 		if err != nil {
 			t.Fatal(err)
 		}
 		a.now = clock.Now
-		mu.Lock()
-		serve = types.AgentArmingArmed
-		mu.Unlock()
-		if err := a.register(context.Background()); err != nil {
-			t.Fatal(err)
+		answer := func(arming types.AgentArming, times int) {
+			t.Helper()
+			mu.Lock()
+			serve = arming
+			mu.Unlock()
+			for range times {
+				if err := a.register(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if a.armed.Load() {
+					t.Fatal("an agent without an NVIDIA GPU must never be armed, whatever the controller serves")
+				}
+			}
 		}
-		if a.armed.Load() {
-			t.Fatal("an agent without an NVIDIA GPU must never be armed, whatever the controller serves")
+		said := func() int {
+			return strings.Count(logs.String(), `"level":"INFO","msg":"this node is selected for destructive actions (spec.safety.destructiveExecution.nodeSelector), but the agent found no NVIDIA GPU on it, so it stays unarmed.`)
+		}
+		answer(types.AgentArmingArmed, 3)
+		if got := said(); got != 1 {
+			t.Fatalf("said %d times after three armed answers that it stays unarmed, want once; logs: %s", got, logs.String())
+		}
+		answer(types.AgentArmingUnarmed, 1)
+		answer(types.AgentArmingArmed, 2)
+		if got := said(); got != 2 {
+			t.Fatalf("said %d times in all, want twice: once more after the answer went from unarmed to armed; logs: %s", got, logs.String())
+		}
+		if strings.Contains(logs.String(), `"level":"ERROR"`) {
+			t.Fatalf("an agent without an NVIDIA GPU logged an error: %s", logs.String())
 		}
 	})
 	t.Run("static flag pins armed regardless of answers", func(t *testing.T) {
