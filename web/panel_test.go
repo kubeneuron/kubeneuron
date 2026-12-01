@@ -161,6 +161,40 @@ process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).map(targetRows))
 	}
 }
 
+// The incident list and the drawer name the playbook with its step and
+// attempt, escaped, and say none for an incident without a playbook, with no
+// step or attempt, as incidents show does.
+func TestPanelSaysNoneForAnIncidentWithoutAPlaybook(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	for _, use := range []string{"<td>${playbookCell(inc, false)}</td>", `["Playbook", playbookCell(inc, true)],`} {
+		if strings.Count(page, use) != 1 {
+			t.Fatalf("panel does not show the playbook with %s", use)
+		}
+	}
+	if strings.Count(page, "inc.playbook") != 2 {
+		t.Fatal("panel reads the playbook of an incident outside playbookCell")
+	}
+	incidents := []types.Incident{
+		{ID: "inc-none", Class: types.ClassECCDBEHistory, State: types.StateObserving},
+		{ID: "inc-book", Class: types.ClassECCDBE, State: types.StateExecuting, Playbook: "drain-<b>reset", StepIndex: 2, Attempt: 1},
+	}
+	var got [][2]string
+	panelScript(t, []string{"playbookCell"}, `
+process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).map(inc => [playbookCell(inc, false), playbookCell(inc, true)])));
+`, incidents, &got)
+	want := [][2]string{
+		{"none", "none"},
+		{`drain-&lt;b&gt;reset <span class="dimmer">#2/1</span>`, `drain-&lt;b&gt;reset <span class="dimmer">step 2, attempt 1</span>`},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("playbook cells %q, want %q", got, want)
+	}
+}
+
 // The drawer names the node that replaced the target with the API's text,
 // escaped, and says a missing node was not found, as incidents show does.
 func TestPanelShowsTheReplacementAndAMissingNode(t *testing.T) {

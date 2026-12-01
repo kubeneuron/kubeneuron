@@ -484,7 +484,7 @@ func cmdIncidents() *cobra.Command {
 		for _, inc := range incidents {
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
 				inc.ID, inc.State, inc.Class, inc.Target.Node, inc.Target.GPUUUID,
-				inc.Playbook, inc.SignalSeen, time.Since(inc.OpenedAt).Round(time.Second))
+				playbookName(inc), inc.SignalSeen, time.Since(inc.OpenedAt).Round(time.Second))
 		}
 		return w.Flush()
 	}}
@@ -539,9 +539,12 @@ func cmdIncidents() *cobra.Command {
 				_, _ = fmt.Fprintf(out, "pci:       %s\n", inc.Target.PCIAddr)
 			}
 		}
-		_, _ = fmt.Fprintf(out, "playbook:  %s (step %d, attempt %d)\ndry-run:   %v\nsignals:   %d\nopened:    %s\n",
-			inc.Playbook, inc.StepIndex, inc.Attempt, inc.DryRun, inc.SignalSeen,
-			humanTime(inc.OpenedAt))
+		playbook := playbookName(inc)
+		if inc.Playbook != "" {
+			playbook += fmt.Sprintf(" (step %d, attempt %d)", inc.StepIndex, inc.Attempt)
+		}
+		_, _ = fmt.Fprintf(out, "playbook:  %s\ndry-run:   %v\nsignals:   %d\nopened:    %s\n",
+			playbook, inc.DryRun, inc.SignalSeen, humanTime(inc.OpenedAt))
 		if alert := openedByAlert(detail.Audit); alert != "" {
 			_, _ = fmt.Fprintf(out, "opened by: alert %s\n", alert)
 		}
@@ -1201,6 +1204,16 @@ func cmdResume() *cobra.Command {
 	}}
 	c.Flags().String("actor", "", "audited actor (default: $USER)")
 	return c
+}
+
+// playbookName is the playbook of the incident, or "none" for an incident
+// without one, such as an incident of a class that no policy binds, which has
+// no step or attempt either. The panel says the same.
+func playbookName(inc *types.Incident) string {
+	if inc.Playbook == "" {
+		return "none"
+	}
+	return inc.Playbook
 }
 
 // openedByAlert names the metric alert that opened the incident, from the

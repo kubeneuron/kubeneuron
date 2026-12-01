@@ -622,7 +622,7 @@ function renderIncidents(){
       <td><span class="pill ${esc(inc.state)}">${esc(inc.state).replace("_"," ")}</span></td>
       <td>${esc(inc.class)}</td>
       <td class="mono">${esc(inc.target.node)}</td>
-      <td>${esc(inc.playbook || "—")} <span class="dimmer">#${inc.step_index}/${inc.attempt}</span></td>
+      <td>${playbookCell(inc, false)}</td>
       <td>${inc.signals_seen}</td>
       <td style="text-align:right;white-space:nowrap">${rowActions(inc)}</td></tr>`).join("")
     || `<tr><td colspan="7" class="dimmer">nothing here — the fleet is healthy</td></tr>`;
@@ -1341,6 +1341,17 @@ function targetRows(inc){
     .concat(t.pci_addr ? [["PCI", `<span class="mono">${esc(t.pci_addr)}</span>`]] : []);
 }
 
+// The incident's playbook, as kubeneuronctl incidents show prints it: with
+// the step and attempt it is at, short ("#1/0") in the incident list and in
+// words in the drawer, or "none" for an incident without a playbook, such as
+// an incident of a class that no policy binds, which has no step or attempt
+// either.
+function playbookCell(inc, words){
+  if(!inc.playbook) return "none";
+  const progress = words ? `step ${inc.step_index}, attempt ${inc.attempt}` : `#${inc.step_index}/${inc.attempt}`;
+  return `${esc(inc.playbook)} <span class="dimmer">${progress}</span>`;
+}
+
 // playbookLadder is an incident's playbook progress from its audit: each
 // step of the playbook once, in the order it first started, with the step
 // that is executing now, or waits for approval now, marked; and, for a closed
@@ -1386,7 +1397,7 @@ async function renderDrawer(){
     ["Node", `<span class="mono">${esc(inc.target.node)}</span>`],
     ["Node conditions", nodeConditionsSummary(d)],
   ].concat(evidenceRows(d), trainingJobRows(d), targetRows(inc)).concat([
-    ["Playbook", `${esc(inc.playbook || "—")} <span class="dimmer">step ${inc.step_index}, attempt ${inc.attempt}</span>`],
+    ["Playbook", playbookCell(inc, true)],
     ["Mode", inc.dry_run ? "dry-run (no real side effects)" : "live"],
   ]).concat(successorRows(d), cloudSettlementRows(d), replacementRows(d)).concat(d.observe_only ? [["Observe only", esc(d.observe_only)]] : []).concat([
     ["Recovery eligibility", d.recovery_availability

@@ -195,6 +195,54 @@ func TestIncidentShowNamesTheAlertThatOpenedIt(t *testing.T) {
 	}
 }
 
+// An incident without a playbook, such as one of a class that no policy
+// binds, has none in the list and in incidents show, with no step or attempt;
+// one with a playbook is named, and show adds its step and attempt.
+func TestIncidentWithoutAPlaybookSaysNone(t *testing.T) {
+	opened := time.Now().Add(-90 * time.Minute)
+	incidents := []*types.Incident{
+		{ID: "inc-none", State: types.StateObserving, Class: types.ClassECCDBEHistory, Target: types.Target{Node: "gpu-7", GPUUUID: "GPU-a"}, SignalSeen: 1, OpenedAt: opened},
+		{ID: "inc-book", State: types.StateExecuting, Class: types.ClassECCDBE, Target: types.Target{Node: "gpu-7", GPUUUID: "GPU-b"}, Playbook: "drain-and-reset", StepIndex: 2, Attempt: 1, SignalSeen: 3, OpenedAt: opened},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/incidents" {
+			_ = json.NewEncoder(w).Encode(incidents)
+			return
+		}
+		for _, inc := range incidents {
+			if r.URL.Path == "/api/v1/incidents/"+inc.ID {
+				_ = json.NewEncoder(w).Encode(map[string]any{"incident": inc})
+				return
+			}
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	out, err := runCommand(t, server.URL, "incidents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `ID        STATE      CLASS            NODE   GPU    PLAYBOOK         SIGNALS  AGE
+inc-none  OBSERVING  ecc-dbe-history  gpu-7  GPU-a  none             1        AGE
+inc-book  EXECUTING  ecc-dbe          gpu-7  GPU-b  drain-and-reset  3        AGE
+`
+	if got := regexp.MustCompile(`(?m)1h30m[0-9]+s$`).ReplaceAllString(out, "AGE"); got != want {
+		t.Errorf("incidents printed:\n%s\nwant:\n%s", out, want)
+	}
+	for id, want := range map[string]string{
+		"inc-none": "\nplaybook:  none\ndry-run:   false\n",
+		"inc-book": "\nplaybook:  drain-and-reset (step 2, attempt 1)\ndry-run:   false\n",
+	} {
+		out, err := runCommand(t, server.URL, "incidents", "show", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, want) || strings.Count(out, "playbook:") != 1 {
+			t.Errorf("incidents show %s:\n%s\nwant it to contain:\n%s", id, out, want)
+		}
+	}
+}
+
 func TestIncidentShowPolicyHoldAndRecovery(t *testing.T) {
 	const reason = "node group spans several zones; use a single-zone node group, or set RemoveFirst in the remediation policy that applies to these nodes"
 	for _, tc := range []struct {
