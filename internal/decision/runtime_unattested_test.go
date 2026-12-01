@@ -255,7 +255,8 @@ func TestDefaultDCGMExplanationJoinsTwoReasons(t *testing.T) {
 }
 
 // The permission text takes the place of the text on DCGM only: what the
-// decision says for the reset and for another reason stays, in its order.
+// decision says for the reset and for another reason stays, in its order,
+// with one full stop between them.
 func TestPermissionTextKeepsTheOtherReasons(t *testing.T) {
 	for _, reason := range []string{"OperatorPermissionRequired", "InstallationOptInRequired"} {
 		s := resetlessSnapshot(time.Now(), Request{Class: ActionObserve})
@@ -269,9 +270,10 @@ func TestPermissionTextKeepsTheOtherReasons(t *testing.T) {
 		}{
 			{[]ReasonCode{ReasonResetUnavailable}, resetText + ". " + permission},
 			{[]ReasonCode{ReasonTopologyUnqualified, ReasonResetUnavailable}, topology + ". " + resetText + ". " + permission},
+			{[]ReasonCode{ReasonResetUnavailable, ReasonTopologyUnqualified}, resetText + ". " + permission + ". " + topology},
 			{[]ReasonCode{ReasonTopologyUnqualified, ReasonRuntimeNotReady}, topology + ". " + permission},
 		} {
-			if got := explanation(tc.reasons, s); permission == "" || got != tc.want {
+			if got := explanation(tc.reasons, s); permission == "" || got != tc.want || strings.Contains(got, "..") {
 				t.Errorf("%s, %v: %q, want %q", reason, tc.reasons, got, tc.want)
 			}
 		}

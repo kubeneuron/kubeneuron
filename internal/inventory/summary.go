@@ -30,7 +30,7 @@ func DiagnosticMessage(reason string) string {
 	case "OperatorPermissionRequired":
 		return "Node-level actions are set in spec.safety.nodeLevelActions, but the operator does not allow them. The agent runs without the host tooling mounts. To grant the operator permission, follow docs/install.md#allow-node-level-actions-on-a-cloud-cluster"
 	case "InstallationOptInRequired":
-		return "Host tooling is configured in spec.agent.hostTooling, but the agent cannot mount it until node-level actions are enabled in spec.safety.nodeLevelActions. Set them together: see docs/install.md#allow-node-level-actions-on-a-cloud-cluster"
+		return "Host tooling is configured in spec.agent.hostTooling, but the agent cannot mount it until node-level actions are enabled in spec.safety.nodeLevelActions. If you do not need node-level actions, remove spec.agent.hostTooling instead. Otherwise set them together: see docs/install.md#allow-node-level-actions-on-a-cloud-cluster"
 	case "SMIMissing":
 		return "The managed agent could not find nvidia-smi in the configured host tools."
 	case "DriverUnavailable":

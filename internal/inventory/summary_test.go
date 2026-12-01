@@ -49,3 +49,15 @@ func TestNVIDIANodesAndDiagnosticText(t *testing.T) {
 		t.Fatal(DiagnosticText(Summary{Diagnostic: "DeviceAccessDisabled"}))
 	}
 }
+
+// Where host tooling waits for the installation's opt-in, the text gives both
+// ways out: remove the host tooling, or set the two together, with the link
+// last and no full stop after it.
+func TestInstallationOptInGivesBothWaysOut(t *testing.T) {
+	const want = "Host tooling is configured in spec.agent.hostTooling, but the agent cannot mount it until node-level actions are enabled in spec.safety.nodeLevelActions. " +
+		"If you do not need node-level actions, remove spec.agent.hostTooling instead. " +
+		"Otherwise set them together: see docs/install.md#allow-node-level-actions-on-a-cloud-cluster"
+	if got := DiagnosticMessage("InstallationOptInRequired"); got != want {
+		t.Fatalf("text = %q", got)
+	}
+}
