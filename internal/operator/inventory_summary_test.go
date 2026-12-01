@@ -139,6 +139,41 @@ func TestInventoryConditionsRejectStaleMalformedAndMissingEvidence(t *testing.T)
 	}
 }
 
+// GPUVisibility ends the last sentence of the diagnostic before it points to
+// the quickstart, also where that sentence ends with a link, and does not
+// double the full stop of a sentence that has one.
+func TestGPUVisibilityEndsTheDiagnosticBeforeTheQuickstart(t *testing.T) {
+	root := testKubeNeuron()
+	root.UID = "installation-a"
+	root.Spec.Agent.HostTooling = &api.HostToolingSpec{}
+	scheme := newOperatorScheme(t)
+	r := &KubeNeuronReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), Scheme: scheme}
+	ctx := t.Context()
+	if err := r.ensureInventorySummary(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	key := client.ObjectKey{Namespace: root.Spec.Namespace, Name: root.Name + inventory.Suffix}
+	for _, tc := range []struct{ reason, end string }{
+		{"OperatorPermissionRequired", "follow docs/install.md#allow-node-level-actions-on-a-cloud-cluster. See docs/quickstart.md#check-gpu-visibility."},
+		{"InstallationOptInRequired", "set them together: see docs/install.md#allow-node-level-actions-on-a-cloud-cluster. See docs/quickstart.md#check-gpu-visibility."},
+		{"SMIMissing", "in the configured host tools. See docs/quickstart.md#check-gpu-visibility."},
+	} {
+		var cm corev1.ConfigMap
+		if err := r.Get(ctx, key, &cm); err != nil {
+			t.Fatal(err)
+		}
+		cm.Data = inventory.Summary{ObservedAt: time.Now(), Diagnostic: tc.reason}.Data()
+		if err := r.Update(ctx, &cm); err != nil {
+			t.Fatal(err)
+		}
+		r.setInventoryConditions(ctx, root, false)
+		c := meta.FindStatusCondition(root.Status.Conditions, "GPUVisibility")
+		if c == nil || c.Reason != tc.reason || !strings.HasSuffix(c.Message, tc.end) || strings.Contains(c.Message, "..") {
+			t.Errorf("%s: %+v", tc.reason, c)
+		}
+	}
+}
+
 // With node-level actions the agent reads NVIDIA GPUs only through declared
 // host tooling, so a spec without it is named from its first reconcile with a
 // fresh summary in which a node advertises an accelerator: while agents from

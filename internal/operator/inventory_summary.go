@@ -4,6 +4,7 @@ package operator
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
@@ -116,7 +117,7 @@ func (r *KubeNeuronReconciler) setInventoryConditions(ctx context.Context, root 
 	now := time.Now()
 	set := func(kind string, status metav1.ConditionStatus, reason, message string) {
 		apimeta.SetStatusCondition(&root.Status.Conditions, metav1.Condition{
-			Type: kind, Status: status, Reason: reason, Message: message + " See docs/quickstart.md#check-gpu-visibility.",
+			Type: kind, Status: status, Reason: reason, Message: strings.TrimSuffix(message, ".") + ". See docs/quickstart.md#check-gpu-visibility.",
 			ObservedGeneration: root.Generation,
 		})
 	}
