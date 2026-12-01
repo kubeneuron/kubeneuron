@@ -303,6 +303,15 @@ func TestAnAgentThatKeepsComingBackIsHandedToAPerson(t *testing.T) {
 			t.Fatalf("round 4: incidents %v, want three closed and one for a person", got)
 		}
 	}
+	// No repair ever ran for it, so the hand-over speaks of none.
+	parked, err := st.ListIncidents(ctx, store.IncidentFilter{States: []types.IncidentState{types.StateNeedsHuman}})
+	if err != nil || len(parked) != 1 {
+		t.Fatalf("incidents for a person: %v, %v", parked, err)
+	}
+	const what = "The same problem (agent-down) keeps coming back on gpu-1, so KubeNeuron handed it to a person."
+	if got := quarantineResult(t, st, parked[0].ID); !strings.HasPrefix(got, what+" ") {
+		t.Fatalf("hand-over %q, want it to start with %q", got, what)
+	}
 }
 
 // The janitors close it on their own.

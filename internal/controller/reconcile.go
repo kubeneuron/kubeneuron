@@ -184,15 +184,7 @@ func (c *Controller) advanceOpen(ctx context.Context, inc *types.Incident) (err 
 		}()
 	}
 	if flapping {
-		target := inc.Target.Node
-		if id := firstNonBlank(inc.Target.GPUUUID, inc.Target.PCIAddr); id != "" {
-			target += " (" + id + ")"
-		}
-		return c.quarantine(ctx, inc, handover{
-			What:    fmt.Sprintf("The same problem (%s) keeps coming back on %s, so KubeNeuron stopped automatic repair for it.", inc.Class, target),
-			Check:   "Review the earlier incidents for this target and check that the problem has been corrected. Then run",
-			Command: "kubeneuronctl resolve " + inc.ID,
-		})
+		return c.quarantine(ctx, inc, recurringHandover(inc, c.onlyObserved(ctx, inc)))
 	}
 	if reason, ok := detect.ObserveOnly(inc.Class); ok {
 		return c.transition(ctx, inc, types.StateObserving, "system", "observe-only", reason, nil)
@@ -213,6 +205,17 @@ func (c *Controller) advanceOpen(ctx context.Context, inc *types.Incident) (err 
 		return c.notify(ctx, notify.NotifyEvent{Kind: notify.EventActionTaken, Incident: inc, Message: note})
 	}
 	return c.transition(ctx, inc, types.StateEvaluating, "system", "evaluate", "", nil)
+}
+
+// onlyObserved reports whether advanceOpen sends inc to OBSERVING rather
+// than towards a repair: its class is only observed, or the playbook bound
+// to it only observes or is missing.
+func (c *Controller) onlyObserved(ctx context.Context, inc *types.Incident) bool {
+	if _, ok := detect.ObserveOnly(inc.Class); ok {
+		return true
+	}
+	book, ok := c.runtimeConfig(ctx).Engine.Playbook(inc.Playbook)
+	return !ok || isObservePlaybook(book)
 }
 
 // advanceObserving escalates once the policy threshold is crossed and
