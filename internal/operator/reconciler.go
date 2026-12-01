@@ -542,7 +542,7 @@ func (r *KubeNeuronReconciler) workloadsReady(ctx context.Context, installation 
 			agents.Status.NumberAvailable != desiredAgents ||
 			agents.Status.NumberUnavailable != 0 ||
 			agents.Status.NumberMisscheduled != 0 {
-			return false, "agent daemonset " + wanted.Name + " is not fully available at its current generation", nil
+			return false, r.agentsNotAvailable(ctx, &agents), nil
 		}
 	}
 	if desiredFleet == 0 {

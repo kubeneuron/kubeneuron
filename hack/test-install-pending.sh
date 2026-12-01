@@ -60,6 +60,12 @@ case " $* " in
 	condition ObservabilityGrafanaReady grafana grafana
 	echo "AlertDetectionConfigured|True|2|$(urlquery "the managed vmalert evaluates the alerting rules and sends them to the controller")" ;;
 *" get kubeneuron kubeneuron -o jsonpath={.spec.observability.grafana.mode} "*) echo "${modes##*|}" ;;
+*'{{if ne .status "True"}}'*)
+	if [[ -n ${NOT_READY:-} ]]; then
+		echo "Ready|$(urlquery "${READY_MESSAGE:-the agent on node a keeps restarting. To see why: kubectl -n kube-neuron logs kubeneuron-agent-x7k2p --previous}")"
+		echo "GPUVisibility|$(urlquery $'Agents report zero GPUs.\n  See docs/quickstart.md#check-gpu-visibility.')"
+		echo "NotificationChannelsConfigured|"
+	fi ;;
 *" -n kube-neuron get pods -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/instance=kubeneuron "*)
 	[[ -z ${UNSCHEDULED:-} ]] || echo "$UNSCHEDULED" ;;
 esac
@@ -238,11 +244,20 @@ fi
 [[ $(grep -c "^  agent Pod kubeneuron-agent-" "$tmp/out") == 10 ]] || fail "not ten Pods listed of twelve"
 grep -Fqx "  and 2 more" "$tmp/out" || fail "the Pods not listed are not counted"
 
-# Without Pods that cannot be scheduled, the message stays as it was.
+# Without Pods that cannot be scheduled, the error comes first, then each
+# condition that is not True as one plain line, Ready last: its message ends
+# with the command to run.
 if NOT_READY=1 install; then fail "the installer went on with an installation that is not Ready"; fi
-plain | tail -n 1 | grep -Fqx "ERROR: installation did not become Ready in 5 minutes (conditions above)" ||
-	fail "the message for an installation that is not Ready changed"
+want="ERROR: KubeNeuron did not become Ready in 5 minutes.
+Other conditions that are not True (they do not block Ready):
+  GPUVisibility: Agents report zero GPUs. See docs/quickstart.md#check-gpu-visibility.
+  NotificationChannelsConfigured
+Not Ready because:
+  the agent on node a keeps restarting. To see why: kubectl -n kube-neuron logs kubeneuron-agent-x7k2p --previous"
+[[ $(plain | tail -n 6) == "$want" ]] || fail "the end for an installation that is not Ready is not, as it should be:
+$want"
 if grep -Fq "cannot be scheduled" "$tmp/out"; then fail "Pods named as not scheduled where none is"; fi
+if grep -Fq '"lastTransitionTime"' "$tmp/out"; then fail "the conditions printed as JSON"; fi
 
 # A message of a condition or of the scheduler is one line of plain text
 # whatever it holds: its line breaks and runs of white space become one

@@ -2079,6 +2079,35 @@ pod_limit_hint='"Too many pods" means that a node the scheduler considered has r
 # generation. A new operator can also change the controller's Deployment
 # without a change to the installation, so the Ready counts only once the
 # operator and the controller have rolled out.
+# conditions_not_true prints the conditions of the installation that are not
+# True, then the message of Ready, which says why the installation is not
+# Ready. The operator sets Ready from the controller, its volume, the agents and
+# errors in the spec, never from another condition, so the others do not block
+# it. Ready's message ends with the command to run, so the command ends the
+# output.
+conditions_not_true() {
+	local conditions type message ready="" others=()
+	conditions=$(kubectl get kubeneuron "$NAME" \
+		-o 'go-template={{range .status.conditions}}{{if ne .status "True"}}{{.type}}|{{with .message}}{{urlquery .}}{{end}}{{"\n"}}{{end}}{{end}}' 2>/dev/null) || return 0
+	while IFS='|' read -r type message; do
+		[[ -n $type ]] || continue
+		message=$(plain_message "$message")
+		if [[ $type == Ready ]]; then
+			ready=$message
+		else
+			others+=("$type${message:+: $message}")
+		fi
+	done <<<"$conditions"
+	if ((${#others[@]})); then
+		echo "Other conditions that are not True (they do not block Ready):"
+		printf '  %s\n' "${others[@]}"
+	fi
+	if [[ -n $ready ]]; then
+		echo "Not Ready because:"
+		printf '  %s\n' "$ready"
+	fi
+}
+
 say "waiting for the installation to become Ready"
 deadline=$((SECONDS + 300))
 ready="" generation="" observed="" pending=""
@@ -2094,8 +2123,13 @@ while ((SECONDS < deadline)); do
 	sleep 5
 done
 if [[ $ready != True || -z $generation || $observed != "$generation" || -n $pending ]]; then
-	kubectl get kubeneuron "$NAME" -o jsonpath='{.status.conditions}' || true; echo
 	unscheduled=$(unscheduled_pods)
+	if [[ -z $pending && $ready != True && -z $unscheduled ]]; then
+		printf '\033[1;31mERROR:\033[0m %s\n' "KubeNeuron did not become Ready in 5 minutes." >&2
+		conditions_not_true >&2
+		exit 1
+	fi
+	conditions_not_true >&2
 	if [[ -n $unscheduled ]]; then
 		echo "Pods of KubeNeuron $NAME that cannot be scheduled:"
 		shown=0 reasons=""
@@ -2116,7 +2150,6 @@ if [[ $ready != True || -z $generation || $observed != "$generation" || -n $pend
 	fi
 	[[ -z $unscheduled ]] ||
 		die "The installation did not become Ready in 5 minutes. Its conditions and the Pods that cannot be scheduled are printed above. To see why a Pod waits, run kubectl -n $NS describe pod $(first_pod "$unscheduled")"
-	die "installation did not become Ready in 5 minutes (conditions above)"
 fi
 
 # Before this release, the operator made the cluster role <name>-controller

@@ -5,14 +5,12 @@ package operator
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
 )
@@ -95,28 +93,9 @@ func (r *KubeNeuronReconciler) controllerReplicasReady(ctx context.Context, inst
 	return true, "", nil
 }
 
-// controllerPods lists the Pods of the controller Deployment, by name. A Pod
-// that has failed or succeeded for good, such as one the kubelet evicted,
-// stays in the API until it is garbage-collected, but its ReplicaSet has
-// already replaced it: it is left out.
+// controllerPods lists the Pods of the controller Deployment, by name.
 func (r *KubeNeuronReconciler) controllerPods(ctx context.Context, deployment *appsv1.Deployment) ([]corev1.Pod, error) {
-	reader := client.Reader(r.Client)
-	if r.APIReader != nil {
-		reader = r.APIReader
-	}
-	var pods corev1.PodList
-	if err := reader.List(ctx, &pods, client.InNamespace(deployment.Namespace),
-		client.MatchingLabels(deployment.Spec.Selector.MatchLabels)); err != nil {
-		return nil, err
-	}
-	active := pods.Items[:0]
-	for _, pod := range pods.Items {
-		if pod.Status.Phase != corev1.PodFailed && pod.Status.Phase != corev1.PodSucceeded {
-			active = append(active, pod)
-		}
-	}
-	sort.Slice(active, func(i, j int) bool { return active[i].Name < active[j].Name })
-	return active, nil
+	return r.podsWithLabels(ctx, deployment.Namespace, deployment.Spec.Selector.MatchLabels)
 }
 
 // controllerExitMessageLimit bounds the termination message the Ready
