@@ -75,7 +75,7 @@ API is `v1alpha1`.
 
 - A Managed collector finds dcgm-exporter only in the namespaces of the operator's new flag `--dcgm-exporter-namespaces` (Helm value `dcgmExporterNamespaces`, by default `gpu-operator`), each with the RoleBinding `kubeneuron-operator-dcgm-exporter`. Before, it looked in the whole cluster. install.sh adds each namespace where it finds a dcgm-exporter Service and makes the binding there. The Helm chart makes the binding in each namespace of the value that exists. The install manifest has none: create it yourself, as `docs/install.md` shows.
 
-- The operator no longer makes a ClusterRole for each installation. It binds the controller of each installation to the ClusterRole `kubeneuron-controller-base` and to one more for each feature that needs more access; the install manifest and the Helm chart bring these roles. The ClusterRole and ClusterRoleBinding `<name>-controller` of the earlier operator remain and still give the controller its earlier access; the condition `LegacyControllerRole` says so and names the command that deletes them. install.sh deletes them when you run it for that installation (`--name <name> --namespace <namespace>`); it does not delete those of other installations. With Helm or the install manifest, delete them once that condition is True, and before you return to v1.0.0-rc.2 read the step for these roles: see [Upgrading from v1.0.0-rc.2](docs/upgrade.md#upgrading-from-v100-rc2).
+- The operator no longer makes a ClusterRole for each installation. It binds the controller of each installation to the ClusterRole `kubeneuron-controller-base` and to one more for each feature that needs more access; the install manifest and the Helm chart bring these roles. The ClusterRole and ClusterRoleBinding `<name>-controller` of the earlier operator remain and still give the controller its earlier access; the condition `LegacyControllerRole` says so and names the command that deletes them. install.sh deletes them when you run it for that installation (`--name <name> --namespace <namespace>`); it does not delete those of other installations. With Helm or the install manifest, delete them once that condition is True, and before you return to v1.0.0-rc.2 or v1.0.0-rc.1 read the step for these roles: see [Upgrading from v1.0.0-rc.2](docs/upgrade.md#upgrading-from-v100-rc2) and [From v1.0.0-rc.2 to v1.0.0-rc.1](docs/upgrade.md#from-v100-rc2-to-v100-rc1).
 
 - On a cluster where every node has the label `nvidia.com/gpu.present=true`, `cloud.google.com/gke-accelerator`, `eks.amazonaws.com/instance-gpu-count` or `karpenter.azure.com/sku-gpu-manufacturer`, the operator stays `Pending` after this upgrade unless, before you upgrade, you run install.sh with the new flag `--allow-gpu-nodes`, or install the chart with `--set affinity=null` (or remove the `affinity` from the install manifest's Deployment) and set `spec.controller.allowGPUNodes: true`. The same holds where the operator now runs on a node with one of these labels and the nodes without them have taints it does not tolerate. See [Nodes without GPUs for the operator and the controller](docs/install.md#nodes-without-gpus-for-the-operator-and-the-controller).
 
@@ -145,9 +145,10 @@ API is `v1alpha1`.
   change them: if you have reason to think a node's kubelet credentials were
   taken, issue new CAs as
   [Issuing new CAs](docs/operations.md#issuing-new-cas) describes. To return
-  to v1.0.0-rc.2, put the keys back once the rc.2 operator runs, as
-  [Upgrading from v1.0.0-rc.2](docs/upgrade.md#upgrading-from-v100-rc2)
-  shows.
+  to v1.0.0-rc.2 or v1.0.0-rc.1, put the keys back once the earlier operator
+  runs, as [Upgrading from v1.0.0-rc.2](docs/upgrade.md#upgrading-from-v100-rc2)
+  and [From v1.0.0-rc.2 to v1.0.0-rc.1](docs/upgrade.md#from-v100-rc2-to-v100-rc1)
+  show.
 
 - The operator's permissions and its cache no longer cover the whole
   cluster, a known limitation of v1.0.0-rc.1 and v1.0.0-rc.2. In those

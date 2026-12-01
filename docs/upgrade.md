@@ -377,7 +377,8 @@ channels accepted the approval request of the current round. A round that is
 awaiting approval at the upgrade has no record yet, so each configured channel
 receives its approval request once more after the upgrade.
 
-To return to rc.1, follow [From v1.0.0-rc.2 to v1.0.0-rc.1](#from-v100-rc2-to-v100-rc1).
+To return to rc.1, follow [From v1.0.0-rc.2 to v1.0.0-rc.1](#from-v100-rc2-to-v100-rc1),
+including its steps for a return from this release.
 
 ## Before any upgrade
 
@@ -497,9 +498,40 @@ steps in order.
 
 2. Set `spec.controller.image` and `spec.agent.image` on each root object to
    their rc.1 digests. The rc.1 controller refuses to start until the backup
-   is restored because the rc.2 schema (SQLite 0041 or PostgreSQL 0032) is
-   newer than it supports.
-3. Scale the operator to zero, then scale each controller to zero and wait
+   is restored because the schema of the store is newer than the rc.1
+   binary knows.
+3. If you return from this release, not from rc.2, put the signing key of
+   each CA back into its CA Secret, as on the way back to rc.2. Do this if
+   the Secrets `<CA Secret>-signing-key` exist:
+
+   ```sh
+   for ca in kubeneuron-controller-server-ca kubeneuron-agent-client-ca; do
+     kubectl -n kube-neuron get secret "$ca-signing-key" -o go-template='{"data":{"ca.key":"{{index .data "ca.key"}}"}}' |
+       kubectl -n kube-neuron patch secret "$ca" --type=merge --patch-file=/dev/stdin
+   done
+   ```
+
+   Until this step, under issuer Operator, the rc.1 operator reports
+   `TLSMaterialValid=False` with reason `CARotationRequired` and changes
+   nothing in the installation: the controller and agents of this release
+   keep running, and the images of step 2 are not applied. After the step
+   the rc.1 operator applies them and makes the ClusterRoleBinding
+   `<name>-controller` again, and the rc.1 controller refuses the store as
+   step 2 says. Seen in an upgrade rehearsal on a kind cluster with a
+   PostgreSQL store.
+4. If you return from this release, its ClusterRoles and the bindings
+   `<name>-controller-<role>` remain after step 1. Seen in an upgrade
+   rehearsal on a kind cluster. The bindings keep giving the controller the
+   access of those roles. Once `kubectl get clusterrolebinding <name>-controller`
+   finds the binding of each installation again, delete the ClusterRoles:
+
+   ```sh
+   kubectl delete clusterrole kubeneuron-controller-base kubeneuron-controller-checkpoint \
+     kubeneuron-controller-dra kubeneuron-controller-context-batch \
+     kubeneuron-controller-context-kueue kubeneuron-controller-context-ray --ignore-not-found
+   ```
+
+5. Scale the operator to zero, then scale each controller to zero and wait
    for its pods to terminate. Restore the pre-upgrade backup for each
    workflow store. Restoring discards incidents and audit entries written
    since the backup was taken. Signals that the controller accepted after the
@@ -509,7 +541,7 @@ steps in order.
    After the rollback, check the nodes and pools that had incidents since the
    backup, and compare each affected pool’s actual size with its planned size
    before resuming remediation.
-4. Restart the rc.1 operator. Verify the rc.1 controller and agent pods
+6. Restart the rc.1 operator. Verify the rc.1 controller and agent pods
    become Ready.
 
 The rc.1 CRD drops `spec.agent.deviceAccess` from the KubeNeuron object.
