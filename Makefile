@@ -529,3 +529,7 @@ test-verify-pins:
 .PHONY: test-cloud-pack-render
 test-cloud-pack-render:
 	bash hack/test-cloud-pack-render.sh
+
+.PHONY: check-image-freshness
+check-image-freshness:
+	python3 -I hack/check-image-freshness.py
