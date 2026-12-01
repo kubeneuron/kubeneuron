@@ -43,7 +43,7 @@ The lock was verified against the official artifacts on 2026-07-11.
 | NVIDIA Container Toolkit | `v1.19.1` | GPU Operator chart value |
 | NVIDIA Device Plugin / GPU Feature Discovery | `v0.19.3` | GPU Operator chart value |
 | NVIDIA dcgm-exporter | `4.5.3-4.8.2-distroless` | GPU Operator chart value |
-| NVIDIA MIG Manager | `v0.14.2` | GPU Operator chart value |
+| NVIDIA MIG Manager | `v0.14.5` | GPU Operator chart value |
 | VictoriaMetrics Operator | `v0.73.1` | Upstream no-webhook release manifest |
 | VictoriaMetrics, vmagent, and vmalert | `v1.157.0` | Explicit custom-resource image tags |
 | Alertmanager | `v0.32.1` | Explicit custom-resource image tag |

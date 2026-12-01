@@ -55,7 +55,7 @@ images:
     tag: 4.5.3-4.8.2-distroless
   nvidiaMigManager:
     repository: nvcr.io/nvidia/cloud-native/k8s-mig-manager
-    tag: v0.14.2
+    tag: v0.14.5
   nodeFeatureDiscovery:
     repository: registry.k8s.io/nfd/node-feature-discovery
     tag: v0.18.3
