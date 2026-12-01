@@ -93,6 +93,10 @@ Configuration is through environment variables:
                      the harness refuses a name that already exists
   KEEP_CLUSTER       1 to retain the cluster, kubeconfig and work dir on exit
   TIMEOUT_SECONDS    per-wait deadline in seconds (default: 300)
+  KIND_ARTIFACTS_DIR where a failed sink wait saves what Alertmanager and
+                     the recorder sinks held, with the webhook token
+                     redacted (default: a directory beside the work dir,
+                     kept on exit)
   KIND_BIN, KUBECTL_BIN, DOCKER_BIN, JQ_BIN, GO_BIN, PYTHON_BIN, AMTOOL_BIN
                      command paths (each must be one executable; AMTOOL_BIN
                      is optional and only used by --verify)
@@ -195,6 +199,8 @@ HUMAN_WEBHOOK_URL="http://alert-sink-human.${PIPELINE_NAMESPACE}.svc:8080${HUMAN
 created_cluster=0
 built_image=0
 work_dir=
+# Where a failed sink wait saves its state; cleanup never removes it.
+artifacts_dir=
 KUBECONFIG_PATH=
 failures=0
 # Filled by verify_offline from the checked-in files; used by run_cluster.
@@ -559,6 +565,22 @@ PY
 	}
 	assert_true "panel query: failure diagnostic names the reason, keeps the stderr tail and stays bounded" diag_check
 
+	# -- failure state redaction -------------------------------------------------
+	# What a failed sink wait saves carries neither the webhook token nor any
+	# recorded Authorization value, and keeps everything else.
+	redact_check() {
+		local token=fixture-token-20261201000000-4242 out
+		out=$(printf '%s\n' \
+			'{"count":3,"requests":[{"path":"/api/v1/webhooks/alertmanager","authorization":"Bearer '"$token"'","body":{}},{"authorization":""},{"authorization":"Basic dXNlcjpwYXNz"}]}' \
+			'{"config":{"original":"      authorization:\n        credentials_file: /etc/vm/secrets/kubeneuron-alertmanager-webhook-token/token\n"}}' \
+			"time=2026-12-01T00:00:00Z level=DEBUG msg=\"token $token\"" | redact "$token")
+		[[ $(wc -l <<<"$out") -eq 3 ]] && ! grep -qF -- "$token" <<<"$out" && ! grep -qF dXNlcjpwYXNz <<<"$out" &&
+			grep -qF '"authorization":"Bearer <redacted>"' <<<"$out" && grep -qF '"authorization":"Basic <redacted>"' <<<"$out" &&
+			grep -qF '"authorization":""' <<<"$out" && grep -qF 'msg="token <redacted>"' <<<"$out" &&
+			grep -qF 'credentials_file: /etc/vm/secrets/kubeneuron-alertmanager-webhook-token/token' <<<"$out"
+	}
+	assert_true "failure state: the webhook token and recorded Authorization values are redacted, the rest is kept" redact_check
+
 	# -- manifests render and parse ---------------------------------------------
 	render_fixture_manifest "$tmp" "$FIXTURE_IMAGE" node-a node-b
 	sed "s/__NAMESPACE__/$PIPELINE_NAMESPACE/g" "$FIXTURE_DIR/vmagent.yaml" >"$tmp/vmagent.yaml"
@@ -800,8 +822,74 @@ probe_diagnostics() {
 	am_proxy /metrics | grep -E '^alertmanager_(notifications_total|notifications_failed_total|notification_requests_total|notification_requests_failed_total|alerts_received_total|alerts_invalid_total)' | sed 's/^/     /' || true
 	kc get pods -n "$PIPELINE_NAMESPACE" -o custom-columns='NAME:.metadata.name,READY:.status.containerStatuses[*].ready,RESTARTS:.status.containerStatuses[*].restartCount' 2>&1 | sed 's/^/     /' || true
 	kc logs -n "$PIPELINE_NAMESPACE" deploy/alertmanager --tail=30 2>&1 | sed 's/^/     alertmanager log: /' || true
-	kc logs -n "$PIPELINE_NAMESPACE" deploy/alert-sink-controller --tail=10 2>&1 | sed 's/^/     controller sink log: /' || true
-	printf '     date: %s\n' "$(date -u +%FT%TZ)"
+	kc logs -n "${CONTRACT[controller_namespace]}" deploy/alert-sink-controller --tail=10 2>&1 | sed 's/^/     controller sink log: /' || true
+	printf '     date: %s; %s\n' "$(date -u +%FT%TZ)" "$(cluster_clock_lag)"
+}
+
+cluster_clock_lag() {
+	# cluster_clock_lag -> how many seconds the kind nodes' clock is behind
+	# the host's. A host that sleeps or stalls stops the nodes' clock with
+	# them, and a wait timed on the host then gave the cluster less time.
+	local node
+	node=$(timeout 30 "$DOCKER_BIN" exec "$CLUSTER_NAME-control-plane" date -u +%s 2>/dev/null)
+	if [[ $node =~ ^[0-9]+$ ]]; then
+		printf 'kind node clock %s s behind the host' "$(($(date -u +%s) - node))"
+	else
+		printf 'kind node clock not readable'
+	fi
+}
+
+redact() {
+	# redact <token>: copies stdin to stdout with the webhook token and the
+	# value of every recorded Authorization header replaced by <redacted>.
+	# The token is the only secret this fixture creates. It ends in RUN_ID,
+	# which an image tag carries too, so its only sed metacharacter can be
+	# a dot, and a dot also matches itself.
+	sed -E -e "s/$1/<redacted>/g" -e 's/("authorization": *"([A-Za-z]+ )?)[^"]+"/\1<redacted>"/g'
+}
+
+save_failure_state() {
+	# save_failure_state <name> <token>: after a failed sink wait, saves to
+	# $artifacts_dir/gpu-observability-<name>/ what Alertmanager held (alerts,
+	# alert groups, status with the configuration in effect, metrics, log),
+	# what both recorder sinks recorded and logged, the Pods and events of
+	# their namespaces, and the clocks and load of the host and the kind
+	# nodes. It reads no Secret object, and redacts the token everywhere.
+	local dir="$artifacts_dir/gpu-observability-$1" token=$2 nodes
+	mkdir -p -- "$dir" || return 0
+	am_proxy /api/v2/alerts/groups 2>&1 | redact "$token" >"$dir/alertmanager-alert-groups.json"
+	am_proxy /api/v2/alerts 2>&1 | redact "$token" >"$dir/alertmanager-alerts.json"
+	am_proxy /api/v2/status 2>&1 | redact "$token" >"$dir/alertmanager-status.json"
+	am_proxy /metrics 2>&1 | redact "$token" >"$dir/alertmanager-metrics.txt"
+	svc_proxy "${CONTRACT[controller_namespace]}" "${CONTRACT[controller_service]}:${CONTRACT[controller_port]}" /requests 2>&1 |
+		redact "$token" >"$dir/controller-sink-requests.json"
+	svc_proxy "$PIPELINE_NAMESPACE" alert-sink-human:8080 /requests 2>&1 | redact "$token" >"$dir/human-sink-requests.json"
+	kc logs -n "$PIPELINE_NAMESPACE" deploy/alertmanager --timestamps --tail=-1 2>&1 | redact "$token" >"$dir/alertmanager.log"
+	kc logs -n "${CONTRACT[controller_namespace]}" deploy/alert-sink-controller --timestamps --tail=-1 2>&1 |
+		redact "$token" >"$dir/controller-sink.log"
+	kc logs -n "$PIPELINE_NAMESPACE" deploy/alert-sink-human --timestamps --tail=-1 2>&1 | redact "$token" >"$dir/human-sink.log"
+	{
+		kc get pods -n "$PIPELINE_NAMESPACE" -o wide
+		kc get pods -n "${CONTRACT[controller_namespace]}" -o wide
+		kc get events -n "$PIPELINE_NAMESPACE" --sort-by=.lastTimestamp
+		kc get events -n "${CONTRACT[controller_namespace]}" --sort-by=.lastTimestamp
+	} 2>&1 | redact "$token" >"$dir/pods-and-events.txt"
+	nodes=$("$KIND_BIN" get nodes --name "$CLUSTER_NAME" 2>/dev/null)
+	{
+		printf 'host: %s; %s\n' "$(date -u +%FT%TZ)" "$(cluster_clock_lag)"
+		uptime
+		# One container name per word; never the host's other containers.
+		# shellcheck disable=SC2086
+		[[ -z $nodes ]] || timeout 30 "$DOCKER_BIN" stats --no-stream $nodes
+	} >"$dir/host.txt" 2>&1
+	printf '     saved what Alertmanager and the sinks held to %s\n' "$dir"
+}
+
+sink_wait_failed() {
+	# sink_wait_failed <name> <token>: counts a failed sink wait and saves
+	# the state that can explain it.
+	failures=$((failures + 1))
+	save_failure_state "$1" "$2"
 }
 
 post_probe_alert() {
@@ -877,6 +965,7 @@ run_cluster() {
 	[[ $CLUSTER_NAME =~ ^[a-z0-9][a-z0-9-]{0,40}$ ]] || fail "CLUSTER_NAME '$CLUSTER_NAME' is not a valid kind cluster name"
 
 	work_dir=$(mktemp -d "${TMPDIR:-/tmp}/kind-gpu-observability.${RUN_ID}.XXXXXX")
+	artifacts_dir=${KIND_ARTIFACTS_DIR:-$work_dir.artifacts}
 	KUBECONFIG_PATH="$work_dir/kubeconfig"
 	trap cleanup EXIT
 
@@ -1125,7 +1214,8 @@ KIND
 	# longer than this run: it must be pending, never firing, here.
 	wait_for_count "ShadowGpuFailSlow is pending on the fail-slow score (30m hold, so never firing in this run)" \
 		'count(ALERTS{alertname="ShadowGpuFailSlow",alertstate="pending"})' 1 120 || failures=$((failures + 1))
-	wait_until "human sink received $SHADOW_TRIGGER_ALERT (group_wait 15s + delivery)" 180 sink_has_alert human_sink "$trigger_filter" || failures=$((failures + 1))
+	wait_until "human sink received $SHADOW_TRIGGER_ALERT (group_wait 15s + delivery)" 180 sink_has_alert human_sink "$trigger_filter" ||
+		sink_wait_failed shadow-trigger "$fixture_token"
 
 	local human_reqs controller_reqs delivered
 	human_reqs=$(human_sink)
@@ -1153,13 +1243,16 @@ KIND
 
 	note "shadow routing: API-injected probes (never rules) prove both sinks and the route order are live"
 	post_probe_alert shadow-route "$node_a" "{\"$SHADOW_LABEL\": \"true\"}" || check "post shadow-labelled probe to Alertmanager" 1
-	wait_until "shadow-labelled Gpu*-named probe reached the human sink" 120 sink_has_alert human_sink '.fixture_probe == "shadow-route"' || failures=$((failures + 1))
+	if ! wait_until "shadow-labelled Gpu*-named probe reached the human sink" 120 sink_has_alert human_sink '.fixture_probe == "shadow-route"'; then
+		probe_diagnostics shadow-route
+		sink_wait_failed probe-shadow-route "$fixture_token"
+	fi
 	controller_reqs=$(controller_sink)
 	assert_eq "controller sink still has zero requests after the shadow-labelled probe" "$("$JQ_BIN" -r 'length' <<<"$controller_reqs")" 0
 	post_probe_alert controller-route "$node_a" '{}' || check "post plain Gpu*-named probe to Alertmanager" 1
 	if ! wait_until "plain Gpu*-named probe reached the controller sink" 120 sink_has_alert controller_sink '.fixture_probe == "controller-route"'; then
-		failures=$((failures + 1))
 		probe_diagnostics controller-route
+		sink_wait_failed probe-controller-route "$fixture_token"
 	fi
 	controller_reqs=$(controller_sink)
 	human_reqs=$(human_sink)

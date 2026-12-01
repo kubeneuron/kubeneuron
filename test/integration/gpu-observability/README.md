@@ -14,6 +14,13 @@ mode (`alertsink -post`, body on stdin) inside the human sink pod, because
 that proxy rewrites the request Content-Type and the two servers reject it.
 No port-forward, every call bounded.
 
+When an alert does not reach a recorder sink in time, the harness saves what
+Alertmanager held (alerts, alert groups, status, metrics, log), what both
+sinks recorded and logged, and the clocks and load of the host and the kind
+nodes, with the webhook token redacted. It saves them to
+`KIND_ARTIFACTS_DIR`, or by default to a directory beside its work directory
+that it keeps on exit.
+
 ## What runs
 
 | Piece | Source | Notes |
