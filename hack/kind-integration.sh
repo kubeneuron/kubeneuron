@@ -182,13 +182,23 @@ require_positive_integer() {
 	[[ $value =~ ^[1-9][0-9]*$ ]] || die "$name must be a positive integer (got $value)"
 }
 
+# file_identity PATH: the device and inode of PATH. GNU stat (Linux) takes the
+# format with -c, BSD stat (macOS) with -f.
+file_identity() {
+	if stat -c '%d:%i' -- / >/dev/null 2>&1; then
+		stat -c '%d:%i' -- "$1"
+	else
+		stat -f '%d:%i' -- "$1"
+	fi
+}
+
 cluster_exists() {
 	"$KIND_BIN" get clusters 2>/dev/null | grep -Fxq "$CLUSTER_NAME"
 }
 
 api_available() {
 	((kubeconfig_created)) && [[ -f $KUBECONFIG_PATH && ! -L $KUBECONFIG_PATH ]] && \
-		[[ $(stat --format='%d:%i' -- "$KUBECONFIG_PATH" 2>/dev/null) == "$kubeconfig_identity" ]] && \
+		[[ $(file_identity "$KUBECONFIG_PATH" 2>/dev/null) == "$kubeconfig_identity" ]] && \
 		"$KUBECTL_BIN" --kubeconfig="$KUBECONFIG_PATH" --request-timeout=5s \
 		get --raw=/readyz >/dev/null 2>&1
 }
@@ -445,7 +455,7 @@ cleanup() {
 	fi
 	if ((KEEP_CLUSTER == 0)) && ((kubeconfig_created)); then
 		if [[ -f $KUBECONFIG_PATH && ! -L $KUBECONFIG_PATH ]] && \
-			[[ $(stat --format='%d:%i' -- "$KUBECONFIG_PATH" 2>/dev/null) == "$kubeconfig_identity" ]]; then
+			[[ $(file_identity "$KUBECONFIG_PATH" 2>/dev/null) == "$kubeconfig_identity" ]]; then
 			rm -f -- "$KUBECONFIG_PATH"
 		else
 			note "refusing to remove replaced kubeconfig path $KUBECONFIG_PATH"
@@ -758,16 +768,18 @@ wait_agents_registered_since() {
 		pending=''
 		while read -r node; do
 			[[ -n $node ]] || continue
+			# In seconds by jq, not date -d, which BSD date (macOS) does not
+			# have. fromdateiso8601 takes no fraction of a second.
 			seen=$(curl --silent --noproxy '*' --max-time 10 \
 				-H 'Authorization: Bearer integration-operator-token' \
-				"http://127.0.0.1:${port}/api/v1/nodes/${node}" | "$JQ_BIN" -r '.agent_last_seen // empty' 2>/dev/null || true)
-			seen=$(date -u -d "${seen:-@0}" +%s 2>/dev/null || echo 0)
-			((seen >= since)) || pending+=" $node"
+				"http://127.0.0.1:${port}/api/v1/nodes/${node}" |
+				"$JQ_BIN" -r '.agent_last_seen // empty | sub("\\.[0-9]+"; "") | fromdateiso8601' 2>/dev/null || true)
+			((${seen:-0} >= since)) || pending+=" $node"
 		done <<<"$nodes"
 		[[ -z $pending ]] && return 0
 		sleep 2
 	done
-	die "the controller answered no registration since $(date -u -d "@$since" +%H:%M:%SZ) from the agents on$pending"
+	die "the controller answered no registration since $("$JQ_BIN" -nr --argjson s "$since" '$s | strftime("%H:%M:%SZ")') from the agents on$pending"
 }
 
 wait_agent_log() {
@@ -1627,8 +1639,11 @@ exercise_agent_authentication() {
 		--resolve "${service_dns}:${agent_local_port}:127.0.0.1" --cacert "$pki_dir/server-ca.crt" \
 		"${agent_base}/api/v1/agents/register/narrow-v1"
 	}
+	# The server answers with the TLS 1.3 alert certificate_required (116).
+	# LibreSSL, the TLS library of the curl in macOS, has no name for it and
+	# prints its reason code, the alert plus 1000: "reason(1116)".
 	assert_tls_curl_failure "missing client certificate" \
-		'certificate required|alert certificate' "$work_dir/no-client-cert.log" \
+		'certificate required|alert certificate|reason\(1116\)' "$work_dir/no-client-cert.log" \
 		probe_missing_client_certificate
 	start_auth_port_forward
 	probe_rogue_client_certificate() {
@@ -1921,7 +1936,8 @@ EOF
 		--silent --show-error --noproxy '*' --max-time 10
 		-H 'Authorization: Bearer integration-operator-token'
 	)
-	qual_expires_at=$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)
+	# An hour from now by jq, not date -d, which BSD date (macOS) does not have.
+	qual_expires_at=$("$JQ_BIN" -nr 'now + 3600 | floor | todate')
 	qual_create_file="$work_dir/runtime-contract-qualification-create.json"
 	qual_create_code=$(curl "${public_curl[@]}" -H 'Content-Type: application/json' \
 		-H "Idempotency-Key: kind-integration-${RUN_ID}-runtime-contract-qualification-create" \
@@ -2087,7 +2103,8 @@ EOF
 	[[ $(jq -r '.profile_uid // ""' "$ctl_coverage_file") == "$profile_uid" ]] || die "CLI coverage profile_uid $(jq -r '.profile_uid' "$ctl_coverage_file") != $profile_uid"
 	note "kubeneuronctl runtime-contracts coverage reported $agent_node as Exact/FreshCompatible/Full under $profile_name"
 
-	ctl_qual_expires_at=$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)
+	# An hour from now by jq, not date -d, which BSD date (macOS) does not have.
+	ctl_qual_expires_at=$("$JQ_BIN" -nr 'now + 3600 | floor | todate')
 	ctl_create_file="$work_dir/runtime-contract-cli-qualification-create.json"
 	run_ctl "$ctl_create_file" runtime-qualifications create \
 		--nodes "$agent_node" --vendor nvidia \
@@ -4539,9 +4556,14 @@ for image in "$OPERATOR_IMAGE" "$CONTROLLER_IMAGE" "$AGENT_IMAGE"; do
 	[[ $image =~ ^[a-zA-Z0-9][a-zA-Z0-9._/:@-]*$ ]] || die "unsafe image reference: $image"
 done
 
-for command in "$KIND_BIN" "$KUBECTL_BIN" "$DOCKER_BIN" "$JQ_BIN" awk curl openssl sed grep sha256sum stat; do
+for command in "$KIND_BIN" "$KUBECTL_BIN" "$DOCKER_BIN" "$JQ_BIN" awk curl openssl sed grep sha256sum stat link; do
 	command -v "$command" >/dev/null 2>&1 || die "required command not found: $command"
 done
+# The openssl in macOS is built on LibreSSL, which has no
+# verify -verify_hostname. Say so now rather than after the cluster is up.
+openssl_verify_help=$(openssl verify -help 2>&1 || true)
+[[ $openssl_verify_help == *-verify_hostname* ]] || \
+	die "the TLS fixtures need openssl verify -verify_hostname, which $(openssl version) lacks; put OpenSSL first on PATH"
 [[ -r $CEL_SCRIPT ]] || die "missing CEL harness: $CEL_SCRIPT"
 [[ -x $ROTATION_SCRIPT ]] || die "missing executable TLS rotation helper: $ROTATION_SCRIPT"
 [[ -x $EMERGENCY_TLS_SCRIPT ]] || die "missing executable emergency TLS helper: $EMERGENCY_TLS_SCRIPT"
@@ -4591,11 +4613,14 @@ else
 	created_cluster=1
 	note "created cluster $CLUSTER_NAME with 1 control-plane and $WORKER_NODES worker node(s)"
 fi
-kubeconfig_temp_identity=$(stat --format='%d:%i' -- "$kubeconfig_temp")
-if ! ln --no-target-directory -- "$kubeconfig_temp" "$KUBECONFIG_PATH"; then
+kubeconfig_temp_identity=$(file_identity "$kubeconfig_temp")
+# link, not ln: it fails when anything already exists at the path, a directory
+# included, where ln would put the link inside it. GNU ln needs
+# --no-target-directory for that, which BSD ln (macOS) does not have.
+if ! link -- "$kubeconfig_temp" "$KUBECONFIG_PATH"; then
 	die "refusing to replace KUBECONFIG_PATH created concurrently at $KUBECONFIG_PATH"
 fi
-kubeconfig_identity=$(stat --format='%d:%i' -- "$KUBECONFIG_PATH")
+kubeconfig_identity=$(file_identity "$KUBECONFIG_PATH")
 if [[ $kubeconfig_identity != "$kubeconfig_temp_identity" ]]; then
 	die "KUBECONFIG_PATH changed while it was being installed: $KUBECONFIG_PATH"
 fi
