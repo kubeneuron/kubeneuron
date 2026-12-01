@@ -22,10 +22,11 @@ Usage: hack/kind-workload-safe.sh [--verify]
 
 Runs the three examples under examples/checkpoint/ against an EXISTING
 cluster where KubeNeuron is installed and its controller API reachable
-(the cluster `KEEP_CLUSTER=1 make test-integration-kind` leaves behind fits
-the defaults), installs the Kueue release manifest and the KubeRay operator
-chart pinned in deploy/kubernetes/dependencies/versions.lock.yaml when their
-CRDs are missing, and asserts, on one worker node:
+(the cluster `KEEP_CLUSTER=1 KEEP_RESOURCES=1 INTEGRATION_SUITE=tls make
+test-integration-kind` leaves behind fits the defaults), installs the Kueue
+release manifest and the KubeRay operator chart pinned in
+deploy/kubernetes/dependencies/versions.lock.yaml when their CRDs are
+missing, and asserts, on one worker node:
 
   Phase A (parked for approval):
   * every opted-in example Pod carries the advisory for the incident, round
@@ -53,6 +54,12 @@ CRDs are missing, and asserts, on one worker node:
   its checkpoint on a PersistentVolumeClaim, a request stamped on its Pod
   makes the trainer checkpoint and leave, and the replacement Pod the Job
   creates logs "resuming from step N" with the step the first Pod wrote
+
+  The worker is the first one that does not host the controller and that
+  the controller classifies as topology none. A node keeps the last
+  accelerator report posted for it, and hack/kind-integration.sh posts
+  synthetic ones for every node unless INTEGRATION_SUITE=tls: on such a
+  cluster the run names the report and stops before it changes anything.
 
   --verify     offline checks only: bash -n and shellcheck of this script
                and the example scripts, manifest rendering and shape, lock
@@ -231,6 +238,20 @@ assert_preview_shape() {
 		and .pending_step == $step and ((.downstream_disruptions // []) | index("platform.drain") != null)
 		and ((.digest // "") | test("^sha256:[0-9a-f]{64}$"))
 		and .node.topology.topology == "none" and .node.topology.device_actions == "not-applicable"' "$1" >/dev/null 2>&1
+}
+# assert_topology_none <topology.json>: the controller's classification of a
+# node (GET /api/v1/nodes/<node>/topology) shows no accelerator, as the
+# preview's node must.
+assert_topology_none() {
+	"$JQ_BIN" -e '.topology == "none" and .device_actions == "not-applicable"' "$1" >/dev/null 2>&1
+}
+# topology_summary <topology.json>: why a node is not topology none, in one
+# line that names an accelerator report the controller keeps for it.
+topology_summary() {
+	"$JQ_BIN" -r '"topology \(.topology // "?")/\(.device_actions // "?") (\((.reasons // []) | join(",")))"
+		+ if (.evidence.report_observed_at // "") != "" then
+			", an accelerator report retained from \(.evidence.report_observed_at) with \(.evidence.report_physical_devices // 0) physical device(s)"
+		else "" end' "$1" 2>/dev/null || printf 'no topology document'
 }
 # assert_preview_eligible <preview.json> <count>
 assert_preview_eligible() {
@@ -552,6 +573,15 @@ JSON
 	cat >"$obj" <<'JSON'
 {"kind":"Workload","metadata":{"name":"job-kueue-job-run-1a2b3","managedFields":[{"manager":"kueue","operation":"Update"},{"manager":"kueue-admission","operation":"Update"}]}}
 JSON
+	local topo="$tmp/topology.json"
+	cat >"$topo" <<'JSON'
+{"version":"topology-classification/v1","node":"worker","topology":"none","device_actions":"not-applicable","reasons":["NoAccelerators"],
+ "evidence":{"resource_source":"node","whole_devices":0,"mig_instances":0,"shared_replicas":0,"report_physical_devices":0,"report_partitions":0,"report_fresh":false},
+ "dra":{"state":"disabled"}}
+JSON
+	# A worker that kept the accelerator report an earlier run posted for it.
+	local kept='.topology = "unknown" | .device_actions = "refused" | .reasons = ["ReportStale","TopologyUnknown"]
+		| .evidence += {"report_observed_at":"2026-11-05T09:00:00Z","report_topology_safety":"verified-unpartitioned","report_readiness":"ready","report_physical_devices":1,"report_fresh":false}'
 	local ns=ml-training
 	assert_true "good fixture: preview shape" assert_preview_shape "$good" 1 cordon
 	assert_true "good fixture: eligible count" assert_preview_eligible "$good" 6
@@ -564,6 +594,7 @@ JSON
 	assert_true "good fixture: audit exited" assert_audit_outcome "$audit" $ns plain-job-run-0-abc exited
 	assert_true "good fixture: audit peer acknowledged" assert_audit_outcome "$audit" $ns ray-train-checkpoint-raycluster-x-trainers-worker-ghi acknowledged
 	assert_true "good fixture: no KubeNeuron manager" assert_no_kubeneuron_manager "$obj"
+	assert_true "good fixture: target topology none" assert_topology_none "$topo"
 
 	mutate() { "$JQ_BIN" "$2" "$1" >"$tmp/mut.json"; }
 	local mutations=0
@@ -619,6 +650,41 @@ JSON
 	assert_true "defect $mutations fails: no completion row at all" test_fails assert_audit_outcome "$tmp/mut.txt" $ns plain-job-run-0-abc exited
 	mutation "Workload with a kubeneuron-controller field manager" "$obj" '.metadata.managedFields += [{"manager":"kubeneuron-controller","operation":"Update"}]' assert_no_kubeneuron_manager
 	mutation "RayCluster patched by a KubeNeuron-named manager (case-insensitive)" "$obj" '.metadata.managedFields[0].manager = "KubeNeuron"' assert_no_kubeneuron_manager
+	mutation "target node with an accelerator report kept from an earlier run" "$topo" "$kept" assert_topology_none
+	mutation "target node classified whole-device" "$topo" '.topology = "whole-device" | .device_actions = "eligible" | .reasons = []' assert_topology_none
+
+	# The target pre-check, with the controller API stubbed to answer one
+	# classification per node.
+	cp "$topo" "$tmp/topology-src-w-clean.json"
+	"$JQ_BIN" "$kept" "$topo" >"$tmp/topology-src-w-kept.json"
+	stub_topology() (
+		# shellcheck disable=SC2329 # Called by pick_target_node under test.
+		api() {
+			local out='' url=''
+			while (($#)); do
+				case $1 in
+				-o)
+					out=$2
+					shift 2
+					;;
+				-w) shift 2 ;;
+				*)
+					url=$1
+					shift
+					;;
+				esac
+			done
+			url=${url%/topology}
+			cp "$tmp/topology-src-${url##*/}.json" "$out" && printf 200
+		}
+		"$@"
+	)
+	picks() { [[ "$(stub_topology pick_target_node "$tmp" "${@:2}" 2>/dev/null)" == "$1" ]]; }
+	refuses() { ! stub_topology pick_target_node "$tmp" "$@" >/dev/null 2>"$tmp/skipped.txt"; }
+	assert_true "pre-check passes over the controller's worker and one that kept a report" picks w-clean w-ctrl w-ctrl w-kept w-clean
+	assert_true "pre-check refuses when the only free worker kept a report" refuses w-ctrl w-ctrl w-kept
+	assert_true "the refusal names the kept report" grep -qF \
+		"w-kept: topology unknown/refused (ReportStale,TopologyUnknown), an accelerator report retained from 2026-11-05T09:00:00Z with 1 physical device(s)" "$tmp/skipped.txt"
 	((mutations >= 6)) || check "at least 6 mutation self-checks ran (ran $mutations)" 1
 	note "$mutations deliberate defects exercised"
 
@@ -954,12 +1020,41 @@ annotations_pass() {
 	"$fn" "$work_dir/ann-$pod.json" "$@"
 }
 
+pick_target_node() {
+	# pick_target_node <dir> <controller node> <worker...>: prints the first
+	# worker that can be the target, and names each one passed over on
+	# stderr. Not the controller's own node: its PodDisruptionBudget refuses
+	# the eviction and the drain would never finish. And only a node the
+	# controller classifies as topology none, as the preview check needs: a
+	# node keeps the last accelerator report posted for it, and with one it
+	# previews unknown/refused whatever runs on it now. Each classification
+	# is left in <dir>.
+	local dir=$1 controller=$2 w code
+	shift 2
+	for w in "$@"; do
+		if [[ $w == "$controller" ]]; then
+			printf '%s: hosts the controller\n' "$w" >&2
+			continue
+		fi
+		code=$(api -o "$dir/topology-$w.json" -w '%{http_code}' "http://127.0.0.1:${public_port}/api/v1/nodes/$w/topology" || true)
+		if [[ $code != 200 ]]; then
+			printf '%s: GET /api/v1/nodes/%s/topology answered %s\n' "$w" "$w" "${code:-nothing}" >&2
+		elif assert_topology_none "$dir/topology-$w.json"; then
+			printf '%s\n' "$w"
+			return 0
+		else
+			printf '%s: %s\n' "$w" "$(topology_summary "$dir/topology-$w.json")" >&2
+		fi
+	done
+	return 1
+}
+
 run_cluster() {
 	require_cmd KUBECTL_BIN "$KUBECTL_BIN"
 	require_cmd JQ_BIN "$JQ_BIN"
 	require_cmd PYTHON_BIN "$PYTHON_BIN"
 	require_cmd CURL_BIN "$CURL_BIN"
-	[[ -f $KUBECONFIG_PATH ]] || fail "KUBECONFIG_PATH $KUBECONFIG_PATH does not exist; run KEEP_CLUSTER=1 make test-integration-kind first or point at another cluster"
+	[[ -f $KUBECONFIG_PATH ]] || fail "KUBECONFIG_PATH $KUBECONFIG_PATH does not exist; run KEEP_CLUSTER=1 KEEP_RESOURCES=1 INTEGRATION_SUITE=tls make test-integration-kind first or point at another cluster"
 	load_pins
 	work_dir=$(mktemp -d "${TMPDIR:-/tmp}/kind-workload-safe.XXXXXX")
 	trap cleanup EXIT
@@ -976,21 +1071,6 @@ run_cluster() {
 	fi
 	saved_safety=$(kc get kubeneuron "$ROOT_NAME" -o json | "$JQ_BIN" -c '.spec.safety // null')
 
-	mapfile -t workers < <(kc get nodes -l '!node-role.kubernetes.io/control-plane' -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
-	((${#workers[@]} >= 1)) || fail "no worker node"
-	# Not the controller's own node: its PodDisruptionBudget refuses the
-	# eviction and the drain would never finish.
-	local controller_node w
-	controller_node=$(kc -n "$ROOT_NAMESPACE" get pods -l app.kubernetes.io/component=controller -o jsonpath='{.items[0].spec.nodeName}' 2>/dev/null || true)
-	target_node=''
-	for w in "${workers[@]}"; do
-		[[ $w == "$controller_node" ]] && continue
-		target_node=$w
-		break
-	done
-	[[ -n $target_node ]] || fail "every worker hosts the controller ($controller_node); the drain needs a node it can empty"
-	note "target node $target_node (controller on ${controller_node:-?}); ${#workers[@]} worker(s); examples: $EXAMPLES"
-
 	# The controller API, through a port-forward, before anything is changed.
 	: >"$work_dir/pf.log"
 	kc -n "$ROOT_NAMESPACE" port-forward "service/${ROOT_NAME}-controller" ":${controllerPort}" >"$work_dir/pf.log" 2>&1 &
@@ -1004,6 +1084,16 @@ run_cluster() {
 	[[ -n $public_port ]] || fail "port-forward to ${ROOT_NAME}-controller allocated no port"
 	api -o /dev/null -w '%{http_code}' "http://127.0.0.1:${public_port}/api/v1/runtime-config" | grep -qx 200 ||
 		fail "the controller API refused the operator token"
+
+	mapfile -t workers < <(kc get nodes -l '!node-role.kubernetes.io/control-plane' -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
+	((${#workers[@]} >= 1)) || fail "no worker node"
+	local controller_node skipped
+	controller_node=$(kc -n "$ROOT_NAMESPACE" get pods -l app.kubernetes.io/component=controller -o jsonpath='{.items[0].spec.nodeName}' 2>/dev/null || true)
+	if ! target_node=$(pick_target_node "$work_dir" "$controller_node" "${workers[@]}" 2>"$work_dir/target-skipped.txt"); then
+		skipped=$(<"$work_dir/target-skipped.txt")
+		fail "no worker can be the target (${skipped//$'\n'/; }). It must not host the controller, and the controller must classify it as topology none. A node with an accelerator report kept from an earlier run is not, and hack/kind-integration.sh posts synthetic reports for every node unless INTEGRATION_SUITE=tls. Use a cluster where none was posted, such as the one KEEP_CLUSTER=1 KEEP_RESOURCES=1 INTEGRATION_SUITE=tls make test-integration-kind leaves behind"
+	fi
+	note "target node $target_node (controller on ${controller_node:-?}); ${#workers[@]} worker(s); examples: $EXAMPLES"
 
 	install_dependencies
 

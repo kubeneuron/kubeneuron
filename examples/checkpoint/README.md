@@ -42,7 +42,9 @@ no way to.
 
 `hack/kind-workload-safe.sh` (`make test-workload-safe-kind`) runs all three
 against an existing cluster where KubeNeuron is installed and reachable (the
-cluster `KEEP_CLUSTER=1 make test-integration-kind` leaves behind fits),
+cluster `KEEP_CLUSTER=1 KEEP_RESOURCES=1 INTEGRATION_SUITE=tls make test-integration-kind`
+leaves behind fits; the other integration suites leave a synthetic
+accelerator report on every node, and the run stops on such a cluster),
 installing the Kueue and KubeRay versions pinned in
 `deploy/kubernetes/dependencies/versions.lock.yaml`, and asserts the
 advisory, the preview with its contexts, the request, every acknowledgement
