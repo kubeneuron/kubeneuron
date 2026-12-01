@@ -18,12 +18,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/actuator/agentrpc"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
+	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/safety"
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -420,6 +422,46 @@ func TestRigEscalationCancelsPendingActionBeforeClaim(t *testing.T) {
 	waitForIncident(t, st, inc.ID, func(i *types.Incident) bool {
 		return i.State.Halted() || i.State == types.StateEvaluating
 	})
+}
+
+// An Observe step without a note sends no message of its own: the channels
+// get "step observe done", not the step's wire name. With a note, they get
+// the note and then the step's end.
+func TestRigObserveStepMessages(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		params map[string]string
+		want   []string
+	}{
+		{"without a note", nil, []string{"step observe done"}},
+		{"with a note", map[string]string{"note": "watching the GPU"}, []string{"watching the GPU", "step observe done. Details: kubeneuronctl incidents show inc-rig"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, st, notifier := executionRig(t, []playbook.Step{
+				{Name: "observe", Action: "notify.observe", Params: tc.params},
+			})
+			ctx := context.Background()
+			inc := rigIncident()
+			if err := st.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			c.reconcile(ctx)
+			waitForIncident(t, st, inc.ID, func(i *types.Incident) bool {
+				return i.State == types.StateVerifying
+			})
+			notifier.mu.Lock()
+			defer notifier.mu.Unlock()
+			var got []string
+			for _, ev := range notifier.events {
+				if ev.Kind == notify.EventActionTaken {
+					got = append(got, ev.Message)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("action_taken messages = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
 
 // Approval park → decision → resume → execution, over the same real wiring.

@@ -727,9 +727,15 @@ func (c *Controller) executeStep(ctx context.Context, inc *types.Incident, step 
 		}
 		return okResult(inc, step.Action+" passed"), nil
 	case action.KindNotify:
+		// Without a note there is nothing to say beyond "step <name> done",
+		// which follows at once: the step sends no message of its own.
+		note := strings.TrimSpace(step.Params["note"])
+		if note == "" {
+			return okResult(inc, ""), nil
+		}
 		err := c.notify(ctx, notify.NotifyEvent{
 			Kind: notify.EventActionTaken, Incident: inc,
-			Message: firstNonBlank(step.Params["note"], step.Action),
+			Message: note,
 		})
 		if err != nil {
 			return nil, err
