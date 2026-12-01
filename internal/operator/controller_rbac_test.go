@@ -328,9 +328,14 @@ func TestLegacyControllerRoleFollowsTheEarlierBinding(t *testing.T) {
 		return meta.FindStatusCondition(current.Status.Conditions, legacyControllerRoleCondition)
 	}
 
-	message := legacyControllerRoleMessage("fleet-controller")
+	message := legacyControllerRoleMessage(installation)
 	if !strings.HasSuffix(message, ": kubectl delete clusterrolebinding,clusterrole fleet-controller --ignore-not-found") {
 		t.Fatalf("message does not end with the command: %q", message)
+	}
+	// install.sh deletes the two only when it runs for this installation.
+	if want := "install.sh deletes them when you run it for this installation (--name fleet --namespace " +
+		installation.Spec.Namespace + "); otherwise run: "; !strings.Contains(message, want) {
+		t.Fatalf("message does not name the install.sh flags %q: %q", want, message)
 	}
 	if got := condition(false); got != nil {
 		t.Fatalf("%s before the controller is bound: %+v", legacyControllerRoleCondition, got)
@@ -474,7 +479,7 @@ func TestOnlySomeoneElseDeletesTheEarlierControllerRole(t *testing.T) {
 	for range 2 {
 		_, legacy := reconcileFleet(t, api, operator)
 		if legacy == nil || legacy.Status != metav1.ConditionTrue || legacy.Reason != "EarlierReleaseBinding" ||
-			legacy.Message != legacyControllerRoleMessage("fleet-controller") {
+			legacy.Message != legacyControllerRoleMessage(testKubeNeuron()) {
 			t.Fatalf("%s = %+v", legacyControllerRoleCondition, legacy)
 		}
 		for _, object := range earlier {

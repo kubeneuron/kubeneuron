@@ -110,7 +110,7 @@ func (r *KubeNeuronReconciler) setLegacyControllerRole(ctx context.Context, inst
 		}
 		return nil
 	}
-	message := legacyControllerRoleMessage(name)
+	message := legacyControllerRoleMessage(installation)
 	if current != nil && current.Message == message && current.ObservedGeneration == installation.Generation {
 		return nil
 	}
@@ -130,9 +130,13 @@ func (r *KubeNeuronReconciler) setLegacyControllerRole(ctx context.Context, inst
 	return nil
 }
 
-func legacyControllerRoleMessage(name string) string {
+// legacyControllerRoleMessage names the flags with which install.sh deletes
+// the two objects: it deletes only those of the installation it runs for.
+func legacyControllerRoleMessage(installation *kubeneuronv1alpha1.KubeNeuron) string {
 	return fmt.Sprintf("The ClusterRoleBinding %[1]s, which an earlier release of the operator made, still gives the controller "+
 		"the ClusterRole %[1]s and the rights of that release. This operator binds the controller to the ClusterRoles that come "+
 		"with the install manifest and the Helm chart, and does not change or delete these two. install.sh deletes them when you "+
-		"run it again; otherwise run: kubectl delete clusterrolebinding,clusterrole %[1]s --ignore-not-found", name)
+		"run it for this installation (--name %[2]s --namespace %[3]s); otherwise run: "+
+		"kubectl delete clusterrolebinding,clusterrole %[1]s --ignore-not-found",
+		installation.Name+"-controller", installation.Name, installation.Spec.Namespace)
 }
