@@ -522,9 +522,11 @@ func (c *Controller) reconcileNodeHolds(ctx context.Context) (bool, bool) {
 // reaches its restore step, a node a playbook cordoned must not stay out of
 // service because the playbook died before uncordoning it, a degraded-node
 // taint must not outlive the incident that placed it, incidents on deleted
-// nodes must be closed as replaced, and a closed incident must not keep the
-// repair of its node from the incidents after it. Each reads the cluster's own
-// residue rather than this process's memory, so recovery survives a restart.
+// nodes must be closed as replaced, an agent-down incident must not wait for
+// an agent that the agent selector took off its node, and a closed incident
+// must not keep the repair of its node from the incidents after it. Each
+// reads the cluster's own residue rather than this process's memory, so
+// recovery survives a restart.
 func (c *Controller) runJanitors(ctx context.Context) {
 	tick := time.NewTicker(c.reconcileEvery)
 	defer tick.Stop()
@@ -539,6 +541,7 @@ func (c *Controller) runJanitors(ctx context.Context) {
 		cordonsSeen, taintsSeen := c.reconcileNodeHolds(passCtx)
 		c.reconcileJournalLabels(passCtx)
 		c.resolveIncidentsOnVanishedNodes(passCtx)
+		c.resolveAgentDownOffAgentNodes(passCtx)
 		c.releaseRepairsOfClosedIncidents(passCtx)
 		c.pollInterruptions(passCtx)
 		// Retention waits for a pass that saw every cordon and taint; after a
@@ -832,7 +835,7 @@ func (c *Controller) CompleteAction(r *http.Request, node, actionID, leaseToken 
 // Its incident and audit mutations share a transaction even for direct signal
 // sources, matching the durable outbox path below.
 func (c *Controller) ingest(ctx context.Context, sig types.Signal) error {
-	if c.observeOnlyNodeGone(ctx, sig) {
+	if c.observeOnlyNodeGone(ctx, sig) || c.agentNotScheduled(ctx, sig) {
 		return nil
 	}
 	outcome, err := c.ingestWithNode(ctx, sig, func(fn func(store.Tx) error) error {

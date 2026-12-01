@@ -120,6 +120,11 @@ take several minutes. That alert opens no incident: it is recorded, as
 `replaced-node-signal`, in the audit trail of the incident that replaced the
 node.
 
+After `spec.agent.nodeSelector` stops selecting a node, the alert fires for
+that node for about an hour after its agent left. That alert opens no
+incident, and KubeNeuron closes an `agent-down` incident that is open on the
+node and says why. Seen on a kind cluster.
+
 ## Shadow-only GPU alerts (route to humans, never to the controller)
 
 Every `ShadowGpu*` rule in `configs/vmalert/gpu-shadow-rules.yaml` (deployed
