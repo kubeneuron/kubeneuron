@@ -144,7 +144,7 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 			_ = c.recordReplacementInstance(ctx, inc, pin, named)
 		}
 		// Termination is not proof of replacement or accelerator recovery.
-		return okResult(inc, "terminated the instance behind "+node+"; the autoscaler will replace it"), nil
+		return okResult(inc, "terminated the instance behind "+node+"; KubeNeuron now waits for the replacement node and checks it"), nil
 	}
 
 	verified, ok := c.platform.(platform.VerifiedNodeRecycler)

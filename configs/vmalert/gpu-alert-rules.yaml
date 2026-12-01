@@ -101,4 +101,4 @@ groups:
           severity: warning
         annotations:
           summary: "kubeneuron-agent down on {{ $labels.node }}"
-          description: "No data from the node's agent for 5m: KubeNeuron records it and runs no step on that node. If spec.agent.nodeSelector no longer selects the node, KubeNeuron opens no incident for it. If the agent still reports to the controller, KubeNeuron opens no incident for it: check that the agent's metrics reach the metrics store."
+          description: "No data from the node's agent for 5m: KubeNeuron records it and runs no step on that node. If spec.agent.nodeSelector no longer selects the node, KubeNeuron opens no incident for it once the controller has loaded the new selector. If the agent still reports to the controller, KubeNeuron opens no incident for it: check that the agent's metrics reach the metrics store."
