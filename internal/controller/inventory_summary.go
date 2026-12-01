@@ -129,7 +129,14 @@ func (c *Controller) InventorySummary(ctx context.Context) (inventory.Summary, e
 			return s, nil
 		}
 	}
-	if s.GPUs == 0 && (s.AdvertisedNodes > 0 || s.ReportingNodes == 0) && c.inventoryDiagnostic != nil {
+	if s.GPUs == 0 && (s.AdvertisedNodes > 0 || s.ReportingNodes == 0) {
+		if rc.NodeLevelDenial != "" {
+			s.Diagnostic = rc.NodeLevelDenial
+			return s, nil
+		}
+		if c.inventoryDiagnostic == nil {
+			return s, nil
+		}
 		s.Diagnostic, err = c.inventoryDiagnostic(ctx)
 		if err != nil {
 			return s, err

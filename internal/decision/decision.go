@@ -230,6 +230,12 @@ type Snapshot struct {
 	// RuntimeDidNotExposeGPUs or DeviceAccessDisabled. Only the explanation
 	// reads it.
 	GPUVisibilityReason string `json:"gpu_visibility_reason,omitempty"`
+	// HostToolingDisabled records that node-level actions are disabled.
+	HostToolingDisabled bool `json:"host_tooling_disabled,omitempty"`
+	// NodeLevelDenial names the missing permission reported by the operator.
+	NodeLevelDenial string `json:"node_level_denial,omitempty"`
+	// DCGMIPathSet records whether the installation specifies a client path.
+	DCGMIPathSet bool `json:"dcgmi_path_set,omitempty"`
 	// AgentSilentSince is set by the builder where AcceleratorPresence is
 	// none and the node's agent no longer reports (see AgentSilent): it is
 	// the time of the agent's last registration, at which it registered no
@@ -810,6 +816,11 @@ func summary(state State, reasons []ReasonCode) string {
 // explanation says, for the reasons that need it, what happened and what to
 // check, in the agent's terms rather than its raw output.
 func explanation(reasons []ReasonCode, s Snapshot) string {
+	if s.NodeLevelDenial != "" && s.Report != nil && (onlyWithoutDCGMClient(*s.Report) || resetUnavailableWithoutDCGMClient(*s.Report)) {
+		if message := inventory.DiagnosticMessage(s.NodeLevelDenial); message != "" && (slices.Contains(reasons, ReasonResetUnavailable) || slices.Contains(reasons, ReasonRuntimeNotReady)) {
+			return message
+		}
+	}
 	var out []string
 	for _, reason := range reasons {
 		switch reason {
@@ -817,8 +828,14 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 			text := "the GPUs on this node cannot be reset: the node offers no device reset for them, as on the cloud VMs tested so far. " +
 				"KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it"
 			if s.Report != nil && resetUnavailableWithoutDCGMClient(*s.Report) {
-				text += ". DCGM diagnostics are not set up on this node: the agent has no DCGM client. " +
-					"To run them, install DCGM on the node and set spec.agent.hostTooling.dcgmiPath to its dcgmi client"
+				if s.HostToolingDisabled {
+					text += ". " + defaultDCGMExplanation
+				} else if s.DCGMIPathSet {
+					text += ". The agent reports no DCGM client. Check that the dcgmi client exists on the node at the path set in spec.agent.hostTooling.dcgmiPath"
+				} else {
+					text += ". DCGM diagnostics are not set up on this node: the agent has no DCGM client. " +
+						"To run them, install DCGM on the node and set spec.agent.hostTooling.dcgmiPath to its dcgmi client"
+				}
 			}
 			out = append(out, text)
 		case ReasonRuntimeNotReady:
@@ -960,12 +977,20 @@ func reported(version string) string {
 	return version
 }
 
+const defaultDCGMExplanation = "DCGM diagnostics are not set up on this node: the agent has no DCGM client. To run them, allow node-level actions and set host tooling with a dcgmi client: see docs/install.md#allow-node-level-actions-on-a-cloud-cluster"
+
 // runtimeExplanation says why the runtime is not confirmed. Where the agent
 // has no DCGM client and the report gives no other reason, it says what that
 // withholds and how to give the agent one; otherwise it names the report's
 // causes and what to check.
 func runtimeExplanation(s Snapshot) string {
 	if s.Report != nil && onlyWithoutDCGMClient(*s.Report) {
+		if s.HostToolingDisabled {
+			return defaultDCGMExplanation
+		}
+		if s.DCGMIPathSet {
+			return "The agent reports no DCGM client. Check that the dcgmi client exists on the node at the path set in spec.agent.hostTooling.dcgmiPath"
+		}
 		switch {
 		case diagnosing(s.Request):
 			return "the DCGM diagnostic cannot run on this node: the agent has no DCGM client. " +

@@ -555,6 +555,21 @@ func controllerDeployment(installation *kubeneuronv1alpha1.KubeNeuron, snapshot 
 			{Name: "client-ca", MountPath: "/var/run/secrets/kube-neuron/client-ca", ReadOnly: true},
 		},
 	}
+	var denial string
+	for _, condition := range installation.Status.Conditions {
+		if condition.Type == "NodeLevelActionsAllowed" && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration == installation.Generation {
+			if condition.Reason == "OperatorPermissionRequired" || (condition.Reason == "InstallationOptInRequired" && installation.Spec.Agent.HostTooling != nil) {
+				denial = condition.Reason
+			}
+		}
+	}
+	tooling := installation.Spec.Agent.HostTooling
+	if denial != "" {
+		container.Env = append(container.Env, corev1.EnvVar{Name: "KUBENEURON_NODE_LEVEL_DENIAL", Value: denial})
+	}
+	if tooling != nil && tooling.DCGMIPath != "" {
+		container.Env = append(container.Env, corev1.EnvVar{Name: "KUBENEURON_DCGMI_PATH_SET", Value: "true"})
+	}
 	if installation.Spec.TrainingReports {
 		args = append(args, fmt.Sprintf("--training-report-listen=:%d", trainingReportPort))
 		container.Ports = append(container.Ports, corev1.ContainerPort{Name: "training-https", ContainerPort: trainingReportPort, Protocol: corev1.ProtocolTCP})

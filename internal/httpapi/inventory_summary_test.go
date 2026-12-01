@@ -30,8 +30,10 @@ func TestInventorySummarySaysItsDiagnostic(t *testing.T) {
 		summary inventory.Summary
 		text    string
 	}{
-		"unseen":  {inventory.Summary{ObservedAt: now, LastReportAt: now, ReportingNodes: 3, AdvertisedNodes: 3, NVIDIANodes: 1, Diagnostic: "RuntimeDidNotExposeGPUs"}, "Kubernetes advertises NVIDIA GPUs on 1 node, but the agents see none."},
-		"healthy": {inventory.Summary{ObservedAt: now, LastReportAt: now, ReportingNodes: 1, AdvertisedNodes: 1, GPUs: 8}, ""},
+		"unseen":              {inventory.Summary{ObservedAt: now, LastReportAt: now, ReportingNodes: 3, AdvertisedNodes: 3, NVIDIANodes: 1, Diagnostic: "RuntimeDidNotExposeGPUs"}, "Kubernetes advertises NVIDIA GPUs on 1 node, but the agents see none."},
+		"operator permission": {inventory.Summary{ObservedAt: now, Diagnostic: "OperatorPermissionRequired"}, "Node-level actions are set"},
+		"installation opt-in": {inventory.Summary{ObservedAt: now, Diagnostic: "InstallationOptInRequired"}, "Host tooling is configured"},
+		"healthy":             {inventory.Summary{ObservedAt: now, LastReportAt: now, ReportingNodes: 1, AdvertisedNodes: 1, GPUs: 8}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := New(&registrationBackend{})

@@ -36,6 +36,8 @@ type RuntimeConfig struct {
 	// selector must come from the same immutable snapshot.  Nil is retained for
 	// the per-field test hooks and means "keep the current limits" on install.
 	SafetyLimits     *safety.Limits
+	NodeLevelDenial  string
+	DCGMIPathSet     bool
 	NodeLevelActions bool
 	// Engine selects playbooks and yields next steps; never nil after New.
 	Engine *playbook.Engine

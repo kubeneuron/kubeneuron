@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -199,5 +200,43 @@ func TestAnAgentWithoutADCGMClientIsExplained(t *testing.T) {
 			strings.Contains(got.HumanSummary, "no DCGM client") {
 			t.Errorf("a diagnostic where %q explains %q", silent, got.HumanSummary)
 		}
+	}
+}
+
+func TestMissingDCGMClientExplainsInstallationPermission(t *testing.T) {
+	for _, class := range []ActionClass{ActionObserve, ActionDiagnostic} {
+		for _, reason := range []string{"OperatorPermissionRequired", "InstallationOptInRequired"} {
+			s := resetlessSnapshot(time.Now(), Request{Class: class})
+			noClient(&s)
+			s.NodeLevelDenial = reason
+			want := inventory.DiagnosticText(inventory.Summary{Diagnostic: reason})
+			if got := Evaluate(s).HumanSummary; want == "" || !strings.HasSuffix(got, " — "+want) {
+				t.Errorf("%s/%s: %q, want status explanation %q", class, reason, got, want)
+			}
+		}
+		for _, tc := range []struct {
+			disabled, path bool
+			want           string
+		}{
+			{true, false, defaultDCGMExplanation}, {false, false, "set spec.agent.hostTooling.dcgmiPath"}, {false, true, "Check that the dcgmi client exists on the node at the path set in spec.agent.hostTooling.dcgmiPath"},
+		} {
+			s := resetlessSnapshot(time.Now(), Request{Class: class})
+			noClient(&s)
+			s.HostToolingDisabled, s.DCGMIPathSet = tc.disabled, tc.path
+			if got := Evaluate(s).HumanSummary; !strings.Contains(got, tc.want) {
+				t.Errorf("%s: %q, want %q", class, got, tc.want)
+			}
+		}
+	}
+}
+
+func TestDefaultDCGMExplanationJoinsTwoReasons(t *testing.T) {
+	s := resetlessSnapshot(time.Now(), Request{Class: ActionObserve})
+	noClient(&s)
+	s.HostToolingDisabled = true
+	reasons := []ReasonCode{ReasonResetUnavailable, ReasonTopologyUnqualified}
+	got := explanation(reasons, s)
+	if !strings.Contains(got, defaultDCGMExplanation+". "+topologyExplanation(s)) || strings.Contains(got, "..") {
+		t.Fatalf("joined explanation: %q", got)
 	}
 }

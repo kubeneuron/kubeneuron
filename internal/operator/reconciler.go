@@ -191,7 +191,9 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 		message := "Node-level actions require spec.safety.nodeLevelActions on this installation."
 		if installation.Spec.Safety.NodeLevelActions {
 			reason = "OperatorPermissionRequired"
-			message = "The installation requests node-level actions, but the operator requires --allow-node-level-actions."
+			message = inventory.DiagnosticMessage(reason)
+		} else if installation.Spec.Agent.HostTooling != nil {
+			message = inventory.DiagnosticMessage(reason)
 		}
 		before := installation.DeepCopy()
 		changed := meta.SetStatusCondition(&installation.Status.Conditions, metav1.Condition{

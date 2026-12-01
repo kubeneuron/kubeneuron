@@ -180,6 +180,8 @@ func applyRuntimeConfigWithNodePauses(
 		CostRates:              cfg.RecoveryCostRates,
 		AgentJournal:           cfg.AgentJournal,
 		SafetyLimits:           &limits,
+		NodeLevelDenial:        os.Getenv("KUBENEURON_NODE_LEVEL_DENIAL"),
+		DCGMIPathSet:           os.Getenv("KUBENEURON_DCGMI_PATH_SET") == "true",
 		NodeLevelActions:       cfg.Safety.NodeLevelActions,
 		Engine:                 engine,
 		Catalog:                catalog,

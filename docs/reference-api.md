@@ -389,6 +389,15 @@ evidence there, as before. A snapshot captured by an earlier controller has
 neither field and is evaluated as before. This is checked in unit tests; it
 has not run on a live cluster.
 
+The readiness snapshot also records how the installation configures host tooling.
+`host_tooling_disabled` is true when node-level actions are disabled in the
+controller configuration. Where permission is denied, `node_level_denial`
+names the missing permission (`OperatorPermissionRequired` or
+`InstallationOptInRequired`). `dcgmi_path_set` is true when the installation
+specifies `spec.agent.hostTooling.dcgmiPath`. It does not confirm that the
+binary exists on the node. False booleans and empty reasons are omitted.
+Snapshots from earlier controllers omit all three fields.
+
 When no healthy agent runs on a node, an `observe` request is `Unknown` with
 reason `NoHealthyAgent`, as before, and the explanation says which case it
 is: that no KubeNeuron agent runs on the node, and that the node selector and

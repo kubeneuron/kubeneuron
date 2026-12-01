@@ -1196,6 +1196,29 @@ func TestInventorySummaryNamesTheAgentRuntimeClassWhileOthersReport(t *testing.T
 	}
 }
 
+func TestInventorySummaryPermissionDenialRequiresNoVisibleGPU(t *testing.T) {
+	st, err := storesqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	node := types.Node{Name: "node-a", AgentLastSeen: time.Now()}
+	s := &fleetSummaryStore{Store: st, nodes: []*types.Node{&node}}
+	p := &fleetSummaryPlatform{topoObservingPlatform: wholeDeviceTopologyPlatform(), nodes: []types.Node{node}}
+	c := New(s, nil, nil, nil, nil, p, nil, nil, slog.Default())
+	ctx := context.WithValue(t.Context(), pinnedRuntimeConfigKey{}, &RuntimeConfig{NodeLevelDenial: "OperatorPermissionRequired"})
+	for _, tc := range []struct {
+		gpus []types.GPUInfo
+		want string
+	}{{nil, "OperatorPermissionRequired"}, {[]types.GPUInfo{{UUID: "GPU-a"}}, ""}} {
+		node.GPUs = tc.gpus
+		got, err := c.InventorySummary(ctx)
+		if err != nil || got.Diagnostic != tc.want {
+			t.Fatalf("GPUs=%d: diagnostic=%q, err=%v", len(tc.gpus), got.Diagnostic, err)
+		}
+	}
+}
+
 // Agents that read the GPUs through the container runtime and see none, on
 // nodes that advertise nvidia.com/gpu, are reported with the number of those
 // nodes; a fleet without NVIDIA devices, or one whose agents have not

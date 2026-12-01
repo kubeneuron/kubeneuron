@@ -1435,3 +1435,44 @@ func TestOperatorDeniesRebootAndKeepsInstallationCompilable(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestControllerDeploymentCarriesHostToolingPermission(t *testing.T) {
+	for _, tc := range []struct {
+		name, condition string
+		tooling         *kubeneuronv1alpha1.HostToolingSpec
+		wantReason      string
+		wantPath        bool
+	}{
+		{"default", "InstallationOptInRequired", nil, "", false},
+		{"operator refused", "OperatorPermissionRequired", nil, "OperatorPermissionRequired", false},
+		{"endpoint only", "InstallationOptInRequired", &kubeneuronv1alpha1.HostToolingSpec{DCGMEndpoint: "localhost:5555"}, "InstallationOptInRequired", false},
+		{"allowed without path", "", nil, "", false},
+		{"allowed with path", "", &kubeneuronv1alpha1.HostToolingSpec{BinDir: "/usr/bin", DCGMIPath: "/usr/bin/dcgmi"}, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := testKubeNeuron()
+			root.Spec.Agent.HostTooling = tc.tooling
+			root.Spec.Safety.NodeLevelActions = tc.condition == ""
+			if tc.condition != "" {
+				root.Status.Conditions = []metav1.Condition{{Type: "NodeLevelActionsAllowed", Status: metav1.ConditionFalse, Reason: tc.condition, ObservedGeneration: root.Generation}}
+			}
+			policies, books := testPolicyFixture()
+			observeDeniedPlaybooks(root.Name, books)
+			snap, err := CompileSnapshot(root, policies, books, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			deployment, err := controllerDeployment(root, snap)
+			if err != nil {
+				t.Fatal(err)
+			}
+			values := map[string]string{}
+			for _, env := range deployment.Spec.Template.Spec.Containers[0].Env {
+				values[env.Name] = env.Value
+			}
+			if values["KUBENEURON_NODE_LEVEL_DENIAL"] != tc.wantReason || (values["KUBENEURON_DCGMI_PATH_SET"] == "true") != tc.wantPath {
+				t.Fatalf("denial=%q path set=%q", values["KUBENEURON_NODE_LEVEL_DENIAL"], values["KUBENEURON_DCGMI_PATH_SET"])
+			}
+		})
+	}
+}
