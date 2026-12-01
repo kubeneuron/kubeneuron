@@ -125,6 +125,10 @@ that node for about an hour after its agent left. That alert opens no
 incident, and KubeNeuron closes an `agent-down` incident that is open on the
 node and says why. Seen on a kind cluster.
 
+If the node's agent still reports to the controller, KubeNeuron opens no
+incident for the alert: check that the agent's metrics reach the metrics
+store. Checked in unit tests; it has not run on a live cluster.
+
 ## Shadow-only GPU alerts (route to humans, never to the controller)
 
 Every `ShadowGpu*` rule in `configs/vmalert/gpu-shadow-rules.yaml` (deployed
