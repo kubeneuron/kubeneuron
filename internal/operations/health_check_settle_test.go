@@ -276,6 +276,9 @@ func TestDispatchStopLosesToFirstClaim(t *testing.T) {
 	if err := m.observeQueuedHealthChecks(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if err := m.StopQueuedHealthChecks(ctx, decision.HealthCheckPaused); err != nil {
+		t.Fatal(err)
+	}
 	got, err := m.GetHealthCheck(ctx, run.ID)
 	if err != nil || got.State != "queued" {
 		t.Fatalf("run: %+v, %v", got, err)
@@ -298,11 +301,57 @@ func TestObserverDoesNotAttributeExternalCancellationToDryRun(t *testing.T) {
 		t.Fatalf("operator cancellation: %t, %v", ok, err)
 	}
 	m.healthCheckStopReason = func() decision.ReasonCode { return decision.HealthCheckDryRun }
+	if err := m.StopQueuedHealthChecks(ctx, decision.HealthCheckDryRun); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.observeQueuedHealthChecks(ctx); err != nil {
 		t.Fatal(err)
 	}
 	got, err := m.GetHealthCheck(ctx, run.ID)
 	if err != nil || got.Outcome != "cancelled by safety stop or operator" {
 		t.Fatalf("run: %+v, %v", got, err)
+	}
+}
+
+func TestStopQueuedHealthChecksPreservesTransitionReason(t *testing.T) {
+	for _, reason := range []decision.ReasonCode{decision.HealthCheckDryRun, decision.HealthCheckPaused} {
+		for _, profile := range []HealthCheckProfile{HealthCheckQuick, HealthCheckExtended} {
+			for _, observerFirst := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/observerFirst=%t", reason, profile, observerFirst), func(t *testing.T) {
+					m, st, now := newOperationManager(t)
+					defer func() { _ = st.Close() }()
+					ctx := t.Context()
+					m.buildSnapshot = func(_ context.Context, _ string, req decision.Request) (decision.Snapshot, error) {
+						s := operationSnapshot(now, req)
+						s.MaintenanceActive = req.MaintenanceRequired
+						return s, nil
+					}
+					run, _, err := m.CreateHealthCheck(ctx, "alice", HealthCheckRequest{Node: "gpu-a", Profile: profile, Reason: "verify", IdempotencyKey: "check", ElevatedAuthorizationGranted: true, DisruptionBudgetApproved: true})
+					if err != nil || run.State != "queued" {
+						t.Fatalf("queue: %+v, %v", run, err)
+					}
+					if observerFirst {
+						m.healthCheckStopReason = func() decision.ReasonCode { return reason }
+						if err := m.observeQueuedHealthChecks(ctx); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := m.StopQueuedHealthChecks(ctx, reason); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := st.CancelPendingActionsForSafetyStop(ctx); err != nil {
+						t.Fatal(err)
+					}
+					m.healthCheckStopReason = nil
+					if err := m.observeQueuedHealthChecks(ctx); err != nil {
+						t.Fatal(err)
+					}
+					got, err := m.GetHealthCheck(ctx, run.ID)
+					if err != nil || got.State != "cancelled" || got.Outcome != "This check was cancelled before the agent received it: "+decision.HealthCheckExplanation(reason) {
+						t.Fatalf("settled: %+v, %v", got, err)
+					}
+				})
+			}
+		}
 	}
 }

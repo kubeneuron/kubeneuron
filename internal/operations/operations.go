@@ -2143,6 +2143,19 @@ func (m *Manager) ReconcileHealthChecks(ctx context.Context) error {
 // observeQueuedHealthChecks moves each queued run to the outcome of its
 // action, or to timed_out once its deadline has passed.
 func (m *Manager) observeQueuedHealthChecks(ctx context.Context) error {
+	return m.reconcileQueuedHealthChecks(ctx, "")
+}
+
+// StopQueuedHealthChecks records the reason for a safety transition before
+// the controller cancels the rest of the action queue.
+func (m *Manager) StopQueuedHealthChecks(ctx context.Context, reason decision.ReasonCode) error {
+	if reason != decision.HealthCheckPaused && reason != decision.HealthCheckDryRun {
+		return fmt.Errorf("unexpected dispatch stop reason %q", reason)
+	}
+	return m.reconcileQueuedHealthChecks(ctx, reason)
+}
+
+func (m *Manager) reconcileQueuedHealthChecks(ctx context.Context, stopReason decision.ReasonCode) error {
 	filter := types.OperationalResourceFilter{Kind: types.ResourceHealthCheckRun, State: "queued", Limit: 500, IncludeExpired: true}
 	for {
 		resources, err := m.resources.ListOperationalResources(ctx, filter)
@@ -2161,8 +2174,11 @@ func (m *Manager) observeQueuedHealthChecks(ctx context.Context) error {
 			now := m.now().UTC()
 			changed := false
 			cancelUnissued := false
-			var stopped decision.ReasonCode
-			if m.healthCheckStopReason != nil {
+			if stopReason != "" && (errors.Is(err, store.ErrNotFound) || queued.Attempts != 0 || queued.Cancelled || queued.Done || queued.Dead) {
+				continue
+			}
+			stopped := stopReason
+			if stopped == "" && m.healthCheckStopReason != nil {
 				stopped = m.healthCheckStopReason()
 			}
 			switch {

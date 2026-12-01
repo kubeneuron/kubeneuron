@@ -268,6 +268,11 @@ func (c *Controller) cancelUndeliveredActionsForSafetyStop(ctx context.Context) 
 	if c.holdsLease != nil && !c.holdsLease() {
 		return nil
 	}
+	if reason := c.dispatchStopReason(); reason != "" && c.operations != nil {
+		if err := c.operations.StopQueuedHealthChecks(ctx, reason); err != nil {
+			return err
+		}
+	}
 	cancelled, err := c.store.CancelPendingActionsForSafetyStop(ctx)
 	if err != nil {
 		return err
