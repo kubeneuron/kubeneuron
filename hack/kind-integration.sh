@@ -1333,15 +1333,27 @@ assert_tls_curl_failure() {
 	# them here would have worked in the phase I was looking at and failed in
 	# the other.
 	#
-	# The liveness check after the request is the load-bearing part: a TLS
-	# rejection is only evidence if it came from the server rather than from a
-	# tunnel that had already died. But `kubectl port-forward` genuinely dies
-	# under CPU pressure on a small runner, and refusing to answer at all turned
-	# an infrastructure hiccup into a red release gate.
+	# A TLS rejection is only evidence if it came from the server rather than
+	# from a tunnel that had already died. Every expected class is either an
+	# alert the server sent or curl's verdict on the certificate the server
+	# presented; a dead tunnel gives neither, only a refused or cut connection.
+	# So the expected class, over a tunnel that was up when the request
+	# started, is the controller's answer, whatever the tunnel does next.
 	#
-	# So retry with a FRESH tunnel instead of either accepting an unattributable
-	# result or weakening the assertion. Three attempts: a real defect fails all
-	# three identically, while a dead tunnel is gone by the next one.
+	# What it does next, usually, is die. The controller closes a refused
+	# handshake with the client's request still unread, so the connection ends
+	# in a reset; the node's port forwarder reports the reset to kubectl, and
+	# kubectl ends the whole port-forward ("lost connection to pod"). Checking
+	# the tunnel only after the request raced that exit. The check usually
+	# won, and when it lost, every retry lost the same way, because each fresh
+	# tunnel was ended by its own expected rejection.
+	#
+	# `kubectl port-forward` also genuinely dies under CPU pressure on a small
+	# runner, and refusing to answer at all turned an infrastructure hiccup
+	# into a red release gate. So retry with a FRESH tunnel instead of either
+	# accepting an unattributable result or weakening the assertion. Three
+	# attempts: a real defect fails all three identically, while a dead tunnel
+	# is gone by the next one.
 	#
 	# ORDER MATTERS, and it was wrong. The pattern check used to come first and
 	# die outright, with the liveness check below it — so the retry could only
@@ -1355,6 +1367,8 @@ assert_tls_curl_failure() {
 	# tunnel was alive before judging it. Alive and wrong is a real defect and
 	# still dies immediately. Dead is an infrastructure hiccup and is retried.
 	for attempt in 1 2 3; do
+		local matched=0 up_before=0 alive=0
+		kill -0 "$port_forward_pid" >/dev/null 2>&1 && up_before=1
 		set +e
 		# A FUNCTION, not pre-expanded argv.
 		#
@@ -1371,13 +1385,12 @@ assert_tls_curl_failure() {
 		set -e
 		((rc != 0)) || die "$label unexpectedly completed a TLS request"
 
-		local matched=0 alive=0
 		grep -Eiq "$expected_pattern" "$log_file" && matched=1
 		kill -0 "$port_forward_pid" >/dev/null 2>&1 && alive=1
 
 		# The only outcome that proves anything: the server rejected it, over a
-		# tunnel that was still up when we looked.
-		((matched == 1 && alive == 1)) && return 0
+		# tunnel that was up when the request started.
+		((matched == 1 && up_before == 1)) && return 0
 
 		if ((alive == 1)); then
 			# The tunnel was fine, so this result is attributable — and it is
@@ -1394,7 +1407,7 @@ assert_tls_curl_failure() {
 			printf '%s\n' "$(<"$log_file")" >&2
 			die "$label coincided with a dead port-forward and no restart hook is set"
 		fi
-		note "$label: port-forward died mid-check (matched=${matched}); restarting it and re-asserting (attempt $attempt)"
+		note "$label: port-forward down (matched=${matched}, up before the request=${up_before}); restarting it and re-asserting (attempt $attempt)"
 		"$tls_forward_restart"
 	done
 }
