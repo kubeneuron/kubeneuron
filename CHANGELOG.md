@@ -27,8 +27,8 @@ API is `v1alpha1`.
   agents stop as well, first on one node per DaemonSet, then on all nodes. While the
   controller is down, the Ready condition does not name the cause; `kubectl logs
   --previous` of the controller Pod does. Step 2 replaces both with the new version.
-  Seen in an upgrade rehearsal on a kind cluster with a SQLite store, by the install
-  manifest with a pause between the steps. PostgreSQL was not run.
+  Seen in upgrade rehearsals on a kind cluster, with a SQLite store and with a
+  PostgreSQL store, by the install manifest with a pause between the steps.
 
 - This release has three store migrations, up to SQLite 0044 and PostgreSQL
   0035. The first (SQLite 0042, PostgreSQL 0033) adds the indexes by which

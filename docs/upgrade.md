@@ -381,8 +381,8 @@ The controller becomes Ready after it normalizes stored timestamps. Startup time
 
 Back up the workflow store before upgrading. The upgrade migrates the store from
 SQLite 0037, PostgreSQL 0028 to SQLite 0044, PostgreSQL 0035, and v1.0.0-rc.1
-refuses the migrated store. The SQLite migration was seen in an upgrade
-rehearsal on a kind cluster; the PostgreSQL numbers are read from the code.
+refuses the migrated store. Both migrations were seen in upgrade rehearsals
+on a kind cluster.
 
 The first migration (SQLite 0038, PostgreSQL 0029) stores when a signal last
 joined each incident; existing rows take their last update time.
@@ -444,9 +444,9 @@ if any policy has a replacement block, which the default cloud pack has: the API
 panel and webhooks refuse requests, and no recovery runs. The v1.0.0-rc.1 agents stop
 as well, first on one node per DaemonSet, then on all nodes. While the controller is
 down, the Ready condition does not name the cause; `kubectl logs --previous` of the
-controller Pod does. Step 2 replaces both with the new version. Seen in an upgrade
-rehearsal on a kind cluster with a SQLite store, by the install manifest with a pause
-between the steps. PostgreSQL was not run.
+controller Pod does. Step 2 replaces both with the new version. Seen in upgrade
+rehearsals on a kind cluster, with a SQLite store and with a PostgreSQL store, by the
+install manifest with a pause between the steps.
 
 1. **CRDs and operator** (from the release's install manifest):
 
@@ -610,8 +610,10 @@ the flag is passed, no agent runs, and no fault is detected through the
 agents, until the rollback is completed in the order above.
 
 The upgrade from rc.1, the refusal by rc.1, the rollback in this order and a
-second upgrade were rehearsed on kind for both stores. They were not rehearsed
-on a cloud cluster.
+second upgrade were rehearsed on kind for both stores. The return from this
+release to rc.1 in this order, without step 4, and a second upgrade to this
+release were rehearsed on kind with a PostgreSQL store. They were not
+rehearsed on a cloud cluster.
 
 ### Other release pairs
 
