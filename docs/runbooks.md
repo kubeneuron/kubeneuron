@@ -128,7 +128,7 @@ node and says why. Seen on a kind cluster.
 If the node's agent still reports to the controller, KubeNeuron opens no
 incident for the alert: check that the agent Pod on the node is not
 restarting and that the agent's metrics reach the metrics store. Checked in
-unit tests; it has not run on a live cluster.
+unit tests and seen on a kind cluster. It has not run on a live cluster.
 
 ## Shadow-only GPU alerts (route to humans, never to the controller)
 
