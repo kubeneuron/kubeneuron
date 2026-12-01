@@ -1851,24 +1851,37 @@ func TestAgentAdoptsControllerServedArming(t *testing.T) {
 			t.Fatal("the agent must DISARM when the served answer flips")
 		}
 	})
-	t.Run("fake driver never arms from an answer", func(t *testing.T) {
+	t.Run("fake driver never arms from an answer and says so once", func(t *testing.T) {
 		var logs bytes.Buffer
 		a := newTestAgent(t, controller.URL, clock, slog.New(slog.NewJSONHandler(&logs, nil)))
-		mu.Lock()
-		serve = types.AgentArmingArmed
-		mu.Unlock()
-		for range 2 {
-			if err := a.register(context.Background()); err != nil {
-				t.Fatal(err)
+		answer := func(arming types.AgentArming, times int) {
+			t.Helper()
+			mu.Lock()
+			serve = arming
+			mu.Unlock()
+			for range times {
+				if err := a.register(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if a.armed.Load() {
+					t.Fatal("a non-real driver must never be armed, whatever the controller serves")
+				}
 			}
 		}
-		if a.armed.Load() {
-			t.Fatal("a non-real driver must never be armed, whatever the controller serves")
+		said := func() int {
+			return strings.Count(logs.String(), `"level":"INFO","msg":"controller served an armed answer but this agent runs a non-real GPU driver; staying unarmed"`)
 		}
-		// Unlike an agent without an NVIDIA GPU, it says so at every answer.
-		refused := `"level":"ERROR","msg":"controller served an armed answer but this agent runs a non-real GPU driver; staying unarmed"`
-		if got := strings.Count(logs.String(), refused); got != 2 {
-			t.Fatalf("refusal logged %d times after two armed answers, want 2; logs: %s", got, logs.String())
+		answer(types.AgentArmingArmed, 3)
+		if got := said(); got != 1 {
+			t.Fatalf("refusal logged %d times after three armed answers, want once; logs: %s", got, logs.String())
+		}
+		answer(types.AgentArmingUnarmed, 1)
+		answer(types.AgentArmingArmed, 2)
+		if got := said(); got != 2 {
+			t.Fatalf("refusal logged %d times in all, want twice: once more after the answer went from unarmed to armed; logs: %s", got, logs.String())
+		}
+		if strings.Contains(logs.String(), `"level":"ERROR"`) {
+			t.Fatalf("a non-real driver logged an error: %s", logs.String())
 		}
 	})
 	t.Run("agent without an NVIDIA GPU never arms from an answer and says so once", func(t *testing.T) {

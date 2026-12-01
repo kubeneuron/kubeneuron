@@ -248,6 +248,9 @@ type Agent struct {
 	// said that the controller served it an armed answer, and cleared by an
 	// unarmed answer, so that it says so again only when the answer changes.
 	servedArmedWithoutGPU atomic.Bool
+	// servedArmedNotReal is the same for an agent whose GPU driver is not
+	// the real nvidia-smi, as with node-level actions off.
+	servedArmedNotReal atomic.Bool
 	// armed is the LIVE arming state the executor consults per dispatch.
 	// Seeded from cfg.EnableDestructiveActions; when that flag is false, each
 	// v2 registration response's controller-served answer is adopted here. A
@@ -1845,8 +1848,11 @@ func (a *Agent) register(ctx context.Context) error {
 			if _, realSMI := a.driver.(*nvml.SMI); !realSMI {
 				// The same defense-in-depth as the static flag's constructor
 				// guard: nothing may arm destructive actions against a driver
-				// that fakes success.
-				a.log.Error("controller served an armed answer but this agent runs a non-real GPU driver; staying unarmed")
+				// that fakes success. With node-level actions off that is the
+				// normal state, so it is said once, not at every registration.
+				if a.servedArmedNotReal.CompareAndSwap(false, true) {
+					a.log.Info("controller served an armed answer but this agent runs a non-real GPU driver; staying unarmed")
+				}
 				break
 			}
 			if a.armed.CompareAndSwap(false, true) {
@@ -1855,6 +1861,7 @@ func (a *Agent) register(ctx context.Context) error {
 			}
 		case types.AgentArmingUnarmed:
 			a.servedArmedWithoutGPU.Store(false)
+			a.servedArmedNotReal.Store(false)
 			if a.armed.CompareAndSwap(true, false) {
 				a.log.Warn("controller DISARMED this node's destructive executor",
 					"reason", "node no longer matches spec.safety.destructiveExecution.nodeSelector")
