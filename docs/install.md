@@ -215,6 +215,12 @@ an agent Pod does not start on a node that lacks a directory it mounts, and
 the installation stops being Ready. For DCGM, add `dcgmiPath` and
 `dcgmEndpoint` (see [DCGM client](#dcgm-client)).
 
+On a running installation, each node whose agent the `nodeSelector` removes
+opens an `agent-down` incident, which KubeNeuron only observes. While its
+alert fires, for about an hour after the agent left, a closed incident opens
+again; after that, close each with `kubeneuronctl resolve <id>`. Seen on a
+kind cluster.
+
 Recovery policies still decide which actions run, and the execution mode
 still applies: in `DryRun` no node is touched. Quick and Extended health
 checks run only with `spec.safety.executionMode: Enabled`; see
@@ -229,10 +235,20 @@ live cluster.
 
 The installer does not take the permission back, because the operator is
 shared by every installation in the cluster; it refuses
-`--allow-node-level-actions=false`. First set
-`spec.safety.nodeLevelActions: false` on each installation that uses
-node-level actions. Then remove `--allow-node-level-actions=true` from the
-arguments of the `operator` container:
+`--allow-node-level-actions=false`. First, on each installation that uses
+node-level actions, turn them off and remove its host tooling in one edit:
+
+```sh
+kubectl patch kubeneuron kubeneuron --type merge -p '{"spec": {
+  "safety": {"nodeLevelActions": false}, "agent": {"hostTooling": null}}}'
+```
+
+Without node-level actions the agent does not mount the host tooling. If
+`spec.agent.hostTooling` stays set, the message of `NodeLevelActionsAllowed`
+(reason `InstallationOptInRequired`) keeps saying that the host tooling waits
+for node-level actions. Seen on a kind cluster. Then remove
+`--allow-node-level-actions=true` from the arguments of the `operator`
+container:
 
 ```sh
 kubectl -n kube-neuron edit deployment kubeneuron-operator

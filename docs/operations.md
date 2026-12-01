@@ -1535,12 +1535,12 @@ NVIDIA GPU, or whose PCI bus the agent cannot read, the agent refuses to
 start instead of silently running the fake driver, and the kubelet restarts
 it until `nvidia-smi` is there. On a node whose PCI bus has no NVIDIA GPU,
 including a bus that lists no device at all, the agent starts without GPUs
-and says so in its log; destructive actions are not armed on that node. If
-`spec.safety.destructiveExecution.nodeSelector` selects the node, the agent
-also says in its log that the node is selected but stays unarmed: once after
-it starts, and again only after the controller has answered a registration of
-the agent with unarmed, for example while the selector did not select the
-node.
+and says so in its log; destructive actions are not armed on that node. With
+`executionMode: Enabled`, if `spec.safety.destructiveExecution.nodeSelector`
+selects the node, the agent also says in its log that the node is selected
+but stays unarmed: once after it starts, and again only after the controller
+has answered a registration of the agent with unarmed, for example while the
+selector did not select the node.
 Readiness shows such a node as `NotApplicable` with `NoAccelerators` when it
 also advertises no accelerator resource and carries no accelerator label. The
 agent reads the PCI bus once, when it starts. If a node gets an NVIDIA GPU
