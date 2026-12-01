@@ -283,6 +283,15 @@ restoring, let open replacements finish or pause remediation and check the
 outcome of any cloud calls already in flight. Compare each affected pool’s
 actual size with its planned size before resuming remediation.
 
+After the restore, the rc.2 controller pauses automation by itself, because
+the restored store is older than the one the controller of this release last
+used. It sends one `store_older` notice, and `kubeneuronctl status` says why
+automation is paused. Seen in an upgrade rehearsal on a kind cluster with a
+PostgreSQL store restored from `pg_dump`. Check the incidents and the nodes
+as in [Verify after either restore](operations.md#sqlite-workflow-store-backup-and-restore),
+compare the pools as above, and then resume automation with
+`kubeneuronctl resume`.
+
 To return to the rc.2 operator, apply the rc.2 install manifest or Helm chart
 and wait for the rollout. Then put the signing key of each CA back into its CA
 Secret: the rc.2 operator reads the key only from the CA Secret, and this
@@ -571,9 +580,9 @@ DaemonSets in the installation namespace. Both are deleted with the KubeNeuron
 object. The rc.1 operator removes the controller's read access to persistent
 volume claims and persistent volumes from its ClusterRole.
 
-When you upgrade to rc.2 again after this rollback, the controller pauses
-automation because the restored store is older than the one it last used;
-check the incidents and run `kubeneuronctl resume`.
+When you upgrade again after this rollback, to rc.2 or to this release, the
+controller pauses automation because the restored store is older than the
+one it last used; check the incidents and run `kubeneuronctl resume`.
 
 Rolling back only the controller and agent images fails. The rc.2 operator
 passes `--nvidia-runtime-devices` to the agent, except when

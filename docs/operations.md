@@ -782,11 +782,21 @@ details. The same schema-version restriction applies to PostgreSQL.
 
 **Verify after either restore.** As soon as a controller Pod is Ready, run
 `kubeneuronctl status`. The automation pause and cooldowns return to their
-state at backup time. If the restored copy was made through the backup
-endpoint, the controller has already paused automation and
-`kubeneuronctl status` says why. Check the pause after any restore,
-whichever way the copy was made. If you still need automation paused, run
-`kubeneuronctl pause` and confirm the pause in `status`.
+state at backup time. If the controller finds the restored store older than
+the one it last used, it then pauses automation by itself, sends one
+`store_older` notice, and `kubeneuronctl status` says why automation is
+paused. Seen after restores from `pg_dump` in upgrade rehearsals on a kind
+cluster.
+
+The controller keeps a generation number in the store and a copy of it on
+its Lease. It raises both when it starts or becomes leader, after each copy
+made through the backup endpoint, and every 5 minutes. So a copy made
+through the backup endpoint is found older when you restore it. A copy made
+in another way, such as with `pg_dump` or a volume snapshot, is found older
+only if the controller raised the generation after the copy was made.
+Check the pause after any restore, whichever way the copy was made. If you
+still need automation paused, run `kubeneuronctl pause` and confirm the
+pause in `status`.
 
 Allow one controller reconciliation pass, then run `kubeneuronctl incidents`
 to see incidents in all states. Run `kubeneuronctl incidents --state AWAITING_APPROVAL`
@@ -808,6 +818,10 @@ restored step with the node's cordon. An owner `successor-release/<id>` is the
 cordon KubeNeuron places on a replacement it removes for incident `<id>`. A cordon placed after the backup can still be present even
 when its incident is back at the approval step. Inspect the node before
 deciding whether it can return to service.
+
+When you have checked the incidents and the nodes, resume automation with
+`kubeneuronctl resume` if `kubeneuronctl status` shows it paused and you
+want it to run.
 
 **Scheduled backups:** the CronJob template in
 [`deploy/kubernetes/backup/`](https://github.com/kubeneuron/kubeneuron/tree/main/deploy/kubernetes/backup)
