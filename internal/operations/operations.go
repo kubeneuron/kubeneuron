@@ -1659,6 +1659,13 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 		return nil, false, lookupErr
 	}
 	decisionRequest := decision.Request{Class: decision.ActionDiagnostic, TargetDeviceID: request.DeviceID}
+	if request.Profile == HealthCheckPassive {
+		// A Passive check only reads the evidence the node already has, so it
+		// is judged as observing the node: its run carries the readiness of
+		// the node, Blocked only where readiness is, and completes whatever
+		// that says.
+		decisionRequest.Class = decision.ActionObserve
+	}
 	if request.Profile == HealthCheckExtended {
 		decisionRequest.MaintenanceRequired = true
 		decisionRequest.AllowDuringMaintenance = true

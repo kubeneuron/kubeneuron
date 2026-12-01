@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -1184,6 +1185,68 @@ func TestHealthChecksAreBlockedAtOnceWhenNodeLevelActionsAreDenied(t *testing.T)
 	run, _, err := mgr.CreateHealthCheck(t.Context(), "alice", HealthCheckRequest{Node: "gpu-a", Profile: HealthCheckQuick, Reason: "verify", IdempotencyKey: "no-denial"})
 	if err != nil || run.State != "queued" || run.ActionID == "" {
 		t.Fatalf("without a denial: %+v, %v", run, err)
+	}
+}
+
+// A Passive check is judged as observing the node: whatever the node's
+// state, it completes with the evidence digest and deadline of the report it
+// read, and its run carries the decision readiness gives for that node rather
+// than the Blocked a Quick check gets.
+func TestPassiveHealthCheckCarriesTheReadinessDecision(t *testing.T) {
+	mgr, st, now := newOperationManager(t)
+	defer func() { _ = st.Close() }()
+	var shape func(*decision.Snapshot)
+	mgr.buildSnapshot = func(_ context.Context, _ string, request decision.Request) (decision.Snapshot, error) {
+		s := operationSnapshot(now, request)
+		s.MaintenanceActive = request.MaintenanceRequired
+		shape(&s)
+		return s, nil
+	}
+	cases := []struct {
+		name  string
+		stop  decision.ReasonCode
+		shape func(*decision.Snapshot)
+	}{
+		{"denied", "", func(s *decision.Snapshot) {
+			s.NodeLevelDenial, s.HostToolingDisabled = "OperatorPermissionRequired", true
+		}},
+		{"no DCGM client", "", func(s *decision.Snapshot) {
+			s.Report.Readiness, s.Report.RuntimeVersion = types.AcceleratorReadinessDegraded, ""
+			s.Report.ReadinessReasons = []string{types.ReasonDCGMNotAvailable, types.ReasonRuntimeNotAttested, types.ReasonDCGMAttestationUnavailable}
+		}},
+		{"stale", "", func(s *decision.Snapshot) { s.Report.ObservedAt = now.Add(-time.Hour) }},
+		// The controller reads the incidents of the node for every request
+		// but one that observes it.
+		{"open incident", "", func(s *decision.Snapshot) { s.IncidentConflict = s.Request.Class != decision.ActionObserve }},
+		{"paused", decision.HealthCheckPaused, func(s *decision.Snapshot) { s.GlobalPaused = true }},
+		{"dry run", decision.HealthCheckDryRun, func(*decision.Snapshot) {}},
+	}
+	for _, tc := range cases {
+		shape = tc.shape
+		mgr.healthCheckStopReason = func() decision.ReasonCode { return tc.stop }
+		quick, _, err := mgr.CreateHealthCheck(t.Context(), "alice", HealthCheckRequest{Node: "gpu-a", Profile: HealthCheckQuick, Reason: "verify", IdempotencyKey: tc.name + "quick"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if quick.State != "blocked" || quick.ActionID != "" {
+			t.Fatalf("%s: quick %s %s", tc.name, quick.State, quick.ActionID)
+		}
+		run, _, err := mgr.CreateHealthCheck(t.Context(), "alice", HealthCheckRequest{Node: "gpu-a", DeviceID: "GPU-a", Profile: HealthCheckPassive, Reason: "verify", IdempotencyKey: tc.name + "passive"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		readiness, err := mgr.NodeReadiness(t.Context(), "gpu-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.State != "completed" || run.ActionID != "" || run.EvidenceDigest == "" || !run.Deadline.After(now) {
+			t.Fatalf("%s: passive %+v", tc.name, run)
+		}
+		got, want := run.Decision, readiness.Decision
+		if got.State != want.State || !reflect.DeepEqual(got.ReasonCodes, want.ReasonCodes) || got.HumanSummary != want.HumanSummary ||
+			!reflect.DeepEqual(got.RequiredActions, want.RequiredActions) {
+			t.Fatalf("%s: passive %s %v, readiness %s %v", tc.name, got.HumanSummary, got.RequiredActions, want.HumanSummary, want.RequiredActions)
+		}
 	}
 }
 

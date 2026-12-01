@@ -814,7 +814,9 @@ approves a candidate.
 | `POST /api/v1/simulations`, `GET /api/v1/simulations`, `GET /api/v1/simulations/{id}` | create and inspect a no-side-effect frozen remediation graph |
 | `POST /api/v1/incidents/from-simulation` | create/attach the durable incident using the frozen simulation, rationale, decision snapshot and evidence links |
 
-`Passive` captures existing evidence and never queues device work. `Quick` is
+`Passive` captures existing evidence and never queues device work. For a
+Passive check, decision is the readiness of the node when the check ran, not a
+verdict on the check: a Passive check completes whatever it says. `Quick` is
 bounded to 10 minutes; `Extended` is bounded to 30 minutes and requires an
 open maintenance window plus a Kubernetes TokenReview identity in both the
 `diagnostics-extended` and `disruption-budget-approver` groups. The
