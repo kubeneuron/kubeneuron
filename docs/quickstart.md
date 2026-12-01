@@ -74,6 +74,15 @@ kubeneuronctl --server http://127.0.0.1:8080 nodes
 kubectl get kubeneuron kubeneuron -o jsonpath='{range .status.conditions[*]}{.type}{"="}{.status}{" "}{.reason}{"\n"}{end}'
 ```
 
+To see the GPUs the agent discovered, use `kubeneuronctl nodes` for the
+count on each node or open **Fleet** in the panel for the models.
+On a fresh installation, the agent waits for a controller runtime profile to
+select its node before sending an NVIDIA runtime report. Until the first
+report arrives, `GET /api/v1/nodes/{node}/accelerators` can return `[]` and
+the **Evidence** column on **Readiness** can show `unavailable` even when
+**Fleet** lists a GPU. Once the report arrives, the API lists it and
+**Readiness** can show its age. Read from the code.
+
 In our November 2026 check of v1.0.0-rc.2 on an AKS cluster without GPU nodes,
 a fresh installation reported `Ready=True` together with
 `NodeLevelActionsAllowed=False`, `GPUVisibility=False`,
