@@ -57,6 +57,9 @@ install() { # $@ = flags; the environment sets the cluster
 	PATH="$tmp/bin:$PATH" bash deploy/install.sh --admin "" "$@" >"$tmp/out" 2>&1
 }
 fail() { echo "$1" >&2; cat "$tmp/out" >&2; exit 1; }
+# The checks read plain's output with grep ... <(plain): in a pipeline,
+# grep -q would leave at its match, sed could still be writing and die of
+# SIGPIPE, and pipefail would report that as the check's result.
 plain() { sed $'s/\e\\[[0-9;]*m//g' "$tmp/out"; }
 allowed() { grep -Fq -- '--allow-node-level-actions=true' "$tmp/operator-patches"; }
 installation() { yq 'select(.kind == "KubeNeuron")' "$tmp/applied.yaml"; }
@@ -75,7 +78,7 @@ installation >"$tmp/plain-installation"
 for flag in --allow-node-level-actions --allow-node-level-actions=true; do
 	install "$flag" || fail "a fresh install with $flag failed"
 	allowed || fail "$flag did not allow node-level actions on the operator"
-	plain | grep -Fxq "$warning" || fail "no warning for $flag"
+	grep -Fxq "$warning" <(plain) || fail "no warning for $flag"
 	installation | diff "$tmp/plain-installation" - >/dev/null || fail "$flag changed the installation it created"
 	[[ $(summary) == "  Node-level actions  allowed by the operator; not turned on for this installation (spec.safety.nodeLevelActions): $docs" ]] ||
 		fail "wrong summary with $flag: $(summary)"
@@ -93,14 +96,14 @@ EXISTING=true install --allow-node-level-actions || fail "the flag on an install
 # one where the operator has none says what the installation asks for.
 EXISTING=false OPERATOR_ARGS=--allow-node-level-actions=true install || fail "a re-run without the flag failed"
 allowed || fail "a re-run without the flag took the operator's permission away"
-! plain | grep -Fq -- "$warning" || fail "a re-run without the flag warned"
+! grep -Fq -- "$warning" <(plain) || fail "a re-run without the flag warned"
 EXISTING=true install || fail "a re-run on an installation that asks for node-level actions failed"
 [[ $(summary) == "  Node-level actions  not allowed by the operator; this installation asks for them (spec.safety.nodeLevelActions): $docs" ]] ||
 	fail "wrong summary when only the installation asks: $(summary)"
 
 # =false and any other value stop the installer before it applies anything.
 if install --allow-node-level-actions=false; then fail "--allow-node-level-actions=false was accepted"; fi
-plain | grep -Fq "ERROR: --allow-node-level-actions=false is not supported: the operator is shared by every installation in this cluster. To take the permission back, see docs/install.md#take-the-operator-permission-back" ||
+grep -Fq "ERROR: --allow-node-level-actions=false is not supported: the operator is shared by every installation in this cluster. To take the permission back, see docs/install.md#take-the-operator-permission-back" <(plain) ||
 	fail "no explanation for --allow-node-level-actions=false"
 [[ ! -s $tmp/applied.yaml ]] || fail "the installer applied objects before refusing =false"
 if install --allow-node-level-actions=yes; then fail "--allow-node-level-actions=yes was accepted"; fi
@@ -111,7 +114,7 @@ install --policy-pack bare-metal-alpha || fail "a fresh bare-metal-alpha install
 allowed || fail "bare-metal-alpha did not allow node-level actions on the operator"
 [[ $(installation | yq '.spec.safety.nodeLevelActions') == true ]] || fail "bare-metal-alpha did not turn on node-level actions for the installation"
 [[ $(installation | yq '.metadata.annotations["kubeneuron.io/policy-pack-revision"]') == 2 ]] || fail "a fresh bare-metal-alpha install did not record its pack revision"
-! plain | grep -Fq -- "$warning" || fail "bare-metal-alpha printed the flag's warning"
+! grep -Fq -- "$warning" <(plain) || fail "bare-metal-alpha printed the flag's warning"
 [[ $(summary) == "  Node-level actions  allowed by the operator and turned on for this installation" ]] || fail "wrong summary for bare-metal-alpha: $(summary)"
 
 # The page the messages name has both sections.

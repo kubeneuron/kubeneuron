@@ -2956,8 +2956,10 @@ exercise_backup_restore() {
 	"$JQ_BIN" -e '(.changed_at | type == "string") and
 	    del(.changed_at) == {paused: true, store_older: true, actor: "controller"}' <<<"$restored_pause" >/dev/null ||
 		die "restored controller pause state is $restored_pause, want paused by the controller for an older store"
+	# grep without -q reads the whole log: kubectl, still writing after an
+	# early match, would die of SIGPIPE and fail the pipeline.
 	"$KUBECTL_BIN" -n "$TARGET_NAMESPACE" logs "deploy/${ROOT_NAME}-controller" |
-		grep -q '"kind":"store_older"' ||
+		grep '"kind":"store_older"' >/dev/null ||
 		die "restored controller logged no store_older notice"
 	[[ $resume_code == 204 ]] ||
 		die "resume after restore returned $resume_code and $resumed_pause"

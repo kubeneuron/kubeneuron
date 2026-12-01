@@ -567,7 +567,7 @@ in_fn obs_assert_exporter_live "exporter via bounded port-forward on the resolve
 ! fn_body obs_assert_exporter_live | grep -E 'nvidia-dcgm-exporter 9400' >/dev/null ||
 	bad "obs_assert_exporter_live hard-codes the exporter port instead of reading it from the Service"
 in_fn obs_assert_exporter_live "/metrics read is bounded" '^[[:space:]]*metrics=\$\(curl -fsS --max-time "\$OBS_MAX_TIME" "http://127\.0\.0\.1:19400/metrics"\) \|\| \{$'
-in_fn obs_assert_exporter_live "the pipeline field must be served as a sample" 'grep -Eq "\^\$\{OBS_PIPELINE_FIELD\}\\\{" \|\| \{$'
+in_fn obs_assert_exporter_live "the pipeline field must be served as a sample" 'grep -Eq "\^\$\{OBS_PIPELINE_FIELD\}\\\{" <<<"\$metrics" \|\| \{$'
 in_fn obs_assert_exporter_live "a missing sample names the series the exporter does serve" 'DCGM series served: \$\{served:-none\}'
 # grep exits 1 on no match; under pipefail that would end the function
 # before the diagnosis and the refusal when the body has no DCGM_ series.
@@ -1239,7 +1239,7 @@ obs_logs=("$work"/obs.*.kubectl)
 if [ "${#obs_logs[@]}" -lt 5 ] || [ ! -e "${obs_logs[0]}" ]; then
 	bad "sts wait: expected the deploy-observability kubectl logs (lock-drift, checksum, no-root, port-drift, green), found ${#obs_logs[@]}"
 fi
-! cat "${obs_logs[@]}" | grep -q 'rollout status statefulset/' ||
+! grep -q 'rollout status statefulset/' "${obs_logs[@]}" ||
 	bad "sts wait: a deploy-observability run ran rollout status against a StatefulSet"
 
 # =============================================================================

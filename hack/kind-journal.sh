@@ -408,8 +408,11 @@ if ((KERNEL_RECORD)); then
 	catch_up_pci=$(printf '%04x:3b:00' $((0x9000 + RANDOM % 0x6000)))
 	catch_up_cursor=$("$DOCKER_BIN" exec "$moved" journalctl -k -q --no-pager -n 1 -o cat --show-cursor | sed -n 's/^-- cursor: //p')
 	"$DOCKER_BIN" exec "$moved" sh -c "echo 'kernel: NVRM: Xid (PCI:$catch_up_pci): 79, pid=1, GPU has fallen off the bus.' >/dev/kmsg"
+	# grep reads the whole journal. With -q it would leave at the first match,
+	# journalctl would die of SIGPIPE writing the kernel records after it, and
+	# pipefail would report a record that is there as absent.
 	catch_up_in_journal() {
-		"$DOCKER_BIN" exec "$moved" journalctl -k -q --no-pager -o cat --after-cursor "$catch_up_cursor" | grep -q "PCI:$catch_up_pci"
+		"$DOCKER_BIN" exec "$moved" journalctl -k -q --no-pager -o cat --after-cursor "$catch_up_cursor" | grep "PCI:$catch_up_pci" >/dev/null
 	}
 	wait_for "the XID 79 record for $catch_up_pci in the journal of $moved" catch_up_in_journal
 	"$KUBECTL_BIN" patch kubeneuron "$NAME" --type=merge -p '{"spec":{"agent":{"kernelLog":{"journal":{"nodeOverrides":null}}}}}' >/dev/null

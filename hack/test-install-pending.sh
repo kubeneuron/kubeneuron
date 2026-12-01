@@ -114,6 +114,9 @@ install() { # the environment sets the cluster
 	PATH="$tmp/bin:$PATH" bash deploy/install.sh >"$tmp/out" 2>&1
 }
 fail() { echo "$1" >&2; cat "$tmp/out" >&2; exit 1; }
+# The checks read plain's output with grep ... <(plain): in a pipeline,
+# grep -q would leave at its match, sed could still be writing and die of
+# SIGPIPE, and pipefail would report that as the check's result.
 plain() { sed $'s/\e\\[[0-9;]*m//g' "$tmp/out"; }
 pauses() { wc -l <"$tmp/sleeps" | tr -d ' '; }
 no_secret() { if grep -Fq generated-secret "$tmp/out"; then fail "the installer printed a generated token or password ($1)"; fi; }
@@ -133,7 +136,7 @@ check_later='  To check them again later, run kubectl get kubeneuron kubeneuron 
 
 # Everything runs: the summary says Ready, and nothing more is waited for.
 install || fail "the installation where everything runs failed"
-plain | grep -Fqx "✓ KubeNeuron is Ready." || fail "no Ready where everything runs"
+grep -Fqx "✓ KubeNeuron is Ready." <(plain) || fail "no Ready where everything runs"
 if grep -Fq -e WARNING -e "waiting up to" "$tmp/out"; then fail "the installation where everything runs has a warning or a wait"; fi
 [[ $(pauses) == 0 ]] || fail "the installer paused $(pauses) times where everything runs"
 grep -Fq "  Metrics       the state of the store, Grafana and metric-alert detection" "$tmp/out" || fail "no state of the metrics in the summary"
@@ -142,7 +145,7 @@ no_secret "everything runs"
 # The observability components that run late are waited for, at most 120
 # seconds, polled every 5.
 RUNNING_AT=3 NOT_RUNNING="grafana metrics-store" install || fail "the installation where observability runs late failed"
-plain | grep -Fqx "✓ KubeNeuron is Ready." || fail "no Ready once observability runs"
+grep -Fqx "✓ KubeNeuron is Ready." <(plain) || fail "no Ready once observability runs"
 grep -Fq "waiting up to 120 seconds for: Grafana, metrics store" "$tmp/out" || fail "the wait for observability is not said"
 [[ $(sort -u "$tmp/sleeps") == 5 && $(pauses) == 2 ]] || fail "the installer paused $(pauses) times, not twice for 5 seconds, for observability that runs at the third poll"
 if grep -Fq WARNING "$tmp/out"; then fail "a warning for observability that runs"; fi
@@ -155,7 +158,7 @@ pending() {
 		grafana:kubeneuron-grafana-5d8f7c9b4-abcde metrics-store:kubeneuron-metrics-store-6c9d8-fghij) install
 }
 pending || fail "the installation where observability cannot be scheduled ended with an error"
-plain | grep -Fqx "KubeNeuron is Ready; metrics are not: Grafana, metrics store." || fail "the headline does not name what does not run"
+grep -Fqx "KubeNeuron is Ready; metrics are not: Grafana, metrics store." <(plain) || fail "the headline does not name what does not run"
 if grep -Fq "✓" "$tmp/out"; then fail "a check mark where observability does not run"; fi
 [[ $(pauses) == 24 && $(sort -u "$tmp/sleeps") == 5 ]] || fail "the installer paused $(pauses) times, not 24 times for 5 seconds"
 block="WARNING: These observability components are not running yet:
@@ -174,13 +177,13 @@ no_secret "observability cannot be scheduled"
 NOT_RUNNING=grafana UNSCHEDULED="$(unscheduled "$scheduler" grafana:kubeneuron-grafana-5d8f7c9b4-abcde)
 $(unscheduled "0/2 nodes are available: 2 Insufficient memory." grafana:kubeneuron-grafana-6e9a0d1c5-fghij)" install ||
 	fail "the installation with two Pods of Grafana that cannot be scheduled ended with an error"
-plain | grep -Fqx "  Grafana          cannot be scheduled: $scheduler" || fail "the line for Grafana does not give its first Pod's reason"
-plain | grep -Fqx "  To see why a Pod is not scheduled, run kubectl -n kube-neuron describe pod kubeneuron-grafana-5d8f7c9b4-abcde" ||
+grep -Fqx "  Grafana          cannot be scheduled: $scheduler" <(plain) || fail "the line for Grafana does not give its first Pod's reason"
+grep -Fqx "  To see why a Pod is not scheduled, run kubectl -n kube-neuron describe pod kubeneuron-grafana-5d8f7c9b4-abcde" <(plain) ||
 	fail "the command does not name the first Pod of Grafana"
 
 # The same on a re-run of the installer.
 EXISTING=1 pending || fail "the re-run where observability cannot be scheduled ended with an error"
-plain | grep -Fqx "KubeNeuron is Ready; metrics are not: Grafana, metrics store." || fail "the re-run's headline does not name what does not run"
+grep -Fqx "KubeNeuron is Ready; metrics are not: Grafana, metrics store." <(plain) || fail "the re-run's headline does not name what does not run"
 [[ $(plain | tail -n 7) == "$block" ]] || fail "the re-run's last block is not, as it should be:
 $block"
 grep -Fq "updating the images of the existing installation kubeneuron" "$tmp/out" || fail "the re-run did not take the path of an existing installation"
@@ -189,7 +192,7 @@ no_secret "re-run"
 # Only the Collector is not available, and the scheduler placed its Pod: the
 # headline names it alone, and the line gives the condition's message.
 NOT_RUNNING=otel-collector install || fail "the installation where the Collector is not available ended with an error"
-plain | grep -Fqx "KubeNeuron is Ready; the OTel Collector is not." || fail "the headline does not name the Collector"
+grep -Fqx "KubeNeuron is Ready; the OTel Collector is not." <(plain) || fail "the headline does not name the Collector"
 block="WARNING: These observability components are not running yet:
   OTel Collector   not available yet: the collector deployment is not available at its current generation
 $meaning
@@ -200,13 +203,13 @@ if grep -Fq -e "describe pod" -e "Too many pods" "$tmp/out"; then fail "a Pod or
 
 # A condition for the spec before the current one does not count.
 EARLIER=otel-collector install || fail "the installation with a condition for an earlier spec ended with an error"
-plain | grep -Fqx "  OTel Collector   not available yet: the operator has not reported on it yet" ||
+grep -Fqx "  OTel Collector   not available yet: the operator has not reported on it yet" <(plain) ||
 	fail "a condition for an earlier spec counted"
 
 # Only what the operator runs is named: here the store and its rules.
 MODES="Disabled|Managed|Disabled" NOT_RUNNING="otel-collector metrics-store metrics-rules grafana" install ||
 	fail "the installation with only a Managed store ended with an error"
-plain | grep -Fqx "KubeNeuron is Ready; metrics are not: metrics store, metrics rules." ||
+grep -Fqx "KubeNeuron is Ready; metrics are not: metrics store, metrics rules." <(plain) ||
 	fail "the headline does not name just the store and its rules"
 
 # Observability that the operator does not run is neither waited for nor
@@ -214,7 +217,7 @@ plain | grep -Fqx "KubeNeuron is Ready; metrics are not: metrics store, metrics 
 for modes in "Disabled|Disabled|Disabled" "External|External|Disabled" "||"; do
 	MODES=$modes NOT_RUNNING="grafana metrics-store metrics-rules otel-collector" install ||
 		fail "the installation with observability $modes failed"
-	plain | grep -Fqx "✓ KubeNeuron is Ready." || fail "no Ready with observability $modes"
+	grep -Fqx "✓ KubeNeuron is Ready." <(plain) || fail "no Ready with observability $modes"
 	if grep -Fq -e WARNING -e "waiting up to" "$tmp/out"; then fail "a wait or a warning for observability $modes"; fi
 	[[ $(pauses) == 0 ]] || fail "the installer paused $(pauses) times with observability $modes"
 done
@@ -265,7 +268,7 @@ if grep -Fq '"lastTransitionTime"' "$tmp/out"; then fail "the conditions printed
 # message of more than 1000 characters is cut and ends in "…".
 NOT_RUNNING=otel-collector MESSAGE=$'the collector deployment is not available:\n  0/1 replicas available,\r\n\tsee its Pods\n' install ||
 	fail "the installation with a condition message of several lines ended with an error"
-plain | grep -Fqx "KubeNeuron is Ready; the OTel Collector is not." || fail "a condition message of several lines changed the headline"
+grep -Fqx "KubeNeuron is Ready; the OTel Collector is not." <(plain) || fail "a condition message of several lines changed the headline"
 block="WARNING: These observability components are not running yet:
   OTel Collector   not available yet: the collector deployment is not available: 0/1 replicas available, see its Pods
 $meaning
@@ -277,7 +280,7 @@ lines=$'0/2 nodes are available: 2 Too many pods.\npreemption: 0/2 nodes are ava
 NOT_RUNNING="grafana metrics-store" UNSCHEDULED=$(unscheduled "$lines" \
 	grafana:kubeneuron-grafana-5d8f7c9b4-abcde metrics-store:kubeneuron-metrics-store-6c9d8-fghij) install ||
 	fail "the installation with a scheduler message of several lines ended with an error"
-plain | grep -Fqx "KubeNeuron is Ready; metrics are not: Grafana, metrics store." || fail "a scheduler message of several lines changed the headline"
+grep -Fqx "KubeNeuron is Ready; metrics are not: Grafana, metrics store." <(plain) || fail "a scheduler message of several lines changed the headline"
 block="WARNING: These observability components are not running yet:
   Grafana          cannot be scheduled: $scheduler
   metrics store    cannot be scheduled: $scheduler
@@ -302,7 +305,7 @@ piped="0/2 nodes are available: 2 node(s) had untolerated taint {dedicated: gpu|
 NOT_RUNNING="grafana otel-collector" MESSAGE="the collector deployment|metrics-store|kubeneuron-metrics-store-0|Too many pods|" \
 	UNSCHEDULED=$(unscheduled "$piped" grafana:kubeneuron-grafana-5d8f7c9b4-abcde) install ||
 	fail "the installation with messages that hold | ended with an error"
-plain | grep -Fqx "KubeNeuron is Ready; metrics are not: Grafana, OTel Collector." || fail "a message with | changed the headline"
+grep -Fqx "KubeNeuron is Ready; metrics are not: Grafana, OTel Collector." <(plain) || fail "a message with | changed the headline"
 block="WARNING: These observability components are not running yet:
   Grafana          cannot be scheduled: $piped
   OTel Collector   not available yet: the collector deployment|metrics-store|kubeneuron-metrics-store-0|Too many pods|
@@ -314,7 +317,7 @@ $block"
 
 NOT_RUNNING=otel-collector MESSAGE=$'the collector deployment\e]0;owned\a is not available:\e[2J \e[1;31mred\e[0m\x7f, bell\a, C1 \xc2\x9b2J\x01 end' install ||
 	fail "the installation with control characters in a condition message ended with an error"
-plain | grep -Fqx "  OTel Collector   not available yet: the collector deployment]0;owned is not available:[2J [1;31mred[0m, bell, C1 2J end" ||
+grep -Fqx "  OTel Collector   not available yet: the collector deployment]0;owned is not available:[2J [1;31mred[0m, bell, C1 2J end" <(plain) ||
 	fail "the control characters of a condition message were not left out"
 if LC_ALL=C grep -q -e $'[\x01-\x08\x0b-\x1f\x7f]' -e $'\xc2[\x80-\x9f]' <(plain); then
 	fail "a control character of a message reached the terminal"
@@ -324,7 +327,7 @@ long="0/100 nodes are available:$(printf ' 1 node(s) had untolerated taint {pool
 NOT_RUNNING=grafana UNSCHEDULED=$(unscheduled "$long" grafana:kubeneuron-grafana-5d8f7c9b4-abcde) install ||
 	fail "the installation with a very long scheduler message ended with an error"
 cut=${long:0:999}
-plain | grep -Fqx "  Grafana          cannot be scheduled: ${cut% }…" || fail "a scheduler message of ${#long} characters is not cut to 1000 with …"
+grep -Fqx "  Grafana          cannot be scheduled: ${cut% }…" <(plain) || fail "a scheduler message of ${#long} characters is not cut to 1000 with …"
 
 # A long message of characters outside ASCII is cut at the end of a
 # character, also in the C locale, where bash counts bytes: there after the

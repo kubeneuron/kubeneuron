@@ -712,8 +712,11 @@ assert_real_driver() {
 		--field-selector "spec.nodeName=$node" -o jsonpath='{.items[0].metadata.name}')
 	[ -n "$agent_pod" ] || die "no agent pod on the GPU node $node"
 
+	# The log checks read the whole log: with grep -q, kubectl, still writing
+	# after an early match, would die of SIGPIPE, and pipefail would turn the
+	# match into none.
 	if kubectl -n "$RUNTIME_NAMESPACE" logs "$agent_pod" --tail=-1 2>/dev/null |
-		grep -qE "using fake GPU driver|no NVIDIA GPUs visible to the agent"; then
+		grep -E "using fake GPU driver|no NVIDIA GPUs visible to the agent" >/dev/null; then
 		die "the agent on $node fell back to the fake GPU driver on real hardware; every NVIDIA assertion after this point would pass against a simulator"
 	fi
 	log "deploy: the agent on $node is on a real driver"
@@ -988,7 +991,7 @@ cmd_test_dcgm() {
 	# 1. The warning now exists, so its absence means something. An agent that
 	#    cannot parse this DCGM build's layout says so once, loudly.
 	if kubectl -n "$RUNTIME_NAMESPACE" logs "$agent_pod" --tail=-1 2>/dev/null |
-		grep -qiE "dmon printed rows this build cannot parse"; then
+		grep -iE "dmon printed rows this build cannot parse" >/dev/null; then
 		die "the agent cannot parse this DCGM build's dmon layout; the DCGM detection source is dark"
 	fi
 
@@ -1736,7 +1739,9 @@ obs_assert_exporter_live() {
 		die "exporter /metrics did not answer within ${OBS_MAX_TIME}s on Service port ${port}; nothing installed"
 	}
 	obs_portforward_close
-	printf '%s\n' "$metrics" | grep -Eq "^${OBS_PIPELINE_FIELD}\{" || {
+	# A body larger than a pipe holds would SIGPIPE printf after grep -q's
+	# first match; a here-string is written before grep starts.
+	grep -Eq "^${OBS_PIPELINE_FIELD}\{" <<<"$metrics" || {
 		# The series names are only for the message; a body with no DCGM_
 		# series at all is the strongest form of this failure, and grep's
 		# "no match" status must not stop the function before it is said.
@@ -2304,10 +2309,10 @@ cmd_test_checkpoint() {
 	# it is logged, not asserted beyond the bound.
 	local t0=$SECONDS
 	wait_for 300 'kubectl -n '"$WS_NAMESPACE"' logs '"$pod"' -c checkpoint-sidecar --tail=-1 2>/dev/null |
-		grep -q "sidecar: advisory for incident '"$incident"' round 1 (next: platform.drain)"'
+		grep "sidecar: advisory for incident '"$incident"' round 1 (next: platform.drain)" >/dev/null'
 	# The trainer checkpoints every 30 steps on its own; only a line that
 	# names the advisory as its cause proves the signal reached the loop.
-	wait_for 120 'kubectl -n '"$WS_NAMESPACE"' logs '"$pod"' -c trainer --tail=-1 2>/dev/null | grep -q "trainer: checkpoint at step [0-9]* (advisory)"'
+	wait_for 120 'kubectl -n '"$WS_NAMESPACE"' logs '"$pod"' -c trainer --tail=-1 2>/dev/null | grep "trainer: checkpoint at step [0-9]* (advisory)" >/dev/null'
 	log "test-checkpoint: the sidecar saw the advisory and the trainer took an advisory checkpoint about $((SECONDS - t0))s after the stamp was observed on the object"
 
 	preview="${E2E_STATE_DIR}/checkpoint-preview.json"
@@ -2344,8 +2349,8 @@ cmd_test_checkpoint() {
 	[ "$(( $(date -u -d "$deadline_at" +%s) - $(date -u -d "$requested_at" +%s) ))" -le 180 ] ||
 		die "the deadline $deadline_at is more than the 3m the Pod asked for after $requested_at"
 	wait_for 300 'kubectl -n '"$WS_NAMESPACE"' logs '"$pod"' -c checkpoint-sidecar --tail=-1 2>/dev/null |
-		grep -q "sidecar: request for incident '"$incident"', deadline '"$deadline_at"'"'
-	wait_for 120 'kubectl -n '"$WS_NAMESPACE"' logs '"$pod"' -c trainer --tail=-1 2>/dev/null | grep -q "trainer: checkpoint at step [0-9]* (request)"'
+		grep "sidecar: request for incident '"$incident"', deadline '"$deadline_at"'" >/dev/null'
+	wait_for 120 'kubectl -n '"$WS_NAMESPACE"' logs '"$pod"' -c trainer --tail=-1 2>/dev/null | grep "trainer: checkpoint at step [0-9]* (request)" >/dev/null'
 	# Gone or terminal BEFORE the deadline: the toy exits 75 after its
 	# checkpoint, and that exit is the acknowledgement. The wall clock here is
 	# the proof; the audit row's "complete after" is checked below as well.
@@ -2592,7 +2597,9 @@ cmd_test_observability() {
 		die "ConfigMap ${DCGM_METRICS_CONFIGMAP} is absent: up-finish did not install the profile (--values ${GPU_OPERATOR_PROFILE_REL})"
 	local field
 	for field in "$OBS_T0_FIELD" "$OBS_T1_FIELD"; do
-		printf '%s\n' "$csv" | grep -Eq "^[[:space:]]*${field}[[:space:]]*," ||
+		# printf writes a CSV longer than a stdio buffer in pieces and could die
+		# of SIGPIPE after grep -q's match; a here-string is written before grep.
+		grep -Eq "^[[:space:]]*${field}[[:space:]]*," <<<"$csv" ||
 			die "ConfigMap ${DCGM_METRICS_CONFIGMAP} does not list ${field}; the cluster is not running the checked-in profile"
 	done
 
