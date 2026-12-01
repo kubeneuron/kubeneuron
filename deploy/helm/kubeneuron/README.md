@@ -52,9 +52,18 @@ upgrades or deletes them**. On chart upgrades apply the release's CRDs
 explicitly first:
 
 ```sh
-kubectl apply -f kubeneuron-install-vX.Y.Z.yaml --server-side
-helm upgrade kubeneuron ./deploy/helm/kubeneuron --set image.tag=vX.Y.Z
+kubectl apply -f ./deploy/helm/kubeneuron/crds/
+helm upgrade kubeneuron ./deploy/helm/kubeneuron \
+  --namespace kube-neuron --set image.tag=vX.Y.Z
 ```
+
+For each CRD that Helm installed, `kubectl apply` warns that the
+`kubectl.kubernetes.io/last-applied-configuration` annotation is missing and
+adds it; the CRDs are still updated. Seen in an upgrade rehearsal on a kind
+cluster. Do not apply the whole install manifest instead: on an installation
+made with Helm, server-side apply of it reports conflicts with the field
+manager `helm`, among them on the KubeNeuron CRD, and exits with an error.
+Seen in a server-side dry run in an upgrade rehearsal on a kind cluster.
 
 See [docs/upgrade.md](../../../docs/upgrade.md) for the full order and
 rollback rules.
