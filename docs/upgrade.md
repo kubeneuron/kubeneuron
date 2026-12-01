@@ -419,8 +419,12 @@ If a policy's circuit breaker tripped on rc.1, upgrading preserves the trip for 
    kubeneuron-operator -o jsonpath='{.spec.template.spec.containers[0].image}'`
    and the `spec.controller.image` / `spec.agent.image` on your root object.
 3. Check the Ready condition of each installation with `kubectl get kubeneurons -o yaml`.
-   Resolve a degraded installation before upgrading. For a v1.0.0-rc.2 PostgreSQL
-   pair, use the standby check in [Upgrading from v1.0.0-rc.2](#upgrading-from-v100-rc2).
+   Resolve a degraded installation before upgrading. For a v1.0.0-rc.1 or
+   v1.0.0-rc.2 PostgreSQL pair, use the standby check in
+   [Upgrading from v1.0.0-rc.2](#upgrading-from-v100-rc2). A healthy v1.0.0-rc.1
+   pair looks the same: `Ready=False` with reason `RuntimeUnavailable`, one
+   controller Pod 1/1 Ready and the standby 0/1. Seen in an upgrade rehearsal
+   on a kind cluster.
 
 ## Upgrade order
 
