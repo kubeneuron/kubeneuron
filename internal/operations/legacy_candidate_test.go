@@ -149,7 +149,10 @@ func TestACandidateStoredWithTheOldKeysReadsAsTheSameConfiguration(t *testing.T)
 		t.Fatal(err)
 	}
 	unchanged("get", got)
-	listed, err := mgr.ListCandidates(ctx, OperationalListOptions{})
+	// The store leaves out a candidate past its expiry by the wall clock, not
+	// by the manager's clock, and the fixture keeps the expiry the earlier
+	// version wrote.
+	listed, err := mgr.ListCandidates(ctx, OperationalListOptions{IncludeExpired: true})
 	if err != nil {
 		t.Fatal(err)
 	}
