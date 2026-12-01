@@ -13,7 +13,9 @@
 #      recorded discovery with the endpoint;
 #   2. `kubeneuronctl health-check --profile Quick` runs the double as
 #      `diag --host <dcgmEndpoint> -r 1` and completes, although the
-#      synthetic GPU cannot be reset;
+#      synthetic GPU cannot be reset. DryRun and pause block Quick with their
+#      own reasons and allow Passive. Pause also cancels a queued Quick before
+#      the agent receives it, and a Quick completes after returning to Enabled;
 #   3. a RunDiag step, once approved, runs the double as
 #      `diag --host <dcgmEndpoint> -r 1`, passes with its output, and the
 #      incident goes on to verify;
@@ -360,6 +362,47 @@ health_check() {
   (.readiness_reasons | length > 0) and all(.readiness_reasons[]; startswith("physical-device reset unavailable: "))' \
 	"$work/report.json" >/dev/null ||
 	die "the report from $worker is not degraded only for the missing reset: $("$JQ_BIN" -c '{readiness, topology_safety, readiness_reasons}' "$work/report.json")"
+# Freeze the agent in its container while its attestation is fresh. It cannot
+# claim the queued check until the pause has taken effect.
+before_stop=$(diag_calls)
+agent_container=$("$DOCKER_BIN" exec "$worker" crictl ps --name '^agent$' -q)
+agent_pid=$("$DOCKER_BIN" exec "$worker" crictl inspect "$agent_container" | "$JQ_BIN" -er '.info.pid | select(. > 1)')
+"$DOCKER_BIN" exec "$worker" kill -STOP "$agent_pid"
+quick "$work/before-pause.json"
+queued_check=$("$JQ_BIN" -er 'select(.state == "queued" and .action_id != null) | .id' "$work/before-pause.json")
+ctl pause --actor "$ACTOR"
+"$DOCKER_BIN" exec "$worker" kill -CONT "$agent_pid"
+
+stopped_checks() {
+	local reason=$1 advice=$2
+	quick "$work/stopped.json"
+	"$JQ_BIN" -e --arg reason "$reason" --arg advice "$advice" '
+	  .state == "blocked" and (.action_id // "") == "" and
+	  .decision.reason_codes == [$reason] and (.outcome | contains($advice))' "$work/stopped.json" >/dev/null
+	ctl health-check "$worker" --profile Passive --actor "$ACTOR" --reason "capture existing evidence" |
+		"$JQ_BIN" -e '.state == "completed" and (.action_id // "") == ""' >/dev/null
+	note "PASS: Quick blocked with $reason and no action; Passive completed"
+}
+stopped_checks HealthCheckPaused "kubeneuronctl resume"
+wait_for "the queued Quick to be cancelled" health_check "$queued_check" '.state == "cancelled"'
+"$JQ_BIN" -e --slurpfile blocked "$work/stopped.json" '
+  .outcome == ("This check was cancelled before the agent received it: " + $blocked[0].decision.explanation)' "$work/$queued_check.json" >/dev/null ||
+	die "queued Quick ended with: $("$JQ_BIN" -r .outcome "$work/$queued_check.json")"
+ctl resume --actor "$ACTOR"
+note "PASS: the queued Quick was cancelled with the pause explanation"
+
+mode_loaded() {
+	api runtime-config | "$JQ_BIN" -e --arg mode "$1" '.execution_mode == $mode' >/dev/null
+}
+set_mode() {
+	"$KUBECTL_BIN" patch kubeneuron "$NAME" --type=merge -p "{\"spec\":{\"safety\":{\"executionMode\":\"$1\"}}}" >/dev/null
+	wait_for "the controller to load $1" mode_loaded "$2"
+}
+set_mode DryRun dry-run
+stopped_checks HealthCheckDryRun "spec.safety.executionMode to Enabled"
+[[ $(diag_calls) == "$before_stop" ]] || die "the double ran a diagnostic during the stop checks"
+set_mode Enabled enabled
+wait_for "the agent to attest the double after enabling execution" attested
 before=$(diag_calls)
 quick "$work/health-quick.json"
 health=$("$JQ_BIN" -e -r 'select(.state == "queued") | .id | select(test("^health-[0-9a-f-]+$"))' "$work/health-quick.json") ||
