@@ -286,13 +286,21 @@ agent_ready() {
 wait_for "the privileged agent with the double on $worker" agent_ready
 note "PASS: the agent on $worker runs privileged, with the double as its DCGM client"
 
-"$KUBECTL_BIN" -n "$NS" port-forward "service/$NAME-controller" :8080 >"$work/forward.log" 2>&1 &
-pf_pid=$!
 forwarded() {
 	port=$(sed -n 's/.*127.0.0.1:\([0-9]*\) -> 8080.*/\1/p' "$work/forward.log" | head -1)
 	[[ -n $port ]]
 }
-wait_for "the controller port-forward" forwarded
+forward_controller() {
+	if [[ -n $pf_pid ]]; then
+		kill "$pf_pid" 2>/dev/null || true
+		wait "$pf_pid" 2>/dev/null || true
+	fi
+	: >"$work/forward.log"
+	"$KUBECTL_BIN" -n "$NS" port-forward "$1" :8080 >"$work/forward.log" 2>&1 &
+	pf_pid=$!
+	wait_for "the controller port-forward" forwarded
+}
+forward_controller "service/$NAME-controller"
 "$KUBECTL_BIN" -n "$NS" get secret "$NAME-operator-api-token" -o jsonpath='{.data.token}' | base64 --decode >"$work/token"
 printf 'Authorization: Bearer %s\n' "$(<"$work/token")" >"$work/header"
 # api <path> [curl arguments]: the controller API's answer.
@@ -457,8 +465,7 @@ note "PASS: with a fresh report that DCGM does not answer, the incident went to 
 
 # The double goes back into binDir and dcgmiPath comes off. The agent then has
 # no client: its image carries none, and without dcgmiPath it runs nothing
-# from binDir as one. Only the agent DaemonSet changes, so the port-forward to
-# the controller stays.
+# from binDir as one. The path change also replaces the controller Pod.
 "$DOCKER_BIN" cp "$work/$DOUBLE" "$worker:$TOOLS/bin/$DOUBLE" >/dev/null
 "$DOCKER_BIN" exec "$worker" chmod 0755 "$TOOLS/bin/$DOUBLE"
 wait_for "a report from $worker that attests the double again" attested
@@ -472,6 +479,14 @@ no_client() {
 	    any(.spec.containers[]; .name == "agent" and all(.args[]?; (startswith("--nvidia-dcgmi=") | not))))' >/dev/null
 }
 wait_for "the agent on $worker without dcgmiPath" no_client
+controller_without_path() {
+	controller_pod=$("$KUBECTL_BIN" -n "$NS" get pods -l "app.kubernetes.io/instance=$NAME,app.kubernetes.io/component=controller" -o json |
+		"$JQ_BIN" -er 'first(.items[] | select(.metadata.deletionTimestamp == null and
+			any(.status.conditions[]?; .type == "Ready" and .status == "True") and
+			any(.spec.containers[]; .name == "controller" and all(.env[]?; .name != "KUBENEURON_DCGMI_PATH_SET"))) | .metadata.name)')
+}
+wait_for "the ready controller without dcgmiPath" controller_without_path
+forward_controller "pod/$controller_pod"
 # Once the double attested again, only the new agent says DCGM does not answer.
 wait_for "a report from $worker that says DCGM does not answer" unanswered
 quick "$work/health-blocked.json"
