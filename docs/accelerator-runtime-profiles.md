@@ -61,7 +61,7 @@ Without the panel, run `kubeneuronctl readiness` without a node name: its
 On a CPU-only worker the agent sends no accelerator report. Expect
 `NotApplicable` with reason `NoAccelerators`: **Readiness** names the worker
 under its table among the nodes with no GPUs detected, not as a row. This is
-checked in unit tests; it has not run in kind or on a live cluster. Use the
+checked in unit tests and in kind. It has not run on a live cluster. Use the
 resource's `Ready` condition to check that the profile compiled.
 
 With the operator-managed NVIDIA agent, the first accelerator report arrives
@@ -75,7 +75,8 @@ compiled profile up a little after the operator reports `Compiled`. If you still
 check Readiness again. After a profile selects the node and before that
 first report, Readiness shows `Unknown` / `EvidenceStale`, names the profile
 in **Profile**, and says that the agent has not sent its first report yet.
-This is checked in unit tests; it has not run in kind or on a live cluster.
+The grey **observed only** card was checked in kind. The state before the
+first report was checked in unit tests and has not run in kind or on a live cluster.
 
 In kind with a simulated NVIDIA GPU, applying the example made
 `kind-profile-demo` appear in **Profile** once the agent reported. Readiness
@@ -96,7 +97,7 @@ showed `ObservedOnly` / `ProfileMismatch`, the grey **no runtime profile**
 badge and an empty **Profile** column. Readiness keeps that answer once the
 report is old: the agent sends no report while no profile selects its node,
 and its last report names the profile that selected the node then. This is
-checked in unit tests; it has not run in kind or on a live cluster.
+checked in unit tests and in kind. It has not run on a live cluster.
 
 ## Allow actions on a GPU node
 
