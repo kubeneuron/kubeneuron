@@ -8,7 +8,7 @@ metadata:
 spec:
   image:
     repository: prom/alertmanager
-    tag: v0.32.1
+    tag: v0.32.2
     pullPolicy: IfNotPresent
   replicaCount: 1
   # The controller webhook is never anonymous: copy the installation's

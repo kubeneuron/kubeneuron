@@ -101,7 +101,7 @@ images:
     digest: sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
   prometheusAlertmanager:
     repository: prom/alertmanager
-    tag: v0.32.1
+    tag: v0.32.2
   # The image a Managed spec.observability.grafana runs (the operator's
   # DefaultGrafanaImage; AGPL-3.0, unmodified; referenced, not
   # redistributed), also used by the kind GPU observability fixture

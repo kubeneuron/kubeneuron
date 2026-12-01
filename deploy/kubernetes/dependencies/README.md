@@ -46,7 +46,7 @@ The lock was verified against the official artifacts on 2026-07-11.
 | NVIDIA MIG Manager | `v0.14.5` | GPU Operator chart value |
 | VictoriaMetrics Operator | `v0.73.1` | Upstream no-webhook release manifest |
 | VictoriaMetrics, vmagent, and vmalert | `v1.157.0` | Explicit custom-resource image tags |
-| Alertmanager | `v0.32.1` | Explicit custom-resource image tag |
+| Alertmanager | `v0.32.2` | Explicit custom-resource image tag |
 
 The locked GPU Operator chart SHA-256 is
 `59abb5852a24b3ae0ef757bfea3051f419acbf559ee5efd72f0672d28af56a68`.
@@ -648,4 +648,4 @@ ephemeral. Mirror and digest-pin the images before relying on this profile in pr
 - [VictoriaMetrics Operator v0.73.1 release](https://github.com/VictoriaMetrics/operator/releases/tag/v0.73.1)
 - [VictoriaMetrics Operator VMSingle lifecycle and storage](https://docs.victoriametrics.com/operator/resources/vmsingle/)
 - [VictoriaMetrics v1.157.0 release](https://github.com/VictoriaMetrics/VictoriaMetrics/releases/tag/v1.157.0)
-- [Alertmanager v0.32.1 release](https://github.com/prometheus/alertmanager/releases/tag/v0.32.1)
+- [Alertmanager v0.32.2 release](https://github.com/prometheus/alertmanager/releases/tag/v0.32.2)

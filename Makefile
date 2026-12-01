@@ -368,7 +368,7 @@ test-upgrade-rollback-kind:
 # (hack/dcgmfixture, CPU-only, no DCGM/NVML) scraped by vmagent with the
 # checked-in M2 relabeling into vmsingle; vmalert evaluating
 # configs/vmalert/gpu-recording-rules.yaml and gpu-shadow-rules.yaml
-# byte-for-byte; Alertmanager v0.32.1 running the route tree of the
+# byte-for-byte; Alertmanager v0.32.2 running the route tree of the
 # checked-in VMAlertmanager verbatim (the integration-less human-default
 # receiver gets one test-only webhook) in front of two recorder sinks
 # (hack/alertsink), the controller one under the shipped receiver's own
