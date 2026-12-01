@@ -523,10 +523,12 @@ kubectl -n kube-neuron get deployment kubeneuron-operator
     signed images and install manifest.
 
 !!! note "What the release pins, and how to check it yourself"
-    Every release publishes `images.txt` — the four images by digest — and
-    both the install manifest and the versioned installer deploy those exact
-    digests, so a re-pushed tag cannot change what an already-downloaded
-    artifact installs. If you mirror images into your own registry, override
+    Every release publishes `images.txt` — the four images by digest. The
+    install manifest pins the operator image by its digest, and the versioned
+    installer pins the controller and agent images by theirs, so a re-pushed
+    tag cannot change what an already-downloaded artifact installs. The
+    `kubeneuronctl` image is listed in `images.txt`; neither artifact deploys
+    it. If you mirror images into your own registry, override
     either component with the installer flags `--controller-image` /
     `--agent-image`.
 
