@@ -91,3 +91,44 @@ func (f *Fake) WatchEvents(ctx context.Context) (<-chan types.AgentEvent, error)
 
 // Healthy implements GPUDriver.
 func (f *Fake) Healthy(ctx context.Context) error { return nil }
+
+// NoGPU is the GPUDriver of an agent on a node without an NVIDIA GPU. It
+// lists no GPU, and every operation on a device fails where the Fake would
+// report success. It is not the real nvidia-smi driver, so nothing arms
+// destructive actions on it.
+type NoGPU struct{}
+
+var _ GPUDriver = NoGPU{}
+
+// ErrNoGPU is how NoGPU answers an operation on a device.
+var ErrNoGPU = errors.New("no NVIDIA GPU on this node")
+
+// Init implements GPUDriver.
+func (NoGPU) Init() error { return nil }
+
+// Shutdown implements GPUDriver.
+func (NoGPU) Shutdown() error { return nil }
+
+// ListGPUs implements GPUDriver.
+func (NoGPU) ListGPUs(context.Context) ([]types.GPUInfo, error) { return nil, nil }
+
+// GPUByPCIAddr implements GPUDriver.
+func (NoGPU) GPUByPCIAddr(context.Context, string) (types.GPUInfo, error) {
+	return types.GPUInfo{}, ErrNoGPU
+}
+
+// ResetGPU implements GPUDriver.
+func (NoGPU) ResetGPU(context.Context, int) error { return ErrNoGPU }
+
+// EnsureIdle implements GPUDriver.
+func (NoGPU) EnsureIdle(context.Context, int) error { return ErrNoGPU }
+
+// WatchEvents implements GPUDriver.
+func (NoGPU) WatchEvents(ctx context.Context) (<-chan types.AgentEvent, error) {
+	ch := make(chan types.AgentEvent)
+	go func() { <-ctx.Done(); close(ch) }()
+	return ch, nil
+}
+
+// Healthy implements GPUDriver: there is no driver to be wedged.
+func (NoGPU) Healthy(context.Context) error { return nil }

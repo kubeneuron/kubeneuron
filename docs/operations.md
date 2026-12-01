@@ -1529,12 +1529,24 @@ image has no ELF interpreter, and executing a dynamically linked
 `nvidia-smi` resolves its `PT_INTERP` (`/lib64/ld-linux-x86-64.so.2`)
 before `LD_LIBRARY_PATH` is consulted, so `libDirs[0]` must contain the
 dynamic loader (the `/usr/lib64` default does on AL2023). With node-level
-actions enabled, setting `hostTooling` also arms `--require-real-driver`: if
-`nvidia-smi` is missing at the declared path, the agent refuses to start
-instead of silently running the fake driver, and a wrong `binDir`/`libDirs`
-keeps the Pod in `ContainerCreating` (`HostPathDirectory` requires the
-directory to exist on the node). Keep `hostTooling` unset on CPU-only node
-pools — use `nodeSelector` to split GPU and CPU installs if needed.
+actions enabled, setting `hostTooling` also arms `--require-real-driver`. If
+`nvidia-smi` is missing at the declared path on a node whose PCI bus has an
+NVIDIA GPU, or whose PCI bus the agent cannot read, the agent refuses to
+start instead of silently running the fake driver, and the kubelet restarts
+it until `nvidia-smi` is there. On a node whose PCI bus has no NVIDIA GPU,
+including a bus that lists no device at all, the agent starts without GPUs
+and says so in its log; destructive actions are not armed on that node.
+Readiness shows such a node as `NotApplicable` with `NoAccelerators` when it
+also advertises no accelerator resource and carries no accelerator label. The
+agent reads the PCI bus once, when it starts. If a node gets an NVIDIA GPU
+while its agent runs, delete that agent Pod: the DaemonSet starts a new one,
+which reads the bus again. A restart of the node starts the agent again too.
+
+A wrong `binDir`/`libDirs` keeps the Pod in `ContainerCreating` on any node
+where the directory is missing, with or without a GPU (`HostPathDirectory`
+requires the directory to exist on the node). If `binDir` or `libDirs` exist
+only on the nodes with NVIDIA GPUs, for example where a driver container
+creates them, keep agents off the other nodes with `nodeSelector`.
 
 The defaults are the directories of the EKS Amazon Linux 2023 NVIDIA AMI, on
 which an earlier release read a Tesla T4 through host tooling (see

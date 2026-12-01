@@ -114,8 +114,9 @@ through host tooling, so it reports none. `AgentRuntimeClassPodsNotCreated`
 and `AgentRuntimeClassNotStarting` mean the agent Pods do not run with the
 RuntimeClass set in `spec.agent.runtimeClassName`.
 
-A `GPUVisibility` reason of `SMIMissing` means the agent could not find the
-executable in the mounted binary directory. For `DriverUnavailable`, check
+A `GPUVisibility` reason of `SMIMissing` means that on a node whose PCI bus
+has an NVIDIA GPU, or whose PCI bus it could not read, the agent could not
+find the executable in the mounted binary directory. For `DriverUnavailable`, check
 the host driver and its libraries. `NoGPUResource` means fresh reports
 contain zero GPUs and Kubernetes advertises no accelerator resource.
 When node-level actions are enabled, `ResetAvailable` requires a fresh matching DCGM reset attestation. A node

@@ -1863,6 +1863,27 @@ func TestAgentAdoptsControllerServedArming(t *testing.T) {
 			t.Fatal("a non-real driver must never be armed, whatever the controller serves")
 		}
 	})
+	t.Run("agent without an NVIDIA GPU never arms from an answer", func(t *testing.T) {
+		a, err := New(Config{
+			NodeName: "cpu-node-1", ControllerURL: controller.URL, AllowInsecureHTTP: true,
+			SpoolPath: t.TempDir() + "/spool.jsonl", ActionJournalPath: t.TempDir() + "/actions.jsonl",
+			HealthListenAddress: "127.0.0.1:0", RegistrationInterval: 10 * time.Second,
+			RegistrationStaleAfter: 30 * time.Second, NodeLevelActions: true,
+		}, nvml.NoGPU{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.now = clock.Now
+		mu.Lock()
+		serve = types.AgentArmingArmed
+		mu.Unlock()
+		if err := a.register(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if a.armed.Load() {
+			t.Fatal("an agent without an NVIDIA GPU must never be armed, whatever the controller serves")
+		}
+	})
 	t.Run("static flag pins armed regardless of answers", func(t *testing.T) {
 		a, err := New(Config{
 			NodeName: "gpu-node-1", ControllerURL: controller.URL, AllowInsecureHTTP: true,

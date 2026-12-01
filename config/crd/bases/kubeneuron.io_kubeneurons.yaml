@@ -191,14 +191,15 @@ spec:
                       CPU-only installs and on nodes where the device plugin injects the
                       tooling by other means.
 
-                      On a MIXED cluster, set spec.agent.nodeSelector alongside it. The two are
-                      not coupled automatically because an all-GPU fleet with no selector is a
-                      legitimate and common installation, and refusing it to protect mixed
-                      clusters would break those. But with tooling declared and no selector,
-                      the DaemonSet lands on CPU nodes too, where --require-real-driver refuses
-                      to start and the hostPath type: Directory check leaves pods in
-                      ContainerCreating — visible and loud, and the installation stays
-                      Ready=False until it is fixed.
+                      On a MIXED cluster, with tooling declared and no selector, the DaemonSet
+                      lands on CPU nodes too. There --require-real-driver applies only where
+                      the node's PCI bus has an NVIDIA GPU or cannot be read: an agent whose
+                      node has no NVIDIA GPU starts without GPUs. The hostPath type: Directory
+                      check still needs binDir and libDirs on every node the agent runs on.
+                      Where they exist only on GPU nodes, set spec.agent.nodeSelector
+                      alongside it, or that check leaves pods on the other nodes in
+                      ContainerCreating, and the installation stays Ready=False until it is
+                      fixed.
                     properties:
                       binDir:
                         default: /usr/bin

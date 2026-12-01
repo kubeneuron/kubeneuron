@@ -1831,7 +1831,8 @@ func (a *Agent) register(ctx context.Context) error {
 			if _, realSMI := a.driver.(*nvml.SMI); !realSMI {
 				// The same defense-in-depth as the static flag's constructor
 				// guard: nothing may arm destructive actions against a driver
-				// that fakes success.
+				// that fakes success. hack/kind-agent-without-gpu.sh looks for
+				// this text in the log of the agents without GPUs.
 				a.log.Error("controller served an armed answer but this agent runs a non-real GPU driver; staying unarmed")
 				break
 			}

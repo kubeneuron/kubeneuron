@@ -32,6 +32,10 @@ import (
 
 var version = "dev"
 
+// sysfsRoot is the sysfs the agent reads the node's PCI bus from, "" for
+// /sys. Only tests set it.
+var sysfsRoot string
+
 func main() {
 	var (
 		cleanAgentData    = flag.Bool("clean-agent-data", false, "empty the agent data volume mounted for uninstall and exit")
@@ -185,9 +189,12 @@ func main() {
 	case *requireRealDriver:
 		// A managed GPU node must never run on the fake driver: it reports
 		// success for ResetGPU and would turn missing tooling into a silent
-		// lie. Crash-looping here is the honest failure mode.
-		log.Error("nvidia-smi not found and -require-real-driver is set; refusing to start with the fake driver")
-		os.Exit(inventory.ExitSMIMissing)
+		// lie. Crash-looping here is the honest failure mode. A node without
+		// an NVIDIA GPU is not such a node (see driverWithoutSMI).
+		var ok bool
+		if driver, ok = driverWithoutSMI(log, *nvidiaSMIPath, sysfsRoot); !ok {
+			os.Exit(inventory.ExitSMIMissing)
+		}
 	default:
 		log.Warn("nvidia-smi not found; using fake GPU driver (no real GPU telemetry or actions)")
 		driver = &nvml.Fake{}
@@ -280,6 +287,31 @@ func main() {
 		}
 		os.Exit(1)
 	}
+}
+
+// driverWithoutSMI is the GPU driver of an agent that requires the real
+// driver and finds no nvidia-smi at smiPath ("" for nvidia-smi on PATH), and
+// false where the agent must not start. A node whose PCI bus, read from the
+// sysfs at sysfsRoot, has no NVIDIA GPU needs no NVIDIA tooling: its agent
+// runs with nvml.NoGPU, which lists no GPU and acts on none. A node whose bus
+// has one, or whose bus cannot be read, is taken for a GPU node that is
+// missing its tooling. The bus is read once, when the agent starts.
+func driverWithoutSMI(log *slog.Logger, smiPath, sysfsRoot string) (nvml.GPUDriver, bool) {
+	where := "at " + smiPath
+	if smiPath == "" {
+		where = "on PATH " + os.Getenv("PATH")
+	}
+	gpu, err := nvml.NVIDIAGPUOnPCI(sysfsRoot)
+	switch {
+	case err != nil:
+		log.Error("no nvidia-smi "+where+", and the PCI bus cannot be read, so the node may have an NVIDIA GPU; refusing to start with the fake driver", "err", err)
+		return nil, false
+	case gpu != "":
+		log.Error("NVIDIA GPU " + gpu + " on the PCI bus, but no nvidia-smi " + where + "; refusing to start with the fake driver")
+		return nil, false
+	}
+	log.Info("no nvidia-smi " + where + "; no NVIDIA GPU on the PCI bus. The agent runs without GPUs, and GPU and destructive actions do not run on this node. If the node should have an NVIDIA GPU, check that its PCI bus lists it.")
+	return nvml.NoGPU{}, true
 }
 
 // adapterFlags collects -adapter and -adapter-option into the agent's

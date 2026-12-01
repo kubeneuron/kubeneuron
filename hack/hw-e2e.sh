@@ -653,11 +653,13 @@ cmd_deploy() {
 	# also installs onto CPU-only clusters. This stand's cluster has a two-node
 	# m6i.large CPU nodegroup beside the GPU one. The nodeSelector keeps the
 	# agent on the GPU nodes. With node-level actions, host tooling armed
-	# fleet-wide would hand --require-real-driver to the CPU agents too: no
-	# nvidia-smi, exit 1, CrashLoopBackOff. The operator's Ready condition
-	# requires every scheduled agent to be available, so
-	# wait_for_installation_ready below would then time out after five minutes
-	# with "condition never met", without ever reaching assert_real_driver.
+	# fleet-wide would hand --require-real-driver to the CPU agents too. With
+	# no NVIDIA GPU on their PCI bus they start without GPUs, but on a node
+	# without binDir or libDirs the agent Pod stays in ContainerCreating. The
+	# operator's Ready condition requires every scheduled agent to be
+	# available, so wait_for_installation_ready below would then time out
+	# after five minutes with "condition never met", without ever reaching
+	# assert_real_driver.
 	log "deploy: arming host tooling on the GPU nodes so the agent runs on a real driver"
 	kubectl -n "$RUNTIME_NAMESPACE" patch kubeneuron "$ROOT_NAME" --type merge \
 		-p '{"spec":{"agent":{"nodeSelector":{"nvidia.com/gpu.present":"true"},"hostTooling":{"binDir":"/usr/bin","libDirs":["/usr/lib64"],"dcgmEndpoint":"nvidia-dcgm.gpu-operator.svc:5555"}}}}'
