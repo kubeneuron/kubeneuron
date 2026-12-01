@@ -119,6 +119,22 @@ const (
 	ActionAutonomous ActionClass = "autonomous"
 )
 
+const (
+	HealthCheckDryRun ReasonCode = "HealthCheckDryRun"
+	HealthCheckPaused ReasonCode = "HealthCheckPaused"
+)
+
+func HealthCheckExplanation(r ReasonCode) string {
+	switch r {
+	case HealthCheckPaused:
+		return "Quick and Extended health checks do not run while automation is paused. A Passive check still works. To run this check, resume automation: kubeneuronctl resume"
+	case HealthCheckDryRun:
+		return "Quick and Extended health checks do not run while the installation is in DryRun: in this mode the agent is not given diagnostic actions. A Passive check still works. Turning execution on also lets recovery policies act. To run this check, set spec.safety.executionMode to Enabled"
+	default:
+		return ""
+	}
+}
+
 // Request is the requested operation.  AcceleratorAction and Scope are
 // intentionally explicit: an action name without its target scope is not an
 // authority to touch a physical device.
@@ -255,14 +271,16 @@ type Snapshot struct {
 	EvidenceMaxAge time.Duration `json:"evidence_max_age"`
 	AgentMaxAge    time.Duration `json:"agent_max_age"`
 
-	GlobalPaused            bool `json:"global_paused,omitempty"`
-	EmergencyStop           bool `json:"emergency_stop,omitempty"`
-	MaintenanceActive       bool `json:"maintenance_active,omitempty"`
-	ChangeFreeze            bool `json:"change_freeze,omitempty"`
-	IncidentConflict        bool `json:"incident_conflict,omitempty"`
-	OwnershipConflict       bool `json:"ownership_conflict,omitempty"`
-	SelectorExcluded        bool `json:"selector_excluded,omitempty"`
-	AutonomyBudgetExhausted bool `json:"autonomy_budget_exhausted,omitempty"`
+	// HealthCheckStopReason captures the dispatch gate for an active health check.
+	HealthCheckStopReason   ReasonCode `json:"health_check_stop_reason,omitempty"`
+	GlobalPaused            bool       `json:"global_paused,omitempty"`
+	EmergencyStop           bool       `json:"emergency_stop,omitempty"`
+	MaintenanceActive       bool       `json:"maintenance_active,omitempty"`
+	ChangeFreeze            bool       `json:"change_freeze,omitempty"`
+	IncidentConflict        bool       `json:"incident_conflict,omitempty"`
+	OwnershipConflict       bool       `json:"ownership_conflict,omitempty"`
+	SelectorExcluded        bool       `json:"selector_excluded,omitempty"`
+	AutonomyBudgetExhausted bool       `json:"autonomy_budget_exhausted,omitempty"`
 
 	// Topology is the node's device topology classification, captured by the
 	// live adapter for physical-device reset requests. It can only refuse: a
@@ -328,6 +346,9 @@ func Evaluate(s Snapshot) Result {
 	// A global stop is always first.  It blocks effects even if the evidence is
 	// otherwise excellent, and it must not be hidden behind a lower-level
 	// profile mismatch.
+	if s.Request.Class == ActionDiagnostic && HealthCheckExplanation(s.HealthCheckStopReason) != "" {
+		return finalize(result, StateBlocked, []ReasonCode{s.HealthCheckStopReason}, s)
+	}
 	if s.EmergencyStop || s.GlobalPaused {
 		return finalize(result, StateBlocked, []ReasonCode{ReasonEmergencyStopActive}, s)
 	}
@@ -816,6 +837,11 @@ func summary(state State, reasons []ReasonCode) string {
 // explanation says, for the reasons that need it, what happened and what to
 // check, in the agent's terms rather than its raw output.
 func explanation(reasons []ReasonCode, s Snapshot) string {
+	if len(reasons) == 1 {
+		if text := HealthCheckExplanation(reasons[0]); text != "" {
+			return text
+		}
+	}
 	if s.NodeLevelDenial != "" && s.Report != nil && (onlyWithoutDCGMClient(*s.Report) || resetUnavailableWithoutDCGMClient(*s.Report)) {
 		if message := inventory.DiagnosticMessage(s.NodeLevelDenial); message != "" && (slices.Contains(reasons, ReasonResetUnavailable) || slices.Contains(reasons, ReasonRuntimeNotReady)) {
 			return message

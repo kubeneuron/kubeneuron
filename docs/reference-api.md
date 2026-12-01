@@ -389,6 +389,11 @@ evidence there, as before. A snapshot captured by an earlier controller has
 neither field and is evaluated as before. This is checked in unit tests; it
 has not run on a live cluster.
 
+For an active diagnostic request the snapshot can carry `health_check_stop_reason`.
+`HealthCheckPaused` means automation is paused. `HealthCheckDryRun` means the
+installation is in DryRun. Either reason blocks Quick and Extended checks.
+Passive checks read existing evidence and omit this field.
+
 The readiness snapshot also records how the installation configures host tooling.
 `host_tooling_disabled` is true when node-level actions are disabled in the
 controller configuration. Where permission is denied, `node_level_denial`

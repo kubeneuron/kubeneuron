@@ -20,6 +20,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/actuator"
 	"github.com/kubeneuron/kubeneuron/internal/config"
+	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/evidence"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
@@ -413,6 +414,7 @@ func New(
 	}
 	if resources, ok := st.(store.OperationalStore); ok {
 		c.operations = operations.New(operations.Options{
+			HealthCheckStopReason:           c.dispatchStopReason,
 			Resources:                       resources,
 			Workflow:                        st,
 			BuildSnapshot:                   c.BuildDecisionSnapshot,
@@ -772,7 +774,7 @@ func (c *Controller) NextAction(r *http.Request, node string) (*types.QueuedActi
 	c.dispatchMu.RLock()
 	defer c.dispatchMu.RUnlock()
 	bootID := r.Header.Get(types.AgentBootIDHeader)
-	if c.agentDispatchStopped() {
+	if c.dispatchStopReason() != "" {
 		// A stop rejects all new remediation, but leaving a host whose GPU
 		// stack KubeNeuron quiesced with monitoring disabled is not a safer
 		// state. Do not claim normally and inspect the result: that would lease
@@ -794,18 +796,21 @@ func (c *Controller) NextAction(r *http.Request, node string) (*types.QueuedActi
 	return queued, err
 }
 
-func (c *Controller) agentDispatchStopped() bool {
+func (c *Controller) dispatchStopReason() decision.ReasonCode {
 	// A controller intentionally built without a gate is an observation/test
 	// seam, not a production remediation controller; preserve its legacy queue
 	// behavior. Every runnable controller wires a gate and is fail-closed here.
 	if c.gate == nil {
-		return false
+		return ""
 	}
 	if c.gate.Paused() {
-		return true
+		return decision.HealthCheckPaused
 	}
 	rc := c.runtime.Load()
-	return rc != nil && rc.SafetyLimits != nil && rc.SafetyLimits.DryRun
+	if rc != nil && rc.SafetyLimits != nil && rc.SafetyLimits.DryRun {
+		return decision.HealthCheckDryRun
+	}
+	return ""
 }
 
 // CompleteAction implements httpapi.Backend. The action must belong to the

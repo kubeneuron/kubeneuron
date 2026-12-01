@@ -430,6 +430,8 @@ steps, run `kubeneuronctl pause`. A step already running can finish.
 The installation-wide `spec.safety.executionMode` still applies on top: under
 `DryRun` nothing executes whatever the policy says.
 
+In DryRun or while automation is paused, the agent is not given Quick or Extended diagnostic actions. A Passive check still reads existing evidence. Turning execution on also lets recovery policies act.
+
 > **Warning.** Automatic mode acts without asking. For the node pools and fault classes you list here, KubeNeuron drains the node and restarts or replaces it through your cloud provider's API as soon as the conditions of your policy are met. Workloads on that node are stopped. A replacement instance may not be available, and the cloud provider bills instances according to its own terms. When replacement adds a node first, two instances run and are billed until the old one is removed, and your quota must allow the extra instance. You are responsible for the policy you set here and for its effect on your workloads. Start in dry-run, then in approval mode, before enabling automatic mode.
 
 An automatic policy is an approval given in advance, not the absence of one.

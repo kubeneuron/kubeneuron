@@ -351,7 +351,7 @@ func (m *Manager) AttachSimulation(ctx context.Context, actor, planID, simulatio
 	})
 }
 
-func (m *Manager) attachSimulation(ctx context.Context, w store.OperationalTx, actor, planID, simulationID string, expectedVersion int) (*GPUAutonomyPlan, error) {
+func (m *Manager) attachSimulation(ctx context.Context, w store.OperationalWriter, actor, planID, simulationID string, expectedVersion int) (*GPUAutonomyPlan, error) {
 	resource, plan, err := m.loadAutonomyPlan(ctx, w, planID)
 	if err != nil {
 		return nil, err
@@ -399,7 +399,7 @@ func (m *Manager) ApproveAutonomyPlan(ctx context.Context, actor, planID, role s
 	})
 }
 
-func (m *Manager) approveAutonomyPlan(ctx context.Context, w store.OperationalTx, actor, planID, role string, expectedVersion int) (*GPUAutonomyPlan, error) {
+func (m *Manager) approveAutonomyPlan(ctx context.Context, w store.OperationalWriter, actor, planID, role string, expectedVersion int) (*GPUAutonomyPlan, error) {
 	resource, plan, err := m.loadAutonomyPlan(ctx, w, planID)
 	if err != nil {
 		return nil, err
@@ -489,7 +489,7 @@ func (m *Manager) ResumeAutonomyPlan(ctx context.Context, actor, planID, reason 
 	})
 }
 
-func (m *Manager) resumeAutonomyPlan(ctx context.Context, w store.OperationalTx, actor, planID, reason string, expectedVersion int) (*GPUAutonomyPlan, error) {
+func (m *Manager) resumeAutonomyPlan(ctx context.Context, w store.OperationalWriter, actor, planID, reason string, expectedVersion int) (*GPUAutonomyPlan, error) {
 	resource, plan, err := m.loadAutonomyPlan(ctx, w, planID)
 	if err != nil {
 		return nil, err
@@ -531,7 +531,7 @@ func (m *Manager) ResumeAutonomyPlanRequest(ctx context.Context, actor, planID, 
 		})
 }
 
-func (m *Manager) transitionAutonomyPlan(ctx context.Context, w store.OperationalTx, actor, planID string, target AutonomyPlanState, reason string, expectedVersion int) (*GPUAutonomyPlan, error) {
+func (m *Manager) transitionAutonomyPlan(ctx context.Context, w store.OperationalWriter, actor, planID string, target AutonomyPlanState, reason string, expectedVersion int) (*GPUAutonomyPlan, error) {
 	resource, plan, err := m.loadAutonomyPlan(ctx, w, planID)
 	if err != nil {
 		return nil, err
@@ -1293,7 +1293,7 @@ func (m *Manager) loadAutonomyEffect(ctx context.Context, id string) (*types.Ope
 	return resource, &effect, nil
 }
 
-func (m *Manager) saveAutonomyEffect(ctx context.Context, w store.OperationalTx, resource *types.OperationalResource, effect *AutonomyEffectRecord) error {
+func (m *Manager) saveAutonomyEffect(ctx context.Context, w store.OperationalWriter, resource *types.OperationalResource, effect *AutonomyEffectRecord) error {
 	effect.ResourceVersion = resource.Version + 1
 	payload, err := marshalPayload(effect)
 	if err != nil {
@@ -1307,7 +1307,7 @@ func (m *Manager) saveAutonomyEffect(ctx context.Context, w store.OperationalTx,
 	return nil
 }
 
-func (m *Manager) blockAutonomyEffect(ctx context.Context, w store.OperationalTx, resource *types.OperationalResource, effect *AutonomyEffectRecord, reason string) error {
+func (m *Manager) blockAutonomyEffect(ctx context.Context, w store.OperationalWriter, resource *types.OperationalResource, effect *AutonomyEffectRecord, reason string) error {
 	now := m.now().UTC()
 	effect.State, effect.Summary, effect.UpdatedAt = "blocked", reason, now
 	if err := m.saveAutonomyEffect(ctx, w, resource, effect); err != nil {
@@ -1316,7 +1316,7 @@ func (m *Manager) blockAutonomyEffect(ctx context.Context, w store.OperationalTx
 	return m.auditThrough(ctx, w, types.ResourceAutonomyEffect, effect.ID, "system", "block-effect", "", effect.DecisionSnapshotID, nil, reason)
 }
 
-func (m *Manager) moveAutonomyPlan(ctx context.Context, w store.OperationalTx, expected *GPUAutonomyPlan, state AutonomyPlanState, reason string) error {
+func (m *Manager) moveAutonomyPlan(ctx context.Context, w store.OperationalWriter, expected *GPUAutonomyPlan, state AutonomyPlanState, reason string) error {
 	if expected == nil {
 		return fmt.Errorf("%w: autonomy plan is unavailable", ErrInvalidState)
 	}
@@ -1342,7 +1342,7 @@ func (m *Manager) moveAutonomyPlan(ctx context.Context, w store.OperationalTx, e
 	return m.auditThrough(ctx, w, types.ResourceAutonomyPlan, expected.ID, "system", "reconcile", "", plan.SimulationID, map[string]string{"reason": reason}, string(state))
 }
 
-func (m *Manager) createAutonomyRollout(ctx context.Context, w store.OperationalTx, actor string, plan *GPUAutonomyPlan) (*AutonomyRollout, error) {
+func (m *Manager) createAutonomyRollout(ctx context.Context, w store.OperationalWriter, actor string, plan *GPUAutonomyPlan) (*AutonomyRollout, error) {
 	now := m.now().UTC()
 	executionMode := "simulation-only"
 	if m.autonomyExecute != nil {
@@ -1366,7 +1366,7 @@ func (m *Manager) createAutonomyRollout(ctx context.Context, w store.Operational
 	return rollout, nil
 }
 
-func (m *Manager) loadAutonomyPlan(ctx context.Context, w store.OperationalTx, id string) (*types.OperationalResource, *GPUAutonomyPlan, error) {
+func (m *Manager) loadAutonomyPlan(ctx context.Context, w store.OperationalWriter, id string) (*types.OperationalResource, *GPUAutonomyPlan, error) {
 	resource, err := w.GetOperationalResource(ctx, types.ResourceAutonomyPlan, id)
 	if err != nil {
 		return nil, nil, err
@@ -1384,7 +1384,7 @@ func (m *Manager) getAutonomyPlan(ctx context.Context, id string) (*GPUAutonomyP
 	return plan, err
 }
 
-func (m *Manager) saveAutonomyPlan(ctx context.Context, w store.OperationalTx, resource *types.OperationalResource, plan *GPUAutonomyPlan, actor string) error {
+func (m *Manager) saveAutonomyPlan(ctx context.Context, w store.OperationalWriter, resource *types.OperationalResource, plan *GPUAutonomyPlan, actor string) error {
 	// Persist the version the caller will see after this transition in the
 	// payload too. It makes optimistic-concurrency usable from REST/CLI without
 	// exposing the store envelope as a second competing representation.
@@ -1401,7 +1401,7 @@ func (m *Manager) saveAutonomyPlan(ctx context.Context, w store.OperationalTx, r
 	return nil
 }
 
-func (m *Manager) getAutonomyRollout(ctx context.Context, w store.OperationalTx, id string) (*AutonomyRollout, error) {
+func (m *Manager) getAutonomyRollout(ctx context.Context, w store.OperationalWriter, id string) (*AutonomyRollout, error) {
 	if id == "" {
 		return nil, fmt.Errorf("autonomy rollout is missing")
 	}
@@ -1417,7 +1417,7 @@ func (m *Manager) getAutonomyRollout(ctx context.Context, w store.OperationalTx,
 	return &rollout, nil
 }
 
-func (m *Manager) saveAutonomyRollout(ctx context.Context, w store.OperationalTx, rollout *AutonomyRollout) error {
+func (m *Manager) saveAutonomyRollout(ctx context.Context, w store.OperationalWriter, rollout *AutonomyRollout) error {
 	resource, err := w.GetOperationalResource(ctx, types.ResourceAutonomyRollout, rollout.ID)
 	if err != nil {
 		return err
@@ -1438,7 +1438,7 @@ func (m *Manager) saveAutonomyRollout(ctx context.Context, w store.OperationalTx
 	return nil
 }
 
-func (m *Manager) updateAutonomyRollout(ctx context.Context, w store.OperationalTx, id string, state AutonomyPlanState, reason string, observations []AutonomyObservation) error {
+func (m *Manager) updateAutonomyRollout(ctx context.Context, w store.OperationalWriter, id string, state AutonomyPlanState, reason string, observations []AutonomyObservation) error {
 	rollout, err := m.getAutonomyRollout(ctx, w, id)
 	if err != nil {
 		return err

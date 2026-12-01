@@ -113,6 +113,7 @@ type TopologyBuilder func(context.Context, string) (topology.Classification, err
 // retain lease and emergency-stop semantics rather than inventing a second
 // dispatcher.
 type Manager struct {
+	healthCheckStopReason           func() decision.ReasonCode
 	resources                       store.OperationalStore
 	workflow                        store.Store
 	buildSnapshot                   SnapshotBuilder
@@ -135,6 +136,7 @@ type Manager struct {
 // Options wires a Manager.  No nil dependency is silently replaced with an
 // in-memory fake: writes fail closed when durable backing is unavailable.
 type Options struct {
+	HealthCheckStopReason           func() decision.ReasonCode
 	Resources                       store.OperationalStore
 	Workflow                        store.Store
 	BuildSnapshot                   SnapshotBuilder
@@ -161,6 +163,7 @@ func New(options Options) *Manager {
 		log = slog.New(slog.DiscardHandler)
 	}
 	return &Manager{
+		healthCheckStopReason:           options.HealthCheckStopReason,
 		resources:                       options.Resources,
 		workflow:                        options.Workflow,
 		buildSnapshot:                   options.BuildSnapshot,
@@ -598,7 +601,7 @@ type DecisionSnapshot struct {
 	CreatedAt time.Time         `json:"created_at"`
 }
 
-func (m *Manager) captureDecision(ctx context.Context, w store.OperationalTx, actor string, snapshot decision.Snapshot, requestID string) (*DecisionSnapshot, error) {
+func (m *Manager) captureDecision(ctx context.Context, w store.OperationalWriter, actor string, snapshot decision.Snapshot, requestID string) (*DecisionSnapshot, error) {
 	if err := m.requireResources(); err != nil {
 		return nil, err
 	}
@@ -999,7 +1002,7 @@ func (m *Manager) getCandidate(ctx context.Context, id string) (*CandidateConfig
 	return m.getCandidateIn(ctx, m.resources, id)
 }
 
-func (m *Manager) getCandidateIn(ctx context.Context, w store.OperationalTx, id string) (*CandidateConfiguration, error) {
+func (m *Manager) getCandidateIn(ctx context.Context, w store.OperationalWriter, id string) (*CandidateConfiguration, error) {
 	resource, err := w.GetOperationalResource(ctx, types.ResourceCandidateConfiguration, id)
 	if err != nil {
 		return nil, err
@@ -1382,7 +1385,7 @@ func (m *Manager) getPreview(ctx context.Context, id string) (*PolicyImpactPrevi
 	return m.getPreviewIn(ctx, m.resources, id)
 }
 
-func (m *Manager) getPreviewIn(ctx context.Context, w store.OperationalTx, id string) (*PolicyImpactPreview, error) {
+func (m *Manager) getPreviewIn(ctx context.Context, w store.OperationalWriter, id string) (*PolicyImpactPreview, error) {
 	resource, err := w.GetOperationalResource(ctx, types.ResourcePolicyImpactPreview, id)
 	if err != nil {
 		return nil, err
@@ -1692,7 +1695,12 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 	} else if !errors.Is(lookupErr, store.ErrNotFound) {
 		return nil, false, lookupErr
 	}
-	if request.Profile != HealthCheckPassive {
+	if request.Profile == HealthCheckPassive {
+		snapshot.HealthCheckStopReason = ""
+	} else if m.healthCheckStopReason != nil {
+		snapshot.HealthCheckStopReason = m.healthCheckStopReason()
+	}
+	if request.Profile != HealthCheckPassive && snapshot.HealthCheckStopReason == "" {
 		if err := m.checkDiagnosticConcurrency(ctx, request.Node); err != nil {
 			return nil, false, err
 		}
@@ -1856,7 +1864,7 @@ func (m *Manager) getHealthCheck(ctx context.Context, id string) (*HealthCheckRu
 	return m.getHealthCheckIn(ctx, m.resources, id)
 }
 
-func (m *Manager) getHealthCheckIn(ctx context.Context, w store.OperationalTx, id string) (*HealthCheckRun, error) {
+func (m *Manager) getHealthCheckIn(ctx context.Context, w store.OperationalWriter, id string) (*HealthCheckRun, error) {
 	resource, err := w.GetOperationalResource(ctx, types.ResourceHealthCheckRun, id)
 	if err != nil {
 		return nil, err
@@ -2152,6 +2160,11 @@ func (m *Manager) observeQueuedHealthChecks(ctx context.Context) error {
 			}
 			now := m.now().UTC()
 			changed := false
+			cancelUnissued := false
+			var stopped decision.ReasonCode
+			if m.healthCheckStopReason != nil {
+				stopped = m.healthCheckStopReason()
+			}
 			switch {
 			case errors.Is(err, store.ErrNotFound):
 				run.State, run.Outcome, changed = "failed", "diagnostic action record disappeared", true
@@ -2162,11 +2175,17 @@ func (m *Manager) observeQueuedHealthChecks(ctx context.Context) error {
 				changed = true
 			case queued.Dead:
 				run.State, run.Outcome, changed = "failed", "diagnostic action exhausted its lease retry budget", true
+			case queued.Attempts == 0 && stopped != "":
+				cancelUnissued = true
+				run.State, run.Outcome, changed = "cancelled", "This check was cancelled before the agent received it: "+decision.HealthCheckExplanation(stopped), true
 			case now.After(run.Deadline):
-				if canceller, ok := m.workflow.(store.PendingActionCanceller); ok {
-					_, _ = canceller.CancelPendingAction(ctx, run.ActionID)
+				cancelUnissued = queued.Attempts == 0
+				run.State, changed = "timed_out", true
+				if cancelUnissued {
+					run.Outcome = "The agent was not given this check before its deadline. Run the check again once the agent on the node reports; to see whether it does: kubeneuronctl health"
+				} else {
+					run.Outcome = "The controller issued this check but received no result before the deadline. See the agent's log on the node"
 				}
-				run.State, run.Outcome, changed = "timed_out", "diagnostic deadline elapsed", true
 			}
 			if !changed {
 				continue
@@ -2179,6 +2198,26 @@ func (m *Manager) observeQueuedHealthChecks(ctx context.Context) error {
 			}
 			resource.State, resource.Payload = run.State, payload
 			err = m.inTx(ctx, func(w store.OperationalTx) error {
+				if cancelUnissued {
+					cancelled, err := w.CancelUnissuedAction(ctx, run.ActionID)
+					if err != nil {
+						return err
+					}
+					if !cancelled {
+						return store.ErrOperationalConflict
+					}
+				}
+				if run.State == "timed_out" && !cancelUnissued {
+					cancelled, err := w.CancelUnheldAction(ctx, run.ActionID)
+					if err != nil {
+						return err
+					}
+					if cancelled {
+						if err := m.auditThrough(ctx, w, types.ResourceHealthCheckRun, run.ID, "system", "cancel-action", "", run.DecisionSnapshotID, map[string]string{"action_id": run.ActionID}, "the check had timed out and no agent held its action; the action was cancelled and is not issued again"); err != nil {
+							return err
+						}
+					}
+				}
 				if err := w.UpdateOperationalResource(ctx, resource, resource.Version); err != nil {
 					return err
 				}
@@ -2407,7 +2446,7 @@ func (m *Manager) CreateSimulation(ctx context.Context, actor string, request Si
 	return simulation, false, nil
 }
 
-func (m *Manager) createSimulationIn(ctx context.Context, w store.OperationalTx, actor string, request SimulationRequest, id string, snapshot decision.Snapshot) (*RemediationSimulation, error) {
+func (m *Manager) createSimulationIn(ctx context.Context, w store.OperationalWriter, actor string, request SimulationRequest, id string, snapshot decision.Snapshot) (*RemediationSimulation, error) {
 	captured, err := m.captureDecision(ctx, w, actor, snapshot, request.IdempotencyKey)
 	if err != nil {
 		return nil, err
@@ -2460,7 +2499,7 @@ func (m *Manager) getSimulation(ctx context.Context, id string) (*RemediationSim
 	return m.getSimulationIn(ctx, m.resources, id)
 }
 
-func (m *Manager) getSimulationIn(ctx context.Context, w store.OperationalTx, id string) (*RemediationSimulation, error) {
+func (m *Manager) getSimulationIn(ctx context.Context, w store.OperationalWriter, id string) (*RemediationSimulation, error) {
 	resource, err := w.GetOperationalResource(ctx, types.ResourceRemediationSimulation, id)
 	if err != nil {
 		return nil, err

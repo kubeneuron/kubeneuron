@@ -1135,3 +1135,35 @@ func TestAutonomyDefaultExpiryRetryAndEffectDispatchClaim(t *testing.T) {
 		t.Fatalf("executor calls = %d, want one", calls)
 	}
 }
+
+func TestStoppedHealthChecksPersistWithoutAction(t *testing.T) {
+	mgr, st, _ := newOperationManager(t)
+	defer func() { _ = st.Close() }()
+	for _, mode := range []decision.ReasonCode{decision.HealthCheckDryRun, decision.HealthCheckPaused} {
+		for _, profile := range []HealthCheckProfile{HealthCheckQuick, HealthCheckExtended, HealthCheckPassive} {
+			mgr.healthCheckStopReason = func() decision.ReasonCode { return mode }
+			req := HealthCheckRequest{Node: "gpu-a", Profile: profile, Reason: "verify", IdempotencyKey: string(mode) + string(profile)}
+			run, _, err := mgr.CreateHealthCheck(t.Context(), "alice", req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run.ActionID != "" {
+				t.Fatalf("queued %s", run.ActionID)
+			}
+			if profile == HealthCheckPassive {
+				if run.State != "completed" {
+					t.Fatal(run.State)
+				}
+				continue
+			}
+			if run.State != "blocked" || len(run.Decision.ReasonCodes) != 1 || run.Decision.ReasonCodes[0] != mode || !strings.Contains(run.Outcome, decision.HealthCheckExplanation(mode)) {
+				t.Fatalf("run: %+v", run)
+			}
+			mgr.healthCheckStopReason = nil
+			replay, reused, err := mgr.CreateHealthCheck(t.Context(), "alice", req)
+			if err != nil || !reused || replay.ID != run.ID || replay.Outcome != run.Outcome {
+				t.Fatalf("retry: %+v, %v", replay, err)
+			}
+		}
+	}
+}

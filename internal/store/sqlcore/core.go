@@ -1911,6 +1911,17 @@ func (q *Queries) CancelPendingAction(ctx context.Context, actionID string) (boo
 	return affected > 0, nil
 }
 
+// CancelUnissuedAction races the first lease claim in a single SQL statement.
+func (q *Queries) CancelUnissuedAction(ctx context.Context, id string) (bool, error) {
+	result, err := q.db.ExecContext(ctx, `UPDATE actions SET state='cancelled', updated_at=?
+		WHERE id=? AND state='pending' AND attempts=0`, ts(time.Now()), id)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
 // CancelUnheldAction tombstones exactly one action that no live lease holds:
 // one still pending, or one whose lease has expired. The lease is the node's
 // promise to be running the action, so an expired one is provably not

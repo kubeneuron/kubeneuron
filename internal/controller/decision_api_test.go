@@ -50,3 +50,32 @@ func TestBuildDecisionSnapshotFencesIncidentAndLeasedActionOwnership(t *testing.
 		t.Fatalf("live action lease must independently fence ownership: %#v", snapshot)
 	}
 }
+
+func TestDiagnosticSnapshotNamesDispatchStop(t *testing.T) {
+	c, st := newIngestTestController(t)
+	ctx := t.Context()
+	if err := st.UpsertNode(ctx, &types.Node{Name: "node", UID: "uid", AgentLastSeen: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []decision.ReasonCode{decision.HealthCheckDryRun, decision.HealthCheckPaused} {
+		if want == decision.HealthCheckPaused {
+			c.gate.Pause()
+		}
+		for _, class := range []decision.ActionClass{decision.ActionDiagnostic, decision.ActionObserve} {
+			s, err := c.BuildDecisionSnapshot(ctx, "node", decision.Request{Class: class})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if class == decision.ActionObserve {
+				if s.HealthCheckStopReason != "" {
+					t.Fatal(s.HealthCheckStopReason)
+				}
+				continue
+			}
+			d := decision.Evaluate(s)
+			if s.HealthCheckStopReason != want || d.State != decision.StateBlocked || d.ReasonCodes[0] != want {
+				t.Fatalf("%s: %+v", want, d)
+			}
+		}
+	}
+}

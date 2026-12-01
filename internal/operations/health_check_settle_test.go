@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -59,7 +60,7 @@ func TestTimedOutHealthCheckActionIsCancelledOnceItsLeaseExpires(t *testing.T) {
 			}
 			reconcile()
 			ended, err := mgr.GetHealthCheck(ctx, run.ID)
-			if err != nil || ended.State != "timed_out" {
+			if err != nil || ended.State != "timed_out" || !strings.Contains(ended.Outcome, "controller issued this check") {
 				t.Fatalf("run after its deadline = %#v err=%v; want timed_out", ended, err)
 			}
 
@@ -161,6 +162,9 @@ func TestCancellingAHealthCheckWhoseActionAnAgentClaimedIsRefused(t *testing.T) 
 	if ended, err := mgr.GetHealthCheck(ctx, run.ID); err != nil || ended.State != "timed_out" {
 		t.Fatalf("run after its deadline = %#v err=%v; want timed_out", ended, err)
 	}
+	if next, err := st.ClaimNextAction(ctx, "gpu-a", "", time.Minute); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("claim after deadline: %+v, %v", next, err)
+	}
 	if settled, err := st.GetAction(ctx, run.ActionID); err != nil || !settled.Cancelled {
 		t.Fatalf("action after the reconciliation = %+v err=%v; want cancelled", settled, err)
 	}
@@ -221,5 +225,84 @@ func expireActionLease(t *testing.T, st *sqlite.Store, id string) {
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		t.Fatalf("expire the lease of %s: %d rows, want 1", id, n)
+	}
+}
+
+func TestUnissuedHealthCheckSettlesWhenDispatchStopsOrDeadlinePasses(t *testing.T) {
+	for _, stop := range []decision.ReasonCode{decision.HealthCheckDryRun, decision.HealthCheckPaused, ""} {
+		m, st, _ := newOperationManager(t)
+		t.Cleanup(func() { _ = st.Close() })
+		ctx := t.Context()
+		run, _, err := m.CreateHealthCheck(ctx, "alice", HealthCheckRequest{Node: "gpu-a", Profile: HealthCheckQuick, Reason: "verify", IdempotencyKey: "check"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.healthCheckStopReason = func() decision.ReasonCode { return stop }
+		state, outcome := "cancelled", decision.HealthCheckExplanation(stop)
+		if stop == "" {
+			m.now = func() time.Time { return run.Deadline.Add(time.Second) }
+			state, outcome = "timed_out", "The agent was not given this check before its deadline. Run the check again once the agent on the node reports; to see whether it does: kubeneuronctl health"
+		}
+		if err := m.ReconcileHealthChecks(ctx); err != nil {
+			t.Fatal(err)
+		}
+		got, err := m.GetHealthCheck(ctx, run.ID)
+		if err != nil || got.State != state || !strings.Contains(got.Outcome, outcome) {
+			t.Fatalf("%s: %+v, %v", stop, got, err)
+		}
+		action, err := st.GetAction(ctx, run.ActionID)
+		if err != nil || !action.Cancelled || action.Attempts != 0 {
+			t.Fatalf("action: %+v, %v", action, err)
+		}
+	}
+}
+
+func TestDispatchStopLosesToFirstClaim(t *testing.T) {
+	m, st, _ := newOperationManager(t)
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := t.Context()
+	run, _, err := m.CreateHealthCheck(ctx, "alice", HealthCheckRequest{Node: "gpu-a", Profile: HealthCheckQuick, Reason: "verify", IdempotencyKey: "race"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The observer has read attempts=0. Issue a lease before its guarded update.
+	m.healthCheckStopReason = func() decision.ReasonCode {
+		a, err := st.ClaimNextAction(ctx, "gpu-a", "", time.Hour)
+		if err != nil || a.Action.ID != run.ActionID {
+			t.Fatalf("claim: %+v, %v", a, err)
+		}
+		return decision.HealthCheckPaused
+	}
+	if err := m.observeQueuedHealthChecks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.GetHealthCheck(ctx, run.ID)
+	if err != nil || got.State != "queued" {
+		t.Fatalf("run: %+v, %v", got, err)
+	}
+	a, err := st.GetAction(ctx, run.ActionID)
+	if err != nil || a.Attempts != 1 || a.Cancelled {
+		t.Fatalf("action: %+v, %v", a, err)
+	}
+}
+
+func TestObserverDoesNotAttributeExternalCancellationToDryRun(t *testing.T) {
+	m, st, _ := newOperationManager(t)
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := t.Context()
+	run, _, err := m.CreateHealthCheck(ctx, "alice", HealthCheckRequest{Node: "gpu-a", Profile: HealthCheckQuick, Reason: "verify", IdempotencyKey: "cancel"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.CancelPendingAction(ctx, run.ActionID); err != nil || !ok {
+		t.Fatalf("operator cancellation: %t, %v", ok, err)
+	}
+	m.healthCheckStopReason = func() decision.ReasonCode { return decision.HealthCheckDryRun }
+	if err := m.observeQueuedHealthChecks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.GetHealthCheck(ctx, run.ID)
+	if err != nil || got.Outcome != "cancelled by safety stop or operator" {
+		t.Fatalf("run: %+v, %v", got, err)
 	}
 }

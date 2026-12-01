@@ -918,7 +918,7 @@ async function requestHealthCheck(){
   const node=$("healthNode").value.trim(), reason=$("healthReason").value.trim();
   if(!node || !reason){ toast("health check needs node and reason", "bad"); return; }
   const body={actor:$("healthActor").value.trim()||actor(),node,reason,profile:$("healthProfile").value,device_id:$("healthDevice").value.trim(),tenant:$("opsTenant").value.trim(),cluster:$("opsCluster").value.trim()};
-  try { const run=await api("/api/v1/health-checks","POST",body,{"Idempotency-Key":operationKey()}); toast(`health check ${run.id}: ${run.state}`,run.state==="blocked"?"bad":"good"); await loadOperations(); }
+  try { const run=await api("/api/v1/health-checks","POST",body,{"Idempotency-Key":operationKey()}); toast(run.state==="blocked" ? run.outcome : `health check ${run.id}: ${run.state}`,run.state==="blocked"?"bad":"good"); await loadOperations(); }
   catch(e){ toast(e.message,"bad"); }
 }
 async function cancelHealthCheck(id, version){

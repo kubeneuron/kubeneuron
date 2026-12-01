@@ -340,6 +340,11 @@ type PendingActionCanceller interface {
 	CancelPendingAction(ctx context.Context, actionID string) (bool, error)
 }
 
+// UnissuedActionCanceller cancels a pending action only before its first lease.
+type UnissuedActionCanceller interface {
+	CancelUnissuedAction(ctx context.Context, actionID string) (bool, error)
+}
+
 // UnheldActionCanceller is the narrow operation that settles the queue entry
 // of a diagnostic whose health check ended without its result. It tombstones
 // one action that no live lease holds: one still pending, or one whose lease
@@ -483,6 +488,13 @@ type OperationalStore interface {
 // discarded together when it does not. Reads through the Tx see the Tx's own
 // uncommitted writes. fn must not retain the Tx or call back into the store.
 type OperationalTx interface {
+	UnissuedActionCanceller
+	UnheldActionCanceller
+	OperationalWriter
+}
+
+// OperationalWriter is the resource and audit view shared by stores and transactions.
+type OperationalWriter interface {
 	GetOperationalResource(ctx context.Context, kind types.OperationalResourceKind, id string) (*types.OperationalResource, error)
 	CreateOperationalResource(ctx context.Context, resource *types.OperationalResource) error
 	UpdateOperationalResource(ctx context.Context, resource *types.OperationalResource, expectedVersion int) error

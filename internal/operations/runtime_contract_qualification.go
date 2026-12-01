@@ -680,7 +680,7 @@ func (m *Manager) ObserveRuntimeContractQualification(ctx context.Context, actor
 // auditThrough appends one qualification audit event through the transaction
 // that carries the resource write it describes, so the event and the state it
 // records commit together.
-func (m *Manager) auditThrough(ctx context.Context, tx store.OperationalTx, kind types.OperationalResourceKind, resourceID, actor, action, requestID, decisionID string, params map[string]string, result string) error {
+func (m *Manager) auditThrough(ctx context.Context, tx store.OperationalWriter, kind types.OperationalResourceKind, resourceID, actor, action, requestID, decisionID string, params map[string]string, result string) error {
 	return tx.AppendOperationalAudit(ctx, &types.OperationalAuditEvent{
 		Kind: kind, ResourceID: resourceID, Time: m.now().UTC(), Actor: actor, Action: action,
 		RequestID: requestID, DecisionID: decisionID, Params: params, Result: result,

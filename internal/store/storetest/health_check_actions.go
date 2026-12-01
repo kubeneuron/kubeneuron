@@ -24,6 +24,29 @@ import (
 func HealthCheckActions(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 	ctx := context.Background()
 
+	t.Run("cancel only before the first lease", func(t *testing.T) {
+		c := open(t)
+		for _, state := range []string{"pending", "claimed", "done", "cancelled"} {
+			enqueue(t, c, state, types.Action{ID: state, Type: types.ActionRunDiag})
+			switch state {
+			case "claimed", "done":
+				a := claim(t, c, state)
+				if state == "done" {
+					if err := c.CompleteClaimedAction(ctx, state, a.LeaseToken, "", types.ActionResult{ActionID: state, OK: true}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "cancelled":
+				if _, err := c.CancelPendingAction(ctx, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if cancelled, err := c.CancelUnissuedAction(ctx, state); err != nil || cancelled != (state == "pending") {
+				t.Fatalf("%s: %v, %v", state, cancelled, err)
+			}
+		}
+	})
+
 	for _, ids := range []struct{ name, run, action string }{
 		{"action ID is the run ID", "health-1", "health-1"},
 		{"action ID of an earlier controller", "health-1", "healthcheck/health-1"},

@@ -71,6 +71,9 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 			Digest:     evidenceReferenceDigest("controller", rc.SourceDigest, now.UTC().Format(time.RFC3339Nano)),
 		}},
 	}
+	if request.Class == decision.ActionDiagnostic {
+		snapshot.HealthCheckStopReason = c.dispatchStopReason()
+	}
 	if !node.AgentLastSeen.IsZero() {
 		snapshot.EvidenceSources = append(snapshot.EvidenceSources, "agent")
 		snapshot.EvidenceRefs = append(snapshot.EvidenceRefs, decision.EvidenceRef{
