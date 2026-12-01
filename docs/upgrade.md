@@ -392,6 +392,14 @@ If a policy's circuit breaker tripped on rc.1, upgrading preserves the trip for 
 
 Always: **CRDs → operator → controller/agent images.**
 
+Upgrading from v1.0.0-rc.1: run both upgrade steps without a pause; install.sh does
+both in one call. Between step 1 and step 2 the v1.0.0-rc.1 controller does not run
+if any policy has a replacement block, which the default cloud pack has: the API, the
+panel and webhooks refuse requests, and no recovery runs. The v1.0.0-rc.1 agents stop
+as well, first on one node per DaemonSet, then on all nodes. Step 2 replaces both
+with the new version. Compared on a local API server with the v1.0.0-rc.1 binaries;
+not a verified upgrade on a cluster.
+
 1. **CRDs and operator** (from the release's install manifest):
 
    ```sh
