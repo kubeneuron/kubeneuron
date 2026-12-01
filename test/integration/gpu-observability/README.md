@@ -21,6 +21,13 @@ nodes, with the webhook token redacted. It saves them to
 `KIND_ARTIFACTS_DIR`, or by default to a directory beside its work directory
 that it keeps on exit.
 
+The harness's own polling waits count seconds on the host's clock, but the
+kind nodes run in a VM that stops while the host sleeps. So when such a wait
+fails, it also says if the host's clock jumped while it waited, or if the kind
+nodes' clock is behind the host's: the host probably slept, and the result is
+not reliable. The wait is neither extended nor retried. The check of the
+controller sink's bearer token prints the token redacted.
+
 ## What runs
 
 | Piece | Source | Notes |

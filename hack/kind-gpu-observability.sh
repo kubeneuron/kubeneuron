@@ -581,6 +581,45 @@ PY
 	}
 	assert_true "failure state: the webhook token and recorded Authorization values are redacted, the rest is kept" redact_check
 
+	# -- failed waits and the host clock -----------------------------------------
+	# A failed wait names a jump of the host clock and a kind node clock behind
+	# the host's, and calls a slow poll neither. Stubs: a pause that moves
+	# SECONDS on instead of sleeping, a docker that prints the node clock, and
+	# a metrics query that always counts 0.
+	clock_pause() { SECONDS=$((SECONDS + clock_step)); }
+	clock_case() {
+		# clock_case <seconds each pause moves the clock on> <node clock lag>
+		# <wait...> -> what the wait prints when what it waits for never comes.
+		# The stand-ins and the moved clock stay in the subshell.
+		local clock_step=$1
+		printf '#!/bin/sh\necho $(($(date -u +%%s) - %s))\n' "$2" >"$tmp/docker-clock"
+		chmod +x "$tmp/docker-clock"
+		shift 2
+		# shellcheck disable=SC2329 # The wait in "$@" calls the stand-ins.
+		(
+			sleep() { clock_pause; }
+			timeout() { "${@:2}"; }
+			count_value() { echo 0; }
+			clock_step=3600 clock_pause # the wait starts an hour into the run
+			DOCKER_BIN=$tmp/docker-clock "$@" 2>&1 || true
+		)
+	}
+	clock_check() {
+		# wait_until pauses 5 s between polls and wait_for_count 10 s. Two
+		# jumps add up; four polls, each less than CLOCK_JUMP_SECONDS late, are
+		# no jump. Measured values may be over by a second or more, as real
+		# time passes too.
+		local until=(wait_until "stub wait" 120 false) count=(wait_for_count "stub count" stub_expr 1 120)
+		local until_failed='FAIL stub wait after 120s (last: <no output>)' count_failed='FAIL stub count: want count 1, got 0 after 120s: stub_expr'
+		local slept='the host probably slept; the result is not reliable'
+		[[ $(clock_case 100 0 "${until[@]}") == "$until_failed"$'\n     '"the host clock jumped 19"[0-9]" s during this wait: $slept" ]] &&
+			[[ $(clock_case 40 300 "${until[@]}") == "$until_failed"$'\n     '"the kind nodes' clock is 30"[0-9]" s behind the host's: $slept" ]] &&
+			[[ $(clock_case 40 0 "${until[@]}") == "$until_failed" ]] &&
+			[[ $(clock_case 100 300 "${count[@]}") == "$count_failed"$'\n     '"the host clock jumped 18"[0-9]" s during this wait and the kind nodes' clock is 30"[0-9]" s behind the host's: $slept" ]] &&
+			[[ $(clock_case 40 0 "${count[@]}") == "$count_failed" ]]
+	}
+	assert_true "failed waits: a jump of the host clock and a kind node clock behind the host's are named, a slow poll is not" clock_check
+
 	# -- manifests render and parse ---------------------------------------------
 	render_fixture_manifest "$tmp" "$FIXTURE_IMAGE" node-a node-b
 	sed "s/__NAMESPACE__/$PIPELINE_NAMESPACE/g" "$FIXTURE_DIR/vmagent.yaml" >"$tmp/vmagent.yaml"
@@ -699,17 +738,58 @@ approx() {
 	"$JQ_BIN" -en --argjson a "$1" --argjson e "$2" --argjson t "$3" '(($a-$e)|fabs) <= $t' >/dev/null
 }
 
+# The waits below time out on the host's clock, but the kind nodes run in a VM
+# that stops while the host sleeps, so a wait can run out although the cluster
+# had no time. A failed wait says so when, while it waited, two polls were more
+# than CLOCK_JUMP_SECONDS further apart than the pause between them (each poll
+# makes one API call, bounded at 30 s), or when the kind nodes' clock is
+# CLOCK_LAG_SECONDS or more behind the host's. It neither waits longer nor
+# retries.
+CLOCK_JUMP_SECONDS=60
+CLOCK_LAG_SECONDS=10
+
+clock_jump() {
+	# clock_jump <SECONDS after the previous poll> <pause> -> how many seconds
+	# the host clock jumped since that poll beyond the pause, 0 when no more
+	# than a poll's time.
+	local gap=$((SECONDS - $1 - $2))
+	if ((gap > CLOCK_JUMP_SECONDS)); then
+		echo "$gap"
+	else
+		echo 0
+	fi
+}
+
+clock_jump_note() {
+	# clock_jump_note <seconds the host clock jumped during the wait>: after a
+	# failed wait, one line when the host clock jumped or the kind nodes'
+	# clock is behind the host's, both signs that the host slept.
+	local jumped=$1 lag what=
+	if ((jumped > 0)); then
+		what="the host clock jumped $jumped s during this wait"
+	fi
+	if lag=$(node_clock_lag) && ((lag >= CLOCK_LAG_SECONDS)); then
+		what="${what:+$what and }the kind nodes' clock is $lag s behind the host's"
+	fi
+	if [[ -n $what ]]; then
+		printf '     %s: the host probably slept; the result is not reliable\n' "$what"
+	fi
+}
+
 wait_for_count() {
 	# wait_for_count <description> <count-expr> <want> [timeout]
-	local desc=$1 expr=$2 want=$3 deadline=$((SECONDS + ${4:-$TIMEOUT_SECONDS})) got=
+	local desc=$1 expr=$2 want=$3 deadline=$((SECONDS + ${4:-$TIMEOUT_SECONDS})) polled=$SECONDS jumped=0 got=
 	while :; do
 		got=$(count_value "$expr" 2>/dev/null || echo "?")
 		if [[ $got == "$want" ]]; then
 			printf 'ok   %s (count %s)\n' "$desc" "$got"
 			return 0
 		fi
+		jumped=$((jumped + $(clock_jump "$polled" 10)))
+		polled=$SECONDS
 		if ((SECONDS >= deadline)); then
 			printf 'FAIL %s: want count %s, got %s after %ss: %s\n' "$desc" "$want" "$got" "${4:-$TIMEOUT_SECONDS}" "$expr" >&2
+			clock_jump_note "$jumped" >&2
 			return 1
 		fi
 		sleep 10
@@ -720,7 +800,7 @@ wait_until() {
 	# wait_until <description> <timeout> <command...>: polls the command
 	# (its stdout is the last observed value, shown on failure) until it
 	# succeeds or the deadline passes.
-	local desc=$1 limit=$2 deadline out=
+	local desc=$1 limit=$2 deadline polled=$SECONDS jumped=0 out=
 	shift 2
 	deadline=$((SECONDS + limit))
 	while :; do
@@ -728,8 +808,11 @@ wait_until() {
 			printf 'ok   %s\n' "$desc"
 			return 0
 		fi
+		jumped=$((jumped + $(clock_jump "$polled" 5)))
+		polled=$SECONDS
 		if ((SECONDS >= deadline)); then
 			printf 'FAIL %s after %ss (last: %s)\n' "$desc" "$limit" "${out:-<no output>}" >&2
+			clock_jump_note "$jumped" >&2
 			return 1
 		fi
 		sleep 5
@@ -826,14 +909,23 @@ probe_diagnostics() {
 	printf '     date: %s; %s\n' "$(date -u +%FT%TZ)" "$(cluster_clock_lag)"
 }
 
-cluster_clock_lag() {
-	# cluster_clock_lag -> how many seconds the kind nodes' clock is behind
-	# the host's. A host that sleeps or stalls stops the nodes' clock with
-	# them, and a wait timed on the host then gave the cluster less time.
+node_clock_lag() {
+	# node_clock_lag -> how many seconds the kind nodes' clock is behind the
+	# host's; fails when the control-plane node cannot be read. A host that
+	# sleeps or stalls stops the nodes' clock with them, and a wait timed on
+	# the host then gave the cluster less time.
 	local node
-	node=$(timeout 30 "$DOCKER_BIN" exec "$CLUSTER_NAME-control-plane" date -u +%s 2>/dev/null)
-	if [[ $node =~ ^[0-9]+$ ]]; then
-		printf 'kind node clock %s s behind the host' "$(($(date -u +%s) - node))"
+	node=$(timeout 30 "$DOCKER_BIN" exec "$CLUSTER_NAME-control-plane" date -u +%s 2>/dev/null) || return 1
+	[[ $node =~ ^[0-9]+$ ]] || return 1
+	echo "$(($(date -u +%s) - node))"
+}
+
+cluster_clock_lag() {
+	# cluster_clock_lag -> the kind nodes' clock lag as a phrase for the
+	# diagnostics.
+	local lag
+	if lag=$(node_clock_lag); then
+		printf 'kind node clock %s s behind the host' "$lag"
 	else
 		printf 'kind node clock not readable'
 	fi
@@ -1217,7 +1309,7 @@ KIND
 	wait_until "human sink received $SHADOW_TRIGGER_ALERT (group_wait 15s + delivery)" 180 sink_has_alert human_sink "$trigger_filter" ||
 		sink_wait_failed shadow-trigger "$fixture_token"
 
-	local human_reqs controller_reqs delivered
+	local human_reqs controller_reqs delivered bearer
 	human_reqs=$(human_sink)
 	delivered=$("$JQ_BIN" -c --arg a "$SHADOW_TRIGGER_ALERT" '[.[] | select(.body.alerts[]?.labels.alertname == $a)] | first // empty' <<<"$human_reqs")
 	if [[ -n $delivered ]]; then
@@ -1258,7 +1350,10 @@ KIND
 	human_reqs=$(human_sink)
 	assert_eq "controller sink recorded exactly one request in total (the probe)" "$("$JQ_BIN" -r 'length' <<<"$controller_reqs")" 1
 	assert_eq "controller sink request used the shipped webhook path" "$("$JQ_BIN" -r '[.[].path] | unique | join(",")' <<<"$controller_reqs")" "${CONTRACT[controller_path]}"
-	assert_eq "controller sink request carried the bearer token from the shipped credentials_file" "$("$JQ_BIN" -r '[.[].authorization] | unique | join(",")' <<<"$controller_reqs")" "Bearer $fixture_token"
+	# Compared as received, printed with the fixture token redacted.
+	bearer=$("$JQ_BIN" -r '[.[].authorization] | unique | join(",")' <<<"$controller_reqs")
+	assert_true "controller sink request carried the bearer token from the shipped credentials_file (got $(redact "$fixture_token" <<<"$bearer"), want Bearer <redacted>)" \
+		test "$bearer" = "Bearer $fixture_token"
 	assert_eq "controller sink delivery names the receiver" "$("$JQ_BIN" -r '[.[].body.receiver] | unique | join(",")' <<<"$controller_reqs")" "$CONTROLLER_RECEIVER"
 	assert_eq "controller sink saw no alert with the shadow label" "$(alerts_matching "$controller_reqs" ".$SHADOW_LABEL == \"true\"")" 0
 	assert_eq "controller sink saw no ShadowGpu* alert" "$(alerts_matching "$controller_reqs" '.alertname | startswith("ShadowGpu")')" 0
