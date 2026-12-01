@@ -3242,7 +3242,7 @@ spec:
   serviceAccountName: ${ROOT_NAME}-controller
   containers:
     - name: sts
-      image: public.ecr.aws/aws-cli/aws-cli:2.17.62@sha256:183d4bb76169d35c12ba99e3384b605fee9a72fcb7ff1eeaa857fc27aa8fc713
+      image: public.ecr.aws/aws-cli/aws-cli:2.17.65@sha256:0b87fc99cea4a0ea8512b80a297264af7685414f3b6c8c385b57d7fc817b67c7
       command: ["sh", "-ec", "aws sts get-caller-identity --query Arn --output text"]
 EOF
 	kubectl -n "$RUNTIME_NAMESPACE" wait --for=jsonpath='{.status.phase}'=Succeeded \
