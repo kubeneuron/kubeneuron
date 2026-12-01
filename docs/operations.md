@@ -794,9 +794,9 @@ made through the backup endpoint, and every 5 minutes. So a copy made
 through the backup endpoint is found older when you restore it. A copy made
 in another way, such as with `pg_dump` or a volume snapshot, is found older
 only if the controller raised the generation after the copy was made.
-Check the pause after any restore, whichever way the copy was made. If you
-still need automation paused, run `kubeneuronctl pause` and confirm the
-pause in `status`.
+Read from the code. Check the pause after any restore, whichever way the
+copy was made. If you still need automation paused, run `kubeneuronctl pause`
+and confirm the pause in `status`.
 
 Allow one controller reconciliation pass, then run `kubeneuronctl incidents`
 to see incidents in all states. Run `kubeneuronctl incidents --state AWAITING_APPROVAL`
@@ -819,9 +819,8 @@ cordon KubeNeuron places on a replacement it removes for incident `<id>`. A cord
 when its incident is back at the approval step. Inspect the node before
 deciding whether it can return to service.
 
-When you have checked the incidents and the nodes, resume automation with
-`kubeneuronctl resume` if `kubeneuronctl status` shows it paused and you
-want it to run.
+When you have checked the incidents and the nodes, and `kubeneuronctl status`
+shows automation paused, resume it if you want it to run: `kubeneuronctl resume`
 
 **Scheduled backups:** the CronJob template in
 [`deploy/kubernetes/backup/`](https://github.com/kubeneuron/kubeneuron/tree/main/deploy/kubernetes/backup)

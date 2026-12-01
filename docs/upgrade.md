@@ -364,13 +364,11 @@ cannot list Nodes or review the tokens of agents. Under issuer Operator the
 rc.2 operator makes the binding only after the key step above, so run that
 step right after the rollback. In our checks in November 2026 on a kind
 cluster, the controller logged no error in that time and the Ready condition
-did not show it. In one check in December 2026 on a kind cluster with a
-PostgreSQL store, that time was short and three incidents were open in it,
-in dry-run mode and with no replacement in flight. They stayed as they were.
-The controller logged warnings, not errors, that it could not read Nodes,
-and kept each incident open; the leader refused the pair connection of the
-standby. Before the rollback, let open replacements finish or pause
-remediation.
+did not show it. In an upgrade rehearsal on a kind cluster with a PostgreSQL
+store, three incidents were open during that time, in DryRun mode and with
+no replacement in flight. They stayed as they were: the controller logged
+warnings that it could not read Nodes and kept each incident open. Before
+the rollback, let open replacements finish or pause remediation.
 
 For the Service port, returning to rc.2 needs no extra step: the rc.2
 operator sends the Service back to the http port.
