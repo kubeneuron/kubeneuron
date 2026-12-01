@@ -403,6 +403,21 @@ specifies `spec.agent.hostTooling.dcgmiPath`. It does not confirm that the
 binary exists on the node. False booleans and empty reasons are omitted.
 Snapshots from earlier controllers omit all three fields.
 
+With `node_level_denial` set, the agent runs without the host tooling
+mounts, so it has no DCGM client and may send no newer accelerator report.
+On a node that a profile selects, a `diagnostic` request with no accelerator
+action is then `Blocked` with `RuntimeNotReady` and required action
+`allow_node_level_actions`, whatever the node's last report says: a Quick or
+Extended health check is blocked at once and nothing is queued. An `observe`
+request whose report is stale is `Unknown` with `EvidenceStale`, as before,
+but its required action is `allow_node_level_actions`, not
+`refresh_evidence`. In each case, and after the `ResetUnavailable` text of a
+report that is still fresh, the explanation is the text of the missing
+permission that `kubeneuronctl status` shows. A `diagnostic` request on a
+node that no profile selects, or more than one does, gets the decision that
+an `observe` request gets there: `ObservedOnly` with `ProfileMismatch`, not
+`Unknown` with `EvidenceStale`.
+
 When no healthy agent runs on a node, an `observe` request is `Unknown` with
 reason `NoHealthyAgent`, as before, and the explanation says which case it
 is: that no KubeNeuron agent runs on the node, and that the node selector and

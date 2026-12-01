@@ -396,14 +396,23 @@ func Evaluate(s Snapshot) Result {
 	if !agentHealthy(s) {
 		return finalize(result, StateUnknown, []ReasonCode{ReasonNoHealthyAgent}, s)
 	}
+	// Where the operator reports a permission missing for node-level actions,
+	// the agent runs without the host tooling mounts and so without a DCGM
+	// client: a diagnostic cannot run on a node that a profile selects,
+	// whatever its last report, which an agent sent before may still say.
+	if diagnosing(s.Request) && s.Profile != nil && denialExplanation(s) != "" {
+		return finalize(result, StateBlocked, []ReasonCode{ReasonRuntimeNotReady}, s)
+	}
 	if !reportFresh(s) {
 		// A GPU node that no profile selects can only be observed: its agent
 		// sends no report until one does, so the node has none, or the last
 		// one it sent, which names the profile the controller selected then,
-		// ages. That is an answer for observing the node only: any other
+		// ages. That is an answer for observing the node, and for a
+		// diagnostic, which readiness answers the same way: any other
 		// request still finds no fresh evidence, and so does a report that
 		// names no profile, which an agent sends with or without one.
-		if observing(s.Request) && s.Profile == nil && (s.ProfileSelection == ProfileSelectionNone || s.ProfileSelection == ProfileSelectionAmbiguous) &&
+		if (observing(s.Request) || diagnosing(s.Request)) && s.Profile == nil &&
+			(s.ProfileSelection == ProfileSelectionNone || s.ProfileSelection == ProfileSelectionAmbiguous) &&
 			(s.Report == nil || s.Report.ProfileUID != "") {
 			return finalize(result, StateObservedOnly, []ReasonCode{ReasonProfileMismatch}, s)
 		}
@@ -786,6 +795,8 @@ func requiredActions(reasons []ReasonCode, s Snapshot) []string {
 				// Fresh evidence cannot come from an agent that does not
 				// see the GPUs.
 				out = append(out, "check_agent_gpu_access")
+			} else if staleUnderDenial(s) {
+				out = append(out, "allow_node_level_actions")
 			} else {
 				out = append(out, "refresh_evidence")
 			}
@@ -814,7 +825,14 @@ func requiredActions(reasons []ReasonCode, s Snapshot) []string {
 		case ReasonResetUnavailable:
 			out = append(out, "replace_node_to_repair")
 		case ReasonRuntimeNotReady:
-			out = append(out, "check_node_runtime")
+			if denialExplanation(s) == "" {
+				out = append(out, "check_node_runtime")
+				break
+			}
+			out = append(out, "allow_node_level_actions")
+			if runtimeCausesBeyondDenial(s) {
+				out = append(out, "check_node_runtime")
+			}
 		}
 	}
 	return out
@@ -848,10 +866,12 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 		case ReasonResetUnavailable:
 			text := "the GPUs on this node cannot be reset: the node offers no device reset for them, as on the cloud VMs tested so far. " +
 				"KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it"
-			if s.Report != nil && resetUnavailableWithoutDCGMClient(*s.Report) {
-				if denial := denialExplanation(s); denial != "" {
-					text += ". " + denial
-				} else if s.HostToolingDisabled {
+			if denial := denialExplanation(s); denial != "" {
+				// A report sent before the permission went missing may still
+				// name a DCGM client.
+				text += ". " + denial
+			} else if s.Report != nil && resetUnavailableWithoutDCGMClient(*s.Report) {
+				if s.HostToolingDisabled {
 					text += ". " + defaultDCGMExplanation
 				} else if s.DCGMIPathSet {
 					text += ". The agent reports no DCGM client. Check that the dcgmi client exists on the node at the path set in spec.agent.hostTooling.dcgmiPath"
@@ -886,12 +906,23 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 					"If this does not change in a few minutes, check the agent pod on this node and its log")
 			case agentSeesNoGPUs(s):
 				out = append(out, unseenExplanation(s))
+			case staleUnderDenial(s):
+				out = append(out, denialExplanation(s))
 			case s.Report != nil && s.Profile != nil && agentHealthy(s):
 				out = append(out, staleReportExplanation(s))
 			}
 		}
 	}
 	return strings.Join(out, ". ")
+}
+
+// staleUnderDenial reports whether the stale report of a node that a profile
+// selects, from an agent that still reports in, comes with a permission that
+// the operator reports missing for node-level actions: without the host
+// tooling mounts the agent may send no newer report, and only the permission
+// gets it one.
+func staleUnderDenial(s Snapshot) bool {
+	return s.Report != nil && s.Profile != nil && agentHealthy(s) && denialExplanation(s) != ""
 }
 
 // staleReportExplanation says how old the node's last accelerator report is,
@@ -924,6 +955,9 @@ func unseenExplanation(s Snapshot) string {
 	switch s.GPUVisibilityReason {
 	case "HostToolingNotConfigured", "RuntimeDidNotExposeGPUs", "DeviceAccessDisabled":
 		return unseen + strings.TrimSuffix(inventory.DiagnosticMessage(s.GPUVisibilityReason), ".")
+	}
+	if denial := denialExplanation(s); denial != "" {
+		return unseen + strings.TrimSuffix(denial, ".")
 	}
 	return unseen + "Check how the agent reads the GPUs (spec.agent.deviceAccess, and spec.agent.hostTooling with node-level actions; " +
 		"see docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset) and the agent log on this node"
@@ -1018,10 +1052,16 @@ func denialExplanation(s Snapshot) string {
 // withholds and how to give the agent one, or which permission keeps the host
 // tooling from it; otherwise it names the report's causes and what to check.
 func runtimeExplanation(s Snapshot) string {
-	if s.Report != nil && onlyWithoutDCGMClient(*s.Report) {
-		if denial := denialExplanation(s); denial != "" {
-			return denial
+	// Without the permission the agent has no DCGM client, whatever a report
+	// sent before says, and may have sent no report since. A report that
+	// names other causes still says them, after the permission.
+	if denial := denialExplanation(s); denial != "" {
+		if runtimeCausesBeyondDenial(s) {
+			return denial + ". " + runtimeCausesExplanation(s)
 		}
+		return denial
+	}
+	if s.Report != nil && onlyWithoutDCGMClient(*s.Report) {
 		if s.HostToolingDisabled {
 			return defaultDCGMExplanation
 		}
@@ -1037,9 +1077,24 @@ func runtimeExplanation(s Snapshot) string {
 				"Install DCGM on the node and set spec.agent.hostTooling.dcgmiPath to its dcgmi client"
 		}
 	}
+	return runtimeCausesExplanation(s)
+}
+
+// runtimeCausesExplanation names the causes the report gives for a runtime
+// that is not confirmed and what to check.
+func runtimeCausesExplanation(s Snapshot) string {
 	return fmt.Sprintf("the agent could not confirm the GPU runtime on this node: %s. "+
 		"Check that the driver and DCGM on the node are the ones the node's AcceleratorRuntimeProfile names, then run kubeneuronctl health %s",
 		notReadyCauses(s.Report), s.Node.Name)
+}
+
+// runtimeCausesBeyondDenial reports whether, under a denied node-level
+// permission, the node's report gives causes for a runtime that is not
+// confirmed beyond the missing DCGM client the denial explains. A diagnostic
+// is refused for the denial alone, whatever the report says.
+func runtimeCausesBeyondDenial(s Snapshot) bool {
+	return !diagnosing(s.Request) && s.Report != nil && s.Report.Readiness != types.AcceleratorReadinessReady &&
+		!onlyWithoutDCGMClient(*s.Report)
 }
 
 // onlyWithoutDCGMClient reports whether a degraded report says that the agent

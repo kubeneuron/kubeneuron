@@ -12,11 +12,11 @@ import (
 )
 
 // A GPU node that never reported, and that no AcceleratorRuntimeProfile
-// selects or more than one does, is observed only when it is observed: its
-// agent sends no report until one profile selects it. It has the reason,
-// required action and explanation of such a node that reported, and it
-// permits nothing. Any other request on it finds no evidence, exactly as
-// before, and so does observing a node that one profile selects, or that the
+// selects or more than one does, is observed only when it is observed or
+// diagnosed: its agent sends no report until one profile selects it. It has
+// the reason, required action and explanation of such a node that reported,
+// and it permits nothing. Any other request on it finds no evidence, exactly
+// as before, and so does observing a node that one profile selects, or that the
 // builder found nothing out about: that node's first report is due. A stop,
 // and an agent that does not report, still come first.
 func TestAGPUNodeThatNoProfileSelectsWaitsForAProfile(t *testing.T) {
@@ -27,7 +27,7 @@ func TestAGPUNodeThatNoProfileSelectsWaitsForAProfile(t *testing.T) {
 		s.Report, s.Profile, s.ProfileSelection, s.Request = nil, nil, selection, request
 		return s
 	}
-	for _, request := range []Request{{}, {Class: ActionObserve}} {
+	for _, request := range []Request{{}, {Class: ActionObserve}, {Class: ActionDiagnostic}} {
 		for _, selection := range []ProfileSelection{ProfileSelectionNone, ProfileSelectionAmbiguous} {
 			got := Evaluate(gpu(request, selection))
 			if got.State != StateObservedOnly || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonProfileMismatch}) ||
@@ -48,7 +48,7 @@ func TestAGPUNodeThatNoProfileSelectsWaitsForAProfile(t *testing.T) {
 	}
 	simulate, autonomous := reset, reset
 	simulate.Class, autonomous.Class = ActionSimulate, ActionAutonomous
-	for _, request := range []Request{{Class: ActionDiagnostic}, reset, simulate, autonomous} {
+	for _, request := range []Request{reset, simulate, autonomous} {
 		before := Evaluate(gpu(request, ""))
 		if before.State != StateUnknown || !reflect.DeepEqual(before.ReasonCodes, []ReasonCode{ReasonEvidenceStale}) {
 			t.Errorf("%q: %s %v, want Unknown EvidenceStale", request.Class, before.State, before.ReasonCodes)

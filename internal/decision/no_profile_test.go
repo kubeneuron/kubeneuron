@@ -71,10 +71,11 @@ func TestANodeWithoutASelectedProfileIsExplained(t *testing.T) {
 // no AcceleratorRuntimeProfile selects its node, so once the profile that did
 // is removed, the last report, which names it, ages. Observing such a node, or
 // one that more than one profile selects, answers as with a fresh report,
-// whatever the age of the report. A node that a profile selects, a snapshot
-// that does not say why it has no profile, a report that names no profile, as
-// agents send with or without one, and any other request still find the
-// report stale, and an agent that does not report still comes first.
+// whatever the age of the report, and so does a diagnostic, so that a health
+// check gives the reason readiness gives. A node that a profile selects, a
+// snapshot that does not say why it has no profile, a report that names no
+// profile, as agents send with or without one, and any other request still
+// find the report stale, and an agent that does not report still comes first.
 func TestAStaleReportOfANodeThatNoProfileSelectsIsObservedOnly(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	aged := func(request Request, selection ProfileSelection, age time.Duration) Snapshot {
@@ -83,7 +84,7 @@ func TestAStaleReportOfANodeThatNoProfileSelectsIsObservedOnly(t *testing.T) {
 		s.Profile, s.ProfileSelection, s.Request = nil, selection, request
 		return s
 	}
-	for _, request := range []Request{{}, {Class: ActionObserve}} {
+	for _, request := range []Request{{}, {Class: ActionObserve}, {Class: ActionDiagnostic}} {
 		for _, selection := range []ProfileSelection{ProfileSelectionNone, ProfileSelectionAmbiguous} {
 			fresh := Evaluate(aged(request, selection, time.Minute))
 			for _, age := range []time.Duration{11 * time.Minute, 30 * 24 * time.Hour} {
@@ -119,7 +120,7 @@ func TestAStaleReportOfANodeThatNoProfileSelectsIsObservedOnly(t *testing.T) {
 		"no selection said":                                          aged(observe, "", 11*time.Minute),
 		"the report names no profile":                                unnamed,
 	}
-	for _, request := range []Request{{Class: ActionDiagnostic}, reset, simulate, autonomous} {
+	for _, request := range []Request{reset, simulate, autonomous} {
 		stale[string(request.Class)] = aged(request, ProfileSelectionNone, 11*time.Minute)
 	}
 	for name, s := range stale {

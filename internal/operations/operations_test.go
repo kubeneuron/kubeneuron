@@ -13,6 +13,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/decision"
+	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -1133,6 +1134,56 @@ func TestAutonomyDefaultExpiryRetryAndEffectDispatchClaim(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("executor calls = %d, want one", calls)
+	}
+}
+
+// Where the operator reports a permission missing for node-level actions, a
+// Quick or Extended health check is blocked at once with the permission text,
+// whether the report the agent sent before is fresh or stale, and nothing is
+// queued; a Passive check still completes. Without a denial the same Quick is
+// queued.
+func TestHealthChecksAreBlockedAtOnceWhenNodeLevelActionsAreDenied(t *testing.T) {
+	mgr, st, now := newOperationManager(t)
+	defer func() { _ = st.Close() }()
+	denial, age := "", time.Minute
+	mgr.buildSnapshot = func(_ context.Context, _ string, request decision.Request) (decision.Snapshot, error) {
+		s := operationSnapshot(now, request)
+		s.Report.ObservedAt = now.Add(-age)
+		s.NodeLevelDenial, s.HostToolingDisabled = denial, denial != ""
+		s.MaintenanceActive = request.MaintenanceRequired
+		return s, nil
+	}
+	for _, denial = range []string{"OperatorPermissionRequired", "InstallationOptInRequired"} {
+		permission := inventory.DiagnosticMessage(denial)
+		for _, age = range []time.Duration{time.Minute, time.Hour} {
+			for _, profile := range []HealthCheckProfile{HealthCheckQuick, HealthCheckExtended, HealthCheckPassive} {
+				req := HealthCheckRequest{
+					Node: "gpu-a", Profile: profile, Reason: "verify", IdempotencyKey: denial + age.String() + string(profile),
+					ElevatedAuthorizationGranted: true, DisruptionBudgetApproved: true,
+				}
+				run, _, err := mgr.CreateHealthCheck(t.Context(), "alice", req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if run.ActionID != "" {
+					t.Fatalf("%s, %s, %s: queued %s", denial, age, profile, run.ActionID)
+				}
+				if profile == HealthCheckPassive {
+					if run.State != "completed" {
+						t.Fatalf("%s, %s: passive %s", denial, age, run.State)
+					}
+					continue
+				}
+				if permission == "" || run.State != "blocked" || run.Outcome != "Blocked: RuntimeNotReady — "+permission {
+					t.Fatalf("%s, %s, %s: %s %q", denial, age, profile, run.State, run.Outcome)
+				}
+			}
+		}
+	}
+	denial, age = "", time.Minute
+	run, _, err := mgr.CreateHealthCheck(t.Context(), "alice", HealthCheckRequest{Node: "gpu-a", Profile: HealthCheckQuick, Reason: "verify", IdempotencyKey: "no-denial"})
+	if err != nil || run.State != "queued" || run.ActionID == "" {
+		t.Fatalf("without a denial: %+v, %v", run, err)
 	}
 }
 
