@@ -1035,10 +1035,37 @@ if [[ -n $patch ]]; then
  kubectl -n kube-neuron patch deployment kubeneuron-operator --type=json \
    -p "[{\"op\":\"test\",\"path\":\"$path/name\",\"value\":\"operator\"}$patch]" >/dev/null
 fi
+
+# The longest message of a condition or of the scheduler that the installer
+# prints, in characters; a longer one is cut and ends in "…". Messages of the
+# operator and of the scheduler are usually shorter.
+message_limit=1000
+
+# A message that kubectl printed with the go-template function urlquery, as
+# one line of plain text. urlquery writes a space as + and every byte other
+# than a letter, a digit or -_.~ as %XX, so that the message holds no line
+# break and no | until it is printed. Here line breaks and runs of white space
+# become one space, and the other control characters, ESC among them, are left
+# out, so that none reaches the terminal: those of C0, DEL, and those of C1,
+# which UTF-8 writes as C2 80 to C2 9F.
+plain_message() {
+	local message
+	message=$(printf '%s\n' "$1" | sed -e 's/%0[9ABCD]/+/g' -e 's/%[01].//g' -e 's/%7F//g' -e 's/%C2%[89].//g' \
+		-e 's/+/ /g' -e 's/  */ /g' -e 's/^ //' -e 's/ $//' -e 's/%/\\x/g')
+	printf -v message '%b' "$message"
+	if ((${#message} > message_limit)); then
+		message=${message:0:message_limit-1}
+		message="${message% }…"
+	fi
+	printf '%s\n' "$message"
+}
+
 if ! kubectl -n kube-neuron rollout status deployment/kubeneuron-operator --timeout=180s >/dev/null; then
 	unschedulable=$(kubectl -n kube-neuron get pods -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator \
-		-o jsonpath='{range .items[*]}{range .status.conditions[?(@.reason=="Unschedulable")]}{.message}{"\n"}{end}{end}' | head -n 1)
+		-o 'go-template={{range .items}}{{range .status.conditions}}{{if and (eq .reason "Unschedulable") .message}}{{urlquery .message}}{{"\n"}}{{end}}{{end}}{{end}}') ||
+		unschedulable=""
 	if [[ -n $unschedulable ]]; then
+		unschedulable=$(plain_message "${unschedulable%%$'\n'*}")
 		die "The operator Pod cannot be scheduled: ${unschedulable%.}. By default the operator runs only on nodes without a GPU label (nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator, eks.amazonaws.com/instance-gpu-count or karpenter.azure.com/sku-gpu-manufacturer), and no such node accepts it, for example because of taints. Add a node without a GPU that accepts the Pod, or allow GPU nodes: run install.sh again with --allow-gpu-nodes"
 	fi
 	die "the operator did not become ready within 180s; see kubectl -n kube-neuron describe deployment kubeneuron-operator"
@@ -1942,14 +1969,14 @@ component_name() {
 # The Pods of the installation that the scheduler cannot place, found by the
 # labels the operator gives them: a line each with the component, the Pod and
 # the scheduler's message, the one of its FailedScheduling event, separated
-# by |.
+# by |. The message is as urlquery writes it, for plain_message.
 unscheduled_pods() {
-	local component pod message
-	{ kubectl -n "$NS" get pods -l "app.kubernetes.io/name=kube-neuron,app.kubernetes.io/instance=$NAME" \
-		-o jsonpath='{range .items[*]}{.metadata.labels.app\.kubernetes\.io/component}{"|"}{.metadata.name}{"|"}{range .status.conditions[?(@.reason=="Unschedulable")]}{.message}{end}{"\n"}{end}' 2>/dev/null || true; } |
-		while IFS='|' read -r component pod message; do
-			[[ -z $message ]] || printf '%s|%s|%s\n' "$component" "$pod" "$message"
-		done
+	local pods
+	# shellcheck disable=SC2016 # $pod is a variable of the template
+	pods=$(kubectl -n "$NS" get pods -l "app.kubernetes.io/name=kube-neuron,app.kubernetes.io/instance=$NAME" \
+		-o 'go-template={{range .items}}{{$pod := .}}{{range .status.conditions}}{{if and (eq .reason "Unschedulable") .message}}{{index $pod.metadata.labels "app.kubernetes.io/component"}}|{{$pod.metadata.name}}|{{urlquery .message}}{{"\n"}}{{end}}{{end}}{{end}}' 2>/dev/null) ||
+		return 0
+	printf '%s\n' "$pods"
 }
 
 # The first Pod of the lines of unscheduled_pods.
@@ -1986,13 +2013,15 @@ if [[ $ready != True || -z $generation || $observed != "$generation" || -n $pend
 	unscheduled=$(unscheduled_pods)
 	if [[ -n $unscheduled ]]; then
 		echo "Pods of KubeNeuron $NAME that cannot be scheduled:"
-		shown=0
+		shown=0 reasons=""
 		while IFS='|' read -r component pod message; do
+			message=$(plain_message "$message")
+			reasons+="$message"$'\n'
 			((++shown <= 10)) || continue
 			printf '  %s Pod %s: %s\n' "$(component_name "$component")" "$pod" "$message"
 		done <<<"$unscheduled"
 		((shown <= 10)) || echo "  and $((shown - 10)) more"
-		[[ $unscheduled != *"Too many pods"* ]] || echo "$pod_limit_hint"
+		[[ $reasons != *"Too many pods"* ]] || echo "$pod_limit_hint"
 	fi >&2
 	if [[ -n $pending ]]; then
 		die "The installation is Ready, but ${pending#* } has not finished rolling out in 5 minutes. The conditions of the installation are printed above. To see what the rollout waits for, run kubectl -n ${pending%% *} rollout status ${pending#* }"
@@ -2048,17 +2077,20 @@ observability_wait=120
 # The observability components that the operator runs and that are not
 # available at the installation's generation: a line each with the label
 # app.kubernetes.io/component of their Pods and the message of their
-# condition, separated by |.
+# condition, separated by |. The message is as urlquery writes it, for
+# plain_message.
 observability_pending() {
 	local state generation collector store grafana entry type component mode status message t s o m
-	state=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.metadata.generation}|{.spec.observability.collector.mode}|{.spec.observability.store.mode}|{.spec.observability.grafana.mode}{"\n"}{range .status.conditions[*]}{.type}|{.status}|{.observedGeneration}|{.message}{"\n"}{end}' 2>/dev/null) || return 0
+	state=$(kubectl get kubeneuron "$NAME" -o 'go-template={{.metadata.generation}}|{{.spec.observability.collector.mode}}|{{.spec.observability.store.mode}}|{{.spec.observability.grafana.mode}}{{"\n"}}{{range .status.conditions}}{{.type}}|{{.status}}|{{.observedGeneration}}|{{with .message}}{{urlquery .}}{{end}}{{"\n"}}{{end}}' 2>/dev/null) || return 0
 	IFS='|' read -r generation collector store grafana <<<"${state%%$'\n'*}"
 	for entry in "ObservabilityGrafanaReady|grafana|$grafana" "ObservabilityStoreReady|metrics-store|$store" \
 		"ObservabilityRulesReady|metrics-rules|$store" "ObservabilityCollectorReady|otel-collector|$collector"; do
 		IFS='|' read -r type component mode <<<"$entry"
 		[[ $mode == Managed ]] || continue
-		# A condition written for an earlier spec is not counted.
-		status="" message="the operator has not reported on it yet"
+		# A condition written for an earlier spec is not counted. Without one
+		# for this spec, the message is "the operator has not reported on it
+		# yet", as urlquery writes it.
+		status="" message=the+operator+has+not+reported+on+it+yet
 		while IFS='|' read -r t s o m; do
 			[[ $t != "$type" || $o != "$generation" ]] || status=$s message=$m
 		done <<<"$state"
@@ -2187,10 +2219,11 @@ if [[ -n $observability ]]; then
 			[[ $c != "$component" || -n $reason ]] || { reason=$m; described=${described:-$p}; }
 		done <<<"$unscheduled"
 		if [[ -n $reason ]]; then
+			reason=$(plain_message "$reason")
 			printf '  %-16s cannot be scheduled: %s\n' "$(component_name "$component")" "$reason"
 			reasons+="$reason"$'\n'
 		else
-			printf '  %-16s not available yet: %s\n' "$(component_name "$component")" "$message"
+			printf '  %-16s not available yet: %s\n' "$(component_name "$component")" "$(plain_message "$message")"
 		fi
 	done <<<"$observability"
 	echo '  Detection by the agents and recovery work without them. Until they run, the dashboards and metric alerts that need them are not available.'

@@ -92,7 +92,10 @@ case " $* " in
 *" apply -f "*) { cat "$3"; echo ---; } >>"$T/applied.yaml" ;;
 *" apply "*) ;;
 *" rollout status "*) exit "${ROLLOUT_RC:-0}" ;;
-*" get pods -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator "*) printf '%s\n' "${SCHEDULING:-}" ;;
+# SCHEDULING: the scheduler's message for the operator's Pod, printed as
+# urlquery, the test's function, writes it.
+*" get pods -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator "*)
+	[[ -z ${SCHEDULING:-} ]] || printf '%s\n' "$(urlquery "$SCHEDULING")" ;;
 *"range \$i,\$c := "*) printf 0 ;;
 *" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
 *" patch kubeneuron "*) echo "$*" >>"$T/patches" ;;
@@ -112,6 +115,22 @@ exec "$real_openssl" "\$@"
 MOCK
 chmod +x "$tmp/bin/openssl"
 export T=$tmp
+
+# A message as kubectl's go-template function urlquery prints it: a letter, a
+# digit and -_.~ as they are, a space as +, and every other byte as %XX.
+urlquery() {
+	local LC_ALL=C s=$1 c i n out=""
+	for ((i = 0; i < ${#s}; i++)); do
+		c=${s:i:1}
+		case $c in
+		[a-zA-Z0-9_.~-]) out+=$c ;;
+		' ') out+=+ ;;
+		*) printf -v n %d "'$c"; printf -v c %%%02X $((n & 255)); out+=$c ;;
+		esac
+	done
+	printf '%s' "$out"
+}
+export -f urlquery
 
 install() { # $@ = flags; the environment sets the cluster
 	rm -f "$tmp/applied.yaml" "$tmp/patches"
@@ -278,6 +297,13 @@ message="0/2 nodes are available: 1 node(s) didn't match Pod's node affinity/sel
 if ROLLOUT_RC=1 SCHEDULING=$message NODES=$mixed_cluster install; then fail "the installer went on without the operator"; fi
 grep -Fq "The operator Pod cannot be scheduled: $message By default the operator runs only on nodes without a GPU label (nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator, eks.amazonaws.com/instance-gpu-count or karpenter.azure.com/sku-gpu-manufacturer), and no such node accepts it, for example because of taints. Add a node without a GPU that accepts the Pod, or allow GPU nodes: run install.sh again with --allow-gpu-nodes" "$tmp/out" ||
 	fail "no explanation of the operator that cannot be scheduled"
+# A message of several lines with an escape sequence is one line of plain text.
+if ROLLOUT_RC=1 SCHEDULING=$'0/2 nodes are available:\e[2J 1 node(s) didn\'t match Pod\'s node affinity/selector,\n  1 node(s) had untolerated taint {dedicated: system}.\n' NODES=$mixed_cluster install; then
+	fail "the installer went on without the operator"
+fi
+grep -Fq "The operator Pod cannot be scheduled: 0/2 nodes are available:[2J 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint {dedicated: system}. By default the operator runs only" "$tmp/out" ||
+	fail "the scheduler's message of several lines for the operator is not one line of plain text"
+if grep -q $'\e\\[2J' "$tmp/out"; then fail "an escape sequence of the scheduler's message reached the terminal"; fi
 if ROLLOUT_RC=1 NODES=$mixed_cluster install; then fail "the installer went on without the operator"; fi
 grep -Fq "the operator did not become ready within 180s" "$tmp/out" || fail "no message for an operator that is not ready"
 # Host tooling left unset is explained by its reason; an explicit --profile

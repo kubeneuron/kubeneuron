@@ -8,8 +8,9 @@
 # scheduler's message for a Pod it cannot place, and the exit status stays 0.
 # The same goes for a re-run. Observability that the operator does not run is
 # not waited for and not mentioned. An installation that is not Ready names
-# its Pods that cannot be scheduled and fails. Runs the installer against a
-# kubectl stand-in, without a cluster.
+# its Pods that cannot be scheduled and fails. A message of a condition or of
+# the scheduler is one line of plain text, whatever it holds. Runs the
+# installer against a kubectl stand-in, without a cluster.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
@@ -21,16 +22,18 @@ cat >"$tmp/bin/kubectl" <<'MOCK'
 # store and Grafana, |-separated. NOT_RUNNING: the observability components,
 # by the label app.kubernetes.io/component of their Pods, that are not
 # available, until the poll RUNNING_AT; EARLIER: those whose condition is
-# for the generation before. UNSCHEDULED: the Pods that the scheduler cannot
+# for the generation before; MESSAGE: the message of the condition of those
+# that are not available. UNSCHEDULED: the Pods that the scheduler cannot
 # place, a line each as the installer's query prints them. NOT_READY: the
-# installation is not Ready.
+# installation is not Ready. A message is printed as urlquery, the test's
+# function, writes it.
 condition() { # $1 = type, $2 = component, $3 = what the operator calls it
 	if [[ " ${EARLIER:-} " == *" $2 "* ]]; then
-		echo "$1|True|1|the $3 is available"
+		echo "$1|True|1|$(urlquery "the $3 is available")"
 	elif [[ " ${NOT_RUNNING:-} " == *" $2 "* ]] && ((polls < ${RUNNING_AT:-1000})); then
-		echo "$1|False|2|the $3 deployment is not available at its current generation"
+		echo "$1|False|2|$(urlquery "${MESSAGE:-the $3 deployment is not available at its current generation}")"
 	else
-		echo "$1|True|2|the $3 is available"
+		echo "$1|True|2|$(urlquery "the $3 is available")"
 	fi
 }
 modes=${MODES-Managed|Managed|Managed}
@@ -45,7 +48,7 @@ case " $* " in
 *" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
 *'(@.type=="Ready")'*) if [[ -n ${NOT_READY:-} ]]; then echo "2 2 False"; else echo "2 2 True"; fi ;;
 *"{.status.availableReplicas}"*) echo '1 1 1 1 1 1' ;;
-*" get kubeneuron kubeneuron -o jsonpath={.metadata.generation}|{.spec.observability.collector.mode}|"*)
+*" get kubeneuron kubeneuron -o go-template={{.metadata.generation}}|{{.spec.observability.collector.mode}}|"*)
 	polls=$(($(cat "$T/polls" 2>/dev/null || echo 0) + 1))
 	echo "$polls" >"$T/polls"
 	echo "2|$modes"
@@ -54,10 +57,9 @@ case " $* " in
 	condition ObservabilityRulesReady metrics-rules "recording rules evaluator"
 	condition ObservabilityCollectorReady otel-collector collector
 	condition ObservabilityGrafanaReady grafana grafana
-	echo "AlertDetectionConfigured|True|2|the managed vmalert evaluates the alerting rules and sends them to the controller" ;;
+	echo "AlertDetectionConfigured|True|2|$(urlquery "the managed vmalert evaluates the alerting rules and sends them to the controller")" ;;
 *" get kubeneuron kubeneuron -o jsonpath={.spec.observability.grafana.mode} "*) echo "${modes##*|}" ;;
 *" -n kube-neuron get pods -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/instance=kubeneuron "*)
-	echo "controller|kubeneuron-controller-7f8c9-abcde|"
 	[[ -z ${UNSCHEDULED:-} ]] || echo "$UNSCHEDULED" ;;
 esac
 exit 0
@@ -73,6 +75,22 @@ exec "$real_openssl" "\$@"
 MOCK
 chmod +x "$tmp/bin/openssl"
 export T=$tmp
+
+# A message as kubectl's go-template function urlquery prints it: a letter, a
+# digit and -_.~ as they are, a space as +, and every other byte as %XX.
+urlquery() {
+	local LC_ALL=C s=$1 c i n out=""
+	for ((i = 0; i < ${#s}; i++)); do
+		c=${s:i:1}
+		case $c in
+		[a-zA-Z0-9_.~-]) out+=$c ;;
+		' ') out+=+ ;;
+		*) printf -v n %d "'$c"; printf -v c %%%02X $((n & 255)); out+=$c ;;
+		esac
+	done
+	printf '%s' "$out"
+}
+export -f urlquery
 
 # The installer's sleep moves its clock on instead of waiting: a wait runs its
 # whole course at once, and each pause is counted.
@@ -98,7 +116,7 @@ no_secret() { if grep -Fq generated-secret "$tmp/out"; then fail "the installer 
 unscheduled() {
 	local message=$1 pod
 	shift
-	for pod; do echo "${pod%%:*}|${pod#*:}|$message"; done
+	for pod; do echo "${pod%%:*}|${pod#*:}|$(urlquery "$message")"; done
 }
 scheduler="0/2 nodes are available: 2 Too many pods. preemption: 0/2 nodes are available: 2 No preemption victims found for incoming pod."
 pod_limit='  "Too many pods" means that a node the scheduler considered has reached its Pod limit. See "The operator upgrade stalls or observability Pods stay Pending" in docs/troubleshooting.md.'
@@ -224,4 +242,71 @@ if NOT_READY=1 install; then fail "the installer went on with an installation th
 plain | tail -n 1 | grep -Fqx "ERROR: installation did not become Ready in 5 minutes (conditions above)" ||
 	fail "the message for an installation that is not Ready changed"
 if grep -Fq "cannot be scheduled" "$tmp/out"; then fail "Pods named as not scheduled where none is"; fi
+
+# A message of a condition or of the scheduler is one line of plain text
+# whatever it holds: its line breaks and runs of white space become one
+# space, a | in it is part of it, its control characters are left out, and a
+# message of more than 1000 characters is cut and ends in "…".
+NOT_RUNNING=otel-collector MESSAGE=$'the collector deployment is not available:\n  0/1 replicas available,\r\n\tsee its Pods\n' install ||
+	fail "the installation with a condition message of several lines ended with an error"
+plain | grep -Fqx "KubeNeuron is Ready; the OTel Collector is not." || fail "a condition message of several lines changed the headline"
+block="WARNING: These observability components are not running yet:
+  OTel Collector   not available yet: the collector deployment is not available: 0/1 replicas available, see its Pods
+$meaning
+$check_later"
+[[ $(plain | tail -n 4) == "$block" ]] || fail "the last block for a condition message of several lines is not, as it should be:
+$block"
+
+lines=$'0/2 nodes are available: 2 Too many pods.\npreemption: 0/2 nodes are available:\n  2 No preemption victims found for incoming pod.\n'
+NOT_RUNNING="grafana metrics-store" UNSCHEDULED=$(unscheduled "$lines" \
+	grafana:kubeneuron-grafana-5d8f7c9b4-abcde metrics-store:kubeneuron-metrics-store-6c9d8-fghij) install ||
+	fail "the installation with a scheduler message of several lines ended with an error"
+plain | grep -Fqx "KubeNeuron is Ready; metrics are not: Grafana, metrics store." || fail "a scheduler message of several lines changed the headline"
+block="WARNING: These observability components are not running yet:
+  Grafana          cannot be scheduled: $scheduler
+  metrics store    cannot be scheduled: $scheduler
+$meaning
+$pod_limit
+  To see why a Pod is not scheduled, run kubectl -n kube-neuron describe pod kubeneuron-grafana-5d8f7c9b4-abcde
+$check_later"
+[[ $(plain | tail -n 7) == "$block" ]] || fail "the last block for a scheduler message of several lines is not, as it should be:
+$block"
+if NOT_READY=1 UNSCHEDULED=$(unscheduled "$lines" agent-detect:kubeneuron-agent-detect-x7k2p grafana:kubeneuron-grafana-5d8f7c9b4-abcde) install; then
+	fail "the installer went on with an installation that is not Ready"
+fi
+block="Pods of KubeNeuron kubeneuron that cannot be scheduled:
+  agent Pod kubeneuron-agent-detect-x7k2p: $scheduler
+  Grafana Pod kubeneuron-grafana-5d8f7c9b4-abcde: $scheduler
+${pod_limit#  }
+ERROR: The installation did not become Ready in 5 minutes. Its conditions and the Pods that cannot be scheduled are printed above. To see why a Pod waits, run kubectl -n kube-neuron describe pod kubeneuron-agent-detect-x7k2p"
+[[ $(plain | tail -n 5) == "$block" ]] || fail "the end of the output for a scheduler message of several lines is not, as it should be:
+$block"
+
+piped="0/2 nodes are available: 2 node(s) had untolerated taint {dedicated: gpu|system}. preemption: 0/2 nodes are available: 2 Preemption is not helpful for scheduling."
+NOT_RUNNING="grafana otel-collector" MESSAGE="the collector deployment|metrics-store|kubeneuron-metrics-store-0|Too many pods|" \
+	UNSCHEDULED=$(unscheduled "$piped" grafana:kubeneuron-grafana-5d8f7c9b4-abcde) install ||
+	fail "the installation with messages that hold | ended with an error"
+plain | grep -Fqx "KubeNeuron is Ready; metrics are not: Grafana, OTel Collector." || fail "a message with | changed the headline"
+block="WARNING: These observability components are not running yet:
+  Grafana          cannot be scheduled: $piped
+  OTel Collector   not available yet: the collector deployment|metrics-store|kubeneuron-metrics-store-0|Too many pods|
+$meaning
+  To see why a Pod is not scheduled, run kubectl -n kube-neuron describe pod kubeneuron-grafana-5d8f7c9b4-abcde
+$check_later"
+[[ $(plain | tail -n 6) == "$block" ]] || fail "the last block for messages that hold | is not, as it should be:
+$block"
+
+NOT_RUNNING=otel-collector MESSAGE=$'the collector deployment\e]0;owned\a is not available:\e[2J \e[1;31mred\e[0m\x7f, bell\a, C1 \xc2\x9b2J\x01 end' install ||
+	fail "the installation with control characters in a condition message ended with an error"
+plain | grep -Fqx "  OTel Collector   not available yet: the collector deployment]0;owned is not available:[2J [1;31mred[0m, bell, C1 2J end" ||
+	fail "the control characters of a condition message were not left out"
+if LC_ALL=C grep -q -e $'[\x01-\x08\x0b-\x1f\x7f]' -e $'\xc2[\x80-\x9f]' <(plain); then
+	fail "a control character of a message reached the terminal"
+fi
+
+long="0/100 nodes are available:$(printf ' 1 node(s) had untolerated taint {pool-%03d: true},' $(seq 100))"
+NOT_RUNNING=grafana UNSCHEDULED=$(unscheduled "$long" grafana:kubeneuron-grafana-5d8f7c9b4-abcde) install ||
+	fail "the installation with a very long scheduler message ended with an error"
+cut=${long:0:999}
+plain | grep -Fqx "  Grafana          cannot be scheduled: ${cut% }…" || fail "a scheduler message of ${#long} characters is not cut to 1000 with …"
 echo "install pending: OK"
