@@ -213,12 +213,14 @@ the installation stops being Ready. For DCGM, add `dcgmiPath` and
 `dcgmEndpoint` (see [DCGM client](#dcgm-client)).
 
 Recovery policies still decide which actions run, and the execution mode
-still applies: in `DryRun` no node is touched.
+still applies: in `DryRun` no node is touched. Quick and Extended health
+checks run only with `spec.safety.executionMode: Enabled`; see
+[`kubeneuronctl health-check`](reference-cli.md).
 
 What has run on a live cluster: a reboot through the node agent, with
 approval, with these permissions and host tooling, run once on an EKS cluster
-with one NVIDIA T4. A GPU reset and
-DCGM diagnostics through these permissions have not run on a live cluster.
+with one NVIDIA T4. A Quick health check through the agent's DCGM client ran once on an EKS cluster with one NVIDIA T4. Extended health checks and GPU reset have not run on a
+live cluster.
 
 ### Take the operator permission back
 
