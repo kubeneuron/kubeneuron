@@ -276,7 +276,11 @@ because its Pod was removed, the store is still at the rc.2 schema and needs
 no restore.
 Restoring the backup also discards workflow changes made after the backup.
 The rc.2 controller keeps the default retention whatever
-`spec.workflowStore.retention` says.
+`spec.workflowStore.retention` says. The conditions `StoreRetention` and
+`NotificationChannelsConfigured` stay on the KubeNeuron resource as this
+release last set them, because the rc.2 operator does not update them, so
+`StoreRetention` can name periods that the rc.2 controller does not use.
+Seen in an upgrade rehearsal on a kind cluster.
 A machine deleted after the backup stays deleted in the cloud, even if the
 restored store shows its removal as pending or has no record of it. Before
 restoring, let open replacements finish or pause remediation and check the
@@ -583,6 +587,12 @@ After the rollback, two Roles added by rc.2 remain with their RoleBindings:
 DaemonSets in the installation namespace. Both are deleted with the KubeNeuron
 object. The rc.1 operator removes the controller's read access to persistent
 volume claims and persistent volumes from its ClusterRole.
+
+After a return from this release, the conditions `StoreRetention` and
+`NotificationChannelsConfigured` stay on the KubeNeuron resource as this
+release last set them, because the rc.1 operator does not update them. Seen
+in an upgrade rehearsal on a kind cluster. The rc.1 controller keeps its
+default retention whatever `StoreRetention` says.
 
 When you upgrade again after this rollback, to rc.2 or to this release, the
 controller pauses automation because the restored store is older than the
