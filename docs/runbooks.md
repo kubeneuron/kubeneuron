@@ -114,11 +114,15 @@ since when its agent has not reported (`kubeneuronctl readiness`, the
 panel's Readiness page). `kubeneuronctl nodes` shows, under
 `AGENT LAST SEEN`, how long ago each node's agent last registered.
 
-While KubeNeuron replaces a node, the alert also fires for the machine the
-replacement has already removed, until the cloud deletes its Node, which can
-take several minutes. That alert opens no incident: it is recorded, as
-`replaced-node-signal`, in the audit trail of the incident that replaced the
-node.
+While KubeNeuron replaces a node, the alert fires for the machine the
+replacement removed, a few minutes after its agent stopped, and can keep
+firing for about an hour. That alert opens no incident.
+While the cluster still has the old Node with the same UID,
+the alert can appear as `replaced-node-signal` in the audit trail of the
+replacement incident. If the Node is gone when the alert arrives, or its
+UID differs from the one the controller recorded, look in the controller
+log. In those cases the controller skips the alert without adding an audit
+entry. Read from the code and from the alert rule.
 
 After `spec.agent.nodeSelector` stops selecting a node, the alert fires for
 that node for about an hour after its agent left. That alert opens no
