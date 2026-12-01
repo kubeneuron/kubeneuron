@@ -307,3 +307,50 @@ func TestJanitorsCloseAnAgentDownIncidentOffTheAgentSelector(t *testing.T) {
 		}
 	}
 }
+
+// Readiness does not read spec.agent.nodeSelector: it explains a node whose
+// agent has not reported the same way whether the selector leaves the node
+// out, selects it or is not set, and whether or not the node's labels were
+// read. It names the selector as a condition, before the agent pod, so the
+// explanation holds in each case.
+func TestReadinessOfASilentAgentNamesTheAgentSelectorWhateverItSelects(t *testing.T) {
+	selector := map[string]string{"kubeneuron/agent": "yes"}
+	seen := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	want := "Unknown: NoHealthyAgent — the agent on this node has not reported since " + seen.Format(time.RFC3339) + ". " +
+		"If spec.agent.nodeSelector no longer selects this node, no agent runs on it: make the selector match its labels to watch it again. " +
+		"Otherwise, check the agent pod on this node and its log"
+	for _, tc := range []struct {
+		name    string
+		arrange func(c *Controller, p *labelledNodes)
+		outside bool
+	}{
+		{"outside the selector", func(*Controller, *labelledNodes) {}, true},
+		{"selector selects it", func(c *Controller, _ *labelledNodes) { setAgentSelector(c, map[string]string{"pool": "gpu"}) }, false},
+		{"no selector", func(c *Controller, _ *labelledNodes) { setAgentSelector(c, nil) }, false},
+		{"node not found", func(_ *Controller, p *labelledNodes) { p.set("gpu-1", nil) }, false},
+		{"no label read", func(c *Controller, _ *labelledNodes) { c.platform = nil }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, st, p, _, _ := agentSelectorFixture(t, selector, map[string]map[string]string{"gpu-1": {"pool": "gpu"}})
+			tc.arrange(c, p)
+			ctx := context.Background()
+			if got := c.outsideAgentSelector(ctx, c.agentNodeSelector(ctx), "gpu-1"); got != tc.outside {
+				t.Fatalf("outside the agent selector = %v, want %v", got, tc.outside)
+			}
+			if err := st.UpsertNode(ctx, &types.Node{Name: "gpu-1", UID: "gpu-1-uid", AgentLastSeen: seen}); err != nil {
+				t.Fatal(err)
+			}
+			report := runtimeContractReport("gpu-1", "gpu-1-uid", seen)
+			if err := st.UpsertAcceleratorReport(ctx, &report); err != nil {
+				t.Fatal(err)
+			}
+			got, err := c.Operations().NodeReadiness(ctx, "gpu-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Decision.HumanSummary != want {
+				t.Errorf("readiness says %q, want %q", got.Decision.HumanSummary, want)
+			}
+		})
+	}
+}

@@ -422,10 +422,14 @@ When no healthy agent runs on a node, an `observe` request is `Unknown` with
 reason `NoHealthyAgent`, as before, and the explanation says which case it
 is: that no KubeNeuron agent runs on the node, and that the node selector and
 tolerations of the agent DaemonSet decide where it runs; or when, in UTC, the
-agent on the node last reported, and to check that agent's Pod and log. Other
-requests carry no such explanation. An `observe` request on a node with no
-GPUs detected is `NotApplicable` instead, as above, whether or not its agent
-still reports.
+agent on the node last reported. In the second case it then says that if
+`spec.agent.nodeSelector` no longer selects the node, no agent runs on it and
+the selector must match the node's labels for KubeNeuron to watch the node
+again, and otherwise to check the agent's Pod and log; it does not say which
+of the two applies. This is checked in unit tests; it has not run on a live
+cluster. Other requests carry no such explanation. An `observe` request on a
+node with no GPUs detected is `NotApplicable` instead, as above, whether or
+not its agent still reports.
 
 ### Device topology (read-only)
 

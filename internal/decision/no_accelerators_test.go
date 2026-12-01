@@ -142,7 +142,9 @@ func TestANodeWithNoAcceleratorDetectedWhoseAgentIsSilent(t *testing.T) {
 
 	got := Evaluate(silent(Request{Class: ActionObserve}, ""))
 	if got.State != StateUnknown || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonNoHealthyAgent}) ||
-		got.Explanation != "the agent on this node has not reported since 2026-11-29T11:49:00Z. Check the agent pod on this node and its log" {
+		got.Explanation != "the agent on this node has not reported since 2026-11-29T11:49:00Z. "+
+			"If spec.agent.nodeSelector no longer selects this node, no agent runs on it: make the selector match its labels to watch it again. "+
+			"Otherwise, check the agent pod on this node and its log" {
 		t.Errorf("observing without a presence: %s %v %q", got.State, got.ReasonCodes, got.Explanation)
 	}
 	for _, seen := range []time.Time{{}, now.Add(time.Minute)} {
@@ -222,6 +224,34 @@ func TestTheAgentIsExplainedOnlyWhenObserving(t *testing.T) {
 		if !observing(request) && got.HumanSummary != "Unknown: NoHealthyAgent" {
 			t.Errorf("%q summary = %q, want it unchanged", request.Class, got.HumanSummary)
 		}
+	}
+}
+
+// The snapshot does not say whether spec.agent.nodeSelector still selects
+// the node, and a selector that no longer does leaves no agent pod to check.
+// So where the agent on the node has not reported, the explanation names
+// the selector before the agent pod: what happened, then what to check. A
+// node on which no agent ever registered is explained as before.
+func TestASilentAgentIsExplainedWithTheAgentSelectorFirst(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	const silent = "the agent on this node has not reported since 2026-11-29T11:00:00Z. " +
+		"If spec.agent.nodeSelector no longer selects this node, no agent runs on it: make the selector match its labels to watch it again. " +
+		"Otherwise, check the agent pod on this node and its log"
+	s := testSnapshot(now)
+	s.Request, s.Node.AgentLastSeen = Request{Class: ActionObserve}, now.Add(-time.Hour)
+	got := Evaluate(s)
+	if got.State != StateUnknown || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonNoHealthyAgent}) ||
+		!reflect.DeepEqual(got.RequiredActions, []string{"refresh_evidence"}) {
+		t.Fatalf("silent agent: %s %v %v, want Unknown NoHealthyAgent refresh_evidence", got.State, got.ReasonCodes, got.RequiredActions)
+	}
+	if got.Explanation != silent || got.HumanSummary != "Unknown: NoHealthyAgent — "+silent {
+		t.Errorf("silent agent explains %q / %q", got.Explanation, got.HumanSummary)
+	}
+
+	s.Node.AgentLastSeen = time.Time{}
+	if got := Evaluate(s); got.Explanation != "no KubeNeuron agent runs on this node. Check that the agent DaemonSet has a pod on it: "+
+		"its node selector and tolerations decide where the agent runs" {
+		t.Errorf("no agent ever registered: %q", got.Explanation)
 	}
 }
 

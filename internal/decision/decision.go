@@ -976,14 +976,18 @@ func noAcceleratorsExplanation(s Snapshot) string {
 }
 
 // agentExplanation says that no agent runs on the node, or since when the
-// one that does has not reported.
+// one that does has not reported. A selector that no longer selects the node
+// takes its agent off, and leaves no agent pod to check. The snapshot does
+// not say whether spec.agent.nodeSelector still selects the node, so the
+// text names that cause before the agent pod.
 func agentExplanation(s Snapshot) string {
 	if s.Node.AgentLastSeen.IsZero() {
 		return "no KubeNeuron agent runs on this node. Check that the agent DaemonSet has a pod on it: " +
 			"its node selector and tolerations decide where the agent runs"
 	}
 	return "the agent on this node has not reported since " + s.Node.AgentLastSeen.UTC().Format(time.RFC3339) +
-		". Check the agent pod on this node and its log"
+		". If spec.agent.nodeSelector no longer selects this node, no agent runs on it: make the selector match its labels to watch it again. " +
+		"Otherwise, check the agent pod on this node and its log"
 }
 
 // profileExplanation says why no profile applies to a node where the builder
