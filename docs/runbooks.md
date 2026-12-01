@@ -125,9 +125,16 @@ log. In those cases the controller skips the alert without adding an audit
 entry. Read from the code and from the alert rule.
 
 After `spec.agent.nodeSelector` stops selecting a node, the alert fires for
-that node for about an hour after its agent left. That alert opens no
-incident, and KubeNeuron closes an `agent-down` incident that is open on the
-node and says why. Seen on a kind cluster.
+that node for about an hour after its agent left. Seen on a kind cluster.
+
+Once the controller has loaded the new selector, such a node opens no
+`agent-down` incident. While the change is taking effect, an alert can still
+open one; KubeNeuron sends the usual notification, then closes the incident
+once it sees that the selector excludes the node, and sends the closing
+notification. Read from the code.
+An incident opened and closed this way was seen once on an EKS cluster with
+one NVIDIA T4, on a node whose agent had stopped reporting before the
+selector changed.
 
 If the node's agent still reports to the controller, KubeNeuron opens no
 incident for the alert: check that the agent Pod on the node is not

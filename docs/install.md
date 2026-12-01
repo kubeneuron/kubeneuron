@@ -215,11 +215,19 @@ an agent Pod does not start on a node that lacks a directory it mounts, and
 the installation stops being Ready. For DCGM, add `dcgmiPath` and
 `dcgmEndpoint` (see [DCGM client](#dcgm-client)).
 
-On a running installation, a node whose agent the `nodeSelector` removes
-opens no `agent-down` incident, and KubeNeuron closes one that is already
-open for it and says why. The alert `KubeNeuronAgentDown` itself still fires
-for about an hour after the agent left; if you route it to receivers of your
-own, expect it there. Seen on a kind cluster.
+On a running installation, the alert `KubeNeuronAgentDown` can keep firing
+for about an hour after the selector removes the agent from a node. If you
+route the alert to receivers of your own, expect it there. Seen on a kind
+cluster.
+
+Once the controller has loaded the new selector, such a node opens no
+`agent-down` incident. While the change is taking effect, an alert can still
+open one; KubeNeuron sends the usual notification, then closes the incident
+once it sees that the selector excludes the node, and sends the closing
+notification. Read from the code.
+An incident opened and closed this way was seen once on an EKS cluster with
+one NVIDIA T4, on a node whose agent had stopped reporting before the
+selector changed.
 
 Recovery policies still decide which actions run, and the execution mode
 still applies: in `DryRun` no node is touched. Quick and Extended health
