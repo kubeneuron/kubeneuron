@@ -32,8 +32,11 @@ and carries no support guarantee.
   working as documented are not vulnerabilities.
 - The trust boundaries of interest are: agent ↔ controller (mTLS + Pod-bound
   token; controller-served arming header), human/CLI/panel ↔ operator API
-  (static bearer tokens, password users with server-side sessions, or OIDC —
-  decisions are audited under the verified identity), Alertmanager ↔ webhook
+  (for password users with server-side sessions, OIDC, or, if enabled, a
+  Kubernetes bearer token, the audit records decisions under the verified
+  identity. With the shared static bearer token, the audit
+  records the name the client sent as `token:<name>`. The controller does not
+  verify that name), Alertmanager ↔ webhook
   (bearer token), and the operator's Kubernetes RBAC surface.
 - Vulnerabilities in third-party dependencies (VictoriaMetrics, Alertmanager,
   dcgm-exporter, GPU Operator) should be reported upstream; version-bump
