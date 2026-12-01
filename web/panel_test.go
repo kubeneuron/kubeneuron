@@ -195,6 +195,25 @@ process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).map(inc => [play
 	}
 }
 
+// While automation is paused the panel offers only Resume, in the chip; the
+// pause button comes back once automation runs.
+func TestPanelOffersOnlyTheApplicablePauseAction(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	for _, want := range []string{
+		`id="pauseButton"`,
+		`$("pauseChip").style.display = pause.paused ? "block" : "none";`,
+		`$("pauseButton").style.display = pause.paused ? "none" : "";`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("panel has no %s", want)
+		}
+	}
+}
+
 // The drawer names the node that replaced the target with the API's text,
 // escaped, and says a missing node was not found, as incidents show does.
 func TestPanelShowsTheReplacementAndAMissingNode(t *testing.T) {
