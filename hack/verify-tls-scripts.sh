@@ -31,7 +31,9 @@
 #     server CA (PostgreSQL), and a controller rollout completes with two
 #     ready replicas;
 #   - a CA reference moved to the default key loses its old key, and a resume
-#     refuses a referenced Secret replaced under the same name.
+#     refuses a referenced Secret replaced under the same name;
+#   - emergency recovery names an openssl that lacks the options of its
+#     certificate checks (the LibreSSL one of macOS) before it reads anything.
 # No cluster, no network; a few seconds.
 # shellcheck disable=SC2016 # Single-quoted jq programs expand jq, not shell.
 set -euo pipefail
@@ -698,6 +700,46 @@ expect_out rollback-foreign stderr 'annotation kubeneuron.io/tls-rotation-id: va
 	bad "rollback-foreign: the refusal still rolled the leaf back"
 
 # --- tls-emergency-recover.sh ------------------------------------------------
+# The openssl of macOS (LibreSSL 3.3.6): -help is an unknown option that prints
+# the usage, exit 1, and the usage has no verify -verify_hostname and no x509
+# -ext, only x509 -extensions and -extfile. The kubectl beside it only records
+# that it was called.
+libressl="$work/libressl"
+mkdir -p "$libressl"
+cat >"$libressl/openssl" <<'FAKE'
+#!/usr/bin/env bash
+case $1 in
+version) echo 'LibreSSL 3.3.6' ;;
+verify)
+	printf 'usage: verify [-CAfile file] [-CApath directory] [-check_ss_sig]\n    [-purpose purpose] [-x509_strict] [cert1 cert2 ...]\n' >&2
+	exit 1
+	;;
+x509)
+	printf 'unknown option -help\nusage: x509 [-C] [-CA file] [-checkend arg]\n -extensions section\n -extfile file      Configuration file with X509V3 extensions to add\n' >&2
+	exit 1
+	;;
+*)
+	echo "fake openssl: unexpected invocation: $*" >&2
+	exit 2
+	;;
+esac
+FAKE
+cat >"$libressl/kubectl" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${FAKE_STATE:?}/kubectl.calls"
+exit 1
+FAKE
+chmod +x "$libressl/openssl" "$libressl/kubectl"
+
+note "emergency: an openssl without verify -verify_hostname and x509 -ext is named before anything is read"
+stage emergency-libressl root-unready.json 0 -
+run_emergency PATH="$libressl:$fakebin:$PATH"
+expect_rc emergency-libressl 1
+expect_attempts emergency-libressl 0 0
+expect_out emergency-libressl stderr 'the certificate checks need OpenSSL 1.1.1 or later (openssl verify -verify_hostname and openssl x509 -ext), which LibreSSL 3.3.6 lacks; put OpenSSL first on PATH'
+[[ ! -e $state/kubectl.calls ]] ||
+	bad "emergency-libressl: kubectl ran before the openssl check: $(tr '\n' ' ' <"$state/kubectl.calls")"
+
 note "emergency: a Ready root is refused before any patch"
 stage emergency-ready-root root-fresh.json 0 -
 run_emergency

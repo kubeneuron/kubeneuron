@@ -135,6 +135,12 @@ done
 for command in "$KUBECTL_BIN" "$JQ_BIN" openssl base64 mktemp grep sed; do
 	command -v "$command" >/dev/null 2>&1 || die "required command not found: $command"
 done
+# The certificate checks below need openssl verify -verify_hostname and
+# openssl x509 -ext, which OpenSSL has from 1.1.1 on. The openssl of macOS is
+# built on LibreSSL, which has neither: a valid candidate would fail its check.
+openssl_help="$(openssl verify -help </dev/null 2>&1 || true) $(openssl x509 -help </dev/null 2>&1 || true)"
+[[ $openssl_help == *-verify_hostname* && $openssl_help == *" -ext "* ]] || \
+	die "the certificate checks need OpenSSL 1.1.1 or later (openssl verify -verify_hostname and openssl x509 -ext), which $(openssl version 2>&1) lacks; put OpenSSL first on PATH"
 
 kubectl_command=("$KUBECTL_BIN")
 if [[ -n $KUBECONFIG_PATH ]]; then

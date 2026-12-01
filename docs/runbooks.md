@@ -471,7 +471,9 @@ cordon, drain and replace steps still run.
    do not reach for the phased rotation — that is a planned-change tool. Use
    `hack/tls-emergency-recover.sh` with explicitly approved replacement
    leaf Secrets; it retains both CA bundles and records recovery
-   annotations. It cannot recover an expired CA: follow
+   annotations. It needs OpenSSL 1.1.1 or later first on `PATH`; the
+   `openssl` of macOS is LibreSSL, which the script refuses. It cannot
+   recover an expired CA: follow
    [Issuing new CAs](operations.md#issuing-new-cas).
 
 ### KubeNeuronStackRestoreFailing
