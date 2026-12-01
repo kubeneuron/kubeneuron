@@ -83,91 +83,91 @@ spec:
   playbookRef: $name-observe
 YAML
 if (install) >/dev/null 2>&1; then
-  fail "installer accepted an unlabelled recovery object"
+	fail "installer accepted an unlabelled recovery object"
 fi
 grep -Fq "Conflicting recovery object GPURemediationPolicy/$name-cloud-xid-app" "$work/install.log" || fail "missing ownership conflict diagnostic"
 "$KUBECTL_BIN" label gpuremediationpolicy "$name-cloud-xid-app" kubeneuron.io/installed-by=install-sh "kubeneuron.io/installation=$name" kubeneuron.io/policy-pack=cloud >/dev/null
 install --version v0.0.0-fixture
 [[ $("$KUBECTL_BIN" get gpuremediationpolicy "$name-cloud-xid-app" -o jsonpath='{.spec.priority}') == 891 ]] || fail "resume overwrote the existing policy"
 operator_args() {
- "$KUBECTL_BIN" -n kube-neuron get deployment kubeneuron-operator -o json |
-  jq -r '.spec.template.spec.containers[] | select(.name == "operator") | .args[]'
+	"$KUBECTL_BIN" -n kube-neuron get deployment kubeneuron-operator -o json |
+		jq -r '.spec.template.spec.containers[] | select(.name == "operator") | .args[]'
 }
 # Run the four printed commands. Only the two candidate download URLs are
 # redirected to a local release-shaped fixture; the CLI and API are real.
 (
-    fixture_version=v0.0.0-fixture
-    platform=$(go env GOHOSTOS)-$(go env GOHOSTARCH)
-    bundle=kubeneuronctl-$fixture_version-$platform
-    mkdir -p "$work/release" "$work/clean-home" "$work/downloads"
-    cp "$REPO_ROOT/bin/kubeneuronctl" "$work/release/$bundle"
-    (
-        cd "$work/release"
-        tar -czf "$bundle.tar.gz" "$bundle" -C "$REPO_ROOT" NOTICE THIRD_PARTY_LICENSES LICENSE
-        shasum -a 256 "$bundle.tar.gz" > "checksums-$fixture_version.txt"
-    )
-    printf 'Installer CLI check: serving candidate archive and checksums from local fixtures for %s\n' "$fixture_version"
-    # Called by the printed download command sourced below.
-    # shellcheck disable=SC2329
-    curl() {
-        if [[ $# == 2 && $1 == -fsSLO ]]; then
-            case $2 in
-            "https://github.com/kubeneuron/kubeneuron/releases/download/$fixture_version/$bundle.tar.gz"|"https://github.com/kubeneuron/kubeneuron/releases/download/$fixture_version/checksums-$fixture_version.txt")
-                command curl "$1" "file://$work/release/${2##*/}"
-                return ;;
-            esac
-            fail "unexpected release asset URL"
-        fi
-        command curl "$@"
-    }
-    printed() {
-        awk -v prefix="  $1" 'index($0,prefix)==1 {print substr($0,3); n++} END {exit n!=1}' "$work/install.log"
-    }
-    printed 'cli_dir=' > "$work/download"
-    # shellcheck disable=SC2016
-    printed 'export PATH="$cli_dir:$PATH"' > "$work/path"
-    # The steps come under their own heading, after a blank line.
-    awk '/^Next steps$/ {found = 1; ok = previous == "" && n == 0; exit} {previous = $0} /^  (CLI downloads|In this terminal)/ {n++} END {exit !(found && ok)}' "$work/install.log" ||
-        fail "steps without the Next steps heading"
-    awk '/^  kubectl -n .* port-forward service\/.*-controller 8080:8080$/ {print substr($0,3); n++} END {exit n!=1}' "$work/install.log" > "$work/forward-command"
-    printed 'KUBENEURONCTL_TOKEN=' > "$work/status-command"
-    printed 'kubeneuronctl --server http://127.0.0.1:8080 remediate quickstart-demo ' > "$work/demo-command"
-    # The same command for a node of the cluster, as the quickstart gives it.
-    printed 'kubeneuronctl --server http://127.0.0.1:8080 remediate <node> ' > "$work/node-command"
-    [[ $(<"$work/node-command") == "$(sed 's/ quickstart-demo / <node> /' "$work/demo-command")" ]] ||
-        fail "the command for a node of the cluster is not the demo command"
-    grep -Fxq -f "$work/node-command" "$REPO_ROOT/docs/quickstart.md" || fail "Quickstart node command differs from installer"
-    unset KUBENEURONCTL_TOKEN
-    export HOME="$work/clean-home" TMPDIR="$work/downloads"
-    cd "$HOME"
-    # shellcheck disable=SC1091
-    source "$work/download"
-    # shellcheck disable=SC1091
-    source "$work/path"
-    bash "$work/forward-command" >"$work/forward-command.log" 2>&1 &
-    forward_pid=$!
-    trap 'kill "$forward_pid" 2>/dev/null || true; wait "$forward_pid" 2>/dev/null || true' EXIT
-    for ((i=0; i<60; i++)); do
-        grep -q 'Forwarding from 127.0.0.1:8080' "$work/forward-command.log" && break
-        kill -0 "$forward_pid" || fail "printed port-forward failed"
-        sleep 1
-    done
-    # shellcheck disable=SC1091
-    source "$work/status-command" > "$work/first-status"
-    grep -Fxq 'automation paused: false' "$work/first-status" || fail "unexpected first status"
-    # shellcheck disable=SC1091
-    source "$work/demo-command" > "$work/demo-result"
-    # Run the rest of the documented demo recipe using the same CLI.
-    awk '/^<!-- first-run-recipe -->$/ {found=1; next} found && /^```sh$/ {copy=1; next} copy && /^```$/ {exit} copy {print}' \
-        "$REPO_ROOT/docs/quickstart.md" >"$work/demo-recipe"
-    head -1 "$work/demo-recipe" | cmp - "$work/demo-command" || fail "Quickstart demo differs from installer"
-    tail -n +2 "$work/demo-recipe" >"$work/show-demo"
-    # shellcheck disable=SC1091
-    source "$work/show-demo" >"$work/first-run.out"
+	fixture_version=v0.0.0-fixture
+	platform=$(go env GOHOSTOS)-$(go env GOHOSTARCH)
+	bundle=kubeneuronctl-$fixture_version-$platform
+	mkdir -p "$work/release" "$work/clean-home" "$work/downloads"
+	cp "$REPO_ROOT/bin/kubeneuronctl" "$work/release/$bundle"
+	(
+		cd "$work/release"
+		tar -czf "$bundle.tar.gz" "$bundle" -C "$REPO_ROOT" NOTICE THIRD_PARTY_LICENSES LICENSE
+		shasum -a 256 "$bundle.tar.gz" > "checksums-$fixture_version.txt"
+	)
+	printf 'Installer CLI check: serving candidate archive and checksums from local fixtures for %s\n' "$fixture_version"
+	# Called by the printed download command sourced below.
+	# shellcheck disable=SC2329
+	curl() {
+		if [[ $# == 2 && $1 == -fsSLO ]]; then
+			case $2 in
+			"https://github.com/kubeneuron/kubeneuron/releases/download/$fixture_version/$bundle.tar.gz"|"https://github.com/kubeneuron/kubeneuron/releases/download/$fixture_version/checksums-$fixture_version.txt")
+				command curl "$1" "file://$work/release/${2##*/}"
+				return ;;
+			esac
+			fail "unexpected release asset URL"
+		fi
+		command curl "$@"
+	}
+	printed() {
+		awk -v prefix="  $1" 'index($0,prefix)==1 {print substr($0,3); n++} END {exit n!=1}' "$work/install.log"
+	}
+	printed 'cli_dir=' > "$work/download"
+	# shellcheck disable=SC2016
+	printed 'export PATH="$cli_dir:$PATH"' > "$work/path"
+	# The steps come under their own heading, after a blank line.
+	awk '/^Next steps$/ {found = 1; ok = previous == "" && n == 0; exit} {previous = $0} /^  (CLI downloads|In this terminal)/ {n++} END {exit !(found && ok)}' "$work/install.log" ||
+		fail "steps without the Next steps heading"
+	awk '/^  kubectl -n .* port-forward service\/.*-controller 8080:8080$/ {print substr($0,3); n++} END {exit n!=1}' "$work/install.log" > "$work/forward-command"
+	printed 'KUBENEURONCTL_TOKEN=' > "$work/status-command"
+	printed 'kubeneuronctl --server http://127.0.0.1:8080 remediate quickstart-demo ' > "$work/demo-command"
+	# The same command for a node of the cluster, as the quickstart gives it.
+	printed 'kubeneuronctl --server http://127.0.0.1:8080 remediate <node> ' > "$work/node-command"
+	[[ $(<"$work/node-command") == "$(sed 's/ quickstart-demo / <node> /' "$work/demo-command")" ]] ||
+		fail "the command for a node of the cluster is not the demo command"
+	grep -Fxq -f "$work/node-command" "$REPO_ROOT/docs/quickstart.md" || fail "Quickstart node command differs from installer"
+	unset KUBENEURONCTL_TOKEN
+	export HOME="$work/clean-home" TMPDIR="$work/downloads"
+	cd "$HOME"
+	# shellcheck disable=SC1091
+	source "$work/download"
+	# shellcheck disable=SC1091
+	source "$work/path"
+	bash "$work/forward-command" >"$work/forward-command.log" 2>&1 &
+	forward_pid=$!
+	trap 'kill "$forward_pid" 2>/dev/null || true; wait "$forward_pid" 2>/dev/null || true' EXIT
+	for ((i=0; i<60; i++)); do
+		grep -q 'Forwarding from 127.0.0.1:8080' "$work/forward-command.log" && break
+		kill -0 "$forward_pid" || fail "printed port-forward failed"
+		sleep 1
+	done
+	# shellcheck disable=SC1091
+	source "$work/status-command" > "$work/first-status"
+	grep -Fxq 'automation paused: false' "$work/first-status" || fail "unexpected first status"
+	# shellcheck disable=SC1091
+	source "$work/demo-command" > "$work/demo-result"
+	# Run the rest of the documented demo recipe using the same CLI.
+	awk '/^<!-- first-run-recipe -->$/ {found=1; next} found && /^```sh$/ {copy=1; next} copy && /^```$/ {exit} copy {print}' \
+		"$REPO_ROOT/docs/quickstart.md" >"$work/demo-recipe"
+	head -1 "$work/demo-recipe" | cmp - "$work/demo-command" || fail "Quickstart demo differs from installer"
+	tail -n +2 "$work/demo-recipe" >"$work/show-demo"
+	# shellcheck disable=SC1091
+	source "$work/show-demo" >"$work/first-run.out"
 )
 cloud_args=$(operator_args)
 if grep -Eq '^--allow-node-level-actions(=true)?$' <<<"$cloud_args"; then
- fail "fresh cloud install enabled node-level actions"
+	fail "fresh cloud install enabled node-level actions"
 fi
 claim_uid=$("$KUBECTL_BIN" -n "$namespace" get pvc "$name-controller-state" -o jsonpath='{.metadata.uid}')
 token_versions() { "$KUBECTL_BIN" -n "$namespace" get secret "$name-operator-api-token" "$name-webhook-token" -o jsonpath='{.items[*].metadata.resourceVersion}'; }
@@ -290,26 +290,26 @@ node=$("$KUBECTL_BIN" get nodes -o jsonpath='{.items[0].metadata.name}')
 node_uid=$("$KUBECTL_BIN" get node "$node" -o jsonpath='{.metadata.uid}')
 ready=$("$KUBECTL_BIN" get node "$node" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')
 (
- export KUBENEURONCTL_TOKEN
- KUBENEURONCTL_TOKEN=$(sed 's/^Authorization: Bearer //' "$work/header")
- ctl=(kubeneuronctl --server "http://127.0.0.1:$port")
- sed -e "s|<node>|$node|" -e "s|http://127.0.0.1:8080 |http://127.0.0.1:$port |" "$work/node-command" > "$work/node-demo"
- # shellcheck disable=SC1091
- source "$work/node-demo" >/dev/null
- deadline=$((SECONDS+90))
- until ((SECONDS >= deadline)); do
-   id=$("${ctl[@]}" incidents | awk -v node="$node" '$3=="xid-app" && $4==node {print $1; exit}')
-   if [[ -n $id ]] && api "http://127.0.0.1:$port/api/v1/incidents/$id" |
-     jq -e --arg uid "$node_uid" --arg ready "$ready" --arg playbook "$name-observe" '
-       def matches_node: .node_uid == $uid and (.conditions | any(.type == "Ready" and .status == $ready));
-       .incident.dry_run == true and .incident.playbook == $playbook and .incident.state == "OBSERVING" and
-       (.node_conditions | matches_node) and
-       (.audit | any(.action == "node-context" and (.params.node_conditions | fromjson | matches_node)))' >/dev/null; then
-     exit 0
-   fi
-   sleep 2
- done
- fail "the incident for a node of the cluster is not a DryRun incident in OBSERVING under the observe playbook with the node's UID and readiness"
+	export KUBENEURONCTL_TOKEN
+	KUBENEURONCTL_TOKEN=$(sed 's/^Authorization: Bearer //' "$work/header")
+	ctl=(kubeneuronctl --server "http://127.0.0.1:$port")
+	sed -e "s|<node>|$node|" -e "s|http://127.0.0.1:8080 |http://127.0.0.1:$port |" "$work/node-command" > "$work/node-demo"
+	# shellcheck disable=SC1091
+	source "$work/node-demo" >/dev/null
+	deadline=$((SECONDS+90))
+	until ((SECONDS >= deadline)); do
+		id=$("${ctl[@]}" incidents | awk -v node="$node" '$3=="xid-app" && $4==node {print $1; exit}')
+		if [[ -n $id ]] && api "http://127.0.0.1:$port/api/v1/incidents/$id" |
+			jq -e --arg uid "$node_uid" --arg ready "$ready" --arg playbook "$name-observe" '
+				def matches_node: .node_uid == $uid and (.conditions | any(.type == "Ready" and .status == $ready));
+				.incident.dry_run == true and .incident.playbook == $playbook and .incident.state == "OBSERVING" and
+				(.node_conditions | matches_node) and
+				(.audit | any(.action == "node-context" and (.params.node_conditions | fromjson | matches_node)))' >/dev/null; then
+			exit 0
+		fi
+		sleep 2
+	done
+	fail "the incident for a node of the cluster is not a DryRun incident in OBSERVING under the observe playbook with the node's UID and readiness"
 )
 # Legacy objects lack the new installation label. Foreign and mislabeled
 # objects both carry the old global label; neither may be deleted.
@@ -490,16 +490,16 @@ grep -Fq "deleted metrics store PVC $namespace/$name-metrics-store" "$work/unins
 # preserve the administrator's effective permission across that manifest apply.
 installer_manifest="$work/operator.json"
 "$KUBECTL_BIN" -n kube-neuron get deployment kubeneuron-operator -o json |
- jq '{apiVersion,kind,metadata:{name:.metadata.name,namespace:.metadata.namespace},spec}
-     | (.spec.template.spec.containers[] | select(.name=="operator").args) += ["--allow-node-level-actions=false"]' >"$installer_manifest"
+	jq '{apiVersion,kind,metadata:{name:.metadata.name,namespace:.metadata.namespace},spec}
+		| (.spec.template.spec.containers[] | select(.name=="operator").args) += ["--allow-node-level-actions=false"]' >"$installer_manifest"
 install --policy-pack bare-metal-alpha
 assert_alpha_allowed() {
- local args
- args=$(operator_args)
- [[ $(grep '^--allow-node-level-actions' <<<"$args" | tail -1) == --allow-node-level-actions=true ]] || fail "bare-metal operator permission lost"
- "$KUBECTL_BIN" get kubeneuron "$name" -o json |
-  jq -e '.spec.safety.nodeLevelActions == true and
-         ([.status.conditions[]? | select(.type == "NodeLevelActionsAllowed" and .status == "False")] | length == 0)' >/dev/null || fail "bare-metal installation permission denied"
+	local args
+	args=$(operator_args)
+	[[ $(grep '^--allow-node-level-actions' <<<"$args" | tail -1) == --allow-node-level-actions=true ]] || fail "bare-metal operator permission lost"
+	"$KUBECTL_BIN" get kubeneuron "$name" -o json |
+		jq -e '.spec.safety.nodeLevelActions == true and
+			([.status.conditions[]? | select(.type == "NodeLevelActionsAllowed" and .status == "False")] | length == 0)' >/dev/null || fail "bare-metal installation permission denied"
 }
 assert_alpha_allowed
 install
@@ -557,16 +557,16 @@ rotate_panel_user() {
 	users_secret="$name-panel-users" panel_user="$1" bash -eo pipefail "$work/change-password" <"$2" >/dev/null
 }
 panel_login_status() {
-    jq -n --arg user "$1" --rawfile password "$2" '{username:$user,password:($password|rtrimstr("\n"))}' |
-        curl --silent --show-error --noproxy '*' --max-time 10 --cookie-jar "$3" -o /dev/null -w '%{http_code}' \
+	jq -n --arg user "$1" --rawfile password "$2" '{username:$user,password:($password|rtrimstr("\n"))}' |
+		curl --silent --show-error --noproxy '*' --max-time 10 --cookie-jar "$3" -o /dev/null -w '%{http_code}' \
 			-H 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:$port/api/v1/login"
 }
 wait_for_password() {
-    local deadline=$((SECONDS+180))
-    until [[ $(panel_login_status "$1" "$2" "$3") == 200 ]]; do
-        ((SECONDS<deadline)) || fail "mounted panel password did not become usable"
-        sleep 5
-    done
+	local deadline=$((SECONDS+180))
+	until [[ $(panel_login_status "$1" "$2" "$3") == 200 ]]; do
+		((SECONDS<deadline)) || fail "mounted panel password did not become usable"
+		sleep 5
+	done
 }
 openssl rand -hex 24 >"$work/other-password"
 openssl rand -hex 24 >"$work/new-password"
@@ -577,10 +577,10 @@ rotate_panel_user admin "$work/new-password"
 wait_for_password admin "$work/new-password" "$work/new-cookie"
 [[ $(panel_login_status admin "$work/panel-password" "$work/refused-cookie") == 401 ]] || fail "previous password accepted"
 for user in old other; do
-    expected=401
-    [[ $user != other ]] || expected=200
-    code=$(curl --silent --show-error --noproxy '*' --max-time 10 --cookie "$work/$user-cookie" -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/api/v1/incidents")
-    [[ $code == "$expected" ]] || fail "unexpected session status for $user user"
+	expected=401
+	[[ $user != other ]] || expected=200
+	code=$(curl --silent --show-error --noproxy '*' --max-time 10 --cookie "$work/$user-cookie" -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/api/v1/incidents")
+	[[ $code == "$expected" ]] || fail "unexpected session status for $user user"
 done
 panel_version=$("$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-admin" -o jsonpath='{.metadata.resourceVersion}')
 install
@@ -603,7 +603,7 @@ for account in $accounts; do
 done
 "$KUBECTL_BIN" get pods --all-namespaces -o json | jq -e --arg secret "$name-panel-admin" '
 	[.items[].spec | (.volumes[]? | .secret.secretName, (.projected.sources[]? | .secret.name)),
-	 ((.containers + (.initContainers // []) + (.ephemeralContainers // []))[] | (.env[]? | .valueFrom.secretKeyRef.name), (.envFrom[]? | .secretRef.name))]
+		((.containers + (.initContainers // []) + (.ephemeralContainers // []))[] | (.env[]? | .valueFrom.secretKeyRef.name), (.envFrom[]? | .secretRef.name))]
 	| all(. != $secret)' >/dev/null || fail "a Pod mounts the panel password Secret"
 uninstall --delete-data --yes
 [[ -z $("$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-admin" --ignore-not-found -o name) ]] || fail "uninstall left the panel password Secret"
