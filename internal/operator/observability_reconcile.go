@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -391,25 +392,42 @@ func (r *KubeNeuronReconciler) deploymentCondition(ctx context.Context, installa
 	if ready, message := managedObjectReady(installation, &deployment, "the "+what+" deployment"); !ready {
 		return notReady("NotReady", message), nil
 	}
-	if deployment.Status.ObservedGeneration < deployment.Generation ||
-		deployment.Status.UpdatedReplicas < 1 || deployment.Status.AvailableReplicas < 1 {
-		unschedulable, err := r.offGPUUnschedulable(ctx, &deployment)
-		if err != nil {
-			return nil, err
-		}
-		if unschedulable != "" {
-			return notReady("Unschedulable", "the "+what+" deployment is not available. "+unschedulable), nil
-		}
-		return notReady("NotReady", "the "+what+" deployment is not available at its current generation"), nil
+	desired := int32(1)
+	if deployment.Spec.Replicas != nil {
+		desired = *deployment.Spec.Replicas
 	}
-	return &metav1.Condition{Status: metav1.ConditionTrue, Reason: "Available", Message: "the " + what + " is available"}, nil
+	status := deployment.Status
+	if status.ObservedGeneration >= deployment.Generation && status.UpdatedReplicas >= desired &&
+		status.Replicas <= status.UpdatedReplicas && status.AvailableReplicas >= status.UpdatedReplicas {
+		return &metav1.Condition{Status: metav1.ConditionTrue, Reason: "Available", Message: "the " + what + " is available"}, nil
+	}
+	message := "the " + what + " deployment is not available at its current generation"
+	oldPods := status.ObservedGeneration >= deployment.Generation && status.Replicas > status.UpdatedReplicas
+	if oldPods {
+		message = "the " + what + " deployment has not finished updating: its previous Pod still runs"
+		// Replica counts alone cannot tell which revision is available.
+		if status.AvailableReplicas == 0 {
+			message += ", and the new Pod is not ready"
+		}
+	}
+	detail, err := r.schedulingProblem(ctx, &deployment, oldPods)
+	if err != nil {
+		return nil, err
+	}
+	if detail != "" {
+		message = "the " + what + " deployment is not available"
+		if oldPods {
+			message = "the " + what + " deployment has not finished updating"
+		}
+		return notReady("Unschedulable", message+". "+detail), nil
+	}
+	return notReady("NotReady", message), nil
 }
 
-// offGPUUnschedulable says what to do when a Pod of the deployment cannot be
-// scheduled because it is kept off GPU nodes, or "". After an upgrade that
-// added the rule, a Pod with a volume bound to a GPU node or its zone is one.
-func (r *KubeNeuronReconciler) offGPUUnschedulable(ctx context.Context, deployment *appsv1.Deployment) (string, error) {
-	if deployment.Spec.Template.Spec.Affinity == nil {
+// schedulingProblem describes an active Pod's scheduling condition without
+// copying node names or other details from the scheduler into status.
+func (r *KubeNeuronReconciler) schedulingProblem(ctx context.Context, deployment *appsv1.Deployment, oldPods bool) (string, error) {
+	if deployment.Spec.Selector == nil || len(deployment.Spec.Selector.MatchLabels) == 0 {
 		return "", nil
 	}
 	pods, err := r.controllerPods(ctx, deployment)
@@ -421,10 +439,37 @@ func (r *KubeNeuronReconciler) offGPUUnschedulable(ctx context.Context, deployme
 	// the label the rule asks for, and "node(s) had volume node affinity
 	// conflict" when the volume is bound where no such node is. The text is
 	// the scheduler's, so the test holds both lines as it writes them.
+	subject := "The Pod"
+	if oldPods {
+		subject = "The new Pod"
+	}
+	detail := ""
 	for _, pod := range pods {
+		if pod.DeletionTimestamp != nil {
+			continue
+		}
 		for _, condition := range pod.Status.Conditions {
 			if condition.Type != corev1.PodScheduled || condition.Status != corev1.ConditionFalse ||
-				condition.Reason != corev1.PodReasonUnschedulable || !strings.Contains(condition.Message, "affinity") {
+				condition.Reason != corev1.PodReasonUnschedulable {
+				continue
+			}
+			if deployment.Spec.Template.Spec.Affinity == nil || !strings.Contains(condition.Message, "affinity") {
+				resource := ""
+				switch {
+				case strings.Contains(condition.Message, "Insufficient cpu"):
+					resource = "CPU"
+				case strings.Contains(condition.Message, "Insufficient memory"):
+					resource = "memory"
+				}
+				if resource != "" {
+					detail = subject + " cannot be scheduled because no eligible node has enough free " + resource + ". "
+					if oldPods {
+						detail += "The previous Pod still runs. "
+					}
+					detail += "Free " + resource + " on a node or lower the resource requests of this component in the KubeNeuron resource"
+				} else if detail == "" {
+					detail = fmt.Sprintf("%s cannot be scheduled. To see why: kubectl -n %s describe pods -l %s", subject, deployment.Namespace, labels.FormatLabels(deployment.Spec.Selector.MatchLabels))
+				}
 				continue
 			}
 			message := "The Pod cannot be scheduled: it runs only on nodes without a GPU label (" + gpuLabelsText + "), and no such node fits. "
@@ -436,5 +481,5 @@ func (r *KubeNeuronReconciler) offGPUUnschedulable(ctx context.Context, deployme
 			return message + "If every node of the cluster has a GPU, set spec.controller.allowGPUNodes: true", nil
 		}
 	}
-	return "", nil
+	return detail, nil
 }

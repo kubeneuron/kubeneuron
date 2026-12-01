@@ -13,6 +13,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	sigsyaml "sigs.k8s.io/yaml"
@@ -154,16 +155,34 @@ func TestObservabilityConditionSaysWhenThePodIsKeptOffGPUNodes(t *testing.T) {
 			if c.Status != metav1.ConditionFalse || c.Reason != "Unschedulable" || c.Message != tc.want {
 				t.Fatalf("condition = %s %s %q", c.Status, c.Reason, c.Message)
 			}
-			// Unschedulable for another reason, or with GPU nodes allowed,
-			// is the plain not-available condition.
+			// CPU pressure has its own explanation.
 			pending.Status.Conditions[0].Message = "0/3 nodes are available: 3 Insufficient cpu."
 			if err := api.Status().Update(ctx, pending); err != nil {
 				if err := api.Update(ctx, pending); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if c, err := reconciler.deploymentCondition(ctx, kn, tc.deployment, tc.what); err != nil || c.Reason != "NotReady" {
+			if c, err := reconciler.deploymentCondition(ctx, kn, tc.deployment, tc.what); err != nil || c.Reason != "Unschedulable" || !strings.Contains(c.Message, "Free CPU on a node or lower the resource requests") {
 				t.Fatalf("other reason: %+v %v", c, err)
+			}
+			deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: deployment.Generation, Replicas: 2, UpdatedReplicas: 1, AvailableReplicas: 1}
+			if err := api.Status().Update(ctx, &deployment); err != nil {
+				t.Fatal(err)
+			}
+			for _, test := range []struct{ scheduler, detail string }{
+				{"Insufficient cpu", " because no eligible node has enough free CPU. The previous Pod still runs. Free CPU on a node or lower the resource requests of this component in the KubeNeuron resource"},
+				{"Insufficient memory", " because no eligible node has enough free memory. The previous Pod still runs. Free memory on a node or lower the resource requests of this component in the KubeNeuron resource"},
+				{"untolerated taint", ". To see why: kubectl -n " + deployment.Namespace + " describe pods -l " + labels.FormatLabels(deployment.Spec.Selector.MatchLabels)},
+			} {
+				pending.Status.Conditions[0].Message = test.scheduler
+				if err := api.Status().Update(ctx, pending); err != nil {
+					t.Fatal(err)
+				}
+				c, err := reconciler.deploymentCondition(ctx, kn, tc.deployment, tc.what)
+				want := "the " + tc.what + " deployment has not finished updating. The new Pod cannot be scheduled" + test.detail
+				if err != nil || c.Reason != "Unschedulable" || c.Message != want {
+					t.Fatalf("%s: got %+v, error %v, want %q", test.scheduler, c, err, want)
+				}
 			}
 		})
 	}
@@ -195,5 +214,42 @@ func TestShippedManifestsStayOffGPUNodes(t *testing.T) {
 	}
 	if !reflect.DeepEqual(values.Affinity, offGPU) {
 		t.Errorf("chart values: affinity %+v", values.Affinity)
+	}
+}
+
+func TestManagedDeploymentRollout(t *testing.T) {
+	ctx := context.Background()
+	kn := managedObservability(testKubeNeuron())
+	api, r := reconcileObservabilityFixture(t, kn)
+	if _, err := r.Reconcile(ctx, fleetRequest); err != nil {
+		t.Fatal(err)
+	}
+	var dep appsv1.Deployment
+	if err := api.Get(ctx, client.ObjectKey{Namespace: kn.Spec.Namespace, Name: storeName(kn)}, &dep); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                      string
+		total, updated, available int32
+		reason                    string
+	}{
+		{"old Pod available while new Pod starts", 2, 1, 1, "NotReady"},
+		{"new Pod available while old Pod remains", 2, 1, 2, "NotReady"},
+		{"all updated but unavailable", 1, 1, 0, "NotReady"},
+		{"rollout complete", 1, 1, 1, "Available"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dep.Status = appsv1.DeploymentStatus{ObservedGeneration: dep.Generation, Replicas: tc.total, UpdatedReplicas: tc.updated, AvailableReplicas: tc.available}
+			if err := api.Status().Update(ctx, &dep); err != nil {
+				t.Fatal(err)
+			}
+			c, err := r.deploymentCondition(ctx, kn, dep.Name, "metrics store")
+			if err != nil || c.Reason != tc.reason {
+				t.Fatalf("condition %v, error %v", c, err)
+			}
+			if tc.total > tc.updated && !strings.Contains(c.Message, "previous Pod still runs") {
+				t.Fatal(c.Message)
+			}
+		})
 	}
 }
