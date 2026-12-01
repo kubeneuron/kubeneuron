@@ -72,6 +72,8 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/kubeneuron-dcgm-wiring.XXXXXX")
 pf_pid=
 created=0
 worker=
+# The agent process on the worker while the pause check holds it stopped.
+stopped_pid=
 # collect_diagnostics: on a failed run, save what the CI artifact step would
 # otherwise miss, since the cluster is deleted before that step runs.
 collect_diagnostics() {
@@ -93,6 +95,10 @@ collect_diagnostics() {
 }
 cleanup() {
 	local status=$?
+	# A run that fails while the agent is stopped resumes it first: the
+	# diagnostics would otherwise show an agent that this script froze, and
+	# a stopped process can hold up the deletion of the cluster.
+	[[ -z $stopped_pid ]] || "$DOCKER_BIN" exec "$worker" kill -CONT "$stopped_pid" >/dev/null 2>&1 || true
 	[[ -z $pf_pid ]] || { kill "$pf_pid" 2>/dev/null || true; wait "$pf_pid" 2>/dev/null || true; }
 	if ((status != 0 && created)); then
 		"$KUBECTL_BIN" -n "$NS" get daemonsets,pods -o wide 2>&1 || true
@@ -367,11 +373,13 @@ health_check() {
 before_stop=$(diag_calls)
 agent_container=$("$DOCKER_BIN" exec "$worker" crictl ps --name '^agent$' -q)
 agent_pid=$("$DOCKER_BIN" exec "$worker" crictl inspect "$agent_container" | "$JQ_BIN" -er '.info.pid | select(. > 1)')
+stopped_pid=$agent_pid
 "$DOCKER_BIN" exec "$worker" kill -STOP "$agent_pid"
 quick "$work/before-pause.json"
 queued_check=$("$JQ_BIN" -er 'select(.state == "queued" and .action_id != null) | .id' "$work/before-pause.json")
 ctl pause --actor "$ACTOR"
 "$DOCKER_BIN" exec "$worker" kill -CONT "$agent_pid"
+stopped_pid=
 
 stopped_checks() {
 	local reason=$1 advice=$2
