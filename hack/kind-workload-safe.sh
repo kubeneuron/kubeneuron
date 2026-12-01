@@ -14,7 +14,7 @@ set -Eeuo pipefail
 #
 # It is not evidence that Kueue, KubeRay or Ray Train integrate with
 # KubeNeuron, and no hardware claim: a kind node without GPUs previews as
-# topology unknown, device actions refused. That is the point of the toys.
+# topology none, device actions not-applicable. That is the point of the toys.
 
 usage() {
 	cat <<'USAGE'
@@ -228,7 +228,7 @@ assert_preview_shape() {
 		.version == "impact-preview/v1" and .unavailable == null and .round == $round
 		and .pending_step == $step and ((.downstream_disruptions // []) | index("platform.drain") != null)
 		and ((.digest // "") | test("^sha256:[0-9a-f]{64}$"))
-		and .node.topology.topology == "unknown" and .node.topology.device_actions == "refused"' "$1" >/dev/null 2>&1
+		and .node.topology.topology == "none" and .node.topology.device_actions == "not-applicable"' "$1" >/dev/null 2>&1
 }
 # assert_preview_eligible <preview.json> <count>
 assert_preview_eligible() {
@@ -500,7 +500,7 @@ PY
 	local good="$tmp/preview.json" adv="$tmp/adv.json" req="$tmp/req.json" audit="$tmp/audit.txt" obj="$tmp/obj.json"
 	cat >"$good" <<'JSON'
 {"version":"impact-preview/v1","incident":"inc-1","round":1,"digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000",
- "node":{"name":"worker","topology":{"topology":"unknown","device_actions":"refused"}},
+ "node":{"name":"worker","topology":{"topology":"none","device_actions":"not-applicable"}},
  "pending_step":"cordon","downstream_disruptions":["platform.drain"],
  "workloads":{"total":7,"gpu_holders":0,"namespaces":1,"eligible_for_checkpoint":6,"ineligible":{"not-opted-in":1},
   "groups":[{"name":"plain-job-run","namespace":"ml-training","members_on_node":2,"members_total":2,"cross_node_requested":true},
@@ -518,7 +518,7 @@ PY
     "checkpoint":{"opted_in":true,"eligible":true,"group":"ray-train-checkpoint"}}]},
  "devices":{"whole":0,"mig_instances":0,"time_sliced_replicas":0,"attribution":"unknown"},
  "checkpoint_policy":{"enabled":true,"advisory":true,"groups":true},
- "limits":{"items_truncated":false,"max_items":100},"warnings":["topology-refused"],"unavailable":null}
+ "limits":{"items_truncated":false,"max_items":100},"warnings":[],"unavailable":null}
 JSON
 	cat >"$adv" <<'JSON'
 {"kubeneuron.io/checkpoint":"true","kubeneuron.io/checkpoint-group":"plain-job-run","kubeneuron.io/checkpoint-max-wait":"3m",
@@ -1078,7 +1078,7 @@ run_cluster() {
 	local preview="$work_dir/preview-a.json" digest
 	code=$(api -o "$preview" -w '%{http_code}' "http://127.0.0.1:${public_port}/api/v1/incidents/${incident_id}/impact-preview")
 	[[ $code == 200 ]] || fail "impact preview returned $code"
-	assert_preview_shape "$preview" 1 cordon || { "$JQ_BIN" . "$preview" >&2; fail "the preview is not a computed round-1 document parked at cordon on an unknown/refused node"; }
+	assert_preview_shape "$preview" 1 cordon || { "$JQ_BIN" . "$preview" >&2; fail "the preview is not a computed round-1 document parked at cordon on a node with no accelerator"; }
 	assert_preview_eligible "$preview" "${#opted[@]}" || { "$JQ_BIN" .workloads "$preview" >&2; fail "the preview does not count exactly ${#opted[@]} eligible Pods"; }
 	local -A group_seen=()
 	for n in "${opted[@]}"; do group_seen[${group_of[$n]}]=1; done
