@@ -74,6 +74,8 @@ Configuration is through environment variables:
   INSTALL_DEPENDENCIES 0 to fail instead of installing missing Kueue/KubeRay
   REMOVE_DEPENDENCIES  1 to uninstall Kueue/KubeRay this run installed
   KEEP_RESOURCES       1 to retain the examples, playbook and policy on exit
+  KIND_ARTIFACTS_DIR   where a failed run saves its diagnostics (default: a
+                       new directory under TMPDIR, named in the output)
   TIMEOUT_SECONDS      per-wait deadline in seconds (default: 420)
   KUBECTL_BIN, HELM_BIN, JQ_BIN, PYTHON_BIN, CURL_BIN
                        command paths (each must be one executable)
@@ -644,6 +646,74 @@ installed_kuberay=0
 incident_id=
 declare -a cordoned_by_us=()
 
+# collect_diagnostics: on a failed run, before cleanup deletes anything, save
+# what explains the failure: the example namespace's Pods (node, IP, container
+# states, annotations), events and logs, with the previous run of a container
+# that restarted; the Jobs, Kueue Workloads, RayJob and RayCluster with their
+# status; the KubeRay operator's log; from inside each Ray Pod, the annotations
+# file the Ray example reads and the tail of Ray's own logs, where the training
+# workers print, and from the head, which node Ray placed what on; the
+# KubeNeuron Pods' logs, the incident, and the files this run kept. Secrets
+# are not read and the token is not written. Into KIND_ARTIFACTS_DIR when it is
+# set, as the other kind suites do, otherwise into a new directory that is
+# kept.
+collect_diagnostics() {
+	local dir=${KIND_ARTIFACTS_DIR:-} p=workload-safe kind pod restarts f
+	if [[ -n $dir ]]; then
+		mkdir -p "$dir" || return 0
+	else
+		dir=$(mktemp -d "${TMPDIR:-/tmp}/kind-workload-safe-diagnostics.XXXXXX") || return 0
+	fi
+	printf 'failed at %s; target node %s; incident %s; examples %s\n' "$(date -u +%FT%TZ)" \
+		"${target_node:-none}" "${incident_id:-none}" "$EXAMPLES" >"$dir/$p-run.txt"
+	kc get nodes -o wide >"$dir/$p-nodes.txt" 2>&1
+	kc -n "$EXAMPLE_NAMESPACE" get pods -o wide >"$dir/$p-pods.txt" 2>&1
+	kc -n "$EXAMPLE_NAMESPACE" get pods -o json 2>/dev/null | "$JQ_BIN" '[.items[]? | {name: .metadata.name,
+		node: .spec.nodeName, ip: .status.podIP, phase: .status.phase, conditions: .status.conditions,
+		initContainers: .status.initContainerStatuses, containers: .status.containerStatuses,
+		annotations: .metadata.annotations}]' >"$dir/$p-pods.json" 2>&1
+	kc -n "$EXAMPLE_NAMESPACE" get events --sort-by=.lastTimestamp >"$dir/$p-events.txt" 2>&1
+	for kind in jobs workloads.kueue.x-k8s.io rayjobs.ray.io rayclusters.ray.io; do
+		case $kind in
+		workloads.*) has_example kueue-job || continue ;;
+		ray*) has_example kuberay-ray-train || continue ;;
+		esac
+		kc -n "$EXAMPLE_NAMESPACE" get "$kind" -o yaml
+	done >"$dir/$p-objects.yaml" 2>&1
+	while IFS=$'\t' read -r pod restarts; do
+		kc -n "$EXAMPLE_NAMESPACE" logs "$pod" --all-containers --prefix --timestamps --tail=-1 >"$dir/$p-$pod.log" 2>&1
+		((restarts == 0)) ||
+			kc -n "$EXAMPLE_NAMESPACE" logs "$pod" --all-containers --prefix --timestamps --previous --tail=-1 >"$dir/$p-$pod.previous.log" 2>&1
+	done < <(kc -n "$EXAMPLE_NAMESPACE" get pods -o json 2>/dev/null |
+		"$JQ_BIN" -r '.items[]? | [.metadata.name, ([.status.containerStatuses[]?.restartCount] | add // 0)] | @tsv' 2>/dev/null)
+	if has_example kuberay-ray-train; then
+		kc -n kuberay-system logs deployment/kuberay-operator --timestamps --tail=2000 >"$dir/$p-kuberay-operator.log" 2>&1
+		for pod in $(running_pods ray.io/node-type=head); do
+			kc -n "$EXAMPLE_NAMESPACE" exec "$pod" -- timeout 60 sh -c 'ray status -v; ray list nodes; ray list actors --detail' \
+				>"$dir/$p-$pod.ray-state.txt" 2>&1
+		done
+		for pod in $(running_pods ray.io/is-ray-node=yes); do
+			kc -n "$EXAMPLE_NAMESPACE" exec "$pod" -- timeout 60 sh -c '
+				echo "== /etc/podinfo/annotations"
+				cat /etc/podinfo/annotations 2>&1
+				echo
+				for f in /tmp/ray/session_latest/logs/worker-*.out /tmp/ray/session_latest/logs/worker-*.err \
+					/tmp/ray/session_latest/logs/job-driver-*.log; do
+					[ -s "$f" ] || continue
+					echo "== $f"
+					tail -n 200 "$f"
+				done' >"$dir/$p-$pod.ray-logs.txt" 2>&1
+		done
+	fi
+	KUBECONFIG=$KUBECONFIG_PATH KUBECTL=$KUBECTL_BIN bash "$SCRIPT_DIR/kind-pod-logs.sh" "$dir/$p-kubeneuron" >/dev/null 2>&1
+	[[ -z $incident_id || -z $public_port ]] ||
+		api "http://127.0.0.1:${public_port}/api/v1/incidents/${incident_id}" >"$dir/$p-incident.json" 2>&1
+	for f in "$work_dir"/ann-*.json "$work_dir"/preview-*.json "$work_dir"/audit-*.txt "$work_dir"/foreign-*.list; do
+		[[ ! -f $f ]] || cp -- "$f" "$dir/$p-${f##*/}"
+	done
+	note "diagnostics saved in $dir"
+}
+
 cleanup() {
 	local rc=$?
 	trap - EXIT
@@ -653,6 +723,7 @@ cleanup() {
 		kc -n "$EXAMPLE_NAMESPACE" get pods -o wide 2>&1 | sed 's/^/    /'
 		[[ -z $incident_id || -z $public_port ]] || api "http://127.0.0.1:${public_port}/api/v1/incidents/${incident_id}" |
 			"$JQ_BIN" -r '.incident.state as $s | "    state=\($s)", (.audit[]? | "    \(.action)\t\(.result)")' 2>/dev/null
+		collect_diagnostics
 	fi
 	if [[ -n $incident_id && -n $public_port ]]; then
 		api -X POST -H 'Content-Type: application/json' -H "Idempotency-Key: workload-safe-${RUN_ID}-cleanup" \
