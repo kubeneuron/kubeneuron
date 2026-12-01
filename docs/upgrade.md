@@ -355,9 +355,10 @@ operator sends the Service back to the http port.
 
 The controller becomes Ready after it normalizes stored timestamps. Startup time depends on the size of the store and how many timestamps need rewriting. If normalization does not finish, the controller logs a warning and starts anyway; it repeats the normalization on its next start.
 
-Back up the workflow store before upgrading. The upgrade migrates the store
-from SQLite 0037, PostgreSQL 0028 to SQLite 0041, PostgreSQL 0032, and
-v1.0.0-rc.1 refuses the migrated store.
+Back up the workflow store before upgrading. The upgrade migrates the store from
+SQLite 0037, PostgreSQL 0028 to SQLite 0044, PostgreSQL 0035, and v1.0.0-rc.1
+refuses the migrated store. The SQLite migration was seen in an upgrade
+rehearsal on a kind cluster; the PostgreSQL numbers are read from the code.
 
 The first migration (SQLite 0038, PostgreSQL 0029) stores when a signal last
 joined each incident; existing rows take their last update time.
@@ -412,9 +413,11 @@ Upgrading from v1.0.0-rc.1: run both upgrade steps without a pause; install.sh d
 both in one call. Between step 1 and step 2 the v1.0.0-rc.1 controller does not run
 if any policy has a replacement block, which the default cloud pack has: the API, the
 panel and webhooks refuse requests, and no recovery runs. The v1.0.0-rc.1 agents stop
-as well, first on one node per DaemonSet, then on all nodes. Step 2 replaces both
-with the new version. Compared on a local API server with the v1.0.0-rc.1 binaries;
-not a verified upgrade on a cluster.
+as well, first on one node per DaemonSet, then on all nodes. While the controller is
+down, the Ready condition does not name the cause; `kubectl logs --previous` of the
+controller Pod does. Step 2 replaces both with the new version. Seen in an upgrade
+rehearsal on a kind cluster with a SQLite store, by the install manifest with a pause
+between the steps. PostgreSQL was not run.
 
 1. **CRDs and operator** (from the release's install manifest):
 
