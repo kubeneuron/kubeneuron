@@ -1349,3 +1349,38 @@ process.stdout.write(JSON.stringify({
 		t.Fatal("the notice after a refused decision does not name a round the provider withdrew")
 	}
 }
+
+func TestOverviewCountsOnlyExpectedAgents(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	script := panelFunction(t, string(raw), "renderOverview") + `
+const elements = {}, $ = id => elements[id] ||= {style:{}};
+const cache = {incidents:[],nodes:[]}, topoSeen = {};
+const heartbeatFresh = Boolean, esc = String, removeFirstHeld = () => "";
+const statCard = (value,label,color) => label === "agents healthy" ? value + " " + color : "";
+const excluded = {name:"out",outside_agent_selector:true};
+cache.nodes = [excluded, {name:"silent"}, {name:"reporting",agent_last_seen:"recent"}, {...excluded, name:"transition", agent_last_seen:"recent"}];
+renderOverview();
+const assert = require("node:assert/strict");
+assert.equal($("stats").innerHTML, "2/3 bad");
+const cards = $("fleetGrid").innerHTML.split('class="nodecard card"').slice(1);
+assert.match(cards[0], /hb unselected/);
+assert.match(cards[0], />no agent: outside spec.agent.nodeSelector</);
+assert.match(cards[1], /hb stale/);
+assert.match(cards[2], /hb fresh/);
+assert.match(cards[3], /hb fresh/);
+assert.doesNotMatch(cards[3], /no agent:/);
+cache.nodes = [excluded];
+renderOverview();
+assert.equal($("stats").innerHTML.trim(), "0/0");
+`
+	if output, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+}

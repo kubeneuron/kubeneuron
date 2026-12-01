@@ -45,3 +45,32 @@ func TestListEndpointsAnswerAnEmptyArray(t *testing.T) {
 		}
 	}
 }
+
+type selectorListOperator struct{ *fakeOperator }
+
+func (selectorListOperator) Nodes(context.Context) ([]*types.Node, error) {
+	return []*types.Node{{Name: "excluded"}, {Name: "selected"}, {Name: "labels-unread"}}, nil
+}
+
+func (selectorListOperator) NodesOutsideAgentSelector(context.Context, []*types.Node) map[string]bool {
+	return map[string]bool{"excluded": true}
+}
+
+func TestNodeListMarksOnlyConfirmedSelectorExclusions(t *testing.T) {
+	server := operatorServer(selectorListOperator{&fakeOperator{}}, "secret")
+	rec := httptest.NewRecorder()
+	server.ServeHTTP(rec, operatorRequest(http.MethodGet, "/api/v1/nodes", "secret", ""))
+	var rows []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("unexpected rows: %v", rows)
+	}
+	for _, row := range rows {
+		v, present := row["outside_agent_selector"]
+		if present != (row["name"] == "excluded") || (present && v != true) {
+			t.Errorf("unexpected node: %v", row)
+		}
+	}
+}

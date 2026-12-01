@@ -123,6 +123,7 @@ textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px #5b8cff21}
 .nodecard .nn b{font-family:var(--mono);font-size:.82rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nodecard .hb{margin-left:auto;width:8px;height:8px;border-radius:50%;flex:none}
 .hb.fresh{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.hb.unselected{background:var(--dim)}
 .hb.stale{background:var(--bad);box-shadow:0 0 8px var(--bad)}
 .gpugrid{display:flex;flex-wrap:wrap;gap:5px;margin-top:.6rem}
 .gpu{width:20px;height:20px;border-radius:5px;background:#233150;border:1px solid #31405f;position:relative;cursor:default}
@@ -659,12 +660,13 @@ function renderOverview(){
   const approvals = incs.filter(i => i.state === "AWAITING_APPROVAL").length;
   const stuck = incs.filter(i => i.state === "NEEDS_HUMAN").length;
   const gpus = nodes.reduce((a,n) => a + (n.gpus||[]).length, 0);
-  const staleAgents = nodes.filter(n => !heartbeatFresh(n.agent_last_seen)).length;
+  const expectedAgents = nodes.filter(n => !n.outside_agent_selector || heartbeatFresh(n.agent_last_seen));
+  const staleAgents = expectedAgents.filter(n => !heartbeatFresh(n.agent_last_seen)).length;
   $("stats").innerHTML =
     statCard(active.length, "active incidents", active.length ? "attn":"") +
     statCard(approvals, "awaiting approval", approvals ? "attn":"") +
     statCard(stuck, "needs human", stuck ? "bad":"") +
-    statCard(nodes.length - staleAgents + "/" + nodes.length, "agents healthy", staleAgents ? "bad":"ok") +
+    statCard(expectedAgents.length - staleAgents + "/" + expectedAgents.length, "agents healthy", staleAgents ? "bad" : expectedAgents.length ? "ok" : "") +
     statCard(gpus, "GPUs watched", "");
   $("lifetimeCounts").style.display = lifetimeCounts ? "block" : "none";
   $("lifetimeCounts").textContent = lifetimeCounts ? lifetimeCountLine(lifetimeCounts) : "";
@@ -674,10 +676,13 @@ function renderOverview(){
   $("ovSub").textContent = `${nodes.length} nodes · ${gpus} GPUs · ${incs.length} incidents total`;
   $("fleetGrid").innerHTML = nodes.map(n => {
     const fresh = heartbeatFresh(n.agent_last_seen);
+    const agentState = fresh ? "fresh" : n.outside_agent_selector ? "unselected" : "stale";
+    const agentCaption = agentState === "unselected" ? "no agent: outside spec.agent.nodeSelector" : "";
     const cells = (n.gpus||[]).map(g =>
       `<div class="gpu ${gpuClassFor(n.name, g.uuid)}" title="#${g.index} ${esc(g.model)}\n${esc(g.uuid)}"></div>`).join("");
     return `<div class="nodecard card"><div class="nn"><b title="${esc(n.name)}">${esc(n.name)}</b>
-        <span class="hb ${fresh?"fresh":"stale"}" title="${fresh?"heartbeat fresh":"heartbeat stale"}"></span></div>
+        <span class="hb ${agentState}" title="${agentCaption || (fresh?"heartbeat fresh":"heartbeat stale")}"></span></div>
+      ${agentCaption ? `<div class="meta">${agentCaption}</div>` : ""}
       <div class="gpugrid">${cells || '<span class="dimmer" style="font-size:.72rem">no GPUs reported</span>'}</div>
       <div class="meta"><span>${(n.gpus||[]).length} GPU</span>${n.paused?'<span style="color:var(--warn)">paused</span>':''}</div>
       ${topoSeen[n.name] && topoSeen[n.name].doc ? `<div class="meta" style="margin-top:.3rem">${topologyCell(n.name)}</div>` : ""}

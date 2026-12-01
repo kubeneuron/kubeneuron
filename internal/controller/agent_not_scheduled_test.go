@@ -354,3 +354,18 @@ func TestReadinessOfASilentAgentNamesTheAgentSelectorWhateverItSelects(t *testin
 		})
 	}
 }
+
+func TestNodesOutsideAgentSelectorRequiresReadableLabels(t *testing.T) {
+	selected := map[string]string{"pool": "gpu"}
+	c, _, platform, _, _ := agentSelectorFixture(t, selected, map[string]map[string]string{
+		"selected": selected, "outside": {"pool": "cpu"},
+	})
+	nodes := []*types.Node{{Name: "selected"}, {Name: "outside"}, {Name: "missing"}}
+	if got := c.NodesOutsideAgentSelector(context.Background(), nodes); len(got) != 1 || !got["outside"] {
+		t.Fatalf("exclusions = %v", got)
+	}
+	platform.fail(errors.New("labels unavailable"))
+	if got := c.NodesOutsideAgentSelector(context.Background(), nodes); len(got) != 0 {
+		t.Fatalf("exclusions after read error = %v", got)
+	}
+}

@@ -416,6 +416,21 @@ func incidentOperationDigest(action, id, actor, reason string, expectedVersion i
 // a later resolution without one lifecycle operation shadowing the other.
 func incidentOperationKey(action, key string) string { return action + ":" + key }
 
+// NodesOutsideAgentSelector returns only confirmed exclusions for the node list.
+func (c *Controller) NodesOutsideAgentSelector(ctx context.Context, nodes []*types.Node) map[string]bool {
+	selector := c.agentNodeSelector(ctx)
+	if len(selector) == 0 {
+		return nil
+	}
+	outside := make(map[string]bool)
+	for _, node := range nodes {
+		if c.outsideAgentSelector(ctx, selector, node.Name) {
+			outside[node.Name] = true
+		}
+	}
+	return outside
+}
+
 // Nodes lists inventory records whose identities still exist on the platform.
 func (c *Controller) Nodes(ctx context.Context) ([]*types.Node, error) {
 	rows, err := c.store.ListNodes(ctx)

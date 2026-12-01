@@ -1170,7 +1170,21 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "listing nodes failed", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, listOrEmpty(nodes))
+	type nodeRow struct {
+		*types.Node
+		OutsideAgentSelector bool `json:"outside_agent_selector,omitempty"`
+	}
+	var outside map[string]bool
+	if backend, ok := s.operator.(interface {
+		NodesOutsideAgentSelector(context.Context, []*types.Node) map[string]bool
+	}); ok {
+		outside = backend.NodesOutsideAgentSelector(r.Context(), nodes)
+	}
+	rows := make([]nodeRow, 0, len(nodes))
+	for _, node := range nodes {
+		rows = append(rows, nodeRow{node, outside[node.Name]})
+	}
+	writeJSON(w, rows)
 }
 
 func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
