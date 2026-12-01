@@ -129,6 +129,12 @@ Alertmanager webhook requires its distinct webhook token in
 an operator-managed installation, and agent routes use mTLS plus Pod-bound
 identity.
 
+The controller keeps panel sessions in memory, so a restart of the
+controller ends them all: sign in again. Setting or removing
+`spec.agent.hostTooling.dcgmiPath` restarts it, and so does giving or taking
+back the operator permission for node-level actions while
+`spec.safety.nodeLevelActions` is on. Seen on a kind cluster.
+
 ## Collecting evidence for a bug report
 
 ```sh
