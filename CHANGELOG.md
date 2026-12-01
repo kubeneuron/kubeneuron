@@ -630,6 +630,8 @@ API is `v1alpha1`.
 
 - For an incident without a playbook, such as an incident of a class that no policy binds, `kubeneuronctl incidents show` printed `playbook:   (step 0, attempt 0)` with an empty name, `kubeneuronctl incidents` left the `PLAYBOOK` column empty, and the panel's incident list and incident drawer showed `—` with step 0 and attempt 0. They now say `none`, with no step or attempt. The API is unchanged: it leaves out `playbook` for such an incident. Seen in an upgrade rehearsal on a kind cluster. Present in v1.0.0-rc.1 and v1.0.0-rc.2, read from their code. Checked in unit tests; it has not run on a live cluster.
 
+- The KubeRay example, `examples/checkpoint/kuberay-ray-train`, let Ray place a training worker on the head Pod, which is not opted in and gets no advisory, so the training job could miss the advisory checkpoint. Seen on a kind cluster. Present in v1.0.0-rc.1 and v1.0.0-rc.2, read from their files. The example now starts the head with `num-cpus: "0"`, so the training workers run only in the opted-in worker Pods. With the fix, on a kind cluster both training workers ran in the worker Pods and checkpointed on the advisory; the checkpoint request and its acknowledgement were not reached in that run.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading

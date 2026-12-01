@@ -18,6 +18,11 @@ times:
   write `kubeneuron.io/checkpoint-state: complete:<incident>` on its own Pod
   and return.
 
+Only a Pod that opts in gets the advisory and the request. The head starts
+with `num-cpus: "0"`, so Ray has no CPU there and runs both training workers
+in the worker Pods. In a RayCluster of your own where training can run on
+the head, opt the head in as well, or give it no CPU for Ray in the same way.
+
 A Ray worker Pod does not exit when a training function returns, so the
 explicit acknowledgement is the only one it can give. That takes a Role in
 the namespace granting the worker ServiceAccount `get` and `patch` on pods:

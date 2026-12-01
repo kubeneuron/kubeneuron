@@ -180,7 +180,11 @@ spec:
   rayClusterSpec:
     rayVersion: "2.60.0"
     headGroupSpec:
-      rayStartParams: {}
+      # No CPU for Ray on the head. KubeRay would give it one from the CPU
+      # request, and Ray Train could then run a training worker there, in a
+      # Pod that is not opted in and never sees the advisory or the request.
+      rayStartParams:
+        num-cpus: "0"
       template:
         spec:
           containers:

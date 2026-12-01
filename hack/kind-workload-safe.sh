@@ -414,6 +414,7 @@ ast.parse(scripts[0]["data"]["train.py"])  # a syntax error here would only surf
 spec = rj["spec"]["rayClusterSpec"]
 head = spec["headGroupSpec"]["template"]
 assert "kubeneuron.io/checkpoint" not in (head.get("metadata", {}).get("annotations") or {}), "the head is not opted in"
+assert (spec["headGroupSpec"].get("rayStartParams") or {}).get("num-cpus") == "0", "the head gives Ray no CPU, so training runs only in the workers"
 (wg,) = spec["workerGroupSpecs"]
 assert wg["groupName"] == "trainers" and wg["replicas"] == 2
 ann = wg["template"]["metadata"]["annotations"]
@@ -430,7 +431,7 @@ for needle in ("kubeneuron.io/checkpoint-advisory-incident", "kubeneuron.io/chec
 assert "use_gpu=False" in src
 PY
 	}
-	assert_true "rayjob.yaml: workers opted in as group ray-train-checkpoint, head not, get+patch Role, train.py reads advisory/request and acknowledges" ray_shape
+	assert_true "rayjob.yaml: workers opted in as group ray-train-checkpoint, head not and with no Ray CPU, get+patch Role, train.py reads advisory/request and acknowledges" ray_shape
 	local d ok=0
 	for d in "$EXAMPLES_DIR"/plain-job "$EXAMPLES_DIR"/kueue-job "$EXAMPLES_DIR"/kuberay-ray-train "$EXAMPLES_DIR"; do
 		tr -s '\n>' '  ' <"$d/README.md" | grep -qF -- "$DISCLAIMER" || { ok=1; printf 'missing disclaimer: %s\n' "$d/README.md" >&2; }
