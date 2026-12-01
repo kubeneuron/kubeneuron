@@ -786,14 +786,16 @@ state at backup time. If the controller finds the restored store older than
 the one it last used, it then pauses automation by itself, sends one
 `store_older` notice, and `kubeneuronctl status` says why automation is
 paused. Seen after restores from `pg_dump` in upgrade rehearsals on a kind
-cluster.
+cluster. Seen after a restore of a copy from the backup endpoint in a restore
+rehearsal on a kind cluster with a SQLite store.
 
 The controller keeps a generation number in the store and a copy of it on
 its Lease. It raises both when it starts or becomes leader, after each copy
-made through the backup endpoint, and every 5 minutes. So a copy made
-through the backup endpoint is found older when you restore it. A copy made
-in another way, such as with `pg_dump` or a volume snapshot, is found older
-only if the controller raised the generation after the copy was made.
+made through the backup endpoint, and every 5 minutes. Read from the code.
+So a copy made through the backup endpoint is found older when you restore
+it. Seen in a restore rehearsal on a kind cluster with a SQLite store. A copy
+made in another way, such as with `pg_dump` or a volume snapshot, is found
+older only if the controller raised the generation after the copy was made.
 Read from the code. Check the pause after any restore, whichever way the
 copy was made. If you still need automation paused, run `kubeneuronctl pause`
 and confirm the pause in `status`.

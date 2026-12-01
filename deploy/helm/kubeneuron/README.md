@@ -63,7 +63,25 @@ adds it; the CRDs are still updated. Seen in an upgrade rehearsal on a kind
 cluster. Do not apply the whole install manifest instead: on an installation
 made with Helm, server-side apply of it reports conflicts with the field
 manager `helm`, among them on the KubeNeuron CRD, and exits with an error.
-Seen in a server-side dry run in an upgrade rehearsal on a kind cluster.
+Seen in an upgrade rehearsal on a kind cluster.
+
+The objects without a conflict are still applied. On an installation of
+v1.0.0-rc.1 these include ClusterRoles, Roles and RoleBindings that the chart
+of this release makes, and `helm upgrade` then stops with
+`invalid ownership metadata`. If that happened, delete those objects and run
+the two commands above again:
+
+```sh
+kubectl delete clusterrole kubeneuron-controller-base kubeneuron-controller-checkpoint \
+  kubeneuron-controller-dra kubeneuron-controller-context-batch \
+  kubeneuron-controller-context-kueue kubeneuron-controller-context-ray \
+  kubeneuron-operator-dcgm-exporter kubeneuron-operator-namespace
+kubectl -n kube-neuron delete rolebinding kubeneuron-operator-namespace
+kubectl -n default delete role,rolebinding kubeneuron-operator-node-events
+kubectl -n kube-system delete role,rolebinding kubeneuron-operator-autoscaler-status
+```
+
+Seen in an upgrade rehearsal on a kind cluster with Helm 4.
 
 See [docs/upgrade.md](../../../docs/upgrade.md) for the full order and
 rollback rules.

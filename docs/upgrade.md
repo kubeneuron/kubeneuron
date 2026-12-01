@@ -444,7 +444,11 @@ as well, first on one node per DaemonSet, then on all nodes. While the controlle
 down, the Ready condition does not name the cause; `kubectl logs --previous` of the
 controller Pod does. Step 2 replaces both with the new version. Seen in upgrade
 rehearsals on a kind cluster, with a SQLite store and with a PostgreSQL store, by the
-install manifest with a pause between the steps.
+install manifest with a pause between the steps. If v1.0.0-rc.1 was installed with
+the Helm chart, the controller does not run between `helm upgrade` and step 2 either:
+an agent stops as well, the Ready condition does not name the cause while
+`kubectl logs --previous` of the controller Pod does, and step 2 replaces both. Seen
+in an upgrade rehearsal on a kind cluster with a PostgreSQL store.
 
 1. **CRDs and operator** (from the release's install manifest):
 
@@ -545,6 +549,12 @@ steps in order.
    `<name>-controller` again, and the rc.1 controller refuses the store as
    step 2 says. Seen in an upgrade rehearsal on a kind cluster with a
    PostgreSQL store.
+
+   If you skip this step, the rc.1 operator does not bring the controller
+   back after step 5: it stays at zero replicas, no controller Pod becomes
+   Ready in step 6, and the agents of this release stop being Ready. Doing
+   this step then brings up the rc.1 controller and agents. Seen in an
+   upgrade rehearsal on a kind cluster with a PostgreSQL store.
 4. If you return from this release, its ClusterRoles and the bindings
    `<name>-controller-<role>` remain after step 1. Seen in an upgrade
    rehearsal on a kind cluster. The bindings keep giving the controller the
@@ -556,6 +566,10 @@ steps in order.
      kubeneuron-controller-dra kubeneuron-controller-context-batch \
      kubeneuron-controller-context-kueue kubeneuron-controller-context-ray --ignore-not-found
    ```
+
+   The bindings then remain without their roles and give the controller
+   nothing. Seen in an upgrade rehearsal on a kind cluster. They are deleted
+   with the KubeNeuron object.
 
 5. Scale the operator to zero, then scale each controller to zero and wait
    for its pods to terminate. Restore the pre-upgrade backup for each
@@ -590,11 +604,33 @@ DaemonSets in the installation namespace. Both are deleted with the KubeNeuron
 object. The rc.1 operator removes the controller's read access to persistent
 volume claims and persistent volumes from its ClusterRole.
 
+After a return from this release, its Role `<name>-controller` and the
+RoleBinding of that name remain as well, and so do objects of its install
+manifest: the ClusterRoles `kubeneuron-operator-dcgm-exporter` and
+`kubeneuron-operator-namespace`, and the RoleBinding
+`kubeneuron-operator-namespace` in `kube-neuron`, which binds the operator to
+the ClusterRole of that name. Seen in an upgrade rehearsal on a kind cluster.
+The KubeNeuron object owns the Role and RoleBinding `<name>-controller`, so
+they are deleted with it; the objects of the manifest are not. The
+manifest's Roles and RoleBindings `kubeneuron-operator-node-events` in
+`default` and `kubeneuron-operator-autoscaler-status` in `kube-system` remain
+too, because `kubectl apply` does not delete objects. To remove these objects
+of the manifest:
+
+```sh
+kubectl delete clusterrole kubeneuron-operator-dcgm-exporter kubeneuron-operator-namespace --ignore-not-found
+kubectl -n kube-neuron delete rolebinding kubeneuron-operator-namespace --ignore-not-found
+kubectl -n default delete role,rolebinding kubeneuron-operator-node-events --ignore-not-found
+kubectl -n kube-system delete role,rolebinding kubeneuron-operator-autoscaler-status --ignore-not-found
+```
+
 After a return from this release, the conditions `StoreRetention` and
 `NotificationChannelsConfigured` stay on the KubeNeuron resource as this
 release last set them, because the rc.1 operator does not update them. Seen
-in an upgrade rehearsal on a kind cluster. The rc.1 controller keeps its
-default retention whatever `StoreRetention` says.
+in an upgrade rehearsal on a kind cluster. The condition
+`LegacyControllerRole` may stay as well. Seen in an upgrade rehearsal on a
+kind cluster. The rc.1 controller keeps its default retention whatever
+`StoreRetention` says.
 
 When you upgrade again after this rollback, to rc.2 or to this release, the
 controller pauses automation because the restored store is older than the
@@ -609,9 +645,10 @@ agents, until the rollback is completed in the order above.
 
 The upgrade from rc.1, the refusal by rc.1, the rollback in this order and a
 second upgrade were rehearsed on kind for both stores. The return from this
-release to rc.1 in this order, without step 4, and a second upgrade to this
-release were rehearsed on kind with a PostgreSQL store. They were not
-rehearsed on a cloud cluster.
+release to rc.1 in this order was rehearsed on kind with a PostgreSQL store.
+A second upgrade to this release, after a return without step 4, was
+rehearsed on kind with a PostgreSQL store. They were not rehearsed on a cloud
+cluster.
 
 ### Other release pairs
 

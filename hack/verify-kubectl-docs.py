@@ -5,8 +5,9 @@ import re
 import sys
 from pathlib import Path
 
-# External components used in examples, and the example namespaces given to
-# the operator, scoped to their namespace and resource.
+# External components used in examples, the example namespaces given to the
+# operator, and the operator's Roles that the install manifest puts outside its
+# namespace, scoped to their namespace and resource.
 EXTERNAL_OBJECTS = {
     "gpu-operator": (("ds/nvidia-dcgm-exporter",), ("daemonset/nvidia-dcgm-exporter",),
                      ("create", "rolebinding", "kubeneuron-operator-dcgm-exporter")),
@@ -14,7 +15,9 @@ EXTERNAL_OBJECTS = {
     "research": (("create", "rolebinding", "kubeneuron-operator-namespace"),),
     "kubeneuron-monitoring": (("vmagent", "kubeneuron"),),
     "ops": (("create", "token", "sre-bot"),),
-    "kube-system": (("deployment/coredns",),),
+    "kube-system": (("deployment/coredns",),
+                    ("role,rolebinding", "kubeneuron-operator-autoscaler-status")),
+    "default": (("role,rolebinding", "kubeneuron-operator-node-events"),),
 }
 
 
