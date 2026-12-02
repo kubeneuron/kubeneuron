@@ -3,6 +3,9 @@
 package neuronsysfs
 
 import (
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -71,12 +74,14 @@ func FuzzReadDevice(f *testing.F) {
 }
 
 // A device directory is named neuron<N>. What a name yields is that N, a
-// decimal number below 1000; any other name is not a device.
+// decimal number below 1000; any other name is not a device. Two names that
+// yield one N, such as neuron1 and neuron01, are read as that one device,
+// unreadable; two that yield different ones as two devices.
 func FuzzDeviceIndex(f *testing.F) {
-	for _, name := range []string{"neuron0", "neuron15", "neuron_core0", "uevent", "neuron"} {
-		f.Add(name)
+	for _, names := range [][2]string{{"neuron0", "neuron15"}, {"neuron1", "neuron01"}, {"neuron_core0", "uevent"}, {"neuron", "neuron007"}} {
+		f.Add(names[0], names[1])
 	}
-	f.Fuzz(func(t *testing.T, name string) {
+	f.Fuzz(func(t *testing.T, name, other string) {
 		index, ok := deviceIndex(name)
 		if !ok {
 			return
@@ -85,6 +90,27 @@ func FuzzDeviceIndex(f *testing.F) {
 		if n, err := strconv.ParseUint(digits, 10, 64); !isDevice || err != nil || strings.ContainsAny(digits, "+-_") ||
 			uint64(index) != n || index < 0 || index >= 1000 {
 			t.Fatalf("device %d from %q", index, name)
+		}
+		otherIndex, ok := deviceIndex(other)
+		if !ok || other == name {
+			return
+		}
+		root := t.TempDir()
+		for _, dir := range []string{name, other} {
+			if err := os.Mkdir(filepath.Join(root, dir), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := []Device{{Index: index, Counters: map[Counter]uint64{}}, {Index: otherIndex, Counters: map[Counter]uint64{}}}
+		switch {
+		case index == otherIndex:
+			want = []Device{{Index: index, Err: ReasonUnexpectedValue}}
+		case otherIndex < index:
+			want[0], want[1] = want[1], want[0]
+		}
+		devices, present, err := Read(root)
+		if err != nil || !present || !reflect.DeepEqual(devices, want) {
+			t.Fatalf("devices %+v present %v err %v from %q and %q", devices, present, err, name, other)
 		}
 	})
 }

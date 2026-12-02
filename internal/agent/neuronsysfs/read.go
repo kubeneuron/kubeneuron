@@ -147,8 +147,34 @@ func Read(root string) (devices []Device, present bool, err error) {
 		}
 		devices = append(devices, d)
 	}
+	devices = refuseSharedIndexes(devices)
 	sort.Slice(devices, func(i, j int) bool { return devices[i].Index < devices[j].Index })
 	return devices, true, nil
+}
+
+// refuseSharedIndexes keeps one device per index. Two names for one index,
+// such as neuron1 and neuron01, leave no way to tell which is the device, and
+// reading both would compare one name's counters with the other's as if they
+// were one device's over time. The device is returned once, unreadable, so a
+// read raises nothing for it and does not take it for absent either.
+func refuseSharedIndexes(devices []Device) []Device {
+	count := make(map[int]int, len(devices))
+	for _, d := range devices {
+		count[d.Index]++
+	}
+	out := make([]Device, 0, len(devices))
+	for _, d := range devices {
+		switch count[d.Index] {
+		case 0:
+			// Its unreadable entry is already in out.
+		case 1:
+			out = append(out, d)
+		default:
+			out = append(out, Device{Index: d.Index, Err: ReasonUnexpectedValue})
+			count[d.Index] = 0
+		}
+	}
+	return out
 }
 
 // deviceIndex is N of a directory named neuron<N>.
