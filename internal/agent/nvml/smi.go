@@ -133,8 +133,10 @@ func (s *SMI) refresh(ctx context.Context) ([]smiGPU, error) {
 		if len(fields) != 4 {
 			return nil, fmt.Errorf("unexpected query-gpu line %q", line)
 		}
+		// A negative index is no GPU: -1 is how an event says that it names
+		// none, so a GPU listed as -1 would be unattributed everywhere.
 		index, err := strconv.Atoi(strings.TrimSpace(fields[0]))
-		if err != nil {
+		if err != nil || index < 0 {
 			return nil, fmt.Errorf("unexpected GPU index in %q", line)
 		}
 		uuid := strings.TrimSpace(fields[1])
