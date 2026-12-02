@@ -11,7 +11,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -23,6 +25,11 @@ import (
 // maxEvents bounds the spool; oldest events are dropped past this (the
 // metrics path still carries their counters).
 const maxEvents = 10000
+
+// maxLineBytes bounds a line that replay reads, newline included. An event
+// that Append writes is far shorter, so a longer line is damage, skipped like
+// any other line that is not an event.
+const maxLineBytes = 64 << 10
 
 // Spool is a file-backed FIFO of agent events.
 type Spool struct {
@@ -248,20 +255,34 @@ func (s *Spool) readLocked() ([]types.AgentEvent, error) {
 
 	var events []types.AgentEvent
 	skipped := 0
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		var event types.AgentEvent
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			// Skip corrupt lines rather than wedging the spool, but never
-			// silently: a corrupt line means an event was lost, which the
-			// operator must be able to see.
+	reader := bufio.NewReaderSize(f, maxLineBytes)
+	for {
+		line, err := reader.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			// Longer than any event: the rest of the line is skipped with it.
 			skipped++
-			continue
+			for errors.Is(err, bufio.ErrBufferFull) {
+				_, err = reader.ReadSlice('\n')
+			}
+			line = nil
 		}
-		events = append(events, event)
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		if len(line) > 0 {
+			var event types.AgentEvent
+			if json.Unmarshal(bytes.TrimSuffix(line, []byte{'\n'}), &event) != nil {
+				// Skip corrupt lines rather than wedging the spool, but never
+				// silently: a corrupt line means an event was lost, which the
+				// operator must be able to see.
+				skipped++
+			} else {
+				events = append(events, event)
+			}
+		}
+		if err != nil {
+			break
+		}
 	}
 	if skipped > 0 && s.Logger != nil {
 		s.Logger.Error("skipped corrupt spool lines during replay; events were lost",
