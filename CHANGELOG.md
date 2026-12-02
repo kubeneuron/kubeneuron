@@ -650,6 +650,8 @@ Extended health checks, the `RunDiag` step with DCGM and GPU reset have not run 
 
 - The KubeRay example, `examples/checkpoint/kuberay-ray-train`, let Ray place a training worker on the head Pod, which is not opted in and gets no advisory, so the training job could miss the advisory checkpoint. Seen on a kind cluster. Present in v1.0.0-rc.1 and v1.0.0-rc.2, read from their files. The example now starts the head with `num-cpus: "0"`, so the training workers run only in the opted-in worker Pods. With the fix, on a kind cluster both training workers ran in the worker Pods, checkpointed on the advisory, and acknowledged the checkpoint request.
 
+- The controller kept every panel session until it expired, 12 hours after sign-in, with no bound on their number, and each sign-in walked all of them, so anyone with a valid sign-in could grow the controller's memory and the time of each sign-in by signing in again and again. Present in v1.0.0-rc.1 and v1.0.0-rc.2, checked with a test on their code. The controller now holds at most 16 sessions per user and 4096 in all: a user's sign-in past 16 ends that user's oldest session, and past 4096 a sign-in is refused with `503` and `Retry-After` until a session ends or expires. Checked in unit tests; it has not run on a live cluster.
+
 ## [v1.0.0-rc.2] - 2026-11-27
 
 ### Read before upgrading

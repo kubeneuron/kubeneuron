@@ -30,7 +30,10 @@ header: **password users** declared in `spec.auth.users`
 (`GET /api/v1/auth/oidc/login` → provider →
 `GET /api/v1/auth/oidc/callback`). `GET /api/v1/session` returns the
 current session's identity; audit rows record the verified user. A request
-that carries more than one session cookie is treated as signed out.
+that carries more than one session cookie is treated as signed out. The
+controller holds at most 16 sessions per user and 4096 in all: a user's
+sign-in past 16 ends that user's oldest session, and past 4096 a sign-in is
+refused with `503` and `Retry-After` until a session ends or expires.
 
 A state-changing request authenticated by the session cookie (every operator
 `POST` and `DELETE`), and `POST /api/v1/logout` with or without the cookie,

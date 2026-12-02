@@ -172,7 +172,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.issueSession(w, r, session{actor: actor, method: "oidc"}); err != nil {
-		http.Error(w, "session unavailable", http.StatusInternalServerError)
+		writeSessionError(w, err)
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusFound)
