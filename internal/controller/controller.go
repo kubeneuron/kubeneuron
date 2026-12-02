@@ -232,6 +232,10 @@ type Controller struct {
 	agentStartRefusals func(context.Context) (map[string]string, error)
 	startRefusalsMu    sync.Mutex
 	startRefusals      *startRefusalReading
+
+	// nodeAgentPods reads the live agent Pods of one node, for a decision
+	// about that node (see nodeHostToolingRefusal).
+	nodeAgentPods nodeAgentPodsReader
 }
 
 // SetSignalCatalog installs the declarative signal-override catalog.
