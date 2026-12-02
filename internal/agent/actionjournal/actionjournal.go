@@ -705,6 +705,12 @@ type journalLine struct {
 // record as gluedRecord describes. Any other complete line that does not read
 // as a record is an error.
 func readRecords(path string) (journalFile, error) {
+	// A file over the limit is refused before it is read, so that its size
+	// does not decide how much memory Open takes. It is checked again after
+	// the read, for a file that grew in between.
+	if info, err := os.Stat(path); err == nil && info.Size() > maxJournalBytes {
+		return journalFile{}, fmt.Errorf("action journal exceeds %d byte limit", maxJournalBytes)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return journalFile{}, fmt.Errorf("read action journal: %w", err)
