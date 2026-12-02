@@ -3,10 +3,17 @@
 package main
 
 import (
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/kubeneuron/kubeneuron/internal/controller"
+	"github.com/kubeneuron/kubeneuron/internal/httpapi"
+	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 var incidentCommands = [][]string{
@@ -95,5 +102,41 @@ func TestRemediateSaysWhyItsNodeIsRefused(t *testing.T) {
 	_, err := runCommand(t, server.URL, "remediate", "node-a'", "--class", "ecc-dbe", "--actor", "alice")
 	if err == nil || !strings.Contains(err.Error(), "400 Bad Request: node is not the name of a Kubernetes node") {
 		t.Fatalf("remediate of a node with a quote: %v", err)
+	}
+}
+
+// An incident stored before its node and class were checked can have an ID
+// with characters that a shell, HTML or a URL would read. It is still listed,
+// shown and resolved by that ID.
+func TestAnIncidentWithAnyIDIsShownAndResolved(t *testing.T) {
+	ctx := t.Context()
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	node := "gpu a'\"<b>;$(x)`/%2F?#"
+	inc := &types.Incident{ID: "fell-off-bus-" + node + "-1a2b3c4d", State: types.StateNeedsHuman, Target: types.Target{Node: node}, Class: types.ClassFellOffBus}
+	if err := st.WithTx(ctx, func(tx store.Tx) error { return tx.CreateIncident(ctx, inc) }); err != nil {
+		t.Fatal(err)
+	}
+	api := httpapi.New(nil)
+	api.EnableOperatorAPI(controller.New(st, st, nil, nil, nil, nil, nil, nil, slog.Default()), "test-token")
+	server := httptest.NewServer(api.Routes())
+	defer server.Close()
+
+	for _, command := range [][]string{{"incidents"}, {"incidents", "show", inc.ID}} {
+		out, err := runCommand(t, server.URL, command...)
+		if err != nil || !strings.Contains(out, inc.ID) {
+			t.Fatalf("%s: %v\n%s", strings.Join(command, " "), err, out)
+		}
+	}
+	out, err := runCommand(t, server.URL, "resolve", inc.ID)
+	if err != nil || !strings.Contains(out, "resolved: "+inc.ID) {
+		t.Fatalf("resolve: %v\n%s", err, out)
+	}
+	got, err := st.GetIncident(ctx, inc.ID)
+	if err != nil || got.State != types.StateResolved {
+		t.Fatalf("incident after resolve: %+v, %v", got, err)
 	}
 }
