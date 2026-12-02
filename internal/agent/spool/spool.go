@@ -31,6 +31,12 @@ const maxEvents = 10000
 // any other line that is not an event.
 const maxLineBytes = 64 << 10
 
+// minEventBytes is the length of the shortest event that Append writes, one
+// with no values: Append writes the node, the GPU index, the XID and the time
+// of every event. A shorter line is damage, skipped like any other line that
+// is not an event, so replay holds no event for it.
+const minEventBytes = 68
+
 // Spool is a file-backed FIFO of agent events.
 type Spool struct {
 	mu   sync.Mutex
@@ -271,7 +277,8 @@ func (s *Spool) readLocked() ([]types.AgentEvent, error) {
 		}
 		if len(line) > 0 {
 			var event types.AgentEvent
-			if json.Unmarshal(bytes.TrimSuffix(line, []byte{'\n'}), &event) != nil {
+			text := bytes.TrimSuffix(line, []byte{'\n'})
+			if len(text) < minEventBytes || json.Unmarshal(text, &event) != nil {
 				// Skip corrupt lines rather than wedging the spool, but never
 				// silently: a corrupt line means an event was lost, which the
 				// operator must be able to see.

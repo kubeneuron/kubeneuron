@@ -32,12 +32,12 @@ func spoolLines(t testing.TB) []byte {
 
 // committedEvents are the events of the lines of data that replay reads: a
 // final line without a newline was never committed, and a line that is not
-// an event, or is longer than any event, is skipped.
+// an event, or is longer or shorter than any event, is skipped.
 func committedEvents(data []byte) []types.AgentEvent {
 	var events []types.AgentEvent
 	lines := bytes.SplitAfter(data, []byte{'\n'})
 	for _, line := range lines {
-		if len(line) == 0 || line[len(line)-1] != '\n' || len(line) > maxLineBytes {
+		if len(line) == 0 || line[len(line)-1] != '\n' || len(line) > maxLineBytes || len(line) <= minEventBytes {
 			continue
 		}
 		var event types.AgentEvent
@@ -67,7 +67,8 @@ func replayAll(t *testing.T, s *Spool) []types.AgentEvent {
 
 // Whatever a spool file holds, the spool opens, replays each event of its
 // committed lines once and in order, and is empty afterwards: a damaged line
-// loses its own event and no other.
+// loses its own event and no other. It holds at most one event for each line
+// as long as the shortest event that Append writes.
 func FuzzOpenAndReplay(f *testing.F) {
 	valid := spoolLines(f)
 	f.Add(valid)
@@ -83,6 +84,9 @@ func FuzzOpenAndReplay(f *testing.F) {
 		s, err := Open(path)
 		if err != nil {
 			t.Fatalf("Open() error = %v", err)
+		}
+		if s.Len() > len(data)/(minEventBytes+1) {
+			t.Fatalf("Len() = %d from %d bytes", s.Len(), len(data))
 		}
 		want := committedEvents(data)
 		if s.Len() != len(want) {
