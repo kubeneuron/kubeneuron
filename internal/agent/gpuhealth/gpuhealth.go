@@ -33,6 +33,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -653,7 +654,11 @@ func parseSMIHealth(out string) []candidate {
 			// would then share it. Only a GPU-… or MIG-… identity is taken, as
 			// the inventory takes it. Otherwise the UUID stays empty, and the
 			// event takes the inventory's UUID for the GPU's index.
-			if strings.HasPrefix(m[1], "GPU-") || strings.HasPrefix(m[1], "MIG-") {
+			//
+			// It must be UTF-8 text as well: the event reaches the controller
+			// as JSON, which replaces every byte that is not UTF-8, so the
+			// controller would know the GPU by another UUID.
+			if (strings.HasPrefix(m[1], "GPU-") || strings.HasPrefix(m[1], "MIG-")) && utf8.ValidString(m[1]) {
 				cur.uuid = m[1]
 			}
 			continue

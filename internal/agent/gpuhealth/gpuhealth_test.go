@@ -154,6 +154,19 @@ func TestParseSMIHealthTakesNoPlaceholderUUID(t *testing.T) {
 	}
 }
 
+// A UUID that is not UTF-8 would reach the controller as another UUID, since
+// JSON replaces the bytes that are not; the event takes the inventory's UUID.
+func TestParseSMIHealthTakesNoUUIDThatIsNotUTF8(t *testing.T) {
+	out := "GPU 00000000:3B:00.0\n" +
+		"    GPU UUID                              : GPU-aaaa1111-bbbb-2222-cccc-33334444555\x80\n" +
+		"    ECC Errors\n" +
+		"        Volatile\n" +
+		"            DRAM Uncorrectable            : 0\n"
+	if got := parseSMIHealth(out); len(got) != 1 || got[0].uuid != "" {
+		t.Fatalf("candidates %+v, want one without a UUID", got)
+	}
+}
+
 func TestDCGMLevelTriggeredRecoversThenSuppresses(t *testing.T) {
 	w := &Watcher{NodeName: "gpu-node", DCGMPath: "dcgmi"}
 	w.run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
