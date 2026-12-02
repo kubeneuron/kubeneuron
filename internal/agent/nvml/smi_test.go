@@ -394,6 +394,38 @@ func TestPlaceholderUUIDsAreRefused(t *testing.T) {
 	}
 }
 
+// A negative index names no GPU: an event with index -1 is unattributed, so a
+// GPU listed as -1 could never be the target of one.
+func TestNegativeGPUIndexIsRefused(t *testing.T) {
+	for _, out := range []string{
+		"-1, GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee, Tesla T4, 00000000:00:1E.0\n",
+		"0, GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee, Tesla T4, 00000000:00:1E.0\n-2, GPU-bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee, Tesla T4, 00000000:00:1F.0\n",
+	} {
+		s := &SMI{run: func(context.Context, string, ...string) ([]byte, error) {
+			return []byte(out), nil
+		}}
+		if gpus, err := s.ListGPUs(context.Background()); err == nil {
+			t.Fatalf("inventory %q parsed as %+v, want an error", out, gpus)
+		}
+	}
+}
+
+// The UUID reaches the controller as JSON, which replaces bytes that are not
+// UTF-8: the controller would know the GPU by another UUID than the agent.
+func TestUUIDThatIsNotUTF8IsRefused(t *testing.T) {
+	for _, out := range []string{
+		"0, GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeee\xea, Tesla T4, 00000000:00:1E.0\n",
+		"0, MIG-\xff\xfe, Tesla T4, 00000000:00:1E.0\n",
+	} {
+		s := &SMI{run: func(context.Context, string, ...string) ([]byte, error) {
+			return []byte(out), nil
+		}}
+		if gpus, err := s.ListGPUs(context.Background()); err == nil {
+			t.Fatalf("inventory %q parsed as %+v, want an error", out, gpus)
+		}
+	}
+}
+
 // An agent the runtime gave no working nvidia-smi runs with no GPUs and says
 // why; it never takes the fake driver's simulated GPUs or stops.
 func TestRuntimeInjectedWithoutWorkingSMI(t *testing.T) {

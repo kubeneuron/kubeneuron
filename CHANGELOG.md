@@ -19,6 +19,8 @@ API is `v1alpha1`.
 
 - Slack messages now show the reason of a manual resolve and the actor name as plain text. Before, these values went into the message without escaping Slack's formatting characters, so a reason with such characters could show in the channel as a mention or as a link with a different caption, under the name of the KubeNeuron bot. Present in v1.0.0-rc.1, v1.0.0-rc.2 and v1.0.0-rc.3, checked with a test on their code. Checked in tests on the request the controller sends; no message was sent to a Slack workspace.
 
+- Where the agent reads GPU health from its `nvidia-smi -q` fallback, used when no DCGM client is set or found or a poll of it fails, it took whatever followed `GPU UUID :` as the GPU UUID of its events, also text that is no UUID, such as `[N/A]`. The events of GPUs with the same such text then carried the same GPU UUID. The controller then took a fault of a second such GPU of the same node as another signal of the first one's open incident of the same class and opened no incident for the second GPU. The fallback now takes only a `GPU-…` or `MIG-…` UUID; otherwise an event carries the UUID that the agent's inventory lists for the GPU's index. Present in v1.0.0-rc.1, v1.0.0-rc.2 and v1.0.0-rc.3, checked with a test on their code. Checked in unit tests; it has not run on a live cluster.
+
 ## [v1.0.0-rc.3] - 2026-12-02
 
 ### Read before upgrading

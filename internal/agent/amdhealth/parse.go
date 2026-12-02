@@ -103,9 +103,11 @@ func (n *amdNumber) UnmarshalJSON(data []byte) error {
 
 // count returns the value as a non-negative counter, or nil when it is absent
 // or not a sane counter. A negative or non-finite reading is a parse the tool
-// and this code disagree about, so it is discarded rather than coerced.
+// and this code disagree about, so it is discarded rather than coerced. So is
+// one beyond what a uint64 holds: converted, it would become whatever number
+// the platform's float conversion makes of it.
 func (n amdNumber) count() *uint64 {
-	if !n.set || n.val < 0 || math.IsNaN(n.val) || math.IsInf(n.val, 0) {
+	if !n.set || n.val < 0 || math.IsNaN(n.val) || math.IsInf(n.val, 0) || n.val >= 1<<64 {
 		return nil
 	}
 	v := uint64(n.val)
@@ -196,7 +198,9 @@ func (w *Watcher) parseAMDSMI(out []byte) ([]sample, error) {
 		"sections", "xgmi, retired-pages, thermal-throttle")
 	var samples []sample
 	for _, d := range devices {
-		if d.GPU == nil {
+		// A negative index is no index either: -1 is how an event says that
+		// it names no GPU.
+		if d.GPU == nil || *d.GPU < 0 {
 			w.logOnce("amd-smi-unindexed", slog.LevelWarn,
 				"amd-smi reported a device record without a gpu index; refusing to attribute its metrics")
 			continue
@@ -355,7 +359,9 @@ func (w *Watcher) parseROCmSMI(out []byte) ([]sample, error) {
 				w.warnUnreadableSection("rocm-retired-pages", index, !ok)
 			case strings.Contains(label, "temperature") &&
 				(strings.Contains(label, "junction") || strings.Contains(label, "hotspot")):
-				if f, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
+				// ParseFloat also reads "inf" and "nan", which are no
+				// temperature; an amd-smi reading is refused the same way.
+				if f, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
 					s.hotspotC = &f
 				}
 			}

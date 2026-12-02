@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -242,8 +243,10 @@ func parseUptime(s string) (time.Duration, bool) {
 	if len(fields) == 0 {
 		return 0, false
 	}
+	// ParseFloat also reads "nan" and "inf", and seconds beyond what a
+	// Duration holds would convert to a number that depends on the platform.
 	secs, err := strconv.ParseFloat(fields[0], 64)
-	if err != nil || secs < 0 {
+	if err != nil || math.IsNaN(secs) || secs < 0 || secs >= math.MaxInt64/float64(time.Second) {
 		return 0, false
 	}
 	return time.Duration(secs * float64(time.Second)), true
@@ -275,8 +278,10 @@ func parseTimestamp(line string) (time.Duration, bool) {
 	if len(fields) < 3 {
 		return 0, false
 	}
+	// A Duration holds 292 years of microseconds; multiplied out, a larger
+	// number would wrap around to a negative time since boot.
 	usec, err := strconv.ParseUint(strings.TrimSpace(fields[2]), 10, 63)
-	if err != nil {
+	if err != nil || usec > uint64(math.MaxInt64/time.Microsecond) {
 		return 0, false
 	}
 	return time.Duration(usec) * time.Microsecond, true

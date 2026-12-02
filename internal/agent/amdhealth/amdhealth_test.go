@@ -233,6 +233,36 @@ func TestAmbiguousReadingsNeverInventAFault(t *testing.T) {
 	}
 }
 
+// A negative gpu index names no GPU: an event with index -1 is unattributed.
+// The record is refused like one without an index.
+func TestAMDSMINegativeGPUIndexIsRefused(t *testing.T) {
+	w := testWatcher(t, nil)
+	if samples, err := w.parseAMDSMI([]byte(`[{"gpu":-1,"ecc":{"total_uncorrectable_count":1}}]`)); err == nil {
+		t.Fatalf("samples %+v, want an error for a tool output with no attributable record", samples)
+	}
+	samples, err := w.parseAMDSMI([]byte(`[{"gpu":-2,"ecc":{"total_uncorrectable_count":1}},{"gpu":0,"ecc":{"total_uncorrectable_count":1}}]`))
+	if err != nil || len(samples) != 1 || samples[0].index != 0 {
+		t.Fatalf("samples %+v, err %v; want only GPU 0", samples, err)
+	}
+}
+
+// A counter beyond what a uint64 holds cannot be represented, so the parser
+// takes it as absent, as it takes a negative one, rather than as the number a
+// float conversion makes of it.
+func TestAMDSMICounterBeyondUint64IsAbsent(t *testing.T) {
+	w := testWatcher(t, nil)
+	for _, value := range []string{`"20000000000000000000"`, `18446744073709551616`, `1e30`, `{"value": 1e300}`} {
+		samples, err := w.parseAMDSMI([]byte(`[{"gpu":0,"ecc":{"total_correctable_count":` + value + `,"total_uncorrectable_count":` + value + `}}]`))
+		if err != nil || len(samples) != 1 || samples[0].eccCorrectable != nil || samples[0].eccUncorrectable != nil {
+			t.Fatalf("counter %s: samples %+v, err %v; want the counters absent", value, samples, err)
+		}
+	}
+	samples, err := w.parseAMDSMI([]byte(`[{"gpu":0,"ecc":{"total_uncorrectable_count":9007199254740992}}]`))
+	if err != nil || len(samples) != 1 || samples[0].eccUncorrectable == nil || *samples[0].eccUncorrectable != 9007199254740992 {
+		t.Fatalf("samples %+v, err %v; want the counter 9007199254740992", samples, err)
+	}
+}
+
 // TestUnreadableSectionsAreReportedNotSilentlySkipped is the visibility half of
 // the refusal rule. A tool version whose ECC block this parser cannot read
 // leaves the GPU looking permanently healthy, and no downstream metric can tell
@@ -452,6 +482,28 @@ func TestParseROCmSMIFallbackReadsPagesAndTemperature(t *testing.T) {
 	// GPU two identities depending on which tool answered.
 	if card0.uuid != "" {
 		t.Fatalf("card0 uuid = %q, want empty: rocm-smi reports no comparable UUID", card0.uuid)
+	}
+}
+
+// A temperature that is not a finite number is no reading. With a critical
+// threshold configured, an "inf" junction temperature from rocm-smi must not
+// become a thermal fault.
+func TestROCmSMINonFiniteTemperatureIsAbsent(t *testing.T) {
+	output := func(value string) []byte {
+		return []byte(`{"card0":{"PCI Bus":"0000:C3:00.0","Temperature (Sensor junction) (C)":"` + value + `"}}`)
+	}
+	w := testWatcher(t, nil)
+	for _, value := range []string{"inf", "+Infinity", "-inf", "NaN"} {
+		samples, err := w.parseROCmSMI(output(value))
+		if err != nil || len(samples) != 1 || samples[0].hotspotC != nil {
+			t.Fatalf("temperature %q: samples %+v, err %v; want no temperature", value, samples, err)
+		}
+	}
+	w = &Watcher{NodeName: "amd-node-1", ROCmSMIPath: "rocm-smi", ThermalCriticalC: 100,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	w.run = func(context.Context, string, ...string) ([]byte, error) { return output("inf"), nil }
+	if got := w.poll(context.Background()); len(got) != 0 {
+		t.Fatalf("poll = %+v, want no events", got)
 	}
 }
 
