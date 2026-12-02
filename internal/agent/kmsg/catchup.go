@@ -243,8 +243,10 @@ func parseUptime(s string) (time.Duration, bool) {
 	if len(fields) == 0 {
 		return 0, false
 	}
+	// ParseFloat also reads "nan" and "inf", and seconds beyond what a
+	// Duration holds would convert to a number that depends on the platform.
 	secs, err := strconv.ParseFloat(fields[0], 64)
-	if err != nil || secs < 0 {
+	if err != nil || math.IsNaN(secs) || secs < 0 || secs >= math.MaxInt64/float64(time.Second) {
 		return 0, false
 	}
 	return time.Duration(secs * float64(time.Second)), true

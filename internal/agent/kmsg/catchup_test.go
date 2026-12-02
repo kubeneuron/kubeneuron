@@ -167,9 +167,9 @@ func TestParseUptimeAndTimestamp(t *testing.T) {
 	if d, ok := parseUptime("1234.56 9876.54\n"); !ok || d != 1234560*time.Millisecond {
 		t.Fatalf("uptime = %v %t", d, ok)
 	}
-	for _, bad := range []string{"", "x 1", "-1 2"} {
-		if _, ok := parseUptime(bad); ok {
-			t.Fatalf("uptime %q parsed", bad)
+	for _, bad := range []string{"", "x 1", "-1 2", "NaN 1", "inf 1", "1e300 1", "9300000000 1"} {
+		if d, ok := parseUptime(bad); ok {
+			t.Fatalf("uptime %q parsed as %v", bad, d)
 		}
 	}
 	if d, ok := parseTimestamp("6,42,720000000,-;NVRM: Xid"); !ok || d != 12*time.Minute {
