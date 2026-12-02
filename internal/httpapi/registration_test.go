@@ -289,6 +289,35 @@ func TestAgentEventRequiresDurableBackendAcknowledgment(t *testing.T) {
 	}
 }
 
+// An event whose text is over its bounds is taken, not refused, so an agent
+// of any release keeps reporting, and kept with its text bounded.
+func TestAgentEventIsKeptWithItsTextBounded(t *testing.T) {
+	raw := strings.Repeat("r", 900<<10)
+	body := `{"event_id":"ev-1","node":"node-a","gpu_index":2,"gpu_uuid":"GPU-` + raw[:4096] + `","pci_addr":"0000:3b:00.0","raw":"` + raw +
+		`","fault":{"vendor":"amd","source":"kmsg","code":"ras-umc","attributes":{"ras_block":"` + raw[:4096] + `"}}}`
+	backend := &registrationBackend{}
+	response := httptest.NewRecorder()
+
+	authenticatedAgentRoutes(backend).ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/v1/events", strings.NewReader(body)))
+
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want %d; body = %q", response.Code, http.StatusAccepted, response.Body.String())
+	}
+	if len(backend.events) != 1 {
+		t.Fatalf("HandleAgentEvent calls = %d, want 1", len(backend.events))
+	}
+	ev := backend.events[0]
+	if ev.EventID != "ev-1" || ev.Raw != raw[:1024]+"…" || ev.Fault.Attributes["ras_block"] != raw[:512]+"…" {
+		t.Fatalf("event kept with raw of %d bytes and ras_block of %d bytes, want 1024 and 512 and the cut marked",
+			len(ev.Raw), len(ev.Fault.Attributes["ras_block"]))
+	}
+	// A cut GPU UUID could name another GPU, so it is left out and named.
+	if ev.GPUUUID != "" || ev.GPUIndex != 2 || ev.PCIAddr != "0000:3b:00.0" || ev.Fault.Attributes["identifiers_dropped"] != "gpu_uuid" {
+		t.Fatalf("event kept with GPU UUID of %d bytes, index %d, PCI address %q and identifiers_dropped %q, want none, 2, the address and gpu_uuid",
+			len(ev.GPUUUID), ev.GPUIndex, ev.PCIAddr, ev.Fault.Attributes["identifiers_dropped"])
+	}
+}
+
 func TestPublicRoutesDoNotExposeAgentEndpoints(t *testing.T) {
 	backend := &registrationBackend{}
 	for _, request := range []*http.Request{

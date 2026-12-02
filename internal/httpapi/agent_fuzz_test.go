@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -21,7 +23,8 @@ import (
 // and compare the answer with what the body decodes to by the wire rules:
 // strict fields, one JSON value, at most the route's limit. A refused body
 // records nothing and echoes nothing unescaped; an accepted one is recorded
-// exactly as it decodes, stamped with the authenticated identity.
+// as it decodes, stamped with the authenticated identity, and an event with
+// its text bounded.
 
 // decodeAgentBody decodes body as the agent routes do.
 func decodeAgentBody(body []byte, limit int, v any) error {
@@ -71,9 +74,15 @@ func requireDecodeRefusal(t *testing.T, rec *httptest.ResponseRecorder, body []b
 
 // FuzzAgentEvent posts arbitrary bodies to the event route. An event is
 // accepted only for the agent's own node, with at most one fault identity
-// and a well-formed vendor.
+// and a well-formed vendor, and recorded with its text bounded.
 func FuzzAgentEvent(f *testing.F) {
+	attributes := make([]string, 0, 40)
+	for i := range 40 {
+		attributes = append(attributes, fmt.Sprintf("%q:%q", fmt.Sprintf("k%02d", i), strings.Repeat("v", 600)))
+	}
 	for _, seed := range []string{
+		`{"event_id":"` + strings.Repeat("e", 200) + `","node":"node-a","gpu_uuid":"` + strings.Repeat("u", 200) + `","raw":"` + strings.Repeat("é", 600) +
+			`","fault":{"vendor":"amd","source":"kmsg","code":"` + strings.Repeat("c", 200) + `","attributes":{` + strings.Join(attributes, ",") + `}}}`,
 		`{"event_id":"ev-1","node":"node-a","gpu_index":0,"gpu_uuid":"GPU-1","pci_addr":"0000:3b:00.0","xid":79,"raw":"NVRM: Xid (PCI:0000:3b:00): 79, pid=1, GPU has fallen off the bus.","timestamp":"2026-07-01T12:00:00Z"}`,
 		`{"event_id":"ev-2","node":"node-a","gpu_index":1,"fault":{"vendor":"nvidia","source":"nvidia-smi","code":"ecc-dbe","attributes":{"volatile_dbe":"1"}},"timestamp":"2026-07-01T12:00:00Z"}`,
 		`{"node":"node-a","xid":48,"fault":{"vendor":"nvidia","source":"kmsg","code":"ecc-dbe"}}`,
@@ -104,7 +113,7 @@ func FuzzAgentEvent(f *testing.F) {
 			requireStatus(t, rec, http.StatusBadRequest, body)
 		default:
 			requireStatus(t, rec, http.StatusAccepted, body)
-			if len(backend.events) != 1 || mustJSON(t, backend.events[0]) != mustJSON(t, want) {
+			if want = detect.BoundAgentEvent(want); len(backend.events) != 1 || mustJSON(t, backend.events[0]) != mustJSON(t, want) {
 				t.Fatalf("events = %+v, want %+v", backend.events, want)
 			}
 			return

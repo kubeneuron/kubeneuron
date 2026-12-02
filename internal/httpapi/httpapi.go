@@ -790,6 +790,9 @@ func (s *Server) handleAgentEvent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "event fault vendor is not a valid vendor id", http.StatusBadRequest)
 		return
 	}
+	// Everything after this point keeps the event: the archive, the incident
+	// it opens and the notifications about it. They get its text bounded.
+	ev = detect.BoundAgentEvent(ev)
 	if err := s.backend.HandleAgentEvent(r, ev); err != nil {
 		http.Error(w, "event persistence unavailable", http.StatusServiceUnavailable)
 		return

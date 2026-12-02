@@ -208,7 +208,7 @@ func signalFromAlertWithClass(a Alert, class types.ProblemClass, defaultSeverity
 	evidence := map[string]string{"alertname": name}
 	for _, k := range alertEvidenceKeys {
 		if v := a.Annotations[k]; v != "" {
-			evidence[k] = clipEvidence(v)
+			evidence[k] = clip(v, maxAlertEvidence)
 		}
 	}
 
@@ -237,12 +237,12 @@ var alertEvidenceKeys = []string{"summary", "description", "runbook_url"}
 // maxAlertEvidence bounds one annotation kept from an alert, in bytes.
 const maxAlertEvidence = 512
 
-// clipEvidence cuts v to maxAlertEvidence bytes on a rune boundary.
-func clipEvidence(v string) string {
-	if len(v) <= maxAlertEvidence {
+// clip cuts v to limit bytes on a rune boundary and marks the cut with "…".
+func clip(v string, limit int) string {
+	if len(v) <= limit {
 		return v
 	}
-	cut := maxAlertEvidence
+	cut := limit
 	for cut > 0 && !utf8.RuneStart(v[cut]) {
 		cut--
 	}
