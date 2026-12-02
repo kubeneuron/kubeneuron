@@ -132,6 +132,11 @@ file and the line, at every start:
 opening action journal: line 3 of /var/lib/kube-neuron/actions.jsonl cannot be read: invalid character 'x' looking for beginning of value; see "The agent exits because its action journal cannot be read" in docs/troubleshooting.md
 ```
 
+The kubelet keeps restarting the agent. Read the error in the log of its
+previous start: `kubectl -n <ns> logs <agent-pod> --previous`, where
+`kubectl -n <ns> get pods -l kubeneuron.io/agent=true --field-selector spec.nodeName=<node>`
+names the agent Pod of the node.
+
 After an upgrade from an earlier version, the agent may log `recovered action
 journal lines` once, with line numbers: when a full disk cut a record short,
 earlier versions wrote the next record on the same line. The agent reads such
@@ -140,9 +145,23 @@ that was running when the agent stopped is reported to the controller as
 outcome unknown and is not run again.
 
 The agent does not guess what a line that it refuses held. Do not delete the
-line or the file: without the record of a step that the agent started, the
-agent can run that step again. Restrict access to any copy of the journal: it
-can contain per-action lease tokens.
+line. Without its journal, the agent runs again a step that the controller
+gives it again. Move the file aside only when the controller no longer gives
+the agent a step that it started:
+
+1. List the incidents of the node: `kubeneuronctl incidents --node <node>`. Go
+   on when each of them is `NEEDS_HUMAN`, `RESOLVED`, `EXPIRED` or
+   `SUPERSEDED`: the controller does not give a step of such an incident to an
+   agent again. A step of an incident in another state can be given to the
+   agent again when its lease ends. A GPU reset that the agent does not answer,
+   for example, is handed to a person as `NEEDS_HUMAN` when the step's time
+   runs out.
+2. On the node, move the journal aside and keep it with the incident history:
+   `sudo mv /var/lib/kube-neuron/actions.jsonl /var/lib/kube-neuron-actions.jsonl`.
+   Restrict access to any copy of the journal: it can contain per-action lease
+   tokens.
+
+At its next start, the agent begins with an empty journal.
 
 Checked in unit tests, the agent's exit read from its code; it has not run on
 a live cluster.
