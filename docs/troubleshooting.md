@@ -141,6 +141,24 @@ Where it shows:
   not run because the agent there does not start. A step whose answer was
   lost, or a verification that could not confirm recovery, gives the same
   cause as the reason.
+- An incident whose playbook has a step that runs through the agent, on a
+  node whose agent exits with code 78: the incident waits before that step
+  and says so in its audit trail (`agent-start-held`), with the time when it
+  goes to a person. Once the agent's Pod has not been ready for 15 minutes,
+  and the kubelet has restarted the agent at least three times, the incident
+  goes to a person (`NEEDS_HUMAN`) and does not move on to the next playbook:
+  a replacement node from the same image would have the same host tooling.
+  Before the first step nothing is cordoned or drained by the incident, so
+  the node may stay schedulable with its fault until a person acts; at a later step the
+  hand-over says what the incident's earlier steps did to the node. An agent
+  that starts meanwhile lets the playbook go on. The global pause and a
+  node's pause hold the incident first, and so does a maintenance window
+  before an approval is asked; a playbook without
+  agent steps, a dry-run incident and code 79 are handled as before, and so
+  is a node whose agent Pods the controller cannot read, or which has none
+  or two of them. Seen on a kind cluster before the first step: the wait,
+  then the hand-over 15 minutes after the agent's Pod became not ready, with
+  the node not cordoned.
 
 Where the controller cannot read the exit codes, the texts of an incident
 are as before. While an updated agent restarts, the agent update stops on the remaining
@@ -156,6 +174,7 @@ except the two `NEEDS_HUMAN` holds, which wait for `kubeneuronctl resolve`):
 | Stuck in | Likely hold |
 |---|---|
 | `EVALUATING`, step 0 | global pause, per-node pause (`GPUNodeConfig`), an active maintenance window, playbook cooldown, or a gate concurrency cap |
+| `EVALUATING` or `AWAITING_APPROVAL` with `agent-start-held` | the node's agent does not start for missing nvidia-smi (exit code 78); see [An agent Pod restarts with exit code 78 or 79](#an-agent-pod-restarts-with-exit-code-78-or-79) |
 | `AWAITING_APPROVAL` | nobody decided; check Slack/panel; after the deadline check `NEEDS_HUMAN` for a node already changed, or `EXPIRED` for an untouched node |
 | `OBSERVING` | below the policy threshold — that's the design |
 | `NEEDS_HUMAN` | ladder exhausted, flap quarantine, or a rejected approval; fix the node, then `kubeneuronctl resolve <id>` |

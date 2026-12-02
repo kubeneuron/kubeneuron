@@ -572,6 +572,10 @@ const (
 	// execution, so the step is held or routed away before a human is asked to
 	// approve something the node will refuse.
 	DeferUnarmedAgent = "unarmed_agent"
+	// DeferAgentNotStarted: the node's agent does not start because it cannot
+	// find nvidia-smi, so a playbook or step that needs the agent waits for it
+	// before the incident goes to a person.
+	DeferAgentNotStarted = "agent_not_started"
 	// DeferConfinement: the node is outside — or cannot be proven inside —
 	// spec.safety.destructiveExecution.nodeSelector, the declared blast radius.
 	DeferConfinement = "confinement"

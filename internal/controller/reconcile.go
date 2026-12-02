@@ -324,6 +324,15 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 			c.log.Debug("playbook in cooldown", "incident", inc.ID, "playbook", inc.Playbook, "remaining", remaining)
 			return nil
 		}
+		// A playbook that needs the node's agent waits for an agent that does
+		// not start for missing host tooling, and goes to a person when it
+		// still does not start: before the first step, so nothing is cordoned
+		// for a step that cannot run.
+		if playbookHasAgentStep(book) {
+			if handled, err := c.holdForHostTooling(ctx, inc, nil); handled || err != nil {
+				return err
+			}
+		}
 		// Refuse a reset the node can never perform before the first step
 		// disrupts anything. Escalation is the right outcome here, not a hold:
 		// this is a reported fact, not missing evidence, so the ladder should
@@ -515,6 +524,13 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 		}
 		if refused, err := c.refuseNotAllowedReset(ctx, inc, step); refused || err != nil {
 			return err
+		}
+		// An agent that stopped starting after earlier steps ran: the first
+		// step was judged with the playbook above.
+		if agentStep(step) {
+			if handled, err := c.holdForHostTooling(ctx, inc, step); handled || err != nil {
+				return err
+			}
 		}
 	}
 	if reason, verdict := c.refuseUnarmedAgent(ctx, inc, step); verdict == armingHold {

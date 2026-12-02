@@ -78,7 +78,8 @@ GPUNodeConfig pause), `global_pause` (the fleet-wide switch), `concurrency_cap`,
 limit, cool-down or unreadable pool holds the step), `config_not_loaded`
 (the controller has not yet loaded the configuration the operator published), `recovery_unavailable`
 (the policy's replacement strategy or recycle setting does not allow the step,
-in any mode), `unarmed_agent`, `confinement` (outside the declared
+in any mode), `unarmed_agent`, `agent_not_started` (the node's agent does not
+start because it cannot find nvidia-smi, and a step needs it), `confinement` (outside the declared
 destructiveExecution blast radius), `recycle_not_viable`,
 `accelerator_evidence` (a reset held for missing or stale runtime evidence),
 `checkpoint_wait` (a drain or GPU-workload eviction really paused for

@@ -103,6 +103,19 @@ func notAllowedResetHandover(inc *types.Incident, refusal resetNotAllowedError, 
 		what = fmt.Sprintf("KubeNeuron did not run step %s of playbook %s on node %s: %s.", step.Name, inc.Playbook, inc.Target.Node, because)
 	}
 	check := allow + " If you do not want a GPU reset here, bind this fault class to a playbook without a GPU reset step."
+	what, check = withNodeHold(inc, step, hold, what, check)
+	return handover{
+		What:        what,
+		Check:       check + " After you handle the node, run",
+		Command:     resolveCommand(inc.ID),
+		auditParams: map[string]string{"cause": refusal.sentence()},
+	}
+}
+
+// withNodeHold adds to a handover's what and check what the incident's own
+// steps left on its node. step is the step the incident reached, or nil
+// when the playbook is refused before its first step.
+func withNodeHold(inc *types.Incident, step *playbook.Step, hold nodeHold, what, check string) (string, string) {
 	switch hold {
 	case holdNone:
 		if step == nil {
@@ -118,12 +131,7 @@ func notAllowedResetHandover(inc *types.Incident, refusal resetNotAllowedError, 
 	default:
 		check += " Check whether earlier steps of this incident left the node cordoned or drained."
 	}
-	return handover{
-		What:        what,
-		Check:       check + " After you handle the node, run",
-		Command:     resolveCommand(inc.ID),
-		auditParams: map[string]string{"cause": refusal.sentence()},
-	}
+	return what, check
 }
 
 // allowActionsDoc points to the section that shows a profile's reset-device

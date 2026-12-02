@@ -28,6 +28,12 @@ var hostToolingRefusalHold = 15 * time.Minute
 // one exit at boot is no pattern.
 const hostToolingRefusalMinRestarts = 3
 
+// hostToolingRead bounds the read of a node's agent Pods on the reconcile
+// walk, as incidentRefusalRead bounds the incident texts' reading: a slow API
+// server must not stall the walk. A read that does not finish in time gives
+// no verdict. Tests shorten it.
+var hostToolingRead = incidentRefusalRead
+
 // ConfigureNodeAgentPods binds the per-node reading of the agent Pods: those
 // on one node of the DaemonSets named daemonSets that the installation with
 // uid owns. Call before serving requests.
@@ -87,10 +93,11 @@ const (
 
 // hostToolingRefusal is an agent's refusal to start for missing host tooling:
 // since when its Pod has not been ready, and how often the kubelet restarted
-// the agent.
+// the agent. Namespace and Pod name the agent's Pod, for a person to see it.
 type hostToolingRefusal struct {
-	Since    time.Time
-	Restarts int32
+	Since          time.Time
+	Restarts       int32
+	Namespace, Pod string
 }
 
 // hostToolingRefusalOf judges one agent Pod at now. It refuses when its agent
@@ -125,7 +132,7 @@ func hostToolingRefusalOf(pod *corev1.Pod, now time.Time) (hostToolingRefusal, h
 	if since.After(now) {
 		return hostToolingRefusal{}, hostToolingNone
 	}
-	refusal := hostToolingRefusal{Since: since, Restarts: agent.RestartCount}
+	refusal := hostToolingRefusal{Since: since, Restarts: agent.RestartCount, Namespace: pod.Namespace, Pod: pod.Name}
 	if now.Sub(since) >= hostToolingRefusalHold && agent.RestartCount >= hostToolingRefusalMinRestarts {
 		return refusal, hostToolingHandOver
 	}
@@ -140,6 +147,8 @@ func (c *Controller) nodeHostToolingRefusal(ctx context.Context, node string, no
 	if c.nodeAgentPods == nil || node == "" {
 		return hostToolingRefusal{}, hostToolingNone
 	}
+	ctx, cancel := context.WithTimeout(ctx, hostToolingRead)
+	defer cancel()
 	pods, err := c.nodeAgentPods(ctx, node)
 	if err != nil {
 		if c.log != nil {

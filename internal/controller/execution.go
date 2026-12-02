@@ -97,6 +97,13 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		c.deferStep(inc, step, metrics.DeferNodePaused)
 		return nil
 	}
+	// So does an approved agent step whose agent does not start for missing
+	// host tooling; the evaluating walk judged it before approval was asked.
+	if inc.State == types.StateAwaitingApproval && agentStep(step) {
+		if handled, err := c.holdForHostTooling(ctx, inc, step); handled || err != nil {
+			return err
+		}
+	}
 	ctx, _ = c.pinSimulate(ctx, inc)
 	if !c.simulating(ctx, inc) {
 		if err := c.requireCloudRecovery(ctx, inc, step); err != nil {

@@ -36,7 +36,7 @@ import (
 var allDeferralReasons = []string{
 	metrics.DeferNotIdle, metrics.DeferDeviceHolders, metrics.DeferMaintenanceWindow,
 	metrics.DeferNodePaused, metrics.DeferConcurrencyCap, metrics.DeferPlaybookCooldown,
-	metrics.DeferUnarmedAgent, metrics.DeferConfinement, metrics.DeferRecycleNotViable,
+	metrics.DeferUnarmedAgent, metrics.DeferAgentNotStarted, metrics.DeferConfinement, metrics.DeferRecycleNotViable,
 	metrics.DeferGlobalPause, metrics.DeferAcceleratorEvidence, metrics.DeferCheckpointWait,
 }
 
