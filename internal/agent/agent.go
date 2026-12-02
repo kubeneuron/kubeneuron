@@ -412,6 +412,11 @@ func New(cfg Config, driver nvml.GPUDriver, log *slog.Logger) (*Agent, error) {
 		_ = releaseActionJournalLock(journalLock)
 		return nil, fmt.Errorf("opening action journal: %w", err)
 	}
+	if lines := journal.RecoveredLines(); len(lines) > 0 {
+		// Where, not what: a record holds the action's lease token.
+		log.Warn("recovered action journal lines that began with part of a failed append; rewrote the journal without those parts",
+			"path", cfg.ActionJournalPath, "lines", lines)
+	}
 	armed := &atomic.Bool{}
 	armed.Store(cfg.EnableDestructiveActions)
 	exec := executor.NewWithOptions(driver, executor.Options{
