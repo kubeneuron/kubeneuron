@@ -106,15 +106,18 @@ host drivers, or Ubuntu with the GPU Operator driver deployment label.
 These labels identify a likely filesystem layout. Successful inventory
 requires working driver libraries and `nvidia-smi` on the selected nodes.
 Use `--profile host-al2023` or `--profile gpu-operator-ubuntu` to select
-one of these layouts explicitly. With mixed or unidentified layouts,
-auto-detection leaves host tooling unset. Use `--profile none` to skip
+one of these layouts explicitly. With mixed or unidentified layouts, or
+where the GPU nodes lack that label, as on GKE with the NVIDIA driver that
+GKE installs, auto-detection leaves host tooling unset and says why. It
+says that host tooling is not needed only where no node has a GPU label or
+advertises `nvidia.com/gpu`. Use `--profile none` to skip
 host mounts deliberately. With `--policy-pack bare-metal-alpha`, a new
 installation has node-level actions on, and the agent then reads NVIDIA GPUs
-only through host tooling: where the installer leaves it unset although
-nodes carry that label, or with `--profile none`, it says so in the words of
+only through host tooling: where the installer leaves it unset on a cluster
+with GPU nodes, or with `--profile none`, it says so in the words of
 `HostToolingNotConfigured` below. A re-run of the installer selects no layout
-and changes neither host tooling nor node-level actions. Where nodes carry
-that label, or with `--profile`, it says whether the existing installation
+and changes neither host tooling nor node-level actions. On a cluster with
+GPU nodes, or with `--profile`, it says whether the existing installation
 has host tooling set, in the same words where node-level actions are on
 without it, or, if it cannot read the installation, points to the
 `GPUVisibility` condition.

@@ -835,7 +835,24 @@ previous_permission=$(operator_permission <<<"$previous_args")
 # karpenter.azure.com/sku-gpu-manufacturer: the kubelet of a node can get the
 # token of the Pods on it. --allow-gpu-nodes is for a cluster where every
 # node has a GPU; a KubeNeuron with spec.controller.allowGPUNodes is how a
-# re-run remembers it.
+# re-run remembers it. off_gpu_labels selects the nodes without these labels,
+# as the operator's affinity does, for every check of GPU nodes below.
+off_gpu_labels='nvidia.com/gpu.present!=true,!cloud.google.com/gke-accelerator,!eks.amazonaws.com/instance-gpu-count,!karpenter.azure.com/sku-gpu-manufacturer'
+# gpu_node_count prints how many nodes have a GPU: one of these labels or, on
+# a node without them, a label of AKS GPU nodes (kubernetes.azure.com/accelerator,
+# or karpenter.azure.com/sku-gpu-name with node auto-provisioning) or the
+# resource nvidia.com/gpu, which the NVIDIA device plugin advertises, at any
+# count; the line of a node with none of these is empty. It fails if it
+# cannot read the nodes.
+gpu_node_count() {
+	local all others
+	all=$(kubectl get nodes -o name | wc -l) &&
+		others=$(kubectl get nodes -l "$off_gpu_labels" \
+			-o jsonpath='{range .items[*]}{.metadata.labels.kubernetes\.azure\.com/accelerator}{.metadata.labels.karpenter\.azure\.com/sku-gpu-name}{.status.allocatable.nvidia\.com/gpu}{"\n"}{end}' |
+			awk '$0 == "" { n++ } END { print n + 0 }') ||
+		return 1
+	echo $((all - others))
+}
 gpu_nodes_advice="Add a node without a GPU, or allow GPU nodes: run install.sh again with --allow-gpu-nodes"
 if ((ALLOW_GPU_NODES == 0)) && kubectl get kubeneurons -o jsonpath='{range .items[*]}{.spec.controller.allowGPUNodes}{"\n"}{end}' 2>/dev/null | grep -qx true; then
 	say "GPU nodes stay allowed for the operator and the controller: a KubeNeuron has spec.controller.allowGPUNodes: true"
@@ -843,7 +860,7 @@ if ((ALLOW_GPU_NODES == 0)) && kubectl get kubeneurons -o jsonpath='{range .item
 fi
 if ((ALLOW_GPU_NODES == 0)); then
 	all_nodes=$(kubectl get nodes -o name | wc -l)
-	off_gpu_nodes=$(kubectl get nodes -l 'nvidia.com/gpu.present!=true,!cloud.google.com/gke-accelerator,!eks.amazonaws.com/instance-gpu-count,!karpenter.azure.com/sku-gpu-manufacturer' -o name | wc -l)
+	off_gpu_nodes=$(kubectl get nodes -l "$off_gpu_labels" -o name | wc -l)
 	if ((all_nodes > 0 && off_gpu_nodes == 0)); then
 		die "Every node of this cluster has a GPU, and the operator and the controller do not run on GPU nodes by default. $gpu_nodes_advice"
 	fi
@@ -857,7 +874,7 @@ if ((ALLOW_GPU_NODES == 0)); then
 	# set itself, as on a cordoned node or one that is starting, or
 	# node.cilium.io/agent-not-ready, which a node has until Cilium runs on it.
 	untainted_aks_gpu_nodes=$(for gpu_label in kubernetes.azure.com/accelerator karpenter.azure.com/sku-gpu-name; do
-		kubectl get nodes -l "$gpu_label,nvidia.com/gpu.present!=true,!cloud.google.com/gke-accelerator,!eks.amazonaws.com/instance-gpu-count,!karpenter.azure.com/sku-gpu-manufacturer" \
+		kubectl get nodes -l "$gpu_label,$off_gpu_labels" \
 			-o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.labels.kubernetes\.azure\.com/agentpool}{"\t"}{.metadata.labels.karpenter\.sh/nodepool}{"\t"}{range .spec.taints[*]}{.key}:{.effect} {end}{"\n"}{end}'
 	done |
 		awk -F '\t' '
@@ -1217,8 +1234,8 @@ profile_note=''
 # installer says what the operator's GPUVisibility condition says
 # (HostToolingNotConfigured), in the same words. A re-run changes neither
 # spec.agent.hostTooling nor spec.safety, and the operator keeps its
-# permission (see above): unless auto-detection finds no node with the GPU
-# label, its line is about the host tooling of the existing installation.
+# permission (see above): unless the cluster has no GPU node, its line is
+# about the host tooling of the existing installation.
 node_actions=false
 [[ -n $existing_cr || $REQUESTED_PACK != bare-metal-alpha ]] || node_actions=true
 host_tooling_hint="Node-level actions are on (spec.safety.nodeLevelActions). With them the agent reads NVIDIA GPUs only through the host tooling named in spec.agent.hostTooling, which is not set, so agents running with this setting report no NVIDIA GPUs. Set spec.agent.hostTooling for the node image (see docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset). If its binDir or libDirs exist only on the nodes with NVIDIA GPUs, first keep agents off the other nodes with spec.agent.nodeSelector: an agent Pod does not start on a node that lacks a directory it mounts, and the installation stops being Ready. If you do not need node-level actions, turn them off instead."
@@ -1227,7 +1244,26 @@ if [[ $PROFILE == auto ]]; then
     PROFILE=none
     if gpu_nodes=$(kubectl get nodes -l "$gpu_selector" -o 'go-template={{range .items}}{{.status.nodeInfo.architecture}}|{{.status.nodeInfo.osImage}}|{{index .metadata.labels "nvidia.com/gpu.deploy.driver"}}{{"\n"}}{{end}}'); then
         if [[ -z $gpu_nodes ]]; then
-            profile_note="NVIDIA host tooling: not needed, no node has the label $gpu_selector. This is not an error: KubeNeuron runs without GPU nodes."
+            # The profiles are for nodes with this label, but GPU nodes can
+            # lack it, as on GKE with the NVIDIA driver that GKE installs,
+            # where the agent does not see the GPUs through the container
+            # runtime. If the nodes cannot be read, the line claims neither.
+            if ! gpu_node_total=$(gpu_node_count); then
+                :
+            elif ((gpu_node_total == 0)); then
+                profile_note="NVIDIA host tooling: not needed, no node has a GPU label or advertises nvidia.com/gpu. This is not an error: KubeNeuron runs without GPU nodes."
+            else
+                [[ -z $(kubectl get nodes -l cloud.google.com/gke-accelerator -o name) ]] ||
+                    runtime_note="On GKE with the NVIDIA driver that GKE installs, the agent does not see the GPUs through the container runtime. To see them, set host tooling and allow node-level actions; see docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset"
+                unlabelled="NVIDIA host tooling: not set, the installer selects it only for GPU nodes labelled $gpu_selector, and the GPU nodes of this cluster do not have that label."
+                if [[ -n $existing_cr ]]; then
+                    : # a re-run: see below
+                elif [[ $node_actions == true ]]; then
+                    profile_note="$unlabelled $host_tooling_hint"
+                else
+                    profile_note="$unlabelled $runtime_note"
+                fi
+            fi
         elif [[ -n $existing_cr ]]; then
             : # a re-run selects no layout: see below
         elif ! grep -Evq '^amd64\|Amazon Linux 2023[^|]*\|(false|<no value>)$' <<<"$gpu_nodes"; then

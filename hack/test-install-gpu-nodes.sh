@@ -43,14 +43,19 @@ case " $* " in
 	# With a jsonpath, as install.sh reads the taints of AKS GPU nodes, it is
 	# the name, the value of each label the jsonpath names, in its order, and
 	# the taints as key:effect from the entry taints (_ between two taints),
-	# tab-separated.
+	# tab-separated. With a jsonpath that reads allocatable resources, as
+	# install.sh reads the other signs of GPU nodes, it is the values of
+	# kubernetes.azure.com/accelerator, karpenter.azure.com/sku-gpu-name and
+	# the entry allocatable/nvidia.com/gpu, joined; SIGNS_RC fails that read.
 	selector= previous= output= jsonpath=
 	for arg; do
 		[[ $previous != -l ]] || selector=$arg
 		[[ $arg != go-template=* ]] || output=template
 		[[ $arg != jsonpath=* ]] || output=jsonpath jsonpath=$arg
+		[[ $arg != jsonpath=*'.status.allocatable.'* ]] || output=signs
 		previous=$arg
 	done
+	[[ $output != signs || ${SIGNS_RC:-0} == 0 ]] || exit "$SIGNS_RC"
 	IFS=, read -ra terms <<<"$selector"
 	value() { # $1 = key, $2 = the value of a node without it
 		if [[ $labels == *",$1="* ]]; then
@@ -85,6 +90,8 @@ case " $* " in
 			done
 			effects=$(value taints '')
 			printf '%s\t%s\n' "$row" "${effects//_/ }" ;;
+		signs)
+			echo "$(value kubernetes.azure.com/accelerator '')$(value karpenter.azure.com/sku-gpu-name '')$(value allocatable/nvidia.com/gpu '')" ;;
 		*) echo "node/${node%%:*}" ;;
 		esac
 	done ;;
@@ -307,11 +314,40 @@ if grep -q $'\e\\[2J' "$tmp/out"; then fail "an escape sequence of the scheduler
 if ROLLOUT_RC=1 NODES=$mixed_cluster install; then fail "the installer went on without the operator"; fi
 grep -Fq "the operator did not become ready within 180s" "$tmp/out" || fail "no message for an operator that is not ready"
 # Host tooling left unset is explained by its reason; an explicit --profile
-# none keeps the plain line.
-NODES="a:kubernetes.io/os=linux" install || fail "install on a cluster without GPU nodes failed"
-grep -Fxq "==> NVIDIA host tooling: not needed, no node has the label nvidia.com/gpu.present=true. This is not an error: KubeNeuron runs without GPU nodes." <(plain) ||
-	fail "no explanation of host tooling on a cluster without GPU nodes"
+# none keeps the plain line. Host tooling is not needed only where no node has
+# a GPU: none with a GPU label, nvidia.com/gpu.present=true among them, or
+# that advertises nvidia.com/gpu.
+no_gpu="==> NVIDIA host tooling: not needed, no node has a GPU label or advertises nvidia.com/gpu. This is not an error: KubeNeuron runs without GPU nodes."
+for nodes in "a:kubernetes.io/os=linux" "a:nvidia.com/gpu.present=false b:kubernetes.io/os=linux"; do
+	NODES=$nodes install || fail "install on a cluster without GPU nodes failed ($nodes)"
+	grep -Fxq "$no_gpu" <(plain) || fail "no explanation of host tooling on a cluster without GPU nodes ($nodes)"
+done
 runtime="By default the agent reads the GPUs through the NVIDIA container runtime; see docs/quickstart.md#check-gpu-visibility"
+# The layouts are for GPU nodes labelled nvidia.com/gpu.present=true. GPU
+# nodes without it, whichever other label or resource shows them, leave host
+# tooling unset, and the line says why. On GKE with the NVIDIA driver that
+# GKE installs, where the agent does not see the GPUs through the runtime, it
+# says what to do there instead of the runtime's sentence.
+unlabelled="==> NVIDIA host tooling: not set, the installer selects it only for GPU nodes labelled nvidia.com/gpu.present=true, and the GPU nodes of this cluster do not have that label."
+gke="On GKE with the NVIDIA driver that GKE installs, the agent does not see the GPUs through the container runtime. To see them, set host tooling and allow node-level actions; see docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset"
+gke_cluster="a:cloud.google.com/gke-accelerator=nvidia-tesla-t4 b:kubernetes.io/os=linux"
+NODES=$gke_cluster install || fail "install on a GKE cluster with a GPU node failed"
+grep -Fxq "$unlabelled $gke" <(plain) || fail "no explanation of host tooling on a GKE cluster with a GPU node"
+if grep -Fq -e "runs without GPU nodes" -e "$runtime" "$tmp/out"; then fail "the line on a GKE cluster with a GPU node says it has none, or names the runtime"; fi
+for nodes in "a:eks.amazonaws.com/instance-gpu-count=1 b:kubernetes.io/os=linux" \
+	"a:karpenter.azure.com/sku-gpu-manufacturer=nvidia b:kubernetes.io/os=linux" \
+	"a:kubernetes.azure.com/accelerator=nvidia b:kubernetes.io/os=linux" \
+	"a:karpenter.azure.com/sku-gpu-name=T4 b:kubernetes.io/os=linux" \
+	"a:allocatable/nvidia.com/gpu=1 b:kubernetes.io/os=linux" \
+	"a:allocatable/nvidia.com/gpu=0 b:kubernetes.io/os=linux"; do
+	NODES=$nodes install || fail "install on a cluster with GPU nodes without the label failed ($nodes)"
+	grep -Fxq "$unlabelled $runtime" <(plain) || fail "no explanation of host tooling on a cluster with GPU nodes without the label ($nodes)"
+done
+# Where the installer cannot read the other signs of GPU nodes, the line
+# claims neither.
+SIGNS_RC=1 NODES=$gke_cluster install || fail "install that cannot read the signs of GPU nodes failed"
+grep -Fxq "==> NVIDIA host tooling profile: none (see docs/quickstart.md)" <(plain) ||
+	fail "a line about GPU nodes whose signs could not be read"
 # GPU nodes that differ in architecture, OS image or driver label have mixed
 # layouts; GPU nodes that do not have one layout, which the installer does not
 # recognise: one node, two, or two that are not x86-64.
@@ -349,21 +385,22 @@ grep -Fxq "==> NVIDIA host tooling: not set, the GPU nodes have a layout the ins
 	fail "no host tooling hint for node-level actions on a cluster with one unrecognised GPU node layout"
 if grep -Fq "reads the GPUs through the NVIDIA container runtime" "$tmp/out"; then fail "bare-metal-alpha says that the runtime gives the agent the GPUs"; fi
 if grep -Fq generated-secret "$tmp/out"; then fail "the installer printed a generated token or password"; fi
+NODES=$gke_cluster install --policy-pack bare-metal-alpha || fail "bare-metal-alpha install on a GKE cluster with a GPU node failed"
+grep -Fxq "$unlabelled $hint" <(plain) || fail "no host tooling hint for node-level actions on a GKE cluster with a GPU node"
 NODES="a:kubernetes.io/os=linux" install --policy-pack bare-metal-alpha --profile none || fail "bare-metal-alpha install with --profile none failed"
 grep -Fxq "==> NVIDIA host tooling profile: none. $hint" <(plain) || fail "no host tooling hint for node-level actions with --profile none"
 if grep -Fq generated-secret "$tmp/out"; then fail "the installer printed a generated token or password"; fi
 NODES="a:kubernetes.io/os=linux" install --policy-pack bare-metal-alpha || fail "bare-metal-alpha install on a cluster without GPU nodes failed"
-grep -Fxq "==> NVIDIA host tooling: not needed, no node has the label nvidia.com/gpu.present=true. This is not an error: KubeNeuron runs without GPU nodes." <(plain) ||
-	fail "bare-metal-alpha changed the line of a cluster without GPU nodes"
+grep -Fxq "$no_gpu" <(plain) || fail "bare-metal-alpha changed the line of a cluster without GPU nodes"
 NODES="a:nvidia.com/gpu.present=true c:kubernetes.io/os=linux" install --policy-pack bare-metal-alpha || fail "bare-metal-alpha install on Amazon Linux 2023 GPU nodes failed"
 grep -Fxq "==> NVIDIA host tooling profile: host-al2023 (see docs/quickstart.md)" <(plain) || fail "bare-metal-alpha changed the line of a recognised layout"
 # A re-run changes neither host tooling nor node-level actions: unless no node
-# has the GPU label, its line is about the host tooling of the existing
-# installation, whatever the layout and --profile. Not set, with node-level
-# actions on in the installation and in the operator, it is said in the words
-# of the GPUVisibility condition; with them off, with the runtime's sentence.
-# Set, the line says so; if the installation cannot be read, it claims
-# neither and names the condition.
+# has a GPU, its line is about the host tooling of the existing installation,
+# whatever the layout and --profile. Not set, with node-level actions on in
+# the installation and in the operator, it is said in the words of the
+# GPUVisibility condition; with them off, with the runtime's sentence, or on
+# GKE with the one for GKE. Set, the line says so; if the installation cannot
+# be read, it claims neither and names the condition.
 rerun() { # $1 = node-level actions|host tooling of the installation, $2 = operator arguments, $3 = nodes, then flags
 	local spec=$1 args=$2 nodes=$3
 	shift 3
@@ -396,8 +433,14 @@ grep -Fxq "$existing it could not be read. See the GPUVisibility condition of th
 	fail "no line for a re-run that cannot read the installation"
 if grep -Fq -e "Node-level actions are on" -e "$runtime" "$tmp/out"; then fail "a re-run that cannot read the installation says how the agent reads the GPUs"; fi
 rerun 'true|' --allow-node-level-actions=true "a:kubernetes.io/os=linux" || fail "a re-run on a cluster without GPU nodes failed"
-grep -Fxq "==> NVIDIA host tooling: not needed, no node has the label nvidia.com/gpu.present=true. This is not an error: KubeNeuron runs without GPU nodes." <(plain) ||
-	fail "a re-run changed the line of a cluster without GPU nodes"
+grep -Fxq "$no_gpu" <(plain) || fail "a re-run changed the line of a cluster without GPU nodes"
+rerun 'true|' --allow-node-level-actions=true "$gke_cluster" || fail "a re-run on a GKE cluster with a GPU node failed"
+grep -Fxq "$existing not set. $hint" <(plain) || fail "no host tooling hint on a re-run on a GKE cluster with a GPU node"
+rerun 'false|' --allow-node-level-actions=true "$gke_cluster" || fail "a re-run with node-level actions off on a GKE cluster with a GPU node failed"
+grep -Fxq "$existing not set. $gke" <(plain) || fail "no line for GKE on a re-run with node-level actions off on a GKE cluster with a GPU node"
+rerun 'false|' --allow-node-level-actions=true "a:allocatable/nvidia.com/gpu=1 b:kubernetes.io/os=linux" ||
+	fail "a re-run with node-level actions off on a cluster with a GPU node without the label failed"
+grep -Fxq "$existing not set. $runtime" <(plain) || fail "no runtime line on a re-run on a cluster with a GPU node without the label"
 
 # The cloud pack's note names the page that sets up the cloud of the nodes.
 for cloud in "aws:EKS, follow docs/cloud-aws.md, section Give the controller an AWS role" \
