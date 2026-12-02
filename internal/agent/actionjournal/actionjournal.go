@@ -602,10 +602,7 @@ func (j *Journal) applyLineLocked(line journalLine) ([]diskRecord, error) {
 }
 
 func (j *Journal) applyRecordLocked(record diskRecord) error {
-	if record.Version != journalVersion {
-		return fmt.Errorf("unsupported action journal record version %d", record.Version)
-	}
-	if err := validateEntry(record.Entry); err != nil {
+	if err := checkRecord(record); err != nil {
 		return err
 	}
 	if record.Entry.Result != nil {
@@ -660,6 +657,14 @@ func (j *Journal) applyRecordLocked(record diskRecord) error {
 	return nil
 }
 
+// checkRecord checks what a record must hold for any journal to apply it.
+func checkRecord(record diskRecord) error {
+	if record.Version != journalVersion {
+		return fmt.Errorf("unsupported action journal record version %d", record.Version)
+	}
+	return validateEntry(record.Entry)
+}
+
 func ensureFile(path string) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -681,7 +686,8 @@ func ensureFile(path string) error {
 
 // journalFile is what readRecords found in a journal file.
 type journalFile struct {
-	// lines are the records of the complete lines.
+	// lines are the records of the complete lines, up to the first line with
+	// a record that no journal can apply.
 	lines []journalLine
 	// bytes is the size of the complete lines.
 	bytes int64
@@ -690,6 +696,10 @@ type journalFile struct {
 	// glued lists the lines that hold appends that failed before their
 	// record.
 	glued []int
+	// refused reports a line with a record that no journal can apply. Open
+	// refuses the journal at that line or at one before it, so the lines
+	// after it are read only for an error that comes first, and not kept.
+	refused bool
 }
 
 // journalLine is the record that ends a complete line, and the whole records
@@ -720,10 +730,9 @@ func readRecords(path string) (journalFile, error) {
 	}
 
 	var file journalFile
-	for index, raw := range bytes.SplitAfter(data, []byte{'\n'}) {
-		if len(raw) == 0 {
-			continue
-		}
+	number := 0
+	for raw := range bytes.Lines(data) {
+		number++
 		if raw[len(raw)-1] != '\n' {
 			// Only the final line can lack its newline, and even a complete
 			// JSON object there came from a partial append: accepted appends
@@ -734,7 +743,7 @@ func readRecords(path string) (journalFile, error) {
 		}
 		line := raw[:len(raw)-1]
 		if len(line) == 0 {
-			return journalFile{}, refusal(path, index+1, "is empty", nil)
+			return journalFile{}, refusal(path, number, "is empty", nil)
 		}
 		var decodeErr error
 		if len(raw) <= maxRecordBytes {
@@ -747,19 +756,33 @@ func readRecords(path string) (journalFile, error) {
 		glued, ok := gluedRecord(line)
 		if !ok {
 			if decodeErr != nil {
-				return journalFile{}, refusal(path, index+1, "cannot be read", decodeErr)
+				return journalFile{}, refusal(path, number, "cannot be read", decodeErr)
 			}
-			return journalFile{}, refusal(path, index+1, fmt.Sprintf("has %d bytes, more than a record can have", len(raw)), nil)
+			return journalFile{}, refusal(path, number, fmt.Sprintf("has %d bytes, more than a record can have", len(raw)), nil)
 		}
 		file.add(glued, len(raw))
-		file.glued = append(file.glued, index+1)
+		file.glued = append(file.glued, number)
 	}
 	return file, nil
 }
 
 func (f *journalFile) add(line journalLine, size int) {
-	f.lines = append(f.lines, line)
 	f.bytes += int64(size)
+	if f.refused {
+		return
+	}
+	f.lines = append(f.lines, line)
+	f.refused = !applicable(line)
+}
+
+// applicable reports whether a journal can apply every record of line.
+func applicable(line journalLine) bool {
+	for _, record := range line.before {
+		if checkRecord(record) != nil {
+			return false
+		}
+	}
+	return checkRecord(line.record) == nil
 }
 
 // troubleshooting is the section of docs/troubleshooting.md for a journal
@@ -802,6 +825,9 @@ func gluedRecord(line []byte) (journalLine, bool) {
 		return journalLine{}, false
 	}
 	var glued journalLine
+	// Applying the line fails at its first record that no journal can
+	// apply: the records after that one are read, and not kept.
+	keep := true
 	for {
 		next := bytes.Index(line[start+len(recordStart):], recordStart)
 		if next < 0 {
@@ -809,7 +835,10 @@ func gluedRecord(line []byte) (journalLine, bool) {
 		}
 		next += start + len(recordStart)
 		if record, ok := wholeRecord(line[start:next]); ok {
-			glued.before = append(glued.before, record)
+			if keep {
+				glued.before = append(glued.before, record)
+				keep = checkRecord(record) == nil
+			}
 		} else if !cutRecord(line[start:next]) {
 			return journalLine{}, false
 		}

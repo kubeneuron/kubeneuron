@@ -130,7 +130,9 @@ func openedTwice(t *testing.T, path string) (*Journal, bool) {
 
 // Whatever the file holds, Open refuses it or returns a journal that a
 // second Open reads the same, with no action left running and no more
-// actions than records.
+// actions than records. Reading the file keeps at most one record for each
+// 64 bytes of it, and two more: no record that a journal can apply is that
+// short, and the records after one that none can apply are not kept.
 func FuzzOpen(f *testing.F) {
 	data := lifecycleJournal(f)
 	f.Add(data)
@@ -138,10 +140,14 @@ func FuzzOpen(f *testing.F) {
 	f.Add(bytes.Replace(data, []byte("}\n{"), []byte("}{"), 2))
 	f.Add(bytes.Replace(data, []byte("\n"), []byte("\n"+`{"version":1,"entry":{"action":{"id":`), 1))
 	f.Add([]byte("null\n"))
+	f.Add([]byte("{}\n{}\n{}\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		path := filepath.Join(t.TempDir(), "actions.jsonl")
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
+		}
+		if file, err := readRecords(path); err == nil && kept(file) > len(data)/64+2 {
+			t.Fatalf("%d records kept from %d bytes", kept(file), len(data))
 		}
 		j, ok := openedTwice(t, path)
 		if ok && len(j.entries) > bytes.Count(data, recordStart) {
