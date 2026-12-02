@@ -233,6 +233,23 @@ func TestAmbiguousReadingsNeverInventAFault(t *testing.T) {
 	}
 }
 
+// A counter beyond what a uint64 holds cannot be represented, so the parser
+// takes it as absent, as it takes a negative one, rather than as the number a
+// float conversion makes of it.
+func TestAMDSMICounterBeyondUint64IsAbsent(t *testing.T) {
+	w := testWatcher(t, nil)
+	for _, value := range []string{`"20000000000000000000"`, `18446744073709551616`, `1e30`, `{"value": 1e300}`} {
+		samples, err := w.parseAMDSMI([]byte(`[{"gpu":0,"ecc":{"total_correctable_count":` + value + `,"total_uncorrectable_count":` + value + `}}]`))
+		if err != nil || len(samples) != 1 || samples[0].eccCorrectable != nil || samples[0].eccUncorrectable != nil {
+			t.Fatalf("counter %s: samples %+v, err %v; want the counters absent", value, samples, err)
+		}
+	}
+	samples, err := w.parseAMDSMI([]byte(`[{"gpu":0,"ecc":{"total_uncorrectable_count":9007199254740992}}]`))
+	if err != nil || len(samples) != 1 || samples[0].eccUncorrectable == nil || *samples[0].eccUncorrectable != 9007199254740992 {
+		t.Fatalf("samples %+v, err %v; want the counter 9007199254740992", samples, err)
+	}
+}
+
 // TestUnreadableSectionsAreReportedNotSilentlySkipped is the visibility half of
 // the refusal rule. A tool version whose ECC block this parser cannot read
 // leaves the GPU looking permanently healthy, and no downstream metric can tell

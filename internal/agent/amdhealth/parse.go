@@ -103,9 +103,11 @@ func (n *amdNumber) UnmarshalJSON(data []byte) error {
 
 // count returns the value as a non-negative counter, or nil when it is absent
 // or not a sane counter. A negative or non-finite reading is a parse the tool
-// and this code disagree about, so it is discarded rather than coerced.
+// and this code disagree about, so it is discarded rather than coerced. So is
+// one beyond what a uint64 holds: converted, it would become whatever number
+// the platform's float conversion makes of it.
 func (n amdNumber) count() *uint64 {
-	if !n.set || n.val < 0 || math.IsNaN(n.val) || math.IsInf(n.val, 0) {
+	if !n.set || n.val < 0 || math.IsNaN(n.val) || math.IsInf(n.val, 0) || n.val >= 1<<64 {
 		return nil
 	}
 	v := uint64(n.val)
