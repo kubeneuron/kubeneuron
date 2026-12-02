@@ -26,9 +26,6 @@ func panelContentSecurityPolicy(script, style string) string {
 	return "default-src 'none'" +
 		"; script-src " + sourceDigest(script) +
 		"; style-src " + sourceDigest(style) +
-		// The panel sets style attributes in its markup; an attribute holds
-		// CSS only, never script.
-		"; style-src-attr 'unsafe-inline'" +
 		"; connect-src 'self'" +
 		// The logo is a data: URL in the stylesheet.
 		"; img-src 'self' data:" +

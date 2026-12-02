@@ -56,9 +56,8 @@ func TestResponsesCarryTheSecurityHeaders(t *testing.T) {
 			t.Errorf("panel policy %q lacks %q", policy, want)
 		}
 	}
-	if strings.Count(policy, "unsafe-inline") != 1 || !strings.Contains(policy, "style-src-attr 'unsafe-inline'") ||
-		strings.Contains(policy, "unsafe-eval") {
-		t.Errorf("panel policy allows more than style attributes inline: %q", policy)
+	if strings.Contains(policy, "unsafe-") || strings.Contains(policy, "style-src-attr") {
+		t.Errorf("panel policy allows inline code beyond its digests: %q", policy)
 	}
 	for name, want := range map[string]string{
 		"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",

@@ -242,6 +242,34 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
   .nav{flex-direction:row}
   .spacer,.userbox{display:none}
 }
+/* Utilities for what the markup used to set in style attributes. The
+   :not(#_) weighs them above class and ID rules, as the attribute was;
+   a style the script sets on an element still wins. */
+.hide:not(#_){display:none}
+.mt-4:not(#_){margin-top:.4rem}
+.mt-2:not(#_){margin-top:.2rem}
+.mt-3:not(#_){margin-top:.3rem}
+.mt-5:not(#_){margin-top:.5rem}
+.mt-6:not(#_){margin-top:.6rem}
+.mt-7:not(#_){margin-top:.7rem}
+.fs-78:not(#_){font-size:.78rem}
+.fs-72:not(#_){font-size:.72rem}
+.fs-62:not(#_){font-size:.62rem}
+.fs-115:not(#_){font-size:1.15rem}
+.ta-r:not(#_){text-align:right}
+.c-warn:not(#_){color:var(--warn)}
+.c-ok:not(#_){color:var(--ok)}
+.c-bad:not(#_){color:var(--bad)}
+.c-fg:not(#_){color:var(--fg)}
+.wb-all:not(#_){word-break:break-all}
+.ws-nw:not(#_){white-space:nowrap}
+.grow:not(#_){flex:1}
+.w-full:not(#_){width:100%}
+.us-all:not(#_){user-select:all}
+.m-2:not(#_){margin:.2rem}
+.ml-5:not(#_){margin-left:.5rem}
+.d-inline:not(#_){display:inline}
+.m-lifetime:not(#_){margin:.2rem 0 .6rem}
 </style>
 </head>
 <body>
@@ -249,17 +277,17 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
 <!-- ============ login ============ -->
 <div id="login">
   <div class="loginbox card">
-    <div class="brand"><div class="mark"></div><b style="font-size:1.15rem">KubeNeuron</b></div>
+    <div class="brand"><div class="mark"></div><b class="fs-115">KubeNeuron</b></div>
     <p class="lead">GPU incident control. Sign in to view the fleet, follow incidents, and approve remediation steps — every action is audited under your identity.</p>
 
-    <form id="pwform" style="display:none">
+    <form id="pwform" class="hide">
       <div class="field"><label for="lu">Username</label><input id="lu" autocomplete="username" required></div>
       <div class="field"><label for="lp">Password</label><input id="lp" type="password" autocomplete="current-password" required></div>
-      <button class="btn primary" style="width:100%" type="submit">Sign in</button>
+      <button class="w-full btn primary" type="submit">Sign in</button>
     </form>
 
-    <div id="ssoblock" style="display:none">
-      <div class="orline" id="ssoOr" style="display:none">or</div>
+    <div id="ssoblock" class="hide">
+      <div class="hide orline" id="ssoOr">or</div>
       <a class="btn ssobtn" href="/api/v1/auth/oidc/login">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>
         Continue with single sign-on</a>
@@ -267,7 +295,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
 
     <details class="tok" id="tokblock">
       <summary>Use an API token instead</summary>
-      <div class="row"><input id="token" type="password" placeholder="operator token" style="flex:1">
+      <div class="row"><input id="token" type="password" placeholder="operator token" class="grow">
         <button class="btn" type="button" data-action="sign-in-token">Connect</button></div>
     </details>
 
@@ -290,8 +318,8 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
       <a href="#/audit" data-view="audit"><span class="ic">≣</span> Audit</a>
     </nav>
     <div class="spacer"></div>
-    <div id="pauseChip">⏸ Automation paused<div id="storeOlder" style="display:none;margin-top:.4rem;color:var(--fg)"><p>Automation was paused by the controller: the workflow store is older than the one this controller last used (restored from a backup or replaced). A pause and approval decisions made after that point are not in this store. Check the incidents waiting for approval and the cordons on your nodes: <span class="mono">kubeneuronctl incidents --state AWAITING_APPROVAL</span></p><p>When you have checked them, resume automation: <span class="mono">kubeneuronctl resume</span></p></div><button class="btn good" data-action="resume">Resume</button></div>
-    <button class="btn danger" id="pauseButton" style="margin:.2rem" data-action="pause">⏸ Pause automation</button>
+    <div id="pauseChip">⏸ Automation paused<div id="storeOlder" class="hide mt-4 c-fg"><p>Automation was paused by the controller: the workflow store is older than the one this controller last used (restored from a backup or replaced). A pause and approval decisions made after that point are not in this store. Check the incidents waiting for approval and the cordons on your nodes: <span class="mono">kubeneuronctl incidents --state AWAITING_APPROVAL</span></p><p>When you have checked them, resume automation: <span class="mono">kubeneuronctl resume</span></p></div><button class="btn good" data-action="resume">Resume</button></div>
+    <button class="m-2 btn danger" id="pauseButton" data-action="pause">⏸ Pause automation</button>
     <div class="userbox">
       <div class="avatar" id="avatar">·</div>
       <div class="who"><b id="whoName">—</b><span id="whoMethod"></span></div>
@@ -301,7 +329,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
 
   <main>
     <!-- overview -->
-    <section id="view-overview" style="display:none">
+    <section id="view-overview" class="hide">
       <div class="viewhead"><h1>Overview</h1><span class="sub" id="ovSub"></span><span class="live">live</span></div>
       <div class="sectiontitle"><label for="reportWindow">Recovery report</label>
         <select id="reportWindow">
@@ -310,11 +338,11 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
       </div>
       <div id="recoveryReport" aria-live="polite">Loading recovery report…</div>
       <div class="stats" id="stats"></div>
-      <div id="lifetimeCounts" class="dimmer small" style="display:none;margin:.2rem 0 .6rem"></div>
-      <div id="gpuVisibility" class="notice" style="display:none"></div>
-      <div id="removeFirstHeld" class="notice" style="display:none"></div>
-      <div id="providerHolds" class="notice" style="display:none"></div>
-      <div id="notificationDrops" class="notice" style="display:none"></div>
+      <div id="lifetimeCounts" class="hide m-lifetime dimmer small"></div>
+      <div id="gpuVisibility" class="hide notice"></div>
+      <div id="removeFirstHeld" class="hide notice"></div>
+      <div id="providerHolds" class="hide notice"></div>
+      <div id="notificationDrops" class="hide notice"></div>
       <div class="sectiontitle">Fleet health</div>
       <div class="fleet" id="fleetGrid"></div>
       <div class="sectiontitle">Recent activity</div>
@@ -322,16 +350,16 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
     </section>
 
     <!-- incidents -->
-    <section id="view-incidents" style="display:none">
+    <section id="view-incidents" class="hide">
       <div class="viewhead"><h1>Incidents</h1><span class="live">live</span></div>
       <div class="chips" id="chips"></div>
       <table class="card"><thead><tr>
-        <th>Incident</th><th>State</th><th>Class</th><th>Node</th><th>Playbook</th><th>Signals</th><th style="text-align:right">Actions</th>
+        <th>Incident</th><th>State</th><th>Class</th><th>Node</th><th>Playbook</th><th>Signals</th><th class="ta-r">Actions</th>
       </tr></thead><tbody id="incRows"></tbody></table>
     </section>
 
     <!-- fleet -->
-    <section id="view-fleet" style="display:none">
+    <section id="view-fleet" class="hide">
       <div class="viewhead"><h1>Fleet</h1><span class="live">live</span></div>
       <table class="card"><thead><tr>
         <th>Node</th><th>GPUs</th><th>Inventory</th><th>Topology</th><th>Paused</th><th>Agent last seen</th>
@@ -339,7 +367,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
     </section>
 
     <!-- readiness -->
-    <section id="view-readiness" style="display:none">
+    <section id="view-readiness" class="hide">
       <div class="viewhead"><h1>Fleet readiness</h1><span class="sub">The same evaluator used by preview, simulation, and autonomy</span><span class="live">live</span></div>
       <div class="stats" id="readinessStats"></div>
       <div class="filters card">
@@ -356,7 +384,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
     </section>
 
     <!-- operations -->
-    <section id="view-operations" style="display:none">
+    <section id="view-operations" class="hide">
       <div class="viewhead"><h1>Operations</h1><span class="sub">Candidate review, bounded diagnostics, and no-side-effect simulations</span></div>
       <div class="filters card"><input id="opsTenant" placeholder="tenant scope (optional)"><input id="opsCluster" placeholder="cluster scope (optional)"><span class="small dim">Scope is checked against controller-owned node labels.</span></div>
       <div class="opsgrid">
@@ -370,21 +398,21 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
           <div class="stack"><input id="simulationNode" placeholder="node"><div class="row"><input id="simulationClass" placeholder="problem class"><input id="simulationAction" placeholder="action, e.g. reset-device"></div><div class="row"><input id="simulationScope" placeholder="scope, e.g. physical-device"><input id="simulationDevice" placeholder="device ID"></div><input id="simulationRationale" placeholder="operator rationale"><input id="simulationActor" placeholder="audited actor"><button class="btn primary" data-action="create-simulation">Create simulation</button></div>
         </div>
       </div>
-      <div class="sectiontitle">Candidates</div><table class="card"><thead><tr><th>ID</th><th>State</th><th>Digest</th><th>Expires</th><th>Actor</th><th style="text-align:right">Actions</th></tr></thead><tbody id="candidateRows"></tbody></table><div id="candidatesLatest"></div>
-      <pre class="codebox" id="previewDetail" style="margin-top:.7rem">Select “Show preview” to inspect the deterministic per-node policy delta.</pre>
+      <div class="sectiontitle">Candidates</div><table class="card"><thead><tr><th>ID</th><th>State</th><th>Digest</th><th>Expires</th><th>Actor</th><th class="ta-r">Actions</th></tr></thead><tbody id="candidateRows"></tbody></table><div id="candidatesLatest"></div>
+      <pre class="mt-7 codebox" id="previewDetail">Select “Show preview” to inspect the deterministic per-node policy delta.</pre>
       <div class="sectiontitle">Health checks</div><table class="card"><thead><tr><th>ID</th><th>Node</th><th>Profile</th><th>State</th><th>Outcome</th></tr></thead><tbody id="healthRows"></tbody></table><div id="healthLatest"></div>
       <div class="sectiontitle">Simulations</div><table class="card"><thead><tr><th>ID</th><th>Node</th><th>Decision</th><th>Action graph</th><th>Incident</th></tr></thead><tbody id="simulationRows"></tbody></table><div id="simulationsLatest"></div>
     </section>
 
     <!-- autonomy -->
-    <section id="view-autonomy" style="display:none">
+    <section id="view-autonomy" class="hide">
       <div class="viewhead"><h1>GPU autonomy plans</h1><span class="sub">Narrow, time-bounded envelopes — never a global automation switch</span></div>
-      <div class="opsgrid"><div class="card panel"><h2>Create plan</h2><p>Paste the REST plan JSON. It must carry a simulated decision and two distinct approval roles before canary. An approval is accepted only from a verified Kubernetes bearer identity in the requested group; shared tokens and browser sessions cannot approve.</p><textarea id="autonomyJSON" spellcheck="false" placeholder='{"selector":{"pool":"a100"}, ...}'></textarea><button class="btn primary" style="margin-top:.6rem" data-action="create-autonomy-plan">Create autonomy plan</button></div><div class="card panel"><h2>Plan / rollout detail</h2><p>Every canary observation contains its immutable DecisionSnapshot link.</p><pre class="codebox" id="autonomyDetail">Select a plan to inspect its rollout.</pre></div></div>
-      <div class="sectiontitle">Approval and rollout queue</div><table class="card"><thead><tr><th>Plan</th><th>State</th><th>Action</th><th>Expires</th><th>Approvals</th><th style="text-align:right">Controls</th></tr></thead><tbody id="autonomyRows"></tbody></table><p id="autonomyNote" class="small mono"></p><div id="autonomyLatest"></div>
+      <div class="opsgrid"><div class="card panel"><h2>Create plan</h2><p>Paste the REST plan JSON. It must carry a simulated decision and two distinct approval roles before canary. An approval is accepted only from a verified Kubernetes bearer identity in the requested group; shared tokens and browser sessions cannot approve.</p><textarea id="autonomyJSON" spellcheck="false" placeholder='{"selector":{"pool":"a100"}, ...}'></textarea><button class="mt-6 btn primary" data-action="create-autonomy-plan">Create autonomy plan</button></div><div class="card panel"><h2>Plan / rollout detail</h2><p>Every canary observation contains its immutable DecisionSnapshot link.</p><pre class="codebox" id="autonomyDetail">Select a plan to inspect its rollout.</pre></div></div>
+      <div class="sectiontitle">Approval and rollout queue</div><table class="card"><thead><tr><th>Plan</th><th>State</th><th>Action</th><th>Expires</th><th>Approvals</th><th class="ta-r">Controls</th></tr></thead><tbody id="autonomyRows"></tbody></table><p id="autonomyNote" class="small mono"></p><div id="autonomyLatest"></div>
     </section>
 
     <!-- audit -->
-    <section id="view-audit" style="display:none">
+    <section id="view-audit" class="hide">
       <div class="viewhead"><h1>Audit explorer</h1><span class="sub">Append-only, hash-chained operational events</span></div>
       <div class="filters card"><input id="auditKind" placeholder="resource kind"><input id="auditTenant" placeholder="tenant"><input id="auditCluster" placeholder="cluster"><input id="auditActor" placeholder="actor"><input id="auditAction" placeholder="action"><button class="btn" data-action="load-audit">Search</button></div>
       <table class="card"><thead><tr><th>Time</th><th>Resource</th><th>Actor</th><th>Action</th><th>Decision / request</th><th>Result</th></tr></thead><tbody id="auditRows"></tbody></table><div id="auditLatest"></div>
@@ -397,18 +425,18 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
 <div id="drawer">
   <div class="dhead">
     <div class="row1"><span class="pill" id="dState">—</span>
-      <span style="flex:1"></span><button class="linkish" data-action="close-drawer">✕ close</button></div>
-    <div class="mono" id="dId" style="margin-top:.5rem"></div>
+      <span class="grow"></span><button class="linkish" data-action="close-drawer">✕ close</button></div>
+    <div class="mt-5 mono" id="dId"></div>
     <div class="dactions" id="dActions"></div>
   </div>
   <div class="dbody">
     <div class="kv" id="dMeta"></div>
-    <div class="sectiontitle" style="margin-top:.4rem">Impact <span class="dimmer small">— what the pending step would touch</span></div>
-    <div id="dImpactNotice" class="notice" style="display:none"></div>
-    <div id="dImpact"><span class="dimmer" style="font-size:.78rem">no impact preview for this round</span></div>
-    <div class="sectiontitle" style="margin-top:.4rem">Playbook progress</div>
+    <div class="mt-4 sectiontitle">Impact <span class="dimmer small">— what the pending step would touch</span></div>
+    <div id="dImpactNotice" class="hide notice"></div>
+    <div id="dImpact"><span class="fs-78 dimmer">no impact preview for this round</span></div>
+    <div class="mt-4 sectiontitle">Playbook progress</div>
     <div class="ladder" id="dLadder"></div>
-    <div class="closedby" id="dClosed" style="display:none"></div>
+    <div class="hide closedby" id="dClosed"></div>
     <div class="sectiontitle">Audit trail — system of record</div>
     <div class="tl" id="dTl"></div>
   </div>
@@ -646,7 +674,7 @@ function renderIncidents(){
       <td class="mono">${esc(inc.target.node)}</td>
       <td>${playbookCell(inc, false)}</td>
       <td>${inc.signals_seen}</td>
-      <td style="text-align:right;white-space:nowrap">${rowActions(inc)}</td></tr>`).join("")
+      <td class="ta-r ws-nw">${rowActions(inc)}</td></tr>`).join("")
     || `<tr><td colspan="7" class="dimmer">nothing here — the fleet is healthy</td></tr>`;
 }
 function gpuClassFor(node, uuid){
@@ -704,9 +732,9 @@ function renderOverview(){
     return `<div class="nodecard card"><div class="nn"><b title="${esc(n.name)}">${esc(n.name)}</b>
         <span class="hb ${agentState}" title="${agentCaption || (fresh?"heartbeat fresh":"heartbeat stale")}"></span></div>
       ${agentCaption ? `<div class="meta">${agentCaption}</div>` : ""}
-      <div class="gpugrid">${cells || '<span class="dimmer" style="font-size:.72rem">no GPUs reported</span>'}</div>
-      <div class="meta"><span>${(n.gpus||[]).length} GPU</span>${n.paused?'<span style="color:var(--warn)">paused</span>':''}</div>
-      ${topoSeen[n.name] && topoSeen[n.name].doc ? `<div class="meta" style="margin-top:.3rem">${topologyCell(n.name)}</div>` : ""}
+      <div class="gpugrid">${cells || '<span class="fs-72 dimmer">no GPUs reported</span>'}</div>
+      <div class="meta"><span>${(n.gpus||[]).length} GPU</span>${n.paused?'<span class="c-warn">paused</span>':''}</div>
+      ${topoSeen[n.name] && topoSeen[n.name].doc ? `<div class="mt-3 meta">${topologyCell(n.name)}</div>` : ""}
     </div>`;
   }).join("") || `<div class="dimmer">no nodes registered yet</div>`;
   const events = incs.map(i => ({t: i.updated_at, id: i.id, state: i.state, cls: i.class, node: i.target.node}))
@@ -714,7 +742,7 @@ function renderOverview(){
   $("feed").innerHTML = events.map(e =>
     `<div class="feeditem sel" data-action="open-incident" data-id="${esc(e.id)}">
       <span class="t">${esc(utcTime(e.t))}</span>
-      <span class="pill ${esc(e.state)}" style="font-size:.62rem">${esc(e.state).replace("_"," ")}</span>
+      <span class="fs-62 pill ${esc(e.state)}">${esc(e.state).replace("_"," ")}</span>
       <span class="mono">${esc(e.cls)}</span><span class="dimmer">on</span><span class="mono">${esc(e.node)}</span>
     </div>`).join("") || `<div class="feeditem dimmer">no activity yet</div>`;
 }
@@ -745,8 +773,8 @@ function topologyCell(node){
   // its refusal is no cause for attention, and the reasons stay in the title.
   if(t.unprofiled && c.device_actions !== "eligible") return `<span class="topo dimmer small" title="${esc([c.summary, ...(c.reasons || [])].filter(Boolean).join(" · "))}"><span class="mono">${esc(c.topology || "unknown")}</span> / ${esc(c.device_actions || "unknown")}<div>no runtime profile</div></span>`;
   const pills = (c.reasons || []).map(code => `<span class="reason">${esc(code)}</span>`).join("");
-  const tone = c.device_actions === "eligible" ? "color:var(--ok)" : "color:var(--warn)";
-  return `<span class="topo" title="${esc(c.summary || "")}"><span class="mono small">${esc(c.topology || "unknown")}</span> <span class="small" style="${tone}">/ ${esc(c.device_actions || "unknown")}</span>${pills}</span>`;
+  const tone = c.device_actions === "eligible" ? "c-ok" : "c-warn";
+  return `<span class="topo" title="${esc(c.summary || "")}"><span class="mono small">${esc(c.topology || "unknown")}</span> <span class="small ${tone}">/ ${esc(c.device_actions || "unknown")}</span>${pills}</span>`;
 }
 function renderFleet(){
   if(currentView() === "fleet") cache.nodes.forEach(n => ensureTopology(n.name));
@@ -757,7 +785,7 @@ function renderFleet(){
       <td>${(n.gpus||[]).length}</td><td class="dim">${esc(models || "—")}</td>
       <td>${topologyCell(n.name)}</td>
       <td>${n.paused ? '<span class="pill AWAITING_APPROVAL">paused</span>' : '<span class="dimmer">no</span>'}</td>
-      <td class="mono ${fresh?"dim":""}" style="${fresh?"":"color:var(--bad)"}">${n.agent_last_seen ? esc(utcTime(n.agent_last_seen)) : "never"}</td></tr>`;
+      <td class="mono ${fresh?"dim":"c-bad"}">${n.agent_last_seen ? esc(utcTime(n.agent_last_seen)) : "never"}</td></tr>`;
   }).join("") || `<tr><td colspan="6" class="dimmer">no nodes registered</td></tr>`;
 }
 
@@ -773,7 +801,7 @@ function reasons(result){
   const required = (result && result.required_actions) || [];
   const codeHTML = codes.map(code => `<span class="reason">${esc(code)}</span>`).join("") || '<span class="dimmer">none</span>';
   const said = explanation(result);
-  return `${codeHTML}${required.length ? `<div class="small dim" style="margin-top:.2rem">${esc(required.join(", "))}</div>` : ""}${said ? `<div class="small" style="margin-top:.2rem">${esc(said)}</div>` : ""}`;
+  return `${codeHTML}${required.length ? `<div class="mt-2 small dim">${esc(required.join(", "))}</div>` : ""}${said ? `<div class="mt-2 small">${esc(said)}</div>` : ""}`;
 }
 // explanation is what a decision says beyond its state and codes. An earlier
 // controller sends it only in the summary, after " — ".
@@ -798,7 +826,7 @@ function quietObservation(result, snapshot){
 function decisionCell(result, snapshot){
   const state = (result && result.state) || "";
   const [quiet, note] = quietObservation(result, snapshot);
-  return `<td class="state ${esc(state)}${quiet ? " " + quiet : ""}">${statePill(state)}${note ? `<div class="small dim" style="margin-top:.2rem">${note}</div>` : ""}</td>`;
+  return `<td class="state ${esc(state)}${quiet ? " " + quiet : ""}">${statePill(state)}${note ? `<div class="mt-2 small dim">${note}</div>` : ""}</td>`;
 }
 function evidenceAge(snapshot){
   const at = snapshot && snapshot.report && snapshot.report.observed_at;
@@ -820,8 +848,8 @@ function noGPUsLine(items, open){
   items.forEach(item => { const text = explanation(item.decision); if(!text) return; if(!nodesOf.has(text)) nodesOf.set(text, []); nodesOf.get(text).push(item.node); });
   const said = [...nodesOf].map(([text, nodes]) => nodes.length > 1 || items.length === 1 ? text : `${nodes[0]}: ${text}`);
   return `<details class="card panel small"${open ? " open" : ""}><summary>${names.length} ${names.length === 1 ? "node" : "nodes"} with no GPUs detected — nothing to assess: ${esc(names.slice(0, named).join(", "))}${rest > 0 ? ` and ${rest} more` : ""}${silent ? ` (${silent} without a reporting agent)` : ""}</summary>` +
-    (rest > 0 ? `<div class="mono" style="margin-top:.4rem">${esc(names.join(", "))}</div>` : "") +
-    said.map(text => `<div class="dim" style="margin-top:.4rem">${esc(text)}</div>`).join("") + `</details>`;
+    (rest > 0 ? `<div class="mt-4 mono">${esc(names.join(", "))}</div>` : "") +
+    said.map(text => `<div class="mt-4 dim">${esc(text)}</div>`).join("") + `</details>`;
 }
 function renderReadiness(){
   const all = cache.readiness || [];
@@ -891,10 +919,10 @@ function shellWord(word){
 // that the older ones are not shown, and last the command that lists them.
 function latestLine(response, command){
   if(!response || !response.next_cursor) return "";
-  return `<div class="dim small" style="margin-top:.4rem">Showing the latest 100; older entries are not shown here. To list them, run: <span class="mono">${esc(command)}</span></div>`;
+  return `<div class="mt-4 dim small">Showing the latest 100; older entries are not shown here. To list them, run: <span class="mono">${esc(command)}</span></div>`;
 }
 function renderOperations(){
-  $("candidateRows").innerHTML = (cache.candidates||[]).map(candidate => `<tr><td class="mono">${esc(candidate.id)}</td><td>${statePill(candidate.state)}</td><td class="mono small" title="${esc(candidate.normalized_digest)}">${esc((candidate.normalized_digest||"—").slice(0,20))}</td><td class="mono small">${esc(candidate.expires_at ? utcTime(candidate.expires_at) : "—")}</td><td>${esc(candidate.actor||"—")}</td><td style="text-align:right"><button class="btn" data-action="show-preview" data-id="${esc(candidate.id)}">Show preview</button>${candidate.state==="uploaded" ? ` <button class="btn" data-action="create-preview" data-id="${esc(candidate.id)}">Preview</button> <button class="btn danger" data-action="revoke-candidate" data-id="${esc(candidate.id)}" data-version="${Number(candidate.resource_version)||0}">Revoke</button>` : ' <span class="dimmer">retained for audit</span>'}</td></tr>`).join("") || `<tr><td colspan="6" class="dimmer">no candidate uploads yet</td></tr>`;
+  $("candidateRows").innerHTML = (cache.candidates||[]).map(candidate => `<tr><td class="mono">${esc(candidate.id)}</td><td>${statePill(candidate.state)}</td><td class="mono small" title="${esc(candidate.normalized_digest)}">${esc((candidate.normalized_digest||"—").slice(0,20))}</td><td class="mono small">${esc(candidate.expires_at ? utcTime(candidate.expires_at) : "—")}</td><td>${esc(candidate.actor||"—")}</td><td class="ta-r"><button class="btn" data-action="show-preview" data-id="${esc(candidate.id)}">Show preview</button>${candidate.state==="uploaded" ? ` <button class="btn" data-action="create-preview" data-id="${esc(candidate.id)}">Preview</button> <button class="btn danger" data-action="revoke-candidate" data-id="${esc(candidate.id)}" data-version="${Number(candidate.resource_version)||0}">Revoke</button>` : ' <span class="dimmer">retained for audit</span>'}</td></tr>`).join("") || `<tr><td colspan="6" class="dimmer">no candidate uploads yet</td></tr>`;
   $("healthRows").innerHTML = (cache.healthChecks||[]).map(run => `<tr><td class="mono">${esc(run.id)}</td><td class="mono">${esc(run.node)}</td><td>${esc(run.profile)}</td><td>${statePill(run.state)}</td><td class="small dim">${esc(run.outcome||"queued")}${run.state==="queued" ? ` <button class="btn" data-action="cancel-health-check" data-id="${esc(run.id)}" data-version="${Number(run.resource_version)||0}">Cancel</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="dimmer">no health checks yet</td></tr>`;
   $("simulationRows").innerHTML = (cache.simulations||[]).map(sim => `<tr><td class="mono">${esc(sim.id)}</td><td class="mono">${esc(sim.node)}</td><td>${statePill((sim.decision||{}).state)}</td><td class="small">${esc((sim.steps||[]).map(step=>recoveryActionLabel(step.action)).join(" → ") || "—")}</td><td class="mono">${esc(sim.incident_id||"—")}${!sim.incident_id && sim.decision && sim.decision.state==="Eligible" ? ` <button class="btn" data-action="incident-from-simulation" data-id="${esc(sim.id)}" data-version="${Number(sim.resource_version)||0}">Create incident</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="dimmer">no simulations yet</td></tr>`;
 }
@@ -965,7 +993,7 @@ async function createIncidentFromSimulation(id, version){
   catch(e){ toast(e.message, "bad"); }
 }
 function renderAutonomy(){
-  $("autonomyRows").innerHTML = (cache.autonomy||[]).map(plan => `<tr><td class="mono">${esc(plan.id)}</td><td>${statePill(plan.state)}</td><td>${esc((plan.allowed_actions||[]).join(", "))}</td><td class="mono small">${esc(plan.expires_at ? utcTime(plan.expires_at) : "—")}</td><td>${esc((plan.approvals||[]).map(a=>a.role+": "+a.actor).join(" · ") || "pending")}</td><td style="text-align:right;white-space:nowrap"><button class="btn" data-action="show-autonomy" data-id="${esc(plan.id)}">Detail</button>${plan.state==="Draft" ? ` <button class="btn" data-action="attach-autonomy-simulation" data-id="${esc(plan.id)}">Attach simulation</button>` : ""}${["Simulated","AwaitingApproval","Canary"].includes(plan.state) ? ` <button class="btn good" data-action="approve-autonomy" data-id="${esc(plan.id)}">Approve</button>` : ""}${plan.state==="Paused" ? ` <button class="btn good" data-action="mutate-autonomy" data-id="${esc(plan.id)}" data-verb="resume">Resume</button>` : ""}${!["RolledBack","Expired"].includes(plan.state) ? ` <button class="btn danger" data-action="mutate-autonomy" data-id="${esc(plan.id)}" data-verb="pause">Pause</button> <button class="btn danger" data-action="mutate-autonomy" data-id="${esc(plan.id)}" data-verb="rollback">Rollback</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="6" class="dimmer">no autonomy plans yet</td></tr>`;
+  $("autonomyRows").innerHTML = (cache.autonomy||[]).map(plan => `<tr><td class="mono">${esc(plan.id)}</td><td>${statePill(plan.state)}</td><td>${esc((plan.allowed_actions||[]).join(", "))}</td><td class="mono small">${esc(plan.expires_at ? utcTime(plan.expires_at) : "—")}</td><td>${esc((plan.approvals||[]).map(a=>a.role+": "+a.actor).join(" · ") || "pending")}</td><td class="ta-r ws-nw"><button class="btn" data-action="show-autonomy" data-id="${esc(plan.id)}">Detail</button>${plan.state==="Draft" ? ` <button class="btn" data-action="attach-autonomy-simulation" data-id="${esc(plan.id)}">Attach simulation</button>` : ""}${["Simulated","AwaitingApproval","Canary"].includes(plan.state) ? ` <button class="btn good" data-action="approve-autonomy" data-id="${esc(plan.id)}">Approve</button>` : ""}${plan.state==="Paused" ? ` <button class="btn good" data-action="mutate-autonomy" data-id="${esc(plan.id)}" data-verb="resume">Resume</button>` : ""}${!["RolledBack","Expired"].includes(plan.state) ? ` <button class="btn danger" data-action="mutate-autonomy" data-id="${esc(plan.id)}" data-verb="pause">Pause</button> <button class="btn danger" data-action="mutate-autonomy" data-id="${esc(plan.id)}" data-verb="rollback">Rollback</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="6" class="dimmer">no autonomy plans yet</td></tr>`;
 }
 async function loadAutonomy(){
   try { const response=await api("/api/v1/autonomy/plans?limit=100"); cache.autonomy=response.items||[]; renderAutonomy(); $("autonomyLatest").innerHTML=latestLine(response, "kubeneuronctl autonomy list"); }
@@ -1228,11 +1256,11 @@ function approvalTrainingJobs(jobs){
    records a preview, or why it could not compute one, for every round while
    previews are on, so none means they are off (as kubeneuronctl says). */
 function renderImpact(p, inc, off){
-  if(!p && off) return `<span class="dimmer" style="font-size:.78rem">impact preview is off — set spec.safety.impactPreview.enabled to see what this step affects</span>`;
-  if(!p) return `<span class="dimmer" style="font-size:.78rem">no impact preview for round ${esc(String(inc.approval_epoch))} — the controller has none, or the route is not served</span>`;
+  if(!p && off) return `<span class="fs-78 dimmer">impact preview is off — set spec.safety.impactPreview.enabled to see what this step affects</span>`;
+  if(!p) return `<span class="fs-78 dimmer">no impact preview for round ${esc(String(inc.approval_epoch))} — the controller has none, or the route is not served</span>`;
   if(p.unavailable){
     return `<div class="kv"><div class="k">Unavailable</div><div><span class="pill NEEDS_HUMAN">${esc(p.unavailable.reason || "unknown")}</span>
-      <button class="btn" style="margin-left:.5rem" data-action="recompute-impact" data-id="${esc(inc.id)}">Recompute</button></div></div>`;
+      <button class="ml-5 btn" data-action="recompute-impact" data-id="${esc(inc.id)}">Recompute</button></div></div>`;
   }
   const key = inc.id + "#" + inc.approval_epoch;
   const topo = p.node && p.node.topology ? `${esc(p.node.topology.topology)} / device actions ${esc(p.node.topology.device_actions)}` : "unclassified";
@@ -1240,7 +1268,7 @@ function renderImpact(p, inc, off){
   const inel = Object.entries(w.ineligible || {}).map(([k,v]) => `${esc(k)} ${v}`).join(", ") || "—";
   // The on-node count is a lower bound and is never presented as the total.
   const groups = (w.groups || []).map(g => {
-    const total = g.members_total_known ? `total ${g.members_total}` : `<span style="color:var(--warn)">total unknown</span>`;
+    const total = g.members_total_known ? `total ${g.members_total}` : `<span class="c-warn">total unknown</span>`;
     const flags = [g.cross_node_requested ? "cross-node requested" : "", g.too_large ? "too large" : ""].filter(Boolean);
     return `<span class="nowrap"><span class="mono">${esc(g.namespace)}/${esc(g.name)}</span> (${g.members_on_node} on node · ${total}${flags.length ? ", " + flags.join(", ") : ""})</span>`;
   }).join(", ") || "—";
@@ -1248,21 +1276,21 @@ function renderImpact(p, inc, off){
   const all = w.items || [];
   const shown = impactShowAll[key] ? all : all.slice(0, IMPACT_ITEMS_DEFAULT);
   const items = shown.map(it =>
-    `<div class="small"><span class="mono">${esc(it.namespace)}/${esc(it.name)}</span>${it.kind ? ` <span class="dimmer">${esc(it.kind)}</span>` : ""}${it.uses_gpu ? " · GPU" : ""} · ${it.checkpoint && it.checkpoint.eligible ? `<span style="color:var(--ok)">eligible for a checkpoint request ${esc(it.checkpoint.effective_wait || "")}</span>` : `<span class="dimmer">${esc((it.checkpoint && it.checkpoint.ineligibility) || "")}</span>`}${it.checkpoint && it.checkpoint.group ? ` <span class="dimmer">group ${esc(it.checkpoint.group)}</span>` : ""}</div>${itemContext(it)}`
+    `<div class="small"><span class="mono">${esc(it.namespace)}/${esc(it.name)}</span>${it.kind ? ` <span class="dimmer">${esc(it.kind)}</span>` : ""}${it.uses_gpu ? " · GPU" : ""} · ${it.checkpoint && it.checkpoint.eligible ? `<span class="c-ok">eligible for a checkpoint request ${esc(it.checkpoint.effective_wait || "")}</span>` : `<span class="dimmer">${esc((it.checkpoint && it.checkpoint.ineligibility) || "")}</span>`}${it.checkpoint && it.checkpoint.group ? ` <span class="dimmer">group ${esc(it.checkpoint.group)}</span>` : ""}</div>${itemContext(it)}`
   ).join("") + (all.length > IMPACT_ITEMS_DEFAULT
-    ? `<div class="small" style="margin-top:.3rem"><button class="linkish" data-action="toggle-impact-items" data-key="${esc(key)}">${impactShowAll[key] ? `show first ${IMPACT_ITEMS_DEFAULT}` : `… ${all.length - IMPACT_ITEMS_DEFAULT} more — show all ${all.length}`}</button></div>`
+    ? `<div class="mt-3 small"><button class="linkish" data-action="toggle-impact-items" data-key="${esc(key)}">${impactShowAll[key] ? `show first ${IMPACT_ITEMS_DEFAULT}` : `… ${all.length - IMPACT_ITEMS_DEFAULT} more — show all ${all.length}`}</button></div>`
     : "");
   const age = p.computed_at ? `<span class="mono">${esc(utcTime(p.computed_at))}</span> <span class="dimmer">(${esc(relAge(p.computed_at))})</span>` : `<span class="dimmer">unknown</span>`;
   return `<div class="kv">
     <div class="k">Node</div><div><span class="mono">${esc(p.node && p.node.name || "")}</span> · ${topo}</div>
     <div class="k">Pending</div><div><span class="mono">${esc(p.pending_step || "")}</span> → ${esc((p.downstream_disruptions || []).join(", ") || "no disruption downstream")}</div>
-    <div class="k">Workloads</div><div>${w.total || 0} total · ${w.gpu_holders || 0} GPU holders · ${w.namespaces || 0} namespaces · <span style="color:var(--ok)">${w.eligible_for_checkpoint || 0} eligible for a checkpoint request</span></div>
+    <div class="k">Workloads</div><div>${w.total || 0} total · ${w.gpu_holders || 0} GPU holders · ${w.namespaces || 0} namespaces · <span class="c-ok">${w.eligible_for_checkpoint || 0} eligible for a checkpoint request</span></div>
     <div class="k">Training jobs</div><div class="small">${approvalTrainingJobs(p.affected_jobs)}</div>
     <div class="k">Ineligible</div><div class="small">${inel}</div>
     <div class="k">Groups</div><div class="small">${groups}</div>
     <div class="k">Warnings</div><div>${warnings}</div>
     <div class="k">Computed</div><div class="small">${age}</div>
-    <div class="k">Digest</div><div class="mono small" style="word-break:break-all">${esc(p.digest || "")}${p.limits && p.limits.items_truncated ? ' <span class="dimmer">(items truncated)</span>' : ""}</div>
+    <div class="k">Digest</div><div class="wb-all mono small">${esc(p.digest || "")}${p.limits && p.limits.items_truncated ? ' <span class="dimmer">(items truncated)</span>' : ""}</div>
   </div>${items}`;
 }
 async function recomputeImpact(id){
@@ -1292,8 +1320,8 @@ function decisionBinding(d){
   }
   const verdict = `<span class="pill ${d.decision === "approved" ? "RESOLVED" : "NEEDS_HUMAN"}">${esc(d.decision)}</span>`;
   if(!d.decision_impact_digest) return `${verdict} <span class="dimmer small">not bound to a preview</span>`;
-  if(d.impact_preview_digest && d.decision_impact_digest === d.impact_preview_digest) return `${verdict} <span class="small" style="color:var(--ok)">bound to the current preview</span>`;
-  return `${verdict} <span class="small" style="color:var(--warn)">bound to an earlier preview</span> <span class="mono small dimmer" style="word-break:break-all">${esc(d.decision_impact_digest)}</span>`;
+  if(d.impact_preview_digest && d.decision_impact_digest === d.impact_preview_digest) return `${verdict} <span class="c-ok small">bound to the current preview</span>`;
+  return `${verdict} <span class="c-warn small">bound to an earlier preview</span> <span class="wb-all mono small dimmer">${esc(d.decision_impact_digest)}</span>`;
 }
 function nodeConditionsSummary(detail){
   const snapshot = detail.node_conditions;
@@ -1357,7 +1385,7 @@ function replacementRows(d){
 function cloudSettlementRows(d){
   const c = d.cloud_settlement;
   if(!c) return [];
-  return [["Waits for you", `${esc(c.blocked)}<br>${esc(c.check)}<br><span class="mono" style="user-select:all;word-break:break-all">${esc(c.command)}</span>`]];
+  return [["Waits for you", `${esc(c.blocked)}<br>${esc(c.check)}<br><span class="us-all wb-all mono">${esc(c.command)}</span>`]];
 }
 
 // The device the incident is about, as kubeneuronctl incidents show prints
@@ -1407,7 +1435,7 @@ function playbookLadder(inc, audit){
   const html = steps.map(name => {
     const now = name === current;
     return `<span class="step ${now ? "now" : "done"}">${now ? "◌" : "✓"} ${esc(recoveryActionLabel(name))}</span>`;
-  }).join("") || `<span class="dimmer" style="font-size:.78rem">${ACTIVE(inc.state) ? "no steps executed yet" : "no steps executed"}</span>`;
+  }).join("") || `<span class="fs-78 dimmer">${ACTIVE(inc.state) ? "no steps executed yet" : "no steps executed"}</span>`;
   const closing = ACTIVE(inc.state) ? null : [...(audit || [])].reverse().find(e => e.to_state === inc.state && e.from_state !== e.to_state);
   const closed = closing ? "Closed: " + (closing.result ? `${closing.result} (${closing.action})` : closing.action) : "";
   return {html, closed};
@@ -1456,7 +1484,7 @@ async function renderDrawer(){
       notice.style.display = "block";
       notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the fault was confirmed on the node, so the Automatic policy decides the step again. No decision is needed. <button class="btn" type="button" data-action="refresh-decided-incident">Refresh incident</button>`;
     } else {
-      const by = d.actor ? ` by <span class="mono" style="display:inline">${esc(d.actor)}</span>` : "";
+      const by = d.actor ? ` by <span class="d-inline mono">${esc(d.actor)}</span>` : "";
       const via = d.channel ? ` via ${esc(d.channel)}` : "";
       const at = d.at ? ` at ${esc(utcTime(d.at))}` : "";
       notice.style.display = "block";
@@ -1481,7 +1509,7 @@ async function renderDrawer(){
     impactSeen[key].inc = inc; // lets the items toggle re-render without a refetch
     $("dImpact").innerHTML = renderImpact(impactSeen[key].doc, inc, impactSeen[key].off);
   } else {
-    $("dImpact").innerHTML = `<span class="dimmer" style="font-size:.78rem">no pending approval round</span>`;
+    $("dImpact").innerHTML = `<span class="fs-78 dimmer">no pending approval round</span>`;
   }
 
   const ladder = playbookLadder(inc, d.audit);

@@ -13,8 +13,9 @@ import (
 
 // The panel's Content-Security-Policy runs only its one inline script, by
 // digest, and applies only its one inline stylesheet: the page has no other
-// script, no inline handler and no javascript: URL, in its markup or in the
-// markup its script builds.
+// script, no inline handler, no javascript: URL and no style attribute, in
+// its markup or in the markup its script builds. The script styles elements
+// only through their style property, which the policy does not restrict.
 func TestPanelHasNoInlineCode(t *testing.T) {
 	raw, err := os.ReadFile("dist/index.html")
 	if err != nil {
@@ -27,7 +28,7 @@ func TestPanelHasNoInlineCode(t *testing.T) {
 	if n := strings.Count(page, "<style"); n != 1 || !strings.Contains(page, "<style>") {
 		t.Fatalf("%d style elements, want one inline <style>", n)
 	}
-	for _, re := range []string{`(?i)<[a-z][^<>]*\son[a-z]+\s*=`, `(?i)javascript:`, `(?i)<link\b`, `(?i)\bsrc\s*=\s*["']?https?:`} {
+	for _, re := range []string{`(?i)<[a-z][^<>]*\son[a-z]+\s*=`, `(?i)<[a-z][^<>]*\sstyle\s*=`, `(?i)\sstyle=["']`, `(?i)setAttribute\(\s*["']style`, `(?i)javascript:`, `(?i)<link\b`, `(?i)\bsrc\s*=\s*["']?https?:`} {
 		if m := regexp.MustCompile(re).FindString(page); m != "" {
 			t.Errorf("panel has %q", m)
 		}

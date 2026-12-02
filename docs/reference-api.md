@@ -130,7 +130,7 @@ keeps the error.
 Response headers: the panel page (`GET /`, `GET /ui/`) is served with a
 `Content-Security-Policy` that lets the browser run only the page's own
 inline script and apply only its own inline stylesheet, both named by their
-SHA-256 digests, plus style attributes; it allows requests only to the same
+SHA-256 digests, and no style attributes; it allows requests only to the same
 origin, images only from the same origin or `data:` URLs, and no framing,
 `<base>` or form posts to another origin. Browsers that do not enforce the
 header ignore it. The page also gets `Cross-Origin-Opener-Policy: same-origin`

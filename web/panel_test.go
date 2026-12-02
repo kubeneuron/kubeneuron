@@ -590,7 +590,7 @@ func TestPanelOverviewCountsLifetimeCountsOnALineOfTheirOwn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `<div id="lifetimeCounts" class="dimmer small" style="display:none;margin:.2rem 0 .6rem"></div>`) {
+	if !strings.Contains(string(raw), `<div id="lifetimeCounts" class="hide m-lifetime dimmer small"></div>`) {
 		t.Fatal("the overview has no dim line for the lifetime counts")
 	}
 	incident := func(id string, class types.ProblemClass, state types.IncidentState, gpu string) map[string]any {
@@ -736,7 +736,7 @@ func TestPanelOverviewSaysTheAgentsSeeNoGPUs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `<div id="gpuVisibility" class="notice" style="display:none"></div>`) {
+	if !strings.Contains(string(raw), `<div id="gpuVisibility" class="hide notice"></div>`) {
 		t.Fatal("the overview does not show what the agents see")
 	}
 	type block struct{ Display, HTML string }
@@ -856,10 +856,10 @@ process.stdout.write(JSON.stringify([topologyCell("none"), topologyCell("profile
 	if got[0] != want {
 		t.Errorf("a GPU node no profile selects:\n got %s\nwant %s", got[0], want)
 	}
-	if !strings.Contains(got[1], "color:var(--warn)") || strings.Contains(got[1], "no runtime profile") {
+	if !strings.Contains(got[1], `class="small c-warn"`) || strings.Contains(got[1], "no runtime profile") {
 		t.Errorf("a refused node a profile selects: %s", got[1])
 	}
-	if !strings.Contains(got[2], "color:var(--ok)") || strings.Contains(got[2], "no runtime profile") {
+	if !strings.Contains(got[2], `class="small c-ok"`) || strings.Contains(got[2], "no runtime profile") {
 		t.Errorf("an eligible node: %s", got[2])
 	}
 }
@@ -1190,7 +1190,7 @@ func TestPanelReadinessNamesTheNodesWithNoGPUsUnderTheTable(t *testing.T) {
 		t.Errorf("rows: %v", view.Rows)
 	}
 	if want := `<details class="card panel small" open><summary>1 node with no GPUs detected — nothing to assess: cpu-01</summary>` +
-		`<div class="dim" style="margin-top:.4rem">no GPUs detected on this node: &lt;x&gt;</div></details>`; view.NoGPUs != want {
+		`<div class="mt-4 dim">no GPUs detected on this node: &lt;x&gt;</div></details>`; view.NoGPUs != want {
 		t.Errorf("one node with no GPUs:\n%s\nwant\n%s", view.NoGPUs, want)
 	}
 
@@ -1225,16 +1225,16 @@ func TestPanelReadinessCountsTheNodesWithNoGPUsWithoutAReportingAgent(t *testing
 
 	view := renderReadiness(t, "NotApplicable", []operations.Readiness{item("cpu-a", false), item("cpu-b", false), item("cpu-c", true), item("cpu-d", true)})
 	want := `<details class="card panel small" open><summary>4 nodes with no GPUs detected — nothing to assess: cpu-a, cpu-b, cpu-c, cpu-d (2 without a reporting agent)</summary>` +
-		`<div class="dim" style="margin-top:.4rem">` + said + `</div>` +
-		`<div class="dim" style="margin-top:.4rem">cpu-c: no GPUs detected on this node: when its agent last reported, at 2026-11-29T11:00:00Z, it found none &lt;cpu-c&gt;</div>` +
-		`<div class="dim" style="margin-top:.4rem">cpu-d: no GPUs detected on this node: when its agent last reported, at 2026-11-29T11:00:00Z, it found none &lt;cpu-d&gt;</div></details>`
+		`<div class="mt-4 dim">` + said + `</div>` +
+		`<div class="mt-4 dim">cpu-c: no GPUs detected on this node: when its agent last reported, at 2026-11-29T11:00:00Z, it found none &lt;cpu-c&gt;</div>` +
+		`<div class="mt-4 dim">cpu-d: no GPUs detected on this node: when its agent last reported, at 2026-11-29T11:00:00Z, it found none &lt;cpu-d&gt;</div></details>`
 	if view.NoGPUs != want {
 		t.Errorf("nodes with no GPUs, two without a reporting agent:\n%s\nwant\n%s", view.NoGPUs, want)
 	}
 
 	view = renderReadiness(t, "NotApplicable", []operations.Readiness{item("cpu-c", true)})
 	want = `<details class="card panel small" open><summary>1 node with no GPUs detected — nothing to assess: cpu-c (1 without a reporting agent)</summary>` +
-		`<div class="dim" style="margin-top:.4rem">no GPUs detected on this node: when its agent last reported, at 2026-11-29T11:00:00Z, it found none &lt;cpu-c&gt;</div></details>`
+		`<div class="mt-4 dim">no GPUs detected on this node: when its agent last reported, at 2026-11-29T11:00:00Z, it found none &lt;cpu-c&gt;</div></details>`
 	if view.NoGPUs != want {
 		t.Errorf("one node with no GPUs without a reporting agent:\n%s\nwant\n%s", view.NoGPUs, want)
 	}
@@ -1358,7 +1358,7 @@ process.stdout.write(JSON.stringify({None: latestLine({items: []}, "kubeneuronct
 	if got.None != "" {
 		t.Errorf("a list with no more entries: %q", got.None)
 	}
-	if want := `<div class="dim small" style="margin-top:.4rem">Showing the latest 100; older entries are not shown here. To list them, run: <span class="mono">kubeneuronctl candidates list</span></div>`; got.Candidates != want {
+	if want := `<div class="mt-4 dim small">Showing the latest 100; older entries are not shown here. To list them, run: <span class="mono">kubeneuronctl candidates list</span></div>`; got.Candidates != want {
 		t.Errorf("candidates:\n%s\nwant\n%s", got.Candidates, want)
 	}
 	if want := `kubeneuronctl audit-events --kind candidate --actor 'o'\''neil <x>' --cursor c2`; got.Audit != want {
