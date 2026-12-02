@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -327,6 +328,98 @@ func panelScript(t *testing.T, functions []string, script string, input, out any
 	}
 	if err := json.Unmarshal(result, out); err != nil {
 		t.Fatalf("%v: %s", err, result)
+	}
+}
+
+// No inline handler of the panel is built from a value. A row or button that
+// acts on a value carries it in data attributes, and the panel's one click
+// listener passes it to the action as it is, whatever characters it holds:
+// a quote, markup or an entity in an ID neither leaves its attribute nor
+// becomes code, and the action still gets the ID, so an incident stored with
+// such an ID can still be opened and decided.
+func TestPanelPassesValuesToActionsAsData(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	for _, handler := range regexp.MustCompile(`\bon[a-z]+=("[^"]*"|'[^']*')`).FindAllString(page, -1) {
+		if strings.Contains(handler, "${") {
+			t.Errorf("inline handler built from a value: %s", handler)
+		}
+	}
+	tags := regexp.MustCompile(`<[a-z]+ [^<>]*data-action="[^"]*"[^<>]*>`).FindAllString(page, -1)
+	if n := strings.Count(page, `data-action="`); len(tags) != n || n < 20 {
+		t.Fatalf("found %d elements with data-action of %d", len(tags), n)
+	}
+	actions := regexp.MustCompile(`(?ms)^const ACTIONS = \{.*?^\};$`).FindString(page)
+	if actions == "" {
+		t.Fatal("panel has no ACTIONS")
+	}
+	id := "gpu-a'\"</tr><b>x</b>&amp;&#39;\\`${x}-1"
+	script := `
+const {id, tags} = JSON.parse(process.argv[1]);
+var filter = "";
+const calls = [];
+for (const name of ["openDrawer", "decide", "acknowledgeIncident", "resolveIncident", "renderIncidents", "showPreview", "createPreview", "revokeCandidate",
+  "cancelHealthCheck", "createIncidentFromSimulation", "showAutonomy", "attachAutonomySimulation", "approveAutonomy", "mutateAutonomy", "recomputeImpact", "toggleImpactItems"]) {
+  globalThis[name] = (...args) => calls.push([name, ...args]);
+}
+globalThis.sessionStorage = {setItem: (...args) => calls.push(["sessionStorage.setItem", ...args])};
+` + actions + `
+const scope = {inc: {id, resource_version: 7}, e: {id}, candidate: {id, resource_version: 7}, run: {id, resource_version: 7},
+  sim: {id, resource_version: 7}, plan: {id}, key: id, round: 3};
+const decode = v => v.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+const out = {actions: Object.keys(ACTIONS), tags: []};
+for (const tag of tags) {
+  const data = {}, raw = {};
+  for (const [, name, value] of tag.matchAll(/data-([a-z-]+)="([^"]*)"/g)) {
+    const key = name.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+    raw[key] = new Function(...Object.keys(scope), "esc", "return ` + "`" + `" + value + "` + "`" + `;")(...Object.values(scope), esc);
+    data[key] = decode(raw[key]);
+  }
+  calls.length = 0;
+  ACTIONS[data.action](data);
+  out.tags.push({data, raw, calls: calls.slice()});
+}
+process.stdout.write(JSON.stringify(out));
+`
+	var got struct {
+		Actions []string
+		Tags    []struct {
+			Data, Raw map[string]string
+			Calls     [][]any
+		}
+	}
+	panelScript(t, nil, script, map[string]any{"id": id, "tags": tags}, &got)
+	used := map[string]bool{}
+	for _, tag := range got.Tags {
+		action := tag.Data["action"]
+		used[action] = true
+		for name, value := range tag.Raw {
+			if strings.ContainsAny(value, `<>"`) {
+				t.Errorf("%s: data-%s %q leaves its attribute", action, name, value)
+			}
+		}
+		if len(tag.Calls) == 0 {
+			t.Errorf("%s: no action ran", action)
+			continue
+		}
+		args := tag.Calls[0][1:]
+		if !slices.Contains(args, any(id)) {
+			t.Errorf("%s: %v does not pass the ID as it is", action, tag.Calls)
+		}
+		if _, ok := tag.Data["round"]; ok && !slices.Contains(args, any(3.0)) {
+			t.Errorf("%s: %v does not pass the round", action, tag.Calls)
+		}
+		if _, ok := tag.Data["version"]; ok && !slices.Contains(args, any(7.0)) {
+			t.Errorf("%s: %v does not pass the resource version", action, tag.Calls)
+		}
+	}
+	for _, action := range got.Actions {
+		if !used[action] {
+			t.Errorf("no element runs action %s", action)
+		}
 	}
 }
 
