@@ -59,6 +59,23 @@ these labels, or where you choose not to do either, allow GPU nodes:
 - with the install manifest, remove the `affinity` from its operator
   Deployment and set `spec.controller.allowGPUNodes: true`.
 
+If the managed metrics store's volume is bound to a node with one of the GPU
+labels above, or to a zone containing only such nodes, its Pod stays
+`Pending` after the upgrade. The placement rule also applies when upgrading
+from v1.0.0-rc.1. Read from the code.
+
+Seen on a kind cluster during an upgrade from v1.0.0-rc.2: the volume was
+bound to a GPU-labelled node. The installation reported `Ready=True`, while
+`ObservabilityStoreReady` was `False` with reason `Unschedulable` and
+install.sh reported that the metrics store was unavailable. Move the volume
+to storage accessible from an eligible node, or explicitly allow the
+controller and managed observability Pods on GPU nodes. For the default
+installation, apply that opt-in with
+
+```sh
+kubectl patch kubeneuron kubeneuron --type=merge -p '{"spec":{"controller":{"allowGPUNodes":true}}}'
+```
+
 If the controller uses a volume tied to a GPU node and an incident has cordoned
 that node, its replacement Pod stays Pending at either upgrade step until
 the node is uncordoned. Seen in an upgrade rehearsal on a kind cluster.
