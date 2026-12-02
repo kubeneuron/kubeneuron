@@ -9,6 +9,8 @@ API is `v1alpha1`.
 
 ## [Unreleased]
 
+## [v1.0.0-rc.3] - 2026-12-02
+
 ### Read before upgrading
 
 - If you applied `config/cloud-policies` yourself, without install.sh, the upgrade
@@ -98,6 +100,12 @@ API is `v1alpha1`.
 - On the first check after the upgrade, KubeNeuron sends a notification for each incident that already waits for its cloud provider, for example on a node outside an EKS managed node group, unless the wait ends by itself, such as one for an update of the node pool, or the incident is simulated (`DryRun`). With PagerDuty, the reasons that need a person page at `critical`. Where such an incident waits for approval of the step, its approval round is withdrawn, unless the provider could not be read. See [Incidents that wait for the cloud provider](docs/operations.md#incidents-that-wait-for-the-cloud-provider).
 
 - With node-level actions and `spec.agent.hostTooling` set, an agent that finds no `nvidia-smi` on a node whose PCI bus lists no NVIDIA GPU now starts without GPUs instead of exiting with status 78 (see Changed). If you alert on restarts of agent Pods, the agents on such nodes no longer trigger that alert for this reason. Where the bus lists an NVIDIA GPU, an agent without `nvidia-smi` still exits with status 78.
+
+### Hardware evidence
+
+For v1.0.0-rc.3, each of the following ran once, on clusters with NVIDIA T4 nodes. On Amazon Elastic Kubernetes Service (EKS), Azure Kubernetes Service (AKS) and Google Kubernetes Engine (GKE): the upgrade from v1.0.0-rc.2 with install.sh, an uninstall and a fresh install. On EKS and on AKS: add-first and remove-first replacement on a fixed-size pool of T4 nodes, each resolved without a person. On GKE: remove-first replacement of a T4 node in a node pool under the cluster autoscaler, and add-first replacement on CPU nodes that advertised a GPU resource; add-first on a GKE T4 node was not run. Each replacement started from a synthetic GPU fault signal on a healthy node, and KubeNeuron did not check device health on a new node. A Quick health check through a DCGM client installed on the node completed once on EKS; on GKE the diagnostic's software check failed and the health check was recorded as failed; on AKS it was not run. The cloud runs used images built from an earlier commit; the commits between it and v1.0.0-rc.3 change only the version, the changelog, the documentation and test and maintenance scripts.
+
+Extended health checks, the `RunDiag` step with DCGM and GPU reset have not run on a live cluster. On the AKS VM in our run the agent reported that a GPU reset is available; whether it works there is not known.
 
 ### Security
 

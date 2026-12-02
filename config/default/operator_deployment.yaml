@@ -41,7 +41,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: operator
-          image: ghcr.io/kubeneuron/kubeneuron/operator:v1.0.0-rc.2
+          image: ghcr.io/kubeneuron/kubeneuron/operator:v1.0.0-rc.3
           args:
             - --leader-elect=true
             - --leader-election-namespace=$(POD_NAMESPACE)
