@@ -4,11 +4,8 @@ package controller
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"fmt"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
-	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -17,6 +14,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/postgres"
+	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -27,30 +25,7 @@ func TestPostgresLateCloudMatchCommitsExactlyOnce(t *testing.T) {
 		t.Skip("PostgreSQL test DSN not set")
 	}
 	ctx := context.Background()
-	// Store conformance tests truncate their own tables in parallel packages.
-	// Keep the controller race on an independent schema in that same service.
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-	schema := fmt.Sprintf("cloud_match_%d", time.Now().UnixNano())
-	if _, err := db.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if _, err := db.ExecContext(ctx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
-			t.Error(err)
-		}
-	}()
-	u, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal("invalid PostgreSQL test URL")
-	}
-	q := u.Query()
-	q.Set("search_path", schema)
-	u.RawQuery = q.Encode()
-	st, err := postgres.Open(ctx, u.String())
+	st, err := postgres.Open(ctx, storetest.PostgresSchema(t, dsn))
 	if err != nil {
 		t.Fatal(err)
 	}

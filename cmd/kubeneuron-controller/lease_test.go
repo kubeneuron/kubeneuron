@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -21,6 +20,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/safety"
 	"github.com/kubeneuron/kubeneuron/internal/store/postgres"
 	storesqlite "github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -93,33 +93,13 @@ func leaseStores() map[string]func(t *testing.T) leaseStore {
 				t.Skip("PostgreSQL test DSN not set")
 			}
 			ctx := context.Background()
-			admin, err := sql.Open("pgx", dsn)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = admin.Close() })
-			schema := fmt.Sprintf("lease_%d", time.Now().UnixNano())
-			if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if _, err := admin.ExecContext(ctx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
-					t.Error(err)
-				}
-			})
-			u, err := url.Parse(dsn)
-			if err != nil {
-				t.Fatal("invalid PostgreSQL test URL")
-			}
-			q := u.Query()
-			q.Set("search_path", schema)
-			u.RawQuery = q.Encode()
-			st, err := postgres.Open(ctx, u.String())
+			schemaDSN := storetest.PostgresSchema(t, dsn)
+			st, err := postgres.Open(ctx, schemaDSN)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = st.Close() })
-			db, err := sql.Open("pgx", u.String())
+			db, err := sql.Open("pgx", schemaDSN)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -15,9 +15,6 @@ import (
 func TestExpiredIdempotencyKeyIsNotReplayed(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
-	if _, err := s.SQL.Exec("TRUNCATE TABLE operational_idempotency"); err != nil {
-		t.Fatal(err)
-	}
 	put := func(digest, resource string, expires time.Time) (*types.OperationalIdempotencyRecord, bool) {
 		t.Helper()
 		var got *types.OperationalIdempotencyRecord

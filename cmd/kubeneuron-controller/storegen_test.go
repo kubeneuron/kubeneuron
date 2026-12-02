@@ -4,11 +4,8 @@ package main
 
 import (
 	"context"
-	"database/sql"
-	"fmt"
 	"io"
 	"log/slog"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -25,6 +22,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/postgres"
 	storesqlite "github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 	"github.com/kubeneuron/kubeneuron/internal/storegen"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -229,28 +227,8 @@ func TestStoreGenerationPostgres(t *testing.T) {
 	}
 	testStoreGeneration(t, func(t *testing.T) generationStore {
 		ctx := context.Background()
-		db, err := sql.Open("pgx", dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = db.Close() })
-		schema := fmt.Sprintf("store_generation_%d", time.Now().UnixNano())
-		if _, err := db.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if _, err := db.ExecContext(ctx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
-				t.Error(err)
-			}
-		})
-		u, err := url.Parse(dsn)
-		if err != nil {
-			t.Fatal("invalid PostgreSQL test URL")
-		}
-		q := u.Query()
-		q.Set("search_path", schema)
-		u.RawQuery = q.Encode()
-		st, err := postgres.Open(ctx, u.String())
+		schemaDSN := storetest.PostgresSchema(t, dsn)
+		st, err := postgres.Open(ctx, schemaDSN)
 		if err != nil {
 			t.Fatal(err)
 		}

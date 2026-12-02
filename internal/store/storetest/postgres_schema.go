@@ -14,7 +14,7 @@ import (
 
 // PostgresSchema gives every connection opened by a test the same private
 // search path, including connections opened again to exercise a migration.
-func PostgresSchema(t *testing.T, dsn string) string {
+func PostgresSchema(t testing.TB, dsn string) string {
 	t.Helper()
 	ctx := context.Background()
 	cfg, err := pgx.ParseConfig(dsn)

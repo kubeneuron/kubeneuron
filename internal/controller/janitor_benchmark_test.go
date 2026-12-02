@@ -4,14 +4,12 @@ package controller
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +27,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/postgres"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -130,32 +129,7 @@ func benchFleetStore(b *testing.B) store.Store {
 		})
 		return db
 	}
-	u, err := url.Parse(dsn)
-	if err != nil {
-		b.Fatal("invalid benchmark PostgreSQL URL")
-	}
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		b.Fatal(err)
-	}
-	b.Cleanup(func() {
-		if err := admin.Close(); err != nil {
-			b.Error(err)
-		}
-	})
-	schema := fmt.Sprintf("fleet_bench_%d", time.Now().UnixNano())
-	if _, err := admin.Exec("CREATE SCHEMA " + schema); err != nil {
-		b.Fatal(err)
-	}
-	b.Cleanup(func() {
-		if _, err := admin.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
-			b.Error(err)
-		}
-	})
-	q := u.Query()
-	q.Set("search_path", schema)
-	u.RawQuery = q.Encode()
-	db, err := postgres.Open(b.Context(), u.String())
+	db, err := postgres.Open(b.Context(), storetest.PostgresSchema(b, dsn))
 	if err != nil {
 		b.Fatal(err)
 	}

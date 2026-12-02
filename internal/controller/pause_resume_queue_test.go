@@ -5,9 +5,7 @@ package controller
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -24,6 +22,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/postgres"
 	storesqlite "github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -52,30 +51,7 @@ func pauseQueueStores() map[string]func(t *testing.T) pauseQueueStore {
 			if dsn == "" {
 				t.Skip("PostgreSQL test DSN not set")
 			}
-			// Store conformance tests truncate their own tables in parallel
-			// packages; keep this queue on a schema of its own.
-			db, err := sql.Open("pgx", dsn)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = db.Close() })
-			schema := fmt.Sprintf("pause_queue_%d", time.Now().UnixNano())
-			if _, err := db.Exec("CREATE SCHEMA " + schema); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if _, err := db.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
-					t.Error(err)
-				}
-			})
-			u, err := url.Parse(dsn)
-			if err != nil {
-				t.Fatal("invalid PostgreSQL test URL")
-			}
-			q := u.Query()
-			q.Set("search_path", schema)
-			u.RawQuery = q.Encode()
-			st, err := postgres.Open(context.Background(), u.String())
+			st, err := postgres.Open(context.Background(), storetest.PostgresSchema(t, dsn))
 			if err != nil {
 				t.Fatal(err)
 			}
