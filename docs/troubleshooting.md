@@ -152,19 +152,31 @@ the agent a step that it started:
 1. List the incidents of the node: `kubeneuronctl incidents --node <node>`. Go
    on when each of them is `NEEDS_HUMAN`, `RESOLVED`, `EXPIRED` or
    `SUPERSEDED`: the controller does not give a step of such an incident to an
-   agent again. A step of an incident in another state can be given to the
-   agent again when its lease ends. A GPU reset that the agent does not answer,
-   for example, is handed to a person as `NEEDS_HUMAN` when the step's time
-   runs out.
+   agent again. An `agent-down` incident does not stop you either: it only
+   says that the agent stopped, gives the agent no step, and closes by itself
+   when the agent is back. A step of an incident in another state can be given
+   to the agent again when its lease ends. Wait until such an incident reaches
+   one of these states, and do not move the file before that: a GPU reset that
+   the agent does not answer, for example, goes to a person as `NEEDS_HUMAN`
+   when the step's time runs out. Resolving an open incident also stops its
+   steps, and KubeNeuron then no longer handles its fault; decide that for the
+   incident itself, not to free the journal.
 2. On the node, move the journal aside and keep it with the incident history:
    `sudo mv /var/lib/kube-neuron/actions.jsonl /var/lib/kube-neuron-actions.jsonl`.
    Restrict access to any copy of the journal: it can contain per-action lease
    tokens.
 
-At its next start, the agent begins with an empty journal.
+An incident that opens on the node after you listed them is a new one; its
+steps are not repeats.
 
-Checked in unit tests, the agent's exit read from its code; it has not run on
-a live cluster.
+At its next start, the agent begins with an empty journal. The agent Pod
+becomes Ready; check it with the `get pods` command above.
+
+Checked in unit tests, on SQLite and PostgreSQL for which steps the controller
+gives again. Seen on a kind cluster without NVIDIA GPUs, with the commands of
+this section and the `mv` run as root: the agent's exit at each start on a line
+that is not a record, an `agent-down` incident of the node, and after the move
+the agent Pod Ready again and that incident closed by itself.
 
 ## Metrics/panel/CLI return 401 or 503
 
