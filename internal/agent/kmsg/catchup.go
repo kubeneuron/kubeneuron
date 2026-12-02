@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -275,8 +276,10 @@ func parseTimestamp(line string) (time.Duration, bool) {
 	if len(fields) < 3 {
 		return 0, false
 	}
+	// A Duration holds 292 years of microseconds; multiplied out, a larger
+	// number would wrap around to a negative time since boot.
 	usec, err := strconv.ParseUint(strings.TrimSpace(fields[2]), 10, 63)
-	if err != nil {
+	if err != nil || usec > uint64(math.MaxInt64/time.Microsecond) {
 		return 0, false
 	}
 	return time.Duration(usec) * time.Microsecond, true

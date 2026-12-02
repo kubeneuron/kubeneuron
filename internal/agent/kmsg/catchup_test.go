@@ -175,9 +175,13 @@ func TestParseUptimeAndTimestamp(t *testing.T) {
 	if d, ok := parseTimestamp("6,42,720000000,-;NVRM: Xid"); !ok || d != 12*time.Minute {
 		t.Fatalf("timestamp = %v %t", d, ok)
 	}
-	for _, bad := range []string{"NVRM: Xid", "6,42;NVRM", "6,42,x,-;NVRM"} {
-		if _, ok := parseTimestamp(bad); ok {
-			t.Fatalf("timestamp of %q parsed", bad)
+	// The largest time a Duration holds in microseconds, and past it.
+	if d, ok := parseTimestamp("6,42,9223372036854775,-;NVRM: Xid"); !ok || d != 9223372036854775*time.Microsecond {
+		t.Fatalf("timestamp = %v %t", d, ok)
+	}
+	for _, bad := range []string{"NVRM: Xid", "6,42;NVRM", "6,42,x,-;NVRM", "6,42,9223372036854776,-;NVRM", "6,42,9223372036854775807,-;NVRM"} {
+		if d, ok := parseTimestamp(bad); ok {
+			t.Fatalf("timestamp of %q parsed as %v", bad, d)
 		}
 	}
 }
