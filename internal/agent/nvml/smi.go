@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -155,6 +156,12 @@ func (s *SMI) refresh(ctx context.Context) ([]smiGPU, error) {
 		// inventory this build cannot trust is not an inventory.
 		if !strings.HasPrefix(uuid, "GPU-") && !strings.HasPrefix(uuid, "MIG-") {
 			return nil, fmt.Errorf("nvidia-smi reported %q as a GPU UUID in %q; a device identity must be GPU-… or MIG-…", uuid, line)
+		}
+		// The UUID reaches the controller as JSON, which replaces every byte
+		// that is not UTF-8. The controller would then know the GPU by another
+		// UUID than the agent does, and two such GPUs could share one.
+		if !utf8.ValidString(uuid) {
+			return nil, fmt.Errorf("nvidia-smi reported %q as a GPU UUID in %q; a device identity must be UTF-8 text", uuid, line)
 		}
 		gpus = append(gpus, smiGPU{
 			info: types.GPUInfo{

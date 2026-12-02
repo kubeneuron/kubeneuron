@@ -410,6 +410,22 @@ func TestNegativeGPUIndexIsRefused(t *testing.T) {
 	}
 }
 
+// The UUID reaches the controller as JSON, which replaces bytes that are not
+// UTF-8: the controller would know the GPU by another UUID than the agent.
+func TestUUIDThatIsNotUTF8IsRefused(t *testing.T) {
+	for _, out := range []string{
+		"0, GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeee\xea, Tesla T4, 00000000:00:1E.0\n",
+		"0, MIG-\xff\xfe, Tesla T4, 00000000:00:1E.0\n",
+	} {
+		s := &SMI{run: func(context.Context, string, ...string) ([]byte, error) {
+			return []byte(out), nil
+		}}
+		if gpus, err := s.ListGPUs(context.Background()); err == nil {
+			t.Fatalf("inventory %q parsed as %+v, want an error", out, gpus)
+		}
+	}
+}
+
 // An agent the runtime gave no working nvidia-smi runs with no GPUs and says
 // why; it never takes the fake driver's simulated GPUs or stops.
 func TestRuntimeInjectedWithoutWorkingSMI(t *testing.T) {
