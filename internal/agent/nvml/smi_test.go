@@ -4,6 +4,7 @@ package nvml
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 func hasCall(calls []string, want string) bool {
@@ -70,6 +73,31 @@ func TestSMIListGPUs(t *testing.T) {
 	}
 }
 
+// The model name reaches the controller as JSON, which replaces each byte that
+// is not UTF-8. The inventory holds the name as the controller does.
+func TestSMIListGPUsHoldsTheModelAsTheJSONWireCarriesIt(t *testing.T) {
+	raw := "test \xff\xfemodel"
+	s := NewSMI("")
+	s.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte(" 0, GPU-aaaa-1111, " + raw + ", 00000000:3B:00.0\n"), nil
+	}
+	gpus, err := s.ListGPUs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(types.GPUInfo{Model: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire types.GPUInfo
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if gpus[0].Model != "test \uFFFD\uFFFDmodel" || gpus[0].Model != wire.Model {
+		t.Fatalf("model %q, want %q as the JSON wire carries %q", gpus[0].Model, wire.Model, raw)
+	}
+}
+
 func TestSMIGPUByPCIAddrMatchesKmsgFormat(t *testing.T) {
 	s, _ := newTestSMI(nil)
 	if err := s.Init(); err != nil {
@@ -92,6 +120,29 @@ func TestSMIGPUByPCIAddrMatchesKmsgFormat(t *testing.T) {
 	}
 	if _, err := s.GPUByPCIAddr(context.Background(), "0000:ff:00"); err == nil {
 		t.Fatal("unknown PCI address must fail after one refresh")
+	}
+}
+
+// A kernel line's address that normalizes to nothing, such as ".", names no
+// GPU, also where the inventory holds a GPU whose address normalizes to
+// nothing; nvidia-smi is not asked again for it.
+func TestSMIGPUByPCIAddrRefusesAnAddressThatNormalizesToNothing(t *testing.T) {
+	var calls int
+	s := NewSMI("")
+	s.run = func(context.Context, string, ...string) ([]byte, error) {
+		calls++
+		return []byte(" 0, GPU-aaaa-1111, test model, \n"), nil
+	}
+	if _, err := s.ListGPUs(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range []string{".", "", " "} {
+		if gpu, err := s.GPUByPCIAddr(context.Background(), addr); err == nil {
+			t.Fatalf("%q resolved to %+v", addr, gpu)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("nvidia-smi called %d times, want once for the inventory", calls)
 	}
 }
 

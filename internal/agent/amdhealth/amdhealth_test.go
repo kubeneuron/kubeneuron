@@ -485,6 +485,84 @@ func TestParseROCmSMIFallbackReadsPagesAndTemperature(t *testing.T) {
 	}
 }
 
+// Two amd-smi records for one GPU index cannot both be that GPU's. Read
+// together, the second record's counter would be compared with the first's as
+// one GPU's over time, and the poll would report an increase. The GPU is not
+// read while the tool reports it twice, nor taken for lost, and the other GPUs
+// are read as before.
+func TestAMDSMISharedGPUIndexIsRefused(t *testing.T) {
+	record := func(gpu, uncorrectable int) string {
+		return `{"gpu":` + strconv.Itoa(gpu) + `,"ecc":{"total_uncorrectable_count":` + strconv.Itoa(uncorrectable) + `}}`
+	}
+	output := "[" + record(0, 0) + "," + record(1, 0) + "]"
+	var logged strings.Builder
+	w := testWatcher(t, amdSMIOutput(t, func() []byte { return []byte(output) }))
+	w.Logger = slog.New(slog.NewTextHandler(&logged, nil))
+	w.poll(context.Background())
+
+	// Whichever record were taken for GPU 0, or however the two were merged,
+	// one of these polls would read an increase from its baseline of 0.
+	for i, pair := range [][2]int{{0, 3}, {4, 0}, {5, 6}} {
+		output = "[" + record(0, pair[0]) + "," + record(0, pair[1]) + "," + record(1, 0) + "]"
+		if got := w.poll(context.Background()); len(got) != 0 {
+			t.Fatalf("poll %d = %+v, want no events while two records name GPU 0", i, got)
+		}
+	}
+	if n := strings.Count(logged.String(), "amd-smi reported more than one device for one GPU index"); n != 1 {
+		t.Fatalf("refusal logged %d times, want once; log was: %s", n, logged.String())
+	}
+	output = "[" + record(0, 5) + "," + record(0, 6) + "," + record(1, 2) + "]"
+	if got := eventsByCode(w.poll(context.Background()))[CodeECCUncorr]; len(got) != 1 || got[0].GPUIndex != 1 {
+		t.Fatalf("ecc events = %+v, want one for GPU 1", got)
+	}
+}
+
+// A GPU that the tool lists twice is present: it is not lost, and a later
+// disappearance is reported again. No record is taken for it, so the identity
+// that disappearance names is the one last read for the GPU alone.
+func TestSharedGPUIndexIsPresentWithItsLastKnownIdentity(t *testing.T) {
+	both := `[{"gpu":0,"ecc":{"total_uncorrectable_count":0}},{"gpu":1,"ecc":{"total_uncorrectable_count":0}}]`
+	one := `[{"gpu":0,"ecc":{"total_uncorrectable_count":0}}]`
+	twice := `[{"gpu":0,"ecc":{"total_uncorrectable_count":0}},{"gpu":1,"ecc":{"total_uncorrectable_count":0}},{"gpu":1,"ecc":{"total_uncorrectable_count":3}}]`
+
+	output := both
+	w := testWatcher(t, amdSMIOutput(t, func() []byte { return []byte(output) }))
+	w.poll(context.Background())
+	output = one
+	if got := eventsByCode(w.poll(context.Background()))[CodeGPULost]; len(got) != 1 || got[0].GPUIndex != 1 {
+		t.Fatalf("gpu-lost events = %+v, want one for GPU 1", got)
+	}
+	output = twice
+	if got := w.poll(context.Background()); len(got) != 0 {
+		t.Fatalf("poll = %+v, want no event while two records name GPU 1", got)
+	}
+	output = one
+	lost := eventsByCode(w.poll(context.Background()))[CodeGPULost]
+	if len(lost) != 1 || lost[0].GPUUUID != "amd-c6000000-0000-1000-8000-000000000002" || lost[0].PCIAddr != "0000:c6:00.0" {
+		t.Fatalf("gpu-lost events = %+v, want the second disappearance of GPU 1 with its last known identity", lost)
+	}
+}
+
+// rocm-smi's card0 and card00 both name GPU 0, and which of them is the GPU
+// cannot be told, so the GPU is not read while both are there.
+func TestROCmSMISharedCardIndexIsRefused(t *testing.T) {
+	output := `{"card0":{"PCI Bus":"0000:C3:00.0","Total Retired Pages":"0"}}`
+	var logged strings.Builder
+	w := &Watcher{NodeName: "amd-node-1", ROCmSMIPath: "rocm-smi", Logger: slog.New(slog.NewTextHandler(&logged, nil))}
+	w.run = func(context.Context, string, ...string) ([]byte, error) { return []byte(output), nil }
+	w.poll(context.Background())
+
+	output = `{"card0":{"PCI Bus":"0000:C3:00.0","Total Retired Pages":"0"},"card00":{"PCI Bus":"0000:C3:00.0","Total Retired Pages":"4"}}`
+	for i := 0; i < 3; i++ {
+		if got := w.poll(context.Background()); len(got) != 0 {
+			t.Fatalf("poll %d = %+v, want no events while card0 and card00 both name GPU 0", i, got)
+		}
+	}
+	if n := strings.Count(logged.String(), "rocm-smi reported more than one device for one GPU index"); n != 1 {
+		t.Fatalf("refusal logged %d times, want once; log was: %s", n, logged.String())
+	}
+}
+
 // A temperature that is not a finite number is no reading. With a critical
 // threshold configured, an "inf" junction temperature from rocm-smi must not
 // become a thermal fault.
@@ -661,6 +739,10 @@ func TestAMDSMIListFailureMarksTheAddressNotRead(t *testing.T) {
 		{"list fails", func() ([]byte, error) { return []byte("Unknown command list\n"), errors.New("exit status 2") }, "amd-smi list failed"},
 		{"list unreadable", func() ([]byte, error) { return []byte(`{"cpu_data":[]}`), nil }, "amd-smi list failed"},
 		{"gpu not listed", func() ([]byte, error) { return []byte(`[{"gpu":1,"bdf":"0000:c6:00.0","uuid":"amd-gpu-1"}]`), nil }, "amd-smi list does not name"},
+		// Two addresses for one GPU: neither is taken.
+		{"gpu listed twice", func() ([]byte, error) {
+			return []byte(`[{"gpu":0,"bdf":"0000:c3:00.0","uuid":"amd-gpu-0"},{"gpu":0,"bdf":"0000:c6:00.0","uuid":"amd-gpu-1"}]`), nil
+		}, "amd-smi list names more than one device for one GPU index"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			uncorr := 0

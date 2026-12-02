@@ -27,6 +27,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math/bits"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -621,6 +622,9 @@ func parseSMIHealth(out string) []candidate {
 		remap    uint64
 		hasECC   bool
 		hasRemap bool
+		// eccOverflow is a sum of volatile uncorrectable counts past what a
+		// uint64 holds: the GPU's ECC count is then not known.
+		eccOverflow bool
 	}
 	var blocks []block
 	var cur *block
@@ -688,8 +692,13 @@ func parseSMIHealth(out string) []candidate {
 		switch {
 		case inECC && inVolatile && (strings.Contains(label, "uncorrectable") || strings.Contains(label, "double bit")):
 			if n, ok := parseCount(value); ok {
-				cur.ecc += n
+				// A sum past what a uint64 holds is no count, as a count past
+				// it is none: wrapped around, it would be a small number, and
+				// the next poll's sum would read as a rise from it.
+				var carry uint64
+				cur.ecc, carry = bits.Add64(cur.ecc, n, 0)
 				cur.hasECC = true
+				cur.eccOverflow = cur.eccOverflow || carry != 0
 			}
 		case inRemap && strings.Contains(label, "failure occurred"):
 			cur.hasRemap = true
@@ -702,7 +711,7 @@ func parseSMIHealth(out string) []candidate {
 
 	var candidates []candidate
 	for _, b := range blocks {
-		if b.hasECC {
+		if b.hasECC && !b.eccOverflow {
 			candidates = append(candidates, candidate{
 				index: b.index,
 				uuid:  b.uuid,

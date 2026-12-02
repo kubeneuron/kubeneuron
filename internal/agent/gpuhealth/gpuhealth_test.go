@@ -167,6 +167,31 @@ func TestParseSMIHealthTakesNoUUIDThatIsNotUTF8(t *testing.T) {
 	}
 }
 
+// Volatile uncorrectable counts whose sum is past what a uint64 holds give the
+// GPU no ECC count. Wrapped around, the sum would be a small number, and the
+// next poll's sum would read as a rise from it.
+func TestParseSMIHealthECCSumPastUint64IsAbsent(t *testing.T) {
+	secded := "1"
+	block := func() string {
+		return "GPU 00000000:3B:00.0\n" +
+			"    ECC Errors\n" +
+			"        Volatile\n" +
+			"            SRAM Uncorrectable Parity     : 18446744073709551615\n" +
+			"            SRAM Uncorrectable SEC-DED    : " + secded + "\n" +
+			"            DRAM Uncorrectable            : 0\n"
+	}
+	if got := parseSMIHealth(block()); len(got) != 0 {
+		t.Fatalf("candidates %+v, want none", got)
+	}
+	w := &Watcher{NodeName: "gpu-node", NVIDIASMIPath: "nvidia-smi"}
+	w.run = func(_ context.Context, _ string, _ ...string) ([]byte, error) { return []byte(block()), nil }
+	w.poll(context.Background())
+	secded = "0"
+	if got := w.poll(context.Background()); len(got) != 0 {
+		t.Fatalf("poll = %+v, want no event", got)
+	}
+}
+
 func TestDCGMLevelTriggeredRecoversThenSuppresses(t *testing.T) {
 	w := &Watcher{NodeName: "gpu-node", DCGMPath: "dcgmi"}
 	w.run = func(_ context.Context, _ string, args ...string) ([]byte, error) {

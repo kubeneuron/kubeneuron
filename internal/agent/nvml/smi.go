@@ -167,7 +167,10 @@ func (s *SMI) refresh(ctx context.Context) ([]smiGPU, error) {
 			info: types.GPUInfo{
 				Index: index,
 				UUID:  uuid,
-				Model: strings.TrimSpace(fields[2]),
+				// The name reaches the controller as JSON, which replaces
+				// each byte that is not UTF-8; replaced here the same way, it
+				// is one name on both sides.
+				Model: replaceInvalidUTF8(strings.TrimSpace(fields[2])),
 			},
 			pci: types.NormalizePCIAddress(fields[3]),
 		})
@@ -199,6 +202,12 @@ func (s *SMI) ListGPUs(ctx context.Context) ([]types.GPUInfo, error) {
 // to the same "dddd:bb:dd" key.
 func (s *SMI) GPUByPCIAddr(ctx context.Context, pciAddr string) (types.GPUInfo, error) {
 	want := types.NormalizePCIAddress(pciAddr)
+	if want == "" {
+		// An address that normalizes to nothing, such as ".", names no
+		// device. It would match only a GPU whose address normalizes to
+		// nothing as well, which says nothing about which GPU it is.
+		return types.GPUInfo{}, fmt.Errorf("PCI address %q names no device", pciAddr)
+	}
 	s.mu.Lock()
 	cached := s.gpus
 	s.mu.Unlock()
@@ -418,6 +427,19 @@ func (s *SMI) DriverVersion(ctx context.Context) (string, error) {
 		}
 	}
 	return version, nil
+}
+
+// replaceInvalidUTF8 replaces each byte of s that is not UTF-8 with U+FFFD, as
+// encoding/json does.
+func replaceInvalidUTF8(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func firstLine(out []byte) string {

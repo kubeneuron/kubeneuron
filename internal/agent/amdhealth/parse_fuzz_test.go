@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -53,11 +54,38 @@ func checkSamples(t *testing.T, samples []sample) {
 	}
 }
 
+// checkRefusals fails t unless samples hold every GPU index the tool gave once,
+// and an index it gave more than once as a refused sample with no reading and
+// no identity.
+func checkRefusals(t *testing.T, samples []sample, given map[int]int) {
+	t.Helper()
+	sampled := map[int]bool{}
+	for _, s := range samples {
+		if sampled[s.index] {
+			t.Fatalf("GPU %d sampled twice", s.index)
+		}
+		sampled[s.index] = true
+		if s.refused != (given[s.index] > 1) {
+			t.Fatalf("GPU %d given %d times, refused %v", s.index, given[s.index], s.refused)
+		}
+		if s.refused && s != (sample{index: s.index, refused: true}) {
+			t.Fatalf("refused GPU %d carries %+v", s.index, s)
+		}
+	}
+	for index := range given {
+		if !sampled[index] {
+			t.Fatalf("GPU %d given but not sampled", index)
+		}
+	}
+}
+
 // amd-smi metric and list, and rocm-smi, print JSON whose shape varies by
-// release. What the parsers take from it is checked by checkSamples; rocm-smi
-// gives no UUID.
+// release. What the parsers take from it is checked by checkSamples and
+// checkRefusals; rocm-smi gives no UUID, and a GPU that the list names twice
+// takes neither address.
 func FuzzAMDToolOutput(f *testing.F) {
 	rocm := fuzzFixture(f, "synthetic-rocm-smi-retiredpages-temp.json")
+	list := fuzzFixture(f, "synthetic-amd-smi-list.json")
 	for _, files := range [][2]string{
 		{"synthetic-amd-smi-metric-faults.json", "synthetic-amd-smi-list.json"},
 		{"synthetic-amd-smi-metric-healthy.json", "synthetic-amd-smi-list.json"},
@@ -66,11 +94,35 @@ func FuzzAMDToolOutput(f *testing.F) {
 	} {
 		f.Add(fuzzFixture(f, files[0]), fuzzFixture(f, files[1]), rocm)
 	}
+	f.Add([]byte(`[{"gpu":0,"ecc":{"total_uncorrectable_count":0}},{"gpu":0,"ecc":{"total_uncorrectable_count":3}},{"gpu":1}]`), list,
+		[]byte(`{"card0":{"PCI Bus":"0000:C3:00.0"},"card00":{"PCI Bus":"0000:C6:00.0"},"card1":{"PCI Bus":"0000:C9:00.0"}}`))
+	f.Add([]byte(`[{"gpu":0},{"gpu":1}]`), []byte(`[{"gpu":0,"bdf":"0000:C3:00.0"},{"gpu":0,"bdf":"0000:C6:00.0"},{"gpu":1}]`), rocm)
 	f.Fuzz(func(t *testing.T, metric, list, rocm []byte) {
 		w := &Watcher{}
 		if samples, err := w.parseAMDSMI(metric); err == nil {
 			w.joinAMDSMIList(samples, list, nil)
 			checkSamples(t, samples)
+			records, _ := amdSMIRecords[amdSMIDevice](metric)
+			given := map[int]int{}
+			for _, d := range records {
+				if d.GPU != nil && *d.GPU >= 0 {
+					given[*d.GPU]++
+				}
+			}
+			checkRefusals(t, samples, given)
+			if entries, err := amdSMIRecords[amdSMIListEntry](list); err == nil {
+				listed := map[int]int{}
+				for _, e := range entries {
+					if e.GPU != nil {
+						listed[*e.GPU]++
+					}
+				}
+				for _, s := range samples {
+					if listed[s.index] > 1 && (s.uuid != "" || s.bdf != "") {
+						t.Fatalf("GPU %d took %q at %q from a list that names it %d times", s.index, s.uuid, s.bdf, listed[s.index])
+					}
+				}
+			}
 		}
 		if samples, err := w.parseROCmSMI(rocm); err == nil {
 			checkSamples(t, samples)
@@ -79,6 +131,19 @@ func FuzzAMDToolOutput(f *testing.F) {
 					t.Fatalf("UUID %q from rocm-smi", s.uuid)
 				}
 			}
+			var cards map[string]map[string]json.RawMessage
+			if err := json.Unmarshal(rocm, &cards); err != nil {
+				t.Fatal(err)
+			}
+			given := map[int]int{}
+			for card := range cards {
+				if m := rocmCardRe.FindStringSubmatch(strings.ToLower(strings.TrimSpace(card))); m != nil {
+					if index, err := strconv.Atoi(m[1]); err == nil {
+						given[index]++
+					}
+				}
+			}
+			checkRefusals(t, samples, given)
 		}
 	})
 }
