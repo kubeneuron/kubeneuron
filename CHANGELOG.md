@@ -9,6 +9,10 @@ API is `v1alpha1`.
 
 ## [Unreleased]
 
+### Fixed
+
+- When the file system that holds the agent's state on a node filled up while the agent recorded an action step, and space was freed later, the agent wrote its next record on the same line as the record that had been cut short. At its next start the agent could not read that line of its action journal and exited with `opening action journal: decode action journal record N`, and the kubelet kept restarting it with the same result until a person repaired the file. The agent now writes each record on a line of its own after a write that failed, and at start reads a line that an earlier version left this way, rewrites the journal with one record per line and logs `recovered action journal lines`. A step that was running when the agent stopped is reported to the controller as outcome unknown and is not run again. Any other line that the agent cannot read still stops it; the error now names the file, the line and a section of docs/troubleshooting.md. Present in v1.0.0-rc.1, v1.0.0-rc.2 and v1.0.0-rc.3, checked with a test on their code. Checked in unit tests, with writes cut short by a file size limit; it has not run on a live cluster.
+
 ## [v1.0.0-rc.3] - 2026-12-02
 
 ### Read before upgrading
