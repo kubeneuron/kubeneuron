@@ -27,6 +27,7 @@ var fuzzWebhookNodes = map[string]bool{"n1": true, "gpu-node-1": true}
 var webhookFuzzSeeds = []string{
 	`{"version":"4","groupKey":"{}:{}","status":"firing","receiver":"kubeneuron","alerts":[{"status":"firing","labels":{"alertname":"GpuDoubleBitEccVolatile","node":"n1","UUID":"GPU-1","gpu":"0","severity":"critical"},"annotations":{"summary":"s","runbook_url":"https://runbooks.example/ecc"},"startsAt":"2026-07-01T12:00:00Z","endsAt":"0001-01-01T00:00:00Z","fingerprint":"abc"}]}`,
 	`{"alerts":[{"status":"firing","labels":{"alertname":"GpuRowRemapFailure","node":"ghost-node"}}]}`,
+	`{"alerts":[{"status":"firing","labels":{"alertname":"GpuRowRemapFailure","node":" n1\t"}}]}`,
 	`{"alerts":[{"status":"firing","labels":{"alertname":"GpuTempCritical","instance":"gpu-node-1:9400","gpu":"-1"}}]}`,
 	`{"alerts":[{"status":"resolved","labels":{"alertname":"GpuPowerBrake","Hostname":"n1"},"endsAt":"2026-07-01T12:00:00Z"}]}`,
 	`{"alerts":[{"status":"firing","labels":{"alertname":"KubeNeuronAgentDown","node":"n1","severity":"emergency"},"endsAt":"2999-01-01T00:00:00Z"}]}`,

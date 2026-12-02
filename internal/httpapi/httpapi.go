@@ -719,10 +719,11 @@ func (s *Server) ingestAlerts(w http.ResponseWriter, r *http.Request, alerts []d
 // controller's inventory. When no inventory source is wired (the operator API
 // is disabled, a development-only configuration) it cannot verify and returns
 // true rather than dropping every alert; production wires the operator backend,
-// where an unknown or spoofed node label is dropped.
+// where an unknown or spoofed node label is dropped. The name is looked up as
+// the signal carries it: spaces around a node's name make a label that is no
+// node's name, and it is dropped too.
 func (s *Server) alertTargetKnown(ctx context.Context, node string) bool {
-	node = strings.TrimSpace(node)
-	if node == "" {
+	if node == "" || node != strings.TrimSpace(node) {
 		return false
 	}
 	if s.operator == nil {

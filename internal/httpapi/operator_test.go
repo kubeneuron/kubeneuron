@@ -496,6 +496,14 @@ func TestWebhookDropsAlertsForUnknownNodes(t *testing.T) {
 		t.Fatalf("an alert for an unknown node must not drive remediation; got %d signals", len(backend.signals))
 	}
 
+	// Spaces around a known node's name do not make the label that node: the
+	// signal would carry the name as sent, which is no node's name.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, operatorRequest("POST", "/api/v1/webhooks/alertmanager", "hook", firing(` known-node\t`)))
+	if rec.Code != http.StatusAccepted || len(backend.signals) != 0 {
+		t.Fatalf("an alert for a padded node name = %d with %d signals, want 202 with none", rec.Code, len(backend.signals))
+	}
+
 	// A real node still drives exactly one signal.
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, operatorRequest("POST", "/api/v1/webhooks/alertmanager", "hook", firing("known-node")))
