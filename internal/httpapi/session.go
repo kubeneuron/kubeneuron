@@ -130,13 +130,25 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, value sess
 	return nil
 }
 
+// sessionCookieValue returns the request's session cookie. A request that
+// carries two is treated as carrying none: a page on another host of the
+// same site can set a session cookie of its own beside the person's, and the
+// browser may send it first.
+func sessionCookieValue(r *http.Request) (string, bool) {
+	cookies := r.CookiesNamed(sessionCookie)
+	if len(cookies) != 1 || cookies[0].Value == "" {
+		return "", false
+	}
+	return cookies[0].Value, true
+}
+
 // sessionIdentity resolves the request's session cookie, if any.
 func (s *Server) sessionIdentity(r *http.Request) (OperatorIdentity, bool) {
-	cookie, err := r.Cookie(sessionCookie)
-	if err != nil || cookie.Value == "" {
+	id, ok := sessionCookieValue(r)
+	if !ok {
 		return OperatorIdentity{}, false
 	}
-	got, ok := s.sessions.lookup(cookie.Value)
+	got, ok := s.sessions.lookup(id)
 	if !ok {
 		return OperatorIdentity{}, false
 	}
@@ -144,7 +156,7 @@ func (s *Server) sessionIdentity(r *http.Request) (OperatorIdentity, bool) {
 		hash, err := os.ReadFile(filepath.Join(s.basicUsersDir, strings.TrimPrefix(got.actor, "user:")))
 		fingerprint := sha256.Sum256(bytes.TrimSpace(hash))
 		if err != nil || subtle.ConstantTimeCompare(fingerprint[:], got.passwordFingerprint[:]) != 1 {
-			s.sessions.revoke(cookie.Value)
+			s.sessions.revoke(id)
 			return OperatorIdentity{}, false
 		}
 	}

@@ -29,7 +29,8 @@ header: **password users** declared in `spec.auth.users`
 (`POST /api/v1/login`) and **OIDC**
 (`GET /api/v1/auth/oidc/login` → provider →
 `GET /api/v1/auth/oidc/callback`). `GET /api/v1/session` returns the
-current session's identity; audit rows record the verified user.
+current session's identity; audit rows record the verified user. A request
+that carries more than one session cookie is treated as signed out.
 
 A state-changing request authenticated by the session cookie (every operator
 `POST` and `DELETE`, including `POST /api/v1/logout`) must come from the
