@@ -319,6 +319,16 @@ func TestDryRunFailsClosed(t *testing.T) {
 	}
 }
 
+func TestPolicyErrorQuotesItsClass(t *testing.T) {
+	_, err := Load(writeConfig(t, "policies:\n  - match: { class: \"ecc\\e[2Jdbe\" }\n"))
+	if err == nil {
+		t.Fatal("a policy without a playbook must be rejected")
+	}
+	if strings.ContainsRune(err.Error(), 0x1b) || !strings.Contains(err.Error(), `class "ecc\x1b[2Jdbe"`) {
+		t.Fatalf("error = %q, want the class quoted, with its escape written out", err)
+	}
+}
+
 func TestLoadRejectsSecondDocument(t *testing.T) {
 	if _, err := Load(writeConfig(t, minimalPolicy+"---\nsafety:\n  dry_run: false\n")); err == nil {
 		t.Fatal("a second YAML document must be rejected, not ignored")

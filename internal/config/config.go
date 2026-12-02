@@ -481,28 +481,28 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("config: policy %d: match.class is required", i)
 		}
 		if p.Playbook == "" {
-			return fmt.Errorf("config: policy %d (class %s): playbook is required", i, p.Match.Class)
+			return fmt.Errorf("config: policy %d (class %q): playbook is required", i, p.Match.Class)
 		}
 		if err := recoverymode.ValidateStrategy(p.Replacement.Strategy); err != nil {
-			return fmt.Errorf("config: policy %d (class %s): %w", i, p.Match.Class, err)
+			return fmt.Errorf("config: policy %d (class %q): %w", i, p.Match.Class, err)
 		}
 		if err := p.Replacement.SuccessorZone.Validate(); err != nil {
-			return fmt.Errorf("config: policy %d (class %s): %w", i, p.Match.Class, err)
+			return fmt.Errorf("config: policy %d (class %q): %w", i, p.Match.Class, err)
 		}
 		if err := recoverymode.ValidateSuccessorTimeout(p.Replacement.SuccessorTimeout); err != nil {
-			return fmt.Errorf("config: policy %d (class %s): %w", i, p.Match.Class, err)
+			return fmt.Errorf("config: policy %d (class %q): %w", i, p.Match.Class, err)
 		}
 		if err := recoverymode.Validate(p.Mode, p.Automatic); err != nil {
-			return fmt.Errorf("config: policy %d (class %s): %w", i, p.Match.Class, err)
+			return fmt.Errorf("config: policy %d (class %q): %w", i, p.Match.Class, err)
 		}
 		if err := interruption.ValidateLead(p.Interruption.Lead); err != nil {
-			return fmt.Errorf("config: policy %d (class %s): %w", i, p.Match.Class, err)
+			return fmt.Errorf("config: policy %d (class %q): %w", i, p.Match.Class, err)
 		}
 		if p.Mode == recoverymode.Automatic && strings.TrimSpace(p.Name) == "" {
-			return fmt.Errorf("config: policy %d (class %s): an automatic policy needs a name for its audit records", i, p.Match.Class)
+			return fmt.Errorf("config: policy %d (class %q): an automatic policy needs a name for its audit records", i, p.Match.Class)
 		}
 		if p.Automatic != nil && p.Automatic.CheckpointWait > 0 && c.Safety.CheckpointCoordination == nil {
-			return fmt.Errorf("config: policy %d (class %s): automatic.checkpoint_wait needs checkpoint coordination enabled (safety.checkpoint_coordination)", i, p.Match.Class)
+			return fmt.Errorf("config: policy %d (class %q): automatic.checkpoint_wait needs checkpoint coordination enabled (safety.checkpoint_coordination)", i, p.Match.Class)
 		}
 	}
 	seenProfiles := make(map[string]struct{}, len(c.AcceleratorProfiles))
