@@ -2127,6 +2127,10 @@ Not Ready because:
   the agent on node gpu-1 keeps restarting, so the agent update has stopped: 2 of 3 agents run the new version, and the rest still run the previous one. To see why: kubectl -n kube-neuron logs kubeneuron-agent-x7k2p --previous
 ```
 
+During an update with no agent in trouble, the condition can also say
+`the agent on node <node> is not ready` while that node's new agent Pod starts. If the message stays on the same node, run the command it gives.
+Seen on a kind cluster.
+
 Fix the setting that prevented the agent from starting, or use
 `spec.agent.nodeSelector` to exclude the affected node if it should run
 without an agent. Seen on a kind cluster. Restoring the working
