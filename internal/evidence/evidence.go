@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -262,6 +263,26 @@ func Locate(id string, class types.ProblemClass, node string, at time.Time, peer
 		return types.LocationEvidence{Location: types.LocationUnknown, Rule: why}
 	}
 	return types.LocationEvidence{Location: types.LocationUnknown, Rule: "no rule places this class on the node"}
+}
+
+// AgentDoesNotStart is loc with, for an agent-down incident whose fault
+// location is unknown by the rule of its class, why the agent on the node
+// does not start in place of that rule: the start refusal the controller
+// reads from the exit code of its Pod, SMIMissing or DriverUnavailable. The
+// location stays unknown. Any other location, class or value leaves loc as
+// it is: a shared location keeps the rule of the group, and one for which
+// the other open incidents could not be read keeps that rule.
+func AgentDoesNotStart(loc types.LocationEvidence, class types.ProblemClass, refusal string) types.LocationEvidence {
+	cause := inventory.StartRefusalCause(refusal)
+	if class != types.ClassAgentDown || cause == "" || loc.Rule != unknownClasses[class] {
+		return loc
+	}
+	says := "that says nothing about the device"
+	if refusal == "DriverUnavailable" {
+		says = "that does not tell a driver fault from a device fault"
+	}
+	loc.Rule = "the agent does not start: " + cause + "; " + says
+	return loc
 }
 
 // manualRule is the rule of an incident a manual signal opened: an operator

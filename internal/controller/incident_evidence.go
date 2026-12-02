@@ -21,11 +21,13 @@ type nodeEvidenceReader interface {
 
 // recordEvidence reads the opened incident's node and the other open
 // incidents, and records the evidence block in the audit trail; source is
-// that of the signal that opened it. When the incident joins a shared group,
-// every other member gets a row with the new fault location too. It runs
-// after the open is durable. No step starts on it, but an automatic policy
-// replaces a node only when the recorded fault location is this node.
-func (c *Controller) recordEvidence(ctx context.Context, opened *types.Incident, source types.SignalSource) {
+// that of the signal that opened it, and refusal why the agent of an
+// agent-down incident does not start (see agentDownRefusal). When the
+// incident joins a shared group, every other member gets a row with the new
+// fault location too. It runs after the open is durable. No step starts on
+// it, but an automatic policy replaces a node only when the recorded fault
+// location is this node.
+func (c *Controller) recordEvidence(ctx context.Context, opened *types.Incident, source types.SignalSource, refusal string) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	var node *evidence.Node
@@ -45,6 +47,7 @@ func (c *Controller) recordEvidence(ctx context.Context, opened *types.Incident,
 	if err != nil {
 		ev.Location = types.LocationEvidence{Location: types.LocationUnknown, Rule: "the other open incidents could not be read"}
 	}
+	ev.Location = evidence.AgentDoesNotStart(ev.Location, opened.Class, refusal)
 	c.appendEvidence(ctx, opened, ev)
 	metrics.IncidentEvidence.WithLabelValues(string(opened.Class), string(ev.Location.Location), string(ev.Software.State), string(ev.Network.State)).Inc()
 	if ev.Location.Location != types.LocationShared {

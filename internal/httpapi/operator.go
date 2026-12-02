@@ -919,6 +919,18 @@ func latestNodeConditions(audit []*types.AuditEntry) (*types.NodeConditionSnapsh
 	return nil, ""
 }
 
+// recordedStartRefusal is the start refusal the controller recorded on the
+// row that sent the incident to OBSERVING (see detect.AgentDoesNotStart), ""
+// where it recorded none.
+func recordedStartRefusal(audit []*types.AuditEntry) string {
+	for i := len(audit) - 1; i >= 0; i-- {
+		if entry := audit[i]; entry != nil && entry.Action == "observe-only" {
+			return entry.Params[detect.AgentStartRefusalParam]
+		}
+	}
+	return ""
+}
+
 // handleIncidentDetail serves an incident as an ordinary reader gets it:
 // without the text from a cloud provider or an agent in its records (see
 // types.WithholdDetails).
@@ -957,8 +969,12 @@ func (s *Server) serveIncidentDetail(w http.ResponseWriter, r *http.Request, wit
 	detail.NodeConditions, detail.NodeConditionsUnavailable = latestNodeConditions(shown)
 	detail.Evidence = evidence.Latest(shown)
 	if reason, ok := detect.ObserveOnly(inc.Class); ok {
+		advice := detect.ObserveOnlyAdvice(inc.Class)
+		if why, what, refused := detect.AgentDoesNotStart(recordedStartRefusal(audit)); refused && inc.Class == types.ClassAgentDown {
+			reason, advice = why, what
+		}
 		detail.ObserveOnly = reason + "; no recovery step runs"
-		if advice := detect.ObserveOnlyAdvice(inc.Class); advice != "" {
+		if advice != "" {
 			detail.ObserveOnly += ". " + advice
 		}
 	}

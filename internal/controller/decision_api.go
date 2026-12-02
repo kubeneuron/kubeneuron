@@ -74,9 +74,11 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 	if request.Class == decision.ActionDiagnostic {
 		snapshot.HealthCheckStopReason = c.dispatchStopReason()
 	}
-	if request.Class == decision.ActionObserve {
+	if request.Class != decision.ActionRemediate {
 		// Readiness names why the agent on the node does not start, from the
-		// exit code of its Pod, whatever the node's store row says.
+		// exit code of its Pod, whatever the node's store row says. The
+		// controller's own reset admission is the one request class no person
+		// reads an explanation of, and it does not wait for the agent Pods.
 		snapshot.AgentStartRefusal = c.agentStartRefusedNodes(ctx)[nodeName]
 	}
 	if !node.AgentLastSeen.IsZero() {

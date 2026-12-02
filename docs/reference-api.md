@@ -638,10 +638,14 @@ checks nvidia-smi before it can be ready, and gives nvidia-smi at most ten
 seconds to answer (read from the code). Once the agent is ready, or has run
 longer, the node is decided as before at the next reading. When the Pods
 cannot be read, no node gets this reason until the next reading. Other
-requests carry no such field and do not name the cause: they are decided as
-before, so where the agent no longer reports or never registered, they are
-`Unknown` with `NoHealthyAgent`, as for any node whose agent does not report.
-A snapshot captured by an earlier controller has no such field.
+requests carry the same field but are decided as before, so where the agent
+no longer reports or never registered, they are `Unknown` with
+`NoHealthyAgent`, as for any node whose agent does not report. Where such a
+request is not `Eligible`, its explanation starts with the explanation of the
+`observe` request; its state, reasons and required actions do not change.
+The snapshot that the live reset admission records has no such field: the
+admission does not read the agent Pods. A snapshot captured by an earlier
+controller has no such field.
 A client that checks reason codes against a closed list must accept
 `AgentStartRefused`. This is checked in unit tests; it has not run on a live
 cluster.

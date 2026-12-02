@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/internal/shell"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -49,8 +50,9 @@ func (c *Controller) handOver(ctx context.Context, inc *types.Incident, actor, a
 // noRepair says that KubeNeuron would not have repaired this incident
 // anyway: its class is only observed, or its playbook only observes or is
 // missing. The hand-over then does not speak of stopping a repair that never
-// runs.
-func recurringHandover(inc *types.Incident, noRepair bool) handover {
+// runs. An agent-down incident whose agent does not start for refusal (see
+// agentDownRefusal) also says why, and what to check.
+func recurringHandover(inc *types.Incident, noRepair bool, refusal string) handover {
 	target := inc.Target.Node
 	if id := firstNonBlank(inc.Target.GPUUUID, inc.Target.PCIAddr); id != "" {
 		target += " (" + id + ")"
@@ -59,9 +61,32 @@ func recurringHandover(inc *types.Incident, noRepair bool) handover {
 	if noRepair {
 		what = fmt.Sprintf("The same problem (%s) keeps coming back on %s, so KubeNeuron handed it to a person.", inc.Class, target)
 	}
+	check := "Review the earlier incidents for this target and check that the problem has been corrected. Then run"
+	if cause := inventory.StartRefusalCause(refusal); cause != "" {
+		what += " The agent on this node does not start: " + cause + "."
+		check = inventory.StartRefusalIncidentAdvice(refusal) + ". " + check
+	}
 	return handover{
 		What:    what,
-		Check:   "Review the earlier incidents for this target and check that the problem has been corrected. Then run",
+		Check:   check,
 		Command: resolveCommand(inc.ID),
 	}
+}
+
+// verifyDeadlineHandover is the handover for an incident whose recovery its
+// verification could not confirm before the deadline, for reason. Where the
+// agent on the node does not start for refusal (see nodeAgentRefusal), it
+// says so as why, and what to check first.
+func verifyDeadlineHandover(inc *types.Incident, reason, refusal string) handover {
+	h := handover{
+		What:        "KubeNeuron could not confirm recovery before the verification deadline.",
+		Check:       "Check the affected node's health yourself, and that the KubeNeuron agent on that node is running. Then run",
+		Command:     "kubeneuronctl resolve " + inc.ID,
+		auditParams: map[string]string{"cause": reason},
+	}
+	if cause := inventory.StartRefusalCause(refusal); cause != "" {
+		h.What = fmt.Sprintf("KubeNeuron could not confirm recovery before the verification deadline: the agent on node %s does not start because %s.", inc.Target.Node, cause)
+		h.Check = inventory.StartRefusalIncidentAdvice(refusal) + ". Check the affected node's health yourself. Then run"
+	}
+	return h
 }

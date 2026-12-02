@@ -5,6 +5,7 @@ package decision
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,14 +115,19 @@ func TestAgentStartRefusedComesBeforeWhatTheNodeShows(t *testing.T) {
 	}
 }
 
-// Only observing the node changed: every other request is decided as it is
-// without the refusal, and a value the evaluator does not know is ignored.
-// Where the agent no longer reports, or never registered, such a request is
-// Unknown with NoHealthyAgent, as for any node whose agent does not report.
-func TestOnlyObservingANodeWhoseAgentDoesNotStartChanged(t *testing.T) {
+// Every other request than one that observes the node is decided as it is
+// without the refusal: the same state, reasons and required actions. Where
+// it is not eligible, its explanation names the cause first and then says
+// what it says without it; an eligible one says nothing more. Where the
+// agent no longer reports, or never registered, such a request is Unknown
+// with NoHealthyAgent, as for any node whose agent does not report. A value
+// the evaluator does not know is ignored.
+func TestARequestToActOnANodeWhoseAgentDoesNotStartNamesTheCause(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	eligible := 0
 	for _, request := range []Request{
 		{Class: ActionDiagnostic},
+		{Class: ActionSimulate, AcceleratorAction: types.AcceleratorActionReplaceNode, Scope: types.AcceleratorScopeNode},
 		{Class: ActionRemediate, AcceleratorAction: types.AcceleratorActionResetDevice,
 			Scope: types.AcceleratorScopePhysicalDevice, TargetDeviceID: "GPU-a"},
 		{Class: ActionAutonomous},
@@ -133,17 +139,53 @@ func TestOnlyObservingANodeWhoseAgentDoesNotStartChanged(t *testing.T) {
 			plain := refused
 			plain.AgentStartRefusal = ""
 			got, want := Evaluate(refused), Evaluate(plain)
-			if got.State != want.State || !reflect.DeepEqual(got.ReasonCodes, want.ReasonCodes) || got.Explanation != want.Explanation {
-				t.Errorf("%s request, agent last seen %s = %s %v, want %s %v", request.Class, lastSeen, got.State, got.ReasonCodes, want.State, want.ReasonCodes)
+			if got.State != want.State || !reflect.DeepEqual(got.ReasonCodes, want.ReasonCodes) || !reflect.DeepEqual(got.RequiredActions, want.RequiredActions) {
+				t.Errorf("%s request, agent last seen %s = %s %v %v, want %s %v %v", request.Class, lastSeen,
+					got.State, got.ReasonCodes, got.RequiredActions, want.State, want.ReasonCodes, want.RequiredActions)
+			}
+			explanation := want.Explanation
+			if want.State == StateEligible {
+				eligible++
+			} else {
+				explanation = strings.TrimSuffix(driverUnavailable+". "+want.Explanation, ". ")
+			}
+			if got.Explanation != explanation {
+				t.Errorf("%s request, agent last seen %s: explanation = %q\nwant %q", request.Class, lastSeen, got.Explanation, explanation)
 			}
 			if !lastSeen.Equal(now) && (got.State != StateUnknown || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonNoHealthyAgent})) {
 				t.Errorf("%s request, agent last seen %s = %s %v, want Unknown [NoHealthyAgent]", request.Class, lastSeen, got.State, got.ReasonCodes)
 			}
 		}
 	}
-	unknown := refusedSnapshot(now, "SomethingElse")
-	if got, want := Evaluate(unknown), Evaluate(refusedSnapshot(now, "")); got.State != want.State || !reflect.DeepEqual(got.ReasonCodes, want.ReasonCodes) {
-		t.Errorf("an unknown refusal = %s %v, want %s %v", got.State, got.ReasonCodes, want.State, want.ReasonCodes)
+	if eligible == 0 {
+		t.Error("no request was eligible: the case that says nothing more is not tested")
+	}
+	for _, refusal := range []string{"SomethingElse", "SMIMissing"} {
+		unknown := refusedSnapshot(now, refusal)
+		unknown.Request, unknown.Node.AgentLastSeen = Request{Class: ActionDiagnostic}, time.Time{}
+		got, want := Evaluate(unknown), "Unknown: NoHealthyAgent"
+		if refusal == "SMIMissing" {
+			want += " — " + smiMissing
+		}
+		if got.HumanSummary != want {
+			t.Errorf("%s: summary = %q, want %q", refusal, got.HumanSummary, want)
+		}
+	}
+}
+
+// Where the request is not eligible for another reason that has its own
+// explanation, that explanation follows the cause.
+func TestTheCauseComesBeforeTheReasonsOwnExplanation(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	s := refusedSnapshot(now, "SMIMissing")
+	s.Request, s.HealthCheckStopReason = Request{Class: ActionDiagnostic}, HealthCheckPaused
+	got := Evaluate(s)
+	want := smiMissing + ". " + HealthCheckExplanation(HealthCheckPaused)
+	if got.State != StateBlocked || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{HealthCheckPaused}) || got.Explanation != want {
+		t.Fatalf("decision = %s %v %q\nwant explanation %q", got.State, got.ReasonCodes, got.Explanation, want)
+	}
+	if got.HumanSummary != "Blocked: HealthCheckPaused — "+want {
+		t.Errorf("summary = %q", got.HumanSummary)
 	}
 }
 

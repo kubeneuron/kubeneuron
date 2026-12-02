@@ -10,7 +10,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 // startRefusalReading is a reading of agentStartRefusals and its time.
@@ -130,6 +132,49 @@ func (c *Controller) agentStartRefusedNodes(ctx context.Context) map[string]stri
 	}
 	c.startRefusals = &startRefusalReading{at: now, refused: refused}
 	return refused
+}
+
+// incidentRefusalRead bounds a reading of the agent Pods made for the texts
+// of an incident, as the read of its evidence is bounded. A reading that
+// another request makes is waited for, as readiness waits for it.
+const incidentRefusalRead = 2 * time.Second
+
+// nodeAgentRefusal is why the agent on node does not start, from the exit
+// code of its Pod: SMIMissing or DriverUnavailable. It is "" where the agent
+// Pods cannot be read within incidentRefusalRead, or the agent does not
+// refuse to start: the incident then says what it said before.
+func (c *Controller) nodeAgentRefusal(ctx context.Context, node string) string {
+	if node == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, incidentRefusalRead)
+	defer cancel()
+	return c.agentStartRefusedNodes(ctx)[node]
+}
+
+// agentDownRefusal is nodeAgentRefusal for the node of an agent-down
+// incident, and "" for an incident of any other class.
+func (c *Controller) agentDownRefusal(ctx context.Context, inc *types.Incident) string {
+	if inc.Class != types.ClassAgentDown {
+		return ""
+	}
+	return c.nodeAgentRefusal(ctx, inc.Target.Node)
+}
+
+// observeOnlyReason is why no step runs for an incident of an observe-only
+// class, as detect.ObserveOnly says it, and ok false for any other class. An
+// agent-down incident whose agent does not start says why instead, and
+// params record the refusal for the incident's detail.
+func (c *Controller) observeOnlyReason(ctx context.Context, inc *types.Incident) (reason string, params map[string]string, ok bool) {
+	reason, ok = detect.ObserveOnly(inc.Class)
+	if !ok {
+		return "", nil, false
+	}
+	refusal := c.agentDownRefusal(ctx, inc)
+	if why, _, refused := detect.AgentDoesNotStart(refusal); refused {
+		return why, map[string]string{detect.AgentStartRefusalParam: refusal}, true
+	}
+	return reason, nil, true
 }
 
 // startRefusalDiagnostic is the inventory diagnostic of nodes whose agents do

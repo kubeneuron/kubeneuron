@@ -14,6 +14,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/action"
 	"github.com/kubeneuron/kubeneuron/internal/detect"
+	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
@@ -226,13 +227,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 				"incident", inc.ID, "step", step.Name, "reason", err.Error())
 			return nil
 		}
-		return c.quarantine(ctx, inc,
-			handover{
-				What:        fmt.Sprintf("KubeNeuron did not start the reset in step %s: before the deadline it did not get the device information it needs from node %s.", step.Name, inc.Target.Node),
-				Check:       "Check that the KubeNeuron agent on the node is running and reports the device, and whether earlier steps of this incident left the node cordoned or drained. After you handle the device by hand, run",
-				Command:     resolveCommand(inc.ID),
-				auditParams: map[string]string{"cause": "accelerator reset evidence still unavailable past the evidence deadline: " + err.Error()},
-			})
+		return c.quarantine(ctx, inc, resetEvidenceHandover(inc, step, err, c.nodeAgentRefusal(ctx, inc.Target.Node)))
 	}
 	// Not sent at all: a diagnostic that cannot start would fail and count as
 	// a failed repair. See dcgmDiagnosticUnavailable.
@@ -435,7 +430,7 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 				}
 				return
 			}
-			if qErr := c.quarantine(ctx, inc, outcomeUnknownHandover(inc, step, err)); qErr != nil {
+			if qErr := c.quarantine(ctx, inc, outcomeUnknownHandover(inc, step, err, c.nodeAgentRefusal(ctx, inc.Target.Node))); qErr != nil {
 				c.log.Error("device action handoff failed", "incident", inc.ID, "err", qErr)
 			}
 			return
@@ -1073,17 +1068,44 @@ func (c *Controller) nextPlaybookAvoidsTheAgent(ctx context.Context, inc *types.
 }
 
 // outcomeUnknownHandover is the handover for such a step whose outcome is
-// unknown.
-func outcomeUnknownHandover(inc *types.Incident, step *playbook.Step, err error) handover {
+// unknown. Where the agent on the node does not start for refusal (see
+// nodeAgentRefusal), it says so as why, and what to check first.
+func outcomeUnknownHandover(inc *types.Incident, step *playbook.Step, err error, refusal string) handover {
+	ran := "."
+	cause := inventory.StartRefusalCause(refusal)
+	if cause != "" {
+		ran = ": the agent there does not start because " + cause + "."
+	}
 	h := handover{
-		What:        fmt.Sprintf("KubeNeuron requested %s on a device of node %s but cannot confirm whether it ran.", step.Action, inc.Target.Node),
+		What:        fmt.Sprintf("KubeNeuron requested %s on a device of node %s but cannot confirm whether it ran%s", step.Action, inc.Target.Node, ran),
 		Check:       "Before anything is repeated, compare the action in the incident history with the actual state of the device on that node. Then run",
 		Command:     resolveCommand(inc.ID),
 		auditParams: map[string]string{"cause": err.Error()},
 	}
 	if step.Action == "agent.reboot" {
-		h.What = fmt.Sprintf("KubeNeuron asked the agent to reboot node %s in step %s but cannot confirm whether the reboot ran. The next step was not run, and KubeNeuron starts no other repair on this node until you resolve this incident or the node comes back with a new boot ID.", inc.Target.Node, step.Name)
+		h.What = fmt.Sprintf("KubeNeuron asked the agent to reboot node %s in step %s but cannot confirm whether the reboot ran%s The next step was not run, and KubeNeuron starts no other repair on this node until you resolve this incident or the node comes back with a new boot ID.", inc.Target.Node, step.Name, ran)
 		h.Check = "Check whether the node rebooted and whether it is Ready. After you handle it, run"
+	}
+	if cause != "" {
+		h.Check = inventory.StartRefusalIncidentAdvice(refusal) + ". " + h.Check
+	}
+	return h
+}
+
+// resetEvidenceHandover is the handover for a reset step held past the
+// deadline because the device information it needs did not come from the
+// node. Where the agent there does not start for refusal (see
+// nodeAgentRefusal), it says that instead, and what to check.
+func resetEvidenceHandover(inc *types.Incident, step *playbook.Step, err error, refusal string) handover {
+	h := handover{
+		What:        fmt.Sprintf("KubeNeuron did not start the reset in step %s: before the deadline it did not get the device information it needs from node %s.", step.Name, inc.Target.Node),
+		Check:       "Check that the KubeNeuron agent on the node is running and reports the device, and whether earlier steps of this incident left the node cordoned or drained. After you handle the device by hand, run",
+		Command:     "kubeneuronctl resolve " + inc.ID,
+		auditParams: map[string]string{"cause": "accelerator reset evidence still unavailable past the evidence deadline: " + err.Error()},
+	}
+	if cause := inventory.StartRefusalCause(refusal); cause != "" {
+		h.What = fmt.Sprintf("KubeNeuron did not run step %s on node %s: the agent there does not start because %s.", step.Name, inc.Target.Node, cause)
+		h.Check = inventory.StartRefusalIncidentAdvice(refusal) + ". Check whether earlier steps of this incident left the node cordoned or drained. After you handle the device by hand, run"
 	}
 	return h
 }

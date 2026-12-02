@@ -93,13 +93,52 @@ func agentDoesNotStart(reason string, n int) string {
 	nodes, there := fmt.Sprintf("%d %s", n, Plural(n, "node", "nodes")), Plural(n, "that node", "those nodes")
 	switch reason {
 	case "SMIMissing":
-		return "The managed agent does not start on " + nodes + ": it could not find nvidia-smi in the host tooling set in spec.agent.hostTooling. " +
+		return "The managed agent does not start on " + nodes + ": " + StartRefusalCause(reason) + ". " +
 			"Check that nvidia-smi is at that place on " + there + ". If a node's image differs from the others, keep the agent off it with spec.agent.nodeSelector; " +
 			"otherwise correct spec.agent.hostTooling. Until then faults that only the agent detects are not detected on " + there + "."
 	case "DriverUnavailable":
-		return "The managed agent does not start on " + nodes + ": it found nvidia-smi but could not read the NVIDIA GPUs with it. " +
+		return "The managed agent does not start on " + nodes + ": " + StartRefusalCause(reason) + ". " +
 			"The kubelet restarts the agent, and it starts once nvidia-smi can read the GPUs. If the message stays, check the NVIDIA driver on " + there + ". " +
 			"Until then faults that only the agent detects are not detected on " + there + "."
+	}
+	return ""
+}
+
+// StartRefusalCause says why an agent does not start, for the reason its
+// exit code names: SMIMissing (ExitSMIMissing) or DriverUnavailable
+// (ExitDriverUnavailable); "" for any other reason. The text is the code's,
+// never the agent's own output.
+func StartRefusalCause(reason string) string {
+	switch reason {
+	case "SMIMissing":
+		return "it could not find nvidia-smi in the host tooling set in spec.agent.hostTooling"
+	case "DriverUnavailable":
+		return "it found nvidia-smi but could not read the NVIDIA GPUs with it"
+	}
+	return ""
+}
+
+// StartRefusalAdvice says what to check on one node whose agent does not
+// start for reason, as StartRefusalCause names it, in a message that stays
+// while the agent does not start; "" for any other reason.
+func StartRefusalAdvice(reason string) string {
+	return startRefusalAdvice(reason, "If the message stays")
+}
+
+// StartRefusalIncidentAdvice is that advice in the texts of an incident,
+// which it sends once.
+func StartRefusalIncidentAdvice(reason string) string {
+	return startRefusalAdvice(reason, "If the agent still does not start")
+}
+
+func startRefusalAdvice(reason, stays string) string {
+	switch reason {
+	case "SMIMissing":
+		return "Check that nvidia-smi is at that place on this node. " +
+			"If this node's image differs from the others, keep the agent off this node with spec.agent.nodeSelector; otherwise correct spec.agent.hostTooling"
+	case "DriverUnavailable":
+		return "The kubelet restarts the agent, and it starts once nvidia-smi can read the GPUs. " +
+			stays + ", check the NVIDIA driver on this node"
 	}
 	return ""
 }

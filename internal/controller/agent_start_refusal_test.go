@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -286,18 +288,29 @@ func refusalSnapshotController(t *testing.T, c *Controller) *Controller {
 	return built
 }
 
-// Readiness of a node whose agent does not start names why; any other
-// request is captured as before, without reading the agent Pods.
+// Readiness of a node whose agent does not start names why, also for a
+// health check, a simulation and an autonomy plan; the controller's own
+// reset admission is captured as before, without reading the agent Pods.
 func TestReadinessSnapshotNamesWhyTheAgentDoesNotStart(t *testing.T) {
 	reads := 0
 	c := refusalSnapshotController(t, &Controller{agentStartRefusals: func(context.Context) (map[string]string, error) {
 		reads++
 		return map[string]string{"n1": "DriverUnavailable"}, nil
 	}})
-	for _, class := range []decision.ActionClass{decision.ActionDiagnostic, decision.ActionRemediate, decision.ActionAutonomous} {
+	snapshot, err := c.BuildDecisionSnapshot(t.Context(), "n1", decision.Request{Class: decision.ActionRemediate})
+	if err != nil || snapshot.AgentStartRefusal != "" || reads != 0 {
+		t.Fatalf("reset admission: refusal %q, %v, %d reads", snapshot.AgentStartRefusal, err, reads)
+	}
+	for _, class := range []decision.ActionClass{decision.ActionDiagnostic, decision.ActionSimulate, decision.ActionAutonomous} {
 		snapshot, err := c.BuildDecisionSnapshot(t.Context(), "n1", decision.Request{Class: class})
-		if err != nil || snapshot.AgentStartRefusal != "" || reads != 0 {
-			t.Fatalf("%s: refusal %q, %v, %d reads", class, snapshot.AgentStartRefusal, err, reads)
+		if err != nil || snapshot.AgentStartRefusal != "DriverUnavailable" {
+			t.Fatalf("%s: refusal %q, %v", class, snapshot.AgentStartRefusal, err)
+		}
+		// The test gate is in DryRun, which blocks a health check first.
+		got := decision.Evaluate(snapshot)
+		if got.Permitted() || slices.Contains(got.ReasonCodes, decision.ReasonAgentStartRefused) ||
+			!strings.HasPrefix(got.Explanation, "the agent on this node does not start: it found nvidia-smi but could not read the NVIDIA GPUs with it. ") {
+			t.Fatalf("%s: %s %v %q", class, got.State, got.ReasonCodes, got.Explanation)
 		}
 	}
 	for node, want := range map[string]decision.ReasonCode{"n1": decision.ReasonAgentStartRefused, "n2": decision.ReasonNoHealthyAgent} {

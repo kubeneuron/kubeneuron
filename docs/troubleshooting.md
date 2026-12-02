@@ -131,8 +131,19 @@ Where it shows:
   in the `NODE` column of `kubectl -n <ns> get pods -l kubeneuron.io/agent=true -o wide`.
 - `kubectl -n <ns> logs <agent-pod> --previous`: for code 78 the path where
   the agent looked for nvidia-smi, for code 79 the error of nvidia-smi.
+- The `agent-down` incident that the `KubeNeuronAgentDown` alert opens for
+  the node: its notification, its detail (`kubeneuronctl incidents show <id>`,
+  the panel) and its hand-over when it keeps coming back say that the agent
+  on this node does not start, with the cause and what to check. Its
+  evidence names the cause, and its fault location stays `unknown`.
+- Another incident's GPU step on the node that goes to a person: a reset
+  held past the deadline for the device information says that the step did
+  not run because the agent there does not start. A step whose answer was
+  lost, or a verification that could not confirm recovery, gives the same
+  cause as the reason.
 
-While an updated agent restarts, the agent update stops on the remaining
+Where the controller cannot read the exit codes, the texts of an incident
+are as before. While an updated agent restarts, the agent update stops on the remaining
 nodes of its DaemonSet (see [Agent updates](operations.md#agent-updates)).
 Checked in unit tests; it has not run on a live cluster.
 

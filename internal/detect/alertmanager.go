@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -96,6 +97,26 @@ func ObserveOnly(class types.ProblemClass) (string, bool) {
 // observe-only class, or "" when its reason says all there is.
 func ObserveOnlyAdvice(class types.ProblemClass) string {
 	return observeOnlyClasses[class].advice
+}
+
+// AgentStartRefusalParam is the audit parameter in which the controller
+// records, on the row that sends an agent-down incident to OBSERVING, the
+// start refusal that AgentDoesNotStart says the incident's reason and advice
+// for.
+const AgentStartRefusalParam = "agent_start_refusal"
+
+// AgentDoesNotStart is the reason and the advice of an agent-down incident
+// whose agent does not start, for the start refusal the controller reads
+// from the exit code of its Pod: SMIMissing or DriverUnavailable. ok is
+// false for any other value, and the incident says what ObserveOnly says.
+// The text is the code's, never the agent's own output.
+func AgentDoesNotStart(refusal string) (reason, advice string, ok bool) {
+	cause := inventory.StartRefusalCause(refusal)
+	if cause == "" {
+		return "", "", false
+	}
+	return "no data from the node because the agent on this node does not start: " + cause,
+		inventory.StartRefusalIncidentAdvice(refusal) + ".", true
 }
 
 // LifetimeCount reports whether class counts errors over the device's life

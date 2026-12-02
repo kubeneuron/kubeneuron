@@ -136,10 +136,11 @@ func TestVMAlertRouteTakesAVMAlertBody(t *testing.T) {
 type classOperator struct {
 	*fakeOperator
 	class types.ProblemClass
+	audit []*types.AuditEntry
 }
 
 func (o *classOperator) IncidentDetail(_ context.Context, id string) (*types.Incident, []*types.AuditEntry, error) {
-	return &types.Incident{ID: id, Class: o.class}, nil, nil
+	return &types.Incident{ID: id, Class: o.class}, o.audit, nil
 }
 
 // The incident detail says in one sentence why an observe-only class runs
@@ -165,6 +166,54 @@ func TestIncidentDetailSaysObserveOnly(t *testing.T) {
 		if !strings.HasPrefix(detail.ObserveOnly, want.start) || !strings.HasSuffix(detail.ObserveOnly, want.end) ||
 			(want.start == "") != (detail.ObserveOnly == "") {
 			t.Errorf("%s: observe_only %q, want it to start with %q and end with %q", class, detail.ObserveOnly, want.start, want.end)
+		}
+	}
+}
+
+// The detail of an agent-down incident whose agent does not start says why,
+// and what to check, from the refusal the controller recorded on the row that
+// sent the incident to OBSERVING, the latest such row. Without one, and for
+// any other class, it says what it said before.
+func TestIncidentDetailSaysWhyTheAgentDoesNotStart(t *testing.T) {
+	observed := func(refusal string) *types.AuditEntry {
+		entry := &types.AuditEntry{Action: "observe-only", FromState: types.StateOpen, ToState: types.StateObserving}
+		if refusal != "" {
+			entry.Params = map[string]string{detect.AgentStartRefusalParam: refusal}
+		}
+		return entry
+	}
+	opened := &types.AuditEntry{Action: "open", ToState: types.StateOpen}
+	plain := "no data from the node: the agent stopped reporting; no recovery step runs"
+	for _, tc := range []struct {
+		name  string
+		class types.ProblemClass
+		audit []*types.AuditEntry
+		want  string
+	}{
+		{"SMIMissing", types.ClassAgentDown, []*types.AuditEntry{opened, observed("SMIMissing")},
+			"no data from the node because the agent on this node does not start: it could not find nvidia-smi in the host tooling set in spec.agent.hostTooling; no recovery step runs. " +
+				"Check that nvidia-smi is at that place on this node. If this node's image differs from the others, keep the agent off this node with spec.agent.nodeSelector; otherwise correct spec.agent.hostTooling."},
+		{"DriverUnavailable", types.ClassAgentDown, []*types.AuditEntry{opened, observed("DriverUnavailable"), {Action: "evidence"}},
+			"no data from the node because the agent on this node does not start: it found nvidia-smi but could not read the NVIDIA GPUs with it; no recovery step runs. " +
+				"The kubelet restarts the agent, and it starts once nvidia-smi can read the GPUs. If the agent still does not start, check the NVIDIA driver on this node."},
+		{"no refusal recorded", types.ClassAgentDown, []*types.AuditEntry{opened, observed("")}, plain},
+		{"not observed yet", types.ClassAgentDown, []*types.AuditEntry{opened}, plain},
+		{"an unknown value", types.ClassAgentDown, []*types.AuditEntry{opened, observed("Unknown")}, plain},
+		{"the latest row recorded none", types.ClassAgentDown, []*types.AuditEntry{opened, observed("SMIMissing"), observed("")}, plain},
+		{"another class", types.ClassExporterDown, []*types.AuditEntry{opened, observed("SMIMissing")},
+			"no GPU metrics from the node: the metrics exporter stopped reporting; no recovery step runs"},
+	} {
+		handler := operatorServer(&classOperator{fakeOperator: &fakeOperator{}, class: tc.class, audit: tc.audit}, "secret")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, operatorRequest("GET", "/api/v1/incidents/i1", "secret", ""))
+		var detail struct {
+			ObserveOnly string `json:"observe_only"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+			t.Fatal(err)
+		}
+		if detail.ObserveOnly != tc.want {
+			t.Errorf("%s: observe_only %q, want %q", tc.name, detail.ObserveOnly, tc.want)
 		}
 	}
 }

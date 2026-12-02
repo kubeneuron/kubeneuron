@@ -256,12 +256,14 @@ type Snapshot struct {
 	// RuntimeDidNotExposeGPUs or DeviceAccessDisabled. Only the explanation
 	// reads it.
 	GPUVisibilityReason string `json:"gpu_visibility_reason,omitempty"`
-	// AgentStartRefusal is set by the builder, for a request that observes
-	// the node, where the node's agent Pod is not ready and its agent last
-	// exited because it refuses to start: SMIMissing, where it could not find
-	// nvidia-smi on a node whose PCI bus shows an NVIDIA GPU or cannot be
-	// read, or DriverUnavailable, where nvidia-smi could not read the GPUs.
-	// Readiness names that cause; any other value is ignored.
+	// AgentStartRefusal is set by the builder where the node's agent Pod is
+	// not ready and its agent last exited because it refuses to start:
+	// SMIMissing, where it could not find nvidia-smi on a node whose PCI bus
+	// shows an NVIDIA GPU or cannot be read, or DriverUnavailable, where
+	// nvidia-smi could not read the GPUs. A request that observes the node is
+	// refused for that cause; any other request is decided as before, and
+	// where it is not eligible, its explanation names the cause first. Any
+	// other value is ignored.
 	AgentStartRefusal string `json:"agent_start_refusal,omitempty"`
 	// HostToolingDisabled records that node-level actions are disabled.
 	HostToolingDisabled bool `json:"host_tooling_disabled,omitempty"`
@@ -656,6 +658,15 @@ func finalize(result Result, state State, reasons []ReasonCode, s Snapshot) Resu
 	result.ReasonCodes = canonicalReasons(reasons)
 	result.RequiredActions = requiredActions(result.ReasonCodes, s)
 	result.Explanation = explanation(result.ReasonCodes, s)
+	// Any other request than one that observes the node is decided as
+	// before on a node whose agent does not start. Where it is not
+	// eligible, its explanation says that first.
+	if refused := agentStartRefusedExplanation(s); refused != "" && state != StateEligible && !observing(s.Request) {
+		if result.Explanation != "" {
+			refused += ". " + result.Explanation
+		}
+		result.Explanation = refused
+	}
 	result.HumanSummary = summary(state, result.ReasonCodes)
 	if result.Explanation != "" {
 		result.HumanSummary += " — " + result.Explanation
@@ -1035,17 +1046,11 @@ func noActionAllowedExplanation(s Snapshot) string {
 // start and what to check, from AgentStartRefusal, and nothing for any other
 // value. The text is the code's, never the agent's own output.
 func agentStartRefusedExplanation(s Snapshot) string {
-	switch s.AgentStartRefusal {
-	case "SMIMissing":
-		return "the agent on this node does not start: it could not find nvidia-smi in the host tooling set in spec.agent.hostTooling. " +
-			agentStartRefusedSteps + "Check that nvidia-smi is at that place on this node. " +
-			"If this node's image differs from the others, keep the agent off this node with spec.agent.nodeSelector; otherwise correct spec.agent.hostTooling"
-	case "DriverUnavailable":
-		return "the agent on this node does not start: it found nvidia-smi but could not read the NVIDIA GPUs with it. " +
-			agentStartRefusedSteps + "The kubelet restarts the agent, and it starts once nvidia-smi can read the GPUs. " +
-			"If the message stays, check the NVIDIA driver on this node"
+	cause := inventory.StartRefusalCause(s.AgentStartRefusal)
+	if cause == "" {
+		return ""
 	}
-	return ""
+	return "the agent on this node does not start: " + cause + ". " + agentStartRefusedSteps + inventory.StartRefusalAdvice(s.AgentStartRefusal)
 }
 
 // agentStartRefusedSteps says what a node whose agent does not start keeps

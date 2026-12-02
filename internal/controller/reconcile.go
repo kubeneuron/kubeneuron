@@ -184,10 +184,10 @@ func (c *Controller) advanceOpen(ctx context.Context, inc *types.Incident) (err 
 		}()
 	}
 	if flapping {
-		return c.quarantine(ctx, inc, recurringHandover(inc, c.onlyObserved(ctx, inc)))
+		return c.quarantine(ctx, inc, recurringHandover(inc, c.onlyObserved(ctx, inc), c.agentDownRefusal(ctx, inc)))
 	}
-	if reason, ok := detect.ObserveOnly(inc.Class); ok {
-		return c.transition(ctx, inc, types.StateObserving, "system", "observe-only", reason, nil)
+	if reason, params, ok := c.observeOnlyReason(ctx, inc); ok {
+		return c.transition(ctx, inc, types.StateObserving, "system", "observe-only", reason, params)
 	}
 	book, hasBook := c.runtimeConfig(ctx).Engine.Playbook(inc.Playbook)
 	if !hasBook || isObservePlaybook(book) {
@@ -304,8 +304,8 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 	}
 	// Whatever brought an observe-only class here (an incident that opened
 	// before this build, a hand-made binding), no step runs for it.
-	if reason, ok := detect.ObserveOnly(inc.Class); ok {
-		return c.transition(ctx, inc, types.StateObserving, "system", "observe-only", reason, nil)
+	if reason, params, ok := c.observeOnlyReason(ctx, inc); ok {
+		return c.transition(ctx, inc, types.StateObserving, "system", "observe-only", reason, params)
 	}
 	book, ok := c.runtimeConfig(ctx).Engine.Playbook(inc.Playbook)
 	if !ok {
@@ -1150,12 +1150,7 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 					"incident", inc.ID, "reason", reason)
 				return c.noteVerifyWait(ctx, inc, reason)
 			}
-			h := handover{
-				What:        "KubeNeuron could not confirm recovery before the verification deadline.",
-				Check:       "Check the affected node's health yourself, and that the KubeNeuron agent on that node is running. Then run",
-				Command:     resolveCommand(inc.ID),
-				auditParams: map[string]string{"cause": reason},
-			}
+			h := verifyDeadlineHandover(inc, reason, c.nodeAgentRefusal(ctx, inc.Target.Node))
 			if err := c.handOver(ctx, inc, "system", "verify-evidence", h, false); err != nil {
 				return err
 			}

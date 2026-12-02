@@ -1165,28 +1165,34 @@ func (c *Controller) afterSignalCommitted(ctx context.Context, sig types.Signal,
 			c.log.Warn("could not record opening node conditions", "incident", opened.ID, "err", err)
 		}
 	}
-	c.recordEvidence(ctx, opened, sig.Source)
+	refusal := c.agentDownRefusal(ctx, opened)
+	c.recordEvidence(ctx, opened, sig.Source, refusal)
 	metrics.IncidentsOpened.WithLabelValues(string(opened.Class)).Inc()
 	return c.notify(ctx, notify.NotifyEvent{
 		Kind: notify.EventOpened, Incident: opened,
-		Message: openedMessage(opened),
+		Message: openedMessage(opened, refusal),
 	})
 }
 
 // openedMessage is the notification of a new incident. For an observe-only
 // class with advice it also names the GPU, says why nothing runs and what a
 // person can do: such an incident can stay open for months, and this
-// notification is the one message it sends until it resolves.
-func openedMessage(inc *types.Incident) string {
+// notification is the one message it sends until it resolves. An agent-down
+// incident whose agent does not start for refusal (see agentDownRefusal)
+// says why, and what to check.
+func openedMessage(inc *types.Incident, refusal string) string {
 	message := fmt.Sprintf("incident opened: %s on %s (playbook: %s)", inc.Class, inc.Target.Node, orNone(inc.Playbook))
+	reason, _ := detect.ObserveOnly(inc.Class)
 	advice := detect.ObserveOnlyAdvice(inc.Class)
+	if why, what, ok := detect.AgentDoesNotStart(refusal); ok {
+		reason, advice = why, what
+	}
 	if advice == "" {
 		return message
 	}
 	if inc.Target.IsGPU() {
 		message += fmt.Sprintf(", GPU %d (%s)", inc.Target.GPUIndex, inc.Target.GPUUUID)
 	}
-	reason, _ := detect.ObserveOnly(inc.Class)
 	return fmt.Sprintf("%s. %s%s. KubeNeuron takes no action on the node. %s",
 		message, strings.ToUpper(reason[:1]), reason[1:], advice)
 }
