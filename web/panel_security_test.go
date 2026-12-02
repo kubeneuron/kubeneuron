@@ -6,9 +6,33 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 )
+
+// The panel's Content-Security-Policy runs only its one inline script, by
+// digest, and applies only its one inline stylesheet: the page has no other
+// script, no inline handler and no javascript: URL, in its markup or in the
+// markup its script builds.
+func TestPanelHasNoInlineCode(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	if n := strings.Count(page, "<script"); n != 1 || !strings.Contains(page, "<script>") {
+		t.Fatalf("%d script elements, want one inline <script>", n)
+	}
+	if n := strings.Count(page, "<style"); n != 1 || !strings.Contains(page, "<style>") {
+		t.Fatalf("%d style elements, want one inline <style>", n)
+	}
+	for _, re := range []string{`(?i)<[a-z][^<>]*\son[a-z]+\s*=`, `(?i)javascript:`, `(?i)<link\b`, `(?i)\bsrc\s*=\s*["']?https?:`} {
+		if m := regexp.MustCompile(re).FindString(page); m != "" {
+			t.Errorf("panel has %q", m)
+		}
+	}
+}
 
 // A token is exchanged for a session: after a sign-in, by the form or with a
 // token an older panel left in the tab, neither storage holds it and no

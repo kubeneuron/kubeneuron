@@ -362,7 +362,9 @@ const {id, tags} = JSON.parse(process.argv[1]);
 var filter = "";
 const calls = [];
 for (const name of ["openDrawer", "decide", "acknowledgeIncident", "resolveIncident", "renderIncidents", "showPreview", "createPreview", "revokeCandidate",
-  "cancelHealthCheck", "createIncidentFromSimulation", "showAutonomy", "attachAutonomySimulation", "approveAutonomy", "mutateAutonomy", "recomputeImpact", "toggleImpactItems"]) {
+  "cancelHealthCheck", "createIncidentFromSimulation", "showAutonomy", "attachAutonomySimulation", "approveAutonomy", "mutateAutonomy", "recomputeImpact", "toggleImpactItems",
+  "saveToken", "setPause", "logout", "loadReadiness", "uploadCandidate", "requestHealthCheck", "createSimulation", "createAutonomyPlan", "loadAudit",
+  "closeDrawer", "refreshDecidedIncident"]) {
   globalThis[name] = (...args) => calls.push([name, ...args]);
 }
 globalThis.sessionStorage = {setItem: (...args) => calls.push(["sessionStorage.setItem", ...args])};
@@ -403,6 +405,9 @@ process.stdout.write(JSON.stringify(out));
 		}
 		if len(tag.Calls) == 0 {
 			t.Errorf("%s: no action ran", action)
+			continue
+		}
+		if len(tag.Data) == 1 { // a control whose action takes no value
 			continue
 		}
 		args := tag.Calls[0][1:]

@@ -252,7 +252,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
     <div class="brand"><div class="mark"></div><b style="font-size:1.15rem">KubeNeuron</b></div>
     <p class="lead">GPU incident control. Sign in to view the fleet, follow incidents, and approve remediation steps — every action is audited under your identity.</p>
 
-    <form id="pwform" style="display:none" onsubmit="return doLogin(event)">
+    <form id="pwform" style="display:none">
       <div class="field"><label for="lu">Username</label><input id="lu" autocomplete="username" required></div>
       <div class="field"><label for="lp">Password</label><input id="lp" type="password" autocomplete="current-password" required></div>
       <button class="btn primary" style="width:100%" type="submit">Sign in</button>
@@ -268,7 +268,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
     <details class="tok" id="tokblock">
       <summary>Use an API token instead</summary>
       <div class="row"><input id="token" type="password" placeholder="operator token" style="flex:1">
-        <button class="btn" type="button" onclick="saveToken()">Connect</button></div>
+        <button class="btn" type="button" data-action="sign-in-token">Connect</button></div>
     </details>
 
     <div class="err" id="loginErr"></div>
@@ -290,12 +290,12 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
       <a href="#/audit" data-view="audit"><span class="ic">≣</span> Audit</a>
     </nav>
     <div class="spacer"></div>
-    <div id="pauseChip">⏸ Automation paused<div id="storeOlder" style="display:none;margin-top:.4rem;color:var(--fg)"><p>Automation was paused by the controller: the workflow store is older than the one this controller last used (restored from a backup or replaced). A pause and approval decisions made after that point are not in this store. Check the incidents waiting for approval and the cordons on your nodes: <span class="mono">kubeneuronctl incidents --state AWAITING_APPROVAL</span></p><p>When you have checked them, resume automation: <span class="mono">kubeneuronctl resume</span></p></div><button class="btn good" onclick="setPause(false)">Resume</button></div>
-    <button class="btn danger" id="pauseButton" style="margin:.2rem" onclick="setPause(true)">⏸ Pause automation</button>
+    <div id="pauseChip">⏸ Automation paused<div id="storeOlder" style="display:none;margin-top:.4rem;color:var(--fg)"><p>Automation was paused by the controller: the workflow store is older than the one this controller last used (restored from a backup or replaced). A pause and approval decisions made after that point are not in this store. Check the incidents waiting for approval and the cordons on your nodes: <span class="mono">kubeneuronctl incidents --state AWAITING_APPROVAL</span></p><p>When you have checked them, resume automation: <span class="mono">kubeneuronctl resume</span></p></div><button class="btn good" data-action="resume">Resume</button></div>
+    <button class="btn danger" id="pauseButton" style="margin:.2rem" data-action="pause">⏸ Pause automation</button>
     <div class="userbox">
       <div class="avatar" id="avatar">·</div>
       <div class="who"><b id="whoName">—</b><span id="whoMethod"></span></div>
-      <button class="linkish" onclick="logout()" title="Sign out">⎋</button>
+      <button class="linkish" data-action="logout" title="Sign out">⎋</button>
     </div>
   </aside>
 
@@ -304,7 +304,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
     <section id="view-overview" style="display:none">
       <div class="viewhead"><h1>Overview</h1><span class="sub" id="ovSub"></span><span class="live">live</span></div>
       <div class="sectiontitle"><label for="reportWindow">Recovery report</label>
-        <select id="reportWindow" onchange="loadRecoveryReport()">
+        <select id="reportWindow">
           <option value="24h">Last 24 hours</option><option value="168h" selected>Last 7 days</option><option value="720h">Last 30 days</option>
         </select>
       </div>
@@ -348,7 +348,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
         <input id="readyTenant" placeholder="tenant">
         <input id="readyCluster" placeholder="cluster">
         <label class="small dim"><input id="readyStale" type="checkbox"> stale only</label>
-        <button class="btn" onclick="loadReadiness(true)">Refresh</button>
+        <button class="btn" data-action="refresh-readiness">Refresh</button>
       </div>
       <div id="readinessCeiling"></div>
       <table class="card"><thead><tr><th>Node</th><th>Decision</th><th>Reasons / prerequisites</th><th>Evidence</th><th>Profile</th><th>Config</th></tr></thead><tbody id="readinessRows"></tbody></table>
@@ -361,13 +361,13 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
       <div class="filters card"><input id="opsTenant" placeholder="tenant scope (optional)"><input id="opsCluster" placeholder="cluster scope (optional)"><span class="small dim">Scope is checked against controller-owned node labels.</span></div>
       <div class="opsgrid">
         <div class="card panel"><h2>Candidate configuration</h2><p>Upload a strict YAML/JSON candidate. It is never applied to Kubernetes from this console.</p>
-          <div class="stack"><input id="candidateFile" type="file" accept=".yaml,.yml,.json,application/yaml,application/json"><input id="candidateActor" placeholder="audited actor (required with shared token)"><button class="btn primary" onclick="uploadCandidate()">Upload candidate</button></div>
+          <div class="stack"><input id="candidateFile" type="file" accept=".yaml,.yml,.json,application/yaml,application/json"><input id="candidateActor" placeholder="audited actor (required with shared token)"><button class="btn primary" data-action="upload-candidate">Upload candidate</button></div>
         </div>
         <div class="card panel"><h2>Health check</h2><p>Passive uses existing evidence; Quick queues bounded agent diagnostics. Extended also requires a verified Kubernetes bearer identity in the <code>diagnostics-extended</code> and <code>disruption-budget-approver</code> groups plus a live maintenance window; shared tokens and browser sessions are rejected.</p>
-          <div class="stack"><input id="healthNode" placeholder="node"><input id="healthReason" placeholder="reason"><div class="row"><select id="healthProfile"><option>Passive</option><option>Quick</option><option>Extended</option></select><input id="healthDevice" placeholder="device ID"></div><input id="healthActor" placeholder="audited actor"><button class="btn primary" onclick="requestHealthCheck()">Request health check</button></div>
+          <div class="stack"><input id="healthNode" placeholder="node"><input id="healthReason" placeholder="reason"><div class="row"><select id="healthProfile"><option>Passive</option><option>Quick</option><option>Extended</option></select><input id="healthDevice" placeholder="device ID"></div><input id="healthActor" placeholder="audited actor"><button class="btn primary" data-action="request-health-check">Request health check</button></div>
         </div>
         <div class="card panel"><h2>Simulation studio</h2><p>Build a frozen decision and action graph. Simulation never contacts an executor.</p>
-          <div class="stack"><input id="simulationNode" placeholder="node"><div class="row"><input id="simulationClass" placeholder="problem class"><input id="simulationAction" placeholder="action, e.g. reset-device"></div><div class="row"><input id="simulationScope" placeholder="scope, e.g. physical-device"><input id="simulationDevice" placeholder="device ID"></div><input id="simulationRationale" placeholder="operator rationale"><input id="simulationActor" placeholder="audited actor"><button class="btn primary" onclick="createSimulation()">Create simulation</button></div>
+          <div class="stack"><input id="simulationNode" placeholder="node"><div class="row"><input id="simulationClass" placeholder="problem class"><input id="simulationAction" placeholder="action, e.g. reset-device"></div><div class="row"><input id="simulationScope" placeholder="scope, e.g. physical-device"><input id="simulationDevice" placeholder="device ID"></div><input id="simulationRationale" placeholder="operator rationale"><input id="simulationActor" placeholder="audited actor"><button class="btn primary" data-action="create-simulation">Create simulation</button></div>
         </div>
       </div>
       <div class="sectiontitle">Candidates</div><table class="card"><thead><tr><th>ID</th><th>State</th><th>Digest</th><th>Expires</th><th>Actor</th><th style="text-align:right">Actions</th></tr></thead><tbody id="candidateRows"></tbody></table><div id="candidatesLatest"></div>
@@ -379,25 +379,25 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
     <!-- autonomy -->
     <section id="view-autonomy" style="display:none">
       <div class="viewhead"><h1>GPU autonomy plans</h1><span class="sub">Narrow, time-bounded envelopes — never a global automation switch</span></div>
-      <div class="opsgrid"><div class="card panel"><h2>Create plan</h2><p>Paste the REST plan JSON. It must carry a simulated decision and two distinct approval roles before canary. An approval is accepted only from a verified Kubernetes bearer identity in the requested group; shared tokens and browser sessions cannot approve.</p><textarea id="autonomyJSON" spellcheck="false" placeholder='{"selector":{"pool":"a100"}, ...}'></textarea><button class="btn primary" style="margin-top:.6rem" onclick="createAutonomyPlan()">Create autonomy plan</button></div><div class="card panel"><h2>Plan / rollout detail</h2><p>Every canary observation contains its immutable DecisionSnapshot link.</p><pre class="codebox" id="autonomyDetail">Select a plan to inspect its rollout.</pre></div></div>
+      <div class="opsgrid"><div class="card panel"><h2>Create plan</h2><p>Paste the REST plan JSON. It must carry a simulated decision and two distinct approval roles before canary. An approval is accepted only from a verified Kubernetes bearer identity in the requested group; shared tokens and browser sessions cannot approve.</p><textarea id="autonomyJSON" spellcheck="false" placeholder='{"selector":{"pool":"a100"}, ...}'></textarea><button class="btn primary" style="margin-top:.6rem" data-action="create-autonomy-plan">Create autonomy plan</button></div><div class="card panel"><h2>Plan / rollout detail</h2><p>Every canary observation contains its immutable DecisionSnapshot link.</p><pre class="codebox" id="autonomyDetail">Select a plan to inspect its rollout.</pre></div></div>
       <div class="sectiontitle">Approval and rollout queue</div><table class="card"><thead><tr><th>Plan</th><th>State</th><th>Action</th><th>Expires</th><th>Approvals</th><th style="text-align:right">Controls</th></tr></thead><tbody id="autonomyRows"></tbody></table><div id="autonomyLatest"></div>
     </section>
 
     <!-- audit -->
     <section id="view-audit" style="display:none">
       <div class="viewhead"><h1>Audit explorer</h1><span class="sub">Append-only, hash-chained operational events</span></div>
-      <div class="filters card"><input id="auditKind" placeholder="resource kind"><input id="auditTenant" placeholder="tenant"><input id="auditCluster" placeholder="cluster"><input id="auditActor" placeholder="actor"><input id="auditAction" placeholder="action"><button class="btn" onclick="loadAudit()">Search</button></div>
+      <div class="filters card"><input id="auditKind" placeholder="resource kind"><input id="auditTenant" placeholder="tenant"><input id="auditCluster" placeholder="cluster"><input id="auditActor" placeholder="actor"><input id="auditAction" placeholder="action"><button class="btn" data-action="load-audit">Search</button></div>
       <table class="card"><thead><tr><th>Time</th><th>Resource</th><th>Actor</th><th>Action</th><th>Decision / request</th><th>Result</th></tr></thead><tbody id="auditRows"></tbody></table><div id="auditLatest"></div>
     </section>
   </main>
 </div>
 
 <!-- drawer -->
-<div id="scrim" onclick="closeDrawer()"></div>
+<div id="scrim" data-action="close-drawer"></div>
 <div id="drawer">
   <div class="dhead">
     <div class="row1"><span class="pill" id="dState">—</span>
-      <span style="flex:1"></span><button class="linkish" onclick="closeDrawer()">✕ close</button></div>
+      <span style="flex:1"></span><button class="linkish" data-action="close-drawer">✕ close</button></div>
     <div class="mono" id="dId" style="margin-top:.5rem"></div>
     <div class="dactions" id="dActions"></div>
   </div>
@@ -1440,19 +1440,19 @@ async function renderDrawer(){
     const d = impactNotice.decided;
     if(d.decision === "withdrawn" && d.channel === "reset-unavailable"){
       notice.style.display = "block";
-      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the step cannot succeed, because a GPU reset is not possible on the node, and the incident went to a person. No decision is needed. <button class="btn" type="button" onclick="refreshDecidedIncident()">Refresh incident</button>`;
+      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the step cannot succeed, because a GPU reset is not possible on the node, and the incident went to a person. No decision is needed. <button class="btn" type="button" data-action="refresh-decided-incident">Refresh incident</button>`;
     } else if(d.decision === "withdrawn" && d.channel === "provider-unavailable"){
       notice.style.display = "block";
-      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the step cannot run while the incident waits for its cloud provider. No decision is needed; when the step can run, a new request follows if it still needs approval. <button class="btn" type="button" onclick="refreshDecidedIncident()">Refresh incident</button>`;
+      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the step cannot run while the incident waits for its cloud provider. No decision is needed; when the step can run, a new request follows if it still needs approval. <button class="btn" type="button" data-action="refresh-decided-incident">Refresh incident</button>`;
     } else if(d.decision === "withdrawn"){
       notice.style.display = "block";
-      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the fault was confirmed on the node, so the Automatic policy decides the step again. No decision is needed. <button class="btn" type="button" onclick="refreshDecidedIncident()">Refresh incident</button>`;
+      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the fault was confirmed on the node, so the Automatic policy decides the step again. No decision is needed. <button class="btn" type="button" data-action="refresh-decided-incident">Refresh incident</button>`;
     } else {
       const by = d.actor ? ` by <span class="mono" style="display:inline">${esc(d.actor)}</span>` : "";
       const via = d.channel ? ` via ${esc(d.channel)}` : "";
       const at = d.at ? ` at ${esc(utcTime(d.at))}` : "";
       notice.style.display = "block";
-      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was already decided: <b>${esc(d.decision || "decided")}</b>${by}${via}${at}. The first decision is final. <button class="btn" type="button" onclick="refreshDecidedIncident()">Refresh incident</button>`;
+      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was already decided: <b>${esc(d.decision || "decided")}</b>${by}${via}${at}. The first decision is final. <button class="btn" type="button" data-action="refresh-decided-incident">Refresh incident</button>`;
     }
   } else if(impactNotice && impactNotice.id === inc.id){
     notice.style.display = "block";
@@ -1549,12 +1549,29 @@ const ACTIONS = {
   "mutate-autonomy": d => mutateAutonomy(d.id, d.verb),
   "recompute-impact": d => recomputeImpact(d.id),
   "toggle-impact-items": d => toggleImpactItems(d.key),
+  // Controls whose action takes no value.
+  "sign-in-token": () => saveToken(),
+  "pause": () => setPause(true),
+  "resume": () => setPause(false),
+  "logout": () => logout(),
+  "refresh-readiness": () => loadReadiness(true),
+  "upload-candidate": () => uploadCandidate(),
+  "request-health-check": () => requestHealthCheck(),
+  "create-simulation": () => createSimulation(),
+  "create-autonomy-plan": () => createAutonomyPlan(),
+  "load-audit": () => loadAudit(),
+  "close-drawer": () => closeDrawer(),
+  "refresh-decided-incident": () => refreshDecidedIncident(),
 };
 document.addEventListener("click", e => {
   const el = e.target.closest && e.target.closest("[data-action]");
   if(el && Object.hasOwn(ACTIONS, el.dataset.action)) ACTIONS[el.dataset.action](el.dataset);
 });
 document.addEventListener("keydown", e => { if(e.key === "Escape") closeDrawer(); });
+// The page has no inline handler at all: its Content-Security-Policy runs
+// only this script.
+$("pwform").addEventListener("submit", doLogin);
+$("reportWindow").addEventListener("change", () => loadRecoveryReport());
 boot();
 </script>
 </body>
