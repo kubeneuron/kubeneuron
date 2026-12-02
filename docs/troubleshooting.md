@@ -118,6 +118,34 @@ recovers as a conservative *outcome unknown* rather than a second firing.
 `spec.safety.destructiveExecution`. Capture the incident audit trail and
 agent logs to establish what actually ran on an outcome-unknown action.
 
+## The agent exits because its action journal cannot be read
+
+The agent records each node-level step that it receives, starts and finishes
+in its action journal, `/var/lib/kube-neuron/actions.jsonl` on the node. When
+it starts, it reads the whole journal, so that it does not run again a step
+that an earlier run of the agent started. If a line cannot be read, or is not
+a record that can follow the lines before it, the agent does not start. It
+leaves the file as it is, and its log ends with a `fatal` error that names the
+file and the line, at every start:
+
+```text
+opening action journal: line 3 of /var/lib/kube-neuron/actions.jsonl cannot be read: invalid character 'x' looking for beginning of value; see "The agent exits because its action journal cannot be read" in docs/troubleshooting.md
+```
+
+A line that a full disk left in earlier versions is not refused: the start of
+a record whose write was cut short, followed by the whole record that the
+agent wrote next. The agent reads that line as the whole record, writes the
+journal again without the start, and logs `recovered action journal lines`
+with the line numbers.
+
+The agent does not guess what a line that it refuses held. Do not delete the
+line or the file: without the record of a step that the agent started, the
+agent can run that step again. Restrict access to any copy of the journal: it
+can contain per-action lease tokens.
+
+Checked in unit tests, the agent's exit read from its code; it has not run on
+a live cluster.
+
 ## Metrics/panel/CLI return 401 or 503
 
 `503 operator API disabled` — the controller has no `-api-token-file`.

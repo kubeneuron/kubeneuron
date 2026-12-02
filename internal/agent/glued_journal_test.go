@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -108,5 +109,35 @@ func TestAgentStartsOnAJournalWrittenOntoAFailedAppend(t *testing.T) {
 	}
 	if entry, ok := a.journal.Get(action.ID); !ok || entry.State != actionjournal.StateReported {
 		t.Fatalf("journal entry = %#v, found %t; want it reported", entry, ok)
+	}
+}
+
+// Any other line that the agent cannot read stops it at every start, with an
+// error that names the file and the line, and the file stays as it was.
+func TestAgentRefusesToStartOnAJournalLineThatDoesNotRead(t *testing.T) {
+	journalPath := filepath.Join(t.TempDir(), "actions.jsonl")
+	data := []byte("xyz\n")
+	if err := os.WriteFile(journalPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := "opening action journal: line 1 of " + journalPath + " cannot be read: "
+	for start := 1; start <= 2; start++ {
+		_, err := New(Config{
+			NodeName:          "gpu-node-1",
+			ControllerURL:     "http://controller.invalid",
+			AllowInsecureHTTP: true,
+			SpoolPath:         filepath.Join(t.TempDir(), "spool.jsonl"),
+			ActionJournalPath: journalPath,
+		}, &nvml.Fake{GPUs: []types.GPUInfo{{Index: 0, UUID: "GPU-test"}}}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.HasSuffix(err.Error(), " in docs/troubleshooting.md") {
+			t.Fatalf("start %d: New() error = %v, want %q… naming the troubleshooting section", start, err, want)
+		}
+		after, err := os.ReadFile(journalPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(after, data) {
+			t.Fatalf("start %d changed the journal it refused: %q", start, after)
+		}
 	}
 }

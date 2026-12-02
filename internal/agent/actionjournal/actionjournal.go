@@ -155,13 +155,14 @@ func Open(path string) (*Journal, error) {
 		bytes:     file.bytes,
 		recovered: file.glued,
 	}
-	for _, record := range file.records {
+	for i, record := range file.records {
 		// A complete record that cannot be applied is corruption, the final
 		// one too: an append that failed has no newline. Dropping the final
 		// record could take an action back from running to received while
-		// its lease still lets the agent start it again.
+		// its lease still lets the agent start it again. Each line holds one
+		// record.
 		if err := j.applyRecordLocked(record); err != nil {
-			return nil, fmt.Errorf("recover action journal: %w", err)
+			return nil, refusal(path, i+1, "is not a record that can follow the lines before it", err)
 		}
 	}
 	if file.torn || len(file.glued) > 0 {
@@ -677,29 +678,47 @@ func readRecords(path string) (journalFile, error) {
 		}
 		line := raw[:len(raw)-1]
 		if len(line) == 0 {
-			return journalFile{}, fmt.Errorf("invalid action journal record %d", index+1)
+			return journalFile{}, refusal(path, index+1, "is empty", nil)
 		}
 		var decodeErr error
 		if len(raw) <= maxRecordBytes {
 			var record diskRecord
 			if decodeErr = json.Unmarshal(line, &record); decodeErr == nil {
-				file.records = append(file.records, record)
-				file.bytes += int64(len(raw))
+				file.add(record, len(raw))
 				continue
 			}
 		}
 		record, ok := gluedRecord(line)
 		if !ok {
 			if decodeErr != nil {
-				return journalFile{}, fmt.Errorf("decode action journal record %d: %w", index+1, decodeErr)
+				return journalFile{}, refusal(path, index+1, "cannot be read", decodeErr)
 			}
-			return journalFile{}, fmt.Errorf("invalid action journal record %d", index+1)
+			return journalFile{}, refusal(path, index+1, fmt.Sprintf("has %d bytes, more than a record can have", len(raw)), nil)
 		}
-		file.records = append(file.records, record)
-		file.bytes += int64(len(raw))
+		file.add(record, len(raw))
 		file.glued = append(file.glued, index+1)
 	}
 	return file, nil
+}
+
+func (f *journalFile) add(record diskRecord, size int) {
+	f.records = append(f.records, record)
+	f.bytes += int64(size)
+}
+
+// troubleshooting is the section of docs/troubleshooting.md for a journal
+// that Open refuses.
+const troubleshooting = "The agent exits because its action journal cannot be read"
+
+// refusal is the error for a line of the journal at path that Open refuses,
+// for reason and the error that caused it, if any. It names the file and the
+// line rather than quoting the line, which holds a lease token.
+func refusal(path string, line int, reason string, cause error) error {
+	see := fmt.Sprintf("see %q in docs/troubleshooting.md", troubleshooting)
+	if cause == nil {
+		return fmt.Errorf("line %d of %s %s; %s", line, path, reason, see)
+	}
+	return fmt.Errorf("line %d of %s %s: %w; %s", line, path, reason, cause, see)
 }
 
 // recordStart is how every record line begins: json.Marshal writes the
