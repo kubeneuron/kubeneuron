@@ -127,10 +127,10 @@ func newDiskRecord(entry Entry) diskRecord {
 	return record
 }
 
-// Open creates or opens a local journal. A malformed final record is treated
-// as a torn write and is removed through an fsynced atomic replacement. A
-// malformed record before the final record is a corruption error: silently
-// skipping it could hide an action that did run.
+// Open creates or opens a local journal. A final line without its newline is
+// a torn write and is removed through an fsynced atomic replacement. Any
+// complete line that cannot be read or applied is a corruption error:
+// silently skipping it could hide an action that did run.
 func Open(path string) (*Journal, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, fmt.Errorf("action journal path is required")
@@ -148,18 +148,12 @@ func Open(path string) (*Journal, error) {
 		entries: make(map[string]Entry),
 		bytes:   bytesOnDisk,
 	}
-	for index, record := range records {
+	for _, record := range records {
+		// A complete record that cannot be applied is corruption, the final
+		// one too: an append that failed has no newline. Dropping the final
+		// record could take an action back from running to received while
+		// its lease still lets the agent start it again.
 		if err := j.applyRecordLocked(record); err != nil {
-			// A final snapshot which is syntactically complete but semantically
-			// invalid can still be a torn/corrupted append (for example, a
-			// storage tear that happens to leave valid JSON). The preceding
-			// snapshot is authoritative, so recover that tail just as we do a
-			// malformed final line. Corruption before the tail remains fatal.
-			if index == len(records)-1 {
-				records = records[:index]
-				tailCorrupt = true
-				break
-			}
 			return nil, fmt.Errorf("recover action journal: %w", err)
 		}
 	}
