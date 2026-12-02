@@ -161,6 +161,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "password sign-in is not configured", http.StatusNotFound)
 		return
 	}
+	if status, reason := s.checkSignIn(r); status != 0 {
+		http.Error(w, reason, status)
+		return
+	}
 	source := remoteSource(r)
 	var req struct {
 		Username string `json:"username"`

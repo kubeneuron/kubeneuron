@@ -21,10 +21,11 @@ func (r *routeRecorder) HandleFunc(pattern string, handler func(http.ResponseWri
 }
 
 // sessionExempt lists the state-changing routes that are not authenticated by
-// the session cookie and so are not subject to the same-origin check. A new
-// mutating route lands in the test below unless it is added here on purpose.
+// the session cookie and so are not held to the cookie mutations' same-origin
+// rule, with the rule they are held to instead. A new mutating route lands in
+// the test below unless it is added here on purpose.
 var sessionExempt = map[string]string{
-	"POST /api/v1/login": "authenticates with a password in the body, issues the cookie",
+	"POST /api/v1/login": "authenticates with a password in the body, issues the cookie; checkSignIn",
 }
 
 func sessionCookieFor(t *testing.T, handler http.Handler) *http.Cookie {

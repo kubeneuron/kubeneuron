@@ -41,6 +41,12 @@ refused too. Behind a reverse proxy the host is also matched against
 `application/json` (or a YAML type for a candidate upload), otherwise
 `415`. Bearer-token requests are not affected.
 
+The password sign-in, `POST /api/v1/login`, is held to the same origin test,
+so a page on another origin cannot sign a browser in to an account of its
+choosing, except that a request with none of the three headers, as a
+command-line client sends it, is accepted. Its body must be
+`application/json`, otherwise `415`.
+
 Critical operations additionally require Kubernetes TokenReview group
 membership. A browser session and the shared static token intentionally carry
 no such groups and cannot approve an autonomy plan or request Extended

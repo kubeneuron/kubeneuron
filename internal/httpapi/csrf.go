@@ -50,6 +50,27 @@ func (s *Server) checkSessionMutation(r *http.Request) (int, string) {
 	return 0, ""
 }
 
+// checkSignIn reports why a password sign-in must be refused, with the HTTP
+// status to answer, or 0 if it may proceed. A sign-in carries no cookie for
+// another origin to ride on, but a page that sends one signs the browser in
+// to an account the page chose, and the person's next actions are recorded
+// under it. The body must be JSON, which no form can send and no other origin
+// can without a preflight this server never answers; a request that says
+// where it comes from must also come from the panel's own origin. Unlike a
+// cookie mutation, a request that says nothing is not refused for that:
+// browsers say, command-line clients sign in without.
+func (s *Server) checkSignIn(r *http.Request) (int, string) {
+	if r.Header.Get("Sec-Fetch-Site") != "" || r.Header.Get("Origin") != "" || r.Header.Get("Referer") != "" {
+		if reason := s.crossOriginReason(r); reason != "" {
+			return http.StatusForbidden, "cross-origin request refused: " + reason
+		}
+	}
+	if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
+		return http.StatusUnsupportedMediaType, "request body must be application/json"
+	}
+	return 0, ""
+}
+
 // crossOriginReason returns "" when the request provably comes from the
 // panel's own origin. It fails closed: a request that carries none of
 // Sec-Fetch-Site, Origin, or Referer is refused, because every browser that
