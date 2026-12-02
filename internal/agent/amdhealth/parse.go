@@ -359,7 +359,9 @@ func (w *Watcher) parseROCmSMI(out []byte) ([]sample, error) {
 				w.warnUnreadableSection("rocm-retired-pages", index, !ok)
 			case strings.Contains(label, "temperature") &&
 				(strings.Contains(label, "junction") || strings.Contains(label, "hotspot")):
-				if f, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
+				// ParseFloat also reads "inf" and "nan", which are no
+				// temperature; an amd-smi reading is refused the same way.
+				if f, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
 					s.hotspotC = &f
 				}
 			}

@@ -485,6 +485,28 @@ func TestParseROCmSMIFallbackReadsPagesAndTemperature(t *testing.T) {
 	}
 }
 
+// A temperature that is not a finite number is no reading. With a critical
+// threshold configured, an "inf" junction temperature from rocm-smi must not
+// become a thermal fault.
+func TestROCmSMINonFiniteTemperatureIsAbsent(t *testing.T) {
+	output := func(value string) []byte {
+		return []byte(`{"card0":{"PCI Bus":"0000:C3:00.0","Temperature (Sensor junction) (C)":"` + value + `"}}`)
+	}
+	w := testWatcher(t, nil)
+	for _, value := range []string{"inf", "+Infinity", "-inf", "NaN"} {
+		samples, err := w.parseROCmSMI(output(value))
+		if err != nil || len(samples) != 1 || samples[0].hotspotC != nil {
+			t.Fatalf("temperature %q: samples %+v, err %v; want no temperature", value, samples, err)
+		}
+	}
+	w = &Watcher{NodeName: "amd-node-1", ROCmSMIPath: "rocm-smi", ThermalCriticalC: 100,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	w.run = func(context.Context, string, ...string) ([]byte, error) { return output("inf"), nil }
+	if got := w.poll(context.Background()); len(got) != 0 {
+		t.Fatalf("poll = %+v, want no events", got)
+	}
+}
+
 // TestROCmSMIUsedOnlyWhenAMDSMIFails pins the preference order and the fallback
 // itself: amd-smi is the richer source, so rocm-smi runs only when amd-smi
 // cannot answer this tick, and it is retried next tick rather than latched off.
