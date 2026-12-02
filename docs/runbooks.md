@@ -108,8 +108,8 @@ its `/readyz`, and the mTLS material if it logs TLS errors.
 
 Where the agent on the node last exited with code 78 or 79 and the kubelet
 restarts it, the incident says instead that there is no data from the node
-because the agent on this node does not start, with the cause and what to
-check (see [An agent Pod restarts with exit code 78 or 79](troubleshooting.md#an-agent-pod-restarts-with-exit-code-78-or-79)).
+because its agent does not start, with the cause and what to check (see
+[An agent Pod restarts with exit code 78 or 79](troubleshooting.md#an-agent-pod-restarts-with-exit-code-78-or-79)).
 Checked in unit tests; it has not run on a live cluster.
 
 The `up` rule of the dependency profile and of `configs/vmalert/gpu-rules.yaml`

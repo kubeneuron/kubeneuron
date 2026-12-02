@@ -13,10 +13,10 @@ func TestAgentDoesNotStartNamesTheCause(t *testing.T) {
 		refusal, reason, advice string
 	}{
 		{"SMIMissing",
-			"no data from the node because the agent on this node does not start: it could not find nvidia-smi in the host tooling set in spec.agent.hostTooling",
+			"no data from the node because its agent does not start: it could not find nvidia-smi in the host tooling set in spec.agent.hostTooling",
 			"Check that nvidia-smi is at that place on this node. If this node's image differs from the others, keep the agent off this node with spec.agent.nodeSelector; otherwise correct spec.agent.hostTooling."},
 		{"DriverUnavailable",
-			"no data from the node because the agent on this node does not start: it found nvidia-smi but could not read the NVIDIA GPUs with it",
+			"no data from the node because its agent does not start: it found nvidia-smi but could not read the NVIDIA GPUs with it",
 			"The kubelet restarts the agent, and it starts once nvidia-smi can read the GPUs. If the agent still does not start, check the NVIDIA driver on this node."},
 	} {
 		reason, advice, ok := AgentDoesNotStart(tc.refusal)

@@ -114,8 +114,8 @@ func TestAnAgentDownIncidentSaysWhyTheAgentDoesNotStart(t *testing.T) {
 			rule := "the agent stopped reporting; that says nothing about the device"
 			var params map[string]string
 			if tc.cause != "" {
-				reason = "no data from the node because the agent on this node does not start: " + tc.cause
-				opened += ". No data from the node because the agent on this node does not start: " + tc.cause +
+				reason = "no data from the node because its agent does not start: " + tc.cause
+				opened += ". No data from the node because its agent does not start: " + tc.cause +
 					". KubeNeuron takes no action on the node. " + tc.advice
 				rule = tc.rule
 				params = map[string]string{"agent_start_refusal": tc.own}
@@ -159,7 +159,7 @@ func TestAnEvaluatedAgentDownIncidentSaysWhyTheAgentDoesNotStart(t *testing.T) {
 			reason, _ := detect.ObserveOnly(types.ClassAgentDown)
 			var params map[string]string
 			if tc.cause != "" {
-				reason = "no data from the node because the agent on this node does not start: " + tc.cause
+				reason = "no data from the node because its agent does not start: " + tc.cause
 				params = map[string]string{"agent_start_refusal": tc.own}
 			}
 			if row := observeOnlyRow(t, st, inc.ID); row.FromState != types.StateEvaluating || row.Result != reason || !maps.Equal(row.Params, params) {

@@ -115,7 +115,7 @@ func AgentDoesNotStart(refusal string) (reason, advice string, ok bool) {
 	if cause == "" {
 		return "", "", false
 	}
-	return "no data from the node because the agent on this node does not start: " + cause,
+	return "no data from the node because its agent does not start: " + cause,
 		inventory.StartRefusalIncidentAdvice(refusal) + ".", true
 }
 
