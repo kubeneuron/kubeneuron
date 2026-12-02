@@ -79,7 +79,7 @@ apart without parsing the error text.
 |---|---|
 | `GET /api/v1/incidents` | list; filters `?state=OPEN,EXECUTING&node=<node>&limit=<n>`. An incident whose remove-first replacement waits carries `remove_first_held`, the line `kubeneuronctl status` prints for it. An `ecc-dbe-history` incident in `OBSERVING` carries `observed_lifetime_count: true`: `kubeneuronctl status` and the panel's Overview do not count it with the other incidents |
 | `GET /api/v1/incidents/{id}` | detail including the audit trail, the latest observed Kubernetes node conditions and the [incident evidence](#incident-evidence). Both provide context only and cannot trigger or authorize recovery. |
-| `POST /api/v1/incidents` | manual remediation trigger; body `{"node","class","actor?","gpu_uuid?","gpu_index?"}` — `node` and `class` are required; `actor` only with the static token |
+| `POST /api/v1/incidents` | manual remediation trigger; body `{"node","class","actor?","gpu_uuid?","gpu_index?"}` — `node` and `class` are required; a `node` that cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is refused with `400`, and so is a `class` with a character other than the letters a–z and A–Z, digits, `-`, `_` and `.`, one that does not start with a letter or a digit, or one longer than 63 characters; `actor` only with the static token |
 | `POST /api/v1/incidents/{id}/approve` | approve the pending step; body `{"actor","reason?","park_epoch?","impact_digest?"}` |
 | `POST /api/v1/incidents/{id}/reject` | reject the pending step; body `{"actor","reason?","park_epoch?","impact_digest?"}` |
 | `GET /api/v1/incidents/{id}/impact-preview[?round=N]` | the newest `impact-preview/v1` document of one approval round (the current round by default) — what the pending step and the disruptions downstream of it would touch (see below) |
@@ -815,7 +815,7 @@ approves a candidate.
 | `POST /api/v1/health-checks` | create a durable `Passive`, `Quick`, or `Extended` health check |
 | `GET /api/v1/health-checks`, `GET /api/v1/health-checks/{id}`, `GET /api/v1/nodes/{node}/health-checks` | inspect bounded diagnostic runs and outcomes |
 | `POST /api/v1/health-checks/{id}/cancel` | cancel an unleased diagnostic action with idempotency/version fencing |
-| `POST /api/v1/simulations`, `GET /api/v1/simulations`, `GET /api/v1/simulations/{id}` | create and inspect a no-side-effect frozen remediation graph |
+| `POST /api/v1/simulations`, `GET /api/v1/simulations`, `GET /api/v1/simulations/{id}` | create and inspect a no-side-effect frozen remediation graph; `POST` refuses a `class` outside the rule of `POST /api/v1/incidents` with `400` |
 | `POST /api/v1/incidents/from-simulation` | create/attach the durable incident using the frozen simulation, rationale, decision snapshot and evidence links |
 
 `Passive` captures existing evidence and never queues device work. For a

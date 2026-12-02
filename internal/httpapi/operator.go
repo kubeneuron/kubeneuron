@@ -19,6 +19,8 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/util/validation"
+
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/evidence"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
@@ -941,6 +943,16 @@ func (s *Server) handleManualIncident(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.Node) == "" || strings.TrimSpace(req.Class) == "" {
 		http.Error(w, "node and class are required", http.StatusBadRequest)
+		return
+	}
+	// Both become part of the incident's ID, which the panel, notifications
+	// and the commands they print carry.
+	if errs := validation.IsDNS1123Subdomain(req.Node); len(errs) != 0 {
+		http.Error(w, "node is not the name of a Kubernetes node: "+strings.Join(errs, "; "), http.StatusBadRequest)
+		return
+	}
+	if err := types.ProblemClass(req.Class).Validate(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	actor, err := s.resolveActor(r, req.Actor)

@@ -209,6 +209,16 @@ accelerator_profiles:
 	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"decision_snapshot_id"`) {
 		t.Fatalf("simulation = %d %s", rec.Code, rec.Body.String())
 	}
+
+	// A class outside the rule for classes is refused before anything is
+	// stored, and the refusal quotes it.
+	request = operatorRequest(http.MethodPost, "/api/v1/simulations", "secret", `{"actor":"alice","node":"gpu-a","device_id":"GPU-a","action":"reset-device","scope":"physical-device","class":"ecc-dbe'x","rationale":"check path"}`)
+	request.Header.Set("Idempotency-Key", "simulation-class")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, request)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `class "ecc-dbe'x"`) {
+		t.Fatalf("simulation with a class outside the rule = %d %s", rec.Code, rec.Body.String())
+	}
 }
 
 // Readiness, of the fleet and of one node, carries profile_selection in the

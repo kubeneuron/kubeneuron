@@ -179,6 +179,34 @@ const AgentResultGrace = 15 * time.Second
 // engine has a single vocabulary.
 type ProblemClass string
 
+// MaxClassLength is the longest class configuration may name.
+const MaxClassLength = 63
+
+// Validate checks a class named in configuration: letters, digits, '-',
+// '_' and '.', starting with a letter or a digit, at most MaxClassLength
+// characters. Classes are compared exactly, so "XID-79" and "xid-79" are
+// two classes. A class becomes part of incident IDs, metric
+// labels, notification texts and the CLI commands they print, so a class
+// with any other character is refused where it is written, not escaped
+// where it is used. Every built-in class follows the rule.
+func (c ProblemClass) Validate() error {
+	if c == "" {
+		return fmt.Errorf("class is required")
+	}
+	if len(c) > MaxClassLength {
+		return fmt.Errorf("class %q is longer than %d characters", string(c), MaxClassLength)
+	}
+	for i, r := range c {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case i > 0 && (r == '-' || r == '_' || r == '.'):
+		default:
+			return fmt.Errorf("class %q: use letters, digits, '-', '_' and '.', starting with a letter or a digit", string(c))
+		}
+	}
+	return nil
+}
+
 const (
 	ClassXIDApp          ProblemClass = "xid-app"           // XID 13/31/43/46: usually workload bugs
 	ClassECCDBE          ProblemClass = "ecc-dbe"           // XID 48/95, volatile DBE counters

@@ -87,3 +87,13 @@ func TestIncidentIDIsEscapedInThePath(t *testing.T) {
 		}
 	}
 }
+
+// A node that no Kubernetes node could be named is refused, as its name would
+// become part of the incident's ID, and the command says why.
+func TestRemediateSaysWhyItsNodeIsRefused(t *testing.T) {
+	server := fleetServer(t, 0)
+	_, err := runCommand(t, server.URL, "remediate", "node-a'", "--class", "ecc-dbe", "--actor", "alice")
+	if err == nil || !strings.Contains(err.Error(), "400 Bad Request: node is not the name of a Kubernetes node") {
+		t.Fatalf("remediate of a node with a quote: %v", err)
+	}
+}

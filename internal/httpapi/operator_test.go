@@ -379,6 +379,48 @@ func TestManualIncidentTriggersSignal(t *testing.T) {
 	}
 }
 
+// The node and class of a manual incident become part of its ID, which the
+// panel, notifications and the commands they print carry. A node no
+// Kubernetes node could be named, and a class outside the rule for classes,
+// are refused before a signal is sent.
+func TestManualIncidentNamesANodeAndAClassAnIDCanCarry(t *testing.T) {
+	for _, tc := range []struct {
+		node, class string
+		status      int
+	}{
+		{"gpu-a.pool-1.example", "ECC_dbe.v2", http.StatusAccepted},
+		{strings.Repeat("a", 253), strings.Repeat("c", types.MaxClassLength), http.StatusAccepted},
+		{"n1'", "ecc-dbe", http.StatusBadRequest},
+		{"N1", "ecc-dbe", http.StatusBadRequest},
+		{"n1;reboot", "ecc-dbe", http.StatusBadRequest},
+		{" n1", "ecc-dbe", http.StatusBadRequest},
+		{strings.Repeat("a", 254), "ecc-dbe", http.StatusBadRequest},
+		{"n1", "ecc-dbe'", http.StatusBadRequest},
+		{"n1", "ecc dbe", http.StatusBadRequest},
+		{"n1", "-ecc-dbe", http.StatusBadRequest},
+		{"n1", "<!channel>", http.StatusBadRequest},
+		{"n1", "$(id)", http.StatusBadRequest},
+		{"n1", strings.Repeat("c", types.MaxClassLength+1), http.StatusBadRequest},
+	} {
+		backend := &registrationBackend{}
+		s := New(backend)
+		s.EnableOperatorAPI(&fakeOperator{}, "secret")
+		body, err := json.Marshal(map[string]string{"node": tc.node, "class": tc.class, "actor": "alice"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		s.Routes().ServeHTTP(rec, operatorRequest("POST", "/api/v1/incidents", "secret", string(body)))
+		signals := 0
+		if tc.status == http.StatusAccepted {
+			signals = 1
+		}
+		if rec.Code != tc.status || len(backend.signals) != signals {
+			t.Errorf("node %q, class %q = %d %q with %d signals, want %d with %d", tc.node, tc.class, rec.Code, rec.Body.String(), len(backend.signals), tc.status, signals)
+		}
+	}
+}
+
 // The actor of a manual incident is the server's: the authenticated identity
 // when there is one, the claimed name marked as the static token's otherwise.
 // A request cannot put its own actor or evidence into the signal.
