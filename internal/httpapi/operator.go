@@ -167,6 +167,24 @@ const DiagnosticsRuleHint = `get on the subresource kubeneurons/diagnostics of t
 // the workflow-store backup.
 const BackupRuleHint = `get on the subresource kubeneurons/backup of this installation (an RBAC rule in a ClusterRole bound with a ClusterRoleBinding, with apiGroups: ["kubeneuron.io"], resources: ["kubeneurons/backup"], verbs: ["get"])`
 
+// OperatorPrincipal is who a Kubernetes credential belongs to, as
+// TokenReview said: what a SubjectAccessReview is asked about.
+type OperatorPrincipal struct {
+	User   string
+	UID    string
+	Groups []string
+	Extra  map[string][]string
+}
+
+// PrincipalAuthenticator is the optional extension of an
+// OperatorAuthenticator that the panel's token sign-in needs: it reviews a
+// token once and authorizes the principal behind it for each request, so the
+// controller keeps the principal, not the credential.
+type PrincipalAuthenticator interface {
+	ReviewOperatorToken(ctx context.Context, token string) (OperatorPrincipal, error)
+	AuthorizeOperator(ctx context.Context, principal OperatorPrincipal, verb string) (OperatorIdentity, error)
+}
+
 type operatorIdentityContextKey struct{}
 
 // OperatorIdentityFromContext returns the identity installed by requireOperator.
@@ -318,7 +336,7 @@ func (s *Server) requireOperatorAccess(verb, subresource string, next http.Handl
 		}
 		source := remoteSource(r)
 		var identity OperatorIdentity
-		if fromSession, ok := s.sessionIdentity(r); ok {
+		if fromSession, principal, ok := s.sessionIdentity(r); ok {
 			switch subresource {
 			case backupSubresource:
 				http.Error(w, "A panel session cannot download the workflow-store backup. Download it with your own Kubernetes token, which needs "+BackupRuleHint+", or with the operator API token: GET /api/v1/backup with the token as a bearer credential.", http.StatusForbidden)
@@ -332,6 +350,14 @@ func (s *Server) requireOperatorAccess(verb, subresource string, next http.Handl
 					http.Error(w, reason, status)
 					return
 				}
+			}
+			if principal != nil {
+				authorized, err := s.authorizePrincipal(r.Context(), *principal, verb)
+				if err != nil {
+					http.Error(w, "operator authorization failed", httpStatusOf(err))
+					return
+				}
+				fromSession = authorized
 			}
 			next(w, r.WithContext(context.WithValue(r.Context(), operatorIdentityContextKey{}, fromSession)))
 			return
@@ -503,6 +529,7 @@ type routeMux interface {
 // registerOperatorRoutes wires the operator/UI API onto the public mux.
 func (s *Server) registerOperatorRoutes(mux routeMux) {
 	mux.HandleFunc("POST /api/v1/login", s.handleLogin)
+	mux.HandleFunc("POST /api/v1/session/token", s.handleTokenLogin)
 	mux.HandleFunc("POST /api/v1/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/v1/session", s.handleSession)
 	mux.HandleFunc("GET /api/v1/auth/oidc/login", s.handleOIDCLogin)

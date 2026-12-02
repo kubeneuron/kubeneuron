@@ -49,7 +49,8 @@ installations also accept any Kubernetes bearer token on the operator API
 (`--api-authn-kubernetes`, set automatically by the operator): the
 controller verifies the caller with `TokenReview` and admits them only if
 Kubernetes RBAC grants `get` (reads) / `update` (mutations) on this
-installation's `kubeneurons.kubeneuron.io` object. Audit rows then carry
+installation's `kubeneurons.kubeneuron.io` object. In the panel, a Kubernetes
+token signs in for 1 hour (see [Authentication](reference-api.md)). Audit rows then carry
 the verified principal. Actions taken with the shared static token are
 recorded as `token:<claimed name>` — treat that token as break-glass and
 grant each person access under their own identity.
@@ -151,7 +152,8 @@ counted but not logged.
 
 2. Wait a minute or two. The old token keeps working until the kubelet has
    updated the mounted Secret and the controller has read it again, which it
-   does every 10 seconds. From then on only the new token is accepted.
+   does every 10 seconds. From then on only the new token is accepted, and
+   panel sessions signed in with the old token end at their next request.
 
 3. While you wait, do not try the new token more often than every few
    seconds. Each refused attempt counts as a failure, and 20 failures in a
@@ -1171,7 +1173,7 @@ terminal capability outcome, not as a successful empty diagnostic.
 
 Extended diagnostics require a Kubernetes TokenReview identity in both the
 `diagnostics-extended` and `disruption-budget-approver` groups; the shared
-token and browser sessions cannot self-authorize those grants. For autonomy,
+token and password or OIDC sessions cannot self-authorize those grants. For autonomy,
 each requested approval role is likewise verified against the caller's
 TokenReview groups and stored under the immutable verified subject. A named
 `maintenance_windows` guardrail is a live gate, not annotation: at least one

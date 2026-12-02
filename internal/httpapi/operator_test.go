@@ -292,6 +292,7 @@ func TestOperatorMutationIsRejectedOnStandby(t *testing.T) {
 // in keeps no controller state and shows none.
 var standbyServes = map[string]bool{
 	"POST /api/v1/login":             true,
+	"POST /api/v1/session/token":     true,
 	"POST /api/v1/logout":            true,
 	"GET /api/v1/session":            true,
 	"GET /api/v1/auth/oidc/login":    true,

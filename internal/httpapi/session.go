@@ -25,8 +25,9 @@ import (
 )
 
 // Browser sessions for the embedded panel. Humans sign in with a username
-// and password (bcrypt hashes from a Kubernetes Secret) or through OIDC;
-// automation keeps using bearer credentials. Sessions live in the leader's
+// and password (bcrypt hashes from a Kubernetes Secret), through OIDC, or by
+// exchanging an operator token for a session (handleTokenLogin), so the page
+// never holds a credential; automation keeps using bearer credentials. Sessions live in the leader's
 // memory: a controller restart or failover signs everyone out, which is
 // deliberately fail-closed and cheap to recover from.
 
@@ -39,9 +40,14 @@ const (
 	sessionCookie       = "kn_session"
 	secureSessionCookie = "__Host-kn_session"
 	sessionTTL          = 12 * time.Hour
-	sessionIDBytes      = 32
-	maxLoginBytes       = 4 << 10
-	bcryptMaxSecret     = 72 // bcrypt truncates beyond 72 bytes; reject instead
+	// kubernetesSessionTTL bounds a session signed in with a Kubernetes token.
+	// The session keeps who the token belongs to, not the token, and asks
+	// Kubernetes on each request whether that principal may still act; it
+	// cannot see the token itself expire or be revoked.
+	kubernetesSessionTTL = time.Hour
+	sessionIDBytes       = 32
+	maxLoginBytes        = 4 << 10
+	bcryptMaxSecret      = 72 // bcrypt truncates beyond 72 bytes; reject instead
 	// maxSessions bounds the sessions the controller holds. Past it a sign-in
 	// is refused until a session ends or expires; none ends to make room.
 	maxSessions = 4096
@@ -63,6 +69,12 @@ type session struct {
 	method              string
 	expires             time.Time
 	passwordFingerprint [sha256.Size]byte
+	// tokenFingerprint is the sha256 of the static operator token a
+	// "static-token" session signed in with; a rotated token ends it.
+	tokenFingerprint [sha256.Size]byte
+	// principal is who a "kubernetes" session's token belonged to; each
+	// request is authorized for it.
+	principal *OperatorPrincipal
 }
 
 // identity is whose session it is: one person, signed in one way.
@@ -86,7 +98,7 @@ func newSessionStore() *sessionStore {
 	return &sessionStore{sessions: make(map[string]session), byIdentity: make(map[string][]string), now: time.Now}
 }
 
-func (st *sessionStore) create(value session) (string, error) {
+func (st *sessionStore) create(value session, ttl time.Duration) (string, error) {
 	raw := make([]byte, sessionIDBytes)
 	if _, err := rand.Read(raw); err != nil {
 		return "", err
@@ -104,7 +116,7 @@ func (st *sessionStore) create(value session) (string, error) {
 	} else if len(st.sessions) >= maxSessions {
 		return "", errTooManySessions
 	}
-	value.expires = now.Add(sessionTTL)
+	value.expires = now.Add(ttl)
 	st.sessions[id] = value
 	st.byIdentity[key] = append(st.byIdentity[key], id)
 	if len(st.sessions) == 1 || value.expires.Before(st.earliest) {
@@ -189,14 +201,20 @@ func (s *Server) verifyBasicUser(username, password string) ([sha256.Size]byte, 
 }
 
 func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, value session) error {
-	id, err := s.sessions.create(value)
+	ttl := sessionTTL
+	if value.principal != nil {
+		ttl = kubernetesSessionTTL
+	}
+	id, err := s.sessions.create(value, ttl)
 	if err != nil {
 		return err
 	}
+	// Strict: the browser sends the cookie only with requests the panel's own
+	// pages make, never with a request another site starts, a link included.
 	http.SetCookie(w, &http.Cookie{
 		Name: s.sessionCookieName(r), Value: id, Path: "/",
-		HttpOnly: true, SameSite: http.SameSiteLaxMode,
-		Secure: s.requestIsSecure(r), MaxAge: int(sessionTTL.Seconds()),
+		HttpOnly: true, SameSite: http.SameSiteStrictMode,
+		Secure: s.requestIsSecure(r), MaxAge: int(ttl.Seconds()),
 	})
 	return nil
 }
@@ -231,25 +249,35 @@ func (s *Server) sessionCookieValue(r *http.Request) (string, bool) {
 	return cookies[0].Value, true
 }
 
-// sessionIdentity resolves the request's session cookie, if any.
-func (s *Server) sessionIdentity(r *http.Request) (OperatorIdentity, bool) {
+// sessionIdentity resolves the request's session cookie, if any. For a
+// session signed in with a Kubernetes token it also returns the principal,
+// which each request must authorize (authorizePrincipal).
+func (s *Server) sessionIdentity(r *http.Request) (OperatorIdentity, *OperatorPrincipal, bool) {
 	id, ok := s.sessionCookieValue(r)
 	if !ok {
-		return OperatorIdentity{}, false
+		return OperatorIdentity{}, nil, false
 	}
 	got, ok := s.sessions.lookup(id)
 	if !ok {
-		return OperatorIdentity{}, false
+		return OperatorIdentity{}, nil, false
 	}
-	if got.method == "basic" {
+	switch got.method {
+	case "basic":
 		hash, err := os.ReadFile(filepath.Join(s.basicUsersDir, strings.TrimPrefix(got.actor, "user:")))
 		fingerprint := sha256.Sum256(bytes.TrimSpace(hash))
 		if err != nil || subtle.ConstantTimeCompare(fingerprint[:], got.passwordFingerprint[:]) != 1 {
 			s.sessions.revoke(id)
-			return OperatorIdentity{}, false
+			return OperatorIdentity{}, nil, false
+		}
+	case "static-token":
+		current := s.currentOperatorToken()
+		fingerprint := sha256.Sum256([]byte(current))
+		if current == "" || subtle.ConstantTimeCompare(fingerprint[:], got.tokenFingerprint[:]) != 1 {
+			s.sessions.revoke(id)
+			return OperatorIdentity{}, nil, false
 		}
 	}
-	return OperatorIdentity{Actor: got.actor, Method: got.method}, true
+	return OperatorIdentity{Actor: got.actor, Method: got.method}, got.principal, true
 }
 
 // handleLogin signs a human in with username/password from the users Secret.
@@ -351,7 +379,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		"basic":         s.BasicAuthEnabled(),
 		"sso":           s.oidc != nil,
 	}
-	if identity, ok := s.sessionIdentity(r); ok {
+	if identity, _, ok := s.sessionIdentity(r); ok {
 		out["authenticated"] = true
 		out["actor"] = identity.Actor
 		out["method"] = identity.Method

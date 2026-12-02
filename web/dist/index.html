@@ -272,7 +272,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
     </details>
 
     <div class="err" id="loginErr"></div>
-    <footer class="lf">Sessions are server-side and expire in 12&thinsp;h · a controller failover signs everyone out by design</footer>
+    <footer class="lf">Sessions are server-side and expire in 12&thinsp;h, 1&thinsp;h with a Kubernetes token · a controller failover signs everyone out by design</footer>
   </div>
 </div>
 
@@ -420,7 +420,6 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
 "use strict";
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-let token = sessionStorage.getItem("kn-token") || "";
 let me = {authenticated:false};
 let cache = {incidents:[], nodes:[], pause:{paused:false}, readiness:[], candidates:[], healthChecks:[], simulations:[], autonomy:[], audit:[]};
 let openIncident = null;
@@ -436,23 +435,21 @@ function decidedHeaders(h){
 }
 async function api(path, method, body, extraHeaders){
   const opts = { method: method || "GET", headers: {} , credentials: "same-origin"};
-  if(token) opts.headers["Authorization"] = "Bearer " + token;
   if(extraHeaders) Object.assign(opts.headers, extraHeaders);
   if(body){ opts.headers["Content-Type"]="application/json"; opts.body = JSON.stringify(body); }
   const resp = await fetch(path, opts);
-  if(resp.status === 401){ showLogin(); throw new Error("unauthorized"); }
+  if(resp.status === 401){ sessionEnded(); throw new Error("unauthorized"); }
   if(!resp.ok){ const err = new Error((await resp.text()).trim() || String(resp.status)); err.status = resp.status; err.approvalConflict = resp.headers.get("X-Approval-Conflict"); err.decided = decidedHeaders(resp.headers); throw err; }
   if(resp.status === 204) return null;
   return resp.json();
 }
-function actor(){ return me.actor || "web-panel"; }
+function actor(){ return me.actor || (me.method === "static-token" ? "token" : "web-panel"); }
 function operationKey(){ return (window.crypto && window.crypto.randomUUID) ? "panel-" + window.crypto.randomUUID() : "panel-" + Date.now() + "-" + Math.random().toString(16).slice(2); }
 async function apiBytes(path, bytes, contentType, headers){
   const opts = {method:"POST", headers:Object.assign({}, headers || {}), body:bytes, credentials:"same-origin"};
-  if(token) opts.headers["Authorization"] = "Bearer " + token;
   opts.headers["Content-Type"] = contentType;
   const resp = await fetch(path, opts);
-  if(resp.status === 401){ showLogin(); throw new Error("unauthorized"); }
+  if(resp.status === 401){ sessionEnded(); throw new Error("unauthorized"); }
   if(!resp.ok) throw new Error((await resp.text()).trim() || String(resp.status));
   return resp.json();
 }
@@ -466,12 +463,30 @@ async function boot(){
   $("ssoblock").style.display = sess.sso ? "block" : "none";
   $("ssoOr").style.display = (sess.sso && sess.basic) ? "flex" : "none";
   if(sess.authenticated){ enterApp(); return; }
-  if(token){ // token from a previous session still valid?
-    try { await api("/api/v1/pause"); me.actor = "token"; enterApp(); return; } catch(e){ token=""; sessionStorage.removeItem("kn-token"); }
+  // A token an older panel kept in this tab is exchanged for a session once,
+  // and the page keeps it no longer.
+  const kept = sessionStorage.getItem("kn-token");
+  sessionStorage.removeItem("kn-token");
+  if(kept){
+    try { await signInWithToken(kept); enterApp(); return; } catch(e){}
   }
   showLogin();
 }
+/* The token is exchanged for a session cookie the page cannot read; the page
+   keeps no copy of it. */
+async function signInWithToken(value){
+  const out = await fetch("/api/v1/session/token", {method:"POST", credentials:"same-origin",
+    headers:{"Content-Type":"application/json"}, body: JSON.stringify({token: value})});
+  if(!out.ok) throw new Error((await out.text()).trim() || out.status);
+  me = await fetch("/api/v1/session", {credentials:"same-origin"}).then(r => r.json());
+}
 function showLogin(){ $("login").style.display="flex"; $("shell").style.display="none"; }
+/* A request refused after a sign-in means the session ended: it expired, its
+   token was changed, or the controller restarted. */
+function sessionEnded(){
+  if(me.authenticated){ me = {authenticated:false, basic:me.basic, sso:me.sso}; $("loginErr").textContent = "Your session ended. Sign in again."; }
+  showLogin();
+}
 async function doLogin(ev){
   ev.preventDefault();
   $("loginErr").textContent = "";
@@ -486,21 +501,21 @@ async function doLogin(ev){
   return false;
 }
 function saveToken(){
-  token = $("token").value.trim();
-  if(!token){ $("loginErr").textContent = "token is required"; return; }
-  sessionStorage.setItem("kn-token", token);
-  api("/api/v1/pause").then(() => { me = {authenticated:true, actor:"token", method:"token"}; enterApp(); })
-    .catch(e => { $("loginErr").textContent = "connection failed: " + e.message; token=""; sessionStorage.removeItem("kn-token"); });
+  const value = $("token").value.trim();
+  $("token").value = "";
+  if(!value){ $("loginErr").textContent = "token is required"; return; }
+  signInWithToken(value).then(enterApp)
+    .catch(e => { $("loginErr").textContent = "sign-in failed: " + e.message; });
 }
 async function logout(){
   try { await fetch("/api/v1/logout", {method:"POST", credentials:"same-origin"}); } catch(e){}
-  sessionStorage.removeItem("kn-token"); token=""; location.reload();
+  location.reload();
 }
 function enterApp(){
   $("login").style.display="none"; $("shell").style.display="grid";
   const who = me.actor || "token";
   $("whoName").textContent = who.replace(/^user:/,"");
-  $("whoMethod").textContent = {basic:"password", oidc:"single sign-on", token:"API token"}[me.method] || (me.method||"bearer");
+  $("whoMethod").textContent = {basic:"password", oidc:"single sign-on", "static-token":"API token", kubernetes:"Kubernetes token"}[me.method] || (me.method||"bearer");
   $("avatar").textContent = who.replace(/^user:/,"").slice(0,1).toUpperCase() || "·";
   route(); tick();
 }

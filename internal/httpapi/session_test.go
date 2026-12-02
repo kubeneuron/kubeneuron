@@ -268,7 +268,7 @@ func TestPasswordSessionRequiresCurrentUserEntry(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, ok := s.sessionIdentity(first); ok {
+			if _, _, ok := s.sessionIdentity(first); ok {
 				t.Fatal("session accepted after user entry changed")
 			}
 			if err := os.RemoveAll(path); err != nil {
@@ -277,15 +277,15 @@ func TestPasswordSessionRequiresCurrentUserEntry(t *testing.T) {
 			if err := os.WriteFile(path, hash, 0600); err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := s.sessionIdentity(first); ok {
+			if _, _, ok := s.sessionIdentity(first); ok {
 				t.Fatal("revoked session returned after restoring entry")
 			}
 			now = now.Add(12*time.Hour - time.Second)
-			if _, ok := s.sessionIdentity(other); !ok {
+			if _, _, ok := s.sessionIdentity(other); !ok {
 				t.Fatal("other user's session ended early")
 			}
 			now = now.Add(2 * time.Second)
-			if _, ok := s.sessionIdentity(other); ok {
+			if _, _, ok := s.sessionIdentity(other); ok {
 				t.Fatal("session exceeded twelve hours")
 			}
 		})

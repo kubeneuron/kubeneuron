@@ -3,6 +3,7 @@
 package agentauth
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"sort"
@@ -60,29 +61,54 @@ func (a *OperatorAuthenticator) authenticate(r *http.Request, verb, subresource 
 	if err != nil {
 		return httpapi.OperatorIdentity{}, err
 	}
+	principal, err := a.ReviewOperatorToken(r.Context(), token)
+	if err != nil {
+		return httpapi.OperatorIdentity{}, err
+	}
+	return a.authorize(r.Context(), principal, verb, subresource)
+}
+
+// ReviewOperatorToken implements httpapi.PrincipalAuthenticator: who token
+// belongs to, by TokenReview.
+func (a *OperatorAuthenticator) ReviewOperatorToken(ctx context.Context, token string) (httpapi.OperatorPrincipal, error) {
 	// No audience restriction: human kubectl tokens and OIDC tokens carry
 	// the API server audience, not an installation-specific one. Identity
 	// is still fully verified by the API server.
-	review, err := a.client.AuthenticationV1().TokenReviews().Create(r.Context(), &authenticationv1.TokenReview{
+	review, err := a.client.AuthenticationV1().TokenReviews().Create(ctx, &authenticationv1.TokenReview{
 		Spec: authenticationv1.TokenReviewSpec{Token: token},
 	}, metav1.CreateOptions{})
 	if err != nil {
-		return httpapi.OperatorIdentity{}, unavailable("TokenReview failed", err)
+		return httpapi.OperatorPrincipal{}, unavailable("TokenReview failed", err)
 	}
 	if !review.Status.Authenticated || review.Status.User.Username == "" {
-		return httpapi.OperatorIdentity{}, unauthorized("token is not authenticated")
+		return httpapi.OperatorPrincipal{}, unauthorized("token is not authenticated")
 	}
 	user := review.Status.User
-
-	extra := make(map[string]authorizationv1.ExtraValue, len(user.Extra))
+	extra := make(map[string][]string, len(user.Extra))
 	for key, values := range user.Extra {
+		extra[key] = append([]string(nil), values...)
+	}
+	return httpapi.OperatorPrincipal{
+		User: user.Username, UID: user.UID, Groups: append([]string(nil), user.Groups...), Extra: extra,
+	}, nil
+}
+
+// AuthorizeOperator implements httpapi.PrincipalAuthenticator: whether
+// principal may verb the root KubeNeuron object, by SubjectAccessReview.
+func (a *OperatorAuthenticator) AuthorizeOperator(ctx context.Context, principal httpapi.OperatorPrincipal, verb string) (httpapi.OperatorIdentity, error) {
+	return a.authorize(ctx, principal, verb, "")
+}
+
+func (a *OperatorAuthenticator) authorize(ctx context.Context, principal httpapi.OperatorPrincipal, verb, subresource string) (httpapi.OperatorIdentity, error) {
+	extra := make(map[string]authorizationv1.ExtraValue, len(principal.Extra))
+	for key, values := range principal.Extra {
 		extra[key] = authorizationv1.ExtraValue(values)
 	}
-	access, err := a.client.AuthorizationV1().SubjectAccessReviews().Create(r.Context(), &authorizationv1.SubjectAccessReview{
+	access, err := a.client.AuthorizationV1().SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{
 		Spec: authorizationv1.SubjectAccessReviewSpec{
-			User:   user.Username,
-			Groups: user.Groups,
-			UID:    user.UID,
+			User:   principal.User,
+			Groups: principal.Groups,
+			UID:    principal.UID,
 			Extra:  extra,
 			ResourceAttributes: &authorizationv1.ResourceAttributes{
 				Group:       "kubeneuron.io",
@@ -101,14 +127,15 @@ func (a *OperatorAuthenticator) authenticate(r *http.Request, verb, subresource 
 		if subresource != "" {
 			target += "/" + subresource
 		}
-		return httpapi.OperatorIdentity{}, forbidden(fmt.Sprintf("%s may not %s %s", user.Username, verb, target))
+		return httpapi.OperatorIdentity{}, forbidden(fmt.Sprintf("%s may not %s %s", principal.User, verb, target))
 	}
-	roles := append([]string(nil), user.Groups...)
+	roles := append([]string(nil), principal.Groups...)
 	sort.Strings(roles)
-	return httpapi.OperatorIdentity{Actor: user.Username, Method: "kubernetes", Roles: roles}, nil
+	return httpapi.OperatorIdentity{Actor: principal.User, Method: "kubernetes", Roles: roles}, nil
 }
 
 var (
 	_ httpapi.OperatorAuthenticator    = (*OperatorAuthenticator)(nil)
+	_ httpapi.PrincipalAuthenticator   = (*OperatorAuthenticator)(nil)
 	_ httpapi.SubresourceAuthenticator = (*OperatorAuthenticator)(nil)
 )

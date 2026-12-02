@@ -28,6 +28,7 @@ var unauthenticatedRoutes = map[string]string{
 	"GET /{$}":                       "the panel's static page; every API call it makes carries credentials",
 	"GET /ui/":                       "the panel's static assets",
 	"POST /api/v1/login":             "authenticates with the password in the body and issues the session",
+	"POST /api/v1/session/token":     "authenticates with the token in the body and issues the session",
 	"POST /api/v1/logout":            "ends the caller's own session, if there is one",
 	"GET /api/v1/session":            "says whether the caller has a session",
 	"GET /api/v1/auth/oidc/login":    "starts an OIDC login",

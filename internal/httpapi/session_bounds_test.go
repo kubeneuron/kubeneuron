@@ -75,7 +75,7 @@ func TestSessionsOfOnePersonAreBounded(t *testing.T) {
 	s, handler, dir := basicAuthServer(t)
 	writeUser(t, dir, "bob", "bob-pass")
 	bob := issuedCookie(login(t, handler, `{"username":"bob","password":"bob-pass"}`))
-	sso, err := s.sessions.create(session{actor: "user:alice", method: "oidc"})
+	sso, err := s.sessions.create(session{actor: "user:alice", method: "oidc"}, sessionTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,11 +119,11 @@ func TestSessionStoreIsBounded(t *testing.T) {
 	s.sessions.now = func() time.Time { return now }
 
 	// carol's session expires first and dave's 40 s later.
-	if _, err := s.sessions.create(session{actor: "user:carol", method: "basic"}); err != nil {
+	if _, err := s.sessions.create(session{actor: "user:carol", method: "basic"}, sessionTTL); err != nil {
 		t.Fatal(err)
 	}
 	now = start.Add(40 * time.Second)
-	if _, err := s.sessions.create(session{actor: "user:dave", method: "basic"}); err != nil {
+	if _, err := s.sessions.create(session{actor: "user:dave", method: "basic"}, sessionTTL); err != nil {
 		t.Fatal(err)
 	}
 	// Once carol's has expired, alice's first sign-in sweeps it. Alice
@@ -137,7 +137,7 @@ func TestSessionStoreIsBounded(t *testing.T) {
 		t.Fatalf("%d sessions once carol's expired, want alice's and dave's", n)
 	}
 	for i := 0; len(s.sessions.sessions) < maxSessions; i++ {
-		if _, err := s.sessions.create(session{actor: fmt.Sprintf("user:person-%d", i), method: "basic"}); err != nil {
+		if _, err := s.sessions.create(session{actor: fmt.Sprintf("user:person-%d", i), method: "basic"}, sessionTTL); err != nil {
 			t.Fatalf("session %d: %v", len(s.sessions.sessions)+1, err)
 		}
 	}
