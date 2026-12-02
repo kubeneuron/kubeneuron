@@ -10,6 +10,8 @@ package pagerduty
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -214,7 +216,23 @@ func (n *Notifier) post(ctx context.Context, ev event) error {
 	if n.RoutingKeySource != nil {
 		ev.RoutingKey = n.RoutingKeySource()
 	}
+	ev.DedupKey = dedupKey(ev.DedupKey)
 	return notify.RedactError(n.send(ctx, ev), n.Endpoint, ev.RoutingKey)
+}
+
+// maxDedupKey is the longest dedup key the Events API v2 takes.
+const maxDedupKey = 255
+
+// dedupKey returns key as PagerDuty takes it: as it is, or its digest when it
+// is longer, as a key that names a node can be. One key always gives the same
+// digest, so the resolve of an incident on a node with a long name still
+// finds its alert.
+func dedupKey(key string) string {
+	if len(key) <= maxDedupKey {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 func (n *Notifier) send(ctx context.Context, ev event) error {

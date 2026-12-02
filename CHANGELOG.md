@@ -53,6 +53,8 @@ API is `v1alpha1`.
 
 - A candidate configuration upload larger than 1 MiB, the most one upload carries, was refused with 400 and the answer `reading candidate failed`, which did not say why. It is now refused with 413 and the answer `candidate is too large: one upload carries at most 1048576 bytes`, which `kubeneuronctl candidates upload` and the web panel show. A sign-in request larger than 4 KiB is now likewise refused with 413, not with 400 and `bad request`. Present in v1.0.0-rc.1, v1.0.0-rc.2 and v1.0.0-rc.3: tested there. Checked in unit tests; it has not run on a live cluster.
 
+- A PagerDuty `dedup_key` longer than 255 characters, the most PagerDuty takes, is now sent as `sha256:` and the key's SHA-256 digest. A node name of 105 characters or more could make the key of a `node_kept` notice that long, and one of 221 or more the key of an incident; PagerDuty does not say what it does with a longer key. Present in v1.0.0-rc.1 for the key of an incident, and in v1.0.0-rc.2 and v1.0.0-rc.3 for both, read from their code. Checked in unit tests; it has not run on a live cluster.
+
 ## [v1.0.0-rc.3] - 2026-12-04
 
 ### Read before upgrading

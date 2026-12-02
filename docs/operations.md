@@ -250,7 +250,11 @@ than the one it last used; it is not resolved automatically either.
 `successor-kept/<incident>/<operation>`: KubeNeuron kept a replacement
 machine that an incident which has ended or gone on to another attempt no
 longer uses (see [When two incidents need to repair the same node](#when-two-incidents-need-to-repair-the-same-node)).
-It is not resolved automatically.
+It is not resolved automatically. A `dedup_key` longer than 255 characters,
+the most PagerDuty takes, is sent as `sha256:` and the key's SHA-256 digest
+in hex. A node name of 105 characters or more can make the `node_kept` key
+that long, and one of 221 or more the incident's own key. The same key always
+gives the same digest, so the events of one alert still share it.
 
 The generic webhook receives `POST` JSON
 `{"version":1,"kind":"<event|approval_required>","step?","message?","incident":{...}}`.

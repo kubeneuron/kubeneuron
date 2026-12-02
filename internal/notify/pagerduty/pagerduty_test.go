@@ -4,6 +4,8 @@ package pagerduty
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -169,6 +171,38 @@ func TestNodeKeptNoticePagesWithoutAnIncident(t *testing.T) {
 	}
 	if len(p.CustomDetails) != 1 || p.CustomDetails["incident_id"] != "inc-old" {
 		t.Fatalf("custom details = %v, want only the incident ID", p.CustomDetails)
+	}
+}
+
+// A dedup key longer than PagerDuty takes is sent as its digest. One key
+// always gives the same digest, so the resolve of an incident on a node with a
+// long name still resolves its alert, and two keys give two digests.
+func TestALongDedupKeyIsSentAsItsDigest(t *testing.T) {
+	send := func(ev notify.NotifyEvent) string {
+		n, got, done := capture(t)
+		defer done()
+		if err := n.Notify(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+		return got.DedupKey
+	}
+	digest := func(key string) string {
+		sum := sha256.Sum256([]byte(key))
+		return "sha256:" + hex.EncodeToString(sum[:])
+	}
+	for _, node := range []string{strings.Repeat("n", 120), strings.Repeat("n", 253)} {
+		id := "ecc-dbe-" + node + "-0123abcd"
+		wantID := id
+		if len(id) > maxDedupKey {
+			wantID = digest(id)
+		}
+		trigger := send(notify.NotifyEvent{Kind: notify.EventNeedsHuman, Incident: &types.Incident{ID: id, Target: types.Target{Node: node}}})
+		resolve := send(notify.NotifyEvent{Kind: notify.EventResolved, Incident: &types.Incident{ID: id}})
+		kept := send(notify.NotifyEvent{Kind: notify.EventNodeKept, Node: node, IncidentID: id})
+		keptOther := send(notify.NotifyEvent{Kind: notify.EventNodeKept, Node: node, IncidentID: id + "1"})
+		if trigger != wantID || resolve != wantID || kept != digest("node-kept/"+node+"/"+id) || keptOther == kept {
+			t.Fatalf("node of %d characters: trigger %q, resolve %q, node kept %q and %q", len(node), trigger, resolve, kept, keptOther)
+		}
 	}
 }
 
