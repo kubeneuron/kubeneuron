@@ -9,6 +9,10 @@ API is `v1alpha1`.
 
 ## [Unreleased]
 
+### Fixed
+
+- The panel no longer runs text from an incident ID as script. An ID carries the incident's node and class, and the manual incident route (`POST /api/v1/incidents`, `kubeneuronctl remediate`) took any node and class and a simulation any class. The panel put IDs into its buttons and rows in a way that let such an ID run as script in the browser of a person who clicked it. The script could act with that person's access to the panel and, if they signed in with a token, could read that token. Opening such an incident took the same right as approving a step. The panel now passes IDs to its actions as data. The manual route refuses a `node` that cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain), the manual and simulation routes refuse a class with characters other than the letters a–z and A–Z, digits, `-`, `_` and `.`, and an alert whose node label cannot be the name of a Kubernetes node is dropped also when the operator API is off. The class of a `GPUSignalMapping`, which takes Kubernetes rights on a cluster-scoped resource to write, is still not restricted and can still be part of an ID; the panel no longer runs any ID as script. Incidents stored with such IDs can still be shown and resolved in the panel and with `kubeneuronctl`. Upgrade the controller. If people signed in to the panel with the static token while others could open incidents, change that token. Present in v1.0.0-rc.1, v1.0.0-rc.2 and v1.0.0-rc.3, checked with a test on their code. Checked in unit tests, the panel's part with its script run in Node.js, and in headless Chrome against a stub of the controller's API: each panel action that carries an ID, clicked for IDs that hold such text, sent its request for that ID and ran none of the text. It has not run on a live cluster.
+
 ## [v1.0.0-rc.3] - 2026-12-02
 
 ### Read before upgrading
