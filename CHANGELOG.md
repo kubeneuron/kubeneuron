@@ -9,6 +9,12 @@ API is `v1alpha1`.
 
 ## [Unreleased]
 
+### Fixed
+
+- The Alertmanager and vmalert webhooks drop an alert whose node is not in the controller's inventory, because anyone with the webhook token can set the node label of an alert. A node label with spaces around the name of a known node passed this check. The alert could then open an incident for a node that does not exist, and that incident was not joined with the node's own incidents. Such an alert is now dropped like any other alert for an unknown node. Present in v1.0.0-rc.1, v1.0.0-rc.2 and v1.0.0-rc.3, checked with a test on their code. Checked in unit tests; it has not run on a live cluster.
+
+- When the controller refused a request body that it could not decode, its answer could repeat part of the request as it was sent, control characters included. In a JSON body of the webhooks, the agents or the operator API this was an object key; in a candidate configuration upload, a value. `kubeneuronctl` prints such an answer as it is, so control characters from the request reached the terminal or the log of whoever sent it. Sending such a request takes valid credentials: the webhook token, an agent's identity or an operator account. The answer now writes each such character as an escape, and stays on one line. Present in v1.0.0-rc.3, checked with a test on its code. For a candidate configuration upload also present in v1.0.0-rc.1 and v1.0.0-rc.2, checked with a test on their code; their answers to a JSON body did not repeat the key. Upgrade the controller to get the escaped answers. Checked in unit tests; it has not run on a live cluster.
+
 ## [v1.0.0-rc.3] - 2026-12-02
 
 ### Read before upgrading
