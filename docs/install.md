@@ -527,8 +527,8 @@ kubectl -n kube-neuron get deployment kubeneuron-operator
 
     The one-liner:
     ```sh
-    curl -sfL https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.2/install.sh \
-      | bash -s -- --version v1.0.0-rc.2
+    curl -sfL https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.3/install.sh \
+      | bash -s -- --version v1.0.0-rc.3
     ```
     Once the installation is Ready, follow the [Quickstart](quickstart.md) to connect kubeneuronctl, check the controller's status, and open a test incident.
 

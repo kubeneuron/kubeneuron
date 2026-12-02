@@ -1,6 +1,6 @@
 # Release checklist
 
-Work through this list, in order, before pushing a release tag, including `v1.0.0-rc.2`.
+Work through this list, in order, before pushing a release tag, including `v1.0.0-rc.3`.
 Release tags (`refs/tags/v*`) and adapter contract module tags
 (`refs/tags/pkg/accelerator/v*`, `refs/tags/pkg/cloud/v*`) can be created,
 moved, or deleted only by repository admins (repository ruleset "release
@@ -124,14 +124,14 @@ tagging the release.
 
 ## 3. Tag and verify
 
-- [ ] For rc.2, verify that Chart.yaml has `version: 1.0.0-rc.2` and `appVersion: v1.0.0-rc.2`, and that the default image tag in values.yaml is `v1.0.0-rc.2`.
+- [ ] For rc.3, verify that Chart.yaml has `version: 1.0.0-rc.3` and `appVersion: v1.0.0-rc.3`, and that the default image tag in values.yaml is `v1.0.0-rc.3`.
 - [ ] Check the baselines of the release workflow's `upgrade-rehearsal` job before tagging. The first names the previous published release: `v1.0.0-rc.2` for the release after rc.2. The second is `v1.0.0-rc.1`, the oldest release the [upgrade guide](upgrade.md) covers; keep it while the guide does. Run `make test-upgrade-rollback-kind BASELINE=<baseline>` locally for each first. Confirm the job passes for both baselines and both stores and does not report `upgrade rehearsal: skipped, no base release`.
 - [ ] Dispatch the **Release preflight** workflow on the release commit with the version you will tag, for example `v1.0.0-rc.3`, and wait for a successful run. It runs the release's gates, source metadata check, upgrade rehearsal, image builds, install manifest and CLI archives, and verifies the latest published release with the cosign version that the release workflow uses. It publishes nothing. Confirm the commit in the run summary is the one you tag.
-- [ ] Confirm approval before pushing the tag. **Pushing the tag starts public distribution**: the workflow can publish four tagged GHCR images before it creates the GitHub Release draft. For rc.2 the image tag is exactly `v1.0.0-rc.2`.
+- [ ] Confirm approval before pushing the tag. **Pushing the tag starts public distribution**: the workflow can publish four tagged GHCR images before it creates the GitHub Release draft. For rc.3 the image tag is exactly `v1.0.0-rc.3`.
 - [ ] Wait for `release-verify` to succeed for the draft ID created by this run. Review the install manifest, installer, CLI archives, image digests, SBOMs and signed checksums.
 - [ ] Compare `/licenses/THIRD_PARTY_LICENSES` and `/licenses/NOTICE` from each signed image digest with `THIRD_PARTY_LICENSES` and `NOTICE` in the tagged tree. Require a byte-for-byte match.
-- [ ] For rc.2, confirm that exact release ID has the expected tag, `draft=true` and `prerelease=true`. After maintainer review, publish the verified draft by ID with `draft=false`, `prerelease=true` and `make_latest="false"`. Verify the published release retains prerelease status and the Latest release pointer has not moved. For stable tags the workflow publishes automatically after verification.
-- [ ] Run `bash hack/verify-release.sh v1.0.0-rc.2 kubeneuron/kubeneuron` against the published candidate.
+- [ ] For rc.3, confirm that exact release ID has the expected tag, `draft=true` and `prerelease=true`. After maintainer review, publish the verified draft by ID with `draft=false`, `prerelease=true` and `make_latest="false"`. Verify the published release retains prerelease status and the Latest release pointer has not moved. For stable tags the workflow publishes automatically after verification.
+- [ ] Run `bash hack/verify-release.sh v1.0.0-rc.3 kubeneuron/kubeneuron` against the published candidate.
 - [ ] For the first stable (GA) release, return the install command in `docs/quickstart.md` and `docs/install.md` to `latest`, and review every "Not repeated on v1.0.0-rc.1" sentence in README and docs against the runs on the release being tagged.
 
 ## Pinned inputs and tool versions

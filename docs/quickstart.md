@@ -14,7 +14,7 @@ The cluster operator is responsible for
 enabling execution and reviewing the policies that can act on workloads.
 
 ```sh
-curl -fsSL https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.2/install.sh | bash -s -- --version v1.0.0-rc.2
+curl -fsSL https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.3/install.sh | bash -s -- --version v1.0.0-rc.3
 ```
 
 A release candidate is a pre-release and installs only by its explicit
@@ -24,22 +24,22 @@ Use a Kubernetes 1.29+ cluster with a default StorageClass. In the terminal
 where you ran the installer, copy and run its CLI download command (the line
 starting with `cli_dir=`). It selects the archive for that machine and the
 installed release, verifies its checksum, and extracts the CLI. On macOS the
-command uses `shasum -a 256 -c`. For rc.2 the four archives are:
+command uses `shasum -a 256 -c`. For rc.3 the four archives are:
 
 | Platform | Archive |
 | --- | --- |
-| Linux x86-64 | `kubeneuronctl-v1.0.0-rc.2-linux-amd64.tar.gz` |
-| Linux ARM64 | `kubeneuronctl-v1.0.0-rc.2-linux-arm64.tar.gz` |
-| macOS Intel | `kubeneuronctl-v1.0.0-rc.2-darwin-amd64.tar.gz` |
-| macOS Apple silicon | `kubeneuronctl-v1.0.0-rc.2-darwin-arm64.tar.gz` |
+| Linux x86-64 | `kubeneuronctl-v1.0.0-rc.3-linux-amd64.tar.gz` |
+| Linux ARM64 | `kubeneuronctl-v1.0.0-rc.3-linux-arm64.tar.gz` |
+| macOS Intel | `kubeneuronctl-v1.0.0-rc.3-darwin-amd64.tar.gz` |
+| macOS Apple silicon | `kubeneuronctl-v1.0.0-rc.3-darwin-arm64.tar.gz` |
 
 If the installer output is unavailable, the following example works on Linux
 x86-64. For another platform, use the command printed by the installer.
-Replace every occurrence of `v1.0.0-rc.2` in the examples with the version
+Replace every occurrence of `v1.0.0-rc.3` in the examples with the version
 you installed.
 
 ```sh
-cli_dir=$(mktemp -d) && (cd "$cli_dir" && curl -fsSLO https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.2/kubeneuronctl-v1.0.0-rc.2-linux-amd64.tar.gz && curl -fsSLO https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.2/checksums-v1.0.0-rc.2.txt && awk -v file=kubeneuronctl-v1.0.0-rc.2-linux-amd64.tar.gz '$2 == file {print; found++} END {exit found != 1}' checksums-v1.0.0-rc.2.txt > cli.sha256 && sha256sum -c cli.sha256 && tar -xzf kubeneuronctl-v1.0.0-rc.2-linux-amd64.tar.gz kubeneuronctl-v1.0.0-rc.2-linux-amd64 && mv kubeneuronctl-v1.0.0-rc.2-linux-amd64 kubeneuronctl)
+cli_dir=$(mktemp -d) && (cd "$cli_dir" && curl -fsSLO https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.3/kubeneuronctl-v1.0.0-rc.3-linux-amd64.tar.gz && curl -fsSLO https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.3/checksums-v1.0.0-rc.3.txt && awk -v file=kubeneuronctl-v1.0.0-rc.3-linux-amd64.tar.gz '$2 == file {print; found++} END {exit found != 1}' checksums-v1.0.0-rc.3.txt > cli.sha256 && sha256sum -c cli.sha256 && tar -xzf kubeneuronctl-v1.0.0-rc.3-linux-amd64.tar.gz kubeneuronctl-v1.0.0-rc.3-linux-amd64 && mv kubeneuronctl-v1.0.0-rc.3-linux-amd64 kubeneuronctl)
 ```
 
 See the [installation guide](install.md) to verify the signature on the release's
