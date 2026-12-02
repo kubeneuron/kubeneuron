@@ -52,13 +52,13 @@ func operationsError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrNotFound):
 		http.Error(w, "resource not found", http.StatusNotFound)
 	case errors.Is(err, store.ErrOperationalConflict), errors.Is(err, operations.ErrIdempotencyConflict), errors.Is(err, operations.ErrInvalidState):
-		http.Error(w, err.Error(), http.StatusConflict)
+		http.Error(w, refusalText(err), http.StatusConflict)
 	case errors.Is(err, operations.ErrIncompleteInventory):
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		http.Error(w, refusalText(err), http.StatusUnprocessableEntity)
 	case errors.Is(err, operations.ErrUnavailable):
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		http.Error(w, refusalText(err), http.StatusServiceUnavailable)
 	default:
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, refusalText(err), http.StatusBadRequest)
 	}
 }
 

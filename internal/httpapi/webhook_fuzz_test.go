@@ -31,6 +31,7 @@ var webhookFuzzSeeds = []string{
 	`{"alerts":[{"status":"resolved","labels":{"alertname":"GpuPowerBrake","Hostname":"n1"},"endsAt":"2026-07-01T12:00:00Z"}]}`,
 	`{"alerts":[{"status":"firing","labels":{"alertname":"KubeNeuronAgentDown","node":"n1","severity":"emergency"},"endsAt":"2999-01-01T00:00:00Z"}]}`,
 	`{"alerts":[{"status":"firing","labels":{"alertname":5}}]}`,
+	`{"alerts":[{"status":"firing","labels":{"node\u001b[2J\nX":1}}]}`,
 	`{"alerts":[]} {"alerts":[]}`,
 	`{"alerts":`,
 	`[]`,

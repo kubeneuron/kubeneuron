@@ -78,6 +78,7 @@ func FuzzAgentEvent(f *testing.F) {
 		`{"event_id":"ev-2","node":"node-a","gpu_index":1,"fault":{"vendor":"nvidia","source":"nvidia-smi","code":"ecc-dbe","attributes":{"volatile_dbe":"1"}},"timestamp":"2026-07-01T12:00:00Z"}`,
 		`{"node":"node-a","xid":48,"fault":{"vendor":"nvidia","source":"kmsg","code":"ecc-dbe"}}`,
 		`{"node":"node-a","fault":{"vendor":"ACME","source":"x","code":"y"}}`,
+		`{"node":"node-a","fault":{"vendor":"nvidia","source":"x","code":"y","attributes":{"k\u001b]0;t\u0007":2}}}`,
 		`{"node":"node-b","xid":79}`,
 		`{"node":"node-a","platform":"baremetal"}`,
 		`{"node":"node-a","gpu_index":"0"}`,
