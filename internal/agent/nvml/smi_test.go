@@ -4,6 +4,7 @@ package nvml
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 func hasCall(calls []string, want string) bool {
@@ -67,6 +70,31 @@ func TestSMIListGPUs(t *testing.T) {
 	}
 	if gpus[0].UUID != "GPU-aaaa-1111" || gpus[0].Index != 0 || !strings.Contains(gpus[0].Model, "H100") {
 		t.Fatalf("gpu[0] = %+v", gpus[0])
+	}
+}
+
+// The model name reaches the controller as JSON, which replaces each byte that
+// is not UTF-8. The inventory holds the name as the controller does.
+func TestSMIListGPUsHoldsTheModelAsTheJSONWireCarriesIt(t *testing.T) {
+	raw := "test \xff\xfemodel"
+	s := NewSMI("")
+	s.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte(" 0, GPU-aaaa-1111, " + raw + ", 00000000:3B:00.0\n"), nil
+	}
+	gpus, err := s.ListGPUs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(types.GPUInfo{Model: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire types.GPUInfo
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if gpus[0].Model != "test \uFFFD\uFFFDmodel" || gpus[0].Model != wire.Model {
+		t.Fatalf("model %q, want %q as the JSON wire carries %q", gpus[0].Model, wire.Model, raw)
 	}
 }
 

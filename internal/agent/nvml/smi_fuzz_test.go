@@ -22,8 +22,8 @@ func smiOutput(out string) runner {
 }
 
 // The inventory takes whatever nvidia-smi prints. What it accepts is a list
-// of GPUs, each with an index that is not negative and a GPU-… or MIG-… UUID
-// that the JSON wire carries unchanged; the address of a kernel line resolves
+// of GPUs, each with an index that is not negative, a GPU-… or MIG-… UUID and
+// a model name that the JSON wire carries unchanged; the address of a kernel line resolves
 // to one of them or to none, and to none where it normalizes to nothing. With
 // no device directory in the sysfs, the reset capability of none of them can
 // be read.
@@ -36,6 +36,7 @@ func FuzzSMIInventory(f *testing.F) {
 		{"0, ERR!, ERR!, 00000000:00:1E.0\n", "0000:00:1e"},
 		{"0, , Tesla T4, 00000000:00:1E.0\n", ""},
 		{"0, GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee, Tesla T4, .\n", "."},
+		{"0, GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee, Tesla \xff\xfeT4, 00000000:00:1E.0\n", "0000:00:1e"},
 	} {
 		f.Add(seed.out, seed.addr)
 	}
@@ -71,8 +72,8 @@ func FuzzSMIInventory(f *testing.F) {
 			if err := json.Unmarshal(data, &wire); err != nil {
 				t.Fatal(err)
 			}
-			if wire.UUID != gpu.UUID || wire.Index != gpu.Index {
-				t.Fatalf("the JSON wire carries GPU %d %q as %d %q", gpu.Index, gpu.UUID, wire.Index, wire.UUID)
+			if wire.UUID != gpu.UUID || wire.Index != gpu.Index || wire.Model != gpu.Model {
+				t.Fatalf("the JSON wire carries GPU %d %q %q as %d %q %q", gpu.Index, gpu.UUID, gpu.Model, wire.Index, wire.UUID, wire.Model)
 			}
 		}
 		if gpu, err := s.GPUByPCIAddr(ctx, addr); err == nil && (!slices.Contains(gpus, gpu) || types.NormalizePCIAddress(addr) == "") {
