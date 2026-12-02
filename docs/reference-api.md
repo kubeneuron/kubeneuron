@@ -33,8 +33,8 @@ current session's identity; audit rows record the verified user. A request
 that carries more than one session cookie is treated as signed out.
 
 A state-changing request authenticated by the session cookie (every operator
-`POST` and `DELETE`, including `POST /api/v1/logout`) must come from the
-panel's own origin: a `Sec-Fetch-Site` other than `same-origin`, or an
+`POST` and `DELETE`), and `POST /api/v1/logout` with or without the cookie,
+must come from the panel's own origin: a `Sec-Fetch-Site` other than `same-origin`, or an
 `Origin` (or, without one, `Referer`) whose host is not the host the request
 was sent to, is refused with `403`; a request with none of the three is
 refused too. Behind a reverse proxy the host is also matched against
