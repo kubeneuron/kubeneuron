@@ -4,7 +4,6 @@ package postgres
 
 import (
 	"context"
-	"os"
 	"slices"
 	"testing"
 
@@ -16,7 +15,7 @@ import (
 // The migration marks the successors that an older store already kept, and
 // only those: a row without a successor holds 'null'.
 func TestKeptSuccessorMigrationMarksExistingRows(t *testing.T) {
-	s := openTestStore(t)
+	s, dsn := openTestStoreWithDSN(t)
 	ctx := context.Background()
 	kept := testIncident("inc-kept")
 	kept.Successor = &types.SuccessorRecord{Successor: cloud.Successor{Operation: "op-kept"}, Outcome: types.SuccessorHandedOver}
@@ -42,7 +41,7 @@ func TestKeptSuccessorMigrationMarksExistingRows(t *testing.T) {
 	if err := s.SQL.QueryRow(`SELECT successor FROM incidents WHERE id='inc-none'`).Scan(&successor); err != nil || successor != "null" {
 		t.Fatalf("a row without a successor holds %q (%v), want null", successor, err)
 	}
-	migrated, err := Open(ctx, os.Getenv("KUBENEURON_TEST_POSTGRES_DSN"))
+	migrated, err := Open(ctx, dsn)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

@@ -18,32 +18,30 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 func openTestStore(t *testing.T) *Store {
 	t.Helper()
+	s, _ := openTestStoreWithDSN(t)
+	return s
+}
+
+func openTestStoreWithDSN(t *testing.T) (*Store, string) {
+	t.Helper()
 	dsn := os.Getenv("KUBENEURON_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("KUBENEURON_TEST_POSTGRES_DSN not set")
 	}
+	dsn = storetest.PostgresSchema(t, dsn)
 	s, err := Open(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	// Isolated runs: truncate everything between tests.
-	for _, table := range []string{
-		"event_outbox", "events", "audit_log", "approvals", "impact_previews", "actions",
-		"accelerator_reports", "safety_state", "incidents", "nodes",
-		"operational_audit_heads", "operational_audit", "operational_resources", "operational_idempotency",
-	} {
-		if _, err := s.SQL.Exec("TRUNCATE TABLE " + table + " CASCADE"); err != nil {
-			t.Fatalf("truncate %s: %v", table, err)
-		}
-	}
-	return s
+	return s, dsn
 }
 
 func testIncident(id string) *types.Incident {
@@ -274,7 +272,7 @@ func TestAcceleratorReportStalenessAndSafetyState(t *testing.T) {
 }
 
 func TestPruneAndSchemaCeiling(t *testing.T) {
-	s := openTestStore(t)
+	s, dsn := openTestStoreWithDSN(t)
 	ctx := context.Background()
 
 	if err := s.EnqueueAction(ctx, "n1", types.Action{IncidentID: "inc-a", ID: "act-old", Type: types.ActionRunDiag}); err != nil {
@@ -296,7 +294,6 @@ func TestPruneAndSchemaCeiling(t *testing.T) {
 	if _, err := s.SQL.Exec(`INSERT INTO schema_version (version, applied_at) VALUES (9999, 'now')`); err != nil {
 		t.Fatal(err)
 	}
-	dsn := os.Getenv("KUBENEURON_TEST_POSTGRES_DSN")
 	if _, err := Open(context.Background(), dsn); err == nil {
 		t.Fatal("Open must refuse a future schema version")
 	}
