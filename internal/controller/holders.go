@@ -217,7 +217,7 @@ func (c *Controller) refuseInfeasibleReset(ctx context.Context, inc *types.Incid
 			handover: handover{
 				What:    fmt.Sprintf("playbook %q resets a device, but incident %s names no device (vendor %s, no device ID); %s.", book.Name, inc.ID, cmp.Or(inc.Vendor, "unknown"), errResetTargetUnattributed),
 				Check:   fmt.Sprintf("Check %s on node %s, then close the incident with", device, inc.Target.Node),
-				Command: "kubeneuronctl resolve " + inc.ID,
+				Command: resolveCommand(inc.ID),
 			},
 		}
 	}
@@ -381,7 +381,7 @@ func mismatchedResetHandover(inc *types.Incident, book string, cause error) rese
 	return resetHandoverError{cause: cause, handover: handover{
 		What:        fmt.Sprintf("Playbook %s includes an accelerator reset that cannot run for this incident: the vendor of the incident's device or the accelerator runtime on node %s does not match the reset step.", book, inc.Target.Node),
 		Check:       "Check the playbook bound to this incident class and the accelerator runtime on the node. After you repair the node by hand, run",
-		Command:     "kubeneuronctl resolve " + inc.ID,
+		Command:     resolveCommand(inc.ID),
 		auditParams: map[string]string{"cause": cause.Error()},
 	}}
 }

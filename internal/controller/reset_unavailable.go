@@ -198,7 +198,7 @@ func unavailableResetHandover(inc *types.Incident, refusal resetUnavailableError
 	return handover{
 		What:        what,
 		Check:       check + " After you handle the node, run",
-		Command:     "kubeneuronctl resolve " + inc.ID,
+		Command:     resolveCommand(inc.ID),
 		auditParams: map[string]string{"cause": refusal.Error()},
 	}
 }

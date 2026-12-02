@@ -242,9 +242,7 @@ func (c *Controller) parkRemoveFirst(ctx context.Context, inc *types.Incident, r
 	})
 }
 
-func settlementCommand(id string) string {
-	return fmt.Sprintf(`kubeneuronctl resolve %s --cloud-operation-settled --reason "<what you found>"`, id)
-}
+func settlementCommand(id string) string { return types.SettlementCommand(id) }
 
 func (c *Controller) parkWithHandover(ctx context.Context, inc *types.Incident, h handover) error {
 	reason := h.message()

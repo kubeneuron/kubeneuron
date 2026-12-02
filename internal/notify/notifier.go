@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/shell"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -219,13 +220,14 @@ func (l *Log) RequestApprovalWithContext(ctx context.Context, inc *types.Inciden
 	return nil
 }
 
-// ApprovalCommands pins both decisions to the displayed round.
+// ApprovalCommands pins both decisions to the displayed round. The ID and
+// the digest are quoted for a shell when they need it (shell.Quote).
 func ApprovalCommands(id string, round int, digest string) (approve, reject string) {
-	approve = fmt.Sprintf("kubeneuronctl approve %s --round %d", id, round)
+	approve = fmt.Sprintf("kubeneuronctl approve %s --round %d", shell.Quote(id), round)
 	if digest != "" {
-		approve += " --impact-digest " + digest
+		approve += " --impact-digest " + shell.Quote(digest)
 	}
-	return approve, fmt.Sprintf("kubeneuronctl reject %s --round %d", id, round)
+	return approve, fmt.Sprintf("kubeneuronctl reject %s --round %d", shell.Quote(id), round)
 }
 
 func (ac ApprovalContext) Guidance(step string) string {
