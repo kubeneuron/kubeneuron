@@ -15,9 +15,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
@@ -717,10 +719,11 @@ func (s *Server) ingestAlerts(w http.ResponseWriter, r *http.Request, alerts []d
 // controller's inventory. When no inventory source is wired (the operator API
 // is disabled, a development-only configuration) it cannot verify and returns
 // true rather than dropping every alert; production wires the operator backend,
-// where an unknown or spoofed node label is dropped.
+// where an unknown or spoofed node label is dropped. The name is looked up as
+// the signal carries it: spaces around a node's name make a label that is no
+// node's name, and it is dropped too.
 func (s *Server) alertTargetKnown(ctx context.Context, node string) bool {
-	node = strings.TrimSpace(node)
-	if node == "" {
+	if node == "" || node != strings.TrimSpace(node) {
 		return false
 	}
 	if s.operator == nil {
@@ -1056,7 +1059,31 @@ func writeJSONDecodeError(w http.ResponseWriter, prefix string, err error) {
 	if errors.As(err, &maxBytesErr) {
 		status = http.StatusRequestEntityTooLarge
 	}
-	http.Error(w, prefix+": "+err.Error(), status)
+	http.Error(w, prefix+": "+refusalText(err), status)
+}
+
+// refusalText is err's text for a plain-text refusal. A decoder's error can
+// carry part of the request as it was sent, such as an object key in a JSON
+// type error or a value in a YAML one. Every character in the text that a
+// terminal or a log reader acts on, a line break included, is written as its
+// Go escape, so the refusal is one line that echoes nothing unescaped.
+func refusalText(err error) string {
+	text := err.Error()
+	var escaped strings.Builder
+	for len(text) > 0 {
+		r, size := utf8.DecodeRuneInString(text)
+		switch {
+		case r == utf8.RuneError && size == 1:
+			fmt.Fprintf(&escaped, `\x%02x`, text[0])
+		case strconv.IsPrint(r):
+			escaped.WriteString(text[:size])
+		default:
+			quoted := strconv.QuoteRuneToASCII(r)
+			escaped.WriteString(quoted[1 : len(quoted)-1])
+		}
+		text = text[size:]
+	}
+	return escaped.String()
 }
 
 func ensureJSONEOF(dec *json.Decoder) error {
