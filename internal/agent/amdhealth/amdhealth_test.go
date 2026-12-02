@@ -233,6 +233,19 @@ func TestAmbiguousReadingsNeverInventAFault(t *testing.T) {
 	}
 }
 
+// A negative gpu index names no GPU: an event with index -1 is unattributed.
+// The record is refused like one without an index.
+func TestAMDSMINegativeGPUIndexIsRefused(t *testing.T) {
+	w := testWatcher(t, nil)
+	if samples, err := w.parseAMDSMI([]byte(`[{"gpu":-1,"ecc":{"total_uncorrectable_count":1}}]`)); err == nil {
+		t.Fatalf("samples %+v, want an error for a tool output with no attributable record", samples)
+	}
+	samples, err := w.parseAMDSMI([]byte(`[{"gpu":-2,"ecc":{"total_uncorrectable_count":1}},{"gpu":0,"ecc":{"total_uncorrectable_count":1}}]`))
+	if err != nil || len(samples) != 1 || samples[0].index != 0 {
+		t.Fatalf("samples %+v, err %v; want only GPU 0", samples, err)
+	}
+}
+
 // A counter beyond what a uint64 holds cannot be represented, so the parser
 // takes it as absent, as it takes a negative one, rather than as the number a
 // float conversion makes of it.

@@ -198,7 +198,9 @@ func (w *Watcher) parseAMDSMI(out []byte) ([]sample, error) {
 		"sections", "xgmi, retired-pages, thermal-throttle")
 	var samples []sample
 	for _, d := range devices {
-		if d.GPU == nil {
+		// A negative index is no index either: -1 is how an event says that
+		// it names no GPU.
+		if d.GPU == nil || *d.GPU < 0 {
 			w.logOnce("amd-smi-unindexed", slog.LevelWarn,
 				"amd-smi reported a device record without a gpu index; refusing to attribute its metrics")
 			continue
