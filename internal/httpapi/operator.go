@@ -132,6 +132,9 @@ type OperatorIdentity struct {
 	// provider. They are deliberately never read from an API request body.
 	// Kubernetes authentication maps these to verified group membership.
 	Roles []string
+	// session is set when a panel session, not a bearer credential,
+	// authenticated the request. A session carries no roles.
+	session bool
 }
 
 // OperatorAuthenticator authenticates one operator API request with a
@@ -202,9 +205,16 @@ const (
 // delegated to a shared token or a caller-supplied JSON field. A static token
 // intentionally carries no principal or roles, while a Kubernetes identity
 // carries only groups verified by TokenReview.
-func (s *Server) requireVerifiedRole(w http.ResponseWriter, r *http.Request, role string) bool {
+//
+// A panel session never carries roles, so it is told which kubeneuronctl
+// command does the same with the caller's own token.
+func (s *Server) requireVerifiedRole(w http.ResponseWriter, r *http.Request, role, command string) bool {
 	role = strings.TrimSpace(role)
 	identity, ok := OperatorIdentityFromContext(r.Context())
+	if ok && identity.session {
+		http.Error(w, "This action needs your own Kubernetes token. Run it with kubeneuronctl: "+command, http.StatusForbidden)
+		return false
+	}
 	if !ok || identity.Actor == "" || role == "" {
 		http.Error(w, "a verified identity with the required role is required", http.StatusForbidden)
 		return false
@@ -357,8 +367,12 @@ func (s *Server) requireOperatorAccess(verb, subresource string, next http.Handl
 					http.Error(w, "operator authorization failed", httpStatusOf(err))
 					return
 				}
+				// The groups TokenReview gave at sign-in may since have
+				// changed; a session does not grant them.
+				authorized.Roles = nil
 				fromSession = authorized
 			}
+			fromSession.session = true
 			next(w, r.WithContext(context.WithValue(r.Context(), operatorIdentityContextKey{}, fromSession)))
 			return
 		}

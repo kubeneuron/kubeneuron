@@ -199,3 +199,31 @@ func TestTokenSignInRefusals(t *testing.T) {
 		t.Fatalf("empty token = %d", rec.Code)
 	}
 }
+
+// A session carries no groups: an action that needs one is refused with the
+// command that does it with the caller's own token, which still may.
+func TestSessionCarriesNoRoles(t *testing.T) {
+	auth := &principalAuth{token: "kube-token-of-alice", canUpdate: true}
+	s := New(&registrationBackend{})
+	s.EnableOperatorAPI(&fakeOperator{}, "static-token")
+	s.SetOperatorAuthenticator(auth)
+	needsGroup := s.requireOperatorVerb("update", func(w http.ResponseWriter, r *http.Request) {
+		if s.requireVerifiedRole(w, r, "sre", "kubeneuronctl do <it>") {
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+
+	bearer := httptest.NewRequest(http.MethodPost, "/x", nil)
+	bearer.Header.Set("Authorization", "Bearer kube-token-of-alice")
+	if rec := serve(needsGroup, bearer); rec.Code != http.StatusNoContent {
+		t.Fatalf("bearer with the group = %d %s", rec.Code, rec.Body.String())
+	}
+	_, cookie := tokenLogin(t, s.Routes(), "kube-token-of-alice")
+	if cookie == nil {
+		t.Fatal("no session")
+	}
+	rec := serve(needsGroup, withCookie(http.MethodPost, "/x", cookie))
+	if rec.Code != http.StatusForbidden || strings.TrimSpace(rec.Body.String()) != "This action needs your own Kubernetes token. Run it with kubeneuronctl: kubeneuronctl do <it>" {
+		t.Fatalf("session = %d %q", rec.Code, rec.Body.String())
+	}
+}

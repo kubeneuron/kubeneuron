@@ -55,10 +55,12 @@ keeps no token where its scripts can read it:
   required and recorded as `token:<actor>`.
 - With a Kubernetes token, the controller runs `TokenReview` once and keeps
   who the token belongs to (user, UID, groups, extra), not the token. Each
-  request runs a `SubjectAccessReview` for that identity with the request's
-  verb, so an RBAC change applies to the next request. The session cannot see
-  the token itself expire or be revoked, nor a change of the user's groups,
-  so it ends after 1 hour; then sign in again.
+  request runs a `SubjectAccessReview` for that identity, with the groups the
+  token had at sign-in and the request's verb, so an RBAC change applies to
+  the next request. Until the session ends, it does not see that the token
+  itself expired or was revoked, or that the user's groups changed after
+  sign-in. It ends after 1 hour; then sign in again. The session does not open
+  the actions that require a group, see below.
 
 The request must come from the panel's own origin, as below. A session cookie
 is `HttpOnly` and `SameSite=Strict`, and `Secure` when the request arrived
@@ -96,10 +98,11 @@ accepts a request with none of the three headers, as a command-line client
 sends it. Its body must be `application/json`, otherwise `415`.
 
 Critical operations additionally require Kubernetes TokenReview group
-membership. A password or OIDC session and the shared static token
-intentionally carry no such groups and cannot approve an autonomy plan or
-request Extended diagnostics. A session signed in with a Kubernetes token
-carries the groups `TokenReview` gave at sign-in.
+membership. A browser session, including one signed in with a Kubernetes
+token, and the shared static token intentionally carry no such groups and
+cannot approve an autonomy plan or request Extended diagnostics. A session is
+answered `403` with the `kubeneuronctl` command that does the same with the
+caller's own token.
 
 Without a configured operator token the operator API is disabled entirely
 (fail closed).
@@ -1023,7 +1026,7 @@ bounded to 10 minutes; `Extended` is bounded to 30 minutes and requires an
 open maintenance window plus a Kubernetes TokenReview identity in both the
 `diagnostics-extended` and `disruption-budget-approver` groups. The
 server derives both grants from that identity; request JSON cannot assert
-them, and a static token or a password or OIDC session receives `403`. Queued runs use
+them, and a static token or browser session receives `403`. Queued runs use
 the existing durable agent action queue, so loss,
 timeout, cancellation, global pause, and unsupported work end in an explicit
 auditable state rather than an implicit success. Generic health-check responses
@@ -1079,7 +1082,7 @@ For `POST .../approve`, the JSON `role` selects one already-required plan
 role; it never grants that role. The caller must use a Kubernetes bearer
 credential whose TokenReview groups contain that exact value, and the stored
 actor is the verified TokenReview subject rather than the JSON `actor`.
-Shared tokens and password or OIDC sessions cannot approve. Device-scoped autonomy
+Shared tokens and browser sessions cannot approve. Device-scoped autonomy
 freezes the target device ID from the permitted simulation, retains each
 deterministic effect record through plan expiry, and considers a
 hardware-qualified bake successful only after fresh post-effect evidence passes

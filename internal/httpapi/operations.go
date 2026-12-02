@@ -479,7 +479,7 @@ func (s *Server) handleCreateHealthCheck(w http.ResponseWriter, r *http.Request)
 	elevatedAuthorizationGranted := false
 	disruptionBudgetApproved := false
 	if request.Profile == operations.HealthCheckExtended {
-		if !s.requireVerifiedRole(w, r, roleExtendedDiagnostics) || !s.requireVerifiedRole(w, r, roleDisruptionBudgetApprover) {
+		if !s.requireVerifiedRole(w, r, roleExtendedDiagnostics, extendedHealthCheckCommand) || !s.requireVerifiedRole(w, r, roleDisruptionBudgetApprover, extendedHealthCheckCommand) {
 			return
 		}
 		elevatedAuthorizationGranted = true
@@ -1016,6 +1016,10 @@ func (s *Server) handleAttachAutonomySimulation(w http.ResponseWriter, r *http.R
 	s.writeAutonomyMutation(w, plan, replayed, err)
 }
 
+// extendedHealthCheckCommand requests an Extended health check with the
+// caller's own credential.
+const extendedHealthCheckCommand = "kubeneuronctl health-check <node> --profile Extended --reason <reason>"
+
 func (s *Server) handleApproveAutonomyPlan(w http.ResponseWriter, r *http.Request) {
 	manager := s.operationsManager(w)
 	if manager == nil {
@@ -1025,7 +1029,7 @@ func (s *Server) handleApproveAutonomyPlan(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if !s.requireVerifiedRole(w, r, request.Role) {
+	if !s.requireVerifiedRole(w, r, request.Role, "kubeneuronctl autonomy approve <plan-id> --role <role>") {
 		return
 	}
 	actor, key := splitAutonomyActorKey(actorKey)

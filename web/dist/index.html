@@ -364,7 +364,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
           <div class="stack"><input id="candidateFile" type="file" accept=".yaml,.yml,.json,application/yaml,application/json"><input id="candidateActor" placeholder="audited actor (required with shared token)"><button class="btn primary" data-action="upload-candidate">Upload candidate</button></div>
         </div>
         <div class="card panel"><h2>Health check</h2><p>Passive uses existing evidence; Quick queues bounded agent diagnostics. Extended also requires a verified Kubernetes bearer identity in the <code>diagnostics-extended</code> and <code>disruption-budget-approver</code> groups plus a live maintenance window; shared tokens and browser sessions are rejected.</p>
-          <div class="stack"><input id="healthNode" placeholder="node"><input id="healthReason" placeholder="reason"><div class="row"><select id="healthProfile"><option>Passive</option><option>Quick</option><option>Extended</option></select><input id="healthDevice" placeholder="device ID"></div><input id="healthActor" placeholder="audited actor"><button class="btn primary" data-action="request-health-check">Request health check</button></div>
+          <div class="stack"><input id="healthNode" placeholder="node"><input id="healthReason" placeholder="reason"><div class="row"><select id="healthProfile"><option>Passive</option><option>Quick</option><option>Extended</option></select><input id="healthDevice" placeholder="device ID"></div><input id="healthActor" placeholder="audited actor"><button class="btn primary" data-action="request-health-check">Request health check</button></div><p id="healthNote" class="small mono"></p>
         </div>
         <div class="card panel"><h2>Simulation studio</h2><p>Build a frozen decision and action graph. Simulation never contacts an executor.</p>
           <div class="stack"><input id="simulationNode" placeholder="node"><div class="row"><input id="simulationClass" placeholder="problem class"><input id="simulationAction" placeholder="action, e.g. reset-device"></div><div class="row"><input id="simulationScope" placeholder="scope, e.g. physical-device"><input id="simulationDevice" placeholder="device ID"></div><input id="simulationRationale" placeholder="operator rationale"><input id="simulationActor" placeholder="audited actor"><button class="btn primary" data-action="create-simulation">Create simulation</button></div>
@@ -380,7 +380,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
     <section id="view-autonomy" style="display:none">
       <div class="viewhead"><h1>GPU autonomy plans</h1><span class="sub">Narrow, time-bounded envelopes — never a global automation switch</span></div>
       <div class="opsgrid"><div class="card panel"><h2>Create plan</h2><p>Paste the REST plan JSON. It must carry a simulated decision and two distinct approval roles before canary. An approval is accepted only from a verified Kubernetes bearer identity in the requested group; shared tokens and browser sessions cannot approve.</p><textarea id="autonomyJSON" spellcheck="false" placeholder='{"selector":{"pool":"a100"}, ...}'></textarea><button class="btn primary" style="margin-top:.6rem" data-action="create-autonomy-plan">Create autonomy plan</button></div><div class="card panel"><h2>Plan / rollout detail</h2><p>Every canary observation contains its immutable DecisionSnapshot link.</p><pre class="codebox" id="autonomyDetail">Select a plan to inspect its rollout.</pre></div></div>
-      <div class="sectiontitle">Approval and rollout queue</div><table class="card"><thead><tr><th>Plan</th><th>State</th><th>Action</th><th>Expires</th><th>Approvals</th><th style="text-align:right">Controls</th></tr></thead><tbody id="autonomyRows"></tbody></table><div id="autonomyLatest"></div>
+      <div class="sectiontitle">Approval and rollout queue</div><table class="card"><thead><tr><th>Plan</th><th>State</th><th>Action</th><th>Expires</th><th>Approvals</th><th style="text-align:right">Controls</th></tr></thead><tbody id="autonomyRows"></tbody></table><p id="autonomyNote" class="small mono"></p><div id="autonomyLatest"></div>
     </section>
 
     <!-- audit -->
@@ -593,6 +593,12 @@ async function setPause(paused){
     toast(paused ? "Automation paused" : "Automation resumed", paused ? "bad" : "good");
     await tick();
   } catch(e){ toast(e.message, "bad"); }
+}
+// actionRefused shows a refusal that names a command next to the action, where
+// it stays; anything else is a toast.
+function actionRefused(e, note){
+  if(e.status === 403 && /kubeneuronctl/.test(e.message)) $(note).textContent = e.message;
+  else toast(e.message, "bad");
 }
 function toast(msg, cls){
   const el = document.createElement("div");
@@ -937,9 +943,10 @@ async function revokeCandidate(id, version){
 async function requestHealthCheck(){
   const node=$("healthNode").value.trim(), reason=$("healthReason").value.trim();
   if(!node || !reason){ toast("health check needs node and reason", "bad"); return; }
+  $("healthNote").textContent = "";
   const body={actor:$("healthActor").value.trim()||actor(),node,reason,profile:$("healthProfile").value,device_id:$("healthDevice").value.trim(),tenant:$("opsTenant").value.trim(),cluster:$("opsCluster").value.trim()};
   try { const run=await api("/api/v1/health-checks","POST",body,{"Idempotency-Key":operationKey()}); toast(run.state==="blocked" ? run.outcome : `health check ${run.id}: ${run.state}`,run.state==="blocked"?"bad":"good"); await loadOperations(); }
-  catch(e){ toast(e.message,"bad"); }
+  catch(e){ actionRefused(e, "healthNote"); }
 }
 async function cancelHealthCheck(id, version){
   try { const run=await api(`/api/v1/health-checks/${encodeURIComponent(id)}/cancel`, "POST", {actor:actor(),resource_version:version}, {"Idempotency-Key":operationKey()}); toast(`health check ${run.id} cancelled`, "good"); await loadOperations(); }
@@ -979,8 +986,9 @@ async function attachAutonomySimulation(id){
 }
 async function approveAutonomy(id){
   const role=prompt("Required approval role (verified Kubernetes group):"); if(!role) return;
+  $("autonomyNote").textContent = "";
   try { const plan=await freshAutonomyPlan(id); const result=await api(`/api/v1/autonomy/plans/${encodeURIComponent(id)}/approve`,"POST",{actor:actor(),role,resource_version:plan.resource_version},{"Idempotency-Key":operationKey()}); toast(`plan is ${result.state}`,"good"); await loadAutonomy(); }
-  catch(e){ toast(e.message,"bad"); }
+  catch(e){ actionRefused(e, "autonomyNote"); }
 }
 async function mutateAutonomy(id, action){
   const reason=prompt(`${action} rationale:`); if(!reason) return;

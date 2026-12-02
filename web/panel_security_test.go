@@ -131,3 +131,54 @@ function showLogin(){}
 		t.Fatalf("%d token exchanges, want 2: %+v", exchanges, got.Requests)
 	}
 }
+
+// An action refused with a command to run instead keeps that command on the
+// page, under the action; another refusal is a toast.
+func TestPanelKeepsTheCommandForAnActionASessionCannotDo(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed; the refusal is not run")
+	}
+	script := `
+const els = {};
+const $ = id => els[id] || (els[id] = {textContent:""});
+const toasts = [];
+function toast(msg){ toasts.push(msg); }
+function prompt(){ return "sre"; }
+async function freshAutonomyPlan(){ return {resource_version: 1}; }
+async function loadAutonomy(){}
+function operationKey(){ return "k"; }
+function actor(){ return "token"; }
+let answer = "";
+async function api(){ const e = new Error(answer); e.status = 403; throw e; }
+` + panelFunction(t, page, "actionRefused") + "\n" + panelFunction(t, page, "approveAutonomy") + `
+(async () => {
+  answer = "This action needs your own Kubernetes token. Run it with kubeneuronctl: kubeneuronctl autonomy approve <plan-id> --role <role>";
+  await approveAutonomy("plan-1");
+  const kept = $("autonomyNote").textContent;
+  answer = "forbidden";
+  await approveAutonomy("plan-1");
+  process.stdout.write(JSON.stringify({kept, after: $("autonomyNote").textContent, toasts}));
+})();
+`
+	out, err := exec.Command(node, "-e", script).Output()
+	if err != nil {
+		t.Fatalf("node: %v", err)
+	}
+	var got struct {
+		Kept, After string
+		Toasts      []string
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if !strings.HasSuffix(got.Kept, "kubeneuronctl autonomy approve <plan-id> --role <role>") || got.After != "" ||
+		len(got.Toasts) != 1 || got.Toasts[0] != "forbidden" {
+		t.Fatalf("got %+v", got)
+	}
+}

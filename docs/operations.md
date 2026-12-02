@@ -1173,7 +1173,7 @@ terminal capability outcome, not as a successful empty diagnostic.
 
 Extended diagnostics require a Kubernetes TokenReview identity in both the
 `diagnostics-extended` and `disruption-budget-approver` groups; the shared
-token and password or OIDC sessions cannot self-authorize those grants. For autonomy,
+token and browser sessions cannot self-authorize those grants. For autonomy,
 each requested approval role is likewise verified against the caller's
 TokenReview groups and stored under the immutable verified subject. A named
 `maintenance_windows` guardrail is a live gate, not annotation: at least one
