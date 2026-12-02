@@ -113,7 +113,8 @@ func (p *Prober) Version(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "dcgm-" + strings.TrimPrefix(version, "v"), nil
+	// The pattern ignores case, so the version may start with "v" or "V".
+	return "dcgm-" + strings.TrimLeft(version, "vV"), nil
 }
 
 // GPUCount verifies the DCGM host-engine connection without changing health
