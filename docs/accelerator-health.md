@@ -444,6 +444,14 @@ nothing new and changes nothing.
   at the end of the log and reads no earlier message. A node whose
   allocatable accelerator count is below its capacity is still seen, as `accelerator-unallocatable` after
   five minutes, whatever the kernel log says.
+
+  After a reinstall, the agent reads kernel messages of the current boot written
+  in the ten minutes before it started, so a fault that was already handled can
+  open a new incident. Seen once on an EKS cluster with one NVIDIA T4, with a
+  synthetic kernel message. Review `kubeneuronctl incidents` after reinstalling.
+  If you confirm that the fault was already handled, close the new incident with
+  `kubeneuronctl resolve <id>`.
+
   Agents send a full report at registration heartbeats. Reports expire two minutes
   after receipt. A node
   asked for by name whose agent reports none (an older agent, or no agent) has
@@ -472,6 +480,8 @@ nothing new and changes nothing.
   the command says so.
 
 ## What only real hardware can show
+
+The agent ran the `dcgmi` client configured in `spec.agent.hostTooling`, and a Quick health check completed. Run once on an EKS cluster with one NVIDIA T4.
 
 That each component writes these signals on these nodes, with these names and
 reasons, and how long after a fault it writes them. None of the profiles has

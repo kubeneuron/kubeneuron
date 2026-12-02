@@ -170,3 +170,14 @@ the names from your installation before running a deletion command.
 | Monitoring dependencies | Follow the [dependency removal order](https://github.com/kubeneuron/kubeneuron/blob/main/deploy/kubernetes/dependencies/README.md#removal-order-and-retained-data) while the VictoriaMetrics operator is still running. Remove routes to the old controller and copied webhook Secrets. Inspect remaining claims and workloads before deleting a dedicated namespace with `kubectl delete namespace kubeneuron-monitoring`. |
 | Leases and namespaces | Inspect `kubectl -n <namespace> get leases` for the operator or controller Lease. When its component is gone and no other installation uses it, run `kubectl -n <namespace> delete lease <name>`. Delete a dedicated namespace only after checking its remaining workloads, Secrets and claims. |
 | Cloud resources | Check instance identity, pool size and pending provider operations against the incident before removing its records. For AKS, check the pool's replacement tags, including `kubeneuron-replacing` and `kubeneuron-successor`. Use the provider procedure linked above to settle outstanding changes before retiring any tag. |
+
+## Reinstalling after deleting data
+
+After a reinstall, the agent reads kernel messages of the current boot written
+in the ten minutes before it started, so a fault that was already handled can
+open a new incident. Seen once on an EKS cluster with one NVIDIA T4, with a
+synthetic kernel message.
+
+Review `kubeneuronctl incidents` after reinstalling. If you confirm that the
+fault was already handled, close the new incident with `kubeneuronctl resolve
+<id>`.

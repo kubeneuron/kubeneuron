@@ -1571,6 +1571,14 @@ agent reads the PCI bus once, when it starts. If a node gets an NVIDIA GPU
 while its agent runs, delete that agent Pod: the DaemonSet starts a new one,
 which reads the bus again. A restart of the node starts the agent again too.
 
+The agent ran the `dcgmi` client configured in `spec.agent.hostTooling`, and a Quick health check completed. Run once on an EKS cluster with one NVIDIA T4.
+
+The agent ran its configured `dcgmi` client inside its container. Seen once on a GKE cluster with one NVIDIA T4.
+
+If the agent log says `error while loading shared libraries` when starting
+`dcgmi`, include the directory containing the named library in
+`spec.agent.hostTooling.libDirs`.
+
 A wrong `binDir`/`libDirs` keeps the Pod in `ContainerCreating` on any node
 where the directory is missing, with or without a GPU (`HostPathDirectory`
 requires the directory to exist on the node). If `binDir` or `libDirs` exist
@@ -1791,7 +1799,34 @@ notification that the restore keeps failing.
     down. It keeps `/dev/nvidia0` open and the step fails naming it. Stand it
     down yourself before a reset on such a cluster.
 
-!!! warning "GPU reset is not available on the cloud VMs tested so far"
+!!! warning "Check the reset capability reported by the agent"
+    The EKS and GKE VMs in our runs did not expose a PCI reset. On the AKS VM in our run the agent reported that a GPU reset is available. A GPU reset has not run on a live cluster, so whether it works there is unknown.
+
+    On a node whose agent reports `reset-device`, with node-level actions
+    allowed, `executionMode: Enabled` and the node armed, a playbook with a GPU reset
+    step runs its earlier steps. The shipped `drain-and-reset` playbook
+    cordons and drains the node. KubeNeuron checks the selected runtime
+    profile's `spec.allowedActions` only at the reset step.
+    If the profile omits `reset-device` with scope `physical-device` (as in
+    the example with `allowedActions: []`), the playbook cordons and drains
+    the node, then holds the reset step without running it. The node stays
+    cordoned and drained. After the evidence deadline (three times
+    `spec.safety.verifyQuietWindow`, and not less than ten minutes), the
+    incident goes to a person. Its handover says that device information
+    was missing and does not name the profile. The node stays cordoned while
+    the incident is open. When you resolve it with `kubeneuronctl resolve <id>`,
+    KubeNeuron releases the incident’s cordon. A node that was schedulable
+    before the incident becomes schedulable again unless another remediation
+    still holds it. Read from the code; it has not run on a live cluster.
+
+    If the profile allows that action and scope
+    and the agent report confirms the capability for the target GPU, the
+    playbook cordons and drains the node and attempts the reset. Read from
+    the code; it has not run on a live cluster.
+
+    If you do not intend to reset the GPU, remove the GPU reset step from
+    the playbook or leave the node unarmed.
+
     On AWS EC2 g4dn (passthrough T4) the guest has no PCI reset for the device
     — `/sys/bus/pci/devices/<addr>/reset` does not exist — and the reset fails
     even with zero holders, persistence mode off, and the NVIDIA kernel modules
@@ -1838,7 +1873,7 @@ notification that the restore keeps failing.
     A Quick or Extended health check is not refused on such a node: a
     diagnostic needs an unpartitioned GPU, a DCGM that answers the agent, and
     the driver and DCGM versions that the profile names, not a reset. This is
-    checked in unit tests; it has not run on a live cluster. The node's
+    checked in unit tests. On an EKS cluster with one NVIDIA T4, the Profile column showed the selected runtime profile with its DCGM runtime. The agent reported degraded readiness because physical-device reset was unavailable, and the readiness decision was `ObservedOnly` with `ResetUnavailable`. With that profile, KubeNeuron admitted a Quick health check and it completed. Seen once. The node's
     readiness decision is `ObservedOnly` with reason `ResetUnavailable` and
     required action `replace_node_to_repair`; a request for an accelerator
     action on it is `Blocked` with the same reason. Where the agent has no
@@ -1846,12 +1881,17 @@ notification that the restore keeps failing.
     its explanation says how to set DCGM diagnostics up; a Quick or Extended
     health check there is `Blocked` with reason `RuntimeNotReady`.
 
+    When the DCGM diagnostic of a Quick health check fails its software
+    check, KubeNeuron records the health check as `failed`. Its summary
+    does not name the failed check, so it cannot distinguish a node setting
+    from a GPU fault. Seen once on a GKE cluster with one NVIDIA T4, where
+    DCGM's message said that GPU persistence mode was disabled. Whether persistence mode
+    is on depends on how the driver was installed on the node. See the
+    [NVIDIA documentation for nvidia-smi](https://docs.nvidia.com/deploy/nvidia-smi/index.html).
+
 ## GPU reset on cloud VMs: recycle or replace the instance
 
-A hardware GPU reset is impossible on a virtualized instance — the hypervisor
-withholds the PCI reset from the guest (measured on AWS g4dn), so the agent does
-not advertise `reset-device` there. The cloud-native equivalent is to
-reinitialize the instance itself:
+On the EKS and GKE VMs in our runs, the guest kernel exposed no PCI reset and the agent did not advertise `reset-device`. On the AKS VM in our run the agent reported that a GPU reset is available. A GPU reset has not run on a live cluster, so whether it works there is unknown. On a VM without PCI reset, a playbook can act on the instance itself:
 
 - **ReplaceNode** terminates the instance; the node group's ASG or Karpenter
   provisions a fresh node. This is the primary primitive on any autoscaled
@@ -2130,6 +2170,10 @@ Not Ready because:
 During an update with no agent in trouble, the condition can also say
 `the agent on node <node> is not ready` while that node's new agent Pod starts. If the message stays on the same node, run the command it gives.
 Seen on a kind cluster.
+
+The condition can also say this while the agent Pod starts on a node that has
+just joined the cluster, including a replacement node. Seen once on a GKE
+cluster with NVIDIA T4 nodes. If the message stays, run the command it gives.
 
 Fix the setting that prevented the agent from starting, or use
 `spec.agent.nodeSelector` to exclude the affected node if it should run
@@ -2422,8 +2466,7 @@ separately.
    classifier reads the device layout from that attestation; on g4dn the
    layout is `whole-device` / `per-pod` with device actions `refused`
    (`ReportNotReady`: the agent cannot stand behind a reset the hypervisor
-   withholds, see "GPU reset is not available on the cloud VMs tested so
-   far" above), and the phases assert exactly that shape, with `eligible`
+   withholds, see "Check the reset capability reported by the agent" above), and the phases assert exactly that shape, with `eligible`
    accepted where the hardware can reset. **`test-impact`** places an
    opted-in toy trainer that holds the Tesla T4, parks a `checkpoint-probe`
    incident at an approval-gated cordon and asserts the impact preview reads

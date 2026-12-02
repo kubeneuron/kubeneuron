@@ -471,7 +471,7 @@ are evaluated exactly as before.
 When the report matches the profile but is not `ready`, the decision names
 why. `ResetUnavailable` (required action `replace_node_to_repair`): the report
 is degraded only because the node offers no reset for its GPUs, as on the
-cloud VMs tested so far. `TopologyUnqualified`: the reset is withheld because the topology
+EKS and GKE VMs in our runs. On the AKS VM in our run the agent reported that a GPU reset is available. A GPU reset has not run on a live cluster, so whether it works there is unknown. `TopologyUnqualified`: the reset is withheld because the topology
 is partitioned or unknown. `RuntimeNotReady` (required action
 `check_node_runtime`): any other reason, such as a DCGM that does not answer
 the agent. A report that names no runtime version because DCGM did not

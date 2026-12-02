@@ -207,6 +207,11 @@ used on the Amazon EKS Amazon Linux 2023 NVIDIA AMI with a Tesla T4; for
 other node images see
 [NVIDIA host tooling](operations.md#nvidia-host-tooling-in-the-agent-daemonset).
 
+On the GKE cluster in our run, the GPU node lacked the `nvidia.com/gpu.present`
+label, and the installer printed “KubeNeuron runs without GPU nodes” although
+a GPU node was present. Set `spec.agent.hostTooling` for the node image
+when enabling node-level actions. Seen once on a GKE cluster with one NVIDIA T4.
+
 The `nodeSelector` is not needed with these paths, which exist on every
 node: an agent on a node without an NVIDIA GPU starts without GPUs. It keeps
 the agents on the GPU nodes, here the EKS managed node group `gpu`. It is

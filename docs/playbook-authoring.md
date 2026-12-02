@@ -35,7 +35,7 @@ playbook: step₁ → step₂ → … → verify quiet window → RESOLVED
 
 `GPUReset`, `Reboot`, `QuiesceAcceleratorStack` and `RestoreAcceleratorStack`
 have been exercised against real NVIDIA hardware; a successful GPU reset has
-not, because no cloud VM tested so far permits one (see below).
+not. The EKS and GKE VMs in our runs exposed no PCI reset. On the AKS VM in our run the agent reported that a GPU reset is available. A GPU reset has not run on a live cluster, so whether it works there is unknown.
 
 | CRD action | Intended effect | Notes |
 |---|---|---|
