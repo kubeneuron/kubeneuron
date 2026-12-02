@@ -54,6 +54,10 @@ const (
 	// maxSessionsPerIdentity bounds the sessions of one person; their next
 	// sign-in ends their oldest.
 	maxSessionsPerIdentity = 16
+	// maxStaticTokenSessions bounds the sessions signed in with the shared
+	// static token. It names no person, so they count together; the next
+	// sign-in past the bound ends the oldest.
+	maxStaticTokenSessions = 256
 	// sessionSweepInterval is the least time between two sweeps of expired
 	// sessions while the store has room, and how long a sign-in refused for
 	// a full store is told to wait.
@@ -79,6 +83,14 @@ type session struct {
 
 // identity is whose session it is: one person, signed in one way.
 func (v session) identity() string { return v.method + "\x00" + v.actor }
+
+// identityBound is how many sessions v's identity may hold.
+func (v session) identityBound() int {
+	if v.method == "static-token" {
+		return maxStaticTokenSessions
+	}
+	return maxSessionsPerIdentity
+}
 
 type sessionStore struct {
 	mu       sync.Mutex
@@ -111,7 +123,7 @@ func (st *sessionStore) create(value session, ttl time.Duration) (string, error)
 		st.sweep(now)
 	}
 	key := value.identity()
-	if own := st.byIdentity[key]; len(own) >= maxSessionsPerIdentity {
+	if own := st.byIdentity[key]; len(own) >= value.identityBound() {
 		st.remove(own[0])
 	} else if len(st.sessions) >= maxSessions {
 		return "", errTooManySessions

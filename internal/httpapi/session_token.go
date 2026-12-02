@@ -54,7 +54,7 @@ func (s *Server) handleTokenLogin(w http.ResponseWriter, r *http.Request) {
 	source := remoteSource(r)
 	if current := s.currentOperatorToken(); current != "" && subtle.ConstantTimeCompare([]byte(token), []byte(current)) == 1 {
 		if err := s.issueSession(w, r, session{method: "static-token", tokenFingerprint: sha256.Sum256([]byte(current))}); err != nil {
-			http.Error(w, "session unavailable", http.StatusInternalServerError)
+			writeSessionError(w, err)
 			return
 		}
 		writeJSON(w, map[string]string{"actor": "", "method": "static-token"})
@@ -92,7 +92,7 @@ func (s *Server) handleTokenLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.issueSession(w, r, session{actor: identity.Actor, method: identity.Method, principal: &principal}); err != nil {
-		http.Error(w, "session unavailable", http.StatusInternalServerError)
+		writeSessionError(w, err)
 		return
 	}
 	writeJSON(w, map[string]string{"actor": identity.Actor, "method": identity.Method})

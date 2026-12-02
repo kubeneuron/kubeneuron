@@ -52,12 +52,16 @@ func checkStoreIndex(t *testing.T, st *sessionStore) {
 	t.Helper()
 	listed := 0
 	for key, own := range st.byIdentity {
-		if len(own) == 0 || len(own) > maxSessionsPerIdentity {
-			t.Fatalf("identity %q lists %d sessions", key, len(own))
+		if len(own) == 0 {
+			t.Fatalf("identity %q lists no sessions", key)
 		}
 		for _, id := range own {
-			if value, ok := st.sessions[id]; !ok || value.identity() != key {
+			value, ok := st.sessions[id]
+			if !ok || value.identity() != key {
 				t.Fatalf("identity %q lists a session it does not hold", key)
+			}
+			if len(own) > value.identityBound() {
+				t.Fatalf("identity %q lists %d sessions", key, len(own))
 			}
 		}
 		listed += len(own)

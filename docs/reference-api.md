@@ -52,7 +52,8 @@ keeps no token where its scripts can read it:
 - With the shared static token, the session keeps only the token's SHA-256
   digest. Each request compares it with the token the controller reads now,
   so rotating the token ends the session. The `actor` body field is still
-  required and recorded as `token:<actor>`.
+  required and recorded as `token:<actor>`. The static token's sessions
+  count together, up to 256: a sign-in past 256 ends the oldest of them.
 - With a Kubernetes token, the controller runs `TokenReview` once and keeps
   who the token belongs to (user, UID, groups, extra), not the token. Each
   request runs a `SubjectAccessReview` for that identity, with the groups the
