@@ -270,6 +270,6 @@ func oldMachineGoneHandover(inc *types.Incident) handover {
 	return handover{
 		What:    fmt.Sprintf("The replacement failed after the old machine of node %s was deleted. The new node %s was kept, and pool %s has the planned number of nodes.", inc.Target.Node, rec.Node, rec.Pool),
 		Check:   "Check that the new node is Ready, then run",
-		Command: "kubeneuronctl resolve " + inc.ID,
+		Command: resolveCommand(inc.ID),
 	}
 }

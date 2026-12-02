@@ -154,7 +154,7 @@ func (c *Controller) endWithRemovedMachine(ctx context.Context, inc *types.Incid
 	return true, c.quarantine(ctx, inc, handover{
 		What:        fmt.Sprintf("Incident %s was replacing this node and ended as %s without a verified replacement; the Node no longer exists.", owner.ID, owner.State),
 		Check:       "Check that the pool has the node you expect, then run",
-		Command:     "kubeneuronctl resolve " + inc.ID,
+		Command:     resolveCommand(inc.ID),
 		auditParams: map[string]string{"owner_id": owner.ID},
 	})
 }

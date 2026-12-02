@@ -56,7 +56,7 @@ func (c *Controller) missingCloudIdentityReason(incidentID string) string {
 	if !c.cloudProviderConfigured() {
 		return "no cloud provider is configured, so this node cannot be replaced — set spec.cloud.provider (see docs/install.md)"
 	}
-	return "KubeNeuron could not match this node to a cloud instance, so it cannot be replaced — the incident has no record of which instance belonged to the node when it opened; check that the node has a provider ID and that the controller can read the Kubernetes node (see " + c.cloudGuide() + "), then resolve this incident with kubeneuronctl resolve " + incidentID + " --actor <who> so that the next fault opens a new one"
+	return "KubeNeuron could not match this node to a cloud instance, so it cannot be replaced — the incident has no record of which instance belonged to the node when it opened; check that the node has a provider ID and that the controller can read the Kubernetes node (see " + c.cloudGuide() + "), then resolve this incident with " + resolveCommand(incidentID) + " --actor <who> so that the next fault opens a new one"
 }
 
 func (c *Controller) cloudProviderConfigured() bool {

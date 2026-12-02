@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kubeneuron/kubeneuron/internal/shell"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -24,10 +25,16 @@ func (h handover) validate(id string) error {
 	if strings.TrimSpace(h.What) == "" || strings.TrimSpace(h.Check) == "" {
 		return errors.New("handover requires a reason and an operator check")
 	}
-	if id == "" || (h.Command != "kubeneuronctl resolve "+id && h.Command != settlementCommand(id)) {
+	if id == "" || (h.Command != resolveCommand(id) && h.Command != settlementCommand(id)) {
 		return errors.New("handover requires a complete resolve command for this incident")
 	}
 	return nil
+}
+
+// resolveCommand is the command a hand-over gives for resolving incident id,
+// with the ID quoted for a shell when it needs it.
+func resolveCommand(id string) string {
+	return "kubeneuronctl resolve " + shell.Quote(id)
 }
 
 func (c *Controller) handOver(ctx context.Context, inc *types.Incident, actor, action string, h handover, completed bool) error {
@@ -55,6 +62,6 @@ func recurringHandover(inc *types.Incident, noRepair bool) handover {
 	return handover{
 		What:    what,
 		Check:   "Review the earlier incidents for this target and check that the problem has been corrected. Then run",
-		Command: "kubeneuronctl resolve " + inc.ID,
+		Command: resolveCommand(inc.ID),
 	}
 }

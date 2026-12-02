@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/notify"
@@ -54,18 +55,18 @@ var eventEmoji = map[notify.EventKind]string{
 // Notify implements notify.Notifier.
 func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 	if ev.Kind == notify.EventStoreOlder {
-		return n.post(ctx, eventEmoji[ev.Kind]+" "+ev.Message)
+		return n.post(ctx, eventEmoji[ev.Kind]+" "+text(ev.Message))
 	}
 	if ev.Kind == notify.EventNodeKept {
-		return n.post(ctx, fmt.Sprintf("%s KubeNeuron: node `%s` needs an operator\n%s", eventEmoji[ev.Kind], ev.Node, ev.Message))
+		return n.post(ctx, fmt.Sprintf("%s KubeNeuron: node `%s` needs an operator\n%s", eventEmoji[ev.Kind], code(ev.Node), text(ev.Message)))
 	}
 	if ev.Incident == nil {
 		return fmt.Errorf("slack: notify event %q carries no incident", ev.Kind)
 	}
 	emoji := eventEmoji[ev.Kind]
-	header := fmt.Sprintf("%s KubeNeuron %s: `%s`", emoji, ev.Kind, ev.Incident.ID)
+	header := fmt.Sprintf("%s KubeNeuron %s: `%s`", emoji, ev.Kind, code(ev.Incident.ID))
 	body := fmt.Sprintf("*node:* %s   *class:* %s   *state:* %s\n%s",
-		ev.Incident.Target.Node, ev.Incident.Class, ev.Incident.State, ev.Message)
+		field(ev.Incident.Target.Node), field(string(ev.Incident.Class)), field(string(ev.Incident.State)), text(ev.Message))
 	if ev.Incident.DryRun {
 		body += "\n_dry-run: no real action was taken_"
 	}
@@ -86,13 +87,36 @@ func (n *Notifier) RequestApprovalWithContext(ctx context.Context, inc *types.In
 		return fmt.Errorf("slack: approval request for step %q carries no incident", stepName)
 	}
 	approve, reject := notify.ApprovalCommands(inc.ID, inc.ApprovalEpoch, ac.ImpactDigest)
-	text := fmt.Sprintf(":raised_hand: KubeNeuron approval required: `%s` (round %d)\n*node:* %s   *class:* %s   *step:* %s", inc.ID, inc.ApprovalEpoch, inc.Target.Node, inc.Class, stepName)
+	msg := fmt.Sprintf(":raised_hand: KubeNeuron approval required: `%s` (round %d)\n*node:* %s   *class:* %s   *step:* %s",
+		code(inc.ID), inc.ApprovalEpoch, field(inc.Target.Node), field(string(inc.Class)), field(stepName))
 	if ac.ImpactSummary != "" {
-		text += "\n" + ac.ImpactSummary
+		msg += "\n" + text(ac.ImpactSummary)
 	}
-	text += "\n" + ac.Guidance(stepName) + "\nDecide with:\n```" + approve + "\n" + reject + "```"
-	return n.post(ctx, text)
+	msg += "\n" + field(ac.Guidance(stepName)) + "\nDecide with:\n```" + code(approve) + "\n" + code(reject) + "```"
+	return n.post(ctx, msg)
 }
+
+// Slack reads a message as mrkdwn: '&', '<' and '>' start an entity, a
+// mention (<!channel>, <@U…>) or a link (<url|label>), and a backtick ends a
+// code span. Every value a message interpolates goes through one of the
+// three functions below, so that it shows as written and can do none of
+// these. Slack documents the three escapes; it has none for a backtick, so a
+// backtick inside a code span is shown as a modifier grave accent (ˋ).
+
+// text escapes a value of several lines.
+func text(s string) string { return escape(notify.PlainText(s, true)) }
+
+// field escapes a value of one line.
+func field(s string) string { return escape(notify.PlainText(s, false)) }
+
+// code escapes a value shown between backticks.
+func code(s string) string {
+	return strings.ReplaceAll(escape(notify.PlainText(s, true)), "`", "\u02cb")
+}
+
+var mrkdwnEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+func escape(s string) string { return mrkdwnEscaper.Replace(s) }
 
 // post delivers text. Its error never carries the webhook URL: the URL is
 // the credential (notify.RedactError).

@@ -373,7 +373,7 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 		return c.quarantine(ctx, inc, handover{
 			What:        fmt.Sprintf("KubeNeuron cannot continue this incident: playbook %s is not in the current configuration.", inc.Playbook),
 			Check:       fmt.Sprintf("Check the playbook name in the remediation policy. After you handle node %s by hand, run", inc.Target.Node),
-			Command:     "kubeneuronctl resolve " + inc.ID,
+			Command:     resolveCommand(inc.ID),
 			auditParams: map[string]string{"cause": err.Error()},
 		})
 	}
@@ -653,7 +653,7 @@ func (c *Controller) verifyAfterOwnersReplacement(ctx context.Context, inc *type
 		return c.quarantine(ctx, inc, handover{
 			What:    fmt.Sprintf("Incident %s finished its repair of node %s, but KubeNeuron cannot confirm that both incidents concern the same machine.", ownerID, owner.Target.Node),
 			Check:   fmt.Sprintf("Check whether node %s still has the problem. Then run", inc.Target.Node),
-			Command: "kubeneuronctl resolve " + inc.ID,
+			Command: resolveCommand(inc.ID),
 		})
 	}
 	if entry == nil {
@@ -668,7 +668,7 @@ func (c *Controller) verifyAfterOwnersReplacement(ctx context.Context, inc *type
 				return c.quarantine(ctx, inc, handover{
 					What:    fmt.Sprintf("Incident %s replaced the node and verified the replacement, but KubeNeuron cannot confirm which machine the pool's resize added.", ownerID),
 					Check:   "Check that the pool has its planned number of nodes and that the new node is healthy. Then run",
-					Command: "kubeneuronctl resolve " + inc.ID,
+					Command: resolveCommand(inc.ID),
 				})
 			}
 			proof["replacement_node"] = entry.Params["replacement_node"]
@@ -683,7 +683,7 @@ func (c *Controller) verifyAfterOwnersReplacement(ctx context.Context, inc *type
 			return c.quarantine(ctx, inc, handover{
 				What:    fmt.Sprintf("Incident %s replaced a node and verified the replacement, but KubeNeuron cannot confirm that the replacement is the successor of the node in this incident.", ownerID),
 				Check:   fmt.Sprintf("Check that node %s was replaced and that the new node is healthy. Then run", inc.Target.Node),
-				Command: "kubeneuronctl resolve " + inc.ID,
+				Command: resolveCommand(inc.ID),
 			})
 		}
 		proof["replacement_node"] = s.Node
@@ -820,7 +820,7 @@ func (c *Controller) resumeAwaitingApproval(ctx context.Context, inc *types.Inci
 			return c.quarantine(ctx, inc, handover{
 				What:    "KubeNeuron could not find the step that was waiting for approval.",
 				Check:   "Compare the approval request in the incident history with the current playbook and check whether the node still needs that action. Then run",
-				Command: "kubeneuronctl resolve " + inc.ID,
+				Command: resolveCommand(inc.ID),
 			})
 		}
 		return c.parkForApproval(ctx, inc, step,
@@ -868,7 +868,7 @@ func (c *Controller) resumeAwaitingApproval(ctx context.Context, inc *types.Inci
 			return c.quarantine(ctx, inc, handover{
 				What:    "KubeNeuron received an approval decision, but could no longer find the step it applied to.",
 				Check:   "Compare the recorded decision with the current playbook and check whether the node still needs that action. Then run",
-				Command: "kubeneuronctl resolve " + inc.ID,
+				Command: resolveCommand(inc.ID),
 			})
 		}
 		switch decision.Decision {
@@ -908,7 +908,7 @@ func (c *Controller) resumeAwaitingApproval(ctx context.Context, inc *types.Inci
 				auditParams: map[string]string{"approval_decision": string(types.ApprovalRejected)},
 				What:        fmt.Sprintf("The operator rejected step %s, so KubeNeuron did not run it.", rejected),
 				Check:       "Review the rejected step in the incident history and check whether the node needs another repair. Then run",
-				Command:     "kubeneuronctl resolve " + inc.ID,
+				Command:     resolveCommand(inc.ID),
 			}
 			if err := c.handOver(ctx, inc, decision.Actor, rejected, h, false); err != nil {
 				return err
@@ -956,7 +956,7 @@ func (c *Controller) expireApproval(ctx context.Context, inc *types.Incident) er
 	}
 	what := fmt.Sprintf("%s on node %s expired without a decision", subject, inc.Target.Node)
 	if changed {
-		h := handover{What: what + ", so the step was not run.", Check: "Earlier steps of this incident changed the node; it may be cordoned or drained. Check the node and decide whether it still needs repair. Then run", Command: "kubeneuronctl resolve " + inc.ID}
+		h := handover{What: what + ", so the step was not run.", Check: "Earlier steps of this incident changed the node; it may be cordoned or drained. Check the node and decide whether it still needs repair. Then run", Command: resolveCommand(inc.ID)}
 		if err := c.handOver(ctx, inc, "system", "approval-expired", h, false); err != nil {
 			return err
 		}
@@ -1119,7 +1119,7 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 				return c.quarantine(ctx, inc, handover{
 					What:    fmt.Sprintf("The same signal came back on %s while KubeNeuron was verifying the replacement made by incident %s.", inc.Target.Node, entry.Params["owner_id"]),
 					Check:   "Check for a cause outside the node, for example the workload or the driver. Then run",
-					Command: "kubeneuronctl resolve " + inc.ID,
+					Command: resolveCommand(inc.ID),
 				})
 			}
 			break
@@ -1145,7 +1145,7 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 			h := handover{
 				What:        "KubeNeuron could not confirm recovery before the verification deadline.",
 				Check:       "Check the affected node's health yourself, and that the KubeNeuron agent on that node is running. Then run",
-				Command:     "kubeneuronctl resolve " + inc.ID,
+				Command:     resolveCommand(inc.ID),
 				auditParams: map[string]string{"cause": reason},
 			}
 			if err := c.handOver(ctx, inc, "system", "verify-evidence", h, false); err != nil {

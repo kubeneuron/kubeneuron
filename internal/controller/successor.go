@@ -1045,7 +1045,7 @@ func deniedSuccessorHandover(inc *types.Incident, d deniedSuccessor) handover {
 	return handover{
 		What:    what,
 		Check:   check + " After this incident is closed, a later signal for the node opens a new incident and a new attempt under its policy. An Automatic policy starts that attempt no sooner than its nodeCooldown after this one. To close this incident, run:",
-		Command: "kubeneuronctl resolve " + inc.ID,
+		Command: resolveCommand(inc.ID),
 	}
 }
 

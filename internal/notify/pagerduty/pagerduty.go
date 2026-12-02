@@ -76,25 +76,19 @@ var eventSeverity = map[notify.EventKind]string{
 // Notify implements notify.Notifier.
 func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 	if ev.Kind == notify.EventStoreOlder {
-		summary := ev.Message
-		if len(summary) > 1024 { // Events v2 summary limit
-			summary = summary[:1024]
-		}
 		return n.post(ctx, event{
 			EventAction: "trigger", DedupKey: "store-older",
-			Payload: &payload{Summary: summary, Source: "kubeneuron-controller", Severity: eventSeverity[ev.Kind]},
+			Payload: &payload{Summary: summaryText(ev.Message), Source: "kubeneuron-controller", Severity: eventSeverity[ev.Kind]},
 		})
 	}
 	if ev.Kind == notify.EventNodeKept {
-		summary := fmt.Sprintf("KubeNeuron: node %s needs an operator: %s", ev.Node, ev.Message)
-		if len(summary) > 1024 { // Events v2 summary limit
-			summary = summary[:1024]
-		}
 		return n.post(ctx, event{
 			EventAction: "trigger", DedupKey: "node-kept/" + ev.Node + "/" + ev.IncidentID,
 			Payload: &payload{
-				Summary: summary, Source: ev.Node, Severity: eventSeverity[ev.Kind],
-				CustomDetails: map[string]any{"incident_id": ev.IncidentID},
+				Summary:       summaryText(fmt.Sprintf("KubeNeuron: node %s needs an operator: %s", ev.Node, ev.Message)),
+				Source:        detail(ev.Node),
+				Severity:      eventSeverity[ev.Kind],
+				CustomDetails: map[string]any{"incident_id": detail(ev.IncidentID)},
 			},
 		})
 	}
@@ -104,10 +98,7 @@ func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 	if ev.Kind == notify.EventSuccessorKept {
 		// Its own alert: the incident's may be resolved already, and a
 		// trigger on its key would open it again.
-		summary := fmt.Sprintf("KubeNeuron: a replacement machine of incident %s needs an operator: %s", ev.Incident.ID, ev.Message)
-		if len(summary) > 1024 { // Events v2 summary limit
-			summary = summary[:1024]
-		}
+		summary := summaryText(fmt.Sprintf("KubeNeuron: a replacement machine of incident %s needs an operator: %s", ev.Incident.ID, ev.Message))
 		operation := ""
 		if ev.Incident.Successor != nil {
 			operation = ev.Incident.Successor.Operation
@@ -115,8 +106,8 @@ func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 		return n.post(ctx, event{
 			RoutingKey: n.RoutingKey, EventAction: "trigger", DedupKey: "successor-kept/" + ev.Incident.ID + "/" + operation,
 			Payload: &payload{
-				Summary: summary, Source: ev.Incident.Target.Node, Severity: eventSeverity[ev.Kind],
-				CustomDetails: map[string]any{"incident_id": ev.Incident.ID},
+				Summary: summary, Source: detail(ev.Incident.Target.Node), Severity: eventSeverity[ev.Kind],
+				CustomDetails: map[string]any{"incident_id": detail(ev.Incident.ID)},
 			},
 		})
 	}
@@ -154,47 +145,63 @@ func (n *Notifier) RequestApprovalWithContext(ctx context.Context, inc *types.In
 	approve, reject := notify.ApprovalCommands(inc.ID, inc.ApprovalEpoch, ac.ImpactDigest)
 	p := n.eventPayload(inc, "critical",
 		fmt.Sprintf("KubeNeuron approval required: step %s on %s — %s", stepName, inc.Target.Node, approve))
-	p.CustomDetails["approve"] = approve
-	p.CustomDetails["reject"] = reject
-	p.CustomDetails["guidance"] = ac.Guidance(stepName)
+	p.CustomDetails["approve"] = detail(approve)
+	p.CustomDetails["reject"] = detail(reject)
+	p.CustomDetails["guidance"] = detail(ac.Guidance(stepName))
 	if ac.ImpactSummary != "" {
-		p.CustomDetails["impact"] = ac.ImpactSummary
-		p.CustomDetails["impact_digest"] = ac.ImpactDigest
+		// Lines by design: one line per fact of the preview.
+		p.CustomDetails["impact"] = notify.PlainText(ac.ImpactSummary, true)
+		p.CustomDetails["impact_digest"] = detail(ac.ImpactDigest)
 	}
 	return n.post(ctx, event{EventAction: "trigger", DedupKey: inc.ID, Payload: p})
 }
 
-func (n *Notifier) eventPayload(inc *types.Incident, severity, summary string) *payload {
-	if len(summary) > 1024 { // Events v2 summary limit
-		// Cut on a character boundary, so the summary does not end in a
-		// broken character.
-		cut := 1024
-		for cut > 0 && !utf8.RuneStart(summary[cut]) {
-			cut--
-		}
-		summary = summary[:cut]
+// summaryLimit is the Events v2 limit of a summary, in bytes.
+const summaryLimit = 1024
+
+// cutMark ends a summary that was cut, so a reader sees that it was.
+const cutMark = "…"
+
+// summaryText is s as one line of plain text within the summary limit: a
+// longer one is cut on a character boundary and ends in cutMark.
+func summaryText(s string) string {
+	s = notify.PlainText(s, false)
+	if len(s) <= summaryLimit {
+		return s
 	}
+	cut := summaryLimit - len(cutMark)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + cutMark
+}
+
+// detail is a value of custom details or of a payload field: one line of
+// plain text.
+func detail(s string) string { return notify.PlainText(s, false) }
+
+func (n *Notifier) eventPayload(inc *types.Incident, severity, summary string) *payload {
 	return &payload{
-		Summary:  summary,
-		Source:   inc.Target.Node,
+		Summary:  summaryText(summary),
+		Source:   detail(inc.Target.Node),
 		Severity: severity,
 		Component: func() string {
 			if inc.Target.GPUUUID != "" {
-				return inc.Target.GPUUUID
+				return detail(inc.Target.GPUUUID)
 			}
 			// A card knocked off the bus has no UUID to report, but it does
 			// have a slot. "gpu" tells the person woken up nothing; the bus
 			// address tells them which card to look at.
 			if inc.Target.PCIAddr != "" {
-				return "pci:" + inc.Target.PCIAddr
+				return "pci:" + detail(inc.Target.PCIAddr)
 			}
 			return "gpu"
 		}(),
 		CustomDetails: map[string]any{
-			"incident_id": inc.ID,
-			"class":       string(inc.Class),
-			"state":       string(inc.State),
-			"playbook":    inc.Playbook,
+			"incident_id": detail(inc.ID),
+			"class":       detail(string(inc.Class)),
+			"state":       detail(string(inc.State)),
+			"playbook":    detail(inc.Playbook),
 			"dry_run":     inc.DryRun,
 		},
 	}

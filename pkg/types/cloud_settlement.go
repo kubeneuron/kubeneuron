@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/shell"
 )
 
 // CloudSettlement is what an operator reads before recording the outcome of
@@ -18,9 +20,9 @@ type CloudSettlement struct {
 }
 
 // SettlementCommand is the command that records an operator's account of an
-// incident's cloud operation.
+// incident's cloud operation, with the ID quoted for a shell when it needs it.
 func SettlementCommand(id string) string {
-	return fmt.Sprintf(`kubeneuronctl resolve %s --cloud-operation-settled --reason "<what you found>"`, id)
+	return fmt.Sprintf(`kubeneuronctl resolve %s --cloud-operation-settled --reason "<what you found>"`, shell.Quote(id))
 }
 
 // PendingCloudSettlement returns the settlement an operator still owes for a
