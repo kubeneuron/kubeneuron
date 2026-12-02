@@ -648,7 +648,14 @@ func parseSMIHealth(out string) []candidate {
 			continue
 		}
 		if m := smiUUIDRe.FindStringSubmatch(line); m != nil {
-			cur.uuid = m[1]
+			// The UUID becomes the event's GPU identity, and nvidia-smi prints
+			// a placeholder such as "[N/A]" where it cannot read one; two GPUs
+			// would then share it. Only a GPU-… or MIG-… identity is taken, as
+			// the inventory takes it. Otherwise the UUID stays empty, and the
+			// event takes the inventory's UUID for the GPU's index.
+			if strings.HasPrefix(m[1], "GPU-") || strings.HasPrefix(m[1], "MIG-") {
+				cur.uuid = m[1]
+			}
 			continue
 		}
 		trimmed := strings.TrimSpace(line)
