@@ -317,7 +317,10 @@ func (c *Controller) SetAcceleratorRuntimeProfiles(profiles []config.Accelerator
 		return err
 	}
 	profiles = append([]config.AcceleratorRuntimeProfile(nil), profiles...)
-	c.mutateRuntimeConfig(func(rc *RuntimeConfig) { rc.AcceleratorProfiles = profiles })
+	c.mutateRuntimeConfig(func(rc *RuntimeConfig) {
+		rc.AcceleratorProfiles = profiles
+		rc.profilesApplied = true
+	})
 	return nil
 }
 

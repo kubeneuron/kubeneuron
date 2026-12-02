@@ -241,6 +241,7 @@ func TestDeviceHoldersAreCountedAsProtection(t *testing.T) {
 	}}
 	c, st, inc := protectionFixture(t, book, nil, nil, nil)
 	ctx := context.Background()
+	allowResetOnProtectionNode(t, c) // only the holders stand in the way
 	report := readyNVIDIAResetReport(time.Now().UTC(), "")
 	report.Node, report.NodeUID = "n1", "n1-uid"
 	report.Devices[0].ID = inc.Target.GPUUUID
@@ -266,11 +267,24 @@ func TestMissingAcceleratorEvidenceIsCountedAsProtection(t *testing.T) {
 		{Name: "reset", Action: "agent.gpu_reset"},
 	}}
 	c, _, inc := protectionFixture(t, book, nil, nil, nil)
+	allowResetOnProtectionNode(t, c) // only the agent's report is missing
 	before := snapshotDeferrals()
 	if err := c.startStep(context.Background(), inc, &book.Steps[0], "test-approver"); err != nil {
 		t.Fatal(err)
 	}
 	assertDeferred(t, before, metrics.DeferAcceleratorEvidence)
+}
+
+// allowResetOnProtectionNode selects protectionFixture's node with a runtime
+// profile that allows the reset; without one the ladder moves on from the
+// reset before anything else is weighed.
+func allowResetOnProtectionNode(t *testing.T, c *Controller) {
+	t.Helper()
+	profile := testNVIDIAResetProfile()
+	profile.NodeSelector = map[string]string{"pool": "prod"}
+	if err := c.SetAcceleratorRuntimeProfiles([]config.AcceleratorRuntimeProfile{profile}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // refusingActuator stands in for an agent whose idle guard reports back. The

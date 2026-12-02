@@ -1992,25 +1992,18 @@ notification that the restore keeps failing.
     The EKS and GKE VMs in our runs did not expose a PCI reset. On the AKS VM in our run the agent reported that a GPU reset is available. A GPU reset has not run on a live cluster, so whether it works there is unknown.
 
     On a node whose agent reports `reset-device`, with node-level actions
-    allowed, `executionMode: Enabled` and the node armed, a playbook with a GPU reset
-    step runs its earlier steps. The shipped `drain-and-reset` playbook
-    cordons and drains the node. KubeNeuron checks the selected runtime
-    profile's `spec.allowedActions` only at the reset step.
-    If the profile omits `reset-device` with scope `physical-device` (as in
-    the example with `allowedActions: []`), the playbook cordons and drains
-    the node, then holds the reset step without running it. The node stays
-    cordoned and drained. After the evidence deadline (three times
-    `spec.safety.verifyQuietWindow`, and not less than ten minutes), the
-    incident goes to a person. Its handover says that device information
-    was missing and does not name the profile. The node stays cordoned while
-    the incident is open. When you resolve it with `kubeneuronctl resolve <id>`,
-    KubeNeuron releases the incident’s cordon. A node that was schedulable
-    before the incident becomes schedulable again unless another remediation
-    still holds it. Read from the code; it has not run on a live cluster.
+    allowed, `executionMode: Enabled` and the node armed, KubeNeuron checks
+    the selected runtime profile's `spec.allowedActions` before the first
+    step of a playbook with a GPU reset step. If the profile omits
+    `reset-device` with scope `physical-device` (as in the example with
+    `allowedActions: []`), the playbook does not start: the incident goes to
+    a person, and the node is not cordoned or drained. See "A GPU reset needs
+    a runtime profile that allows it" below.
 
     If the profile allows that action and scope
     and the agent report confirms the capability for the target GPU, the
-    playbook cordons and drains the node and attempts the reset. Read from
+    playbook runs its earlier steps (the shipped `drain-and-reset` playbook
+    cordons and drains the node) and attempts the reset. Read from
     the code; it has not run on a live cluster.
 
     If you do not intend to reset the GPU, remove the GPU reset step from
@@ -2077,6 +2070,47 @@ notification that the restore keeps failing.
     DCGM's message said that GPU persistence mode was disabled. Whether persistence mode
     is on depends on how the driver was installed on the node. See the
     [NVIDIA documentation for nvidia-smi](https://docs.nvidia.com/deploy/nvidia-smi/index.html).
+
+!!! warning "A GPU reset needs a runtime profile that allows it"
+    A playbook with a GPU reset is not started on a node where no
+    `AcceleratorRuntimeProfile` selects the node, or where the profile that
+    selects it has no `reset-device` entry in `spec.allowedActions`, as in
+    the example profile with `allowedActions: []`. KubeNeuron refuses such a
+    reset whatever the node's agent reports, so the incident goes to a
+    person (`NEEDS_HUMAN`) before the first step, and the node is not
+    cordoned or drained. KubeNeuron moves on to the next playbook past a GPU
+    reset only when the node's agent reports that the reset is not possible:
+    whether to allow a reset is a person's decision, so a profile that does
+    not allow one does not lead to a reboot or a replacement. The handover
+    names the profile and says to add `reset-device` to its
+    `spec.allowedActions`, or says that no profile selects the node and to
+    create one that does; see
+    [Allow actions on a GPU node](accelerator-runtime-profiles.md#allow-actions-on-a-gpu-node).
+    If you do not want a GPU reset there, bind the fault class to a playbook
+    without a GPU reset step. This is checked in unit tests, and on a kind
+    cluster without NVIDIA GPUs with a profile that has
+    `allowedActions: []` and with no profile; it has not run on a live
+    cluster.
+
+    A profile that selects nodes by a label set after the node joins the
+    cluster, for example by GPU feature discovery, selects a new node only
+    once the label is there. An incident on the node before then goes to a
+    person with the reason that no profile selects the node. Once the label
+    is on the node, resolve the incident; the next signal from the node takes
+    the usual path. Read from the code.
+
+    When the profile changes after earlier steps of the playbook ran, the
+    reset step is not started, and the incident goes to a person in the same
+    way. A reset step that already waits for approval keeps waiting; once
+    approved, it does not start, and the incident goes to a person. The
+    handover says whether earlier steps of the incident cordoned and drained
+    the node. A node they cordoned stays cordoned while the incident is open;
+    when you resolve it, KubeNeuron uncordons the node unless another
+    remediation still holds it. Two profiles that select the same node, or a
+    node KubeNeuron cannot read, still hold the reset step until the evidence
+    deadline. A dry-run incident is not stopped, because KubeNeuron does not
+    check the profile for a step it only simulates. This is checked in unit
+    tests; it has not run on a live cluster.
 
 ## GPU reset on cloud VMs: recycle or replace the instance
 

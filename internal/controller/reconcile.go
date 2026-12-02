@@ -341,6 +341,10 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 			if errors.As(err, &unavailable) {
 				return c.escalateUnavailableReset(ctx, inc, unavailable, nil)
 			}
+			var notAllowed resetNotAllowedError
+			if errors.As(err, &notAllowed) {
+				return c.handOverNotAllowedReset(ctx, inc, notAllowed, nil)
+			}
 			// Only a holder refusal counts as protection: it prevents disruption to
 			// processes using the device. An infeasible reset provides no such protection.
 			c.deferPlaybook(ctx, inc, metrics.DeferDeviceHolders)
@@ -503,9 +507,13 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 		return c.escalate(ctx, inc, reason)
 	}
 	// So does a reset the node's report has since said cannot succeed; at
-	// the first step the playbook was judged as a whole above.
+	// the first step the playbook was judged as a whole above. A reset the
+	// node's runtime profile has since come not to allow goes to a person.
 	if inc.StepIndex > 0 {
 		if refused, err := c.refuseUnavailableReset(ctx, inc, step); refused || err != nil {
+			return err
+		}
+		if refused, err := c.refuseNotAllowedReset(ctx, inc, step); refused || err != nil {
 			return err
 		}
 	}

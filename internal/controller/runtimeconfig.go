@@ -49,6 +49,12 @@ type RuntimeConfig struct {
 	// AcceleratorProfiles are the server-owned runtime contracts consulted
 	// before a physical reset. Empty is deliberate default-deny.
 	AcceleratorProfiles []config.AcceleratorRuntimeProfile
+	// profilesApplied is set where the profiles are installed: by
+	// InstallRuntimeConfig, the reload path's install point, and by
+	// SetAcceleratorRuntimeProfiles. Only the snapshot New stores lacks it,
+	// before main applies the configuration, so a node no profile of that
+	// snapshot selects is not the configuration's answer (resetNotAllowed).
+	profilesApplied bool
 	// QuiesceForbidden are process names whose presence forbids a per-device
 	// reset on a node.
 	QuiesceForbidden []string
@@ -236,6 +242,7 @@ func (c *Controller) InstallRuntimeConfigContext(ctx context.Context, rc Runtime
 	if c.gate != nil && rc.SafetyLimits != nil {
 		c.gate.ApplyLimits(*rc.SafetyLimits)
 	}
+	rc.profilesApplied = true
 	c.runtime.Store(copyRuntimeConfig(&rc))
 	// Entering DryRun (or starting/reloading while globally paused) changes the
 	// live admission boundary first. A cancellation failure can therefore only

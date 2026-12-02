@@ -191,6 +191,11 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 			}
 			return c.escalateUnavailableReset(ctx, inc, refusal, step)
 		}
+		// Nor is a runtime profile that does not allow the reset: the gate
+		// refuses it whatever evidence comes.
+		if profile, refused := c.resetNotAllowed(ctx, inc); refused {
+			return c.handOverNotAllowedReset(ctx, inc, resetNotAllowedError{playbook: inc.Playbook, node: inc.Target.Node, profile: profile}, step)
+		}
 		// Everything else here is missing/stale/mismatched evidence: the step is
 		// HELD, so the device keeps running whatever it is running. That is a
 		// deferral, not a failure, and it is the most common reason a reset does

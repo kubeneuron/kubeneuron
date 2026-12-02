@@ -238,6 +238,12 @@ func (c *Controller) refuseInfeasibleReset(ctx context.Context, inc *types.Incid
 	if c.simulating(ctx, inc) {
 		return nil // the holder check below reads live state; see above
 	}
+	// A runtime profile that does not allow the reset: the gate would refuse
+	// the step after the cordon and drain before it, whatever the agent
+	// reports. Live incidents only, as the gate is waived for a dry-run one.
+	if profile, refused := c.resetNotAllowed(ctx, inc); refused {
+		return resetNotAllowedError{playbook: book.Name, node: inc.Target.Node, profile: profile}
+	}
 	reports, ok := c.store.(store.AcceleratorReportStore)
 	if !ok {
 		return nil
