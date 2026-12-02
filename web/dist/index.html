@@ -604,21 +604,21 @@ function rowActions(inc){
   let out = "";
   if(inc.state === "AWAITING_APPROVAL"){
     const round = inc.approval_epoch || 0;
-    out += `<button class="btn good" onclick="event.stopPropagation();decide('${esc(inc.id)}','approve',${round})">Approve</button>
-      <button class="btn danger" onclick="event.stopPropagation();decide('${esc(inc.id)}','reject',${round})">Reject</button> <span class="small">Clicking records your decision immediately. Reject stops this repair; the incident then waits for the operator.</span> `;
+    out += `<button class="btn good" data-action="decide" data-id="${esc(inc.id)}" data-decision="approve" data-round="${Number(round)||0}">Approve</button>
+      <button class="btn danger" data-action="decide" data-id="${esc(inc.id)}" data-decision="reject" data-round="${Number(round)||0}">Reject</button> <span class="small">Clicking records your decision immediately. Reject stops this repair; the incident then waits for the operator.</span> `;
   }
   if(ACTIVE(inc.state))
-    out += `<button class="btn" onclick="event.stopPropagation();acknowledgeIncident('${esc(inc.id)}',${Number(inc.resource_version)||0})">Acknowledge</button> <button class="btn" onclick="event.stopPropagation();resolveIncident('${esc(inc.id)}',${Number(inc.resource_version)||0})">Resolve</button>`;
+    out += `<button class="btn" data-action="acknowledge" data-id="${esc(inc.id)}" data-version="${Number(inc.resource_version)||0}">Acknowledge</button> <button class="btn" data-action="resolve" data-id="${esc(inc.id)}" data-version="${Number(inc.resource_version)||0}">Resolve</button>`;
   return out;
 }
 function renderIncidents(){
   const f = FILTERS.find(x => x[0] === filter) || FILTERS[0];
   $("chips").innerHTML = FILTERS.map(([key,label,fn]) => {
     const count = cache.incidents.filter(fn).length;
-    return `<button class="chip ${key===filter?"on":""}" onclick="filter='${key}';sessionStorage.setItem('kn-filter','${key}');renderIncidents()">${label} · ${count}</button>`;
+    return `<button class="chip ${key===filter?"on":""}" data-action="filter" data-filter="${esc(key)}">${label} · ${count}</button>`;
   }).join("");
   const rows = cache.incidents.filter(f[2]);
-  $("incRows").innerHTML = rows.map(inc => `<tr class="sel ${inc.id===openIncident?"selected":""}" onclick="openDrawer('${esc(inc.id)}')">
+  $("incRows").innerHTML = rows.map(inc => `<tr class="sel ${inc.id===openIncident?"selected":""}" data-action="open-incident" data-id="${esc(inc.id)}">
       <td class="mono">${esc(inc.id.length > 42 ? inc.id.slice(0,42)+"…" : inc.id)}${inc.dry_run ? ' <span class="dimmer">dry-run</span>':''}</td>
       <td><span class="pill ${esc(inc.state)}">${esc(inc.state).replace("_"," ")}</span></td>
       <td>${esc(inc.class)}</td>
@@ -691,7 +691,7 @@ function renderOverview(){
   const events = incs.map(i => ({t: i.updated_at, id: i.id, state: i.state, cls: i.class, node: i.target.node}))
     .sort((a,b) => (a.t < b.t ? 1 : -1)).slice(0,8);
   $("feed").innerHTML = events.map(e =>
-    `<div class="feeditem sel" onclick="openDrawer('${esc(e.id)}')">
+    `<div class="feeditem sel" data-action="open-incident" data-id="${esc(e.id)}">
       <span class="t">${esc(utcTime(e.t))}</span>
       <span class="pill ${esc(e.state)}" style="font-size:.62rem">${esc(e.state).replace("_"," ")}</span>
       <span class="mono">${esc(e.cls)}</span><span class="dimmer">on</span><span class="mono">${esc(e.node)}</span>
@@ -873,9 +873,9 @@ function latestLine(response, command){
   return `<div class="dim small" style="margin-top:.4rem">Showing the latest 100; older entries are not shown here. To list them, run: <span class="mono">${esc(command)}</span></div>`;
 }
 function renderOperations(){
-  $("candidateRows").innerHTML = (cache.candidates||[]).map(candidate => `<tr><td class="mono">${esc(candidate.id)}</td><td>${statePill(candidate.state)}</td><td class="mono small" title="${esc(candidate.normalized_digest)}">${esc((candidate.normalized_digest||"—").slice(0,20))}</td><td class="mono small">${esc(candidate.expires_at ? utcTime(candidate.expires_at) : "—")}</td><td>${esc(candidate.actor||"—")}</td><td style="text-align:right"><button class="btn" onclick="showPreview('${esc(candidate.id)}')">Show preview</button>${candidate.state==="uploaded" ? ` <button class="btn" onclick="createPreview('${esc(candidate.id)}')">Preview</button> <button class="btn danger" onclick="revokeCandidate('${esc(candidate.id)}',${Number(candidate.resource_version)||0})">Revoke</button>` : ' <span class="dimmer">retained for audit</span>'}</td></tr>`).join("") || `<tr><td colspan="6" class="dimmer">no candidate uploads yet</td></tr>`;
-  $("healthRows").innerHTML = (cache.healthChecks||[]).map(run => `<tr><td class="mono">${esc(run.id)}</td><td class="mono">${esc(run.node)}</td><td>${esc(run.profile)}</td><td>${statePill(run.state)}</td><td class="small dim">${esc(run.outcome||"queued")}${run.state==="queued" ? ` <button class="btn" onclick="cancelHealthCheck('${esc(run.id)}',${Number(run.resource_version)||0})">Cancel</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="dimmer">no health checks yet</td></tr>`;
-  $("simulationRows").innerHTML = (cache.simulations||[]).map(sim => `<tr><td class="mono">${esc(sim.id)}</td><td class="mono">${esc(sim.node)}</td><td>${statePill((sim.decision||{}).state)}</td><td class="small">${esc((sim.steps||[]).map(step=>recoveryActionLabel(step.action)).join(" → ") || "—")}</td><td class="mono">${esc(sim.incident_id||"—")}${!sim.incident_id && sim.decision && sim.decision.state==="Eligible" ? ` <button class="btn" onclick="createIncidentFromSimulation('${esc(sim.id)}',${Number(sim.resource_version)||0})">Create incident</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="dimmer">no simulations yet</td></tr>`;
+  $("candidateRows").innerHTML = (cache.candidates||[]).map(candidate => `<tr><td class="mono">${esc(candidate.id)}</td><td>${statePill(candidate.state)}</td><td class="mono small" title="${esc(candidate.normalized_digest)}">${esc((candidate.normalized_digest||"—").slice(0,20))}</td><td class="mono small">${esc(candidate.expires_at ? utcTime(candidate.expires_at) : "—")}</td><td>${esc(candidate.actor||"—")}</td><td style="text-align:right"><button class="btn" data-action="show-preview" data-id="${esc(candidate.id)}">Show preview</button>${candidate.state==="uploaded" ? ` <button class="btn" data-action="create-preview" data-id="${esc(candidate.id)}">Preview</button> <button class="btn danger" data-action="revoke-candidate" data-id="${esc(candidate.id)}" data-version="${Number(candidate.resource_version)||0}">Revoke</button>` : ' <span class="dimmer">retained for audit</span>'}</td></tr>`).join("") || `<tr><td colspan="6" class="dimmer">no candidate uploads yet</td></tr>`;
+  $("healthRows").innerHTML = (cache.healthChecks||[]).map(run => `<tr><td class="mono">${esc(run.id)}</td><td class="mono">${esc(run.node)}</td><td>${esc(run.profile)}</td><td>${statePill(run.state)}</td><td class="small dim">${esc(run.outcome||"queued")}${run.state==="queued" ? ` <button class="btn" data-action="cancel-health-check" data-id="${esc(run.id)}" data-version="${Number(run.resource_version)||0}">Cancel</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="dimmer">no health checks yet</td></tr>`;
+  $("simulationRows").innerHTML = (cache.simulations||[]).map(sim => `<tr><td class="mono">${esc(sim.id)}</td><td class="mono">${esc(sim.node)}</td><td>${statePill((sim.decision||{}).state)}</td><td class="small">${esc((sim.steps||[]).map(step=>recoveryActionLabel(step.action)).join(" → ") || "—")}</td><td class="mono">${esc(sim.incident_id||"—")}${!sim.incident_id && sim.decision && sim.decision.state==="Eligible" ? ` <button class="btn" data-action="incident-from-simulation" data-id="${esc(sim.id)}" data-version="${Number(sim.resource_version)||0}">Create incident</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="dimmer">no simulations yet</td></tr>`;
 }
 async function loadOperations(){
   try {
@@ -943,7 +943,7 @@ async function createIncidentFromSimulation(id, version){
   catch(e){ toast(e.message, "bad"); }
 }
 function renderAutonomy(){
-  $("autonomyRows").innerHTML = (cache.autonomy||[]).map(plan => `<tr><td class="mono">${esc(plan.id)}</td><td>${statePill(plan.state)}</td><td>${esc((plan.allowed_actions||[]).join(", "))}</td><td class="mono small">${esc(plan.expires_at ? utcTime(plan.expires_at) : "—")}</td><td>${esc((plan.approvals||[]).map(a=>a.role+": "+a.actor).join(" · ") || "pending")}</td><td style="text-align:right;white-space:nowrap"><button class="btn" onclick="showAutonomy('${esc(plan.id)}')">Detail</button>${plan.state==="Draft" ? ` <button class="btn" onclick="attachAutonomySimulation('${esc(plan.id)}')">Attach simulation</button>` : ""}${["Simulated","AwaitingApproval","Canary"].includes(plan.state) ? ` <button class="btn good" onclick="approveAutonomy('${esc(plan.id)}')">Approve</button>` : ""}${plan.state==="Paused" ? ` <button class="btn good" onclick="mutateAutonomy('${esc(plan.id)}','resume')">Resume</button>` : ""}${!["RolledBack","Expired"].includes(plan.state) ? ` <button class="btn danger" onclick="mutateAutonomy('${esc(plan.id)}','pause')">Pause</button> <button class="btn danger" onclick="mutateAutonomy('${esc(plan.id)}','rollback')">Rollback</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="6" class="dimmer">no autonomy plans yet</td></tr>`;
+  $("autonomyRows").innerHTML = (cache.autonomy||[]).map(plan => `<tr><td class="mono">${esc(plan.id)}</td><td>${statePill(plan.state)}</td><td>${esc((plan.allowed_actions||[]).join(", "))}</td><td class="mono small">${esc(plan.expires_at ? utcTime(plan.expires_at) : "—")}</td><td>${esc((plan.approvals||[]).map(a=>a.role+": "+a.actor).join(" · ") || "pending")}</td><td style="text-align:right;white-space:nowrap"><button class="btn" data-action="show-autonomy" data-id="${esc(plan.id)}">Detail</button>${plan.state==="Draft" ? ` <button class="btn" data-action="attach-autonomy-simulation" data-id="${esc(plan.id)}">Attach simulation</button>` : ""}${["Simulated","AwaitingApproval","Canary"].includes(plan.state) ? ` <button class="btn good" data-action="approve-autonomy" data-id="${esc(plan.id)}">Approve</button>` : ""}${plan.state==="Paused" ? ` <button class="btn good" data-action="mutate-autonomy" data-id="${esc(plan.id)}" data-verb="resume">Resume</button>` : ""}${!["RolledBack","Expired"].includes(plan.state) ? ` <button class="btn danger" data-action="mutate-autonomy" data-id="${esc(plan.id)}" data-verb="pause">Pause</button> <button class="btn danger" data-action="mutate-autonomy" data-id="${esc(plan.id)}" data-verb="rollback">Rollback</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="6" class="dimmer">no autonomy plans yet</td></tr>`;
 }
 async function loadAutonomy(){
   try { const response=await api("/api/v1/autonomy/plans?limit=100"); cache.autonomy=response.items||[]; renderAutonomy(); $("autonomyLatest").innerHTML=latestLine(response, "kubeneuronctl autonomy list"); }
@@ -1209,7 +1209,7 @@ function renderImpact(p, inc, off){
   if(!p) return `<span class="dimmer" style="font-size:.78rem">no impact preview for round ${esc(String(inc.approval_epoch))} — the controller has none, or the route is not served</span>`;
   if(p.unavailable){
     return `<div class="kv"><div class="k">Unavailable</div><div><span class="pill NEEDS_HUMAN">${esc(p.unavailable.reason || "unknown")}</span>
-      <button class="btn" style="margin-left:.5rem" onclick="recomputeImpact('${esc(inc.id)}')">Recompute</button></div></div>`;
+      <button class="btn" style="margin-left:.5rem" data-action="recompute-impact" data-id="${esc(inc.id)}">Recompute</button></div></div>`;
   }
   const key = inc.id + "#" + inc.approval_epoch;
   const topo = p.node && p.node.topology ? `${esc(p.node.topology.topology)} / device actions ${esc(p.node.topology.device_actions)}` : "unclassified";
@@ -1227,7 +1227,7 @@ function renderImpact(p, inc, off){
   const items = shown.map(it =>
     `<div class="small"><span class="mono">${esc(it.namespace)}/${esc(it.name)}</span>${it.kind ? ` <span class="dimmer">${esc(it.kind)}</span>` : ""}${it.uses_gpu ? " · GPU" : ""} · ${it.checkpoint && it.checkpoint.eligible ? `<span style="color:var(--ok)">eligible for a checkpoint request ${esc(it.checkpoint.effective_wait || "")}</span>` : `<span class="dimmer">${esc((it.checkpoint && it.checkpoint.ineligibility) || "")}</span>`}${it.checkpoint && it.checkpoint.group ? ` <span class="dimmer">group ${esc(it.checkpoint.group)}</span>` : ""}</div>${itemContext(it)}`
   ).join("") + (all.length > IMPACT_ITEMS_DEFAULT
-    ? `<div class="small" style="margin-top:.3rem"><button class="linkish" onclick="toggleImpactItems('${esc(key)}')">${impactShowAll[key] ? `show first ${IMPACT_ITEMS_DEFAULT}` : `… ${all.length - IMPACT_ITEMS_DEFAULT} more — show all ${all.length}`}</button></div>`
+    ? `<div class="small" style="margin-top:.3rem"><button class="linkish" data-action="toggle-impact-items" data-key="${esc(key)}">${impactShowAll[key] ? `show first ${IMPACT_ITEMS_DEFAULT}` : `… ${all.length - IMPACT_ITEMS_DEFAULT} more — show all ${all.length}`}</button></div>`
     : "");
   const age = p.computed_at ? `<span class="mono">${esc(utcTime(p.computed_at))}</span> <span class="dimmer">(${esc(relAge(p.computed_at))})</span>` : `<span class="dimmer">unknown</span>`;
   return `<div class="kv">
@@ -1505,6 +1505,32 @@ async function tick(){
   } catch(e){ /* auth redirect handled in api() */ }
 }
 setInterval(() => { if($("shell").style.display !== "none") tick(); }, 5000);
+// A row or button that acts on a value from the server carries the value in
+// data attributes and names its action in data-action, and this one listener
+// runs the action of the element clicked, the innermost one where they nest.
+// No handler is built from a value, so no value can end up run as code.
+const ACTIONS = {
+  "open-incident": d => openDrawer(d.id),
+  "decide": d => decide(d.id, d.decision, Number(d.round) || 0),
+  "acknowledge": d => acknowledgeIncident(d.id, Number(d.version) || 0),
+  "resolve": d => resolveIncident(d.id, Number(d.version) || 0),
+  "filter": d => { filter = d.filter; sessionStorage.setItem("kn-filter", filter); renderIncidents(); },
+  "show-preview": d => showPreview(d.id),
+  "create-preview": d => createPreview(d.id),
+  "revoke-candidate": d => revokeCandidate(d.id, Number(d.version) || 0),
+  "cancel-health-check": d => cancelHealthCheck(d.id, Number(d.version) || 0),
+  "incident-from-simulation": d => createIncidentFromSimulation(d.id, Number(d.version) || 0),
+  "show-autonomy": d => showAutonomy(d.id),
+  "attach-autonomy-simulation": d => attachAutonomySimulation(d.id),
+  "approve-autonomy": d => approveAutonomy(d.id),
+  "mutate-autonomy": d => mutateAutonomy(d.id, d.verb),
+  "recompute-impact": d => recomputeImpact(d.id),
+  "toggle-impact-items": d => toggleImpactItems(d.key),
+};
+document.addEventListener("click", e => {
+  const el = e.target.closest && e.target.closest("[data-action]");
+  if(el && Object.hasOwn(ACTIONS, el.dataset.action)) ACTIONS[el.dataset.action](el.dataset);
+});
 document.addEventListener("keydown", e => { if(e.key === "Escape") closeDrawer(); });
 boot();
 </script>

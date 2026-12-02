@@ -379,6 +379,48 @@ func TestManualIncidentTriggersSignal(t *testing.T) {
 	}
 }
 
+// The node and class of a manual incident become part of its ID, which the
+// panel, notifications and the commands they print carry. A node no
+// Kubernetes node could be named, and a class outside the rule for classes,
+// are refused before a signal is sent.
+func TestManualIncidentNamesANodeAndAClassAnIDCanCarry(t *testing.T) {
+	for _, tc := range []struct {
+		node, class string
+		status      int
+	}{
+		{"gpu-a.pool-1.example", "ECC_dbe.v2", http.StatusAccepted},
+		{strings.Repeat("a", 253), strings.Repeat("c", types.MaxClassLength), http.StatusAccepted},
+		{"n1'", "ecc-dbe", http.StatusBadRequest},
+		{"N1", "ecc-dbe", http.StatusBadRequest},
+		{"n1;reboot", "ecc-dbe", http.StatusBadRequest},
+		{" n1", "ecc-dbe", http.StatusBadRequest},
+		{strings.Repeat("a", 254), "ecc-dbe", http.StatusBadRequest},
+		{"n1", "ecc-dbe'", http.StatusBadRequest},
+		{"n1", "ecc dbe", http.StatusBadRequest},
+		{"n1", "-ecc-dbe", http.StatusBadRequest},
+		{"n1", "<!channel>", http.StatusBadRequest},
+		{"n1", "$(id)", http.StatusBadRequest},
+		{"n1", strings.Repeat("c", types.MaxClassLength+1), http.StatusBadRequest},
+	} {
+		backend := &registrationBackend{}
+		s := New(backend)
+		s.EnableOperatorAPI(&fakeOperator{}, "secret")
+		body, err := json.Marshal(map[string]string{"node": tc.node, "class": tc.class, "actor": "alice"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		s.Routes().ServeHTTP(rec, operatorRequest("POST", "/api/v1/incidents", "secret", string(body)))
+		signals := 0
+		if tc.status == http.StatusAccepted {
+			signals = 1
+		}
+		if rec.Code != tc.status || len(backend.signals) != signals {
+			t.Errorf("node %q, class %q = %d %q with %d signals, want %d with %d", tc.node, tc.class, rec.Code, rec.Body.String(), len(backend.signals), tc.status, signals)
+		}
+	}
+}
+
 // The actor of a manual incident is the server's: the authenticated identity
 // when there is one, the claimed name marked as the static token's otherwise.
 // A request cannot put its own actor or evidence into the signal.
@@ -509,6 +551,40 @@ func TestWebhookDropsAlertsForUnknownNodes(t *testing.T) {
 	handler.ServeHTTP(rec, operatorRequest("POST", "/api/v1/webhooks/alertmanager", "hook", firing("known-node")))
 	if len(backend.signals) != 1 || backend.signals[0].Target.Node != "known-node" {
 		t.Fatalf("a known-node alert must drive one signal; got %+v", backend.signals)
+	}
+}
+
+// Without the operator API there is no inventory to look a node up in, so an
+// alert for any node's name drives a signal. A label that no Kubernetes node
+// could be named does not: it would become part of the incident's ID, which
+// notifications and the commands they print carry.
+func TestWebhookWithoutTheOperatorAPIDropsAlertsForNamesNoNodeHas(t *testing.T) {
+	backend := &registrationBackend{}
+	s := New(backend)
+	s.SetWebhookToken("hook")
+	handler := s.Routes()
+	firing := func(node string) string {
+		body, err := json.Marshal(map[string]any{"alerts": []map[string]any{{
+			"status": "firing", "labels": map[string]string{"alertname": "GpuRowRemapFailure", "node": node},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+
+	for _, node := range []string{"node-a'", "Node-A", "node-a;reboot", "<!channel>", " node-a", strings.Repeat("a", 254)} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, operatorRequest("POST", "/api/v1/webhooks/alertmanager", "hook", firing(node)))
+		if rec.Code != http.StatusAccepted || len(backend.signals) != 0 {
+			t.Fatalf("an alert for node %q = %d with %d signals, want 202 with none", node, rec.Code, len(backend.signals))
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, operatorRequest("POST", "/api/v1/webhooks/alertmanager", "hook", firing("node-a.pool-1.example")))
+	if len(backend.signals) != 1 || backend.signals[0].Target.Node != "node-a.pool-1.example" {
+		t.Fatalf("an alert for a node's name must drive one signal; got %+v", backend.signals)
 	}
 }
 
