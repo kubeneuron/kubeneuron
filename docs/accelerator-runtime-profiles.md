@@ -141,6 +141,21 @@ accepts `restart-runtime`, `collect-diagnostics`, `verify-health` and the
 four node-level action names above. These names describe capabilities used
 in decisions and plans. Adding a name does not launch a playbook step.
 
+While the selected profile allows none of the actions that the node's agent
+reports, as with the empty list, **Readiness** shows a node whose report
+matches the profile and is ready as `ObservedOnly` / `NoActionAllowed`, in
+grey with **no GPU action allowed**, and its explanation names the profile.
+This is checked in unit tests; it has not run on a live cluster.
+
+Where the profile has no `reset-device` entry, as with the empty list, a
+playbook with a GPU reset step does not start on the node: the incident goes
+to a person before the first step, and the node is not cordoned or drained.
+A dry-run incident is not stopped. See "A GPU reset needs a runtime profile
+that allows it" in the
+[Operations guide](operations.md#resetting-a-gpu-means-stopping-nvidias-own-monitoring).
+This is checked in unit tests, and on a kind cluster without NVIDIA GPUs with
+a profile that has `allowedActions: []`; it has not run on a live cluster.
+
 For a reset, replace the empty list with the entry below. The agent must
 also report a matching physical GPU with verified unpartitioned topology,
 and the controller's execution and safety checks must pass.

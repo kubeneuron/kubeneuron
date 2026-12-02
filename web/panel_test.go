@@ -1094,6 +1094,68 @@ func TestPanelReadinessShowsANodeWithoutAProfileInGrey(t *testing.T) {
 	}
 }
 
+// Readiness shows a node whose runtime profile allows no GPU action on it in
+// grey, with "no GPU action allowed", its code and the explanation that the
+// evaluator gives for it, and keeps the observed-only card grey. The node is
+// one whose agent reports a ready runtime and a GPU it can reset, under a
+// profile with no allowed action, as the T4 node seen on AKS.
+func TestPanelReadinessShowsANodeWhoseProfileAllowsNoActionInGrey(t *testing.T) {
+	now := time.Now().UTC()
+	profile := &config.AcceleratorRuntimeProfile{
+		Name: "nvidia-t4", NodeSelector: map[string]string{"pool": "t4"}, Vendor: types.AcceleratorVendorNVIDIA,
+		ProfileDigest: "sha256:" + strings.Repeat("a", 64), DriverVersion: "550.54.15", RuntimeVersion: "dcgm-4.5",
+		ProfileUID: "profile-uid", ProfileGeneration: 1, MaxReportAge: config.Duration(5 * time.Minute),
+	}
+	snapshot := decision.Snapshot{
+		Version: decision.EvaluatorVersion, EvaluatedAt: now, Profile: profile,
+		Node: types.Node{Name: "gpu-t4", UID: "uid-t4", Labels: profile.NodeSelector, AgentLastSeen: now.Add(-time.Minute)},
+		Report: &types.AgentAcceleratorReport{
+			Node: "gpu-t4", NodeUID: "uid-t4", Vendor: types.AcceleratorVendorNVIDIA, ObservedAt: now.Add(-time.Minute),
+			ProfileDigest: profile.ProfileDigest, ProfileUID: profile.ProfileUID, ProfileGeneration: profile.ProfileGeneration,
+			DriverVersion: profile.DriverVersion, RuntimeVersion: profile.RuntimeVersion,
+			TopologySafety: types.AcceleratorTopologyVerifiedUnpartitioned, Readiness: types.AcceleratorReadinessReady,
+			Devices: []types.AgentAcceleratorDevice{{ID: "GPU-a", Kind: types.AcceleratorDevicePhysical, Family: types.AcceleratorFamilyGPU}},
+			Capabilities: []types.AgentAcceleratorCapability{
+				{Action: types.AcceleratorActionVerifyHealth, Scopes: []types.AcceleratorTargetScope{types.AcceleratorScopeNode, types.AcceleratorScopePhysicalDevice}},
+				{Action: types.AcceleratorActionResetDevice, Scopes: []types.AcceleratorTargetScope{types.AcceleratorScopePhysicalDevice}},
+			},
+		},
+		Request: decision.Request{Class: decision.ActionObserve},
+	}
+	result := decision.Evaluate(snapshot)
+	if result.State != decision.StateObservedOnly || !reflect.DeepEqual(result.ReasonCodes, []decision.ReasonCode{decision.ReasonNoActionAllowed}) {
+		t.Fatalf("decision = %s %v", result.State, result.ReasonCodes)
+	}
+	view := renderReadiness(t, "", []operations.Readiness{{Node: "gpu-t4", Snapshot: snapshot, Decision: result}})
+	if len(view.Rows) != 1 {
+		t.Fatalf("rows = %v", view.Rows)
+	}
+	row := view.Rows[0]
+	for _, want := range []string{
+		`class="state ObservedOnly noaction"`, ">no GPU action allowed</div>", `<span class="reason">NoActionAllowed</span>`,
+		">review_runtime_profile</div>",
+		">the runtime profile nvidia-t4 allows none of the GPU actions that the agent reports on this node, " +
+			"so KubeNeuron runs no GPU reset here. To allow a GPU reset, add reset-device to spec.allowedActions of the profile; " +
+			"see &quot;Allow actions on a GPU node&quot; in docs/accelerator-runtime-profiles.md</div>",
+	} {
+		if !strings.Contains(row, want) {
+			t.Errorf("row has no %s: %s", want, row)
+		}
+	}
+	if view.Stats != "eligible=0;observed only=1;blocked=0;unknown=0;" {
+		t.Errorf("stats: %s", view.Stats)
+	}
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, quiet := range []string{"replaced", "unprofiled", "noaction"} {
+		if !regexp.MustCompile(`\.state\.ObservedOnly\.` + quiet + `(,[^{]*)?\{color:var\(--dim\)\}`).Match(raw) {
+			t.Errorf("the panel does not show the state of a %s row in grey", quiet)
+		}
+	}
+}
+
 // Readiness names the AcceleratorRuntimeProfile that selects the node, from
 // the profile as the API serializes it, and shows a dash where none does.
 func TestPanelReadinessNamesTheProfile(t *testing.T) {
@@ -1136,7 +1198,8 @@ func TestPanelReadinessColoursTheObservedOnlyCardOnlyForANodeThatNeedsAttention(
 	}
 	unprofiled := observed("gpu-a", decision.ProfileSelectionNone, decision.ReasonProfileMismatch)
 	replaced := observed("gpu-b", "", decision.ReasonResetUnavailable)
-	if view := renderReadiness(t, "", []operations.Readiness{unprofiled, replaced}); view.Stats != "eligible=0;observed only=2;blocked=0;unknown=0;" {
+	unallowed := observed("gpu-d", "", decision.ReasonNoActionAllowed)
+	if view := renderReadiness(t, "", []operations.Readiness{unprofiled, replaced, unallowed}); view.Stats != "eligible=0;observed only=3;blocked=0;unknown=0;" {
 		t.Errorf("nodes observed only as configured: %s", view.Stats)
 	}
 	for name, other := range map[string]operations.Readiness{

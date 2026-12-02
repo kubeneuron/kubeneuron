@@ -36,6 +36,9 @@ func TestADecisionGivesItsExplanationOnItsOwn(t *testing.T) {
 			s.Profile, s.ProfileSelection, s.Request = nil, selection, request
 			snapshots = append(snapshots, s)
 		}
+		observationProfile := observationProfileSnapshot(now)
+		observationProfile.Request = request
+		snapshots = append(snapshots, observationProfile)
 	}
 	shared := testSnapshot(now)
 	shared.Request, shared.Topology = reset, refusedTopology()
@@ -63,7 +66,7 @@ func TestADecisionGivesItsExplanationOnItsOwn(t *testing.T) {
 			explained[got.ReasonCodes[0]] = true
 		}
 	}
-	for _, reason := range []ReasonCode{ReasonResetUnavailable, ReasonRuntimeNotReady, ReasonTopologyUnqualified, ReasonProfileMismatch} {
+	for _, reason := range []ReasonCode{ReasonResetUnavailable, ReasonRuntimeNotReady, ReasonTopologyUnqualified, ReasonProfileMismatch, ReasonNoActionAllowed} {
 		if !explained[reason] {
 			t.Errorf("no decision with only %s explains it", reason)
 		}

@@ -162,7 +162,7 @@ tr.selected td{background:#5b8cff14}
 .filters input,.filters select{max-width:220px}.filters .btn{margin-left:auto}
 .codebox{white-space:pre-wrap;word-break:break-word;background:#090c14;border:1px solid var(--line);border-radius:10px;
   padding:.8rem;max-height:320px;overflow:auto;font: .75rem/1.45 var(--mono);color:#bdcae4}
-.state.Eligible{color:var(--ok)}.state.ObservedOnly{color:var(--warn)}.state.ObservedOnly.replaced,.state.ObservedOnly.unprofiled{color:var(--dim)}.state.Blocked,.state.Unknown{color:var(--bad)}
+.state.Eligible{color:var(--ok)}.state.ObservedOnly{color:var(--warn)}.state.ObservedOnly.replaced,.state.ObservedOnly.unprofiled,.state.ObservedOnly.noaction{color:var(--dim)}.state.Blocked,.state.Unknown{color:var(--bad)}
 .reason{display:inline-block;border:1px solid var(--line2);border-radius:99px;color:var(--dim);font: .66rem var(--mono);padding:.1rem .4rem;margin:.08rem}
 .small{font-size:.73rem}.nowrap{white-space:nowrap}
 .topo .reason{margin-left:.15rem}
@@ -813,14 +813,16 @@ function explanation(result){
 }
 // decisionCell shows a decision's state. A node observed only because its
 // GPUs cannot be reset is healthy and repaired by replacement, and one that no
-// AcceleratorRuntimeProfile selects is observed as configured, so neither is
-// marked as one that needs attention. One that more than one profile selects
-// is: their selectors need a change.
+// AcceleratorRuntimeProfile selects, or whose profile allows no GPU action on
+// it, is observed as configured, so none of them is marked as one that needs
+// attention. One that more than one profile selects is: their selectors need
+// a change.
 function quietObservation(result, snapshot){
   const state = (result && result.state) || "";
   const codes = (result && result.reason_codes) || [];
   const only = code => state === "ObservedOnly" && codes.length === 1 && codes[0] === code;
   return only("ResetUnavailable") ? ["replaced", "repaired by replacement"] :
+    only("NoActionAllowed") ? ["noaction", "no GPU action allowed"] :
     only("ProfileMismatch") && snapshot && snapshot.profile_selection === "none" ? ["unprofiled", "no runtime profile"] : ["", ""];
 }
 function decisionCell(result, snapshot){

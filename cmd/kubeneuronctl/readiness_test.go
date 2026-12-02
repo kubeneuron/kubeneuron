@@ -10,6 +10,12 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/config"
+	"github.com/kubeneuron/kubeneuron/internal/decision"
+	"github.com/kubeneuron/kubeneuron/internal/operations"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 // Under the readiness table, a text that several nodes share is printed once
@@ -66,6 +72,62 @@ func TestReadinessCommandExplainsTheDecisions(t *testing.T) {
 				t.Fatalf("unexpected readiness output:\n%s", got)
 			}
 		})
+	}
+}
+
+// The table and the line under it show the code and the explanation that the
+// evaluator gives a node whose runtime profile allows no GPU action on it: a
+// node whose agent reports a ready runtime and a GPU it can reset, under a
+// profile with no allowed action, as the T4 node seen on AKS.
+func TestReadinessCommandExplainsANodeWhoseProfileAllowsNoAction(t *testing.T) {
+	now := time.Now().UTC()
+	profile := &config.AcceleratorRuntimeProfile{
+		Name: "nvidia-t4", NodeSelector: map[string]string{"pool": "t4"}, Vendor: types.AcceleratorVendorNVIDIA,
+		ProfileDigest: "sha256:" + strings.Repeat("a", 64), DriverVersion: "550.54.15", RuntimeVersion: "dcgm-4.5",
+		ProfileUID: "profile-uid", ProfileGeneration: 1, MaxReportAge: config.Duration(5 * time.Minute),
+	}
+	snapshot := decision.Snapshot{
+		Version: decision.EvaluatorVersion, EvaluatedAt: now, Profile: profile,
+		Node: types.Node{Name: "gpu-t4", UID: "uid-t4", Labels: profile.NodeSelector, AgentLastSeen: now.Add(-time.Minute)},
+		Report: &types.AgentAcceleratorReport{
+			Node: "gpu-t4", NodeUID: "uid-t4", Vendor: types.AcceleratorVendorNVIDIA, ObservedAt: now.Add(-time.Minute),
+			ProfileDigest: profile.ProfileDigest, ProfileUID: profile.ProfileUID, ProfileGeneration: profile.ProfileGeneration,
+			DriverVersion: profile.DriverVersion, RuntimeVersion: profile.RuntimeVersion,
+			TopologySafety: types.AcceleratorTopologyVerifiedUnpartitioned, Readiness: types.AcceleratorReadinessReady,
+			Devices: []types.AgentAcceleratorDevice{{ID: "GPU-a", Kind: types.AcceleratorDevicePhysical, Family: types.AcceleratorFamilyGPU}},
+			Capabilities: []types.AgentAcceleratorCapability{
+				{Action: types.AcceleratorActionVerifyHealth, Scopes: []types.AcceleratorTargetScope{types.AcceleratorScopeNode, types.AcceleratorScopePhysicalDevice}},
+				{Action: types.AcceleratorActionResetDevice, Scopes: []types.AcceleratorTargetScope{types.AcceleratorScopePhysicalDevice}},
+			},
+		},
+		Request: decision.Request{Class: decision.ActionObserve},
+	}
+	body, err := json.Marshal(map[string][]operations.Readiness{
+		"items": {{Node: "gpu-t4", Snapshot: snapshot, Decision: decision.Evaluate(snapshot)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/readiness" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	got, err := runCommand(t, server.URL, "readiness")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "NODE    STATE         PROFILE    REASONS\n" +
+		"gpu-t4  ObservedOnly  nvidia-t4  NoActionAllowed\n" +
+		"\n" +
+		"gpu-t4: the runtime profile nvidia-t4 allows none of the GPU actions that the agent reports on this node, " +
+		"so KubeNeuron runs no GPU reset here. To allow a GPU reset, add reset-device to spec.allowedActions of the profile; " +
+		"see \"Allow actions on a GPU node\" in docs/accelerator-runtime-profiles.md\n"
+	if got != want {
+		t.Errorf("readiness output:\n%s\nwant:\n%s", got, want)
 	}
 }
 

@@ -105,6 +105,12 @@ const (
 	// reports, and never sent an accelerator report, and the node advertises
 	// no accelerator resource or label (see AcceleratorPresence).
 	ReasonNoAccelerators ReasonCode = "NoAccelerators"
+	// ReasonNoActionAllowed says, for a request that observes the node, that
+	// its report matches the profile and is ready, and that the profile
+	// allows none of the actions the agent reports, at the scopes it reports
+	// them. An empty allowedActions, a profile for observation only, is the
+	// usual case.
+	ReasonNoActionAllowed ReasonCode = "NoActionAllowed"
 )
 
 // ActionClass tells the evaluator why a decision is being requested.  The
@@ -455,7 +461,7 @@ func Evaluate(s Snapshot) Result {
 
 	if observing(s.Request) {
 		if len(result.AllowedActions) == 0 {
-			return finalize(result, StateObservedOnly, nil, s)
+			return finalize(result, StateObservedOnly, []ReasonCode{ReasonNoActionAllowed}, s)
 		}
 		return finalize(result, StateEligible, nil, s)
 	}
@@ -766,6 +772,7 @@ var reasonOrder = map[ReasonCode]int{
 	ReasonResetUnavailable:        16,
 	ReasonRuntimeNotReady:         17,
 	ReasonNoAccelerators:          18,
+	ReasonNoActionAllowed:         19,
 }
 
 func canonicalReasons(in []ReasonCode) []ReasonCode {
@@ -804,7 +811,7 @@ func requiredActions(reasons []ReasonCode, s Snapshot) []string {
 			out = append(out, "refresh_evidence")
 		case ReasonEvidenceSourceMissing:
 			out = append(out, "restore_required_evidence_source")
-		case ReasonProfileMismatch, ReasonDriverUnsupported, ReasonCapabilityMissing:
+		case ReasonProfileMismatch, ReasonDriverUnsupported, ReasonCapabilityMissing, ReasonNoActionAllowed:
 			out = append(out, "review_runtime_profile")
 		case ReasonConfigurationChanged:
 			out = append(out, "review_configuration_revision")
@@ -840,14 +847,10 @@ func requiredActions(reasons []ReasonCode, s Snapshot) []string {
 
 func summary(state State, reasons []ReasonCode) string {
 	if len(reasons) == 0 {
-		switch state {
-		case StateEligible:
+		if state == StateEligible {
 			return "all captured safety, identity, and evidence requirements are satisfied"
-		case StateObservedOnly:
-			return "evidence is available for observation, but no action authority is configured"
-		default:
-			return string(state)
 		}
+		return string(state)
 	}
 	return fmt.Sprintf("%s: %s", state, strings.Join(reasonStrings(reasons), ", "))
 }
@@ -895,6 +898,8 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 			}
 		case ReasonNoAccelerators:
 			out = append(out, noAcceleratorsExplanation(s))
+		case ReasonNoActionAllowed:
+			out = append(out, noActionAllowedExplanation(s))
 		case ReasonNoHealthyAgent:
 			if observing(s.Request) {
 				out = append(out, agentExplanation(s))
@@ -973,6 +978,31 @@ func noAcceleratorsExplanation(s Snapshot) string {
 	return "no GPUs detected on this node: when its agent last reported, at " + s.Node.AgentLastSeen.UTC().Format(time.RFC3339) +
 		", it found none, and the node advertises no accelerator resources or labels, so there is nothing to assess here. " +
 		"No KubeNeuron agent has reported from this node since then. If you did not remove the agent on purpose, check the agent pod on this node"
+}
+
+// noActionAllowedExplanation says that the node's profile allows none of the
+// actions that its agent reports and, where the agent reports that it can
+// reset the node's GPUs and the profile lists no reset, how to allow one. An
+// agent that reports no action at all is named instead of the profile.
+func noActionAllowedExplanation(s Snapshot) string {
+	if len(s.Report.Capabilities) == 0 {
+		return "the agent on this node reports no GPU action, so KubeNeuron runs no GPU reset here"
+	}
+	text := "the runtime profile " + s.Profile.Name +
+		" allows none of the GPU actions that the agent reports on this node, so KubeNeuron runs no GPU reset here"
+	if slices.ContainsFunc(s.Profile.AllowedActions, func(policy config.AcceleratorActionPolicy) bool {
+		return policy.Action == types.AcceleratorActionResetDevice
+	}) {
+		return text
+	}
+	for _, capability := range s.Report.Capabilities {
+		if capability.Action == types.AcceleratorActionResetDevice &&
+			slices.Contains(capability.Scopes, types.AcceleratorScopePhysicalDevice) {
+			return text + `. To allow a GPU reset, add reset-device to spec.allowedActions of the profile; ` +
+				`see "Allow actions on a GPU node" in docs/accelerator-runtime-profiles.md`
+		}
+	}
+	return text
 }
 
 // agentExplanation says that no agent runs on the node, or since when the

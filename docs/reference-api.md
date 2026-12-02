@@ -703,6 +703,35 @@ snapshot captured by an earlier controller has no such field and is
 explained as before. This is checked in unit tests; it has not run on a live
 cluster.
 
+A node whose report matches its profile and is `ready` is `ObservedOnly`
+with reason `NoActionAllowed` and required action `review_runtime_profile`
+for an `observe` request when the profile allows none of the actions that
+the agent reports, at the scopes it reports them. The usual case is a profile
+with an empty `allowedActions`, as in the example of
+[Accelerator runtime profiles](accelerator-runtime-profiles.md), on a node
+whose agent reports that it can reset its GPUs; where it cannot, the report
+is not `ready` and the reason is `ResetUnavailable`, as above. The
+explanation names the profile and says that it allows none of the GPU
+actions that the agent reports on the node, so KubeNeuron runs no GPU reset
+there; where the agent reports `reset-device` and the profile does not list
+it, it also says to add `reset-device` to `spec.allowedActions` of the
+profile and names
+[Allow actions on a GPU node](accelerator-runtime-profiles.md#allow-actions-on-a-gpu-node).
+Where the agent reports no action at all, the explanation says so instead.
+The panel shows the node in grey with "no GPU action allowed". An earlier
+controller gave this decision no reason code. Other requests are decided as
+before. This is checked in unit tests; it has not run on a live cluster.
+
+Where the profile has no `reset-device` entry, a playbook with a GPU reset
+step does not start on such a node: before the first step the incident goes
+to a person, and the node is not cordoned or drained. The handover names the
+profile and says to add `reset-device` to its `spec.allowedActions`. A
+dry-run incident is not stopped. See "A GPU reset needs a runtime profile
+that allows it" in the
+[Operations guide](operations.md#resetting-a-gpu-means-stopping-nvidias-own-monitoring).
+This is checked in unit tests, and on a kind cluster without NVIDIA GPUs with
+a profile that has `allowedActions: []`; it has not run on a live cluster.
+
 | Field | Values | Meaning |
 |---|---|---|
 | `version` | `topology-classification/v1` | document version |
