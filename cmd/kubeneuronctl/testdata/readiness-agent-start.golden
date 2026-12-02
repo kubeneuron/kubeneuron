@@ -1,0 +1,9 @@
+NODE   STATE    PROFILE  REASONS
+gpu-b  Blocked  -        AgentStartRefused (agent does not start: no nvidia-smi in host tooling)
+gpu-c  Blocked  -        AgentStartRefused (agent does not start: nvidia-smi could not read the GPUs)
+gpu-d  Blocked  -        EmergencyStopActive
+gpu-e  Blocked  -        AgentStartRefused
+
+gpu-b: the agent on this node does not start: it could not find nvidia-smi in the host tooling set in spec.agent.hostTooling. KubeNeuron runs no step on this node that needs the agent. Check that nvidia-smi is at that place on this node. If this node's image differs from the others, keep the agent off this node with spec.agent.nodeSelector; otherwise correct spec.agent.hostTooling
+gpu-c: the agent on this node does not start: it found nvidia-smi but could not read the NVIDIA GPUs with it. KubeNeuron runs no step on this node that needs the agent. The kubelet restarts the agent, and it starts once nvidia-smi can read the GPUs. If the message stays, check the NVIDIA driver on this node
+gpu-e: the agent on this node does not start: a cause that a later controller names

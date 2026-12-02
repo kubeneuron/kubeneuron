@@ -432,6 +432,13 @@ func (c *Controller) NodesOutsideAgentSelector(ctx context.Context, nodes []*typ
 	return outside
 }
 
+// NodesAgentStartRefusals is, by node, why its agent does not start, for the
+// node list: the reading that readiness names the cause from (see
+// agentStartRefusedNodes). The map is that reading's; callers only read it.
+func (c *Controller) NodesAgentStartRefusals(ctx context.Context) map[string]string {
+	return c.agentStartRefusedNodes(ctx)
+}
+
 // Nodes lists inventory records whose identities still exist on the platform.
 func (c *Controller) Nodes(ctx context.Context) ([]*types.Node, error) {
 	rows, err := c.store.ListNodes(ctx)

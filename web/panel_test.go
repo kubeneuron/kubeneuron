@@ -614,7 +614,7 @@ func TestPanelOverviewCountsLifetimeCountsOnALineOfTheirOwn(t *testing.T) {
 	}
 	type overview struct{ Stats, Display, Line, Grid string }
 	var got []overview
-	panelScript(t, []string{"statCard", "heartbeatFresh", "removeFirstHeld", "lifetimeCountLine", "gpuClassFor", "utcTime", "renderOverview"}, `
+	panelScript(t, []string{"statCard", "heartbeatFresh", "agentStartRefusalText", "agentStartRefusalLink", "removeFirstHeld", "lifetimeCountLine", "gpuClassFor", "utcTime", "renderOverview"}, `
 const views = JSON.parse(process.argv[1]);
 const elements = {};
 const $ = id => elements[id] || (elements[id] = {style: {}});
@@ -795,7 +795,7 @@ func TestPanelShowsNoPlatformOfANode(t *testing.T) {
 		t.Fatal("the panel shows the platform field of a node")
 	}
 	var got struct{ Fleet, Cards string }
-	panelScript(t, []string{"heartbeatFresh", "utcTime", "topologyCell", "renderFleet", "renderOverview", "removeFirstHeld"}, `
+	panelScript(t, []string{"heartbeatFresh", "agentStartRefusalText", "agentStartRefusalLink", "utcTime", "topologyCell", "renderFleet", "renderOverview", "removeFirstHeld"}, `
 const elements = {};
 const $ = id => elements[id] || (elements[id] = {style: {}});
 const topoSeen = {};
@@ -971,7 +971,7 @@ func TestPanelReadinessShowsAResetlessNodeAsReplaced(t *testing.T) {
 		"blocked":  {"state": "Blocked", "reason_codes": []string{"ResetUnavailable"}, "human_summary": "Blocked: ResetUnavailable — the GPUs cannot be reset"},
 	}
 	var got map[string]map[string]string
-	panelScript(t, []string{"explanation", "reasons", "quietObservation", "decisionCell"}, pill+`
+	panelScript(t, []string{"explanation", "reasons", "quietObservation", "agentStartRefusalText", "startRefusalNote", "decisionCell"}, pill+`
 const cases = JSON.parse(process.argv[1]);
 process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(cases).map(([k, v]) => [k, {cell: decisionCell(v), reasons: reasons(v)}]))));
 `, cases, &got)
@@ -1037,7 +1037,7 @@ func renderReadiness(t *testing.T, state string, items []operations.Readiness) r
 		t.Fatal("panel has no function statePill")
 	}
 	var view readinessView
-	panelScript(t, []string{"explanation", "reasons", "quietObservation", "decisionCell", "evidenceAge", "noGPUsLine", "renderReadiness"}, pill+`
+	panelScript(t, []string{"explanation", "reasons", "quietObservation", "agentStartRefusalText", "startRefusalNote", "decisionCell", "evidenceAge", "noGPUsLine", "renderReadiness"}, pill+`
 const [items, state] = JSON.parse(process.argv[1]);
 const elements = {readyState: {value: state}};
 const $ = id => elements[id] || (elements[id] = {});
@@ -1336,7 +1336,7 @@ type readinessLoad struct {
 func loadReadinessWith(t *testing.T, nodes, fail int, script string) readinessLoad {
 	t.Helper()
 	var out readinessLoad
-	panelScript(t, []string{"explanation", "reasons", "quietObservation", "decisionCell", "evidenceAge", "noGPUsLine", "renderReadiness", "loadReadiness", "readReadiness"},
+	panelScript(t, []string{"explanation", "reasons", "quietObservation", "agentStartRefusalText", "startRefusalNote", "decisionCell", "evidenceAge", "noGPUsLine", "renderReadiness", "loadReadiness", "readReadiness"},
 		panelLine(t, `(?m)^function statePill\(.*$`)+"\n"+panelLine(t, `(?m)^const readinessCeiling = .*$`)+"\n"+panelLine(t, `(?m)^let readinessLoading = .*$`)+`
 const [nodes, fail] = JSON.parse(process.argv[1]);
 const elements = {readyState: {value: ""}, readyVendor: {value: ""}, readyTenant: {value: ""}, readyCluster: {value: ""}, readyStale: {checked: false}};
@@ -1520,7 +1520,7 @@ func TestOverviewCountsOnlyExpectedAgents(t *testing.T) {
 	if err != nil {
 		t.Skip("node is not installed")
 	}
-	script := panelFunction(t, string(raw), "renderOverview") + `
+	script := panelFunction(t, string(raw), "agentStartRefusalText") + panelFunction(t, string(raw), "agentStartRefusalLink") + panelFunction(t, string(raw), "renderOverview") + `
 const elements = {}, $ = id => elements[id] ||= {style:{}};
 const cache = {incidents:[],nodes:[]}, topoSeen = {};
 const heartbeatFresh = Boolean, esc = String, removeFirstHeld = () => "";
@@ -1579,5 +1579,150 @@ process.stdout.write(renderTimeline("inc<1>", withheld) + "\n---\n" + renderTime
 	}
 	if strings.Contains(rest, "--details") || !strings.Contains(rest, ">ok<") {
 		t.Fatalf("plain: %s", rest)
+	}
+}
+
+// The overview's node card and the Fleet table say why a node's agent does
+// not start, from the cause in the node list, with a link to the Readiness
+// page, which says what to do. The card says so instead of "heartbeat stale",
+// also while the agent's last report is fresh, and the agent does not count
+// as healthy; Fleet keeps the time of the agent's last report. A node from an
+// earlier controller, which names no cause, and a cause this panel does not
+// know show what they showed before.
+func TestPanelSaysWhyAnAgentDoesNotStart(t *testing.T) {
+	var got struct {
+		Fleet []string
+		Cards []string
+		Stats string
+	}
+	panelScript(t, []string{"heartbeatFresh", "agentStartRefusalText", "agentStartRefusalLink", "utcTime", "topologyCell", "renderFleet", "renderOverview", "removeFirstHeld"}, `
+const elements = {};
+const $ = id => elements[id] || (elements[id] = {style: {}});
+const topoSeen = {};
+const currentView = () => "overview";
+const statCard = (value, label) => label === "agents healthy" ? value : "";
+const gpuClassFor = () => "";
+const cache = {incidents: [], nodes: [
+  {name: "smi", agent_start_refusal: "SMIMissing", agent_last_seen: "2026-12-02T10:00:00.5Z"},
+  {name: "driver", agent_start_refusal: "DriverUnavailable", agent_last_seen: new Date().toISOString()},
+  {name: "never", agent_start_refusal: "SMIMissing"},
+  {name: "earlier", agent_last_seen: "2026-12-02T10:00:00Z"},
+  {name: "unknown", agent_start_refusal: "SomethingNew", agent_last_seen: "2026-12-02T10:00:00Z"},
+]};
+renderFleet();
+renderOverview();
+process.stdout.write(JSON.stringify({
+  Fleet: elements.nodeRows.innerHTML.split("</tr>").filter(row => row.trim() !== ""),
+  Cards: elements.fleetGrid.innerHTML.split('class="nodecard card"').slice(1),
+  Stats: elements.stats.innerHTML}));
+`, nil, &got)
+	if len(got.Fleet) != 5 || len(got.Cards) != 5 {
+		t.Fatalf("fleet rows %d, cards %d", len(got.Fleet), len(got.Cards))
+	}
+	smi := "agent does not start: no nvidia-smi in host tooling"
+	driver := "agent does not start: nvidia-smi could not read the GPUs"
+	link := func(text string) string {
+		return `<a class="why" href="#/readiness" title="The Readiness page says what to do">` + text + `</a>`
+	}
+	for i, tc := range []struct{ node, text, seen string }{
+		{"smi", smi, "2026-12-02T10:00:00Z"},
+		{"driver", driver, ""},
+		{"never", smi, "never"},
+		{"earlier", "", "2026-12-02T10:00:00Z"},
+		{"unknown", "", "2026-12-02T10:00:00Z"},
+	} {
+		row, card := got.Fleet[i], got.Cards[i]
+		if !strings.Contains(row, ">"+tc.node+"</td>") || !strings.Contains(card, ">"+tc.node+"</b>") {
+			t.Fatalf("%s: row %s, card %s", tc.node, row, card)
+		}
+		if strings.Count(row, "<td") != 6 || tc.seen != "" && !strings.Contains(row, ">"+tc.seen+"</span>") {
+			t.Errorf("%s: the row does not keep the agent's last report: %s", tc.node, row)
+		}
+		if tc.text == "" {
+			if strings.Contains(row+card, "does not start") || strings.Contains(card, "hb refused") || !strings.Contains(card, `title="heartbeat stale"`) {
+				t.Errorf("%s: row %s, card %s", tc.node, row, card)
+			}
+			continue
+		}
+		if !strings.Contains(row, `<div class="small">`+link(tc.text)+`</div>`) {
+			t.Errorf("%s: row %s", tc.node, row)
+		}
+		if !strings.Contains(card, `<span class="hb refused" title="`+tc.text+`">`) || !strings.Contains(card, `<div class="meta">`+link(tc.text)+`</div>`) || strings.Contains(card, "heartbeat") {
+			t.Errorf("%s: card %s", tc.node, card)
+		}
+	}
+	if got.Stats != "0/5" {
+		t.Errorf("agents healthy: %s", got.Stats)
+	}
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), ".hb.refused{background:var(--bad)") {
+		t.Error("the dot of an agent that does not start is not red")
+	}
+}
+
+// Readiness says, under the state of a node whose agent does not start, why,
+// from the cause in its snapshot; the reasons of the row say it in full, with
+// what to do. A decision of an earlier controller, which names no cause, and
+// a cause this panel does not know get no such line.
+func TestPanelReadinessSaysWhyAnAgentDoesNotStart(t *testing.T) {
+	now := time.Now().UTC()
+	snapshot := func(node, cause string) decision.Snapshot {
+		return decision.Snapshot{
+			Version: decision.EvaluatorVersion, EvaluatedAt: now, Node: types.Node{Name: node, UID: "uid-" + node},
+			Request: decision.Request{Class: decision.ActionObserve}, AgentStartRefusal: cause,
+		}
+	}
+	// "stopped" is stopped by the global stop, which goes first: its decision
+	// does not say that its agent does not start.
+	var items []operations.Readiness
+	for _, node := range []struct{ name, cause string }{{"smi", "SMIMissing"}, {"driver", "DriverUnavailable"}, {"earlier", ""}, {"stopped", "SMIMissing"}} {
+		s := snapshot(node.name, node.cause)
+		s.GlobalPaused, s.EmergencyStop = node.name == "stopped", node.name == "stopped"
+		items = append(items, operations.Readiness{Node: node.name, Snapshot: s, Decision: decision.Evaluate(s)})
+	}
+	for _, item := range items[:2] {
+		if item.Decision.State != decision.StateBlocked || !reflect.DeepEqual(item.Decision.ReasonCodes, []decision.ReasonCode{decision.ReasonAgentStartRefused}) {
+			t.Fatalf("%s: decision = %s %v", item.Node, item.Decision.State, item.Decision.ReasonCodes)
+		}
+	}
+	for _, item := range items[2:] {
+		if slices.Contains(item.Decision.ReasonCodes, decision.ReasonAgentStartRefused) {
+			t.Fatalf("%s: %v", item.Node, item.Decision.ReasonCodes)
+		}
+	}
+	// A cause that a later controller may name, with its own explanation.
+	newer := items[0]
+	newer.Node, newer.Snapshot.AgentStartRefusal = "unknown", "SomethingNew"
+	newer.Decision.Explanation = "the agent on this node does not start: a cause that a later controller names"
+	newer.Decision.HumanSummary = "Blocked: AgentStartRefused — " + newer.Decision.Explanation
+	items = append(items, newer)
+	rows := readinessRows(t, items)
+	esc := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#39;")
+	for i, tc := range []struct{ text, action string }{
+		{"agent does not start: no nvidia-smi in host tooling", "fix_host_tooling"},
+		{"agent does not start: nvidia-smi could not read the GPUs", "check_nvidia_driver"},
+	} {
+		row := rows[i]
+		for _, want := range []string{
+			`<td class="state Blocked">`, `<div class="small dim" style="margin-top:.2rem">` + tc.text + `</div></td>`,
+			`<span class="reason">AgentStartRefused</span>`, ">" + tc.action + "</div>",
+			">" + esc.Replace(items[i].Decision.Explanation) + "</div>",
+		} {
+			if !strings.Contains(row, want) {
+				t.Errorf("%s: row has no %s: %s", items[i].Node, want, row)
+			}
+		}
+	}
+	for i, row := range rows[2:] {
+		state := fmt.Sprintf(`<td class="state %[1]s"><span class="pill %[1]s">%[1]s</span></td>`, items[2+i].Decision.State)
+		if strings.Contains(row, ">agent does not start") || !strings.Contains(row, state) {
+			t.Errorf("a row with no cause this panel knows has a line under its state: %s", row)
+		}
+	}
+	if !strings.Contains(rows[4], ">the agent on this node does not start: a cause that a later controller names</div>") {
+		t.Errorf("a cause this panel does not know: %s", rows[4])
 	}
 }

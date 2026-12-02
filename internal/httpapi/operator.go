@@ -1365,7 +1365,8 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	type nodeRow struct {
 		*types.Node
-		OutsideAgentSelector bool `json:"outside_agent_selector,omitempty"`
+		OutsideAgentSelector bool   `json:"outside_agent_selector,omitempty"`
+		AgentStartRefusal    string `json:"agent_start_refusal,omitempty"`
 	}
 	var outside map[string]bool
 	if backend, ok := s.operator.(interface {
@@ -1373,9 +1374,15 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	}); ok {
 		outside = backend.NodesOutsideAgentSelector(r.Context(), nodes)
 	}
+	var refused map[string]string
+	if backend, ok := s.operator.(interface {
+		NodesAgentStartRefusals(context.Context) map[string]string
+	}); ok {
+		refused = backend.NodesAgentStartRefusals(r.Context())
+	}
 	rows := make([]nodeRow, 0, len(nodes))
 	for _, node := range nodes {
-		rows = append(rows, nodeRow{withoutNodeAddresses(node), outside[node.Name]})
+		rows = append(rows, nodeRow{withoutNodeAddresses(node), outside[node.Name], refused[node.Name]})
 	}
 	writeJSON(w, rows)
 }

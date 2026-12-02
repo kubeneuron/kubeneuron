@@ -1,0 +1,5 @@
+NAME   PLATFORM    GPUS  PAUSED  AGENT LAST SEEN
+gpu-a  kubernetes  1     false   30s ago
+gpu-b  kubernetes  1     false   12m0s ago (agent does not start: no nvidia-smi in host tooling)
+gpu-c  kubernetes  0     false   never (agent does not start: nvidia-smi could not read the GPUs)
+gpu-d  kubernetes  1     false   1h0m0s ago

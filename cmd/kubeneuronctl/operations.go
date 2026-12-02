@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -79,7 +80,7 @@ func cmdReadiness() *cobra.Command {
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
 			_, _ = fmt.Fprintln(w, "NODE\tSTATE\tPROFILE\tREASONS")
 			for _, item := range assessed {
-				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", item.Node, item.Decision.State, dash(item.Snapshot.Profile.Name), strings.Join(item.Decision.ReasonCodes, ","))
+				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", item.Node, item.Decision.State, dash(item.Snapshot.Profile.Name), readinessReasons(item))
 			}
 			if err := w.Flush(); err != nil {
 				return err
@@ -117,8 +118,9 @@ func printNodesWithNoGPUs(cmd *cobra.Command, nodes []string, silent int) {
 type readinessItem struct {
 	Node     string `json:"node"`
 	Snapshot struct {
-		AgentSilentSince string `json:"agent_silent_since"`
-		Profile          struct {
+		AgentSilentSince  string `json:"agent_silent_since"`
+		AgentStartRefusal string `json:"agent_start_refusal"`
+		Profile           struct {
 			Name string `json:"name"`
 		} `json:"profile"`
 	} `json:"snapshot"`
@@ -128,6 +130,19 @@ type readinessItem struct {
 		HumanSummary string   `json:"human_summary"`
 		Explanation  string   `json:"explanation"`
 	} `json:"decision"`
+}
+
+// readinessReasons is the REASONS cell of a node: its decision's codes and,
+// where they say that the node's agent does not start, why, from the cause
+// that its snapshot names. The explanation under the table says the rest.
+func readinessReasons(item readinessItem) string {
+	reasons := strings.Join(item.Decision.ReasonCodes, ",")
+	if slices.Contains(item.Decision.ReasonCodes, "AgentStartRefused") {
+		if text := agentStartRefusalText(item.Snapshot.AgentStartRefusal); text != "" {
+			reasons += " (" + text + ")"
+		}
+	}
+	return reasons
 }
 
 // printReadinessExplanations prints, under the readiness table, what the

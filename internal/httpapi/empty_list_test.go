@@ -74,3 +74,46 @@ func TestNodeListMarksOnlyConfirmedSelectorExclusions(t *testing.T) {
 		}
 	}
 }
+
+type refusalListOperator struct{ *fakeOperator }
+
+func (refusalListOperator) Nodes(context.Context) ([]*types.Node, error) {
+	return []*types.Node{{Name: "smi"}, {Name: "driver"}, {Name: "started"}}, nil
+}
+
+func (refusalListOperator) NodesAgentStartRefusals(context.Context) map[string]string {
+	return map[string]string{"smi": "SMIMissing", "driver": "DriverUnavailable"}
+}
+
+// A node whose agent does not start carries the cause in the node list. Any
+// other node carries no such field, nor does any node of a backend that does
+// not read the agent Pods.
+func TestNodeListNamesWhyAnAgentDoesNotStart(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		operator OperatorBackend
+		want     map[string]any
+	}{
+		{"agent Pods read", refusalListOperator{&fakeOperator{}}, map[string]any{"smi": "SMIMissing", "driver": "DriverUnavailable"}},
+		{"agent Pods not read", selectorListOperator{&fakeOperator{}}, map[string]any{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			operatorServer(tc.operator, "secret").ServeHTTP(rec, operatorRequest(http.MethodGet, "/api/v1/nodes", "secret", ""))
+			var rows []map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 3 {
+				t.Fatalf("unexpected rows: %v", rows)
+			}
+			for _, row := range rows {
+				name, _ := row["name"].(string)
+				v, present := row["agent_start_refusal"]
+				if want, named := tc.want[name]; present != named || v != want {
+					t.Errorf("unexpected node: %v", row)
+				}
+			}
+		})
+	}
+}

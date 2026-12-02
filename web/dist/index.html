@@ -125,6 +125,9 @@ textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px #5b8cff21}
 .hb.fresh{background:var(--ok);box-shadow:0 0 8px var(--ok)}
 .hb.unselected{background:var(--dim)}
 .hb.stale{background:var(--bad);box-shadow:0 0 8px var(--bad)}
+.hb.refused{background:var(--bad);box-shadow:0 0 8px var(--bad)}
+a.why{color:var(--bad);text-decoration:underline dotted}
+a.why:hover{color:var(--fg)}
 .gpugrid{display:flex;flex-wrap:wrap;gap:5px;margin-top:.6rem}
 .gpu{width:20px;height:20px;border-radius:5px;background:#233150;border:1px solid #31405f;position:relative;cursor:default}
 .gpu.hot{background:#5f3b1c;border-color:var(--warn);box-shadow:0 0 8px #f5b94a55}
@@ -688,6 +691,19 @@ function gpuClassFor(node, uuid){
 function heartbeatFresh(nodeSeen){
   return nodeSeen && (Date.now() - Date.parse(nodeSeen)) < 120000;
 }
+// agentStartRefusalText is the short text for why a node's agent does not
+// start, from the cause that the controller names, never from the agent's own
+// output. An earlier controller names no cause, and a cause this panel does
+// not know gets no text: the node shows what it showed before.
+function agentStartRefusalText(cause){
+  return cause === "SMIMissing" ? "agent does not start: no nvidia-smi in host tooling" :
+    cause === "DriverUnavailable" ? "agent does not start: nvidia-smi could not read the GPUs" : "";
+}
+// agentStartRefusalLink is that text as a link to the Readiness page, whose
+// row for the node says the cause in full and what to do.
+function agentStartRefusalLink(text){
+  return `<a class="why" href="#/readiness" title="The Readiness page says what to do">${esc(text)}</a>`;
+}
 // The lines kubeneuronctl status prints for remove-first replacements that
 // wait; the controller writes them, the panel only lists them.
 function removeFirstHeld(incs){
@@ -710,7 +726,7 @@ function renderOverview(){
   const stuck = incs.filter(i => i.state === "NEEDS_HUMAN").length;
   const gpus = nodes.reduce((a,n) => a + (n.gpus||[]).length, 0);
   const expectedAgents = nodes.filter(n => !n.outside_agent_selector || heartbeatFresh(n.agent_last_seen));
-  const staleAgents = expectedAgents.filter(n => !heartbeatFresh(n.agent_last_seen)).length;
+  const staleAgents = expectedAgents.filter(n => !heartbeatFresh(n.agent_last_seen) || agentStartRefusalText(n.agent_start_refusal)).length;
   $("stats").innerHTML =
     statCard(active.length, "active incidents", active.length ? "attn":"") +
     statCard(approvals, "awaiting approval", approvals ? "attn":"") +
@@ -725,13 +741,14 @@ function renderOverview(){
   $("ovSub").textContent = `${nodes.length} nodes · ${gpus} GPUs · ${incs.length} incidents total`;
   $("fleetGrid").innerHTML = nodes.map(n => {
     const fresh = heartbeatFresh(n.agent_last_seen);
-    const agentState = fresh ? "fresh" : n.outside_agent_selector ? "unselected" : "stale";
-    const agentCaption = agentState === "unselected" ? "no agent: outside spec.agent.nodeSelector" : "";
+    const refusal = agentStartRefusalText(n.agent_start_refusal);
+    const agentState = refusal ? "refused" : fresh ? "fresh" : n.outside_agent_selector ? "unselected" : "stale";
+    const agentCaption = refusal || (agentState === "unselected" ? "no agent: outside spec.agent.nodeSelector" : "");
     const cells = (n.gpus||[]).map(g =>
       `<div class="gpu ${gpuClassFor(n.name, g.uuid)}" title="#${g.index} ${esc(g.model)}\n${esc(g.uuid)}"></div>`).join("");
     return `<div class="nodecard card"><div class="nn"><b title="${esc(n.name)}">${esc(n.name)}</b>
         <span class="hb ${agentState}" title="${agentCaption || (fresh?"heartbeat fresh":"heartbeat stale")}"></span></div>
-      ${agentCaption ? `<div class="meta">${agentCaption}</div>` : ""}
+      ${agentCaption ? `<div class="meta">${refusal ? agentStartRefusalLink(refusal) : agentCaption}</div>` : ""}
       <div class="gpugrid">${cells || '<span class="fs-72 dimmer">no GPUs reported</span>'}</div>
       <div class="meta"><span>${(n.gpus||[]).length} GPU</span>${n.paused?'<span class="c-warn">paused</span>':''}</div>
       ${topoSeen[n.name] && topoSeen[n.name].doc ? `<div class="mt-3 meta">${topologyCell(n.name)}</div>` : ""}
@@ -780,12 +797,13 @@ function renderFleet(){
   if(currentView() === "fleet") cache.nodes.forEach(n => ensureTopology(n.name));
   $("nodeRows").innerHTML = cache.nodes.map(n => {
     const fresh = heartbeatFresh(n.agent_last_seen);
+    const refusal = agentStartRefusalText(n.agent_start_refusal);
     const models = [...new Set((n.gpus||[]).map(g => g.model))].join(", ");
     return `<tr><td class="mono">${esc(n.name)}</td>
       <td>${(n.gpus||[]).length}</td><td class="dim">${esc(models || "—")}</td>
       <td>${topologyCell(n.name)}</td>
       <td>${n.paused ? '<span class="pill AWAITING_APPROVAL">paused</span>' : '<span class="dimmer">no</span>'}</td>
-      <td class="mono ${fresh?"dim":"c-bad"}">${n.agent_last_seen ? esc(utcTime(n.agent_last_seen)) : "never"}</td></tr>`;
+      <td><span class="mono ${fresh?"dim":"c-bad"}">${n.agent_last_seen ? esc(utcTime(n.agent_last_seen)) : "never"}</span>${refusal ? `<div class="small">${agentStartRefusalLink(refusal)}</div>` : ""}</td></tr>`;
   }).join("") || `<tr><td colspan="6" class="dimmer">no nodes registered</td></tr>`;
 }
 
@@ -825,9 +843,18 @@ function quietObservation(result, snapshot){
     only("NoActionAllowed") ? ["noaction", "no GPU action allowed"] :
     only("ProfileMismatch") && snapshot && snapshot.profile_selection === "none" ? ["unprofiled", "no runtime profile"] : ["", ""];
 }
+// startRefusalNote is the short text for a decision that says that the
+// node's agent does not start, from the cause that its snapshot names, and
+// "" for any other decision and from an earlier controller, which names no
+// cause. The explanation in the row says the cause in full and what to do.
+function startRefusalNote(result, snapshot){
+  const codes = (result && result.reason_codes) || [];
+  return codes.includes("AgentStartRefused") ? agentStartRefusalText(snapshot && snapshot.agent_start_refusal) : "";
+}
 function decisionCell(result, snapshot){
   const state = (result && result.state) || "";
-  const [quiet, note] = quietObservation(result, snapshot);
+  const [quiet, quietNote] = quietObservation(result, snapshot);
+  const note = quietNote || esc(startRefusalNote(result, snapshot));
   return `<td class="state ${esc(state)}${quiet ? " " + quiet : ""}">${statePill(state)}${note ? `<div class="mt-2 small dim">${note}</div>` : ""}</td>`;
 }
 function evidenceAge(snapshot){

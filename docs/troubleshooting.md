@@ -113,6 +113,14 @@ Where it shows:
 - `kubeneuronctl readiness <node>`: `Blocked` with `AgentStartRefused`, the
   required action `fix_host_tooling` or `check_nvidia_driver`, and the cause.
   The controller reads the exit codes at most once a minute.
+- The panel and `kubeneuronctl`: the node's card on the Overview page and the
+  **Agent last seen** column of the Fleet page say
+  `agent does not start: no nvidia-smi in host tooling` (78) or
+  `agent does not start: nvidia-smi could not read the GPUs` (79), with a
+  link to the Readiness page, which says the same under the node's state and
+  the cause in full, with what to do, among its reasons. `kubeneuronctl nodes`
+  says it after the heartbeat age, and the `kubeneuronctl readiness` table
+  after `AgentStartRefused`.
 - The `GPUVisibility` condition: `False` with reason `SMIMissing` or
   `DriverUnavailable` and the number of nodes with that cause, also while
   other agents report GPUs. Where agents on some nodes exit with 78 and on

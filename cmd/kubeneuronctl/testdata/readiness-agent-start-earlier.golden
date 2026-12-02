@@ -1,0 +1,7 @@
+NODE   STATE    PROFILE  REASONS
+gpu-b  Unknown  -        NoHealthyAgent
+gpu-c  Unknown  -        NoHealthyAgent
+gpu-d  Blocked  -        EmergencyStopActive
+gpu-e  Unknown  -        NoHealthyAgent
+
+NoHealthyAgent (3 nodes): no KubeNeuron agent runs on this node. Check that the agent DaemonSet has a pod on it: its node selector and tolerations decide where the agent runs

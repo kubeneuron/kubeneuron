@@ -373,23 +373,53 @@ func cmdNodes() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		var nodes []*types.Node
+		var nodes []nodeRow
 		if err := c.do("GET", "/api/v1/nodes", nil, &nodes); err != nil {
 			return err
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "NAME\tPLATFORM\tGPUS\tPAUSED\tAGENT LAST SEEN")
-		for _, n := range nodes {
-			lastSeen := "never"
-			if !n.AgentLastSeen.IsZero() {
-				lastSeen = time.Since(n.AgentLastSeen).Round(time.Second).String() + " ago"
-			}
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%v\t%s\n", n.Name, n.Platform, len(n.GPUs), n.Paused, lastSeen)
-		}
-		return w.Flush()
+		return printNodes(cmd.OutOrStdout(), nodes, time.Now())
 	}}
 	nodes.AddCommand(cmdNodeTopology())
 	return nodes
+}
+
+// nodeRow is a node as the node list sends it, with the cause that the
+// controller names where the node's agent does not start.
+type nodeRow struct {
+	types.Node
+	AgentStartRefusal string `json:"agent_start_refusal"`
+}
+
+// printNodes prints the node table at now. AGENT LAST SEEN says when the
+// node's agent last reported and, where the agent does not start, why.
+func printNodes(out io.Writer, nodes []nodeRow, now time.Time) error {
+	w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "NAME\tPLATFORM\tGPUS\tPAUSED\tAGENT LAST SEEN")
+	for _, n := range nodes {
+		lastSeen := "never"
+		if !n.AgentLastSeen.IsZero() {
+			lastSeen = now.Sub(n.AgentLastSeen).Round(time.Second).String() + " ago"
+		}
+		if text := agentStartRefusalText(n.AgentStartRefusal); text != "" {
+			lastSeen += " (" + text + ")"
+		}
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%v\t%s\n", n.Name, n.Platform, len(n.GPUs), n.Paused, lastSeen)
+	}
+	return w.Flush()
+}
+
+// agentStartRefusalText is the short text for why a node's agent does not
+// start, from the cause that the controller names, never from the agent's own
+// output. An earlier controller names no cause, and a cause this
+// kubeneuronctl does not know gets no text.
+func agentStartRefusalText(cause string) string {
+	switch cause {
+	case "SMIMissing":
+		return "agent does not start: no nvidia-smi in host tooling"
+	case "DriverUnavailable":
+		return "agent does not start: nvidia-smi could not read the GPUs"
+	}
+	return ""
 }
 
 // cmdNodeTopology prints one node's read-only device topology classification
