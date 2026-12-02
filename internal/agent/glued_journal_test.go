@@ -23,12 +23,27 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-// Versions before this one could write a record onto the start of one whose
+// Versions before this one could write a record on the line of one whose
 // append had failed, as on a full disk, and the agent then exited at every
 // start. It now starts, logs which lines it recovered without what they
 // hold, and reports the action that had started as unknown instead of
 // running it again.
 func TestAgentStartsOnAJournalWrittenOntoAFailedAppend(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// failed is what the append that failed left of the running marker.
+		failed func(running []byte) []byte
+	}{
+		{"part of the running marker", func(running []byte) []byte { return running[:40] }},
+		{"the running marker but its newline", func(running []byte) []byte { return running[:len(running)-1] }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testAgentStartsOnAJournalWrittenOntoAFailedAppend(t, tc.failed)
+		})
+	}
+}
+
+func testAgentStartsOnAJournalWrittenOntoAFailedAppend(t *testing.T, failed func(running []byte) []byte) {
 	journalPath := filepath.Join(t.TempDir(), "actions.jsonl")
 	action := types.Action{ID: "act-glued", Type: types.ActionIdleCheck, Timeout: time.Minute,
 		Params: map[string]string{"gpu_index": "0"}}
@@ -50,11 +65,11 @@ func TestAgentStartsOnAJournalWrittenOntoAFailedAppend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The running marker's line, with the start of the same marker whose
-	// first append failed before it.
+	// The running marker's line, with what the same marker's first append
+	// left before it.
 	lines := bytes.SplitAfter(data, []byte{'\n'})
 	running := lines[2]
-	glued := bytes.Join([][]byte{lines[0], lines[1], running[:40], running}, nil)
+	glued := bytes.Join([][]byte{lines[0], lines[1], failed(running), running}, nil)
 	if err := os.WriteFile(journalPath, glued, 0o600); err != nil {
 		t.Fatal(err)
 	}

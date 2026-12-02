@@ -30,6 +30,14 @@ func TestOpenRefusalNamesTheFileTheLineAndTheDocs(t *testing.T) {
 			reported.LeaseToken, reported.LeaseExpiresAt = "", time.Time{}
 			return recordLine(t, reported)
 		}, "is not a record that can follow the lines before it: action journal invalid state transition: received -> reported", ErrInvalidTransition},
+		// The error is the record's against the lines before it, not against
+		// the record that an earlier version wrote before it on the line.
+		{"that record after a whole record", func(claimed Entry) []byte {
+			running := recordLine(t, later(claimed, StateRunning, time.Second))
+			reported := later(claimed, StateReported, 2*time.Second)
+			reported.LeaseToken, reported.LeaseExpiresAt = "", time.Time{}
+			return join(running[:len(running)-1], recordLine(t, reported))
+		}, "is not a record that can follow the lines before it: action journal invalid state transition: received -> reported", ErrInvalidTransition},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, committed, claimed := claimedJournal(t, testAction("act-refused"), false)

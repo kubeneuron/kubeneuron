@@ -132,11 +132,12 @@ file and the line, at every start:
 opening action journal: line 3 of /var/lib/kube-neuron/actions.jsonl cannot be read: invalid character 'x' looking for beginning of value; see "The agent exits because its action journal cannot be read" in docs/troubleshooting.md
 ```
 
-A line that a full disk left in earlier versions is not refused: the start of
-a record whose write was cut short, followed by the whole record that the
-agent wrote next. The agent reads that line as the whole record, writes the
-journal again without the start, and logs `recovered action journal lines`
-with the line numbers.
+After an upgrade from an earlier version, the agent may log `recovered action
+journal lines` once, with line numbers: when a full disk cut a record short,
+earlier versions wrote the next record on the same line. The agent reads such
+a line, writes the journal again with one record per line and starts. A step
+that was running when the agent stopped is reported to the controller as
+outcome unknown and is not run again.
 
 The agent does not guess what a line that it refuses held. Do not delete the
 line or the file: without the record of a step that the agent started, the

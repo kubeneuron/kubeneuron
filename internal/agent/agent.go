@@ -414,7 +414,7 @@ func New(cfg Config, driver nvml.GPUDriver, log *slog.Logger) (*Agent, error) {
 	}
 	if lines := journal.RecoveredLines(); len(lines) > 0 {
 		// Where, not what: a record holds the action's lease token.
-		log.Warn("recovered action journal lines that began with part of a failed append; rewrote the journal without those parts",
+		log.Warn("recovered action journal lines that began with a failed append; rewrote the journal with one record per line",
 			"path", cfg.ActionJournalPath, "lines", lines)
 	}
 	armed := &atomic.Bool{}

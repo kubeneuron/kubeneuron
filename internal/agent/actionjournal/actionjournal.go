@@ -19,6 +19,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -108,7 +109,8 @@ type Journal struct {
 	path    string
 	entries map[string]Entry
 	bytes   int64
-	// recovered holds the lines Open read as the record at their end.
+	// recovered holds the lines Open read after the appends that an earlier
+	// version saw fail on them.
 	recovered []int
 }
 
@@ -132,10 +134,10 @@ func newDiskRecord(entry Entry) diskRecord {
 
 // Open creates or opens a local journal. A final line without its newline is
 // a torn write and is removed through an fsynced atomic replacement. A line
-// that holds the start of failed appends before a whole record, as versions
-// before this one wrote after a full disk, is read as that record and
-// rewritten the same way. Any other complete line that cannot be read or
-// applied is a corruption error: silently skipping it could hide an action
+// on which versions before this one wrote a record after appends that failed,
+// as on a full disk, is read as applyLineLocked describes and rewritten the
+// same way, one record per line. Any other complete line that cannot be read
+// or applied is a corruption error: silently skipping it could hide an action
 // that did run.
 func Open(path string) (*Journal, error) {
 	if strings.TrimSpace(path) == "" {
@@ -155,18 +157,20 @@ func Open(path string) (*Journal, error) {
 		bytes:     file.bytes,
 		recovered: file.glued,
 	}
-	for i, record := range file.records {
+	records := make([]diskRecord, 0, len(file.lines))
+	for i, line := range file.lines {
 		// A complete record that cannot be applied is corruption, the final
 		// one too: an append that failed has no newline. Dropping the final
 		// record could take an action back from running to received while
-		// its lease still lets the agent start it again. Each line holds one
-		// record.
-		if err := j.applyRecordLocked(record); err != nil {
+		// its lease still lets the agent start it again.
+		applied, err := j.applyLineLocked(line)
+		if err != nil {
 			return nil, refusal(path, i+1, "is not a record that can follow the lines before it", err)
 		}
+		records = append(records, applied...)
 	}
 	if file.torn || len(file.glued) > 0 {
-		if err := j.rewriteRecordsLocked(file.records); err != nil {
+		if err := j.rewriteRecordsLocked(records); err != nil {
 			return nil, fmt.Errorf("rewrite action journal without its partial records: %w", err)
 		}
 	}
@@ -306,10 +310,9 @@ func (j *Journal) Get(actionID string) (Entry, bool) {
 	return cloneEntry(entry), ok
 }
 
-// RecoveredLines returns the lines of the file that Open read as the record
-// at their end: lines that an earlier version wrote onto the start of a
-// record whose append had failed part way. Open rewrote the file without
-// those starts.
+// RecoveredLines returns the lines of the file on which an earlier version
+// wrote a record after appends that it saw fail. Open read them and rewrote
+// the file with one record per line.
 func (j *Journal) RecoveredLines() []int {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -559,6 +562,45 @@ func cutToCommitted(f *os.File, committed int64) error {
 	return nil
 }
 
+// applyLineLocked applies the records of one line and returns those it
+// applied. A record that an earlier version wrote on the line before the
+// line's own one is applied first: that version saw its append fail, but the
+// record may be a running marker, and applying it keeps the step from
+// starting again. When the line's own record cannot follow it, the line is
+// read without it, as that version went on after the failed append: after a
+// failed outcome, for example, it wrote the unknown outcome.
+func (j *Journal) applyLineLocked(line journalLine) ([]diskRecord, error) {
+	if len(line.before) == 0 {
+		return []diskRecord{line.record}, j.applyRecordLocked(line.record)
+	}
+	prior := make(map[string]Entry, len(line.before))
+	for _, record := range line.before {
+		id := record.Entry.Action.ID
+		if _, saved := prior[id]; !saved {
+			// A zero Entry stands for an action that the lines before do
+			// not have: a stored Entry always has an action ID.
+			prior[id] = j.entries[id]
+		}
+		if err := j.applyRecordLocked(record); err != nil {
+			return nil, err
+		}
+	}
+	if j.applyRecordLocked(line.record) == nil {
+		return append(slices.Clip(line.before), line.record), nil
+	}
+	for id, entry := range prior {
+		if entry.Action.ID == "" {
+			delete(j.entries, id)
+		} else {
+			j.entries[id] = entry
+		}
+	}
+	if err := j.applyRecordLocked(line.record); err != nil {
+		return nil, err
+	}
+	return []diskRecord{line.record}, nil
+}
+
 func (j *Journal) applyRecordLocked(record diskRecord) error {
 	if record.Version != journalVersion {
 		return fmt.Errorf("unsupported action journal record version %d", record.Version)
@@ -639,21 +681,29 @@ func ensureFile(path string) error {
 
 // journalFile is what readRecords found in a journal file.
 type journalFile struct {
-	// records are the records of the complete lines, exactly what is kept if
-	// recovery rewrites the file.
-	records []diskRecord
+	// lines are the records of the complete lines.
+	lines []journalLine
 	// bytes is the size of the complete lines.
 	bytes int64
 	// torn reports a final line without its newline.
 	torn bool
-	// glued lists the lines read as the record at their end.
+	// glued lists the lines that hold appends that failed before their
+	// record.
 	glued []int
 }
 
+// journalLine is the record that ends a complete line, and the whole records
+// that an earlier version wrote on the line before it, in appends that it saw
+// fail just before their newline.
+type journalLine struct {
+	before []diskRecord
+	record diskRecord
+}
+
 // readRecords accepts a final line without its newline as a recoverable torn
-// tail, and reads a complete line that holds the start of failed appends
-// before a whole record as that record. Any other complete line that does not
-// read as a record is an error.
+// tail, and reads a complete line that holds failed appends before a whole
+// record as gluedRecord describes. Any other complete line that does not read
+// as a record is an error.
 func readRecords(path string) (journalFile, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -684,25 +734,25 @@ func readRecords(path string) (journalFile, error) {
 		if len(raw) <= maxRecordBytes {
 			var record diskRecord
 			if decodeErr = json.Unmarshal(line, &record); decodeErr == nil {
-				file.add(record, len(raw))
+				file.add(journalLine{record: record}, len(raw))
 				continue
 			}
 		}
-		record, ok := gluedRecord(line)
+		glued, ok := gluedRecord(line)
 		if !ok {
 			if decodeErr != nil {
 				return journalFile{}, refusal(path, index+1, "cannot be read", decodeErr)
 			}
 			return journalFile{}, refusal(path, index+1, fmt.Sprintf("has %d bytes, more than a record can have", len(raw)), nil)
 		}
-		file.add(record, len(raw))
+		file.add(glued, len(raw))
 		file.glued = append(file.glued, index+1)
 	}
 	return file, nil
 }
 
-func (f *journalFile) add(record diskRecord, size int) {
-	f.records = append(f.records, record)
+func (f *journalFile) add(line journalLine, size int) {
+	f.lines = append(f.lines, line)
 	f.bytes += int64(size)
 }
 
@@ -727,41 +777,52 @@ func refusal(path string, line int, reason string, cause error) error {
 // "version" has a quoted value.
 var recordStart = []byte(`{"version":` + strconv.Itoa(journalVersion) + `,"entry":`)
 
-// gluedRecord reads a line that does not decode as one record as the record
-// at its end. Versions before this one wrote the next record onto the start
-// of a record whose append had failed part way, as on a full disk, in one
-// line. The line is read only when every part before the last recordStart is
-// the start of a record cut off before its end, and the part from there reads
-// whole; the caller applies that record like any other.
-func gluedRecord(line []byte) (diskRecord, bool) {
+// gluedRecord reads a line that does not decode as one record. Versions
+// before this one wrote the next record on the line of a record whose append
+// had failed, as on a full disk: after its start when the append failed part
+// way, after all of it when only the newline was not written. The line is
+// read only when every part before the last recordStart is the start of a
+// record cut off before its end or a whole record, and the part from there
+// reads whole. Cut-off parts are dropped; the caller applies the whole
+// records as applyLineLocked describes.
+func gluedRecord(line []byte) (journalLine, bool) {
 	start := bytes.Index(line, recordStart)
 	if start < 0 {
-		return diskRecord{}, false
+		return journalLine{}, false
 	}
 	// An append that failed within its first bytes left less than
 	// recordStart.
 	if start > 0 && !cutRecord(line[:start]) {
-		return diskRecord{}, false
+		return journalLine{}, false
 	}
+	var glued journalLine
 	for {
 		next := bytes.Index(line[start+len(recordStart):], recordStart)
 		if next < 0 {
 			break
 		}
 		next += start + len(recordStart)
-		if !cutRecord(line[start:next]) {
-			return diskRecord{}, false
+		if record, ok := wholeRecord(line[start:next]); ok {
+			glued.before = append(glued.before, record)
+		} else if !cutRecord(line[start:next]) {
+			return journalLine{}, false
 		}
 		start = next
 	}
 	// Without parts before it, the tail is the whole line, which did not
 	// decode.
-	tail := line[start:]
-	if len(tail)+1 > maxRecordBytes {
-		return diskRecord{}, false
+	record, ok := wholeRecord(line[start:])
+	if !ok {
+		return journalLine{}, false
 	}
+	glued.record = record
+	return glued, true
+}
+
+// wholeRecord reads part as a record that a line of its own could hold.
+func wholeRecord(part []byte) (diskRecord, bool) {
 	var record diskRecord
-	if err := json.Unmarshal(tail, &record); err != nil {
+	if len(part)+1 > maxRecordBytes || json.Unmarshal(part, &record) != nil {
 		return diskRecord{}, false
 	}
 	return record, true

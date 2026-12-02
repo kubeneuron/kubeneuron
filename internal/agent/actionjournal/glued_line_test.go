@@ -285,17 +285,26 @@ func TestOpenReadsARecordWrittenOntoFailedAppends(t *testing.T) {
 	}
 }
 
-// Only the starts of records before a whole record make a line that Open
-// reads; it refuses any other line that does not decode, and leaves the file
-// as it was.
-func TestOpenRefusesALineThatIsNotRecordStartsBeforeARecord(t *testing.T) {
+// reportedLine makes a reported record, which cannot follow a received or
+// running one, from a running record.
+func reportedLine(t *testing.T, running []byte) []byte {
+	t.Helper()
+	reported := bytes.Replace(running, []byte(`"state":"running"`), []byte(`"state":"reported"`), 1)
+	reported = bytes.Replace(reported, []byte(`"lease_token":"lease-1",`), nil, 1)
+	if bytes.Equal(reported, running) {
+		t.Fatalf("could not make a reported record from %s", running)
+	}
+	return reported
+}
+
+// Only starts of records and whole records before a whole record make a line
+// that Open reads; it refuses any other line that does not decode, and leaves
+// the file as it was.
+func TestOpenRefusesALineThatIsNotFailedAppendsBeforeARecord(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		line func(t *testing.T, failed, next []byte) []byte
 	}{
-		{"a whole record before the record", func(_ *testing.T, failed, next []byte) []byte {
-			return join(failed[:len(failed)-1], next)
-		}},
 		{"other bytes before the record", func(_ *testing.T, _, next []byte) []byte {
 			return join([]byte(`["x",`), next)
 		}},
@@ -312,12 +321,23 @@ func TestOpenRefusesALineThatIsNotRecordStartsBeforeARecord(t *testing.T) {
 			return join(failed[:40], next[:len(next)-1], []byte("x\n"))
 		}},
 		{"a record that cannot follow the journal", func(t *testing.T, failed, next []byte) []byte {
-			reported := bytes.Replace(next, []byte(`"state":"running"`), []byte(`"state":"reported"`), 1)
-			reported = bytes.Replace(reported, []byte(`"lease_token":"lease-1",`), nil, 1)
-			if bytes.Equal(reported, next) {
-				t.Fatalf("could not make a reported record from %s", next)
+			return join(failed[:40], reportedLine(t, next))
+		}},
+		{"a whole record that cannot follow the journal before the record", func(t *testing.T, failed, next []byte) []byte {
+			other := bytes.Replace(failed, []byte(`"id":"act-refused"`), []byte(`"id":"act-other"`), 1)
+			if bytes.Equal(other, failed) {
+				t.Fatalf("could not make a record of another action from %s", failed)
 			}
-			return join(failed[:40], reported)
+			return join(other[:len(other)-1], next)
+		}},
+		{"a record that can follow neither the whole record before it nor the journal", func(t *testing.T, failed, next []byte) []byte {
+			return join(failed[:len(failed)-1], reportedLine(t, next))
+		}},
+		{"a whole record, then other bytes, before the record", func(_ *testing.T, failed, next []byte) []byte {
+			return join(failed[:len(failed)-1], []byte("x"), next)
+		}},
+		{"a whole record with a value of the wrong type before the record", func(_ *testing.T, failed, next []byte) []byte {
+			return join(failed[:len(failed)-2], []byte(`,"refusal":1}`), next)
 		}},
 		{"a single record that does not read", func(_ *testing.T, _, next []byte) []byte {
 			return join(next[:len(next)-2], []byte(",\n"))
@@ -368,6 +388,9 @@ func TestOpenRefusesALineWithMoreThanTheJournalAppends(t *testing.T) {
 		}},
 		{"a part longer than the journal appends before a record", func(longer, outcome []byte) []byte {
 			return join(longer[:len(longer)-2], outcome)
+		}},
+		{"a whole record longer than the journal appends before a record", func(longer, outcome []byte) []byte {
+			return join(longer[:len(longer)-1], outcome)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
