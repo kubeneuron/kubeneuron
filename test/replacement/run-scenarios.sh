@@ -83,7 +83,20 @@ resolved() {
 # removed the machine. On AKS the Node is gone before the delete answers; the
 # managed rule, an agent seen in the last hour and not since, still fires for
 # it, and the controller ignores an alert for a node that no longer exists.
+# The rule fires minutes after the agent's last registration, and the
+# controller also ignores an agent-down alert for a node whose agent
+# registered after the alert started. So a machine that is still there is
+# paused first, and the alert starts more than a second later, after any
+# registration sent before the pause. The caller removes the machine after
+# the alert: a pause takes no time, and the alert has to reach the incident
+# before its quiet window ends.
 removed_machine_alert() {
+  local paused
+  if ! aks_order; then
+    docker pause "$1" >/dev/null
+    paused=$(date +%s)
+    until (( $(date +%s) >= paused + 2 )); do sleep 0.2; done
+  fi
   jq -nc --arg node "$1" '[{labels: {alertname: "KubeNeuronAgentDown", severity: "warning", job: "kubeneuron-agent", node: $node},
     annotations: {summary: ("kubeneuron-agent down on " + $node)}, startsAt: (now | todate)}]' |
     curl -fsS --max-time 5 -H "@$WEBHOOK_HEADER" -H 'Content-Type: application/json' -d @- "$API_URL/webhooks/vmalert/api/v2/alerts" >/dev/null
