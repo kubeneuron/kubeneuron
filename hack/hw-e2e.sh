@@ -2618,9 +2618,11 @@ cmd_test_observability() {
 	# the recording rules and dashboards key on must be on them. An exporter
 	# that silently skipped the ECC field on this GPU is a finding, not a pass.
 	local t0_line t1_line uuid
-	t0_line=$(printf '%s\n' "$metrics" | grep -E "^${OBS_T0_FIELD}\{" | head -n1) ||
+	# The first sample, read from a here-string: in grep | head -n1, a grep with
+	# more matching lines than a stdio buffer could die of SIGPIPE once head left.
+	t0_line=$(grep -m1 -E "^${OBS_T0_FIELD}\{" <<<"$metrics") ||
 		die "exporter serves no ${OBS_T0_FIELD} sample (T0 tier absent)"
-	t1_line=$(printf '%s\n' "$metrics" | grep -E "^${OBS_T1_FIELD}\{" | head -n1) ||
+	t1_line=$(grep -m1 -E "^${OBS_T1_FIELD}\{" <<<"$metrics") ||
 		die "exporter serves no ${OBS_T1_FIELD} sample (T1 tier absent)"
 	local line
 	for line in "$t0_line" "$t1_line"; do

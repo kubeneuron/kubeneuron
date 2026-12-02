@@ -219,7 +219,9 @@ done
 ((sweep == 0)) || die "published documents reference documents that are not published"
 
 note "what would be published"
-git -C "$TARGET" status --short | head -50
+# awk reads the whole status: head would leave after 50 lines, and git, still
+# writing a long one, would die of SIGPIPE and end this script here.
+git -C "$TARGET" status --short | awk 'NR <= 50'
 changed=$(git -C "$TARGET" status --porcelain | wc -l | tr -d ' ')
 echo
 echo "mirror: OK — ${changed} path(s) staged in ${TARGET}"

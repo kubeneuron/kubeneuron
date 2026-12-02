@@ -298,7 +298,9 @@ ready=$("$KUBECTL_BIN" get node "$node" -o jsonpath='{.status.conditions[?(@.typ
 	source "$work/node-demo" >/dev/null
 	deadline=$((SECONDS+90))
 	until ((SECONDS >= deadline)); do
-		id=$("${ctl[@]}" incidents | awk -v node="$node" '$3=="xid-app" && $4==node {print $1; exit}')
+		# awk reads the whole table: had it left at the match, kubeneuronctl,
+		# writing the table cell by cell, could die of SIGPIPE on the rows after.
+		id=$("${ctl[@]}" incidents | awk -v node="$node" '!found && $3=="xid-app" && $4==node {print $1; found = 1}')
 		if [[ -n $id ]] && api "http://127.0.0.1:$port/api/v1/incidents/$id" |
 			jq -e --arg uid "$node_uid" --arg ready "$ready" --arg playbook "$name-observe" '
 				def matches_node: .node_uid == $uid and (.conditions | any(.type == "Ready" and .status == $ready));
