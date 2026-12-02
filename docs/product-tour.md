@@ -30,10 +30,7 @@ Three components, all shipped as distroless images:
 ## 1. Sign in as yourself
 
 The controller serves an embedded control panel (no separate deployment).
-Humans sign in with a username and password from a Kubernetes Secret, or
-through **single sign-on** (OIDC — Okta, Keycloak, Dex, Entra, …); an API
-token remains for automation. Every mutation is audited under the
-identity that made it.
+See [Signing in to the panel](operations.md#signing-in-to-the-panel) for the sign-in options and session limits.
 
 ![Login](assets/tour/01-login.png)
 
@@ -75,7 +72,7 @@ Click any incident: its full history renders as a timeline — every state
 transition, the acting identity, each step's outcome. The golden-ringed
 entry is the human approval, recorded as `user:demo` — the identity that
 signed in, not a free-text claim; OIDC sign-ins carry the verified email
-and API tokens are marked `token:<name>`. In DryRun mode every action is stored as
+and actions with the shared static token are marked `token:<name>`. In DryRun mode every action is stored as
 `DRY-RUN: would execute …` — the workflow runs end to end, the node stays
 untouched.
 

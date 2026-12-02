@@ -1080,8 +1080,7 @@ write an audit record with that actor. A manual incident trigger that opens an
 incident names that actor in the incident's `open` record; one that joins an
 open incident of the same target and class records no actor. Pausing what is
 paused, or resuming what runs, writes no audit record and keeps the first
-actor; sign-in and sign-out are not recorded. The panel supports password/OIDC
-sessions and the break-glass token path; Kubernetes RBAC provides the
+actor; sign-in and sign-out are not recorded. For panel sessions, see [Signing in to the panel](operations.md#signing-in-to-the-panel); Kubernetes RBAC provides the
 recommended API authorization.
 
 Current state: `web/dist/index.html` is a deliberately dependency-free native
@@ -1094,7 +1093,7 @@ autonomy lifecycle controls, and the audit explorer. See
 
 In an operator-managed installation, routes marked *operator credentials*
 accept the operator bearer token (`spec.notifications.operatorAPIToken`), a
-panel session after password or OIDC sign-in, or a Kubernetes bearer token
+panel session, or a Kubernetes bearer token
 whose principal Kubernetes RBAC allows to `get` (reads) or `update`
 (changes) the installation's `KubeNeuron` object. With no operator token
 configured, they answer 503.

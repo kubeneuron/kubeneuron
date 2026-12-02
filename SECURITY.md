@@ -37,7 +37,7 @@ and carries no support guarantee.
   identity. With the shared static bearer token, the audit
   records the name the client sent as `token:<name>`. The controller does not
   verify that name), Alertmanager ↔ webhook
-  (bearer token), and the operator's Kubernetes RBAC surface.
+  (bearer token), and the operator's Kubernetes RBAC surface. See [Signing in to the panel](docs/operations.md#signing-in-to-the-panel).
 - Vulnerabilities in third-party dependencies (VictoriaMetrics, Alertmanager,
   dcgm-exporter, GPU Operator) should be reported upstream; version-bump
   requests here are welcome as regular issues.

@@ -523,7 +523,7 @@ kubectl -n kube-neuron get deployment kubeneuron-operator
     (also attached to every release as `install-vX.Y.Z.sh`) performs the
     whole procedure below in one run: CRDs + operator, generated tokens
     and a panel admin password, a starter configuration in DryRun (it includes Approval policies that act only after you enable execution), and
-    a readiness wait — then prints how to sign in. It does not
+    a readiness wait — then prints how to access the panel. See [Signing in to the panel](operations.md#signing-in-to-the-panel). It does not
     generate TLS material; the operator issues that itself. It is the fastest path to a working
     DryRun installation; return to this page for production TLS,
     notifications, and real playbooks. In every mode, including `DryRun`,

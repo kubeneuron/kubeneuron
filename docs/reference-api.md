@@ -34,6 +34,8 @@ For a password session the audit actor is `user:<username>`. For OIDC it is
 the provider's verified email address, or its subject when the email is
 absent. Read from the code.
 
+For help choosing how to sign in, see [Signing in to the panel](operations.md#signing-in-to-the-panel).
+
 Two interactive sign-ins issue server-side sessions instead of a bearer
 header: **password users** declared in `spec.auth.users`
 (`POST /api/v1/login`) and **OIDC**

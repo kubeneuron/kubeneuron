@@ -11,6 +11,16 @@ After changing a policy or its mode, compare the `source_digest` returned by
 ConfigMap (`<name>-runtime`) for that installation. Matching digests confirm
 that the controller has loaded the published configuration.
 
+## Signing in to the panel
+
+1. If your installation offers **Continue with single sign-on**, choose it and sign in with your organization's identity provider.
+2. Otherwise, if the panel shows a password form, enter your panel username and password and choose **Sign in**. For a new installation made with `install.sh`, use the admin user name that the installer printed. Run the command it printed to read the password from the Kubernetes Secret, then [change the generated password](install.md#change-a-panel-password).
+3. If your installation has neither SSO nor password sign-in set up, open **Use an API token instead**, enter your token and choose **Connect**. The panel exchanges the token for a session and keeps no copy of the token in the browser. A token you paste also works outside the panel. On operator-managed installations, use your own Kubernetes bearer token when Kubernetes authentication is enabled. Reserve the shared static operator token for emergency access. With that shared token the audit records the name supplied by the client as `token:<name>`. The controller does not verify that name.
+
+The browser holds a session cookie. The leading controller holds the session in memory. Signing out, a controller restart or failover ends it. Password, SSO and shared static token sessions last up to 12 hours. Once the controller reads a rotated static token, the next request ends a session opened with the old token. When a request from an open panel is refused because its session ended, the panel shows the sign-in form with the message "Your session ended. Sign in again."
+
+A Kubernetes token opens a session for up to **1 hour**. The controller checks RBAC on each request using the identity and groups from sign-in. A token expiry, revocation or group change after sign-in takes effect for that user at the next sign-in. For actions that require verified Kubernetes group membership, such as an Extended health check or an autonomy approval, use `kubeneuronctl` with your Kubernetes bearer token.
+
 ## Tokens
 
 | Token | Set with | Used by |
@@ -49,8 +59,7 @@ installations also accept any Kubernetes bearer token on the operator API
 (`--api-authn-kubernetes`, set automatically by the operator): the
 controller verifies the caller with `TokenReview` and admits them only if
 Kubernetes RBAC grants `get` (reads) / `update` (mutations) on this
-installation's `kubeneurons.kubeneuron.io` object. In the panel, a Kubernetes
-token signs in for 1 hour (see [Authentication](reference-api.md)). Audit rows then carry
+installation's `kubeneurons.kubeneuron.io` object. Audit rows then carry
 the verified principal. Actions taken with the shared static token are
 recorded as `token:<claimed name>` — treat that token as break-glass and
 grant each person access under their own identity.
