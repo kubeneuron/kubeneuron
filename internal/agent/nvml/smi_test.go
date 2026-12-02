@@ -95,6 +95,29 @@ func TestSMIGPUByPCIAddrMatchesKmsgFormat(t *testing.T) {
 	}
 }
 
+// A kernel line's address that normalizes to nothing, such as ".", names no
+// GPU, also where the inventory holds a GPU whose address normalizes to
+// nothing; nvidia-smi is not asked again for it.
+func TestSMIGPUByPCIAddrRefusesAnAddressThatNormalizesToNothing(t *testing.T) {
+	var calls int
+	s := NewSMI("")
+	s.run = func(context.Context, string, ...string) ([]byte, error) {
+		calls++
+		return []byte(" 0, GPU-aaaa-1111, test model, \n"), nil
+	}
+	if _, err := s.ListGPUs(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range []string{".", "", " "} {
+		if gpu, err := s.GPUByPCIAddr(context.Background(), addr); err == nil {
+			t.Fatalf("%q resolved to %+v", addr, gpu)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("nvidia-smi called %d times, want once for the inventory", calls)
+	}
+}
+
 func TestSMIResetAndHealthy(t *testing.T) {
 	s, r := newTestSMI(nil)
 	if err := s.ResetGPU(context.Background(), 1); err != nil {

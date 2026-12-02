@@ -199,6 +199,12 @@ func (s *SMI) ListGPUs(ctx context.Context) ([]types.GPUInfo, error) {
 // to the same "dddd:bb:dd" key.
 func (s *SMI) GPUByPCIAddr(ctx context.Context, pciAddr string) (types.GPUInfo, error) {
 	want := types.NormalizePCIAddress(pciAddr)
+	if want == "" {
+		// An address that normalizes to nothing, such as ".", names no
+		// device. It would match only a GPU whose address normalizes to
+		// nothing as well, which says nothing about which GPU it is.
+		return types.GPUInfo{}, fmt.Errorf("PCI address %q names no device", pciAddr)
+	}
 	s.mu.Lock()
 	cached := s.gpus
 	s.mu.Unlock()
