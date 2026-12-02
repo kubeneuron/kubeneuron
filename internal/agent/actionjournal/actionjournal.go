@@ -505,6 +505,10 @@ func (j *Journal) appendLocked(entry Entry) error {
 	if err != nil {
 		return fmt.Errorf("open action journal for append: %w", err)
 	}
+	if err := cutToCommitted(f, j.bytes); err != nil {
+		_ = f.Close()
+		return err
+	}
 	if err := writeAll(f, line); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("append action journal record: %w", err)
@@ -518,6 +522,28 @@ func (j *Journal) appendLocked(entry Entry) error {
 	}
 	j.entries[entry.Action.ID] = cloneEntry(entry)
 	j.bytes += int64(len(line))
+	return nil
+}
+
+// cutToCommitted removes what follows the committed records before an
+// append. An append that failed part way, as on a full disk, leaves the start
+// of its record there, and the next record would otherwise be written onto it
+// as one line that cannot be read. The fsync after the append makes the cut
+// durable with the new record. A file shorter than its committed records was
+// changed outside the journal, and nothing is appended to it.
+func cutToCommitted(f *os.File, committed int64) error {
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat action journal: %w", err)
+	}
+	switch size := info.Size(); {
+	case size < committed:
+		return fmt.Errorf("action journal has %d bytes, fewer than the %d bytes of its records", size, committed)
+	case size > committed:
+		if err := f.Truncate(committed); err != nil {
+			return fmt.Errorf("remove partial action journal record: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -689,11 +715,10 @@ func (j *Journal) rewriteRecordsLocked(records []diskRecord) (retErr error) {
 	if err := os.Rename(tmpPath, j.path); err != nil {
 		return err
 	}
-	if err := syncDir(dir); err != nil {
-		return err
-	}
+	// The file holds exactly these records from here on, even if the
+	// directory sync fails, and the next append cuts the file to this size.
 	j.bytes = written
-	return nil
+	return syncDir(dir)
 }
 
 func syncDir(dir string) error {
