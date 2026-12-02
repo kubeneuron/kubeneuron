@@ -114,6 +114,18 @@ binding, as in [Metrics path](install.md#metrics-path-specobservability). Until
 then `ObservabilityGPUMetricsReady` is False and names the namespaces where the
 operator looked.
 
+During an upgrade from v1.0.0-rc.2 with managed observability, if the
+KubeNeuron resource names no dcgm-exporter namespace, the `Ready` condition
+can report `ReconciliationFailed` with a message that the operator cannot
+list Services at the cluster scope. The operator of v1.0.0-rc.2 writes it
+while it still runs after the new manifest has narrowed its permissions.
+The permissions error clears when the new operator takes over and updates
+the condition. Seen on a kind cluster. If it stays, read the operator log:
+
+```sh
+kubectl -n kube-neuron logs deployment/kubeneuron-operator
+```
+
 The operator no longer makes a ClusterRole for each installation. The install
 manifest and the Helm chart now come with the ClusterRoles of the controller:
 `kubeneuron-controller-base`, and for the features that need more access
@@ -374,6 +386,11 @@ For the Service port, returning to rc.2 needs no extra step: the rc.2
 operator sends the Service back to the http port.
 
 ## Upgrading from v1.0.0-rc.1
+
+With managed observability and no dcgm-exporter namespace in the KubeNeuron
+resource, the v1.0.0-rc.1 operator also lists Services at the cluster scope.
+It can report the same permissions error if it reconciles after the new
+manifest narrows its permissions. Read from its code.
 
 The controller becomes Ready after it normalizes stored timestamps. Startup time depends on the size of the store and how many timestamps need rewriting. If normalization does not finish, the controller logs a warning and starts anyway; it repeats the normalization on its next start.
 
