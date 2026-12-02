@@ -174,6 +174,7 @@ type Server struct {
 	catalog           atomic.Pointer[detect.Catalog]
 	metrics           http.Handler
 	ui                http.Handler
+	panelPolicy       string
 	backupStore       BackupStore
 	backupDir         string
 	backupTaken       func(context.Context)
@@ -297,8 +298,12 @@ func (s *Server) requireLeader(next http.Handler) http.Handler {
 
 // SetUI serves the embedded control panel at GET /{$} and /ui/. The static
 // assets are public; every API call the panel makes still requires the
-// operator bearer token.
-func (s *Server) SetUI(files http.FileSystem) { s.ui = http.FileServer(files) }
+// operator bearer token. The panel's Content-Security-Policy is computed
+// here from its index.html (securityHeaders).
+func (s *Server) SetUI(files http.FileSystem) {
+	s.ui = http.FileServer(files)
+	s.panelPolicy = panelPolicyOf(files)
+}
 
 // SetMetricsHandler serves Prometheus metrics at GET /metrics on the public
 // listener. Metrics are operational aggregates; no secrets appear in them.
@@ -437,7 +442,7 @@ func (s *Server) requestIsSecure(r *http.Request) bool {
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	s.registerPublicRoutes(mux)
-	return mux
+	return s.securityHeaders(mux)
 }
 
 // routeRegistrar is the part of *http.ServeMux the public routes need. Tests
