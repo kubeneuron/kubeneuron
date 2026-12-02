@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"k8s.io/apimachinery/pkg/util/validation"
+
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
@@ -715,12 +717,14 @@ func (s *Server) ingestAlerts(w http.ResponseWriter, r *http.Request, alerts []d
 
 // alertTargetKnown reports whether the node an alert targets exists in the
 // controller's inventory. When no inventory source is wired (the operator API
-// is disabled, a development-only configuration) it cannot verify and returns
-// true rather than dropping every alert; production wires the operator backend,
-// where an unknown or spoofed node label is dropped.
+// is disabled, which the installation allows outside Paused mode) it cannot
+// verify and returns true rather than dropping every alert; with the operator
+// backend wired, an unknown or spoofed node label is dropped. Either way the
+// label, as the signal carries it, must be a name the Kubernetes API can give
+// a node: it becomes part of the incident's ID, which notifications and the
+// commands they print carry.
 func (s *Server) alertTargetKnown(ctx context.Context, node string) bool {
-	node = strings.TrimSpace(node)
-	if node == "" {
+	if len(validation.IsDNS1123Subdomain(node)) != 0 {
 		return false
 	}
 	if s.operator == nil {

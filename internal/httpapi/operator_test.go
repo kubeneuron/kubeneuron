@@ -546,6 +546,40 @@ func TestWebhookDropsAlertsForUnknownNodes(t *testing.T) {
 	}
 }
 
+// Without the operator API there is no inventory to look a node up in, so an
+// alert for any node's name drives a signal. A label that no Kubernetes node
+// could be named does not: it would become part of the incident's ID, which
+// notifications and the commands they print carry.
+func TestWebhookWithoutTheOperatorAPIDropsAlertsForNamesNoNodeHas(t *testing.T) {
+	backend := &registrationBackend{}
+	s := New(backend)
+	s.SetWebhookToken("hook")
+	handler := s.Routes()
+	firing := func(node string) string {
+		body, err := json.Marshal(map[string]any{"alerts": []map[string]any{{
+			"status": "firing", "labels": map[string]string{"alertname": "GpuRowRemapFailure", "node": node},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+
+	for _, node := range []string{"node-a'", "Node-A", "node-a;reboot", "<!channel>", " node-a", strings.Repeat("a", 254)} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, operatorRequest("POST", "/api/v1/webhooks/alertmanager", "hook", firing(node)))
+		if rec.Code != http.StatusAccepted || len(backend.signals) != 0 {
+			t.Fatalf("an alert for node %q = %d with %d signals, want 202 with none", node, rec.Code, len(backend.signals))
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, operatorRequest("POST", "/api/v1/webhooks/alertmanager", "hook", firing("node-a.pool-1.example")))
+	if len(backend.signals) != 1 || backend.signals[0].Target.Node != "node-a.pool-1.example" {
+		t.Fatalf("an alert for a node's name must drive one signal; got %+v", backend.signals)
+	}
+}
+
 func TestTargetsServesHTTPSD(t *testing.T) {
 	handler := operatorServer(&fakeOperator{}, "secret")
 
