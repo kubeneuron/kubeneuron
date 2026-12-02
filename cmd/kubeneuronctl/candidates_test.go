@@ -3,12 +3,14 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -59,5 +61,19 @@ func TestCandidateCommandsPrintTheCandidateAsTheControllerSendsIt(t *testing.T) 
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%v prints\n%s\nwant the candidate as sent\n%s", args, out, sent)
 		}
+	}
+}
+
+// The controller refuses a candidate file larger than one upload carries
+// with 413, and kubeneuronctl prints its answer, which gives the limit.
+func TestCandidateUploadOverTheLimitSaysWhy(t *testing.T) {
+	server := fleetServer(t, 0)
+	file := filepath.Join(t.TempDir(), "candidate.yaml")
+	if err := os.WriteFile(file, bytes.Repeat([]byte("#"), 1<<20+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := runCommandErr(t, server.URL, "candidates", "upload", file, "--actor", "alice")
+	if err == nil || !strings.Contains(err.Error(), "413 Request Entity Too Large: candidate is too large: one upload carries at most 1048576 bytes") {
+		t.Fatalf("candidates upload of a file over the limit: %v", err)
 	}
 }

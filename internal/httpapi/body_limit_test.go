@@ -49,7 +49,8 @@ func (b *longBody) Read(p []byte) (int, error) {
 // Every route that takes a request body stops reading it at the route's
 // limit and refuses it, whether the route decodes JSON or reads a candidate
 // whole: a client cannot make the controller read, or hold, more than the
-// limit of one request.
+// limit of one request. A route that read up to its limit answers 413, so
+// the client is told the body was too large rather than malformed.
 func TestRequestBodiesAreReadOnlyUpToTheirLimit(t *testing.T) {
 	limits := map[string]int{
 		"POST /api/v1/login":                   maxLoginBytes,
@@ -102,7 +103,8 @@ func TestRequestBodiesAreReadOnlyUpToTheirLimit(t *testing.T) {
 				limit = l
 			}
 			body := &longBody{prefix: `{"x":"`, left: 8 * defaultLimit}
-			request := httptest.NewRequest(method, routeWildcard.ReplaceAllLiteralString(path, "x1"), body)
+			// The actor lets a route that names one read the body.
+			request := httptest.NewRequest(method, routeWildcard.ReplaceAllLiteralString(path, "x1")+"?actor=alice", body)
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("Idempotency-Key", "body-limit")
 			if r.token != "" {
@@ -112,6 +114,9 @@ func TestRequestBodiesAreReadOnlyUpToTheirLimit(t *testing.T) {
 			r.handler.ServeHTTP(rec, request)
 			if body.read > limit+1 {
 				t.Fatalf("read %d bytes of the body, limit %d; answered %d", body.read, limit, rec.Code)
+			}
+			if body.read > limit && rec.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("read the body up to its limit %d and answered %d %q", limit, rec.Code, rec.Body.String())
 			}
 			if body.read > 0 && rec.Code != http.StatusRequestEntityTooLarge && rec.Code != http.StatusBadRequest {
 				t.Fatalf("read %d bytes of an over-long body and answered %d %q", body.read, rec.Code, rec.Body.String())

@@ -277,6 +277,11 @@ func (s *Server) handleCreateCandidate(w http.ResponseWriter, r *http.Request) {
 	}
 	body := http.MaxBytesReader(w, r.Body, maxOperationalRequestBytes)
 	content, err := io.ReadAll(body)
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		http.Error(w, fmt.Sprintf("candidate is too large: one upload carries at most %d bytes", tooLarge.Limit), http.StatusRequestEntityTooLarge)
+		return
+	}
 	if err != nil {
 		http.Error(w, "reading candidate failed", http.StatusBadRequest)
 		return

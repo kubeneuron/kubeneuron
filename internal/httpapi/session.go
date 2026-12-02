@@ -313,6 +313,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBytes)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if errors.As(err, new(*http.MaxBytesError)) {
+			http.Error(w, "sign-in request is too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
