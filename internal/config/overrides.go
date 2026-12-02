@@ -52,8 +52,8 @@ func (o SignalOverride) Validate() error {
 			return fmt.Errorf("signal override %q: fault entries require both vendor and code", o.Name)
 		}
 	}
-	if o.Class == "" {
-		return fmt.Errorf("signal override %q: class is required", o.Name)
+	if err := o.Class.Validate(); err != nil {
+		return fmt.Errorf("signal override %q: %w", o.Name, err)
 	}
 	switch o.Severity {
 	case types.SeverityInfo, types.SeverityWarning, types.SeverityCritical:

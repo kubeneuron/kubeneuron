@@ -2442,6 +2442,9 @@ func (m *Manager) CreateSimulation(ctx context.Context, actor string, request Si
 	if err := request.Class.Validate(); err != nil {
 		return nil, false, classRuleError{err}
 	}
+	if err := request.Class.Validate(); err != nil {
+		return nil, false, err
+	}
 	if request.Severity == "" {
 		request.Severity = types.SeverityWarning
 	}

@@ -675,7 +675,11 @@ type CheckpointCoordinationSpec struct {
 	// explicit empty list means coordinate for every class.
 	// +kubebuilder:default={"fell-off-bus","gpu-lost"}
 	// +kubebuilder:validation:MaxItems=64
+	// Each class follows the rule for classes: letters, digits, '-', '_'
+	// and '.', starting with a letter or a digit, at most 63 characters.
 	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=63
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9][A-Za-z0-9._-]*$`
 	// +listType=set
 	SkipClasses []string `json:"skipClasses,omitempty"`
 	// Namespaces is the explicit allowlist of namespaces whose workloads may
@@ -1374,7 +1378,12 @@ type KubeNeuronList struct {
 
 // SignalMatch selects normalized signals for a remediation policy.
 type SignalMatch struct {
+	// Class is the class of the signals the policy binds: letters, digits,
+	// '-', '_' and '.', starting with a letter or a digit, at most 63
+	// characters.
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._-]*$`
 	Class string `json:"class"`
 	// Vendor scopes this policy to one accelerator vendor. Leave it unset to
 	// match any, which is what every policy did before this field existed.
@@ -1703,7 +1712,11 @@ type GPUSignalMappingSpec struct {
 	// +kubebuilder:validation:MinItems=1
 	Faults []FaultCodeSelector `json:"faults,omitempty"`
 	Labels map[string]string   `json:"labels,omitempty"`
+	// Class is the class the mapped signals get: letters, digits, '-', '_'
+	// and '.', starting with a letter or a digit, at most 63 characters.
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._-]*$`
 	Class string `json:"class"`
 	// +kubebuilder:validation:Enum=info;warning;critical
 	Severity string `json:"severity"`

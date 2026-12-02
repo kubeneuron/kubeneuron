@@ -1668,8 +1668,12 @@ spec:
                           Omitted defaults to the device-dead classes, fell-off-bus and gpu-lost.
                           An explicit list replaces the default rather than adding to it, and an
                           explicit empty list means coordinate for every class.
+                          Each class follows the rule for classes: letters, digits, '-', '_'
+                          and '.', starting with a letter or a digit, at most 63 characters.
                         items:
+                          maxLength: 63
                           minLength: 1
+                          pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*$
                           type: string
                         maxItems: 64
                         type: array

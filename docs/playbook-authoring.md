@@ -375,6 +375,54 @@ configuration with neither is refused at start, and a reload keeps the
 running configuration. The operator always compiles the selector from
 `spec.safety.destructiveExecution.nodeSelector`.
 
+### Class names
+
+A class named in configuration uses letters, digits, `-`, `_` and `.`,
+starts with a letter or a digit, and has at most 63 characters. All built-in
+classes follow this rule. Classes are compared exactly: `XID-79` and `xid-79`
+are two classes. A class becomes part of incident IDs, metric labels,
+notification texts and the CLI commands they print, so a class with any other
+character is refused where it is written:
+
+- custom resources: `spec.match.class` of a `GPURemediationPolicy`,
+  `spec.class` of a `GPUSignalMapping` and
+  `spec.safety.checkpointCoordination.skipClasses` of the `KubeNeuron`; the
+  API server refuses a new or changed value outside the rule, and so does the
+  operator when it compiles the configuration;
+- the controller configuration file: `match.class` of a policy,
+  `safety.checkpoint_coordination.skip_classes`, and `class` of a signal
+  override;
+- the class of a simulation (`POST /api/v1/simulations`).
+
+Before upgrading: if one of your own policies or signal mappings names a
+class outside the rule, the operator of this release stops publishing
+configuration and does not update the controller or the agents: they keep
+running the previous version with the configuration they had, until the class
+is renamed. The `KubeNeuron` says `ConfigurationValid` `False` with the
+object, the field and the class, and so do the conditions of its policies,
+playbooks and mappings. Rename such a class before you upgrade. Checked in
+unit tests. To list the classes you use:
+
+```sh
+kubectl get gpuremediationpolicies -o custom-columns=POLICY:.metadata.name,CLASS:.spec.match.class
+kubectl get gpusignalmappings -o custom-columns=MAPPING:.metadata.name,CLASS:.spec.class
+```
+
+An object stored before the rule, with a class outside it, stays in the
+cluster, and the new CRDs apply over it. On a Kubernetes server with CRD
+validation ratcheting (seen on 1.33), the API server checks the rule only
+when the class is written, so other changes to such an object are accepted.
+On a server without it, any change of the spec of such an object is refused
+until the class follows the rule; this was not checked. A file configuration
+with such a class is refused at start, and a reload keeps the running
+configuration.
+
+Checked in unit tests. Seen on a kind cluster with Kubernetes 1.33: the new
+CRDs applied over stored objects with a class outside the rule, a write that
+left the class unchanged was accepted, a new or changed class outside the
+rule was refused and one with upper-case letters accepted, and the two
+commands above listed the classes. It has not run on a live cluster.
+
 ## A worked example
 
 ```yaml

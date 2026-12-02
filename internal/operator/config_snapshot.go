@@ -474,6 +474,9 @@ func checkpointCoordination(spec *kubeneuronv1alpha1.CheckpointCoordinationSpec)
 		skip = checkpoint.DefaultSkipClasses()
 	}
 	for _, class := range normalizedStrings(spec.SkipClasses) {
+		if err := types.ProblemClass(class).Validate(); err != nil {
+			return nil, fmt.Errorf("spec.safety.checkpointCoordination.skipClasses: %w", err)
+		}
 		skip = append(skip, types.ProblemClass(class))
 	}
 	advisory, err := checkpointAdvisory(spec.Advisory)
@@ -1143,8 +1146,8 @@ func compilePolicies(
 	result := make([]config.Policy, 0, len(sorted))
 	for i := range sorted {
 		policy := &sorted[i]
-		if policy.Spec.Match.Class == "" {
-			return nil, fmt.Errorf("policy %q: spec.match.class is required", policy.Name)
+		if err := types.ProblemClass(policy.Spec.Match.Class).Validate(); err != nil {
+			return nil, fmt.Errorf("policy %q: spec.match.class: %w", policy.Name, err)
 		}
 		if policy.Spec.Match.Source != "" || policy.Spec.Match.Severity != "" || policy.Spec.Match.NodeSelector != nil {
 			return nil, fmt.Errorf("policy %q uses match fields not supported by the current runtime", policy.Name)
@@ -1464,6 +1467,9 @@ func compileSignalMappings(installationName string, mappings []kubeneuronv1alpha
 		}
 		if len(m.Spec.Labels) > 0 {
 			return nil, fmt.Errorf("signal mapping %q: label matchers are not supported by the current runtime", m.Name)
+		}
+		if err := types.ProblemClass(m.Spec.Class).Validate(); err != nil {
+			return nil, fmt.Errorf("signal mapping %q: spec.class: %w", m.Name, err)
 		}
 		override := config.SignalOverride{
 			Name:      m.Name,

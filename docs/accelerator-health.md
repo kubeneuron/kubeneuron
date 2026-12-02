@@ -146,6 +146,7 @@ agent's events of the same XID or fault code:
 - `faults` with vendor `nvidia` reach the EKS reasons `NvidiaDoubleBitError`
   (code `ecc-dbe`) and `NvidiaNVLinkError` (code `nvlink-error`).
 
+The class follows the [rule for class names](playbook-authoring.md#class-names).
 The mapping sets their class only: their severity stays the one the source
 gives, critical, whatever `severity` the mapping names. A mapped class that
 no policy binds opens an incident with no playbook, and no incident of the

@@ -477,8 +477,8 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config: at least one policy is required")
 	}
 	for i, p := range c.Policies {
-		if p.Match.Class == "" {
-			return fmt.Errorf("config: policy %d: match.class is required", i)
+		if err := p.Match.Class.Validate(); err != nil {
+			return fmt.Errorf("config: policy %d: match.class: %w", i, err)
 		}
 		if p.Playbook == "" {
 			return fmt.Errorf("config: policy %d (class %q): playbook is required", i, p.Match.Class)
@@ -586,8 +586,8 @@ func (cc *CheckpointCoordination) validate() error {
 		}
 	}
 	for _, class := range cc.SkipClasses {
-		if strings.TrimSpace(string(class)) == "" {
-			return fmt.Errorf("config: safety.checkpoint_coordination.skip_classes must not contain a blank entry")
+		if err := class.Validate(); err != nil {
+			return fmt.Errorf("config: safety.checkpoint_coordination.skip_classes: %w", err)
 		}
 	}
 	return nil

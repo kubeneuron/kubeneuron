@@ -201,7 +201,13 @@ spec:
                   policy.
                 properties:
                   class:
+                    description: |-
+                      Class is the class of the signals the policy binds: letters, digits,
+                      '-', '_' and '.', starting with a letter or a digit, at most 63
+                      characters.
+                    maxLength: 63
                     minLength: 1
+                    pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*$
                     type: string
                   nodeSelector:
                     description: |-

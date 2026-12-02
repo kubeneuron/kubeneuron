@@ -65,11 +65,12 @@ func TestLoadRejectsInvalidConfig(t *testing.T) {
 		content string
 		wantErr string
 	}{
-		"no policies":      {"safety: { dry_run: true }", "at least one policy"},
-		"missing class":    {"policies:\n  - playbook: rma", "match.class is required"},
-		"missing playbook": {"policies:\n  - match: { class: ecc-dbe }", "playbook is required"},
-		"bad duration":     {"safety: { verify_quiet_window: nonsense }\npolicies:\n  - match: { class: x }\n    playbook: y", "invalid duration"},
-		"bad yaml":         {"policies: [", "yaml"},
+		"no policies":            {"safety: { dry_run: true }", "at least one policy"},
+		"missing class":          {"policies:\n  - playbook: rma", "match.class: class is required"},
+		"class outside the rule": {"policies:\n  - match: {class: ECC/DBE}\n    playbook: rma", `match.class: class "ECC/DBE": use letters`},
+		"missing playbook":       {"policies:\n  - match: { class: ecc-dbe }", "playbook is required"},
+		"bad duration":           {"safety: { verify_quiet_window: nonsense }\npolicies:\n  - match: { class: x }\n    playbook: y", "invalid duration"},
+		"bad yaml":               {"policies: [", "yaml"},
 		// A typo'd taint effect must fail the load, not fall back to something
 		// that works: the whole point of the field is that the operator gets
 		// the scheduling effect they asked for.
@@ -78,14 +79,15 @@ func TestLoadRejectsInvalidConfig(t *testing.T) {
 		// not enforce as written. A wait that quietly became longer, or an
 		// allowlist that quietly became "everyone", is exactly what the
 		// feature promises cannot happen.
-		"checkpoint no namespaces":      {checkpointConfig("{ enabled: true }"), "namespaces must name"},
-		"checkpoint blank namespace":    {checkpointConfig(`{ enabled: true, namespaces: ["a", " "] }`), "blank entry"},
-		"checkpoint blank skip class":   {checkpointConfig(`{ enabled: true, namespaces: [a], skip_classes: [""] }`), "skip_classes must not"},
-		"checkpoint negative default":   {checkpointConfig(`{ enabled: true, namespaces: [a], default_wait: -1m }`), "default_wait must be positive"},
-		"checkpoint negative max":       {checkpointConfig(`{ enabled: true, namespaces: [a], max_wait: -1m }`), "max_wait must be positive"},
-		"checkpoint max above ceiling":  {checkpointConfig(`{ enabled: true, namespaces: [a], max_wait: 31m }`), "exceeds the 30m0s ceiling"},
-		"checkpoint default above max":  {checkpointConfig(`{ enabled: true, namespaces: [a], default_wait: 10m, max_wait: 5m }`), "default_wait 10m0s exceeds max_wait"},
-		"checkpoint malformed duration": {checkpointConfig(`{ enabled: true, namespaces: [a], max_wait: soon }`), "invalid duration"},
+		"checkpoint no namespaces":               {checkpointConfig("{ enabled: true }"), "namespaces must name"},
+		"checkpoint blank namespace":             {checkpointConfig(`{ enabled: true, namespaces: ["a", " "] }`), "blank entry"},
+		"checkpoint blank skip class":            {checkpointConfig(`{ enabled: true, namespaces: [a], skip_classes: [""] }`), "skip_classes: class is required"},
+		"checkpoint skip class outside the rule": {checkpointConfig(`{ enabled: true, namespaces: [a], skip_classes: [" gpu-lost"] }`), `skip_classes: class " gpu-lost"`},
+		"checkpoint negative default":            {checkpointConfig(`{ enabled: true, namespaces: [a], default_wait: -1m }`), "default_wait must be positive"},
+		"checkpoint negative max":                {checkpointConfig(`{ enabled: true, namespaces: [a], max_wait: -1m }`), "max_wait must be positive"},
+		"checkpoint max above ceiling":           {checkpointConfig(`{ enabled: true, namespaces: [a], max_wait: 31m }`), "exceeds the 30m0s ceiling"},
+		"checkpoint default above max":           {checkpointConfig(`{ enabled: true, namespaces: [a], default_wait: 10m, max_wait: 5m }`), "default_wait 10m0s exceeds max_wait"},
+		"checkpoint malformed duration":          {checkpointConfig(`{ enabled: true, namespaces: [a], max_wait: soon }`), "invalid duration"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Load(writeConfig(t, tc.content))
@@ -374,6 +376,17 @@ func TestSideFilesRejectUnknownKeys(t *testing.T) {
 		if err := load(nil); err != nil {
 			t.Errorf("%s: an empty document must stay an empty set, got %v", name, err)
 		}
+	}
+}
+
+func TestSignalOverrideClassFollowsTheRule(t *testing.T) {
+	ok := "overrides:\n  - {name: m, xid_codes: [79], class: My-Team.fell_off-bus, severity: critical}\n"
+	if _, err := LoadSignalOverridesFromBytes([]byte(ok)); err != nil {
+		t.Fatalf("a class inside the rule must load: %v", err)
+	}
+	bad := "overrides:\n  - {name: m, xid_codes: [79], class: \"Fell Off Bus\", severity: critical}\n"
+	if _, err := LoadSignalOverridesFromBytes([]byte(bad)); err == nil || !strings.Contains(err.Error(), `signal override "m": class "Fell Off Bus"`) {
+		t.Fatalf("err = %v, want the override and its class named", err)
 	}
 }
 
