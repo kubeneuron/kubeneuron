@@ -14,6 +14,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/postgres"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -34,16 +35,11 @@ func atomicityBackends() []atomicityBackend {
 	}}}
 	if dsn := os.Getenv("KUBENEURON_TEST_POSTGRES_DSN"); dsn != "" {
 		backends = append(backends, atomicityBackend{name: "postgres", open: func(t *testing.T) (store.OperationalTransactionalStore, store.Store) {
-			st, err := postgres.Open(context.Background(), dsn)
+			st, err := postgres.Open(context.Background(), storetest.PostgresSchema(t, dsn))
 			if err != nil {
 				t.Fatalf("postgres: %v", err)
 			}
 			t.Cleanup(func() { _ = st.Close() })
-			for _, table := range []string{"operational_audit", "operational_audit_heads", "operational_idempotency", "operational_resources", "actions", "incidents", "nodes"} {
-				if _, err := st.SQL.Exec("TRUNCATE TABLE " + table + " CASCADE"); err != nil {
-					t.Fatalf("truncate %s: %v", table, err)
-				}
-			}
 			return st, st
 		}})
 	}
