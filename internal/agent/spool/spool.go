@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -26,9 +27,9 @@ import (
 // metrics path still carries their counters).
 const maxEvents = 10000
 
-// maxLineBytes bounds a line that replay reads, newline included. An event
-// that Append writes is far shorter, so a longer line is damage, skipped like
-// any other line that is not an event.
+// maxLineBytes bounds a line that replay reads, newline included. Append
+// writes no longer line, so a longer line is damage, skipped like any other
+// line that is not an event.
 const maxLineBytes = 64 << 10
 
 // minEventBytes is the length of the shortest event that Append writes, one
@@ -167,7 +168,7 @@ func (s *Spool) Append(ev types.AgentEvent) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	line, err := json.Marshal(ev)
+	line, err := s.encodeLine(ev)
 	if err != nil {
 		return err
 	}
@@ -190,6 +191,40 @@ func (s *Spool) Append(ev types.AgentEvent) error {
 		return nil
 	}
 	return s.truncateLocked()
+}
+
+// encodeLine is ev as Append writes it, without the newline. Replay skips a
+// line longer than maxLineBytes, so the event is kept with the end of its raw
+// text cut off, at a character boundary: no byte of Raw takes less than one
+// byte of the line, so the line fits once Raw is shorter by as many bytes as
+// the line is too long. An event too long without its raw text is refused.
+func (s *Spool) encodeLine(ev types.AgentEvent) ([]byte, error) {
+	line, err := json.Marshal(ev)
+	if err != nil {
+		return nil, err
+	}
+	over := len(line) + 1 - maxLineBytes
+	if over <= 0 {
+		return line, nil
+	}
+	raw := len(ev.Raw)
+	keep := max(raw-over, 0)
+	for keep > 0 && !utf8.RuneStart(ev.Raw[keep]) {
+		keep--
+	}
+	ev.Raw = ev.Raw[:keep]
+	if line, err = json.Marshal(ev); err != nil {
+		return nil, err
+	}
+	if len(line)+1 > maxLineBytes {
+		return nil, fmt.Errorf("spool event is %d bytes without its raw text, longer than the %d bytes of a line that replay reads",
+			len(line)+1, maxLineBytes)
+	}
+	if s.Logger != nil {
+		s.Logger.Warn("cut the raw text of a spool event so that replay reads its line",
+			"path", s.path, "raw_bytes", raw, "kept_bytes", keep)
+	}
+	return line, nil
 }
 
 // ReplayBatch sends at most limit events from the head of the spool. Events
