@@ -763,6 +763,31 @@ panel, and `http_sd`; it is mandatory when `executionMode: Paused` so an
 authenticated operator can resume the gate. Slack is optional and is
 referenced from `spec.notifications.slack`.
 
+### Send incident notifications to a webhook
+
+For the default installation, put a URL the controller can reach in a
+private file named `receiver-url`. For a receiver with credentials, use
+HTTPS and put the bearer token in a second private file named
+`receiver-token`. For a receiver without authentication, omit
+`--from-file=token=receiver-token`. With v1.0.0-rc.2, the outgoing webhook
+sends no bearer header even when this token is set.
+
+```sh
+kubectl -n kube-neuron create secret generic demo-notification \
+  --from-file=url=receiver-url --from-file=token=receiver-token &&
+kubectl patch kubeneuron kubeneuron --type=merge \
+  -p '{"spec":{"notifications":{"webhook":{"name":"demo-notification"}}}}'
+```
+
+Setting this Secret reference restarts the controller. After its new Pod
+is Ready, reopen the [controller port-forward](quickstart.md#install-in-dryrun-mode)
+and [open the DryRun demo incident](quickstart.md#open-a-first-dry-run-incident).
+Compare the incident ID from the CLI with the `incident.id` in your receiver's
+JSON requests. On a kind cluster with v1.0.0-rc.2, a local receiver without
+authentication received an `opened` POST and a `resolved` POST with that ID.
+See [Notification delivery guarantees](operations.md#notification-delivery-guarantees)
+for the payload fields and how the controller handles delivery failures.
+
 ### Change a panel password
 
 1. Choose the existing panel user and the Secret referenced by `spec.auth.users.name` in the installation namespace. The installer defaults are user `admin`, Secret `kubeneuron-panel-users` and namespace `kube-neuron`. You need permission to patch that Secret. Anyone with permission to read it can obtain the password hashes.

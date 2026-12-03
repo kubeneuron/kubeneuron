@@ -75,6 +75,23 @@ datasource.
 The audit trail and the GPU-hours report never travel over this path: they
 stay in the controller's database.
 
+## Query the Managed store from your terminal
+
+With the default installation, start a local port-forward and leave it
+running while you check VictoriaMetrics.
+
+```sh
+kubectl port-forward svc/kubeneuron-metrics-store 8428:8428 -n kube-neuron
+```
+
+In another terminal, run a PromQL query. The result for `vector(1)` has
+`status` set to `success` and a sample value of `"1"`. Stop the
+port-forward with Ctrl-C when you finish.
+
+```sh
+curl -fsSG --data-urlencode 'query=vector(1)' http://127.0.0.1:8428/api/v1/query
+```
+
 ## Combinations
 
 | Collector | Store | Grafana | Works |

@@ -116,6 +116,37 @@ keeps the error.
 |---|---|---|
 | `POST /api/v1/webhooks/alertmanager` | webhook token | Alertmanager `webhook_config` receiver; firing alerts become signals. An alert whose node is not in the controller's inventory is dropped; without the operator API there is no inventory, and an alert whose node label cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is dropped. An alert alone does not place a fault on the node ([incident evidence](#incident-evidence)). The signal's evidence keeps the `alertname` label and the `summary`, `description` and `runbook_url` annotations, each cut to 512 bytes; other annotations are dropped |
 
+### Check an incoming Alertmanager alert
+
+HTTP `202` acknowledges the batch. With the operator API enabled, the
+controller drops alerts for nodes outside its inventory. For a missing
+incident, check the node name with `kubeneuronctl nodes` and look for
+`dropping Alertmanager alert for unknown node` in the controller log.
+
+To check the route on a default **DryRun** installation, start the
+[Quickstart port-forward](quickstart.md#install-in-dryrun-mode). Save this
+example as `alert.json`, replacing `<node>` with a name from
+`kubeneuronctl nodes`.
+
+```json
+{"alerts":[{"status":"firing","labels":{"alertname":"GpuThermalThrottle","node":"<node>"}}]}
+```
+
+Send the alert using the webhook token in the default installation's
+Secret. Curl reads the Authorization header from standard input.
+
+```sh
+kubectl -n kube-neuron get secret kubeneuron-webhook-token \
+  -o go-template='Authorization: Bearer {{index .data "token" | base64decode}}{{"\n"}}' |
+  curl -fsS -H @- -H 'Content-Type: application/json' --data-binary @alert.json \
+    --write-out '%{http_code}\n' http://127.0.0.1:8080/api/v1/webhooks/alertmanager
+```
+
+HTTP `401` means webhook authentication failed. After a `202`, run
+`kubeneuronctl incidents` with your operator credentials to find the
+`thermal` incident for the inventoried node. Use `kubeneuronctl incidents
+show <id>` to see its audit.
+
 ## Incidents
 
 | Route | Purpose |
