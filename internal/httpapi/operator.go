@@ -1332,7 +1332,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := make([]nodeRow, 0, len(nodes))
 	for _, node := range nodes {
-		rows = append(rows, nodeRow{node, outside[node.Name]})
+		rows = append(rows, nodeRow{withoutNodeAddresses(node), outside[node.Name]})
 	}
 	writeJSON(w, rows)
 }
@@ -1343,7 +1343,19 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "node not found", http.StatusNotFound)
 		return
 	}
-	writeJSON(w, node)
+	writeJSON(w, withoutNodeAddresses(node))
+}
+
+// withoutNodeAddresses is a copy of node without the SSH and BMC addresses
+// of the bare-metal inventory: the actuators use them, the API does not
+// send them.
+func withoutNodeAddresses(node *types.Node) *types.Node {
+	if node == nil {
+		return nil
+	}
+	out := *node
+	out.SSHAddr, out.BMCAddr = "", ""
+	return &out
 }
 
 // listKeptMachines answers GET /api/v1/incidents?kept_machines=true: one

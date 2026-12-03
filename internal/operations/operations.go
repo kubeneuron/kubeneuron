@@ -166,7 +166,7 @@ func New(options Options) *Manager {
 		healthCheckStopReason:           options.HealthCheckStopReason,
 		resources:                       options.Resources,
 		workflow:                        options.Workflow,
-		buildSnapshot:                   options.BuildSnapshot,
+		buildSnapshot:                   withoutNodeAddresses(options.BuildSnapshot),
 		listNodes:                       options.ListNodes,
 		createIncident:                  options.CreateIncident,
 		getIncident:                     options.GetIncident,
@@ -2775,4 +2775,19 @@ func evidenceDigest(snapshot decision.Snapshot) string {
 	}
 	blob, _ := json.Marshal(snapshot.Report)
 	return digestBytes(blob)
+}
+
+// withoutNodeAddresses wraps a snapshot builder so that snapshots leave out the
+// node's SSH and BMC addresses. Snapshots reach readiness, preview and
+// simulation responses, and the decision code does not read the addresses.
+func withoutNodeAddresses(build SnapshotBuilder) SnapshotBuilder {
+	if build == nil {
+		return nil
+	}
+	return func(ctx context.Context, name string, request decision.Request) (decision.Snapshot, error) {
+		snapshot, err := build(ctx, name, request)
+		snapshot.Node.SSHAddr = ""
+		snapshot.Node.BMCAddr = ""
+		return snapshot, err
+	}
 }
