@@ -242,9 +242,7 @@ rules:
     resources:
       - resourceslices
     verbs:
-      - get
       - list
-      - watch
 ---
 # The three roles of the impact preview's workload context, each bound only
 # while spec.safety.impactPreview is enabled and its resolver selected. No

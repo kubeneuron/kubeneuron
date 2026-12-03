@@ -238,8 +238,9 @@ var controllerClusterRoles = []controllerClusterRole{
 	// The read-only Dynamic Resource Allocation grant the topology classifier
 	// and the DRA health source need, bound ONLY while
 	// spec.safety.topologyClassifier.dra.enabled or
-	// spec.safety.acceleratorHealth.dra.enabled is true. It is get/list/watch
-	// on resource.k8s.io resourceslices and nothing else: no claims, no other
+	// spec.safety.acceleratorHealth.dra.enabled is true. It is list on
+	// resource.k8s.io resourceslices and nothing else: both read the slices
+	// with one list, and neither gets or watches one; no claims, no other
 	// version, no write verb.
 	//
 	// ResourceClaim use is deliberately NOT a grant here. The classifier
@@ -252,7 +253,7 @@ var controllerClusterRoles = []controllerClusterRole{
 		needed: func(installation *kubeneuronv1alpha1.KubeNeuron) bool {
 			return topologyDRADiscoveryEnabled(installation) || draHealthEnabled(installation)
 		},
-		rules: []rbacv1.PolicyRule{{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceslices"}, Verbs: []string{"get", "list", "watch"}}},
+		rules: []rbacv1.PolicyRule{{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceslices"}, Verbs: []string{"list"}}},
 	},
 	// The read-only grants behind the impact preview and the incident job
 	// map, bound while the preview is enabled and that resolver selected:

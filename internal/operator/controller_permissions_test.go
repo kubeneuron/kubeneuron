@@ -50,7 +50,7 @@ func TestControllerPermissionsAreTheListedOnes(t *testing.T) {
 		// spec.safety.checkpointCoordination
 		"cluster: /pods: patch",
 		// DRA in spec.safety.topologyClassifier or spec.safety.acceleratorHealth
-		"cluster: resource.k8s.io/resourceslices: get list watch",
+		"cluster: resource.k8s.io/resourceslices: list",
 		// spec.safety.impactPreview.workloadContext
 		"cluster: batch/jobs: get list watch",
 		"cluster: kueue.x-k8s.io/workloads: list",

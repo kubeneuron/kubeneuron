@@ -2717,8 +2717,8 @@ EOF
 		# DRA opt-in, on a cluster that does not serve resource.k8s.io/v1
 		# (kind v1.33). Enabling spec.safety.topologyClassifier.dra.enabled
 		# must (1) change the compiled config digest, (2) grant the managed
-		# controller exactly get/list/watch on resourceslices and nothing
-		# else in the group, and (3) make the live classification report
+		# controller exactly list on resourceslices and nothing else in the
+		# group, and (3) make the live classification report
 		# dra.state=not-observed with the api-unavailable reason and refuse
 		# as unknown, although the node still looks whole-device. A failed
 		# observation is rendered fail-closed: only the state and the bounded
@@ -2752,22 +2752,20 @@ EOF
 		dra_rules="[]"
 		while ((SECONDS < deadline)); do
 			dra_rules=$(controller_dra_rules)
-			"$JQ_BIN" -e 'length == 1 and .[0].apiGroups == ["resource.k8s.io"] and .[0].resources == ["resourceslices"] and (.[0].verbs | sort) == ["get", "list", "watch"] and ((.[0].resourceNames // []) | length) == 0' <<<"$dra_rules" >/dev/null 2>&1 && break
+			"$JQ_BIN" -e 'length == 1 and .[0].apiGroups == ["resource.k8s.io"] and .[0].resources == ["resourceslices"] and .[0].verbs == ["list"] and ((.[0].resourceNames // []) | length) == 0' <<<"$dra_rules" >/dev/null 2>&1 && break
 			sleep 2
 		done
-		"$JQ_BIN" -e 'length == 1 and .[0].apiGroups == ["resource.k8s.io"] and .[0].resources == ["resourceslices"] and (.[0].verbs | sort) == ["get", "list", "watch"] and ((.[0].resourceNames // []) | length) == 0' <<<"$dra_rules" >/dev/null 2>&1 ||
-			die "the resource.k8s.io rules bound to the managed controller after enabling DRA discovery are $dra_rules, want exactly one get/list/watch resourceslices rule"
-		for verb in get list watch; do
-			controller_can_i yes "$verb" resourceslices
-		done
-		for verb in create update patch delete deletecollection; do
+		"$JQ_BIN" -e 'length == 1 and .[0].apiGroups == ["resource.k8s.io"] and .[0].resources == ["resourceslices"] and .[0].verbs == ["list"] and ((.[0].resourceNames // []) | length) == 0' <<<"$dra_rules" >/dev/null 2>&1 ||
+			die "the resource.k8s.io rules bound to the managed controller after enabling DRA discovery are $dra_rules, want exactly one list resourceslices rule"
+		controller_can_i yes list resourceslices
+		for verb in get watch create update patch delete deletecollection; do
 			controller_can_i no "$verb" resourceslices
 		done
 		for resource in resourceclaims resourceclaimtemplates deviceclasses; do
 			controller_can_i no get "$resource"
 			controller_can_i no list "$resource"
 		done
-		note "topology: DRA opt-in compiled (digest $digest_before -> $digest_enabled) and the managed controller holds exactly get/list/watch on resourceslices.resource.k8s.io, nothing else in the group"
+		note "topology: DRA opt-in compiled (digest $digest_before -> $digest_enabled) and the managed controller holds exactly list on resourceslices.resource.k8s.io, nothing else in the group"
 
 		dra_file="$work_dir/topology-dra-enabled.json"
 		wait_topology "$dra_file" '.dra.state == "not-observed"' "dra.state=not-observed after the controller reloaded the DRA opt-in"

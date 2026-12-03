@@ -562,7 +562,7 @@ five seconds; beta versions are never consulted) and inspects the
 `resourceClaims` entries in the Pod spec of the Pods scheduled on the node
 through the core Pod list it already holds. No ResourceClaim object is ever read and nothing in
 the group is written, so the conditional RBAC grant is `resourceslices`
-get/list/watch alone. `observed` carries `api_version`, bounded
+list alone. `observed` carries `api_version`, bounded
 `resource_slices` and `devices` counts for slices published for this node by
 `spec.nodeName`, `drivers` (the sorted list of distinct validated driver
 names across those slices, at most eight, not a count), `pods_inspected:

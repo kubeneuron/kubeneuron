@@ -82,7 +82,7 @@ func TestCompileSnapshotOmitsTopologyClassifierUnlessDRAEnabled(t *testing.T) {
 	}
 }
 
-var draReadOnlyRule = rbacv1.PolicyRule{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceslices"}, Verbs: []string{"get", "list", "watch"}}
+var draReadOnlyRule = rbacv1.PolicyRule{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceslices"}, Verbs: []string{"list"}}
 
 func draRules(rules []rbacv1.PolicyRule) []rbacv1.PolicyRule {
 	var out []rbacv1.PolicyRule

@@ -582,7 +582,7 @@ type TopologyClassifierSpec struct {
 // TopologyClassifierDRASpec is the opt-in read of resource.k8s.io/v1.
 type TopologyClassifierDRASpec struct {
 	// Enabled makes the controller list ResourceSlices (resource.k8s.io/v1,
-	// get/list/watch only, never any other version or verb) for a node when
+	// list only, never any other version or verb) for a node when
 	// it classifies that node, and inspect the ResourceClaim references of
 	// the Pods scheduled on it through the core Pod list it already holds
 	// (ResourceClaim objects are never read). While this is true the
@@ -627,7 +627,7 @@ type AcceleratorHealthAWSNeuronSysfsSpec struct {
 // 1.36; experimental here).
 type AcceleratorHealthDRASpec struct {
 	// Enabled makes the controller list the resource.k8s.io/v1
-	// ResourceSlices (get/list/watch only, never another version or verb)
+	// ResourceSlices (list only, never another version or verb)
 	// and read the taints the documented drivers set on their devices. While
 	// this is true the controller is also bound to the ClusterRole
 	// kubeneuron-controller-dra, which holds only that read-only
