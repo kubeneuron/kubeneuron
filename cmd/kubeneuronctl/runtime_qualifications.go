@@ -125,8 +125,8 @@ func runtimeQualificationListCommand() *cobra.Command {
 					query.Set(flag, strings.TrimSpace(value))
 				}
 			}
-			if limit, _ := cmd.Flags().GetInt("limit"); limit > 0 {
-				query.Set("limit", strconv.Itoa(limit))
+			if err := setPageLimit(cmd, query); err != nil {
+				return err
 			}
 			if cmd.Flags().Changed("include-expired") {
 				includeExpired, _ := cmd.Flags().GetBool("include-expired")

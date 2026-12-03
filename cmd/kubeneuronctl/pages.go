@@ -18,6 +18,22 @@ var listCeiling = 10000
 // listPageSize is the page size it asks for: the largest the API serves.
 const listPageSize = 500
 
+// setPageLimit leaves the server default in effect when --limit is omitted.
+func setPageLimit(cmd *cobra.Command, query url.Values) error {
+	if !cmd.Flags().Changed("limit") {
+		return nil
+	}
+	limit, err := cmd.Flags().GetInt("limit")
+	if err != nil {
+		return err
+	}
+	if limit < 1 || limit > listPageSize {
+		return fmt.Errorf("--limit must be in the range 1-%d", listPageSize)
+	}
+	query.Set("limit", strconv.Itoa(limit))
+	return nil
+}
+
 // allPages is a list the API serves in pages, read to its end or to
 // listCeiling. Fields is the first page's object with the items of every
 // page read; next_cursor is in it only when items remain past the ceiling.

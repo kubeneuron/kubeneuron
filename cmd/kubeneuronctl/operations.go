@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -207,8 +206,8 @@ func cmdRuntimeContracts() *cobra.Command {
 					query.Set(flag, value)
 				}
 			}
-			if limit, _ := cmd.Flags().GetInt("limit"); limit > 0 {
-				query.Set("limit", strconv.Itoa(limit))
+			if err := setPageLimit(cmd, query); err != nil {
+				return err
 			}
 			var response struct {
 				Items []struct {
@@ -668,8 +667,8 @@ func cmdAuditEvents() *cobra.Command {
 				query.Set(strings.ReplaceAll(flag, "-", "_"), value)
 			}
 		}
-		if limit, _ := cmd.Flags().GetInt("limit"); limit > 0 {
-			query.Set("limit", strconv.Itoa(limit))
+		if err := setPageLimit(cmd, query); err != nil {
+			return err
 		}
 		var response any
 		path := "/api/v1/audit-events"

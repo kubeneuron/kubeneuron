@@ -178,3 +178,34 @@ func TestCandidatesListReadsEveryPage(t *testing.T) {
 		t.Fatalf("requests %q, want %q", requests, want)
 	}
 }
+
+func TestExplicitPageLimit(t *testing.T) {
+	for _, path := range []string{"audit-events", "runtime-contracts coverage --vendor nvidia", "runtime-qualifications list"} {
+		for _, limit := range []string{"", "1", "500", "0", "-1", "501"} {
+			t.Run(path+"/"+limit, func(t *testing.T) {
+				invalid := limit == "0" || limit == "-1" || limit == "501"
+				called := false
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					called = true
+					if r.URL.Query().Get("limit") != limit || r.URL.Query().Has("limit") != (limit != "") {
+						t.Errorf("query %s for limit %q", r.URL, limit)
+					}
+					_, _ = fmt.Fprint(w, "{}")
+				}))
+				defer server.Close()
+				args := strings.Fields(path)
+				if limit != "" {
+					args = append(args, "--limit", limit)
+				}
+				out, err := executeCLI(server.URL, args...)
+				if invalid {
+					if err == nil || !strings.Contains(err.Error(), "1-500") || called || out != "" {
+						t.Fatalf("called %t, output %q, error %v", called, out, err)
+					}
+				} else if err != nil || !called {
+					t.Fatalf("called %t, error %v", called, err)
+				}
+			})
+		}
+	}
+}
