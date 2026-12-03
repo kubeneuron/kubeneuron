@@ -60,7 +60,26 @@ func newRootCommand() *cobra.Command {
 		cmdSimulate(), cmdAutonomy(), cmdAuditEvents(), cmdRuntimeContracts(),
 		cmdRuntimeQualifications(), cmdHealth(), cmdPools(),
 	)
+	// Set argument rules on the assembled commands before Cobra adds its
+	// help command, which takes a variable-length command path.
+	root.InitDefaultCompletionCmd()
+	requireDeclaredArgs(root)
 	return root
+}
+
+// Commands that take operands declare their Args alongside their usage.
+// Groups still show help when called alone. Cobra otherwise skips argument
+// validation on a group without a Run function.
+func requireDeclaredArgs(parent *cobra.Command) {
+	for _, cmd := range parent.Commands() {
+		if cmd.Args == nil {
+			cmd.Args = cobra.NoArgs
+		}
+		if !cmd.Runnable() {
+			cmd.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
+		}
+		requireDeclaredArgs(cmd)
+	}
 }
 
 func cmdPasswd() *cobra.Command {
@@ -1273,11 +1292,38 @@ func successorLines(s *types.SuccessorRecord, now time.Time, settlement *types.C
 	return lines
 }
 
+// The old controller ignores kept_machines. Its incident rows have "id"
+// instead of "incident". Empty arrays look identical, but only a controller
+// with the retained-machine handler rejects combining this filter with limit.
+func checkKeptMachineSupport(cl *client, kept []types.KeptIncident) error {
+	unsupported := errors.New("this controller does not support --kept-machines; upgrade the controller")
+	for _, row := range kept {
+		if row.Incident == "" {
+			return unsupported
+		}
+	}
+	if len(kept) != 0 {
+		return nil
+	}
+	err := cl.do("GET", "/api/v1/incidents?kept_machines=true&limit=1", nil, nil)
+	if err == nil {
+		return unsupported
+	}
+	var response *responseError
+	if errors.As(err, &response) && response.code == http.StatusBadRequest {
+		return nil
+	}
+	return err
+}
+
 // listKeptMachines prints one line per machine that KubeNeuron left running
 // for an operator and that is not settled yet.
 func listKeptMachines(cmd *cobra.Command, cl *client) error {
 	var kept []types.KeptIncident
 	if err := cl.do("GET", "/api/v1/incidents?kept_machines=true", nil, &kept); err != nil {
+		return err
+	}
+	if err := checkKeptMachineSupport(cl, kept); err != nil {
 		return err
 	}
 	out := cmd.OutOrStdout()
