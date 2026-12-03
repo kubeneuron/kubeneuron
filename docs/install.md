@@ -525,11 +525,15 @@ kubectl -n kube-neuron get deployment kubeneuron-operator
     `--uninstall --delete-data` explicitly removes both after confirmation.
     Reinstall with the same name, namespace and storage settings to reuse it. See the [uninstall guide](uninstall.md) for Helm removal, data retention and node cleanup.
 
-    The one-liner:
+    Start in an empty directory.
+
     ```sh
-    curl -sfL https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.3/install.sh \
-      | bash -s -- --version v1.0.0-rc.3
+    curl -fsSLO https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.3/install.sh && bash install.sh --version v1.0.0-rc.3
     ```
+
+    This saves the installer as `install.sh` in the current directory and runs it.
+    To read it first, run only the `curl` part.
+
     Once the installation is Ready, follow the [Quickstart](quickstart.md) to connect kubeneuronctl, check the controller's status, and open a test incident.
 
     Pin a concrete version in anything repeatable: it selects the matching
@@ -760,6 +764,21 @@ what such an incident does.
 ```sh
 kubectl get kubeneuron <name> -o jsonpath='{.status.conditions}'   # Ready=True/RuntimeAvailable
 kubectl -n <ns> get deploy,ds,pvc                                  # controller 1/1, agents ready
+```
+
+For a default one-command installation, start the port-forward in the
+[Quickstart](quickstart.md). In another terminal, read the API token from the
+Secret and pass the header to curl on standard input:
+
+```sh
+kubectl -n kube-neuron get secret kubeneuron-operator-api-token \
+  -o go-template='Authorization: Bearer {{.data.token | base64decode}}{{"\n"}}' |
+  curl -fsS -H @- http://127.0.0.1:8080/api/v1/nodes
+```
+
+For a manual installation, use the token file created in step 4:
+
+```sh
 curl -H "Authorization: Bearer $(cat operator-token)" http://<controller>:8080/api/v1/nodes
 ```
 

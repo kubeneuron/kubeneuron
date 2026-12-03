@@ -13,9 +13,14 @@ not validated on real hardware). On a cloud cluster, see
 The cluster operator is responsible for
 enabling execution and reviewing the policies that can act on workloads.
 
+Start in an empty directory.
+
 ```sh
-curl -fsSL https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.3/install.sh | bash -s -- --version v1.0.0-rc.3
+curl -fsSLO https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.3/install.sh && bash install.sh --version v1.0.0-rc.3
 ```
+
+This saves the installer as `install.sh` in the current directory and runs it.
+To read it first, run only the `curl` part.
 
 A release candidate is a pre-release and installs only by its explicit
 version. There is no latest release yet. Upgrading from 0.x is not supported.
