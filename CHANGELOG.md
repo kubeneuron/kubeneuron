@@ -9,6 +9,10 @@ API is `v1alpha1`.
 
 ## [Unreleased]
 
+### Changed
+
+- Downloading the SQLite workflow-store backup (`GET /api/v1/backup`) now takes the operator API token, or a Kubernetes token whose RBAC grants `get` on the subresource `kubeneurons/backup` of the installation. Before, `get` on the installation's object, the right for every read, was enough, and so was any panel session. A panel session is now refused with `403`, and so is a Kubernetes identity with `get` on the object only; the answer names the RBAC rule to grant. The backup CronJob in `deploy/kubernetes/backup/` uses the operator API token and needs no change; a job or person that downloads with a Kubernetes token needs the new rule in a ClusterRole bound with a ClusterRoleBinding, see docs/operations.md. Each download is now recorded in the operational audit with the actor, the time and the sign-in method, and nothing about the content; when that record cannot be written, no copy is sent. These records are deleted like other operational audit. Checked in unit tests and on SQLite and PostgreSQL stores; it has not run on a live cluster.
+
 ### Fixed
 
 - The Alertmanager and vmalert webhooks drop an alert whose node is not in the controller's inventory, because anyone with the webhook token can set the node label of an alert. A node label with spaces around the name of a known node passed this check. The alert could then open an incident for a node that does not exist, and that incident was not joined with the node's own incidents. Such an alert is now dropped like any other alert for an unknown node. Present in v1.0.0-rc.1, v1.0.0-rc.2 and v1.0.0-rc.3, checked with a test on their code. Checked in unit tests; it has not run on a live cluster.

@@ -4,7 +4,9 @@
 # transactionally consistent VACUUM INTO snapshot streamed over HTTP. The
 # distroless controller image needs no sqlite3/tar, and this Job needs no
 # pods/exec RBAC — only the operator token Secret and network reach to the
-# controller Service.
+# controller Service. A Kubernetes token works instead of the operator
+# token only if RBAC grants it get on the subresource kubeneurons/backup;
+# each download is recorded in the operational audit.
 #
 # Prerequisites:
 #   - spec.notifications.operatorAPIToken set on the installation (the same

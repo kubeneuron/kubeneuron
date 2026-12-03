@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -115,4 +116,38 @@ func assertHTTPStatus(t *testing.T, err error, want int) {
 	if !errors.As(err, &statusErr) || statusErr.HTTPStatus() != want {
 		t.Fatalf("error = %v, want HTTP status %d", err, want)
 	}
+}
+
+// The backup's access review names the subresource, so a right on the
+// object alone does not satisfy it, and the object's reviews name none.
+func TestOperatorAuthenticatorReviewsTheSubresource(t *testing.T) {
+	for _, allowed := range []bool{true, false} {
+		authenticator, sars := operatorAuthFixture(t, true, allowed)
+		_, err := authenticator.AuthenticateOperatorSubresource(operatorAuthRequest("caller-token"), "get", "backup")
+		if allowed && err != nil {
+			t.Fatal(err)
+		}
+		if !allowed {
+			assertHTTPStatus(t, err, http.StatusForbidden)
+			if !strings.Contains(err.Error(), "kubeneurons/fleet/backup") {
+				t.Fatalf("refusal = %q, want the subresource named", err)
+			}
+		}
+		if len(*sars) != 1 {
+			t.Fatalf("SubjectAccessReviews = %d, want 1", len(*sars))
+		}
+		attrs := (*sars)[0].ResourceAttributes
+		if attrs == nil || attrs.Resource != "kubeneurons" || attrs.Name != "fleet" || attrs.Verb != "get" || attrs.Subresource != "backup" {
+			t.Fatalf("SubjectAccessReview attributes = %+v", attrs)
+		}
+	}
+	authenticator, sars := operatorAuthFixture(t, true, true)
+	if _, err := authenticator.AuthenticateOperator(operatorAuthRequest("caller-token"), "get"); err != nil {
+		t.Fatal(err)
+	}
+	if attrs := (*sars)[0].ResourceAttributes; attrs.Subresource != "" {
+		t.Fatalf("object review names subresource %q", attrs.Subresource)
+	}
+	_, err := authenticator.AuthenticateOperatorSubresource(operatorAuthRequest("caller-token"), "get", " ")
+	assertHTTPStatus(t, err, http.StatusForbidden)
 }

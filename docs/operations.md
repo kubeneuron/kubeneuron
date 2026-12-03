@@ -65,15 +65,32 @@ kubeneuronctl --token "$(kubectl create token sre-bot -n ops)" ...
 
 **What a panel account can do.** A panel session, signed in with a password
 from `spec.auth.users` or through single sign-on, is not checked against
-Kubernetes RBAC. It can do everything the operator API offers: approve and
-reject steps, open, acknowledge and resolve incidents, pause and resume
-automation, upload candidate configurations, run simulations and health
-checks, and download the workflow-store backup. Only two actions are refused
-to every panel session: approving an autonomy plan and requesting Extended
+Kubernetes RBAC. It can approve and reject steps, open, acknowledge and
+resolve incidents, pause and resume automation, upload candidate
+configurations, and run simulations and health checks. Three actions are
+refused to every panel session. Downloading the workflow-store backup takes
+the operator API token or a Kubernetes token with `get` on the subresource
+`kubeneurons/backup`. Approving an autonomy plan and requesting Extended
 diagnostics need a Kubernetes token with the required group, through
 `kubeneuronctl`. Without `spec.auth.oidc.allowedEmailDomains`, every user
 that the identity provider signs in gets such a session. Give panel accounts
 and single sign-on access only to people trusted with these actions.
+
+`get` on the object does not cover the workflow-store backup. To let a
+Kubernetes identity download it, grant `get` on the subresource
+`kubeneurons/backup` as well. A KubeNeuron object is cluster-scoped, so the
+rule has to be in a ClusterRole bound to that identity with a
+ClusterRoleBinding; a Role with a RoleBinding in a namespace does not grant
+it. This rule covers every installation in the cluster:
+
+```yaml
+- apiGroups: ["kubeneuron.io"]
+  resources: ["kubeneurons/backup"]
+  verbs: ["get"]
+```
+
+To limit it to one installation, add `resourceNames: ["<name>"]` to the rule,
+with the name of that KubeNeuron object.
 
 **Rotating the operator API token or the Alertmanager webhook token.** The
 same steps rotate both, without a restart. Rotate at once if
@@ -599,6 +616,17 @@ printf 'Authorization: Bearer %s\n' "$KUBENEURONCTL_TOKEN" |
 
 From inside the cluster, use the Service address
 `http://<name>-controller.<ns>.svc:8080/api/v1/backup` with the same authentication.
+
+The endpoint takes the operator API token, or a Kubernetes token whose RBAC
+grants `get` on the subresource `kubeneurons/backup` of this installation
+(see [Tokens](#tokens) for the role); `get` on the object alone, which covers every other read, is refused
+with `403` naming that rule. A panel session is refused with `403`, also
+when its account may read everything else. The controller records each
+download in the operational audit, kind `workflow-store-backup`, with the
+actor, the time and the sign-in method, and nothing about the content. If
+it cannot write that record it answers `500` and sends no copy. Refused
+requests are not recorded there. These records are deleted like other
+operational audit; see [Store retention](#store-retention).
 
 The copy holds the store as it was when the copy began. The controller makes it
 on a read-only connection of its own, so agent reports, webhooks and API
