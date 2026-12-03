@@ -156,8 +156,10 @@ Everything the panel shows is also in the CLI and REST API:
 ```console
 $ kubeneuronctl incidents               # list, filter by state/node
 $ kubeneuronctl incidents show <id>     # detail and audit trail for that incident
-$ kubeneuronctl approve <incident-id>   # the same approval gate
 ```
+
+Review the pending step and its impact, then run the approval command printed
+for that round.
 
 Pause automation for this installation. A step already running can finish.
 
