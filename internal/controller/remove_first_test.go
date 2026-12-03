@@ -486,13 +486,21 @@ func TestRemoveFirstOnePlanPerPool(t *testing.T) {
 // GKE operation that never ends, a delete that never finishes), is left for
 // an operator at the deadline, with the command.
 func TestRemoveFirstDeadlineWithoutProgress(t *testing.T) {
-	defer func(d time.Duration) { removeFirstDeadline = d }(removeFirstDeadline)
-	removeFirstDeadline = 50 * time.Millisecond
 	p := newPlannedPlatform()
 	p.holdResize = true
 	c, st := plannedFixture(t, p)
 	id := openOn(t, c, "n1")
-	inc := waitSettled(t, c, st, id, planEnded)
+	// Age the plan only after the node is gone and the resize has been sent.
+	waitSettled(t, c, st, id, func(inc *types.Incident) bool {
+		return planPhase(cloud.RemoveFirstResizing)(inc) && !removefirst.ResizeMaySend(inc.RemoveFirst.RemoveFirstPlan)
+	})
+	waitStepDone(t, c, id)
+	inc := mustIncident(t, st, id)
+	inc.RemoveFirst.PlannedAt = time.Now().Add(-removeFirstDeadline - time.Second)
+	if err := st.UpdateIncident(t.Context(), inc); err != nil {
+		t.Fatal(err)
+	}
+	inc = waitSettled(t, c, st, id, planEnded)
 	if inc.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator || !strings.Contains(inc.RemoveFirst.Reason, "Pool gpu has had 3 of 4 nodes for more than an hour") ||
 		!strings.Contains(inc.RemoveFirst.Reason, "--cloud-operation-settled") {
 		t.Fatalf("plan %+v", inc.RemoveFirst)
