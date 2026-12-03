@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/internal/storeexit"
 )
 
 // terminationLog is where the kubelet reads why a container ended, for
@@ -26,13 +27,6 @@ func recordTermination(path, why string) {
 	_, _ = f.WriteString(why)
 }
 
-// storeOpenFailed is the termination message when the SQLite store did not
-// open for a reason other than space. The cause is SQLite's or the file
-// system's text, so it goes to the log only. The operator recognises this
-// sentence word for word (internal/operator/controller_readiness.go).
-const storeOpenFailed = "could not open the workflow store; the log of the stopped controller has the cause " +
-	"(kubectl logs --previous). If the volume filled up during a migration, enlarge it (spec.workflowStore.sqlite.size)"
-
 // storeOpenFailure returns why the SQLite store did not open, for the
 // termination message, and the error the controller ends with. For want of
 // space both are the sizes and what to do; otherwise the message is a fixed
@@ -43,14 +37,12 @@ func storeOpenFailure(err error) (string, error) {
 		why := notEnoughSpace(short)
 		return why, errors.New(why)
 	}
-	return storeOpenFailed, fmt.Errorf("opening store: %w", err)
+	return storeexit.OpenFailed, fmt.Errorf("opening store: %w", err)
 }
 
 // notEnoughSpace says what a store refused for want of free space needs.
 func notEnoughSpace(e *sqlite.NotEnoughSpaceError) string {
-	return "not enough free space to migrate the workflow store: the migration needs about " + roundSize(e.Need, true) +
-		", the volume has " + roundSize(e.Free, false) + " free. The store is unchanged. " +
-		"Enlarge the volume (spec.workflowStore.sqlite.size) or set the previous images again"
+	return storeexit.NotEnoughSpace(roundSize(e.Need, true), roundSize(e.Free, false))
 }
 
 // roundSize writes b in GiB to a tenth, or in MiB under one GiB, rounded up

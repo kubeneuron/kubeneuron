@@ -5,7 +5,6 @@ package operator
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -13,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
+	"github.com/kubeneuron/kubeneuron/internal/storeexit"
 )
 
 // controllerPodSettled is how long a controller container must have run
@@ -98,25 +98,12 @@ func (r *KubeNeuronReconciler) controllerPods(ctx context.Context, deployment *a
 	return r.podsWithLabels(ctx, deployment.Namespace, deployment.Spec.Selector.MatchLabels)
 }
 
-// controllerStoreOpenFailed is the termination message the SQLite controller
-// writes when its store did not open for a reason other than space, word for
-// word as cmd/kubeneuron-controller/storespace.go writes it.
-const controllerStoreOpenFailed = "could not open the workflow store; the log of the stopped controller has the cause " +
-	"(kubectl logs --previous). If the volume filled up during a migration, enlarge it (spec.workflowStore.sqlite.size)"
-
-// controllerNotEnoughSpace matches the termination message the SQLite
-// controller writes when it refused a migration for want of space: its own
-// sentence with two sizes in it.
-var controllerNotEnoughSpace = regexp.MustCompile(`^not enough free space to migrate the workflow store: ` +
-	`the migration needs about [0-9]+(\.[0-9])? (MiB|GiB), the volume has [0-9]+(\.[0-9])? (MiB|GiB) free\. ` +
-	`The store is unchanged\. Enlarge the volume \(spec\.workflowStore\.sqlite\.size\) or set the previous images again$`)
-
 // controllerExitText is what the Ready condition says of a termination
 // message. It repeats only the sentences the controller writes itself. Any
 // other message, as an older image wrote with the cause of a failed open in
 // it, becomes a fixed sentence: kubectl describe pod still shows it.
 func controllerExitText(message string) string {
-	if message == controllerStoreOpenFailed || controllerNotEnoughSpace.MatchString(message) {
+	if storeexit.Recognised(message) {
 		return message
 	}
 	return "it wrote a reason the operator does not repeat; kubectl describe pod and kubectl logs --previous show why"

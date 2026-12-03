@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
+	"github.com/kubeneuron/kubeneuron/internal/storeexit"
 )
 
 var readinessNow = time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
@@ -338,9 +339,9 @@ func TestSQLiteControllerNotReadySaysWhyItExited(t *testing.T) {
 		name: "store did not open",
 		pod: controllerPod("kn-controller-a", false, func(s *corev1.ContainerStatus) {
 			crashLooping(s)
-			s.LastTerminationState.Terminated.Message = controllerStoreOpenFailed
+			s.LastTerminationState.Terminated.Message = storeexit.OpenFailed
 		}),
-		want: plain + ". Controller pod kn-controller-a stopped: " + controllerStoreOpenFailed,
+		want: plain + ". Controller pod kn-controller-a stopped: " + storeexit.OpenFailed,
 	}, {
 		// An older image put the cause of a failed open in its message.
 		name: "older image with the cause in its message",

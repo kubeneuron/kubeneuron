@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/internal/storeexit"
 )
 
 // A store refused for want of space says, in the log and where kubectl
@@ -30,6 +31,9 @@ func TestNotEnoughSpaceSaysWhatTheMigrationNeeds(t *testing.T) {
 			" The store is unchanged. Enlarge the volume (spec.workflowStore.sqlite.size) or set the previous images again"
 		if got != want {
 			t.Fatalf("got  %q\nwant %q", got, want)
+		}
+		if !storeexit.Recognised(got) {
+			t.Fatalf("the operator does not recognise %q", got)
 		}
 	}
 
@@ -54,7 +58,7 @@ func TestNotEnoughSpaceSaysWhatTheMigrationNeeds(t *testing.T) {
 func TestStoreOpenFailureKeepsTheCauseInTheLog(t *testing.T) {
 	const marker = "dependency-marker-7f3a"
 	why, err := storeOpenFailure(errors.New("migration 0042: disk I/O error " + marker))
-	if why != storeOpenFailed || strings.Contains(why, marker) ||
+	if why != storeexit.OpenFailed || !storeexit.Recognised(why) || strings.Contains(why, marker) ||
 		err.Error() != "opening store: migration 0042: disk I/O error "+marker {
 		t.Fatalf("termination message %q, error %q", why, err)
 	}
