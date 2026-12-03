@@ -152,14 +152,20 @@ installer binds this class to the observe playbook.
 <!-- first-run-recipe -->
 ```sh
 kubeneuronctl --server http://127.0.0.1:8080 remediate quickstart-demo --class xid-app
-incident=$(kubeneuronctl --server http://127.0.0.1:8080 incidents | awk '$3 == "xid-app" && $4 == "quickstart-demo" && !id {id=$1} END {print id}')
+[ "$?" -eq 0 ] &&
+rows=$(kubeneuronctl --server http://127.0.0.1:8080 incidents) &&
+incident=$(printf '%s\n' "$rows" | awk '$3 == "xid-app" && $4 == "quickstart-demo" && !id {id=$1} END {print id}') &&
 if [ -n "$incident" ]; then
   kubeneuronctl --server http://127.0.0.1:8080 incidents show "$incident"
+else
+  printf '%s\n' 'Demo incident not found. Repeat the lookup.' >&2
+  false
 fi
 ```
 
-If `incident` is empty, check that the port-forward is still running. Start it
-again if needed, then repeat the lookup and show commands above.
+If the CLI cannot reach the controller, restart the port-forward in the other
+terminal. If the CLI already printed `manual signal accepted`, repeat the lookup
+starting at `rows=$(...)` to find the incident you submitted.
 
 Look for `dry-run:   true` and the observe playbook. You may first see `OPEN` or
 `OBSERVING`. The expected outcome is `RESOLVED` with `node-unknown` because
