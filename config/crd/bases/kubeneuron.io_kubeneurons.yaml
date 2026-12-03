@@ -578,8 +578,9 @@ spec:
                       iamRoleARN:
                         description: |-
                           IAMRoleARN is set as the eks.amazonaws.com/role-arn annotation on the
-                          controller ServiceAccount so IRSA grants ec2:Stop/Start/Terminate/
-                          DescribeInstances. Required unless the role is attached another way.
+                          controller ServiceAccount, so that the controller assumes this role
+                          through IRSA. The role needs the actions listed in the AWS guide's
+                          permissions table. Required unless the role is attached another way.
                         type: string
                       interruptionQueueURL:
                         description: |-
