@@ -1588,8 +1588,8 @@ stop_port_forward
 # docs/upgrade.md "Rolling back" prescribes. What is judged: the upgrade alone
 # granted no list or watch on batch, kueue.x-k8s.io or ray.io; the CRD refuses the preview's requireForApproval without the
 # preview, and an advisory inside a disabled coordination block; enabling
-# everything compiles a new digest, grants exactly get/list/watch on the three
-# context groups beside the pods patch, and rolls no Pod; disabling
+# everything compiles a new digest, grants exactly the read rules of the three
+# context roles beside the pods patch, and rolls no Pod; disabling
 # everything compiles its own digest (the preview is on by default) and
 # returns the role to its pre-policy shape, and dropping the preview block
 # returns the digest to its pre-policy value. The rows the preview would write need a parked incident
@@ -1621,7 +1621,7 @@ assert_context_groups() {
 	done
 	die "[$store] $label: the context rules of the cluster roles bound to the controller are '$actual', want exactly [${want:-none}]"
 }
-readonly CONTEXT_RULES_ALL='batch=jobs[get,list,watch];kueue.x-k8s.io=clusterqueues,localqueues,workloads[get,list,watch];ray.io=rayclusters,rayjobs[get,list,watch]'
+readonly CONTEXT_RULES_ALL='batch=jobs[get,list,watch];kueue.x-k8s.io=workloads[list];ray.io=rayclusters,rayjobs[get,list,watch]'
 set_workload_safe_policy() {
 	# set_workload_safe_policy <store> <true|false>: every workload-safe block at once,
 	# enabled=false left in place (the documented rollback spelling).

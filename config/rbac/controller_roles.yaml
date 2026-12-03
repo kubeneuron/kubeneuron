@@ -159,12 +159,8 @@ rules:
       - kueue.x-k8s.io
     resources:
       - workloads
-      - localqueues
-      - clusterqueues
     verbs:
-      - get
       - list
-      - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

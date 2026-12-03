@@ -766,8 +766,9 @@ type ImpactPreviewSpec struct {
 	// WorkloadContext selects read-only resolvers that add "whose Pod is
 	// this" to each itemised workload of the preview: the owning batch Job,
 	// the Kueue Workload admitting it, the KubeRay cluster and job. Each is
-	// off by default; enabling one grants the controller get/list/watch on
-	// that group and nothing else, and an absent CRD group is reported as
+	// off by default; enabling one grants the controller reads of that group
+	// and nothing else: get/list/watch on batch Jobs or on RayClusters and
+	// RayJobs, list on Kueue Workloads. An absent CRD group is reported as
 	// not observed rather than failing the preview.
 	WorkloadContext *ImpactWorkloadContextSpec `json:"workloadContext,omitempty"`
 }
@@ -777,7 +778,8 @@ type ImpactWorkloadContextSpec struct {
 	// BatchJobs reads batch/v1 Jobs that own itemised Pods.
 	// +kubebuilder:default=false
 	BatchJobs bool `json:"batchJobs,omitempty"`
-	// Kueue reads kueue.x-k8s.io Workloads, LocalQueues and ClusterQueues.
+	// Kueue lists kueue.x-k8s.io Workloads to find the one that admits an
+	// itemised Pod's owner, and reads its queues from it and the Pod's label.
 	// +kubebuilder:default=false
 	Kueue bool `json:"kueue,omitempty"`
 	// KubeRay reads ray.io RayClusters and RayJobs.

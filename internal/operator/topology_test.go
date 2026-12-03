@@ -317,7 +317,7 @@ func TestDRADiscoveryDetectsClaimsThroughTheExistingPodRead(t *testing.T) {
 
 var contextReadOnlyRules = []rbacv1.PolicyRule{
 	{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"get", "list", "watch"}},
-	{APIGroups: []string{"kueue.x-k8s.io"}, Resources: []string{"workloads", "localqueues", "clusterqueues"}, Verbs: []string{"get", "list", "watch"}},
+	{APIGroups: []string{"kueue.x-k8s.io"}, Resources: []string{"workloads"}, Verbs: []string{"list"}},
 	{APIGroups: []string{"ray.io"}, Resources: []string{"rayclusters", "rayjobs"}, Verbs: []string{"get", "list", "watch"}},
 }
 

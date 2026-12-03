@@ -633,8 +633,9 @@ resolvers** selected under `spec.safety.impactPreview.workloadContext`:
 `cluster_queue`, `priority`, `admitted_at`, `active`), and `ray` (the Pod's
 `ray.io` labels: `cluster`, `node_type`, `group`, `ray_job`, and whether the
 RayCluster object was found). A resolver answers one question — whose Pod
-this is — through get/list only; it never writes, and the controller role
-gains get/list/watch on that group exactly while the resolver is selected.
+this is — through get/list only; it never writes, and exactly while the
+resolver is selected the controller may read that group: get, list and
+watch on batch Jobs or on RayClusters and RayJobs, list on Kueue Workloads.
 A CRD group the cluster does not serve, a refused read or a timeout is
 reported as not observed, and the preview carries
 `WorkloadContextNotResolved` among its warnings rather than failing. The

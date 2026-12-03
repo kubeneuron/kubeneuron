@@ -53,9 +53,7 @@ func TestControllerPermissionsAreTheListedOnes(t *testing.T) {
 		"cluster: resource.k8s.io/resourceslices: get list watch",
 		// spec.safety.impactPreview.workloadContext
 		"cluster: batch/jobs: get list watch",
-		"cluster: kueue.x-k8s.io/clusterqueues: get list watch",
-		"cluster: kueue.x-k8s.io/localqueues: get list watch",
-		"cluster: kueue.x-k8s.io/workloads: get list watch",
+		"cluster: kueue.x-k8s.io/workloads: list",
 		"cluster: ray.io/rayclusters: get list watch",
 		"cluster: ray.io/rayjobs: get list watch",
 	}
