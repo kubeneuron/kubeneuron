@@ -107,10 +107,21 @@ keeps the error.
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /healthz` | none | liveness («ok») |
+| `GET /readyz` | none | readiness probe. Returns `200` and plain text when the Pod is ready. A ready leader includes its loaded configuration digest in the text when available. |
 | `GET /metrics` | none | Prometheus metrics (see the [metrics reference](reference-metrics.md)) |
 | `GET /`, `GET /ui/` | none (static) | embedded control panel. Its operator API calls can use the signed-in session. |
 
 ## Ingestion
+
+For vmalert, use `/api/v1/webhooks/vmalert` as the notifier base URL.
+vmalert appends `/api/v2/alerts` and sends an Alertmanager API v2 JSON
+array to `POST /api/v1/webhooks/vmalert/api/v2/alerts` with the webhook
+token. The receiver returns `200` for an accepted array.
+
+The Alertmanager receiver below takes a JSON object with an `alerts` array
+and returns `202` for an accepted batch. On a kind cluster with
+v1.0.0-rc.2, both receivers accepted an alert naming a node absent from
+inventory without opening an incident.
 
 | Route | Auth | Purpose |
 |---|---|---|
@@ -160,7 +171,7 @@ show <id>` to see its audit.
 | `GET /api/v1/incidents/{id}/impact-preview[?round=N]` | the newest `impact-preview/v1` document of one approval round (the current round by default) — what the pending step and the disruptions downstream of it would touch (see below) |
 | `POST /api/v1/incidents/{id}/impact-preview/recompute` | recompute the current round's preview; body `{"actor"}` and `Idempotency-Key` required; answers the new document |
 | `POST /api/v1/incidents/{id}/acknowledge` | record operator custody without changing remediation state; body `{"actor","reason?","resource_version?"}` and `Idempotency-Key` required |
-| `POST /api/v1/incidents/{id}/resolve` | manually resolve; current controllers require `{"actor","reason?","resource_version?"}` and `Idempotency-Key` |
+| `POST /api/v1/incidents/{id}/resolve` | manually resolve with an `Idempotency-Key`. The JSON body takes `actor`, an optional `resource_version` and an optional `reason`. For cloud settlement, set `cloud_operation_settled` to `true` and give a `reason` describing what you verified with the provider. Read from the controller code. See the [cloud settlement procedure](operations.md#when-two-incidents-need-to-repair-the-same-node). |
 
 Decisions return `204 No Content`. `park_epoch` pins the decision to the
 approval round shown to the human; a decision against a superseded round
@@ -182,6 +193,17 @@ The response omits each field when its condition does not apply. For
 an incident that ended in a verified replacement it carries `replacement`,
 the text of the `replaced:` line of `kubeneuronctl incidents show`: the new
 node, its UID and how it was tied to the replacement.
+
+Incident detail can include `node_conditions_unavailable` with the reason
+that conditions could not be read. In that case the `node_conditions`
+object is omitted. The `affected_jobs` array can be `null`.
+
+The v1.0.0-rc.3 controller adds `remove_first_held` and
+`observed_lifetime_count` to list entries and `successor_facts`,
+`cloud_settlement` and `replacement` to incident detail when their conditions
+apply. The v1.0.0-rc.2 response types omit all five fields.
+Read from the controller code for both versions.
+
 A refused decision answers `409`
 with the header `X-Approval-Conflict`: `request-changed` when the round or its
 preview changed (read the incident again and decide again), or
@@ -315,12 +337,16 @@ replaces a node without approval only when the fault location is
 | Route | Purpose |
 |---|---|
 | `GET /api/v1/pools` | Read the leader’s cached accelerator pool assessments before an incident; the [CLI reference](reference-cli.md) says, under `kubeneuronctl pools`, when the leader checks a pool again. The response contains a `pools` array with pool name, cloud, accelerator node count, replacement policy, capability flag, and assessment. When present, `checked_at` gives the UTC assessment time, `reason_code` and `reason` explain the status, and `action` gives the operator a next step. On AKS, `tags_read` says whether the last check read the pool's replacement tags; when it is `false`, `tags_unread_reason` is `read-failed` (the check could not read the tags from Azure) or `node-machine-unknown` (the check could not find the cloud machine of the pool's node). Both are absent on EKS and GKE, for policy `none`, and before the first check. `last_capacity_refusal` gives the `reason` and the UTC time `at` of the last add-first request for a new node in the pool that the cloud refused for lack of capacity or quota in the last 7 days; it is absent when a later replacement in the pool succeeded, and for `RemoveFirst` and `none`. An explicit `RemoveFirst` policy omits the assessment status. Reads require operator authentication. A standby returns `503`. |
-| `GET /api/v1/nodes` | registered nodes with GPU inventory and heartbeat age; on Kubernetes, only records matching a node name and UID in the latest successful inventory. The SSH and BMC addresses of a bare-metal node are left out |
+| `GET /api/v1/nodes` | registered nodes with GPU inventory and the `agent_last_seen` timestamp, from which the client can calculate heartbeat age; on Kubernetes, only records matching a node name and UID in the latest successful inventory. The SSH and BMC addresses of a bare-metal node are left out |
 | `GET /api/v1/nodes/{node}` | one retained node record by name, including optional `deleted_at` when the controller observed its disappearance; without the SSH and BMC addresses |
 | `GET /api/v1/nodes/{node}/accelerators` | latest per-vendor accelerator runtime reports |
 | `GET /api/v1/accelerator-health?node=<node>` | the elected leader's last read of every accelerator health source, one row per node, source, profile, rule and device (state `healthy`, `fault`, `unknown`, `ignored`, `no-signal`, `not-read-this-term`, or `available` for an agent's source, and `no-accelerator` for a node whose agent found no accelerator), at most 5000 rows with `truncated`; `node` is an exact name; a standby answers `503`. See [accelerator health](accelerator-health.md#seeing-what-was-read) |
 | `GET /api/v1/targets?port=<p>` | Prometheus `http_sd` target groups for the same nodes returned by the node list |
 | `GET /api/v1/report/recovery?window=<Go duration>` | recovery report aggregated from the incident store over a trailing window (default `168h`, max `8784h`): degraded GPU-hours, time to recover, incident details and optional savings estimates with the manual baseline. `accelerator_groups` counts the window per accelerator resource in its own unit (`saved_estimate` with `cost_estimate` where `spec.recoveryCostRates` sets a rate, `saved_cost_estimate_total`), and `device_count_unknown` the node-hours of incidents with no recorded device count (`classes[]` carry the same two per class, without saved estimate or cost; `incident_details[].accelerators` is what each incident recorded when it opened); the `*_gpu_hours` fields count `nvidia.com/gpu` and `amd.com/gpu` only. See [`kubeneuronctl report`](reference-cli.md#recovery-report) for what each number counts. A controller that cannot compute it answers `503`, never an empty report |
+
+Pool entries on v1.0.0-rc.2 omit `tags_read`, `tags_unread_reason` and
+`last_capacity_refusal`. That version also lacks the `no-accelerator` state
+in accelerator health. Read from the v1.0.0-rc.2 and v1.0.0-rc.3 controller code.
 
 ## Control
 
@@ -331,6 +357,8 @@ routes. Read from the code.
 
 | Route | Purpose |
 |---|---|
+| `GET /api/v1/inventory-summary` | requires operator read access. Returns a JSON object with string-valued counts, including `reportingNodes` and `gpuCount`, and timestamps. |
+| `GET /api/v1/runtime-config` | requires operator read access. Returns a JSON summary of the loaded configuration, including its load time, execution mode and policy and playbook counts. The [Quickstart](quickstart.md) compares `source_digest` with `published.config_digest` after a configuration change. |
 | `GET /api/v1/version` | responding leader's build version as `{"version":"<tag>"}`; requires operator authentication, returns 503 on standby |
 | `GET /api/v1/store-retention` | how long the workflow store keeps records: for `incidents` and `events`, the period configured and the period the next retention pass applies (`configured_seconds`, `applied_seconds`; `0` keeps records until the store is deleted), and the history that raises a shorter period (`floor_seconds`, `floor_reason`); on the leader, while a period is set, how the last retention pass stands (`last_pass`: `state` is `running`, `finished`, `interrupted` (the controller stopped or no longer leads), `failed` (a statement failed; the controller log says why), or `none` before the first pass since this controller became the leader, `at` is when it started running or when it ended, and `events_seconds` and `incidents_seconds` are the periods it applied); requires operator authentication |
 | `GET /api/v1/notification-drops` | the notifications the leader's channels lost since the controller started: `since`, and for `queue_full` (dropped because a channel's queue was full) and `dead_letter` (dead-lettered after the last delivery attempt failed) the `count`, the `approval_requests` among them, and the time and channel of the last loss (`last_at`, `last_channel`; absent while `count` is `0`). Only counts, times and channel names: no channel address and nothing a notification said. Requires operator authentication, returns 503 on standby |
@@ -343,6 +371,11 @@ Seen on a kind cluster with v1.0.0-rc.2. With the shared token, pausing
 with a JSON actor returned `204`. Resuming with the actor only in JSON returned
 `400` and left automation paused. Resuming with the query actor returned
 `204` and cleared the pause.
+
+On a kind cluster with v1.0.0-rc.2, `GET /api/v1/pause` returned only
+`paused` after each pause and resume. The rc.2 response can also include
+`store_older`. The v1.0.0-rc.3 controller adds `actor` and `changed_at`.
+Read from the controller code.
 
 ## Remediation intelligence
 
@@ -396,6 +429,10 @@ Fleet readiness accepts `limit` (1–500), opaque `cursor`, `state`
 `tenant`, `cluster`, and `stale=true`. Tenant and cluster filters map to the
 node labels `kubeneuron.io/tenant` and `kubeneuron.io/cluster`; they are a
 filtering contract, not a substitute for Kubernetes RBAC on the API itself.
+
+On a kind cluster with v1.0.0-rc.2, the filter `state=NotApplicable`
+returned `400`. That controller accepts the first four states above.
+The v1.0.0-rc.3 controller also accepts `NotApplicable`. Read from its code.
 
 The `profile` of a snapshot has the keys `name`, `node_selector`, `vendor`,
 `profile_digest`, `driver_version`, `runtime_version`, `profile_uid`,
@@ -1082,7 +1119,9 @@ Operational audit events form a per-resource SHA-256 chain (`prev_hash`,
 `hash`) and are stored separately from raw diagnostic payloads. The API never
 renders raw diagnostic blobs in these generic responses.
 
-Every change of the global automation pause is an event of kind
+On a kind cluster with v1.0.0-rc.2, filtering for global automation pause
+events after a pause and resume returned an empty list. In v1.0.0-rc.3,
+as read from the controller code, each change is an event of kind
 `automation-pause` and resource `global`, with `action` `pause` or `resume`
 and `params.reason`: `operator` for `/api/v1/pause`, `start-paused` for
 `--start-paused` (actor `startup`), and `store-older` when the controller
