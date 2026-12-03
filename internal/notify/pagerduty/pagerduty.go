@@ -242,7 +242,8 @@ func (n *Notifier) send(ctx context.Context, ev event) error {
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 	if resp.StatusCode != http.StatusAccepted && (resp.StatusCode < 200 || resp.StatusCode > 299) {
-		return fmt.Errorf("pagerduty: events API returned %s", resp.Status)
+		// The reason phrase is the server's text; the log carries the code.
+		return fmt.Errorf("pagerduty: events API returned HTTP %d", resp.StatusCode)
 	}
 	return nil
 }

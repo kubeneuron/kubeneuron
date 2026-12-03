@@ -275,7 +275,7 @@ func (r *KubeNeuronReconciler) removeOwned(ctx context.Context, installation *ku
 		return err
 	}
 	if !metav1.IsControlledBy(object, installation) {
-		return fmt.Errorf("%T %s exists but is not controlled by this installation; refusing to delete it", object, name)
+		return ownedf("%T %s exists but is not controlled by this installation; refusing to delete it", object, name)
 	}
 	return client.IgnoreNotFound(r.Delete(ctx, object))
 }

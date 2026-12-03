@@ -372,13 +372,22 @@ func TestStoredWindowWithExpressionsHoldsBackEveryConfigurationChange(t *testing
 	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != "ConfigurationInvalid" {
 		t.Fatalf("root Ready = %#v, want False/ConfigurationInvalid", ready)
 	}
-	for _, obj := range []client.Object{window, pause, playbook, policy} {
+	if err := fakeClient.Get(ctx, client.ObjectKeyFromObject(window), window); err != nil {
+		t.Fatal(err)
+	}
+	if c := meta.FindStatusCondition(window.Status.Conditions, "Ready"); c == nil || c.Status != metav1.ConditionFalse ||
+		c.Reason != "CompilationFailed" || !strings.Contains(c.Message, `maintenance window "legacy-window"`) {
+		t.Fatalf("window Ready = %#v, want False/CompilationFailed naming the window", c)
+	}
+	// The siblings say only that the installation did not compile; its own
+	// ConfigurationValid condition carries the reason.
+	for _, obj := range []client.Object{pause, playbook, policy} {
 		if err := fakeClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
 			t.Fatal(err)
 		}
 		if c := meta.FindStatusCondition(conditionsOf(t, obj), "Ready"); c == nil || c.Status != metav1.ConditionFalse ||
-			c.Reason != "CompilationFailed" || !strings.Contains(c.Message, `maintenance window "legacy-window"`) {
-			t.Fatalf("%T %s Ready = %#v, want False/CompilationFailed naming the window", obj, obj.GetName(), c)
+			c.Reason != "CompilationFailed" || c.Message != installationCompileFailed {
+			t.Fatalf("%T %s Ready = %#v, want False/CompilationFailed with the installation-level text", obj, obj.GetName(), c)
 		}
 	}
 
@@ -581,7 +590,8 @@ func TestReconcileClearsStaleReadyWhenConfigurationListFails(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "simulated list outage") {
 		t.Fatalf("Reconcile() error = %v, want list failure", err)
 	}
-	assertReconcileFailureStatus(t, ctx, baseClient, installation.Name, installation.Generation, "simulated list outage")
+	assertReconcileFailureStatus(t, ctx, baseClient, installation.Name, installation.Generation,
+		"list GPURemediationPolicy resources failed; the operator log has the cause")
 
 	var actual kubeneuronv1alpha1.KubeNeuron
 	if err := baseClient.Get(ctx, client.ObjectKey{Name: installation.Name}, &actual); err != nil {

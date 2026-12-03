@@ -189,13 +189,20 @@ func (a *Agent) adapterReport(ctx context.Context, rt *adapterRuntime) (types.Ag
 	}
 	if rt.adapter == nil {
 		report.Readiness = types.AcceleratorReadinessNotReady
-		report.ReadinessReasons = []string{fmt.Sprintf("%s accelerator adapter is unavailable: %v", rt.vendor, rt.buildErr)}
+		// The build failure is logged where the adapter is built.
+		report.ReadinessReasons = []string{types.AdapterReason(fmt.Sprintf("%s accelerator adapter is unavailable", rt.vendor))}
 		return report, validateAdapterReport(report)
 	}
 	report.ReadinessReasons = []string{fmt.Sprintf("observation only: the %s adapter provides no runtime preflight", rt.vendor)}
 	notReady := func(reason string) {
 		report.Readiness = types.AcceleratorReadinessNotReady
 		report.ReadinessReasons = append(report.ReadinessReasons, reason)
+	}
+	// failed reports a step that failed and logs its cause, which is the
+	// adapter's or the device's text.
+	failed := func(step string, err error) string {
+		a.log.Warn("accelerator adapter step failed", "vendor", rt.vendor, "step", step, "err", err)
+		return types.AdapterReason(step)
 	}
 
 	probeCtx, cancel := context.WithTimeout(ctx, adapterTimeout)
@@ -204,14 +211,14 @@ func (a *Agent) adapterReport(ctx context.Context, rt *adapterRuntime) (types.Ag
 	inventory, err := rt.adapter.Inventory(probeCtx)
 	switch {
 	case err != nil:
-		notReady(fmt.Sprintf("%s inventory failed: %v", rt.vendor, err))
+		notReady(failed(fmt.Sprintf("%s inventory failed", rt.vendor), err))
 		inventory = accelerator.Inventory{}
 	case inventory.NodeName != a.cfg.NodeName || inventory.Vendor != rt.vendor:
 		notReady(fmt.Sprintf("%s inventory is for node %q vendor %q, not this node", rt.vendor, inventory.NodeName, inventory.Vendor))
 		inventory = accelerator.Inventory{}
 	default:
 		if verr := inventory.Validate(); verr != nil {
-			notReady(fmt.Sprintf("%s inventory is invalid: %v", rt.vendor, verr))
+			notReady(failed(fmt.Sprintf("%s inventory is invalid", rt.vendor), verr))
 			inventory = accelerator.Inventory{}
 		}
 	}
@@ -228,10 +235,10 @@ func (a *Agent) adapterReport(ctx context.Context, rt *adapterRuntime) (types.Ag
 
 	capabilities, err := rt.adapter.Capabilities(probeCtx)
 	if err != nil {
-		report.ReadinessReasons = append(report.ReadinessReasons, fmt.Sprintf("%s capabilities unavailable: %v", rt.vendor, err))
+		report.ReadinessReasons = append(report.ReadinessReasons, failed(fmt.Sprintf("%s capabilities unavailable", rt.vendor), err))
 		capabilities = nil
 	} else if verr := capabilities.Validate(); verr != nil {
-		report.ReadinessReasons = append(report.ReadinessReasons, fmt.Sprintf("%s capabilities are invalid: %v", rt.vendor, verr))
+		report.ReadinessReasons = append(report.ReadinessReasons, failed(fmt.Sprintf("%s capabilities are invalid", rt.vendor), verr))
 		capabilities = nil
 	}
 	declared, withheld := withholdPhysicalReset(capabilities)
@@ -246,13 +253,13 @@ func (a *Agent) adapterReport(ctx context.Context, rt *adapterRuntime) (types.Ag
 	for _, device := range inventory.Devices {
 		target, err := inventory.TargetFor(device.ID)
 		if err != nil {
-			notReady(fmt.Sprintf("%s device %s has no valid target: %v", rt.vendor, device.ID, err))
+			notReady(failed(fmt.Sprintf("%s device %s has no valid target", rt.vendor, device.ID), err))
 			continue
 		}
 		health, err := rt.adapter.CheckHealth(probeCtx, target)
 		switch {
 		case err != nil:
-			notReady(fmt.Sprintf("%s health check of %s failed: %v", rt.vendor, device.ID, err))
+			notReady(failed(fmt.Sprintf("%s health check of %s failed", rt.vendor, device.ID), err))
 		case health.Status == accelerator.HealthUnhealthy:
 			notReady(fmt.Sprintf("%s device %s is unhealthy", rt.vendor, device.ID))
 		case health.Status != accelerator.HealthHealthy:

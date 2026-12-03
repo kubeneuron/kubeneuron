@@ -1995,18 +1995,21 @@ func (a *Agent) nvidiaAcceleratorReportWithProfile(ctx context.Context, profile 
 		version, probeErr := a.nvidia.runtimeProber.Version(preflightCtx)
 		if probeErr != nil {
 			dcgmUnavailable = true
-			reason := types.ReasonPrefixDCGMVersionProbe + probeErr.Error()
+			reason := types.ReasonDCGMVersionProbeFailed
 			if errors.Is(probeErr, fs.ErrNotExist) || errors.Is(probeErr, exec.ErrNotFound) {
 				// No dcgmi in the agent's container says nothing of DCGM
 				// elsewhere on the node.
 				reason = types.ReasonDCGMNotAvailable
+			} else {
+				a.log.Warn("DCGM runtime version probe failed", "err", probeErr)
 			}
 			snapshot.Reasons = append(snapshot.Reasons, reason)
 		} else {
 			gpuCount, discoveryErr := a.nvidia.runtimeProber.GPUCount(preflightCtx)
 			if discoveryErr != nil {
 				dcgmUnavailable = true
-				snapshot.Reasons = append(snapshot.Reasons, types.ReasonPrefixDCGMDiscoveryProbe+discoveryErr.Error())
+				a.log.Warn("DCGM discovery probe failed", "err", discoveryErr)
+				snapshot.Reasons = append(snapshot.Reasons, types.ReasonDCGMDiscoveryProbeFailed)
 			} else if gpuCount != len(snapshot.Inventory.Devices) {
 				snapshot.Reasons = append(snapshot.Reasons,
 					fmt.Sprintf("DCGM discovery found %d GPUs, nvidia-smi inventory found %d", gpuCount, len(snapshot.Inventory.Devices)))

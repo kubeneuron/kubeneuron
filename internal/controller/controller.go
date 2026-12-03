@@ -763,6 +763,9 @@ func (c *Controller) HandleAcceleratorReport(r *http.Request, report types.Agent
 	if !ok {
 		return errors.New("accelerator report store is not configured")
 	}
+	// An older agent puts a probe's or an adapter's text in its reasons;
+	// the store keeps the reasons current agents write.
+	types.NormalizeReadinessReasons(report.ReadinessReasons)
 	if err := reports.UpsertAcceleratorReport(r.Context(), &report); err != nil {
 		if !errors.Is(err, store.ErrStaleAcceleratorReport) {
 			c.log.Error("accelerator report persistence failed", "err", err, "node", report.Node, "vendor", report.Vendor)

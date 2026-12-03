@@ -1175,15 +1175,19 @@ func TestNVIDIAAcceleratorReportRequiresRuntimeAttestation(t *testing.T) {
 	}
 	// No dcgmi in the agent's container is said in words, which reads as no
 	// DCGM client; it says nothing of DCGM elsewhere on the node. Any other
-	// failure keeps its error, which reads as a client DCGM does not answer.
+	// failure reads as a client DCGM does not answer: the report says the
+	// probe failed, and the agent log has the probe's text.
 	_, missing := exec.Command("/nonexistent/dcgmi", "--version").Output()
+	const marker = "dependency-marker-7f3a"
+	var logs bytes.Buffer
+	a.log = slog.New(slog.NewJSONHandler(&logs, nil))
 	for _, tc := range []struct {
 		err      error
 		want     string
 		noClient bool
 	}{
 		{fmt.Errorf("dcgmi --version: %w", missing), "DCGM is not available to the agent; device health is not checked", true},
-		{errors.New("no host engine"), "DCGM runtime version probe failed: no host engine", false},
+		{errors.New("no host engine " + marker), types.ReasonDCGMVersionProbeFailed, false},
 	} {
 		a.nvidia.runtimeProber = staticRuntimeVersionProber{err: tc.err}
 		report, err = a.nvidiaAcceleratorReport(context.Background())
@@ -1193,9 +1197,15 @@ func TestNVIDIAAcceleratorReportRequiresRuntimeAttestation(t *testing.T) {
 		if report.Readiness != types.AcceleratorReadinessDegraded || !slices.Contains(report.ReadinessReasons, tc.want) {
 			t.Fatalf("failed DCGM probe report reasons = %q, want %q", report.ReadinessReasons, tc.want)
 		}
+		if strings.Contains(strings.Join(report.ReadinessReasons, " | "), marker) {
+			t.Fatalf("failed DCGM probe report reasons = %q carry the probe's text", report.ReadinessReasons)
+		}
 		if got := types.NoDCGMClient(report.ReadinessReasons); got != tc.noClient {
 			t.Fatalf("NoDCGMClient(%q) = %v, want %v", report.ReadinessReasons, got, tc.noClient)
 		}
+	}
+	if !strings.Contains(logs.String(), marker) {
+		t.Fatalf("agent log = %s, want the probe's text", logs.String())
 	}
 	a.nvidia.runtimeProber = staticRuntimeVersionProber{version: "dcgm-9.9", gpus: 1}
 	report, err = a.nvidiaAcceleratorReport(context.Background())

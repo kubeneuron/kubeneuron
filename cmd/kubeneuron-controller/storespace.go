@@ -26,17 +26,24 @@ func recordTermination(path, why string) {
 	_, _ = f.WriteString(why)
 }
 
+// storeOpenFailed is the termination message when the SQLite store did not
+// open for a reason other than space. The cause is SQLite's or the file
+// system's text, so it goes to the log only. The operator recognises this
+// sentence word for word (internal/operator/controller_readiness.go).
+const storeOpenFailed = "could not open the workflow store; the log of the stopped controller has the cause " +
+	"(kubectl logs --previous). If the volume filled up during a migration, enlarge it (spec.workflowStore.sqlite.size)"
+
 // storeOpenFailure returns why the SQLite store did not open, for the
 // termination message, and the error the controller ends with. For want of
-// space both are the sizes and what to do; otherwise the message says it in
-// a sentence and the error keeps its prefix in the log.
+// space both are the sizes and what to do; otherwise the message is a fixed
+// sentence and the error, which the log keeps, has the cause.
 func storeOpenFailure(err error) (string, error) {
 	var short *sqlite.NotEnoughSpaceError
 	if errors.As(err, &short) {
 		why := notEnoughSpace(short)
 		return why, errors.New(why)
 	}
-	return "could not open the workflow store: " + err.Error(), fmt.Errorf("opening store: %w", err)
+	return storeOpenFailed, fmt.Errorf("opening store: %w", err)
 }
 
 // notEnoughSpace says what a store refused for want of free space needs.

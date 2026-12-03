@@ -5,9 +5,9 @@ package operator
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -98,10 +98,29 @@ func (r *KubeNeuronReconciler) controllerPods(ctx context.Context, deployment *a
 	return r.podsWithLabels(ctx, deployment.Namespace, deployment.Spec.Selector.MatchLabels)
 }
 
-// controllerExitMessageLimit bounds the termination message the Ready
-// condition carries. The controller writes one line; a longer message is
-// cut.
-const controllerExitMessageLimit = 1024
+// controllerStoreOpenFailed is the termination message the SQLite controller
+// writes when its store did not open for a reason other than space, word for
+// word as cmd/kubeneuron-controller/storespace.go writes it.
+const controllerStoreOpenFailed = "could not open the workflow store; the log of the stopped controller has the cause " +
+	"(kubectl logs --previous). If the volume filled up during a migration, enlarge it (spec.workflowStore.sqlite.size)"
+
+// controllerNotEnoughSpace matches the termination message the SQLite
+// controller writes when it refused a migration for want of space: its own
+// sentence with two sizes in it.
+var controllerNotEnoughSpace = regexp.MustCompile(`^not enough free space to migrate the workflow store: ` +
+	`the migration needs about [0-9]+(\.[0-9])? (MiB|GiB), the volume has [0-9]+(\.[0-9])? (MiB|GiB) free\. ` +
+	`The store is unchanged\. Enlarge the volume \(spec\.workflowStore\.sqlite\.size\) or set the previous images again$`)
+
+// controllerExitText is what the Ready condition says of a termination
+// message. It repeats only the sentences the controller writes itself. Any
+// other message, as an older image wrote with the cause of a failed open in
+// it, becomes a fixed sentence: kubectl describe pod still shows it.
+func controllerExitText(message string) string {
+	if message == controllerStoreOpenFailed || controllerNotEnoughSpace.MatchString(message) {
+		return message
+	}
+	return "it wrote a reason the operator does not repeat; kubectl describe pod and kubectl logs --previous show why"
+}
 
 // controllerExit says why the SQLite controller last stopped, from the
 // termination message it writes when it cannot open its store, as for a
@@ -127,23 +146,10 @@ func (r *KubeNeuronReconciler) controllerExit(ctx context.Context, deployment *a
 			if container.Name != "controller" || exited == nil || strings.TrimSpace(exited.Message) == "" {
 				continue
 			}
-			return ". Controller pod " + pod.Name + " stopped: " + cutMessage(strings.TrimSpace(exited.Message), controllerExitMessageLimit)
+			return ". Controller pod " + pod.Name + " stopped: " + controllerExitText(strings.TrimSpace(exited.Message))
 		}
 	}
 	return ""
-}
-
-// cutMessage returns message cut to at most limit bytes on a character
-// boundary, ending with "…" when it was cut.
-func cutMessage(message string, limit int) string {
-	if len(message) <= limit {
-		return message
-	}
-	cut := limit - len("…")
-	for cut > 0 && !utf8.RuneStart(message[cut]) {
-		cut--
-	}
-	return message[:cut] + "…"
 }
 
 // controllerPodProblem says what keeps a controller Pod from counting as

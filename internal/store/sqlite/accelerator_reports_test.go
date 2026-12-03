@@ -163,3 +163,30 @@ func TestAcceleratorReportsValidateBeforePersisting(t *testing.T) {
 		t.Fatalf("invalid report persisted: %v", err)
 	}
 }
+
+// A report an older agent stored with a probe's text in its reasons reads
+// back with the reasons current agents write.
+func TestAcceleratorReportReadsNormalizeStoredReasons(t *testing.T) {
+	s := openLeaseTestStore(t)
+	ctx := context.Background()
+	const marker = "dependency-marker-7f3a"
+	report := testAcceleratorReport("node-a", types.AcceleratorVendorNVIDIA, time.Date(2026, time.July, 24, 12, 0, 0, 0, time.UTC))
+	report.Readiness = types.AcceleratorReadinessDegraded
+	report.ReadinessReasons = []string{types.ReasonPrefixDCGMVersionProbe + "no host engine " + marker}
+	if err := s.UpsertAcceleratorReport(ctx, report); err != nil {
+		t.Fatalf("UpsertAcceleratorReport: %v", err)
+	}
+	got, err := s.GetAcceleratorReport(ctx, report.Node, report.Vendor)
+	if err != nil {
+		t.Fatalf("GetAcceleratorReport: %v", err)
+	}
+	listed, err := s.ListAcceleratorReports(ctx, report.Node)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("ListAcceleratorReports = %v, %v", listed, err)
+	}
+	for _, read := range []*types.AgentAcceleratorReport{got, listed[0]} {
+		if !reflect.DeepEqual(read.ReadinessReasons, []string{types.ReasonDCGMVersionProbeFailed}) {
+			t.Fatalf("reasons = %q, want %q", read.ReadinessReasons, types.ReasonDCGMVersionProbeFailed)
+		}
+	}
+}

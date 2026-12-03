@@ -37,3 +37,25 @@ func TestDeliveryErrorsNeverCarryTheEndpointSecret(t *testing.T) {
 		}
 	}
 }
+
+// A non-2xx answer is reported by its status code: the reason phrase is the
+// server's text, and the retry and dead-letter log lines would repeat it.
+func TestDeliveryErrorCarriesOnlyTheStatusCode(t *testing.T) {
+	const marker = "dependency-marker-7f3a"
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = buf.WriteString("HTTP/1.1 503 " + marker + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		_ = buf.Flush()
+	}))
+	defer failing.Close()
+	n := &Notifier{RoutingKey: "routing-key", Endpoint: failing.URL}
+	err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventOpened, Incident: &types.Incident{ID: "inc-1"}})
+	if err == nil || err.Error() != "pagerduty: events API returned HTTP 503" {
+		t.Fatalf("err = %v, want the status code only", err)
+	}
+}

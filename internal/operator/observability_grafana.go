@@ -166,7 +166,7 @@ func (r *KubeNeuronReconciler) ensureGrafanaAdmin(ctx context.Context, installat
 	err := r.Get(ctx, types.NamespacedName{Name: grafanaAdminName(installation), Namespace: installation.Spec.Namespace}, &existing)
 	if err == nil {
 		if !metav1.IsControlledBy(&existing, installation) {
-			return fmt.Errorf("secret %s exists but is not controlled by this installation", existing.Name)
+			return ownedf("secret %s exists but is not controlled by this installation", existing.Name)
 		}
 		return nil
 	}

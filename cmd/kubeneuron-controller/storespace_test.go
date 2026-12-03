@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
@@ -48,12 +49,13 @@ func TestNotEnoughSpaceSaysWhatTheMigrationNeeds(t *testing.T) {
 	}
 }
 
-// The termination message says in a sentence why the store did not open;
-// the log keeps the error as the controller returns it.
-func TestStoreOpenFailureSaysWhyInASentence(t *testing.T) {
-	why, err := storeOpenFailure(errors.New("migration migrations/0042_retention_indexes.sql: disk I/O error (6410)"))
-	if why != "could not open the workflow store: migration migrations/0042_retention_indexes.sql: disk I/O error (6410)" ||
-		err.Error() != "opening store: migration migrations/0042_retention_indexes.sql: disk I/O error (6410)" {
+// The termination message is a fixed sentence when the store did not open;
+// the log keeps the cause in the error the controller returns.
+func TestStoreOpenFailureKeepsTheCauseInTheLog(t *testing.T) {
+	const marker = "dependency-marker-7f3a"
+	why, err := storeOpenFailure(errors.New("migration 0042: disk I/O error " + marker))
+	if why != storeOpenFailed || strings.Contains(why, marker) ||
+		err.Error() != "opening store: migration 0042: disk I/O error "+marker {
 		t.Fatalf("termination message %q, error %q", why, err)
 	}
 	short := &sqlite.NotEnoughSpaceError{Need: 5 << 29, Free: 1 << 30}

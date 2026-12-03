@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -301,6 +300,7 @@ func TestSQLiteControllerNotReadySaysWhyItExited(t *testing.T) {
 		s.LastTerminationState.Terminated.Message = why + "\n"
 	}
 	const plain = "controller deployment is not fully available at its current generation"
+	const unrecognisedExit = "it wrote a reason the operator does not repeat; kubectl describe pod and kubectl logs --previous show why"
 	for _, tc := range []struct {
 		name string
 		pod  *corev1.Pod
@@ -335,12 +335,27 @@ func TestSQLiteControllerNotReadySaysWhyItExited(t *testing.T) {
 		}(),
 		want: plain,
 	}, {
-		name: "long message",
+		name: "store did not open",
 		pod: controllerPod("kn-controller-a", false, func(s *corev1.ContainerStatus) {
 			crashLooping(s)
-			s.LastTerminationState.Terminated.Message = strings.Repeat("é", 600)
+			s.LastTerminationState.Terminated.Message = controllerStoreOpenFailed
 		}),
-		want: plain + ". Controller pod kn-controller-a stopped: " + strings.Repeat("é", 510) + "…",
+		want: plain + ". Controller pod kn-controller-a stopped: " + controllerStoreOpenFailed,
+	}, {
+		// An older image put the cause of a failed open in its message.
+		name: "older image with the cause in its message",
+		pod: controllerPod("kn-controller-a", false, func(s *corev1.ContainerStatus) {
+			crashLooping(s)
+			s.LastTerminationState.Terminated.Message = "could not open the workflow store: dependency-marker-7f3a"
+		}),
+		want: plain + ". Controller pod kn-controller-a stopped: " + unrecognisedExit,
+	}, {
+		name: "space sentence with more after it",
+		pod: controllerPod("kn-controller-a", false, func(s *corev1.ContainerStatus) {
+			crashLooping(s)
+			s.LastTerminationState.Terminated.Message = why + " dependency-marker-7f3a"
+		}),
+		want: plain + ". Controller pod kn-controller-a stopped: " + unrecognisedExit,
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ready, message := controllerReplicasReadyFor(t, installation, deployment, readinessNow, tc.pod)
@@ -354,23 +369,6 @@ func TestSQLiteControllerNotReadySaysWhyItExited(t *testing.T) {
 	deployment.Spec.Selector = nil
 	if ready, message := controllerReplicasReadyFor(t, installation, deployment, readinessNow, controllerPod("kn-controller-a", false, refused)); ready || message != plain {
 		t.Fatalf("without a selector: ready=%v message %q, want not ready with %q", ready, message, plain)
-	}
-}
-
-func TestCutMessageKeepsWholeCharacters(t *testing.T) {
-	for _, tc := range []struct{ message, want string }{
-		{"stopped", "stopped"},
-		{"0123456789", "0123456789"},
-		{"0123456789a", "0123456…"},
-		// "é" is two bytes: the cut moves back to the start of one.
-		{"012345ééé", "012345…"},
-		{"01234éé", "01234éé"},
-		{"0123éééé", "0123é…"},
-	} {
-		got := cutMessage(tc.message, 10)
-		if got != tc.want || len(got) > 10 || !utf8.ValidString(got) {
-			t.Errorf("cutMessage(%q, 10) = %q, want %q", tc.message, got, tc.want)
-		}
 	}
 }
 

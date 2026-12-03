@@ -8,12 +8,15 @@ package metrics
 import (
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	dto "github.com/prometheus/client_model/go"
 
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -628,8 +631,28 @@ func RecordCertBundleExpiry(name string, pemData []byte) {
 	}
 }
 
-// Handler serves the default registry.
-func Handler() http.Handler { return promhttp.Handler() }
+// Handler serves the default registry. When a collector fails, the scrape
+// is a 500 that says so in a fixed sentence; the collector's error, which
+// can carry another system's text, goes to the log.
+func Handler() http.Handler {
+	return promhttp.InstrumentMetricHandler(prometheus.DefaultRegisterer,
+		promhttp.HandlerFor(loggedGatherer{prometheus.DefaultGatherer}, promhttp.HandlerOpts{}))
+}
+
+// errGatherFailed is what a failed scrape answers in place of the cause.
+var errGatherFailed = errors.New("a metric collector failed; the log has the cause")
+
+// loggedGatherer logs a failed gather and returns errGatherFailed instead.
+type loggedGatherer struct{ prometheus.Gatherer }
+
+func (g loggedGatherer) Gather() ([]*dto.MetricFamily, error) {
+	families, err := g.Gatherer.Gather()
+	if err != nil {
+		slog.Error("gathering metrics failed", "err", err)
+		return families, errGatherFailed
+	}
+	return families, nil
+}
 
 // incidentStates is the fixed label set for the state gauge.
 var incidentStates = []types.IncidentState{

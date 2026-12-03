@@ -1529,6 +1529,9 @@ func scanAcceleratorReport(r rowScanner) (*types.AgentAcceleratorReport, error) 
 	if err := json.Unmarshal([]byte(reasons), &report.ReadinessReasons); err != nil {
 		return nil, fmt.Errorf("accelerator report %s/%s: corrupt readiness reasons: %w", report.Node, report.Vendor, err)
 	}
+	// A report an older agent sent can carry a probe's or an adapter's text
+	// in its reasons; every reader gets the reasons current agents write.
+	types.NormalizeReadinessReasons(report.ReadinessReasons)
 	if err := json.Unmarshal([]byte(devices), &report.Devices); err != nil {
 		return nil, fmt.Errorf("accelerator report %s/%s: corrupt devices: %w", report.Node, report.Vendor, err)
 	}

@@ -244,8 +244,9 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 		// a wall-clock deadline, so a transient failure to list child configuration
 		// must not freeze leaf renewal. Renew best-effort, then report the failure.
 		if _, pkiErr := r.ReconcilePKI(ctx, &installation, time.Now()); pkiErr != nil {
+			ctrl.LoggerFrom(ctx).Error(pkiErr, "reconcile TLS material while configuration is unlistable")
 			r.event(&installation, corev1.EventTypeWarning, "ReconcileFailed",
-				fmt.Sprintf("reconcile TLS material while configuration is unlistable: %v", pkiErr))
+				reconcileFailureText(stepFailed("reconcile TLS material while configuration is unlistable", pkiErr)))
 		}
 		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, nil, err)
 	}
@@ -255,8 +256,9 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 	snapshot, err := CompileSnapshot(&installation, policies, playbooks, mappings, maintenance, nodeConfigs, acceleratorProfiles)
 	if err != nil {
 		r.event(&installation, corev1.EventTypeWarning, "ConfigurationInvalid", err.Error())
-		if statusErr := r.updateChildConfigurationStatuses(ctx, &installation, policies, playbooks, mappings, acceleratorProfiles, maintenance, nodeConfigs, nil, err); statusErr != nil {
-			err = errors.Join(err, fmt.Errorf("update child configuration statuses: %w", statusErr))
+		statusErr := r.updateChildConfigurationStatuses(ctx, &installation, policies, playbooks, mappings, acceleratorProfiles, maintenance, nodeConfigs, nil, err)
+		if statusErr != nil {
+			statusErr = stepFailed("update child configuration statuses", statusErr)
 		}
 		// PKI renewal must not depend on the configuration compiling. Certificates
 		// expire on a wall-clock deadline regardless of whether the latest CRD edit
@@ -265,17 +267,21 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 		// mistake that never changed anything at runtime. Renew here, best-effort,
 		// and still report the configuration failure as the reconcile outcome.
 		if _, pkiErr := r.ReconcilePKI(ctx, &installation, time.Now()); pkiErr != nil {
+			ctrl.LoggerFrom(ctx).Error(pkiErr, "reconcile TLS material while configuration is invalid")
 			r.event(&installation, corev1.EventTypeWarning, "ReconcileFailed",
-				fmt.Sprintf("reconcile TLS material while configuration is invalid: %v", pkiErr))
+				reconcileFailureText(stepFailed("reconcile TLS material while configuration is invalid", pkiErr)))
 		}
-		return ctrl.Result{RequeueAfter: reconcileRetry}, r.updateStatus(ctx, &installation, nil, err, false, "")
+		// The root's ConfigurationValid says why the configuration is
+		// invalid; a failed child status write is not part of that answer.
+		// It is returned, so the pass is retried and the cause logged.
+		return ctrl.Result{RequeueAfter: reconcileRetry}, errors.Join(r.updateStatus(ctx, &installation, nil, err, false, ""), statusErr)
 	}
 	if snapshot.Digest != installation.Status.ConfigDigest {
 		r.event(&installation, corev1.EventTypeNormal, "SnapshotPublished",
 			"configuration snapshot "+snapshot.Digest+" compiled and rolling out")
 	}
 	if err := r.updateChildConfigurationStatuses(ctx, &installation, policies, playbooks, mappings, acceleratorProfiles, maintenance, nodeConfigs, snapshot, nil); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("update child configuration statuses: %w", err))
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("update child configuration statuses", err))
 	}
 
 	if err := r.targetNamespaceExists(ctx, &installation); err != nil {
@@ -287,69 +293,69 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 	// installation stopped authenticating about a year after it was made.
 	pkiResult, err := r.ReconcilePKI(ctx, &installation, time.Now())
 	if err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile TLS material: %w", err))
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile TLS material", err))
 	}
 
 	if err := r.ensureConfigMap(ctx, &installation, runtimeConfigMap(&installation, snapshot)); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile runtime ConfigMap: %w", err))
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile runtime ConfigMap", err))
 	}
 	if err := r.ensureConfigMap(ctx, &installation, playbooksConfigMap(&installation, snapshot)); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile playbooks ConfigMap: %w", err))
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile playbooks ConfigMap", err))
 	}
 	if err := r.ensureAutoscalerStatusAccess(ctx, &installation); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile autoscaler status access: %w", err))
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile autoscaler status access", err))
 	}
 	if err := r.ensureAgentAuthAccess(ctx, &installation); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile agent authentication access: %w", err))
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile agent authentication access", err))
 	}
 	if err := r.ensureInventorySummary(ctx, &installation); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile inventory summary: %w", err))
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile inventory summary", err))
 	}
 	if err := r.ensureRuntimeConfigAccess(ctx, &installation); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile runtime configuration access: %w", err))
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile runtime configuration access", err))
 	}
 	if err := r.ensureServiceAccount(ctx, &installation, controllerServiceAccount(&installation)); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile controller ServiceAccount: %w", err))
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile controller ServiceAccount", err))
 	}
 	if err := r.ensureServiceAccount(ctx, &installation, agentServiceAccount(&installation)); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile agent ServiceAccount: %w", err))
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile agent ServiceAccount", err))
 	}
 	missingRoles, err := r.ensureControllerAccess(ctx, &installation)
 	if err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, err)
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile controller access", err))
 	}
 	if err := r.setLegacyControllerRole(ctx, &installation, len(missingRoles) == 0); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, err)
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("record the legacy controller role", err))
 	}
 	if err := r.ensureNodeEventsAccess(ctx, &installation); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile controller node-event access: %w", err))
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile controller node-event access", err))
 	}
 	if err := r.ensureService(ctx, &installation, controllerService(&installation)); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile controller Service: %w", err))
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile controller Service", err))
 	}
 	if installation.Spec.WorkflowStore.Type == "SQLite" {
 		// Postgres installations have no state PVC: the database owns
 		// durability and the controller becomes stateless.
 		claim, err := controllerPVC(&installation)
 		if err != nil {
-			return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, err)
+			return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("render controller PersistentVolumeClaim", err))
 		}
 		if err := r.ensurePersistentVolumeClaim(ctx, &installation, claim); err != nil {
-			return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile controller PersistentVolumeClaim: %w", err))
+			return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile controller PersistentVolumeClaim", err))
 		}
 	}
 	deployment, err := controllerDeployment(&installation, snapshot, pkiResult.Revisions.Controller)
 	if err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, err)
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("render controller Deployment", err))
 	}
 	replaced, err := r.replaceDeployment(ctx, &installation, deployment)
 	if err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile controller Deployment: %w", err))
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile controller Deployment", err))
 	}
 	r.reportIncidentRetention(&installation, replaced, deployment)
 	for _, agents := range agentDaemonSets(&installation, snapshot, pkiResult.Revisions.Agent) {
 		if err := r.ensureDaemonSet(ctx, &installation, agents); err != nil {
-			return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile agent DaemonSet %s: %w", agents.Name, err))
+			return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile agent DaemonSet "+agents.Name, err))
 		}
 	}
 	// Remove the agent DaemonSets this configuration does not run: the
@@ -359,20 +365,20 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 	// installation are removed.
 	for _, name := range retiredAgentDaemonSets(&installation, snapshot) {
 		if err := r.removeOwnedDaemonSet(ctx, &installation, name); err != nil {
-			return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("remove agent DaemonSet %s: %w", name, err))
+			return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("remove agent DaemonSet "+name, err))
 		}
 	}
 	if err := r.ensurePDB(ctx, &installation, controllerPDB(&installation)); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile controller PodDisruptionBudget: %w", err))
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile controller PodDisruptionBudget", err))
 	}
 	observability, err := r.reconcileObservability(ctx, &installation)
 	if err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("reconcile observability: %w", err))
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile observability", err))
 	}
 
 	ready, readinessMessage, err := r.runtimeReady(ctx, &installation)
 	if err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, fmt.Errorf("check runtime readiness: %w", err))
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("check runtime readiness", err))
 	}
 	if len(missingRoles) > 0 {
 		ready, readinessMessage = false, missingControllerClusterRolesMessage(missingRoles)
@@ -410,27 +416,27 @@ func (r *KubeNeuronReconciler) configuration(ctx context.Context) (
 ) {
 	var policies kubeneuronv1alpha1.GPURemediationPolicyList
 	if err := r.List(ctx, &policies); err != nil {
-		return nil, nil, nil, nil, nil, nil, fmt.Errorf("list GPURemediationPolicy resources: %w", err)
+		return nil, nil, nil, nil, nil, nil, stepFailed("list GPURemediationPolicy resources", err)
 	}
 	var playbooks kubeneuronv1alpha1.GPUPlaybookList
 	if err := r.List(ctx, &playbooks); err != nil {
-		return nil, nil, nil, nil, nil, nil, fmt.Errorf("list GPUPlaybook resources: %w", err)
+		return nil, nil, nil, nil, nil, nil, stepFailed("list GPUPlaybook resources", err)
 	}
 	var mappings kubeneuronv1alpha1.GPUSignalMappingList
 	if err := r.List(ctx, &mappings); err != nil {
-		return nil, nil, nil, nil, nil, nil, fmt.Errorf("list GPUSignalMapping resources: %w", err)
+		return nil, nil, nil, nil, nil, nil, stepFailed("list GPUSignalMapping resources", err)
 	}
 	var maintenance kubeneuronv1alpha1.GPUMaintenanceWindowList
 	if err := r.List(ctx, &maintenance); err != nil {
-		return nil, nil, nil, nil, nil, nil, fmt.Errorf("list GPUMaintenanceWindow resources: %w", err)
+		return nil, nil, nil, nil, nil, nil, stepFailed("list GPUMaintenanceWindow resources", err)
 	}
 	var nodeConfigs kubeneuronv1alpha1.GPUNodeConfigList
 	if err := r.List(ctx, &nodeConfigs); err != nil {
-		return nil, nil, nil, nil, nil, nil, fmt.Errorf("list GPUNodeConfig resources: %w", err)
+		return nil, nil, nil, nil, nil, nil, stepFailed("list GPUNodeConfig resources", err)
 	}
 	var acceleratorProfiles kubeneuronv1alpha1.AcceleratorRuntimeProfileList
 	if err := r.List(ctx, &acceleratorProfiles); err != nil {
-		return nil, nil, nil, nil, nil, nil, fmt.Errorf("list AcceleratorRuntimeProfile resources: %w", err)
+		return nil, nil, nil, nil, nil, nil, stepFailed("list AcceleratorRuntimeProfile resources", err)
 	}
 	return policies.Items, playbooks.Items, mappings.Items, maintenance.Items, nodeConfigs.Items, acceleratorProfiles.Items, nil
 }
@@ -443,12 +449,12 @@ func (r *KubeNeuronReconciler) targetNamespaceExists(ctx context.Context, instal
 	var namespace corev1.Namespace
 	if err := reader.Get(ctx, types.NamespacedName{Name: installation.Spec.Namespace}, &namespace); err != nil {
 		if apierrors.IsNotFound(err) {
-			return fmt.Errorf("target namespace %q does not exist; create it outside the KubeNeuron operator", installation.Spec.Namespace)
+			return ownedf("target namespace %q does not exist; create it outside the KubeNeuron operator", installation.Spec.Namespace)
 		}
-		return fmt.Errorf("get target namespace %q: %w", installation.Spec.Namespace, err)
+		return stepFailed(fmt.Sprintf("get target namespace %q", installation.Spec.Namespace), err)
 	}
 	if namespace.DeletionTimestamp != nil || namespace.Status.Phase == corev1.NamespaceTerminating {
-		return fmt.Errorf("target namespace %q is terminating", installation.Spec.Namespace)
+		return ownedf("target namespace %q is terminating", installation.Spec.Namespace)
 	}
 	return nil
 }
@@ -719,7 +725,11 @@ func (r *KubeNeuronReconciler) updateReconcileFailure(
 		// here would churn status on every busy cluster.
 		return reconcileErr
 	}
-	r.event(installation, corev1.EventTypeWarning, "ReconcileFailed", reconcileErr.Error())
+	// The Event and the Ready condition name the failed step; the cause,
+	// which can be any client or webhook text, reaches the operator log
+	// through the returned error.
+	message := reconcileFailureText(reconcileErr)
+	r.event(installation, corev1.EventTypeWarning, "ReconcileFailed", message)
 	before := installation.DeepCopy()
 	installation.Status.ObservedGeneration = installation.Generation
 	configurationStatus := metav1.ConditionUnknown
@@ -742,7 +752,7 @@ func (r *KubeNeuronReconciler) updateReconcileFailure(
 		Type:               "Ready",
 		Status:             metav1.ConditionFalse,
 		Reason:             "ReconciliationFailed",
-		Message:            reconcileErr.Error(),
+		Message:            message,
 		ObservedGeneration: installation.Generation,
 		LastTransitionTime: metav1.Now(),
 	})
@@ -768,6 +778,12 @@ func (r *KubeNeuronReconciler) updateReconcileFailure(
 	}
 	return reconcileErr
 }
+
+// installationCompileFailed is the Ready message of a child configuration
+// object while the installation it joins does not compile. The compile error
+// can be about another object, so it stays on the root's ConfigurationValid
+// condition, which readers of a child are not assumed to have.
+const installationCompileFailed = "the configuration of the KubeNeuron installation named in spec.kubeNeuronRef did not compile; its ConfigurationValid condition says why"
 
 // updateChildConfigurationStatuses makes child CR status a projection of the
 // same compilation result used to produce the runtime snapshot. It never
@@ -893,15 +909,15 @@ func (r *KubeNeuronReconciler) updateGPUMaintenanceWindowStatus(
 		ObservedGeneration: window.Generation,
 		LastTransitionTime: metav1.Now(),
 	}
-	if validationErr != nil {
-		condition.Status, condition.Reason, condition.Message =
-			metav1.ConditionFalse, "CompilationFailed", validationErr.Error()
-	} else if _, err := compileMaintenanceWindows(installation.Name,
+	if _, err := compileMaintenanceWindows(installation.Name,
 		[]kubeneuronv1alpha1.GPUMaintenanceWindow{*window}); err != nil {
 		// This window is the one that cannot compile. Say so HERE, on the
 		// object an operator would look at, rather than only on the root.
 		condition.Status, condition.Reason, condition.Message =
 			metav1.ConditionFalse, "CompilationFailed", err.Error()
+	} else if validationErr != nil {
+		condition.Status, condition.Reason, condition.Message =
+			metav1.ConditionFalse, "CompilationFailed", installationCompileFailed
 	} else {
 		condition.Status, condition.Reason, condition.Message =
 			metav1.ConditionTrue, "Compiled", "maintenance window compiled into the immutable runtime snapshot"
@@ -930,13 +946,13 @@ func (r *KubeNeuronReconciler) updateGPUNodeConfigStatus(
 		ObservedGeneration: nodeConfig.Generation,
 		LastTransitionTime: metav1.Now(),
 	}
-	if validationErr != nil {
-		condition.Status, condition.Reason, condition.Message =
-			metav1.ConditionFalse, "CompilationFailed", validationErr.Error()
-	} else if _, err := compileNodeConfigs(installation.Name,
+	if _, err := compileNodeConfigs(installation.Name,
 		[]kubeneuronv1alpha1.GPUNodeConfig{*nodeConfig}); err != nil {
 		condition.Status, condition.Reason, condition.Message =
 			metav1.ConditionFalse, "CompilationFailed", err.Error()
+	} else if validationErr != nil {
+		condition.Status, condition.Reason, condition.Message =
+			metav1.ConditionFalse, "CompilationFailed", installationCompileFailed
 	} else {
 		condition.Status, condition.Reason, condition.Message =
 			metav1.ConditionTrue, "Compiled", "node configuration compiled into the immutable runtime snapshot"
@@ -971,7 +987,7 @@ func (r *KubeNeuronReconciler) updateGPUSignalMappingStatus(
 			Type:               "Ready",
 			Status:             metav1.ConditionFalse,
 			Reason:             "CompilationFailed",
-			Message:            validationErr.Error(),
+			Message:            installationCompileFailed,
 			ObservedGeneration: mapping.Generation,
 			LastTransitionTime: metav1.Now(),
 		})
@@ -1013,7 +1029,7 @@ func (r *KubeNeuronReconciler) updateGPUPlaybookStatus(
 			Type:               "Ready",
 			Status:             metav1.ConditionFalse,
 			Reason:             "CompilationFailed",
-			Message:            validationErr.Error(),
+			Message:            installationCompileFailed,
 			ObservedGeneration: book.Generation,
 			LastTransitionTime: metav1.Now(),
 		})
@@ -1095,7 +1111,7 @@ func (r *KubeNeuronReconciler) updateGPURemediationPolicyStatus(
 			Type:               "Ready",
 			Status:             metav1.ConditionFalse,
 			Reason:             "CompilationFailed",
-			Message:            validationErr.Error(),
+			Message:            installationCompileFailed,
 			ObservedGeneration: policy.Generation,
 			LastTransitionTime: metav1.Now(),
 		})
@@ -1147,7 +1163,7 @@ func (r *KubeNeuronReconciler) updateAcceleratorRuntimeProfileStatus(
 			Type:               "Ready",
 			Status:             metav1.ConditionFalse,
 			Reason:             "CompilationFailed",
-			Message:            validationErr.Error(),
+			Message:            installationCompileFailed,
 			ObservedGeneration: profile.Generation,
 			LastTransitionTime: metav1.Now(),
 		})
@@ -1397,7 +1413,7 @@ func (r *KubeNeuronReconciler) removeOwnedDaemonSet(ctx context.Context, install
 		return err
 	}
 	if !metav1.IsControlledBy(&actual, installation) {
-		return fmt.Errorf("DaemonSet %s exists but is not controlled by this installation; refusing to delete it", name)
+		return ownedf("DaemonSet %s exists but is not controlled by this installation; refusing to delete it", name)
 	}
 	return client.IgnoreNotFound(r.Delete(ctx, &actual))
 }
@@ -1440,7 +1456,7 @@ func ensureControlledBy(installation *kubeneuronv1alpha1.KubeNeuron, object clie
 	if object.GetNamespace() != "" {
 		name = object.GetNamespace() + "/" + name
 	}
-	return fmt.Errorf("%s %q already exists and is not controlled by KubeNeuron %q", kind, name, installation.Name)
+	return ownedf("%s %q already exists and is not controlled by KubeNeuron %q", kind, name, installation.Name)
 }
 
 func (r *KubeNeuronReconciler) mapConfigurationToKubeNeuron(_ context.Context, object client.Object) []reconcile.Request {

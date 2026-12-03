@@ -7,6 +7,7 @@ package types
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -1196,6 +1197,48 @@ const (
 	ReasonPrefixDCGMVersionProbe     = "DCGM runtime version probe failed: "
 	ReasonPrefixDCGMDiscoveryProbe   = "DCGM discovery probe failed: "
 )
+
+// The readiness reasons an NVIDIA agent gives when a DCGM probe failed. The
+// cause is the probe's own output, which the agent logs and does not report.
+const (
+	ReasonDCGMVersionProbeFailed   = ReasonPrefixDCGMVersionProbe + reasonCauseInAgentLog
+	ReasonDCGMDiscoveryProbeFailed = ReasonPrefixDCGMDiscoveryProbe + reasonCauseInAgentLog
+)
+
+// reasonCauseInAgentLog ends a readiness reason whose cause an adapter, a
+// device or a probe wrote: the agent logs that text and reports this.
+const reasonCauseInAgentLog = "the agent log has the cause"
+
+// AdapterReason says that a step of a vendor adapter's report failed, as
+// "nvidia inventory failed", with the cause left to the agent log.
+func AdapterReason(step string) string {
+	return step + "; " + reasonCauseInAgentLog
+}
+
+// adapterReasonWithCause matches a reason an agent older than v1.0.0 wrote
+// with an adapter's error text after the step that failed.
+var adapterReasonWithCause = regexp.MustCompile(`^((?:nvidia|amd|intel|google|aws) ` +
+	`(?:accelerator adapter is unavailable|inventory failed|inventory is invalid|capabilities unavailable|capabilities are invalid|` +
+	`device \S+ has no valid target|health check of \S+ failed)): `)
+
+// NormalizeReadinessReasons rewrites, in place, the readiness reasons that
+// carry the text of a failed probe or adapter call, as older agents wrote
+// them, into the reasons current agents write. The prefixes the controller
+// classifies reasons by are kept.
+func NormalizeReadinessReasons(reasons []string) {
+	for i, reason := range reasons {
+		switch {
+		case strings.HasPrefix(reason, ReasonPrefixDCGMVersionProbe):
+			reasons[i] = ReasonDCGMVersionProbeFailed
+		case strings.HasPrefix(reason, ReasonPrefixDCGMDiscoveryProbe):
+			reasons[i] = ReasonDCGMDiscoveryProbeFailed
+		default:
+			if m := adapterReasonWithCause.FindStringSubmatch(reason); m != nil {
+				reasons[i] = AdapterReason(m[1])
+			}
+		}
+	}
+}
 
 // ReasonRuntimeNotAttested is the reason an NVIDIA agent adds, beside the one
 // that says why, when its preflight found the GPUs resettable and DCGM did not

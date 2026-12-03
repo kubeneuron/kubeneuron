@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -355,4 +356,62 @@ func containsReason(reasons []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// failingAdapter answers inventory and capabilities with an error that
+// carries text the adapter's tool wrote.
+type failingAdapter struct {
+	fakeSecondVendorAdapter
+	err error
+}
+
+func (f *failingAdapter) Inventory(context.Context) (accelerator.Inventory, error) {
+	return accelerator.Inventory{}, f.err
+}
+
+func (f *failingAdapter) Capabilities(context.Context) (accelerator.CapabilitySet, error) {
+	return nil, f.err
+}
+
+// A failed adapter step is reported by name; the adapter's text goes to the
+// agent log only.
+func TestAdapterReportKeepsTheAdapterTextInTheLog(t *testing.T) {
+	registerFakeAdapters()
+	const marker = "dependency-marker-7f3a"
+	var logs bytes.Buffer
+	a, err := New(Config{
+		NodeName:               "gpu-node-1",
+		ControllerURL:          "http://controller.invalid",
+		AllowInsecureHTTP:      true,
+		SpoolPath:              t.TempDir() + "/spool.jsonl",
+		ActionJournalPath:      t.TempDir() + "/actions.jsonl",
+		HealthListenAddress:    "127.0.0.1:0",
+		RegistrationInterval:   10 * time.Second,
+		RegistrationStaleAfter: 30 * time.Second,
+		Adapters:               map[accelerator.Vendor]AdapterConfig{accelerator.VendorAMD: {Enabled: true}},
+	}, &nvml.Fake{}, slog.New(slog.NewJSONHandler(&logs, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.adapters) != 1 {
+		t.Fatalf("adapters = %d, want the AMD one", len(a.adapters))
+	}
+	rt := a.adapters[0]
+	rt.adapter = &failingAdapter{err: errors.New("amd-smi: " + marker)}
+
+	report, err := a.adapterReport(context.Background(), rt)
+	if err != nil {
+		t.Fatalf("adapterReport() error = %v", err)
+	}
+	for _, want := range []string{"amd inventory failed; the agent log has the cause", "amd capabilities unavailable; the agent log has the cause"} {
+		if !containsReason(report.ReadinessReasons, want) {
+			t.Fatalf("reasons = %q, want %q", report.ReadinessReasons, want)
+		}
+	}
+	if strings.Contains(strings.Join(report.ReadinessReasons, " | "), marker) {
+		t.Fatalf("reasons = %q carry the adapter's text", report.ReadinessReasons)
+	}
+	if !strings.Contains(logs.String(), marker) {
+		t.Fatalf("agent log = %s, want the adapter's text", logs.String())
+	}
 }

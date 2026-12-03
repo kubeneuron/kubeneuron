@@ -1058,13 +1058,22 @@ func (s *Server) handleActionResult(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// writeJSONDecodeError answers a request whose body did not decode. What is
+// wrong with the JSON is the client's to fix, so the answer says it; a body
+// too large is a 413. Any other error, as a connection that failed while the
+// body was read, is logged, and the answer is a fixed sentence.
 func writeJSONDecodeError(w http.ResponseWriter, prefix string, err error) {
-	status := http.StatusBadRequest
 	var maxBytesErr *http.MaxBytesError
 	if errors.As(err, &maxBytesErr) {
-		status = http.StatusRequestEntityTooLarge
+		http.Error(w, prefix+": "+err.Error(), http.StatusRequestEntityTooLarge)
+		return
 	}
-	http.Error(w, prefix+": "+refusalText(err), status)
+	if !jsonFeedback(err) {
+		slog.Warn("request body could not be read", "err", err)
+		http.Error(w, prefix+": the request body could not be read", http.StatusBadRequest)
+		return
+	}
+	http.Error(w, prefix+": "+refusalText(err), http.StatusBadRequest)
 }
 
 // refusalText is err's text for a plain-text refusal. A decoder's error can
@@ -1091,11 +1100,29 @@ func refusalText(err error) string {
 	return escaped.String()
 }
 
+// jsonFeedback reports whether a decode error says what is wrong with the
+// JSON itself: its syntax, a value of the wrong type, an unknown field, an
+// end too early or a second value after the first.
+func jsonFeedback(err error) bool {
+	var syntax *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	switch {
+	case errors.As(err, &syntax), errors.As(err, &typeErr),
+		errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, errMultipleJSONValues):
+		return true
+	}
+	// encoding/json writes its other errors, as an unknown field, with this
+	// prefix.
+	return strings.HasPrefix(err.Error(), "json: ")
+}
+
+var errMultipleJSONValues = errors.New("multiple JSON values")
+
 func ensureJSONEOF(dec *json.Decoder) error {
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
 		if err == nil {
-			return errors.New("multiple JSON values")
+			return errMultipleJSONValues
 		}
 		return err
 	}

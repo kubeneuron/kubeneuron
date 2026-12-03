@@ -37,3 +37,17 @@ func TestDeliveryErrorsNeverCarryTheEndpointSecret(t *testing.T) {
 		}
 	}
 }
+
+// A non-2xx answer is reported by its status code: Slack's body, which the
+// retry and dead-letter log lines would repeat, is not.
+func TestDeliveryErrorCarriesOnlyTheStatusCode(t *testing.T) {
+	const marker = "dependency-marker-7f3a"
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "invalid_payload "+marker, http.StatusBadRequest)
+	}))
+	defer failing.Close()
+	err := New(failing.URL).Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventOpened, Incident: &types.Incident{ID: "inc-1"}})
+	if err == nil || err.Error() != "slack: webhook returned HTTP 400" {
+		t.Fatalf("err = %v, want the status code only", err)
+	}
+}

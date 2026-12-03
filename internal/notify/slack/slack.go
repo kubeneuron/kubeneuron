@@ -149,9 +149,11 @@ func (n *Notifier) send(ctx context.Context, url, text string) error {
 		return fmt.Errorf("slack: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	// The body and the reason phrase are Slack's text; the retry and
+	// dead-letter log lines carry the status code only.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 	if resp.StatusCode >= 300 {
-		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("slack: webhook returned %s: %s", resp.Status, detail)
+		return fmt.Errorf("slack: webhook returned HTTP %d", resp.StatusCode)
 	}
 	return nil
 }
