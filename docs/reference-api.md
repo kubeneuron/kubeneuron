@@ -94,6 +94,13 @@ disabled, the response carries `KubeNeuron-Unavailable: standby` or
 `KubeNeuron-Unavailable: operator-api-disabled`, so a client can tell the two
 apart without parsing the error text.
 
+An error text is KubeNeuron's own sentence. When an error comes from
+Kubernetes, the workflow store or a cloud provider, the remediation
+intelligence routes, the impact preview routes and the published
+configuration in `GET /api/v1/runtime-config` answer a fixed text, such as
+`invalid request; the controller log has the error`, and the controller log
+keeps the error.
+
 ## Health and metrics
 
 | Route | Auth | Purpose |
@@ -113,7 +120,8 @@ apart without parsing the error text.
 | Route | Purpose |
 |---|---|
 | `GET /api/v1/incidents` | list; filters `?state=OPEN,EXECUTING&node=<node>&limit=<n>`. An incident whose remove-first replacement waits carries `remove_first_held`, the line `kubeneuronctl status` prints for it. An `ecc-dbe-history` incident in `OBSERVING` carries `observed_lifetime_count: true`: `kubeneuronctl status` and the panel's Overview do not count it with the other incidents |
-| `GET /api/v1/incidents/{id}` | detail including the audit trail, the latest observed Kubernetes node conditions and the [incident evidence](#incident-evidence). Both provide context only and cannot trigger or authorize recovery. |
+| `GET /api/v1/incidents/{id}` | detail including the audit trail, the latest observed Kubernetes node conditions and the [incident evidence](#incident-evidence). Both provide context only and cannot trigger or authorize recovery. The audit trail leaves out text from a cloud provider or an agent (see [Details in the audit trail](#details-in-the-audit-trail)) |
+| `GET /api/v1/incidents/{id}/diagnostics` | the same detail with that text. Needs the operator API token, or a Kubernetes token whose RBAC grants `get` on the subresource `kubeneurons/diagnostics` of this installation; `get` on the object alone is refused with `403` naming that rule. A panel session gets `403` |
 | `POST /api/v1/incidents` | manual remediation trigger; body `{"node","class","actor?","gpu_uuid?","gpu_index?"}` — `node` and `class` are required; a `node` that cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is refused with `400`, and so is a `class` with a character other than the letters a–z and A–Z, digits, `-`, `_` and `.`, one that does not start with a letter or a digit, or one longer than 63 characters; `actor` only with the static token |
 | `POST /api/v1/incidents/{id}/approve` | approve the pending step; body `{"actor","reason?","park_epoch?","impact_digest?"}` |
 | `POST /api/v1/incidents/{id}/reject` | reject the pending step; body `{"actor","reason?","park_epoch?","impact_digest?"}` |
@@ -158,6 +166,22 @@ so, and the round stays open, so make the decision again.
 With a Kubernetes credential the audit
 actor is the authenticated principal and the body `actor` is ignored; with
 the static token the claim is recorded as `token:<actor>`.
+
+### Details in the audit trail
+
+An audit record's `result` is KubeNeuron's own sentence. The text behind it,
+an error from a cloud provider, Kubernetes or an agent, or a step's output,
+is in the record's `params.detail`, and the error behind a handover in
+`params.cause`. That text can name a cloud account, a role, a provider ID, a
+node address or a GPU serial. `GET /api/v1/incidents/{id}` leaves out
+`params.detail` and `params.cause`, and it and the incident list leave such
+text out of the incident's own fields. A record written by an
+earlier release has no `params.detail`; when its kind can carry such text in
+its `result`, the result is replaced with `details withheld: …`. Each record
+that lost something carries `"details_withheld": true`. The panel and
+`kubeneuronctl incidents show` print the own sentences and say how to read the
+rest: `kubeneuronctl incidents show <id> --details`, which reads
+`GET /api/v1/incidents/{id}/diagnostics`.
 
 
 ### Incident evidence
@@ -252,8 +276,8 @@ replaces a node without approval only when the fault location is
 | Route | Purpose |
 |---|---|
 | `GET /api/v1/pools` | Read the leader’s cached accelerator pool assessments before an incident; the [CLI reference](reference-cli.md) says, under `kubeneuronctl pools`, when the leader checks a pool again. The response contains a `pools` array with pool name, cloud, accelerator node count, replacement policy, capability flag, and assessment. When present, `checked_at` gives the UTC assessment time, `reason_code` and `reason` explain the status, and `action` gives the operator a next step. On AKS, `tags_read` says whether the last check read the pool's replacement tags; when it is `false`, `tags_unread_reason` is `read-failed` (the check could not read the tags from Azure) or `node-machine-unknown` (the check could not find the cloud machine of the pool's node). Both are absent on EKS and GKE, for policy `none`, and before the first check. `last_capacity_refusal` gives the `reason` and the UTC time `at` of the last add-first request for a new node in the pool that the cloud refused for lack of capacity or quota in the last 7 days; it is absent when a later replacement in the pool succeeded, and for `RemoveFirst` and `none`. An explicit `RemoveFirst` policy omits the assessment status. Reads require operator authentication. A standby returns `503`. |
-| `GET /api/v1/nodes` | registered nodes with GPU inventory and heartbeat age; on Kubernetes, only records matching a node name and UID in the latest successful inventory |
-| `GET /api/v1/nodes/{node}` | one retained node record by name, including optional `deleted_at` when the controller observed its disappearance |
+| `GET /api/v1/nodes` | registered nodes with GPU inventory and heartbeat age; on Kubernetes, only records matching a node name and UID in the latest successful inventory. The SSH and BMC addresses of a bare-metal node are left out |
+| `GET /api/v1/nodes/{node}` | one retained node record by name, including optional `deleted_at` when the controller observed its disappearance; without the SSH and BMC addresses |
 | `GET /api/v1/nodes/{node}/accelerators` | latest per-vendor accelerator runtime reports |
 | `GET /api/v1/accelerator-health?node=<node>` | the elected leader's last read of every accelerator health source, one row per node, source, profile, rule and device (state `healthy`, `fault`, `unknown`, `ignored`, `no-signal`, `not-read-this-term`, or `available` for an agent's source, and `no-accelerator` for a node whose agent found no accelerator), at most 5000 rows with `truncated`; `node` is an exact name; a standby answers `503`. See [accelerator health](accelerator-health.md#seeing-what-was-read) |
 | `GET /api/v1/targets?port=<p>` | Prometheus `http_sd` target groups for the same nodes returned by the node list |
@@ -324,7 +348,7 @@ rule, or store migration.
 | Route | Purpose |
 |---|---|
 | `GET /api/v1/readiness` | stable node-name ordered fleet page with `items`, optional opaque `next_cursor`, and evaluator version |
-| `GET /api/v1/nodes/{node}/readiness` | one live explainability response: snapshot, typed decision, reason codes, limits, evidence references and effective digest; plus an additive `topology` object (the device topology classification below) when the controller classifies device topology |
+| `GET /api/v1/nodes/{node}/readiness` | one live explainability response: snapshot (without the node's SSH and BMC addresses), typed decision, reason codes, limits, evidence references and effective digest; plus an additive `topology` object (the device topology classification below) when the controller classifies device topology |
 | `GET /api/v1/nodes/{node}/topology` | one live, read-only `topology-classification/v1` document: the node's device layout and whether device-scoped actions are eligible on it |
 | `GET /api/v1/nodes/{node}/evidence` | redacted evidence-reference timeline for the current node decision |
 

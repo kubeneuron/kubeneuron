@@ -83,10 +83,12 @@ to request a token for that ServiceAccount can use it for a single CLI call:
 from `spec.auth.users` or through single sign-on, is not checked against
 Kubernetes RBAC. It can approve and reject steps, open, acknowledge and
 resolve incidents, pause and resume automation, upload candidate
-configurations, and run simulations and health checks. Three actions are
+configurations, and run simulations and health checks. Four actions are
 refused to every panel session. Downloading the workflow-store backup takes
 the operator API token or a Kubernetes token with `get` on the subresource
-`kubeneurons/backup`. Approving an autonomy plan and requesting Extended
+`kubeneurons/backup`. Reading the text from a cloud provider or an agent in
+an incident's audit trail takes the operator API token or a Kubernetes token
+with `get` on the subresource `kubeneurons/diagnostics`. Approving an autonomy plan and requesting Extended
 diagnostics need a Kubernetes token with the required group, through
 `kubeneuronctl`. Without `spec.auth.oidc.allowedEmailDomains`, every user
 that the identity provider signs in gets such a session. Give panel accounts
@@ -107,6 +109,19 @@ it. This rule covers every installation in the cluster:
 
 To limit it to one installation, add `resourceNames: ["<name>"]` to the rule,
 with the name of that KubeNeuron object.
+
+`kubeneuronctl incidents show <id> --details` reads the text from a cloud
+provider or an agent in an incident's audit trail (see
+[Details in the audit trail](reference-api.md#details-in-the-audit-trail)).
+`get` on the object does not cover it either. Grant `get` on the subresource
+`kubeneurons/diagnostics` in the same way, in a ClusterRole bound with a
+ClusterRoleBinding:
+
+```yaml
+- apiGroups: ["kubeneuron.io"]
+  resources: ["kubeneurons/diagnostics"]
+  verbs: ["get"]
+```
 
 **Rotating the operator API token or the Alertmanager webhook token.** The
 same steps rotate both, without a restart. Rotate at once if
