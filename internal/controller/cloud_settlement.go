@@ -4,7 +4,7 @@ package controller
 
 import (
 	"context"
-	"fmt"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"strings"
@@ -25,7 +25,7 @@ func cloudOperationUnsettled(inc *types.Incident) bool {
 
 func settleCloudOperation(inc *types.Incident, reason string, at time.Time) error {
 	if strings.TrimSpace(reason) == "" {
-		return fmt.Errorf("cloud operation settlement requires a reason describing what you checked")
+		return owntext.New("cloud operation settlement requires a reason describing what you checked")
 	}
 	settled := false
 	if s := inc.Successor; s != nil && (s.Open() || s.Outcome == types.SuccessorHandedOver) {
@@ -37,7 +37,7 @@ func settleCloudOperation(inc *types.Incident, reason string, at time.Time) erro
 		settled = true
 	}
 	if !settled {
-		return inc.State.WithTerminalState(fmt.Errorf("Incident %s has no open cloud operation to mark as settled.", inc.ID)) //nolint:staticcheck // Displayed verbatim by the CLI.
+		return inc.State.WithTerminalState(owntext.Errorf("Incident %s has no open cloud operation to mark as settled.", inc.ID))
 	}
 	return nil
 }
@@ -46,7 +46,7 @@ func settleCloudOperation(inc *types.Incident, reason string, at time.Time) erro
 // when a previous ordinary resolve already closed the incident.
 func (c *Controller) ResolveSettledCloudOperation(ctx context.Context, id, actor, reason string, version int, key string) (*types.Incident, bool, error) {
 	if strings.TrimSpace(actor) == "" || strings.TrimSpace(key) == "" || strings.TrimSpace(reason) == "" {
-		return nil, false, fmt.Errorf("actor, idempotency key and a reason describing what you verified are required")
+		return nil, false, owntext.New("actor, idempotency key and a reason describing what you verified are required")
 	}
 	digest := incidentOperationDigest("cloud-operation-settled", id, actor, reason, version)
 	var inc *types.Incident
@@ -54,7 +54,7 @@ func (c *Controller) ResolveSettledCloudOperation(ctx context.Context, id, actor
 	err := c.store.WithTx(ctx, func(tx store.Tx) error {
 		op, ok := tx.(store.OperationalTx)
 		if !ok {
-			return fmt.Errorf("cloud settlement requires transactional idempotency")
+			return owntext.New("cloud settlement requires transactional idempotency")
 		}
 		record, created, err := op.PutOperationalIdempotency(ctx, &types.OperationalIdempotencyRecord{Kind: types.ResourceIncidentOperation, Actor: actor, Key: incidentOperationKey("resolve", key), RequestDigest: digest, ResourceID: id})
 		if err != nil {
@@ -78,7 +78,7 @@ func (c *Controller) ResolveSettledCloudOperation(ctx context.Context, id, actor
 		from := inc.State
 		s := inc.Successor
 		if !from.Halted() && s.Open() {
-			return fmt.Errorf("the current replacement is still active; check the incident again when it needs an operator")
+			return owntext.New("the current replacement is still active; check the incident again when it needs an operator")
 		}
 		if !from.Halted() && s != nil && s.Outcome == types.SuccessorHandedOver {
 			if s.Operation != "" && s.Operation != successorOperation(inc) {

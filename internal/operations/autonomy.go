@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/decision"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -228,6 +229,7 @@ type AutonomyRollout struct {
 	Failures         int                       `json:"failures"`
 	ExecutionMode    string                    `json:"execution_mode"`
 	Reason           string                    `json:"reason,omitempty"`
+	ReasonSource     string                    `json:"reason_source,omitempty"`
 	CreatedAt        time.Time                 `json:"created_at"`
 	UpdatedAt        time.Time                 `json:"updated_at"`
 }
@@ -237,7 +239,7 @@ func (m *Manager) CreateAutonomyPlan(ctx context.Context, actor string, request 
 		return nil, false, err
 	}
 	if strings.TrimSpace(actor) == "" || strings.TrimSpace(request.IdempotencyKey) == "" {
-		return nil, false, fmt.Errorf("actor and idempotency key are required")
+		return nil, false, owntext.New("actor and idempotency key are required")
 	}
 	// REST callers may omit an expiry, but an autonomy envelope must never be
 	// unbounded.  Kubernetes CRs deliberately keep expiresAt required so a
@@ -269,7 +271,7 @@ func (m *Manager) CreateAutonomyPlan(ctx context.Context, actor string, request 
 		// review error the caller should be able to correct and retry.
 		simulation, getErr := m.getSimulation(ctx, request.SimulationID)
 		if getErr != nil {
-			return nil, false, fmt.Errorf("autonomy plan simulation: %w", getErr)
+			return nil, false, owntext.Errorf("autonomy plan simulation: %w", getErr)
 		}
 		attachedSimulation = simulation
 		provisional := &GPUAutonomyPlan{
@@ -360,7 +362,7 @@ func (m *Manager) attachSimulation(ctx context.Context, w store.OperationalWrite
 		return nil, store.ErrOperationalConflict
 	}
 	if plan.State != AutonomyDraft {
-		return nil, fmt.Errorf("%w: plan %q is %s", ErrInvalidState, planID, plan.State)
+		return nil, owntext.Errorf("%w: plan %q is %s", ErrInvalidState, planID, plan.State)
 	}
 	simulation, err := m.getSimulationIn(ctx, w, simulationID)
 	if err != nil {
@@ -408,20 +410,20 @@ func (m *Manager) approveAutonomyPlan(ctx context.Context, w store.OperationalWr
 		return nil, store.ErrOperationalConflict
 	}
 	if plan.State != AutonomySimulated && plan.State != AutonomyAwaitingApproval {
-		return nil, fmt.Errorf("%w: plan %q is %s", ErrInvalidState, planID, plan.State)
+		return nil, owntext.Errorf("%w: plan %q is %s", ErrInvalidState, planID, plan.State)
 	}
 	if !containsString(plan.Approvals.RequiredRoles, role) {
-		return nil, fmt.Errorf("approval role %q is not required by plan %q", role, planID)
+		return nil, owntext.Errorf("approval role %q is not required by plan %q", role, planID)
 	}
 	for _, approval := range plan.ApprovalRecords {
 		if approval.Role == role {
 			if approval.Actor == actor && approval.ConfigDigest == plan.ConfigDigest {
 				return plan, nil // idempotent same actor/role click.
 			}
-			return nil, fmt.Errorf("%w: role %q is already approved", ErrInvalidState, role)
+			return nil, owntext.Errorf("%w: role %q is already approved", ErrInvalidState, role)
 		}
 		if plan.Approvals.DistinctSubjects && approval.Actor == actor {
-			return nil, fmt.Errorf("%w: actor %q may not satisfy multiple approval roles", ErrInvalidState, actor)
+			return nil, owntext.Errorf("%w: actor %q may not satisfy multiple approval roles", ErrInvalidState, actor)
 		}
 	}
 	plan.ApprovalRecords = append(plan.ApprovalRecords, AutonomyApproval{Actor: actor, Role: role, ConfigDigest: plan.ConfigDigest, ApprovedAt: m.now().UTC()})
@@ -455,27 +457,27 @@ func (m *Manager) ApproveAutonomyPlanRequest(ctx context.Context, actor, planID,
 
 func (m *Manager) PauseAutonomyPlan(ctx context.Context, actor, planID, reason string, expectedVersion int) (*GPUAutonomyPlan, error) {
 	return m.planInTx(ctx, func(w store.OperationalTx) (*GPUAutonomyPlan, error) {
-		return m.transitionAutonomyPlan(ctx, w, actor, planID, AutonomyPaused, reason, expectedVersion)
+		return m.transitionAutonomyPlan(ctx, w, actor, planID, AutonomyPaused, reason, operatorReason, expectedVersion)
 	})
 }
 
 func (m *Manager) PauseAutonomyPlanRequest(ctx context.Context, actor, planID, reason string, mutation AutonomyMutation) (*GPUAutonomyPlan, bool, error) {
 	return m.autonomyRequest(ctx, actor, planID, "pause", mutation, map[string]string{"reason": reason},
 		func(w store.OperationalTx) (*GPUAutonomyPlan, error) {
-			return m.transitionAutonomyPlan(ctx, w, actor, planID, AutonomyPaused, reason, mutation.ExpectedVersion)
+			return m.transitionAutonomyPlan(ctx, w, actor, planID, AutonomyPaused, reason, operatorReason, mutation.ExpectedVersion)
 		})
 }
 
 func (m *Manager) RollbackAutonomyPlan(ctx context.Context, actor, planID, reason string, expectedVersion int) (*GPUAutonomyPlan, error) {
 	return m.planInTx(ctx, func(w store.OperationalTx) (*GPUAutonomyPlan, error) {
-		return m.transitionAutonomyPlan(ctx, w, actor, planID, AutonomyRolledBack, reason, expectedVersion)
+		return m.transitionAutonomyPlan(ctx, w, actor, planID, AutonomyRolledBack, reason, operatorReason, expectedVersion)
 	})
 }
 
 func (m *Manager) RollbackAutonomyPlanRequest(ctx context.Context, actor, planID, reason string, mutation AutonomyMutation) (*GPUAutonomyPlan, bool, error) {
 	return m.autonomyRequest(ctx, actor, planID, "rollback", mutation, map[string]string{"reason": reason},
 		func(w store.OperationalTx) (*GPUAutonomyPlan, error) {
-			return m.transitionAutonomyPlan(ctx, w, actor, planID, AutonomyRolledBack, reason, mutation.ExpectedVersion)
+			return m.transitionAutonomyPlan(ctx, w, actor, planID, AutonomyRolledBack, reason, operatorReason, mutation.ExpectedVersion)
 		})
 }
 
@@ -498,23 +500,23 @@ func (m *Manager) resumeAutonomyPlan(ctx context.Context, w store.OperationalWri
 		return nil, store.ErrOperationalConflict
 	}
 	if plan.State != AutonomyPaused {
-		return nil, fmt.Errorf("%w: plan %q is %s", ErrInvalidState, planID, plan.State)
+		return nil, owntext.Errorf("%w: plan %q is %s", ErrInvalidState, planID, plan.State)
 	}
 	if !plan.ExpiresAt.After(m.now()) {
-		return nil, fmt.Errorf("%w: plan %q has expired", ErrInvalidState, planID)
+		return nil, owntext.Errorf("%w: plan %q has expired", ErrInvalidState, planID)
 	}
 	if !allRolesApproved(plan) {
-		return nil, fmt.Errorf("%w: plan %q no longer has all required approvals", ErrInvalidState, planID)
+		return nil, owntext.Errorf("%w: plan %q no longer has all required approvals", ErrInvalidState, planID)
 	}
 	if strings.TrimSpace(reason) == "" {
-		return nil, fmt.Errorf("resume reason is required")
+		return nil, owntext.New("resume reason is required")
 	}
 	plan.State, plan.UpdatedAt = AutonomyCanary, m.now().UTC()
 	if err := m.saveAutonomyPlan(ctx, w, resource, plan, actor); err != nil {
 		return nil, err
 	}
 	if plan.RolloutID != "" {
-		if err := m.updateAutonomyRollout(ctx, w, plan.RolloutID, AutonomyCanary, "resumed: "+reason, nil); err != nil {
+		if err := m.updateAutonomyRollout(ctx, w, plan.RolloutID, AutonomyCanary, "resumed: "+reason, operatorReason); err != nil {
 			return nil, err
 		}
 	}
@@ -531,7 +533,7 @@ func (m *Manager) ResumeAutonomyPlanRequest(ctx context.Context, actor, planID, 
 		})
 }
 
-func (m *Manager) transitionAutonomyPlan(ctx context.Context, w store.OperationalWriter, actor, planID string, target AutonomyPlanState, reason string, expectedVersion int) (*GPUAutonomyPlan, error) {
+func (m *Manager) transitionAutonomyPlan(ctx context.Context, w store.OperationalWriter, actor, planID string, target AutonomyPlanState, reason, source string, expectedVersion int) (*GPUAutonomyPlan, error) {
 	resource, plan, err := m.loadAutonomyPlan(ctx, w, planID)
 	if err != nil {
 		return nil, err
@@ -540,10 +542,10 @@ func (m *Manager) transitionAutonomyPlan(ctx context.Context, w store.Operationa
 		return nil, store.ErrOperationalConflict
 	}
 	if plan.State.terminal() {
-		return nil, fmt.Errorf("%w: plan %q is already terminal (%s)", ErrInvalidState, planID, plan.State)
+		return nil, owntext.Errorf("%w: plan %q is already terminal (%s)", ErrInvalidState, planID, plan.State)
 	}
 	if strings.TrimSpace(reason) == "" {
-		return nil, fmt.Errorf("%s reason is required", strings.ToLower(string(target)))
+		return nil, owntext.Errorf("%s reason is required", strings.ToLower(string(target)))
 	}
 	plan.State, plan.UpdatedAt = target, m.now().UTC()
 	if err := m.saveAutonomyPlan(ctx, w, resource, plan, actor); err != nil {
@@ -553,11 +555,11 @@ func (m *Manager) transitionAutonomyPlan(ctx context.Context, w store.Operationa
 		// The rollout follows the plan in the same transaction. A rollout row
 		// that is gone does not block a pause or rollback; any other failure
 		// does, so the plan and its rollout never disagree.
-		if err := m.updateAutonomyRollout(ctx, w, plan.RolloutID, target, reason, nil); err != nil && !errors.Is(err, store.ErrNotFound) {
+		if err := m.updateAutonomyRollout(ctx, w, plan.RolloutID, target, reason, source); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		}
 	}
-	if err := m.auditThrough(ctx, w, types.ResourceAutonomyPlan, plan.ID, actor, strings.ToLower(string(target)), "", plan.SimulationID, map[string]string{"reason": reason}, string(target)); err != nil {
+	if err := m.auditThrough(ctx, w, types.ResourceAutonomyPlan, plan.ID, actor, strings.ToLower(string(target)), "", plan.SimulationID, map[string]string{"reason": reason, "reason_source": source}, string(target)); err != nil {
 		return nil, err
 	}
 	return plan, nil
@@ -578,11 +580,36 @@ func (m *Manager) GetAutonomyRollout(ctx context.Context, planID string) (*Auton
 	if err := m.requireResources(); err != nil {
 		return nil, err
 	}
-	plan, err := m.getAutonomyPlan(ctx, planID)
+	resource, plan, err := m.loadAutonomyPlan(ctx, m.resources, planID)
 	if err != nil {
 		return nil, err
 	}
-	return m.getAutonomyRollout(ctx, m.resources, plan.RolloutID)
+	rollout, err := m.getAutonomyRollout(ctx, m.resources, plan.RolloutID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rollout.Observations {
+		observation := &rollout.Observations[i]
+		if summary := autonomyEffectFailureSummary(observation.EffectState); summary != "" {
+			observation.EffectSummary = summary
+		}
+	}
+	if !knownAutonomyReasonSource(rollout.ReasonSource) && rollout.Reason != "" && (rollout.State == AutonomyPaused || rollout.State == AutonomyRolledBack) {
+		// Older rollout envelopes name the creator. Only the parent plan
+		// records who made the last transition, and it may be changing.
+		if rollout.ReasonSource != "" || resource.Actor == "" || resource.Actor == "system" || plan.State != rollout.State {
+			rollout.Reason = legacyAutonomyReason
+		} else {
+			current, err := m.resources.GetOperationalResource(ctx, types.ResourceAutonomyPlan, planID)
+			if err != nil {
+				return nil, err
+			}
+			if current.Version != resource.Version {
+				rollout.Reason = legacyAutonomyReason
+			}
+		}
+	}
+	return rollout, nil
 }
 
 func (m *Manager) ListAutonomyPlans(ctx context.Context, limit int) ([]*GPUAutonomyPlan, error) {
@@ -632,7 +659,7 @@ func (m *Manager) ReconcileAutonomy(ctx context.Context) error {
 				continue
 			}
 			if !plan.ExpiresAt.After(m.now()) {
-				if _, err := m.transitionAutonomyPlanTx(ctx, "system", plan.ID, AutonomyExpired, "plan expiry elapsed", plan.ResourceVersion); err != nil && !errors.Is(err, store.ErrOperationalConflict) {
+				if _, err := m.transitionAutonomyPlanTx(ctx, plan.ID, AutonomyExpired, "plan expiry elapsed", plan.ResourceVersion); err != nil && !errors.Is(err, store.ErrOperationalConflict) {
 					return err
 				}
 				continue
@@ -643,11 +670,12 @@ func (m *Manager) ReconcileAutonomy(ctx context.Context) error {
 			switch plan.State {
 			case AutonomyCanary:
 				if err := m.admitAutonomyCanary(ctx, plan); err != nil {
-					target, reason := AutonomyPaused, err.Error()
+					m.log.WarnContext(ctx, "autonomy canary admission failed", "plan", plan.ID, "error", err)
+					target, reason := AutonomyPaused, "canary admission failed"
 					if rollout, rolloutErr := m.getAutonomyRollout(ctx, m.resources, plan.RolloutID); rolloutErr == nil && rollout.Failures > plan.Guardrails.ErrorBudget {
-						target, reason = AutonomyRolledBack, "canary exceeded error budget: "+err.Error()
+						target, reason = AutonomyRolledBack, "canary exceeded error budget"
 					}
-					if _, transitionErr := m.transitionAutonomyPlanTx(ctx, "system", plan.ID, target, reason, plan.ResourceVersion); transitionErr != nil && !errors.Is(transitionErr, store.ErrOperationalConflict) {
+					if _, transitionErr := m.transitionAutonomyPlanTx(ctx, plan.ID, target, reason, plan.ResourceVersion); transitionErr != nil && !errors.Is(transitionErr, store.ErrOperationalConflict) {
 						return transitionErr
 					}
 				}
@@ -657,7 +685,7 @@ func (m *Manager) ReconcileAutonomy(ctx context.Context) error {
 					return err
 				}
 				if rollout.Failures > plan.Guardrails.ErrorBudget {
-					if _, err := m.transitionAutonomyPlanTx(ctx, "system", plan.ID, AutonomyRolledBack, "canary exceeded error budget", plan.ResourceVersion); err != nil && !errors.Is(err, store.ErrOperationalConflict) {
+					if _, err := m.transitionAutonomyPlanTx(ctx, plan.ID, AutonomyRolledBack, "canary exceeded error budget", plan.ResourceVersion); err != nil && !errors.Is(err, store.ErrOperationalConflict) {
 						return err
 					}
 					continue
@@ -666,7 +694,8 @@ func (m *Manager) ReconcileAutonomy(ctx context.Context) error {
 					if rollout.BakeMeasuredAt == nil {
 						measurements, failures, measureErr := m.measureAutonomyBake(ctx, plan, rollout)
 						if measureErr != nil {
-							if _, transitionErr := m.transitionAutonomyPlanTx(ctx, "system", plan.ID, AutonomyPaused, "bake measurement unavailable: "+measureErr.Error(), plan.ResourceVersion); transitionErr != nil && !errors.Is(transitionErr, store.ErrOperationalConflict) {
+							m.log.WarnContext(ctx, "autonomy bake measurement unavailable", "plan", plan.ID, "error", measureErr)
+							if _, transitionErr := m.transitionAutonomyPlanTx(ctx, plan.ID, AutonomyPaused, "bake measurement unavailable", plan.ResourceVersion); transitionErr != nil && !errors.Is(transitionErr, store.ErrOperationalConflict) {
 								return transitionErr
 							}
 							continue
@@ -680,7 +709,7 @@ func (m *Manager) ReconcileAutonomy(ctx context.Context) error {
 						}
 					}
 					if rollout.Failures > plan.Guardrails.ErrorBudget {
-						if _, err := m.transitionAutonomyPlanTx(ctx, "system", plan.ID, AutonomyRolledBack, "bake measurements exceeded error budget", plan.ResourceVersion); err != nil && !errors.Is(err, store.ErrOperationalConflict) {
+						if _, err := m.transitionAutonomyPlanTx(ctx, plan.ID, AutonomyRolledBack, "bake measurements exceeded error budget", plan.ResourceVersion); err != nil && !errors.Is(err, store.ErrOperationalConflict) {
 							return err
 						}
 						continue
@@ -886,6 +915,9 @@ func (m *Manager) admitAutonomyTargets(ctx context.Context, plan *GPUAutonomyPla
 			return nil, fmt.Errorf("autonomy effect for node %s returned no record", node)
 		}
 		observation.EffectID, observation.EffectState, observation.EffectSummary = effect.ID, effect.State, effect.Summary
+		if summary := autonomyEffectFailureSummary(effect.State); summary != "" {
+			observation.EffectSummary = summary
+		}
 		observations = append(observations, observation)
 		if executeErr != nil || effect.State == "failed" {
 			rollout.Failures++
@@ -1173,14 +1205,14 @@ func (m *Manager) executeAutonomyEffect(ctx context.Context, plan *GPUAutonomyPl
 	// won the race before this check means no hardware call is made; record the
 	// reason rather than leaving an apparently runnable admission behind.
 	if err := m.ensureAutonomyEffectEnvelope(ctx, plan); err != nil {
-		if blockErr := m.blockAutonomyEffectTx(ctx, resource, effect, err.Error()); blockErr != nil {
+		if blockErr := m.blockAutonomyEffectTx(ctx, resource, effect, err); blockErr != nil {
 			return effect, blockErr
 		}
 		return effect, err
 	}
 	if !effect.Deadline.After(m.now()) {
 		err := fmt.Errorf("%w: autonomy effect %q decision evidence has expired", ErrInvalidState, effect.ID)
-		if blockErr := m.blockAutonomyEffectTx(ctx, resource, effect, err.Error()); blockErr != nil {
+		if blockErr := m.blockAutonomyEffectTx(ctx, resource, effect, err); blockErr != nil {
 			return effect, blockErr
 		}
 		return effect, err
@@ -1192,7 +1224,8 @@ func (m *Manager) executeAutonomyEffect(ctx context.Context, plan *GPUAutonomyPl
 	})
 	now = m.now().UTC()
 	if executeErr != nil {
-		effect.State, effect.Summary, effect.UpdatedAt = "failed", executeErr.Error(), now
+		m.log.WarnContext(ctx, "autonomy executor failed", "effect", effect.ID, "error", executeErr)
+		effect.State, effect.Summary, effect.UpdatedAt = "failed", autonomyEffectFailed, now
 	} else {
 		effect.State = strings.TrimSpace(result.State)
 		if effect.State == "" {
@@ -1211,6 +1244,10 @@ func (m *Manager) executeAutonomyEffect(ctx context.Context, plan *GPUAutonomyPl
 			}
 		}
 		effect.Summary, effect.Reference, effect.UpdatedAt = result.Summary, result.Reference, now
+		if effect.State == "failed" {
+			m.log.WarnContext(ctx, "autonomy executor reported failure", "effect", effect.ID, "detail", result.Summary)
+			effect.Summary = autonomyEffectFailed
+		}
 	}
 	resultState := effect.State
 	if executeErr != nil {
@@ -1262,9 +1299,9 @@ func (m *Manager) ensureAutonomyEffectEnvelope(ctx context.Context, expected *GP
 
 // transitionAutonomyPlanTx, moveAutonomyPlanTx and blockAutonomyEffectTx
 // are the reconciler's store-only transitions, each one transaction.
-func (m *Manager) transitionAutonomyPlanTx(ctx context.Context, actor, planID string, target AutonomyPlanState, reason string, expectedVersion int) (*GPUAutonomyPlan, error) {
+func (m *Manager) transitionAutonomyPlanTx(ctx context.Context, planID string, target AutonomyPlanState, reason string, expectedVersion int) (*GPUAutonomyPlan, error) {
 	return m.planInTx(ctx, func(w store.OperationalTx) (*GPUAutonomyPlan, error) {
-		return m.transitionAutonomyPlan(ctx, w, actor, planID, target, reason, expectedVersion)
+		return m.transitionAutonomyPlan(ctx, w, "system", planID, target, reason, controllerReason, expectedVersion)
 	})
 }
 
@@ -1274,9 +1311,10 @@ func (m *Manager) moveAutonomyPlanTx(ctx context.Context, expected *GPUAutonomyP
 	})
 }
 
-func (m *Manager) blockAutonomyEffectTx(ctx context.Context, resource *types.OperationalResource, effect *AutonomyEffectRecord, reason string) error {
+func (m *Manager) blockAutonomyEffectTx(ctx context.Context, resource *types.OperationalResource, effect *AutonomyEffectRecord, cause error) error {
+	m.log.WarnContext(ctx, "autonomy effect blocked", "effect", effect.ID, "error", cause)
 	return m.inTx(ctx, func(w store.OperationalTx) error {
-		return m.blockAutonomyEffect(ctx, w, resource, effect, reason)
+		return m.blockAutonomyEffect(ctx, w, resource, effect)
 	})
 }
 
@@ -1307,13 +1345,13 @@ func (m *Manager) saveAutonomyEffect(ctx context.Context, w store.OperationalWri
 	return nil
 }
 
-func (m *Manager) blockAutonomyEffect(ctx context.Context, w store.OperationalWriter, resource *types.OperationalResource, effect *AutonomyEffectRecord, reason string) error {
+func (m *Manager) blockAutonomyEffect(ctx context.Context, w store.OperationalWriter, resource *types.OperationalResource, effect *AutonomyEffectRecord) error {
 	now := m.now().UTC()
-	effect.State, effect.Summary, effect.UpdatedAt = "blocked", reason, now
+	effect.State, effect.Summary, effect.UpdatedAt = "blocked", autonomyEffectBlocked, now
 	if err := m.saveAutonomyEffect(ctx, w, resource, effect); err != nil {
 		return err
 	}
-	return m.auditThrough(ctx, w, types.ResourceAutonomyEffect, effect.ID, "system", "block-effect", "", effect.DecisionSnapshotID, nil, reason)
+	return m.auditThrough(ctx, w, types.ResourceAutonomyEffect, effect.ID, "system", "block-effect", "", effect.DecisionSnapshotID, nil, autonomyEffectBlocked)
 }
 
 func (m *Manager) moveAutonomyPlan(ctx context.Context, w store.OperationalWriter, expected *GPUAutonomyPlan, state AutonomyPlanState, reason string) error {
@@ -1335,7 +1373,7 @@ func (m *Manager) moveAutonomyPlan(ctx context.Context, w store.OperationalWrite
 		return err
 	}
 	if plan.RolloutID != "" {
-		if err := m.updateAutonomyRollout(ctx, w, plan.RolloutID, state, reason, nil); err != nil {
+		if err := m.updateAutonomyRollout(ctx, w, plan.RolloutID, state, reason, controllerReason); err != nil {
 			return err
 		}
 	}
@@ -1438,15 +1476,12 @@ func (m *Manager) saveAutonomyRollout(ctx context.Context, w store.OperationalWr
 	return nil
 }
 
-func (m *Manager) updateAutonomyRollout(ctx context.Context, w store.OperationalWriter, id string, state AutonomyPlanState, reason string, observations []AutonomyObservation) error {
+func (m *Manager) updateAutonomyRollout(ctx context.Context, w store.OperationalWriter, id string, state AutonomyPlanState, reason, source string) error {
 	rollout, err := m.getAutonomyRollout(ctx, w, id)
 	if err != nil {
 		return err
 	}
-	rollout.State, rollout.Reason, rollout.UpdatedAt = state, reason, m.now().UTC()
-	if observations != nil {
-		rollout.Observations = observations
-	}
+	rollout.State, rollout.Reason, rollout.ReasonSource, rollout.UpdatedAt = state, reason, source, m.now().UTC()
 	return m.saveAutonomyRollout(ctx, w, rollout)
 }
 
@@ -1459,7 +1494,7 @@ func (m *Manager) updateAutonomyRollout(ctx context.Context, w store.Operational
 // argument and the observed version.
 func (m *Manager) autonomyRequest(ctx context.Context, actor, planID, action string, mutation AutonomyMutation, params map[string]string, apply func(store.OperationalTx) (*GPUAutonomyPlan, error)) (*GPUAutonomyPlan, bool, error) {
 	if strings.TrimSpace(actor) == "" || strings.TrimSpace(planID) == "" || strings.TrimSpace(mutation.IdempotencyKey) == "" {
-		return nil, false, fmt.Errorf("actor, plan ID, and idempotency key are required")
+		return nil, false, owntext.New("actor, plan ID, and idempotency key are required")
 	}
 	digest := digestJSON(struct {
 		PlanID          string            `json:"plan_id"`
@@ -1511,78 +1546,78 @@ func (m *Manager) planInTx(ctx context.Context, apply func(store.OperationalTx) 
 
 func validateAutonomyRequest(request AutonomyPlanRequest, now time.Time) error {
 	if len(request.Selector) == 0 {
-		return fmt.Errorf("autonomy selector is required and cannot select every node")
+		return owntext.New("autonomy selector is required and cannot select every node")
 	}
 	for key, value := range request.Selector {
 		if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
-			return fmt.Errorf("autonomy selector contains an empty key or value")
+			return owntext.New("autonomy selector contains an empty key or value")
 		}
 	}
 	if !immutableReference(request.PolicyRef) || !immutableReference(request.ProfileRef) {
-		return fmt.Errorf("autonomy policy_ref and profile_ref must name immutable revisions (name@sha256:digest or name#generation)")
+		return owntext.New("autonomy policy_ref and profile_ref must name immutable revisions (name@sha256:digest or name#generation)")
 	}
 	if len(request.AllowedActions) != 1 {
-		return fmt.Errorf("autonomy requires exactly one allowed action per plan; create a separate bounded plan for another action")
+		return owntext.New("autonomy requires exactly one allowed action per plan; create a separate bounded plan for another action")
 	}
 	seenActions := map[types.AcceleratorAction]bool{}
 	for _, action := range request.AllowedActions {
 		if !validAutonomyAction(action) || seenActions[action] {
-			return fmt.Errorf("autonomy allowed_actions must be nonempty and unique")
+			return owntext.New("autonomy allowed_actions must be nonempty and unique")
 		}
 		seenActions[action] = true
 	}
 	if request.Evidence.MaxAge <= 0 || len(request.Evidence.RequiredSources) == 0 {
-		return fmt.Errorf("autonomy evidence.max_age and required_sources are required")
+		return owntext.New("autonomy evidence.max_age and required_sources are required")
 	}
 	sources := map[string]bool{}
 	for _, source := range request.Evidence.RequiredSources {
 		if !validAutonomyEvidenceSource(source) || sources[source] {
-			return fmt.Errorf("autonomy evidence.required_sources must be supported, nonempty, and unique")
+			return owntext.New("autonomy evidence.required_sources must be supported, nonempty, and unique")
 		}
 		sources[source] = true
 	}
 	if request.Guardrails.MaxConcurrentNodes <= 0 || request.Guardrails.MaxActionsPerHour <= 0 || request.Guardrails.ErrorBudget < 0 {
-		return fmt.Errorf("autonomy guardrail limits must be positive (error budget nonnegative)")
+		return owntext.New("autonomy guardrail limits must be positive (error budget nonnegative)")
 	}
 	if !request.Guardrails.NoActiveIncident {
-		return fmt.Errorf("autonomy guardrails.no_active_incident must be true")
+		return owntext.New("autonomy guardrails.no_active_incident must be true")
 	}
 	maintenanceWindows := map[string]bool{}
 	for _, window := range request.Guardrails.MaintenanceWindows {
 		window = strings.TrimSpace(window)
 		if window == "" || maintenanceWindows[window] {
-			return fmt.Errorf("autonomy guardrails.maintenance_windows must be nonempty and unique")
+			return owntext.New("autonomy guardrails.maintenance_windows must be nonempty and unique")
 		}
 		maintenanceWindows[window] = true
 	}
 	if request.Rollout.CanaryNodes <= 0 || request.Rollout.BakeDuration <= 0 {
-		return fmt.Errorf("autonomy rollout.canary_nodes and bake_duration must be positive")
+		return owntext.New("autonomy rollout.canary_nodes and bake_duration must be positive")
 	}
 	if request.Rollout.CanaryNodes > request.Guardrails.MaxConcurrentNodes {
-		return fmt.Errorf("autonomy rollout.canary_nodes cannot exceed guardrails.max_concurrent_nodes")
+		return owntext.New("autonomy rollout.canary_nodes cannot exceed guardrails.max_concurrent_nodes")
 	}
 	previous := request.Rollout.CanaryNodes
 	for _, target := range request.Rollout.ExpansionSteps {
 		if target <= previous {
-			return fmt.Errorf("autonomy rollout.expansion_steps must be strictly increasing and greater than canary_nodes")
+			return owntext.New("autonomy rollout.expansion_steps must be strictly increasing and greater than canary_nodes")
 		}
 		previous = target
 	}
 	if len(request.Approvals.RequiredRoles) < 2 {
-		return fmt.Errorf("autonomy requires at least two approval roles")
+		return owntext.New("autonomy requires at least two approval roles")
 	}
 	roles := map[string]bool{}
 	for _, role := range request.Approvals.RequiredRoles {
 		if strings.TrimSpace(role) == "" || roles[role] {
-			return fmt.Errorf("autonomy approval roles must be nonempty and unique")
+			return owntext.New("autonomy approval roles must be nonempty and unique")
 		}
 		roles[role] = true
 	}
 	if !request.Approvals.DistinctSubjects {
-		return fmt.Errorf("autonomy approvals must require distinct subjects")
+		return owntext.New("autonomy approvals must require distinct subjects")
 	}
 	if request.ExpiresAt.IsZero() || !request.ExpiresAt.After(now) {
-		return fmt.Errorf("autonomy expires_at must be in the future")
+		return owntext.New("autonomy expires_at must be in the future")
 	}
 	return nil
 }
@@ -1635,27 +1670,27 @@ func immutableReference(value string) bool {
 func validateSimulationForAutonomy(plan *GPUAutonomyPlan, simulation *RemediationSimulation) error {
 	if simulation == nil || !simulation.Decision.Permitted() {
 		if simulation == nil {
-			return fmt.Errorf("%w: autonomy plan simulation is unavailable", ErrInvalidState)
+			return owntext.Errorf("%w: autonomy plan simulation is unavailable", ErrInvalidState)
 		}
-		return fmt.Errorf("%w: autonomy plan simulation %q is blocked", ErrInvalidState, simulation.ID)
+		return owntext.Errorf("%w: autonomy plan simulation %q is blocked", ErrInvalidState, simulation.ID)
 	}
 	if len(plan.AllowedActions) != 1 || simulation.Action != plan.AllowedActions[0] {
-		return fmt.Errorf("%w: simulation %q action %q does not match plan action %q", ErrInvalidState, simulation.ID, simulation.Action, plan.AllowedActions[0])
+		return owntext.Errorf("%w: simulation %q action %q does not match plan action %q", ErrInvalidState, simulation.ID, simulation.Action, plan.AllowedActions[0])
 	}
 	if simulation.Scope != scopeForAutonomyAction(plan.AllowedActions[0]) {
-		return fmt.Errorf("%w: simulation %q scope %q does not match plan action scope %q", ErrInvalidState, simulation.ID, simulation.Scope, scopeForAutonomyAction(plan.AllowedActions[0]))
+		return owntext.Errorf("%w: simulation %q scope %q does not match plan action scope %q", ErrInvalidState, simulation.ID, simulation.Scope, scopeForAutonomyAction(plan.AllowedActions[0]))
 	}
 	if simulation.Scope == types.AcceleratorScopePhysicalDevice && strings.TrimSpace(simulation.DeviceID) == "" {
-		return fmt.Errorf("%w: device-scoped simulation %q has no target device", ErrInvalidState, simulation.ID)
+		return owntext.Errorf("%w: device-scoped simulation %q has no target device", ErrInvalidState, simulation.ID)
 	}
 	if targetDeviceID := strings.TrimSpace(plan.TargetDeviceID); targetDeviceID != "" && targetDeviceID != strings.TrimSpace(simulation.DeviceID) {
-		return fmt.Errorf("%w: simulation %q target device does not match the plan", ErrInvalidState, simulation.ID)
+		return owntext.Errorf("%w: simulation %q target device does not match the plan", ErrInvalidState, simulation.ID)
 	}
 	if simulation.Tenant != plan.Tenant || simulation.Cluster != plan.Cluster {
-		return fmt.Errorf("%w: simulation %q tenant/cluster scope does not match the plan", ErrInvalidState, simulation.ID)
+		return owntext.Errorf("%w: simulation %q tenant/cluster scope does not match the plan", ErrInvalidState, simulation.ID)
 	}
 	if strings.TrimSpace(simulation.Decision.ConfigDigest) == "" {
-		return fmt.Errorf("%w: simulation %q has no configuration digest", ErrInvalidState, simulation.ID)
+		return owntext.Errorf("%w: simulation %q has no configuration digest", ErrInvalidState, simulation.ID)
 	}
 	return nil
 }

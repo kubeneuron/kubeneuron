@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"go/token"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,6 +22,8 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/actuator"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
+	"github.com/kubeneuron/kubeneuron/internal/notify/pagerduty"
+	"github.com/kubeneuron/kubeneuron/internal/notify/slack"
 	"github.com/kubeneuron/kubeneuron/internal/notify/webhook"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
@@ -376,7 +381,7 @@ func errorText(expr ast.Expr) string {
 				return false // a comparison reads no text into the result
 			}
 		case *ast.Ident:
-			if n.Name == "output" || n.Name == "err" || strings.HasSuffix(n.Name, "Err") || strings.HasSuffix(n.Name, "err") {
+			if n.Name == "output" || n.Name == "cause" || n.Name == "err" || strings.HasSuffix(n.Name, "Err") || strings.HasSuffix(n.Name, "err") {
 				why = n.Name
 			}
 		}
@@ -390,5 +395,119 @@ func errorText(expr ast.Expr) string {
 func TestRemoveFirstUnavailableNotedMatchesTheError(t *testing.T) {
 	if want := cloud.ErrRemoveFirstUnavailable.Error() + ": "; types.RemoveFirstUnavailableNoted != want {
 		t.Fatalf("RemoveFirstUnavailableNoted = %q, want %q", types.RemoveFirstUnavailableNoted, want)
+	}
+}
+
+// Both restore paths keep the cause in the controller log; all three outgoing
+// bodies must still identify the node, the condition and where to investigate.
+func TestStuckRestoreChannelText(t *testing.T) {
+	for _, origin := range []string{"agent", "kubernetes"} {
+		t.Run(origin, func(t *testing.T) {
+			p := &stackPlatform{quiescedNodes: []string{"node-a"}}
+			act := &hostActuator{}
+			if origin == "agent" {
+				act.err = errors.New(poison)
+			} else {
+				p.restoreErr = errors.New(poison)
+			}
+			c, _ := stackTestControllerWithActuator(t, p, act)
+			var log bytes.Buffer
+			c.log = slog.New(slog.NewTextHandler(&log, nil))
+			seen := make(chan string, 6)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				for _, want := range []string{"node-a", "Monitoring stays DOWN", "controller log"} {
+					if !bytes.Contains(body, []byte(want)) {
+						t.Errorf("%s omitted %q: %s", r.URL.Path, want, body)
+					}
+				}
+				if bytes.Contains(body, []byte(poison)) {
+					t.Errorf("%s received the underlying cause: %s", r.URL.Path, body)
+				}
+				seen <- r.URL.Path
+			}))
+			defer server.Close()
+			c.notifier = notify.Multi{
+				slack.New(server.URL + "/slack"),
+				&pagerduty.Notifier{RoutingKey: "test", Endpoint: server.URL + "/pagerduty"},
+				webhook.New(server.URL+"/webhook", ""),
+			}
+			c.restoreAbandonedAcceleratorStacks(t.Context())
+			c.restoreAbandonedAcceleratorStacks(t.Context())
+			close(seen)
+			counts := map[string]int{}
+			for path := range seen {
+				counts[path]++
+			}
+			for _, path := range []string{"/slack", "/pagerduty", "/webhook"} {
+				if counts[path] != 1 {
+					t.Errorf("%s got %d alerts, want one", path, counts[path])
+				}
+			}
+			if !strings.Contains(log.String(), poison) {
+				t.Errorf("controller log lost the %s cause: %s", origin, log.String())
+			}
+		})
+	}
+}
+
+// A controller may send an event or retry an approval after loading an incident
+// written by an older release. Its durable reasons remain available for triage.
+func TestWebhookWithholdsLegacyReasonsOnEventAndApprovalRedelivery(t *testing.T) {
+	_, st, initial := redeliveryFixture(t, &channel{name: "notifier", down: true})
+	ctx := t.Context()
+	inc := mustIncident(t, st, initial.ID)
+	inc.Successor = &types.SuccessorRecord{Node: "spare", Reason: types.SuccessorRetryReasonPrefix + poison}
+	inc.RemoveFirst = &types.RemoveFirstRecord{MachineName: "worker", Reason: types.RemoveFirstUnavailableNoted + poison}
+	if err := st.UpdateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	stored := mustIncident(t, st, inc.ID)
+	payloads := make(chan webhook.Payload, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		if bytes.Contains(body, []byte(poison)) {
+			t.Errorf("webhook received a stored dependency reason: %s", body)
+		}
+		var payload webhook.Payload
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Error(err)
+		}
+		payloads <- payload
+	}))
+	defer server.Close()
+	hook := webhook.New(server.URL, "")
+	if err := hook.Notify(ctx, notify.NotifyEvent{Kind: notify.EventNeedsHuman, Incident: stored}); err != nil {
+		t.Fatal(err)
+	}
+	restarted := redeliveryController(st, redeliveryEngine(t), hook)
+	restarted.redeliverApprovalRequest(ctx, stored, time.Now().Add(time.Hour))
+	if len(payloads) != 2 {
+		t.Fatalf("received %d webhook bodies, want the event and the approval retry", len(payloads))
+	}
+	for _, kind := range []string{string(notify.EventNeedsHuman), "approval_required"} {
+		payload := <-payloads
+		got := payload.Incident
+		if payload.Kind != kind || got == nil || got.ID != inc.ID || got.Successor == nil || got.RemoveFirst == nil {
+			t.Fatalf("incomplete %s payload: %+v", kind, payload)
+		}
+		if got.Successor.Node != "spare" || got.RemoveFirst.MachineName != "worker" ||
+			got.Successor.Reason != types.AuditDetailsWithheld || got.RemoveFirst.Reason != types.AuditDetailsWithheld {
+			t.Errorf("wrong records in %s: %+v %+v", kind, got.Successor, got.RemoveFirst)
+		}
+		if kind == "approval_required" && (payload.Step != "reboot" || got.ApprovalEpoch != 1) {
+			t.Errorf("lost approval step or round: %+v", payload)
+		}
+	}
+	for _, original := range []*types.Incident{stored, mustIncident(t, st, inc.ID)} {
+		if original.Successor.Reason != inc.Successor.Reason || original.RemoveFirst.Reason != inc.RemoveFirst.Reason {
+			t.Error("sending a webhook changed the original incident reasons")
+		}
 	}
 }

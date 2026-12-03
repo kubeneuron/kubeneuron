@@ -13,6 +13,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
@@ -231,9 +232,9 @@ func TestAutomaticHoldsWhenThePublishedConfigurationCannotBeRead(t *testing.T) {
 	}{
 		"forbidden": {func(kube *fake.Clientset) {
 			kube.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
-				return true, nil, errors.New("configmaps \"kn-runtime\" is forbidden")
+				return true, nil, apierrors.NewForbidden(corev1.Resource("configmaps"), "kn-runtime", errors.New(dependencyText))
 			})
-		}, `the published configuration cannot be read: configmaps "kn-runtime" is forbidden`},
+		}, "the published configuration cannot be read: access to ConfigMap kn-runtime was denied; the controller log has the error"},
 		"missing":   {func(*fake.Clientset) {}, "the published configuration cannot be read: "},
 		"no digest": {func(kube *fake.Clientset) { publishDigest(t, kube, "") }, "the published configuration has no digest"},
 	} {
@@ -249,7 +250,7 @@ func TestAutomaticHoldsWhenThePublishedConfigurationCannotBeRead(t *testing.T) {
 			}
 			held := heldRows(t, c, id)
 			if len(held) == 0 || !strings.Contains(held[0].Result, ": "+tc.reason) ||
-				!strings.HasSuffix(held[0].Result, "; the step is retried when it is loaded. To check, compare source_digest in /api/v1/runtime-config with config-digest in ConfigMap kn-runtime") {
+				strings.Contains(held[0].Result, dependencyText) || !strings.HasSuffix(held[0].Result, "; the step is retried when it is loaded. To check, compare source_digest in /api/v1/runtime-config with config-digest in ConfigMap kn-runtime") {
 				t.Fatalf("held rows %v, want %q in the unloaded-configuration frame", held, tc.reason)
 			}
 		})

@@ -30,6 +30,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/topology"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -51,10 +52,10 @@ const (
 )
 
 var (
-	ErrUnavailable         = errors.New("operations: durable workflow store is unavailable")
-	ErrIncompleteInventory = errors.New("inventory snapshot is incomplete or stale")
-	ErrIdempotencyConflict = errors.New("operations: idempotency key was reused for a different request")
-	ErrInvalidState        = errors.New("operations: invalid lifecycle transition")
+	ErrUnavailable         = owntext.New("operations: durable workflow store is unavailable")
+	ErrIncompleteInventory = owntext.New("inventory snapshot is incomplete or stale")
+	ErrIdempotencyConflict = owntext.New("operations: idempotency key was reused for a different request")
+	ErrInvalidState        = owntext.New("operations: invalid lifecycle transition")
 )
 
 // SnapshotBuilder captures all mutable evidence required for one decision.
@@ -199,7 +200,7 @@ func (m *Manager) inTx(ctx context.Context, fn func(store.OperationalTx) error) 
 	}
 	transactional, ok := m.resources.(store.OperationalTransactionalStore)
 	if !ok {
-		return fmt.Errorf("%w: operational store cannot commit operational writes atomically", ErrUnavailable)
+		return owntext.Errorf("%w: operational store cannot commit operational writes atomically", ErrUnavailable)
 	}
 	return transactional.WithOperationalTx(ctx, fn)
 }
@@ -209,7 +210,7 @@ func (m *Manager) requireSnapshots() error {
 		return err
 	}
 	if m.buildSnapshot == nil {
-		return fmt.Errorf("%w: decision snapshot builder is unavailable", ErrUnavailable)
+		return owntext.Errorf("%w: decision snapshot builder is unavailable", ErrUnavailable)
 	}
 	return nil
 }
@@ -281,7 +282,7 @@ func (m *Manager) NodeReadiness(ctx context.Context, node string) (*Readiness, e
 		return nil, err
 	}
 	if strings.TrimSpace(node) == "" {
-		return nil, fmt.Errorf("node is required")
+		return nil, owntext.New("node is required")
 	}
 	snapshot, err := m.buildSnapshot(ctx, node, decision.Request{Class: decision.ActionObserve})
 	if err != nil {
@@ -315,10 +316,10 @@ func (m *Manager) NodeReadinessWithTopology(ctx context.Context, node string) (*
 // authorizes an effect.
 func (m *Manager) NodeTopology(ctx context.Context, node string) (*topology.Classification, error) {
 	if m == nil || m.buildTopology == nil {
-		return nil, fmt.Errorf("%w: topology classifier is unavailable", ErrUnavailable)
+		return nil, owntext.Errorf("%w: topology classifier is unavailable", ErrUnavailable)
 	}
 	if strings.TrimSpace(node) == "" {
-		return nil, fmt.Errorf("node is required")
+		return nil, owntext.New("node is required")
 	}
 	classification, err := m.buildTopology(ctx, node)
 	if err != nil {
@@ -366,7 +367,7 @@ func (m *Manager) FleetReadiness(ctx context.Context) ([]Readiness, error) {
 			return out, nil
 		}
 		if next <= after {
-			return nil, fmt.Errorf("%w: readiness cursor did not advance", ErrIncompleteInventory)
+			return nil, owntext.Errorf("%w: readiness cursor did not advance", ErrIncompleteInventory)
 		}
 		after = next
 	}
@@ -381,13 +382,13 @@ func (m *Manager) FleetReadinessPage(ctx context.Context, filter ReadinessFilter
 		return nil, "", err
 	}
 	if m.listNodes == nil {
-		return nil, "", fmt.Errorf("%w: node inventory lister is unavailable", ErrUnavailable)
+		return nil, "", owntext.Errorf("%w: node inventory lister is unavailable", ErrUnavailable)
 	}
 	if filter.Limit <= 0 {
 		filter.Limit = 100
 	}
 	if filter.Limit > 500 {
-		return nil, "", fmt.Errorf("readiness limit exceeds 500")
+		return nil, "", owntext.New("readiness limit exceeds 500")
 	}
 	nodes, err := m.listNodes(ctx)
 	if err != nil {
@@ -399,7 +400,7 @@ func (m *Manager) FleetReadinessPage(ctx context.Context, filter ReadinessFilter
 	// caller-owned copy keeps the lister's slice untouched.
 	for _, node := range nodes {
 		if node == nil || strings.TrimSpace(node.Name) == "" {
-			return nil, "", fmt.Errorf("%w: inventory contains a node without a name", ErrIncompleteInventory)
+			return nil, "", owntext.Errorf("%w: inventory contains a node without a name", ErrIncompleteInventory)
 		}
 	}
 	nodes = append([]*types.Node(nil), nodes...)
@@ -414,7 +415,7 @@ func (m *Manager) FleetReadinessPage(ctx context.Context, filter ReadinessFilter
 		}
 		item, err := m.NodeReadiness(ctx, node.Name)
 		if err != nil {
-			return nil, "", fmt.Errorf("readiness for node %q: %w", node.Name, err)
+			return nil, "", owntext.Errorf("readiness for node %q: %w", node.Name, err)
 		}
 		if filter.State != "" && item.Decision.State != filter.State {
 			continue
@@ -457,14 +458,14 @@ type RuntimeContractCoverageFilter struct {
 
 func (m *Manager) requireRuntimeContractCoverage() error {
 	if m == nil || m.buildRuntimeContractCoverage == nil {
-		return fmt.Errorf("%w: runtime contract coverage builder is unavailable", ErrUnavailable)
+		return owntext.Errorf("%w: runtime contract coverage builder is unavailable", ErrUnavailable)
 	}
 	return nil
 }
 
 func validRuntimeContractVendor(vendor types.AcceleratorVendor) error {
 	if !vendor.Valid() {
-		return fmt.Errorf("vendor must be a vendor id: lowercase letters, digits, and hyphens, at most %d characters (got %q)", types.MaxAcceleratorVendorLength, vendor)
+		return owntext.Errorf("vendor must be a vendor id: lowercase letters, digits, and hyphens, at most %d characters (got %q)", types.MaxAcceleratorVendorLength, vendor)
 	}
 	return nil
 }
@@ -477,7 +478,7 @@ func (m *Manager) NodeRuntimeContractCoverage(ctx context.Context, node string, 
 		return nil, err
 	}
 	if strings.TrimSpace(node) == "" {
-		return nil, fmt.Errorf("node is required")
+		return nil, owntext.New("node is required")
 	}
 	if err := validRuntimeContractVendor(vendor); err != nil {
 		return nil, err
@@ -498,7 +499,7 @@ func (m *Manager) FleetRuntimeContractCoveragePage(ctx context.Context, filter R
 		return nil, "", err
 	}
 	if m.listNodes == nil {
-		return nil, "", fmt.Errorf("%w: node inventory lister is unavailable", ErrUnavailable)
+		return nil, "", owntext.Errorf("%w: node inventory lister is unavailable", ErrUnavailable)
 	}
 	if err := validRuntimeContractVendor(filter.Vendor); err != nil {
 		return nil, "", err
@@ -507,7 +508,7 @@ func (m *Manager) FleetRuntimeContractCoveragePage(ctx context.Context, filter R
 		filter.Limit = 100
 	}
 	if filter.Limit > 500 {
-		return nil, "", fmt.Errorf("runtime contract coverage limit exceeds 500")
+		return nil, "", owntext.New("runtime contract coverage limit exceeds 500")
 	}
 	nodes, err := m.listNodes(ctx)
 	if err != nil {
@@ -519,7 +520,7 @@ func (m *Manager) FleetRuntimeContractCoveragePage(ctx context.Context, filter R
 	// caller-owned copy keeps the lister's slice untouched.
 	for _, node := range nodes {
 		if node == nil || strings.TrimSpace(node.Name) == "" {
-			return nil, "", fmt.Errorf("%w: inventory contains a node without a name", ErrIncompleteInventory)
+			return nil, "", owntext.Errorf("%w: inventory contains a node without a name", ErrIncompleteInventory)
 		}
 	}
 	nodes = append([]*types.Node(nil), nodes...)
@@ -534,7 +535,7 @@ func (m *Manager) FleetRuntimeContractCoveragePage(ctx context.Context, filter R
 		}
 		coverage, err := m.buildRuntimeContractCoverage(ctx, node.Name, filter.Vendor)
 		if err != nil {
-			return nil, "", fmt.Errorf("runtime contract coverage for node %q: %w", node.Name, err)
+			return nil, "", owntext.Errorf("runtime contract coverage for node %q: %w", node.Name, err)
 		}
 		out = append(out, coverage)
 		if len(out) == filter.Limit+1 {
@@ -567,7 +568,7 @@ func operationalNodeScopeMatches(node *types.Node, tenant, cluster string) bool 
 
 func requireSnapshotScope(snapshot decision.Snapshot, tenant, cluster string) error {
 	if !operationalNodeScopeMatches(&snapshot.Node, tenant, cluster) {
-		return fmt.Errorf("%w: node %q is outside requested tenant/cluster scope", ErrInvalidState, snapshot.Node.Name)
+		return owntext.Errorf("%w: node %q is outside requested tenant/cluster scope", ErrInvalidState, snapshot.Node.Name)
 	}
 	return nil
 }
@@ -760,13 +761,13 @@ func (m *Manager) CreateCandidate(ctx context.Context, actor string, upload Cand
 		return nil, false, err
 	}
 	if strings.TrimSpace(actor) == "" {
-		return nil, false, fmt.Errorf("actor is required")
+		return nil, false, owntext.New("actor is required")
 	}
 	if strings.TrimSpace(upload.IdempotencyKey) == "" {
-		return nil, false, fmt.Errorf("idempotency key is required")
+		return nil, false, owntext.New("idempotency key is required")
 	}
 	if len(upload.Content) == 0 || len(upload.Content) > maxCandidateBytes {
-		return nil, false, fmt.Errorf("candidate content must be between 1 and %d bytes", maxCandidateBytes)
+		return nil, false, owntext.Errorf("candidate content must be between 1 and %d bytes", maxCandidateBytes)
 	}
 	// Parse and validate before reserving the retry key. A malformed upload is
 	// not an operation, so it must not poison a key that an operator retries
@@ -782,7 +783,7 @@ func (m *Manager) CreateCandidate(ctx context.Context, actor string, upload Cand
 		expires = now.Add(defaultCandidateTTL)
 	}
 	if !expires.After(now) {
-		return nil, false, fmt.Errorf("candidate expiry must be in the future")
+		return nil, false, owntext.New("candidate expiry must be in the future")
 	}
 	digest := digestBytes(upload.Content)
 	requestDigest := digestJSON(struct {
@@ -860,7 +861,7 @@ func compileCandidate(content []byte) (candidateBundle, json.RawMessage, error) 
 		return candidateBundle{}, nil, err
 	}
 	if header.APIVersion != "kubeneuron.io/v1alpha1" {
-		return candidateBundle{}, nil, fmt.Errorf("candidate schema: unsupported apiVersion %q", header.APIVersion)
+		return candidateBundle{}, nil, owntext.Errorf("candidate schema: unsupported apiVersion %q", header.APIVersion)
 	}
 
 	var bundle candidateBundle
@@ -890,24 +891,24 @@ func compileCandidate(content []byte) (candidateBundle, json.RawMessage, error) 
 		}
 		bundle = candidateBundle{APIVersion: header.APIVersion, Kind: "CandidateConfiguration", Policies: []config.Policy{policy}}
 	default:
-		return candidateBundle{}, nil, fmt.Errorf("candidate schema: unsupported kind %q", header.Kind)
+		return candidateBundle{}, nil, owntext.Errorf("candidate schema: unsupported kind %q", header.Kind)
 	}
 	if len(bundle.AcceleratorProfiles) == 0 && len(bundle.Policies) == 0 {
-		return candidateBundle{}, nil, fmt.Errorf("candidate schema: at least one profile or policy is required")
+		return candidateBundle{}, nil, owntext.New("candidate schema: at least one profile or policy is required")
 	}
 	seenProfiles := make(map[string]struct{}, len(bundle.AcceleratorProfiles))
 	for _, profile := range bundle.AcceleratorProfiles {
 		if err := profile.Validate(); err != nil {
-			return candidateBundle{}, nil, fmt.Errorf("candidate profile %q: %w", profile.Name, err)
+			return candidateBundle{}, nil, owntext.Errorf("candidate profile %q: %w", profile.Name, err)
 		}
 		if _, exists := seenProfiles[profile.Name]; exists {
-			return candidateBundle{}, nil, fmt.Errorf("candidate schema: duplicate profile %q", profile.Name)
+			return candidateBundle{}, nil, owntext.Errorf("candidate schema: duplicate profile %q", profile.Name)
 		}
 		seenProfiles[profile.Name] = struct{}{}
 	}
 	for index, policy := range bundle.Policies {
 		if strings.TrimSpace(string(policy.Match.Class)) == "" || strings.TrimSpace(policy.Playbook) == "" {
-			return candidateBundle{}, nil, fmt.Errorf("candidate policy %d requires match.class and playbook", index)
+			return candidateBundle{}, nil, owntext.Errorf("candidate policy %d requires match.class and playbook", index)
 		}
 	}
 	normalized, err := json.Marshal(bundle)
@@ -929,7 +930,7 @@ func decodeSingleCandidateDocument(content []byte, destination any, knownFields 
 	var extra any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		if err == nil {
-			return fmt.Errorf("candidate schema: exactly one document is required")
+			return owntext.New("candidate schema: exactly one document is required")
 		}
 		return fmt.Errorf("candidate schema: %w", err)
 	}
@@ -938,10 +939,10 @@ func decodeSingleCandidateDocument(content []byte, destination any, knownFields 
 
 func compileCandidateRuntimeProfile(in candidateRuntimeProfileCR) (config.AcceleratorRuntimeProfile, error) {
 	if in.Metadata.Name == "" {
-		return config.AcceleratorRuntimeProfile{}, fmt.Errorf("candidate AcceleratorRuntimeProfile metadata.name is required")
+		return config.AcceleratorRuntimeProfile{}, owntext.New("candidate AcceleratorRuntimeProfile metadata.name is required")
 	}
 	if len(in.Spec.NodeSelector.MatchExpressions) > 0 {
-		return config.AcceleratorRuntimeProfile{}, fmt.Errorf("candidate AcceleratorRuntimeProfile nodeSelector.matchExpressions is not supported; use matchLabels")
+		return config.AcceleratorRuntimeProfile{}, owntext.New("candidate AcceleratorRuntimeProfile nodeSelector.matchExpressions is not supported; use matchLabels")
 	}
 	maxAge, err := time.ParseDuration(in.Spec.MaxReportAge)
 	if err != nil {
@@ -974,23 +975,23 @@ func compileCandidateRuntimeProfile(in candidateRuntimeProfileCR) (config.Accele
 		})
 	}
 	if err := profile.Validate(); err != nil {
-		return config.AcceleratorRuntimeProfile{}, fmt.Errorf("candidate AcceleratorRuntimeProfile %q: %w", profile.Name, err)
+		return config.AcceleratorRuntimeProfile{}, owntext.Errorf("candidate AcceleratorRuntimeProfile %q: %w", profile.Name, err)
 	}
 	return profile, nil
 }
 
 func compileCandidateRemediationPolicy(in candidateRemediationPolicyCR) (config.Policy, error) {
 	if strings.TrimSpace(in.Metadata.Name) == "" {
-		return config.Policy{}, fmt.Errorf("candidate GPURemediationPolicy metadata.name is required")
+		return config.Policy{}, owntext.New("candidate GPURemediationPolicy metadata.name is required")
 	}
 	if strings.TrimSpace(string(in.Spec.Match.Class)) == "" || strings.TrimSpace(in.Spec.PlaybookRef) == "" {
-		return config.Policy{}, fmt.Errorf("candidate GPURemediationPolicy %q requires spec.match.class and spec.playbookRef", in.Metadata.Name)
+		return config.Policy{}, owntext.Errorf("candidate GPURemediationPolicy %q requires spec.match.class and spec.playbookRef", in.Metadata.Name)
 	}
 	if in.Spec.Match.Source != "" || in.Spec.Match.Severity != "" {
-		return config.Policy{}, fmt.Errorf("candidate GPURemediationPolicy %q uses unsupported match fields source or severity", in.Metadata.Name)
+		return config.Policy{}, owntext.Errorf("candidate GPURemediationPolicy %q uses unsupported match fields source or severity", in.Metadata.Name)
 	}
 	if in.Spec.Match.Vendor != "" && !in.Spec.Match.Vendor.Valid() {
-		return config.Policy{}, fmt.Errorf("candidate GPURemediationPolicy %q has unsupported vendor %q", in.Metadata.Name, in.Spec.Match.Vendor)
+		return config.Policy{}, owntext.Errorf("candidate GPURemediationPolicy %q has unsupported vendor %q", in.Metadata.Name, in.Spec.Match.Vendor)
 	}
 	return config.Policy{
 		Match:    config.Match{Class: in.Spec.Match.Class, Vendor: in.Spec.Match.Vendor},
@@ -1058,7 +1059,7 @@ func (m *Manager) RevokeCandidate(ctx context.Context, actor, id, reason, idempo
 		return nil, false, err
 	}
 	if strings.TrimSpace(actor) == "" || strings.TrimSpace(id) == "" || strings.TrimSpace(reason) == "" || strings.TrimSpace(idempotencyKey) == "" {
-		return nil, false, fmt.Errorf("actor, candidate ID, revocation reason, and idempotency key are required")
+		return nil, false, owntext.New("actor, candidate ID, revocation reason, and idempotency key are required")
 	}
 	resource, err := m.resources.GetOperationalResource(ctx, types.ResourceCandidateConfiguration, id)
 	if err != nil {
@@ -1085,7 +1086,7 @@ func (m *Manager) RevokeCandidate(ctx context.Context, actor, id, reason, idempo
 		return nil, false, store.ErrOperationalConflict
 	}
 	if resource.State != "uploaded" {
-		return nil, false, fmt.Errorf("%w: candidate %q is %s", ErrInvalidState, id, resource.State)
+		return nil, false, owntext.Errorf("%w: candidate %q is %s", ErrInvalidState, id, resource.State)
 	}
 	var revoked, replayed *CandidateConfiguration
 	err = m.inTx(ctx, func(w store.OperationalTx) error {
@@ -1113,7 +1114,7 @@ func (m *Manager) RevokeCandidate(ctx context.Context, actor, id, reason, idempo
 			return store.ErrOperationalConflict
 		}
 		if resource.State != "uploaded" {
-			return fmt.Errorf("%w: candidate %q is %s", ErrInvalidState, id, resource.State)
+			return owntext.Errorf("%w: candidate %q is %s", ErrInvalidState, id, resource.State)
 		}
 		var candidate CandidateConfiguration
 		if err := json.Unmarshal(resource.Payload, &candidate); err != nil {
@@ -1206,20 +1207,20 @@ func (m *Manager) CreatePreview(ctx context.Context, actor, candidateID, idempot
 		return nil, false, err
 	}
 	if m.listNodes == nil {
-		return nil, false, fmt.Errorf("%w: node inventory lister is unavailable", ErrUnavailable)
+		return nil, false, owntext.Errorf("%w: node inventory lister is unavailable", ErrUnavailable)
 	}
 	if strings.TrimSpace(actor) == "" || strings.TrimSpace(candidateID) == "" || strings.TrimSpace(idempotencyKey) == "" {
-		return nil, false, fmt.Errorf("actor, candidate ID, and idempotency key are required")
+		return nil, false, owntext.New("actor, candidate ID, and idempotency key are required")
 	}
 	candidate, err := m.getCandidate(ctx, candidateID)
 	if err != nil {
 		return nil, false, err
 	}
 	if candidate.State != "uploaded" {
-		return nil, false, fmt.Errorf("%w: candidate %q is %s", ErrInvalidState, candidate.ID, candidate.State)
+		return nil, false, owntext.Errorf("%w: candidate %q is %s", ErrInvalidState, candidate.ID, candidate.State)
 	}
 	if !candidate.ExpiresAt.After(m.now()) {
-		return nil, false, fmt.Errorf("candidate %q is expired", candidate.ID)
+		return nil, false, owntext.Errorf("candidate %q is expired", candidate.ID)
 	}
 	requestDigest := digestJSON(struct {
 		CandidateID string `json:"candidate_id"`
@@ -1238,7 +1239,7 @@ func (m *Manager) CreatePreview(ctx context.Context, actor, candidateID, idempot
 	// copy keeps the lister's slice untouched.
 	for _, node := range nodes {
 		if node == nil || strings.TrimSpace(node.Name) == "" {
-			return nil, false, fmt.Errorf("%w: inventory includes an unnamed node", ErrIncompleteInventory)
+			return nil, false, owntext.Errorf("%w: inventory includes an unnamed node", ErrIncompleteInventory)
 		}
 	}
 	nodes = append([]*types.Node(nil), nodes...)
@@ -1264,10 +1265,10 @@ func (m *Manager) CreatePreview(ctx context.Context, actor, candidateID, idempot
 			// The capture error can be a Kubernetes error; it goes to the log,
 			// not into the text the operator API sends.
 			m.log.Warn("candidate preview: capturing a node failed", "node", node.Name, "err", err)
-			return nil, false, fmt.Errorf("%w: capture of node %s failed; the controller log has the error", ErrIncompleteInventory, node.Name)
+			return nil, false, owntext.Errorf("%w: capture of node %s failed; the controller log has the error", ErrIncompleteInventory, node.Name)
 		}
 		if !operationalNodeScopeMatches(&before.Node, candidate.Tenant, candidate.Cluster) {
-			return nil, false, fmt.Errorf("%w: node %s moved outside candidate tenant/cluster scope during capture", ErrIncompleteInventory, node.Name)
+			return nil, false, owntext.Errorf("%w: node %s moved outside candidate tenant/cluster scope during capture", ErrIncompleteInventory, node.Name)
 		}
 		beforeResult := m.evaluateDecision("preview", before)
 		if incomplete(beforeResult) {
@@ -1276,7 +1277,7 @@ func (m *Manager) CreatePreview(ctx context.Context, actor, candidateID, idempot
 		}
 		after, contract, err := snapshotWithCandidate(before, candidate)
 		if err != nil {
-			return nil, false, fmt.Errorf("candidate decision for node %s: %w", node.Name, err)
+			return nil, false, owntext.Errorf("candidate decision for node %s: %w", node.Name, err)
 		}
 		afterResult := m.evaluateDecision("preview", after)
 		// An After answer of Unknown normally means the captured inventory is
@@ -1291,7 +1292,7 @@ func (m *Manager) CreatePreview(ctx context.Context, actor, candidateID, idempot
 		// Defense in depth: a candidate profile can only become Eligible from
 		// fresh post-deploy evidence, which a preview never has.
 		if contract.impact.ProfileChange == RuntimeContractProfileChangeReplaced && afterResult.State == decision.StateEligible {
-			return nil, false, fmt.Errorf("candidate decision for node %s: preview produced Eligible for an undeployed candidate profile", node.Name)
+			return nil, false, owntext.Errorf("candidate decision for node %s: preview produced Eligible for an undeployed candidate profile", node.Name)
 		}
 		impact := contract.impact
 		delta := NodeDecisionDelta{Node: node.Name, Before: beforeResult, After: afterResult, Changed: !resultsEqual(beforeResult, afterResult), RuntimeContractImpact: &impact}
@@ -1334,10 +1335,10 @@ func (m *Manager) CreatePreview(ctx context.Context, actor, candidateID, idempot
 		return nil, false, err
 	}
 	if currentCandidate.ResourceVersion != candidate.ResourceVersion || currentCandidate.State != "uploaded" || currentCandidate.NormalizedDigest != candidate.NormalizedDigest {
-		return nil, false, fmt.Errorf("%w: candidate %q changed while its preview was captured", ErrInvalidState, candidate.ID)
+		return nil, false, owntext.Errorf("%w: candidate %q changed while its preview was captured", ErrInvalidState, candidate.ID)
 	}
 	if !currentCandidate.ExpiresAt.After(m.now()) {
-		return nil, false, fmt.Errorf("candidate %q is expired", candidate.ID)
+		return nil, false, owntext.Errorf("candidate %q is expired", candidate.ID)
 	}
 	reservation := &types.OperationalIdempotencyRecord{
 		Kind: types.ResourcePolicyImpactPreview, Actor: actor, Key: scopedIdempotencyKey("preview", idempotencyKey),
@@ -1462,7 +1463,7 @@ func (m *Manager) LatestPreviewForCandidate(ctx context.Context, candidateID str
 		}
 		last := resources[len(resources)-1]
 		if !options.AfterCreatedAt.IsZero() && (last.CreatedAt.Before(options.AfterCreatedAt) || (last.CreatedAt.Equal(options.AfterCreatedAt) && last.ID <= options.AfterID)) {
-			return nil, fmt.Errorf("%w: preview cursor did not advance", ErrIncompleteInventory)
+			return nil, owntext.Errorf("%w: preview cursor did not advance", ErrIncompleteInventory)
 		}
 		options.AfterCreatedAt, options.AfterID = last.CreatedAt, last.ID
 	}
@@ -1628,10 +1629,10 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 		return nil, false, err
 	}
 	if strings.TrimSpace(actor) == "" || strings.TrimSpace(request.Node) == "" || strings.TrimSpace(request.Reason) == "" || strings.TrimSpace(request.IdempotencyKey) == "" {
-		return nil, false, fmt.Errorf("actor, node, reason, and idempotency key are required")
+		return nil, false, owntext.New("actor, node, reason, and idempotency key are required")
 	}
 	if request.Profile != HealthCheckPassive && request.Profile != HealthCheckQuick && request.Profile != HealthCheckExtended {
-		return nil, false, fmt.Errorf("unsupported health-check profile %q", request.Profile)
+		return nil, false, owntext.Errorf("unsupported health-check profile %q", request.Profile)
 	}
 	request.Tenant, request.Cluster = strings.TrimSpace(request.Tenant), strings.TrimSpace(request.Cluster)
 	now := m.now().UTC()
@@ -1685,7 +1686,7 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 		return nil, false, err
 	}
 	if request.Profile != HealthCheckPassive && m.workflow == nil {
-		return nil, false, fmt.Errorf("%w: diagnostic action queue is unavailable", ErrUnavailable)
+		return nil, false, owntext.Errorf("%w: diagnostic action queue is unavailable", ErrUnavailable)
 	}
 	// A quick/extended request must atomically observe the existing queued
 	// runs and reserve its own slot before it can enqueue work. The public
@@ -1848,10 +1849,10 @@ func (m *Manager) checkDiagnosticConcurrency(ctx context.Context, node string) e
 		}
 	}
 	if nodeActive >= maxNodeActiveDiagnostics {
-		return fmt.Errorf("diagnostic concurrency limit reached for node %q", node)
+		return owntext.Errorf("diagnostic concurrency limit reached for node %q", node)
 	}
 	if fleet >= maxFleetActiveDiagnostics {
-		return fmt.Errorf("fleet diagnostic concurrency limit reached (%d)", maxFleetActiveDiagnostics)
+		return owntext.Errorf("fleet diagnostic concurrency limit reached (%d)", maxFleetActiveDiagnostics)
 	}
 	return nil
 }
@@ -1866,7 +1867,7 @@ func diagnosticDeadline(now time.Time, profile HealthCheckProfile, requested tim
 	}
 	requested = requested.UTC()
 	if !requested.After(now) || requested.After(now.Add(max)) {
-		return time.Time{}, fmt.Errorf("%s diagnostic deadline must be in the next %s", profile, max)
+		return time.Time{}, owntext.Errorf("%s diagnostic deadline must be in the next %s", profile, max)
 	}
 	return requested, nil
 }
@@ -1912,13 +1913,13 @@ func (m *Manager) ListNodeHealthChecksPage(ctx context.Context, node string, opt
 		return nil, time.Time{}, "", err
 	}
 	if strings.TrimSpace(node) == "" {
-		return nil, time.Time{}, "", fmt.Errorf("node is required")
+		return nil, time.Time{}, "", owntext.New("node is required")
 	}
 	if options.Limit <= 0 {
 		options.Limit = 100
 	}
 	if options.Limit > 500 {
-		return nil, time.Time{}, "", fmt.Errorf("health-check limit exceeds 500")
+		return nil, time.Time{}, "", owntext.New("health-check limit exceeds 500")
 	}
 	// Node is inside the normalized payload rather than an envelope column, so
 	// scan in store-sized pages. This keeps the SQL shared by SQLite/PostgreSQL
@@ -1951,7 +1952,7 @@ func (m *Manager) ListNodeHealthChecksPage(ctx context.Context, node string, opt
 		}
 		last := resources[len(resources)-1]
 		if !scan.AfterCreatedAt.IsZero() && (last.CreatedAt.Before(scan.AfterCreatedAt) || (last.CreatedAt.Equal(scan.AfterCreatedAt) && last.ID <= scan.AfterID)) {
-			return nil, time.Time{}, "", fmt.Errorf("%w: health-check cursor did not advance", ErrIncompleteInventory)
+			return nil, time.Time{}, "", owntext.Errorf("%w: health-check cursor did not advance", ErrIncompleteInventory)
 		}
 		scan.AfterCreatedAt, scan.AfterID = last.CreatedAt, last.ID
 	}
@@ -2007,11 +2008,11 @@ func (m *Manager) cancelHealthCheck(ctx context.Context, actor, id string, expec
 		return nil, false, err
 	}
 	if run.State != "queued" {
-		return nil, false, fmt.Errorf("%w: health check %q is %s", ErrInvalidState, id, run.State)
+		return nil, false, owntext.Errorf("%w: health check %q is %s", ErrInvalidState, id, run.State)
 	}
 	canceller, ok := m.workflow.(store.PendingActionCanceller)
 	if !ok {
-		return nil, false, fmt.Errorf("%w: queue does not support pending-action cancellation", ErrUnavailable)
+		return nil, false, owntext.Errorf("%w: queue does not support pending-action cancellation", ErrUnavailable)
 	}
 	cancelled, err := canceller.CancelPendingAction(ctx, run.ActionID)
 	if err != nil {
@@ -2020,7 +2021,7 @@ func (m *Manager) cancelHealthCheck(ctx context.Context, actor, id string, expec
 	if !cancelled {
 		queued, getErr := m.workflow.GetAction(ctx, run.ActionID)
 		if getErr != nil || !queued.Cancelled {
-			return nil, false, fmt.Errorf("%w: health check action is no longer pending", ErrInvalidState)
+			return nil, false, owntext.Errorf("%w: health check action is no longer pending", ErrInvalidState)
 		}
 		// Cancelled by an earlier attempt whose record did not commit.
 	}
@@ -2034,7 +2035,7 @@ func (m *Manager) cancelHealthCheck(ctx context.Context, actor, id string, expec
 			if replay {
 				replayed, err = m.getHealthCheckIn(ctx, w, id)
 				if err == nil && replayed.State != "cancelled" {
-					return fmt.Errorf("%w: prior health-check cancellation did not complete", ErrInvalidState)
+					return owntext.Errorf("%w: prior health-check cancellation did not complete", ErrInvalidState)
 				}
 				return err
 			}
@@ -2079,7 +2080,7 @@ func (m *Manager) CancelHealthCheckRequest(ctx context.Context, actor, id, idemp
 		return nil, false, err
 	}
 	if strings.TrimSpace(actor) == "" || strings.TrimSpace(id) == "" || strings.TrimSpace(idempotencyKey) == "" {
-		return nil, false, fmt.Errorf("actor, health-check ID, and idempotency key are required")
+		return nil, false, owntext.New("actor, health-check ID, and idempotency key are required")
 	}
 	digest := digestJSON(struct {
 		ID              string `json:"id"`
@@ -2096,7 +2097,7 @@ func (m *Manager) CancelHealthCheckRequest(ctx context.Context, actor, id, idemp
 			return nil, false, getErr
 		}
 		if run.State != "cancelled" {
-			return nil, false, fmt.Errorf("%w: prior health-check cancellation did not complete", ErrInvalidState)
+			return nil, false, owntext.Errorf("%w: prior health-check cancellation did not complete", ErrInvalidState)
 		}
 		return run, true, nil
 	} else if !errors.Is(lookupErr, store.ErrNotFound) {
@@ -2117,10 +2118,10 @@ func (m *Manager) CancelHealthCheckRequest(ctx context.Context, actor, id, idemp
 		return nil, false, fmt.Errorf("health check %q is corrupt: %w", id, err)
 	}
 	if current.State != "queued" {
-		return nil, false, fmt.Errorf("%w: health check %q is %s", ErrInvalidState, id, current.State)
+		return nil, false, owntext.Errorf("%w: health check %q is %s", ErrInvalidState, id, current.State)
 	}
 	if _, ok := m.workflow.(store.PendingActionCanceller); !ok {
-		return nil, false, fmt.Errorf("%w: queue does not support pending-action cancellation", ErrUnavailable)
+		return nil, false, owntext.Errorf("%w: queue does not support pending-action cancellation", ErrUnavailable)
 	}
 	return m.cancelHealthCheck(ctx, actor, id, expectedVersion, func(w store.OperationalTx) (bool, error) {
 		record, created, err := w.PutOperationalIdempotency(ctx, &types.OperationalIdempotencyRecord{
@@ -2263,7 +2264,7 @@ func (m *Manager) reconcileQueuedHealthChecks(ctx context.Context, stopReason de
 		}
 		last := resources[len(resources)-1]
 		if !filter.AfterCreatedAt.IsZero() && (last.CreatedAt.Before(filter.AfterCreatedAt) || (last.CreatedAt.Equal(filter.AfterCreatedAt) && last.ID <= filter.AfterID)) {
-			return fmt.Errorf("%w: health-check reconciliation cursor did not advance", ErrIncompleteInventory)
+			return owntext.Errorf("%w: health-check reconciliation cursor did not advance", ErrIncompleteInventory)
 		}
 		filter.AfterCreatedAt, filter.AfterID = last.CreatedAt, last.ID
 	}
@@ -2331,7 +2332,7 @@ func (m *Manager) settleTimedOutHealthChecks(ctx context.Context) error {
 		}
 		last := resources[len(resources)-1]
 		if !filter.AfterCreatedAt.IsZero() && (last.CreatedAt.Before(filter.AfterCreatedAt) || (last.CreatedAt.Equal(filter.AfterCreatedAt) && last.ID <= filter.AfterID)) {
-			return fmt.Errorf("%w: health-check settlement cursor did not advance", ErrIncompleteInventory)
+			return owntext.Errorf("%w: health-check settlement cursor did not advance", ErrIncompleteInventory)
 		}
 		filter.AfterCreatedAt, filter.AfterID = last.CreatedAt, last.ID
 	}
@@ -2416,7 +2417,7 @@ func (m *Manager) CreateSimulation(ctx context.Context, actor string, request Si
 		return nil, false, err
 	}
 	if strings.TrimSpace(actor) == "" || strings.TrimSpace(request.Node) == "" || strings.TrimSpace(request.Rationale) == "" || strings.TrimSpace(request.IdempotencyKey) == "" || strings.TrimSpace(string(request.Class)) == "" {
-		return nil, false, fmt.Errorf("actor, node, class, rationale, and idempotency key are required")
+		return nil, false, owntext.New("actor, node, class, rationale, and idempotency key are required")
 	}
 	if err := request.Class.Validate(); err != nil {
 		return nil, false, err
@@ -2588,7 +2589,7 @@ func (m *Manager) createIncidentFromSimulation(ctx context.Context, actor, simul
 		return nil, false, err
 	}
 	if m.createIncident == nil {
-		return nil, false, fmt.Errorf("%w: incident creator is unavailable", ErrUnavailable)
+		return nil, false, owntext.Errorf("%w: incident creator is unavailable", ErrUnavailable)
 	}
 	resource, err := m.resources.GetOperationalResource(ctx, types.ResourceRemediationSimulation, simulationID)
 	if err != nil {
@@ -2606,13 +2607,13 @@ func (m *Manager) createIncidentFromSimulation(ctx context.Context, actor, simul
 			incident, err := m.getIncident(ctx, simulation.IncidentID)
 			return incident, false, err
 		}
-		return nil, false, fmt.Errorf("%w: simulation already created incident %s", ErrInvalidState, simulation.IncidentID)
+		return nil, false, owntext.Errorf("%w: simulation already created incident %s", ErrInvalidState, simulation.IncidentID)
 	}
 	if !simulation.Decision.Permitted() {
 		return nil, false, fmt.Errorf("%w: simulation is blocked: %s", ErrInvalidState, simulation.Decision.HumanSummary)
 	}
 	if strings.TrimSpace(rationale) == "" {
-		return nil, false, fmt.Errorf("incident rationale is required")
+		return nil, false, owntext.New("incident rationale is required")
 	}
 	incident, err := m.createIncident(ctx, types.Signal{
 		Target: types.Target{Node: simulation.Node, GPUUUID: simulation.DeviceID}, Class: simulation.Class,
@@ -2668,7 +2669,7 @@ func (m *Manager) CreateIncidentFromSimulationRequest(ctx context.Context, actor
 		return nil, false, err
 	}
 	if strings.TrimSpace(actor) == "" || strings.TrimSpace(simulationID) == "" || strings.TrimSpace(rationale) == "" || strings.TrimSpace(idempotencyKey) == "" {
-		return nil, false, fmt.Errorf("actor, simulation ID, rationale, and idempotency key are required")
+		return nil, false, owntext.New("actor, simulation ID, rationale, and idempotency key are required")
 	}
 	digest := digestJSON(struct {
 		SimulationID    string `json:"simulation_id"`
@@ -2685,7 +2686,7 @@ func (m *Manager) CreateIncidentFromSimulationRequest(ctx context.Context, actor
 			return nil, false, getErr
 		}
 		if simulation.IncidentID == "" || m.getIncident == nil {
-			return nil, false, fmt.Errorf("%w: original simulation-to-incident request did not complete", ErrInvalidState)
+			return nil, false, owntext.Errorf("%w: original simulation-to-incident request did not complete", ErrInvalidState)
 		}
 		incident, getErr := m.getIncident(ctx, simulation.IncidentID)
 		return incident, true, getErr
@@ -2709,13 +2710,13 @@ func (m *Manager) CreateIncidentFromSimulationRequest(ctx context.Context, actor
 	}
 	if simulation.IncidentID != "" {
 		if m.getIncident == nil {
-			return nil, false, fmt.Errorf("%w: simulation already created incident %s", ErrInvalidState, simulation.IncidentID)
+			return nil, false, owntext.Errorf("%w: simulation already created incident %s", ErrInvalidState, simulation.IncidentID)
 		}
 		incident, getErr := m.getIncident(ctx, simulation.IncidentID)
 		return incident, false, getErr
 	}
 	if m.createIncident == nil {
-		return nil, false, fmt.Errorf("%w: incident creator is unavailable", ErrUnavailable)
+		return nil, false, owntext.Errorf("%w: incident creator is unavailable", ErrUnavailable)
 	}
 	if !simulation.Decision.Permitted() {
 		return nil, false, fmt.Errorf("%w: simulation is blocked: %s", ErrInvalidState, simulation.Decision.HumanSummary)
@@ -2740,7 +2741,11 @@ func (m *Manager) ListAuditEvents(ctx context.Context, filter types.OperationalA
 	if err := m.requireResources(); err != nil {
 		return nil, err
 	}
-	return m.resources.ListOperationalAuditEvents(ctx, filter)
+	events, err := m.resources.ListOperationalAuditEvents(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	return publicAutonomyAudit(events), nil
 }
 
 func newID(prefix string) string { return prefix + "-" + uuid.NewString() }

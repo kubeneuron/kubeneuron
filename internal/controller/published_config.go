@@ -12,6 +12,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	typedcore "k8s.io/client-go/kubernetes/typed/core/v1"
 )
@@ -74,7 +75,11 @@ func (c *Controller) unloadedConfig(ctx context.Context) (string, map[string]str
 	digests := map[string]string{"loaded_config_digest": loaded}
 	cm, err := p.maps.Get(ctx, p.name, metav1.GetOptions{})
 	if err != nil {
-		return fmt.Sprintf(unloadedConfigReason, "the published configuration cannot be read: "+c.ownReason("published-config/"+p.name, err), p.name), digests
+		reason := c.ownReason("published-config/"+p.name, err)
+		if apierrors.IsForbidden(err) {
+			reason = fmt.Sprintf("access to ConfigMap %s was denied; %s", p.name, reason)
+		}
+		return fmt.Sprintf(unloadedConfigReason, "the published configuration cannot be read: "+reason, p.name), digests
 	}
 	published := strings.TrimSpace(cm.Data["config-digest"])
 	digests["published_config_digest"] = published

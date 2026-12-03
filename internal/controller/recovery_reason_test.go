@@ -10,6 +10,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -23,7 +24,10 @@ func TestRecoveryHoldReasonLeavesOutADependencysText(t *testing.T) {
 	if got := c.ownReason("i1", apierrors.NewInternalError(errors.New(dependencyText))); strings.Contains(got, "secret-host") {
 		t.Fatalf("reason %q carries the Kubernetes API's text", got)
 	}
-	if got := c.ownReason("i1", errors.New("the node has no pool label")); got != "the node has no pool label" {
+	if got := c.ownReason("i1", errors.New(dependencyText)); strings.Contains(got, "secret-host") {
+		t.Fatalf("reason %q carries an unmarked dependency message", got)
+	}
+	if got := c.ownReason("i1", owntext.New("the node has no pool label")); got != "the node has no pool label" {
 		t.Fatalf("reason %q, want KubeNeuron's own text", got)
 	}
 }

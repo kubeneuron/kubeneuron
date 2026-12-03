@@ -121,6 +121,9 @@ func (n *Notifier) post(ctx context.Context, payload Payload) error {
 }
 
 func (n *Notifier) send(ctx context.Context, url, token string, payload Payload) error {
+	// A delivery, including a retried approval for an older incident, carries
+	// the same recovery reasons as an ordinary incident read.
+	payload.Incident = types.WithholdRecordDetails(payload.Incident)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("webhook: encode payload: %w", err)

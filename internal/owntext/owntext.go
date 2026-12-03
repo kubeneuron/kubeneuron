@@ -10,7 +10,8 @@ package owntext
 import (
 	"errors"
 	"fmt"
-	"reflect"
+
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
 // Own is an error whose Error() is KubeNeuron's own sentence, whatever it
@@ -30,40 +31,37 @@ type Wrapper interface {
 	KubeNeuronWrapper()
 }
 
-var (
-	plainErrorType   = reflect.TypeOf(errors.New(""))
-	wrapErrorType    = reflect.TypeOf(fmt.Errorf("%w", errors.New("")))
-	wrapErrorsType   = reflect.TypeOf(fmt.Errorf("%w%w", errors.New(""), errors.New("")))
-	joinedErrorsType = reflect.TypeOf(errors.Join(errors.New("")))
-)
+type message struct{ error }
 
-// Is reports whether err's text is KubeNeuron's own: err is Own, or it and
-// every error it wraps are Wrappers or were made by errors.New, fmt.Errorf or
-// errors.Join.
-// A value a dependency formatted with %v or %s into such an error is not
-// seen; the source scan in this package's tests keeps KubeNeuron's code
-// from doing that.
-func Is(err error) bool {
-	if _, ok := err.(Own); ok {
-		return true
-	}
-	if w, ok := err.(Wrapper); ok {
-		return Is(w.Unwrap())
-	}
-	switch reflect.TypeOf(err) {
-	case plainErrorType, wrapErrorType, wrapErrorsType, joinedErrorsType:
-	default:
-		return false
-	}
-	switch e := err.(type) {
-	case interface{ Unwrap() []error }:
-		for _, inner := range e.Unwrap() {
-			if !Is(inner) {
-				return false
-			}
+func (message) KubeNeuronText() {}
+func (m message) Unwrap() error { return m.error }
+
+// New creates an error with an application-authored message for readers.
+func New(text string) error { return message{errors.New(text)} }
+
+// Errorf formats application-authored text with public fields. Error arguments
+// keep their provenance, including when used with %w for errors.Is/As.
+func Errorf(format string, args ...any) error {
+	err := fmt.Errorf(format, args...)
+	for _, arg := range args {
+		if cause, ok := arg.(error); ok && !Is(cause) {
+			return err
 		}
-	case interface{ Unwrap() error }:
-		return Is(e.Unwrap())
 	}
-	return true
+	return message{err}
+}
+
+// Is reports whether the author explicitly marked the displayed text.
+// An unmarked outer error can add its own text even around a known sentinel.
+func Is(err error) bool {
+	switch e := err.(type) {
+	case Own:
+		return true
+	case Wrapper:
+		return Is(e.Unwrap())
+	default:
+		// The separately versioned cloud module exposes this constant message
+		// as a sentinel. Compare by identity so a wrapper cannot add text.
+		return err == cloud.ErrAddFirstUnavailable
+	}
 }

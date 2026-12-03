@@ -15,6 +15,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -123,7 +124,7 @@ func (c *Controller) DecideApproval(ctx context.Context, id, actor, channel stri
 	// step from a different park. Refuse; the walk re-parks epoch-0 incidents
 	// into round 1, and the human decides that verifiable round.
 	if inc.ApprovalEpoch == 0 {
-		return inc.State.WithTerminalState(fmt.Errorf("cannot record a decision for %s: its park predates approval rounds; the controller will re-park it — decide the fresh request", id))
+		return inc.State.WithTerminalState(owntext.Errorf("cannot record a decision for %s: its park predates approval rounds; the controller will re-park it — decide the fresh request", id))
 	}
 	if inc.State != types.StateAwaitingApproval {
 		if inc.State == types.StateExpired {
@@ -146,7 +147,7 @@ func (c *Controller) DecideApproval(ctx context.Context, id, actor, channel stri
 	// carry a round (older CLI, raw curl) and keeps the bind-to-current
 	// behavior, which the resume-time requestMismatch still guards.
 	if expectedEpoch > 0 && expectedEpoch != inc.ApprovalEpoch {
-		return inc.State.WithTerminalState(approval.RequestChanged(fmt.Errorf("the approval request for %s changed since it was displayed (you decided round %d; round %d is current) — re-read the incident and decide again",
+		return inc.State.WithTerminalState(approval.RequestChanged(owntext.Errorf("the approval request for %s changed since it was displayed (you decided round %d; round %d is current) — re-read the incident and decide again",
 			id, expectedEpoch, inc.ApprovalEpoch)))
 	}
 	// A decided round answers with its decision before anything else is
@@ -161,7 +162,7 @@ func (c *Controller) DecideApproval(ctx context.Context, id, actor, channel stri
 	}
 	request, err := c.store.GetApprovalRequest(ctx, id, inc.ApprovalEpoch)
 	if err != nil {
-		return inc.State.WithTerminalState(fmt.Errorf("cannot record a decision for %s: its current approval round has no request record; wait for the controller to re-park it", id))
+		return inc.State.WithTerminalState(owntext.Errorf("cannot record a decision for %s: its current approval round has no request record; wait for the controller to re-park it", id))
 	}
 	// The impact digest closes the same window for the preview that the
 	// epoch closes for the request: an approve may be bound to the exact
@@ -228,11 +229,11 @@ func (c *Controller) ResolveIncident(ctx context.Context, id, actor, reason stri
 // second terminal transition or sending a second resolution notification.
 func (c *Controller) ResolveIncidentRequest(ctx context.Context, id, actor, reason string, expectedVersion int, idempotencyKey string) (*types.Incident, bool, error) {
 	if strings.TrimSpace(id) == "" || strings.TrimSpace(actor) == "" || strings.TrimSpace(idempotencyKey) == "" {
-		return nil, false, fmt.Errorf("incident ID, actor, and idempotency key are required")
+		return nil, false, owntext.New("incident ID, actor, and idempotency key are required")
 	}
 	operational, ok := c.store.(store.OperationalStore)
 	if !ok {
-		return nil, false, fmt.Errorf("incident resolution requires the operational store")
+		return nil, false, owntext.New("incident resolution requires the operational store")
 	}
 	current, err := c.store.GetIncident(ctx, id)
 	if err != nil {
@@ -249,7 +250,7 @@ func (c *Controller) ResolveIncidentRequest(ctx context.Context, id, actor, reas
 			// lost a race or failed after reservation. Never masquerade that
 			// partial write as a successful resolution; the caller must reread
 			// and issue a fresh operation key if resolution is still appropriate.
-			return nil, false, fmt.Errorf("%w: prior resolution request did not reach a terminal incident state", store.ErrOperationalConflict)
+			return nil, false, owntext.Errorf("%w: prior resolution request did not reach a terminal incident state", store.ErrOperationalConflict)
 		}
 		return current, true, nil
 	} else if !errors.Is(lookupErr, store.ErrNotFound) {
@@ -278,7 +279,7 @@ func (c *Controller) ResolveIncidentRequest(ctx context.Context, id, actor, reas
 		}
 		incident, getErr := c.store.GetIncident(ctx, id)
 		if getErr == nil && incident.State != types.StateResolved {
-			return nil, false, fmt.Errorf("%w: prior resolution request did not reach a terminal incident state", store.ErrOperationalConflict)
+			return nil, false, owntext.Errorf("%w: prior resolution request did not reach a terminal incident state", store.ErrOperationalConflict)
 		}
 		return incident, true, getErr
 	}
@@ -311,11 +312,11 @@ func (c *Controller) ResolveIncidentRequest(ctx context.Context, id, actor, reas
 // browser tab cannot acknowledge a row that has already moved on.
 func (c *Controller) AcknowledgeIncident(ctx context.Context, id, actor, reason string, expectedVersion int, idempotencyKey string) (*types.Incident, bool, error) {
 	if strings.TrimSpace(id) == "" || strings.TrimSpace(actor) == "" || strings.TrimSpace(idempotencyKey) == "" {
-		return nil, false, fmt.Errorf("incident ID, actor, and idempotency key are required")
+		return nil, false, owntext.New("incident ID, actor, and idempotency key are required")
 	}
 	operational, ok := c.store.(store.OperationalStore)
 	if !ok {
-		return nil, false, fmt.Errorf("incident acknowledgement requires the operational store")
+		return nil, false, owntext.New("incident acknowledgement requires the operational store")
 	}
 	// Validate the caller's observed version before claiming the key. A bad
 	// request must never leave an idempotency reservation that makes a later
@@ -338,7 +339,7 @@ func (c *Controller) AcknowledgeIncident(ctx context.Context, id, actor, reason 
 		return nil, false, store.ErrConflict
 	}
 	if current.State.Terminal() {
-		return nil, false, fmt.Errorf("incident %q is already terminal", id)
+		return nil, false, owntext.Errorf("incident %q is already terminal", id)
 	}
 	record, created, err := operational.PutOperationalIdempotency(ctx, &types.OperationalIdempotencyRecord{
 		Kind: types.ResourceIncidentOperation, Actor: actor, Key: storageKey,
@@ -366,7 +367,7 @@ func (c *Controller) AcknowledgeIncident(ctx context.Context, id, actor, reason 
 			return store.ErrConflict
 		}
 		if incident.State.Terminal() {
-			return fmt.Errorf("incident %q is already terminal", id)
+			return owntext.Errorf("incident %q is already terminal", id)
 		}
 		ackAt = time.Now().UTC()
 		incident.UpdatedAt = ackAt

@@ -377,7 +377,7 @@ func (c *Controller) restoreAbandonedAcceleratorStacks(ctx context.Context) {
 			metrics.StackRestoreFailures.Inc()
 			c.log.Warn("restoring node accelerator state failed, will retry",
 				"node", node, "incident", incidentID, "err", err)
-			c.reportStuckRestore(ctx, node, err)
+			c.reportStuckRestore(ctx, node)
 			continue
 		}
 		restored, err := c.restoreAcceleratorStack(ctx, node)
@@ -385,7 +385,7 @@ func (c *Controller) restoreAbandonedAcceleratorStacks(ctx context.Context) {
 			metrics.StackRestoreFailures.Inc()
 			c.log.Warn("restoring accelerator stack failed, will retry",
 				"node", node, "incident", incidentID, "err", err)
-			c.reportStuckRestore(ctx, node, err)
+			c.reportStuckRestore(ctx, node)
 			continue
 		}
 		c.forgetStuckRestore(node)
@@ -407,7 +407,7 @@ func (c *Controller) restoreAbandonedAcceleratorStacks(ctx context.Context) {
 // people to ignore it; a controller restart repeats it, which is the right
 // way round. forgetStuckRestore clears the mark once a restore succeeds so a
 // later relapse is reported again.
-func (c *Controller) reportStuckRestore(ctx context.Context, node string, cause error) {
+func (c *Controller) reportStuckRestore(ctx context.Context, node string) {
 	if c.notifier == nil || !c.markCordonReported("stack-restore/"+node, "") {
 		return
 	}
@@ -421,9 +421,9 @@ func (c *Controller) reportStuckRestore(ctx context.Context, node string, cause 
 			State:  types.StateNeedsHuman,
 		},
 		Message: fmt.Sprintf(
-			"node %s has its GPU monitoring stack quiesced and the automatic restore keeps failing (%v). "+
-				"Monitoring stays DOWN on this node until the restore succeeds; check the node's agent.",
-			node, cause),
+			"node %s has its GPU monitoring stack quiesced and the automatic restore keeps failing. "+
+				"Monitoring stays DOWN on this node until the restore succeeds. Check the node's agent and the controller log.",
+			node),
 	}); err != nil {
 		c.log.Warn("stuck-restore notification failed", "node", node, "err", err)
 	}

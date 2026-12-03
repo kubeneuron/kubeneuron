@@ -206,10 +206,10 @@ func (c *Controller) ownReason(incident string, err error) string {
 func (c *Controller) addFirstAvailable(ctx context.Context, inc *types.Incident) error {
 	plat, ok := c.platform.(platform.SuccessorNodeRecycler)
 	if !ok {
-		return fmt.Errorf("%w: the platform cannot prepare a successor", cloud.ErrAddFirstUnavailable)
+		return owntext.Errorf("%w: the platform cannot prepare a successor", cloud.ErrAddFirstUnavailable)
 	}
 	if inc.CloudIdentity == nil {
-		return fmt.Errorf("%w: %s", cloud.ErrAddFirstUnavailable, c.missingCloudIdentityReason(inc.ID))
+		return owntext.Errorf("%w: %s", cloud.ErrAddFirstUnavailable, c.missingCloudIdentityReason(inc.ID))
 	}
 	if s := inc.Successor; s.Open() && s.Operation == successorOperation(inc) && s.Phase != "" {
 		return nil // already under way; the provider settles it from here
@@ -360,7 +360,7 @@ func (c *Controller) planSuccessor(ctx context.Context, inc *types.Incident) err
 	}
 	plat, ok := c.platform.(platform.SuccessorNodeRecycler)
 	if !ok || inc.CloudIdentity == nil {
-		return fmt.Errorf("%w: the platform cannot prepare a successor", cloud.ErrAddFirstUnavailable)
+		return owntext.Errorf("%w: the platform cannot prepare a successor", cloud.ErrAddFirstUnavailable)
 	}
 	expected, gpus, err := c.expectedAccelerators(ctx, inc)
 	if err != nil {
@@ -417,14 +417,14 @@ func (c *Controller) expectedAccelerators(ctx context.Context, inc *types.Incide
 	node := inc.Target.Node
 	observer, ok := c.platform.(platform.NodeResourceObserver)
 	if !ok {
-		return nil, 0, fmt.Errorf("%w: the platform cannot read node resources", cloud.ErrAddFirstUnavailable)
+		return nil, 0, owntext.Errorf("%w: the platform cannot read node resources", cloud.ErrAddFirstUnavailable)
 	}
 	res, found, err := observer.NodeResources(ctx, node)
 	if err != nil {
 		return nil, 0, fmt.Errorf("reading the resources of %s: %w", node, err)
 	}
 	if !found {
-		return nil, 0, fmt.Errorf("%w: node %s is not in the cluster", cloud.ErrAddFirstUnavailable, node)
+		return nil, 0, owntext.Errorf("%w: node %s is not in the cluster", cloud.ErrAddFirstUnavailable, node)
 	}
 	gpus := 0
 	if registered, err := c.store.GetNode(ctx, node); err == nil && registered != nil {
@@ -448,7 +448,7 @@ func (c *Controller) expectedAccelerators(ctx context.Context, inc *types.Incide
 		}
 	}
 	if len(expected) == 0 && gpus == 0 {
-		return nil, 0, fmt.Errorf("%w: %s advertises no accelerator resources and its agent reported none, so no replacement could be checked against it",
+		return nil, 0, owntext.Errorf("%w: %s advertises no accelerator resources and its agent reported none, so no replacement could be checked against it",
 			cloud.ErrAddFirstUnavailable, node)
 	}
 	return expected, gpus, nil
@@ -512,7 +512,7 @@ func (c *Controller) saveSuccessorDetail(ctx context.Context, inc *types.Inciden
 func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident) error {
 	plat, ok := c.platform.(platform.SuccessorNodeRecycler)
 	if !ok || inc.CloudIdentity == nil {
-		return fmt.Errorf("%w: the platform cannot prepare a successor", cloud.ErrAddFirstUnavailable)
+		return owntext.Errorf("%w: the platform cannot prepare a successor", cloud.ErrAddFirstUnavailable)
 	}
 	if err := c.planSuccessor(ctx, inc); err != nil {
 		return fmt.Errorf("add-first replacement: %w", err)

@@ -7,16 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/kubeneuron/kubeneuron/internal/approval"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/action"
+	"github.com/kubeneuron/kubeneuron/internal/approval"
 	"github.com/kubeneuron/kubeneuron/internal/checkpoint"
 	"github.com/kubeneuron/kubeneuron/internal/impact"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/topology"
@@ -46,12 +47,12 @@ const (
 var (
 	// ErrImpactDigestRequired: the policy requires the digest and the client
 	// sent none.
-	ErrImpactDigestRequired = errors.New("impact preview: the policy requires the decision to carry the impact_digest the human was shown")
+	ErrImpactDigestRequired = owntext.New("impact preview: the policy requires the decision to carry the impact_digest the human was shown")
 	// ErrImpactDigestMismatch: the digest is not the round's current preview.
-	ErrImpactDigestMismatch = errors.New("impact preview: the impact_digest does not match the round's current preview; re-read the incident and decide again")
+	ErrImpactDigestMismatch = owntext.New("impact preview: the impact_digest does not match the round's current preview; re-read the incident and decide again")
 	// ErrImpactPreviewUnavailable: the round's current preview is unavailable
 	// (or none exists) and the policy requires one; recompute first.
-	ErrImpactPreviewUnavailable = errors.New("impact preview: the round's preview is unavailable; recompute it before deciding")
+	ErrImpactPreviewUnavailable = owntext.New("impact preview: the round's preview is unavailable; recompute it before deciding")
 )
 
 // impactStore returns the preview store when the workflow store has one.
@@ -280,7 +281,7 @@ func (c *Controller) storeImpact(ctx context.Context, inc *types.Incident, p imp
 			// different document at the same instant was NOT stored and must
 			// not be reported as such.
 			if existing, getErr := c.impactPreviewByDigest(auditCtx, previews, inc.ID, inc.ApprovalEpoch, rec.Digest); getErr != nil || existing == nil {
-				stored = fmt.Errorf("impact preview %s collides with another record computed at the same instant", rec.Digest)
+				stored = owntext.Errorf("impact preview %s collides with another record computed at the same instant", rec.Digest)
 				c.log.Error("impact preview: store refused a colliding record", "incident", inc.ID, "round", inc.ApprovalEpoch, "err", stored)
 			}
 		default:
@@ -289,7 +290,7 @@ func (c *Controller) storeImpact(ctx context.Context, inc *types.Incident, p imp
 		}
 	} else {
 		c.log.Warn("impact preview: the workflow store retains no previews; nothing durable", "incident", inc.ID)
-		stored = fmt.Errorf("%w: the workflow store retains no impact previews", ErrImpactPreviewUnavailable)
+		stored = owntext.Errorf("%w: the workflow store retains no impact previews", ErrImpactPreviewUnavailable)
 		if err := c.store.AppendAudit(auditCtx, entry); err != nil {
 			c.log.Error("impact preview audit append failed", "incident", inc.ID, "err", err)
 		}
@@ -323,7 +324,7 @@ func (c *Controller) ImpactPreview(ctx context.Context, id string, round int) (*
 	}
 	previews, ok := c.impactStore()
 	if !ok {
-		return nil, fmt.Errorf("%w: the workflow store retains no impact previews", store.ErrNotFound)
+		return nil, owntext.Errorf("%w: the workflow store retains no impact previews", store.ErrNotFound)
 	}
 	if round <= 0 {
 		round = inc.ApprovalEpoch
@@ -348,21 +349,21 @@ func (c *Controller) ImpactPreview(ctx context.Context, id string, round int) (*
 // key can retry once the store is back.
 func (c *Controller) RecomputeImpactPreview(ctx context.Context, id, actor, idempotencyKey string) (*types.ImpactPreview, bool, error) {
 	if strings.TrimSpace(id) == "" || strings.TrimSpace(actor) == "" || strings.TrimSpace(idempotencyKey) == "" {
-		return nil, false, fmt.Errorf("incident ID, actor, and idempotency key are required")
+		return nil, false, owntext.New("incident ID, actor, and idempotency key are required")
 	}
 	if !c.runtimeConfig(ctx).Impact.Enabled {
-		return nil, false, fmt.Errorf("%w: impact preview is not enabled", ErrImpactPreviewUnavailable)
+		return nil, false, owntext.Errorf("%w: impact preview is not enabled", ErrImpactPreviewUnavailable)
 	}
 	previews, ok := c.impactStore()
 	if !ok {
-		return nil, false, fmt.Errorf("%w: the workflow store retains no impact previews", ErrImpactPreviewUnavailable)
+		return nil, false, owntext.Errorf("%w: the workflow store retains no impact previews", ErrImpactPreviewUnavailable)
 	}
 	inc, err := c.store.GetIncident(ctx, id)
 	if err != nil {
 		return nil, false, err
 	}
 	if inc.State != types.StateAwaitingApproval || inc.ApprovalEpoch <= 0 {
-		return nil, false, fmt.Errorf("%w: incident %s is in state %s, not awaiting approval", store.ErrConflict, id, inc.State)
+		return nil, false, owntext.Errorf("%w: incident %s is in state %s, not awaiting approval", store.ErrConflict, id, inc.State)
 	}
 	operational, hasOperational := c.store.(store.OperationalStore)
 	digest := incidentOperationDigest("impact-recompute", id, actor, "", inc.ApprovalEpoch)
@@ -383,11 +384,11 @@ func (c *Controller) RecomputeImpactPreview(ctx context.Context, id, actor, idem
 	}
 	p, storeErr := c.previewImpactDurable(ctx, inc, "recomputed by "+actor)
 	if p == nil {
-		return nil, false, fmt.Errorf("%w: recompute produced no record", ErrImpactPreviewUnavailable)
+		return nil, false, owntext.Errorf("%w: recompute produced no record", ErrImpactPreviewUnavailable)
 	}
 	if storeErr != nil {
 		c.log.Warn("the store refused a recomputed impact preview", "incident", id, "digest", p.Digest, "err", storeErr)
-		return nil, false, fmt.Errorf("%w: recompute computed %s but the store refused the record", ErrImpactPreviewUnavailable, p.Digest)
+		return nil, false, owntext.Errorf("%w: recompute computed %s but the store refused the record", ErrImpactPreviewUnavailable, p.Digest)
 	}
 	if err := c.appendAudit(ctx, inc, actor, auditActionImpactRecompute, fmt.Sprintf("round %d: recompute requested; new preview %s", inc.ApprovalEpoch, p.Digest)); err != nil {
 		c.log.Error("impact recompute audit append failed", "incident", id, "err", err)
@@ -433,7 +434,7 @@ func (c *Controller) impactPreviewByDigest(ctx context.Context, previews store.I
 			return rec, nil
 		}
 	}
-	return nil, fmt.Errorf("%w: no impact preview %s on round %d", store.ErrNotFound, digest, round)
+	return nil, owntext.Errorf("%w: no impact preview %s on round %d", store.ErrNotFound, digest, round)
 }
 
 // bindImpactDigest decides what an approve/reject may carry and record. With

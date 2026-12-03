@@ -11,18 +11,19 @@ import (
 	"errors"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 var (
 	// ErrNotFound is returned when a requested record does not exist.
-	ErrNotFound = errors.New("store: not found")
+	ErrNotFound = owntext.New("store: not found")
 	// ErrConflict is returned by UpdateIncident when the row still exists but
 	// its version no longer matches the caller's snapshot: another writer
 	// advanced it in between. It is the optimistic-concurrency signal that the
 	// caller must re-read and retry rather than overwrite; it is deliberately
 	// distinct from ErrNotFound, which means the row is gone for good.
-	ErrConflict = errors.New("store: incident update conflict")
+	ErrConflict = owntext.New("store: incident update conflict")
 	// ErrLeaseLost is returned when an action result is submitted with a
 	// lease that is no longer current. Callers must not treat this as a
 	// successful completion: the action may have been reclaimed and executed
@@ -52,7 +53,7 @@ var (
 	// updated from an obsolete resource version, or when an idempotency key is
 	// reused for a different request.  Callers must re-read rather than
 	// overwriting the current decision/audit state.
-	ErrOperationalConflict = errors.New("store: operational resource conflict")
+	ErrOperationalConflict = owntext.New("store: operational resource conflict")
 )
 
 // IncidentFilter narrows ListIncidents.

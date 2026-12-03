@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -35,8 +36,7 @@ func (e NotRecorded) KubeNeuronText() {}
 func (e AlreadyDecided) KubeNeuronText() {}
 
 func ExpiredRequest(id string) error {
-	//nolint:staticcheck // This operator-facing message starts a complete sentence.
-	return fmt.Errorf("The approval request for %s has already expired, so this decision was not recorded. See the incident's current state with kubeneuronctl incidents show %s", id, id)
+	return owntext.Errorf("The approval request for %s has already expired, so this decision was not recorded. See the incident's current state with kubeneuronctl incidents show %s", id, id)
 }
 
 // InvalidDecision is a decision a person cannot make: only approve and
@@ -144,7 +144,7 @@ func (m *Manager) Decide(ctx context.Context, incidentID string, step StepIdenti
 		return err
 	}
 	if inc.State != types.StateAwaitingApproval {
-		return inc.State.WithTerminalState(fmt.Errorf("incident %s is in state %s, not awaiting approval", incidentID, inc.State))
+		return inc.State.WithTerminalState(owntext.Errorf("incident %s is in state %s, not awaiting approval", incidentID, inc.State))
 	}
 	// A decided round says so even after its TTL: a withdrawn round whose
 	// step waits at a limit is not an expired request.

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -111,73 +112,73 @@ type AcceleratorActionPolicy struct {
 // NVIDIA remediation capability.
 func (p AcceleratorRuntimeProfile) Validate() error {
 	if strings.TrimSpace(p.Name) == "" {
-		return fmt.Errorf("accelerator runtime profile: name is required")
+		return owntext.New("accelerator runtime profile: name is required")
 	}
 	if strings.TrimSpace(p.Name) != p.Name {
-		return fmt.Errorf("accelerator runtime profile %q: name must not have leading or trailing whitespace", p.Name)
+		return owntext.Errorf("accelerator runtime profile %q: name must not have leading or trailing whitespace", p.Name)
 	}
 	if !p.Vendor.Valid() {
-		return fmt.Errorf("accelerator runtime profile %q: vendor %q is not a valid vendor id", p.Name, p.Vendor)
+		return owntext.Errorf("accelerator runtime profile %q: vendor %q is not a valid vendor id", p.Name, p.Vendor)
 	}
 	if len(p.NodeSelector) == 0 {
-		return fmt.Errorf("accelerator runtime profile %q: node_selector is required and cannot select every node", p.Name)
+		return owntext.Errorf("accelerator runtime profile %q: node_selector is required and cannot select every node", p.Name)
 	}
 	for key, value := range p.NodeSelector {
 		if strings.TrimSpace(key) == "" || strings.TrimSpace(key) != key {
-			return fmt.Errorf("accelerator runtime profile %q: node_selector contains an invalid label key", p.Name)
+			return owntext.Errorf("accelerator runtime profile %q: node_selector contains an invalid label key", p.Name)
 		}
 		if strings.TrimSpace(value) == "" || strings.TrimSpace(value) != value {
-			return fmt.Errorf("accelerator runtime profile %q: node_selector label %q has an invalid value", p.Name, key)
+			return owntext.Errorf("accelerator runtime profile %q: node_selector label %q has an invalid value", p.Name, key)
 		}
 	}
 	if !profileDigestPattern.MatchString(p.ProfileDigest) {
-		return fmt.Errorf("accelerator runtime profile %q: profile_digest must be a lowercase sha256 digest", p.Name)
+		return owntext.Errorf("accelerator runtime profile %q: profile_digest must be a lowercase sha256 digest", p.Name)
 	}
 	if strings.TrimSpace(p.DriverVersion) == "" || strings.TrimSpace(p.DriverVersion) != p.DriverVersion {
-		return fmt.Errorf("accelerator runtime profile %q: driver_version is required", p.Name)
+		return owntext.Errorf("accelerator runtime profile %q: driver_version is required", p.Name)
 	}
 	if strings.TrimSpace(p.RuntimeVersion) == "" || strings.TrimSpace(p.RuntimeVersion) != p.RuntimeVersion {
-		return fmt.Errorf("accelerator runtime profile %q: runtime_version is required", p.Name)
+		return owntext.Errorf("accelerator runtime profile %q: runtime_version is required", p.Name)
 	}
 	if strings.TrimSpace(p.ProfileUID) == "" || strings.TrimSpace(p.ProfileUID) != p.ProfileUID {
-		return fmt.Errorf("accelerator runtime profile %q: profile_uid is required", p.Name)
+		return owntext.Errorf("accelerator runtime profile %q: profile_uid is required", p.Name)
 	}
 	if p.ProfileGeneration <= 0 {
-		return fmt.Errorf("accelerator runtime profile %q: profile_generation must be positive", p.Name)
+		return owntext.Errorf("accelerator runtime profile %q: profile_generation must be positive", p.Name)
 	}
 	if p.MaxReportAge.Std() <= 0 {
-		return fmt.Errorf("accelerator runtime profile %q: max_report_age must be positive", p.Name)
+		return owntext.Errorf("accelerator runtime profile %q: max_report_age must be positive", p.Name)
 	}
 
 	seen := make(map[types.AcceleratorAction]map[types.AcceleratorTargetScope]struct{})
 	for _, policy := range p.AllowedActions {
 		if !validAcceleratorAction(policy.Action) {
-			return fmt.Errorf("accelerator runtime profile %q: invalid allowed action %q", p.Name, policy.Action)
+			return owntext.Errorf("accelerator runtime profile %q: invalid allowed action %q", p.Name, policy.Action)
 		}
 		if len(policy.Scopes) == 0 {
-			return fmt.Errorf("accelerator runtime profile %q: action %q has no scopes", p.Name, policy.Action)
+			return owntext.Errorf("accelerator runtime profile %q: action %q has no scopes", p.Name, policy.Action)
 		}
 		if seen[policy.Action] == nil {
 			seen[policy.Action] = make(map[types.AcceleratorTargetScope]struct{})
 		}
 		for _, scope := range policy.Scopes {
 			if !validAcceleratorScope(scope) {
-				return fmt.Errorf("accelerator runtime profile %q: action %q has invalid scope %q", p.Name, policy.Action, scope)
+				return owntext.Errorf("accelerator runtime profile %q: action %q has invalid scope %q", p.Name, policy.Action, scope)
 			}
 			if _, duplicate := seen[policy.Action][scope]; duplicate {
-				return fmt.Errorf("accelerator runtime profile %q: duplicate action %q for scope %q", p.Name, policy.Action, scope)
+				return owntext.Errorf("accelerator runtime profile %q: duplicate action %q for scope %q", p.Name, policy.Action, scope)
 			}
 			seen[policy.Action][scope] = struct{}{}
 
 			if policy.Action == types.AcceleratorActionResetDevice {
 				if scope != types.AcceleratorScopePhysicalDevice {
-					return fmt.Errorf("accelerator runtime profile %q: reset-device only supports physical-device scope", p.Name)
+					return owntext.Errorf("accelerator runtime profile %q: reset-device only supports physical-device scope", p.Name)
 				}
 				if !policy.RequireVerifiedUnpartitionedTopology {
-					return fmt.Errorf("accelerator runtime profile %q: physical reset-device requires require_verified_unpartitioned_topology=true", p.Name)
+					return owntext.Errorf("accelerator runtime profile %q: physical reset-device requires require_verified_unpartitioned_topology=true", p.Name)
 				}
 			} else if policy.RequireVerifiedUnpartitionedTopology {
-				return fmt.Errorf("accelerator runtime profile %q: require_verified_unpartitioned_topology is only valid for reset-device", p.Name)
+				return owntext.Errorf("accelerator runtime profile %q: require_verified_unpartitioned_topology is only valid for reset-device", p.Name)
 			}
 		}
 	}

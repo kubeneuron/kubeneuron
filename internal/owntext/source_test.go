@@ -23,12 +23,12 @@ var formattedErrorsAllowed = map[string]string{}
 // TestNoErrorTextFormattedIntoErrors reads the operator API, the operations
 // package, and what their errors come from: the controller, the approval
 // package and the stores. An error value formatted with %v, %s or %q into the
-// format of fmt.Errorf, or an Error() call put into an error's text, makes
-// a plain *errors.errorString that Is takes for KubeNeuron's own. Wrap it
-// with %w instead, or allow it above with the reason.
+// format of an error loses its origin. Keep the cause with %w instead, or
+// allow it above with the reason. An explicitly marked message must have
+// a constant format so its origin can be reviewed here.
 func TestNoErrorTextFormattedIntoErrors(t *testing.T) {
 	cfg := &packages.Config{Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo}
-	pkgs, err := packages.Load(cfg, "../operations", "../httpapi", "../controller", "../store/...", "../approval")
+	pkgs, err := packages.Load(cfg, "../operations", "../httpapi", "../controller", "../store/...", "../approval", "../config")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestNoErrorTextFormattedIntoErrors(t *testing.T) {
 					}
 				}
 				switch fn {
-				case "fmt.Errorf":
+				case "fmt.Errorf", "github.com/kubeneuron/kubeneuron/internal/owntext.Errorf":
 					calls++
 					tv := pkg.TypesInfo.Types[call.Args[0]]
 					if tv.Value == nil {
@@ -92,8 +92,11 @@ func TestNoErrorTextFormattedIntoErrors(t *testing.T) {
 							report(format)
 						}
 					}
-				case "errors.New":
+				case "errors.New", "github.com/kubeneuron/kubeneuron/internal/owntext.New":
 					calls++
+					if fn != "errors.New" && pkg.TypesInfo.Types[call.Args[0]].Value == nil {
+						report("owntext.New of a non-constant message")
+					}
 					if errorCall(pkg.TypesInfo, call.Args[0]) {
 						report("errors.New of an error's text")
 					}

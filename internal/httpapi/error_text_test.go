@@ -13,8 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/approval"
+	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/operations"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -34,14 +38,18 @@ func TestOperationsErrorLeavesDependencyTextToTheLog(t *testing.T) {
 		status int
 		shown  string
 	}{
-		"own validation":      {errors.New("qualification expiry is required"), http.StatusBadRequest, "qualification expiry is required"},
-		"own unavailable":     {fmt.Errorf("%w: topology classifier is unavailable", operations.ErrUnavailable), http.StatusServiceUnavailable, "topology classifier is unavailable"},
-		"foreign":             {foreignError{}, http.StatusBadRequest, "invalid request"},
-		"wrapped foreign":     {fmt.Errorf("readiness for node %q: %w", "gpu-a", foreignError{}), http.StatusBadRequest, "invalid request"},
-		"unavailable":         {fmt.Errorf("%w: topology: load node %q: %w", operations.ErrUnavailable, "gpu-a", foreignError{}), http.StatusServiceUnavailable, "operational workflows are unavailable"},
-		"incomplete":          {fmt.Errorf("%w: %w", operations.ErrIncompleteInventory, foreignError{}), http.StatusUnprocessableEntity, "inventory snapshot is incomplete or stale"},
-		"conflict":            {fmt.Errorf("%w: %w", operations.ErrInvalidState, foreignError{}), http.StatusConflict, "conflicting request"},
-		"joined with foreign": {errors.Join(errors.New("own"), foreignError{}), http.StatusBadRequest, "invalid request"},
+		"own validation":                      {owntext.New("qualification expiry is required"), http.StatusBadRequest, "qualification expiry is required"},
+		"own unavailable":                     {owntext.Errorf("%w: topology classifier is unavailable", operations.ErrUnavailable), http.StatusServiceUnavailable, "topology classifier is unavailable"},
+		"dependency errors.New":               {errors.New(errorPoison), http.StatusBadRequest, "invalid request"},
+		"dependency fmt.Errorf with sentinel": {fmt.Errorf("%s: %w", errorPoison, operations.ErrInvalidState), http.StatusConflict, "conflicting request"},
+		"join with unmarked plain error":      {errors.Join(operations.ErrUnavailable, errors.New(errorPoison)), http.StatusServiceUnavailable, "operational workflows are unavailable"},
+		"wrapped missing":                     {fmt.Errorf("%s: %w", errorPoison, store.ErrNotFound), http.StatusNotFound, "resource not found"},
+		"foreign":                             {foreignError{}, http.StatusBadRequest, "invalid request"},
+		"wrapped foreign":                     {fmt.Errorf("readiness for node %q: %w", "gpu-a", foreignError{}), http.StatusBadRequest, "invalid request"},
+		"unavailable":                         {fmt.Errorf("%w: topology: load node %q: %w", operations.ErrUnavailable, "gpu-a", foreignError{}), http.StatusServiceUnavailable, "operational workflows are unavailable"},
+		"incomplete":                          {fmt.Errorf("%w: %w", operations.ErrIncompleteInventory, foreignError{}), http.StatusUnprocessableEntity, "inventory snapshot is incomplete or stale"},
+		"conflict":                            {fmt.Errorf("%w: %w", operations.ErrInvalidState, foreignError{}), http.StatusConflict, "conflicting request"},
+		"joined with foreign":                 {errors.Join(errors.New("own"), foreignError{}), http.StatusBadRequest, "invalid request"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			logged := captureLog(t)
@@ -53,10 +61,36 @@ func TestOperationsErrorLeavesDependencyTextToTheLog(t *testing.T) {
 			if strings.Contains(rec.Body.String(), errorPoison) {
 				t.Fatalf("body carries the dependency's text: %q", rec.Body.String())
 			}
-			if wrapsForeign := errors.As(tc.err, new(foreignError)); wrapsForeign != strings.Contains(logged.String(), errorPoison) {
-				t.Fatalf("log %q; want the dependency's text there: %v", logged.String(), wrapsForeign)
+			if hasMarker := strings.Contains(tc.err.Error(), errorPoison); hasMarker != strings.Contains(logged.String(), errorPoison) {
+				t.Fatalf("log %q; want the dependency's text there: %v", logged.String(), hasMarker)
 			}
 		})
+	}
+}
+
+func TestReadinessDoesNotReturnTheInventoryListerError(t *testing.T) {
+	logged := captureLog(t)
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	manager := operations.New(operations.Options{
+		Resources: st,
+		BuildSnapshot: func(context.Context, string, decision.Request) (decision.Snapshot, error) {
+			t.Fatal("a failed inventory lookup must stop before reading a node")
+			return decision.Snapshot{}, nil
+		},
+		ListNodes: func(context.Context) ([]*types.Node, error) { return nil, errors.New(errorPoison) },
+	})
+	rec := httptest.NewRecorder()
+	operatorServer(&operationalOperator{&fakeOperator{}, manager}, "secret").
+		ServeHTTP(rec, operatorRequest(http.MethodGet, "/api/v1/readiness", "secret", ""))
+	if rec.Code != http.StatusBadRequest || strings.TrimSpace(rec.Body.String()) != "invalid request; the controller log has the error" {
+		t.Fatalf("GET readiness = %d %q", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(logged.String(), errorPoison) {
+		t.Fatalf("inventory error missing from the controller log: %s", logged)
 	}
 }
 
@@ -133,9 +167,11 @@ func TestIncidentMutationsLeaveDependencyTextToTheLog(t *testing.T) {
 			err   error
 			shown string
 		}{
-			"own":              {fmt.Errorf("%w: incident inc-1 changed since it was read", store.ErrConflict), "changed since it was read"},
-			"foreign conflict": {fmt.Errorf("%w: %w", store.ErrConflict, foreignError{}), "the controller log has the error"},
-			"foreign refusal":  {foreignError{}, "the controller log has the error"},
+			"own":                           {owntext.Errorf("%w: incident inc-1 changed since it was read", store.ErrConflict), "changed since it was read"},
+			"foreign conflict":              {fmt.Errorf("%w: %w", store.ErrConflict, foreignError{}), "the controller log has the error"},
+			"foreign refusal":               {foreignError{}, "the controller log has the error"},
+			"plain dependency error":        {errors.New(errorPoison), "the controller log has the error"},
+			"dependency prefix on sentinel": {fmt.Errorf("%s: %w", errorPoison, store.ErrConflict), "the controller log has the error"},
 		} {
 			t.Run(path.name+"/"+name, func(t *testing.T) {
 				logged := captureLog(t)
@@ -147,11 +183,24 @@ func TestIncidentMutationsLeaveDependencyTextToTheLog(t *testing.T) {
 				if rec.Code < 400 || !strings.Contains(rec.Body.String(), tc.shown) || strings.Contains(rec.Body.String(), errorPoison) {
 					t.Fatalf("= %d %q, want %q", rec.Code, rec.Body.String(), tc.shown)
 				}
-				if wrapsForeign := errors.As(tc.err, new(foreignError)); wrapsForeign != strings.Contains(logged.String(), errorPoison) {
-					t.Fatalf("log %q; want the dependency's text there: %v", logged.String(), wrapsForeign)
+				if hasMarker := strings.Contains(tc.err.Error(), errorPoison); hasMarker != strings.Contains(logged.String(), errorPoison) {
+					t.Fatalf("log %q; want the dependency's text there: %v", logged.String(), hasMarker)
 				}
 			})
 		}
+	}
+}
+
+func TestUnmarkedErrorWrappingInvalidDecisionKeeps400(t *testing.T) {
+	logged := captureLog(t)
+	op := &fakeOperator{decisionErr: fmt.Errorf("%s: %w", errorPoison, approval.InvalidDecision("other"))}
+	rec := httptest.NewRecorder()
+	operatorServer(op, "secret").ServeHTTP(rec, operatorRequest(http.MethodPost, "/api/v1/incidents/inc-1/approve", "secret", `{"actor":"alice"}`))
+	if rec.Code != http.StatusBadRequest || strings.TrimSpace(rec.Body.String()) != "invalid decision; the controller log has the error" {
+		t.Fatalf("approve = %d %q", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(logged.String(), errorPoison) {
+		t.Fatalf("log %q lacks the dependency error", logged)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/kubeneuron/kubeneuron/internal/approval"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -847,7 +848,7 @@ func TestAlreadyDecidedConflictNamesTheRecordedDecision(t *testing.T) {
 		noDecision(fmt.Sprint(refused.code), rec)
 	}
 	rec = httptest.NewRecorder()
-	operatorServer(&fakeOperator{decisionErr: approval.RequestChanged(fmt.Errorf("different round"))}, "secret").
+	operatorServer(&fakeOperator{decisionErr: approval.RequestChanged(owntext.New("different round"))}, "secret").
 		ServeHTTP(rec, operatorRequest("POST", "/api/v1/incidents/inc/approve", "secret", `{"actor":"test"}`))
 	for _, k := range []string{"X-Approval-Actor", "X-Approval-Channel", "X-Approval-Decided-At", "X-Approval-Decision"} {
 		if v, ok := rec.Header()[k]; ok {
@@ -862,8 +863,8 @@ func TestApprovalConflictHeaders(t *testing.T) {
 		kind, decision string
 	}{
 		{approval.AlreadyDecided{IncidentID: "inc", Round: 2, Prior: &types.Approval{Decision: types.ApprovalRejected}}, "already-decided", "rejected"},
-		{approval.RequestChanged(fmt.Errorf("different round")), "request-changed", ""},
-		{fmt.Errorf("expired"), "", ""},
+		{approval.RequestChanged(owntext.New("different round")), "request-changed", ""},
+		{approval.ExpiredRequest("inc"), "", ""},
 	} {
 		rec := httptest.NewRecorder()
 		operatorServer(&fakeOperator{decisionErr: tc.err}, "secret").ServeHTTP(rec, operatorRequest("POST", "/api/v1/incidents/inc/approve", "secret", `{"actor":"test"}`))

@@ -49,13 +49,13 @@ func operationalIdempotencyKey(w http.ResponseWriter, r *http.Request) (string, 
 	return key, true
 }
 
-// operationsError answers err with its own status. Most errors here are
-// KubeNeuron's own sentences. One that wraps an error of another kind
-// (Kubernetes, the store, a cloud SDK) may carry that error's text, so the
-// client gets a fixed text and the log keeps the error.
+// operationsError selects the status independently of the origin of the text.
 func operationsError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
+		if !owntext.Is(err) {
+			slog.Warn("operator API request failed", "status", http.StatusNotFound, "err", err)
+		}
 		http.Error(w, "resource not found", http.StatusNotFound)
 	case errors.Is(err, store.ErrOperationalConflict), errors.Is(err, operations.ErrIdempotencyConflict), errors.Is(err, operations.ErrInvalidState):
 		writeOwnError(w, err, http.StatusConflict, "conflicting request")

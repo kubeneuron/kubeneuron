@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/config"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -198,7 +199,7 @@ func (m *Manager) qualificationStore() (store.OperationalTransactionalStore, err
 	}
 	transactional, ok := m.resources.(store.OperationalTransactionalStore)
 	if !ok {
-		return nil, fmt.Errorf("%w: operational store cannot commit qualification writes atomically", ErrUnavailable)
+		return nil, owntext.Errorf("%w: operational store cannot commit qualification writes atomically", ErrUnavailable)
 	}
 	return transactional, nil
 }
@@ -209,7 +210,7 @@ func (m *Manager) requireQualificationDependencies() (store.OperationalTransacti
 		return nil, err
 	}
 	if m.listNodes == nil {
-		return nil, fmt.Errorf("%w: node inventory lister is unavailable", ErrUnavailable)
+		return nil, owntext.Errorf("%w: node inventory lister is unavailable", ErrUnavailable)
 	}
 	return resources, m.requireRuntimeContractCoverage()
 }
@@ -231,7 +232,7 @@ func (m *Manager) CreateRuntimeContractQualification(ctx context.Context, actor 
 		return nil, false, err
 	}
 	if strings.TrimSpace(actor) == "" || strings.TrimSpace(request.IdempotencyKey) == "" {
-		return nil, false, fmt.Errorf("actor and idempotency key are required")
+		return nil, false, owntext.New("actor and idempotency key are required")
 	}
 	now := m.now().UTC()
 	names, err := normalizeQualificationRequest(&request, now)
@@ -252,16 +253,16 @@ func (m *Manager) CreateRuntimeContractQualification(ctx context.Context, actor 
 	for index, name := range names {
 		node, ok := inventory[name]
 		if !ok {
-			return nil, false, fmt.Errorf("%w: node %q is not in the managed inventory", ErrIncompleteInventory, name)
+			return nil, false, owntext.Errorf("%w: node %q is not in the managed inventory", ErrIncompleteInventory, name)
 		}
 		nodeTenant, nodeCluster := qualificationNodeScope(node)
 		if (request.Tenant != "" && nodeTenant != request.Tenant) || (request.Cluster != "" && nodeCluster != request.Cluster) {
-			return nil, false, fmt.Errorf("%w: node %q is outside requested tenant/cluster scope", ErrInvalidState, name)
+			return nil, false, owntext.Errorf("%w: node %q is outside requested tenant/cluster scope", ErrInvalidState, name)
 		}
 		if index == 0 {
 			tenant, cluster = nodeTenant, nodeCluster
 		} else if nodeTenant != tenant || nodeCluster != cluster {
-			return nil, false, fmt.Errorf("%w: node %q has tenant/cluster %q/%q; cohort must share the scope %q/%q of node %q",
+			return nil, false, owntext.Errorf("%w: node %q has tenant/cluster %q/%q; cohort must share the scope %q/%q of node %q",
 				ErrInvalidState, name, nodeTenant, nodeCluster, tenant, cluster, names[0])
 		}
 		uid, err := qualificationNodeUID(node)
@@ -280,17 +281,17 @@ func (m *Manager) CreateRuntimeContractQualification(ctx context.Context, actor 
 	var configDigest string
 	for index, coverage := range initial {
 		if coverage.Selection != config.RuntimeContractSelectionExact {
-			return nil, false, fmt.Errorf("%w: node %q has %s profile selection; qualification requires Exact", ErrInvalidState, coverage.Node, coverage.Selection)
+			return nil, false, owntext.Errorf("%w: node %q has %s profile selection; qualification requires Exact", ErrInvalidState, coverage.Node, coverage.Selection)
 		}
 		if !qualificationProfileIdentityComplete(coverage.Profile) || !canonicalQualificationIdentity(coverage.ConfigDigest) {
-			return nil, false, fmt.Errorf("%w: node %q selected a profile without an exact, complete identity (unpadded nonblank name, uid, and digest; positive generation) or an exact config digest", ErrIncompleteInventory, coverage.Node)
+			return nil, false, owntext.Errorf("%w: node %q selected a profile without an exact, complete identity (unpadded nonblank name, uid, and digest; positive generation) or an exact config digest", ErrIncompleteInventory, coverage.Node)
 		}
 		if index == 0 {
 			profile, configDigest = coverage.Profile, coverage.ConfigDigest
 			continue
 		}
 		if coverage.Profile != profile || coverage.ConfigDigest != configDigest {
-			return nil, false, fmt.Errorf("%w: node %q binds to profile %q uid %q generation %d config %q; cohort must share profile %q uid %q generation %d config %q",
+			return nil, false, owntext.Errorf("%w: node %q binds to profile %q uid %q generation %d config %q; cohort must share profile %q uid %q generation %d config %q",
 				ErrInvalidState, coverage.Node, coverage.Profile.Name, coverage.Profile.UID, coverage.Profile.Generation, coverage.ConfigDigest,
 				profile.Name, profile.UID, profile.Generation, configDigest)
 		}
@@ -389,7 +390,7 @@ func canonicalQualificationIdentity(value string) bool {
 // it for a recreated node or trims it into a match with the frozen UID.
 func qualificationNodeUID(node *types.Node) (string, error) {
 	if !canonicalQualificationIdentity(node.UID) {
-		return "", fmt.Errorf("%w: node %q has no exact platform UID (inventory reports %q)", ErrIncompleteInventory, node.Name, node.UID)
+		return "", owntext.Errorf("%w: node %q has no exact platform UID (inventory reports %q)", ErrIncompleteInventory, node.Name, node.UID)
 	}
 	return node.UID, nil
 }
@@ -413,20 +414,20 @@ func normalizeQualificationRequest(request *RuntimeContractQualificationRequest,
 	}
 	request.Tenant, request.Cluster = strings.TrimSpace(request.Tenant), strings.TrimSpace(request.Cluster)
 	if len(request.Nodes) == 0 {
-		return nil, fmt.Errorf("qualification requires at least one node")
+		return nil, owntext.New("qualification requires at least one node")
 	}
 	if len(request.Nodes) > maxQualificationCohort {
-		return nil, fmt.Errorf("qualification cohort exceeds %d nodes", maxQualificationCohort)
+		return nil, owntext.Errorf("qualification cohort exceeds %d nodes", maxQualificationCohort)
 	}
 	names := make([]string, 0, len(request.Nodes))
 	seen := make(map[string]struct{}, len(request.Nodes))
 	for _, raw := range request.Nodes {
 		name := strings.TrimSpace(raw)
 		if name == "" {
-			return nil, fmt.Errorf("qualification node names must not be blank")
+			return nil, owntext.New("qualification node names must not be blank")
 		}
 		if _, duplicate := seen[name]; duplicate {
-			return nil, fmt.Errorf("qualification node %q is listed more than once", name)
+			return nil, owntext.Errorf("qualification node %q is listed more than once", name)
 		}
 		seen[name] = struct{}{}
 		names = append(names, name)
@@ -434,21 +435,21 @@ func normalizeQualificationRequest(request *RuntimeContractQualificationRequest,
 	sort.Strings(names)
 	requirements := request.Requirements
 	if requirements.MinSamples <= 0 || requirements.MinSamples > maxQualificationSamples {
-		return nil, fmt.Errorf("qualification min_samples must be between 1 and %d", maxQualificationSamples)
+		return nil, owntext.Errorf("qualification min_samples must be between 1 and %d", maxQualificationSamples)
 	}
 	if requirements.MinDuration <= 0 || requirements.MinDuration > maxQualificationDuration {
-		return nil, fmt.Errorf("qualification min_duration must be between 1ns and %s", maxQualificationDuration)
+		return nil, owntext.Errorf("qualification min_duration must be between 1ns and %s", maxQualificationDuration)
 	}
 	if request.ExpiresAt.IsZero() {
-		return nil, fmt.Errorf("qualification expiry is required")
+		return nil, owntext.New("qualification expiry is required")
 	}
 	request.ExpiresAt = request.ExpiresAt.UTC()
 	earliestReady := now.Add(requirements.MinDuration)
 	if request.ExpiresAt.Before(earliestReady.Add(qualificationExpiryMargin)) {
-		return nil, fmt.Errorf("qualification expiry must be at least %s after the earliest possible ready time %s", qualificationExpiryMargin, earliestReady.Format(time.RFC3339))
+		return nil, owntext.Errorf("qualification expiry must be at least %s after the earliest possible ready time %s", qualificationExpiryMargin, earliestReady.Format(time.RFC3339))
 	}
 	if request.ExpiresAt.After(now.Add(maxQualificationLifetime)) {
-		return nil, fmt.Errorf("qualification expiry exceeds %s from now", maxQualificationLifetime)
+		return nil, owntext.Errorf("qualification expiry exceeds %s from now", maxQualificationLifetime)
 	}
 	return names, nil
 }
@@ -464,10 +465,10 @@ func (m *Manager) qualificationInventory(ctx context.Context) (map[string]*types
 	inventory := make(map[string]*types.Node, len(nodes))
 	for _, node := range nodes {
 		if node == nil || strings.TrimSpace(node.Name) == "" {
-			return nil, fmt.Errorf("%w: inventory contains a node without a name", ErrIncompleteInventory)
+			return nil, owntext.Errorf("%w: inventory contains a node without a name", ErrIncompleteInventory)
 		}
 		if _, duplicate := inventory[node.Name]; duplicate {
-			return nil, fmt.Errorf("%w: inventory lists node %q more than once", ErrIncompleteInventory, node.Name)
+			return nil, owntext.Errorf("%w: inventory lists node %q more than once", ErrIncompleteInventory, node.Name)
 		}
 		inventory[node.Name] = node
 	}
@@ -487,13 +488,13 @@ func (m *Manager) captureQualificationCoverage(ctx context.Context, vendor types
 	for _, member := range cohort {
 		coverage, err := m.buildRuntimeContractCoverage(ctx, member.Name, vendor)
 		if err != nil {
-			return nil, fmt.Errorf("runtime contract coverage for node %q: %w", member.Name, err)
+			return nil, owntext.Errorf("runtime contract coverage for node %q: %w", member.Name, err)
 		}
 		if coverage.NodeName != member.Name || coverage.Vendor != vendor {
-			return nil, fmt.Errorf("%w: coverage builder answered for node %q vendor %q instead of %q %q", ErrIncompleteInventory, coverage.NodeName, coverage.Vendor, member.Name, vendor)
+			return nil, owntext.Errorf("%w: coverage builder answered for node %q vendor %q instead of %q %q", ErrIncompleteInventory, coverage.NodeName, coverage.Vendor, member.Name, vendor)
 		}
 		if coverage.NodeUID != member.UID {
-			return nil, fmt.Errorf("%w: coverage builder answered for node %q uid %q, inventory froze uid %q", ErrIncompleteInventory, member.Name, coverage.NodeUID, member.UID)
+			return nil, owntext.Errorf("%w: coverage builder answered for node %q uid %q, inventory froze uid %q", ErrIncompleteInventory, member.Name, coverage.NodeUID, member.UID)
 		}
 		out = append(out, RuntimeContractQualificationNodeCoverage{
 			Node: member.Name, NodeUID: member.UID, ConfigDigest: coverage.ConfigDigest,
@@ -545,7 +546,7 @@ func (m *Manager) ObserveRuntimeContractQualification(ctx context.Context, actor
 		return nil, false, err
 	}
 	if strings.TrimSpace(actor) == "" || strings.TrimSpace(id) == "" || strings.TrimSpace(mutation.IdempotencyKey) == "" {
-		return nil, false, fmt.Errorf("actor, qualification ID, and idempotency key are required")
+		return nil, false, owntext.New("actor, qualification ID, and idempotency key are required")
 	}
 	requestDigest := digestJSON(struct {
 		ID              string `json:"id"`
@@ -573,7 +574,7 @@ func (m *Manager) ObserveRuntimeContractQualification(ctx context.Context, actor
 		return nil, false, store.ErrOperationalConflict
 	}
 	if qualification.State.terminal() {
-		return nil, false, fmt.Errorf("%w: qualification %q is %s", ErrInvalidState, id, qualification.State)
+		return nil, false, owntext.Errorf("%w: qualification %q is %s", ErrInvalidState, id, qualification.State)
 	}
 	now := m.now().UTC()
 
@@ -856,7 +857,7 @@ func (m *Manager) GetRuntimeContractQualification(ctx context.Context, id string
 		return nil, err
 	}
 	if strings.TrimSpace(id) == "" {
-		return nil, fmt.Errorf("qualification ID is required")
+		return nil, owntext.New("qualification ID is required")
 	}
 	return getRuntimeContractQualification(ctx, m.resources, id)
 }

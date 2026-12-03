@@ -1166,7 +1166,7 @@ func (s *Server) handleDecision(decision types.ApprovalDecision) http.HandlerFun
 			var notRecorded approval.NotRecorded
 			switch {
 			case errors.As(err, &invalid):
-				http.Error(w, err.Error(), http.StatusBadRequest)
+				writeOwnError(w, err, http.StatusBadRequest, "invalid decision")
 				return
 			case errors.As(err, &notRecorded):
 				w.Header().Set(UnavailableHeader, UnavailableDecisionNotRecorded)

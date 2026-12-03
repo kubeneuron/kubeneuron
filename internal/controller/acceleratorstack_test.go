@@ -28,6 +28,7 @@ type stackPlatform struct {
 	restored      []string
 	quiescedNodes []string
 	quiesceErr    error
+	restoreErr    error
 	nodeExists    map[string]bool
 	nodeErr       error
 }
@@ -60,6 +61,9 @@ func (p *stackPlatform) QuiesceAcceleratorStack(context.Context, string) ([]stri
 }
 
 func (p *stackPlatform) RestoreAcceleratorStack(context.Context, string) ([]string, error) {
+	if p.restoreErr != nil {
+		return nil, p.restoreErr
+	}
 	p.restored = append(p.restored, "dcgm")
 	p.quiescedNodes = nil
 	return []string{"dcgm"}, nil
