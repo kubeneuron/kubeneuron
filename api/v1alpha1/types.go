@@ -122,8 +122,9 @@ type AWSCloudSpec struct {
 	// ambient region (AWS_REGION).
 	Region string `json:"region,omitempty"`
 	// IAMRoleARN is set as the eks.amazonaws.com/role-arn annotation on the
-	// controller ServiceAccount so IRSA grants ec2:Stop/Start/Terminate/
-	// DescribeInstances. Required unless the role is attached another way.
+	// controller ServiceAccount, so that the controller assumes this role
+	// through IRSA. The role needs the actions listed in the AWS guide's
+	// permissions table. Required unless the role is attached another way.
 	IAMRoleARN string `json:"iamRoleARN,omitempty"`
 	// InterruptionQueueURL is an SQS queue that EventBridge delivers the
 	// account's EC2 spot interruption, rebalance and instance state-change
