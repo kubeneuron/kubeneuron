@@ -179,7 +179,7 @@ func main() {
 		Client:                mgr.GetClient(),
 		APIReader:             mgr.GetAPIReader(),
 		Scheme:                mgr.GetScheme(),
-		Recorder:              mgr.GetEventRecorderFor("kubeneuron-operator"),
+		Recorder:              mgr.GetEventRecorderFor("kubeneuron-operator"), //nolint:staticcheck // The event Roles grant core events only; events.k8s.io comes with its own RBAC change.
 		AllowNodeLevelActions: *allowNodeLevelActions,
 		DefaultAgentAdapters:  agentAdapters,
 		CollectorImage:        *collectorImage,

@@ -283,6 +283,9 @@ func (s *fakeAPIServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case request.verb == "watch" && served:
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
+		if r.URL.Query().Get("sendInitialEvents") == "true" {
+			s.writeInitialEvents(w, gvk)
+		}
 		w.(http.Flusher).Flush()
 		select {
 		case <-r.Context().Done():
@@ -323,6 +326,25 @@ func (s *fakeAPIServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.write(w, http.StatusNotFound, apierrors.NewNotFound(schema.GroupResource{Group: gv.Group, Resource: request.resource}, request.name).Status())
 	}
+}
+
+// writeInitialEvents answers a watch that asks for the initial state, as
+// client-go's reflectors do by default from v0.35: an ADDED event for each
+// object, then the bookmark that ends them.
+func (s *fakeAPIServer) writeInitialEvents(w http.ResponseWriter, gvk schema.GroupVersionKind) {
+	enc := json.NewEncoder(w)
+	if gvk.Kind == "KubeNeuron" {
+		for i := range s.installations {
+			installation := s.installations[i]
+			installation.SetGroupVersionKind(gvk)
+			installation.ResourceVersion = "1"
+			_ = enc.Encode(map[string]any{"type": "ADDED", "object": &installation})
+		}
+	}
+	_ = enc.Encode(map[string]any{"type": "BOOKMARK", "object": map[string]any{
+		"apiVersion": gvk.GroupVersion().String(), "kind": gvk.Kind,
+		"metadata": map[string]any{"resourceVersion": "1", "annotations": map[string]string{metav1.InitialEventsAnnotationKey: "true"}},
+	}})
 }
 
 // listed are the resources listed or watched, each with the namespace, or
@@ -482,7 +504,7 @@ func TestOperatorWithoutAUsableNamespaceListsNothingOfANamespace(t *testing.T) {
 			}
 			if err := (&KubeNeuronReconciler{
 				Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: scheme,
-				Recorder:               mgr.GetEventRecorderFor("kubeneuron-operator"),
+				Recorder:               mgr.GetEventRecorderFor("kubeneuron-operator"), //nolint:staticcheck // The event Roles grant core events only; events.k8s.io comes with its own RBAC change.
 				InstallationNamespaces: namespaces, UnusableNamespaces: access.Unusable,
 			}).SetupWithManager(mgr); err != nil {
 				t.Fatal(err)

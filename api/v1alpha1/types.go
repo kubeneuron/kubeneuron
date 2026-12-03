@@ -5,6 +5,7 @@ package v1alpha1
 import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 )
 
 // ExecutionMode controls whether the operator may schedule remediation.
@@ -2138,8 +2139,8 @@ type GPUAutonomyPlanList struct {
 	Items           []GPUAutonomyPlan `json:"items"`
 }
 
-func init() {
-	SchemeBuilder.Register(
+func addKnownTypes(scheme *runtime.Scheme) error {
+	scheme.AddKnownTypes(GroupVersion,
 		&KubeNeuron{}, &KubeNeuronList{},
 		&GPURemediationPolicy{}, &GPURemediationPolicyList{},
 		&GPUPlaybook{}, &GPUPlaybookList{},
@@ -2149,6 +2150,8 @@ func init() {
 		&AcceleratorRuntimeProfile{}, &AcceleratorRuntimeProfileList{},
 		&GPUAutonomyPlan{}, &GPUAutonomyPlanList{},
 	)
+	metav1.AddToGroupVersion(scheme, GroupVersion)
+	return nil
 }
 
 // RecoveryCostRates are the cost of one device-hour per accelerator

@@ -7,8 +7,8 @@
 package v1alpha1
 
 import (
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"sigs.k8s.io/controller-runtime/pkg/scheme"
 )
 
 var (
@@ -16,7 +16,7 @@ var (
 	GroupVersion = schema.GroupVersion{Group: "kubeneuron.io", Version: "v1alpha1"}
 
 	// SchemeBuilder registers KubeNeuron types with a Kubernetes scheme.
-	SchemeBuilder = &scheme.Builder{GroupVersion: GroupVersion}
+	SchemeBuilder = runtime.NewSchemeBuilder(addKnownTypes)
 
 	// AddToScheme adds all KubeNeuron API types to a scheme.
 	AddToScheme = SchemeBuilder.AddToScheme
