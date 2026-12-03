@@ -54,15 +54,19 @@ kubeneuronctl --server http://127.0.0.1:8080 readiness "$worker"
 ```
 
 Under `status.conditions`, look for `type: Ready`, `status: "True"` and
-`reason: Compiled`. In the panel, open **Readiness** and find the worker.
-Without the panel, run `kubeneuronctl readiness` without a node name: its
-`PROFILE` column names the profile that selects each node in the table.
+`reason: Compiled`. This condition tells you whether the operator compiled
+the profile. For the worker's readiness decision, open **Readiness** in the
+panel or use the single-node command above. In the rc.3 CLI, the fleet
+`kubeneuronctl readiness` table also has a `PROFILE` column.
 
-On a CPU-only worker the agent sends no accelerator report. Expect
+On a CPU-only kind worker with the published rc.2 controller, the profile
+reported `Ready=True` and `Compiled` while the worker's readiness remained
+`Unknown` with `EvidenceStale`. In the rc.3 controller code, a worker
+whose agent reports no GPUs and whose node has no accelerator resources or
+labels gets
 `NotApplicable` with reason `NoAccelerators`: **Readiness** names the worker
 under its table among the nodes with no GPUs detected, not as a row. This is
-checked in unit tests and in kind. It has not run on a live cluster. Use the
-resource's `Ready` condition to check that the profile compiled.
+checked in unit tests and in kind. It has not run on a live cluster.
 
 With the operator-managed NVIDIA agent, the first accelerator report arrives
 only after the controller selects a profile for the node. Until then,

@@ -455,7 +455,9 @@ without an operation ID, it also resolves the incident.
 A kept machine is a replacement machine that KubeNeuron added and did not
 remove, and left for an operator: by the incident's own handover, when the
 incident waits in NEEDS_HUMAN, or by a `successor_kept` notice. The cloud
-bills it for as long as it runs. To list all kept machines, run
+bills it for as long as it runs. This list requires the rc.3 controller and
+CLI. The rc.2 controller ignores the filter and can return ordinary
+incidents. To list all kept machines on rc.3, run
 `kubeneuronctl incidents --kept-machines` (in the API,
 `GET /api/v1/incidents?kept_machines=true`, which cannot be combined with other
 filters). Each line names the incident and
@@ -2649,8 +2651,9 @@ separately.
    same toy through the whole protocol: the advisory on the Pod and the
    sidecar's reaction to it (logging the kubelet's Downward API latency, the
    first time it is measured outside kind), an approve that
-   `kubeneuronctl approve --round 1` refuses without the digest and records
-   with `--impact-digest`, the request with its deadline,
+   `kubeneuronctl approve <incident-id> --round 1` refuses without the
+   computed preview’s digest and the reviewer grants by running the
+   command printed for that round with `--impact-digest`, the request with its deadline,
    the trainer's checkpoint and exit, the audit row recording the Pod as
    `exited`, the counters moving, and a real drain of the node.
    **`test-timeslice`** switches the GPU Operator device plugin to

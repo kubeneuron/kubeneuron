@@ -984,6 +984,27 @@ The live canary evaluator also compares the current captured digest to that
 binding; `ConfigurationChanged` blocks an effect instead of reusing a prior
 approval after a policy/profile revision.
 
+To create a draft with `kubeneuronctl autonomy create plan.json`, save this
+request as `plan.json`. Set the selector and revision names for your test
+pool, and replace `<expiry>` with the end of your review window as a future
+RFC3339 timestamp. The request takes `approvals`. The resulting draft
+reports those roles and the distinct-subject requirement in
+`approval_requirements`.
+
+```json
+{
+  "selector": {"pool": "test-gpus"},
+  "policy_ref": "test-policy#1",
+  "profile_ref": "test-profile#1",
+  "allowed_actions": ["verify-health"],
+  "evidence": {"max_age": "5m", "required_sources": ["agent"]},
+  "guardrails": {"max_concurrent_nodes": 1, "max_actions_per_hour": 1, "no_active_incident": true},
+  "rollout": {"canary_nodes": 1, "bake_duration": "1m"},
+  "approvals": {"required_roles": ["platform", "safety"], "distinct_subjects": true},
+  "expires_at": "<expiry>"
+}
+```
+
 For `POST .../approve`, the JSON `role` selects one already-required plan
 role; it never grants that role. The caller must use a Kubernetes bearer
 credential whose TokenReview groups contain that exact value, and the stored
