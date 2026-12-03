@@ -448,6 +448,8 @@ After v1.0.0-rc.1, installations that omit `spec.safety.impactPreview.enabled` c
 
 After v1.0.0-rc.1, the agent reads NVIDIA GPUs through the NVIDIA container runtime by default (`spec.agent.deviceAccess: NvidiaRuntime`). The upgrade rolls every agent DaemonSet of an installation without node-level actions once, node by node, to add two environment variables and one argument; no host path is added. On nodes with the NVIDIA runtime as default, the agents then report each GPU's model and UUID and the driver version (see [Data and privacy](data-and-privacy.md)). Set `deviceAccess: None` before upgrading to keep the previous behaviour: the agent reads no NVIDIA devices unless node-level actions and host tooling are enabled.
 
+After v1.0.0-rc.3, a playbook step param whose name starts with `kubeneuron.` is refused; that prefix is reserved for the controller's audit records (see [playbook authoring](playbook-authoring.md)). Rename such params before upgrading. Until then the configuration is refused: the installation reports `ConfigurationValid=False` naming the playbook, the step and the param, and the operator leaves the earlier controller running on its earlier playbooks. A controller that reads playbook files itself does not start. Read from the code.
+
 If a policy's circuit breaker tripped on rc.1, upgrading preserves the trip for that policy revision. Look for `circuit-breaker-tripped` in the policy's operational audit. Review the pool's health before setting a new `spec.automatic.enabledAt` to resume automatic authorisation for new incidents. An incident already in `AWAITING_APPROVAL` still needs an operator decision.
 
 1. Back up the workflow store. For [SQLite](operations.md#sqlite-workflow-store-backup-and-restore),
