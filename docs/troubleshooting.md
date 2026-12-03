@@ -140,11 +140,11 @@ back the operator permission for node-level actions while
 ```sh
 kubectl -n <ns> logs deploy/<name>-controller --since=1h > controller.log
 kubeneuronctl incidents show <id> > incident.txt
-# A database snapshot, if the vendor asks for one (the controller image is
-# distroless — there is no sqlite3 to exec; use the authenticated endpoint):
-curl -fsS -H "Authorization: Bearer $OPERATOR_TOKEN" \
-  http://<name>-controller.<ns>.svc:8080/api/v1/backup -o kubeneuron.db  # optional
 ```
+
+If the vendor asks for a SQLite snapshot, follow the
+[online backup instructions](operations.md#sqlite-workflow-store-backup-and-restore)
+to save it on your machine.
 
 Include the root's `status.conditions`, the compiled config digest, and
 binary versions (`--version`).
