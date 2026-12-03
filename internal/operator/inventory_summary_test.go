@@ -45,7 +45,7 @@ func TestInventorySummaryPreservesReportAndScopesWriter(t *testing.T) {
 		t.Fatalf("reconcile lost controller report: %v %v", err, cm.Data)
 	}
 	var role rbacv1.Role
-	want := []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: []string{key.Name}, Verbs: []string{"get", "update", "patch"}}}
+	want := []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: []string{key.Name}, Verbs: []string{"get", "update"}}}
 	if err := r.Get(ctx, key, &role); err != nil || !reflect.DeepEqual(role.Rules, want) {
 		t.Fatalf("unexpected summary writer permissions: %v %+v", err, role.Rules)
 	}

@@ -37,7 +37,7 @@ func TestControllerPermissionsAreTheListedOnes(t *testing.T) {
 		"cluster: jobset.x-k8s.io/jobsets: get",
 		"cluster: ray.io/rayclusters: get",
 		"cluster: ray.io/rayjobs: get",
-		"kube-neuron-system: /configmaps fleet-inventory-summary: get patch update",
+		"kube-neuron-system: /configmaps fleet-inventory-summary: get update",
 		"kube-neuron-system: /configmaps fleet-runtime: get",
 		"kube-neuron-system: /serviceaccounts fleet-agent,fleet-controller: get",
 		"kube-neuron-system: /serviceaccounts: list watch",

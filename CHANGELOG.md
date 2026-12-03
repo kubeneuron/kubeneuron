@@ -9,6 +9,10 @@ API is `v1alpha1`.
 
 ## [Unreleased]
 
+### Changed
+
+- The operator no longer gives an installation's controller `patch` on the ConfigMap `<name>-inventory-summary`, and its ClusterRole `kubeneuron-operator-namespace` no longer allows `patch` on ConfigMaps. The controller reads that ConfigMap and writes it with `update`, as in v1.0.0-rc.1 and v1.0.0-rc.2 (read from their code), and the operator patches no ConfigMap: it held the verb only to give it. At its first reconcile after the upgrade the operator removes the verb from the Role `<name>-inventory-summary` of each installation. Checked in unit tests and an envtest audit; it has not run on a live cluster.
+
 ### Fixed
 
 - The Alertmanager and vmalert webhooks drop an alert whose node is not in the controller's inventory, because anyone with the webhook token can set the node label of an alert. A node label with spaces around the name of a known node passed this check. The alert could then open an incident for a node that does not exist, and that incident was not joined with the node's own incidents. Such an alert is now dropped like any other alert for an unknown node. Present in v1.0.0-rc.1, v1.0.0-rc.2 and v1.0.0-rc.3, checked with a test on their code. Checked in unit tests; it has not run on a live cluster.

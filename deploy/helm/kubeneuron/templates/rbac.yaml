@@ -330,9 +330,6 @@ rules:
       - list
       - update
       - watch
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["patch"]
   - apiGroups:
       - ""
     resources:
