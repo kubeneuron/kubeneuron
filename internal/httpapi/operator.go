@@ -912,9 +912,9 @@ func (s *Server) serveIncidentDetail(w http.ResponseWriter, r *http.Request, wit
 	}
 	detail.CloudSettlement = inc.PendingCloudSettlement()
 	detail.SuccessorFacts = inc.Successor.Facts(time.Now(), detail.CloudSettlement)
-	detail.Replacement = types.Replacement(audit)
-	detail.NodeConditions, detail.NodeConditionsUnavailable = latestNodeConditions(audit)
-	detail.Evidence = evidence.Latest(audit)
+	detail.Replacement = types.Replacement(shown)
+	detail.NodeConditions, detail.NodeConditionsUnavailable = latestNodeConditions(shown)
+	detail.Evidence = evidence.Latest(shown)
 	if reason, ok := detect.ObserveOnly(inc.Class); ok {
 		detail.ObserveOnly = reason + "; no recovery step runs"
 		if advice := detect.ObserveOnlyAdvice(inc.Class); advice != "" {
