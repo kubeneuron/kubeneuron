@@ -155,9 +155,20 @@ Everything the panel shows is also in the CLI and REST API:
 
 ```console
 $ kubeneuronctl incidents               # list, filter by state/node
-$ kubeneuronctl show <incident-id>      # detail + audit trail
+$ kubeneuronctl incidents show <id>     # detail and audit trail for that incident
 $ kubeneuronctl approve <incident-id>   # the same approval gate
-$ kubeneuronctl pause / resume          # the big red button
+```
+
+Pause automation for this installation. A step already running can finish.
+
+```console
+$ kubeneuronctl pause
+```
+
+Resume automation when you are ready for it to act again.
+
+```console
+$ kubeneuronctl resume
 ```
 
 Configuration is CRDs all the way down — playbooks, policies, maintenance

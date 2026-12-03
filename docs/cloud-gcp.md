@@ -209,7 +209,7 @@ If the step is interrupted after the node is removed (for example by a
 controller restart), the replace step is not started again and no approval
 can be requested for it. Under a policy in Approval mode, the incident needs
 an operator at once: set the size of the
-pool back, then run `kubeneuronctl resolve <id> --cloud-operation-settled`.
+pool back, then run `kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what you verified>"`.
 `kubeneuronctl status` and `kubeneuronctl pools` show, for example:
 
 ```text
@@ -417,7 +417,7 @@ in `Automatic` mode. In `spec.automatic`, the `poolLabel` for a GKE pool is
 ## When a pool needs an operator
 
 KubeNeuron stops and reports "needs an operator" rather than guess. The
-incident (`kubeneuronctl incident show`) names the operation, the successor
+incident (`kubeneuronctl incidents show <id>`) names the operation, the successor
 instance, the GKE operation that grew the pool and why it stopped. Read the
 pool:
 

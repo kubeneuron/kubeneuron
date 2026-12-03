@@ -126,8 +126,9 @@ add-first successor it carries `successor_facts`, the labelled lines
 `kubeneuronctl incidents show` prints about it. For a halted incident whose
 cloud operation has no recorded outcome it carries `cloud_settlement`, with
 `blocked` (why the node's repair is held), `check` (what to check in the cloud
-provider) and `command` (the `kubeneuronctl resolve <id>
---cloud-operation-settled` command to run). Both are absent otherwise. For
+provider) and `command` (how to record the outcome once verified). Use
+`kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what you verified>"`.
+The response omits each field when its condition does not apply. For
 an incident that ended in a verified replacement it carries `replacement`,
 the text of the `replaced:` line of `kubeneuronctl incidents show`: the new
 node, its UID and how it was tied to the replacement.
@@ -229,7 +230,7 @@ A device plugin pod is recognised by its `app`, `name`, `k8s-app` or
 
 A node whose device plugin carries none of these values reads `unknown`.
 
-Evidence is shown in `kubeneuronctl incident show`, the panel and
+Evidence is shown in `kubeneuronctl incidents show <id>`, the panel and
 `kubeneuron_incident_evidence_total`, and never starts or authorises a step.
 A missing observation reads `unknown`, never healthy. An automatic policy
 replaces a node without approval only when the fault location is

@@ -52,15 +52,31 @@ Kubernetes RBAC grants `get` (reads) / `update` (mutations) on this
 installation's `kubeneurons.kubeneuron.io` object. Audit rows then carry
 the verified principal. Actions taken with the shared static token are
 recorded as `token:<claimed name>` — treat that token as break-glass and
-grant humans RBAC instead:
+grant each person access under their own identity.
+
+For example, an administrator can create a dedicated ServiceAccount named
+`alice-cli` in the existing installation namespace `kube-neuron` and give it
+read access to the installation named `kubeneuron`. Use your installation
+name and namespace if they differ. Reserve this account for one person.
+Anyone using its token appears as `system:serviceaccount:kube-neuron:alice-cli`.
 
 ```sh
-kubectl create clusterrole kubeneuron-operators \
-  --verb=get,update --resource=kubeneurons.kubeneuron.io \
-  --resource-name=<name>
-kubectl create clusterrolebinding kubeneuron-operators \
-  --clusterrole=kubeneuron-operators --user=alice@example.com
-kubeneuronctl --token "$(kubectl create token sre-bot -n ops)" ...
+kubectl -n kube-neuron create serviceaccount alice-cli
+kubectl create clusterrole kubeneuron-alice-reader \
+  --verb=get --resource=kubeneurons.kubeneuron.io --resource-name=kubeneuron
+kubectl create clusterrolebinding kubeneuron-alice-reader \
+  --clusterrole=kubeneuron-alice-reader --serviceaccount=kube-neuron:alice-cli
+```
+
+With the [Quickstart port-forward](quickstart.md#install-in-dryrun-mode) running, someone authorized
+to request a token for that ServiceAccount can use it for a single CLI call:
+
+```sh
+(
+  KUBENEURONCTL_TOKEN=$(kubectl -n kube-neuron create token alice-cli) || exit 1
+  export KUBENEURONCTL_TOKEN
+  kubeneuronctl --server http://127.0.0.1:8080 nodes
+)
 ```
 
 **What a panel account can do.** A panel session, signed in with a password
