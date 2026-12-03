@@ -14,8 +14,9 @@ import (
 
 // routeRights lists every public route with the right a Kubernetes identity
 // needs for it: "get" or "update" on the installation's KubeNeuron object,
-// "get backup" for get on its backup subresource, "webhook token" for the
-// alert webhooks, and "none" for the routes in unauthenticatedRoutes. Before
+// "get backup" and "get diagnostics" for get on its backup and diagnostics
+// subresources, "webhook token" for the alert webhooks, and "none" for the
+// routes in unauthenticatedRoutes. Before
 // adding a route here, decide what its response holds and whether every
 // caller with that right may see it: a reader with "get" includes the shared
 // operator token and every panel session.
@@ -34,6 +35,7 @@ var routeRights = map[string]string{
 	"GET /api/v1/auth/oidc/callback":                            "none",
 	"GET /api/v1/incidents":                                     "get",
 	"GET /api/v1/incidents/{id}":                                "get",
+	"GET /api/v1/incidents/{id}/diagnostics":                    "get diagnostics",
 	"POST /api/v1/incidents":                                    "update",
 	"POST /api/v1/incidents/{id}/approve":                       "update",
 	"POST /api/v1/incidents/{id}/reject":                        "update",
