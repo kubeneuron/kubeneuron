@@ -63,6 +63,18 @@ kubectl create clusterrolebinding kubeneuron-operators \
 kubeneuronctl --token "$(kubectl create token sre-bot -n ops)" ...
 ```
 
+**What a panel account can do.** A panel session, signed in with a password
+from `spec.auth.users` or through single sign-on, is not checked against
+Kubernetes RBAC. It can do everything the operator API offers: approve and
+reject steps, open, acknowledge and resolve incidents, pause and resume
+automation, upload candidate configurations, run simulations and health
+checks, and download the workflow-store backup. Only two actions are refused
+to every panel session: approving an autonomy plan and requesting Extended
+diagnostics need a Kubernetes token with the required group, through
+`kubeneuronctl`. Without `spec.auth.oidc.allowedEmailDomains`, every user
+that the identity provider signs in gets such a session. Give panel accounts
+and single sign-on access only to people trusted with these actions.
+
 **Rotating the operator API token or the Alertmanager webhook token.** The
 same steps rotate both, without a restart. Rotate at once if
 `kubeneuron_auth_failures_total` spikes. The operator API and the
