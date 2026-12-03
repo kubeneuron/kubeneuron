@@ -464,10 +464,23 @@ operator; see [Metrics path](#metrics-path-specobservability).
   and the store; with an External store, egress is open on the datasource
   port to any address, because the store's address cannot be named in the
   policy.
-  Open it with
-  `kubectl port-forward svc/<name>-grafana 3000:3000 -n <namespace>` and
-  sign in as `admin` with the password from
-  `kubectl get secret <name>-grafana-admin -n <namespace> -o jsonpath='{.data.admin-password}' | base64 -d`.
+  Open it with `kubectl port-forward svc/<name>-grafana 3000:3000 -n <namespace>`.
+  In another terminal, run the command below to display the Grafana password
+  and use it to sign in as `admin`. Substitute your Secret name and namespace
+  if they differ from the installer defaults.
+
+  ```sh
+  (
+    password=$(kubectl -n kube-neuron get secret kubeneuron-grafana-admin \
+      -o jsonpath='{.data.admin-password}') || exit 1
+    if [ -z "$password" ]; then
+      echo 'The Grafana Secret has no admin-password value.' >&2
+      exit 1
+    fi
+    printf '%s' "$password" | base64 -d
+  )
+  ```
+
 - **Anonymous access, sign-up, snapshots, public dashboards, the plugin
   catalogue, usage reporting and update checks are off.** Boards edited in
   the UI are not kept: Grafana runs on an emptyDir and the provisioned
@@ -707,16 +720,29 @@ kubectl -n <ns> create secret generic <name>-webhook-token --from-file=token=web
 kubectl -n <ns> create secret generic <name>-slack --from-literal=webhook-url=https://hooks.slack.com/services/...
 ```
 
-Reference `<name>-webhook-token` from
-`spec.notifications.webhookToken`: it is mandatory, so the operator-managed
-Alertmanager endpoint is never anonymous. Copy the same Secret into the
-monitoring namespace so Alertmanager can present it — the dependency
-profile's `VMAlertmanager` mounts it and sends
-`Authorization: Bearer <token>` with every webhook delivery:
+The controller requires the token in `spec.notifications.webhookToken` for
+incoming Alertmanager requests. The Managed vmalert reads the Secret in the
+installation namespace.
+
+If you use the external dependency profile, first create its
+`kubeneuron-monitoring` namespace as described in the
+[observability resource instructions](https://github.com/kubeneuron/kubeneuron/blob/main/deploy/kubernetes/dependencies/README.md#3-observability-resources).
+Its VMAlertmanager mounts `kubeneuron-alertmanager-webhook-token` in that
+namespace and reads its `token` key for the bearer header. The command below
+uses the one-command installer's defaults. For another installation, use its
+namespace and the source Secret named in `spec.notifications.webhookToken.name`.
+If `spec.notifications.webhookToken.key` is set, replace `token` after
+`--arg sourceKey` with that key. Keep the destination key named `token`.
 
 ```sh
-kubectl -n <ns> get secret <name>-webhook-token -o yaml \
-  | sed 's/namespace: <ns>/namespace: kubeneuron-monitoring/' | kubectl apply -f -
+kubectl -n kube-neuron get secret kubeneuron-webhook-token -o json |
+  jq -e --arg sourceKey token '
+    (.data[$sourceKey] // "") as $value |
+    if $value == "" then error("Source Secret has no value for key \($sourceKey)")
+    else {apiVersion: "v1", kind: "Secret",
+          metadata: {name: "kubeneuron-alertmanager-webhook-token", namespace: "kubeneuron-monitoring"},
+          data: {token: $value}} end' |
+  kubectl apply --server-side -f -
 ```
 
 Reference the API Secret from
