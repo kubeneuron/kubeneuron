@@ -927,7 +927,7 @@ Responses present `requirements.min_duration` as a duration string.
 | Route | Purpose |
 |---|---|
 | `GET /api/v1/audit-events` | globally ordered, opaque-cursor-paged append-only audit events; filters `kind`, `resource_id`, `tenant`, `cluster`, `actor`, `request_id`, `decision_id`, `action`, `since`, `until` |
-| `GET /api/v1/backup` | streams a transactionally consistent SQLite snapshot (`VACUUM INTO`); one at a time: while one is in progress, `503` with `Retry-After: 30`; see [operations](operations.md#sqlite-workflow-store-backup-and-restore) |
+| `GET /api/v1/backup` | streams a transactionally consistent SQLite snapshot (`VACUUM INTO`); one at a time: while one is in progress, `503` with `Retry-After: 30`; see [operations](operations.md#sqlite-workflow-store-backup-and-restore). The route is a read: every caller the operator API admits for reads can download it, that is the shared operator token, a Kubernetes identity with `get` on this installation's `kubeneurons.kubeneuron.io` object, and every panel session. The snapshot is the whole workflow store, including incidents, their audit trails, approvals with the names of the operators who decided them, and the operational audit. Grant that read right only to people who may see this data. |
 
 Operational audit events form a per-resource SHA-256 chain (`prev_hash`,
 `hash`) and are stored separately from raw diagnostic payloads. The API never
