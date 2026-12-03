@@ -502,8 +502,9 @@ in an upgrade rehearsal on a kind cluster with a PostgreSQL store.
    apply to *new* writes only — existing stored objects are not re-validated
    until modified.
 
-2. **Controller and agent images**: edit the root object to the released,
-   digest-pinned images:
+2. **Controller and agent images.** This example selects the target release
+   by tag. To pin the images by digest, substitute the complete controller
+   and agent references from that release's `images.txt`.
 
    ```sh
    kubectl patch kubeneuron <name> --type=merge -p '{

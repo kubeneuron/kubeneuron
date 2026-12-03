@@ -940,11 +940,13 @@ dump and the in-place restore.
    commands in SQLite step 4 above. Under v1.0.0-rc.1 and v1.0.0-rc.2 only
    one of the two controller Pods becomes Ready, and the other stays 0/1:
    that is how a healthy pair of those versions looks. Seen in upgrade
-   rehearsals on a kind cluster. Check the controller logs for `duplicate key` errors
-   on audit writes:
+   rehearsals on a kind cluster. Check both controller Pods for `duplicate key`
+   errors on audit writes. The installation and component labels select the
+   pair, and each log line carries its Pod name. Replace the instance label
+   value `kubeneuron` if your root has another name.
 
    ```sh
-   kubectl -n <ns> logs deploy/<name>-controller
+   kubectl -n <ns> logs -l 'app.kubernetes.io/instance=kubeneuron,app.kubernetes.io/component=controller' --prefix --tail=-1
    ```
 
    If an audit write fails with a duplicate key after the restore, stop the

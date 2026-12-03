@@ -632,7 +632,10 @@ stops, and Kubernetes starts it again with them.
 
 Then create the root `KubeNeuron`. Start from
 [`config/samples/`](https://github.com/kubeneuron/kubeneuron/tree/main/config/samples)
-and review every image and endpoint. Keep `executionMode: DryRun`.
+and review every image and endpoint. Keep `executionMode: DryRun`. The sample
+uses SQLite. To use an external PostgreSQL database, create the connection
+Secret and set the workflow store on this root before applying it. See
+[PostgreSQL workflow store](operations.md#postgresql-workflow-store-ha-installations).
 
 Read back the installation UID — the certificate identity depends on it:
 
