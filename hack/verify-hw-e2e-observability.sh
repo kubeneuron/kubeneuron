@@ -825,19 +825,14 @@ case "$args" in
 *port-forward*)
 	# Record the pid, then exec: the pid stays the sleep's, so the verifier
 	# can ask whether the phase's close helper really killed the forward.
-	printf '%s' "$$" >"$state/port-forward.pid"
+	mapping="${!#}"
+	printf '%s\n' "$$" >"$state/port-forward.${mapping%%:*}.pid"
 	exec sleep 6007 ;;
 *) exit 0 ;;
 esac
 EOF
-# curl: the manifest download writes FAKE_MANIFEST_CONTENT; VMSingle's
-# /health answers once the fake port-forward has recorded its pid, as the
-# real one can only answer once the forward is up (an instant answer let the
-# phase close the forward before its subshell had reached kubectl, and the
-# "port-forward not reached" assertion below then failed by timing alone);
-# its /api/v1/query returns one sample; the exporter's /metrics answers the
-# same way, with the pipeline field unless FAKE_EXPORTER=silent, and with no
-# DCGM_ series at all under FAKE_EXPORTER=empty.
+# A loopback request needs the live forward for its own local port. The
+# exporter's PID record remains after close so we can check cleanup later.
 cat >"$obsbin/curl" <<'EOF'
 #!/usr/bin/env bash
 printf 'curl %s\n' "$*" >>"$FAKE_CURL_LOG"
@@ -849,11 +844,15 @@ while [ $# -gt 0 ]; do
 	esac
 	shift
 done
+if [[ "$url" == http://127.0.0.1:* ]]; then
+	port="${url#http://127.0.0.1:}"
+	pid_file="$FAKE_KUBECTL_STATE/port-forward.${port%%/*}.pid"
+	[[ -s "$pid_file" ]] && read -r pid <"$pid_file" && kill -0 "$pid" 2>/dev/null || exit 7
+fi
 case "$url" in
 https://*) printf '%s\n' "${FAKE_MANIFEST_CONTENT:-not the manifest}" >"$out" ;;
-*/health) [ -f "${FAKE_KUBECTL_STATE:-/nonexistent}/port-forward.pid" ] || exit 7 ;;
+*/health) exit 0 ;;
 */metrics)
-	[ -f "${FAKE_KUBECTL_STATE:-/nonexistent}/port-forward.pid" ] || exit 7
 	# FAKE_EXPORTER=empty: a body with no DCGM_ series at all (exporter up,
 	# DCGM engine attached to nothing), only Go runtime noise.
 	echo '# HELP go_goroutines Number of goroutines that currently exist.'
@@ -895,6 +894,17 @@ run_obs() {
 	local rc=$?
 	set -e
 	[ "$rc" -eq "$want_rc" ] || bad "$label: deploy-observability exited $rc, expected $want_rc: $(tr '\n' ' ' <"$err")"
+}
+
+assert_forward_closed() {
+	local label="$1" port="$2" pid
+	local pid_file="$work/obs.$label.state/port-forward.$port.pid"
+	if [[ ! -s "$pid_file" ]] || ! read -r pid <"$pid_file"; then
+		bad "$label: port-forward not reached on port $port (no PID recorded)"
+	elif kill -0 "$pid" 2>/dev/null; then
+		bad "$label: port-forward on port $port (pid $pid) outlived the phase"
+		kill "$pid" 2>/dev/null || true
+	fi
 }
 
 note "dynamic: a lock that disagrees with the script is refused before any download"
@@ -966,15 +976,7 @@ grep -q 'curl .*--max-time .*http://127.0.0.1:19400/metrics' "$work/obs.exporter
 ! grep -q ' apply ' "$work/obs.exporter-silent.kubectl" || bad "exporter-silent: something was applied"
 grep -q 'port-forward service/nvidia-dcgm-exporter 19400:9400' "$work/obs.exporter-silent.kubectl" ||
 	bad "exporter-silent: the exporter was not forwarded on the port its Service declares"
-if [ -f "$work/obs.exporter-silent.state/port-forward.pid" ]; then
-	pf_pid=$(cat "$work/obs.exporter-silent.state/port-forward.pid")
-	if kill -0 "$pf_pid" 2>/dev/null; then
-		bad "exporter-silent: the exporter port-forward (pid $pf_pid) outlived the refusal"
-		kill "$pf_pid" 2>/dev/null || true
-	fi
-else
-	bad "exporter-silent: the exporter port-forward never recorded its pid"
-fi
+assert_forward_closed exporter-silent 19400
 
 # The same gate against a body with no DCGM_ series at all: the message must
 # still be the refusal, with "none" for the served list, after the diagnosis.
@@ -990,15 +992,7 @@ grep -q 'curl .*--max-time .*http://127.0.0.1:19400/metrics' "$work/obs.exporter
 	bad "exporter-empty: /metrics was not read through a bounded curl: $(cat "$work/obs.exporter-empty.curl")"
 ! grep -q 'https://' "$work/obs.exporter-empty.curl" || bad "exporter-empty: the operator manifest was downloaded after the exporter refusal"
 ! grep -q ' apply ' "$work/obs.exporter-empty.kubectl" || bad "exporter-empty: something was applied"
-if [ -f "$work/obs.exporter-empty.state/port-forward.pid" ]; then
-	pf_pid=$(cat "$work/obs.exporter-empty.state/port-forward.pid")
-	if kill -0 "$pf_pid" 2>/dev/null; then
-		bad "exporter-empty: the exporter port-forward (pid $pf_pid) outlived the refusal"
-		kill "$pf_pid" 2>/dev/null || true
-	fi
-else
-	bad "exporter-empty: the exporter port-forward never recorded its pid"
-fi
+assert_forward_closed exporter-empty 19400
 
 note "dynamic: the green path installs in order, copies the token byte-for-byte and repoints both endpoints"
 run_obs green 0 "$script" "$okhash"
@@ -1108,17 +1102,8 @@ if [ -f "$state/patch.json" ]; then
 	jq -e --arg vm "$vmsingle_ep" --arg am "$am_ep" '.spec.observability.victoriaMetrics == {mode: "External", endpoint: $vm} and .spec.observability.alertmanager == {mode: "External", endpoint: $am}' "$state/patch.json" >/dev/null ||
 		bad "green: the root patch is not the two External profile endpoints: $(cat "$state/patch.json")"
 fi
-# No port-forward left behind by the phase: the fake recorded the forward's
-# own pid before exec'ing, and that process must be gone.
-if [ -f "$state/port-forward.pid" ]; then
-	pf_pid=$(cat "$state/port-forward.pid")
-	if kill -0 "$pf_pid" 2>/dev/null; then
-		bad "green: the fake port-forward (pid $pf_pid) outlived the phase: the close helper killed a subshell, not the forward"
-		kill "$pf_pid" 2>/dev/null || true
-	fi
-else
-	bad "green: the fake port-forward never recorded its pid (port-forward not reached)"
-fi
+assert_forward_closed green 19400
+assert_forward_closed green 18429
 
 # --- dynamic: obs_wait_rollout against StatefulSet fixtures -----------------
 # The real helpers (wait_for, obs_wait_rollout, obs_statefulset_ready,
