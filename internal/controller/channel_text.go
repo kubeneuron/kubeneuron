@@ -17,7 +17,7 @@ import (
 // sentence and the only one the notification channels get: the error behind
 // it comes from a cloud SDK or an agent and can name a cloud account, a role,
 // a full provider ID or a GPU serial. full adds that error and is kept in the
-// audit, where kubeneuronctl incidents show reads it. Build one with
+// audit's detail, where kubeneuronctl incidents show --details reads it. Build one with
 // ownFailure or errorFailure, never as a literal: TestChannelTextIsOurOwn
 // checks that.
 type failure struct {
@@ -62,6 +62,20 @@ func errorFailure(what string, err error, machine string) failure {
 	return f
 }
 
+// detail is what f.full adds to f.said, for types.AuditDetailParam: "" when
+// f is KubeNeuron's own sentence.
+func (f failure) detail() string {
+	if f.full == f.said {
+		return ""
+	}
+	return f.full
+}
+
+// successorRetryReason is the reason an open replacement records while a
+// failed step of it is retried. The error stays in the audit's detail and
+// the controller log.
+const successorRetryReason = "retrying after a failed step; the error is in the incident's details"
+
 // withDetails is f.said for a channel, with where to read the rest when the
 // channel does not get all of it.
 func (f failure) withDetails(id string) string {
@@ -72,7 +86,7 @@ func (f failure) withDetails(id string) string {
 }
 
 func detailsHint(id string) string {
-	return "Details: kubeneuronctl incidents show " + id
+	return "Details: kubeneuronctl incidents show " + id + " --details"
 }
 
 // stepDoneMessage is the notification of a step that succeeded. Its output

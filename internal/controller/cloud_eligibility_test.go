@@ -327,7 +327,7 @@ func TestRecoveryProbeDiagnosticStaysOutOfAudit(t *testing.T) {
 			if bytes.Contains(encoded, []byte(diagnostic)) || !bytes.Contains(encoded, []byte("permission check failed")) {
 				t.Fatalf("unexpected audit: %s", encoded)
 			}
-			requireCleanIncidentResponse(t, c, inc.ID, cloudLogHint, diagnostic)
+			requireCleanIncidentResponse(t, c, inc.ID, cloudLogHint, diagnostic, false)
 			if !strings.Contains(logs.String(), diagnostic) {
 				t.Fatal("diagnostic missing from controller log")
 			}
@@ -335,16 +335,28 @@ func TestRecoveryProbeDiagnosticStaysOutOfAudit(t *testing.T) {
 	}
 }
 
-func requireCleanIncidentResponse(t *testing.T, c *Controller, id, reason, diagnostic string) {
+func requireCleanIncidentResponse(t *testing.T, c *Controller, id, reason, diagnostic string, shown bool) {
 	t.Helper()
 	api := httpapi.New(c)
 	api.EnableOperatorAPI(c, "test-token")
 	api.SetReadyCheck(func() bool { return true })
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/incidents/"+id, nil)
-	req.Header.Set("Authorization", "Bearer test-token")
-	resp := httptest.NewRecorder()
-	api.Routes().ServeHTTP(resp, req)
-	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), reason) || strings.Contains(resp.Body.String(), diagnostic) {
-		t.Fatalf("unexpected incident response: HTTP %d: %s", resp.Code, resp.Body.String())
+	get := func(path string) string {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer test-token")
+		resp := httptest.NewRecorder()
+		api.Routes().ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK || strings.Contains(resp.Body.String(), diagnostic) {
+			t.Fatalf("unexpected response to %s: HTTP %d: %s", path, resp.Code, resp.Body.String())
+		}
+		return resp.Body.String()
+	}
+	// The ordinary view has a reason that is KubeNeuron's own sentence and
+	// leaves any other out, saying so; the diagnostics view has it, and
+	// neither has the provider's diagnostic.
+	if body := get("/api/v1/incidents/" + id); strings.Contains(body, reason) != shown || !shown && !strings.Contains(body, `"details_withheld":true`) {
+		t.Fatalf("unexpected incident response: %s", body)
+	}
+	if body := get("/api/v1/incidents/" + id + "/diagnostics"); !strings.Contains(body, reason) {
+		t.Fatalf("unexpected diagnostics response: %s", body)
 	}
 }

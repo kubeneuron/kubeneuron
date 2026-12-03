@@ -1477,3 +1477,39 @@ assert.equal($("stats").innerHTML.trim(), "0/0");
 		t.Fatalf("%v: %s", err, output)
 	}
 }
+
+// The incident timeline says where the API left text out and how to read it,
+// and says nothing when nothing was left out.
+func TestPanelSaysWhereDetailsWereWithheld(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed; the timeline is not rendered")
+	}
+	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
+	script := escLine + "\n" + panelFunction(t, page, "utcTime") + "\n" + panelFunction(t, page, "recoveryActionLabel") + "\n" +
+		panelFunction(t, page, "renderTimeline") + `
+const withheld = [
+  {time: "2026-11-30T10:00:00Z", actor: "system", from_state: "EXECUTING", to_state: "EVALUATING", action: "escalate",
+   result: "step replace failed; escalating a -> b (attempt 1)", details_withheld: true},
+];
+const plain = [{time: "2026-11-30T10:00:00Z", actor: "system", from_state: "EXECUTING", to_state: "EVALUATING", action: "evaluate", result: "ok"}];
+process.stdout.write(renderTimeline("inc<1>", withheld) + "\n---\n" + renderTimeline("inc", plain));
+`
+	out, err := exec.Command(node, "-e", script).Output()
+	if err != nil {
+		t.Fatalf("node: %v", err)
+	}
+	got, rest, _ := strings.Cut(string(out), "\n---\n")
+	if !strings.Contains(got, "step replace failed; escalating a -&gt; b") ||
+		!strings.Contains(got, "kubeneuronctl incidents show inc&lt;1&gt; --details") || !strings.Contains(got, "kubeneurons/diagnostics") {
+		t.Fatalf("withheld: %s", got)
+	}
+	if strings.Contains(rest, "--details") || !strings.Contains(rest, ">ok<") {
+		t.Fatalf("plain: %s", rest)
+	}
+}

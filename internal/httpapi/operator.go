@@ -154,6 +154,15 @@ type SubresourceAuthenticator interface {
 // downloads the workflow-store backup.
 const backupSubresource = "backup"
 
+// diagnosticsSubresource is the subresource of the KubeNeuron object whose
+// "get" reads an incident's audit with the text from a cloud provider or an
+// agent that an ordinary reader does not get.
+const diagnosticsSubresource = "diagnostics"
+
+// DiagnosticsRuleHint names the RBAC rule a Kubernetes identity needs to read
+// an incident's details.
+const DiagnosticsRuleHint = `get on the subresource kubeneurons/diagnostics of this installation (an RBAC rule in a ClusterRole bound with a ClusterRoleBinding, with apiGroups: ["kubeneuron.io"], resources: ["kubeneurons/diagnostics"], verbs: ["get"])`
+
 // BackupRuleHint names the RBAC rule a Kubernetes identity needs to download
 // the workflow-store backup.
 const BackupRuleHint = `get on the subresource kubeneurons/backup of this installation (an RBAC rule in a ClusterRole bound with a ClusterRoleBinding, with apiGroups: ["kubeneuron.io"], resources: ["kubeneurons/backup"], verbs: ["get"])`
@@ -287,6 +296,13 @@ func (s *Server) requireBackupAccess(next http.HandlerFunc) http.HandlerFunc {
 	return s.requireOperatorAccess("get", backupSubresource, s.requireLeader(next).ServeHTTP)
 }
 
+// requireDiagnosticsAccess admits a read of an incident's details: the
+// shared operator token, or a Kubernetes identity allowed "get" on the
+// diagnostics subresource. A panel session is refused whatever its sign-in.
+func (s *Server) requireDiagnosticsAccess(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireOperatorAccess("get", diagnosticsSubresource, s.requireLeader(next).ServeHTTP)
+}
+
 func (s *Server) requireOperatorVerb(verb string, next http.HandlerFunc) http.HandlerFunc {
 	return s.requireOperatorAccess(verb, "", next)
 }
@@ -303,8 +319,12 @@ func (s *Server) requireOperatorAccess(verb, subresource string, next http.Handl
 		source := remoteSource(r)
 		var identity OperatorIdentity
 		if fromSession, ok := s.sessionIdentity(r); ok {
-			if subresource == backupSubresource {
+			switch subresource {
+			case backupSubresource:
 				http.Error(w, "A panel session cannot download the workflow-store backup. Download it with your own Kubernetes token, which needs "+BackupRuleHint+", or with the operator API token: GET /api/v1/backup with the token as a bearer credential.", http.StatusForbidden)
+				return
+			case diagnosticsSubresource:
+				http.Error(w, "A panel session cannot read an incident's details. Read them with kubeneuronctl incidents show --details and your own Kubernetes token, which needs "+DiagnosticsRuleHint+", or with the operator API token.", http.StatusForbidden)
 				return
 			}
 			if verb != "get" {
@@ -388,6 +408,10 @@ func (s *Server) requireOperatorAccess(verb, subresource string, next http.Handl
 				}
 				if status == http.StatusForbidden && subresource == backupSubresource {
 					http.Error(w, "operator authorization failed: downloading the workflow-store backup needs "+BackupRuleHint, status)
+					return
+				}
+				if status == http.StatusForbidden && subresource == diagnosticsSubresource {
+					http.Error(w, "operator authorization failed: reading an incident's details needs "+DiagnosticsRuleHint, status)
 					return
 				}
 				http.Error(w, "operator authentication failed", status)
@@ -485,6 +509,7 @@ func (s *Server) registerOperatorRoutes(mux routeMux) {
 	mux.HandleFunc("GET /api/v1/auth/oidc/callback", s.handleOIDCCallback)
 	mux.HandleFunc("GET /api/v1/incidents", s.requireOperator(s.handleListIncidents))
 	mux.HandleFunc("GET /api/v1/incidents/{id}", s.requireOperator(s.handleIncidentDetail))
+	mux.HandleFunc("GET /api/v1/incidents/{id}/diagnostics", s.requireDiagnosticsAccess(s.handleIncidentDiagnostics))
 	mux.HandleFunc("POST /api/v1/incidents", s.requireOperatorMutation(s.handleManualIncident))
 	mux.HandleFunc("POST /api/v1/incidents/{id}/approve", s.requireOperatorMutation(s.handleDecision(types.ApprovalApproved)))
 	mux.HandleFunc("POST /api/v1/incidents/{id}/reject", s.requireOperatorMutation(s.handleDecision(types.ApprovalRejected)))
@@ -769,7 +794,7 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := make([]incidentRow, len(incidents))
 	for i, inc := range incidents {
-		rows[i] = incidentRow{Incident: inc, RemoveFirstHeld: types.RemoveFirstHeld(inc),
+		rows[i] = incidentRow{Incident: types.WithholdRecordDetails(inc), RemoveFirstHeld: types.RemoveFirstHeld(inc),
 			ObservedLifetimeCount: detect.ObservedLifetimeCount(inc)}
 	}
 	writeJSON(w, rows)
@@ -853,13 +878,30 @@ func latestNodeConditions(audit []*types.AuditEntry) (*types.NodeConditionSnapsh
 	return nil, ""
 }
 
+// handleIncidentDetail serves an incident as an ordinary reader gets it:
+// without the text from a cloud provider or an agent in its records (see
+// types.WithholdDetails).
 func (s *Server) handleIncidentDetail(w http.ResponseWriter, r *http.Request) {
+	s.serveIncidentDetail(w, r, true)
+}
+
+// handleIncidentDiagnostics serves an incident with that text, to a caller
+// with the diagnostics right.
+func (s *Server) handleIncidentDiagnostics(w http.ResponseWriter, r *http.Request) {
+	s.serveIncidentDetail(w, r, false)
+}
+
+func (s *Server) serveIncidentDetail(w http.ResponseWriter, r *http.Request, withhold bool) {
 	inc, audit, err := s.operator.IncidentDetail(r.Context(), r.PathValue("id"))
 	if err != nil {
 		http.Error(w, "incident not found", http.StatusNotFound)
 		return
 	}
-	detail := IncidentDetail{Incident: inc, Audit: audit, RecoveryAvailability: types.RecoveryAvailabilityFromAudit(audit)}
+	shown := audit
+	if withhold {
+		inc, shown = types.WithholdRecordDetails(inc), types.WithholdDetails(audit)
+	}
+	detail := IncidentDetail{Incident: inc, Audit: shown, RecoveryAvailability: types.RecoveryAvailabilityFromAudit(audit)}
 	if recovery := detail.RecoveryAvailability; recovery != nil && recovery.OwnerID != "" {
 		owner, _, err := s.operator.IncidentDetail(r.Context(), recovery.OwnerID)
 		if err == nil && owner != nil {
@@ -1223,10 +1265,10 @@ func (s *Server) handleIdempotentResolve(w http.ResponseWriter, r *http.Request,
 		writeOperationalJSON(w, http.StatusOK, struct {
 			*types.Incident
 			EarlierSuccessorSettled bool `json:"earlier_successor_settled"`
-		}{incident, true})
+		}{types.WithholdRecordDetails(incident), true})
 		return
 	}
-	writeOperationalJSON(w, http.StatusOK, incident)
+	writeOperationalJSON(w, http.StatusOK, types.WithholdRecordDetails(incident))
 }
 
 type acknowledgeIncidentRequest struct {
@@ -1269,7 +1311,7 @@ func (s *Server) handleAcknowledge(w http.ResponseWriter, r *http.Request) {
 	if replayed {
 		w.Header().Set("Idempotent-Replay", "true")
 	}
-	writeOperationalJSON(w, http.StatusOK, incident)
+	writeOperationalJSON(w, http.StatusOK, types.WithholdRecordDetails(incident))
 }
 
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {

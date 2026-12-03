@@ -539,7 +539,12 @@ func cmdIncidents() *cobra.Command {
 			AffectedJobs              []types.AffectedJob          `json:"affected_jobs"`
 			ObserveOnly               string                       `json:"observe_only"`
 		}
-		if err := cl.do("GET", "/api/v1/incidents/"+url.PathEscape(args[0]), nil, &detail); err != nil {
+		path := "/api/v1/incidents/" + url.PathEscape(args[0])
+		details, _ := cmd.Flags().GetBool("details")
+		if details {
+			path += "/diagnostics"
+		}
+		if err := cl.do("GET", path, nil, &detail); err != nil {
 			return incidentNotFound(cmd, args[0], err)
 		}
 		out := cmd.OutOrStdout()
@@ -658,15 +663,24 @@ func cmdIncidents() *cobra.Command {
 		_, _ = fmt.Fprintln(out, "\naudit trail:")
 		w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
 		_, _ = fmt.Fprintln(w, "TIME\tFROM\tTO\tACTOR\tACTION\tRESULT")
+		withheld := false
 		for _, e := range detail.Audit {
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
 				humanTime(e.Time), e.FromState, e.ToState, e.Actor, e.Action, e.Result)
-			if cause := e.Params["cause"]; cause != "" {
+			if cause := e.Params[types.AuditCauseParam]; cause != "" {
 				_, _ = fmt.Fprintf(w, "  cause: %s\n", cause)
 			}
+			if text := e.Params[types.AuditDetailParam]; text != "" {
+				_, _ = fmt.Fprintf(w, "  detail: %s\n", text)
+			}
+			withheld = withheld || e.DetailsWithheld
 		}
 		if err := w.Flush(); err != nil {
 			return err
+		}
+		if withheld {
+			_, _ = fmt.Fprintf(out, "\nSome records hold text from a cloud provider or an agent that is left out here. To read it, run: %s\nIt needs the operator API token, or a Kubernetes identity allowed get on the subresource kubeneurons/diagnostics.\n",
+				printedCommand(cmd, "kubeneuronctl incidents show "+args[0]+" --details"))
 		}
 		// What to do comes last, so the command is the final line.
 		if settlement != nil {
@@ -674,6 +688,7 @@ func cmdIncidents() *cobra.Command {
 		}
 		return err
 	}}
+	show.Flags().Bool("details", false, "also print the text from a cloud provider or an agent behind the records: errors and step output, which can name cloud accounts, roles, node addresses or GPU serials; needs the operator API token or get on the subresource kubeneurons/diagnostics")
 	c.AddCommand(show)
 	c.AddCommand(cmdIncidentImpact())
 	return c

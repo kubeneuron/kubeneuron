@@ -186,7 +186,9 @@ func (c *Controller) continueRemoveFirst(ctx context.Context, inc *types.Inciden
 	}
 	switch {
 	case errors.Is(err, cloud.ErrRemoveFirstUnavailable) && rec.Phase == cloud.RemoveFirstPlanned:
-		if eerr := c.endRemoveFirst(ctx, inc, types.RemoveFirstNotStarted, err.Error()); eerr != nil {
+		// The error is the cloud's text: the record says why in KubeNeuron's
+		// words, and the audit's detail keeps the error.
+		if eerr := c.endRemoveFirstDetail(ctx, inc, types.RemoveFirstNotStarted, cloud.ErrRemoveFirstUnavailable.Error(), err.Error()); eerr != nil {
 			return errors.Join(err, eerr)
 		}
 		return err
@@ -250,6 +252,13 @@ func (c *Controller) removeFirstOverdue(ctx context.Context, inc *types.Incident
 // saveRemoveFirst persists rec on the incident with one audit row, and keeps
 // inc in step with what was written.
 func (c *Controller) saveRemoveFirst(ctx context.Context, inc *types.Incident, rec *types.RemoveFirstRecord, action, result string) error {
+	return c.saveRemoveFirstDetail(ctx, inc, rec, action, result, nil)
+}
+
+// saveRemoveFirstDetail is saveRemoveFirst for a record of a kind that keeps
+// the text behind its result in types.AuditDetailParam: detail, when not
+// nil, is that text, "" when there is none.
+func (c *Controller) saveRemoveFirstDetail(ctx context.Context, inc *types.Incident, rec *types.RemoveFirstRecord, action, result string, detail *string) error {
 	now := time.Now()
 	var saved *types.Incident
 	err := c.store.WithTx(ctx, func(tx store.Tx) error {
@@ -282,10 +291,14 @@ func (c *Controller) saveRemoveFirst(ctx context.Context, inc *types.Incident, r
 			return err
 		}
 		saved = fresh
+		params := map[string]string{"operation": rec.Operation, "pool": rec.Pool, "phase": string(rec.Phase), "outcome": rec.Outcome}
+		if detail != nil {
+			params[types.AuditDetailParam] = *detail
+		}
 		return tx.AppendAudit(ctx, &types.AuditEntry{
 			IncidentID: inc.ID, Time: now, FromState: fresh.State, ToState: fresh.State,
 			Actor: "system", Action: action, Result: result, DryRun: fresh.DryRun,
-			Params: map[string]string{"operation": rec.Operation, "pool": rec.Pool, "phase": string(rec.Phase), "outcome": rec.Outcome},
+			Params: params,
 		})
 	})
 	if err != nil {
@@ -299,6 +312,14 @@ func (c *Controller) saveRemoveFirst(ctx context.Context, inc *types.Incident, r
 
 // endRemoveFirst closes the plan with an outcome.
 func (c *Controller) endRemoveFirst(ctx context.Context, inc *types.Incident, outcome, reason string) error {
+	return c.endRemoveFirstDetail(ctx, inc, outcome, reason, "")
+}
+
+// endRemoveFirstDetail is endRemoveFirst with detail, the text from the
+// cloud behind reason, for the audit. A not-started record always carries
+// the detail parameter, so that a reader tells it from one written before
+// reasons were KubeNeuron's own.
+func (c *Controller) endRemoveFirstDetail(ctx context.Context, inc *types.Incident, outcome, reason, detail string) error {
 	rec := inc.RemoveFirst.Clone()
 	if !rec.Open() {
 		return nil
@@ -315,7 +336,11 @@ func (c *Controller) endRemoveFirst(ctx context.Context, inc *types.Incident, ou
 	if outcome == types.RemoveFirstNeedsOperator {
 		c.log.Error("a remove-first replacement needs an operator", "incident", inc.ID, "pool", rec.Pool, "reason", reason)
 	}
-	if err := c.saveRemoveFirst(ctx, inc, rec, "remove-first-"+outcome, result); err != nil {
+	var kept *string
+	if outcome == types.RemoveFirstNotStarted || detail != "" {
+		kept = &detail
+	}
+	if err := c.saveRemoveFirstDetail(ctx, inc, rec, "remove-first-"+outcome, result, kept); err != nil {
 		return err
 	}
 	c.poolReplacementEnded(rec.Pool)

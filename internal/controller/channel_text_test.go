@@ -191,7 +191,7 @@ func TestChannelsGetNoErrorText(t *testing.T) {
 			if !auditHas(trail(t, st, id), "successor-"+types.SuccessorHandedOver, errorKind(cloud.ErrNeedsOperator)) || strings.Contains(dump(trail(t, st, id)), poison) {
 				t.Fatalf("unexpected handover audit%s", dump(trail(t, st, id)))
 			}
-			requireCleanIncidentResponse(t, c, id, inc.Successor.Reason, poison)
+			requireCleanIncidentResponse(t, c, id, inc.Successor.Reason, poison, true)
 			requireCleanChannels(t, notifier, st, id, false)
 		})
 		t.Run(provider+"/no capacity for a successor", func(t *testing.T) {
@@ -251,14 +251,14 @@ func TestErrorFailureNamesTheKind(t *testing.T) {
 	inc := &types.Incident{ID: "inc-1", CloudIdentity: recycleTestPin()}
 	err := fmt.Errorf("%s: %w", poisonedText["aws"], cloud.ErrReplacementCapacity)
 	f := errorFailure("step replace failed", err, cloudMachine(inc, "platform.replace_node"))
-	want := "step replace failed on machine i-old: the cloud did not give a machine for the replacement (capacity or quota), and nothing was deleted. Details: kubeneuronctl incidents show inc-1"
+	want := "step replace failed on machine i-old: the cloud did not give a machine for the replacement (capacity or quota), and nothing was deleted. Details: kubeneuronctl incidents show inc-1 --details"
 	if got := f.withDetails(inc.ID); got != want {
 		t.Fatalf("said = %q, want %q", got, want)
 	}
 	if !strings.Contains(f.full, poison) {
 		t.Fatalf("full = %q, want the error", f.full)
 	}
-	if got := errorFailure("step drain failed", errors.New(poison), cloudMachine(inc, "platform.drain")).withDetails("inc-1"); got != "step drain failed. Details: kubeneuronctl incidents show inc-1" {
+	if got := errorFailure("step drain failed", errors.New(poison), cloudMachine(inc, "platform.drain")).withDetails("inc-1"); got != "step drain failed. Details: kubeneuronctl incidents show inc-1 --details" {
 		t.Fatalf("an error of no known kind on a step that is not a cloud machine's: %q", got)
 	}
 	if got := ownFailure("verification failed").withDetails("inc-1"); got != "verification failed" {
@@ -383,4 +383,12 @@ func errorText(expr ast.Expr) string {
 		return why == ""
 	})
 	return why
+}
+
+// The reason a not-started remove-first record kept before its error moved
+// to the detail starts so; the reader of old records goes by it.
+func TestRemoveFirstUnavailableNotedMatchesTheError(t *testing.T) {
+	if want := cloud.ErrRemoveFirstUnavailable.Error() + ": "; types.RemoveFirstUnavailableNoted != want {
+		t.Fatalf("RemoveFirstUnavailableNoted = %q, want %q", types.RemoveFirstUnavailableNoted, want)
+	}
 }

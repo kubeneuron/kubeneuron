@@ -435,7 +435,7 @@ func TestRigObserveStepMessages(t *testing.T) {
 		want   []string
 	}{
 		{"without a note", nil, []string{"step observe done"}},
-		{"with a note", map[string]string{"note": "watching the GPU"}, []string{"watching the GPU", "step observe done. Details: kubeneuronctl incidents show inc-rig"}},
+		{"with a note", map[string]string{"note": "watching the GPU"}, []string{"watching the GPU", "step observe done. Details: kubeneuronctl incidents show inc-rig --details"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, st, notifier := executionRig(t, []playbook.Step{

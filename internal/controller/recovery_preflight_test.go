@@ -53,13 +53,30 @@ func trail(t *testing.T, st *sqlite.Store, id string) []*types.AuditEntry {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireOwnResultsShown(t, entries)
 	return entries
+}
+
+// requireOwnResultsShown fails when a record the controller wrote would be
+// shown to an ordinary reader without its result: every result it writes is
+// its own sentence, and the filter for records written before the detail
+// parameter must not take one for a cloud's or an agent's text.
+func requireOwnResultsShown(t *testing.T, entries []*types.AuditEntry) {
+	t.Helper()
+	for i, e := range types.WithholdDetails(entries) {
+		if e.Result != entries[i].Result {
+			t.Fatalf("the record %s %s->%s %q is withheld from an ordinary reader", e.Action, e.FromState, e.ToState, entries[i].Result)
+		}
+	}
 }
 
 func dump(entries []*types.AuditEntry) string {
 	var b strings.Builder
 	for _, e := range entries {
 		fmt.Fprintf(&b, "\n  %s->%s %s %s: %s", e.FromState, e.ToState, e.Actor, e.Action, e.Result)
+		if d := e.Params[types.AuditDetailParam]; d != "" {
+			fmt.Fprintf(&b, " [detail: %s]", d)
+		}
 	}
 	return b.String()
 }

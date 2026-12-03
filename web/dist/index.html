@@ -1466,7 +1466,13 @@ async function renderDrawer(){
   $("dClosed").textContent = ladder.closed;
   $("dClosed").style.display = ladder.closed ? "block" : "none";
 
-  $("dTl").innerHTML = d.audit.map(e => {
+  $("dTl").innerHTML = renderTimeline(inc.id, d.audit);
+}
+
+// The incident's audit trail, and where text from a cloud provider or an
+// agent was left out, how to read it: the panel session cannot.
+function renderTimeline(id, audit){
+  const rows = audit.map(e => {
     const byPolicy = (e.actor || "").startsWith("policy:");
     const human = e.actor && e.actor !== "system" && !byPolicy;
     // Who let a step run: a person's approval or an automatic policy.
@@ -1480,6 +1486,8 @@ async function renderDrawer(){
       ${e.result ? `<div class="res">${esc(e.result)}</div>` : ""}
     </div>`;
   }).join("");
+  if(!audit.some(e => e.details_withheld)) return rows;
+  return rows + `<div class="dimmer" style="font-size:.78rem">Some records hold text from a cloud provider or an agent that the panel leaves out. Read it with: <span class="mono">kubeneuronctl incidents show ${esc(id)} --details</span> — with the operator API token, or a Kubernetes identity allowed get on the subresource kubeneurons/diagnostics.</div>`;
 }
 
 /* ---------- tick ---------- */

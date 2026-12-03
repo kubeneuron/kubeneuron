@@ -586,7 +586,7 @@ func waitSettled(t *testing.T, c *Controller, st *sqlite.Store, id string, done 
 
 func auditHas(entries []*types.AuditEntry, action, text string) bool {
 	for _, e := range entries {
-		if e.Action == action && strings.Contains(e.Result, text) {
+		if e.Action == action && (strings.Contains(e.Result, text) || strings.Contains(e.Params[types.AuditDetailParam], text)) {
 			return true
 		}
 	}
@@ -619,7 +619,7 @@ func TestAddFirstPreparesTheSuccessorBeforeTheCordon(t *testing.T) {
 		if e.Action == "successor-ready" && ready < 0 {
 			ready = i
 		}
-		if e.Action == "cordon" && strings.HasPrefix(e.Result, "cordoned") && cordon < 0 {
+		if e.Action == "cordon" && strings.HasPrefix(e.Params[types.AuditDetailParam], "cordoned") && cordon < 0 {
 			cordon = i
 		}
 	}

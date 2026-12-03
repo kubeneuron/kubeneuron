@@ -678,6 +678,10 @@ type AuditEntry struct {
 	Params     map[string]string `json:"params,omitempty"`
 	Result     string            `json:"result,omitempty"`
 	DryRun     bool              `json:"dry_run"`
+	// DetailsWithheld is set in a read response when the entry's cause,
+	// detail or result was left out for the reader (see WithholdDetails).
+	// It is never stored.
+	DetailsWithheld bool `json:"details_withheld,omitempty"`
 }
 
 // ActionType enumerates everything an Actuator can be asked to do.

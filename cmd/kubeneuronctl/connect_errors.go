@@ -75,6 +75,11 @@ func explainResponse(resp *http.Response, body, command string, sentToken bool) 
 		}
 		return &connectError{"The controller did not accept the API token. Read the current token from the installation's Secret; for a default install: " + tokenCommand, cause}
 	case http.StatusForbidden:
+		// A refusal that names the RBAC rule to grant: the rule is the answer,
+		// and a cut line would lose it.
+		if line, _, _ := strings.Cut(strings.TrimSpace(body), "\n"); strings.Contains(line, "needs get on the subresource kubeneurons/") {
+			return &connectError{strings.TrimSpace(line), resp.Status}
+		}
 		return &connectError{"The controller recognised the credentials, but they do not allow this request. Use a token whose role allows this command", cause}
 	case http.StatusTooManyRequests:
 		if firstLine(body) == httpapi.TooManyFailedAuthentications {

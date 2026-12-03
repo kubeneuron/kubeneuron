@@ -685,7 +685,7 @@ func (s *Server) handleCreateIncidentFromSimulation(w http.ResponseWriter, r *ht
 	if replayed {
 		w.Header().Set("Idempotent-Replay", "true")
 	}
-	writeOperationalJSON(w, http.StatusCreated, incident)
+	writeOperationalJSON(w, http.StatusCreated, types.WithholdRecordDetails(incident))
 }
 
 func positiveLimit(raw string) (int, error) {

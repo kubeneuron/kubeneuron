@@ -186,9 +186,9 @@ func TestResetlessNodeMovesTheLadderOnBeforeTheFirstStep(t *testing.T) {
 				want.from, got.State, got.Playbook, got.Attempt, got.StepIndex, want.to, want.attempt)
 		}
 		entries := trail(t, f.st, "inc-chain")
-		audit := "playbook " + want.from + " resets a GPU, which cannot succeed on node node-a: " + noPCIResetReason +
-			"; escalating " + want.from + " -> " + want.to
-		if !auditHas(entries, "escalate", audit) {
+		audit := "playbook " + want.from + " resets a GPU, which cannot succeed on node node-a; escalating " + want.from + " -> " + want.to
+		if !auditHas(entries, "escalate", audit) || !auditHasParam(entries, "escalate", types.AuditDetailParam,
+			"playbook "+want.from+" resets a GPU, which cannot succeed on node node-a: "+noPCIResetReason) {
 			t.Fatalf("no escalate entry %q in %s", audit, dump(entries))
 		}
 	}
@@ -202,8 +202,8 @@ func TestResetlessNodeMovesTheLadderOnBeforeTheFirstStep(t *testing.T) {
 		t.Fatalf("%d cordons, want none", n)
 	}
 	want := []string{
-		"action_taken: escalated to playbook drain-and-reset: playbook gpu-reset resets a GPU, which cannot succeed on node node-a. Details: kubeneuronctl incidents show inc-chain",
-		"action_taken: escalated to playbook reboot: playbook drain-and-reset resets a GPU, which cannot succeed on node node-a. Details: kubeneuronctl incidents show inc-chain",
+		"action_taken: escalated to playbook drain-and-reset: playbook gpu-reset resets a GPU, which cannot succeed on node node-a. Details: kubeneuronctl incidents show inc-chain --details",
+		"action_taken: escalated to playbook reboot: playbook drain-and-reset resets a GPU, which cannot succeed on node node-a. Details: kubeneuronctl incidents show inc-chain --details",
 	}
 	if got := f.messages(); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("notifications:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -289,9 +289,9 @@ func TestResetlessReportAfterTheDrainMovesTheLadderOnFromTheResetStep(t *testing
 				if got.State != types.StateEvaluating || got.Playbook != "reboot" || got.Attempt != 1 || got.StepIndex != 0 {
 					t.Fatalf("%s on %s, attempt %d, step %d; want EVALUATING on reboot, attempt 1, step 0", got.State, got.Playbook, got.Attempt, got.StepIndex)
 				}
-				audit := "playbook drain-and-reset resets a GPU, which cannot succeed on node node-a: " + noPCIResetReason +
-					"; escalating drain-and-reset -> reboot (attempt 1)"
-				if !auditHas(entries, "escalate", audit) {
+				audit := "playbook drain-and-reset resets a GPU, which cannot succeed on node node-a; escalating drain-and-reset -> reboot (attempt 1)"
+				if !auditHas(entries, "escalate", audit) || !auditHasParam(entries, "escalate", types.AuditDetailParam,
+					"playbook drain-and-reset resets a GPU, which cannot succeed on node node-a: "+noPCIResetReason) {
 					t.Fatalf("no escalate entry %q in %s", audit, dump(entries))
 				}
 			} else {

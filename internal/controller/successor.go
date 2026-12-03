@@ -438,6 +438,13 @@ func (c *Controller) expectedAccelerators(ctx context.Context, inc *types.Incide
 // saveSuccessor persists rec on the incident with one audit row, and keeps
 // inc in step with what was written.
 func (c *Controller) saveSuccessor(ctx context.Context, inc *types.Incident, rec *types.SuccessorRecord, action, result string) error {
+	return c.saveSuccessorDetail(ctx, inc, rec, action, result, nil)
+}
+
+// saveSuccessorDetail is saveSuccessor for a record of a kind that keeps
+// the text behind its result in types.AuditDetailParam: detail, when not
+// nil, is that text, "" when there is none.
+func (c *Controller) saveSuccessorDetail(ctx context.Context, inc *types.Incident, rec *types.SuccessorRecord, action, result string, detail *string) error {
 	now := time.Now()
 	var saved *types.Incident
 	err := c.store.WithTx(ctx, func(tx store.Tx) error {
@@ -458,10 +465,14 @@ func (c *Controller) saveSuccessor(ctx context.Context, inc *types.Incident, rec
 			return err
 		}
 		saved = fresh
+		params := map[string]string{"operation": rec.Operation, "phase": string(rec.Phase), "outcome": rec.Outcome}
+		if detail != nil {
+			params[types.AuditDetailParam] = *detail
+		}
 		return tx.AppendAudit(ctx, &types.AuditEntry{
 			IncidentID: inc.ID, Time: now, FromState: fresh.State, ToState: fresh.State,
 			Actor: "system", Action: action, Result: result, DryRun: fresh.DryRun,
-			Params: map[string]string{"operation": rec.Operation, "phase": string(rec.Phase), "outcome": rec.Outcome},
+			Params: params,
 		})
 	})
 	if err != nil {
@@ -536,10 +547,14 @@ func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident) er
 			// the request may already have been accepted.
 			c.log.Warn("add-first replacement: a step of the successor operation failed; retrying",
 				"incident", inc.ID, "operation", rec.Operation, "err", err)
-			if reason := "retrying after: " + err.Error(); inc.Successor.Open() && inc.Successor.Reason != reason {
+			// The error is the cloud's or the cluster's text: the record and
+			// its result say only that a step is retried, and the audit's
+			// detail keeps each new error once.
+			if detail := err.Error(); inc.Successor.Open() && (inc.Successor.Reason != successorRetryReason || c.lastSuccessorRetry(ctx, inc.ID) != detail) {
 				retry := inc.Successor.Clone()
-				retry.Reason = reason
-				if serr := c.saveSuccessor(ctx, inc, retry, "successor-retrying", fmt.Sprintf("operation %s: %s", rec.Operation, reason)); serr != nil {
+				retry.Reason = successorRetryReason
+				reason := successorRetryReason
+				if serr := c.saveSuccessorDetail(ctx, inc, retry, "successor-retrying", fmt.Sprintf("operation %s: %s", rec.Operation, reason), &detail); serr != nil {
 					c.log.Warn("recording a successor retry failed", "incident", inc.ID, "err", serr)
 				}
 			}
@@ -589,7 +604,9 @@ func (c *Controller) advanceSuccessor(ctx context.Context, inc *types.Incident, 
 		}
 		if inc.Successor.Outcome == types.SuccessorNotCreated || inc.Successor.Outcome == types.SuccessorReleased {
 			inc.Successor.Outcome, inc.Successor.CapacityReason = types.SuccessorCapacityDenied, string(cause)
-			if serr := c.saveSuccessor(ctx, inc, inc.Successor.Clone(), "successor-capacity-denied", why); serr != nil {
+			// why is KubeNeuron's own guidance; the empty detail says so.
+			none := ""
+			if serr := c.saveSuccessorDetail(ctx, inc, inc.Successor.Clone(), "successor-capacity-denied", why, &none); serr != nil {
 				return serr
 			}
 			c.refusals.reread()
@@ -764,10 +781,11 @@ func (c *Controller) endSuccessorNoticed(ctx context.Context, inc *types.Inciden
 		rec.Notice, rec.NoticeState = notice, types.SuccessorNoticePending
 	}
 	result := fmt.Sprintf("operation %s ended %s", rec.Operation, outcome)
-	if reason.full != "" {
-		result += ": " + reason.full
+	if reason.said != "" {
+		result += ": " + reason.said
 	}
-	if err := c.saveSuccessor(ctx, inc, rec, "successor-"+outcome, result); err != nil {
+	detail := reason.detail()
+	if err := c.saveSuccessorDetail(ctx, inc, rec, "successor-"+outcome, result, &detail); err != nil {
 		return err
 	}
 	c.poolReplacementEnded(rec.Pool)
@@ -1121,6 +1139,21 @@ func (c *Controller) successorAbandoned(ctx context.Context, inc *types.Incident
 		timeout := recoverymode.EffectiveSuccessorTimeout(c.incidentPolicy(ctx, inc).SuccessorTimeout)
 		if time.Since(s.RequestedAt) > timeout {
 			return fmt.Sprintf("no replacement was ready within %s", timeout)
+		}
+	}
+	return ""
+}
+
+// lastSuccessorRetry is the detail of the incident's last successor-retrying
+// record, "" when there is none or the trail cannot be read.
+func (c *Controller) lastSuccessorRetry(ctx context.Context, id string) string {
+	trail, err := c.store.AuditTrail(ctx, id)
+	if err != nil {
+		return ""
+	}
+	for i := len(trail) - 1; i >= 0; i-- {
+		if trail[i].Action == "successor-retrying" {
+			return trail[i].Params[types.AuditDetailParam]
 		}
 	}
 	return ""

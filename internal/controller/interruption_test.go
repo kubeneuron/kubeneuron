@@ -184,9 +184,10 @@ func trailActions(t *testing.T, st *sqlite.Store, id string) (actions, results [
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireOwnResultsShown(t, trail)
 	for _, e := range trail {
 		actions = append(actions, e.Action)
-		results = append(results, e.Result)
+		results = append(results, e.Result+" "+e.Params[types.AuditDetailParam])
 	}
 	return actions, results
 }

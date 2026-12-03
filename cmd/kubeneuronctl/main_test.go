@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/kubeneuron/kubeneuron/internal/httpapi"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -108,25 +109,62 @@ func TestSuccessorLinesShowTheOverlap(t *testing.T) {
 	}
 }
 
-// A notification points to incidents show for what it leaves out: the show
-// prints the record's own reason and the full error the audit keeps.
+// A notification points to incidents show --details for what it leaves out:
+// the plain show prints the record's own sentences and says that text was
+// left out and how to read it; --details reads the diagnostics route and
+// prints the full error the audit keeps.
 func TestIncidentShowPrintsTheCauseANotificationLeavesOut(t *testing.T) {
 	const cause = "operation on aws:///us-east-1a/i-0abc failed: the replacement needs an operator"
 	s := &types.SuccessorRecord{Node: "gpu-7", Outcome: types.SuccessorHandedOver, Reason: "the replacement was handed to an operator: the cloud left the replacement in a state that KubeNeuron does not change on its own"}
 	s.Operation, s.Pool = "inc-a0", "train"
+	var paths []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"incident": types.Incident{ID: "inc", State: types.StateNeedsHuman, Successor: s}, "audit": []types.AuditEntry{
-			{Action: "escalate", Result: "step replace failed: " + cause + "; escalating a -> b (attempt 1)"},
-			{Action: "successor-" + types.SuccessorHandedOver, Result: "operation inc-a0 ended needs-operator: the replacement was handed to an operator: " + cause},
-		}})
+		paths = append(paths, r.URL.Path)
+		audit := []types.AuditEntry{
+			{Action: "escalate", Result: "step replace failed; escalating a -> b (attempt 1)", Params: map[string]string{types.AuditDetailParam: "step replace failed: " + cause}},
+			{Action: "successor-" + types.SuccessorHandedOver, Result: "operation inc-a0 ended needs-operator: the replacement was handed to an operator", Params: map[string]string{types.AuditDetailParam: cause}},
+		}
+		if !strings.HasSuffix(r.URL.Path, "/diagnostics") {
+			audit = nil
+			for _, e := range types.WithholdDetails([]*types.AuditEntry{
+				{Action: "escalate", Result: "step replace failed; escalating a -> b (attempt 1)", Params: map[string]string{types.AuditDetailParam: "step replace failed: " + cause}},
+				{Action: "successor-" + types.SuccessorHandedOver, Result: "operation inc-a0 ended needs-operator: the replacement was handed to an operator", Params: map[string]string{types.AuditDetailParam: cause}},
+			}) {
+				audit = append(audit, *e)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"incident": types.Incident{ID: "inc", State: types.StateNeedsHuman, Successor: s}, "audit": audit})
 	}))
 	defer server.Close()
 	out, err := runCommand(t, server.URL, "incidents", "show", "inc")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "why:       "+s.Reason) || strings.Count(out, cause) != 2 {
+	if !strings.Contains(out, "why:       "+s.Reason) || strings.Contains(out, cause) ||
+		!strings.Contains(out, "kubeneuronctl incidents show inc --details") || !strings.Contains(out, "kubeneurons/diagnostics") {
 		t.Fatalf("incidents show:\n%s", out)
+	}
+	out, err = runCommand(t, server.URL, "incidents", "show", "inc", "--details")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out, cause) != 2 || strings.Contains(out, "--details") {
+		t.Fatalf("incidents show --details:\n%s", out)
+	}
+	if len(paths) != 2 || paths[0] != "/api/v1/incidents/inc" || paths[1] != "/api/v1/incidents/inc/diagnostics" {
+		t.Fatalf("paths = %v", paths)
+	}
+}
+
+// Without the diagnostics right, --details names the rule to grant.
+func TestIncidentShowDetailsRefusedNamesTheRule(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "operator authorization failed: reading an incident's details needs "+httpapi.DiagnosticsRuleHint, http.StatusForbidden)
+	}))
+	defer server.Close()
+	_, err := runCommand(t, server.URL, "incidents", "show", "inc", "--details")
+	if err == nil || !strings.Contains(err.Error(), `resources: ["kubeneurons/diagnostics"]`) {
+		t.Fatalf("err = %v", err)
 	}
 }
 

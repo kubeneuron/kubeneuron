@@ -380,7 +380,11 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 	// A recorded add-first delete is confirmed from the pool, by the
 	// reconcile pass, and its step is not run again.
 	if errors.Is(err, errCloudRecoveryUnavailable) || errors.Is(err, errSuccessorDeletePending) {
-		if holdErr := c.transition(ctx, inc, types.StateEvaluating, "system", step.Name, err.Error(), step.Params); holdErr != nil {
+		held := errCloudRecoveryUnavailable.Error()
+		if errors.Is(err, errSuccessorDeletePending) {
+			held = errSuccessorDeletePending.Error()
+		}
+		if holdErr := c.transition(ctx, inc, types.StateEvaluating, "system", step.Name, held, withDetail(step.Params, err.Error())); holdErr != nil {
 			c.log.Error("cloud recovery hold transition failed", "incident", inc.ID, "err", holdErr)
 		}
 		return
@@ -397,7 +401,8 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		c.log.Warn("step failed", "incident", inc.ID, "step", step.Name, "err", err)
 		failed := &types.AuditEntry{
 			IncidentID: inc.ID, FromState: inc.State, ToState: inc.State,
-			Actor: "system", Action: step.Name, Result: "FAILED: " + err.Error(), DryRun: inc.DryRun,
+			Actor: "system", Action: step.Name, Result: types.FailedStepPrefix + failedStepResult(err), DryRun: inc.DryRun,
+			Params: withDetail(nil, err.Error()),
 		}
 		if pending != nil {
 			pending.entries = append(pending.entries, failed)
@@ -495,17 +500,22 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 	inc.StepIndex++
 	_, done, nextErr := engine.NextStep(inc)
 	next := types.StateEvaluating
-	note := "step complete; evaluating next step"
+	note := types.StepCompleteNote
 	if nextErr == nil && done {
 		next = types.StateVerifying
-		note = "playbook complete; verifying quiet window"
+		note = types.PlaybookCompleteNote
 	}
-	if err := c.transitionWithRepairStep(ctx, inc, next, "system", step.Name, firstNonBlank(output, note), step.Params, "", true); err != nil {
+	detail := output
+	if strings.HasPrefix(output, types.DryRunPrefix) {
+		// A simulated step's output is the controller's own sentence.
+		note, detail = output, ""
+	}
+	if err := c.transitionWithRepairStep(ctx, inc, next, "system", step.Name, note, withDetail(step.Params, detail), "", true); err != nil {
 		c.log.Error("post-step transition failed", "incident", inc.ID, "err", err)
 		return
 	}
 	// What the step reported comes from the node's agent or the cloud: it
-	// stays in the audit with the transition above.
+	// stays in the audit's detail with the transition above.
 	if notifyErr := c.notify(ctx, notify.NotifyEvent{
 		Kind: notify.EventActionTaken, Incident: inc,
 		Message: stepDoneMessage(step.Name, output != "", inc.ID),
@@ -563,7 +573,7 @@ func (c *Controller) hasRecordedAcceleratorStackQuiesce(ctx context.Context, inc
 // synthetic result prefix is controller-owned and is the same durable wording
 // users see in the audit trail.
 func (c *Controller) stepWasSimulated(ctx context.Context, inc *types.Incident, step *playbook.Step, result *types.ActionResult) bool {
-	if result != nil && strings.HasPrefix(result.Output, "DRY-RUN:") {
+	if result != nil && strings.HasPrefix(result.Output, types.DryRunPrefix) {
 		return true
 	}
 	def, ok := action.ByWire(step.Action)
@@ -1105,8 +1115,8 @@ func (c *Controller) escalate(ctx context.Context, inc *types.Incident, reason f
 	return c.escalateAfterStep(ctx, inc, reason, false)
 }
 
-// escalateAfterStep keeps the full reason in the audit; the channels get only
-// its own sentence.
+// escalateAfterStep keeps the full reason in the audit's detail; the result
+// and the channels get only its own sentence.
 func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident, reason failure, completed bool) error {
 	c.cancelPendingActions(ctx, inc)
 	if inc.Attempt >= maxEscalationAttempts {
@@ -1134,7 +1144,7 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 	inc.StepIndex = 0
 	inc.Attempt++
 	if err := c.transitionWithRepairStep(ctx, inc, types.StateEvaluating, "system", "escalate",
-		fmt.Sprintf("%s; escalating %s -> %s (attempt %d)", reason.full, previous, next.Name, inc.Attempt), nil, "", completed); err != nil {
+		fmt.Sprintf("%s; escalating %s -> %s (attempt %d)", reason.said, previous, next.Name, inc.Attempt), withDetail(nil, reason.detail()), "", completed); err != nil {
 		return err
 	}
 	// Counted once written: a refused write, as when the incident changed
@@ -1237,4 +1247,25 @@ func repairStepScope(wire string) (device, guarded bool) {
 		return false, true
 	}
 	return false, false
+}
+
+// withDetail is a copy of params with detail as types.AuditDetailParam: the
+// text from a cloud or an agent behind the record's own result, "" when
+// there is none.
+func withDetail(params map[string]string, detail string) map[string]string {
+	out := make(map[string]string, len(params)+1)
+	for k, v := range params {
+		out[k] = v
+	}
+	out[types.AuditDetailParam] = detail
+	return out
+}
+
+// failedStepResult is what the audit's result says of a step's error:
+// KubeNeuron's own sentence for it, the error itself going to the detail.
+func failedStepResult(err error) string {
+	if why := errorKind(err); why != "" {
+		return why
+	}
+	return "the step returned an error"
 }

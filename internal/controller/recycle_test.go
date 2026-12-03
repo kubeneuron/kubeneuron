@@ -343,13 +343,21 @@ func TestDirectReplaceDiagnostic(t *testing.T) {
 			if provider == "azure-tag" && (!messages.hasMessage(reason) || messages.hasMessage(diagnostic)) {
 				t.Errorf("handover omitted outcome or exposed diagnostic: %v", messages.events)
 			}
-			requireCleanIncidentResponse(t, controller, incident.ID, reason+cloudLogHint, diagnostic)
+			requireCleanIncidentResponse(t, controller, incident.ID, reason+cloudLogHint, diagnostic, provider == "azure-tag")
 			rows, err := st.AuditTrail(t.Context(), incident.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
 			for _, row := range rows {
-				if row.Action == step.Name && strings.Contains(row.Result, reason+cloudLogHint) && !strings.Contains(row.Result, diagnostic) {
+				detail := row.Params[types.AuditDetailParam]
+				// The result says the outcome in KubeNeuron's words where it
+				// has them; the detail keeps the error as the step returned it.
+				said := types.FailedStepPrefix + "the step returned an error"
+				if provider == "azure-tag" {
+					said = types.FailedStepPrefix + reason
+				}
+				if row.Action == step.Name && row.Result == said && strings.Contains(detail, reason+cloudLogHint) &&
+					!strings.Contains(row.Result, diagnostic) && !strings.Contains(detail, diagnostic) {
 					return
 				}
 			}
