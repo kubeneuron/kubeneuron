@@ -236,7 +236,12 @@ Reconnect the port-forward if it stopped. In the shell where you exported
 `KUBENEURONCTL_TOKEN`, run this configuration check (needs `jq`):
 
 ```sh
-curl -fsS -H "Authorization: Bearer $KUBENEURONCTL_TOKEN" http://127.0.0.1:8080/api/v1/runtime-config | jq '{source_digest, published: .published.config_digest}'
+runtime_config=$(curl -fsS -H "Authorization: Bearer $KUBENEURONCTL_TOKEN" \
+  http://127.0.0.1:8080/api/v1/runtime-config) &&
+printf '%s\n' "$runtime_config" | jq -es '
+  .[0] | {source_digest, published: .published.config_digest} |
+  if all(.[]; type == "string" and length > 0) then .
+  else error("Expected both source_digest and published.config_digest") end'
 ```
 
 Repeat until both fields show the same nonempty digest for the updated

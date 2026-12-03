@@ -7,22 +7,32 @@ TLS 1.3 with mandatory client certificates plus a projected Pod-bound token)
 carries only agent registration, events, action polling, and accelerator
 reports; it has no human-facing routes and is not documented for direct use.
 
-Authentication: every `/api/v1/*` route below requires an
-`Authorization: Bearer` credential or a server-side session except the
-Alertmanager webhook, which requires the separate webhook token. Two
-bearer credentials are accepted:
+For routes that require operator authentication, use an `Authorization: Bearer`
+credential or a signed-in panel session. The route determines the permissions
+required. The Alertmanager and vmalert ingestion routes both require the
+separate webhook bearer token.
 
-- **A Kubernetes credential (recommended, managed installations):** any
-  bearer token the API server can verify — `kubectl create token <sa>`, an
-  OIDC user token. The controller resolves the caller with `TokenReview`
-  and authorizes with `SubjectAccessReview`: read routes require RBAC `get`
-  and mutating routes RBAC `update` on the root `kubeneurons.kubeneuron.io`
-  object of this installation. Audit rows record the verified principal
-  (e.g. `system:serviceaccount:ops:sre-bot`); any `actor` in the body is
-  ignored.
-- **The shared static operator token (break-glass):** the `actor` body
-  field is then required and recorded as `token:<actor>` — visibly a
-  self-asserted claim, not a verified identity.
+- **Kubernetes credential (recommended on managed installations).** The API
+  server can verify a ServiceAccount token or an OIDC user token. The
+  controller resolves the caller with `TokenReview` and checks access with
+  `SubjectAccessReview`. Ordinary reads require RBAC `get` and mutations
+  require `update` on this installation's `kubeneurons.kubeneuron.io`
+  object. Audit rows use the Kubernetes username returned by `TokenReview`,
+  including the ServiceAccount name when its token is used, even if the
+  caller supplies an `actor` label.
+- **Shared static operator token (break-glass).** For requests that require
+  an actor, supply your own label. The audit records that claim as
+  `token:<actor>`. Most such requests take `actor` in the JSON body.
+  Resuming automation and uploading a candidate take it in the URL query.
+
+Before sign-in, `GET /api/v1/session` returns `authenticated: false` and
+two flags, `basic` and `sso`, for the available sign-in methods. After a
+password sign-in, the same route returns the session's actor and sign-in
+method. Seen on a kind cluster with v1.0.0-rc.2.
+
+For a password session the audit actor is `user:<username>`. For OIDC it is
+the provider's verified email address, or its subject when the email is
+absent. Read from the code.
 
 Two interactive sign-ins issue server-side sessions instead of a bearer
 header: **password users** declared in `spec.auth.users`
@@ -65,7 +75,7 @@ apart without parsing the error text.
 |---|---|---|
 | `GET /healthz` | none | liveness («ok») |
 | `GET /metrics` | none | Prometheus metrics (see the [metrics reference](reference-metrics.md)) |
-| `GET /`, `GET /ui/` | none (static) | embedded control panel; its API calls still need the operator token |
+| `GET /`, `GET /ui/` | none (static) | embedded control panel. Its operator API calls can use the signed-in session. |
 
 ## Ingestion
 
@@ -226,6 +236,11 @@ replaces a node without approval only when the fault location is
 
 ## Control
 
+On a kind cluster with v1.0.0-rc.2, `GET /api/v1/store-retention`,
+`GET /api/v1/notification-drops` and `GET /api/v1/provider-holds` each
+returned `404`. The controller this guide describes registers all three
+routes. Read from the code.
+
 | Route | Purpose |
 |---|---|
 | `GET /api/v1/version` | responding leader's build version as `{"version":"<tag>"}`; requires operator authentication, returns 503 on standby |
@@ -233,8 +248,13 @@ replaces a node without approval only when the fault location is
 | `GET /api/v1/notification-drops` | the notifications the leader's channels lost since the controller started: `since`, and for `queue_full` (dropped because a channel's queue was full) and `dead_letter` (dead-lettered after the last delivery attempt failed) the `count`, the `approval_requests` among them, and the time and channel of the last loss (`last_at`, `last_channel`; absent while `count` is `0`). Only counts, times and channel names: no channel address and nothing a notification said. Requires operator authentication, returns 503 on standby |
 | `GET /api/v1/provider-holds` | the incidents that wait because their cloud provider does not let KubeNeuron take the node out of service, as `holds`: one entry for each reason code, one for the node pool's codes together and one for the waits without a code, each with `line` (the line `kubeneuronctl status` prints: how many incidents wait, why, what to do, up to five of the incidents and the reason codes), `incidents` (the IDs of all of them) and `codes` (their reason codes, absent for the waits without a code); an empty list when none waits. The leader counts the incidents it checked in the last two minutes: after a restart of the controller or a change of leader, an incident is counted from its first check, within a minute. See [Incidents that wait for the cloud provider](operations.md#incidents-that-wait-for-the-cloud-provider). Requires operator authentication, returns 503 on standby |
 | `GET /api/v1/pause` | current global pause state as `paused`; `actor` and `changed_at` (UTC) say who made the last pause or resume and when, both absent while the controller knows of no such change; `store_older` is `true` when the pause includes the controller's own pause for a store older than the one it last used |
-| `POST /api/v1/pause` | pause all automated remediation (big red button); while automation is paused, keeps the first pause and writes no audit event, but cancels undelivered actions again (see [Pausing automation](operations.md#pausing-automation)) |
-| `DELETE /api/v1/pause` | resume; while automation is not paused, changes nothing: cancels no queued action and writes no audit event |
+| `POST /api/v1/pause` | Pause automated remediation. With the shared token, send `{"actor":"<label>"}` in the JSON body. Repeating a pause keeps the first pause and cancels undelivered actions again without writing another audit event. See [Pausing automation](operations.md#pausing-automation). |
+| `DELETE /api/v1/pause` | Resume automation. With the shared token, use `DELETE /api/v1/pause?actor=<label>`. Repeating a resume leaves queued actions and the audit unchanged. |
+
+Seen on a kind cluster with v1.0.0-rc.2. With the shared token, pausing
+with a JSON actor returned `204`. Resuming with the actor only in JSON returned
+`400` and left automation paused. Resuming with the query actor returned
+`204` and cleared the pause.
 
 ## Remediation intelligence
 
@@ -630,8 +650,14 @@ none. `POST …/impact-preview/recompute` is an operational mutation (operator
 answers the same record with `Idempotent-Replay: true`. Both are audited on
 the incident (`impact-preview-computed`, `impact-preview-unavailable`,
 `impact-preview-recompute`). The notification channels carry a three-line
-summary and the digest beside the round. A released controller has no such
-routes and no `impact_digest` field; it rejects the field with `400`.
+summary and the digest beside the round.
+
+On a kind cluster with v1.0.0-rc.2, reading and recomputing an impact
+preview both returned `200`. Submitting the reviewed round and digest
+returned `204` for both approval and rejection. The incident audit recorded
+each decision.
+The v1.0.0-rc.1 controller also registers both preview routes and accepts
+`impact_digest` on decisions (read from its code).
 
 ### Runtime contract coverage (read-only)
 
@@ -640,16 +666,22 @@ routes and no `impact_digest` field; it rejects the field with `400`.
 | `GET /api/v1/nodes/{node}/runtime-contract?vendor=<v>` | one live `runtime-contract-coverage/v1` assessment of how the configured `AcceleratorRuntimeProfile` set covers this node for one vendor |
 | `GET /api/v1/runtime-contracts/coverage?vendor=<v>` | stable node-name ordered fleet page of the same assessment: `items`, `coverage_version`, optional opaque `next_cursor` |
 
-`vendor` (`nvidia`, `amd`, `intel`, or `google`) is required on both routes:
-coverage is defined per (node, vendor) pair and the fleet page never picks a
-vendor silently. The fleet route also accepts `limit` (1–500, default 100),
+Both routes require a `vendor` ID of 1–32 lowercase ASCII letters, digits
+or hyphens, starting and ending with a letter or digit. The built-in IDs
+are `nvidia`, `amd`, `intel` and `google`. Both routes also accept other
+well-formed IDs. Both returned `200` for a custom ID and `400` for a
+missing or malformed ID. The node assessment reported `Uncovered` when
+no profile matched. Seen on a kind cluster with v1.0.0-rc.2. If you
+expected a match, check the spelling of the vendor ID against the
+configured profile.
+The fleet route also accepts `limit` (1–500, default 100),
 the opaque `cursor` from a previous page, and the `tenant`/`cluster` label
 filters used by fleet readiness. Both routes require only the ordinary
 operator `get` authorization: no leader fencing, `Idempotency-Key`, or
 per-source, per-operation quota applies to them, because that quota guards
-mutations. A missing or unknown vendor, a bad `limit`, or an invalid
-cursor is `400`; an unknown node is `404`; an inventory entry without a name
-fails the whole fleet page with `422`; a controller whose store cannot retain
+mutations. A missing or malformed vendor ID, a bad `limit`, or an invalid
+cursor returns `400`. An unknown node returns `404`. An inventory entry
+without a name fails the whole fleet page with `422`; a controller whose store cannot retain
 accelerator reports, or whose node or report read fails, answers `503` rather
 than presenting a node as assessed. A fleet page also fails as a whole when
 any one node's coverage cannot be built; a row is never silently omitted.
@@ -709,6 +741,12 @@ current node.
 | `POST /api/v1/candidates/{id}/preview` | evaluate the candidate against one captured fleet inventory snapshot |
 | `GET /api/v1/candidates/{id}/preview`, `GET /api/v1/previews`, `GET /api/v1/previews/{id}` | retrieve deterministic, reviewable deltas |
 
+With the shared token, upload to `POST /api/v1/candidates?actor=<label>`.
+Send the candidate document itself as the request body and supply an
+`Idempotency-Key` header. Seen on a kind cluster with v1.0.0-rc.2. With the shared
+token, uploading a policy without the query actor returned `400`. Uploading
+the same document with the query actor returned `201`.
+
 Upload uses `application/yaml`, `application/x-yaml`, `text/yaml`, or
 `application/json`, is limited to 1 MiB, rejects unknown schema fields and
 multiple YAML documents, and has no Kubernetes write path. It stores the
@@ -729,13 +767,13 @@ policies it compiles to. A profile has the keys of a snapshot's `profile`
 `min_unhealthy_nodes`, `max_checkpoint_age_minutes`,
 `allow_unknown_checkpoint`, `qualified_profiles`, `enabled_by`, `enabled_at`,
 `generation` and `acknowledgement`. Durations are integers of nanoseconds.
-`normalized` is the compiled candidate as JSON text, with the same profiles
-and policies under `accelerator_profiles` and `policies`, and
-`normalized_digest` is the SHA-256 digest of that text. `compiler_version`
-is `v2`.
+`normalized` is a JSON object containing the compiled candidate.
+For `compiler_version` `v2`, its profiles and policies appear under
+`accelerator_profiles` and `policies`. `normalized_digest` is the SHA-256
+digest of the canonical JSON bytes emitted by the compiler.
 
-A candidate uploaded to an earlier controller keeps its `normalized` text,
-its `normalized_digest` and `compiler_version` `v1`. In that text the
+A candidate uploaded to an earlier controller keeps its `normalized` object,
+its `normalized_digest` and `compiler_version` `v1`. In that object the
 profiles and policies have Go field names as keys, such as `DriverVersion`,
 and `automatic` has camelCase keys, such as `nodeCooldown`. Its `profiles`
 and `policies` have the keys above, and it can still be previewed and
