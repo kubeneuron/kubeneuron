@@ -776,6 +776,8 @@ kubeneuronctl passwd | jq -Rn --arg user "$panel_user" '{stringData: {($user): i
   kubectl -n kube-neuron patch secret "$users_secret" --type=merge --patch-file=/dev/stdin
 ```
 
+In Chrome on v1.0.0-rc.2, a sign-in just after the password change returned HTTP 401, then a later attempt with the same password succeeded.
+
 ## 5. Configuration objects
 
 Apply your `GPUPlaybook` and `GPURemediationPolicy` set (samples provide a

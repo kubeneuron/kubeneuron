@@ -436,6 +436,14 @@ receives its approval request once more after the upgrade.
 To return to rc.1, follow [From v1.0.0-rc.2 to v1.0.0-rc.1](#from-v100-rc2-to-v100-rc1),
 including its steps for a return from this release.
 
+### Download the rc.1 CLI
+
+If you need the matching CLI before upgrading, choose the v1.0.0-rc.1 archive
+for your machine ([Linux x86-64](https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.1/kubeneuronctl-v1.0.0-rc.1-linux-amd64.tar.gz), [Linux ARM64](https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.1/kubeneuronctl-v1.0.0-rc.1-linux-arm64.tar.gz), [macOS Intel](https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.1/kubeneuronctl-v1.0.0-rc.1-darwin-amd64.tar.gz), [macOS Apple silicon](https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.1/kubeneuronctl-v1.0.0-rc.1-darwin-arm64.tar.gz)). Verify the archive against the
+[rc.1 checksum file](https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.1/checksums-v1.0.0-rc.1.txt)
+before extracting it. The [Quickstart](quickstart.md#install-in-dryrun-mode)
+shows how to check the archive and put the executable on your PATH.
+
 ## Before any upgrade
 
 Before upgrading the operator, check that an eligible node has room for
