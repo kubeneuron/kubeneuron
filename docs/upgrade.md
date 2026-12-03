@@ -450,9 +450,10 @@ After v1.0.0-rc.1, the agent reads NVIDIA GPUs through the NVIDIA container runt
 
 If a policy's circuit breaker tripped on rc.1, upgrading preserves the trip for that policy revision. Look for `circuit-breaker-tripped` in the policy's operational audit. Review the pool's health before setting a new `spec.automatic.enabledAt` to resume automatic authorisation for new incidents. An incident already in `AWAITING_APPROVAL` still needs an operator decision.
 
-1. Take a fresh workflow-store backup (see
-   [operations](operations.md#sqlite-workflow-store-backup-and-restore)) and
-   verify the snapshot opens. Schema migrations are **forward-only**: an
+1. Back up the workflow store. For [SQLite](operations.md#sqlite-workflow-store-backup-and-restore),
+   verify the snapshot opens. For PostgreSQL, take a custom-format dump and run
+   step 1 of [Restore a PostgreSQL backup](operations.md#restore-a-postgresql-backup)
+   to verify the database and archive. Schema migrations are **forward-only**: an
    older controller refuses a database touched by a newer one, so the only
    rollback path for the store is a restore.
 2. Note the running versions: `kubectl -n kube-neuron get deployment
@@ -516,7 +517,8 @@ in an upgrade rehearsal on a kind cluster with a PostgreSQL store.
    Pod starts (Alertmanager retries deliveries). PostgreSQL HA installs run
    two replicas, but the controller Deployment also uses Recreate: expect an
    API/webhook outage while the new Pods start and one of them takes the
-   lease. Both controller Pods become Ready once they reach PostgreSQL. Each agent DaemonSet rolls node by node; each agent
+   lease. With the rc.3 controller, both Pods can become Ready when they reach
+   PostgreSQL. Read from the rc.3 controller code. Each agent DaemonSet rolls node by node; each agent
    turns Ready only after a fresh durable registration acknowledgment from
    the new controller.
 
@@ -538,8 +540,17 @@ in an upgrade rehearsal on a kind cluster with a PostgreSQL store.
    the expected first line from this release's `kubeneuronctl` is
    `controller: version not reported (this controller is from a release that does not report it)`.
 
-   Also verify: root `Ready=True`, controller `/metrics` serving, agent
-   DaemonSets fully available, and a synthetic signal walks to an incident
+   Check the root's Ready condition. When the **running** controller is
+   v1.0.0-rc.1 or v1.0.0-rc.2 and the store is PostgreSQL, a healthy root
+   can report `Ready=False` with reason `RuntimeUnavailable`. Only the leader
+   becomes Ready, so a generic wait for root Ready times out. Confirm that
+   both controller Pods are Running, one is 1/1 Ready, and authenticated
+   `kubeneuronctl status` answers through this installation's controller
+   Service. Seen on a kind cluster with v1.0.0-rc.1 and v1.0.0-rc.2 and an
+   external PostgreSQL database. With rc.3, check for root `Ready=True`.
+
+   Also check that controller `/metrics` is serving, the agent DaemonSets
+   are fully available, and a synthetic signal walks to an incident
    (see [Open a first dry-run incident](quickstart.md#open-a-first-dry-run-incident)). With node-level actions disabled, check the kernel-log source in `kubeneuronctl health` after rollout. See [Kernel log from the node's journal](install.md#kernel-log-from-the-nodes-journal) for the unprivileged agent's read-only mount and fault coverage.
 
 ## Version skew
@@ -562,7 +573,10 @@ versions longer than a rolling upgrade needs.
 
 Let active multi-zone add-first replacements finish, or pause remediation and
 check the outcome of any cloud calls already in flight, then follow these
-steps in order.
+steps in order. For PostgreSQL, complete step 1 of
+[Restore a PostgreSQL backup](operations.md#restore-a-postgresql-backup) with
+the pre-upgrade archive while the current operator and controllers are still
+running. Continue only after the database and archive checks succeed.
 
 1. Apply the rc.1 install manifest and wait for the rc.1 operator rollout
    to complete. This also restores the rc.1 CRDs.
@@ -619,6 +633,8 @@ steps in order.
 
 5. For SQLite, download the v1.0.0-rc.1 restore helper before stopping
    either Deployment, as described in [Restore a SQLite backup](operations.md#restore-a-sqlite-backup).
+   For PostgreSQL, continue with step 2 of [Restore a PostgreSQL backup](operations.md#restore-a-postgresql-backup)
+   using the archive verified at the start of this rollback.
    Scale the operator to zero, then scale each controller to zero and wait
    for its pods to terminate. Restore the pre-upgrade backup for each
    workflow store. Restoring discards incidents and audit entries written

@@ -768,32 +768,96 @@ downgrade a schema.
 
 ### Restore a PostgreSQL backup
 
-Identify the target database using the installation's
-`spec.workflowStore.secretRef`. The Secret's `dsn` key holds the connection
-details. The same schema-version restriction applies to PostgreSQL.
+Before stopping either Deployment, check the current workflow database and the
+backup while the controller can still serve requests. Use a trusted shell with
+`kubectl`, `jq` and the PostgreSQL 17 client tools. It must be able to reach the
+database address used by the controller. Keep shell tracing off.
 
-1. Follow steps 0 and 1 above. Stop the operator first so it cannot restart
-   the controller, then stop the controller and wait for its Pods to exit.
-2. To restore a custom-format archive into the existing workflow database,
-   verify the target database and the archive. Take a fresh `pg_dump` of the
-   current database and save it separately. The `--clean` option drops the
-   existing objects named in the archive. Those drops cannot be undone.
+Replace `<ns>` with the installation namespace. Set `name` to the KubeNeuron
+object's name. Match the archive to this installation's backup record and
+restore point, and set `archive` to that custom-format dump. Set
+`expected_db` and `expected_schema` from the
+installation's database records. Set `store` to the restore owner's connection,
+for example `service=workflow-restore` for a configured libpq service. Keep its
+password in a protected password file. Use this same connection for the safety
+dump and the in-place restore.
+
+1. Run this check. It reads the actual Secret reference and connects using the
+   selected key, which defaults to `dsn`. It compares the restore owner's
+   database, current schema and server start time with the controller's
+   connection and checks for the workflow tables in the expected schema.
+   Both connections must reach the same primary. The connection string stays
+   inside the subshell.
 
    ```sh
-   pg_restore --clean --if-exists -d <db> <dump>
+   (
+     set -eu
+     root=$(kubectl get kubeneuron "$name" -o json)
+     ns=$(printf '%s' "$root" | jq -er '.spec.namespace | select(length > 0)')
+     ref=$(printf '%s' "$root" | jq -ec '.spec.workflowStore | select(.type == "Postgres") | .secretRef')
+     secret=$(printf '%s' "$ref" | jq -er '.name | select(length > 0)')
+     key=$(printf '%s' "$ref" | jq -r '(.key // "") | if . == "" then "dsn" else . end')
+     KN_STORE_DSN=$(kubectl -n '<ns>' get secret "$secret" -o json |
+       jq -er --arg ns "$ns" --arg k "$key" '
+         if .metadata.namespace != $ns then error("Wrong installation namespace")
+         elif (.data[$k] // "") == "" then error("Missing or empty Secret key " + $k)
+         else .data[$k] | @base64d end')
+     test -n "$KN_STORE_DSN" || { echo 'Could not read the workflow connection.' >&2; exit 1; }
+     export KN_STORE_DSN
+     match=$(psql -XqAtw -v ON_ERROR_STOP=1 -d "$store" \
+       -v db="$expected_db" -v nsp="$expected_schema" <<'SQL'
+   SELECT current_database() AS owner_db, current_schema() AS owner_schema,
+          pg_postmaster_start_time() AS server_start \gset
+   \getenv installed KN_STORE_DSN
+   \connect -reuse-previous=off :installed
+   SELECT current_database() = :'db' AND current_database() = :'owner_db'
+      AND current_schema() = :'nsp' AND current_schema() = :'owner_schema'
+      AND pg_postmaster_start_time() = :'server_start'::timestamptz
+      AND NOT pg_is_in_recovery()
+      AND (SELECT count(*) FROM information_schema.tables
+           WHERE table_schema = :'nsp' AND table_type = 'BASE TABLE'
+             AND table_name IN ('schema_version', 'incidents', 'audit_log')) = 3;
+   SQL
+     )
+     test "$match" = t || { echo 'Workflow database, schema or tables did not match.' >&2; exit 1; }
+     for table in schema_version incidents audit_log; do
+       toc=$(pg_restore --list --schema="$expected_schema" --table="$table" "$archive")
+       if ! printf '%s\n' "$toc" | grep -E '^[0-9]+; [0-9]+ [0-9]+ TABLE DATA ' >/dev/null; then
+         echo "Archive lacks table data for $expected_schema.$table." >&2
+         exit 1
+       fi
+     done
+     pg_restore --file=/dev/null "$archive"
+   )
    ```
 
-   Alternatively, restore into a new empty database and point the Secret's
-   `dsn` at that database before restarting the operator.
+   Continue only if the block exits successfully. If a key, connection, table
+   or archive check fails, leave both Deployments running and correct it.
 
-   A plain restore into a populated database can fail on existing objects yet
-   reset sequences, causing subsequent audit inserts to fail with duplicate
-   keys. Keep the operator and controller stopped until `pg_restore` exits
-   with code 0.
-3. Before restarting the operator, connect `psql` to the restored workflow
-   database with the workflow store's schema as the current schema. Run this
-   read-only check for sequences whose stored value is below the largest ID
-   in the corresponding column:
+2. Follow SQLite steps 0 and 1 above. Stop the operator first, then stop the
+   controller and wait for both sets of Pods to exit. Save a fresh safety
+   dump in a separate protected file. Set `safety_dump` to a new path.
+
+   ```sh
+   (umask 077; set -C; pg_dump -Fc -d "$store" > "$safety_dump")
+   ```
+
+   After the safety dump succeeds, restore the verified archive. For an
+   in-place restore, `--clean` drops the existing objects named in the archive.
+
+   ```sh
+   pg_restore --exit-on-error --clean --if-exists -d "$store" "$archive"
+   ```
+
+   Alternatively, restore the archive into a new database that you have
+   checked is empty. Update the selected key of the installation's Secret
+   to point to it. Keep both Deployments stopped if the dump or restore fails.
+
+3. Connect `psql` to the restored workflow database with the workflow store's
+   schema as the current schema. Confirm the database name and the presence of
+   `schema_version`, `incidents` and `audit_log` there. Then run this read-only
+   check for sequences whose stored value is below the largest ID in their
+   column:
 
    ```sql
    SELECT * FROM (
@@ -807,7 +871,9 @@ details. The same schema-version restriction applies to PostgreSQL.
    WHERE max_id > sequence_at;
    ```
 
-   Expect zero rows. Each returned row identifies a sequence that fell behind.
+   Zero rows in the verified workflow schema means the query found no lagging
+   sequences. An empty or unrelated database can also return zero rows with
+   exit code 0. Each returned row identifies a sequence that fell behind.
    Keep the operator and controller stopped, repeat the restore with
    `--clean --if-exists`, and rerun the check.
 
