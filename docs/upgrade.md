@@ -520,15 +520,27 @@ in an upgrade rehearsal on a kind cluster with a PostgreSQL store.
    turns Ready only after a fresh durable registration acknowledgment from
    the new controller.
 
-3. **Verify the upgrade.** After the upgrade, repeat `kubeneuronctl status`
-   until its first line reads `controller: <version>` with the release you just
-   installed. If you roll back to a release that does not report its version,
+3. **Verify the upgrade.** Put the target release's `kubeneuronctl` first on
+   your `PATH`. If you use the [Quickstart port-forward](quickstart.md#install-in-dryrun-mode),
+   start it again in the second terminal when the old controller Pod is
+   replaced and the connection closes. In the terminal with your API token,
+   run `kubeneuronctl status`. Check that the first line reads
+   `controller: <version>` with the target release before continuing.
+
+   On a kind cluster with SQLite, during an upgrade from v1.0.0-rc.1 to
+   v1.0.0-rc.2, the rc.2 installer printed `KubeNeuron is Ready` while the
+   rc.1 controller still answered. The rc.1 CLI did not print a controller
+   version even after rc.2 was running. The rc.3 installer waits for Ready
+   at the current installation generation and for the operator and controller
+   Deployments to finish rolling out. Read from the rc.3 installer code.
+
+   If you roll back to a release that does not report its version,
    the expected first line from this release's `kubeneuronctl` is
    `controller: version not reported (this controller is from a release that does not report it)`.
 
    Also verify: root `Ready=True`, controller `/metrics` serving, agent
    DaemonSets fully available, and a synthetic signal walks to an incident
-   (see [quickstart](quickstart.md) step 5). With node-level actions disabled, check the kernel-log source in `kubeneuronctl health` after rollout. See [Kernel log from the node's journal](install.md#kernel-log-from-the-nodes-journal) for the unprivileged agent's read-only mount and fault coverage.
+   (see [Open a first dry-run incident](quickstart.md#open-a-first-dry-run-incident)). With node-level actions disabled, check the kernel-log source in `kubeneuronctl health` after rollout. See [Kernel log from the node's journal](install.md#kernel-log-from-the-nodes-journal) for the unprivileged agent's read-only mount and fault coverage.
 
 ## Version skew
 
@@ -605,7 +617,9 @@ steps in order.
    nothing. Seen in an upgrade rehearsal on a kind cluster. They are deleted
    with the KubeNeuron object.
 
-5. Scale the operator to zero, then scale each controller to zero and wait
+5. For SQLite, download the v1.0.0-rc.1 restore helper before stopping
+   either Deployment, as described in [Restore a SQLite backup](operations.md#restore-a-sqlite-backup).
+   Scale the operator to zero, then scale each controller to zero and wait
    for its pods to terminate. Restore the pre-upgrade backup for each
    workflow store. Restoring discards incidents and audit entries written
    since the backup was taken. Signals that the controller accepted after the
