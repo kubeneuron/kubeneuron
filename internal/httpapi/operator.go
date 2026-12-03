@@ -154,7 +154,7 @@ const backupSubresource = "backup"
 
 // BackupRuleHint names the RBAC rule a Kubernetes identity needs to download
 // the workflow-store backup.
-const BackupRuleHint = `get on the subresource kubeneurons/backup of this installation (an RBAC rule with apiGroups: ["kubeneuron.io"], resources: ["kubeneurons/backup"], verbs: ["get"])`
+const BackupRuleHint = `get on the subresource kubeneurons/backup of this installation (an RBAC rule in a ClusterRole bound with a ClusterRoleBinding, with apiGroups: ["kubeneuron.io"], resources: ["kubeneurons/backup"], verbs: ["get"])`
 
 type operatorIdentityContextKey struct{}
 

@@ -78,14 +78,19 @@ and single sign-on access only to people trusted with these actions.
 
 `get` on the object does not cover the workflow-store backup. To let a
 Kubernetes identity download it, grant `get` on the subresource
-`kubeneurons/backup` as well, with this rule in a Role or ClusterRole bound
-to it:
+`kubeneurons/backup` as well. A KubeNeuron object is cluster-scoped, so the
+rule has to be in a ClusterRole bound to that identity with a
+ClusterRoleBinding; a Role with a RoleBinding in a namespace does not grant
+it. This rule covers every installation in the cluster:
 
 ```yaml
 - apiGroups: ["kubeneuron.io"]
   resources: ["kubeneurons/backup"]
   verbs: ["get"]
 ```
+
+To limit it to one installation, add `resourceNames: ["<name>"]` to the rule,
+with the name of that KubeNeuron object.
 
 **Rotating the operator API token or the Alertmanager webhook token.** The
 same steps rotate both, without a restart. Rotate at once if
