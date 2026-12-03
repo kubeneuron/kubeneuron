@@ -6,6 +6,8 @@ functions); the integration harness pins and tests v1.33. Before applying
 resources, `install.sh` reads the server version from the current kubectl
 context. If the check fails, use `kubectl config current-context` to confirm
 the target and `kubectl get --raw=/version` to check access to its API server.
+For a first installation, follow the [Quickstart](quickstart.md) to install in
+DryRun and open a test incident.
 
 ## Recovery policies installed by the script
 

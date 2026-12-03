@@ -175,8 +175,19 @@ Look for `dry-run:   true` and the observe playbook. You may first see `OPEN` or
 `OBSERVING`. The expected outcome is `RESOLVED` with `node-unknown` because
 the demo node is fictitious. Repeat the show command to see the final audit trail.
 
-To see what KubeNeuron does on a node of your cluster, run the same command
-with a node name from `kubectl get nodes`. The incident shows the node's
+Open the panel at the address printed by the installer. After the demo incident
+closes, choose **Incidents → Closed** and open the row with the ID from the CLI.
+
+To read the notification text for the same incident, run this in the terminal
+where you set `incident`. The default installation writes the notifications to
+the controller log. The `message` field contains the text.
+
+```sh
+kubectl -n kube-neuron logs deploy/kubeneuron-controller | grep -F 'incident notification' | grep -F -- "$incident"
+```
+
+To see what KubeNeuron does on a node of your cluster, run `kubeneuronctl remediate`
+with a node name from `kubectl get nodes`, as shown below. The incident shows the node's
 conditions and any training jobs on it, stays under the observe playbook, and
 closes after an hour without another signal. In DryRun KubeNeuron performs no
 node actions.
