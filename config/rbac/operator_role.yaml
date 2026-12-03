@@ -26,6 +26,9 @@ rules:
       - get
       - list
       - watch
+  # Statuses are written with a merge patch; the GPUAutonomyPlan reconciler
+  # replaces its status with update. No status is read through the
+  # subresource.
   - apiGroups:
       - kubeneuron.io
     resources:
@@ -38,8 +41,12 @@ rules:
       - gpusignalmappings/status
       - gpuautonomyplans/status
     verbs:
-      - get
       - patch
+  - apiGroups:
+      - kubeneuron.io
+    resources:
+      - gpuautonomyplans/status
+    verbs:
       - update
   - apiGroups:
       - kubeneuron.io

@@ -1257,13 +1257,12 @@ preview is reliably available on your fleet (watch
 `kubeneuron_impact_previews_total{result="unavailable"}` first). Rejecting is
 never held back. `workloadContext.{batchJobs,kueue,kuberay}` add "whose Pod
 is this" to the preview through read-only resolvers; each one selected
-binds the controller to one more ClusterRole,
-`kubeneuron-controller-context-batch`, `kubeneuron-controller-context-kueue`
-or `kubeneuron-controller-context-ray`, with exactly one get/list/watch rule
-on its group (`batch/jobs`,
-`kueue.x-k8s.io/{workloads,localqueues,clusterqueues}`,
-`ray.io/{rayclusters,rayjobs}`), and nothing is ever written to those
-objects. A cluster without the CRD group
+binds the controller to one more ClusterRole with exactly one read rule on
+its group: `kubeneuron-controller-context-batch` (get, list and watch on
+`batch/jobs`), `kubeneuron-controller-context-kueue` (list on
+`kueue.x-k8s.io/workloads`) or `kubeneuron-controller-context-ray` (get,
+list and watch on `ray.io/{rayclusters,rayjobs}`), and nothing is ever
+written to those objects. A cluster without the CRD group
 reports the resolver as not observed.
 Two self-monitoring alerts cover the two courtesies that can silently miss
 their audience, `KubeNeuronImpactPreviewUnavailable` and

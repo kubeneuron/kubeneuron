@@ -39,6 +39,28 @@ func TestGPUAutonomyPlanReconcilerValidatesAndProjectsDraft(t *testing.T) {
 	}
 }
 
+// The reconciler replaces a plan's status with update, the one status
+// config/rbac lets the operator update; it patches the others.
+func TestStaticRBACAllowsWhatThePlanReconcilerDoes(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 9, 5, 12, 0, 0, 0, time.UTC)
+	plan := validGPUAutonomyPlan(now)
+	scheme := newOperatorScheme(t)
+	api := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(&kubeneuronv1alpha1.GPUAutonomyPlan{}).
+		WithObjects(plan).Build()
+	var denied []string
+	authorized := authorizedClient{Client: api, rbac: loadOperatorRBAC(t, nil, nil), denied: &denied}
+	reconciler := &GPUAutonomyPlanReconciler{Client: authorized, Scheme: scheme, Now: func() time.Time { return now }}
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: plan.Name}}); err != nil {
+		t.Fatalf("Reconcile() error = %v; config/rbac does not allow %q", err, denied)
+	}
+	var got kubeneuronv1alpha1.GPUAutonomyPlan
+	if err := api.Get(ctx, client.ObjectKey{Name: plan.Name}, &got); err != nil || got.Status.State != "Draft" {
+		t.Fatalf("the plan's status was not written: %v %#v", err, got.Status)
+	}
+}
+
 func TestGPUAutonomyPlanReconcilerExpiresAndRejectsInvalidSpec(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 9, 5, 12, 0, 0, 0, time.UTC)

@@ -37,7 +37,7 @@ func TestControllerPermissionsAreTheListedOnes(t *testing.T) {
 		"cluster: jobset.x-k8s.io/jobsets: get",
 		"cluster: ray.io/rayclusters: get",
 		"cluster: ray.io/rayjobs: get",
-		"kube-neuron-system: /configmaps fleet-inventory-summary: get patch update",
+		"kube-neuron-system: /configmaps fleet-inventory-summary: get update",
 		"kube-neuron-system: /configmaps fleet-runtime: get",
 		"kube-neuron-system: /serviceaccounts fleet-agent,fleet-controller: get",
 		"kube-neuron-system: /serviceaccounts: list watch",
@@ -50,12 +50,10 @@ func TestControllerPermissionsAreTheListedOnes(t *testing.T) {
 		// spec.safety.checkpointCoordination
 		"cluster: /pods: patch",
 		// DRA in spec.safety.topologyClassifier or spec.safety.acceleratorHealth
-		"cluster: resource.k8s.io/resourceslices: get list watch",
+		"cluster: resource.k8s.io/resourceslices: list",
 		// spec.safety.impactPreview.workloadContext
 		"cluster: batch/jobs: get list watch",
-		"cluster: kueue.x-k8s.io/clusterqueues: get list watch",
-		"cluster: kueue.x-k8s.io/localqueues: get list watch",
-		"cluster: kueue.x-k8s.io/workloads: get list watch",
+		"cluster: kueue.x-k8s.io/workloads: list",
 		"cluster: ray.io/rayclusters: get list watch",
 		"cluster: ray.io/rayjobs: get list watch",
 	}

@@ -122,9 +122,7 @@ rules:
     resources:
       - resourceslices
     verbs:
-      - get
       - list
-      - watch
 ---
 # The three roles of the impact preview's workload context, each bound only
 # while spec.safety.impactPreview is enabled and its resolver selected. No
@@ -159,12 +157,8 @@ rules:
       - kueue.x-k8s.io
     resources:
       - workloads
-      - localqueues
-      - clusterqueues
     verbs:
-      - get
       - list
-      - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

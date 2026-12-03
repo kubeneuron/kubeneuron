@@ -290,7 +290,7 @@ func TestOperatorRBACCoversCRDStatusesAndManagedWrites(t *testing.T) {
 				continue
 			}
 			checked++
-			want := rbacv1.PolicyRule{APIGroups: []string{crd.Spec.Group}, Resources: []string{crd.Spec.Names.Plural + "/status"}, Verbs: []string{"get", "patch", "update"}}
+			want := rbacv1.PolicyRule{APIGroups: []string{crd.Spec.Group}, Resources: []string{crd.Spec.Names.Plural + "/status"}, Verbs: []string{"patch"}}
 			if !rbac.grants("", want) {
 				t.Errorf("operator cannot reconcile status in %s: %#v", path, want)
 			}

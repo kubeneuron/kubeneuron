@@ -563,7 +563,7 @@ five seconds; beta versions are never consulted) and inspects the
 `resourceClaims` entries in the Pod spec of the Pods scheduled on the node
 through the core Pod list it already holds. No ResourceClaim object is ever read and nothing in
 the group is written, so the conditional RBAC grant is `resourceslices`
-get/list/watch alone. `observed` carries `api_version`, bounded
+list alone. `observed` carries `api_version`, bounded
 `resource_slices` and `devices` counts for slices published for this node by
 `spec.nodeName`, `drivers` (the sorted list of distinct validated driver
 names across those slices, at most eight, not a count), `pods_inspected:
@@ -634,8 +634,9 @@ resolvers** selected under `spec.safety.impactPreview.workloadContext`:
 `cluster_queue`, `priority`, `admitted_at`, `active`), and `ray` (the Pod's
 `ray.io` labels: `cluster`, `node_type`, `group`, `ray_job`, and whether the
 RayCluster object was found). A resolver answers one question — whose Pod
-this is — through get/list only; it never writes, and the controller role
-gains get/list/watch on that group exactly while the resolver is selected.
+this is — through get/list only; it never writes, and exactly while the
+resolver is selected the controller may read that group: get, list and
+watch on batch Jobs or on RayClusters and RayJobs, list on Kueue Workloads.
 A CRD group the cluster does not serve, a refused read or a timeout is
 reported as not observed, and the preview carries
 `WorkloadContextNotResolved` among its warnings rather than failing. The
