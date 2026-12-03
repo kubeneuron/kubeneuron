@@ -4,7 +4,9 @@ package httpapi
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -138,6 +140,22 @@ type OperatorAuthenticator interface {
 	AuthenticateOperator(r *http.Request, verb string) (OperatorIdentity, error)
 }
 
+// SubresourceAuthenticator is an OperatorAuthenticator that also authorizes a
+// verb on a subresource of the installation's KubeNeuron object, such as
+// "get" on "backup". A route that names a subresource refuses every
+// per-caller credential when the authenticator cannot check one.
+type SubresourceAuthenticator interface {
+	AuthenticateOperatorSubresource(r *http.Request, verb, subresource string) (OperatorIdentity, error)
+}
+
+// backupSubresource is the subresource of the KubeNeuron object whose "get"
+// downloads the workflow-store backup.
+const backupSubresource = "backup"
+
+// BackupRuleHint names the RBAC rule a Kubernetes identity needs to download
+// the workflow-store backup.
+const BackupRuleHint = `get on the subresource kubeneurons/backup of this installation (an RBAC rule with apiGroups: ["kubeneuron.io"], resources: ["kubeneurons/backup"], verbs: ["get"])`
+
 type operatorIdentityContextKey struct{}
 
 // OperatorIdentityFromContext returns the identity installed by requireOperator.
@@ -259,7 +277,22 @@ func (s *Server) requireOperationalMutation(operation string, limit int, next ht
 	})
 }
 
+// requireBackupAccess admits a backup download: the shared operator token, or
+// a Kubernetes identity allowed "get" on the backup subresource. A panel
+// session is refused whatever its sign-in, and so is a reader that may only
+// get the KubeNeuron object itself.
+func (s *Server) requireBackupAccess(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireOperatorAccess("get", backupSubresource, s.requireLeader(next).ServeHTTP)
+}
+
 func (s *Server) requireOperatorVerb(verb string, next http.HandlerFunc) http.HandlerFunc {
+	return s.requireOperatorAccess(verb, "", next)
+}
+
+// requireOperatorAccess authenticates an operator request and authorizes it
+// for verb, on subresource of the installation's KubeNeuron object when one
+// is named.
+func (s *Server) requireOperatorAccess(verb, subresource string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.operator == nil || s.operatorToken == "" {
 			writeOperatorAPIDisabled(w)
@@ -268,6 +301,10 @@ func (s *Server) requireOperatorVerb(verb string, next http.HandlerFunc) http.Ha
 		source := remoteSource(r)
 		var identity OperatorIdentity
 		if fromSession, ok := s.sessionIdentity(r); ok {
+			if subresource == backupSubresource {
+				http.Error(w, "A panel session cannot download the workflow-store backup. Download it with your own Kubernetes token, which needs "+BackupRuleHint+", or with the operator API token: GET /api/v1/backup with the token as a bearer credential.", http.StatusForbidden)
+				return
+			}
 			if verb != "get" {
 				if status, reason := s.checkSessionMutation(r); status != 0 {
 					http.Error(w, reason, status)
@@ -326,7 +363,7 @@ func (s *Server) requireOperatorVerb(verb string, next http.HandlerFunc) http.Ha
 			// including the panel's, and including the requests an operator
 			// makes to find out what is wrong.
 			authCtx, cancel := context.WithTimeout(r.Context(), agentAuthenticationTimeout)
-			authenticated, err := s.operatorAuth.AuthenticateOperator(r.WithContext(authCtx), verb)
+			authenticated, err := s.authenticateOperatorAccess(r.WithContext(authCtx), verb, subresource)
 			cancel()
 			if err != nil {
 				status := http.StatusUnauthorized
@@ -347,6 +384,10 @@ func (s *Server) requireOperatorVerb(verb string, next http.HandlerFunc) http.Ha
 				if status == http.StatusUnauthorized {
 					w.Header().Set("WWW-Authenticate", `Bearer realm="kubeneuron-operator"`)
 				}
+				if status == http.StatusForbidden && subresource == backupSubresource {
+					http.Error(w, "operator authorization failed: downloading the workflow-store backup needs "+BackupRuleHint, status)
+					return
+				}
 				http.Error(w, "operator authentication failed", status)
 				return
 			}
@@ -365,6 +406,29 @@ func (s *Server) requireOperatorVerb(verb string, next http.HandlerFunc) http.Ha
 		next(w, r.WithContext(context.WithValue(r.Context(), operatorIdentityContextKey{}, identity)))
 	}
 }
+
+// authenticateOperatorAccess runs the per-caller authentication for verb, on
+// subresource when one is named. An authenticator that cannot check a
+// subresource admits nobody to it.
+func (s *Server) authenticateOperatorAccess(r *http.Request, verb, subresource string) (OperatorIdentity, error) {
+	if subresource == "" {
+		return s.operatorAuth.AuthenticateOperator(r, verb)
+	}
+	scoped, ok := s.operatorAuth.(SubresourceAuthenticator)
+	if !ok {
+		return OperatorIdentity{}, authorizationRefused{}
+	}
+	return scoped.AuthenticateOperatorSubresource(r, verb, subresource)
+}
+
+// authorizationRefused is a 403 for a subresource the authenticator cannot
+// check.
+type authorizationRefused struct{}
+
+func (authorizationRefused) Error() string {
+	return "this credential cannot be authorized for the subresource"
+}
+func (authorizationRefused) HTTPStatus() int { return http.StatusForbidden }
 
 // resolveActor derives the audited actor. An authenticated principal is
 // authoritative and cannot be overridden by the request body; the static
@@ -485,7 +549,7 @@ func (s *Server) registerOperatorRoutes(mux routeMux) {
 	mux.HandleFunc("POST /api/v1/pause", s.requireOperatorMutation(s.handleSetPause(true)))
 	mux.HandleFunc("DELETE /api/v1/pause", s.requireOperatorMutation(s.handleSetPause(false)))
 	if s.backupStore != nil {
-		mux.HandleFunc("GET /api/v1/backup", s.requireOperator(s.handleBackup))
+		mux.HandleFunc("GET /api/v1/backup", s.requireBackupAccess(s.handleBackup))
 	}
 }
 
@@ -546,6 +610,12 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "backup failed: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// No copy leaves the controller unless the audit says who took it.
+	if err := s.recordBackupDownload(ctx, r, started); err != nil {
+		slog.Warn("recording the backup download in the audit failed", "err", err)
+		http.Error(w, "backup failed: the download could not be recorded in the audit", http.StatusInternalServerError)
+		return
+	}
 	if s.backupTaken != nil {
 		s.backupTaken(ctx)
 	}
@@ -576,6 +646,32 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 		"snapshot", snapshot.Round(time.Millisecond).String(),
 		"download", (time.Since(started) - snapshot).Round(time.Millisecond).String())
 }
+
+// recordBackupDownload appends who downloads the backup, and when, to the
+// operational audit, under a resource of its own.
+func (s *Server) recordBackupDownload(ctx context.Context, r *http.Request, at time.Time) error {
+	identity, _ := OperatorIdentityFromContext(r.Context())
+	actor := identity.Actor
+	if actor == "" {
+		actor = backupTokenActor
+	}
+	raw := make([]byte, 6)
+	if _, err := rand.Read(raw); err != nil {
+		return err
+	}
+	return s.backupStore.AppendOperationalAudit(ctx, &types.OperationalAuditEvent{
+		Kind:       types.ResourceWorkflowStoreBackup,
+		ResourceID: "backup-" + at.UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(raw),
+		Time:       at.UTC(),
+		Actor:      actor,
+		Action:     "download",
+		Params:     map[string]string{"method": identity.Method},
+	})
+}
+
+// backupTokenActor is the audited actor of a backup downloaded with the
+// shared operator token, which names nobody.
+const backupTokenActor = "operator-api-token"
 
 // backupDeadline sets the write deadlines of one backup. A writer that hides
 // them, as a middleware's wrapper without Unwrap does, leaves the server's

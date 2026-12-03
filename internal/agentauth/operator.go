@@ -41,6 +41,21 @@ func NewOperator(client kubernetes.Interface, installation string) (*OperatorAut
 
 // AuthenticateOperator implements httpapi.OperatorAuthenticator.
 func (a *OperatorAuthenticator) AuthenticateOperator(r *http.Request, verb string) (httpapi.OperatorIdentity, error) {
+	return a.authenticate(r, verb, "")
+}
+
+// AuthenticateOperatorSubresource implements
+// httpapi.SubresourceAuthenticator: the access review names subresource of
+// the root KubeNeuron object, so a right on the object alone does not grant
+// it.
+func (a *OperatorAuthenticator) AuthenticateOperatorSubresource(r *http.Request, verb, subresource string) (httpapi.OperatorIdentity, error) {
+	if strings.TrimSpace(subresource) == "" {
+		return httpapi.OperatorIdentity{}, forbidden("no subresource named")
+	}
+	return a.authenticate(r, verb, subresource)
+}
+
+func (a *OperatorAuthenticator) authenticate(r *http.Request, verb, subresource string) (httpapi.OperatorIdentity, error) {
 	token, err := bearerToken(r)
 	if err != nil {
 		return httpapi.OperatorIdentity{}, err
@@ -70,10 +85,11 @@ func (a *OperatorAuthenticator) AuthenticateOperator(r *http.Request, verb strin
 			UID:    user.UID,
 			Extra:  extra,
 			ResourceAttributes: &authorizationv1.ResourceAttributes{
-				Group:    "kubeneuron.io",
-				Resource: "kubeneurons",
-				Name:     a.installation,
-				Verb:     verb,
+				Group:       "kubeneuron.io",
+				Resource:    "kubeneurons",
+				Name:        a.installation,
+				Verb:        verb,
+				Subresource: subresource,
 			},
 		},
 	}, metav1.CreateOptions{})
@@ -81,12 +97,18 @@ func (a *OperatorAuthenticator) AuthenticateOperator(r *http.Request, verb strin
 		return httpapi.OperatorIdentity{}, unavailable("SubjectAccessReview failed", err)
 	}
 	if !access.Status.Allowed {
-		return httpapi.OperatorIdentity{}, forbidden(fmt.Sprintf(
-			"%s may not %s kubeneurons/%s", user.Username, verb, a.installation))
+		target := "kubeneurons/" + a.installation
+		if subresource != "" {
+			target += "/" + subresource
+		}
+		return httpapi.OperatorIdentity{}, forbidden(fmt.Sprintf("%s may not %s %s", user.Username, verb, target))
 	}
 	roles := append([]string(nil), user.Groups...)
 	sort.Strings(roles)
 	return httpapi.OperatorIdentity{Actor: user.Username, Method: "kubernetes", Roles: roles}, nil
 }
 
-var _ httpapi.OperatorAuthenticator = (*OperatorAuthenticator)(nil)
+var (
+	_ httpapi.OperatorAuthenticator    = (*OperatorAuthenticator)(nil)
+	_ httpapi.SubresourceAuthenticator = (*OperatorAuthenticator)(nil)
+)

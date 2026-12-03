@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 func (r *routeRecorder) Handle(pattern string, handler http.Handler) {
@@ -35,6 +37,10 @@ var unauthenticatedRoutes = map[string]string{
 type nopBackupStore struct{}
 
 func (nopBackupStore) BackupTo(context.Context, string) error { return errors.New("not in this test") }
+
+func (nopBackupStore) AppendOperationalAudit(context.Context, *types.OperationalAuditEvent) error {
+	return nil
+}
 
 // publicRoutes enumerates every route Routes serves, from the same
 // registration, with every optional route switched on.

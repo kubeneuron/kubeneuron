@@ -193,9 +193,11 @@ type Server struct {
 }
 
 // BackupStore produces a transactionally consistent database snapshot at the
-// given path (which must not exist yet).
+// given path (which must not exist yet), and records each download in the
+// operational audit.
 type BackupStore interface {
 	BackupTo(ctx context.Context, destPath string) error
+	AppendOperationalAudit(ctx context.Context, event *types.OperationalAuditEvent) error
 }
 
 // SetBackupStore enables GET /api/v1/backup: a consistent workflow-store
