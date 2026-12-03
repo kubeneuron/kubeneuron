@@ -96,8 +96,9 @@ apart without parsing the error text.
 
 An error text is KubeNeuron's own sentence. When an error comes from
 Kubernetes, the workflow store or a cloud provider, the remediation
-intelligence routes, the impact preview routes and the published
-configuration in `GET /api/v1/runtime-config` answer a fixed text, such as
+intelligence routes, the impact preview routes, the published configuration
+in `GET /api/v1/runtime-config`, approve, reject, resolve, acknowledge and
+the backup download answer a fixed text, such as
 `invalid request; the controller log has the error`, and the controller log
 keeps the error.
 
@@ -171,14 +172,21 @@ the static token the claim is recorded as `token:<actor>`.
 
 An audit record's `result` is KubeNeuron's own sentence. The text behind it,
 an error from a cloud provider, Kubernetes or an agent, or a step's output,
-is in the record's `params.detail`, and the error behind a handover in
-`params.cause`. That text can name a cloud account, a role, a provider ID, a
-node address or a GPU serial. `GET /api/v1/incidents/{id}` leaves out
-`params.detail` and `params.cause`, and it and the incident list leave such
-text out of the incident's own fields. A record written by an
-earlier release has no `params.detail`; when its kind can carry such text in
-its `result`, the result is replaced with `details withheld: …`. Each record
-that lost something carries `"details_withheld": true`. The panel and
+is in the record's `params["kubeneuron.detail"]`, and the error behind a
+handover in `params.cause`. That text can name a cloud account, a role, a
+provider ID, a node address or a GPU serial. A playbook step cannot have a
+param whose name starts with `kubeneuron.`. `GET /api/v1/incidents/{id}`
+leaves out `params["kubeneuron.detail"]` and `params.cause`, and it and the
+incident list leave such text out of the incident's own fields. A record
+written by an earlier release has no `params["kubeneuron.detail"]`; when its
+kind can carry such text in its `result`, the result is replaced with
+`details withheld: …`. These kinds are a failed step, the end of a step or
+the controller's own move out of a step, an escalation, a policy's or a cloud
+provider's hold of a recovery (`recovery-unavailable`,
+`provider-recovery-unavailable`), and the records of an add-first or
+remove-first replacement that kept an error. Each record that lost something
+carries `"details_withheld": true`, and `recovery_availability` is read from
+the records as sent, so its `reason` is withheld with them. The panel and
 `kubeneuronctl incidents show` print the own sentences and say how to read the
 rest: `kubeneuronctl incidents show <id> --details`, which reads
 `GET /api/v1/incidents/{id}/diagnostics`.

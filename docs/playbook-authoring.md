@@ -73,8 +73,10 @@ listed reads none.
 
 A param that its action does not read does not block the playbook: it has no
 effect, and a warning that names the step, the action and the param appears in
-the GPUPlaybook's `ParamsRead` condition and in the controller's log. The one
-exception is `force` on any action but `Drain`, which is rejected.
+the GPUPlaybook's `ParamsRead` condition and in the controller's log. Two
+exceptions are rejected: `force` on any action but `Drain`, and a param whose
+name starts with `kubeneuron.`, a prefix the controller keeps for its own
+audit records.
 
 ### `Drain` and `params.force`
 
