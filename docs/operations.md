@@ -65,11 +65,12 @@ kubeneuronctl --token "$(kubectl create token sre-bot -n ops)" ...
 
 **What a panel account can do.** A panel session, signed in with a password
 from `spec.auth.users` or through single sign-on, is not checked against
-Kubernetes RBAC. It can do everything the operator API offers: approve and
-reject steps, open, acknowledge and resolve incidents, pause and resume
-automation, upload candidate configurations, run simulations and health
-checks, and download the workflow-store backup. Only two actions are refused
-to every panel session: approving an autonomy plan and requesting Extended
+Kubernetes RBAC. It can approve and reject steps, open, acknowledge and
+resolve incidents, pause and resume automation, upload candidate
+configurations, and run simulations and health checks. Three actions are
+refused to every panel session. Downloading the workflow-store backup takes
+the operator API token or a Kubernetes token with `get` on the subresource
+`kubeneurons/backup`. Approving an autonomy plan and requesting Extended
 diagnostics need a Kubernetes token with the required group, through
 `kubeneuronctl`. Without `spec.auth.oidc.allowedEmailDomains`, every user
 that the identity provider signs in gets such a session. Give panel accounts
