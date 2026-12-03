@@ -60,7 +60,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		return c.quarantine(ctx, inc, handover{
 			What:        fmt.Sprintf("Class %s is set to observe only, but step %s asks for an action, so KubeNeuron did not run it.", inc.Class, step.Name),
 			Check:       fmt.Sprintf("Check which playbook the remediation policy assigns to this class. If node %s needs repair, do it by hand. Then run", inc.Target.Node),
-			Command:     "kubeneuronctl resolve " + inc.ID,
+			Command:     resolveCommand(inc.ID),
 			auditParams: map[string]string{"cause": "step " + step.Name + " refused: " + reason},
 		})
 	}
@@ -141,7 +141,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		return c.quarantine(ctx, inc, handover{
 			What:        fmt.Sprintf("KubeNeuron did not run step %s on node %s: the node is outside the nodes where this installation allows disruptive actions (spec.safety.destructiveExecution.nodeSelector).", step.Name, inc.Target.Node),
 			Check:       "Check the node's labels against that selector, whether this node should be repaired automatically at all, and whether earlier steps of this incident left the node cordoned or drained. After you handle the node by hand, run",
-			Command:     "kubeneuronctl resolve " + inc.ID,
+			Command:     resolveCommand(inc.ID),
 			auditParams: map[string]string{"cause": reason},
 		})
 	case confinementUnresolved:
@@ -160,7 +160,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		return c.quarantine(ctx, inc, handover{
 			What:        fmt.Sprintf("KubeNeuron did not run step %s on node %s: it could not read the node's labels before the deadline, so it cannot confirm that the node is among those where this installation allows disruptive actions (spec.safety.destructiveExecution.nodeSelector).", step.Name, inc.Target.Node),
 			Check:       "Check that the node exists and that its labels match the selector, and whether earlier steps of this incident left the node cordoned or drained. After you handle the node by hand, run",
-			Command:     "kubeneuronctl resolve " + inc.ID,
+			Command:     resolveCommand(inc.ID),
 			auditParams: map[string]string{"cause": reason + "; still unresolvable past the confinement deadline"},
 		})
 	}
@@ -178,7 +178,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 			return c.quarantine(ctx, inc, handover{
 				What:        fmt.Sprintf("KubeNeuron did not start the reset in step %s: the incident does not identify the device on node %s.", step.Name, inc.Target.Node),
 				Check:       "Identify the faulty device on the node, and check whether earlier steps of this incident left the node cordoned or drained. After you handle it by hand, run",
-				Command:     "kubeneuronctl resolve " + inc.ID,
+				Command:     resolveCommand(inc.ID),
 				auditParams: map[string]string{"cause": err.Error()},
 			})
 		}
@@ -225,7 +225,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 			handover{
 				What:        fmt.Sprintf("KubeNeuron did not start the reset in step %s: before the deadline it did not get the device information it needs from node %s.", step.Name, inc.Target.Node),
 				Check:       "Check that the KubeNeuron agent on the node is running and reports the device, and whether earlier steps of this incident left the node cordoned or drained. After you handle the device by hand, run",
-				Command:     "kubeneuronctl resolve " + inc.ID,
+				Command:     resolveCommand(inc.ID),
 				auditParams: map[string]string{"cause": "accelerator reset evidence still unavailable past the evidence deadline: " + err.Error()},
 			})
 	}
@@ -466,7 +466,7 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 			if qErr := c.quarantine(ctx, inc, handover{
 				What:        fmt.Sprintf("KubeNeuron stopped after step %s: its check did not confirm that the device is idle, so the next, more disruptive step was not run.", step.Name),
 				Check:       fmt.Sprintf("Check what is running on the device of node %s, whether the idle check itself works, and whether earlier steps of this incident left the node cordoned or drained. After you handle the device by hand, run", inc.Target.Node),
-				Command:     "kubeneuronctl resolve " + inc.ID,
+				Command:     resolveCommand(inc.ID),
 				auditParams: map[string]string{"cause": reason},
 			}); qErr != nil {
 				c.log.Error("quarantine after an idle refusal failed", "incident", inc.ID, "err", qErr)
@@ -1063,7 +1063,7 @@ func outcomeUnknownHandover(inc *types.Incident, step *playbook.Step, err error)
 	h := handover{
 		What:        fmt.Sprintf("KubeNeuron requested %s on a device of node %s but cannot confirm whether it ran.", step.Action, inc.Target.Node),
 		Check:       "Before anything is repeated, compare the action in the incident history with the actual state of the device on that node. Then run",
-		Command:     "kubeneuronctl resolve " + inc.ID,
+		Command:     resolveCommand(inc.ID),
 		auditParams: map[string]string{"cause": err.Error()},
 	}
 	if step.Action == "agent.reboot" {
@@ -1088,14 +1088,14 @@ func agentStepRefusal(inc *types.Incident, step *playbook.Step, result *types.Ac
 			What: fmt.Sprintf("KubeNeuron stopped after step %s on node %s: the agent did not start the reboot because %s. This step did not reboot the node, and the next, more disruptive step was not run.",
 				step.Name, inc.Target.Node, why),
 			Check:   "Check the node and whether earlier steps of this incident left it cordoned or drained. After you handle it, run",
-			Command: "kubeneuronctl resolve " + inc.ID,
+			Command: resolveCommand(inc.ID),
 		}, true
 	}
 	return handover{
 		What: fmt.Sprintf("KubeNeuron stopped after step %s on node %s: the agent did not start it because %s. This step did not change the device, and the next, more disruptive step was not run.",
 			step.Name, inc.Target.Node, why),
 		Check:   "Check the device and what runs on it, and whether earlier steps of this incident left the node cordoned or drained. After you handle it, run",
-		Command: "kubeneuronctl resolve " + inc.ID,
+		Command: resolveCommand(inc.ID),
 	}, true
 }
 
@@ -1116,7 +1116,7 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 			handover{
 				What:        fmt.Sprintf("KubeNeuron stopped automatic repair after %d attempts.", inc.Attempt),
 				Check:       "Review the steps recorded in this incident and check whether the affected node still needs repair. Then run",
-				Command:     "kubeneuronctl resolve " + inc.ID,
+				Command:     resolveCommand(inc.ID),
 				auditParams: map[string]string{"cause": reason.full},
 			}), completed)
 	}
@@ -1125,7 +1125,7 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 		return c.quarantineAfterStep(ctx, inc, c.ladderEnd(ctx, inc, reason, handover{
 			What:        fmt.Sprintf("KubeNeuron could not continue the repair: no next playbook is configured after playbook %s.", inc.Playbook),
 			Check:       "Review the last step in the incident and check whether the affected node needs further repair. Then run",
-			Command:     "kubeneuronctl resolve " + inc.ID,
+			Command:     resolveCommand(inc.ID),
 			auditParams: map[string]string{"cause": reason.full},
 		}), completed)
 	}

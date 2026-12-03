@@ -98,6 +98,21 @@ func TestReadRefusesWhatItDoesNotUnderstand(t *testing.T) {
 	}
 }
 
+// Two names for one index, such as neuron1 and neuron01, leave no way to tell
+// which is the device. It is read as one device that cannot be read, so the
+// read raises nothing for it and does not take it for absent.
+func TestReadRefusesTwoNamesForOneDevice(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, hw(root, 0, "mem_ecc_uncorrected"), "0")
+	writeFile(t, hw(root, 1, "mem_ecc_uncorrected"), "0")
+	writeFile(t, filepath.Join(root, "neuron01", "stats", "hardware", "mem_ecc_uncorrected"), "7")
+	devices, present, err := Read(root)
+	if err != nil || !present || len(devices) != 2 || devices[0].Index != 0 || devices[0].Err != "" ||
+		!reflect.DeepEqual(devices[1], Device{Index: 1, Err: ReasonUnexpectedValue}) {
+		t.Fatalf("devices %+v present %v err %v", devices, present, err)
+	}
+}
+
 func TestReadPermissionDenied(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("needs a user that file modes apply to")

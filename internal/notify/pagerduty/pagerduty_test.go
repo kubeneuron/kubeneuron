@@ -120,13 +120,17 @@ func TestApprovalCommandsSurviveTheSummaryLimit(t *testing.T) {
 	}
 }
 
-// A cut that would land inside a multi-byte character backs off to its start.
+// A cut that would land inside a multi-byte character backs off to its
+// start, and the cut summary ends in a mark that says it was cut.
 func TestSummaryIsCutOnACharacterBoundary(t *testing.T) {
 	n := New("rk")
-	summary := strings.Repeat("a", 1023) + "—tail"
+	summary := strings.Repeat("a", 1020) + "—tail"
 	p := n.eventPayload(&types.Incident{}, "info", summary)
-	if p.Summary != strings.Repeat("a", 1023) {
-		t.Fatalf("summary ends %q", p.Summary[len(p.Summary)-4:])
+	if p.Summary != strings.Repeat("a", 1020)+"…" || len(p.Summary) > 1024 {
+		t.Fatalf("summary ends %q, %d bytes", p.Summary[len(p.Summary)-6:], len(p.Summary))
+	}
+	if short := n.eventPayload(&types.Incident{}, "info", strings.Repeat("a", 1024)).Summary; short != strings.Repeat("a", 1024) {
+		t.Fatalf("a summary of exactly the limit was cut: %d bytes", len(short))
 	}
 }
 
@@ -268,5 +272,47 @@ func TestRoutingKeySourceIsReadForEachEvent(t *testing.T) {
 	err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventOpened, Incident: inc})
 	if err == nil || strings.Contains(err.Error(), key) {
 		t.Fatalf("error = %v; want a delivery error without the routing key", err)
+	}
+}
+
+// Summaries and details are one line of plain text whatever a value holds:
+// no line a reader would take for another field, no terminal escape, no
+// reordered text. An impact summary keeps its lines; the commands are quoted
+// for the shell they are pasted into.
+func TestValuesArePlainText(t *testing.T) {
+	n, got, done := capture(t)
+	defer done()
+	hostile := "a\nsummary: fake\x1b[2J\u202eb\tc"
+	inc := &types.Incident{
+		ID: "inc 1;x", Class: types.ProblemClass(hostile), State: types.StateExecuting, Playbook: hostile,
+		Target: types.Target{Node: hostile, GPUUUID: hostile}, ApprovalEpoch: 1,
+	}
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventNeedsHuman, Incident: inc, Message: hostile}); err != nil {
+		t.Fatal(err)
+	}
+	flat := "a summary: fake [2J b c"
+	if want := "KubeNeuron needs_human: " + flat + " on " + flat + " (" + flat + ")"; got.Payload.Summary != want {
+		t.Fatalf("summary = %q, want %q", got.Payload.Summary, want)
+	}
+	if got.Payload.Source != flat || got.Payload.Component != flat || got.Payload.CustomDetails["class"] != flat || got.Payload.CustomDetails["playbook"] != flat {
+		t.Fatalf("payload = %+v", got.Payload)
+	}
+
+	ac := notify.ApprovalContext{ImpactDigest: "sha256:abc", ImpactSummary: "drains 2 pods\nkeeps\x07 1"}
+	if err := n.RequestApprovalWithContext(context.Background(), inc, "reboot\nnow", ac); err != nil {
+		t.Fatal(err)
+	}
+	d := got.Payload.CustomDetails
+	if d["impact"] != "drains 2 pods\nkeeps  1" {
+		t.Fatalf("impact = %q", d["impact"])
+	}
+	if d["approve"] != "kubeneuronctl approve 'inc 1;x' --round 1 --impact-digest sha256:abc" || d["reject"] != "kubeneuronctl reject 'inc 1;x' --round 1" {
+		t.Fatalf("commands = %q, %q", d["approve"], d["reject"])
+	}
+	if g := fmt.Sprint(d["guidance"]); strings.ContainsAny(g, "\n") || !strings.HasPrefix(g, "Step reboot now does not run") {
+		t.Fatalf("guidance = %q", g)
+	}
+	if !strings.HasPrefix(got.Payload.Summary, "KubeNeuron approval required: step reboot now on "+flat) {
+		t.Fatalf("summary = %q", got.Payload.Summary)
 	}
 }

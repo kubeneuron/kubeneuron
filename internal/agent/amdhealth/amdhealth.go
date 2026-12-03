@@ -328,9 +328,6 @@ func (w *Watcher) candidates(samples []sample, source string) []candidate {
 	present := map[int]bool{}
 	for _, s := range samples {
 		present[s.index] = true
-		w.forgetReplacedDeviceLocked(s)
-		w.lastKnown[s.index] = deviceIdentity{uuid: s.uuid, bdf: s.bdf, source: source}
-		out = append(out, w.deviceCandidates(s, source)...)
 		// A present device clears its own loss series, so a device that
 		// disappears again later reports again instead of being suppressed as
 		// an unchanged level value.
@@ -338,6 +335,15 @@ func (w *Watcher) candidates(samples []sample, source string) []candidate {
 			index: s.index, uuid: s.uuid, bdf: s.bdf, code: CodeGPULost, source: source,
 			key: seriesKey(CodeGPULost, s.index), value: 0, level: true,
 		})
+		if s.refused {
+			// The tool listed the GPU, so it is present, but no reading is
+			// its own: no other series moves, and its last known identity
+			// stays.
+			continue
+		}
+		w.forgetReplacedDeviceLocked(s)
+		w.lastKnown[s.index] = deviceIdentity{uuid: s.uuid, bdf: s.bdf, source: source}
+		out = append(out, w.deviceCandidates(s, source)...)
 	}
 	// Losses are reported in index order so a multi-GPU failure produces a
 	// deterministic event sequence, which the tests can pin.

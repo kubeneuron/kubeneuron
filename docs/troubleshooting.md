@@ -118,6 +118,66 @@ recovers as a conservative *outcome unknown* rather than a second firing.
 `spec.safety.destructiveExecution`. Capture the incident audit trail and
 agent logs to establish what actually ran on an outcome-unknown action.
 
+## The agent exits because its action journal cannot be read
+
+The agent records each node-level step that it receives, starts and finishes
+in its action journal, `/var/lib/kube-neuron/actions.jsonl` on the node. When
+it starts, it reads the whole journal, so that it does not run again a step
+that an earlier run of the agent started. If a line cannot be read, or is not
+a record that can follow the lines before it, the agent does not start. It
+leaves the file as it is, and its log ends with a `fatal` error that names the
+file and the line, at every start:
+
+```text
+opening action journal: line 3 of /var/lib/kube-neuron/actions.jsonl cannot be read: invalid character 'x' looking for beginning of value; see "The agent exits because its action journal cannot be read" in docs/troubleshooting.md
+```
+
+The kubelet keeps restarting the agent. Read the error in the log of its
+previous start: `kubectl -n <ns> logs <agent-pod> --previous`, where
+`kubectl -n <ns> get pods -l kubeneuron.io/agent=true --field-selector spec.nodeName=<node>`
+names the agent Pod of the node.
+
+After an upgrade from an earlier version, the agent may log `recovered action
+journal lines` once, with line numbers: when a full disk cut a record short,
+earlier versions wrote the next record on the same line. The agent reads such
+a line, writes the journal again with one record per line and starts. A step
+that was running when the agent stopped is reported to the controller as
+outcome unknown and is not run again.
+
+The agent does not guess what a line that it refuses held. Do not delete the
+line. Without its journal, the agent runs again a step that the controller
+gives it again. Move the file aside only when the controller no longer gives
+the agent a step that it started:
+
+1. List the incidents of the node: `kubeneuronctl incidents --node <node>`. Go
+   on when each of them is `NEEDS_HUMAN`, `RESOLVED`, `EXPIRED` or
+   `SUPERSEDED`: the controller does not give a step of such an incident to an
+   agent again. An `agent-down` incident does not stop you either: it only
+   says that the agent stopped, gives the agent no step, and closes by itself
+   when the agent is back. A step of an incident in another state can be given
+   to the agent again when its lease ends. Wait until such an incident reaches
+   one of these states, and do not move the file before that: a GPU reset that
+   the agent does not answer, for example, goes to a person as `NEEDS_HUMAN`
+   when the step's time runs out. Resolving an open incident also stops its
+   steps, and KubeNeuron then no longer handles its fault; decide that for the
+   incident itself, not to free the journal.
+2. On the node, move the journal aside and keep it with the incident history:
+   `sudo mv /var/lib/kube-neuron/actions.jsonl /var/lib/kube-neuron-actions.jsonl`.
+   Restrict access to any copy of the journal: it can contain per-action lease
+   tokens.
+
+An incident that opens on the node after you listed them is a new one; its
+steps are not repeats.
+
+At its next start, the agent begins with an empty journal. The agent Pod
+becomes Ready; check it with the `get pods` command above.
+
+Checked in unit tests, on SQLite and PostgreSQL for which steps the controller
+gives again. Seen on a kind cluster without NVIDIA GPUs, with the commands of
+this section and the `mv` run as root: the agent's exit at each start on a line
+that is not a record, an `agent-down` incident of the node, and after the move
+the agent Pod Ready again and that incident closed by itself.
+
 ## Metrics/panel/CLI return 401 or 503
 
 `503 operator API disabled` — the controller has no `-api-token-file`.

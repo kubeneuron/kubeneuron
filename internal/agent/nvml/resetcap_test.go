@@ -95,6 +95,20 @@ func TestResetCapabilityFailsClosedWithoutSysfs(t *testing.T) {
 	}
 }
 
+// A bus id that names no PCI device is no evidence about resets: empty, it
+// names the devices directory itself, and path-like, a directory outside it.
+func TestResetCapabilityRefusesABusIDThatNamesNoDevice(t *testing.T) {
+	sysfs := fakeSysfs(t, "0000:3b:00.0", map[string]string{"reset": ""})
+	for _, busID := range []string{"", ".", "..", "../..", "../../../bus/pci", "[N/A]/x"} {
+		s := &SMI{SysfsRoot: sysfs, run: func(context.Context, string, ...string) ([]byte, error) {
+			return []byte("0, GPU-aaaa-1111, NVIDIA H100 80GB HBM3, " + busID + "\n"), nil
+		}}
+		if got, err := s.ResetCapability(context.Background(), 0); err == nil {
+			t.Fatalf("bus id %q: capability %+v, want an error", busID, got)
+		}
+	}
+}
+
 func TestResetCapabilityUnknownGPUIndex(t *testing.T) {
 	s := resetCapSMI(t, fakeSysfs(t, "0000:3b:00.0", map[string]string{"reset": ""}))
 	if _, err := s.ResetCapability(context.Background(), 7); err == nil {

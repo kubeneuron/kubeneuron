@@ -118,8 +118,10 @@ func parseLine(line string) (Event, bool, string) {
 		msg = line[i+1:]
 	}
 	if m := xidRe.FindStringSubmatch(msg); m != nil {
+		// XID 0 is not an XID: on the event wire it means the event carries
+		// none, so an event built from it would have no fault identity.
 		xid, err := strconv.Atoi(m[2])
-		if err != nil {
+		if err != nil || xid == 0 {
 			return Event{}, false, ""
 		}
 		return Event{

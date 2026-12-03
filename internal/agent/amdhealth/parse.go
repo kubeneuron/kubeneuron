@@ -24,6 +24,10 @@ type sample struct {
 	index int
 	uuid  string
 	bdf   string
+	// refused is a GPU index that two records or names gave in one poll. It
+	// carries no reading: the GPU is present, but which reading is its own
+	// cannot be told.
+	refused bool
 
 	eccUncorrectable *uint64
 	eccCorrectable   *uint64
@@ -103,9 +107,11 @@ func (n *amdNumber) UnmarshalJSON(data []byte) error {
 
 // count returns the value as a non-negative counter, or nil when it is absent
 // or not a sane counter. A negative or non-finite reading is a parse the tool
-// and this code disagree about, so it is discarded rather than coerced.
+// and this code disagree about, so it is discarded rather than coerced. So is
+// one beyond what a uint64 holds: converted, it would become whatever number
+// the platform's float conversion makes of it.
 func (n amdNumber) count() *uint64 {
-	if !n.set || n.val < 0 || math.IsNaN(n.val) || math.IsInf(n.val, 0) {
+	if !n.set || n.val < 0 || math.IsNaN(n.val) || math.IsInf(n.val, 0) || n.val >= 1<<64 {
 		return nil
 	}
 	v := uint64(n.val)
@@ -164,12 +170,28 @@ func (w *Watcher) joinAMDSMIList(samples []sample, out []byte, err error) {
 		return
 	}
 	byIndex := make(map[int]amdSMIListEntry, len(entries))
+	shared := map[int]bool{}
 	for _, e := range entries {
 		if e.GPU != nil {
+			if _, ok := byIndex[*e.GPU]; ok {
+				shared[*e.GPU] = true
+			}
 			byIndex[*e.GPU] = e
 		}
 	}
 	for i := range samples {
+		if samples[i].refused {
+			continue
+		}
+		// A list that names one index twice gives two addresses for the
+		// GPU and no way to tell which is its own; taking either would be
+		// a guess about which device the events are about.
+		if shared[samples[i].index] {
+			w.logOnce("amd-smi-list-shared-index", slog.LevelWarn,
+				"amd-smi list names more than one device for one GPU index; its events say that the address was not read",
+				"gpu", samples[i].index)
+			continue
+		}
 		e, ok := byIndex[samples[i].index]
 		if !ok {
 			w.logOnce("amd-smi-list-missing", slog.LevelWarn,
@@ -196,7 +218,9 @@ func (w *Watcher) parseAMDSMI(out []byte) ([]sample, error) {
 		"sections", "xgmi, retired-pages, thermal-throttle")
 	var samples []sample
 	for _, d := range devices {
-		if d.GPU == nil {
+		// A negative index is no index either: -1 is how an event says that
+		// it names no GPU.
+		if d.GPU == nil || *d.GPU < 0 {
 			w.logOnce("amd-smi-unindexed", slog.LevelWarn,
 				"amd-smi reported a device record without a gpu index; refusing to attribute its metrics")
 			continue
@@ -222,6 +246,7 @@ func (w *Watcher) parseAMDSMI(out []byte) ([]sample, error) {
 		}
 		samples = append(samples, s)
 	}
+	samples = w.refuseSharedIndexes(samples, "amd-smi")
 	if len(samples) == 0 && len(devices) > 0 {
 		return nil, fmt.Errorf("amd-smi reported %d devices, none of them attributable", len(devices))
 	}
@@ -355,7 +380,9 @@ func (w *Watcher) parseROCmSMI(out []byte) ([]sample, error) {
 				w.warnUnreadableSection("rocm-retired-pages", index, !ok)
 			case strings.Contains(label, "temperature") &&
 				(strings.Contains(label, "junction") || strings.Contains(label, "hotspot")):
-				if f, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
+				// ParseFloat also reads "inf" and "nan", which are no
+				// temperature; an amd-smi reading is refused the same way.
+				if f, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
 					s.hotspotC = &f
 				}
 			}
@@ -367,7 +394,37 @@ func (w *Watcher) parseROCmSMI(out []byte) ([]sample, error) {
 		}
 		samples = append(samples, s)
 	}
-	return samples, nil
+	return w.refuseSharedIndexes(samples, "rocm-smi"), nil
+}
+
+// refuseSharedIndexes keeps one sample per GPU index. Where two records or
+// names give one index, as amd-smi records that share a gpu or rocm-smi's card0
+// and card00 would, which of them is the GPU cannot be told. Reading both
+// would compare one record's counters with the other's as if they were one
+// GPU's over time, so a single poll could read an increase between them and
+// raise a fault. The index keeps one refused sample instead: the GPU is
+// neither read nor taken for lost while the tool reports it twice.
+func (w *Watcher) refuseSharedIndexes(samples []sample, tool string) []sample {
+	count := make(map[int]int, len(samples))
+	for _, s := range samples {
+		count[s.index]++
+	}
+	out := make([]sample, 0, len(samples))
+	for _, s := range samples {
+		switch count[s.index] {
+		case 0:
+			// Its refused sample is already in out.
+		case 1:
+			out = append(out, s)
+		default:
+			w.logOnce(tool+"-shared-index", slog.LevelWarn,
+				tool+" reported more than one device for one GPU index; that GPU is not read while it does",
+				"gpu", s.index)
+			out = append(out, sample{index: s.index, refused: true})
+			count[s.index] = 0
+		}
+	}
+	return out
 }
 
 // rocmScalar renders a rocm-smi field value as text. rocm-smi quotes almost

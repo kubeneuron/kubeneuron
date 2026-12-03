@@ -29,17 +29,42 @@ header: **password users** declared in `spec.auth.users`
 (`POST /api/v1/login`) and **OIDC**
 (`GET /api/v1/auth/oidc/login` → provider →
 `GET /api/v1/auth/oidc/callback`). `GET /api/v1/session` returns the
-current session's identity; audit rows record the verified user.
+current session's identity; audit rows record the verified user. A request
+that carries more than one session cookie is treated as signed out. The
+controller holds at most 16 sessions per user and 4096 in all: a user's
+sign-in past 16 ends that user's oldest session, and past 4096 a sign-in is
+refused with `503` and `Retry-After` until a session ends or expires.
+
+Over HTTPS the session cookie is `__Host-kn_session`, and the state of a
+single sign-on under way is kept in `__Host-kn_oidc_state`. Browsers accept a
+cookie with the `__Host-` name prefix only from the panel's own host, and
+over HTTPS the controller reads no session or state cookie under another
+name. Over plain HTTP the cookies are `kn_session` and `kn_oidc_state`. The
+controller takes a request as HTTPS when it serves TLS itself
+(`spec.tls.publicServerSecretRef`) or, when it serves plain HTTP, when the
+first value of the request's `X-Forwarded-Proto` header is `https`, as a
+TLS-terminating proxy sets it. Behind a proxy that ends TLS without setting
+that header, the cookies have no prefix, and the panel should be served on a
+host that has no sibling subdomains whose pages someone else controls. With
+the controller serving HTTPS itself, a headless browser refused the prefixed
+cookies that a page on another subdomain tried to set, and the controller
+ignored the cookie without the prefix that the page set. Signing out ends the
+sessions of both session cookies and clears both.
 
 A state-changing request authenticated by the session cookie (every operator
-`POST` and `DELETE`, including `POST /api/v1/logout`) must come from the
-panel's own origin: a `Sec-Fetch-Site` other than `same-origin`, or an
+`POST` and `DELETE`), and `POST /api/v1/logout` with or without the cookie,
+must come from the panel's own origin: a `Sec-Fetch-Site` other than `same-origin`, or an
 `Origin` (or, without one, `Referer`) whose host is not the host the request
 was sent to, is refused with `403`; a request with none of the three is
 refused too. Behind a reverse proxy the host is also matched against
 `X-Forwarded-Host` when proxy headers are trusted. Its body must be
 `application/json` (or a YAML type for a candidate upload), otherwise
 `415`. Bearer-token requests are not affected.
+
+The password sign-in, `POST /api/v1/login`, is held to the same origin test:
+the controller refuses a sign-in that a page on another origin sent, and
+accepts a request with none of the three headers, as a command-line client
+sends it. Its body must be `application/json`, otherwise `415`.
 
 Critical operations additionally require Kubernetes TokenReview group
 membership. A browser session and the shared static token intentionally carry
@@ -71,7 +96,7 @@ apart without parsing the error text.
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `POST /api/v1/webhooks/alertmanager` | webhook token | Alertmanager `webhook_config` receiver; firing alerts become signals. An alert alone does not place a fault on the node ([incident evidence](#incident-evidence)). The signal's evidence keeps the `alertname` label and the `summary`, `description` and `runbook_url` annotations, each cut to 512 bytes; other annotations are dropped |
+| `POST /api/v1/webhooks/alertmanager` | webhook token | Alertmanager `webhook_config` receiver; firing alerts become signals. An alert whose node is not in the controller's inventory is dropped; without the operator API there is no inventory, and an alert whose node label cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is dropped. An alert alone does not place a fault on the node ([incident evidence](#incident-evidence)). The signal's evidence keeps the `alertname` label and the `summary`, `description` and `runbook_url` annotations, each cut to 512 bytes; other annotations are dropped |
 
 ## Incidents
 
@@ -79,7 +104,7 @@ apart without parsing the error text.
 |---|---|
 | `GET /api/v1/incidents` | list; filters `?state=OPEN,EXECUTING&node=<node>&limit=<n>`. An incident whose remove-first replacement waits carries `remove_first_held`, the line `kubeneuronctl status` prints for it. An `ecc-dbe-history` incident in `OBSERVING` carries `observed_lifetime_count: true`: `kubeneuronctl status` and the panel's Overview do not count it with the other incidents |
 | `GET /api/v1/incidents/{id}` | detail including the audit trail, the latest observed Kubernetes node conditions and the [incident evidence](#incident-evidence). Both provide context only and cannot trigger or authorize recovery. |
-| `POST /api/v1/incidents` | manual remediation trigger; body `{"node","class","actor?","gpu_uuid?","gpu_index?"}` — `node` and `class` are required; `actor` only with the static token |
+| `POST /api/v1/incidents` | manual remediation trigger; body `{"node","class","actor?","gpu_uuid?","gpu_index?"}` — `node` and `class` are required; a `node` that cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is refused with `400`, and so is a `class` with a character other than the letters a–z and A–Z, digits, `-`, `_` and `.`, one that does not start with a letter or a digit, or one longer than 63 characters; `actor` only with the static token |
 | `POST /api/v1/incidents/{id}/approve` | approve the pending step; body `{"actor","reason?","park_epoch?","impact_digest?"}` |
 | `POST /api/v1/incidents/{id}/reject` | reject the pending step; body `{"actor","reason?","park_epoch?","impact_digest?"}` |
 | `GET /api/v1/incidents/{id}/impact-preview[?round=N]` | the newest `impact-preview/v1` document of one approval round (the current round by default) — what the pending step and the disruptions downstream of it would touch (see below) |
@@ -815,7 +840,7 @@ approves a candidate.
 | `POST /api/v1/health-checks` | create a durable `Passive`, `Quick`, or `Extended` health check |
 | `GET /api/v1/health-checks`, `GET /api/v1/health-checks/{id}`, `GET /api/v1/nodes/{node}/health-checks` | inspect bounded diagnostic runs and outcomes |
 | `POST /api/v1/health-checks/{id}/cancel` | cancel an unleased diagnostic action with idempotency/version fencing |
-| `POST /api/v1/simulations`, `GET /api/v1/simulations`, `GET /api/v1/simulations/{id}` | create and inspect a no-side-effect frozen remediation graph |
+| `POST /api/v1/simulations`, `GET /api/v1/simulations`, `GET /api/v1/simulations/{id}` | create and inspect a no-side-effect frozen remediation graph; `POST` refuses a `class` outside the rule of `POST /api/v1/incidents` with `400` |
 | `POST /api/v1/incidents/from-simulation` | create/attach the durable incident using the frozen simulation, rationale, decision snapshot and evidence links |
 
 `Passive` captures existing evidence and never queues device work. For a

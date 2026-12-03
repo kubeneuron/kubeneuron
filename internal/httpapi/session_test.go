@@ -143,8 +143,8 @@ func TestPasswordLoginNotLockedOutBySharedIP(t *testing.T) {
 }
 
 // Fix H-F6: behind a TLS-terminating proxy the panel speaks plain HTTP, so the
-// session cookie must be marked Secure from a trusted X-Forwarded-Proto rather
-// than only from r.TLS.
+// session cookie must be marked Secure, and given its __Host- name, from a
+// trusted X-Forwarded-Proto rather than only from r.TLS.
 func TestSessionCookieSecureUnderProxiedTLS(t *testing.T) {
 	s, handler, _ := basicAuthServer(t)
 
@@ -158,7 +158,7 @@ func TestSessionCookieSecureUnderProxiedTLS(t *testing.T) {
 			t.Fatalf("login = %d %s", rec.Code, rec.Body.String())
 		}
 		for _, c := range rec.Result().Cookies() {
-			if c.Name == sessionCookie {
+			if c.Name == sessionCookie || c.Name == secureSessionCookie {
 				return c
 			}
 		}
@@ -166,17 +166,18 @@ func TestSessionCookieSecureUnderProxiedTLS(t *testing.T) {
 		return nil
 	}
 
-	// With proxy headers trusted, a forwarded https scheme marks the cookie Secure.
+	// With proxy headers trusted, a forwarded https scheme marks the cookie
+	// Secure and names it with the __Host- prefix.
 	s.TrustProxyHeaders(true)
-	if c := loginProxied(); !c.Secure {
-		t.Fatalf("cookie must be Secure behind proxied TLS: %+v", c)
+	if c := loginProxied(); !c.Secure || c.Name != secureSessionCookie {
+		t.Fatalf("cookie must be a Secure %s behind proxied TLS: %+v", secureSessionCookie, c)
 	}
 
 	// Without trusting the header, a caller-supplied X-Forwarded-Proto must not
 	// be able to influence the decision (and plain HTTP stays non-Secure).
 	s.TrustProxyHeaders(false)
-	if c := loginProxied(); c.Secure {
-		t.Fatalf("untrusted X-Forwarded-Proto must not set Secure: %+v", c)
+	if c := loginProxied(); c.Secure || c.Name != sessionCookie {
+		t.Fatalf("untrusted X-Forwarded-Proto must not set Secure or the __Host- name: %+v", c)
 	}
 }
 

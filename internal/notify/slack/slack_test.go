@@ -134,3 +134,54 @@ func TestWebhookURLSourceIsReadForEachDelivery(t *testing.T) {
 		t.Fatalf("error = %v; want a delivery error without the URL path", err)
 	}
 }
+
+// hostile is what an operator, an agent or a resource may put in a value:
+// mentions, a link, an entity, a backtick, quotes and control characters.
+const hostile = "<!channel> <@U123> <https://evil.example|click> &amp; `x` \"q\" 'q'\nline2\x1b[31m\u202e"
+
+// No value a message interpolates can mention, link, end a code span or add
+// a line, and the reader still sees what was written.
+func TestInterpolatedValuesShowAsWritten(t *testing.T) {
+	n, texts := capture(t, http.StatusOK)
+	inc := &types.Incident{
+		ID: "inc`1", Class: types.ProblemClass("<!here>"), State: types.StateExecuting,
+		Target: types.Target{Node: "n1\n*node:* other"}, ApprovalEpoch: 2,
+	}
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: "resolved: " + hostile}); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventNodeKept, Node: "n`1", Message: hostile}); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventStoreOlder, Message: hostile}); err != nil {
+		t.Fatal(err)
+	}
+	ac := notify.ApprovalContext{ImpactDigest: "sha256:abc", ImpactSummary: "drains " + hostile}
+	if err := n.RequestApprovalWithContext(context.Background(), inc, "reboot <@U1>", ac); err != nil {
+		t.Fatal(err)
+	}
+	for i, got := range *texts {
+		if strings.ContainsAny(got, "<>\x1b\u202e") || strings.Contains(got, "\n*node:* other") {
+			t.Errorf("message %d carries a raw bracket, a control character or a forged line: %q", i, got)
+		}
+	}
+	want := []string{
+		":white_check_mark: KubeNeuron resolved: `incˋ1`\n*node:* n1 *node:* other   *class:* &lt;!here&gt;   *state:* EXECUTING\n" +
+			"resolved: &lt;!channel&gt; &lt;@U123&gt; &lt;https://evil.example|click&gt; &amp;amp; `x` \"q\" 'q'\nline2 [31m ",
+		":no_entry: KubeNeuron: node `nˋ1` needs an operator\n" +
+			"&lt;!channel&gt; &lt;@U123&gt; &lt;https://evil.example|click&gt; &amp;amp; `x` \"q\" 'q'\nline2 [31m ",
+		":no_entry: &lt;!channel&gt; &lt;@U123&gt; &lt;https://evil.example|click&gt; &amp;amp; `x` \"q\" 'q'\nline2 [31m ",
+		":raised_hand: KubeNeuron approval required: `incˋ1` (round 2)\n*node:* n1 *node:* other   *class:* &lt;!here&gt;   *step:* reboot &lt;@U1&gt;\n" +
+			"drains &lt;!channel&gt; &lt;@U123&gt; &lt;https://evil.example|click&gt; &amp;amp; `x` \"q\" 'q'\nline2 [31m \n" +
+			"Step reboot &lt;@U1&gt; does not run until someone approves it. Reject stops this repair; the incident then waits for the operator.\n" +
+			"Decide with:\n```kubeneuronctl approve $'inc\\x601' --round 2 --impact-digest sha256:abc\nkubeneuronctl reject $'inc\\x601' --round 2```",
+	}
+	if len(*texts) != len(want) {
+		t.Fatalf("%d messages, want %d", len(*texts), len(want))
+	}
+	for i := range want {
+		if (*texts)[i] != want[i] {
+			t.Errorf("message %d\n got %q\nwant %q", i, (*texts)[i], want[i])
+		}
+	}
+}

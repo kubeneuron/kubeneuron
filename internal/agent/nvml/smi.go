@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -133,8 +134,10 @@ func (s *SMI) refresh(ctx context.Context) ([]smiGPU, error) {
 		if len(fields) != 4 {
 			return nil, fmt.Errorf("unexpected query-gpu line %q", line)
 		}
+		// A negative index is no GPU: -1 is how an event says that it names
+		// none, so a GPU listed as -1 would be unattributed everywhere.
 		index, err := strconv.Atoi(strings.TrimSpace(fields[0]))
-		if err != nil {
+		if err != nil || index < 0 {
 			return nil, fmt.Errorf("unexpected GPU index in %q", line)
 		}
 		uuid := strings.TrimSpace(fields[1])
@@ -154,11 +157,20 @@ func (s *SMI) refresh(ctx context.Context) ([]smiGPU, error) {
 		if !strings.HasPrefix(uuid, "GPU-") && !strings.HasPrefix(uuid, "MIG-") {
 			return nil, fmt.Errorf("nvidia-smi reported %q as a GPU UUID in %q; a device identity must be GPU-… or MIG-…", uuid, line)
 		}
+		// The UUID reaches the controller as JSON, which replaces every byte
+		// that is not UTF-8. The controller would then know the GPU by another
+		// UUID than the agent does, and two such GPUs could share one.
+		if !utf8.ValidString(uuid) {
+			return nil, fmt.Errorf("nvidia-smi reported %q as a GPU UUID in %q; a device identity must be UTF-8 text", uuid, line)
+		}
 		gpus = append(gpus, smiGPU{
 			info: types.GPUInfo{
 				Index: index,
 				UUID:  uuid,
-				Model: strings.TrimSpace(fields[2]),
+				// The name reaches the controller as JSON, which replaces
+				// each byte that is not UTF-8; replaced here the same way, it
+				// is one name on both sides.
+				Model: replaceInvalidUTF8(strings.TrimSpace(fields[2])),
 			},
 			pci: types.NormalizePCIAddress(fields[3]),
 		})
@@ -190,6 +202,12 @@ func (s *SMI) ListGPUs(ctx context.Context) ([]types.GPUInfo, error) {
 // to the same "dddd:bb:dd" key.
 func (s *SMI) GPUByPCIAddr(ctx context.Context, pciAddr string) (types.GPUInfo, error) {
 	want := types.NormalizePCIAddress(pciAddr)
+	if want == "" {
+		// An address that normalizes to nothing, such as ".", names no
+		// device. It would match only a GPU whose address normalizes to
+		// nothing as well, which says nothing about which GPU it is.
+		return types.GPUInfo{}, fmt.Errorf("PCI address %q names no device", pciAddr)
+	}
 	s.mu.Lock()
 	cached := s.gpus
 	s.mu.Unlock()
@@ -409,6 +427,19 @@ func (s *SMI) DriverVersion(ctx context.Context) (string, error) {
 		}
 	}
 	return version, nil
+}
+
+// replaceInvalidUTF8 replaces each byte of s that is not UTF-8 with U+FFFD, as
+// encoding/json does.
+func replaceInvalidUTF8(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func firstLine(out []byte) string {

@@ -4,6 +4,7 @@ package nvml
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 func hasCall(calls []string, want string) bool {
@@ -70,6 +73,31 @@ func TestSMIListGPUs(t *testing.T) {
 	}
 }
 
+// The model name reaches the controller as JSON, which replaces each byte that
+// is not UTF-8. The inventory holds the name as the controller does.
+func TestSMIListGPUsHoldsTheModelAsTheJSONWireCarriesIt(t *testing.T) {
+	raw := "test \xff\xfemodel"
+	s := NewSMI("")
+	s.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte(" 0, GPU-aaaa-1111, " + raw + ", 00000000:3B:00.0\n"), nil
+	}
+	gpus, err := s.ListGPUs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(types.GPUInfo{Model: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire types.GPUInfo
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if gpus[0].Model != "test \uFFFD\uFFFDmodel" || gpus[0].Model != wire.Model {
+		t.Fatalf("model %q, want %q as the JSON wire carries %q", gpus[0].Model, wire.Model, raw)
+	}
+}
+
 func TestSMIGPUByPCIAddrMatchesKmsgFormat(t *testing.T) {
 	s, _ := newTestSMI(nil)
 	if err := s.Init(); err != nil {
@@ -92,6 +120,29 @@ func TestSMIGPUByPCIAddrMatchesKmsgFormat(t *testing.T) {
 	}
 	if _, err := s.GPUByPCIAddr(context.Background(), "0000:ff:00"); err == nil {
 		t.Fatal("unknown PCI address must fail after one refresh")
+	}
+}
+
+// A kernel line's address that normalizes to nothing, such as ".", names no
+// GPU, also where the inventory holds a GPU whose address normalizes to
+// nothing; nvidia-smi is not asked again for it.
+func TestSMIGPUByPCIAddrRefusesAnAddressThatNormalizesToNothing(t *testing.T) {
+	var calls int
+	s := NewSMI("")
+	s.run = func(context.Context, string, ...string) ([]byte, error) {
+		calls++
+		return []byte(" 0, GPU-aaaa-1111, test model, \n"), nil
+	}
+	if _, err := s.ListGPUs(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range []string{".", "", " "} {
+		if gpu, err := s.GPUByPCIAddr(context.Background(), addr); err == nil {
+			t.Fatalf("%q resolved to %+v", addr, gpu)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("nvidia-smi called %d times, want once for the inventory", calls)
 	}
 }
 
@@ -391,6 +442,38 @@ func TestPlaceholderUUIDsAreRefused(t *testing.T) {
 	}
 	if len(gpus) != 1 || gpus[0].UUID != "GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" {
 		t.Fatalf("parsed %+v", gpus)
+	}
+}
+
+// A negative index names no GPU: an event with index -1 is unattributed, so a
+// GPU listed as -1 could never be the target of one.
+func TestNegativeGPUIndexIsRefused(t *testing.T) {
+	for _, out := range []string{
+		"-1, GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee, Tesla T4, 00000000:00:1E.0\n",
+		"0, GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee, Tesla T4, 00000000:00:1E.0\n-2, GPU-bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee, Tesla T4, 00000000:00:1F.0\n",
+	} {
+		s := &SMI{run: func(context.Context, string, ...string) ([]byte, error) {
+			return []byte(out), nil
+		}}
+		if gpus, err := s.ListGPUs(context.Background()); err == nil {
+			t.Fatalf("inventory %q parsed as %+v, want an error", out, gpus)
+		}
+	}
+}
+
+// The UUID reaches the controller as JSON, which replaces bytes that are not
+// UTF-8: the controller would know the GPU by another UUID than the agent.
+func TestUUIDThatIsNotUTF8IsRefused(t *testing.T) {
+	for _, out := range []string{
+		"0, GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeee\xea, Tesla T4, 00000000:00:1E.0\n",
+		"0, MIG-\xff\xfe, Tesla T4, 00000000:00:1E.0\n",
+	} {
+		s := &SMI{run: func(context.Context, string, ...string) ([]byte, error) {
+			return []byte(out), nil
+		}}
+		if gpus, err := s.ListGPUs(context.Background()); err == nil {
+			t.Fatalf("inventory %q parsed as %+v, want an error", out, gpus)
+		}
 	}
 }
 

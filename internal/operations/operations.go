@@ -2414,6 +2414,9 @@ func (m *Manager) CreateSimulation(ctx context.Context, actor string, request Si
 	if strings.TrimSpace(actor) == "" || strings.TrimSpace(request.Node) == "" || strings.TrimSpace(request.Rationale) == "" || strings.TrimSpace(request.IdempotencyKey) == "" || strings.TrimSpace(string(request.Class)) == "" {
 		return nil, false, fmt.Errorf("actor, node, class, rationale, and idempotency key are required")
 	}
+	if err := request.Class.Validate(); err != nil {
+		return nil, false, err
+	}
 	if request.Severity == "" {
 		request.Severity = types.SeverityWarning
 	}

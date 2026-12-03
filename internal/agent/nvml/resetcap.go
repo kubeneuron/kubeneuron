@@ -44,6 +44,13 @@ func (s *SMI) ResetCapability(ctx context.Context, index int) (ResetCapability, 
 	if err != nil {
 		return ResetCapability{}, err
 	}
+	// The address must name one entry of the devices directory. An empty bus
+	// id from nvidia-smi names the directory itself and a path-like one a
+	// directory outside it; either exists and has no reset attribute, which
+	// would read as a platform that withholds resets.
+	if address == "" || address == "." || address == ".." || strings.Contains(address, "/") {
+		return ResetCapability{}, fmt.Errorf("nvidia-smi reported %q as the PCI address of GPU %d; it names no PCI device", address, index)
+	}
 	root := s.SysfsRoot
 	if strings.TrimSpace(root) == "" {
 		root = defaultSysfsRoot

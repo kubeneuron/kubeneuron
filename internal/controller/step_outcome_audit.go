@@ -77,7 +77,7 @@ func outcomeNotRecordedHandover(inc *types.Incident, step *playbook.Step, err er
 	return handover{
 		What:        fmt.Sprintf("KubeNeuron ran step %s (%s) on node %s but could not write its outcome to the incident history. KubeNeuron does not go on to the next step.", step.Name, step.Action, inc.Target.Node),
 		Check:       "Check in the cloud provider whether the node's machine was replaced or recreated, and whether the node is Ready. After you handle it, run",
-		Command:     "kubeneuronctl resolve " + inc.ID,
+		Command:     resolveCommand(inc.ID),
 		auditParams: map[string]string{"cause": "step outcome not recorded: " + err.Error()},
 	}
 }

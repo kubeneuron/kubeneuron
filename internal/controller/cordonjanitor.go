@@ -596,7 +596,7 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 				err = c.quarantine(ctx, inc, handover{
 					What:        fmt.Sprintf("Incident %s was repairing this node and is no longer in the store, so KubeNeuron cannot tell how its repair ended; the Node no longer exists.", ownerID),
 					Check:       "Check that the pool has the node you expect, then run",
-					Command:     "kubeneuronctl resolve " + inc.ID,
+					Command:     resolveCommand(inc.ID),
 					auditParams: map[string]string{"owner_id": ownerID},
 				})
 			}

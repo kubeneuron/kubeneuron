@@ -9,9 +9,12 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,12 +31,32 @@ import (
 // deliberately fail-closed and cheap to recover from.
 
 const (
-	sessionCookie   = "kn_session"
-	sessionTTL      = 12 * time.Hour
-	sessionIDBytes  = 32
-	maxLoginBytes   = 4 << 10
-	bcryptMaxSecret = 72 // bcrypt truncates beyond 72 bytes; reject instead
+	// sessionCookie is the session cookie's name over plain HTTP, and
+	// secureSessionCookie its name over HTTPS. Browsers accept a cookie whose
+	// name has the __Host- prefix only from the host itself, Secure, with
+	// Path=/ and no Domain, so no page on another host of the same site can
+	// set one for the panel's host. Over HTTPS only that one is read.
+	sessionCookie       = "kn_session"
+	secureSessionCookie = "__Host-kn_session"
+	sessionTTL          = 12 * time.Hour
+	sessionIDBytes      = 32
+	maxLoginBytes       = 4 << 10
+	bcryptMaxSecret     = 72 // bcrypt truncates beyond 72 bytes; reject instead
+	// maxSessions bounds the sessions the controller holds. Past it a sign-in
+	// is refused until a session ends or expires; none ends to make room.
+	maxSessions = 4096
+	// maxSessionsPerIdentity bounds the sessions of one person; their next
+	// sign-in ends their oldest.
+	maxSessionsPerIdentity = 16
+	// sessionSweepInterval is the least time between two sweeps of expired
+	// sessions while the store has room, and how long a sign-in refused for
+	// a full store is told to wait.
+	sessionSweepInterval = time.Minute
 )
+
+// errTooManySessions is why a sign-in gets no session while the store is full
+// of sessions that have not expired.
+var errTooManySessions = errors.New("too many sessions")
 
 type session struct {
 	actor               string
@@ -42,14 +65,25 @@ type session struct {
 	passwordFingerprint [sha256.Size]byte
 }
 
+// identity is whose session it is: one person, signed in one way.
+func (v session) identity() string { return v.method + "\x00" + v.actor }
+
 type sessionStore struct {
 	mu       sync.Mutex
 	sessions map[string]session
-	now      func() time.Time
+	// byIdentity lists each identity's session IDs, oldest first.
+	byIdentity map[string][]string
+	// earliest is no later than the earliest expiry of a session held, and
+	// swept is when expired sessions were last removed. A sign-in sweeps only
+	// once a session may have expired, and while the store has room at most
+	// once a sessionSweepInterval, rather than walking every session each
+	// time.
+	earliest, swept time.Time
+	now             func() time.Time
 }
 
 func newSessionStore() *sessionStore {
-	return &sessionStore{sessions: make(map[string]session), now: time.Now}
+	return &sessionStore{sessions: make(map[string]session), byIdentity: make(map[string][]string), now: time.Now}
 }
 
 func (st *sessionStore) create(value session) (string, error) {
@@ -60,14 +94,51 @@ func (st *sessionStore) create(value session) (string, error) {
 	id := base64.RawURLEncoding.EncodeToString(raw)
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	for key, existing := range st.sessions { // opportunistic expiry sweep
-		if st.now().After(existing.expires) {
-			delete(st.sessions, key)
+	now := st.now()
+	if now.After(st.earliest) && (len(st.sessions) >= maxSessions || now.Sub(st.swept) >= sessionSweepInterval) {
+		st.sweep(now)
+	}
+	key := value.identity()
+	if own := st.byIdentity[key]; len(own) >= maxSessionsPerIdentity {
+		st.remove(own[0])
+	} else if len(st.sessions) >= maxSessions {
+		return "", errTooManySessions
+	}
+	value.expires = now.Add(sessionTTL)
+	st.sessions[id] = value
+	st.byIdentity[key] = append(st.byIdentity[key], id)
+	if len(st.sessions) == 1 || value.expires.Before(st.earliest) {
+		st.earliest = value.expires
+	}
+	return id, nil
+}
+
+// sweep removes the expired sessions; st.mu is held.
+func (st *sessionStore) sweep(now time.Time) {
+	st.earliest = time.Time{}
+	for id, existing := range st.sessions {
+		if now.After(existing.expires) {
+			st.remove(id)
+		} else if st.earliest.IsZero() || existing.expires.Before(st.earliest) {
+			st.earliest = existing.expires
 		}
 	}
-	value.expires = st.now().Add(sessionTTL)
-	st.sessions[id] = value
-	return id, nil
+	st.swept = now
+}
+
+// remove ends session id; st.mu is held.
+func (st *sessionStore) remove(id string) {
+	value, ok := st.sessions[id]
+	if !ok {
+		return
+	}
+	delete(st.sessions, id)
+	key := value.identity()
+	if own := slices.DeleteFunc(st.byIdentity[key], func(other string) bool { return other == id }); len(own) > 0 {
+		st.byIdentity[key] = own
+	} else {
+		delete(st.byIdentity, key)
+	}
 }
 
 func (st *sessionStore) lookup(id string) (session, bool) {
@@ -75,7 +146,7 @@ func (st *sessionStore) lookup(id string) (session, bool) {
 	defer st.mu.Unlock()
 	got, ok := st.sessions[id]
 	if !ok || st.now().After(got.expires) {
-		delete(st.sessions, id)
+		st.remove(id)
 		return session{}, false
 	}
 	return got, true
@@ -84,7 +155,7 @@ func (st *sessionStore) lookup(id string) (session, bool) {
 func (st *sessionStore) revoke(id string) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	delete(st.sessions, id)
+	st.remove(id)
 }
 
 // SetBasicUsersDir enables username/password sign-in. Every file in dir is
@@ -123,20 +194,50 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, value sess
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: id, Path: "/",
+		Name: s.sessionCookieName(r), Value: id, Path: "/",
 		HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: s.requestIsSecure(r), MaxAge: int(sessionTTL.Seconds()),
 	})
 	return nil
 }
 
+// writeSessionError answers a sign-in that was granted no session.
+func writeSessionError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errTooManySessions) {
+		w.Header().Set("Retry-After", strconv.Itoa(int(sessionSweepInterval/time.Second)))
+		http.Error(w, "too many sessions; try again later", http.StatusServiceUnavailable)
+		return
+	}
+	http.Error(w, "session unavailable", http.StatusInternalServerError)
+}
+
+// sessionCookieName is the name of the session cookie that counts for r.
+func (s *Server) sessionCookieName(r *http.Request) string {
+	if s.requestIsSecure(r) {
+		return secureSessionCookie
+	}
+	return sessionCookie
+}
+
+// sessionCookieValue returns the request's session cookie. A request that
+// carries two is treated as carrying none: over plain HTTP a page on another
+// host of the same site can set a session cookie of its own beside the
+// person's, and the browser may send it first.
+func (s *Server) sessionCookieValue(r *http.Request) (string, bool) {
+	cookies := r.CookiesNamed(s.sessionCookieName(r))
+	if len(cookies) != 1 || cookies[0].Value == "" {
+		return "", false
+	}
+	return cookies[0].Value, true
+}
+
 // sessionIdentity resolves the request's session cookie, if any.
 func (s *Server) sessionIdentity(r *http.Request) (OperatorIdentity, bool) {
-	cookie, err := r.Cookie(sessionCookie)
-	if err != nil || cookie.Value == "" {
+	id, ok := s.sessionCookieValue(r)
+	if !ok {
 		return OperatorIdentity{}, false
 	}
-	got, ok := s.sessions.lookup(cookie.Value)
+	got, ok := s.sessions.lookup(id)
 	if !ok {
 		return OperatorIdentity{}, false
 	}
@@ -144,7 +245,7 @@ func (s *Server) sessionIdentity(r *http.Request) (OperatorIdentity, bool) {
 		hash, err := os.ReadFile(filepath.Join(s.basicUsersDir, strings.TrimPrefix(got.actor, "user:")))
 		fingerprint := sha256.Sum256(bytes.TrimSpace(hash))
 		if err != nil || subtle.ConstantTimeCompare(fingerprint[:], got.passwordFingerprint[:]) != 1 {
-			s.sessions.revoke(cookie.Value)
+			s.sessions.revoke(id)
 			return OperatorIdentity{}, false
 		}
 	}
@@ -159,6 +260,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.BasicAuthEnabled() {
 		http.Error(w, "password sign-in is not configured", http.StatusNotFound)
+		return
+	}
+	if status, reason := s.checkSignIn(r); status != 0 {
+		http.Error(w, reason, status)
 		return
 	}
 	source := remoteSource(r)
@@ -210,22 +315,30 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.issueSession(w, r, session{actor: actor, method: "basic", passwordFingerprint: fingerprint}); err != nil {
-		http.Error(w, "session unavailable", http.StatusInternalServerError)
+		writeSessionError(w, err)
 		return
 	}
 	writeJSON(w, map[string]string{"actor": actor})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if cookie, err := r.Cookie(sessionCookie); err == nil {
-		// Signing a user out is a state change made with the cookie alone.
-		if status, reason := s.checkSessionMutation(r); status != 0 {
-			http.Error(w, reason, status)
-			return
-		}
-		s.sessions.revoke(cookie.Value)
+	// Signing out changes what the browser holds, so it must come from the
+	// panel's own origin whether or not the request carries the session
+	// cookie: clearing the cookie needs none.
+	if status, reason := s.checkSessionMutation(r); status != 0 {
+		http.Error(w, reason, status)
+		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+	// It ends every session the request carries, under either name, and
+	// clears both cookies.
+	for _, cookie := range r.Cookies() {
+		if cookie.Name == sessionCookie || cookie.Name == secureSessionCookie {
+			s.sessions.revoke(cookie.Value)
+		}
+	}
+	for _, name := range []string{sessionCookie, secureSessionCookie} {
+		http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: name == secureSessionCookie})
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -113,6 +113,85 @@ func TestParseSMIHealthReadsVolatileNotAggregate(t *testing.T) {
 	}
 }
 
+// A block whose UUID line holds a placeholder yields no UUID, so the event
+// takes the inventory's UUID for that index instead of the placeholder.
+func TestParseSMIHealthTakesNoPlaceholderUUID(t *testing.T) {
+	block := func(uuid string, dram int) string {
+		return "GPU 00000000:3B:00.0\n" +
+			"    GPU UUID                              : " + uuid + "\n" +
+			"    ECC Errors\n" +
+			"        Volatile\n" +
+			"            DRAM Uncorrectable            : " + strconv.Itoa(dram) + "\n"
+	}
+	for _, uuid := range []string{"[N/A]", "N/A", "ERR!", "Unknown"} {
+		got := parseSMIHealth(block(uuid, 0))
+		if len(got) != 1 || got[0].uuid != "" {
+			t.Fatalf("GPU UUID %q: candidates %+v, want one without a UUID", uuid, got)
+		}
+	}
+	if got := parseSMIHealth(block("MIG-aaaa1111-bbbb-2222-cccc-333344445555", 0)); len(got) != 1 ||
+		got[0].uuid != "MIG-aaaa1111-bbbb-2222-cccc-333344445555" {
+		t.Fatalf("candidates %+v, want the MIG UUID", got)
+	}
+
+	dram := 0
+	w := &Watcher{
+		NodeName:      "gpu-node",
+		NVIDIASMIPath: "nvidia-smi",
+		ResolveGPU: func(_ context.Context, index int) (types.GPUInfo, bool) {
+			return types.GPUInfo{Index: index, UUID: "GPU-resolved-0"}, true
+		},
+	}
+	w.run = func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+		return []byte(block("[N/A]", dram)), nil
+	}
+	if first := w.poll(context.Background()); len(first) != 0 {
+		t.Fatalf("baseline poll = %+v, want no events", first)
+	}
+	dram = 2
+	if got := w.poll(context.Background()); len(got) != 1 || got[0].GPUUUID != "GPU-resolved-0" {
+		t.Fatalf("increase poll = %+v, want one event with the inventory's UUID", got)
+	}
+}
+
+// A UUID that is not UTF-8 would reach the controller as another UUID, since
+// JSON replaces the bytes that are not; the event takes the inventory's UUID.
+func TestParseSMIHealthTakesNoUUIDThatIsNotUTF8(t *testing.T) {
+	out := "GPU 00000000:3B:00.0\n" +
+		"    GPU UUID                              : GPU-aaaa1111-bbbb-2222-cccc-33334444555\x80\n" +
+		"    ECC Errors\n" +
+		"        Volatile\n" +
+		"            DRAM Uncorrectable            : 0\n"
+	if got := parseSMIHealth(out); len(got) != 1 || got[0].uuid != "" {
+		t.Fatalf("candidates %+v, want one without a UUID", got)
+	}
+}
+
+// Volatile uncorrectable counts whose sum is past what a uint64 holds give the
+// GPU no ECC count. Wrapped around, the sum would be a small number, and the
+// next poll's sum would read as a rise from it.
+func TestParseSMIHealthECCSumPastUint64IsAbsent(t *testing.T) {
+	secded := "1"
+	block := func() string {
+		return "GPU 00000000:3B:00.0\n" +
+			"    ECC Errors\n" +
+			"        Volatile\n" +
+			"            SRAM Uncorrectable Parity     : 18446744073709551615\n" +
+			"            SRAM Uncorrectable SEC-DED    : " + secded + "\n" +
+			"            DRAM Uncorrectable            : 0\n"
+	}
+	if got := parseSMIHealth(block()); len(got) != 0 {
+		t.Fatalf("candidates %+v, want none", got)
+	}
+	w := &Watcher{NodeName: "gpu-node", NVIDIASMIPath: "nvidia-smi"}
+	w.run = func(_ context.Context, _ string, _ ...string) ([]byte, error) { return []byte(block()), nil }
+	w.poll(context.Background())
+	secded = "0"
+	if got := w.poll(context.Background()); len(got) != 0 {
+		t.Fatalf("poll = %+v, want no event", got)
+	}
+}
+
 func TestDCGMLevelTriggeredRecoversThenSuppresses(t *testing.T) {
 	w := &Watcher{NodeName: "gpu-node", DCGMPath: "dcgmi"}
 	w.run = func(_ context.Context, _ string, args ...string) ([]byte, error) {

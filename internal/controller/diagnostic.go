@@ -76,7 +76,7 @@ func dcgmDiagnosticHandover(inc *types.Incident, what, cause string) handover {
 			"and whether earlier steps of this incident left the node cordoned or drained. " +
 			"Then set spec.agent.hostTooling.dcgmiPath to that client " +
 			"(and spec.agent.hostTooling.dcgmEndpoint, if the agent reaches the engine through a Service) and run",
-		Command:     "kubeneuronctl resolve " + inc.ID,
+		Command:     resolveCommand(inc.ID),
 		auditParams: map[string]string{"cause": cause},
 	}
 }

@@ -66,6 +66,24 @@ func TestParseLine(t *testing.T) {
 			wantOK: false,
 		},
 		{
+			// An event with XID 0 would carry no fault identity at all.
+			name:   "xid zero",
+			line:   `3,4471,3023054882,-;NVRM: Xid (PCI:0000:3b:00): 0, pid=1234, GPU has fallen off the bus.`,
+			wantOK: false,
+		},
+		{
+			name:   "xid zero with leading zeros",
+			line:   `NVRM: Xid (0000:af:00): 000, pid='<unknown>', name=<unknown>, Ch 00000008`,
+			wantOK: false,
+		},
+		{
+			name:    "xid with a leading zero",
+			line:    `NVRM: Xid (0000:af:00): 048, pid='<unknown>', name=<unknown>, Ch 00000008`,
+			wantXID: 48,
+			wantPCI: "0000:af:00",
+			wantOK:  true,
+		},
+		{
 			name:   "empty",
 			line:   "",
 			wantOK: false,

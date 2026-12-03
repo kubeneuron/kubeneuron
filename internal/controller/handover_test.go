@@ -146,3 +146,25 @@ func TestSettlementCommandMatchesCLI(t *testing.T) {
 		t.Fatalf("controller command %q, CLI command %q", got, want)
 	}
 }
+
+// The commands a hand-over prints are pasted into a shell: an ID KubeNeuron
+// makes goes as it is, anything else is quoted so it stays one argument.
+func TestHandoverCommandsQuoteTheIncidentID(t *testing.T) {
+	if got := resolveCommand("ecc-dbe-n1-abcd"); got != "kubeneuronctl resolve ecc-dbe-n1-abcd" {
+		t.Fatalf("resolve = %q", got)
+	}
+	if got := resolveCommand("x; reboot"); got != "kubeneuronctl resolve 'x; reboot'" {
+		t.Fatalf("resolve = %q", got)
+	}
+	if got := settlementCommand("x$(id)"); got != `kubeneuronctl resolve 'x$(id)' --cloud-operation-settled --reason "<what you found>"` {
+		t.Fatalf("settlement = %q", got)
+	}
+	h := handover{What: "w", Check: "c", Command: resolveCommand("x; reboot")}
+	if err := h.validate("x; reboot"); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	h.Command = "kubeneuronctl resolve x; reboot"
+	if err := h.validate("x; reboot"); err == nil {
+		t.Fatal("an unquoted command passed validation")
+	}
+}

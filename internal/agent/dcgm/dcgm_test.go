@@ -17,6 +17,7 @@ func TestProberVersionIsBoundedAndStrict(t *testing.T) {
 	}{
 		"dcgmi version":       {out: "dcgmi version: 4.1.2\n", want: "dcgm-4.1.2"},
 		"DCGM version":        {out: "NVIDIA DCGM v3.3.9\n", want: "dcgm-3.3.9"},
+		"upper-case V":        {out: "NVIDIA DCGM V3.3.9\n", want: "dcgm-3.3.9"},
 		"command failure":     {err: errors.New("not found"), wantErr: true},
 		"unrecognized output": {out: "version latest\n", wantErr: true},
 	} {
