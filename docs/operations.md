@@ -567,13 +567,20 @@ Pod.
 
 **Backup (online, consistent):** the controller serves an authenticated
 snapshot endpoint — a `VACUUM INTO` copy taken while it keeps running, so no
-`sqlite3` binary or `kubectl exec` is needed:
+`sqlite3` binary or `kubectl exec` is needed.
+
+To save the backup on your machine, follow the [Quickstart](quickstart.md#install-in-dryrun-mode)
+to start the port-forward and load `KUBENEURONCTL_TOKEN` from the API token
+Secret. Leave the port-forward running. In the terminal where you ran
+`kubeneuronctl status`, choose a private directory for the backup and run:
 
 ```sh
-curl --fail -H "Authorization: Bearer $OPERATOR_TOKEN" \
-  http://<name>-controller.<ns>.svc:8080/api/v1/backup \
-  -o kubeneuron-$(date +%F).db
+printf 'Authorization: Bearer %s\n' "$KUBENEURONCTL_TOKEN" |
+  curl -fsS -H @- http://127.0.0.1:8080/api/v1/backup -o "kubeneuron-$(date +%F).db"
 ```
+
+From inside the cluster, use the Service address
+`http://<name>-controller.<ns>.svc:8080/api/v1/backup` with the same authentication.
 
 The copy holds the store as it was when the copy began. The controller makes it
 on a read-only connection of its own, so agent reports, webhooks and API
@@ -664,8 +671,17 @@ kubectl -n <ns> delete pod kubeneuron-backup-reader --wait=true
 
 **Restore** (SQLite). The controller image is distroless and the claim is
 `ReadWriteOnce`, so the restore runs with the controller stopped and a
-helper pod holding the volume — `deploy/kubernetes/backup/restore-helper.yaml`
-is that pod. In the commands below, `kube-neuron` and `kubeneuron-operator`
+helper Pod holding the volume. Before stopping either Deployment, download the
+helper into the directory containing your verified backup. Replace `v1.0.0-rc.3`
+in the URL with the version shown by `kubeneuronctl status` if yours differs.
+If the CLI shows no version, use the release tag from your installation command.
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/kubeneuron/kubeneuron/v1.0.0-rc.3/deploy/kubernetes/backup/restore-helper.yaml && test -r restore-helper.yaml
+```
+
+Continue only after this command succeeds. Run the remaining steps from
+the same directory. In these commands, `kube-neuron` and `kubeneuron-operator`
 are the operator namespace and Deployment name, and `<ns>` and `<name>` are
 the namespace and name of the installation.
 
@@ -693,18 +709,26 @@ kubectl -n <ns> wait --for=delete pod \
 
 # 2. Mount the state volume somewhere with a shell. The helper's claim is
 #    <name>-controller-state.
-sed '/# <name>/s/kubeneuron/<name>/' deploy/kubernetes/backup/restore-helper.yaml |
+sed 's/claimName: kubeneuron-controller-state/claimName: <name>-controller-state/' restore-helper.yaml |
   kubectl -n <ns> apply -f -
 kubectl -n <ns> wait --for=condition=Ready pod/kubeneuron-restore-helper --timeout=2m
+```
 
+```sh
 # 3. Copy the snapshot in and remove any stale WAL sidecars: they belong to
 #    the OLD database file and would corrupt the restored one.
 #    Substitute the local backup filename you verified.
 kubectl -n <ns> cp ./kubeneuron-<stamp>.db \
-  kubeneuron-restore-helper:/state/kubeneuron.db
+  kubeneuron-restore-helper:/state/kubeneuron.db &&
 kubectl -n <ns> exec kubeneuron-restore-helper -- \
-  sh -c 'rm -f /state/kubeneuron.db-wal /state/kubeneuron.db-shm; ls -l /state'
+  sh -c 'rm -f /state/kubeneuron.db-wal /state/kubeneuron.db-shm && ls -l /state'
+```
 
+If the copy or removal fails, keep the operator and controller stopped. Correct
+the error and repeat step 3. Continue only when the listing shows the restored
+`kubeneuron.db` and both stale sidecars are gone.
+
+```sh
 # 4. Release the volume and bring the controller back.
 #    Restarting the OPERATOR is what restores the replica count; scaling the
 #    Deployment by hand here would be undone by the next reconcile anyway.
@@ -780,7 +804,9 @@ details. The same schema-version restriction applies to PostgreSQL.
    operator and controller again and repeat the restore from the backup
    with `--clean --if-exists`.
 
-**Verify after either restore.** As soon as a controller Pod is Ready, run
+**Verify after either restore.** Once a controller Pod is Ready, restart the
+[Quickstart port-forward](quickstart.md#install-in-dryrun-mode) if you used it
+to reach the controller. It ended when the previous Pod stopped. Then run
 `kubeneuronctl status`. The automation pause and cooldowns return to their
 state at backup time. If the controller finds the restored store older than
 the one it last used, it then pauses automation by itself, sends one

@@ -77,7 +77,7 @@ kubectl get kubeneurons -o custom-columns='NAME:.metadata.name,RUNTIME-NAMESPACE
    installation itself was deleted and created again in between, the script
    stops without deleting anything.
 
-   The script deletes only the Secrets this installation made: those that
+   The v1.0.0-rc.3 installer deletes only the Secrets this installation made: those that
    `install.sh` created, which carry the label
    `kubeneuron.io/installed-by=install-sh`, and the certificates the operator
    issued for it. The names are `<name>-operator-api-token`,
@@ -107,8 +107,24 @@ kubectl get kubeneurons -o custom-columns='NAME:.metadata.name,RUNTIME-NAMESPACE
    (set -C && umask 077 && kubectl -n kube-neuron get secret kubeneuron-panel-users -o yaml > panel-users.yaml)
    ```
 
+   The v1.0.0-rc.1 and v1.0.0-rc.2 installers delete the two token Secrets,
+   `<name>-panel-users` and the four controller and agent TLS Secrets by name,
+   even without `--delete-data` and even when you or cert-manager supplied them.
+   Save the ones you need before running either installer.
+
+   If you have the installer for your installed release, run:
+
    ```sh
    bash install.sh --uninstall --name kubeneuron --namespace kube-neuron
+   ```
+
+   If you installed through a pipe and have no local `install.sh`, download
+   and run the matching installer here instead. Use the version shown by
+   `kubeneuronctl status` in place of `v1.0.0-rc.3` if yours differs. If the
+   CLI shows no version, use the release tag from your installation command.
+
+   ```sh
+   curl -fsSLO https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.3/install.sh && bash install.sh --uninstall --name kubeneuron --namespace kube-neuron
    ```
 
 4. After the script succeeds, check for other installations with
@@ -147,7 +163,8 @@ and stored metrics.** Check backups and settle cloud operations first. A PV's
 reclaim policy determines what happens to the underlying volume after its claim
 is deleted. The backup CronJob and its separate PVC remain, as do user-installed
 cert-manager CA Secrets containing private keys. To request deletion, use the same procedure above with this command
-at step 3:
+at step 3. If you are downloading the script in that step, append `--delete-data`
+to the Bash command after `&&`.
 
 ```sh
 bash install.sh --uninstall --name kubeneuron --namespace kube-neuron --delete-data
