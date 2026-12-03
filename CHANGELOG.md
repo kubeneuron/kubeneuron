@@ -17,6 +17,8 @@ API is `v1alpha1`.
 
 - The ClusterRole `kubeneuron-controller-dra` allows only `list` on `resourceslices`, instead of `get`, `list` and `watch`. The DRA read of the topology classifier and the DRA device-health read each list the ResourceSlices and neither gets nor watches one, as in v1.0.0-rc.1 and v1.0.0-rc.2. Read from their code. Checked in unit tests and an envtest audit; it has not run on a live cluster.
 
+- The operator's ClusterRole `kubeneuron-operator` no longer allows `get` on the status of the `kubeneuron.io` resources, and allows `update` only on the status of GPUAutonomyPlans. The operator writes the other statuses with a merge patch and reads no status through its subresource, as in v1.0.0-rc.1 and v1.0.0-rc.2. Read from their code. Checked in unit tests and an envtest audit; it has not run on a live cluster.
+
 ### Fixed
 
 - The Alertmanager and vmalert webhooks drop an alert whose node is not in the controller's inventory, because anyone with the webhook token can set the node label of an alert. A node label with spaces around the name of a known node passed this check. The alert could then open an incident for a node that does not exist, and that incident was not joined with the node's own incidents. Such an alert is now dropped like any other alert for an unknown node. Present in v1.0.0-rc.1, v1.0.0-rc.2 and v1.0.0-rc.3, checked with a test on their code. Checked in unit tests; it has not run on a live cluster.

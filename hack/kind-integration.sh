@@ -593,12 +593,18 @@ assert_child_configuration_statuses() {
 
 # Exercise status writes with the real operator ServiceAccount, not a fake client.
 exercise_node_and_window_status_rbac() {
-	local resource verb node before after deadline child root_digest
+	local resource verb want got node before after deadline child root_digest
+	# Statuses are patched; only the autonomy plan's is replaced with update,
+	# and none is read through the subresource.
 	for resource in kubeneurons gpuremediationpolicies gpuplaybooks gpumaintenancewindows gpunodeconfigs acceleratorruntimeprofiles gpusignalmappings gpuautonomyplans; do
-		for verb in patch update; do
-			[[ $("$KUBECTL_BIN" auth can-i "$verb" "${resource}.kubeneuron.io" --subresource=status \
-				--as="system:serviceaccount:${OPERATOR_NAMESPACE}:kubeneuron-operator") == yes ]] || \
-				die "operator cannot $verb $resource/status"
+		for verb in get patch update; do
+			want=no
+			if [[ $verb == patch || ($verb == update && $resource == gpuautonomyplans) ]]; then
+				want=yes
+			fi
+			got=$("$KUBECTL_BIN" auth can-i "$verb" "${resource}.kubeneuron.io" --subresource=status \
+				--as="system:serviceaccount:${OPERATOR_NAMESPACE}:kubeneuron-operator" 2>/dev/null || true)
+			[[ ${got%% *} == "$want" ]] || die "operator may $verb $resource/status: '$got', want $want"
 		done
 	done
 	node=$("$KUBECTL_BIN" get nodes -o jsonpath='{.items[0].metadata.name}')
@@ -854,11 +860,11 @@ assert_operator_rbac() {
 	for verb in create get list watch update patch delete; do
 		assert_can_i no "$verb" tokenreviews.authentication.k8s.io
 	done
+	# Statuses are patched, never read through the subresource; only the
+	# autonomy plan's status is updated.
 	for resource in gpuremediationpolicies.kubeneuron.io gpuplaybooks.kubeneuron.io; do
-		for verb in get patch update; do
-			assert_can_i yes "$verb" "$resource" "" status
-		done
-		for verb in create list watch delete; do
+		assert_can_i yes patch "$resource" "" status
+		for verb in get update create list watch delete; do
 			assert_can_i no "$verb" "$resource" "" status
 		done
 	done
