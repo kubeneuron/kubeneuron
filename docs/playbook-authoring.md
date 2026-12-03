@@ -440,7 +440,7 @@ generation, and who it declares enabled automatic mode and when
 (`enabledBy`, `enabledAt`). KubeNeuron records these as declared and cannot
 verify them; the Kubernetes API audit log shows who actually changed the
 policy. Any identifier your organisation uses is enough; it is stored in the
-policy and in the audit trail. `kubeneuronctl incident show` lists, per executed step, whether a
+policy and in the audit trail. `kubeneuronctl incidents show <id>` lists, per executed step, whether a
 person approved it or a policy authorised it, and `kubectl get gpolicy` shows
 each policy's mode and its effective mode (`DryRun` while the installation is
 not `Enabled`).
@@ -619,7 +619,7 @@ a replacement before draining the affected node. If the prepared replacement
 is not ready, KubeNeuron does not start draining or deleting the old node
 under this policy and shows why it is waiting.
 
-The phases, in order, as the audit trail and `kubeneuronctl incident show`
+The phases, in order, as the audit trail and `kubeneuronctl incidents show <id>`
 report them:
 
 1. **Planned** (`successor-planned`). The provider reads the node's pool and

@@ -207,7 +207,7 @@ cluster.
 ## When a pool needs an operator
 
 KubeNeuron stops and reports "needs an operator" rather than guess. For an
-add-first operation, the incident (`kubeneuronctl incident show`) names the
+add-first operation, the incident (`kubeneuronctl incidents show <id>`) names the
 operation, the successor machine and why it stopped; the pool carries the
 `kubeneuron-successor` tag `<token>:<count>`, with the pool's count before it
 was grown. The token is `kn-` and the first 16 hex digits of the SHA-256 of

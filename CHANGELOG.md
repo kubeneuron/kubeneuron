@@ -405,6 +405,16 @@ Extended health checks, the `RunDiag` step with DCGM and GPU reset have not run 
 
 - The install guide copied the Alertmanager token under a name the external profile did not mount. Its Grafana password command could return success with an empty result when the Secret was missing. Present in v1.0.0-rc.1 and v1.0.0-rc.2. Both problems were seen on a kind cluster with v1.0.0-rc.2 and read from the v1.0.0-rc.1 guide and profile manifest. The guide now copies the token under the name the profile mounts and reports an error when it cannot read the Grafana password. The Quickstart demo also stops with an error if its controller port-forward is closed.
 
+- The product tour now gives separate commands to pause and resume automation.
+  With v1.0.0-rc.2 on a kind cluster, pasting the old combined example paused
+  the installation and returned success. The CLI reference and guides now
+  show how to inspect an incident's audit, record a reason after checking a
+  cloud operation, read nodes with a token for the bound ServiceAccount, and
+  export a private CA with a visible error if the Secret or its CA is missing.
+  The reference also explains how to check the outcome of a CLI mutation
+  before repeating it after a lost response and how to read a diagnostic
+  record when the command returns success but the diagnostic is blocked.
+
 - The PostgreSQL restore guide now checks the configured Secret key, the database and schema, the workflow tables and the archive before stopping the operator and controller. A query for lagging sequences also returned zero rows in an unrelated empty database. The upgrade guide now checks the controller Service when only the elected controller Pod is Ready. Seen on a kind cluster with v1.0.0-rc.1 and v1.0.0-rc.2 and an external PostgreSQL database.
 
 - The SQLite restore guide could report success when removal of a stale WAL or shared-memory file failed. It also asked for the restore helper only after stopping the operator and controller, and its backup example used an in-cluster address and a different token variable from the Quickstart. Present in v1.0.0-rc.1 and v1.0.0-rc.2, read from their guides. The guide now downloads the helper before stopping either Deployment, returns an error if cleanup fails, and shows how to take a backup through the Quickstart's port-forward. The uninstall guide also shows how to download the matching installer. The v1.0.0-rc.1 and v1.0.0-rc.2 installers delete the two token Secrets, panel user list and four controller and agent TLS Secrets by name, even when the user or cert-manager supplied them. Read from their installer code. On a single-node kind cluster with v1.0.0-rc.2 and SQLite, the restored backup contained the original demo incident. In a separate test fixture, failed removal returned a non-zero exit status.
