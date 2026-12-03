@@ -1976,19 +1976,16 @@ spec:
 
 The operator uses `iamRoleARN` for the controller ServiceAccount's IRSA
 annotation. Omit it if the controller obtains its AWS role another way.
-Grant the controller role these read permissions for native repair checks:
-
-- `eks:DescribeNodegroup`, `eks:ListUpdates`, `eks:DescribeUpdate`
-- `autoscaling:DescribeAutoScalingInstances`, `autoscaling:DescribeAutoScalingGroups`,
-  `autoscaling:DescribeScalingActivities`
-- `ec2:DescribeInstanceStatus`
+Grant the controller role the actions listed in
+[Permissions and preflight](cloud-aws.md#permissions-and-preflight); that
+table is the complete list for native repair checks and both replacement
+orders.
 
 To read [announced interruptions from an SQS queue](cloud-interruptions.md#the-aws-interruption-queue),
 set `interruptionQueueURL` and grant `sqs:ReceiveMessage` and
 `sqs:DeleteMessage` on that queue only.
 
-For replacement, grant `ec2:TerminateInstances` scoped to the intended cluster
-instances. The controller probes this permission with an EC2 DryRun for the
+The controller probes `ec2:TerminateInstances` with an EC2 DryRun for the
 pinned instance and checks it again before termination.
 
 Both replacement orders have completed on a live EKS cluster.
@@ -2032,17 +2029,17 @@ its Node is deleted, the incident ends as `SUPERSEDED` (see
 [When two incidents need to repair the same node](#when-two-incidents-need-to-repair-the-same-node)).
 Or close the incident with `kubeneuronctl resolve <incident-id>`.
 
-On AKS (experimental; add-first and remove-first each completed once on a live
+On AKS (experimental; add-first and remove-first each completed on a live
 cluster, see [Replacing GPU nodes on AKS](cloud-azure.md)), replacement
 goes through the AKS agent pool API and recycle is not available; see
 [Replacing GPU nodes on AKS](cloud-azure.md) for setup, the minimal role and
 what the step deletes.
 
 On GKE (experimental; on a fixed-size single-zone Standard node pool add-first
-and remove-first each completed once on a live cluster, see
+and remove-first each completed on a live cluster, see
 [Replacing GPU nodes on GKE](cloud-gcp.md); start in DryRun), replacement deletes the node's instance from its node pool's managed
-instance group: remove-first only on autoscaled pools, add-first on
-fixed-size pools in one zone. Recycle is not available, and Autopilot
+instance group: remove-first on autoscaled and fixed-size pools, add-first
+on fixed-size pools in one zone. Recycle is not available, and Autopilot
 clusters are observe-only. See
 [Replacing GPU nodes on GKE](cloud-gcp.md) for setup, the roles and what the
 step deletes.

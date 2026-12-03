@@ -20,10 +20,10 @@ operator rejects it. The default
 replacement strategy is `AddFirst`, which needs a provider that can prepare
 a replacement first: today, AWS on a single-zone EKS managed node group
 whose size is declared fixed, Azure on a fixed-size AKS node pool and GCP on
-a fixed-size GKE Standard node pool in one zone. All three are experimental;
-each completed once on a live cluster with CPU nodes and synthetic
-accelerator capacity, on pre-release builds (see the
-[live cloud evidence table](reference-capabilities.md#live-cloud-evidence)).
+a fixed-size GKE Standard node pool in one zone. All three are experimental.
+Add-first completed on a live cluster on each of them; how often, and on
+which nodes, is listed in the
+[live cloud evidence table](reference-capabilities.md#live-cloud-evidence).
 With `replacement.successorZone: AnyPoolZone`, add-first also supports fixed-size multi-zone EKS and AKS pools. This placement was tested with simulated providers only.
 Start in DryRun. Elsewhere,
 an incident whose ladder includes replacement stays in `EVALUATING` before cordon. Its

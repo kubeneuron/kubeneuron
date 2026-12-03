@@ -3,9 +3,9 @@
 **Experimental; start in DryRun.** Three times. Twice on pre-release builds, and once on 25 November 2026, on images built from commit 3fe83723 — the code released as v1.0.0-rc.2 (the commit after it changes only the changelog, the documentation and the cert-manager example manifest): GKE Standard add-first replacement completed on a live cluster (fixed-size single-zone node pool, CPU nodes; in the last two runs under an Automatic policy, without manual approvals; synthetic accelerator capacity; verification depth: node readiness and advertised capacity; no GPU was present and device health on the new node was not checked).
 Three times. Twice on pre-release builds, and once on 25 November 2026, on images built from commit 3fe83723 — the code released as v1.0.0-rc.2 (the commit after it changes only the changelog, the documentation and the cert-manager example manifest): GKE Standard remove-first replacement on a fixed-size pool completed on a live cluster, with the pool's size restored (in the last two runs under an Automatic policy, without manual approvals; CPU nodes, synthetic accelerator capacity; verification depth: node readiness and advertised capacity; no GPU was present and device health was not checked).
 On accelerator hardware, remove-first was run once, on 27 November 2026, on images built from the same commit: on a node with one Tesla T4 (n1-standard-4, Container-Optimized OS, NVIDIA driver and device plugin installed by GKE) it completed under an Automatic policy, without manual approvals. The test reported the fault as one XID 79 kernel-log line while the GPU was present. The agent saw no GPU on Container-Optimized OS, so the new node was verified by readiness and advertised capacity, and device health was not checked. Add-first was run once on accelerator hardware, in November 2026 on v1.0.0-rc.2, and did not complete: the resize was refused for GPU quota (see [Live cloud evidence](reference-capabilities.md#live-cloud-evidence)).
-Remove-first on autoscaled pools, multi-zone pools and Autopilot
-(observation-only) have been tested only against a simulated GKE and Compute
-Engine API. Apart from that one remove-first run on a Tesla T4, nothing here is validated on accelerator hardware. Start in KubeNeuron's `DryRun` mode and move a narrow node
+Remove-first on an autoscaled pool was run once on a GKE cluster with one NVIDIA T4 node, on a pre-release build, with a synthetic GPU fault signal; see [Remove-first on an autoscaled pool](#remove-first-on-an-autoscaled-pool).
+Multi-zone pools and Autopilot (observation-only) have been tested only
+against a simulated GKE and Compute Engine API. Apart from these remove-first runs on a Tesla T4, nothing here is validated on accelerator hardware. Start in KubeNeuron's `DryRun` mode and move a narrow node
 selector to live recovery only after you have watched it decide on your own
 cluster.
 
@@ -121,8 +121,11 @@ and then deletes the instance by name. The pool's size is left to the
 autoscaler. A report from the deleted machine afterwards is recorded in the
 incident's audit trail as `replaced-node-signal`, as on the other pools; see
 [Verification after a replacement](playbook-authoring.md#verification-after-a-replacement).
-Remove-first on autoscaled pools has not run on a live cluster; see the top
-of this page.
+Remove-first on an autoscaled pool was run once on a GKE cluster with one
+NVIDIA T4 node, on a pre-release build, with a synthetic GPU fault signal.
+KubeNeuron terminated the instance and did not resize the pool, and the pool
+created a replacement. KubeNeuron checked the new node's readiness and
+advertised accelerator capacity; device health was not checked.
 
 If the machine and its Node are deleted while the replacement waits, for
 example by the cluster autoscaler, KubeNeuron records and deletes nothing,
