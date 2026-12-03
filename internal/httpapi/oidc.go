@@ -22,8 +22,14 @@ import (
 // untouched.
 
 const (
-	oidcStateCookie = "kn_oidc_state"
-	oidcStateTTL    = 10 * time.Minute
+	// oidcStateCookie holds the state of a sign-in under way over plain HTTP,
+	// and secureOIDCStateCookie over HTTPS. As with the session cookie, no
+	// page on another host of the same site can set a __Host- cookie, so none
+	// can plant the state of a sign-in it started itself and so sign the
+	// browser in to its own account. Such a cookie needs Path=/.
+	oidcStateCookie       = "kn_oidc_state"
+	secureOIDCStateCookie = "__Host-kn_oidc_state"
+	oidcStateTTL          = 10 * time.Minute
 )
 
 // OIDCConfig configures single sign-on.
@@ -103,6 +109,14 @@ func (cfg OIDCConfig) authorize(email string, emailVerified bool, subject string
 	return actor, nil
 }
 
+// oidcStateCookieFor is the name and path of the state cookie for r.
+func (s *Server) oidcStateCookieFor(r *http.Request) (name, path string) {
+	if s.requestIsSecure(r) {
+		return secureOIDCStateCookie, "/"
+	}
+	return oidcStateCookie, "/api/v1/auth/oidc"
+}
+
 // handleOIDCLogin starts the authorization code flow.
 func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	if s.oidc == nil {
@@ -115,8 +129,9 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state := base64.RawURLEncoding.EncodeToString(raw)
+	name, path := s.oidcStateCookieFor(r)
 	http.SetCookie(w, &http.Cookie{
-		Name: oidcStateCookie, Value: state, Path: "/api/v1/auth/oidc",
+		Name: name, Value: state, Path: path,
 		HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: s.requestIsSecure(r), MaxAge: int(oidcStateTTL.Seconds()),
 	})
@@ -129,12 +144,13 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "single sign-on is not configured", http.StatusNotFound)
 		return
 	}
-	stateCookie, err := r.Cookie(oidcStateCookie)
-	if err != nil || stateCookie.Value == "" || r.URL.Query().Get("state") != stateCookie.Value {
+	name, path := s.oidcStateCookieFor(r)
+	states := r.CookiesNamed(name)
+	if len(states) != 1 || states[0].Value == "" || r.URL.Query().Get("state") != states[0].Value {
 		http.Error(w, "state mismatch; restart sign-in", http.StatusBadRequest)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: oidcStateCookie, Value: "", Path: "/api/v1/auth/oidc", MaxAge: -1, HttpOnly: true})
+	http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: path, MaxAge: -1, HttpOnly: true, Secure: name == secureOIDCStateCookie})
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()

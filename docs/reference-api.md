@@ -35,6 +35,22 @@ controller holds at most 16 sessions per user and 4096 in all: a user's
 sign-in past 16 ends that user's oldest session, and past 4096 a sign-in is
 refused with `503` and `Retry-After` until a session ends or expires.
 
+Over HTTPS the session cookie is `__Host-kn_session`, and the state of a
+single sign-on under way is kept in `__Host-kn_oidc_state`. Browsers accept a
+cookie with the `__Host-` name prefix only from the panel's own host, and
+over HTTPS the controller reads no session or state cookie under another
+name. Over plain HTTP the cookies are `kn_session` and `kn_oidc_state`. The
+controller takes a request as HTTPS when it serves TLS itself
+(`spec.tls.publicServerSecretRef`) or, when it serves plain HTTP, when the
+first value of the request's `X-Forwarded-Proto` header is `https`, as a
+TLS-terminating proxy sets it. Behind a proxy that ends TLS without setting
+that header, the cookies have no prefix, and the panel should be served on a
+host that has no sibling subdomains whose pages someone else controls. With
+the controller serving HTTPS itself, a headless browser refused the prefixed
+cookies that a page on another subdomain tried to set, and the controller
+ignored the cookie without the prefix that the page set. Signing out ends the
+sessions of both session cookies and clears both.
+
 A state-changing request authenticated by the session cookie (every operator
 `POST` and `DELETE`), and `POST /api/v1/logout` with or without the cookie,
 must come from the panel's own origin: a `Sec-Fetch-Site` other than `same-origin`, or an
@@ -45,11 +61,10 @@ refused too. Behind a reverse proxy the host is also matched against
 `application/json` (or a YAML type for a candidate upload), otherwise
 `415`. Bearer-token requests are not affected.
 
-The password sign-in, `POST /api/v1/login`, is held to the same origin test,
-so a page on another origin cannot sign a browser in to an account of its
-choosing, except that a request with none of the three headers, as a
-command-line client sends it, is accepted. Its body must be
-`application/json`, otherwise `415`.
+The password sign-in, `POST /api/v1/login`, is held to the same origin test:
+the controller refuses a sign-in that a page on another origin sent, and
+accepts a request with none of the three headers, as a command-line client
+sends it. Its body must be `application/json`, otherwise `415`.
 
 Critical operations additionally require Kubernetes TokenReview group
 membership. A browser session and the shared static token intentionally carry

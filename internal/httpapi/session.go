@@ -31,11 +31,17 @@ import (
 // deliberately fail-closed and cheap to recover from.
 
 const (
-	sessionCookie   = "kn_session"
-	sessionTTL      = 12 * time.Hour
-	sessionIDBytes  = 32
-	maxLoginBytes   = 4 << 10
-	bcryptMaxSecret = 72 // bcrypt truncates beyond 72 bytes; reject instead
+	// sessionCookie is the session cookie's name over plain HTTP, and
+	// secureSessionCookie its name over HTTPS. Browsers accept a cookie whose
+	// name has the __Host- prefix only from the host itself, Secure, with
+	// Path=/ and no Domain, so no page on another host of the same site can
+	// set one for the panel's host. Over HTTPS only that one is read.
+	sessionCookie       = "kn_session"
+	secureSessionCookie = "__Host-kn_session"
+	sessionTTL          = 12 * time.Hour
+	sessionIDBytes      = 32
+	maxLoginBytes       = 4 << 10
+	bcryptMaxSecret     = 72 // bcrypt truncates beyond 72 bytes; reject instead
 	// maxSessions bounds the sessions the controller holds. Past it a sign-in
 	// is refused until a session ends or expires; none ends to make room.
 	maxSessions = 4096
@@ -188,7 +194,7 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, value sess
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: id, Path: "/",
+		Name: s.sessionCookieName(r), Value: id, Path: "/",
 		HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: s.requestIsSecure(r), MaxAge: int(sessionTTL.Seconds()),
 	})
@@ -205,12 +211,20 @@ func writeSessionError(w http.ResponseWriter, err error) {
 	http.Error(w, "session unavailable", http.StatusInternalServerError)
 }
 
+// sessionCookieName is the name of the session cookie that counts for r.
+func (s *Server) sessionCookieName(r *http.Request) string {
+	if s.requestIsSecure(r) {
+		return secureSessionCookie
+	}
+	return sessionCookie
+}
+
 // sessionCookieValue returns the request's session cookie. A request that
-// carries two is treated as carrying none: a page on another host of the
-// same site can set a session cookie of its own beside the person's, and the
-// browser may send it first.
-func sessionCookieValue(r *http.Request) (string, bool) {
-	cookies := r.CookiesNamed(sessionCookie)
+// carries two is treated as carrying none: over plain HTTP a page on another
+// host of the same site can set a session cookie of its own beside the
+// person's, and the browser may send it first.
+func (s *Server) sessionCookieValue(r *http.Request) (string, bool) {
+	cookies := r.CookiesNamed(s.sessionCookieName(r))
 	if len(cookies) != 1 || cookies[0].Value == "" {
 		return "", false
 	}
@@ -219,7 +233,7 @@ func sessionCookieValue(r *http.Request) (string, bool) {
 
 // sessionIdentity resolves the request's session cookie, if any.
 func (s *Server) sessionIdentity(r *http.Request) (OperatorIdentity, bool) {
-	id, ok := sessionCookieValue(r)
+	id, ok := s.sessionCookieValue(r)
 	if !ok {
 		return OperatorIdentity{}, false
 	}
@@ -315,10 +329,16 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, reason, status)
 		return
 	}
-	if cookie, err := r.Cookie(sessionCookie); err == nil {
-		s.sessions.revoke(cookie.Value)
+	// It ends every session the request carries, under either name, and
+	// clears both cookies.
+	for _, cookie := range r.Cookies() {
+		if cookie.Name == sessionCookie || cookie.Name == secureSessionCookie {
+			s.sessions.revoke(cookie.Value)
+		}
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+	for _, name := range []string{sessionCookie, secureSessionCookie} {
+		http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: name == secureSessionCookie})
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -48,11 +48,11 @@ func foreignRequest(path, body string, headers map[string]string, cookie *http.C
 	return req
 }
 
-// sessionCookieSet reports whether the response sets or clears the session
-// cookie.
+// sessionCookieSet reports whether the response sets or clears a session
+// cookie, under either name.
 func sessionCookieSet(rec *httptest.ResponseRecorder) bool {
 	for _, c := range rec.Result().Cookies() {
-		if c.Name == sessionCookie {
+		if c.Name == sessionCookie || c.Name == secureSessionCookie {
 			return true
 		}
 	}
@@ -137,15 +137,15 @@ func TestPasswordSignInAcceptsThePanelAndCommandLineClients(t *testing.T) {
 			handler.ServeHTTP(rec, req)
 			var cookie *http.Cookie
 			for _, c := range rec.Result().Cookies() {
-				if c.Name == sessionCookie && c.Value != "" {
+				if (c.Name == sessionCookie || c.Name == secureSessionCookie) && c.Value != "" {
 					cookie = c
 				}
 			}
 			if rec.Code != tc.want || (cookie != nil) != (tc.want == http.StatusOK) {
 				t.Fatalf("status %d, session cookie %v; want %d", rec.Code, cookie != nil, tc.want)
 			}
-			if cookie != nil && cookie.Secure != tc.secure {
-				t.Fatalf("session cookie Secure %v, want %v", cookie.Secure, tc.secure)
+			if cookie != nil && (cookie.Secure != tc.secure || (cookie.Name == secureSessionCookie) != tc.secure) {
+				t.Fatalf("session cookie %s, Secure %v; want Secure %v, and the __Host- name only then", cookie.Name, cookie.Secure, tc.secure)
 			}
 		})
 	}

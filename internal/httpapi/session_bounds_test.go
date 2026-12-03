@@ -26,10 +26,11 @@ func writeUser(t *testing.T, dir, user, password string) {
 	}
 }
 
-// issuedCookie returns the session cookie a response issues, or nil.
+// issuedCookie returns the session cookie a response issues, under either
+// name, or nil.
 func issuedCookie(rec *httptest.ResponseRecorder) *http.Cookie {
 	for _, c := range rec.Result().Cookies() {
-		if c.Name == sessionCookie && c.Value != "" {
+		if (c.Name == sessionCookie || c.Name == secureSessionCookie) && c.Value != "" {
 			return c
 		}
 	}
