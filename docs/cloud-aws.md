@@ -31,6 +31,9 @@ GROUP_ARN=$(aws eks describe-nodegroup --cluster-name "$CLUSTER" --nodegroup-nam
   aws eks tag-resource --resource-arn "$GROUP_ARN" --tags 'kubeneuron.io/fixed-size=true'
 ```
 
+With eksctl you can set the tag when you create the group, in its entry under
+`managedNodeGroups`: `tags: {kubeneuron.io/fixed-size: "true"}`.
+
 The controller reads this declaration from the EKS managed node group with
 `eks:DescribeNodegroup` during planning and again before increasing capacity.
 Only the exact value `true` qualifies. The identity applying the tag needs
@@ -90,6 +93,68 @@ devices, the new node's agent must report at least as many. When it reported
 none, as on a vendor the agent does not inventory, the health of the new node's
 devices is not checked.
 
+Add-first runs one more instance of the group's instance type until the old
+one is terminated. The account's EC2 quota for that instance type must cover
+it.
+
+## Give the controller an AWS role
+
+The controller calls AWS with an IAM role for service accounts. Its
+ServiceAccount is `<installation>-controller` in the installation's namespace;
+with the default install, `kubeneuron-controller` in `kube-neuron`.
+
+1. Associate an IAM OIDC provider with the cluster and create a role that
+   trusts that ServiceAccount, with the actions of the table under
+   [Permissions and preflight](#permissions-and-preflight). With eksctl, both
+   come from one file:
+
+    ```yaml
+    apiVersion: eksctl.io/v1alpha5
+    kind: ClusterConfig
+    metadata: {name: <cluster>, region: <region>}
+    iam:
+      withOIDC: true
+      serviceAccounts:
+      - metadata: {name: <installation>-controller, namespace: <namespace>}
+        roleOnly: true
+        roleName: <role-name>
+        attachPolicy:
+          Version: "2012-10-17"
+          Statement:
+          - {Effect: Allow, Action: ["eks:DescribeNodegroup", "eks:UpdateNodegroupConfig"], Resource: "<nodegroup-arn>"}
+          - {Effect: Allow, Action: ["eks:ListUpdates", "eks:DescribeUpdate"], Resource: ["<nodegroup-arn>", "<cluster-arn>"]}
+          - {Effect: Allow, Action: ["autoscaling:DescribeAutoScalingInstances", "autoscaling:DescribeAutoScalingGroups", "autoscaling:DescribeScalingActivities", "ec2:DescribeInstances", "ec2:DescribeInstanceStatus"], Resource: "*"}
+          - {Effect: Allow, Action: "autoscaling:TerminateInstanceInAutoScalingGroup", Resource: "<auto-scaling-group-arn>"}
+          - Effect: Allow
+            Action: ec2:TerminateInstances
+            Resource: "*"
+            Condition:
+              StringEquals: {"ec2:ResourceTag/eks:cluster-name": "<cluster>", "ec2:ResourceTag/eks:nodegroup-name": "<nodegroup>"}
+    ```
+
+    ```sh
+    eksctl create iamserviceaccount -f <file> --approve
+    ```
+
+    `roleOnly: true` creates the role and its trust, not the ServiceAccount:
+    the operator manages the ServiceAccount. The cluster needs an IAM OIDC
+    provider; `withOIDC: true` sets it when eksctl creates the cluster from
+    this file. For an existing cluster, see AWS's
+    [IAM roles for service accounts](https://docs.aws.amazon.com/eks/latest/userguide/enable-iam-roles-for-service-accounts.html).
+
+2. Set the region, the cluster name and the role's ARN on the KubeNeuron
+   resource, and wait until it is Ready:
+
+    ```sh
+    kubectl patch kubeneuron <installation> --type=merge \
+      -p '{"spec":{"cloud":{"provider":"aws","aws":{"region":"<region>","clusterName":"<cluster>","iamRoleARN":"<role-arn>"}}}}'
+    kubectl wait kubeneuron/<installation> --for=condition=Ready --timeout=10m
+    ```
+
+    The operator writes the role's ARN to the ServiceAccount's
+    `eks.amazonaws.com/role-arn` annotation. Without `clusterName`, cloud
+    recovery stays unavailable.
+
 ## Permissions and preflight
 
 The node that runs the controller holds its cloud role: the kubelet of that node can get a token for the controller's ServiceAccount. Run the controller in a node pool for system workloads; see [Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run).
@@ -120,6 +185,45 @@ how to get them back.
 See the AWS authorization references for [EKS](https://docs.aws.amazon.com/service-authorization/latest/reference/list_eks.html) and [EC2 Auto Scaling](https://docs.aws.amazon.com/service-authorization/latest/reference/list_autoscaling.html).
 
 After replacement, the last desired size requested through EKS is the original size plus one. Termination decrements the backing group's desired capacity to the original size. EKS can temporarily show the higher value. When updating the node group's scaling configuration, explicitly setting the intended desired size reconciles the two.
+
+## Before the first replacement
+
+The installation starts with `spec.safety.executionMode: DryRun`: nothing
+executes. The cloud policy pack's policies are in `Approval` mode. Those for
+`ecc-dbe`, `nvlink`, `fell-off-bus`, `gpu-lost` and `accelerator-fault` run
+the `<installation>-cloud-replace` playbook, whose drain and replace steps
+each wait for a person. Replacement needs no node-level actions.
+
+1. Check `kubeneuronctl pools`. With the default `AddFirst` strategy, the
+   group's REPLACEMENT and ADD-FIRST both show `available`; with `RemoveFirst`,
+   ADD-FIRST shows `not required`. Otherwise the cell gives the reason and
+   what to do.
+2. Enable execution for this installation and restrict destructive actions
+   to nodes in this group. `executionMode` applies to the whole
+   installation; the node selector names the group by its
+   `eks.amazonaws.com/nodegroup` label:
+
+    ```sh
+    kubectl patch kubeneuron <installation> --type=merge \
+      -p '{"spec":{"safety":{"executionMode":"Enabled","destructiveExecution":{"nodeSelector":{"eks.amazonaws.com/nodegroup":"<nodegroup>"},"acknowledgement":"I understand these nodes may be reset, rebooted, or destroyed"}}}}'
+    ```
+
+3. When an incident waits for approval, list incidents with
+   `kubeneuronctl incidents` and open one with `kubeneuronctl incidents show
+   <incident-id>`. Read the step that waits and its impact, then run the
+   approve or reject command that `incidents show` prints. For the next step,
+   run `incidents show` again.
+
+To turn execution off again:
+
+```sh
+kubectl patch kubeneuron <installation> --type=merge \
+  -p '{"spec":{"safety":{"executionMode":"DryRun","destructiveExecution":null}}}'
+```
+
+See [Burn in](install.md#7-burn-in) for what `Enabled` requires, and
+[Recovery modes](playbook-authoring.md#recovery-modes) for running a policy
+in `Automatic` mode.
 
 ## When EKS's own repair holds a replacement
 

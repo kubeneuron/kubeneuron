@@ -7,7 +7,7 @@ Remove-first on an autoscaled pool was run once on a GKE cluster with one NVIDIA
 Multi-zone pools and Autopilot (observation-only) have been tested only
 against a simulated GKE and Compute Engine API. Apart from these remove-first runs on a Tesla T4, nothing here is validated on accelerator hardware. Start in KubeNeuron's `DryRun` mode and move a narrow node
 selector to live recovery only after you have watched it decide on your own
-cluster.
+cluster; see [Before the first replacement](#before-the-first-replacement).
 
 !!! warning "Replacement deletes a billed instance"
     A `ReplaceNode` step deletes the virtual machine behind the node from its
@@ -72,6 +72,9 @@ GKE documents no restart of a single node, so on GKE:
   lists for that node pool. Anything else is refused.
 
 ### Add-first on GKE
+
+Add-first runs one more node in the pool until the old one is deleted. The
+project's quota in the pool's zone must cover it.
 
 The phases are those of [Add-first replacement](playbook-authoring.md#add-first-replacement):
 
@@ -274,6 +277,18 @@ the VM), the incident records it and no recovery step starts.
    its cloud role: the kubelet of that node can get a token for the
    controller's ServiceAccount. Run the controller in a node pool for system
    workloads; see [Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run).
+
+    Create the cluster with
+    `--workload-pool <project>.svc.id.goog --workload-metadata GKE_METADATA`
+    on `gcloud container clusters create`, and give each node pool you add
+    `--workload-metadata GKE_METADATA` on `gcloud container node-pools create`.
+
+    Keep the controller and the metrics store off every pool that KubeNeuron
+    replaces. By default they stay off GPU nodes only (the labels
+    `nvidia.com/gpu.present=true` and `cloud.google.com/gke-accelerator`). If
+    KubeNeuron replaces nodes of a CPU pool, give that pool a `NoSchedule`
+    taint (`--node-taints` on `gcloud container node-pools create`). The
+    agent that install.sh deploys tolerates every taint.
 2. Enable, in the cluster's project, the Google APIs the controller calls:
 
     ```sh
@@ -309,6 +324,9 @@ the VM), the incident records it and no recovery step starts.
       --member="principal://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<project>.svc.id.goog/subject/ns/<namespace>/sa/<installation>-controller"
     ```
 
+    The principal is the Kubernetes ServiceAccount itself: no Google service
+    account and no ServiceAccount annotation are needed.
+
     If KubeNeuron only replaces nodes of pools under the cluster autoscaler,
     leave out `container.clusters.update`: those pools' sizes are never set.
     Any fixed-size pool needs it, with either strategy.
@@ -325,6 +343,14 @@ the VM), the incident records it and no recovery step starts.
           clusterName: training
     ```
 
+    Or set it with a patch, and wait until the resource is Ready:
+
+    ```sh
+    kubectl patch kubeneuron <installation> --type=merge \
+      -p '{"spec":{"cloud":{"provider":"gcp","gcp":{"project":"<project>","location":"<location>","clusterName":"<cluster>"}}}}'
+    kubectl wait kubeneuron/<installation> --for=condition=Ready --timeout=10m
+    ```
+
 5. Optionally, to read TPU health from Google Cloud Monitoring
    ([what is read](accelerator-health.md#tpu-health-from-google-cloud-monitoring-opt-in);
    experimental, the metric is a Google Cloud Beta feature), set
@@ -335,6 +361,58 @@ the VM), the incident records it and no recovery step starts.
    project. Without the permission the TPU nodes stay unknown and nothing
    opens. Cloud Monitoring API read calls are billed to the project owner at
    Google Cloud rates.
+
+## Before the first replacement
+
+The installation starts with `spec.safety.executionMode: DryRun`: nothing
+executes. The cloud policy pack's policies are in `Approval` mode. Those for
+`ecc-dbe`, `nvlink`, `fell-off-bus`, `gpu-lost` and `accelerator-fault` run
+the `<installation>-cloud-replace` playbook, whose drain and replace steps
+each wait for a person. Replacement needs no node-level actions.
+
+1. On a pool under the cluster autoscaler, or one that spans several zones,
+   add-first is unavailable. Set `RemoveFirst` in each of the pack's
+   policies that replace a node: `<installation>-cloud-ecc-dbe`,
+   `<installation>-cloud-nvlink`, `<installation>-cloud-fell-off-bus`,
+   `<installation>-cloud-gpu-lost` and `<installation>-cloud-accelerator-fault`.
+   For example:
+
+    ```sh
+    kubectl patch gpuremediationpolicy <installation>-cloud-fell-off-bus --type=merge \
+      -p '{"spec":{"replacement":{"strategy":"RemoveFirst"}}}'
+    ```
+
+2. Check `kubeneuronctl pools`. The pool's REPLACEMENT shows `available`;
+   with `RemoveFirst`, ADD-FIRST shows `not required`, and with `AddFirst`
+   it shows `available` too. Otherwise the cell gives the reason and what to
+   do.
+3. Enable execution for this installation and restrict destructive actions
+   to nodes in this pool. `executionMode` applies to the whole
+   installation; the node selector names the pool by its
+   `cloud.google.com/gke-nodepool` label:
+
+    ```sh
+    kubectl patch kubeneuron <installation> --type=merge \
+      -p '{"spec":{"safety":{"executionMode":"Enabled","destructiveExecution":{"nodeSelector":{"cloud.google.com/gke-nodepool":"<pool>"},"acknowledgement":"I understand these nodes may be reset, rebooted, or destroyed"}}}}'
+    ```
+
+4. When an incident waits for approval, list incidents with
+   `kubeneuronctl incidents` and open one with `kubeneuronctl incidents show
+   <incident-id>`. Read the step that waits and its impact, then run the
+   approve or reject command that `incidents show` prints. For the next step,
+   run `incidents show` again.
+
+To turn execution off again:
+
+```sh
+kubectl patch kubeneuron <installation> --type=merge \
+  -p '{"spec":{"safety":{"executionMode":"DryRun","destructiveExecution":null}}}'
+```
+
+See [Burn in](install.md#7-burn-in) for what `Enabled` requires, and
+[Recovery modes](playbook-authoring.md#recovery-modes) for running a policy
+in `Automatic` mode. In `spec.automatic`, the `poolLabel` for a GKE pool is
+`cloud.google.com/gke-nodepool`.
 
 ## When a pool needs an operator
 
