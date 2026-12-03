@@ -17,6 +17,9 @@ import (
 // temporary file and a rename. A rewrite cut short, as on a full disk, leaves
 // the journal as it was and the next Open reads it again.
 func TestOpenLeavesTheJournalAsItWasWhenItsRewriteIsCutShort(t *testing.T) {
+	if !inOwnProcess(t) {
+		return
+	}
 	path, glued := gluedRunningJournal(t)
 	var openErr error
 	// The temporary file is new: 40 bytes of its first record fit, as both
