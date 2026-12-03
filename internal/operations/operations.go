@@ -1261,7 +1261,10 @@ func (m *Manager) CreatePreview(ctx context.Context, actor, candidateID, idempot
 		}
 		before, err := m.buildSnapshot(ctx, node.Name, decision.Request{Class: decision.ActionObserve})
 		if err != nil {
-			return nil, false, fmt.Errorf("%w: capture %s: %v", ErrIncompleteInventory, node.Name, err)
+			// The capture error can be a Kubernetes error; it goes to the log,
+			// not into the text the operator API sends.
+			m.log.Warn("candidate preview: capturing a node failed", "node", node.Name, "err", err)
+			return nil, false, fmt.Errorf("%w: capture of node %s failed; the controller log has the error", ErrIncompleteInventory, node.Name)
 		}
 		if !operationalNodeScopeMatches(&before.Node, candidate.Tenant, candidate.Cluster) {
 			return nil, false, fmt.Errorf("%w: node %s moved outside candidate tenant/cluster scope during capture", ErrIncompleteInventory, node.Name)
@@ -1816,7 +1819,8 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 				return m.auditThrough(ctx, w, types.ResourceHealthCheckRun, run.ID, "system", "queue-failed", request.IdempotencyKey, capturedID, nil, run.Outcome)
 			})
 			if recordErr != nil {
-				return nil, false, fmt.Errorf("queue health check: %w (and record failure: %v)", err, recordErr)
+				m.log.Warn("health checks: recording a queue failure failed", "run", run.ID, "err", recordErr)
+				return nil, false, fmt.Errorf("queue health check: %w (and recording the failure failed too)", err)
 			}
 			run.ResourceVersion = resource.Version
 			return run, false, fmt.Errorf("queue health check: %w", err)

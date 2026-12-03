@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -47,19 +49,63 @@ func operationalIdempotencyKey(w http.ResponseWriter, r *http.Request) (string, 
 	return key, true
 }
 
+// operationsError answers err with its own status. Most errors here are
+// KubeNeuron's own sentences. One that wraps an error of another kind
+// (Kubernetes, the store, a cloud SDK) may carry that error's text, so the
+// client gets a fixed text and the log keeps the error.
 func operationsError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		http.Error(w, "resource not found", http.StatusNotFound)
 	case errors.Is(err, store.ErrOperationalConflict), errors.Is(err, operations.ErrIdempotencyConflict), errors.Is(err, operations.ErrInvalidState):
-		http.Error(w, refusalText(err), http.StatusConflict)
+		writeOwnError(w, err, http.StatusConflict, "conflicting request")
 	case errors.Is(err, operations.ErrIncompleteInventory):
-		http.Error(w, refusalText(err), http.StatusUnprocessableEntity)
+		writeOwnError(w, err, http.StatusUnprocessableEntity, "inventory snapshot is incomplete or stale")
 	case errors.Is(err, operations.ErrUnavailable):
-		http.Error(w, refusalText(err), http.StatusServiceUnavailable)
+		writeOwnError(w, err, http.StatusServiceUnavailable, "operational workflows are unavailable")
 	default:
-		http.Error(w, refusalText(err), http.StatusBadRequest)
+		writeOwnError(w, err, http.StatusBadRequest, "invalid request")
 	}
+}
+
+// writeOwnError sends err's text when ownErrorText says KubeNeuron wrote it
+// all, and otherwise fixed, with err in the controller log.
+func writeOwnError(w http.ResponseWriter, err error, status int, fixed string) {
+	if ownErrorText(err) {
+		http.Error(w, refusalText(err), status)
+		return
+	}
+	slog.Warn("operator API request failed", "status", status, "err", err)
+	http.Error(w, fixed+"; the controller log has the error", status)
+}
+
+var (
+	plainErrorType   = reflect.TypeOf(errors.New(""))
+	wrapErrorType    = reflect.TypeOf(fmt.Errorf("%w", errors.New("")))
+	wrapErrorsType   = reflect.TypeOf(fmt.Errorf("%w%w", errors.New(""), errors.New("")))
+	joinedErrorsType = reflect.TypeOf(errors.Join(errors.New("")))
+)
+
+// ownErrorText reports whether err and every error it wraps were made by
+// errors.New, fmt.Errorf or errors.Join: text KubeNeuron wrote, not an error
+// value of a dependency.
+func ownErrorText(err error) bool {
+	switch reflect.TypeOf(err) {
+	case plainErrorType, wrapErrorType, wrapErrorsType, joinedErrorsType:
+	default:
+		return false
+	}
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, inner := range e.Unwrap() {
+			if !ownErrorText(inner) {
+				return false
+			}
+		}
+	case interface{ Unwrap() error }:
+		return ownErrorText(e.Unwrap())
+	}
+	return true
 }
 
 func (s *Server) handleFleetReadiness(w http.ResponseWriter, r *http.Request) {

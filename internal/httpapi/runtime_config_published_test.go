@@ -33,7 +33,7 @@ func TestRuntimeConfigNamesThePublishedConfiguration(t *testing.T) {
 		want *PublishedConfigInfo
 	}{
 		"published":   {publishingOperator{&fakeOperator{}, "newer", at, true, nil}, &PublishedConfigInfo{Digest: "newer", At: at}},
-		"unreadable":  {publishingOperator{&fakeOperator{}, "", time.Time{}, true, errors.New("forbidden")}, &PublishedConfigInfo{Error: "forbidden"}},
+		"unreadable":  {publishingOperator{&fakeOperator{}, "", time.Time{}, true, errors.New("forbidden")}, &PublishedConfigInfo{Error: "published configuration could not be read"}},
 		"no operator": {publishingOperator{&fakeOperator{}, "", time.Time{}, false, nil}, nil},
 		"no reader":   {&fakeOperator{}, nil},
 	} {

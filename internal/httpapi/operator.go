@@ -1004,7 +1004,8 @@ func (s *Server) handleImpactPreview(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "no impact preview for this round", http.StatusNotFound)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		slog.Warn("reading the impact preview failed", "err", err)
+		http.Error(w, "impact preview unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	writeImpactPreview(w, preview)
@@ -1040,7 +1041,8 @@ func (s *Server) handleRecomputeImpactPreview(w http.ResponseWriter, r *http.Req
 		case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrOperationalConflict):
 			http.Error(w, err.Error(), http.StatusConflict)
 		default:
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			slog.Warn("recomputing the impact preview failed", "err", err)
+			http.Error(w, "impact preview unavailable", http.StatusServiceUnavailable)
 		}
 		return
 	}
@@ -1602,7 +1604,8 @@ func (s *Server) handleRuntimeConfig(w http.ResponseWriter, r *http.Request) {
 		digest, at, configured, err := reader.PublishedConfig(r.Context())
 		switch {
 		case err != nil:
-			info.Published = &PublishedConfigInfo{Error: err.Error()}
+			slog.Warn("reading the published configuration failed", "err", err)
+			info.Published = &PublishedConfigInfo{Error: "published configuration could not be read"}
 		case configured:
 			info.Published = &PublishedConfigInfo{Digest: digest, At: at}
 		}
