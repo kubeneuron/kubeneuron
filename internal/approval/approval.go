@@ -21,6 +21,19 @@ type ChangedRequest struct{ error }
 func RequestChanged(err error) error   { return ChangedRequest{err} }
 func (e ChangedRequest) Unwrap() error { return e.error }
 
+// KubeNeuronWrapper says the error's text is the wrapped error's
+// (owntext.Wrapper).
+func (e ChangedRequest) KubeNeuronWrapper() {}
+
+// KubeNeuronText says the error's text is KubeNeuron's own (owntext.Own).
+func (e InvalidDecision) KubeNeuronText() {}
+
+// KubeNeuronText says the error's text is KubeNeuron's own (owntext.Own).
+func (e NotRecorded) KubeNeuronText() {}
+
+// KubeNeuronText says the error's text is KubeNeuron's own (owntext.Own).
+func (e AlreadyDecided) KubeNeuronText() {}
+
 func ExpiredRequest(id string) error {
 	//nolint:staticcheck // This operator-facing message starts a complete sentence.
 	return fmt.Errorf("The approval request for %s has already expired, so this decision was not recorded. See the incident's current state with kubeneuronctl incidents show %s", id, id)

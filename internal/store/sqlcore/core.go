@@ -172,7 +172,7 @@ func (c *Core) WithTx(ctx context.Context, fn func(store.Tx) error) error {
 	}
 	if err := fn(c.txQueries(tx)); err != nil {
 		if rbErr := tx.Rollback(); rbErr != nil && rbErr != sql.ErrTxDone {
-			return fmt.Errorf("%w (rollback failed: %v)", err, rbErr)
+			return fmt.Errorf("%w (rollback failed: %w)", err, rbErr)
 		}
 		return err
 	}
@@ -205,7 +205,7 @@ func (c *Core) WithOperationalTx(ctx context.Context, fn func(store.OperationalT
 	}
 	if err := fn(c.txQueries(tx)); err != nil {
 		if rbErr := tx.Rollback(); rbErr != nil && rbErr != sql.ErrTxDone {
-			return fmt.Errorf("%w (rollback failed: %v)", err, rbErr)
+			return fmt.Errorf("%w (rollback failed: %w)", err, rbErr)
 		}
 		return err
 	}
@@ -229,7 +229,7 @@ func (c *Core) AppendOperationalAudit(ctx context.Context, event *types.Operatio
 	}
 	if err := c.txQueries(tx).AppendOperationalAudit(ctx, event); err != nil {
 		if rollbackErr := tx.Rollback(); rollbackErr != nil && rollbackErr != sql.ErrTxDone {
-			return fmt.Errorf("%w (rollback failed: %v)", err, rollbackErr)
+			return fmt.Errorf("%w (rollback failed: %w)", err, rollbackErr)
 		}
 		return err
 	}
@@ -260,7 +260,7 @@ func (c *Core) SaveSafetyStateWithAudit(ctx context.Context, kind string, payloa
 	}
 	if err != nil {
 		if rollbackErr := tx.Rollback(); rollbackErr != nil && rollbackErr != sql.ErrTxDone {
-			return fmt.Errorf("%w (rollback failed: %v)", err, rollbackErr)
+			return fmt.Errorf("%w (rollback failed: %w)", err, rollbackErr)
 		}
 		return err
 	}
@@ -1344,7 +1344,7 @@ func (c *Core) upsertAcceleratorReportOnce(ctx context.Context, report *types.Ag
 	}
 	rollback := func(cause error) error {
 		if rbErr := tx.Rollback(); rbErr != nil && rbErr != sql.ErrTxDone {
-			return fmt.Errorf("%w (rollback failed: %v)", cause, rbErr)
+			return fmt.Errorf("%w (rollback failed: %w)", cause, rbErr)
 		}
 		return cause
 	}
@@ -2061,7 +2061,7 @@ func (c *Core) ArchiveAndEnqueueEvent(ctx context.Context, ev *types.AgentEvent)
 	}
 	rollback := func(cause error) (bool, error) {
 		if rbErr := tx.Rollback(); rbErr != nil && rbErr != sql.ErrTxDone {
-			return false, fmt.Errorf("%w (rollback failed: %v)", cause, rbErr)
+			return false, fmt.Errorf("%w (rollback failed: %w)", cause, rbErr)
 		}
 		return false, cause
 	}
@@ -2199,7 +2199,7 @@ func (c *Core) ProcessClaimedEvent(ctx context.Context, outboxID int64, leaseTok
 	}
 	rollback := func(cause error) error {
 		if rbErr := tx.Rollback(); rbErr != nil && rbErr != sql.ErrTxDone {
-			return fmt.Errorf("%w (rollback failed: %v)", cause, rbErr)
+			return fmt.Errorf("%w (rollback failed: %w)", cause, rbErr)
 		}
 		return cause
 	}

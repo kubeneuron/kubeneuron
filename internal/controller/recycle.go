@@ -214,6 +214,9 @@ type cloudMutationError struct {
 func (e cloudMutationError) Error() string { return e.message }
 func (e cloudMutationError) Unwrap() error { return e.cause }
 
+// KubeNeuronText marks message as KubeNeuron's own text (owntext.Own).
+func (e cloudMutationError) KubeNeuronText() {}
+
 // replaceWithSuccessor removes the pinned node once its accepted successor
 // has taken over, and closes the successor operation.
 func (c *Controller) replaceWithSuccessor(ctx context.Context, inc *types.Incident, pin cloud.NodeIdentity) (*types.ActionResult, error) {

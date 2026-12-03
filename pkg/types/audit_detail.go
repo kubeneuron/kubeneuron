@@ -10,8 +10,14 @@ import "strings"
 // address or a GPU serial. A record of a kind that can carry such text has
 // the parameter, empty when there was none, from this release on; a record
 // of such a kind without it was written before, and its result may be that
-// text itself.
-const AuditDetailParam = "detail"
+// text itself. Its name has ReservedParamPrefix, which no playbook step may
+// use, so a step's own parameters, copied into the step's record, cannot
+// set or hide it.
+const AuditDetailParam = ReservedParamPrefix + "detail"
+
+// ReservedParamPrefix starts the names of the audit parameters only the
+// controller writes. Playbook validation refuses a step parameter with it.
+const ReservedParamPrefix = "kubeneuron."
 
 // AuditCauseParam is the audit parameter with the error behind a handover.
 // It can carry the same text as AuditDetailParam, in records of every
@@ -21,7 +27,7 @@ const AuditCauseParam = "cause"
 // AuditDetailsWithheld is the result an ordinary reader gets for a record
 // written before AuditDetailParam whose result may be a cloud provider's or
 // an agent's text.
-const AuditDetailsWithheld = "details withheld: this record may hold text from a cloud provider or an agent; read it with kubeneuronctl incidents show --details"
+const AuditDetailsWithheld = "details withheld: this record may hold text from a cloud provider or an agent; read it with kubeneuronctl incidents show <id> --details"
 
 // Post-step notes the controller writes as the result of a step that ended
 // without output.
@@ -98,12 +104,14 @@ func resultMayBeRaw(e AuditEntry) bool {
 	case strings.HasPrefix(e.Result, FailedStepPrefix):
 		// A failed step: the only record whose result starts so.
 		return true
-	case e.Actor == "system" && e.FromState == StateExecuting && (e.ToState == StateEvaluating || e.ToState == StateVerifying):
+	case StepEndRecord(e.FromState, e.ToState, e.Actor):
 		// A step that ended, or a step held for its cloud, recorded under the
 		// step's name: the result was the step's output or the hold's error,
-		// unless it is one of these notes or a simulated step's own sentence. The controller's own moves out of
-		// EXECUTING have their own actions.
-		if ownTransitionActions[e.Action] || strings.HasPrefix(e.Result, DryRunPrefix) {
+		// unless it is one of these notes or a simulated step's own sentence.
+		// The controller's own moves out of EXECUTING have records of the
+		// same shape, under actions a step may also be named, so theirs are
+		// withheld too.
+		if strings.HasPrefix(e.Result, DryRunPrefix) {
 			return false
 		}
 		return e.Result != StepCompleteNote && e.Result != PlaybookCompleteNote
@@ -116,17 +124,24 @@ func resultMayBeRaw(e AuditEntry) bool {
 		}
 	case e.Action == "remove-first-"+RemoveFirstNotStarted:
 		return true
+	case RecoveryHeldRecord(e.Action):
+		return true
 	}
 	return false
 }
 
-// ownTransitionActions are the actions of the controller's own moves out of
-// EXECUTING, whose results are its own sentences in every release.
-var ownTransitionActions = map[string]bool{
-	"recover": true, "recover-confirmed-delete": true, "recover-confirmed-replacement": true,
-	"recover-restored-plan": true, "recover-confirmed-recycle": true, "recover-confirmed-replace": true,
-	"verify": true, "verify-owner-replacement": true, "evaluate": true, "observe-threshold": true,
-	"recycle-skipped": true, "interruption-ended": true, "node-replaced": true, "node-unknown": true,
+// RecoveryHeldRecord reports whether action records that a policy or the
+// cloud provider holds the incident's recovery. Before AuditDetailParam, its
+// reason could carry the text of the error that held it.
+func RecoveryHeldRecord(action string) bool {
+	return action == "recovery-unavailable" || action == "provider-recovery-unavailable"
+}
+
+// StepEndRecord reports whether a record of this shape is the controller's
+// move out of EXECUTING to EVALUATING or VERIFYING: a step that ended, or one
+// of the controller's own moves, such as a restart's.
+func StepEndRecord(from, to IncidentState, actor string) bool {
+	return actor == "system" && from == StateExecuting && (to == StateEvaluating || to == StateVerifying)
 }
 
 // WithholdRecordDetails is inc as an ordinary reader gets it: a successor

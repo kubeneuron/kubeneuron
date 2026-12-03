@@ -20,6 +20,10 @@ func (r *PoolRestriction) Error() string {
 }
 func (r *PoolRestriction) Unwrap() error { return cloud.ErrRemoveFirstUnavailable }
 
+// KubeNeuronText marks the restriction's text as KubeNeuron's own
+// (owntext.Own).
+func (r *PoolRestriction) KubeNeuronText() {}
+
 // ErrRefused denotes an explicit rejection of the initial delete request.
 var ErrRefused = errors.New("delete request refused")
 

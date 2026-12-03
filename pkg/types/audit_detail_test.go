@@ -28,7 +28,14 @@ func TestWithholdDetailsGoesByTheKindOfOldRecords(t *testing.T) {
 		{"a replaced successor", AuditEntry{Actor: "system", Action: "successor-" + SuccessorReplaced, Result: "operation o ended replaced: x"}, true},
 		{"a capacity refusal", AuditEntry{Actor: "system", Action: "successor-" + SuccessorCapacityDenied, Result: "quota"}, true},
 		{"a remove-first not started", AuditEntry{Actor: "system", Action: "remove-first-" + RemoveFirstNotStarted, Result: "operation o ended not-started: x"}, true},
-		{"a restart", AuditEntry{Actor: "system", Action: "recover", FromState: StateExecuting, ToState: StateEvaluating, Result: "controller restarted mid-step"}, false},
+		// A step may be named like one of the controller's own moves, and an
+		// earlier release recorded both alike.
+		{"a restart, or a step named recover", AuditEntry{Actor: "system", Action: "recover", FromState: StateExecuting, ToState: StateEvaluating, Result: "controller restarted mid-step"}, true},
+		// A step's own parameter of the name earlier releases never wrote.
+		{"a step with a parameter named detail", AuditEntry{Actor: "system", Action: "probe", FromState: StateExecuting, ToState: StateEvaluating, Params: map[string]string{"detail": "x"}, Result: rawText}, true},
+		{"a policy's recovery hold", AuditEntry{Actor: "system", Action: "recovery-unavailable", Result: "replace: the node's labels cannot be read (" + rawText + ")"}, true},
+		{"a provider's recovery hold", AuditEntry{Actor: "system", Action: "provider-recovery-unavailable", Params: map[string]string{"code": "x"}, Result: rawText}, true},
+		{"a recovery available again", AuditEntry{Actor: "system", Action: "recovery-available-again", Result: "the policy authorises the step"}, false},
 		{"a requested successor", AuditEntry{Actor: "system", Action: "successor-requested", Result: "operation o: successor requested"}, false},
 		{"an operator's step", AuditEntry{Actor: "alice", Action: "drain", FromState: StateExecuting, ToState: StateEvaluating, Result: "approved"}, false},
 	} {
@@ -39,8 +46,17 @@ func TestWithholdDetailsGoesByTheKindOfOldRecords(t *testing.T) {
 			}
 			marked := tc.entry
 			marked.Params = map[string]string{AuditDetailParam: ""}
-			if got := *WithholdDetails([]*AuditEntry{&marked})[0]; got.Result != tc.entry.Result || got.DetailsWithheld || got.Params != nil {
+			for k, v := range tc.entry.Params {
+				marked.Params[k] = v
+			}
+			got = *WithholdDetails([]*AuditEntry{&marked})[0]
+			if got.Result != tc.entry.Result || got.DetailsWithheld || len(got.Params) != len(tc.entry.Params) {
 				t.Fatalf("a record written since: %+v", got)
+			}
+			for k, v := range tc.entry.Params {
+				if got.Params[k] != v {
+					t.Fatalf("a record written since lost its step's parameter %s: %+v", k, got)
+				}
 			}
 		})
 	}
@@ -76,5 +92,20 @@ func TestWithholdRecordDetails(t *testing.T) {
 	own := &Incident{ID: "j", Successor: &SuccessorRecord{Reason: "retrying after a failed step"}}
 	if WithholdRecordDetails(own) != own {
 		t.Fatal("an own reason was replaced")
+	}
+}
+
+// Recovery availability read from withheld records says no more than they
+// do: an old hold's reason is withheld there too.
+func TestRecoveryAvailabilityFromWithheldRecords(t *testing.T) {
+	old := []*AuditEntry{{Actor: "system", Action: "recovery-unavailable", Result: "replace: " + rawText}}
+	got := RecoveryAvailabilityFromAudit(WithholdDetails(old))
+	if got == nil || got.Status != "unavailable" || got.Reason != AuditDetailsWithheld {
+		t.Fatalf("old hold: %+v", got)
+	}
+	since := []*AuditEntry{{Actor: "system", Action: "provider-recovery-unavailable", Params: map[string]string{AuditDetailParam: "", "code": "x"}, Result: "the provider holds the node"}}
+	got = RecoveryAvailabilityFromAudit(WithholdDetails(since))
+	if got == nil || got.Source != "provider" || got.Reason != "the provider holds the node" {
+		t.Fatalf("hold written since: %+v", got)
 	}
 }

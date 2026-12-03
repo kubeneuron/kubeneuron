@@ -634,7 +634,7 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	if err := s.backupStore.BackupTo(ctx, tmpPath); err != nil {
-		http.Error(w, "backup failed: "+err.Error(), http.StatusInternalServerError)
+		writeOwnError(w, fmt.Errorf("backup failed: %w", err), http.StatusInternalServerError, "backup failed")
 		return
 	}
 	// No copy leaves the controller unless the audit says who took it.
@@ -648,13 +648,13 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	f, err := os.Open(tmpPath)
 	if err != nil {
-		http.Error(w, "backup failed: "+err.Error(), http.StatusInternalServerError)
+		writeOwnError(w, fmt.Errorf("backup failed: %w", err), http.StatusInternalServerError, "backup failed")
 		return
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		http.Error(w, "backup failed: "+err.Error(), http.StatusInternalServerError)
+		writeOwnError(w, fmt.Errorf("backup failed: %w", err), http.StatusInternalServerError, "backup failed")
 		return
 	}
 	// The open file stays readable without its name, and nothing is left
@@ -901,7 +901,7 @@ func (s *Server) serveIncidentDetail(w http.ResponseWriter, r *http.Request, wit
 	if withhold {
 		inc, shown = types.WithholdRecordDetails(inc), types.WithholdDetails(audit)
 	}
-	detail := IncidentDetail{Incident: inc, Audit: shown, RecoveryAvailability: types.RecoveryAvailabilityFromAudit(audit)}
+	detail := IncidentDetail{Incident: inc, Audit: shown, RecoveryAvailability: types.RecoveryAvailabilityFromAudit(shown)}
 	if recovery := detail.RecoveryAvailability; recovery != nil && recovery.OwnerID != "" {
 		owner, _, err := s.operator.IncidentDetail(r.Context(), recovery.OwnerID)
 		if err == nil && owner != nil {
@@ -1039,7 +1039,7 @@ func (s *Server) handleRecomputeImpactPreview(w http.ResponseWriter, r *http.Req
 		case errors.Is(err, store.ErrNotFound):
 			http.Error(w, "incident not found", http.StatusNotFound)
 		case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrOperationalConflict):
-			http.Error(w, err.Error(), http.StatusConflict)
+			writeOwnError(w, err, http.StatusConflict, "conflicting request")
 		default:
 			slog.Warn("recomputing the impact preview failed", "err", err)
 			http.Error(w, "impact preview unavailable", http.StatusServiceUnavailable)
@@ -1186,7 +1186,7 @@ func (s *Server) handleDecision(decision types.ApprovalDecision) http.HandlerFun
 			case errors.As(err, &changed):
 				w.Header().Set("X-Approval-Conflict", "request-changed")
 			}
-			http.Error(w, err.Error(), http.StatusConflict)
+			writeOwnError(w, err, http.StatusConflict, "the decision was not recorded")
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -1208,7 +1208,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.operator.ResolveIncident(r.Context(), r.PathValue("id"), actor, req.Reason); err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		writeOwnError(w, err, http.StatusConflict, "the incident was not resolved")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1253,9 +1253,9 @@ func (s *Server) handleIdempotentResolve(w http.ResponseWriter, r *http.Request,
 		case errors.Is(err, store.ErrNotFound):
 			http.Error(w, "incident not found", http.StatusNotFound)
 		case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrOperationalConflict):
-			http.Error(w, err.Error(), http.StatusConflict)
+			writeOwnError(w, err, http.StatusConflict, "conflicting request")
 		default:
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeOwnError(w, err, http.StatusBadRequest, "invalid request")
 		}
 		return
 	}
@@ -1304,9 +1304,9 @@ func (s *Server) handleAcknowledge(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, store.ErrNotFound):
 			http.Error(w, "incident not found", http.StatusNotFound)
 		case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrOperationalConflict):
-			http.Error(w, err.Error(), http.StatusConflict)
+			writeOwnError(w, err, http.StatusConflict, "conflicting request")
 		default:
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeOwnError(w, err, http.StatusBadRequest, "invalid request")
 		}
 		return
 	}

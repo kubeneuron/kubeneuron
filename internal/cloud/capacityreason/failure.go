@@ -23,6 +23,10 @@ func (f *Failure) Error() string {
 func (f *Failure) Is(target error) bool { return target == cloud.ErrReplacementCapacity }
 func (f *Failure) Unwrap() error        { return f.Cause }
 
+// KubeNeuronText marks the failure's text as KubeNeuron's own
+// (owntext.Own); the provider's error is Cause.
+func (f *Failure) KubeNeuronText() {}
+
 func FromError(err error) Reason {
 	var failure *Failure
 	if errors.As(err, &failure) {

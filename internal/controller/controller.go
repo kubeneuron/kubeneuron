@@ -92,6 +92,10 @@ type Controller struct {
 	nodeMarks        sync.Map
 	policyAssessedMu sync.Mutex
 	policyAssessed   map[string]string
+	// successorRetries remembers, per incident, the detail of the last
+	// successor-retrying record, so a failed retry does not read the trail.
+	successorRetriesMu sync.Mutex
+	successorRetries   map[string]string
 
 	// interruptions remembers the interruption notices already recorded.
 	interruptions interruptionState

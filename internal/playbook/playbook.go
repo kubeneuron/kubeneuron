@@ -8,9 +8,11 @@ package playbook
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/action"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 // Playbook is a declarative remediation procedure: an ordered list of steps
@@ -117,6 +119,14 @@ func (p *Playbook) Validate() error {
 		if s.Timeout < 0 {
 			return fmt.Errorf("playbook %q: step %q: timeout must not be negative, got %s",
 				p.Name, s.Name, s.Timeout.Std())
+		}
+		// The controller copies a step's params into the step's audit record
+		// beside its own; those of its own have a name no step may use.
+		for k := range s.Params {
+			if strings.HasPrefix(k, types.ReservedParamPrefix) {
+				return fmt.Errorf("playbook %q: step %q: params.%s: names starting with %q are reserved for KubeNeuron's audit records",
+					p.Name, s.Name, k, types.ReservedParamPrefix)
+			}
 		}
 		// force is read as a bool at execution time and anything unparseable
 		// reads as false. False is the safe direction, but silently: an author

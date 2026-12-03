@@ -34,6 +34,10 @@ func (e *OverlappingProfiles) Error() string {
 
 func (e *OverlappingProfiles) Unwrap() error { return ErrAmbiguousAcceleratorRuntimeProfile }
 
+// KubeNeuronText says the error text is KubeNeuron's own: the profile names
+// come from the cluster's own configuration.
+func (e *OverlappingProfiles) KubeNeuronText() {}
+
 var profileDigestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
 // AcceleratorRuntimeProfile is the server-owned desired contract for one

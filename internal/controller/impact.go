@@ -386,7 +386,8 @@ func (c *Controller) RecomputeImpactPreview(ctx context.Context, id, actor, idem
 		return nil, false, fmt.Errorf("%w: recompute produced no record", ErrImpactPreviewUnavailable)
 	}
 	if storeErr != nil {
-		return nil, false, fmt.Errorf("%w: recompute computed %s but the store refused the record: %v", ErrImpactPreviewUnavailable, p.Digest, storeErr)
+		c.log.Warn("the store refused a recomputed impact preview", "incident", id, "digest", p.Digest, "err", storeErr)
+		return nil, false, fmt.Errorf("%w: recompute computed %s but the store refused the record", ErrImpactPreviewUnavailable, p.Digest)
 	}
 	if err := c.appendAudit(ctx, inc, actor, auditActionImpactRecompute, fmt.Sprintf("round %d: recompute requested; new preview %s", inc.ApprovalEpoch, p.Digest)); err != nil {
 		c.log.Error("impact recompute audit append failed", "incident", id, "err", err)

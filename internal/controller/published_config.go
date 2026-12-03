@@ -74,7 +74,7 @@ func (c *Controller) unloadedConfig(ctx context.Context) (string, map[string]str
 	digests := map[string]string{"loaded_config_digest": loaded}
 	cm, err := p.maps.Get(ctx, p.name, metav1.GetOptions{})
 	if err != nil {
-		return fmt.Sprintf(unloadedConfigReason, "the published configuration cannot be read: "+err.Error(), p.name), digests
+		return fmt.Sprintf(unloadedConfigReason, "the published configuration cannot be read: "+c.ownReason("published-config/"+p.name, err), p.name), digests
 	}
 	published := strings.TrimSpace(cm.Data["config-digest"])
 	digests["published_config_digest"] = published

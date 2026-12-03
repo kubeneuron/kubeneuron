@@ -16,6 +16,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/impact"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
@@ -158,10 +159,10 @@ func (c *Controller) addFirstHold(ctx context.Context, inc *types.Incident, step
 			return hold, holdNotificationMessage(hold, poolRefusalAction(refusal))
 		case errors.Is(err, cloud.ErrAddFirstUnavailable):
 			said := "recovery unavailable: " + errorKind(err) + notDisrupted
-			return poolHoldMessage(addFirstReason(err), notDisrupted),
+			return poolHoldMessage(c.addFirstReason(inc.ID, err), notDisrupted),
 				holdNotificationMessage(said, "Make this pool eligible for add-first, or set RemoveFirst in the remediation policy that applies to these nodes.") + " " + detailsHint(inc.ID)
 		}
-		return poolHoldMessage(addFirstReason(err), notDisrupted), ""
+		return poolHoldMessage(c.addFirstReason(inc.ID, err), notDisrupted), ""
 	}
 	return "", ""
 }
@@ -175,11 +176,29 @@ func poolHoldMessage(reason, consequence string) string {
 	return message
 }
 
-func addFirstReason(err error) string {
+func (c *Controller) addFirstReason(incident string, err error) string {
+	text := c.ownReason(incident, err)
 	if errors.Is(err, cloud.ErrAddFirstUnavailable) {
+		return text
+	}
+	return "whether the node's pool can add a replacement first could not be read: " + text
+}
+
+// ownReason is err's text for a record or a channel when KubeNeuron wrote it
+// (owntext.Is). Otherwise it is the sentence for err's kind, or none, and
+// that the log has the error; err goes to the log, once per incident and
+// error.
+func (c *Controller) ownReason(incident string, err error) string {
+	if owntext.Is(err) {
 		return err.Error()
 	}
-	return "whether the node's pool can add a replacement first could not be read: " + err.Error()
+	if c.log != nil && c.logOnce.first("reason-in-log/"+incident+"/"+err.Error()) {
+		c.log.Warn("recovery held", "incident", incident, "err", err)
+	}
+	if why := errorKind(err); why != "" {
+		return why + "; the controller log has the error"
+	}
+	return "the controller log has the error"
 }
 
 // addFirstAvailable asks the provider, at most once a minute per attempt,
@@ -290,9 +309,9 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 		return "", ""
 	}
 	if errors.Is(err, cloud.ErrRemoveFirstUnavailable) {
-		return poolHoldMessage(err.Error(), suffix), ""
+		return poolHoldMessage(c.ownReason(inc.ID, err), suffix), ""
 	}
-	return poolHoldMessage("whether the node can be replaced by removing it first could not be read: "+err.Error(), suffix), ""
+	return poolHoldMessage("whether the node can be replaced by removing it first could not be read: "+c.ownReason(inc.ID, err), suffix), ""
 }
 
 // stepNeedsApproval is step.NeedsApproval, and also true for the step that
@@ -556,6 +575,8 @@ func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident) er
 				reason := successorRetryReason
 				if serr := c.saveSuccessorDetail(ctx, inc, retry, "successor-retrying", fmt.Sprintf("operation %s: %s", rec.Operation, reason), &detail); serr != nil {
 					c.log.Warn("recording a successor retry failed", "incident", inc.ID, "err", serr)
+				} else {
+					c.rememberSuccessorRetry(inc.ID, detail)
 				}
 			}
 		}
@@ -1145,16 +1166,37 @@ func (c *Controller) successorAbandoned(ctx context.Context, inc *types.Incident
 }
 
 // lastSuccessorRetry is the detail of the incident's last successor-retrying
-// record, "" when there is none or the trail cannot be read.
+// record, "" when there is none or the trail cannot be read. The trail is
+// read once per incident; rememberSuccessorRetry keeps it current after.
 func (c *Controller) lastSuccessorRetry(ctx context.Context, id string) string {
+	c.successorRetriesMu.Lock()
+	detail, ok := c.successorRetries[id]
+	c.successorRetriesMu.Unlock()
+	if ok {
+		return detail
+	}
 	trail, err := c.store.AuditTrail(ctx, id)
 	if err != nil {
 		return ""
 	}
 	for i := len(trail) - 1; i >= 0; i-- {
 		if trail[i].Action == "successor-retrying" {
-			return trail[i].Params[types.AuditDetailParam]
+			detail = trail[i].Params[types.AuditDetailParam]
+			break
 		}
 	}
-	return ""
+	c.rememberSuccessorRetry(id, detail)
+	return detail
+}
+
+// rememberSuccessorRetry records the detail of the incident's last
+// successor-retrying record. The memory is bounded because incident IDs are
+// not: dropping it only costs a read of the trail.
+func (c *Controller) rememberSuccessorRetry(id, detail string) {
+	c.successorRetriesMu.Lock()
+	defer c.successorRetriesMu.Unlock()
+	if c.successorRetries == nil || len(c.successorRetries) >= 4096 {
+		c.successorRetries = map[string]string{}
+	}
+	c.successorRetries[id] = detail
 }

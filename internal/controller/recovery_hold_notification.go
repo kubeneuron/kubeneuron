@@ -36,7 +36,7 @@ func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident
 		}
 
 		appendRow := func(action, message string) error {
-			return tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(), Actor: "system", Action: action, Result: message, FromState: inc.State, ToState: inc.State, DryRun: inc.DryRun})
+			return tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(), Actor: "system", Action: action, Result: message, FromState: inc.State, ToState: inc.State, DryRun: inc.DryRun, Params: markRecoveryHeld(action, nil)})
 		}
 		start := len(trail)
 		for start > 0 {

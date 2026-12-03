@@ -159,6 +159,10 @@ func (h *RecoveryHold) Error() string {
 	return h.Message()
 }
 
+// KubeNeuronText marks the hold's text as KubeNeuron's own (owntext.Own);
+// the provider's error is Cause.
+func (h *RecoveryHold) KubeNeuronText() {}
+
 func (h *RecoveryHold) Unwrap() error { return h.Cause }
 
 func joinSentences(a, b string) string {

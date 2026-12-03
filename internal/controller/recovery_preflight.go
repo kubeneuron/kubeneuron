@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
@@ -340,7 +341,11 @@ func (c *Controller) recordRecoveryDenied(ctx context.Context, inc *types.Incide
 	if err != nil || last == result {
 		return err
 	}
-	if err := c.appendAudit(ctx, inc, "system", "recovery-unavailable", result); err != nil {
+	if err := c.store.AppendAudit(ctx, &types.AuditEntry{
+		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
+		Actor: "system", Action: "recovery-unavailable", Result: result, DryRun: inc.DryRun,
+		Params: markRecoveryHeld("recovery-unavailable", nil),
+	}); err != nil {
 		return err
 	}
 	c.policyAssessed[inc.ID] = result

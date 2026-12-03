@@ -19,7 +19,7 @@ import (
 func (c *Controller) unlocatedFault(ctx context.Context, inc *types.Incident) (policyVerdict, string) {
 	trail, err := c.store.AuditTrail(ctx, inc.ID)
 	if err != nil {
-		return policyPark, fmt.Sprintf("the incident's evidence cannot be read (%v)", err)
+		return policyPark, fmt.Sprintf("the incident's evidence cannot be read (%s)", c.ownReason(inc.ID, err))
 	}
 	ev := evidence.Latest(trail)
 	if ev == nil {

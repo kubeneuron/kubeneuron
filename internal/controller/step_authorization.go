@@ -66,7 +66,7 @@ func (c *Controller) authorizeAndStartStep(ctx context.Context, inc *types.Incid
 			// Planning reads the pool and changes nothing; it names the pool
 			// the person is asked to add a node to.
 			if err := c.planSuccessor(ctx, inc); err != nil {
-				reason := "recovery unavailable: " + addFirstReason(err) + "; the node is not cordoned or drained"
+				reason := "recovery unavailable: " + c.addFirstReason(inc.ID, err) + "; the node is not cordoned or drained"
 				c.deferStep(inc, step, metrics.DeferRecoveryUnavailable)
 				c.logOnceStepUnavailable(inc, step, reason)
 				return nil

@@ -31,6 +31,9 @@ func (r *PoolRefusal) Error() string {
 }
 func (r *PoolRefusal) Unwrap() error { return ErrAddFirstUnavailable }
 
+// KubeNeuronText marks the refusal's text as KubeNeuron's own (owntext.Own).
+func (r *PoolRefusal) KubeNeuronText() {}
+
 // Stable reason codes shared by provider checks and operator-facing pool assessments.
 const (
 	PoolFixedSizeUndeclared = "fixed-size-undeclared"

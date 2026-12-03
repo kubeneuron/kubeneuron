@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/operations"
+	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 const errorPoison = "poison-account-4417 198.51.100.9"
@@ -96,5 +99,75 @@ func TestRuntimeConfigLeavesThePublishedReadErrorToTheLog(t *testing.T) {
 	}
 	if !strings.Contains(logged.String(), errorPoison) {
 		t.Fatalf("log %q lacks the error", logged.String())
+	}
+}
+
+// failingDecisions answers each incident mutation with err.
+type failingDecisions struct {
+	*fakeOperator
+	err error
+}
+
+func (o *failingDecisions) ResolveIncidentRequest(context.Context, string, string, string, int, string) (*types.Incident, bool, error) {
+	return nil, false, o.err
+}
+
+func (o *failingDecisions) AcknowledgeIncident(context.Context, string, string, string, int, string) (*types.Incident, bool, error) {
+	return nil, false, o.err
+}
+
+func (o *failingDecisions) ResolveSettledCloudOperation(context.Context, string, string, string, int, string) (*types.Incident, bool, error) {
+	return nil, false, o.err
+}
+
+// Resolve, settle, acknowledge and a decision send KubeNeuron's own
+// refusal, and a fixed text in place of a store's or a dependency's error.
+func TestIncidentMutationsLeaveDependencyTextToTheLog(t *testing.T) {
+	for _, path := range []struct{ name, url, body string }{
+		{"resolve", "/api/v1/incidents/inc-1/resolve", `{"actor":"alice"}`},
+		{"settle", "/api/v1/incidents/inc-1/resolve", `{"actor":"alice","cloud_operation_settled":true}`},
+		{"acknowledge", "/api/v1/incidents/inc-1/acknowledge", `{"actor":"alice"}`},
+		{"approve", "/api/v1/incidents/inc-1/approve", `{"actor":"alice"}`},
+	} {
+		for name, tc := range map[string]struct {
+			err   error
+			shown string
+		}{
+			"own":              {fmt.Errorf("%w: incident inc-1 changed since it was read", store.ErrConflict), "changed since it was read"},
+			"foreign conflict": {fmt.Errorf("%w: %w", store.ErrConflict, foreignError{}), "the controller log has the error"},
+			"foreign refusal":  {foreignError{}, "the controller log has the error"},
+		} {
+			t.Run(path.name+"/"+name, func(t *testing.T) {
+				logged := captureLog(t)
+				op := &failingDecisions{fakeOperator: &fakeOperator{decisionErr: tc.err}, err: tc.err}
+				r := operatorRequest("POST", path.url, "secret", path.body)
+				r.Header.Set("Idempotency-Key", "k1")
+				rec := httptest.NewRecorder()
+				operatorServer(op, "secret").ServeHTTP(rec, r)
+				if rec.Code < 400 || !strings.Contains(rec.Body.String(), tc.shown) || strings.Contains(rec.Body.String(), errorPoison) {
+					t.Fatalf("= %d %q, want %q", rec.Code, rec.Body.String(), tc.shown)
+				}
+				if wrapsForeign := errors.As(tc.err, new(foreignError)); wrapsForeign != strings.Contains(logged.String(), errorPoison) {
+					t.Fatalf("log %q; want the dependency's text there: %v", logged.String(), wrapsForeign)
+				}
+			})
+		}
+	}
+}
+
+// The recovery availability of an incident is read from the records as an
+// ordinary reader gets them: an old hold's reason is withheld there too.
+func TestRecoveryAvailabilityLeavesOutAnOldHoldsReason(t *testing.T) {
+	inc := &types.Incident{ID: "inc-1", State: types.StateAwaitingApproval}
+	audit := []*types.AuditEntry{{IncidentID: "inc-1", Actor: "system", Action: "provider-recovery-unavailable", Result: "dependency said " + errorPoison}}
+	rec := httptest.NewRecorder()
+	operatorServer(&auditOperator{fakeOperator: &fakeOperator{}, inc: inc, audit: audit}, "secret").
+		ServeHTTP(rec, operatorRequest("GET", "/api/v1/incidents/inc-1", "secret", ""))
+	var got IncidentDetail
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+		t.Fatalf("= %d %q", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), errorPoison) || got.RecoveryAvailability == nil || got.RecoveryAvailability.Reason != types.AuditDetailsWithheld {
+		t.Fatalf("recovery availability %+v in %q", got.RecoveryAvailability, rec.Body.String())
 	}
 }

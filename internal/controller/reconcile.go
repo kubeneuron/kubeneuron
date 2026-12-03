@@ -1448,7 +1448,7 @@ func (c *Controller) verifyAgainstObservationReport(ctx context.Context, inc *ty
 func (c *Controller) verifyWithoutCurrentReport(ctx context.Context, inc *types.Incident, vendor types.AcceleratorVendor, absence string) (bool, string) {
 	selected, err := c.AcceleratorObservationProfile(ctx, inc.Target.Node, repairNodeUID(inc), vendor)
 	if err != nil {
-		return false, absence + "; cannot tell whether a runtime profile selects the node: " + err.Error()
+		return false, absence + "; cannot tell whether a runtime profile selects the node: " + c.ownReason(inc.ID, err)
 	}
 	if selected != nil {
 		return false, absence
@@ -1503,6 +1503,21 @@ func (c *Controller) logReducedVerificationOnce(inc *types.Incident, vendor type
 func (c *Controller) recoverOrphanedExecution(ctx context.Context, inc *types.Incident) error {
 	return c.transition(ctx, inc, types.StateEvaluating, "system", "recover",
 		"controller restarted mid-step; re-evaluating (idempotent action IDs)", nil)
+}
+
+// markStepEnd is params with types.AuditDetailParam, empty unless set, when
+// the record is the controller's move out of EXECUTING to EVALUATING or
+// VERIFYING: a step's end, or one of the controller's own. Such a record
+// without it was written by an earlier release, where the two cannot be
+// told apart (types.WithholdDetails).
+func markStepEnd(from, to types.IncidentState, actor string, params map[string]string) map[string]string {
+	if !types.StepEndRecord(from, to, actor) {
+		return params
+	}
+	if _, ok := params[types.AuditDetailParam]; ok {
+		return params
+	}
+	return withDetail(params, "")
 }
 
 // transition applies a validated state change and persists the incident and
@@ -1573,7 +1588,7 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 		release = hadSlotBit
 		inc.RemediationSlotHeld = false
 	}
-	params = c.decisionNodeContext(ctx, inc.Target.Node, params)
+	params = markStepEnd(from, to, actor, c.decisionNodeContext(ctx, inc.Target.Node, params))
 	ending := takePendingStepAudit(ctx, inc, from)
 	stepBusy := false
 	if err := c.store.WithTx(ctx, func(tx store.Tx) error {
@@ -1944,6 +1959,16 @@ func (c *Controller) appendAudit(ctx context.Context, inc *types.Incident, actor
 		FromState: inc.State, ToState: inc.State,
 		Actor: actor, Action: action, Result: result, DryRun: inc.DryRun,
 	})
+}
+
+// markRecoveryHeld adds an empty AuditDetailParam to the params of a
+// recovery-held row: its reason is KubeNeuron's own sentence, which an
+// ordinary read shows. Old rows without it are withheld.
+func markRecoveryHeld(action string, params map[string]string) map[string]string {
+	if !types.RecoveryHeldRecord(action) {
+		return params
+	}
+	return withDetail(params, "")
 }
 
 // --- helpers ---

@@ -10,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/operations"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -68,44 +68,15 @@ func operationsError(w http.ResponseWriter, err error) {
 	}
 }
 
-// writeOwnError sends err's text when ownErrorText says KubeNeuron wrote it
+// writeOwnError sends err's text when owntext.Is says KubeNeuron wrote it
 // all, and otherwise fixed, with err in the controller log.
 func writeOwnError(w http.ResponseWriter, err error, status int, fixed string) {
-	if ownErrorText(err) {
+	if owntext.Is(err) {
 		http.Error(w, refusalText(err), status)
 		return
 	}
 	slog.Warn("operator API request failed", "status", status, "err", err)
 	http.Error(w, fixed+"; the controller log has the error", status)
-}
-
-var (
-	plainErrorType   = reflect.TypeOf(errors.New(""))
-	wrapErrorType    = reflect.TypeOf(fmt.Errorf("%w", errors.New("")))
-	wrapErrorsType   = reflect.TypeOf(fmt.Errorf("%w%w", errors.New(""), errors.New("")))
-	joinedErrorsType = reflect.TypeOf(errors.Join(errors.New("")))
-)
-
-// ownErrorText reports whether err and every error it wraps were made by
-// errors.New, fmt.Errorf or errors.Join: text KubeNeuron wrote, not an error
-// value of a dependency.
-func ownErrorText(err error) bool {
-	switch reflect.TypeOf(err) {
-	case plainErrorType, wrapErrorType, wrapErrorsType, joinedErrorsType:
-	default:
-		return false
-	}
-	switch e := err.(type) {
-	case interface{ Unwrap() []error }:
-		for _, inner := range e.Unwrap() {
-			if !ownErrorText(inner) {
-				return false
-			}
-		}
-	case interface{ Unwrap() error }:
-		return ownErrorText(e.Unwrap())
-	}
-	return true
 }
 
 func (s *Server) handleFleetReadiness(w http.ResponseWriter, r *http.Request) {

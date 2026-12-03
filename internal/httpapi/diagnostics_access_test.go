@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -42,7 +43,8 @@ func TestIncidentDetailWithholdsWhatTheDiagnosticsRouteServes(t *testing.T) {
 	if plain.Code != http.StatusOK || strings.Contains(plain.Body.String(), "poison") || strings.Contains(plain.Body.String(), "10.9.8.7") {
 		t.Fatalf("ordinary read = %d %s", plain.Code, plain.Body.String())
 	}
-	for _, want := range []string{`"details_withheld":true`, types.StepCompleteNote, types.AuditDetailsWithheld, "KubeNeuron stopped."} {
+	withheld, _ := json.Marshal(types.AuditDetailsWithheld)
+	for _, want := range []string{`"details_withheld":true`, types.StepCompleteNote, string(withheld), "KubeNeuron stopped."} {
 		if !strings.Contains(plain.Body.String(), want) {
 			t.Fatalf("ordinary read lacks %q: %s", want, plain.Body.String())
 		}

@@ -88,6 +88,23 @@ func TestPlaybookValidationRejectsUnknownAction(t *testing.T) {
 	}
 }
 
+// A step's params are copied into its audit record, beside the controller's
+// own; a step cannot take the name of one of those.
+func TestPlaybookValidationRejectsReservedParams(t *testing.T) {
+	p := &Playbook{
+		Name:   "reserved",
+		Target: "node",
+		Steps:  []Step{{Name: "cordon", Action: "platform.cordon", Params: map[string]string{types.AuditDetailParam: ""}}},
+	}
+	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("Validate() error = %v, want reserved", err)
+	}
+	p.Steps[0].Params = map[string]string{"detail": "x"}
+	if err := p.Validate(); err != nil {
+		t.Fatalf("a param named detail: %v", err)
+	}
+}
+
 func TestStateMachineTransitions(t *testing.T) {
 	legal := [][2]types.IncidentState{
 		{types.StateOpen, types.StateEvaluating},

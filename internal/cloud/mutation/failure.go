@@ -12,3 +12,7 @@ type Failure struct {
 
 func (e *Failure) Error() string { return e.Reason }
 func (e *Failure) Unwrap() error { return e.Cause }
+
+// KubeNeuronText marks Reason as KubeNeuron's own text (owntext.Own); the
+// provider's error is Cause.
+func (e *Failure) KubeNeuronText() {}

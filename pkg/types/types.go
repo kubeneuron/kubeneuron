@@ -311,6 +311,10 @@ type TerminalIncidentError struct {
 func (e *TerminalIncidentError) Error() string { return e.Err.Error() }
 func (e *TerminalIncidentError) Unwrap() error { return e.Err }
 
+// KubeNeuronWrapper says the error's text is the wrapped error's
+// (owntext.Wrapper).
+func (e *TerminalIncidentError) KubeNeuronWrapper() {}
+
 // WithTerminalState annotates a refusal while preserving its original cause.
 func (s IncidentState) WithTerminalState(err error) error {
 	if err != nil && s.Terminal() {

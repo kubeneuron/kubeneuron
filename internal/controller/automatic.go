@@ -71,7 +71,7 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 	}
 	labels, err := c.nodeLabelsForConfinement(ctx, inc.Target.Node)
 	if err != nil {
-		return policyPark, fmt.Sprintf("the node's labels cannot be read (%v)", err)
+		return policyPark, fmt.Sprintf("the node's labels cannot be read (%s)", c.ownReason(inc.ID, err))
 	}
 	if !auto.SelectsNode(labels) {
 		return policyPark, "the node is outside the policy's node pools"
@@ -102,7 +102,7 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 		}
 	}
 	if tripped, err := c.breakerTripped(ctx, pol); err != nil {
-		return policyPark, fmt.Sprintf("the circuit breaker state cannot be read (%v)", err)
+		return policyPark, fmt.Sprintf("the circuit breaker state cannot be read (%s)", c.ownReason(inc.ID, err))
 	} else if tripped {
 		return policyPark, "the circuit breaker tripped for this revision of the policy; change the policy to return it to automatic"
 	}
@@ -110,11 +110,11 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 
 	open, err := c.openIncidents(ctx)
 	if err != nil {
-		return policyHold, fmt.Sprintf("open incidents cannot be read (%v)", err)
+		return policyHold, fmt.Sprintf("open incidents cannot be read (%s)", c.ownReason(inc.ID, err))
 	}
 	nodes, err := c.policyPoolOf(ctx, auto, pool, open)
 	if err != nil {
-		return policyHold, fmt.Sprintf("the node inventory cannot be read (%v)", err)
+		return policyHold, fmt.Sprintf("the node inventory cannot be read (%s)", c.ownReason(inc.ID, err))
 	}
 	// Circuit breaker: too large a share of the pool is unhealthy at once.
 	// That looks like a monitoring fault or a shared cause, not N broken
@@ -146,7 +146,7 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 			if err != nil {
 				// An unreadable pool looks like a shared cause, which is
 				// exactly what the breaker exists for: never read it as healthy.
-				return policyHold, fmt.Sprintf("the readiness of pool node %s cannot be read (%v)", name, err)
+				return policyHold, fmt.Sprintf("the readiness of pool node %s cannot be read (%s)", name, c.ownReason(inc.ID, err))
 			}
 			if !ready {
 				unhealthy[name] = true
@@ -171,7 +171,7 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 		}
 		authorised, recorded, err := c.policyRecovery(ctx, other.ID, actor)
 		if err != nil {
-			return policyHold, fmt.Sprintf("audit trail cannot be read (%v)", err)
+			return policyHold, fmt.Sprintf("audit trail cannot be read (%s)", c.ownReason(inc.ID, err))
 		}
 		if !authorised {
 			continue
@@ -193,7 +193,7 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 	since := time.Now().Add(-auto.NodeCooldown)
 	recent, err := c.store.ListIncidents(ctx, store.IncidentFilter{Node: inc.Target.Node, ActiveSince: since})
 	if err != nil {
-		return policyHold, fmt.Sprintf("the node's recent incidents cannot be read (%v)", err)
+		return policyHold, fmt.Sprintf("the node's recent incidents cannot be read (%s)", c.ownReason(inc.ID, err))
 	}
 	for _, other := range recent {
 		if other.ID == inc.ID {
@@ -201,7 +201,7 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 		}
 		authorised, err := c.authorisedBy(ctx, other.ID, actor, since)
 		if err != nil {
-			return policyHold, fmt.Sprintf("audit trail cannot be read (%v)", err)
+			return policyHold, fmt.Sprintf("audit trail cannot be read (%s)", c.ownReason(inc.ID, err))
 		}
 		if authorised {
 			return policyHold, fmt.Sprintf("this policy started a recovery of the node less than %s ago", auto.NodeCooldown)

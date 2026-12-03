@@ -291,6 +291,7 @@ func (c *Controller) holdForProvider(ctx context.Context, inc *types.Incident, r
 		if code != "" {
 			row.Params = map[string]string{"code": code}
 		}
+		row.Params = markRecoveryHeld(row.Action, row.Params)
 		if err := c.store.AppendAudit(ctx, row); err != nil {
 			return err
 		}
