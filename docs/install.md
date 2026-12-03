@@ -805,7 +805,7 @@ kubectl -n kube-neuron get secret kubeneuron-operator-api-token \
 For a manual installation, use the token file created in step 4:
 
 ```sh
-curl -H "Authorization: Bearer $(cat operator-token)" http://<controller>:8080/api/v1/nodes
+curl -fsS -H "Authorization: Bearer $(cat operator-token)" http://<controller>:8080/api/v1/nodes
 ```
 
 Agent DaemonSet readiness means "durable controller registration
