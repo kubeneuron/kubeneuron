@@ -165,7 +165,7 @@ jobs:
   # job exactly as the release's do.
   images:
     if: github.repository == 'kubeneuron/kubeneuron'
-    needs: [gates, source-metadata, upgrade-rehearsal]
+    needs: [gates, source-metadata, upgrade-rehearsal, upgrade-rehearsal-install]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -558,3 +558,69 @@ jobs:
           # images.txt, and the GHCR login fallback for the baseline images.
           GH_TOKEN: ${{ github.token }}
         run: bash hack/kind-upgrade-rollback.sh
+
+  # The same upgrade through the installer a user runs, one store per job so
+  # the four jobs run beside upgrade-rehearsal and add little wall-clock time:
+  # hack/kind-upgrade-install.sh installs the baseline with its own install.sh,
+  # seeds an incident, a password user, the static token, an agent journal with
+  # an interrupted step and one with a damaged line (written by the baseline's
+  # journal code), upgrades with deploy/install.sh in one call, and asserts that
+  # all of them are kept or recovered and no interrupted step runs again.
+  upgrade-rehearsal-install:
+    if: github.repository == 'kubeneuron/kubeneuron'
+    needs: [gates]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        baseline: [v1.0.0-rc.2, v1.0.0-rc.1]
+        store: [sqlite, postgres]
+    env:
+      BASELINE: ${{ matrix.baseline }}
+      STORE: ${{ matrix.store }}
+      RELEASE_REPO: ${{ github.repository }}
+      CLUSTER_NAME: kubeneuron-upgrade-install-ci
+      KIND_VERSION: v0.32.0
+      KIND_SHA256: 50030de23cf40a18505f20426f6a8506bedf13c6e509244bd1fa9463721b0f54
+      KUBECTL_VERSION: v1.33.12
+      KUBECTL_SHA256: fe80ae4133b44fa2077db4af144e80765eb1b3b2eede55fbff6933c4374d8c6e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Builds the seed program from the baseline's tree.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: env.BASELINE != ''
+        with:
+          go-version: "1.27.4"
+          cache: true
+
+      # As in upgrade-rehearsal.
+      - name: Install pinned Kubernetes clients
+        if: env.BASELINE != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          tools="$RUNNER_TEMP/kubeneuron-tools"
+          mkdir -p "$tools"
+          curl --fail --location --retry 3 \
+            --output "$tools/kind" \
+            "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          printf '%s  %s\n' "$KIND_SHA256" "$tools/kind" | sha256sum --check -
+          curl --fail --location --retry 3 \
+            --output "$tools/kubectl" \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          printf '%s  %s\n' "$KUBECTL_SHA256" "$tools/kubectl" | sha256sum --check -
+          chmod 0755 "$tools/kind" "$tools/kubectl"
+          echo "$tools" >> "$GITHUB_PATH"
+
+      - name: Rehearse the install.sh upgrade from ${{ env.BASELINE }} on ${{ env.STORE }}
+        env:
+          # `gh release download` of the baseline install.sh, install manifest
+          # and images.txt, and the GHCR login fallback for the baseline images.
+          GH_TOKEN: ${{ github.token }}
+        run: bash hack/kind-upgrade-install.sh
