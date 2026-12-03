@@ -1277,7 +1277,7 @@ cloud_setup_note() {
   local clouds
   clouds=$(kubectl get nodes -o jsonpath='{.items[*].spec.providerID}' 2>/dev/null | tr ' ' '\n' | awk -F:// 'NF > 1 {print $1}' | sort -u) || clouds=
   case $clouds in
-  aws) echo "To configure it on EKS, follow docs/cloud-aws.md, section Permissions and preflight." ;;
+  aws) echo "To configure it on EKS, follow docs/cloud-aws.md, section Give the controller an AWS role." ;;
   azure) echo "To configure it on AKS, follow docs/cloud-azure.md, section Setup." ;;
   gce) echo "To configure it on GKE, follow docs/cloud-gcp.md, section Setup." ;;
   *) echo "To configure a provider, see docs/cloud-aws.md, docs/cloud-azure.md or docs/cloud-gcp.md." ;;
