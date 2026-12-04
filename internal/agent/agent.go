@@ -653,7 +653,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer a.shutdownHealthServer(healthServer)
 
 	if err := a.registerAtStart(ctx); err != nil {
-		a.log.Warn("initial registration failed, will retry", "err", err)
+		a.log.Warn("initial registration failed, will retry", "reason", registrationFailureReason(err))
 	}
 	a.reportNVIDIA(ctx)
 	a.reportAdapters(ctx)
@@ -2605,7 +2605,7 @@ func (a *Agent) recordRegistrationFailure(registrationErr error) {
 			"controller registration never acknowledged",
 			"since", a.firstRegistrationTry,
 			"stale_after", a.cfg.RegistrationStaleAfter,
-			"err", registrationErr,
+			"reason", registrationFailureReason(registrationErr),
 		)
 		return
 	}
@@ -2632,7 +2632,7 @@ func (a *Agent) recordRegistrationFailure(registrationErr error) {
 		"controller registration acknowledgment lost",
 		"last_ack", lastAck,
 		"stale_after", a.cfg.RegistrationStaleAfter,
-		"err", registrationErr,
+		"reason", registrationFailureReason(registrationErr),
 	)
 }
 

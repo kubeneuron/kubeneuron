@@ -468,8 +468,9 @@ cordon, drain and replace steps still run.
 
 1. Read the agent's own verdict:
    `kubectl -n <ns> logs ds/<name>-agent | grep -i "registration"` — look
-   for `controller registration never acknowledged` and the error it
-   carries (TLS, 401/403, connection refused).
+   for `controller registration never acknowledged` and the reason it
+   carries (a failed TLS handshake, a `401` or `403` status, a refused
+   connection). The reason does not name the controller's address.
 2. Follow the identity ladder in
    [troubleshooting](troubleshooting.md#agent-pods-are-running-but-not-ready): CA
    mismatch, expired leaf (hard 100-day ceiling), URI-SAN vs. a recreated

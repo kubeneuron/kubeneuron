@@ -424,3 +424,59 @@ func TestRunRegistersSoonerUntilTheControllerAnswers(t *testing.T) {
 		}
 	})
 }
+
+// An outage longer than the stale bound logs its warnings with the reason the
+// registration failed and not with the request's error, which names the
+// controller's address: at start, when the agent was never acknowledged, and
+// when an acknowledged agent loses the controller.
+func TestLongOutageLogsTheReasonWithoutTheAddress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		a := newTestAgent(t, "http://controller.test", &testClock{}, slog.New(slog.NewJSONHandler(&logs, nil)))
+		a.now = time.Now
+		a.cfg.RegistrationInterval = defaultRegistrationInterval
+		a.cfg.RegistrationStaleAfter = defaultRegistrationStaleAfter
+		a.watcher.Path = t.TempDir() + "/no-kmsg"
+		listener := &idleListener{closed: make(chan struct{})}
+		a.listen = func(_, _ string) (net.Listener, error) { return listener, nil }
+		start := time.Now()
+		a.client.Transport = pollTransport(func(req *http.Request) (*http.Response, error) {
+			// Down for the first 100 seconds, up for 50, then down again.
+			if since := time.Since(start); since < 100*time.Second || since >= 150*time.Second {
+				return nil, refused()
+			}
+			return registrationAnswer(req), nil
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- a.Run(ctx) }()
+		time.Sleep(300 * time.Second)
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Run() error = %v", err)
+		}
+		synctest.Wait()
+
+		for _, msg := range []string{
+			"initial registration failed, will retry",
+			"controller registration never acknowledged",
+			"controller registration acknowledgment lost",
+		} {
+			lines := logLines(t, &logs, msg)
+			if len(lines) != 1 {
+				t.Errorf("%q lines = %d, want 1; logs: %s", msg, len(lines), logs.String())
+				continue
+			}
+			if got, want := lines[0]["reason"], "the controller refused the connection"; got != want {
+				t.Errorf("%q reason = %v, want %q", msg, got, want)
+			}
+			if _, ok := lines[0]["err"]; ok {
+				t.Errorf("%q carries the request's error: %v", msg, lines[0])
+			}
+		}
+		if strings.Contains(logs.String(), "10.96.0.1") || strings.Contains(logs.String(), "controller.test") {
+			t.Errorf("logs name the controller's address: %s", logs.String())
+		}
+	})
+}
