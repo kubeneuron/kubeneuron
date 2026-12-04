@@ -210,10 +210,7 @@ type escapeFinding struct {
 // returns where every marker ended up.
 func runEscapeHarness(t *testing.T, routes map[string]any, pass string) escapeResult {
 	t.Helper()
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed; the panel is not rendered")
-	}
+	node := lookNode(t, "the panel is not rendered")
 	raw, err := os.ReadFile("dist/index.html")
 	if err != nil {
 		t.Fatal(err)
@@ -262,9 +259,7 @@ func runEscapeHarness(t *testing.T, routes map[string]any, pass string) escapeRe
 // style or event attribute or an unquoted one, and every field the panel reads
 // is one the API sends.
 func TestPanelEscapesEveryServerValue(t *testing.T) {
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node is not installed; the panel is not rendered")
-	}
+	lookNode(t, "the panel is not rendered")
 	passes := []string{"hostile"}
 	longest := 0
 	for _, values := range escapeVariants {

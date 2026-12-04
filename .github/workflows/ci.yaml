@@ -167,11 +167,17 @@ jobs:
         if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
         env:
           KUBENEURON_TEST_POSTGRES_DSN: postgres://postgres:test@127.0.0.1:5432/kubeneuron?sslmode=disable
+          # The panel tests under web/ run the panel in the Node.js of the
+          # runner image. Without node they fail here instead of skipping,
+          # which go test without -v would not show.
+          KUBENEURON_TEST_REQUIRE_NODE: "1"
         # -timeout 30m, not the default 10m per package. internal/controller
         # under -race takes minutes, and a hosted runner under load can cross
         # 600s and die with "test timed out" — an unexplained red that passes
         # on re-run, which is the most expensive kind of CI failure there is.
-        run: go test -race -count=1 -timeout 30m ./...
+        run: |
+          node --version
+          go test -race -count=1 -timeout 30m ./...
 
   # This commit's images for the kind jobs of one architecture, built once
   # per run rather than in each of them, the way the kind scripts build them

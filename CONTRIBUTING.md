@@ -20,6 +20,9 @@ and `make docker` image builds. Kubernetes API/operator work also needs `kubectl
 checked-in integration target uses Docker, jq, kind v0.32.0, and kubectl
 v1.33.12 to create a digest-pinned Kubernetes v1.33.12 cluster. Kubernetes
 1.29+ remains the API minimum, while unit tests require no cluster or GPU.
+The web panel tests run the panel's script in Node.js. Without `node` on the
+PATH they are skipped; with `KUBENEURON_TEST_REQUIRE_NODE=1`, which CI sets,
+they fail instead of being skipped.
 
 ```sh
 make build      # build all four binaries into bin/

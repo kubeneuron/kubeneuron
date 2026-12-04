@@ -47,10 +47,7 @@ func TestPanelKeepsNoToken(t *testing.T) {
 	if strings.Contains(page, `"Authorization"`) || strings.Contains(page, `sessionStorage.setItem("kn-token"`) || strings.Contains(page, "localStorage") {
 		t.Fatal("the panel sets an Authorization header or stores a token")
 	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed; the sign-in is not run")
-	}
+	node := lookNode(t, "the sign-in is not run")
 	script := `
 const store = () => { const m = new Map(); return {getItem: k => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k), dump: () => [...m.entries()]}; };
 const sessionStorage = store(), localStorage = store();
@@ -141,10 +138,7 @@ func TestPanelKeepsTheCommandForAnActionASessionCannotDo(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := string(raw)
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed; the refusal is not run")
-	}
+	node := lookNode(t, "the refusal is not run")
 	script := `
 const els = {};
 const $ = id => els[id] || (els[id] = {textContent:""});

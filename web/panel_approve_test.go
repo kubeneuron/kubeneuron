@@ -72,10 +72,7 @@ const currentPreview = `{"schema":"impact-preview/v1","digest":"sha256:cur","nod
 // route answers with previews in turn.
 func runApprove(t *testing.T, previews []previewAnswer, steps ...string) approveRun {
 	t.Helper()
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed; the panel is not run")
-	}
+	node := lookNode(t, "the panel is not run")
 	raw, err := os.ReadFile("dist/index.html")
 	if err != nil {
 		t.Fatal(err)

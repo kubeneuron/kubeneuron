@@ -49,10 +49,7 @@ func TestPanelShowsSuccessorAndSettlement(t *testing.T) {
 	if !regexp.MustCompile(`\.concat\(successorRows\(d\), cloudSettlementRows\(d\), replacementRows\(d\)\)`).MatchString(page) {
 		t.Fatal("renderDrawer does not add the successor and settlement rows")
 	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed; the rows are not rendered")
-	}
+	node := lookNode(t, "the rows are not rendered")
 	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
 	if escLine == "" {
 		t.Fatal("panel has no esc")
@@ -118,10 +115,7 @@ func TestPanelNamesTheDeviceWithoutAUUID(t *testing.T) {
 	if !strings.Contains(page, ".concat(evidenceRows(d), trainingJobRows(d), targetRows(inc))") {
 		t.Fatal("renderDrawer does not add the target rows")
 	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed; the rows are not rendered")
-	}
+	node := lookNode(t, "the rows are not rendered")
 	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
 	incidents := []map[string]any{
 		{"target": map[string]string{"node": "w", "gpu_uuid": "GPU-1"}},
@@ -223,10 +217,7 @@ func TestPanelShowsTheReplacementAndAMissingNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := string(raw)
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed; the rows are not rendered")
-	}
+	node := lookNode(t, "the rows are not rendered")
 	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
 	script := escLine + "\n" + panelFunction(t, page, "replacementRows") + "\n" + panelFunction(t, page, "nodeConditionsSummary") + `
 process.stdout.write(JSON.stringify({
@@ -269,10 +260,7 @@ func TestPanelSaysTheImpactPreviewIsOff(t *testing.T) {
 	if !strings.Contains(page, `e.status === 404 ? {digest: "", unavailable: true, doc: null, off: true}`) {
 		t.Fatal("the drawer does not treat a 404 from the preview route as previews off")
 	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed; the preview text is not rendered")
-	}
+	node := lookNode(t, "the preview text is not rendered")
 	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
 	script := escLine + "\n" + panelFunction(t, page, "renderImpact") + `
 const inc = {approval_epoch: 2};
@@ -310,10 +298,7 @@ func panelScript(t *testing.T, functions []string, script string, input, out any
 		t.Fatal(err)
 	}
 	page := string(raw)
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed; the panel functions are not run")
-	}
+	node := lookNode(t, "the panel functions are not run")
 	source := []string{}
 	for _, decl := range []string{`(?m)^const esc = .*$`, `(?m)^const ACTIVE = .*$`} {
 		line := regexp.MustCompile(decl).FindString(page)
@@ -560,10 +545,7 @@ func TestPanelOverviewListsRemoveFirstHeld(t *testing.T) {
 	if !strings.Contains(page, `const held = removeFirstHeld(incs);`) || !strings.Contains(page, `id="removeFirstHeld"`) {
 		t.Fatal("renderOverview does not show the remove-first lines")
 	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed; the lines are not rendered")
-	}
+	node := lookNode(t, "the lines are not rendered")
 	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
 	script := escLine + "\n" + panelFunction(t, page, "removeFirstHeld") + `
 process.stdout.write(JSON.stringify([
@@ -1444,10 +1426,7 @@ func TestPanelShowsAnAuditKindItDoesNotKnow(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := string(raw)
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed; the rows are not rendered")
-	}
+	node := lookNode(t, "the rows are not rendered")
 	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
 	script := escLine + "\n" + panelFunction(t, page, "utcTime") + "\n" + panelFunction(t, page, "renderAudit") + `
 const rows = {innerHTML: ""};
@@ -1479,10 +1458,7 @@ func TestPanelNamesTheWithdrawalOfAResetThatCannotSucceed(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := string(raw)
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed; the rows are not rendered")
-	}
+	node := lookNode(t, "the rows are not rendered")
 	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
 	script := escLine + "\n" + panelFunction(t, page, "decisionBinding") + `
 process.stdout.write(JSON.stringify({
@@ -1523,10 +1499,7 @@ func TestOverviewCountsOnlyExpectedAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
+	node := lookNode(t, "")
 	script := panelFunction(t, string(raw), "agentStartRefusalText") + panelFunction(t, string(raw), "agentStartRefusalLink") +
 		panelFunction(t, string(raw), "agentLive") + panelFunction(t, string(raw), "gpuCounts") + panelFunction(t, string(raw), "lastKnownCaption") +
 		panelFunction(t, string(raw), "renderOverview") + `
@@ -1563,10 +1536,7 @@ func TestPanelSaysWhereDetailsWereWithheld(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := string(raw)
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed; the timeline is not rendered")
-	}
+	node := lookNode(t, "the timeline is not rendered")
 	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
 	script := escLine + "\n" + panelFunction(t, page, "utcTime") + "\n" + panelFunction(t, page, "recoveryActionLabel") + "\n" +
 		panelFunction(t, page, "renderTimeline") + `
@@ -1748,10 +1718,7 @@ func TestPanelShowsTheGPUsOfANodeWithoutALiveAgentAsLastKnown(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := string(raw)
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed; the rows are not rendered")
-	}
+	node := lookNode(t, "the rows are not rendered")
 	script := "const ACTIVE = s => s !== \"RESOLVED\";\nconst cache = {incidents: [{state: \"NEEDS_HUMAN\", target: {node: \"stale\", gpu_uuid: \"GPU-s1\"}}]};\n" +
 		panelFunction(t, page, "utcTime") + "\n" + panelFunction(t, page, "agentStartRefusalText") + "\n" +
 		panelFunction(t, page, "agentReporting") + "\n" + panelFunction(t, page, "agentLive") + "\n" +
