@@ -927,6 +927,15 @@ func (e candidateSchemaError) Error() string { return "candidate schema: " + e.e
 func (e candidateSchemaError) Unwrap() error { return e.err }
 func (candidateSchemaError) KubeNeuronText() {}
 
+// classRuleError is a class check's refusal of a requested class. Its
+// sentence is KubeNeuron's own, with the class quoted, so the refusal names
+// the class and the rule (escaped) instead of a fixed text.
+type classRuleError struct{ err error }
+
+func (e classRuleError) Error() string { return e.err.Error() }
+func (e classRuleError) Unwrap() error { return e.err }
+func (classRuleError) KubeNeuronText() {}
+
 func decodeSingleCandidateDocument(content []byte, destination any, knownFields bool) error {
 	decoder := yaml.NewDecoder(strings.NewReader(string(content)))
 	decoder.KnownFields(knownFields)
@@ -2431,7 +2440,7 @@ func (m *Manager) CreateSimulation(ctx context.Context, actor string, request Si
 		return nil, false, owntext.New("actor, node, class, rationale, and idempotency key are required")
 	}
 	if err := request.Class.Validate(); err != nil {
-		return nil, false, err
+		return nil, false, classRuleError{err}
 	}
 	if request.Severity == "" {
 		request.Severity = types.SeverityWarning
