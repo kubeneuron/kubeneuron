@@ -918,11 +918,20 @@ func compileCandidate(content []byte) (candidateBundle, json.RawMessage, error) 
 	return bundle, normalized, nil
 }
 
+// candidateSchemaError is a YAML decoder's error about an uploaded
+// candidate. Its text describes only the uploader's own document, so the
+// refusal quotes it (escaped) instead of a fixed text.
+type candidateSchemaError struct{ err error }
+
+func (e candidateSchemaError) Error() string { return "candidate schema: " + e.err.Error() }
+func (e candidateSchemaError) Unwrap() error { return e.err }
+func (candidateSchemaError) KubeNeuronText() {}
+
 func decodeSingleCandidateDocument(content []byte, destination any, knownFields bool) error {
 	decoder := yaml.NewDecoder(strings.NewReader(string(content)))
 	decoder.KnownFields(knownFields)
 	if err := decoder.Decode(destination); err != nil {
-		return fmt.Errorf("candidate schema: %w", err)
+		return candidateSchemaError{err}
 	}
 	// A second YAML document is a configuration-smuggling attempt. A review is
 	// always for exactly one object, so an uploader cannot hide a different CR
@@ -932,7 +941,7 @@ func decodeSingleCandidateDocument(content []byte, destination any, knownFields 
 		if err == nil {
 			return owntext.New("candidate schema: exactly one document is required")
 		}
-		return fmt.Errorf("candidate schema: %w", err)
+		return candidateSchemaError{err}
 	}
 	return nil
 }
