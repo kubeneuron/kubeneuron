@@ -38,16 +38,7 @@ var codeSpanRe = regexp.MustCompile("`([^`]+)`")
 // referenceMetricsKnownGaps lists the differences between the page and the
 // code that are known and not yet corrected. An entry that no longer matches a
 // difference fails the test, so the list only shrinks.
-var referenceMetricsKnownGaps = map[string]bool{
-	"missing: kubeneuron_agent_health_source":               true,
-	"missing: kubeneuron_agent_signal_source_unavailable":   true,
-	"missing: kubeneuron_cordon_state_unreadable_nodes":     true,
-	"missing: kubeneuron_forced_unmanaged_evictions_total":  true,
-	"missing: kubeneuron_replacement_overlap_seconds":       true,
-	"cells: kubeneuron_agent_detections_total":              true,
-	"cells: kubeneuron_agent_detections_deduplicated_total": true,
-	"cells: kubeneuron_agent_events_rejected_total":         true,
-}
+var referenceMetricsKnownGaps = map[string]bool{}
 
 // declaredMetricTypesIn reads the type of every metric declared in files.
 func declaredMetricTypesIn(t *testing.T, files []string) map[string]string {

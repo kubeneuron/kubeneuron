@@ -43,25 +43,7 @@ var proseFlags = map[string][]string{
 // referenceCLIKnownGaps lists the differences between the page and the
 // command tree that are known and not yet corrected. An entry that no longer
 // matches a difference fails the test, so the list only shrinks.
-var referenceCLIKnownGaps = map[string]bool{
-	"flag not in its row: acknowledge --reason":       true,
-	"flag not in its row: audit-events --action":      true,
-	"flag not in its row: audit-events --decision-id": true,
-	"flag not in its row: audit-events --resource-id": true,
-	"flag not in its row: audit-events --since":       true,
-	"flag not in its row: audit-events --until":       true,
-	"flag not in its row: autonomy approve --role":    true,
-	"flag not in its row: autonomy pause --reason":    true,
-	"flag not in its row: autonomy resume --reason":   true,
-	"flag not in its row: autonomy rollback --reason": true,
-	"flag not in its row: health-check --device-id":   true,
-	"flag not in its row: passwd --cost":              true,
-	"no row: completion":                              true,
-	"no row: completion bash":                         true,
-	"no row: completion fish":                         true,
-	"no row: completion powershell":                   true,
-	"no row: completion zsh":                          true,
-}
+var referenceCLIKnownGaps = map[string]bool{}
 
 // cliPage is what the reference page documents: the flags named in each
 // command's rows, and every flag and command path named anywhere.
@@ -149,9 +131,11 @@ func flagsIn(s string) []string {
 	return out
 }
 
-// hasFlag reports whether c accepts --name, its own or inherited.
+// hasFlag reports whether c accepts --name, its own or inherited. Cobra adds
+// --help to every command, and --version to a root with a version, only when
+// the command runs.
 func hasFlag(c *cobra.Command, name string) bool {
-	if name == "help" {
+	if name == "help" || (name == "version" && c == c.Root() && c.Version != "") {
 		return true
 	}
 	return c.Flags().Lookup(name) != nil || c.InheritedFlags().Lookup(name) != nil ||
