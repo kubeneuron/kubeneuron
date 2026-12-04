@@ -11,8 +11,7 @@ import (
 
 // A sign-in body is one JSON object and at most white space after it.
 // Anything else after the object is refused with a fixed sentence and adds
-// no session; a body past the route's limit is refused as before, with 413
-// on the password sign-in.
+// no session; a body past the route's limit is refused with 413.
 func TestSignInRefusesDataAfterTheJSONBody(t *testing.T) {
 	s, handler, _ := basicAuthServer(t)
 	s.SetOperatorAuthenticator(&principalAuth{token: "kube-token-of-alice"})
@@ -41,7 +40,8 @@ func TestSignInRefusesDataAfterTheJSONBody(t *testing.T) {
 		{"/api/v1/session/token", staticSignIn + "x", http.StatusBadRequest, trailing},
 		{"/api/v1/session/token", kubeSignIn + kubeSignIn, http.StatusBadRequest, trailing},
 		{"/api/v1/session/token", staticSignIn + `"`, http.StatusBadRequest, trailing},
-		{"/api/v1/session/token", pad(staticSignIn, maxTokenLoginBytes+1), http.StatusBadRequest, "bad request"},
+		{"/api/v1/session/token", pad(staticSignIn, maxTokenLoginBytes+1), http.StatusRequestEntityTooLarge, "sign-in request is too large"},
+		{"/api/v1/session/token", `{"token":"` + strings.Repeat("x", maxTokenLoginBytes) + `"}`, http.StatusRequestEntityTooLarge, "sign-in request is too large"},
 		{"/api/v1/session/token", `{"token":"static-token"`, http.StatusBadRequest, "bad request"},
 	} {
 		before := len(s.sessions.sessions)

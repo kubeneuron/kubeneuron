@@ -54,6 +54,7 @@ func (b *longBody) Read(p []byte) (int, error) {
 func TestRequestBodiesAreReadOnlyUpToTheirLimit(t *testing.T) {
 	limits := map[string]int{
 		"POST /api/v1/login":                   maxLoginBytes,
+		"POST /api/v1/session/token":           maxTokenLoginBytes,
 		"POST " + types.AgentSignalSourcesPath: 16 << 10,
 	}
 	const defaultLimit = 1 << 20
@@ -73,6 +74,7 @@ func TestRequestBodiesAreReadOnlyUpToTheirLimit(t *testing.T) {
 		pattern string
 		handler http.Handler
 		token   string
+		headers map[string]string
 	}
 	var routes []route
 	for _, pattern := range publicRoutes.patterns {
@@ -80,15 +82,18 @@ func TestRequestBodiesAreReadOnlyUpToTheirLimit(t *testing.T) {
 		// the webhooks need their token, and sign-in its users directory.
 		switch _, path, _ := strings.Cut(pattern, " "); {
 		case strings.HasPrefix(path, "/api/v1/webhooks/"):
-			routes = append(routes, route{pattern, public.Routes(), "hook"})
+			routes = append(routes, route{pattern, public.Routes(), "hook", nil})
 		case path == "/api/v1/login":
-			routes = append(routes, route{pattern, public.Routes(), ""})
+			routes = append(routes, route{pattern, public.Routes(), "", nil})
+		case path == "/api/v1/session/token":
+			// The token sign-in reads a body only from the panel's origin.
+			routes = append(routes, route{pattern, public.Routes(), "", panelOrigin})
 		default:
-			routes = append(routes, route{pattern, operational, "secret"})
+			routes = append(routes, route{pattern, operational, "secret", nil})
 		}
 	}
 	for _, pattern := range agentRoutes.patterns {
-		routes = append(routes, route{pattern, authenticatedAgentRoutes(&acceleratorReportBackend{}), ""})
+		routes = append(routes, route{pattern, authenticatedAgentRoutes(&acceleratorReportBackend{}), "", nil})
 	}
 	tested := 0
 	for _, r := range routes {
@@ -109,6 +114,9 @@ func TestRequestBodiesAreReadOnlyUpToTheirLimit(t *testing.T) {
 			request.Header.Set("Idempotency-Key", "body-limit")
 			if r.token != "" {
 				request.Header.Set("Authorization", "Bearer "+r.token)
+			}
+			for k, v := range r.headers {
+				request.Header.Set(k, v)
 			}
 			rec := httptest.NewRecorder()
 			r.handler.ServeHTTP(rec, request)

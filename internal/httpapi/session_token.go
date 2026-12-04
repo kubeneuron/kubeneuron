@@ -42,11 +42,14 @@ func (s *Server) handleTokenLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxTokenLoginBytes)
 	if err := decodeSignIn(r.Body, &req); err != nil {
-		if errors.Is(err, errSignInTrailingData) {
+		switch {
+		case errors.As(err, new(*http.MaxBytesError)):
+			http.Error(w, "sign-in request is too large", http.StatusRequestEntityTooLarge)
+		case errors.Is(err, errSignInTrailingData):
 			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+		default:
+			http.Error(w, "bad request", http.StatusBadRequest)
 		}
-		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	token := strings.TrimSpace(req.Token)
