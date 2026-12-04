@@ -15,6 +15,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -885,7 +886,7 @@ accelerator_profiles:
 	stale := "inventory snapshot is incomplete or stale: node gpu-a has no current evidence, so the preview cannot say what the candidate changes on it. " +
 		"Readiness of the node says: Unknown: EvidenceStale — the last accelerator report from this node's agent is from " + now.Add(-time.Hour).UTC().Format(time.RFC3339) +
 		", older than 5 minutes. The agent still reports in, but has sent no newer accelerator report. Check the agent log on this node"
-	if _, _, err := mgr.CreatePreview(ctx, "alice", candidate.ID, "retry-after-evidence"); !errors.Is(err, ErrIncompleteInventory) || err.Error() != stale {
+	if _, _, err := mgr.CreatePreview(ctx, "alice", candidate.ID, "retry-after-evidence"); !errors.Is(err, ErrIncompleteInventory) || !owntext.Is(err) || err.Error() != stale {
 		t.Fatalf("incomplete preview error = %v, want %s", err, stale)
 	}
 	ready = true

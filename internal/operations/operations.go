@@ -1272,7 +1272,9 @@ func (m *Manager) CreatePreview(ctx context.Context, actor, candidateID, idempot
 		}
 		beforeResult := m.evaluateDecision("preview", before)
 		if incomplete(beforeResult) {
-			return nil, false, fmt.Errorf("%w: node %s has no current evidence, so the preview cannot say what the candidate changes on it. Readiness of the node says: %s",
+			// The readiness summary is KubeNeuron's sentence, as the readiness
+			// route returns it.
+			return nil, false, owntext.Errorf("%w: node %s has no current evidence, so the preview cannot say what the candidate changes on it. Readiness of the node says: %s",
 				ErrIncompleteInventory, node.Name, beforeResult.HumanSummary)
 		}
 		after, contract, err := snapshotWithCandidate(before, candidate)
@@ -1287,7 +1289,7 @@ func (m *Manager) CreatePreview(ctx context.Context, actor, candidateID, idempot
 		// evaluator's fail-closed Unknown is the correct candidate answer and
 		// not an inventory defect.
 		if incomplete(afterResult) && contract.impact.AfterDecisionEvidence != RuntimeContractAfterEvidenceCandidateProfileNoReport {
-			return nil, false, fmt.Errorf("%w: candidate node %s: %s", ErrIncompleteInventory, node.Name, afterResult.HumanSummary)
+			return nil, false, owntext.Errorf("%w: candidate node %s: %s", ErrIncompleteInventory, node.Name, afterResult.HumanSummary)
 		}
 		// Defense in depth: a candidate profile can only become Eligible from
 		// fresh post-deploy evidence, which a preview never has.
@@ -2610,7 +2612,7 @@ func (m *Manager) createIncidentFromSimulation(ctx context.Context, actor, simul
 		return nil, false, owntext.Errorf("%w: simulation already created incident %s", ErrInvalidState, simulation.IncidentID)
 	}
 	if !simulation.Decision.Permitted() {
-		return nil, false, fmt.Errorf("%w: simulation is blocked: %s", ErrInvalidState, simulation.Decision.HumanSummary)
+		return nil, false, owntext.Errorf("%w: simulation is blocked: %s", ErrInvalidState, simulation.Decision.HumanSummary)
 	}
 	if strings.TrimSpace(rationale) == "" {
 		return nil, false, owntext.New("incident rationale is required")
@@ -2719,7 +2721,7 @@ func (m *Manager) CreateIncidentFromSimulationRequest(ctx context.Context, actor
 		return nil, false, owntext.Errorf("%w: incident creator is unavailable", ErrUnavailable)
 	}
 	if !simulation.Decision.Permitted() {
-		return nil, false, fmt.Errorf("%w: simulation is blocked: %s", ErrInvalidState, simulation.Decision.HumanSummary)
+		return nil, false, owntext.Errorf("%w: simulation is blocked: %s", ErrInvalidState, simulation.Decision.HumanSummary)
 	}
 	return m.createIncidentFromSimulation(ctx, actor, simulationID, rationale, expectedVersion, func(w store.OperationalTx) (bool, error) {
 		record, created, err := w.PutOperationalIdempotency(ctx, &types.OperationalIdempotencyRecord{
