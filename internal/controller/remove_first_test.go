@@ -243,8 +243,8 @@ func TestRemoveFirstPermissionHoldAudit(t *testing.T) {
 			} else {
 				p.recheckErr = refusal
 			}
-			var logs strings.Builder
-			c.log = slog.New(slog.NewTextHandler(&logs, nil))
+			logs := &jsonLog{}
+			c.log = logs.logger()
 			id := openOn(t, c, "n1")
 			inc, entries := reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool {
 				return inc.State == types.StateNeedsHuman
@@ -279,9 +279,8 @@ func TestRemoveFirstPermissionHoldAudit(t *testing.T) {
 			if q == nil || !strings.Contains(q.Params["cause"], want) || strings.Contains(q.Params["cause"], diagnostic) {
 				t.Errorf("unexpected quarantine: %+v", q)
 			}
-			if !strings.Contains(logs.String(), diagnostic) {
-				t.Error("controller log is missing the provider diagnostic")
-			}
+			// The controller log has the provider's text, the hold's Cause.
+			requireLoggedCause(t, logs, "cloud mutation failed", id, diagnostic)
 			requireCleanIncidentResponse(t, c, id, hold.Message(), diagnostic, true)
 			_, err := c.recycleNodeStep(t.Context(), inc, true)
 			var got *cloud.RecoveryHold
