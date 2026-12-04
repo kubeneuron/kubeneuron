@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -292,6 +293,28 @@ func (s *Server) sessionIdentity(r *http.Request) (OperatorIdentity, *OperatorPr
 	return OperatorIdentity{Actor: got.actor, Method: got.method}, got.principal, true
 }
 
+// errSignInTrailingData refuses a sign-in body that carries more than white
+// space after its JSON value.
+var errSignInTrailingData = errors.New("sign-in request has data after its JSON body")
+
+// decodeSignIn decodes a sign-in body into v. The body is one JSON value and
+// at most white space after it: whatever else follows is refused with
+// errSignInTrailingData rather than ignored. An error reading the body, a
+// body past its limit included, is returned as it is.
+func decodeSignIn(body io.Reader, v any) error {
+	dec := json.NewDecoder(body)
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if err := ensureJSONEOF(dec); err != nil {
+		if jsonFeedback(err) {
+			return errSignInTrailingData
+		}
+		return err
+	}
+	return nil
+}
+
 // handleLogin signs a human in with username/password from the users Secret.
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if s.operator == nil || s.operatorToken == "" {
@@ -312,12 +335,15 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBytes)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		if errors.As(err, new(*http.MaxBytesError)) {
+	if err := decodeSignIn(r.Body, &req); err != nil {
+		switch {
+		case errors.As(err, new(*http.MaxBytesError)):
 			http.Error(w, "sign-in request is too large", http.StatusRequestEntityTooLarge)
-			return
+		case errors.Is(err, errSignInTrailingData):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		default:
+			http.Error(w, "bad request", http.StatusBadRequest)
 		}
-		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	// Bounded concurrency around the verification.

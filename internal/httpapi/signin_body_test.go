@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package httpapi
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+// A sign-in body is one JSON object and at most white space after it.
+// Anything else after the object is refused with a fixed sentence and adds
+// no session; a body past the route's limit is refused as before, with 413
+// on the password sign-in.
+func TestSignInRefusesDataAfterTheJSONBody(t *testing.T) {
+	s, handler, _ := basicAuthServer(t)
+	s.SetOperatorAuthenticator(&principalAuth{token: "kube-token-of-alice"})
+	const trailing = "sign-in request has data after its JSON body"
+	pad := func(body string, size int) string { return body + strings.Repeat(" ", size-len(body)) }
+	for i, c := range []struct {
+		path, body string
+		code       int
+		answer     string
+	}{
+		{"/api/v1/login", passwordSignIn, http.StatusOK, ""},
+		{"/api/v1/login", passwordSignIn + "\n", http.StatusOK, ""},
+		{"/api/v1/login", " \t\r\n" + passwordSignIn + " \t\r\n", http.StatusOK, ""},
+		{"/api/v1/login", pad(passwordSignIn, maxLoginBytes), http.StatusOK, ""},
+		{"/api/v1/login", passwordSignIn + "x", http.StatusBadRequest, trailing},
+		{"/api/v1/login", passwordSignIn + "\n" + passwordSignIn, http.StatusBadRequest, trailing},
+		{"/api/v1/login", passwordSignIn + "{", http.StatusBadRequest, trailing},
+		{"/api/v1/login", passwordSignIn + "\x00", http.StatusBadRequest, trailing},
+		{"/api/v1/login", passwordSignIn + " 1", http.StatusBadRequest, trailing},
+		{"/api/v1/login", pad(passwordSignIn, maxLoginBytes+1), http.StatusRequestEntityTooLarge, "sign-in request is too large"},
+		{"/api/v1/login", pad(passwordSignIn, maxLoginBytes) + "x", http.StatusRequestEntityTooLarge, "sign-in request is too large"},
+		{"/api/v1/login", `{"username":"alice"`, http.StatusBadRequest, "bad request"},
+		{"/api/v1/session/token", staticSignIn, http.StatusOK, ""},
+		{"/api/v1/session/token", kubeSignIn + "\r\n", http.StatusOK, ""},
+		{"/api/v1/session/token", pad(staticSignIn, maxTokenLoginBytes), http.StatusOK, ""},
+		{"/api/v1/session/token", staticSignIn + "x", http.StatusBadRequest, trailing},
+		{"/api/v1/session/token", kubeSignIn + kubeSignIn, http.StatusBadRequest, trailing},
+		{"/api/v1/session/token", staticSignIn + `"`, http.StatusBadRequest, trailing},
+		{"/api/v1/session/token", pad(staticSignIn, maxTokenLoginBytes+1), http.StatusBadRequest, "bad request"},
+		{"/api/v1/session/token", `{"token":"static-token"`, http.StatusBadRequest, "bad request"},
+	} {
+		before := len(s.sessions.sessions)
+		req := foreignRequest(c.path, c.body, panelOrigin, nil)
+		req.RemoteAddr = fmt.Sprintf("10.1.%d.1:40000", i)
+		rec := serve(handler, req)
+		issued := issuedCookie(rec) != nil
+		if rec.Code != c.code || issued != (c.code == http.StatusOK) || len(s.sessions.sessions) != before+map[bool]int{true: 1}[issued] {
+			t.Errorf("%s %q: status %d, session issued %v, want %d", c.path, c.body, rec.Code, issued, c.code)
+			continue
+		}
+		if c.answer != "" && strings.TrimSpace(rec.Body.String()) != c.answer {
+			t.Errorf("%s %q: answer %q, want %q", c.path, c.body, rec.Body.String(), c.answer)
+		}
+	}
+}

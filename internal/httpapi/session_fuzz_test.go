@@ -43,6 +43,14 @@ var signInRefusals = map[string]bool{
 	"too many authentications in flight":  true,
 	"too many sign-in attempts in flight": true,
 	"sign-in request is too large":        true,
+	errSignInTrailingData.Error():         true,
+}
+
+// decodesAlone reports whether body decodes into v as one JSON value with
+// nothing but JSON white space after it.
+func decodesAlone(body string, v any) bool {
+	dec := json.NewDecoder(strings.NewReader(body))
+	return dec.Decode(v) == nil && strings.Trim(body[dec.InputOffset():], " \t\r\n") == ""
 }
 
 // emptySessions ends every session in s, so that each fuzz input starts
@@ -78,7 +86,7 @@ func FuzzTokenSignInBody(f *testing.F) {
 	for _, seed := range []string{
 		staticSignIn, kubeSignIn, `{"token":" static-token\n"}`, `{"Token":"static-token"}`,
 		`{"token":"static-token","token":"wrong"}`, `{"token":"wrong","token":"static-token"}`,
-		`{"token":"static-token"} trailing`, `{"token":"static-token\u0000"}`, `{"token":"static-token"}`,
+		`{"token":"static-token"} trailing`, "{\"token\":\"static-token\"}\n", `{"token":"static-token"}{}`, `{"token":"static-token\u0000"}`, `{"token":"static-token"}`,
 		`{"token":["static-token"]}`, `{"token":null}`, `{"token":1}`, `{}`, `[]`, `null`, "", "\xff",
 		`{"token":"` + strings.Repeat("a", maxTokenLoginBytes) + `"}`, strings.Repeat("[", 10000),
 	} {
@@ -92,7 +100,7 @@ func FuzzTokenSignInBody(f *testing.F) {
 		var sent struct {
 			Token string `json:"token"`
 		}
-		decoded := json.NewDecoder(strings.NewReader(body)).Decode(&sent) == nil
+		decoded := decodesAlone(body, &sent)
 		token := strings.TrimSpace(sent.Token)
 		valid := decoded && (token == "static-token" || token == "kube-token-of-alice")
 		checkSignIn(t, s, before, rec, body, valid, valid && len(body) <= maxTokenLoginBytes)
@@ -111,7 +119,7 @@ func FuzzPasswordSignInBody(f *testing.F) {
 		`{"username":"./alice","password":"s3cret-pass"}`, `{"username":"alice\u0000","password":"s3cret-pass"}`,
 		`{"username":"alice","password":"s3cret-pass\u0000"}`, `{"username":"alice","username":"bob","password":"s3cret-pass"}`,
 		`{"username":"alice","password":"` + strings.Repeat("p", 73) + `"}`, `{"username":"","password":""}`,
-		`{"username":".","password":"s3cret-pass"}`, `{"username":"alice"}`, `{}`, "", "\xff",
+		`{"username":".","password":"s3cret-pass"}`, `{"username":"alice"}`, passwordSignIn + " x", passwordSignIn + "\r\n", `{}`, "", "\xff",
 		`{"username":"alice","password":"` + strings.Repeat("a", maxLoginBytes) + `"}`,
 	} {
 		f.Add(seed)
@@ -125,7 +133,7 @@ func FuzzPasswordSignInBody(f *testing.F) {
 			Username string `json:"username"`
 			Password string `json:"password"`
 		}
-		decoded := json.NewDecoder(strings.NewReader(body)).Decode(&sent) == nil
+		decoded := decodesAlone(body, &sent)
 		user := strings.TrimSpace(sent.Username)
 		right := decoded && sent.Password == "s3cret-pass"
 		checkSignIn(t, s, before, rec, body, right && strings.EqualFold(user, "alice"), right && user == "alice" && len(body) <= maxLoginBytes)

@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -42,7 +41,11 @@ func (s *Server) handleTokenLogin(w http.ResponseWriter, r *http.Request) {
 		Token string `json:"token"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxTokenLoginBytes)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeSignIn(r.Body, &req); err != nil {
+		if errors.Is(err, errSignInTrailingData) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
