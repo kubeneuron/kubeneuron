@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -166,6 +167,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	idToken, err := s.oidc.verifier.Verify(ctx, rawID)
 	if err != nil {
+		slog.Warn("operator single sign-on refused", "remote", remoteSource(r), "status", http.StatusUnauthorized)
 		http.Error(w, "id_token verification failed", http.StatusUnauthorized)
 		return
 	}
@@ -184,6 +186,9 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 
 	actor, err := s.oidc.cfg.authorize(claims.Email, claims.EmailVerified, idToken.Subject)
 	if err != nil {
+		// The reason is one of authorize's fixed sentences; the line keeps
+		// neither the email address nor the subject the provider returned.
+		slog.Warn("operator single sign-on refused", "remote", remoteSource(r), "status", http.StatusForbidden, "reason", err.Error())
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}

@@ -137,10 +137,15 @@ ClusterRoleBinding:
 same steps rotate both, without a restart. Rotate at once if
 `kubeneuron_auth_failures_total` spikes. The operator API and the
 Alertmanager webhook log the source address of each token they refuse with
-`401` or `403`. Refusals with `429` (a source blocked after repeated
-failures) and `503` (too many authentications in flight) write no log line of
-their own. Failed panel password sign-ins and agent authentications are
-counted but not logged.
+`401` or `403`. A refused panel sign-in with a password or a token is logged
+with the source address as well, without the user name, and so is a single
+sign-on whose identity token fails verification or whose account is not
+allowed (`401` or `403`). A single sign-on that stops earlier (a state that
+does not match, a failed code exchange, an answer without a readable identity
+token) writes no line.
+Refusals with `429` (a source blocked after repeated failures) and `503` (too
+many authentications in flight) write no log line of their own. Failed agent
+authentications are counted but not logged.
 
 1. Write the new token into the Secret in place, with `kubectl patch`:
 

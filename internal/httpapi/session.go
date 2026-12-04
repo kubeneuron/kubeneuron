@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -377,6 +378,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		s.authLimiter.record(source)
 		metrics.AuthFailures.WithLabelValues("operator").Inc()
+		// The line names the source, as a refused bearer token does, and not
+		// the user name: a password is sometimes typed into that field.
+		slog.Warn("operator password sign-in failed", "remote", source, "status", http.StatusUnauthorized)
 		if s.authLimiter.blocked(source) {
 			http.Error(w, TooManyFailedAuthentications, http.StatusTooManyRequests)
 			return

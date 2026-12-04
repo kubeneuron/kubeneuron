@@ -510,11 +510,15 @@ did not pick up) or someone probing. On the `operator` and `webhook`
 surfaces the per-source-IP limiter throttles online brute force, so this
 is a signal to investigate, not an outage. The `agent` surface has no
 such limiter. Check the controller log lines for the source: on the
-`operator` surface `operator authentication failed`; on the `webhook`
-surface `webhook authentication failed`, `rejecting Alertmanager webhook` or
-`dropping Alertmanager alert for unknown node`. A failed panel sign-in,
-a request the limiter refuses and a failure on the `agent` surface log no
-line. Verify that the token Secrets match what callers hold. On the `agent`
+`operator` surface `operator authentication failed`,
+`operator token sign-in failed` or `operator password sign-in failed`; on the
+`webhook` surface `webhook authentication failed`, `rejecting Alertmanager
+webhook` or `dropping Alertmanager alert for unknown node`. A single sign-on
+whose identity token fails verification or whose account is not allowed logs
+`operator single sign-on refused` and is not counted on any surface; one that
+stops earlier (a state that does not match, a failed code exchange, an answer
+without a readable identity token) logs no line. A request the limiter refuses and a failure on the `agent` surface
+log no line. Verify that the token Secrets match what callers hold. On the `agent`
 API, a node whose clock runs several minutes behind is another cause: agents'
 ServiceAccount tokens expire after 20 minutes, the kubelet of that node
 replaces a token late, and the agent presents it after it has expired. Check
