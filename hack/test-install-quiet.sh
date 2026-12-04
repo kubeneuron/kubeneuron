@@ -71,11 +71,11 @@ export PATH="$work/bin:$PATH"
 # agent cannot see (a) and a profile whose driver differs (B) are not quiet.
 declare -A want=(
 	[a]='condition GPUVisibility=False/RuntimeDidNotExposeGPUs
-panel fleet/nodeRows gpu-node style:warn "/ refused"
+panel fleet/nodeRows gpu-node .c-warn "/ refused"
 panel overview/gpuVisibility .notice "GPU inventory: Kubernetes advertises NVIDIA GPUs"
 panel readiness/readinessRows gpu-node .state.Unknown "Unknown"
 panel readiness/readinessStats .stat.bad "# unknown"'
-	[B]='panel fleet/nodeRows gpu-node style:warn "/ refused"
+	[B]='panel fleet/nodeRows gpu-node .c-warn "/ refused"
 panel readiness/readinessRows gpu-node .state.Blocked "Blocked"
 panel readiness/readinessStats .stat.bad "# blocked"'
 )
