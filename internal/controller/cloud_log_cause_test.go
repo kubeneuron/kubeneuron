@@ -222,3 +222,47 @@ func TestPoolChecksLogTheProvidersErrorOnce(t *testing.T) {
 		t.Fatalf("the cloud was asked %d times in 5 passes", checked)
 	}
 }
+
+// A pool that leaves the pass is forgotten: when it comes back with the same
+// failure, the error is logged again.
+func TestPoolChecksForgetAPoolThatLeftThePass(t *testing.T) {
+	const diagnostic = "test-provider-diagnostic"
+	logs := &jsonLog{}
+	c := Controller{log: logs.logger()}
+	gpu := []types.Node{{Name: "n1", UID: "uid-1", Labels: map[string]string{"cloud.google.com/gke-nodepool": "gpu"}, Devices: tpuDevices}}
+	other := []types.Node{{Name: "n2", UID: "uid-2", Labels: map[string]string{"cloud.google.com/gke-nodepool": "other"}, Devices: tpuDevices}}
+	rc := &RuntimeConfig{Engine: poolOrderEngine(t, recoverymode.AddFirst)}
+	unread := &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Reason: "The pool could not be read.", Cause: errors.New(diagnostic)}
+	replacement := func(n types.Node) (cloud.RecoveryEligibility, *cloud.RecoveryHold, error) {
+		if n.Name == "n1" {
+			return cloud.RecoveryEligibility{}, nil, unread
+		}
+		return cloud.RecoveryEligibility{Mode: cloud.RepairOff, ReplaceAllowed: true}, nil, nil
+	}
+	check := func(types.Node, bool, recoverymode.SuccessorZone, *[]string) error { return nil }
+	now := time.Now().UTC()
+	pass := func(nodes []types.Node) {
+		t.Helper()
+		now = now.Add(11 * time.Minute)
+		c.logPoolChecks(c.inventory.recordPools(nodes, nil, rc, now, check, replacement, nil))
+	}
+	count := func() int { return len(logs.errs(t, poolReplacementCheck)) }
+
+	pass(gpu)
+	pass(gpu)
+	if count() != 1 {
+		t.Fatalf("logged %d times while the pool stayed, want 1:\n%s", count(), logs)
+	}
+	pass(other)
+	pass(gpu)
+	if count() != 2 {
+		t.Fatalf("logged %d times after the pool came back, want 2:\n%s", count(), logs)
+	}
+	c.poolWarnMu.Lock()
+	defer c.poolWarnMu.Unlock()
+	for key := range c.poolWarnings {
+		if key[1] != "gpu" {
+			t.Fatalf("a pool that passed its checks kept an entry: %v", key)
+		}
+	}
+}

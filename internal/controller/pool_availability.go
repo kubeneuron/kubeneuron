@@ -22,7 +22,9 @@ import (
 
 // recordPools uses the same complete Kubernetes node list as inventory sync.
 // Reading the operator endpoint does not trigger another Kubernetes list.
-func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAcceleratorReport, rc *RuntimeConfig, now time.Time, check func(n types.Node, permissionChecked bool, zone recoverymode.SuccessorZone, zones *[]string) error, replacement func(types.Node) (cloud.RecoveryEligibility, *cloud.RecoveryHold, error), markers func(types.Node) (*leftMarker, string, string)) []poolCheck {
+// Besides the checks it asked the cloud, it returns every pool of the pass,
+// by cloud and name.
+func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAcceleratorReport, rc *RuntimeConfig, now time.Time, check func(n types.Node, permissionChecked bool, zone recoverymode.SuccessorZone, zones *[]string) error, replacement func(types.Node) (cloud.RecoveryEligibility, *cloud.RecoveryHold, error), markers func(types.Node) (*leftMarker, string, string)) ([]poolCheck, map[[2]string]bool) {
 	engine := rc.Engine
 	type poolKey struct{ cloud, name string }
 	s.mu.Lock()
@@ -119,7 +121,9 @@ func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAc
 	kept := map[string]bool{}
 	tagLeft := map[string]bool{}
 	var checks []poolCheck
+	live := make(map[[2]string]bool, len(keys))
 	for _, key := range keys {
+		live[[2]string{key.cloud, key.name}] = true
 		count := counts[key]
 		row := types.PoolAvailability{Pool: key.name, Cloud: key.cloud, AcceleratorNodes: count, Status: "unknown", ReplacementPolicy: cmp.Or(orders[key], "none")}
 		zone := recoverymode.SameZone
@@ -256,7 +260,7 @@ func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAc
 			delete(s.changed, name)
 		}
 	}
-	return checks
+	return checks, live
 }
 
 const (
@@ -273,13 +277,20 @@ type poolCheck struct {
 
 // logPoolChecks writes the cloud's error behind a pool's row to the log, as
 // an incident's check does: once for each change of the pool's reason, not
-// on every pass. The row keeps KubeNeuron's sentence only.
-func (c *Controller) logPoolChecks(checks []poolCheck) {
+// on every pass. The row keeps KubeNeuron's sentence only. A pool no longer
+// in the pass is forgotten, so if it comes back with the same failure, the
+// error is logged again.
+func (c *Controller) logPoolChecks(checks []poolCheck, live map[[2]string]bool) {
 	if c.log == nil {
 		return
 	}
 	c.poolWarnMu.Lock()
 	defer c.poolWarnMu.Unlock()
+	for key := range c.poolWarnings {
+		if !live[[2]string{key[0], key[1]}] {
+			delete(c.poolWarnings, key)
+		}
+	}
 	for _, pc := range checks {
 		key := [3]string{pc.cloud, pc.pool, pc.check}
 		if pc.err == nil {
