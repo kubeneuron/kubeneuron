@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/cloudid"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 )
 
@@ -342,7 +343,7 @@ func disabledService(err error) (string, bool) {
 		return "", false
 	}
 	if service := ae.Metadata()["service"]; service != "" {
-		return service, true
+		return cloudid.Show(service, "an unknown service"), true
 	}
 	return "a Google API the controller calls", true
 }

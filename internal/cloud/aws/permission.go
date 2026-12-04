@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/smithy-go"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/cloudid"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
@@ -39,7 +40,7 @@ func (r *Recycler) CheckReplacePermission(ctx context.Context, id string) error 
 	if err != nil {
 		answer := "the call failed"
 		if apiErr != nil {
-			answer = "EC2 answered " + apiErr.ErrorCode()
+			answer = "EC2 answered " + cloudid.Show(apiErr.ErrorCode(), "an unknown code")
 		}
 		return &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Cause: fmt.Errorf("EC2 TerminateInstances DryRun failed for %s: %w", id, err),
 			Reason:     "KubeNeuron could not check ec2:TerminateInstances with a dry run: " + answer + ".",

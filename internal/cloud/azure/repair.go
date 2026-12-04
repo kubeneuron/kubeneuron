@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/cloudid"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
@@ -136,7 +137,7 @@ func (p *Provider) CheckReplacePermission(ctx context.Context, instanceID string
 func permissionReadHold(pool string, err error) error {
 	answer := "the Azure Resource Manager call failed"
 	if codes := errorCodes(err); len(codes) > 0 && codes[0] != "" {
-		answer = "Azure Resource Manager answered " + codes[0]
+		answer = "Azure Resource Manager answered " + cloudid.Show(codes[0], "an unknown code")
 	}
 	return &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Cause: err,
 		Reason:     fmt.Sprintf("KubeNeuron could not read the controller's permissions on agent pool %s: %s.", pool, answer),
