@@ -67,7 +67,7 @@ Supporting integrations are not KubeNeuron binaries:
 | VictoriaMetrics / vmagent / vmalert | Metric storage, scraping, and rule evaluation | With `spec.observability.store.mode: Managed` the operator runs a single-node VictoriaMetrics on a PersistentVolumeClaim and vmalert with the shipped rules; the installer asks for it on a new installation. The pinned upstream-operator profile under `deploy/kubernetes/dependencies` (vmagent, VMSingle, vmalert, Alertmanager) is a separate administrator workflow for an `External` store. |
 | Alertmanager | Group and route alerts to the controller and humans | Nothing in KubeNeuron runs one. The pinned profile routes to the implemented webhook; a `Managed` store's vmalert sends its alerts to the controller without one. Approval interaction does not exist. |
 | SQLite | Single-process development store | Implemented for controller incidents/audit foundations. |
-| PostgreSQL | Durable workflow store for HA operation | Implemented and operator-accepted: DSN from a mounted Secret, leader-elected controller pair, same conformance suite as SQLite. |
+| PostgreSQL | Durable workflow store for HA operation | Implemented and operator-accepted: DSN from a mounted Secret, leader-elected controller pair. Some of the store tests run on both stores (see §2.5). |
 | ClickHouse | Optional raw-event archive | Not implemented: `spec.archive.clickHouse` may only be omitted or `Disabled`. |
 | Grafana | Dashboards and external drill-through | `Managed` runs the official Grafana image with the store as its datasource and the KubeNeuron dashboards provisioned; `External` is the administrator's own Grafana. Remediation decisions, evidence, and audit remain in the native controller console. |
 
@@ -696,10 +696,10 @@ These are the rules the controller's correctness rests on.
 
 ### 2.5 Scale posture
 
-- SQLite is the single-replica default; **PostgreSQL is an implemented,
-  conformance-tested HA store** (shared `sqlcore` engine, advisory-locked
-  migrations, no-double-lease semantics) with Lease-based leader election
-  (lease 15 s, renew deadline 10 s); the standby passes the connections it
+- SQLite is the single-replica default; **PostgreSQL is an implemented HA
+  store** on the shared `sqlcore` engine, with migrations under an advisory
+  lock, tests for no double lease, and Lease-based leader election (lease
+  15 s, renew deadline 10 s); the standby passes the connections it
   receives on to the leader. Only the replica that holds the Lease writes
   the workflow state: the walk and every route that writes to the store run
   there alone, and so do the restore of the gate's cooldowns, the flap
@@ -715,6 +715,13 @@ These are the rules the controller's correctness rests on.
   than its Lease can still write until it notices the loss. Incident updates
   are version-checked, so two writers of one incident conflict instead of
   overwriting each other. A controller that loses the Lease exits.
+- The shared store tests (claims after a lease, pause, decision, backup and
+  audit-detail records, health-check actions, operational expiry, pruning)
+  run on both stores, and PostgreSQL has tests of its own for leases and
+  concurrent claims. The agent registration tests, most approval-round tests
+  and most operational-resource tests run on SQLite only; the backup
+  endpoint exists for SQLite only. The DSN from a Secret and the controller
+  pair are checked on rendered manifests.
 - On failover the new leader rebuilds gate occupancy from the durable slot
   bits, and reads node marks, the approval redelivery schedule, and which
   policies it already assessed back from the store. Other in-memory state
@@ -1162,9 +1169,8 @@ the audit explorer against the authenticated operator REST API.
 SQLite (on a `ReadWriteOnce` claim) and PostgreSQL are both implemented and
 operator-accepted controller stores. PostgreSQL is the HA choice: the DSN
 comes from a mounted Secret, the controller Deployment is stateless, and the
-store backend passes the same conformance suite as SQLite (see §2.5 for the
-honest scope of what that parity does and does not prove). Migration heads
-travel in lockstep (sqlite 0044 / postgres 0035, including whether a kept successor is not settled yet, whether the notice of a kept successor waits for a notification channel, the indexes the retention pass deletes by, which notification channels accepted the approval request of the current round, the indexed remove-first delete intent, the observed deletion time of registered nodes, node inventory source, incident-linked training progress and checkpoint reports, the remove-first plan of an incident, the accelerator devices an incident covered when it opened, per-node repair ownership, and when a signal last joined an incident).
+shared store tests run on both stores (see §2.5 for which tests run on
+SQLite only). Migration heads travel in lockstep (sqlite 0044 / postgres 0035, including whether a kept successor is not settled yet, whether the notice of a kept successor waits for a notification channel, the indexes the retention pass deletes by, which notification channels accepted the approval request of the current round, the indexed remove-first delete intent, the observed deletion time of registered nodes, node inventory source, incident-linked training progress and checkpoint reports, the remove-first plan of an incident, the accelerator devices an incident covered when it opened, per-node repair ownership, and when a signal last joined an incident).
 
 The operator provisions a `ReadWriteOnce` claim for SQLite, defaulting to
 `5Gi`. Reconciliation preserves API-selected/bound fields, permits only
