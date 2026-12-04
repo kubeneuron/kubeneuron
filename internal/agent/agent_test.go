@@ -2026,9 +2026,9 @@ func TestSignalSourceReportRetriesWithCurrentAvailability(t *testing.T) {
 	}))
 	defer server.Close()
 	a := newTestAgent(t, server.URL, &testClock{now: time.Now()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	reportKernelSourceAvailability(false)
+	reportKernelSource(false, "kernel-log-unavailable", "kmsg")
 	a.reportSignalSources(context.Background())
-	reportKernelSourceAvailability(true)
+	reportKernelSource(true, "kernel-log-unavailable", "kmsg")
 	a.reportSignalSources(context.Background())
 	if posts.Load() != 2 {
 		t.Fatalf("got %d posts", posts.Load())

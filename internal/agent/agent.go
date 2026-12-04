@@ -996,12 +996,6 @@ func (a *Agent) stampDriverHealth(devices []types.AgentAcceleratorDevice, snapsh
 	}
 }
 
-// reportKernelSourceAvailability exposes the loss of AMD kernel fault evidence
-// even on installations where the optional SMI poller is disabled.
-func reportKernelSourceAvailability(available bool) {
-	reportKernelSource(available, "kernel-log-unavailable", "kmsg")
-}
-
 // reportKernelSource publishes both kernel sources; via is the kernel log
 // read while available, "journal" or "kmsg".
 func reportKernelSource(available bool, reason, via string) {

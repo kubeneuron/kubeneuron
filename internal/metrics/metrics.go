@@ -90,10 +90,13 @@ var (
 	// and how much of that needed a human. Everything else in this file is
 	// process telemetry; this block is the outcome.
 
-	// IncidentDuration measures open-to-halted wall time per incident —
-	// KubeNeuron's MTTR. Labelled by how it ended, because "resolved in 4
-	// minutes" and "escalated to a human after 4 hours" are different
-	// stories that a single average would blend into nonsense.
+	// IncidentDuration measures wall time from open to the terminal state per
+	// incident — KubeNeuron's MTTR — observed once, on that transition. An
+	// incident parked in NEEDS_HUMAN is observed only when it ends; a dry-run
+	// incident, or one that ends while dry-run is on, never is. Labelled by
+	// how it ended (resolved, expired or superseded), because "resolved in 4
+	// minutes" and "expired after 4 hours" are different stories that a
+	// single average would blend into nonsense.
 	IncidentDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Name: "kubeneuron_incident_duration_seconds",
 		Help: "Wall time from incident open to its halting state, by class and outcome.",

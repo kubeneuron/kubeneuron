@@ -16,7 +16,8 @@ import (
 // Agent-side metrics, served from the agent's health listener. The shared
 // default registry also exports Go runtime and process collectors.
 var (
-	// AgentEventsPosted counts XID events delivered to the controller.
+	// AgentEventsPosted counts fault events the controller accepted, from
+	// every detection source, posted live or replayed from the spool.
 	AgentEventsPosted = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "kubeneuron_agent_events_posted_total",
 		Help: "Agent events successfully posted to the controller.",
@@ -36,9 +37,12 @@ var (
 	})
 
 	// AgentEventsRejected counts events the controller permanently rejected
-	// (HTTP 400/413) and the agent therefore dropped instead of spooling or
-	// replaying — a nonzero rate means an agent is emitting payloads the
-	// controller refuses and detections are being discarded.
+	// and the agent therefore dropped instead of spooling or replaying: only
+	// an answer that carries types.AgentEventRejectedHeader, which the
+	// controller sets on a verdict about the payload (conflicting-identity,
+	// invalid-vendor). Any other refusal, a bare 400 or 413 included, is
+	// spooled and retried. A nonzero rate means an agent is emitting payloads
+	// the controller refuses and detections are being discarded.
 	AgentEventsRejected = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "kubeneuron_agent_events_rejected_total",
 		Help: "Agent events permanently rejected by the controller and dropped.",
@@ -61,11 +65,15 @@ var (
 
 	// AgentDetections counts observed detection signals by their source:
 	// "kmsg" (NVRM Xid lines), "kmsg-amd" (amdgpu kernel families),
-	// "gpuhealth" (the DCGM/nvidia-smi poll) and "amdhealth" (the
-	// amd-smi/rocm-smi poll). The vendor paths are separate label values on
-	// purpose — a dead AMD source is otherwise indistinguishable from a
-	// healthy AMD fleet. It counts detections before agent-side
-	// deduplication, so the sources can be compared independently.
+	// "gpuhealth" (the DCGM/nvidia-smi poll), "amdhealth" (the
+	// amd-smi/rocm-smi poll), "aws-neuron-sysfs" (the Neuron sysfs error
+	// counters) and "adapter-<vendor>" (the detection stream of an accelerator
+	// adapter whose vendor has no native source here; the NVIDIA adapter's
+	// stream is not read, kmsg and gpuhealth see the same events). The vendor
+	// paths are separate label values on purpose — a dead AMD source is
+	// otherwise indistinguishable from a healthy AMD fleet. It counts
+	// detections before agent-side deduplication, so the sources can be
+	// compared independently.
 	AgentDetections = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_agent_detections_total",
 		Help: "GPU fault detections observed by the agent, labeled by detection source.",
