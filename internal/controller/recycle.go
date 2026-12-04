@@ -74,6 +74,10 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 		}
 		if planned, ok := c.platform.(platform.PlannedRemoveFirstRecycler); ok {
 			if res, handled, err := c.replaceRemoveFirst(ctx, inc, planned, pin); handled {
+				var hold *cloud.RecoveryHold
+				if errors.As(err, &hold) && hold.Cause != nil {
+					err = c.cloudMutationFailure(inc.ID, "platform.replace_node", err)
+				}
 				return res, err
 			}
 		}

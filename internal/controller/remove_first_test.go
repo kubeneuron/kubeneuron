@@ -39,7 +39,7 @@ type plannedPlatform struct {
 	// loseDelete / loseResize fail the answer of the next call, which is
 	// made; needsOperator fails the next resize for good.
 	loseDelete, loseResize, needsOperator, poolGone bool
-	resizeErr                                       error
+	planErr, recheckErr, resizeErr                  error
 	deletes, resizes                                map[string]int
 	// atDelete runs before each delete is sent.
 	atDelete func(op string)
@@ -53,6 +53,9 @@ func newPlannedPlatform() *plannedPlatform {
 func (p *plannedPlatform) PlanRemoveFirst(_ context.Context, pin cloud.NodeIdentity, op string) (cloud.RemoveFirstPlan, error) {
 	p.pmu.Lock()
 	defer p.pmu.Unlock()
+	if p.planErr != nil {
+		return cloud.RemoveFirstPlan{}, p.planErr
+	}
 	return cloud.RemoveFirstPlan{Operation: op, Instance: pin.InstanceID, Pool: "gpu", Phase: cloud.RemoveFirstPlanned, PlannedAt: time.Now(),
 		Restore: fmt.Sprintf("resize gpu --num-nodes %d", p.size), State: map[string]string{"size": fmt.Sprint(p.size)}}, nil
 }
@@ -61,6 +64,10 @@ func (p *plannedPlatform) ContinueRemoveFirst(_ context.Context, _ cloud.NodeIde
 	p.pmu.Lock()
 	switch plan.Phase {
 	case cloud.RemoveFirstPlanned:
+		if p.recheckErr != nil {
+			p.pmu.Unlock()
+			return plan, p.recheckErr
+		}
 		if p.holdPlanned {
 			p.pmu.Unlock()
 			return plan, nil
@@ -218,6 +225,58 @@ func TestRemoveFirstPlanRecordedBeforeTheDelete(t *testing.T) {
 	}
 	if !auditHas(trail(t, st, id), "remove-first-planned", "planned operation") {
 		t.Fatalf("no plan in the trail%s", dump(trail(t, st, id)))
+	}
+}
+
+func TestRemoveFirstPermissionHoldAudit(t *testing.T) {
+	for _, stage := range []string{"plan", "recheck"} {
+		t.Run(stage, func(t *testing.T) {
+			const diagnostic = "test-provider-diagnostic"
+			hold := &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Reason: "Cloud permissions could not be checked.",
+				Action: "Check the permissions.", Cause: errors.New(diagnostic)}
+			refusal := platform.CloudNotAsked(hold)
+			p := newPlannedPlatform()
+			c, st := plannedFixture(t, p)
+			if stage == "plan" {
+				p.planErr = refusal
+				escalateToReplaceAgain(t, c)
+			} else {
+				p.recheckErr = refusal
+			}
+			var logs strings.Builder
+			c.log = slog.New(slog.NewTextHandler(&logs, nil))
+			id := openOn(t, c, "n1")
+			inc, entries := reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool {
+				return inc.State == types.StateNeedsHuman
+			})
+			if inc.State != types.StateNeedsHuman {
+				t.Fatalf("unexpected state %s%s", inc.State, dump(entries))
+			}
+			want := hold.Message() + cloudLogHint
+			failed := lastEntry(entries, "replace")
+			if failed == nil || !strings.HasPrefix(failed.Result, "FAILED:") || !strings.Contains(failed.Result, want) || strings.Contains(failed.Result, diagnostic) {
+				t.Errorf("unexpected failed-step result: %+v", failed)
+			}
+			if stage == "plan" {
+				escalated := lastEntry(entries, "escalate")
+				if escalated == nil || !strings.Contains(escalated.Result, want) || strings.Contains(escalated.Result, diagnostic) {
+					t.Errorf("unexpected escalation: %+v", escalated)
+				}
+			}
+			q := lastEntry(entries, "quarantine")
+			if q == nil || !strings.Contains(q.Params["cause"], want) || strings.Contains(q.Params["cause"], diagnostic) {
+				t.Errorf("unexpected quarantine: %+v", q)
+			}
+			if !strings.Contains(logs.String(), diagnostic) {
+				t.Error("controller log is missing the provider diagnostic")
+			}
+			requireCleanIncidentResponse(t, c, id, want, diagnostic)
+			_, err := c.recycleNodeStep(t.Context(), inc, true)
+			var got *cloud.RecoveryHold
+			if !errors.Is(err, platform.ErrCloudNotAsked) || !errors.Is(err, hold.Cause) || !errors.As(err, &got) || got != hold {
+				t.Errorf("replacement error lost the platform classification or cause: %v", err)
+			}
+		})
 	}
 }
 

@@ -9,6 +9,10 @@ API is `v1alpha1`.
 
 ## [Unreleased]
 
+### Fixed
+
+- On GKE, if the controller cannot check its cloud permissions before a planned remove-first replacement, new incident audit entries now show the reason for the hold and the suggested action. Previously, the failed step, escalation and quarantine entries could also show Google Cloud's error text to incident readers. That text can name the project. Check the controller log for the full error. Earlier audit records and backups containing them retain their original text. Present in v1.0.0-rc.1 and v1.0.0-rc.2, read from their code, and in v1.0.0-rc.3, checked with a test on its code. Checked in unit tests; it has not run on a live cluster.
+
 ## [v1.0.0-rc.3] - 2026-12-04
 
 ### Read before upgrading
