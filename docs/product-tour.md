@@ -39,7 +39,9 @@ See [Signing in to the panel](operations.md#signing-in-to-the-panel) for the sig
 The Overview answers "does anything need me?" in one look: stat cards for
 active incidents, pending approvals, and agent health; **fleet health
 cards with a per-GPU grid** — every square is one physical GPU, amber
-when it has an incident in flight, red when it waits on a human; and a
+when it has an incident in flight, red when it waits on a human, and grey when the node's agent has not
+reported in the last three minutes: the square is then the last inventory
+that agent sent, and "GPUs watched" does not count it; and a
 recent-activity feed. Here: an A100 production pair, an H100 trainer, and
 a T4 inference box — 28 GPUs.
 
