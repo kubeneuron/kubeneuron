@@ -15,18 +15,23 @@ import (
 )
 
 // auditedBackupStore is a BackupStore that writes a small snapshot and keeps
-// the audit events it is given, or fails to keep them when auditErr is set.
+// the audit events it is given, or fails to keep them when auditErr is set;
+// with snapshotErr set the snapshot fails.
 type auditedBackupStore struct {
-	mu        sync.Mutex
-	snapshots int
-	events    []types.OperationalAuditEvent
-	auditErr  error
+	mu          sync.Mutex
+	snapshots   int
+	events      []types.OperationalAuditEvent
+	auditErr    error
+	snapshotErr error
 }
 
 func (a *auditedBackupStore) BackupTo(_ context.Context, path string) error {
 	a.mu.Lock()
 	a.snapshots++
 	a.mu.Unlock()
+	if a.snapshotErr != nil {
+		return a.snapshotErr
+	}
 	return writeSnapshot(path, 64)
 }
 
@@ -228,10 +233,27 @@ func TestBackupIsNotSentWhenTheAuditFails(t *testing.T) {
 	taken := false
 	s.SetBackupTaken(func(context.Context) { taken = true })
 	rec := getBackup(handler, operatorRequest("GET", "/api/v1/backup", "static-token", ""))
-	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "kubeneuron-snapshot") {
-		t.Fatalf("backup = %d %q, want 500 without the snapshot", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusInternalServerError || rec.Body.String() != "backup failed: the download could not be recorded in the audit\n" {
+		t.Fatalf("backup = %d %q, want 500 saying the audit failed, without the snapshot", rec.Code, rec.Body.String())
 	}
 	if taken {
 		t.Fatal("the store generation was raised for a backup that was not sent")
+	}
+}
+
+// A snapshot that fails answers 500 with a fixed message: the store's error,
+// which can name a path, stays in the controller log, and nothing is audited
+// as downloaded.
+func TestFailedSnapshotAnswersAFixedMessage(t *testing.T) {
+	store := &auditedBackupStore{snapshotErr: errors.New("vacuum into /var/lib/store-path/.backup.db: disk I/O error")}
+	s, handler := backupAccessServer(t, store)
+	taken := false
+	s.SetBackupTaken(func(context.Context) { taken = true })
+	rec := getBackup(handler, operatorRequest("GET", "/api/v1/backup", "static-token", ""))
+	if rec.Code != http.StatusInternalServerError || rec.Body.String() != "backup failed; the controller log has the error\n" {
+		t.Fatalf("backup = %d %q, want 500 with the fixed message", rec.Code, rec.Body.String())
+	}
+	if store.snapshots != 1 || len(store.events) != 0 || taken {
+		t.Fatalf("%d snapshots, audit %+v, taken %v; want one failed snapshot and nothing recorded", store.snapshots, store.events, taken)
 	}
 }
