@@ -156,11 +156,17 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "single sign-on is not configured", http.StatusNotFound)
 		return
 	}
+	// Anyone can call the callback, so every refusal counts in the
+	// per-source failure limiter, and a blocked source is answered before
+	// the state check: no line and no call to the identity provider.
+	if s.authLimiter.blocked(remoteSource(r)) {
+		http.Error(w, TooManyFailedAuthentications, http.StatusTooManyRequests)
+		return
+	}
 	name, path := s.oidcStateCookieFor(r)
 	states := r.CookiesNamed(name)
 	if len(states) != 1 || states[0].Value == "" || r.URL.Query().Get("state") != states[0].Value {
-		slog.Warn("operator single sign-on refused", "remote", remoteSource(r), "status", http.StatusBadRequest, "reason", ssoReasonStateMismatch)
-		http.Error(w, "state mismatch; restart sign-in", http.StatusBadRequest)
+		s.refuseSingleSignOn(w, r, http.StatusBadRequest, ssoReasonStateMismatch, "state mismatch; restart sign-in")
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: path, MaxAge: -1, HttpOnly: true, Secure: name == secureOIDCStateCookie})
@@ -169,20 +175,17 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	token, err := s.oidc.oauth.Exchange(ctx, r.URL.Query().Get("code"))
 	if err != nil {
-		slog.Warn("operator single sign-on refused", "remote", remoteSource(r), "status", http.StatusBadGateway, "reason", ssoReasonExchangeFailed)
-		http.Error(w, "code exchange failed", http.StatusBadGateway)
+		s.refuseSingleSignOn(w, r, http.StatusBadGateway, ssoReasonExchangeFailed, "code exchange failed")
 		return
 	}
 	rawID, ok := token.Extra("id_token").(string)
 	if !ok {
-		slog.Warn("operator single sign-on refused", "remote", remoteSource(r), "status", http.StatusBadGateway, "reason", ssoReasonNoIDToken)
-		http.Error(w, "provider returned no id_token", http.StatusBadGateway)
+		s.refuseSingleSignOn(w, r, http.StatusBadGateway, ssoReasonNoIDToken, "provider returned no id_token")
 		return
 	}
 	idToken, err := s.oidc.verifier.Verify(ctx, rawID)
 	if err != nil {
-		slog.Warn("operator single sign-on refused", "remote", remoteSource(r), "status", http.StatusUnauthorized, "reason", ssoReasonNotVerified)
-		http.Error(w, "id_token verification failed", http.StatusUnauthorized)
+		s.refuseSingleSignOn(w, r, http.StatusUnauthorized, ssoReasonNotVerified, "id_token verification failed")
 		return
 	}
 	var claims struct {
@@ -194,8 +197,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		// email_verified as a string (some do) would otherwise silently look like
 		// an unverified email and be refused for the wrong reason. Surface it so
 		// the misconfiguration is diagnosable rather than misattributed.
-		slog.Warn("operator single sign-on refused", "remote", remoteSource(r), "status", http.StatusBadGateway, "reason", ssoReasonClaimsUnreadable)
-		http.Error(w, "id_token claims could not be read", http.StatusBadGateway)
+		s.refuseSingleSignOn(w, r, http.StatusBadGateway, ssoReasonClaimsUnreadable, "id_token claims could not be read")
 		return
 	}
 
@@ -203,8 +205,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// The reason is one of authorize's fixed sentences; the line keeps
 		// neither the email address nor the subject the provider returned.
-		slog.Warn("operator single sign-on refused", "remote", remoteSource(r), "status", http.StatusForbidden, "reason", err.Error())
-		http.Error(w, err.Error(), http.StatusForbidden)
+		s.refuseSingleSignOn(w, r, http.StatusForbidden, err.Error(), err.Error())
 		return
 	}
 	if err := s.issueSession(w, r, session{actor: actor, method: "oidc"}); err != nil {
@@ -212,4 +213,13 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+// refuseSingleSignOn answers a refused callback with status and body, counts
+// the refusal for the request's source and logs it with the fixed reason.
+func (s *Server) refuseSingleSignOn(w http.ResponseWriter, r *http.Request, status int, reason, body string) {
+	source := remoteSource(r)
+	s.authLimiter.record(source)
+	slog.Warn("operator single sign-on refused", "remote", source, "status", status, "reason", reason)
+	http.Error(w, body, status)
 }

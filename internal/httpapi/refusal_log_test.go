@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -167,6 +168,9 @@ func TestRefusedSingleSignOnIsLoggedWithTheSource(t *testing.T) {
 			if strings.Contains(out, "alice") || strings.Contains(out, "example.com") || strings.Contains(out, "user-1") {
 				t.Errorf("the line names the user\n%s", out)
 			}
+			if got := limiterFailures(s, "127.0.0.1"); got != 1 {
+				t.Errorf("the limiter counted %d failures for the source, want 1", got)
+			}
 		})
 	}
 }
@@ -240,8 +244,88 @@ func TestEarlySingleSignOnStopIsLoggedWithAFixedReason(t *testing.T) {
 			if strings.Contains(out, marker) || strings.Contains(out, "invalid_grant") || strings.Contains(out, "alice") || strings.Contains(out, "eyJ") {
 				t.Errorf("the line carries a value from the request or the provider\n%s", out)
 			}
+			if got := limiterFailures(s, "127.0.0.1"); got != 1 {
+				t.Errorf("the limiter counted %d failures for the source, want 1", got)
+			}
 		})
 	}
+}
+
+// Single sign-on callback refusals count in the per-source failure limiter.
+// Once a source is blocked its callback is answered with 429 before the
+// state check: no line and no call to the identity provider's token
+// endpoint. Other sources keep signing in, and a source below the limit
+// still signs in after its refusals.
+func TestSingleSignOnRefusalsAreLimitedPerSource(t *testing.T) {
+	var logged bytes.Buffer
+	saved := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(saved) })
+
+	var tokenCalls atomic.Int32
+	idp := scriptedIdentityProvider(t, "panel", func(sign func(map[string]any) string) (int, map[string]any) {
+		tokenCalls.Add(1)
+		return http.StatusOK, map[string]any{"access_token": "a", "token_type": "Bearer", "expires_in": 3600,
+			"id_token": sign(map[string]any{"email": "alice@example.com", "email_verified": true})}
+	})
+	s := New(&registrationBackend{})
+	s.EnableOperatorAPI(&fakeOperator{}, "static-token")
+	if err := s.EnableOIDC(context.Background(), OIDCConfig{
+		IssuerURL: idp.URL, ClientID: "panel", ClientSecret: "secret",
+		RedirectURL: "http://panel.example/api/v1/auth/oidc/callback",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	routes := s.Routes()
+	callback := func(source string, signIn bool) int {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/callback?state=s1&code=c1", nil)
+		req.RemoteAddr = source + ":40000"
+		if signIn {
+			req.AddCookie(&http.Cookie{Name: oidcStateCookie, Value: "s1"})
+		}
+		return serve(routes, req).Code
+	}
+	// expect fails unless the callback answers want and logs lines lines.
+	expect := func(name string, code, want, lines int) {
+		t.Helper()
+		out := logged.String()
+		logged.Reset()
+		if code != want {
+			t.Fatalf("%s: status %d, want %d", name, code, want)
+		}
+		if got := strings.Count(out, "\n"); got != lines {
+			t.Errorf("%s: %d lines, want %d\n%s", name, got, lines, out)
+		}
+	}
+
+	for i := range authFailureLimit {
+		expect(fmt.Sprintf("refusal %d", i+1), callback("198.51.100.20", false), http.StatusBadRequest, 1)
+	}
+	calls := tokenCalls.Load()
+	expect("refusal from a blocked source", callback("198.51.100.20", false), http.StatusTooManyRequests, 0)
+	expect("sign-in from a blocked source", callback("198.51.100.20", true), http.StatusTooManyRequests, 0)
+	if got := tokenCalls.Load(); got != calls {
+		t.Errorf("a blocked source made %d token calls", got-calls)
+	}
+	expect("sign-in from another source", callback("198.51.100.21", true), http.StatusFound, 0)
+
+	for i := range authFailureLimit - 1 {
+		expect(fmt.Sprintf("refusal %d below the limit", i+1), callback("198.51.100.22", false), http.StatusBadRequest, 1)
+	}
+	expect("sign-in below the limit", callback("198.51.100.22", true), http.StatusFound, 0)
+	if got := limiterFailures(s, "198.51.100.22"); got != authFailureLimit-1 {
+		t.Errorf("a sign-in changed the failure count to %d, want %d", got, authFailureLimit-1)
+	}
+}
+
+// limiterFailures is the failure count of source in the current window.
+func limiterFailures(s *Server, source string) int {
+	s.authLimiter.mu.Lock()
+	defer s.authLimiter.mu.Unlock()
+	if w, ok := s.authLimiter.windows[source]; ok {
+		return w.failures
+	}
+	return 0
 }
 
 // scriptedIdentityProvider is an OIDC provider whose token endpoint answers
