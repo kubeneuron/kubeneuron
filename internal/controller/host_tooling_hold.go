@@ -146,8 +146,8 @@ func hostToolingHandover(inc *types.Incident, step *playbook.Step, refusal hostT
 	params["cause"] = fmt.Sprintf("SMIMissing since %s, %d restarts", params["since"], refusal.Restarts)
 	return handover{
 		What:        what,
-		Check:       check + " Then resolve this incident: run",
-		Command:     "kubeneuronctl resolve " + inc.ID,
+		Check:       check + " Then run",
+		Command:     resolveCommand(inc.ID),
 		auditParams: params,
 	}
 }

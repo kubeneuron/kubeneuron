@@ -93,15 +93,16 @@ const hostToolingCheck = "Check that nvidia-smi is at that place on this node. I
 // the step, and a replacement node from the same image would not start it
 // either. Nothing is cordoned or drained.
 func TestAgentWithoutHostToolingGoesToAPersonBeforeTheFirstStep(t *testing.T) {
+	const incidentID = "inc tool's"
 	for _, next := range []string{"reboot", ""} {
 		t.Run("next "+next, func(t *testing.T) {
 			f := newResetlessFixture(t, map[string]*playbook.Playbook{"drain-and-reset": resetPlaybook(next), "reboot": rebootPlaybook()})
 			f.readyReport(t)
 			since := time.Now().Add(-hostToolingRefusalHold - time.Minute)
 			f.withAgentPods().set(nil, agentRefusing(78, 6, since))
-			f.open(t, "inc-tool", "drain-and-reset", false)
+			f.open(t, incidentID, "drain-and-reset", false)
 
-			got := f.advance(t, "inc-tool")
+			got := f.advance(t, incidentID)
 			if got.State != types.StateNeedsHuman || got.Playbook != "drain-and-reset" || got.StepIndex != 0 || got.Attempt != 0 {
 				t.Fatalf("%s on %s at step %d, attempt %d; want NEEDS_HUMAN on drain-and-reset at step 0, attempt 0", got.State, got.Playbook, got.StepIndex, got.Attempt)
 			}
@@ -111,8 +112,8 @@ func TestAgentWithoutHostToolingGoesToAPersonBeforeTheFirstStep(t *testing.T) {
 				"KubeNeuron ran no step of this playbook: the node was not cordoned or drained by this incident. " +
 				"The fault that opened this incident (ecc-dbe) was not repaired, and this incident did not cordon the node, so workloads may still be scheduled on it. " +
 				hostToolingCheck + " To keep new pods off the node meanwhile, run kubectl cordon node-a. " +
-				"Then resolve this incident: run kubeneuronctl resolve inc-tool"
-			entries := trail(t, f.st, "inc-tool")
+				`Then run kubeneuronctl resolve 'inc tool'\''s'`
+			entries := trail(t, f.st, incidentID)
 			f.assertHandedOver(t, entries, want, "SMIMissing since "+rfc3339(since)+", 6 restarts")
 			f.assertUntouched(t, entries)
 			last := entries[len(entries)-1]
@@ -224,7 +225,7 @@ func TestAgentThatStopsStartingAfterTheDrainGoesToAPerson(t *testing.T) {
 	want := "KubeNeuron did not run step reset of playbook drain-and-reset on node node-a: the agent there does not start, because it could not find " +
 		"nvidia-smi in the host tooling set in spec.agent.hostTooling, and it has not started since " + rfc3339(since) + ". " +
 		"A replacement node from the same image would have the same host tooling, so KubeNeuron did not move on to the next playbook. " +
-		lateNodeState + " " + hostToolingCheck + " Then resolve this incident: run kubeneuronctl resolve inc-late"
+		lateNodeState + " " + hostToolingCheck + " Then run kubeneuronctl resolve inc-late"
 	entries := trail(t, f.st, "inc-late")
 	f.assertHandedOver(t, entries, want, "SMIMissing since "+rfc3339(since)+", 6 restarts")
 	f.assertNoSecondDisruption(t, entries)
@@ -261,7 +262,7 @@ func TestApprovedAgentStepWhoseAgentDoesNotStartGoesToAPerson(t *testing.T) {
 	want := "KubeNeuron did not run approved step reset of playbook drain-and-reset on node node-a: the agent there does not start, because it could not find " +
 		"nvidia-smi in the host tooling set in spec.agent.hostTooling, and it has not started since " + rfc3339(since) + ". " +
 		"A replacement node from the same image would have the same host tooling, so KubeNeuron did not move on to the next playbook. " +
-		lateNodeState + " " + hostToolingCheck + " Then resolve this incident: run kubeneuronctl resolve inc-late"
+		lateNodeState + " " + hostToolingCheck + " Then run kubeneuronctl resolve inc-late"
 	f.assertHandedOver(t, entries, want, "SMIMissing since "+rfc3339(since)+", 9 restarts")
 	f.assertNoSecondDisruption(t, entries)
 }
