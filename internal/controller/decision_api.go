@@ -74,6 +74,11 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 	if request.Class == decision.ActionDiagnostic {
 		snapshot.HealthCheckStopReason = c.dispatchStopReason()
 	}
+	if request.Class == decision.ActionObserve {
+		// Readiness names why the agent on the node does not start, from the
+		// exit code of its Pod, whatever the node's store row says.
+		snapshot.AgentStartRefusal = c.agentStartRefusedNodes(ctx)[nodeName]
+	}
 	if !node.AgentLastSeen.IsZero() {
 		snapshot.EvidenceSources = append(snapshot.EvidenceSources, "agent")
 		snapshot.EvidenceRefs = append(snapshot.EvidenceRefs, decision.EvidenceRef{

@@ -65,7 +65,31 @@ func DiagnosticText(s Summary) string {
 	if s.Diagnostic == "AgentRuntimeClassNotStarting" && s.DiagnosticNodes > 0 {
 		return fmt.Sprintf(runtimeClassNotStarting, fmt.Sprintf("%d %s", s.DiagnosticNodes, Plural(s.DiagnosticNodes, "node", "nodes")))
 	}
+	if text := agentDoesNotStart(s.Diagnostic, s.DiagnosticNodes); text != "" {
+		return text
+	}
 	return DiagnosticMessage(s.Diagnostic)
+}
+
+// agentDoesNotStart says that agents exit with ExitSMIMissing or
+// ExitDriverUnavailable on n nodes, as the controller counts them from their
+// Pods, and what to do; "" for another reason or no count.
+func agentDoesNotStart(reason string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	nodes, there := fmt.Sprintf("%d %s", n, Plural(n, "node", "nodes")), Plural(n, "that node", "those nodes")
+	switch reason {
+	case "SMIMissing":
+		return "The managed agent does not start on " + nodes + ": it could not find nvidia-smi in the host tooling set in spec.agent.hostTooling. " +
+			"Check that nvidia-smi is at that place on " + there + ". If a node's image differs from the others, keep the agent off it with spec.agent.nodeSelector; " +
+			"otherwise correct spec.agent.hostTooling. Until then faults that only the agent detects are not detected on " + there + "."
+	case "DriverUnavailable":
+		return "The managed agent does not start on " + nodes + ": it found nvidia-smi but could not read the NVIDIA GPUs with it. " +
+			"The kubelet restarts the agent, and it starts once nvidia-smi can read the GPUs. If the message stays, check the NVIDIA driver on " + there + ". " +
+			"Until then faults that only the agent detects are not detected on " + there + "."
+	}
+	return ""
 }
 
 // UnselectedNodesText says that n nodes with GPUs have no agent because

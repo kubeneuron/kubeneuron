@@ -144,6 +144,13 @@ func (c *Controller) InventorySummary(ctx context.Context) (inventory.Summary, e
 			return s, nil
 		}
 	}
+	// So are agents that do not start, with the nodes they are on: exit 78 or
+	// 79 on a part of the fleet, or on all of it. A failed read leaves it to
+	// the diagnostics below.
+	if reason, nodes := startRefusalDiagnostic(c.agentStartRefusedNodes(ctx)); reason != "" {
+		s.Diagnostic, s.DiagnosticNodes = reason, nodes
+		return s, nil
+	}
 	if s.GPUs == 0 && (s.AdvertisedNodes > 0 || s.ReportingNodes == 0) {
 		if rc.NodeLevelDenial != "" {
 			s.Diagnostic = rc.NodeLevelDenial
@@ -287,11 +294,7 @@ func (c *Controller) ConfigureInventoryDiagnostics(kube kubernetes.Interface, na
 				if container.Name != "agent" {
 					continue
 				}
-				state := container.State.Terminated
-				if state == nil && container.State.Waiting != nil && container.State.Waiting.Reason == "CrashLoopBackOff" {
-					state = container.LastTerminationState.Terminated
-				}
-				if diagnostic := startupDiagnostic(state); diagnostic != "" {
+				if diagnostic := agentContainerRefusal(container, time.Now()); diagnostic != "" {
 					return diagnostic, nil
 				}
 			}

@@ -193,7 +193,7 @@ func main() {
 		// an NVIDIA GPU is not such a node (see driverWithoutSMI).
 		var ok bool
 		if driver, ok = driverWithoutSMI(log, *nvidiaSMIPath, sysfsRoot); !ok {
-			os.Exit(inventory.ExitSMIMissing)
+			refuseToStart(inventory.ExitSMIMissing)
 		}
 	default:
 		log.Warn("nvidia-smi not found; using fake GPU driver (no real GPU telemetry or actions)")
@@ -262,7 +262,7 @@ func main() {
 	if err != nil {
 		log.Error("fatal", "err", err)
 		if *requireRealDriver && errors.Is(err, agent.ErrDriverInitialization) {
-			os.Exit(inventory.ExitDriverUnavailable)
+			refuseToStart(inventory.ExitDriverUnavailable)
 		}
 		os.Exit(1)
 	}
@@ -283,10 +283,41 @@ func main() {
 	if err != nil {
 		log.Error("fatal", "err", err)
 		if *requireRealDriver && errors.Is(err, agent.ErrDriverInitialization) {
-			os.Exit(inventory.ExitDriverUnavailable)
+			refuseToStart(inventory.ExitDriverUnavailable)
 		}
 		os.Exit(1)
 	}
+}
+
+// terminationLog is where the kubelet reads why a container ended, for
+// kubectl describe pod to show.
+var terminationLog = "/dev/termination-log"
+
+// startRefusals say why the agent does not start, by its exit code, as its
+// termination message: one line of fixed text, with no path, device address
+// or nvidia-smi output, which stay in the log.
+var startRefusals = map[int]string{
+	inventory.ExitSMIMissing: "SMIMissing: the agent does not start: it could not find nvidia-smi, " +
+		"and the node's PCI bus shows an NVIDIA GPU or cannot be read",
+	inventory.ExitDriverUnavailable: "DriverUnavailable: the agent does not start: it found nvidia-smi but could not read the NVIDIA GPUs with it",
+}
+
+// refuseToStart writes why the agent does not start where the kubelet reads
+// it, and exits with code.
+func refuseToStart(code int) {
+	recordTermination(terminationLog, startRefusals[code])
+	os.Exit(code)
+}
+
+// recordTermination writes why the agent ends where the kubelet reads it.
+// Outside a Pod the file does not exist and nothing is written.
+func recordTermination(path, why string) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	_, _ = f.WriteString(why)
 }
 
 // driverWithoutSMI is the GPU driver of an agent that requires the real

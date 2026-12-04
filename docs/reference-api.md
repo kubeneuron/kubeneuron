@@ -616,6 +616,36 @@ cluster. Other requests carry no such explanation. An `observe` request on a
 node with no GPUs detected is `NotApplicable` instead, as above, whether or
 not its agent still reports.
 
+When the agent on a node last exited with code 78 or 79 and the kubelet
+restarts it, an `observe` request is `Blocked` with reason
+`AgentStartRefused`, whatever the node's last report says and whether or not
+its agent ever registered. A global stop, a paused node and an active
+maintenance window still go first, as for any request. The agent exits so
+only with host tooling set in `spec.agent.hostTooling` and node-level actions
+on. The snapshot names the cause in `agent_start_refusal`.
+`SMIMissing` is code 78: the agent could not find nvidia-smi in the host
+tooling, and the node's PCI bus shows an NVIDIA GPU or cannot be read. Its
+required action is `fix_host_tooling`. `DriverUnavailable` is code 79: the
+agent found nvidia-smi but could not read the NVIDIA GPUs with it. Its
+required action is `check_nvidia_driver`. The explanation says the cause,
+that KubeNeuron runs no step on the node that needs the agent, and what to
+do. The controller reads the exit codes from the status of the agent Pods of
+every agent DaemonSet of the installation, the journal variants included, at
+most once a minute for all nodes; the text comes from the controller, not
+from the agent. The last exit code counts also while the restarted agent
+runs and is not ready yet, for up to a minute after its start: the agent
+checks nvidia-smi before it can be ready, and gives nvidia-smi at most ten
+seconds to answer (read from the code). Once the agent is ready, or has run
+longer, the node is decided as before at the next reading. When the Pods
+cannot be read, no node gets this reason until the next reading. Other
+requests carry no such field and do not name the cause: they are decided as
+before, so where the agent no longer reports or never registered, they are
+`Unknown` with `NoHealthyAgent`, as for any node whose agent does not report.
+A snapshot captured by an earlier controller has no such field.
+A client that checks reason codes against a closed list must accept
+`AgentStartRefused`. This is checked in unit tests; it has not run on a live
+cluster.
+
 ### Device topology (read-only)
 
 `GET /api/v1/nodes/{node}/topology` classifies one node's device layout from

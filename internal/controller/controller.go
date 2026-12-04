@@ -225,6 +225,13 @@ type Controller struct {
 	// gpuAccess is its last reading (see agentGPUAccessReason).
 	agentGPUAccess func(context.Context) (string, error)
 	gpuAccess      atomic.Pointer[gpuAccessReading]
+
+	// agentStartRefusals reads, per node, why its agent does not start;
+	// startRefusals is its last reading, renewed under startRefusalsMu (see
+	// agentStartRefusedNodes).
+	agentStartRefusals func(context.Context) (map[string]string, error)
+	startRefusalsMu    sync.Mutex
+	startRefusals      *startRefusalReading
 }
 
 // SetSignalCatalog installs the declarative signal-override catalog.

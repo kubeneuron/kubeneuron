@@ -42,7 +42,7 @@ func TestADecisionGivesItsExplanationOnItsOwn(t *testing.T) {
 	}
 	shared := testSnapshot(now)
 	shared.Request, shared.Topology = reset, refusedTopology()
-	snapshots = append(snapshots, testSnapshot(now), shared)
+	snapshots = append(snapshots, testSnapshot(now), shared, refusedSnapshot(now, "SMIMissing"), refusedSnapshot(now, "DriverUnavailable"))
 
 	explained := map[ReasonCode]bool{}
 	silent := 0
@@ -66,7 +66,7 @@ func TestADecisionGivesItsExplanationOnItsOwn(t *testing.T) {
 			explained[got.ReasonCodes[0]] = true
 		}
 	}
-	for _, reason := range []ReasonCode{ReasonResetUnavailable, ReasonRuntimeNotReady, ReasonTopologyUnqualified, ReasonProfileMismatch, ReasonNoActionAllowed} {
+	for _, reason := range []ReasonCode{ReasonResetUnavailable, ReasonRuntimeNotReady, ReasonTopologyUnqualified, ReasonProfileMismatch, ReasonNoActionAllowed, ReasonAgentStartRefused} {
 		if !explained[reason] {
 			t.Errorf("no decision with only %s explains it", reason)
 		}

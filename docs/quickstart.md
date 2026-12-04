@@ -141,7 +141,14 @@ RuntimeClass set in `spec.agent.runtimeClassName`.
 A `GPUVisibility` reason of `SMIMissing` means that on a node whose PCI bus
 has an NVIDIA GPU, or whose PCI bus it could not read, the agent could not
 find the executable in the mounted binary directory. For `DriverUnavailable`, check
-the host driver and its libraries. `NoGPUResource` means fresh reports
+the host driver and its libraries. With the number of nodes in its message,
+the condition is `False` with either reason also while other agents report
+GPUs: the agents on those nodes do not start, and `kubeneuronctl readiness`
+shows their nodes as `Blocked` with `AgentStartRefused` (see
+[An agent Pod restarts with exit code 78 or 79](troubleshooting.md#an-agent-pod-restarts-with-exit-code-78-or-79)).
+To find those nodes, look for the agent Pods that restart, with their node
+in the `NODE` column, in `kubectl -n <ns> get pods -l kubeneuron.io/agent=true -o wide`.
+Checked in unit tests; it has not run on a live cluster. `NoGPUResource` means fresh reports
 contain zero GPUs and Kubernetes advertises no accelerator resource.
 When node-level actions are enabled, `ResetAvailable` requires a fresh matching DCGM reset attestation. A node
 can report GPU inventory while reset is unavailable.

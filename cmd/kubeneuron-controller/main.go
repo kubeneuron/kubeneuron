@@ -443,6 +443,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 
 	if kubePlatform != nil && agentServer.InstallationUID != "" {
 		ctrl.ConfigureInventoryDiagnostics(kubePlatform.Client(), agentServer.Namespace, agentServer.InstallationName, agentServer.InstallationUID)
+		ctrl.ConfigureAgentStartRefusals(kubePlatform.Client(), agentServer.Namespace, agentServer.InstallationUID, splitNonEmpty(agentServer.DaemonSet, ","))
 		ctrl.ConfigureFirstAlertRecord(kubePlatform.Client().CoreV1().ConfigMaps(agentServer.Namespace), agentServer.InstallationName, agentServer.InstallationUID)
 		ctrl.ConfigurePublishedConfig(kubePlatform.Client().CoreV1().ConfigMaps(agentServer.Namespace), agentServer.InstallationName)
 	}

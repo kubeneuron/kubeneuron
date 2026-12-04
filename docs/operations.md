@@ -1746,7 +1746,15 @@ actions enabled, setting `hostTooling` also arms `--require-real-driver`. If
 `nvidia-smi` is missing at the declared path on a node whose PCI bus has an
 NVIDIA GPU, or whose PCI bus the agent cannot read, the agent refuses to
 start instead of silently running the fake driver, and the kubelet restarts
-it until `nvidia-smi` is there. On a node whose PCI bus has no NVIDIA GPU,
+it until `nvidia-smi` is there. It exits with code 78 then, and with code 79
+where it finds `nvidia-smi` but cannot read the NVIDIA GPUs with it, and
+writes why in one line as the termination message of its container, which
+`kubectl describe pod` shows. Readiness of that node is then `Blocked` with
+`AgentStartRefused`, and `GPUVisibility` is `False` with the number of such
+nodes, also while other agents report GPUs (see
+[An agent Pod restarts with exit code 78 or 79](troubleshooting.md#an-agent-pod-restarts-with-exit-code-78-or-79)).
+This is checked in unit tests; it has not run on a live cluster. On a node
+whose PCI bus has no NVIDIA GPU,
 including a bus that lists no device at all, the agent starts without GPUs
 and says so in its log; destructive actions are not armed on that node. With
 `executionMode: Enabled`, if `spec.safety.destructiveExecution.nodeSelector`
@@ -2367,6 +2375,10 @@ Each agent DaemonSet updates its Pods with at most one unavailable at a time.
 If an updated agent keeps restarting, the update stops on the remaining nodes
 of that DaemonSet. Agents that have yet to update keep running the previous
 version. This limits how far a faulty setting can spread. Read from the code.
+Where the updated agent exited with code 78 or 79, readiness of its node and
+`GPUVisibility` say why; the `Ready` message does not (see
+[NVIDIA host tooling](#nvidia-host-tooling-in-the-agent-daemonset)). Checked
+in unit tests; it has not run on a live cluster.
 
 To read the `Ready` condition and its message, run
 

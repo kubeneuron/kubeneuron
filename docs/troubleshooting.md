@@ -87,6 +87,47 @@ Readiness = a durable controller registration acknowledgment in the last
 4. A first `403` right after a rollout is normal (token projection racing
    the first heartbeat); it must clear within one 30 s retry.
 
+## An agent Pod restarts with exit code 78 or 79
+
+With host tooling set in `spec.agent.hostTooling` and node-level actions on,
+the agent reads the GPUs with nvidia-smi from the host tooling. In the two
+cases below it does not start, and the kubelet restarts it, with growing
+pauses between restarts.
+
+- Exit code 78 (`SMIMissing`): the agent could not find nvidia-smi in the
+  host tooling, and the node's PCI bus shows an NVIDIA GPU or cannot be read.
+  Check that nvidia-smi is on that node in the directory that
+  `spec.agent.hostTooling.binDir` names (`/usr/bin` by default).
+  The setting is the same for every node of the installation: if this node's
+  image differs from the others, keep the agent off the node with
+  `spec.agent.nodeSelector`; otherwise correct `spec.agent.hostTooling`.
+- Exit code 79 (`DriverUnavailable`): the agent found nvidia-smi but could
+  not read the NVIDIA GPUs with it. The agent starts once nvidia-smi can read
+  the GPUs. If it keeps restarting, check the NVIDIA driver on the node.
+
+Where it shows:
+
+- `kubectl -n <ns> describe pod <agent-pod>`: the last state of the `agent`
+  container, with the exit code and a one-line message of the agent. Agents
+  of earlier releases write no message.
+- `kubeneuronctl readiness <node>`: `Blocked` with `AgentStartRefused`, the
+  required action `fix_host_tooling` or `check_nvidia_driver`, and the cause.
+  The controller reads the exit codes at most once a minute.
+- The `GPUVisibility` condition: `False` with reason `SMIMissing` or
+  `DriverUnavailable` and the number of nodes with that cause, also while
+  other agents report GPUs. Where agents on some nodes exit with 78 and on
+  others with 79, it names `SMIMissing` and counts only those nodes.
+- The nodes: the Pods of every agent DaemonSet, the journal variants
+  included, carry the label `kubeneuron.io/agent=true`; those that restart,
+  in `CrashLoopBackOff` or with a growing `RESTARTS` count, show their node
+  in the `NODE` column of `kubectl -n <ns> get pods -l kubeneuron.io/agent=true -o wide`.
+- `kubectl -n <ns> logs <agent-pod> --previous`: for code 78 the path where
+  the agent looked for nvidia-smi, for code 79 the error of nvidia-smi.
+
+While an updated agent restarts, the agent update stops on the remaining
+nodes of its DaemonSet (see [Agent updates](operations.md#agent-updates)).
+Checked in unit tests; it has not run on a live cluster.
+
 ## An incident is stuck
 
 `kubeneuronctl incidents show <id>` — the audit trail states the reason in

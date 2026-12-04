@@ -111,6 +111,10 @@ const (
 	// them. An empty allowedActions, a profile for observation only, is the
 	// usual case.
 	ReasonNoActionAllowed ReasonCode = "NoActionAllowed"
+	// ReasonAgentStartRefused says, for a request that observes the node,
+	// that the agent on the node does not start, and why, from the exit code
+	// of its Pod (see AgentStartRefusal).
+	ReasonAgentStartRefused ReasonCode = "AgentStartRefused"
 )
 
 // ActionClass tells the evaluator why a decision is being requested.  The
@@ -252,6 +256,13 @@ type Snapshot struct {
 	// RuntimeDidNotExposeGPUs or DeviceAccessDisabled. Only the explanation
 	// reads it.
 	GPUVisibilityReason string `json:"gpu_visibility_reason,omitempty"`
+	// AgentStartRefusal is set by the builder, for a request that observes
+	// the node, where the node's agent Pod is not ready and its agent last
+	// exited because it refuses to start: SMIMissing, where it could not find
+	// nvidia-smi on a node whose PCI bus shows an NVIDIA GPU or cannot be
+	// read, or DriverUnavailable, where nvidia-smi could not read the GPUs.
+	// Readiness names that cause; any other value is ignored.
+	AgentStartRefusal string `json:"agent_start_refusal,omitempty"`
 	// HostToolingDisabled records that node-level actions are disabled.
 	HostToolingDisabled bool `json:"host_tooling_disabled,omitempty"`
 	// NodeLevelDenial names the missing permission reported by the operator.
@@ -390,6 +401,12 @@ func Evaluate(s Snapshot) Result {
 		return finalize(result, StateBlocked, []ReasonCode{ReasonApprovalMissing}, s)
 	}
 
+	// An agent that does not start on the node says why, whatever the node
+	// shows and its last report says: nothing on the node is assessed until
+	// it starts.
+	if observing(s.Request) && agentStartRefusedExplanation(s) != "" {
+		return finalize(result, StateBlocked, []ReasonCode{ReasonAgentStartRefused}, s)
+	}
 	// A node with no accelerator detected has nothing to assess, whether or
 	// not its agent still reports: the builder finds that out from what the
 	// agent registered when it last reported and from what the node shows
@@ -773,6 +790,7 @@ var reasonOrder = map[ReasonCode]int{
 	ReasonRuntimeNotReady:         17,
 	ReasonNoAccelerators:          18,
 	ReasonNoActionAllowed:         19,
+	ReasonAgentStartRefused:       20,
 }
 
 func canonicalReasons(in []ReasonCode) []ReasonCode {
@@ -809,6 +827,12 @@ func requiredActions(reasons []ReasonCode, s Snapshot) []string {
 			}
 		case ReasonNoHealthyAgent:
 			out = append(out, "refresh_evidence")
+		case ReasonAgentStartRefused:
+			if s.AgentStartRefusal == "DriverUnavailable" {
+				out = append(out, "check_nvidia_driver")
+			} else {
+				out = append(out, "fix_host_tooling")
+			}
 		case ReasonEvidenceSourceMissing:
 			out = append(out, "restore_required_evidence_source")
 		case ReasonProfileMismatch, ReasonDriverUnsupported, ReasonCapabilityMissing, ReasonNoActionAllowed:
@@ -900,6 +924,8 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 			out = append(out, noAcceleratorsExplanation(s))
 		case ReasonNoActionAllowed:
 			out = append(out, noActionAllowedExplanation(s))
+		case ReasonAgentStartRefused:
+			out = append(out, agentStartRefusedExplanation(s))
 		case ReasonNoHealthyAgent:
 			if observing(s.Request) {
 				out = append(out, agentExplanation(s))
@@ -1004,6 +1030,27 @@ func noActionAllowedExplanation(s Snapshot) string {
 	}
 	return text
 }
+
+// agentStartRefusedExplanation says why the agent on the node does not
+// start and what to check, from AgentStartRefusal, and nothing for any other
+// value. The text is the code's, never the agent's own output.
+func agentStartRefusedExplanation(s Snapshot) string {
+	switch s.AgentStartRefusal {
+	case "SMIMissing":
+		return "the agent on this node does not start: it could not find nvidia-smi in the host tooling set in spec.agent.hostTooling. " +
+			agentStartRefusedSteps + "Check that nvidia-smi is at that place on this node. " +
+			"If this node's image differs from the others, keep the agent off this node with spec.agent.nodeSelector; otherwise correct spec.agent.hostTooling"
+	case "DriverUnavailable":
+		return "the agent on this node does not start: it found nvidia-smi but could not read the NVIDIA GPUs with it. " +
+			agentStartRefusedSteps + "The kubelet restarts the agent, and it starts once nvidia-smi can read the GPUs. " +
+			"If the message stays, check the NVIDIA driver on this node"
+	}
+	return ""
+}
+
+// agentStartRefusedSteps says what a node whose agent does not start keeps
+// from KubeNeuron.
+const agentStartRefusedSteps = "KubeNeuron runs no step on this node that needs the agent. "
 
 // agentExplanation says that no agent runs on the node, or since when the
 // one that does has not reported. A selector that no longer selects the node
