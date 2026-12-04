@@ -1731,37 +1731,13 @@ func (c *Core) claimNextActionOn(ctx context.Context, db DBTX, node, bootID stri
 	return scanAction(row)
 }
 
-// CancelPendingActionsForIncident tombstones the incident's undelivered
-// actions when the incident terminalizes. A 'pending' action was never
-// delivered, and a 'leased' action whose lease has expired is provably not
-// executing (the lease is the node's promise to be running it), so both can be
-// safely revoked. An action under an unexpired lease is left alone: it may
-// still be executing on the node, and pretending it was revoked would lie
-// about a possible side effect. This closes the hole where a leased-then-
-// orphaned action of a quarantined or resolved incident re-entered the
-// claimable pool on every lease expiry — a crashed agent being handed a stale
-// gpu_reset for an incident a human already took over. Returns the count
-// cancelled.
-func (q *Queries) CancelPendingActionsForIncident(ctx context.Context, incidentID string) (int64, error) {
-	if incidentID == "" {
-		return 0, fmt.Errorf("cancel actions: incident ID is required")
-	}
-	out, err := q.db.ExecContext(ctx, `
-		UPDATE actions SET state='cancelled', lease_token='', updated_at=?
-		WHERE incident_id=?
-		  AND (state='pending'
-		       OR (state='leased' AND lease_expires_at_ns <= ?))`,
-		ts(time.Now()), incidentID, time.Now().UnixNano())
-	if err != nil {
-		return 0, err
-	}
-	return out.RowsAffected()
-}
-
 // CancelUnclaimedActionsForIncident cancels the incident's actions that no
-// agent holds, as CancelPendingActionsForIncident does, and returns each one
-// it cancelled, ordered by ID, so that the caller can record them in the same
-// transaction.
+// agent holds and returns each one it cancelled, ordered by ID, so that the
+// caller can record them in the same transaction. A 'pending' action was never
+// delivered, and a 'leased' action whose lease has expired is not executing
+// (the lease is the node's promise to be running it), so both are cancelled.
+// An action under an unexpired lease is left alone: it may still be executing
+// on the node, and its result is still accepted.
 func (q *Queries) CancelUnclaimedActionsForIncident(ctx context.Context, incidentID string) ([]store.CancelledAction, error) {
 	if incidentID == "" {
 		return nil, fmt.Errorf("cancel actions: incident ID is required")
@@ -1964,7 +1940,7 @@ func (q *Queries) CancelUnissuedAction(ctx context.Context, id string) (bool, er
 // CancelUnheldAction tombstones exactly one action that no live lease holds:
 // one still pending, or one whose lease has expired. The lease is the node's
 // promise to be running the action, so an expired one is provably not
-// executing, as CancelPendingActionsForIncident has it. An action under a live
+// executing, as CancelUnclaimedActionsForIncident has it. An action under a live
 // lease may still be running on its node and is left exactly as it is, token
 // and expiry included, so its agent can still post the result. The predicate
 // is re-checked against the row the update finally writes, so a claim that

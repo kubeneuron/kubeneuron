@@ -419,9 +419,8 @@ func TestActionProtocolAttemptsBootAndCancellation(t *testing.T) {
 	}
 
 	// Cancellation tombstones only this incident's pending work.
-	cancelled, err := s.CancelPendingActionsForIncident(ctx, "inc-1")
-	if err != nil || cancelled != 1 {
-		t.Fatalf("cancelled = %d, %v (want 1: act-2 only)", cancelled, err)
+	if cancelled := storetest.CancelIncidentActions(t, s, "inc-1"); cancelled != 1 {
+		t.Fatalf("cancelled = %d (want 1: act-2 only)", cancelled)
 	}
 	tombstoned, err := s.GetAction(ctx, "act-2")
 	if err != nil || !tombstoned.Cancelled {

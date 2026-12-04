@@ -16,6 +16,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlcore"
+	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -88,9 +89,8 @@ func TestTerminalizeCancelsExpiredLeaseKeepsInFlight(t *testing.T) {
 		time.Now().Add(-time.Second).UnixNano(), "act-orphan"); err != nil {
 		t.Fatal(err)
 	}
-	cancelled, err := s.CancelPendingActionsForIncident(ctx, "inc-gone")
-	if err != nil || cancelled != 1 {
-		t.Fatalf("cancel = %d, %v (want 1)", cancelled, err)
+	if cancelled := storetest.CancelIncidentActions(t, s, "inc-gone"); cancelled != 1 {
+		t.Fatalf("cancel = %d (want 1)", cancelled)
 	}
 	if next, err := s.ClaimNextAction(ctx, "node-a", "boot-2", time.Minute); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("reclaim after terminalize = %+v, %v (want ErrNotFound)", next, err)
@@ -109,9 +109,8 @@ func TestTerminalizeCancelsExpiredLeaseKeepsInFlight(t *testing.T) {
 	if _, err := s.ClaimNextAction(ctx, "node-b", "boot-1", time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	live, err := s.CancelPendingActionsForIncident(ctx, "inc-live")
-	if err != nil || live != 0 {
-		t.Fatalf("cancel of in-flight lease = %d, %v (want 0)", live, err)
+	if live := storetest.CancelIncidentActions(t, s, "inc-live"); live != 0 {
+		t.Fatalf("cancel of in-flight lease = %d (want 0)", live)
 	}
 }
 
@@ -333,9 +332,7 @@ func TestPrunePrunesDeadAndCancelledActionsSQLite(t *testing.T) {
 		t.Fatal(err)
 	}
 	mk("act-cancelled")
-	if _, err := s.CancelPendingActionsForIncident(ctx, "inc-act-cancelled"); err != nil {
-		t.Fatal(err)
-	}
+	storetest.CancelIncidentActions(t, s, "inc-act-cancelled")
 	mk("act-dead")
 	if _, err := s.SQL.ExecContext(ctx, `UPDATE actions SET state='dead' WHERE id=?`, "act-dead"); err != nil {
 		t.Fatal(err)

@@ -266,9 +266,6 @@ type Store interface {
 	// supplied lease token still owns an unexpired lease. It returns
 	// ErrLeaseLost for a stale, expired, or incorrect token.
 	CompleteClaimedAction(ctx context.Context, actionID, leaseToken, bootID string, res types.ActionResult) error
-	// CancelPendingActionsForIncident tombstones the incident's undelivered
-	// ('pending') actions; leased work may already be executing and stays.
-	CancelPendingActionsForIncident(ctx context.Context, incidentID string) (int64, error)
 	// CancelPendingActionsForSafetyStop tombstones every undelivered action
 	// across the fleet when automation is paused or switched to DryRun, except
 	// restore_accelerator_host. The exception is an undo operation which puts

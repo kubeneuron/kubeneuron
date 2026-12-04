@@ -25,7 +25,7 @@ import (
 )
 
 // A leader dies while its step is EXECUTING and a new leader over the same
-// store recovers the step and finishes it. The incident's audit trail keeps
+// store resumes the step under the approval already given and finishes it. The incident's audit trail keeps
 // the old leader's entries unchanged, the new leader's entries follow them
 // with rising IDs and no state gap, and the step's outcome is recorded once
 // for its one execution.
@@ -102,6 +102,22 @@ func runFailoverAuditTrail(t *testing.T, st failoverStore) {
 	a.reconcile(stepCtx)
 	approveRigStep(t, stepCtx, a, inc.ID)
 	awaitIncident(t, st, inc.ID, func(i *types.Incident) bool { return i.State == types.StateExecuting })
+	// The old leader dies after its step queued the action, which the new
+	// leader then resumes.
+	running, err := st.GetIncident(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queuedBy := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := st.GetAction(ctx, actionID(running)); err == nil {
+			break
+		}
+		if time.Now().After(queuedBy) {
+			t.Fatal("the old leader's step never queued its action")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	kill()
 	deadline := time.Now().Add(5 * time.Second)
 	for a.isInFlight(inc.ID) {
@@ -122,8 +138,6 @@ func runFailoverAuditTrail(t *testing.T, st failoverStore) {
 	agent := &rigAgent{c: b, node: "n1", bootID: "boot-1"}
 	agent.serve(t)
 	b.reconcile(ctx)
-	b.reconcile(ctx)
-	approveRigStep(t, ctx, b, inc.ID)
 	awaitIncident(t, st, inc.ID, func(i *types.Incident) bool { return i.State == types.StateVerifying })
 
 	after, err := st.AuditTrail(ctx, inc.ID)
@@ -146,8 +160,8 @@ func runFailoverAuditTrail(t *testing.T, st failoverStore) {
 			t.Fatalf("entry %d starts from %s but the entry before it ended in %s; want no gap in the trail", i, after[i].FromState, after[i-1].ToState)
 		}
 	}
-	if first := after[len(before)]; first.Action != "recover" || first.FromState != types.StateExecuting {
-		t.Fatalf("new leader's first entry = %+v, want its recovery of the step the old leader left", first)
+	if first := after[len(before)]; first.Action != "resume" || first.FromState != types.StateExecuting {
+		t.Fatalf("new leader's first entry = %+v, want its resumption of the step the old leader left", first)
 	}
 	count := func(match func(*types.AuditEntry) bool) int {
 		n := 0
@@ -158,15 +172,15 @@ func runFailoverAuditTrail(t *testing.T, st failoverStore) {
 		}
 		return n
 	}
-	if n := count(func(e *types.AuditEntry) bool { return e.Action == "recover" }); n != 1 {
-		t.Fatalf("recovery entries = %d, want 1", n)
+	if n := count(func(e *types.AuditEntry) bool { return e.Action == "resume" }); n != 1 {
+		t.Fatalf("resume entries = %d, want 1", n)
 	}
-	for _, round := range []string{"round 1 approved", "round 2 approved"} {
-		if n := count(func(e *types.AuditEntry) bool {
-			return e.Action == "approval-approved" && strings.HasPrefix(e.Result, round)
-		}); n != 1 {
-			t.Fatalf("%q entries = %d, want 1", round, n)
-		}
+	if n := count(func(e *types.AuditEntry) bool { return e.Action == "recover" }); n != 0 {
+		t.Fatalf("recovery entries = %d, want none: the step was not walked back", n)
+	}
+	if n := count(func(e *types.AuditEntry) bool { return e.Action == "approval-approved" }); n != 1 ||
+		count(func(e *types.AuditEntry) bool { return strings.HasPrefix(e.Result, "round 1 approved") }) != 1 {
+		t.Fatalf("approval entries = %d, want the one of round 1", n)
 	}
 	if n := count(func(e *types.AuditEntry) bool { return strings.HasPrefix(e.Result, "step-outcome:") }); n != 1 {
 		t.Fatalf("step outcome entries = %d, want 1", n)

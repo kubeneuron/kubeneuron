@@ -258,7 +258,7 @@ func ActionLeases(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 		}
 	})
 
-	t.Run("CancelPendingActionsForIncidentSparesLeasedWork", func(t *testing.T) {
+	t.Run("CancelIncidentActionsSparesLeasedWork", func(t *testing.T) {
 		s := open(t)
 		ctx := context.Background()
 		// action-1 gets leased below; action-2 stays pending on incident-a;
@@ -276,11 +276,7 @@ func ActionLeases(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 			t.Fatalf("claim = %+v, %v", claimed, err)
 		}
 
-		cancelled, err := s.CancelPendingActionsForIncident(ctx, "incident-a")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if cancelled != 1 {
+		if cancelled := CancelIncidentActions(t, s, "incident-a"); cancelled != 1 {
 			t.Fatalf("cancelled = %d, want 1 (pending only, this incident only)", cancelled)
 		}
 		tombstoned, err := s.GetAction(ctx, "action-2")

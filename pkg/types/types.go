@@ -718,8 +718,8 @@ type Action struct {
 	ID string `json:"id"`
 	// IncidentID is the incident this action was enqueued for. It is carried
 	// explicitly (not smuggled through Params) so the actuator can stamp it onto
-	// the durable queue entry, which is what CancelPendingActionsForIncident
-	// matches when a superseded ladder rung must be tombstoned. Empty for actions
+	// the durable queue entry, which is what the store matches when the
+	// incident leaves the step and its actions no agent holds are withdrawn. Empty for actions
 	// not bound to an incident.
 	IncidentID string            `json:"incident_id,omitempty"`
 	Type       ActionType        `json:"type"`

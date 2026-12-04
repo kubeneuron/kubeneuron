@@ -15,6 +15,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlcore"
+	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -98,9 +99,8 @@ func TestTerminalizedIncidentExpiredLeaseNotReclaimable(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A human takes over and the incident terminalizes.
-	cancelled, err := s.CancelPendingActionsForIncident(ctx, "inc-gone")
-	if err != nil || cancelled != 1 {
-		t.Fatalf("cancel = %d, %v (want 1: the expired-lease orphan)", cancelled, err)
+	if cancelled := storetest.CancelIncidentActions(t, s, "inc-gone"); cancelled != 1 {
+		t.Fatalf("cancel = %d (want 1: the expired-lease orphan)", cancelled)
 	}
 	if next, err := s.ClaimNextAction(ctx, "node-a", "boot-2", time.Minute); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("reclaim after terminalize = %+v, %v (want ErrNotFound)", next, err)
@@ -126,9 +126,8 @@ func TestTerminalizeLeavesInFlightLeaseAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cancelled, err := s.CancelPendingActionsForIncident(ctx, "inc-live")
-	if err != nil || cancelled != 0 {
-		t.Fatalf("cancel of in-flight lease = %d, %v (want 0)", cancelled, err)
+	if cancelled := storetest.CancelIncidentActions(t, s, "inc-live"); cancelled != 0 {
+		t.Fatalf("cancel of in-flight lease = %d (want 0)", cancelled)
 	}
 	// The node still finishes the work it was leased.
 	if err := s.CompleteClaimedAction(ctx, "act-live", claimed.LeaseToken, "boot-1",
@@ -363,9 +362,7 @@ func TestPrunePrunesDeadAndCancelledActions(t *testing.T) {
 		t.Fatal(err)
 	}
 	mk("act-cancelled")
-	if _, err := s.CancelPendingActionsForIncident(ctx, "inc-act-cancelled"); err != nil {
-		t.Fatal(err)
-	}
+	storetest.CancelIncidentActions(t, s, "inc-act-cancelled")
 	mk("act-dead")
 	if _, err := s.SQL.Exec(`UPDATE actions SET state='dead' WHERE id=$1`, "act-dead"); err != nil {
 		t.Fatal(err)

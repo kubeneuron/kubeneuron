@@ -21,6 +21,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/safety"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -689,7 +690,18 @@ func (c *Controller) executeStep(ctx context.Context, inc *types.Incident, step 
 	// own diagnosis — on real hardware that turned "GPU 0 is still held by
 	// nvidia-device-plugin(11621)" into a timeout with no cause named.
 	var cancel context.CancelFunc
-	ctx, cancel = context.WithTimeout(ctx, timeout+agentResultGrace)
+	if resumed, ok := resumedFrom(ctx); ok {
+		// A resumed step's timeout counts from its original start. Past it,
+		// the step ends as one that timed out; a result already queued is
+		// still read.
+		deadline := resumed.start.Add(timeout + agentResultGrace)
+		if floor := time.Now().Add(agentResultGrace); resumed.done && deadline.Before(floor) {
+			deadline = floor
+		}
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+	} else {
+		ctx, cancel = context.WithTimeout(ctx, timeout+agentResultGrace)
+	}
 	defer cancel()
 	// The reconciliation pass pins its decision so all of its preconditions use
 	// one coherent configuration.  At the final side-effect boundary, however,
@@ -988,7 +1000,9 @@ func (c *Controller) executeAgentStep(ctx context.Context, inc *types.Incident, 
 	// gate is selected by the registry, not a hard-coded string. Dry-run returns
 	// above, so normal planning stays observable without fabricating a
 	// capability.
-	if def, ok := action.ByWire(step.Action); ok && def.CapabilityGate == action.CapabilityNVIDIAReset {
+	// A resumed step's action was queued after the gate cleared it.
+	_, resumed := resumedFrom(ctx)
+	if def, ok := action.ByWire(step.Action); ok && !resumed && def.CapabilityGate == action.CapabilityNVIDIAReset {
 		if err := c.allowNVIDIAReset(ctx, inc, inc.Target); err != nil {
 			return nil, fmt.Errorf("%s: accelerator capability gate: %w", step.Action, err)
 		}
@@ -1152,7 +1166,6 @@ func (c *Controller) escalate(ctx context.Context, inc *types.Incident, reason f
 // escalateAfterStep keeps the full reason in the audit's detail; the result
 // and the channels get only its own sentence.
 func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident, reason failure, completed bool) error {
-	c.cancelPendingActions(ctx, inc)
 	if inc.Attempt >= maxEscalationAttempts {
 		// The ladder has climbed as far as it is allowed to on its own. Fail
 		// closed to a human instead of continuing to drive destructive rungs.
@@ -1219,19 +1232,58 @@ func (c *Controller) ladderEnd(ctx context.Context, inc *types.Incident, reason 
 	return denied
 }
 
-// cancelPendingActions tombstones the incident's undelivered queue entries
-// so a superseded ladder rung can never be executed later by a slow agent.
-// Leased (possibly running) work is deliberately left to finish or expire.
-func (c *Controller) cancelPendingActions(ctx context.Context, inc *types.Incident) {
-	cancelled, err := c.store.CancelPendingActionsForIncident(ctx, inc.ID)
-	if err != nil {
-		c.log.Warn("cancelling pending actions failed", "incident", inc.ID, "err", err)
-		return
+// withdrawQueuedActions cancels, in the transaction of a transition that
+// leaves the step, the incident's actions no agent holds: never taken, or
+// taken by an agent whose lease ended without an answer. A superseded ladder
+// rung can then never be run later by a slow agent. An action an agent still
+// holds is left to finish or expire; the claim gives none of the incident's
+// actions while it is out of EXECUTING. Each withdrawn action gets its own
+// audit entry.
+func withdrawQueuedActions(ctx context.Context, tx store.Tx, fresh *types.Incident, to types.IncidentState, now time.Time) error {
+	cancelled, err := tx.CancelUnclaimedActionsForIncident(ctx, fresh.ID)
+	if err != nil || len(cancelled) == 0 {
+		return err
 	}
-	if cancelled > 0 {
-		c.log.Info("cancelled undelivered actions for superseded step",
-			"incident", inc.ID, "count", cancelled)
+	step := ""
+	if fresh.State == types.StateExecuting {
+		trail, err := tx.AuditTrail(ctx, fresh.ID)
+		if err != nil {
+			return err
+		}
+		step = startedStepName(trail)
 	}
+	current := actionID(fresh)
+	for _, a := range cancelled {
+		params := map[string]string{"action_id": a.ID, "action": string(a.Type)}
+		of := "of an earlier step"
+		if a.ID == current && step != "" {
+			of, params["step"] = "of step "+step, step
+		}
+		result := fmt.Sprintf("Action %s (%s) %s was withdrawn before any agent took it.", a.ID, a.Type, of)
+		if a.Taken {
+			result = fmt.Sprintf("Action %s (%s) %s was withdrawn: the agent that took it did not answer before its lease ended.", a.ID, a.Type, of)
+		}
+		if err := tx.AppendAudit(ctx, &types.AuditEntry{
+			IncidentID: fresh.ID, Time: now,
+			FromState: to, ToState: to,
+			Actor: "system", Action: "withdraw-action",
+			Params: params,
+			Result: result, DryRun: fresh.DryRun,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// startedStepName is the name of the step the trail last started.
+func startedStepName(trail []*types.AuditEntry) string {
+	for i := len(trail) - 1; i >= 0; i-- {
+		if e := trail[i]; e.ToState == types.StateExecuting && e.FromState != types.StateExecuting {
+			return e.Action
+		}
+	}
+	return ""
 }
 
 // quarantine fails the incident closed to NEEDS_HUMAN.
@@ -1240,7 +1292,6 @@ func (c *Controller) quarantine(ctx context.Context, inc *types.Incident, reason
 }
 
 func (c *Controller) quarantineAfterStep(ctx context.Context, inc *types.Incident, reason handover, completed bool) error {
-	c.cancelPendingActions(ctx, inc)
 	if err := c.handOver(ctx, inc, "system", "quarantine", reason, completed); err != nil {
 		return err
 	}

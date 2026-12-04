@@ -12,16 +12,17 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 // --- Fix 1: enqueued actions carry the incident ID so cancellation works ---
 
 // A step enqueued through the real reconcile->agentrpc path must stamp the
-// incident ID onto the durable queue entry, and CancelPendingActionsForIncident
-// must then match it. With the old empty-incident_id contract this cancel
-// matched zero rows, so escalate/quarantine could never tombstone a superseded
-// destructive action and a slow agent could run it hours later.
+// incident ID onto the durable queue entry, and withdrawing the incident's
+// actions must then match it. With the old empty-incident_id contract this
+// cancel matched zero rows, so escalate/quarantine could never tombstone a
+// superseded destructive action and a slow agent could run it hours later.
 func TestEnqueuedAgentStepCarriesIncidentIDAndIsCancellable(t *testing.T) {
 	c, st, _ := walkFixture(t, false)
 	ctx := context.Background()
@@ -64,12 +65,8 @@ func TestEnqueuedAgentStepCarriesIncidentIDAndIsCancellable(t *testing.T) {
 		t.Fatalf("queued action IncidentID = %q, want %q — an empty incident_id makes cancellation inert", q.IncidentID, inc.ID)
 	}
 
-	cancelled, err := st.CancelPendingActionsForIncident(ctx, inc.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cancelled != 1 {
-		t.Fatalf("CancelPendingActionsForIncident matched %d rows, want 1 (the tombstone must reach the enqueued action)", cancelled)
+	if cancelled := storetest.CancelIncidentActions(t, st, inc.ID); cancelled != 1 {
+		t.Fatalf("withdrawing the incident's actions matched %d rows, want 1 (the tombstone must reach the enqueued action)", cancelled)
 	}
 
 	// The blocked step must observe the tombstone and fail rather than execute.

@@ -145,6 +145,24 @@ func CancelUnclaimed(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 	}
 }
 
+// CancelIncidentActions withdraws, in one transaction, the incident's actions
+// that no agent holds, as a transition out of EXECUTING does, and returns how
+// many it withdrew.
+func CancelIncidentActions(t testing.TB, s interface {
+	WithTx(context.Context, func(store.Tx) error) error
+}, incidentID string) int {
+	t.Helper()
+	var n int
+	if err := s.WithTx(context.Background(), func(tx store.Tx) error {
+		got, err := tx.CancelUnclaimedActionsForIncident(context.Background(), incidentID)
+		n = len(got)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 func actionState(q *types.QueuedAction) string {
 	switch {
 	case q.Cancelled:

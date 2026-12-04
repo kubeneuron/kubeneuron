@@ -31,6 +31,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/safety"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -313,9 +314,9 @@ func TestRigIdleRefusalIsCountedAsProtection(t *testing.T) {
 	assertDeferred(t, before, metrics.DeferNotIdle)
 }
 
-// Controller dies after the EXECUTING transition, before any result: the next
-// controller re-drives through recovery and the replay re-attaches to the
-// SAME queued action (deterministic ID) — the agent executes exactly once.
+// Controller dies after the step queued its action, before any result: the
+// next controller resumes the step from that SAME queued action under the
+// approval already given — the agent executes exactly once.
 func TestRigControllerDeathMidStepReattachesNotDuplicates(t *testing.T) {
 	c, st, _ := executionRig(t, []playbook.Step{
 		{Name: "diag", Action: "agent.run_diag"},
@@ -334,6 +335,20 @@ func TestRigControllerDeathMidStepReattachesNotDuplicates(t *testing.T) {
 	waitForIncident(t, st, inc.ID, func(i *types.Incident) bool {
 		return i.State == types.StateExecuting
 	})
+	queuedInc, err := st.GetIncident(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enqueueDeadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := st.GetAction(ctx, actionID(queuedInc)); err == nil {
+			break
+		}
+		if time.Now().After(enqueueDeadline) {
+			t.Fatal("the step goroutine never enqueued its action")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	kill()
 	// Wait until the dead controller's step goroutine has exited.
 	deadline := time.Now().Add(5 * time.Second)
@@ -359,10 +374,9 @@ func TestRigControllerDeathMidStepReattachesNotDuplicates(t *testing.T) {
 	agent := &rigAgent{c: c2, node: "n1", bootID: "boot-1"}
 	agent.serve(t)
 
-	// Recovery pass moves EXECUTING -> EVALUATING; the next pass re-dispatches.
+	// The recovery pass resumes the step from its queued action; no second
+	// approval round is opened.
 	c2.reconcile(ctx)
-	c2.reconcile(ctx)
-	approveRigStep(t, ctx, c2, inc.ID)
 	waitForIncident(t, st, inc.ID, func(i *types.Incident) bool {
 		return i.State == types.StateVerifying
 	})
@@ -413,7 +427,7 @@ func TestRigEscalationCancelsPendingActionBeforeClaim(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	c.cancelPendingActions(ctx, fresh)
+	storetest.CancelIncidentActions(t, st, fresh.ID)
 
 	agent := &rigAgent{c: c, node: "n1", bootID: "boot-1"}
 	if agent.pollOnce(t) {

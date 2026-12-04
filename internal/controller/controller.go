@@ -853,7 +853,55 @@ func (c *Controller) CompleteAction(r *http.Request, node, actionID, leaseToken 
 	if queued.Node != node {
 		return fmt.Errorf("action %s belongs to node %s, not %s: %w", actionID, queued.Node, node, store.ErrActionForeignNode)
 	}
-	return c.store.CompleteClaimedAction(r.Context(), actionID, leaseToken, r.Header.Get(types.AgentBootIDHeader), res)
+	if err := c.store.CompleteClaimedAction(r.Context(), actionID, leaseToken, r.Header.Get(types.AgentBootIDHeader), res); err != nil {
+		return err
+	}
+	if queued.IncidentID != "" {
+		c.recordLateResult(r.Context(), queued, res)
+	}
+	return nil
+}
+
+// recordLateResult writes to the incident's trail the result of an action
+// that came after its step had ended: nothing waits for it any more, and
+// without the entry the trail would not show that the action ran. The entry
+// names the step, the action and whether it succeeded; the agent's own
+// message stays in the action queue. A failure to write it is logged; the
+// result itself is stored.
+func (c *Controller) recordLateResult(ctx context.Context, queued *types.QueuedAction, res types.ActionResult) {
+	inc, err := c.store.GetIncident(ctx, queued.IncidentID)
+	if errors.Is(err, store.ErrNotFound) {
+		return
+	}
+	id := queued.Action.ID
+	if err == nil && inc.State == types.StateExecuting && actionID(inc) == id {
+		return // the step waits for this result and records it
+	}
+	if err == nil {
+		var trail []*types.AuditEntry
+		if trail, err = c.store.AuditTrail(ctx, inc.ID); err == nil {
+			params := map[string]string{"action_id": id, "outcome": "failed"}
+			if res.OK {
+				params["outcome"] = "ok"
+			}
+			step := "an earlier step"
+			if name := startedStepName(trail); name != "" && actionID(inc) == id {
+				step, params["step"] = "step "+name, name
+			}
+			err = c.store.AppendAudit(ctx, &types.AuditEntry{
+				IncidentID: inc.ID, Time: time.Now(),
+				FromState: inc.State, ToState: inc.State,
+				Actor: "system", Action: "late-result",
+				Params: params,
+				Result: fmt.Sprintf("The agent on node %s answered action %s of %s after the step had ended: %s.", queued.Node, id, step, params["outcome"]),
+				DryRun: inc.DryRun,
+			})
+		}
+	}
+	if err != nil {
+		c.log.Error("recording an action result that came after its step ended failed",
+			"incident", queued.IncidentID, "action", id, "err", err)
+	}
 }
 
 // --- incident lifecycle ---

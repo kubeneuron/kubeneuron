@@ -934,6 +934,17 @@ func (c *Controller) resumeAwaitingApproval(ctx context.Context, inc *types.Inci
 				Check:       "Review the rejected step in the incident history and check whether the node needs another repair. Then run",
 				Command:     resolveCommand(inc.ID),
 			}
+			trail, err := c.store.AuditTrail(ctx, inc.ID)
+			if err != nil {
+				return err
+			}
+			started, err := c.startedBeforeRestart(ctx, inc, rejected, trail)
+			if err != nil {
+				return err
+			}
+			if started != "" {
+				h.What = fmt.Sprintf("The operator rejected step %s. KubeNeuron did not run it again, but %s.", rejected, started)
+			}
 			if err := c.handOver(ctx, inc, decision.Actor, rejected, h, false); err != nil {
 				return err
 			}
@@ -952,8 +963,10 @@ func (c *Controller) resumeAwaitingApproval(ctx context.Context, inc *types.Inci
 
 func (c *Controller) expireApproval(ctx context.Context, inc *types.Incident) error {
 	subject := "The approval request"
+	stepName := ""
 	if request, err := c.store.GetApprovalRequest(ctx, inc.ID, inc.ApprovalEpoch); err == nil && request.StepName != "" {
 		subject += " for step " + request.StepName
+		stepName = request.StepName
 	}
 	trail, err := c.store.AuditTrail(ctx, inc.ID)
 	if err != nil {
@@ -978,9 +991,17 @@ func (c *Controller) expireApproval(ctx context.Context, inc *types.Incident) er
 			}
 		}
 	}
+	started, err := c.startedBeforeRestart(ctx, inc, stepName, trail)
+	if err != nil {
+		return err
+	}
 	what := fmt.Sprintf("%s on node %s expired without a decision", subject, inc.Target.Node)
-	if changed {
+	if changed || started != "" {
 		h := handover{What: what + ", so the step was not run.", Check: "Earlier steps of this incident changed the node; it may be cordoned or drained. Check the node and decide whether it still needs repair. Then run", Command: resolveCommand(inc.ID)}
+		if started != "" {
+			h.What = what + ". KubeNeuron did not run the step again, but " + started + "."
+			h.Check = "Check what the step did on the node before the restart and decide whether the node still needs repair. Then run"
+		}
 		if err := c.handOver(ctx, inc, "system", "approval-expired", h, false); err != nil {
 			return err
 		}
@@ -1517,9 +1538,13 @@ func (c *Controller) logReducedVerificationOnce(inc *types.Incident, vendor type
 }
 
 // recoverOrphanedExecution handles EXECUTING incidents with no running step
-// goroutine — a controller restart mid-step. Action IDs are deterministic,
-// so re-evaluating and re-running the step is idempotent by design.
+// goroutine — a controller restart mid-step. An agent step whose action is
+// queued is resumed (resumeQueuedStep); any other step is re-evaluated and
+// run again, which deterministic action IDs make idempotent.
 func (c *Controller) recoverOrphanedExecution(ctx context.Context, inc *types.Incident) error {
+	if resumed, err := c.resumeQueuedStep(ctx, inc); resumed || err != nil {
+		return err
+	}
 	return c.transition(ctx, inc, types.StateEvaluating, "system", "recover",
 		"controller restarted mid-step; re-evaluating (idempotent action IDs)", nil)
 }
@@ -1722,6 +1747,11 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 			Params: params, Result: result, DryRun: inc.DryRun,
 		}); err != nil {
 			return err
+		}
+		if to != types.StateExecuting {
+			if err := withdrawQueuedActions(ctx, tx, fresh, to, now); err != nil {
+				return err
+			}
 		}
 		for _, entry := range also {
 			if entry.Time.IsZero() {
