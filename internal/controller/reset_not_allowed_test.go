@@ -373,7 +373,7 @@ func TestAHandedOverIncidentsCordonIsReleasedWhenItIsResolved(t *testing.T) {
 // The handover says what the incident's own steps did to the node, and gives
 // the cordon command only for a node they did not touch.
 func TestNotAllowedResetHandoverSaysWhatBecameOfTheNode(t *testing.T) {
-	inc := &types.Incident{ID: "inc-h", Playbook: "custom", Target: types.Target{Node: "node-a"}}
+	inc := &types.Incident{ID: "reset case 42", Playbook: "custom", Target: types.Target{Node: "node-a"}}
 	reset := &playbook.Step{Name: "reset", Action: "agent.gpu_reset"}
 	refusal := resetNotAllowedError{playbook: "custom", node: "node-a", profile: "p"}
 	const (
@@ -404,7 +404,7 @@ func TestNotAllowedResetHandoverSaysWhatBecameOfTheNode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := notAllowedResetHandover(inc, refusal, tc.step, tc.hold)
-			if got.What != tc.what || got.Check != tc.check || got.Command != "kubeneuronctl resolve inc-h" {
+			if got.What != tc.what || got.Check != tc.check || got.Command != "kubeneuronctl resolve 'reset case 42'" {
 				t.Fatalf("handover\n what  %q\n check %q\n cmd   %q\nwant\n what  %q\n check %q", got.What, got.Check, got.Command, tc.what, tc.check)
 			}
 		})

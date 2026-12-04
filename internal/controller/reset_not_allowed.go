@@ -121,7 +121,7 @@ func notAllowedResetHandover(inc *types.Incident, refusal resetNotAllowedError, 
 	return handover{
 		What:        what,
 		Check:       check + " After you handle the node, run",
-		Command:     "kubeneuronctl resolve " + inc.ID,
+		Command:     resolveCommand(inc.ID),
 		auditParams: map[string]string{"cause": refusal.sentence()},
 	}
 }
