@@ -1538,7 +1538,7 @@ function renderTimeline(id, audit){
     </div>`;
   }).join("");
   if(!audit.some(e => e.details_withheld)) return rows;
-  return rows + `<div class="dimmer" style="font-size:.78rem">Some records hold text from a cloud provider or an agent that the panel leaves out. Read it with: <span class="mono">kubeneuronctl incidents show ${esc(id)} --details</span> — with the operator API token, or a Kubernetes identity allowed get on the subresource kubeneurons/diagnostics.</div>`;
+  return rows + `<div class="dimmer fs-78">Some records hold text from a cloud provider or an agent that the panel leaves out. Read it with: <span class="mono">kubeneuronctl incidents show ${esc(id)} --details</span> — with the operator API token, or a Kubernetes identity allowed get on the subresource kubeneurons/diagnostics.</div>`;
 }
 
 /* ---------- tick ---------- */
