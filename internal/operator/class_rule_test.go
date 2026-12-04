@@ -82,18 +82,25 @@ func TestCompileRefusesAClassOutsideTheRule(t *testing.T) {
 	}
 }
 
-// A policy stored before the rule, with a class outside it, keeps the
-// configuration the operator last published: the runtime ConfigMap stays,
-// and so do the controller and the agents, at their image even when the
-// installation names a new one, as an upgrade does; the installation and
-// every child say which object and field to change, and the next reconcile
-// after the fix publishes again and rolls the new images.
+// A policy or signal mapping stored before the rule, with a class outside it,
+// keeps the configuration the operator last published: the runtime ConfigMap
+// stays, and so do the controller and the agents, at their image even when
+// the installation names a new one, as an upgrade does; the installation says
+// which object and field to change, every child says that the installation
+// did not compile, and the next reconcile after the fix publishes again and
+// rolls the new images.
 func TestStoredClassOutsideTheRuleKeepsThePublishedConfiguration(t *testing.T) {
 	ctx := context.Background()
 	scheme := newOperatorScheme(t)
 	installation := testKubeNeuron()
 	installation.UID = types.UID("fleet-uid")
 	playbook, policy := reconcileConfiguration(installation)
+	mapping := &kubeneuronv1alpha1.GPUSignalMapping{
+		ObjectMeta: metav1.ObjectMeta{Name: "xid79"},
+		Spec: kubeneuronv1alpha1.GPUSignalMappingSpec{
+			KubeNeuronRef: installation.Name, Source: "xid", XIDCodes: []int32{79}, Class: "ecc-dbe", Severity: "critical",
+		},
+	}
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: installation.Spec.Namespace}}
 	fakeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -101,10 +108,11 @@ func TestStoredClassOutsideTheRuleKeepsThePublishedConfiguration(t *testing.T) {
 			&kubeneuronv1alpha1.KubeNeuron{},
 			&kubeneuronv1alpha1.GPUPlaybook{},
 			&kubeneuronv1alpha1.GPURemediationPolicy{},
+			&kubeneuronv1alpha1.GPUSignalMapping{},
 			&appsv1.Deployment{},
 			&appsv1.DaemonSet{},
 		).
-		WithObjects(installation, namespace, playbook, policy).
+		WithObjects(installation, namespace, playbook, policy, mapping).
 		Build()
 	reconciler := &KubeNeuronReconciler{Client: fakeClient, Scheme: scheme}
 	request := ctrl.Request{NamespacedName: types.NamespacedName{Name: installation.Name}}
@@ -170,9 +178,10 @@ func TestStoredClassOutsideTheRuleKeepsThePublishedConfiguration(t *testing.T) {
 		c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, want) {
 		t.Fatalf("root ConfigurationValid = %#v, want False naming %s", c, want)
 	}
-	// The playbook and the policy say only that the installation did not
-	// compile; its ConfigurationValid condition carries the reason.
-	for _, obj := range []client.Object{playbook, policy} {
+	// The playbook, the policy and the signal mapping say only that the
+	// installation did not compile; its ConfigurationValid condition carries
+	// the reason.
+	for _, obj := range []client.Object{playbook, policy, mapping} {
 		if err := fakeClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
 			t.Fatal(err)
 		}
@@ -194,5 +203,50 @@ func TestStoredClassOutsideTheRuleKeepsThePublishedConfiguration(t *testing.T) {
 	}
 	if controller, agent := images(); controller != "example/controller:v2" || agent != "example/agent:v2" {
 		t.Fatalf("images after the fix = %s, %s, want the v2 images", controller, agent)
+	}
+
+	// A signal mapping stored with a class outside the rule holds the
+	// published configuration the same way.
+	published = runtimeData()
+	if err := fakeClient.Get(ctx, client.ObjectKeyFromObject(mapping), mapping); err != nil {
+		t.Fatal(err)
+	}
+	mapping.Spec.Class = "ECC DBE"
+	if err := fakeClient.Update(ctx, mapping); err != nil {
+		t.Fatal(err)
+	}
+	if err := fakeClient.Get(ctx, client.ObjectKey{Name: installation.Name}, &root); err != nil {
+		t.Fatal(err)
+	}
+	root.Spec.Controller.Image = "example/controller:v3"
+	root.Spec.Agent.Image = "example/agent:v3"
+	if err := fakeClient.Update(ctx, &root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(ctx, request); err != nil {
+		t.Fatalf("Reconcile() with the stored mapping class error = %v", err)
+	}
+	if got := runtimeData(); !reflect.DeepEqual(got, published) {
+		t.Fatalf("runtime ConfigMap changed while a mapping class is outside the rule: %#v, want %#v", got, published)
+	}
+	if controller, agent := images(); controller != "example/controller:v2" || agent != "example/agent:v2" {
+		t.Fatalf("images = %s, %s while a mapping class is outside the rule, want the v2 images", controller, agent)
+	}
+	const wantMapping = `signal mapping "xid79": spec.class: class "ECC DBE"`
+	if err := fakeClient.Get(ctx, client.ObjectKey{Name: installation.Name}, &root); err != nil {
+		t.Fatal(err)
+	}
+	if c := meta.FindStatusCondition(root.Status.Conditions, "ConfigurationValid"); c == nil ||
+		c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, wantMapping) {
+		t.Fatalf("root ConfigurationValid = %#v, want False naming %s", c, wantMapping)
+	}
+	for _, obj := range []client.Object{playbook, policy, mapping} {
+		if err := fakeClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+			t.Fatal(err)
+		}
+		if c := meta.FindStatusCondition(conditionsOf(t, obj), "Ready"); c == nil || c.Status != metav1.ConditionFalse ||
+			c.Reason != "CompilationFailed" || c.Message != installationCompileFailed {
+			t.Fatalf("%T %s Ready = %#v, want False/CompilationFailed with the installation-level text", obj, obj.GetName(), c)
+		}
 	}
 }
