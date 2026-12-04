@@ -593,7 +593,14 @@ function element(id) {
   return e;
 }
 const define = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
-const storage = { getItem: (k) => (k === "kn-token" ? token : null), setItem() {}, removeItem() {} };
+// The page keeps no token: it reads with the session that the token sign-in
+// sets as a cookie, as a person's browser does after signing in.
+const signIn = await fetch(new URL("/api/v1/session/token", base), {
+  method: "POST", headers: { "Content-Type": "application/json", Origin: new URL(base).origin }, body: JSON.stringify({ token }),
+});
+if (!signIn.ok) throw new Error(`token sign-in: ${signIn.status} ${(await signIn.text()).trim()}`);
+const cookie = signIn.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+const storage = { getItem: () => null, setItem() {}, removeItem() {} };
 define("window", globalThis);
 define("document", {
   getElementById: element, querySelector: () => element(""), querySelectorAll: () => [],
@@ -614,7 +621,7 @@ define("fetch", async (path, opts = {}) => {
   if (method !== "GET") throw new Error(`this check only reads, not ${method} ${path}`);
   inflight++;
   try {
-    const resp = await realFetch(new URL(path, base), { headers: opts.headers ?? {} });
+    const resp = await realFetch(new URL(path, base), { headers: { ...(opts.headers ?? {}), Cookie: cookie } });
     const body = await resp.text();
     if (resp.status >= 400) refused.push(`${resp.status} ${String(path).split("?")[0]}`);
     return { status: resp.status, ok: resp.ok, headers: resp.headers, text: async () => body, json: async () => JSON.parse(body) };
