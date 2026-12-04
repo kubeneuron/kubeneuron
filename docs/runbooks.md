@@ -350,8 +350,9 @@ receive the bounded request itself if the disruption is approved.
    (`kubeneuronctl incidents show <id>`): it names the Pods and the error.
 2. `forbidden` means the controller lost `pods: patch`: the operator binds
    it to the ClusterRole `kubeneuron-controller-checkpoint` only while
-   `checkpointCoordination.enabled` is true; check the root's status and the operator's logs for the compile
-   that removed it. A context deadline means `advisory.budget` (default
+   `checkpointCoordination.enabled` is true; check that it is still true on
+   the KubeNeuron. The operator logs a compile only when it fails, so its log
+   does not show the change that removed the grant. A context deadline means `advisory.budget` (default
    10s, ceiling 60s) is too short for the number of opted-in Pods on the
    node.
 3. If this coincides with `KubeNeuronCheckpointExpired`-style outcomes on
