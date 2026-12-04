@@ -185,6 +185,10 @@ type Controller struct {
 	cloudWarnMu        sync.Mutex
 	cloudWarnings      map[[2]string]cloudWarning
 	cloudWarningsSwept time.Time
+	// poolWarnings is the reason last logged for each pool check that
+	// failed, by cloud, pool and check.
+	poolWarnMu   sync.Mutex
+	poolWarnings map[[3]string]string
 
 	// providerHolds is what this controller knows of each incident's
 	// provider hold: read from the incident's audit when it enters the hold,

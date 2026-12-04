@@ -137,7 +137,7 @@ func (c *Controller) syncAcceleratorInventory(ctx context.Context) {
 		}
 	}
 	now := time.Now().UTC()
-	c.inventory.recordPools(nodes, reports, c.runtimeConfig(ctx), now, c.poolChecker(ctx), c.replacementChecker(ctx), c.markerChecker(ctx))
+	c.logPoolChecks(c.inventory.recordPools(nodes, reports, c.runtimeConfig(ctx), now, c.poolChecker(ctx), c.replacementChecker(ctx), c.markerChecker(ctx)))
 	c.noteCapacityRefusals(ctx, now)
 }
 

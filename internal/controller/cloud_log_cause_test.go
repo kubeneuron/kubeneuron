@@ -157,3 +157,68 @@ func TestAHandedOverReplacementLogsTheProvidersError(t *testing.T) {
 	}
 	requireLoggedCause(t, logs, "replacement handed to operator", id, diagnostic)
 }
+
+// A pools pass logs the cloud's error behind a pool's row once for each
+// change of the row's reason, not on every pass; a PoolRefusal, KubeNeuron's
+// own reading of the pool, is not logged.
+func TestPoolChecksLogTheProvidersErrorOnce(t *testing.T) {
+	const diagnostic = "test-provider-diagnostic"
+	logs := &jsonLog{}
+	c := Controller{log: logs.logger()}
+	nodes := []types.Node{{Name: "n1", UID: "uid-1", Labels: map[string]string{"cloud.google.com/gke-nodepool": "gpu"}, Devices: tpuDevices}}
+	rc := &RuntimeConfig{Engine: poolOrderEngine(t, recoverymode.AddFirst)}
+	var replaceErr, checkErr error
+	replacement := func(types.Node) (cloud.RecoveryEligibility, *cloud.RecoveryHold, error) {
+		if replaceErr != nil {
+			return cloud.RecoveryEligibility{}, nil, replaceErr
+		}
+		return cloud.RecoveryEligibility{Mode: cloud.RepairOff, ReplaceAllowed: true}, nil, nil
+	}
+	check := func(types.Node, bool, recoverymode.SuccessorZone, *[]string) error { return checkErr }
+	// Each pass comes after the ten minutes a pool's row is kept, so each
+	// asks the cloud again.
+	now := time.Now().UTC()
+	checked := 0
+	pass := func() {
+		t.Helper()
+		now = now.Add(11 * time.Minute)
+		c.logPoolChecks(c.inventory.recordPools(nodes, nil, rc, now, check, func(n types.Node) (cloud.RecoveryEligibility, *cloud.RecoveryHold, error) {
+			checked++
+			return replacement(n)
+		}, nil))
+	}
+	count := func(msg string) int { return len(logs.errs(t, msg)) }
+
+	// An unread replacement check leaves add-first to its own check.
+	unread := &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Reason: "The pool could not be read.", Cause: errors.New(diagnostic)}
+	replaceErr, checkErr = unread, diagnosticHold(diagnostic)
+	pass()
+	requireLoggedCause(t, logs, poolReplacementCheck, "", diagnostic)
+	requireLoggedCause(t, logs, poolAddFirstCheck, "", diagnostic)
+	pass()
+	if count(poolReplacementCheck) != 1 || count(poolAddFirstCheck) != 1 {
+		t.Fatalf("the same reasons were logged again:\n%s", logs)
+	}
+
+	// The checks pass, then fail again: the error is logged again.
+	replaceErr, checkErr = nil, nil
+	pass()
+	replaceErr = unread
+	pass()
+	if count(poolReplacementCheck) != 2 || count(poolAddFirstCheck) != 1 {
+		t.Fatalf("replacement logged %d, add-first %d, want 2 and 1:\n%s", count(poolReplacementCheck), count(poolAddFirstCheck), logs)
+	}
+
+	// A refusal is all in the row: nothing for the log.
+	checkErr = &cloud.PoolRefusal{Code: cloud.PoolMultiZone, Reason: "multi-zone pool", Action: "select RemoveFirst"}
+	pass()
+	if row := c.PoolAvailability().Pools[0]; row.ReasonCode != cloud.PoolMultiZone {
+		t.Fatalf("refusal not read: %+v", row)
+	}
+	if count(poolAddFirstCheck) != 1 {
+		t.Fatalf("a PoolRefusal was logged:\n%s", logs)
+	}
+	if checked != 5 {
+		t.Fatalf("the cloud was asked %d times in 5 passes", checked)
+	}
+}

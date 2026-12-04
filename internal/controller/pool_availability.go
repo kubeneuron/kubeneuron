@@ -22,7 +22,7 @@ import (
 
 // recordPools uses the same complete Kubernetes node list as inventory sync.
 // Reading the operator endpoint does not trigger another Kubernetes list.
-func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAcceleratorReport, rc *RuntimeConfig, now time.Time, check func(n types.Node, permissionChecked bool, zone recoverymode.SuccessorZone, zones *[]string) error, replacement func(types.Node) (cloud.RecoveryEligibility, *cloud.RecoveryHold, error), markers func(types.Node) (*leftMarker, string, string)) {
+func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAcceleratorReport, rc *RuntimeConfig, now time.Time, check func(n types.Node, permissionChecked bool, zone recoverymode.SuccessorZone, zones *[]string) error, replacement func(types.Node) (cloud.RecoveryEligibility, *cloud.RecoveryHold, error), markers func(types.Node) (*leftMarker, string, string)) []poolCheck {
 	engine := rc.Engine
 	type poolKey struct{ cloud, name string }
 	s.mu.Lock()
@@ -118,6 +118,7 @@ func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAc
 	keys := slices.SortedStableFunc(maps.Keys(counts), func(a, b poolKey) int { return cmp.Compare(rank(a), rank(b)) })
 	kept := map[string]bool{}
 	tagLeft := map[string]bool{}
+	var checks []poolCheck
 	for _, key := range keys {
 		count := counts[key]
 		row := types.PoolAvailability{Pool: key.name, Cloud: key.cloud, AcceleratorNodes: count, Status: "unknown", ReplacementPolicy: cmp.Or(orders[key], "none")}
@@ -164,6 +165,8 @@ func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAc
 			if replacement != nil {
 				v, hold, err := replacement(representatives[key])
 				replacementVerdict(&row, v, hold, err)
+				checks = append(checks, poolCheck{cloud: key.cloud, pool: key.name, check: poolReplacementCheck,
+					reason: row.ReplacementReasonCode + ": " + row.ReplacementReason, err: err})
 				// The eligibility check already asked the cloud for the
 				// replace permissions; add-first does not ask again.
 				permissionChecked = err == nil && v.ReplaceAllowed
@@ -222,6 +225,11 @@ func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAc
 			default:
 				row.ReasonCode, row.Reason = "read-failed", "could not read pool configuration; check provider access and permissions"
 			}
+			if refusal != nil {
+				err = nil // The refusal is KubeNeuron's reading: the row has all of it.
+			}
+			checks = append(checks, poolCheck{cloud: key.cloud, pool: key.name, check: poolAddFirstCheck,
+				reason: row.ReasonCode + ": " + row.Reason, err: err})
 		}
 		// Every node counted under key initializes qualified[key] in the same pass.
 		q := qualified[key]
@@ -247,6 +255,45 @@ func (s *inventorySync) recordPools(nodes []types.Node, reports []*types.AgentAc
 		if !kept[name] && s.changed[name] == change {
 			delete(s.changed, name)
 		}
+	}
+	return checks
+}
+
+const (
+	poolReplacementCheck = "pool replacement check failed"
+	poolAddFirstCheck    = "pool add-first check failed"
+)
+
+// poolCheck is a check a pools pass asked the cloud: the row's reason, and
+// the cloud's error behind it, nil when the check passed.
+type poolCheck struct {
+	cloud, pool, check, reason string
+	err                        error
+}
+
+// logPoolChecks writes the cloud's error behind a pool's row to the log, as
+// an incident's check does: once for each change of the pool's reason, not
+// on every pass. The row keeps KubeNeuron's sentence only.
+func (c *Controller) logPoolChecks(checks []poolCheck) {
+	if c.log == nil {
+		return
+	}
+	c.poolWarnMu.Lock()
+	defer c.poolWarnMu.Unlock()
+	for _, pc := range checks {
+		key := [3]string{pc.cloud, pc.pool, pc.check}
+		if pc.err == nil {
+			delete(c.poolWarnings, key)
+			continue
+		}
+		if reason, seen := c.poolWarnings[key]; seen && reason == pc.reason {
+			continue
+		}
+		if c.poolWarnings == nil {
+			c.poolWarnings = make(map[[3]string]string)
+		}
+		c.poolWarnings[key] = pc.reason
+		c.log.Warn(pc.check, "pool", pc.pool, "cloud", pc.cloud, "reason", pc.reason, "err", cloudDiagnosticCause(pc.err))
 	}
 }
 
