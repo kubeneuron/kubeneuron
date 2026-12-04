@@ -29,7 +29,7 @@ a fixed-size GKE Standard node pool in one zone. All three are experimental.
 Add-first completed on a live cluster on each of them; how often, and on
 which nodes, is listed in the
 [live cloud evidence table](reference-capabilities.md#live-cloud-evidence).
-With `replacement.successorZone: AnyPoolZone`, add-first also supports fixed-size multi-zone EKS and AKS pools. This placement was tested with simulated providers only.
+With `replacement.successorZone: AnyPoolZone`, add-first also supports fixed-size multi-zone EKS and AKS pools. This placement was tested with simulated providers only; on AKS, until the successor is created.
 Start in DryRun. Elsewhere,
 an incident whose ladder includes replacement stays in `EVALUATING` before cordon. Its
 audit records `recovery-unavailable` and explains that the provider lacks
