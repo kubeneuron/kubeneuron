@@ -226,8 +226,11 @@ When the store holds the controllers of more than one installation or
 cluster, it fires for a controller that is gone only when none of them has a
 target left. `KubeNeuronAgentDown` is not a self-health alert: it is in the
 `gpu-liveness` group and goes to the controller webhook, like the GPU-signal
-alerts (`Gpu*`) of the `gpu-*` groups. Unit tests pin the deployed rules to
-both canonical files.
+alerts (`Gpu*`) of the `gpu-*` groups. Unit tests pin each deployed
+self-health rule to `self-rules.yaml` with its expression, duration, labels
+and annotations. For `gpu-rules.yaml` they check only that each alert is
+deployed under its name; its expression, duration, labels and annotations are
+not compared.
 
 Two more VMRules ship with the dependency profile, and neither
 feeds the controller. `kubeneuron-gpu-recording`
