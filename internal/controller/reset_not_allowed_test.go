@@ -283,15 +283,19 @@ func TestProfileChangedAfterTheDrainGoesToAPerson(t *testing.T) {
 	}
 }
 
-// A reset step approved after the profile came not to allow the reset does
-// not start and is not held until the evidence deadline: the incident goes to
-// a person at once.
+// A reset step that waits for approval when the profile comes not to allow
+// the reset keeps waiting. Once approved, it does not start and is not held
+// until the evidence deadline: the incident goes to a person at once.
 func TestProfileChangedWhileTheResetStepWaitsForApprovalGoesToAPerson(t *testing.T) {
 	f := lateResetlessFixture(t, "reboot")
 	if got := f.advance(t, "inc-late"); got.State != types.StateAwaitingApproval || got.StepIndex != 2 {
 		t.Fatalf("%s at step %d, want the reset step waiting for approval", got.State, got.StepIndex)
 	}
 	f.profiles(t, observeOnlyProfile())
+	if got := f.advance(t, "inc-late"); got.State != types.StateAwaitingApproval || got.StepIndex != 2 {
+		t.Fatalf("after the profile changed: %s at step %d, want the reset step still waiting for approval: %s",
+			got.State, got.StepIndex, dump(trail(t, f.st, "inc-late")))
+	}
 	if err := f.c.DecideApproval(context.Background(), "inc-late", "test-approver", "cli", types.ApprovalApproved, 0, "", ""); err != nil {
 		t.Fatal(err)
 	}
