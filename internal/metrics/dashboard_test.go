@@ -160,15 +160,34 @@ func eachTarget(d dashboard, fn func(panel, target)) {
 // gathered registry cannot answer "which labels does this metric have".
 func declaredMetrics(t *testing.T) map[string]map[string]bool {
 	t.Helper()
+	out := declaredMetricsIn(t, packageSources(t))
+	if len(out) < 10 {
+		t.Fatalf("only found %d declared metrics; the declaration shape changed and this test stopped checking anything", len(out))
+	}
+	return out
+}
+
+// packageSources lists this package's non-test Go files.
+func packageSources(t *testing.T) []string {
+	t.Helper()
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
+	var out []string
+	for _, f := range files {
+		if !strings.HasSuffix(f, "_test.go") {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// declaredMetricsIn reads the metric names and label sets declared in files.
+func declaredMetricsIn(t *testing.T, files []string) map[string]map[string]bool {
+	t.Helper()
 	var text string
 	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
 		src, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatalf("read %s: %v", f, err)
@@ -196,9 +215,6 @@ func declaredMetrics(t *testing.T) map[string]map[string]bool {
 			}
 		}
 		out[name] = labels
-	}
-	if len(out) < 10 {
-		t.Fatalf("only found %d declared metrics; the declaration shape changed and this test stopped checking anything", len(out))
 	}
 	return out
 }
