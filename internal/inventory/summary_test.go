@@ -89,3 +89,25 @@ func TestInstallationOptInGivesBothWaysOut(t *testing.T) {
 		t.Fatalf("text = %q", got)
 	}
 }
+
+func TestAgentReporting(t *testing.T) {
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		lastSeen time.Time
+		want     bool
+	}{
+		{"never reported", time.Time{}, false},
+		{"just now", now, true},
+		{"at the bound", now.Add(-AgentFreshness), true},
+		{"past the bound", now.Add(-AgentFreshness - time.Second), false},
+		{"later than now", now.Add(time.Second), false},
+	} {
+		if got := AgentReporting(tc.lastSeen, now); got != tc.want {
+			t.Errorf("%s: AgentReporting = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if AgentFreshness != 3*time.Minute {
+		t.Errorf("AgentFreshness = %v, want three inventory intervals of a minute", AgentFreshness)
+	}
+}

@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -115,5 +117,38 @@ func TestNodeListNamesWhyAnAgentDoesNotStart(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type heartbeatListOperator struct{ *fakeOperator }
+
+func (heartbeatListOperator) Nodes(context.Context) ([]*types.Node, error) {
+	now := time.Now()
+	return []*types.Node{
+		{Name: "recent", AgentLastSeen: now.Add(-time.Minute)},
+		{Name: "silent", AgentLastSeen: now.Add(-inventory.AgentFreshness - time.Minute)},
+		{Name: "never"},
+		{Name: "ahead", AgentLastSeen: now.Add(time.Hour)},
+	}, nil
+}
+
+// Every row of the node list says whether its agent reports, by the bound the
+// inventory summary counts reporting nodes by, so the panel needs no clock.
+func TestNodeListSaysWhetherTheAgentReports(t *testing.T) {
+	rec := httptest.NewRecorder()
+	operatorServer(heartbeatListOperator{&fakeOperator{}}, "secret").ServeHTTP(rec, operatorRequest(http.MethodGet, "/api/v1/nodes", "secret", ""))
+	var rows []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"recent": true, "silent": false, "never": false, "ahead": false}
+	if len(rows) != len(want) {
+		t.Fatalf("unexpected rows: %v", rows)
+	}
+	for _, row := range rows {
+		name, _ := row["name"].(string)
+		if v, present := row["agent_reporting"]; !present || v != want[name] {
+			t.Errorf("unexpected node: %v", row)
+		}
 	}
 }

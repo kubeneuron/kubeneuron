@@ -1367,6 +1367,10 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		*types.Node
 		OutsideAgentSelector bool   `json:"outside_agent_selector,omitempty"`
 		AgentStartRefusal    string `json:"agent_start_refusal,omitempty"`
+		// AgentReporting is whether the node's agent reported within
+		// inventory.AgentFreshness, the bound by which the inventory summary
+		// counts reporting nodes, so the panel needs no clock of its own.
+		AgentReporting bool `json:"agent_reporting"`
 	}
 	var outside map[string]bool
 	if backend, ok := s.operator.(interface {
@@ -1380,9 +1384,10 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	}); ok {
 		refused = backend.NodesAgentStartRefusals(r.Context())
 	}
+	now := time.Now()
 	rows := make([]nodeRow, 0, len(nodes))
 	for _, node := range nodes {
-		rows = append(rows, nodeRow{withoutNodeAddresses(node), outside[node.Name], refused[node.Name]})
+		rows = append(rows, nodeRow{withoutNodeAddresses(node), outside[node.Name], refused[node.Name], inventory.AgentReporting(node.AgentLastSeen, now)})
 	}
 	writeJSON(w, rows)
 }

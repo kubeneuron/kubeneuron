@@ -76,7 +76,7 @@ func (c *Controller) InventorySummary(ctx context.Context) (inventory.Summary, e
 		if node.AgentLastSeen.After(s.LastReportAt) {
 			s.LastReportAt = node.AgentLastSeen
 		}
-		if now.Sub(node.AgentLastSeen) > 3*inventory.Interval {
+		if !inventory.AgentReporting(node.AgentLastSeen, now) {
 			continue
 		}
 		s.ReportingNodes++

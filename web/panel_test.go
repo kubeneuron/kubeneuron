@@ -308,7 +308,7 @@ func panelScript(t *testing.T, functions []string, script string, input, out any
 		t.Skip("node is not installed; the panel functions are not run")
 	}
 	source := []string{}
-	for _, decl := range []string{`(?m)^const esc = .*$`, `(?m)^const ACTIVE = .*$`, `(?m)^const AGENT_FRESH_MS = .*$`} {
+	for _, decl := range []string{`(?m)^const esc = .*$`, `(?m)^const ACTIVE = .*$`} {
 		line := regexp.MustCompile(decl).FindString(page)
 		if line == "" {
 			t.Fatalf("panel has no %s", decl)
@@ -614,7 +614,7 @@ func TestPanelOverviewCountsLifetimeCountsOnALineOfTheirOwn(t *testing.T) {
 	}
 	type overview struct{ Stats, Display, Line, Grid string }
 	var got []overview
-	panelScript(t, []string{"statCard", "heartbeatFresh", "agentLive", "gpuCounts", "lastKnownCaption", "agentStartRefusalText", "agentStartRefusalLink", "removeFirstHeld", "lifetimeCountLine", "gpuClassFor", "utcTime", "renderOverview"}, `
+	panelScript(t, []string{"statCard", "agentReporting", "agentLive", "gpuCounts", "lastKnownCaption", "agentStartRefusalText", "agentStartRefusalLink", "removeFirstHeld", "lifetimeCountLine", "gpuClassFor", "utcTime", "renderOverview"}, `
 const views = JSON.parse(process.argv[1]);
 const elements = {};
 const $ = id => elements[id] || (elements[id] = {style: {}});
@@ -622,7 +622,7 @@ const topoSeen = {};
 let cache;
 const out = [];
 for(const incidents of views){
-  cache = {incidents, nodes: [{name: "n1", agent_last_seen: new Date().toISOString(),
+  cache = {incidents, nodes: [{name: "n1", agent_last_seen: new Date().toISOString(), agent_reporting: true,
     gpus: ["GPU-1", "GPU-2", "GPU-3"].map((uuid, index) => ({index, uuid, model: "m"}))}]};
   renderOverview();
   out.push({Stats: $("stats").innerHTML, Display: $("lifetimeCounts").style.display,
@@ -795,14 +795,14 @@ func TestPanelShowsNoPlatformOfANode(t *testing.T) {
 		t.Fatal("the panel shows the platform field of a node")
 	}
 	var got struct{ Fleet, Cards string }
-	panelScript(t, []string{"heartbeatFresh", "agentLive", "gpuCounts", "lastKnownCaption", "agentStartRefusalText", "agentStartRefusalLink", "utcTime", "topologyCell", "renderFleet", "renderOverview", "removeFirstHeld"}, `
+	panelScript(t, []string{"agentReporting", "agentLive", "gpuCounts", "lastKnownCaption", "agentStartRefusalText", "agentStartRefusalLink", "utcTime", "topologyCell", "renderFleet", "renderOverview", "removeFirstHeld"}, `
 const elements = {};
 const $ = id => elements[id] || (elements[id] = {style: {}});
 const topoSeen = {};
 const currentView = () => "overview";
 const statCard = () => "";
 const gpuClassFor = () => "";
-const node = {name: "gpu-a", platform: "agent-<x>", gpus: [{index: 0, uuid: "GPU-a", model: "A100"}], agent_last_seen: new Date().toISOString()};
+const node = {name: "gpu-a", platform: "agent-<x>", gpus: [{index: 0, uuid: "GPU-a", model: "A100"}], agent_last_seen: new Date().toISOString(), agent_reporting: true};
 const cache = {incidents: [], nodes: [node]};
 renderFleet();
 renderOverview();
@@ -1525,10 +1525,10 @@ func TestOverviewCountsOnlyExpectedAgents(t *testing.T) {
 		panelFunction(t, string(raw), "renderOverview") + `
 const elements = {}, $ = id => elements[id] ||= {style:{}};
 const cache = {incidents:[],nodes:[]}, topoSeen = {};
-const heartbeatFresh = Boolean, esc = String, removeFirstHeld = () => "";
+const agentReporting = n => n.agent_reporting === true, esc = String, removeFirstHeld = () => "";
 const statCard = (value,label,color) => label === "agents healthy" ? value + " " + color : "";
 const excluded = {name:"out",outside_agent_selector:true};
-cache.nodes = [excluded, {name:"silent"}, {name:"reporting",agent_last_seen:"recent"}, {...excluded, name:"transition", agent_last_seen:"recent"}];
+cache.nodes = [excluded, {name:"silent"}, {name:"reporting",agent_reporting:true}, {...excluded, name:"transition", agent_reporting:true}];
 renderOverview();
 const assert = require("node:assert/strict");
 assert.equal($("stats").innerHTML, "2/3 bad");
@@ -1597,7 +1597,7 @@ func TestPanelSaysWhyAnAgentDoesNotStart(t *testing.T) {
 		Cards []string
 		Stats string
 	}
-	panelScript(t, []string{"heartbeatFresh", "agentLive", "gpuCounts", "lastKnownCaption", "agentStartRefusalText", "agentStartRefusalLink", "utcTime", "topologyCell", "renderFleet", "renderOverview", "removeFirstHeld"}, `
+	panelScript(t, []string{"agentReporting", "agentLive", "gpuCounts", "lastKnownCaption", "agentStartRefusalText", "agentStartRefusalLink", "utcTime", "topologyCell", "renderFleet", "renderOverview", "removeFirstHeld"}, `
 const elements = {};
 const $ = id => elements[id] || (elements[id] = {style: {}});
 const topoSeen = {};
@@ -1606,7 +1606,7 @@ const statCard = (value, label) => label === "agents healthy" ? value : "";
 const gpuClassFor = () => "";
 const cache = {incidents: [], nodes: [
   {name: "smi", agent_start_refusal: "SMIMissing", agent_last_seen: "2026-12-02T10:00:00.5Z"},
-  {name: "driver", agent_start_refusal: "DriverUnavailable", agent_last_seen: new Date().toISOString()},
+  {name: "driver", agent_start_refusal: "DriverUnavailable", agent_last_seen: new Date().toISOString(), agent_reporting: true},
   {name: "never", agent_start_refusal: "SMIMissing"},
   {name: "earlier", agent_last_seen: "2026-12-02T10:00:00Z"},
   {name: "unknown", agent_start_refusal: "SomethingNew", agent_last_seen: "2026-12-02T10:00:00Z"},
@@ -1731,8 +1731,10 @@ func TestPanelReadinessSaysWhyAnAgentDoesNotStart(t *testing.T) {
 
 // A node whose agent has not reported within three inventory intervals, or
 // whose agent the controller says does not start, shows its GPUs as the last
-// inventory: grey, not counted as watched, with a caption. The bound is the
-// one kubeneuronctl status counts reporting nodes by.
+// inventory: grey, not counted as watched, with a caption. Whether the agent
+// reports is the controller's agent_reporting in the node list, given by the
+// bound kubeneuronctl status counts reporting nodes by; the panel does not
+// compare the last report with the browser's clock.
 func TestPanelShowsTheGPUsOfANodeWithoutALiveAgentAsLastKnown(t *testing.T) {
 	raw, err := os.ReadFile("dist/index.html")
 	if err != nil {
@@ -1743,23 +1745,20 @@ func TestPanelShowsTheGPUsOfANodeWithoutALiveAgentAsLastKnown(t *testing.T) {
 	if err != nil {
 		t.Skip("node is not installed; the rows are not rendered")
 	}
-	constant := regexp.MustCompile(`(?m)^const AGENT_FRESH_MS = .*$`).FindString(page)
-	if constant == "" {
-		t.Fatal("panel has no AGENT_FRESH_MS")
-	}
-	script := constant + "\nconst ACTIVE = s => s !== \"RESOLVED\";\nconst cache = {incidents: [{state: \"NEEDS_HUMAN\", target: {node: \"stale\", gpu_uuid: \"GPU-s1\"}}]};\n" +
+	script := "const ACTIVE = s => s !== \"RESOLVED\";\nconst cache = {incidents: [{state: \"NEEDS_HUMAN\", target: {node: \"stale\", gpu_uuid: \"GPU-s1\"}}]};\n" +
 		panelFunction(t, page, "utcTime") + "\n" + panelFunction(t, page, "agentStartRefusalText") + "\n" +
-		panelFunction(t, page, "heartbeatFresh") + "\n" + panelFunction(t, page, "agentLive") + "\n" +
+		panelFunction(t, page, "agentReporting") + "\n" + panelFunction(t, page, "agentLive") + "\n" +
 		panelFunction(t, page, "gpuCounts") + "\n" + panelFunction(t, page, "lastKnownCaption") + "\n" +
 		panelFunction(t, page, "gpuClassFor") + `
 const ago = s => new Date(Date.now() - s*1000).toISOString();
 const two = [{uuid: "a"}, {uuid: "b"}];
 const nodes = [
-  {name: "live", agent_last_seen: ago(170), gpus: two},
+  {name: "live", agent_last_seen: ago(170), agent_reporting: true, gpus: two},
   {name: "stale", agent_last_seen: "2026-12-02T10:00:00Z", gpus: [{uuid: "GPU-s1"}, {uuid: "GPU-s2"}]},
-  {name: "refused", agent_last_seen: ago(10), agent_start_refusal: "SMIMissing", gpus: two},
+  {name: "refused", agent_last_seen: ago(10), agent_reporting: true, agent_start_refusal: "SMIMissing", gpus: two},
   {name: "never", gpus: two},
   {name: "cpu", agent_last_seen: ago(200)},
+  {name: "behind", agent_last_seen: ago(5), agent_reporting: false, gpus: two},
 ];
 console.log(JSON.stringify({
   counts: gpuCounts(nodes),
@@ -1781,10 +1780,10 @@ console.log(JSON.stringify({
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	if got.Counts.All != 8 || got.Counts.Watched != 2 || got.Counts.LastKnown != 6 {
-		t.Errorf("counts = %+v, want 8 GPUs, 2 watched, 6 last known", got.Counts)
+	if got.Counts.All != 10 || got.Counts.Watched != 2 || got.Counts.LastKnown != 8 {
+		t.Errorf("counts = %+v, want 10 GPUs, 2 watched, 8 last known", got.Counts)
 	}
-	if want := []bool{true, false, false, false, false}; !slices.Equal(got.Live, want) {
+	if want := []bool{true, false, false, false, false, false}; !slices.Equal(got.Live, want) {
 		t.Errorf("live = %v, want %v", got.Live, want)
 	}
 	stale := got.Captions[1]

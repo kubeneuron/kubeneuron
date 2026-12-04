@@ -10,6 +10,18 @@ import (
 )
 
 const Interval = time.Minute
+
+// AgentFreshness is how long after its last report an agent still counts as
+// reporting: three inventory intervals.
+const AgentFreshness = 3 * Interval
+
+// AgentReporting is whether an agent that last reported at lastSeen counts
+// as reporting at now. An agent that never reported, or whose last report is
+// later than now, does not.
+func AgentReporting(lastSeen, now time.Time) bool {
+	return !lastSeen.IsZero() && !lastSeen.After(now) && now.Sub(lastSeen) <= AgentFreshness
+}
+
 const Suffix = "-inventory-summary"
 
 // FirstAlertAcceptedAt is the summary key the controller sets once, when it

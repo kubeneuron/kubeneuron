@@ -692,17 +692,17 @@ function gpuClassFor(node, uuid, live){
   }
   return live ? "okk" : "last";
 }
-// An agent is live while it reported within three inventory intervals, the
-// bound by which kubeneuronctl status counts the reporting nodes and their
-// GPUs, so the two give the same number.
-const AGENT_FRESH_MS = 3 * 60000;
-function heartbeatFresh(nodeSeen){
-  return !!nodeSeen && (Date.now() - Date.parse(nodeSeen)) < AGENT_FRESH_MS;
+// agentReporting is the controller's word on whether the node's agent
+// reported within three inventory intervals, the bound by which
+// kubeneuronctl status counts the reporting nodes and their GPUs, so the two
+// give the same number and the browser's clock plays no part.
+function agentReporting(n){
+  return n.agent_reporting === true;
 }
 // agentLive is whether the node's GPUs are watched now: its agent reported
 // recently and the controller names no reason why it does not start.
 function agentLive(n){
-  return heartbeatFresh(n.agent_last_seen) && !agentStartRefusalText(n.agent_start_refusal);
+  return agentReporting(n) && !agentStartRefusalText(n.agent_start_refusal);
 }
 // gpuCounts counts every GPU the nodes list, those a live agent watches, and
 // the rest, which are only the last inventory their agents sent.
@@ -752,8 +752,8 @@ function renderOverview(){
   const approvals = incs.filter(i => i.state === "AWAITING_APPROVAL").length;
   const stuck = incs.filter(i => i.state === "NEEDS_HUMAN").length;
   const gpus = gpuCounts(nodes);
-  const expectedAgents = nodes.filter(n => !n.outside_agent_selector || heartbeatFresh(n.agent_last_seen));
-  const staleAgents = expectedAgents.filter(n => !heartbeatFresh(n.agent_last_seen) || agentStartRefusalText(n.agent_start_refusal)).length;
+  const expectedAgents = nodes.filter(n => !n.outside_agent_selector || agentReporting(n));
+  const staleAgents = expectedAgents.filter(n => !agentReporting(n) || agentStartRefusalText(n.agent_start_refusal)).length;
   $("stats").innerHTML =
     statCard(active.length, "active incidents", active.length ? "attn":"") +
     statCard(approvals, "awaiting approval", approvals ? "attn":"") +
@@ -767,7 +767,7 @@ function renderOverview(){
   $("removeFirstHeld").innerHTML = held;
   $("ovSub").textContent = `${nodes.length} nodes · ${gpus.all} GPUs${gpus.lastKnown ? ` (${gpus.lastKnown} last known)` : ""} · ${incs.length} incidents total`;
   $("fleetGrid").innerHTML = nodes.map(n => {
-    const fresh = heartbeatFresh(n.agent_last_seen);
+    const fresh = agentReporting(n);
     const refusal = agentStartRefusalText(n.agent_start_refusal);
     const agentState = refusal ? "refused" : fresh ? "fresh" : n.outside_agent_selector ? "unselected" : "stale";
     const agentCaption = refusal || (agentState === "unselected" ? "no agent: outside spec.agent.nodeSelector" : "");
@@ -825,7 +825,7 @@ function topologyCell(node){
 function renderFleet(){
   if(currentView() === "fleet") cache.nodes.forEach(n => ensureTopology(n.name));
   $("nodeRows").innerHTML = cache.nodes.map(n => {
-    const fresh = heartbeatFresh(n.agent_last_seen);
+    const fresh = agentReporting(n);
     const refusal = agentStartRefusalText(n.agent_start_refusal);
     const models = [...new Set((n.gpus||[]).map(g => g.model))].join(", ");
     return `<tr><td class="mono">${esc(n.name)}</td>
