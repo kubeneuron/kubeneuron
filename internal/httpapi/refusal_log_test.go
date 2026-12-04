@@ -5,12 +5,21 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A failed bearer authentication and a failed password sign-in are logged
@@ -91,16 +100,18 @@ func TestFailedAuthenticationIsLoggedWithTheSource(t *testing.T) {
 	}
 }
 
-// A refused single sign-on callback is logged with the source address and
-// the status, and without the email address or subject the provider sent.
+// A refused single sign-on callback is logged with the source address, the
+// status and the reason, and without the email address or subject the
+// provider sent.
 func TestRefusedSingleSignOnIsLoggedWithTheSource(t *testing.T) {
 	for _, tc := range []struct {
 		name, audience string
 		domains        []string
 		status         int
+		reason         string
 	}{
-		{name: "token for another client", audience: "another-client", status: http.StatusUnauthorized},
-		{name: "email domain not allowed", audience: "panel", domains: []string{"example.org"}, status: http.StatusForbidden},
+		{name: "token for another client", audience: "another-client", status: http.StatusUnauthorized, reason: ssoReasonNotVerified},
+		{name: "email domain not allowed", audience: "panel", domains: []string{"example.org"}, status: http.StatusForbidden, reason: "your account's email domain is not allowed here"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logged bytes.Buffer
@@ -149,7 +160,7 @@ func TestRefusedSingleSignOnIsLoggedWithTheSource(t *testing.T) {
 				t.Fatalf("callback = %d, want %d", callback.StatusCode, tc.status)
 			}
 			out := logged.String()
-			want := fmt.Sprintf(`msg="operator single sign-on refused" remote=127.0.0.1 status=%d`, tc.status)
+			want := fmt.Sprintf(`msg="operator single sign-on refused" remote=127.0.0.1 status=%d reason=%q`, tc.status, tc.reason)
 			if !strings.Contains(out, want) || strings.Count(out, "\n") != 1 {
 				t.Errorf("want one %q line, got\n%s", want, out)
 			}
@@ -158,4 +169,128 @@ func TestRefusedSingleSignOnIsLoggedWithTheSource(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A single sign-on callback that stops before the identity token is
+// verified is logged with the source address, the status and a fixed
+// reason, and without the state, the code, the token or the provider's
+// error text.
+func TestEarlySingleSignOnStopIsLoggedWithAFixedReason(t *testing.T) {
+	const marker = "MARKER-7f3a"
+	tokenAnswers := map[string]func(sign func(map[string]any) string) (int, map[string]any){
+		"exchange": func(func(map[string]any) string) (int, map[string]any) {
+			return http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "provider says " + marker}
+		},
+		"no id token": func(func(map[string]any) string) (int, map[string]any) {
+			return http.StatusOK, map[string]any{"access_token": "access-" + marker, "token_type": "Bearer", "expires_in": 3600}
+		},
+		"claims": func(sign func(map[string]any) string) (int, map[string]any) {
+			return http.StatusOK, map[string]any{"access_token": "access-" + marker, "token_type": "Bearer", "expires_in": 3600,
+				"id_token": sign(map[string]any{"email": "alice-" + marker + "@example.com", "email_verified": "yes-" + marker})}
+		},
+	}
+	for _, tc := range []struct {
+		name, idp, cookie, query string
+		status                   int
+		reason                   string
+	}{
+		{name: "no state cookie", idp: "exchange", query: marker, status: http.StatusBadRequest, reason: ssoReasonStateMismatch},
+		{name: "state does not match", idp: "exchange", cookie: "cookie-" + marker, query: "query-" + marker, status: http.StatusBadRequest, reason: ssoReasonStateMismatch},
+		{name: "code exchange failed", idp: "exchange", cookie: "state-" + marker, query: "state-" + marker, status: http.StatusBadGateway, reason: ssoReasonExchangeFailed},
+		{name: "no identity token", idp: "no id token", cookie: "state-" + marker, query: "state-" + marker, status: http.StatusBadGateway, reason: ssoReasonNoIDToken},
+		{name: "claims unreadable", idp: "claims", cookie: "state-" + marker, query: "state-" + marker, status: http.StatusBadGateway, reason: ssoReasonClaimsUnreadable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logged bytes.Buffer
+			saved := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+			t.Cleanup(func() { slog.SetDefault(saved) })
+
+			s := New(&registrationBackend{})
+			s.EnableOperatorAPI(&fakeOperator{}, "static-token")
+			panel := httptest.NewServer(s.Routes())
+			defer panel.Close()
+			idp := scriptedIdentityProvider(t, "panel", tokenAnswers[tc.idp])
+			if err := s.EnableOIDC(context.Background(), OIDCConfig{
+				IssuerURL: idp.URL, ClientID: "panel", ClientSecret: "secret",
+				RedirectURL: panel.URL + "/api/v1/auth/oidc/callback",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			logged.Reset()
+			query := url.Values{"state": {tc.query}, "code": {"code-" + marker}}
+			req, _ := http.NewRequest(http.MethodGet, panel.URL+"/api/v1/auth/oidc/callback?"+query.Encode(), nil)
+			if tc.cookie != "" {
+				req.AddCookie(&http.Cookie{Name: oidcStateCookie, Value: tc.cookie})
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.status {
+				t.Fatalf("callback = %d, want %d", resp.StatusCode, tc.status)
+			}
+			out := logged.String()
+			want := fmt.Sprintf(`msg="operator single sign-on refused" remote=127.0.0.1 status=%d reason=%q`, tc.status, tc.reason)
+			if !strings.Contains(out, want) || strings.Count(out, "\n") != 1 {
+				t.Errorf("want one %q line, got\n%s", want, out)
+			}
+			// A signed token begins with the encoded header `{"`, so "eyJ".
+			if strings.Contains(out, marker) || strings.Contains(out, "invalid_grant") || strings.Contains(out, "alice") || strings.Contains(out, "eyJ") {
+				t.Errorf("the line carries a value from the request or the provider\n%s", out)
+			}
+		})
+	}
+}
+
+// scriptedIdentityProvider is an OIDC provider whose token endpoint answers
+// with whatever answer returns; sign makes a validly signed identity token
+// for clientID from the given claims.
+func scriptedIdentityProvider(t *testing.T, clientID string, answer func(sign func(map[string]any) string) (int, map[string]any)) *httptest.Server {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64 := base64.RawURLEncoding.EncodeToString
+	var issuer string
+	sign := func(extra map[string]any) string {
+		header, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": "k1", "typ": "JWT"})
+		claims := map[string]any{"iss": issuer, "sub": "user-1", "aud": clientID, "iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix()}
+		for k, v := range extra {
+			claims[k] = v
+		}
+		body, _ := json.Marshal(claims)
+		signed := b64(header) + "." + b64(body)
+		digest := sha256.Sum256([]byte(signed))
+		signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+		if err != nil {
+			t.Error(err)
+		}
+		return signed + "." + b64(signature)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{
+			"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token",
+			"jwks_uri": issuer + "/jwks", "id_token_signing_alg_values_supported": []string{"RS256"},
+		})
+	})
+	mux.HandleFunc("GET /jwks", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"keys": []map[string]string{{
+			"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "k1",
+			"n": b64(key.N.Bytes()), "e": b64(big.NewInt(int64(key.E)).Bytes()),
+		}}})
+	})
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, _ *http.Request) {
+		status, body := answer(sign)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(body)
+	})
+	idp := httptest.NewServer(mux)
+	issuer = idp.URL
+	t.Cleanup(idp.Close)
+	return idp
 }
