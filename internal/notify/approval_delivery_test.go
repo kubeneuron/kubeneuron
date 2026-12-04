@@ -222,7 +222,7 @@ func TestAsyncDeadLetterNamesTheChannel(t *testing.T) {
 	defer cancel()
 	a.Start(ctx)
 	_ = a.RequestApprovalWithContext(context.Background(), &types.Incident{ID: "inc-1", ApprovalEpoch: 1}, "reboot", ApprovalContext{})
-	_ = a.Notify(context.Background(), NotifyEvent{Kind: EventOpened, Incident: &types.Incident{ID: "inc-2"}})
+	_ = a.Notify(context.Background(), NotifyEvent{Kind: EventOpened, Incident: &types.Incident{ID: "inc-2"}, Message: "node gpu-1 lost a GPU"})
 
 	want := map[string]string{
 		"approval request dead-lettered after retries": "inc-1",
@@ -250,5 +250,12 @@ func TestAsyncDeadLetterNamesTheChannel(t *testing.T) {
 		if rec["channel"] != "webhook" || rec["incident"] != incident {
 			t.Errorf("%q: channel %v, incident %v; want webhook, %s", msg, rec["channel"], rec["incident"], incident)
 		}
+	}
+	// The dead letter carries what an operator needs to replay it by hand.
+	if m := got["notification dead-lettered after retries"]["message"]; m != "node gpu-1 lost a GPU" {
+		t.Errorf("notification dead letter message %v, want the notification text", m)
+	}
+	if s := got["approval request dead-lettered after retries"]["step"]; s != "reboot" {
+		t.Errorf("approval dead letter step %v, want reboot", s)
 	}
 }
