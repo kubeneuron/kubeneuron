@@ -556,9 +556,11 @@ A node that shows NVIDIA GPUs, whose agent reports and registered none, and
 that has never sent an accelerator report stays `Unknown` with
 `EvidenceStale` for an `observe` request, but its required action is
 `check_agent_gpu_access`, not `refresh_evidence`. The node shows NVIDIA GPUs
-when its Kubernetes Node advertises a resource or carries a label whose name
-begins with `nvidia.com/`, such as `nvidia.com/gpu` or
-`nvidia.com/gpu.present`. The snapshot says so in `accelerator_presence`:
+when its Kubernetes Node carries the label `nvidia.com/gpu.present` or
+advertises the resource `nvidia.com/gpu` or one whose name after
+`nvidia.com/` begins with `gpu-`, `gpu.` or `mig-` or ends with
+`_monitoring`; another `nvidia.com/` label or resource is not such a sign.
+The snapshot says so in `accelerator_presence`:
 `unseen`. Where the arguments of the agent DaemonSet say why its agents read
 no NVIDIA GPU, the snapshot carries that reason in `gpu_visibility_reason`,
 as the `GPUVisibility` condition and `kubeneuronctl status` name it:
@@ -571,8 +573,12 @@ the node for `state=Unknown` and `stale=true`, as before. Where the agent no
 longer reports, the node is `Unknown` with `NoHealthyAgent`, as before, and
 its snapshot carries neither field. Any other request on such a node finds no
 evidence there, as before. A snapshot captured by an earlier controller has
-neither field and is evaluated as before. This is checked in unit tests; it
-has not run on a live cluster.
+neither field and is evaluated as before. The status, the required action,
+the two snapshot fields, the explanation and a silent agent's status are
+checked in unit tests. That fleet readiness lists such a node, that the
+DaemonSet is read at most once a minute and that a silent agent's snapshot
+has no `gpu_visibility_reason` are read from the code. None of it has run on
+a live cluster.
 
 For an active diagnostic request the snapshot can carry `health_check_stop_reason`.
 `HealthCheckPaused` means automation is paused. `HealthCheckDryRun` means the
@@ -714,8 +720,9 @@ A `diagnostic` request there is `Blocked` with reason `RuntimeNotReady` and
 says that the agent has no DCGM client, and a request for an accelerator
 action is `Blocked` with reason `ResetUnavailable`. Where the GPUs can be
 reset, a report from an agent with no DCGM client is `RuntimeNotReady` for
-every request. This is checked in unit tests; it has not run on a live
-cluster.
+every request. Unit tests check these states and reasons; for an accelerator
+action other than a reset of one GPU they check the state only. None of it
+has run on a live cluster.
 
 A node that no `AcceleratorRuntimeProfile` selects is `ObservedOnly` with
 reason `ProfileMismatch` and required action `review_runtime_profile` for
