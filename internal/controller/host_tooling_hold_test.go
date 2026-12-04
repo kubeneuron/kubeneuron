@@ -12,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -269,8 +270,8 @@ func TestApprovedAgentStepWhoseAgentDoesNotStartGoesToAPerson(t *testing.T) {
 
 // Where nothing says the agent refuses for missing nvidia-smi, the ladder
 // runs as before: Pods that cannot be read, none or two on the node, the
-// driver (79), a dry run, the fleet-wide pause. Only the pause holds, by its
-// own rule.
+// driver (79), a dry run. The fleet-wide pause, the node's pause and a
+// maintenance window hold the incident first, by their own rules.
 func TestAgentStartHoldLeavesTheLadderAsItWas(t *testing.T) {
 	long := time.Now().Add(-time.Hour)
 	for _, tc := range []struct {
@@ -279,6 +280,7 @@ func TestAgentStartHoldLeavesTheLadderAsItWas(t *testing.T) {
 		pods    []*corev1.Pod
 		dryRun  bool
 		pause   bool
+		hold    func(f *resetlessFixture)
 		wantIdx int
 	}{
 		{name: "Pods unreadable", err: errors.New("forbidden"), pods: []*corev1.Pod{agentRefusing(78, 9, long)}, wantIdx: 1},
@@ -287,6 +289,12 @@ func TestAgentStartHoldLeavesTheLadderAsItWas(t *testing.T) {
 		{name: "the driver", pods: []*corev1.Pod{agentRefusing(79, 9, long)}, wantIdx: 1},
 		{name: "a dry run", pods: []*corev1.Pod{agentRefusing(78, 9, long)}, dryRun: true, wantIdx: 1},
 		{name: "the fleet-wide pause", pods: []*corev1.Pod{agentRefusing(78, 9, long)}, pause: true, wantIdx: 0},
+		{name: "the node's pause", pods: []*corev1.Pod{agentRefusing(78, 9, long)}, wantIdx: 0, hold: func(f *resetlessFixture) {
+			f.node(t, func(n *types.Node) { n.Paused = true })
+		}},
+		{name: "a maintenance window", pods: []*corev1.Pod{agentRefusing(78, 9, long)}, wantIdx: 0, hold: func(f *resetlessFixture) {
+			f.c.SetMaintenanceWindows([]config.MaintenanceWindow{{Name: "service", StartsAt: time.Now().Add(-time.Hour), EndsAt: time.Now().Add(time.Hour)}})
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newResetlessFixture(t, map[string]*playbook.Playbook{"drain-and-reset": resetPlaybook("reboot"), "reboot": rebootPlaybook()})
@@ -294,6 +302,9 @@ func TestAgentStartHoldLeavesTheLadderAsItWas(t *testing.T) {
 			f.withAgentPods().set(tc.err, tc.pods...)
 			if tc.pause {
 				f.c.gate.Pause()
+			}
+			if tc.hold != nil {
+				tc.hold(f)
 			}
 			f.open(t, "inc-x", "drain-and-reset", tc.dryRun)
 			got := f.advance(t, "inc-x")
