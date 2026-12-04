@@ -203,6 +203,11 @@ func TestALongDedupKeyIsSentAsItsDigest(t *testing.T) {
 		if trigger != wantID || resolve != wantID || kept != digest("node-kept/"+node+"/"+id) || keptOther == kept {
 			t.Fatalf("node of %d characters: trigger %q, resolve %q, node kept %q and %q", len(node), trigger, resolve, kept, keptOther)
 		}
+		successor := send(notify.NotifyEvent{Kind: notify.EventSuccessorKept, Incident: &types.Incident{ID: id, Target: types.Target{Node: node},
+			Successor: &types.SuccessorRecord{Successor: cloud.Successor{Operation: id + "-a0"}}}})
+		if successor != digest("successor-kept/"+id+"/"+id+"-a0") {
+			t.Fatalf("node of %d characters: successor kept %q", len(node), successor)
+		}
 	}
 }
 
