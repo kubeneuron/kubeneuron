@@ -2106,8 +2106,8 @@ notification that the restore keeps failing.
     create one that does; see
     [Allow actions on a GPU node](accelerator-runtime-profiles.md#allow-actions-on-a-gpu-node).
     If you do not want a GPU reset there, bind the fault class to a playbook
-    without a GPU reset step. This is checked in unit tests, and on a kind
-    cluster without NVIDIA GPUs with a profile that has
+    without a GPU reset step. This is checked in unit tests, and was run
+    once on a kind cluster without NVIDIA GPUs, with a profile that has
     `allowedActions: []` and with no profile; it has not run on a live
     cluster.
 

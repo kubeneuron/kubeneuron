@@ -153,8 +153,9 @@ to a person before the first step, and the node is not cordoned or drained.
 A dry-run incident is not stopped. See "A GPU reset needs a runtime profile
 that allows it" in the
 [Operations guide](operations.md#resetting-a-gpu-means-stopping-nvidias-own-monitoring).
-This is checked in unit tests, and on a kind cluster without NVIDIA GPUs with
-a profile that has `allowedActions: []`; it has not run on a live cluster.
+This is checked in unit tests, and was run once on a kind cluster without
+NVIDIA GPUs with a profile that has `allowedActions: []`; it has not run on a
+live cluster.
 
 For a reset, replace the empty list with the entry below. The agent must
 also report a matching physical GPU with verified unpartitioned topology,
