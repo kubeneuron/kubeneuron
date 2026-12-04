@@ -348,8 +348,8 @@ done
 # Where the installer cannot read the nodes, the GPU nodes with the label or
 # their other signs, the line claims neither: it names the label it looks for
 # and what the user can set.
-unread="==> NVIDIA host tooling: not set, the installer could not read the nodes to look for GPU nodes labelled nvidia.com/gpu.present=true, for which it selects host tooling."
-unread_set="If the cluster has NVIDIA GPU nodes and the agent does not see their GPUs through the NVIDIA container runtime, set host tooling for their node image and allow node-level actions; see docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset"
+unread="==> NVIDIA host tooling: not set. The installer could not read the cluster's nodes, so it did not look for GPU nodes with the label nvidia.com/gpu.present=true."
+unread_set="If the cluster has NVIDIA GPU nodes and the agent does not see their GPUs, set host tooling for their node image and allow node-level actions: docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset"
 for knob in SIGNS_RC TEMPLATE_RC; do
 	export "$knob=1"
 	NODES=$gke_cluster install || fail "install that cannot read the nodes failed ($knob)"

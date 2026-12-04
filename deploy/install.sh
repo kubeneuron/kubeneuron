@@ -1289,11 +1289,11 @@ if [[ $PROFILE == auto ]]; then
     # A new installation on nodes the installer cannot read: the line names
     # the label it looks for and what the user can set instead.
     if [[ $nodes_unread == true && -z $existing_cr ]]; then
-        unread="NVIDIA host tooling: not set, the installer could not read the nodes to look for GPU nodes labelled $gpu_selector, for which it selects host tooling."
+        unread="NVIDIA host tooling: not set. The installer could not read the cluster's nodes, so it did not look for GPU nodes with the label $gpu_selector."
         if [[ $node_actions == true ]]; then
             profile_note="$unread $host_tooling_hint"
         else
-            profile_note="$unread If the cluster has NVIDIA GPU nodes and the agent does not see their GPUs through the NVIDIA container runtime, set host tooling for their node image and allow node-level actions; see docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset"
+            profile_note="$unread If the cluster has NVIDIA GPU nodes and the agent does not see their GPUs, set host tooling for their node image and allow node-level actions: docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset"
         fi
     fi
 fi
