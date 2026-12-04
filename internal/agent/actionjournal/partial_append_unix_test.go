@@ -5,16 +5,49 @@
 package actionjournal
 
 import (
+	"os"
+	"os/exec"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 )
+
+// ownProcessEnv names the test a child test binary runs on its own.
+const ownProcessEnv = "ACTIONJOURNAL_TEST_OWN_PROCESS"
+
+// inOwnProcess runs the calling test again in a child test binary and reports
+// whether the caller is that child. The file size limit holds for the whole
+// process: a test binary run by a cached go test writes its test log to a file
+// meanwhile, and that write past the limit fails the run.
+func inOwnProcess(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv(ownProcessEnv) == t.Name() {
+		return true
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
+	cmd.Env = append(os.Environ(), ownProcessEnv+"="+t.Name())
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s in its own process: %v\n%s", t.Name(), err, out)
+	}
+	if strings.Contains(string(out), "--- SKIP: "+t.Name()) {
+		t.Skipf("%s in its own process skipped:\n%s", t.Name(), out)
+	}
+	if !strings.Contains(string(out), "--- PASS: "+t.Name()) {
+		t.Fatalf("%s in its own process did not run:\n%s", t.Name(), out)
+	}
+	return false
+}
 
 // withFileSizeLimit runs fn with the process's file size limit set to limit.
 // A write past the limit stores what fits and the next one fails, as on a
 // full disk; Go ignores the SIGXFSZ the kernel sends with it.
 func withFileSizeLimit(t *testing.T, limit uint64, fn func()) {
 	t.Helper()
+	if os.Getenv(ownProcessEnv) != t.Name() {
+		t.Fatal("withFileSizeLimit outside the test's own process; start the test with inOwnProcess")
+	}
 	var old syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
 		t.Fatal(err)
@@ -35,6 +68,9 @@ func withFileSizeLimit(t *testing.T, limit uint64, fn func()) {
 // A write cut short by the system, not by the test: the journal appends
 // again once there is room, and the agent can still open it.
 func TestAppendCutShortByTheFileSizeLimit(t *testing.T) {
+	if !inOwnProcess(t) {
+		return
+	}
 	journal, path := openTestJournal(t)
 	action := testAction("act-limit")
 	if _, err := journal.RecordReceived(action); err != nil {

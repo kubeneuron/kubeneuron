@@ -34,6 +34,9 @@ rules:
       - get
       - list
       - watch
+  # Statuses are written with a merge patch; the GPUAutonomyPlan reconciler
+  # replaces its status with update. No status is read through the
+  # subresource.
   - apiGroups:
       - kubeneuron.io
     resources:
@@ -46,8 +49,12 @@ rules:
       - gpusignalmappings/status
       - gpuautonomyplans/status
     verbs:
-      - get
       - patch
+  - apiGroups:
+      - kubeneuron.io
+    resources:
+      - gpuautonomyplans/status
+    verbs:
       - update
   - apiGroups:
       - kubeneuron.io
@@ -242,9 +249,7 @@ rules:
     resources:
       - resourceslices
     verbs:
-      - get
       - list
-      - watch
 ---
 # The three roles of the impact preview's workload context, each bound only
 # while spec.safety.impactPreview is enabled and its resolver selected. No
@@ -277,12 +282,8 @@ rules:
       - kueue.x-k8s.io
     resources:
       - workloads
-      - localqueues
-      - clusterqueues
     verbs:
-      - get
       - list
-      - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -330,9 +331,6 @@ rules:
       - list
       - update
       - watch
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["patch"]
   - apiGroups:
       - ""
     resources:

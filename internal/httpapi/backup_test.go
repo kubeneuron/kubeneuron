@@ -19,12 +19,18 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 // backupFunc is a BackupStore whose snapshot each test scripts.
 type backupFunc func(ctx context.Context, path string) error
 
 func (f backupFunc) BackupTo(ctx context.Context, path string) error { return f(ctx, path) }
+
+func (backupFunc) AppendOperationalAudit(context.Context, *types.OperationalAuditEvent) error {
+	return nil
+}
 
 // backupContent is what a scripted snapshot holds: a pattern long enough to
 // show any byte out of place.
@@ -62,6 +68,10 @@ func (h *heldSnapshot) BackupTo(ctx context.Context, path string) error {
 	case <-h.finish:
 		return nil
 	}
+}
+
+func (*heldSnapshot) AppendOperationalAudit(context.Context, *types.OperationalAuditEvent) error {
+	return nil
 }
 
 // Finish lets the held snapshot complete.

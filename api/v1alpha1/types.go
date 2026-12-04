@@ -122,8 +122,9 @@ type AWSCloudSpec struct {
 	// ambient region (AWS_REGION).
 	Region string `json:"region,omitempty"`
 	// IAMRoleARN is set as the eks.amazonaws.com/role-arn annotation on the
-	// controller ServiceAccount so IRSA grants ec2:Stop/Start/Terminate/
-	// DescribeInstances. Required unless the role is attached another way.
+	// controller ServiceAccount, so that the controller assumes this role
+	// through IRSA. The role needs the actions listed in the AWS guide's
+	// permissions table. Required unless the role is attached another way.
 	IAMRoleARN string `json:"iamRoleARN,omitempty"`
 	// InterruptionQueueURL is an SQS queue that EventBridge delivers the
 	// account's EC2 spot interruption, rebalance and instance state-change
@@ -582,7 +583,7 @@ type TopologyClassifierSpec struct {
 // TopologyClassifierDRASpec is the opt-in read of resource.k8s.io/v1.
 type TopologyClassifierDRASpec struct {
 	// Enabled makes the controller list ResourceSlices (resource.k8s.io/v1,
-	// get/list/watch only, never any other version or verb) for a node when
+	// list only, never any other version or verb) for a node when
 	// it classifies that node, and inspect the ResourceClaim references of
 	// the Pods scheduled on it through the core Pod list it already holds
 	// (ResourceClaim objects are never read). While this is true the
@@ -627,7 +628,7 @@ type AcceleratorHealthAWSNeuronSysfsSpec struct {
 // 1.36; experimental here).
 type AcceleratorHealthDRASpec struct {
 	// Enabled makes the controller list the resource.k8s.io/v1
-	// ResourceSlices (get/list/watch only, never another version or verb)
+	// ResourceSlices (list only, never another version or verb)
 	// and read the taints the documented drivers set on their devices. While
 	// this is true the controller is also bound to the ClusterRole
 	// kubeneuron-controller-dra, which holds only that read-only
@@ -766,8 +767,9 @@ type ImpactPreviewSpec struct {
 	// WorkloadContext selects read-only resolvers that add "whose Pod is
 	// this" to each itemised workload of the preview: the owning batch Job,
 	// the Kueue Workload admitting it, the KubeRay cluster and job. Each is
-	// off by default; enabling one grants the controller get/list/watch on
-	// that group and nothing else, and an absent CRD group is reported as
+	// off by default; enabling one grants the controller reads of that group
+	// and nothing else: get/list/watch on batch Jobs or on RayClusters and
+	// RayJobs, list on Kueue Workloads. An absent CRD group is reported as
 	// not observed rather than failing the preview.
 	WorkloadContext *ImpactWorkloadContextSpec `json:"workloadContext,omitempty"`
 }
@@ -777,7 +779,8 @@ type ImpactWorkloadContextSpec struct {
 	// BatchJobs reads batch/v1 Jobs that own itemised Pods.
 	// +kubebuilder:default=false
 	BatchJobs bool `json:"batchJobs,omitempty"`
-	// Kueue reads kueue.x-k8s.io Workloads, LocalQueues and ClusterQueues.
+	// Kueue lists kueue.x-k8s.io Workloads to find the one that admits an
+	// itemised Pod's owner, and reads its queues from it and the Pod's label.
 	// +kubebuilder:default=false
 	Kueue bool `json:"kueue,omitempty"`
 	// KubeRay reads ray.io RayClusters and RayJobs.

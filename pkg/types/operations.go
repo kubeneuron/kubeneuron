@@ -38,6 +38,10 @@ const (
 	// ResourceAutomationPause records every change of the global automation
 	// pause under the one resource AutomationPauseResource.
 	ResourceAutomationPause OperationalResourceKind = "automation-pause"
+	// ResourceWorkflowStoreBackup records each download of the workflow-store
+	// backup: who took it and when, nothing about its content. Each download
+	// is its own resource, so the store retention deletes it by age.
+	ResourceWorkflowStoreBackup OperationalResourceKind = "workflow-store-backup"
 	// ResourceRuntimeContractQualification is the durable, observation-only
 	// record of a fixed node cohort being watched for sustained Full runtime
 	// contract coverage. It is evidence for a later human decision and is

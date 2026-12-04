@@ -18,7 +18,17 @@ In-cluster, port-forward first:
 If the HTTPS endpoint in `--server` uses a private CA, pass its PEM certificate with `--ca-file kubeneuron-ca.crt` or set `KUBENEURONCTL_CA_FILE` to the file path. The CLI trusts this CA in addition to the system roots. If the Secret named by `spec.tls.publicServerSecretRef` includes the issuing CA in `ca.crt`, copy it with the command below. Otherwise, obtain the CA certificate from whoever manages TLS for that endpoint. kubeneuronctl has no option to skip certificate verification.
 
 ```sh
-kubectl -n <namespace> get secret <secret-name> -o jsonpath='{.data.ca\.crt}' | base64 -d > kubeneuron-ca.crt
+(
+  ca_tmp=$(mktemp ./kubeneuron-ca.crt.XXXXXX) || exit 1
+  trap 'rm -f "$ca_tmp"' 0
+  kubectl -n <namespace> get secret <secret-name> \
+    -o go-template='{{with index .data "ca.crt"}}{{. | base64decode}}{{end}}' > "$ca_tmp" || exit 1
+  if [ ! -s "$ca_tmp" ]; then
+    echo "The Secret has no CA in ca.crt. Obtain the issuing CA from your TLS administrator." >&2
+    exit 1
+  fi
+  mv -f "$ca_tmp" kubeneuron-ca.crt
+)
 ```
 
 ## Commands
@@ -56,12 +66,15 @@ targets a GPU with `--gpu-uuid`/`--gpu`.
 
 ## Remediation intelligence commands
 
-Every command below creates its own `Idempotency-Key`. For an important
-operator action, retain the returned JSON/resource ID; a client retry after a
-transport failure should repeat the same HTTP request and key rather than
-create a second review or diagnostic run. Mutations that accept
-`--resource-version` use `0` as an explicit “read current” compatibility
-mode; scripts should prefer the version returned by `show`.
+The CLI generates a fresh `Idempotency-Key` each time you invoke a mutation
+in this section. Rerunning it after a lost response can create a second
+operation. Before trying again, check the relevant list and the operational
+audit (`kubeneuronctl audit-events`) for the first attempt. Keep the resource
+ID when you receive it. If you use the REST API directly, retain the key you
+sent and reuse it with the identical request when retrying.
+
+For mutations that accept `--resource-version`, `0` means “read current”.
+Scripts should use the version returned by `show`.
 
 | Command | Purpose |
 |---|---|
@@ -69,7 +82,7 @@ mode; scripts should prefer the version returned by `show`.
 | `kubeneuronctl candidates upload <file> [--tenant … --cluster … --expires-at …]` | strict candidate upload; it never applies the file to Kubernetes |
 | `kubeneuronctl candidates list`, `show <id>`, `revoke <id> --reason …` | inspect or logically revoke retained candidate configurations; `list` reads every page, up to 10000 entries, as `readiness` does |
 | `kubeneuronctl preview <candidate-id>` | capture inventory and create a deterministic policy-impact preview. The JSON includes a per-node `runtime_contract_impact` (`assessment: "PreDeployStatic"`) that states whether the candidate replaces the runtime profile set, how the candidate profiles statically select the node, and the post-deploy attestation requirement (`FreshRequired`, `NotRequired`, or `NotApplicable`). Static selection uses only the candidate profiles, the captured node name and labels, and the vendor identity recorded in the captured report, or, for a node that has never reported, that of the GPUs its agent registered; the report's attestation content, observation time, and the agent heartbeat never prove a candidate. A candidate profile that selects a node, even one identical to the live profile, therefore shows an `after` decision that fails closed with `FreshRequired`. A policy-only candidate reports `NoProfileChange` and keeps the live profile decision. The command has no apply, deploy, promote, or approve mode |
-| `kubeneuronctl health-check <node> --profile Passive|Quick|Extended --reason …` | Quick and Extended do not run in DryRun or while automation is paused. Passive reads existing evidence in either mode. Turning execution on also lets recovery policies act. Extended requires a Kubernetes-authenticated bearer identity in the verified `diagnostics-extended` and `disruption-budget-approver` groups plus a live maintenance window. The client never sends authorization grants. |
+| `kubeneuronctl health-check <node> --profile Quick --reason …` | Choose `Passive`, `Quick` or `Extended`. Quick and Extended do not run in DryRun or while automation is paused. Passive reads existing evidence in either mode. Scripts must read the returned record's `state`, even when the command exits 0. On a kind cluster with v1.0.0-rc.2 in DryRun, Passive returned `completed` and Quick returned `blocked`. Both commands exited 0. Turning execution on also lets recovery policies act. Extended requires a Kubernetes-authenticated bearer identity in the verified `diagnostics-extended` and `disruption-budget-approver` groups plus a live maintenance window. The client never sends authorization grants. |
 | `kubeneuronctl health-check list`, `show <run-id>`, `cancel <run-id>` | inspect or cancel durable diagnostic work; `list` reads every page, up to 10000 entries, as `readiness` does |
 | `kubeneuronctl simulate <node> --class … --rationale … [--action … --scope … --device-id …]` | create a no-side-effect frozen remediation graph |
 | `kubeneuronctl simulate list`, `show <id>`, `incident <id> --rationale …` | inspect simulations or make a permitted one an incident with an auditable rationale; `list` reads every page, up to 10000 entries, as `readiness` does |

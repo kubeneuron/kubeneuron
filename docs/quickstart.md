@@ -13,9 +13,14 @@ not validated on real hardware). On a cloud cluster, see
 The cluster operator is responsible for
 enabling execution and reviewing the policies that can act on workloads.
 
+Start in an empty directory.
+
 ```sh
-curl -fsSL https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.3/install.sh | bash -s -- --version v1.0.0-rc.3
+curl -fsSLO https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.3/install.sh && bash install.sh --version v1.0.0-rc.3
 ```
+
+This saves the installer as `install.sh` in the current directory and runs it.
+To read it first, run only the `curl` part.
 
 A release candidate is a pre-release and installs only by its explicit
 version. There is no latest release yet. Upgrading from 0.x is not supported.
@@ -147,14 +152,20 @@ installer binds this class to the observe playbook.
 <!-- first-run-recipe -->
 ```sh
 kubeneuronctl --server http://127.0.0.1:8080 remediate quickstart-demo --class xid-app
-incident=$(kubeneuronctl --server http://127.0.0.1:8080 incidents | awk '$3 == "xid-app" && $4 == "quickstart-demo" && !id {id=$1} END {print id}')
+[ "$?" -eq 0 ] &&
+rows=$(kubeneuronctl --server http://127.0.0.1:8080 incidents) &&
+incident=$(printf '%s\n' "$rows" | awk '$3 == "xid-app" && $4 == "quickstart-demo" && !id {id=$1} END {print id}') &&
 if [ -n "$incident" ]; then
   kubeneuronctl --server http://127.0.0.1:8080 incidents show "$incident"
+else
+  printf '%s\n' 'Demo incident not found. Repeat the lookup.' >&2
+  false
 fi
 ```
 
-If `incident` is empty, check that the port-forward is still running. Start it
-again if needed, then repeat the lookup and show commands above.
+If the CLI cannot reach the controller, restart the port-forward in the other
+terminal. If the CLI already printed `manual signal accepted`, repeat the lookup
+starting at `rows=$(...)` to find the incident you submitted.
 
 Look for `dry-run:   true` and the observe playbook. You may first see `OPEN` or
 `OBSERVING`. The expected outcome is `RESOLVED` with `node-unknown` because
@@ -225,7 +236,12 @@ Reconnect the port-forward if it stopped. In the shell where you exported
 `KUBENEURONCTL_TOKEN`, run this configuration check (needs `jq`):
 
 ```sh
-curl -fsS -H "Authorization: Bearer $KUBENEURONCTL_TOKEN" http://127.0.0.1:8080/api/v1/runtime-config | jq '{source_digest, published: .published.config_digest}'
+runtime_config=$(curl -fsS -H "Authorization: Bearer $KUBENEURONCTL_TOKEN" \
+  http://127.0.0.1:8080/api/v1/runtime-config) &&
+printf '%s\n' "$runtime_config" | jq -es '
+  .[0] | {source_digest, published: .published.config_digest} |
+  if all(.[]; type == "string" and length > 0) then .
+  else error("Expected both source_digest and published.config_digest") end'
 ```
 
 Repeat until both fields show the same nonempty digest for the updated

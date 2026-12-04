@@ -145,8 +145,8 @@ type TopologyClassifier struct {
 }
 
 // TopologyClassifierDRA switches the read-only resource.k8s.io/v1 observation
-// on. When Enabled the controller lists ResourceSlices for a node (get/list/
-// watch only, v1 only) and inspects the claim references of the Pods
+// on. When Enabled the controller lists ResourceSlices for a node (list
+// only, v1 only) and inspects the claim references of the Pods
 // scheduled on it (the core Pod list it already holds; ResourceClaim objects
 // are never read), and refuses device-scoped actions when either read is
 // unavailable; when false DRA is not consulted and the classification says

@@ -20,10 +20,10 @@ operator rejects it. The default
 replacement strategy is `AddFirst`, which needs a provider that can prepare
 a replacement first: today, AWS on a single-zone EKS managed node group
 whose size is declared fixed, Azure on a fixed-size AKS node pool and GCP on
-a fixed-size GKE Standard node pool in one zone. All three are experimental;
-each completed once on a live cluster with CPU nodes and synthetic
-accelerator capacity, on pre-release builds (see the
-[live cloud evidence table](reference-capabilities.md#live-cloud-evidence)).
+a fixed-size GKE Standard node pool in one zone. All three are experimental.
+Add-first completed on a live cluster on each of them; how often, and on
+which nodes, is listed in the
+[live cloud evidence table](reference-capabilities.md#live-cloud-evidence).
 With `replacement.successorZone: AnyPoolZone`, add-first also supports fixed-size multi-zone EKS and AKS pools. This placement was tested with simulated providers only.
 Start in DryRun. Elsewhere,
 an incident whose ladder includes replacement stays in `EVALUATING` before cordon. Its
@@ -464,10 +464,23 @@ operator; see [Metrics path](#metrics-path-specobservability).
   and the store; with an External store, egress is open on the datasource
   port to any address, because the store's address cannot be named in the
   policy.
-  Open it with
-  `kubectl port-forward svc/<name>-grafana 3000:3000 -n <namespace>` and
-  sign in as `admin` with the password from
-  `kubectl get secret <name>-grafana-admin -n <namespace> -o jsonpath='{.data.admin-password}' | base64 -d`.
+  Open it with `kubectl port-forward svc/<name>-grafana 3000:3000 -n <namespace>`.
+  In another terminal, run the command below to display the Grafana password
+  and use it to sign in as `admin`. Substitute your Secret name and namespace
+  if they differ from the installer defaults.
+
+  ```sh
+  (
+    password=$(kubectl -n kube-neuron get secret kubeneuron-grafana-admin \
+      -o jsonpath='{.data.admin-password}') || exit 1
+    if [ -z "$password" ]; then
+      echo 'The Grafana Secret has no admin-password value.' >&2
+      exit 1
+    fi
+    printf '%s' "$password" | base64 -d
+  )
+  ```
+
 - **Anonymous access, sign-up, snapshots, public dashboards, the plugin
   catalogue, usage reporting and update checks are off.** Boards edited in
   the UI are not kept: Grafana runs on an emptyDir and the provisioned
@@ -525,11 +538,15 @@ kubectl -n kube-neuron get deployment kubeneuron-operator
     `--uninstall --delete-data` explicitly removes both after confirmation.
     Reinstall with the same name, namespace and storage settings to reuse it. See the [uninstall guide](uninstall.md) for Helm removal, data retention and node cleanup.
 
-    The one-liner:
+    Start in an empty directory.
+
     ```sh
-    curl -sfL https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.3/install.sh \
-      | bash -s -- --version v1.0.0-rc.3
+    curl -fsSLO https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.3/install.sh && bash install.sh --version v1.0.0-rc.3
     ```
+
+    This saves the installer as `install.sh` in the current directory and runs it.
+    To read it first, run only the `curl` part.
+
     Once the installation is Ready, follow the [Quickstart](quickstart.md) to connect kubeneuronctl, check the controller's status, and open a test incident.
 
     Pin a concrete version in anything repeatable: it selects the matching
@@ -703,16 +720,29 @@ kubectl -n <ns> create secret generic <name>-webhook-token --from-file=token=web
 kubectl -n <ns> create secret generic <name>-slack --from-literal=webhook-url=https://hooks.slack.com/services/...
 ```
 
-Reference `<name>-webhook-token` from
-`spec.notifications.webhookToken`: it is mandatory, so the operator-managed
-Alertmanager endpoint is never anonymous. Copy the same Secret into the
-monitoring namespace so Alertmanager can present it — the dependency
-profile's `VMAlertmanager` mounts it and sends
-`Authorization: Bearer <token>` with every webhook delivery:
+The controller requires the token in `spec.notifications.webhookToken` for
+incoming Alertmanager requests. The Managed vmalert reads the Secret in the
+installation namespace.
+
+If you use the external dependency profile, first create its
+`kubeneuron-monitoring` namespace as described in the
+[observability resource instructions](https://github.com/kubeneuron/kubeneuron/blob/main/deploy/kubernetes/dependencies/README.md#3-observability-resources).
+Its VMAlertmanager mounts `kubeneuron-alertmanager-webhook-token` in that
+namespace and reads its `token` key for the bearer header. The command below
+uses the one-command installer's defaults. For another installation, use its
+namespace and the source Secret named in `spec.notifications.webhookToken.name`.
+If `spec.notifications.webhookToken.key` is set, replace `token` after
+`--arg sourceKey` with that key. Keep the destination key named `token`.
 
 ```sh
-kubectl -n <ns> get secret <name>-webhook-token -o yaml \
-  | sed 's/namespace: <ns>/namespace: kubeneuron-monitoring/' | kubectl apply -f -
+kubectl -n kube-neuron get secret kubeneuron-webhook-token -o json |
+  jq -e --arg sourceKey token '
+    (.data[$sourceKey] // "") as $value |
+    if $value == "" then error("Source Secret has no value for key \($sourceKey)")
+    else {apiVersion: "v1", kind: "Secret",
+          metadata: {name: "kubeneuron-alertmanager-webhook-token", namespace: "kubeneuron-monitoring"},
+          data: {token: $value}} end' |
+  kubectl apply --server-side -f -
 ```
 
 Reference the API Secret from
@@ -760,7 +790,22 @@ what such an incident does.
 ```sh
 kubectl get kubeneuron <name> -o jsonpath='{.status.conditions}'   # Ready=True/RuntimeAvailable
 kubectl -n <ns> get deploy,ds,pvc                                  # controller 1/1, agents ready
-curl -H "Authorization: Bearer $(cat operator-token)" http://<controller>:8080/api/v1/nodes
+```
+
+For a default one-command installation, start the port-forward in the
+[Quickstart](quickstart.md). In another terminal, read the API token from the
+Secret and pass the header to curl on standard input:
+
+```sh
+kubectl -n kube-neuron get secret kubeneuron-operator-api-token \
+  -o go-template='Authorization: Bearer {{.data.token | base64decode}}{{"\n"}}' |
+  curl -fsS -H @- http://127.0.0.1:8080/api/v1/nodes
+```
+
+For a manual installation, use the token file created in step 4:
+
+```sh
+curl -fsS -H "Authorization: Bearer $(cat operator-token)" http://<controller>:8080/api/v1/nodes
 ```
 
 Agent DaemonSet readiness means "durable controller registration

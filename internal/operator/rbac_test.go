@@ -6,6 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"slices"
@@ -532,6 +535,37 @@ func checkGrants(t *testing.T, api client.Client, rbac operatorRBAC) {
 	}
 }
 
+// The operator's permissions in an installation namespace, one by one, as
+// docs/data-and-privacy.md lists them: a permission added to the ClusterRole
+// kubeneuron-operator-namespace fails here until both are updated.
+func TestOperatorNamespacePermissionsAreTheListedOnes(t *testing.T) {
+	const namespace = "kube-neuron-system"
+	listed := map[string]string{
+		"secrets":                                "create get update",
+		"pods":                                   "list",
+		"coordination.k8s.io/leases":             "create get update",
+		"persistentvolumeclaims":                 "create get list update watch",
+		"policy/poddisruptionbudgets":            "create get list update watch",
+		"rbac.authorization.k8s.io/roles":        "create get list update watch",
+		"rbac.authorization.k8s.io/rolebindings": "create get list update watch",
+	}
+	for _, resource := range []string{"configmaps", "serviceaccounts", "services", "apps/deployments",
+		"apps/daemonsets", "networking.k8s.io/networkpolicies"} {
+		listed[resource] = "create delete get list update watch"
+	}
+	var want []string
+	for resource, verbs := range listed {
+		for _, verb := range strings.Fields(verbs) {
+			want = append(want, verb+" "+resource)
+		}
+	}
+	sort.Strings(want)
+	got := permissions(loadOperatorRBAC(t, []string{namespace}, nil).namespaced[namespace])
+	if !slices.Equal(got, want) {
+		t.Fatalf("permissions in an installation namespace differ from the listed ones\n got: %q\nwant: %q", got, want)
+	}
+}
+
 // The operator's permissions in the whole cluster, one by one. The list is
 // in docs/data-and-privacy.md as well, and a permission added to the cluster
 // role, or a new ClusterRoleBinding, fails here until both are updated.
@@ -551,9 +585,11 @@ func TestOperatorClusterPermissionsAreTheListedOnes(t *testing.T) {
 	for _, kind := range []string{"kubeneurons", "gpuremediationpolicies", "gpuplaybooks", "gpusignalmappings",
 		"gpumaintenancewindows", "gpunodeconfigs", "acceleratorruntimeprofiles", "gpuautonomyplans"} {
 		listed["kubeneuron.io/"+kind] = read
-		listed["kubeneuron.io/"+kind+"/status"] = "get patch update"
+		listed["kubeneuron.io/"+kind+"/status"] = "patch"
 	}
 	for resource, verbs := range map[string]string{
+		// The autonomy plan reconciler replaces its status with update.
+		"kubeneuron.io/gpuautonomyplans/status":         "patch update",
 		"kubeneuron.io/kubeneurons/finalizers":          "update",
 		"namespaces":                                    "get",
 		"authorization.k8s.io/selfsubjectaccessreviews": "create",
@@ -582,5 +618,46 @@ func TestOperatorClusterPermissionsAreTheListedOnes(t *testing.T) {
 	got := permissions(loadOperatorRBAC(t, nil, nil).cluster)
 	if !slices.Equal(got, want) {
 		t.Fatalf("cluster permissions differ from the listed ones\n got: %q\nwant: %q", got, want)
+	}
+}
+
+// config/rbac lets the operator update the status of GPUAutonomyPlans alone,
+// so it writes every other status with a patch. This holds the status writes
+// that no test reconciles against config/rbac, such as those of rare
+// conditions, to that.
+func TestOnlyThePlanReconcilerUpdatesAStatus(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	var writes []string
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			method, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || method.Sel.Name == "Patch" {
+				return true
+			}
+			if status, ok := method.X.(*ast.CallExpr); ok && len(status.Args) == 0 {
+				if writer, ok := status.Fun.(*ast.SelectorExpr); ok && writer.Sel.Name == "Status" {
+					writes = append(writes, path+": Status()."+method.Sel.Name)
+				}
+			}
+			return true
+		})
+	}
+	if want := []string{"autonomy_plan.go: Status().Update"}; !slices.Equal(writes, want) {
+		t.Errorf("status writes other than a patch = %q, want %q", writes, want)
 	}
 }

@@ -7,10 +7,9 @@ set -euo pipefail
 #
 #   ./deploy/install.sh                             # from a repo checkout
 #   ./install.sh --version vX.Y.Z                   # from a release asset
-#   curl -sfL https://github.com/kubeneuron/kubeneuron/releases/download/<version>/install.sh \
-#     | bash -s -- --version <version>              # once releases are public
-#   gh release download vX.Y.Z -p 'install-*.sh' -O - | bash -s -- --version vX.Y.Z
-#                                                   # while the repo is private
+# See --help for the release download command. For a private release, use
+# GitHub CLI to download the versioned installer asset first, then run it
+# with Bash after the download succeeds.
 #
 # Installs CRDs and the operator, generates the operational secrets
 # (operator API token, webhook token, optional panel admin password) and
@@ -66,7 +65,10 @@ KubeNeuron one-command installer.
 
   ./deploy/install.sh                    # from a repo checkout
   ./install.sh --version vX.Y.Z          # from a release asset
-  curl -sfL <release-url>/install.sh | bash -s -- --version <version>
+  In an empty directory, replace vX.Y.Z with the release tag:
+  curl -fsSLO https://github.com/kubeneuron/kubeneuron/releases/download/vX.Y.Z/install.sh && bash install.sh --version vX.Y.Z
+  This saves the installer as install.sh in the current directory and runs it.
+  To read it first, run only the curl part.
 
 Flags:
   --name NAME            root object name           (default: kubeneuron)
@@ -1277,7 +1279,7 @@ cloud_setup_note() {
   local clouds
   clouds=$(kubectl get nodes -o jsonpath='{.items[*].spec.providerID}' 2>/dev/null | tr ' ' '\n' | awk -F:// 'NF > 1 {print $1}' | sort -u) || clouds=
   case $clouds in
-  aws) echo "To configure it on EKS, follow docs/cloud-aws.md, section Permissions and preflight." ;;
+  aws) echo "To configure it on EKS, follow docs/cloud-aws.md, section Give the controller an AWS role." ;;
   azure) echo "To configure it on AKS, follow docs/cloud-azure.md, section Setup." ;;
   gce) echo "To configure it on GKE, follow docs/cloud-gcp.md, section Setup." ;;
   *) echo "To configure a provider, see docs/cloud-aws.md, docs/cloud-azure.md or docs/cloud-gcp.md." ;;
@@ -1460,9 +1462,9 @@ create_pack() {
 # asks anybody's permission. A pilot installing this script got a product that
 # detected faults and measured recoveries it had not performed.
 #
-# It is a COPY of config/policies/, and the duplication cannot be removed: this
-# script is advertised as `curl … | bash`, which has no checkout to read the
-# pack out of, and the release manifest is `kustomize build config/default` —
+# It is a COPY of config/policies/. The release installer runs without a
+# checkout to read the pack from, and the release manifest is
+# `kustomize build config/default` —
 # CRDs and the operator, no policies. internal/operator/policy_pack_test.go
 # pins the two together on the thing that must never differ: which class gets
 # which ladder.

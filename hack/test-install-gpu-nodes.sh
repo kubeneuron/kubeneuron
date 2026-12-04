@@ -400,7 +400,7 @@ grep -Fxq "==> NVIDIA host tooling: not needed, no node has the label nvidia.com
 	fail "a re-run changed the line of a cluster without GPU nodes"
 
 # The cloud pack's note names the page that sets up the cloud of the nodes.
-for cloud in "aws:EKS, follow docs/cloud-aws.md, section Permissions and preflight" \
+for cloud in "aws:EKS, follow docs/cloud-aws.md, section Give the controller an AWS role" \
 	"azure:AKS, follow docs/cloud-azure.md, section Setup" "gce:GKE, follow docs/cloud-gcp.md, section Setup"; do
 	PROVIDER_IDS="${cloud%%:*}:///one ${cloud%%:*}:///two" NODES="a:kubernetes.io/os=linux" install || fail "install on ${cloud%%:*} failed"
 	grep -Fxq "==> To configure it on ${cloud#*:}." <(plain) || fail "no setup page for ${cloud%%:*}"

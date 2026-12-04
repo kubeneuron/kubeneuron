@@ -593,12 +593,18 @@ assert_child_configuration_statuses() {
 
 # Exercise status writes with the real operator ServiceAccount, not a fake client.
 exercise_node_and_window_status_rbac() {
-	local resource verb node before after deadline child root_digest
+	local resource verb want got node before after deadline child root_digest
+	# Statuses are patched; only the autonomy plan's is replaced with update,
+	# and none is read through the subresource.
 	for resource in kubeneurons gpuremediationpolicies gpuplaybooks gpumaintenancewindows gpunodeconfigs acceleratorruntimeprofiles gpusignalmappings gpuautonomyplans; do
-		for verb in patch update; do
-			[[ $("$KUBECTL_BIN" auth can-i "$verb" "${resource}.kubeneuron.io" --subresource=status \
-				--as="system:serviceaccount:${OPERATOR_NAMESPACE}:kubeneuron-operator") == yes ]] || \
-				die "operator cannot $verb $resource/status"
+		for verb in get patch update; do
+			want=no
+			if [[ $verb == patch || ($verb == update && $resource == gpuautonomyplans) ]]; then
+				want=yes
+			fi
+			got=$("$KUBECTL_BIN" auth can-i "$verb" "${resource}.kubeneuron.io" --subresource=status \
+				--as="system:serviceaccount:${OPERATOR_NAMESPACE}:kubeneuron-operator" 2>/dev/null || true)
+			[[ ${got%% *} == "$want" ]] || die "operator may $verb $resource/status: '$got', want $want"
 		done
 	done
 	node=$("$KUBECTL_BIN" get nodes -o jsonpath='{.items[0].metadata.name}')
@@ -854,11 +860,11 @@ assert_operator_rbac() {
 	for verb in create get list watch update patch delete; do
 		assert_can_i no "$verb" tokenreviews.authentication.k8s.io
 	done
+	# Statuses are patched, never read through the subresource; only the
+	# autonomy plan's status is updated.
 	for resource in gpuremediationpolicies.kubeneuron.io gpuplaybooks.kubeneuron.io; do
-		for verb in get patch update; do
-			assert_can_i yes "$verb" "$resource" "" status
-		done
-		for verb in create list watch delete; do
+		assert_can_i yes patch "$resource" "" status
+		for verb in get update create list watch delete; do
 			assert_can_i no "$verb" "$resource" "" status
 		done
 	done
@@ -2717,8 +2723,8 @@ EOF
 		# DRA opt-in, on a cluster that does not serve resource.k8s.io/v1
 		# (kind v1.33). Enabling spec.safety.topologyClassifier.dra.enabled
 		# must (1) change the compiled config digest, (2) grant the managed
-		# controller exactly get/list/watch on resourceslices and nothing
-		# else in the group, and (3) make the live classification report
+		# controller exactly list on resourceslices and nothing else in the
+		# group, and (3) make the live classification report
 		# dra.state=not-observed with the api-unavailable reason and refuse
 		# as unknown, although the node still looks whole-device. A failed
 		# observation is rendered fail-closed: only the state and the bounded
@@ -2752,22 +2758,20 @@ EOF
 		dra_rules="[]"
 		while ((SECONDS < deadline)); do
 			dra_rules=$(controller_dra_rules)
-			"$JQ_BIN" -e 'length == 1 and .[0].apiGroups == ["resource.k8s.io"] and .[0].resources == ["resourceslices"] and (.[0].verbs | sort) == ["get", "list", "watch"] and ((.[0].resourceNames // []) | length) == 0' <<<"$dra_rules" >/dev/null 2>&1 && break
+			"$JQ_BIN" -e 'length == 1 and .[0].apiGroups == ["resource.k8s.io"] and .[0].resources == ["resourceslices"] and .[0].verbs == ["list"] and ((.[0].resourceNames // []) | length) == 0' <<<"$dra_rules" >/dev/null 2>&1 && break
 			sleep 2
 		done
-		"$JQ_BIN" -e 'length == 1 and .[0].apiGroups == ["resource.k8s.io"] and .[0].resources == ["resourceslices"] and (.[0].verbs | sort) == ["get", "list", "watch"] and ((.[0].resourceNames // []) | length) == 0' <<<"$dra_rules" >/dev/null 2>&1 ||
-			die "the resource.k8s.io rules bound to the managed controller after enabling DRA discovery are $dra_rules, want exactly one get/list/watch resourceslices rule"
-		for verb in get list watch; do
-			controller_can_i yes "$verb" resourceslices
-		done
-		for verb in create update patch delete deletecollection; do
+		"$JQ_BIN" -e 'length == 1 and .[0].apiGroups == ["resource.k8s.io"] and .[0].resources == ["resourceslices"] and .[0].verbs == ["list"] and ((.[0].resourceNames // []) | length) == 0' <<<"$dra_rules" >/dev/null 2>&1 ||
+			die "the resource.k8s.io rules bound to the managed controller after enabling DRA discovery are $dra_rules, want exactly one list resourceslices rule"
+		controller_can_i yes list resourceslices
+		for verb in get watch create update patch delete deletecollection; do
 			controller_can_i no "$verb" resourceslices
 		done
 		for resource in resourceclaims resourceclaimtemplates deviceclasses; do
 			controller_can_i no get "$resource"
 			controller_can_i no list "$resource"
 		done
-		note "topology: DRA opt-in compiled (digest $digest_before -> $digest_enabled) and the managed controller holds exactly get/list/watch on resourceslices.resource.k8s.io, nothing else in the group"
+		note "topology: DRA opt-in compiled (digest $digest_before -> $digest_enabled) and the managed controller holds exactly list on resourceslices.resource.k8s.io, nothing else in the group"
 
 		dra_file="$work_dir/topology-dra-enabled.json"
 		wait_topology "$dra_file" '.dra.state == "not-observed"' "dra.state=not-observed after the controller reloaded the DRA opt-in"

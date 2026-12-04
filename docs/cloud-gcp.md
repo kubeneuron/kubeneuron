@@ -3,11 +3,11 @@
 **Experimental; start in DryRun.** Three times. Twice on pre-release builds, and once on 25 November 2026, on images built from commit 3fe83723 — the code released as v1.0.0-rc.2 (the commit after it changes only the changelog, the documentation and the cert-manager example manifest): GKE Standard add-first replacement completed on a live cluster (fixed-size single-zone node pool, CPU nodes; in the last two runs under an Automatic policy, without manual approvals; synthetic accelerator capacity; verification depth: node readiness and advertised capacity; no GPU was present and device health on the new node was not checked).
 Three times. Twice on pre-release builds, and once on 25 November 2026, on images built from commit 3fe83723 — the code released as v1.0.0-rc.2 (the commit after it changes only the changelog, the documentation and the cert-manager example manifest): GKE Standard remove-first replacement on a fixed-size pool completed on a live cluster, with the pool's size restored (in the last two runs under an Automatic policy, without manual approvals; CPU nodes, synthetic accelerator capacity; verification depth: node readiness and advertised capacity; no GPU was present and device health was not checked).
 On accelerator hardware, remove-first was run once, on 27 November 2026, on images built from the same commit: on a node with one Tesla T4 (n1-standard-4, Container-Optimized OS, NVIDIA driver and device plugin installed by GKE) it completed under an Automatic policy, without manual approvals. The test reported the fault as one XID 79 kernel-log line while the GPU was present. The agent saw no GPU on Container-Optimized OS, so the new node was verified by readiness and advertised capacity, and device health was not checked. Add-first was run once on accelerator hardware, in November 2026 on v1.0.0-rc.2, and did not complete: the resize was refused for GPU quota (see [Live cloud evidence](reference-capabilities.md#live-cloud-evidence)).
-Remove-first on autoscaled pools, multi-zone pools and Autopilot
-(observation-only) have been tested only against a simulated GKE and Compute
-Engine API. Apart from that one remove-first run on a Tesla T4, nothing here is validated on accelerator hardware. Start in KubeNeuron's `DryRun` mode and move a narrow node
+Remove-first on an autoscaled pool was run once on a GKE cluster with one NVIDIA T4 node, on a pre-release build, with a synthetic GPU fault signal; see [Remove-first on an autoscaled pool](#remove-first-on-an-autoscaled-pool).
+Multi-zone pools and Autopilot (observation-only) have been tested only
+against a simulated GKE and Compute Engine API. Apart from these remove-first runs on a Tesla T4, nothing here is validated on accelerator hardware. Start in KubeNeuron's `DryRun` mode and move a narrow node
 selector to live recovery only after you have watched it decide on your own
-cluster.
+cluster; see [Before the first replacement](#before-the-first-replacement).
 
 !!! warning "Replacement deletes a billed instance"
     A `ReplaceNode` step deletes the virtual machine behind the node from its
@@ -73,6 +73,9 @@ GKE documents no restart of a single node, so on GKE:
 
 ### Add-first on GKE
 
+Add-first runs one more node in the pool until the old one is deleted. The
+project's quota in the pool's zone must cover it.
+
 The phases are those of [Add-first replacement](playbook-authoring.md#add-first-replacement):
 
 1. **Plan.** KubeNeuron reads the pool's instance group: its size, members,
@@ -121,8 +124,11 @@ and then deletes the instance by name. The pool's size is left to the
 autoscaler. A report from the deleted machine afterwards is recorded in the
 incident's audit trail as `replaced-node-signal`, as on the other pools; see
 [Verification after a replacement](playbook-authoring.md#verification-after-a-replacement).
-Remove-first on autoscaled pools has not run on a live cluster; see the top
-of this page.
+Remove-first on an autoscaled pool was run once on a GKE cluster with one
+NVIDIA T4 node, on a pre-release build, with a synthetic GPU fault signal.
+KubeNeuron terminated the instance and did not resize the pool, and the pool
+created a replacement. KubeNeuron checked the new node's readiness and
+advertised accelerator capacity; device health was not checked.
 
 If the machine and its Node are deleted while the replacement waits, for
 example by the cluster autoscaler, KubeNeuron records and deletes nothing,
@@ -203,7 +209,7 @@ If the step is interrupted after the node is removed (for example by a
 controller restart), the replace step is not started again and no approval
 can be requested for it. Under a policy in Approval mode, the incident needs
 an operator at once: set the size of the
-pool back, then run `kubeneuronctl resolve <id> --cloud-operation-settled`.
+pool back, then run `kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what you verified>"`.
 `kubeneuronctl status` and `kubeneuronctl pools` show, for example:
 
 ```text
@@ -271,6 +277,18 @@ the VM), the incident records it and no recovery step starts.
    its cloud role: the kubelet of that node can get a token for the
    controller's ServiceAccount. Run the controller in a node pool for system
    workloads; see [Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run).
+
+    Create the cluster with
+    `--workload-pool <project>.svc.id.goog --workload-metadata GKE_METADATA`
+    on `gcloud container clusters create`, and give each node pool you add
+    `--workload-metadata GKE_METADATA` on `gcloud container node-pools create`.
+
+    Keep the controller and the metrics store off every pool that KubeNeuron
+    replaces. By default they stay off GPU nodes only (the labels
+    `nvidia.com/gpu.present=true` and `cloud.google.com/gke-accelerator`). If
+    KubeNeuron replaces nodes of a CPU pool, give that pool a `NoSchedule`
+    taint (`--node-taints` on `gcloud container node-pools create`). The
+    agent that install.sh deploys tolerates every taint.
 2. Enable, in the cluster's project, the Google APIs the controller calls:
 
     ```sh
@@ -306,6 +324,9 @@ the VM), the incident records it and no recovery step starts.
       --member="principal://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<project>.svc.id.goog/subject/ns/<namespace>/sa/<installation>-controller"
     ```
 
+    The principal is the Kubernetes ServiceAccount itself: no Google service
+    account and no ServiceAccount annotation are needed.
+
     If KubeNeuron only replaces nodes of pools under the cluster autoscaler,
     leave out `container.clusters.update`: those pools' sizes are never set.
     Any fixed-size pool needs it, with either strategy.
@@ -322,6 +343,14 @@ the VM), the incident records it and no recovery step starts.
           clusterName: training
     ```
 
+    Or set it with a patch, and wait until the resource is Ready:
+
+    ```sh
+    kubectl patch kubeneuron <installation> --type=merge \
+      -p '{"spec":{"cloud":{"provider":"gcp","gcp":{"project":"<project>","location":"<location>","clusterName":"<cluster>"}}}}'
+    kubectl wait kubeneuron/<installation> --for=condition=Ready --timeout=10m
+    ```
+
 5. Optionally, to read TPU health from Google Cloud Monitoring
    ([what is read](accelerator-health.md#tpu-health-from-google-cloud-monitoring-opt-in);
    experimental, the metric is a Google Cloud Beta feature), set
@@ -333,10 +362,62 @@ the VM), the incident records it and no recovery step starts.
    opens. Cloud Monitoring API read calls are billed to the project owner at
    Google Cloud rates.
 
+## Before the first replacement
+
+The installation starts with `spec.safety.executionMode: DryRun`: nothing
+executes. The cloud policy pack's policies are in `Approval` mode. Those for
+`ecc-dbe`, `nvlink`, `fell-off-bus`, `gpu-lost` and `accelerator-fault` run
+the `<installation>-cloud-replace` playbook, whose drain and replace steps
+each wait for a person. Replacement needs no node-level actions.
+
+1. On a pool under the cluster autoscaler, or one that spans several zones,
+   add-first is unavailable. Set `RemoveFirst` in each of the pack's
+   policies that replace a node: `<installation>-cloud-ecc-dbe`,
+   `<installation>-cloud-nvlink`, `<installation>-cloud-fell-off-bus`,
+   `<installation>-cloud-gpu-lost` and `<installation>-cloud-accelerator-fault`.
+   For example:
+
+    ```sh
+    kubectl patch gpuremediationpolicy <installation>-cloud-fell-off-bus --type=merge \
+      -p '{"spec":{"replacement":{"strategy":"RemoveFirst"}}}'
+    ```
+
+2. Check `kubeneuronctl pools`. The pool's REPLACEMENT shows `available`;
+   with `RemoveFirst`, ADD-FIRST shows `not required`, and with `AddFirst`
+   it shows `available` too. Otherwise the cell gives the reason and what to
+   do.
+3. Enable execution for this installation and restrict destructive actions
+   to nodes in this pool. `executionMode` applies to the whole
+   installation; the node selector names the pool by its
+   `cloud.google.com/gke-nodepool` label:
+
+    ```sh
+    kubectl patch kubeneuron <installation> --type=merge \
+      -p '{"spec":{"safety":{"executionMode":"Enabled","destructiveExecution":{"nodeSelector":{"cloud.google.com/gke-nodepool":"<pool>"},"acknowledgement":"I understand these nodes may be reset, rebooted, or destroyed"}}}}'
+    ```
+
+4. When an incident waits for approval, list incidents with
+   `kubeneuronctl incidents` and open one with `kubeneuronctl incidents show
+   <incident-id>`. Read the step that waits and its impact, then run the
+   approve or reject command that `incidents show` prints. For the next step,
+   run `incidents show` again.
+
+To turn execution off again:
+
+```sh
+kubectl patch kubeneuron <installation> --type=merge \
+  -p '{"spec":{"safety":{"executionMode":"DryRun","destructiveExecution":null}}}'
+```
+
+See [Burn in](install.md#7-burn-in) for what `Enabled` requires, and
+[Recovery modes](playbook-authoring.md#recovery-modes) for running a policy
+in `Automatic` mode. In `spec.automatic`, the `poolLabel` for a GKE pool is
+`cloud.google.com/gke-nodepool`.
+
 ## When a pool needs an operator
 
 KubeNeuron stops and reports "needs an operator" rather than guess. The
-incident (`kubeneuronctl incident show`) names the operation, the successor
+incident (`kubeneuronctl incidents show <id>`) names the operation, the successor
 instance, the GKE operation that grew the pool and why it stopped. Read the
 pool:
 

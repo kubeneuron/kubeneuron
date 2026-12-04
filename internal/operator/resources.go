@@ -238,8 +238,9 @@ var controllerClusterRoles = []controllerClusterRole{
 	// The read-only Dynamic Resource Allocation grant the topology classifier
 	// and the DRA health source need, bound ONLY while
 	// spec.safety.topologyClassifier.dra.enabled or
-	// spec.safety.acceleratorHealth.dra.enabled is true. It is get/list/watch
-	// on resource.k8s.io resourceslices and nothing else: no claims, no other
+	// spec.safety.acceleratorHealth.dra.enabled is true. It is list on
+	// resource.k8s.io resourceslices and nothing else: both read the slices
+	// with one list, and neither gets or watches one; no claims, no other
 	// version, no write verb.
 	//
 	// ResourceClaim use is deliberately NOT a grant here. The classifier
@@ -252,14 +253,15 @@ var controllerClusterRoles = []controllerClusterRole{
 		needed: func(installation *kubeneuronv1alpha1.KubeNeuron) bool {
 			return topologyDRADiscoveryEnabled(installation) || draHealthEnabled(installation)
 		},
-		rules: []rbacv1.PolicyRule{{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceslices"}, Verbs: []string{"get", "list", "watch"}}},
+		rules: []rbacv1.PolicyRule{{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceslices"}, Verbs: []string{"list"}}},
 	},
 	// The read-only grants behind the impact preview and the incident job
-	// map, bound while the preview is enabled and that resolver selected.
-	// get/list/watch and nothing else: no write verb exists anywhere in
-	// KubeNeuron for batch, Kueue or Ray objects, and no claim is made that
-	// any of those frameworks integrates with KubeNeuron — the resolver only
-	// says whose Pod a Pod is.
+	// map, bound while the preview is enabled and that resolver selected:
+	// get/list/watch on batch Jobs and on Ray clusters and jobs, and list on
+	// Kueue Workloads, which the Kueue resolver lists by the job-uid label of
+	// the Pod's owner. No write verb exists anywhere in KubeNeuron for batch,
+	// Kueue or Ray objects, and no claim is made that any of those frameworks
+	// integrates with KubeNeuron — the resolver only says whose Pod a Pod is.
 	{
 		suffix: "context-batch",
 		needed: func(installation *kubeneuronv1alpha1.KubeNeuron) bool {
@@ -274,7 +276,7 @@ var controllerClusterRoles = []controllerClusterRole{
 			_, kueue, _ := impactContextSelection(installation)
 			return kueue
 		},
-		rules: []rbacv1.PolicyRule{{APIGroups: []string{"kueue.x-k8s.io"}, Resources: []string{"workloads", "localqueues", "clusterqueues"}, Verbs: []string{"get", "list", "watch"}}},
+		rules: []rbacv1.PolicyRule{{APIGroups: []string{"kueue.x-k8s.io"}, Resources: []string{"workloads"}, Verbs: []string{"list"}}},
 	},
 	{
 		suffix: "context-ray",

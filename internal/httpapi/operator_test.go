@@ -875,6 +875,10 @@ func TestApprovalConflictHeaders(t *testing.T) {
 
 type fileBackupStore struct{ calls *[]string }
 
+func (fileBackupStore) AppendOperationalAudit(context.Context, *types.OperationalAuditEvent) error {
+	return nil
+}
+
 func (f fileBackupStore) BackupTo(_ context.Context, path string) error {
 	*f.calls = append(*f.calls, "snapshot")
 	return os.WriteFile(path, []byte("db"), 0o600)

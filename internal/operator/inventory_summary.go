@@ -32,7 +32,7 @@ func (r *KubeNeuronReconciler) ensureInventorySummary(ctx context.Context, insta
 	if err != nil {
 		return err
 	}
-	return r.ensureConfigMapAccess(ctx, installation, meta, "inventory-summary", meta.Name, []string{"get", "update", "patch"})
+	return r.ensureConfigMapAccess(ctx, installation, meta, "inventory-summary", meta.Name, []string{"get", "update"})
 }
 
 // ensureRuntimeConfigAccess lets the controller read the runtime ConfigMap

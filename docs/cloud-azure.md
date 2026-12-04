@@ -5,7 +5,8 @@ Three times. Twice on pre-release builds, and once on 25 November 2026, on image
 The live runs used a single-zone node pool; add-first across zones (AnyPoolZone) was tested with simulated providers only.
 On accelerator hardware it was run once, on 26 November 2026, on images built from the same commit: add-first and remove-first on a Tesla T4 node pool (Standard_NC4as_T4_v3, NVIDIA driver installed by AKS, NVIDIA device plugin) completed under an Automatic policy, without manual approvals. The test reported each fault only as a `GPUMissing=True` Node condition while the GPU was present, and device health was not checked. Start in
 KubeNeuron's `DryRun` mode and move a narrow node selector to live recovery
-only after you have watched it decide on your own cluster.
+only after you have watched it decide on your own cluster; see
+[Before the first replacement](#before-the-first-replacement).
 
 !!! warning "Replacement deletes a billed instance"
     A `ReplaceNode` step deletes the virtual machine behind the node from its
@@ -144,6 +145,26 @@ incident opened.
 This rests on the AKS documentation and still has to be shown on a live
 cluster.
 
+## Node pool requirements
+
+- A Virtual Machine Scale Sets pool, which `az aks nodepool add` creates by
+  default. KubeNeuron refuses nodes of a VirtualMachines pool or of an
+  availability set.
+- For add-first, the cluster autoscaler off on the pool.
+- Quota in the pool's zone for one more VM of the pool's size: on a
+  fixed-size pool, both orders grow the pool by one node first.
+- One zone, for the default `SameZone` placement; see
+  [Add-first on AKS](#add-first-on-aks).
+- A `NoSchedule` taint on a GPU pool (`--node-taints` of
+  `az aks nodepool add`); see
+  [Nodes without GPUs for the operator and the controller](install.md#nodes-without-gpus-for-the-operator-and-the-controller).
+- The NVIDIA driver and device plugin on every node the pool creates. A new
+  node is accepted only when it has at least as many allocatable GPUs as the
+  node it replaces.
+- In policies and node selectors, name the pool by its
+  `kubernetes.azure.com/agentpool` label, which is also the `poolLabel` for
+  `spec.automatic`.
+
 ## Setup
 
 1. Create a user-assigned managed identity and federate it with the
@@ -155,12 +176,27 @@ cluster.
    incident gives the reason `native-repair policy unavailable`, the pool's
    row says the pool configuration could not be read, and the controller log
    names the missing workload identity. The node that runs the controller holds its cloud role: the kubelet of that node can get a token for the controller's ServiceAccount. Run the controller in a node pool for system workloads; see [Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run).
+
+    Create the cluster with `--enable-oidc-issuer --enable-workload-identity`
+    on `az aks create`. Then create the identity, read the cluster's issuer
+    and the identity's IDs, and federate the identity with the controller's
+    ServiceAccount:
+
+    ```sh
+    az identity create -g <cluster-resource-group> -n <identity>
+    az aks show -g <cluster-resource-group> -n <cluster> --query oidcIssuerProfile.issuerUrl -o tsv
+    az identity show -g <cluster-resource-group> -n <identity> --query clientId -o tsv
+    az identity show -g <cluster-resource-group> -n <identity> --query principalId -o tsv
+    az identity federated-credential create -g <cluster-resource-group> --identity-name <identity> -n <installation>-controller \
+      --issuer <issuer> --subject "system:serviceaccount:<namespace>:<installation>-controller" --audiences api://AzureADTokenExchange
+    ```
 2. Create a custom role with exactly these actions and assign it to the
    identity, scoped to the AKS cluster resource:
 
     ```json
     {
       "Name": "KubeNeuron AKS node replacement",
+      "IsCustom": true,
       "Actions": [
         "Microsoft.ContainerService/managedClusters/read",
         "Microsoft.ContainerService/managedClusters/agentPools/read",
@@ -175,6 +211,20 @@ cluster.
     `agentPools/write` changes a pool's size and tags. Nothing is granted on
     the scale sets or virtual machines themselves.
 
+    Create the role from that file, read the cluster's resource ID, and
+    assign the role to the identity's principal at that scope:
+
+    ```sh
+    az role definition create --role-definition @<role-file>
+    az aks show -g <cluster-resource-group> -n <cluster> --query id -o tsv
+    az role assignment create --assignee-object-id <principal-id> --assignee-principal-type ServicePrincipal \
+      --role "KubeNeuron AKS node replacement" --scope <cluster-resource-id>
+    ```
+
+    A new role may not be assignable at once; if the assignment fails, retry
+    it. No role on the node resource group or the
+    subscription is needed.
+
 3. Configure the KubeNeuron resource:
 
     ```yaml
@@ -187,6 +237,14 @@ cluster.
           clusterName: training
           clientID: 66666666-7777-8888-9999-000000000000   # the managed identity
           # tenantID: only when the identity is in another tenant
+    ```
+
+    Or set it with a patch, and wait until the resource is Ready:
+
+    ```sh
+    kubectl patch kubeneuron <installation> --type=merge \
+      -p '{"spec":{"cloud":{"provider":"azure","azure":{"subscriptionID":"<subscription-id>","resourceGroup":"<cluster-resource-group>","clusterName":"<cluster>","clientID":"<client-id>"}}}}'
+    kubectl wait kubeneuron/<installation> --for=condition=Ready --timeout=10m
     ```
 
     The operator puts the client ID on the controller ServiceAccount
@@ -204,10 +262,49 @@ cluster.
    installation's `CloudRecoveryAvailable` condition is False with reason
    `NamespaceNotPermitted`; its message says how to get them back.
 
+## Before the first replacement
+
+The installation starts with `spec.safety.executionMode: DryRun`: nothing
+executes. The cloud policy pack's policies are in `Approval` mode. Those for
+`ecc-dbe`, `nvlink`, `fell-off-bus`, `gpu-lost` and `accelerator-fault` run
+the `<installation>-cloud-replace` playbook, whose drain and replace steps
+each wait for a person. Replacement needs no node-level actions.
+
+1. Check `kubeneuronctl pools`. With the default `AddFirst` strategy, the
+   pool's REPLACEMENT and ADD-FIRST both show `available`; with `RemoveFirst`,
+   ADD-FIRST shows `not required`. Otherwise the cell gives the reason and
+   what to do.
+2. Enable execution for this installation and restrict destructive actions
+   to nodes in this pool. `executionMode` applies to the whole
+   installation; the node selector names the pool by its
+   `kubernetes.azure.com/agentpool` label:
+
+    ```sh
+    kubectl patch kubeneuron <installation> --type=merge \
+      -p '{"spec":{"safety":{"executionMode":"Enabled","destructiveExecution":{"nodeSelector":{"kubernetes.azure.com/agentpool":"<pool>"},"acknowledgement":"I understand these nodes may be reset, rebooted, or destroyed"}}}}'
+    ```
+
+3. When an incident waits for approval, list incidents with
+   `kubeneuronctl incidents` and open one with `kubeneuronctl incidents show
+   <incident-id>`. Read the step that waits and its impact, then run the
+   approve or reject command that `incidents show` prints. For the next step,
+   run `incidents show` again.
+
+To turn execution off again:
+
+```sh
+kubectl patch kubeneuron <installation> --type=merge \
+  -p '{"spec":{"safety":{"executionMode":"DryRun","destructiveExecution":null}}}'
+```
+
+See [Burn in](install.md#7-burn-in) for what `Enabled` requires, and
+[Recovery modes](playbook-authoring.md#recovery-modes) for running a policy
+in `Automatic` mode.
+
 ## When a pool needs an operator
 
 KubeNeuron stops and reports "needs an operator" rather than guess. For an
-add-first operation, the incident (`kubeneuronctl incident show`) names the
+add-first operation, the incident (`kubeneuronctl incidents show <id>`) names the
 operation, the successor machine and why it stopped; the pool carries the
 `kubeneuron-successor` tag `<token>:<count>`, with the pool's count before it
 was grown. The token is `kn-` and the first 16 hex digits of the SHA-256 of
@@ -273,7 +370,7 @@ az aks nodepool show -g <cluster-resource-group> --cluster-name <cluster> -n <po
   Scaling down lets AKS choose which node goes.
 - **The pool did not return to its size** after the machine was deleted: the
   old machine is gone but the count is not `<count>`. Check which nodes the
-  pool now runs (`kubectl get nodes -l agentpool=<pool>`) and scale it to the
+  pool now runs (`kubectl get nodes -l kubernetes.azure.com/agentpool=<pool>`) and scale it to the
   size you want, as above.
 - **The pool became autoscaled** while it carried the tag: the cluster
   autoscaler now owns the size. Check whether the machine in the tag still
