@@ -40,7 +40,8 @@ var preflightVerifies = map[string]struct{ command, releaseJob string }{
 // of the tree that the release does not run again: it gates the commit
 // before the tag, as the CI gates do.
 var preflightTests = map[string]string{
-	"agent-skew": "make test-agent-skew",
+	"agent-skew":                "make test-agent-skew",
+	"upgrade-rehearsal-install": "bash hack/kind-upgrade-install.sh",
 }
 
 // signing is the release job's command that signs the checksums.

@@ -165,7 +165,7 @@ jobs:
   # job exactly as the release's do.
   images:
     if: github.repository == 'kubeneuron/kubeneuron'
-    needs: [gates, source-metadata, upgrade-rehearsal, upgrade-rehearsal-install]
+    needs: [gates, source-metadata, upgrade-rehearsal]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
