@@ -80,8 +80,8 @@ untouched.
 
 ![Approved incident with the full audit timeline](assets/tour/05-approved.png)
 
-This trail survives controller restarts, upgrades, and (with PostgreSQL)
-leader failover — each of those is covered by an automated test.
+This trail survives controller restarts and upgrades, each covered by an
+automated test; with PostgreSQL, a leader change is not tested for the trail.
 
 ## 6. The big red button
 
