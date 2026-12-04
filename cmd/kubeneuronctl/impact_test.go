@@ -229,6 +229,161 @@ func TestApproveAgainstAControllerWithoutPreviewsStaysUnbound(t *testing.T) {
 	}
 }
 
+// previewAnswerServer answers the preview read with answer and records
+// every request, so a test can show that no approve followed.
+func previewAnswerServer(t *testing.T, seen *[]impactRequest, answer http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*seen = append(*seen, impactRequest{method: r.Method, path: r.URL.RequestURI()})
+		if strings.HasPrefix(r.URL.Path, "/api/v1/incidents/inc-1/impact-preview") {
+			answer(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func previewBody(status int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}
+}
+
+// An approve with --round and no digest that cannot read the round's preview
+// is not sent: the command fails and says the preview could not be read.
+func TestApproveStopsWhenThePreviewCannotBeRead(t *testing.T) {
+	cases := map[string]http.HandlerFunc{
+		"connection closed": func(w http.ResponseWriter, _ *http.Request) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
+		},
+		"401":                    previewBody(http.StatusUnauthorized, "unauthorized"),
+		"403":                    previewBody(http.StatusForbidden, "forbidden"),
+		"429":                    previewBody(http.StatusTooManyRequests, "slow down"),
+		"500":                    previewBody(http.StatusInternalServerError, "boom"),
+		"502":                    previewBody(http.StatusBadGateway, "bad gateway"),
+		"503 previews off":       previewBody(http.StatusServiceUnavailable, "impact previews are unavailable"),
+		"504":                    previewBody(http.StatusGatewayTimeout, "upstream timed out"),
+		"not JSON":               previewBody(http.StatusOK, "<html>proxy login</html>"),
+		"truncated JSON":         previewBody(http.StatusOK, impactDoc[:40]),
+		"JSON array":             previewBody(http.StatusOK, "[]"),
+		"JSON null":              previewBody(http.StatusOK, "null"),
+		"no digest, no reason":   previewBody(http.StatusOK, `{"version":"impact-preview/v1","unavailable":null}`),
+		"unavailable not object": previewBody(http.StatusOK, `{"digest":"sha256:cur","unavailable":"yes"}`),
+	}
+	for name, answer := range cases {
+		t.Run(name, func(t *testing.T) {
+			var seen []impactRequest
+			server := previewAnswerServer(t, &seen, answer)
+			out, err := runCommand(t, server.URL, "approve", "inc-1", "--actor", "alice", "--round", "2")
+			if err == nil || !strings.Contains(err.Error(), "could not read the impact preview of round 2 of inc-1, so the approval was not sent") {
+				t.Fatalf("error = %v, want the preview-not-read refusal\noutput: %s", err, out)
+			}
+			if !strings.Contains(err.Error(), "kubeneuronctl incidents impact inc-1 --round 2") {
+				t.Fatalf("error = %v, want the command that reads the preview", err)
+			}
+			for _, req := range seen {
+				if req.method != http.MethodGet {
+					t.Fatalf("requests = %+v, want no approve sent", seen)
+				}
+			}
+			if strings.Contains(out, "Approv") {
+				t.Fatalf("output = %q, want nothing about an approval", out)
+			}
+		})
+	}
+
+	t.Run("controller unreachable", func(t *testing.T) {
+		var seen []impactRequest
+		server := previewAnswerServer(t, &seen, previewBody(http.StatusOK, impactDoc))
+		server.Close()
+		_, err := runCommand(t, server.URL, "approve", "inc-1", "--actor", "alice", "--round", "2")
+		if err == nil || !strings.Contains(err.Error(), "so the approval was not sent") {
+			t.Fatalf("error = %v, want the preview-not-read refusal", err)
+		}
+	})
+}
+
+// The two answers that still let an approve go out without a digest, each
+// said in one line: a controller without the preview route and a round
+// without a computed preview.
+func TestApproveGoesOutUnboundOnlyWhenThereIsNoPreview(t *testing.T) {
+	unavailable := strings.Replace(impactDoc, `"unavailable":null`, `"unavailable":{"reason":"WorkloadListingTimeout","detail":"listing pods timed out"}`, 1)
+	cases := []struct {
+		name   string
+		answer http.HandlerFunc
+		line   string
+	}{
+		{"no preview route", http.NotFound, "Approving without an impact digest: this controller has no impact preview route.\n"},
+		{"no preview for the round", previewBody(http.StatusNotFound, "no impact preview for this round"), "Approving without an impact digest: round 2 has no impact preview.\n"},
+		{"preview not computed", previewBody(http.StatusOK, unavailable), "Approving without an impact digest: round 2 has no computed impact preview (WorkloadListingTimeout).\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var seen []impactRequest
+			server := previewAnswerServer(t, &seen, tc.answer)
+			out, err := runCommand(t, server.URL, "approve", "inc-1", "--actor", "alice", "--round", "2")
+			if err != nil {
+				t.Fatalf("approve: %v", err)
+			}
+			if len(seen) != 2 || seen[1].method != http.MethodPost || seen[1].path != "/api/v1/incidents/inc-1/approve" {
+				t.Fatalf("requests = %+v, want the preview read then the approve", seen)
+			}
+			if strings.Count(out, "without an impact digest") != 1 || !strings.HasPrefix(out, tc.line) {
+				t.Fatalf("output = %q, want it to start with %q once", out, tc.line)
+			}
+		})
+	}
+}
+
+// The command the stop prints is the one that approves: run as printed, it
+// sends the digest of the preview that was shown.
+func TestApproveAsPrintedBindsTheDigestThatWasShown(t *testing.T) {
+	var seen []impactRequest
+	server := impactServer(t, &seen, true)
+	defer server.Close()
+
+	_, err := runCommand(t, server.URL, "approve", "inc-1", "--actor", "alice", "--round", "2")
+	if err == nil {
+		t.Fatal("approve without the digest must stop")
+	}
+	_, printed, ok := strings.Cut(err.Error(), "\n  kubeneuronctl ")
+	if !ok {
+		t.Fatalf("error = %v, want the bound command", err)
+	}
+	seen = nil
+	if _, err := runCommand(t, server.URL, append(strings.Fields(printed), "--actor", "alice")...); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 1 || seen[0].method != http.MethodPost || seen[0].body["impact_digest"] != "sha256:cur" || seen[0].body["park_epoch"] != float64(2) {
+		t.Fatalf("requests = %+v, want one approve bound to round 2 and sha256:cur", seen)
+	}
+}
+
+// The reject flag says what a digest does on a rejection, not the approve
+// stop.
+func TestRejectImpactDigestHelpDescribesReject(t *testing.T) {
+	reject := cmdReject().Flags().Lookup("impact-digest")
+	approve := cmdApprove().Flags().Lookup("impact-digest")
+	if reject == nil || approve == nil {
+		t.Fatal("approve and reject both take --impact-digest")
+	}
+	if strings.Contains(reject.Usage, "approve") || !strings.Contains(reject.Usage, "rejection") {
+		t.Fatalf("reject --impact-digest help = %q, want it to describe a rejection", reject.Usage)
+	}
+	if !strings.Contains(approve.Usage, "cannot be read") {
+		t.Fatalf("approve --impact-digest help = %q, want the stop on an unreadable preview", approve.Usage)
+	}
+}
+
 func impactItem(i int, eligible bool) map[string]any {
 	cp := map[string]any{"opted_in": eligible, "eligible": eligible}
 	if eligible {

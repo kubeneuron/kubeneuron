@@ -1056,17 +1056,10 @@ func decisionCommand(use, short, route string, withRound bool) *cobra.Command {
 			// no --impact-digest, an approve reads the round's current
 			// preview, prints it and STOPS, naming the exact command to
 			// re-run; the notification's hint already carries the digest.
-			// A controller without the route (404) or a round without a
-			// computed preview sends the approve unbound, as before.
 			digest, _ := cmd.Flags().GetString("impact-digest")
 			if digest == "" && round > 0 && route == "/approve" {
-				var preview map[string]any
-				if err := cl.do("GET", impactPreviewPath(args[0], round), nil, &preview); err == nil {
-					if d, _ := preview["digest"].(string); d != "" && preview["unavailable"] == nil {
-						printImpactPreview(cmd.OutOrStdout(), preview)
-						return fmt.Errorf("round %d of %s has impact preview %s; read it above and approve exactly that with:\n  %s",
-							round, args[0], d, printedCommand(cmd, fmt.Sprintf("kubeneuronctl approve %s --round %d --impact-digest %s", args[0], round, d)))
-					}
+				if err := approveWithoutDigest(cmd, cl, args[0], round); err != nil {
+					return err
 				}
 			}
 			if digest != "" {
@@ -1093,9 +1086,53 @@ func decisionCommand(use, short, route string, withRound bool) *cobra.Command {
 	c.Flags().String("reason", "", "reason recorded in the audit trail")
 	if withRound {
 		c.Flags().Int("round", 0, "approval round from the notification; refused if the request changed since")
-		c.Flags().String("impact-digest", "", "digest of the impact preview that was read (from the notification or 'incidents impact'); with --round and a computed preview an approve without it prints the preview and stops")
+		if route == "/reject" {
+			c.Flags().String("impact-digest", "", "digest of the impact preview that was read (from the notification or 'incidents impact'); recorded with the rejection when it is the round's current preview, and a stale one does not stop the rejection")
+		} else {
+			c.Flags().String("impact-digest", "", "digest of the impact preview that was read (from the notification or 'incidents impact'); with --round, an approve without it reads the round's preview, prints it and stops, and stops too when the preview cannot be read")
+		}
 	}
 	return c
+}
+
+// approveWithoutDigest decides whether an approve with --round and no
+// --impact-digest may be sent. A computed preview is printed and the approve
+// stops, naming the bound command. It goes out unbound only when the
+// controller has no preview route or the round has no computed preview, and
+// then says so in one line. A preview that cannot be read stops it as well:
+// nothing is sent, because an approve that cannot show the preview must not
+// skip it silently.
+func approveWithoutDigest(cmd *cobra.Command, cl *client, id string, round int) error {
+	var preview map[string]any
+	if err := cl.do("GET", impactPreviewPath(id, round), nil, &preview); err != nil {
+		var response *responseError
+		if !errors.As(err, &response) || response.code != http.StatusNotFound {
+			return fmt.Errorf("could not read the impact preview of round %d of %s, so the approval was not sent: %w\nTry again, or read the preview with %s and approve with its --impact-digest",
+				round, id, err, printedCommand(cmd, fmt.Sprintf("kubeneuronctl incidents impact %s --round %d", id, round)))
+		}
+		why := "this controller has no impact preview route"
+		if handlerNotFound(err) {
+			why = fmt.Sprintf("round %d has no impact preview", round)
+		}
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Approving without an impact digest: %s.\n", why)
+		return err
+	}
+	if unavailable, ok := preview["unavailable"].(map[string]any); ok {
+		why := fmt.Sprintf("round %d has no computed impact preview", round)
+		if reason := stringOr(unavailable["reason"]); reason != "" {
+			why += " (" + reason + ")"
+		}
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Approving without an impact digest: %s.\n", why)
+		return err
+	}
+	d, _ := preview["digest"].(string)
+	if d == "" || preview["unavailable"] != nil {
+		return fmt.Errorf("could not read the impact preview of round %d of %s, so the approval was not sent: the controller's answer has neither a digest nor a reason why there is none\nTry again, or read the preview with %s",
+			round, id, printedCommand(cmd, fmt.Sprintf("kubeneuronctl incidents impact %s --round %d", id, round)))
+	}
+	printImpactPreview(cmd.OutOrStdout(), preview)
+	return fmt.Errorf("round %d of %s has impact preview %s; read it above and approve exactly that with:\n  %s",
+		round, id, d, printedCommand(cmd, fmt.Sprintf("kubeneuronctl approve %s --round %d --impact-digest %s", id, round, d)))
 }
 
 // printedCommand is a kubeneuronctl command as this invocation prints it for
