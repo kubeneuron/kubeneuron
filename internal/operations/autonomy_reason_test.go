@@ -174,6 +174,34 @@ func TestLegacyAutonomyReasonsAreProjectedWithoutChangingChain(t *testing.T) {
 	}
 }
 
+// An older pause or rollback whose plan was written without an actor shows
+// its reason withheld, as one written by "system" does. The store refuses an
+// audit event without an actor, so the audit row is projected directly.
+func TestLegacyAutonomyReasonsWithoutAnActorAreWithheld(t *testing.T) {
+	const detail = "earlier-reason-test-marker"
+	for _, state := range []AutonomyPlanState{AutonomyPaused, AutonomyRolledBack} {
+		t.Run(string(state), func(t *testing.T) {
+			forEachBackend(t, func(t *testing.T, m *Manager, st *faultyQualificationStore, _ store.Store, _ time.Time) {
+				seedAutonomyReason(t, m, "", AutonomyRollout{State: state, Reason: detail})
+				rollout, err := m.GetAutonomyRollout(t.Context(), "p")
+				if err != nil || rollout.Reason != legacyAutonomyReason {
+					t.Fatalf("shown rollout = %+v, err = %v", rollout, err)
+				}
+				stored, err := m.getAutonomyRollout(t.Context(), st, "r")
+				if err != nil || stored.Reason != detail {
+					t.Fatal("stored rollout changed during read")
+				}
+			})
+			event := &types.OperationalAuditEvent{Kind: types.ResourceAutonomyPlan, ResourceID: "p", Action: strings.ToLower(string(state)),
+				Result: string(state), Params: map[string]string{"reason": detail}, Hash: "h", PrevHash: "g"}
+			shown := publicAutonomyAudit([]*types.OperationalAuditEvent{event})
+			if shown[0].Params["reason"] != legacyAutonomyReason || shown[0].Hash != "h" || shown[0].PrevHash != "g" || event.Params["reason"] != detail {
+				t.Fatalf("shown %v, original %v", shown[0].Params, event.Params)
+			}
+		})
+	}
+}
+
 func TestOperatorAutonomyReasonSurvivesSystemActorName(t *testing.T) {
 	const reason = "operator-entered-test-marker"
 	forEachBackend(t, func(t *testing.T, m *Manager, _ *faultyQualificationStore, _ store.Store, _ time.Time) {
