@@ -854,7 +854,9 @@ gpu_node_count() {
 	echo $((all - others))
 }
 gpu_nodes_advice="Add a node without a GPU, or allow GPU nodes: run install.sh again with --allow-gpu-nodes"
-if ((ALLOW_GPU_NODES == 0)) && kubectl get kubeneurons -o jsonpath='{range .items[*]}{.spec.controller.allowGPUNodes}{"\n"}{end}' 2>/dev/null | grep -qx true; then
+# grep reads every line: kubectl writes a line per KubeNeuron, and one written
+# after grep -q had left would end kubectl, and the check under pipefail.
+if ((ALLOW_GPU_NODES == 0)) && kubectl get kubeneurons -o jsonpath='{range .items[*]}{.spec.controller.allowGPUNodes}{"\n"}{end}' 2>/dev/null | grep -x true >/dev/null; then
 	say "GPU nodes stay allowed for the operator and the controller: a KubeNeuron has spec.controller.allowGPUNodes: true"
 	ALLOW_GPU_NODES=1
 fi
