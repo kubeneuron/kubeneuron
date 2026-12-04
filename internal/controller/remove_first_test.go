@@ -253,9 +253,21 @@ func TestRemoveFirstPermissionHoldAudit(t *testing.T) {
 				t.Fatalf("unexpected state %s%s", inc.State, dump(entries))
 			}
 			want := hold.Message() + cloudLogHint
+			// The failed step says the hold in its own words; the detail has
+			// the step's error, and neither has the provider's text.
 			failed := lastEntry(entries, "replace")
-			if failed == nil || !strings.HasPrefix(failed.Result, "FAILED:") || !strings.Contains(failed.Result, want) || strings.Contains(failed.Result, diagnostic) {
+			if failed == nil || failed.Result != types.FailedStepPrefix+hold.Message() || !strings.Contains(failed.Params[types.AuditDetailParam], want) || strings.Contains(failed.Params[types.AuditDetailParam], diagnostic) {
 				t.Errorf("unexpected failed-step result: %+v", failed)
+			}
+			for _, entry := range entries {
+				if strings.Contains(entry.Result, diagnostic) {
+					t.Errorf("the provider diagnostic is in the result of %s: %s", entry.Action, entry.Result)
+				}
+				for key, value := range entry.Params {
+					if strings.Contains(value, diagnostic) {
+						t.Errorf("the provider diagnostic is in parameter %s of %s: %s", key, entry.Action, value)
+					}
+				}
 			}
 			if stage == "plan" {
 				escalated := lastEntry(entries, "escalate")
@@ -270,7 +282,7 @@ func TestRemoveFirstPermissionHoldAudit(t *testing.T) {
 			if !strings.Contains(logs.String(), diagnostic) {
 				t.Error("controller log is missing the provider diagnostic")
 			}
-			requireCleanIncidentResponse(t, c, id, want, diagnostic)
+			requireCleanIncidentResponse(t, c, id, hold.Message(), diagnostic, true)
 			_, err := c.recycleNodeStep(t.Context(), inc, true)
 			var got *cloud.RecoveryHold
 			if !errors.Is(err, platform.ErrCloudNotAsked) || !errors.Is(err, hold.Cause) || !errors.As(err, &got) || got != hold {

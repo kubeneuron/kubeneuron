@@ -102,11 +102,16 @@ func stepDoneMessage(step string, reported bool, id string) string {
 // "" when err is of no kind KubeNeuron knows.
 func errorKind(err error) string {
 	var outcome *mutation.Failure
+	var hold *cloud.RecoveryHold
 	switch {
 	case errors.Is(err, cloud.ErrReplacementCapacity):
 		return "the cloud did not give a machine for the replacement (capacity or quota), and nothing was deleted"
 	case errors.As(err, &outcome):
 		return outcome.Reason
+	case errors.As(err, &hold) && hold.Message() != "":
+		// Message, not Error: the hold's Error can carry its Cause, which is
+		// the provider's text.
+		return hold.Message()
 	case errors.Is(err, addfirst.ErrOldInstanceGone):
 		return "the old machine is gone, and its replacement serves in its place"
 	case errors.Is(err, cloud.ErrNeedsOperator):
