@@ -14,6 +14,12 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 )
 
+// sessionRefusedRoutes refuse a panel session before any authorization.
+var sessionRefusedRoutes = map[string]bool{
+	"GET /api/v1/backup":                     true,
+	"GET /api/v1/incidents/{id}/diagnostics": true,
+}
+
 // A Kubernetes-token session is authorized by a SubjectAccessReview on every
 // request, with the request's verb (get for a read, update for every other
 // method), before the route does anything else. The routes that ask none are
@@ -57,6 +63,12 @@ func TestKubernetesSessionIsReviewedOnEveryRoute(t *testing.T) {
 		}
 		if _, public := unauthenticatedRoutes[route.pattern]; public {
 			want = ""
+		} else if sessionRefusedRoutes[route.pattern] {
+			// The route refuses any panel session before it authorizes.
+			want = ""
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("%s with a session: status %d, want 403", route.pattern, rec.Code)
+			}
 		} else if !operator[route.pattern] {
 			// A webhook takes its own token; a session is no credential there.
 			want = ""
