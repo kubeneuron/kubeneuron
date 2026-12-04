@@ -205,7 +205,11 @@ function roleOf(tag) {
   }
   return "";
 }
-const shown = (id) => [id, ...idAncestors(id)].every((a) => element(a).style.display !== "none");
+// Hidden as a browser hides it: display none, or the page's .hide class
+// that no display set by the script overrides, as on the views until
+// route() shows one.
+const hidden = (e) => e.style.display === "none" || (!e.style.display && classes(e).includes("hide"));
+const shown = (id) => [id, ...idAncestors(id)].every((a) => !hidden(element(a)));
 const items = new Set();
 const texts = {};
 function report(view, id) {
