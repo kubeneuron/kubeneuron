@@ -31,6 +31,7 @@ var routeRights = map[string]string{
 	"POST /api/v1/login":                                        "none",
 	"POST /api/v1/logout":                                       "none",
 	"GET /api/v1/session":                                       "none",
+	"POST /api/v1/session/token":                                "none",
 	"GET /api/v1/auth/oidc/login":                               "none",
 	"GET /api/v1/auth/oidc/callback":                            "none",
 	"GET /api/v1/incidents":                                     "get",
