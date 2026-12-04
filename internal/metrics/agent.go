@@ -76,7 +76,7 @@ var (
 	// compared independently.
 	AgentDetections = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_agent_detections_total",
-		Help: "GPU fault detections observed by the agent, labeled by detection source.",
+		Help: "Accelerator fault detections observed by the agent, labeled by detection source.",
 	}, []string{"source"})
 
 	// AgentSignalSourceUnavailable describes access to an observation source.

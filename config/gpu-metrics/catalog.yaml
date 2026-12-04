@@ -1544,7 +1544,7 @@ fields:
       kind: counter
       unit: count
       factor: 1
-    help: GPU fault detections observed by the agent, by detection source (kmsg, kmsg-amd, gpuhealth, amdhealth).
+    help: Accelerator fault detections observed by the agent, by detection source (kmsg, kmsg-amd, gpuhealth, amdhealth, aws-neuron-sysfs).
   - key: kubeneuron:kubeneuron_agent_health_source
     series: kubeneuron_agent_health_source
     exporter_exposed: false
@@ -1604,7 +1604,7 @@ fields:
       kind: counter
       unit: count
       factor: 1
-    help: Checkpoint advisory outcomes at approval park (stamped, withdrawn, unreachable, skipped).
+    help: Checkpoint advisory outcomes of an approval round, at park and when it ends (stamped, withdrawn, unreachable, skipped).
   - key: kubeneuron:kubeneuron_checkpoint_group_requests_total
     series: kubeneuron_checkpoint_group_requests_total
     exporter_exposed: false
@@ -1649,7 +1649,7 @@ fields:
       kind: histogram
       unit: seconds
       factor: 1
-    help: Seconds a workload with a checkpoint request in force was given before its outcome settled.
+    help: Seconds a workload that a drain or GPU-workload eviction asked to checkpoint was given before its outcome settled; group peers are not observed.
   - key: kubeneuron:kubeneuron_cloud_interruptions_total
     series: kubeneuron_cloud_interruptions_total
     exporter_exposed: false
@@ -1664,7 +1664,7 @@ fields:
       kind: counter
       unit: count
       factor: 1
-    help: Cloud interruption notices by provider and kind, and the outcome of the checkpoint warning.
+    help: 'Cloud interruption notices by provider and kind, by outcome: the notice''s lifecycle, the interruption queue''s handling and the checkpoint warning''s result.'
   - key: kubeneuron:kubeneuron_dead_lettered_total
     series: kubeneuron_dead_lettered_total
     exporter_exposed: false
@@ -1724,7 +1724,7 @@ fields:
       kind: gauge
       unit: count
       factor: 1
-    help: Accelerators currently under a non-terminal incident, by problem class and owner (automation or human). Scrape-time collector; absent on a standby replica.
+    help: GPUs currently under a non-terminal incident, by problem class and owner (automation or human); dry-run, cloud-interruption and ecc-dbe-history incidents are not counted. Scrape-time collector; absent on a standby replica.
   - key: kubeneuron:kubeneuron_destructive_steps_deferred_total
     series: kubeneuron_destructive_steps_deferred_total
     exporter_exposed: false
@@ -1739,7 +1739,7 @@ fields:
       kind: counter
       unit: count
       factor: 1
-    help: Destructive playbook steps that did not run, by the guard that stopped them.
+    help: Times a guard stopped a destructive playbook step, or held one back to wait for checkpoints (checkpoint_wait), by guard.
   - key: kubeneuron:kubeneuron_escalations_total
     series: kubeneuron_escalations_total
     exporter_exposed: false
@@ -1754,7 +1754,7 @@ fields:
       kind: counter
       unit: count
       factor: 1
-    help: Ladder escalations after step or verification failures.
+    help: Ladder escalations after a failed step or verification, or a rung refused before it ran.
   - key: kubeneuron:kubeneuron_gate_denials_total
     series: kubeneuron_gate_denials_total
     exporter_exposed: false
@@ -1769,7 +1769,7 @@ fields:
       kind: counter
       unit: count
       factor: 1
-    help: Steps denied by the safety gate (pause, cooldown, concurrency, capability).
+    help: Step attempts denied by the safety gate (pause, cooldown, concurrency, capability); a held step counts on every retry.
   - key: kubeneuron:kubeneuron_impact_preview_seconds
     series: kubeneuron_impact_preview_seconds
     exporter_exposed: false
@@ -1799,7 +1799,7 @@ fields:
       kind: counter
       unit: count
       factor: 1
-    help: Impact preview computations at approval park by result (computed, unavailable, truncated).
+    help: Impact preview computations at approval park or on an operator's recompute, by result (computed, unavailable, truncated).
   - key: kubeneuron:kubeneuron_incident_duration_seconds
     series: kubeneuron_incident_duration_seconds
     exporter_exposed: false
@@ -1874,7 +1874,7 @@ fields:
       kind: counter
       unit: count
       factor: 1
-    help: Incidents that reached RESOLVED, by class and whether a human was needed; dry-run incidents excluded.
+    help: Incidents the controller resolved after verifying audited live remediation, by class and whether a human was needed; dry-run incidents excluded.
   - key: kubeneuron:kubeneuron_signals_dropped_total
     series: kubeneuron_signals_dropped_total
     exporter_exposed: false
@@ -1949,7 +1949,7 @@ fields:
       kind: counter
       unit: count
       factor: 1
-    help: GPU workloads moved off a node ahead of a destructive step, by problem class.
+    help: GPU workloads moved off a node by an evict_gpu_workload step, by problem class; a drain's evictions are not counted.
 reserved_canonical:
   - series: kubeneuron_gpu_xid_errors_total
     reason: 'needs an event counter source: DCGM_EXP_XID_ERRORS_TOTAL once confirmed to label each XID code, or a kernel-log (kmsg) watcher. DCGM_FI_DEV_XID_ERRORS (230) keeps only the last code for the hostengine''s lifetime, so a repeat is invisible and a rate over it would count nothing or count one event forever. The gauge therefore maps to no canonical series; this counter stays reserved until a counter source is cataloged.'

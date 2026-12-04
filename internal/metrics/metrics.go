@@ -22,7 +22,7 @@ import (
 )
 
 var (
-	AgentAuthLiveGets = promauto.NewCounterVec(prometheus.CounterOpts{Name: "kubeneuron_agent_auth_live_gets_total", Help: "Agent authentication object reads that fell back to the Kubernetes API."}, []string{"resource"})
+	AgentAuthLiveGets = promauto.NewCounterVec(prometheus.CounterOpts{Name: "kubeneuron_agent_auth_live_gets_total", Help: "Agent authentication object reads sent to the Kubernetes API: cache fallbacks, and fresh reads of an agent Pod the cache shows Pending."}, []string{"resource"})
 
 	// SignalsTotal counts normalized signals entering the incident pipeline.
 	SignalsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -65,13 +65,13 @@ var (
 	// GateDenials counts safety-gate refusals (pause, cooldown, concurrency).
 	GateDenials = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "kubeneuron_gate_denials_total",
-		Help: "Steps denied by the safety gate.",
+		Help: "Step attempts denied by the safety gate; a held step counts on every retry.",
 	})
 
 	// EscalationsTotal counts ladder escalations.
 	EscalationsTotal = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "kubeneuron_escalations_total",
-		Help: "Playbook escalations after step or verification failures.",
+		Help: "Playbook escalations after a failed step or verification, or a rung refused before it ran.",
 	})
 
 	// StackRestoreFailures counts failed attempts by the accelerator-stack
@@ -111,7 +111,7 @@ var (
 	// provider, pool and how the operation ended; never by workload.
 	ReplacementOverlapSeconds = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "kubeneuron_replacement_overlap_seconds",
-		Help:    "Time an add-first successor and the node it replaces both ran, by provider, pool and outcome.",
+		Help:    "Time from an add-first successor's acceptance to the end of its operation, by provider, pool and outcome.",
 		Buckets: []float64{60, 300, 900, 1800, 3600, 7200, 14400, 43200},
 	}, []string{"provider", "pool", "outcome"})
 
@@ -121,7 +121,7 @@ var (
 	// waking anybody.
 	IncidentsRecovered = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_incidents_recovered_total",
-		Help: "Incidents that reached RESOLVED with audited live remediation, by class and whether they needed a human decision.",
+		Help: "Incidents the controller resolved after verifying audited live remediation, by class and whether they needed a human decision.",
 	}, []string{"class", "unattended"})
 
 	// DegradedGPUSeconds accumulates GPU-seconds spent under an incident that
@@ -148,7 +148,7 @@ var (
 	// DegradedAcceleratorSeconds is DegradedGPUSeconds per accelerator
 	// resource, in each resource's own device: GPU-seconds for nvidia.com/gpu
 	// and amd.com/gpu, TPU chip-seconds for google.com/tpu, AWS Neuron
-	// device-seconds for aws.amazon.com/neuron. Charged on the same terminal
+	// device-seconds for aws.amazon.com/neuron and aws.amazon.com/neurondevice. Charged on the same terminal
 	// transition, with the devices the incident recorded when it opened; an
 	// incident that recorded none is not charged here, because its count is
 	// not known. Never sum across resources: the units differ.
@@ -193,7 +193,7 @@ var (
 	// cost: the incident record and its audit trail.
 	WorkloadsEvicted = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_workloads_evicted_total",
-		Help: "GPU workloads evicted ahead of a destructive step, by problem class.",
+		Help: "GPU workloads evicted by an evict_gpu_workload step, by problem class; a drain's evictions are not counted.",
 	}, []string{"reason"})
 
 	// ForcedUnmanagedEvictions counts pods destroyed by a drain that was told
@@ -214,7 +214,8 @@ var (
 		Help: "Pods with no controller destroyed by a forced drain; nothing recreates these.",
 	})
 
-	// DestructiveStepsDeferred counts destructive steps that did NOT run, by
+	// DestructiveStepsDeferred counts the times a guard stopped a destructive
+	// step, or held one back to wait for checkpoints (DeferCheckpointWait), by
 	// why. Use the Defer* constants below — the label set is closed, so a new
 	// deferral path adds a named constant rather than an ad-hoc string.
 	//
@@ -230,7 +231,7 @@ var (
 	// nothing.
 	DestructiveStepsDeferred = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_destructive_steps_deferred_total",
-		Help: "Destructive steps that did not run, by the guard that stopped them.",
+		Help: "Times a guard stopped a destructive step, or held one back to wait for checkpoints (checkpoint_wait), by guard.",
 	}, []string{"reason"})
 
 	// CheckpointRequests counts checkpoint coordination outcomes, one per
@@ -258,7 +259,7 @@ var (
 	// of the labels.
 	CloudInterruptions = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_cloud_interruptions_total",
-		Help: "Cloud interruption notices by provider and kind, and the outcome of the checkpoint warning.",
+		Help: "Cloud interruption notices by provider and kind, by outcome: the notice's lifecycle, the interruption queue's handling and the checkpoint warning's result.",
 	}, []string{"provider", "kind", "outcome"})
 
 	// CheckpointAdvisories counts advisory outcomes at approval park: one
@@ -270,7 +271,7 @@ var (
 	// incident's audit trail.
 	CheckpointAdvisories = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_checkpoint_advisories_total",
-		Help: "Checkpoint advisory outcomes at approval park: stamped and unreachable per workload, withdrawn per notice, skipped per round that sent nothing.",
+		Help: "Checkpoint advisory outcomes of an approval round: stamped and unreachable per workload at park, withdrawn and unreachable per notice when the round ends, skipped per round that sent nothing.",
 	}, []string{"outcome"})
 
 	// CheckpointGroupRequests counts the outcomes of requests sent to group
@@ -289,7 +290,7 @@ var (
 	// label set; no incident or node label.
 	ImpactPreviews = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_impact_previews_total",
-		Help: "Impact preview computations at approval park by result (computed, unavailable, truncated).",
+		Help: "Impact preview computations at approval park or on an operator's recompute, by result (computed, unavailable, truncated).",
 	}, []string{"result"})
 
 	// ImpactPreviewSeconds observes how long one preview took to gather and
@@ -319,7 +320,7 @@ var (
 	// too generous, a cliff at the ceiling means jobs are being cut off.
 	CheckpointWaitSeconds = promauto.NewHistogram(prometheus.HistogramOpts{
 		Name: "kubeneuron_checkpoint_wait_seconds",
-		Help: "Seconds from a checkpoint request's durable requested-at until its outcome settled, per workload.",
+		Help: "Seconds from a checkpoint request's durable requested-at until its outcome settled, per workload a drain or GPU-workload eviction asked on its node; group peers are not observed.",
 		// 1s to 30m: an immediate acknowledgement at the bottom, the
 		// installation-wide maxWait ceiling (checkpoint.MaxWaitCeiling) at the top.
 		Buckets: []float64{1, 5, 15, 30, 60, 120, 300, 600, 900, 1800},
@@ -342,7 +343,7 @@ var (
 	// outage elsewhere.
 	AuthFailures = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_auth_failures_total",
-		Help: "Rejected authentication attempts by API surface.",
+		Help: "Rejected authentication attempts by API surface, plus operator requests refused while too many authentications are in flight and webhook alerts naming an unknown node.",
 	}, []string{"api"})
 
 	// AgentAuthRefusals counts agent requests refused although they are not
@@ -385,7 +386,7 @@ var (
 	// backlog long before signal-queue drops appear.
 	ReconcileSeconds = promauto.NewHistogram(prometheus.HistogramOpts{
 		Name:    "kubeneuron_reconcile_seconds",
-		Help:    "Duration of one reconcile pass over non-terminal incidents.",
+		Help:    "Duration of one reconcile pass: the successor sweeps and the walk over incidents from OPEN to VERIFYING.",
 		Buckets: prometheus.ExponentialBuckets(0.001, 4, 8), // 1ms .. ~65s
 	})
 
@@ -447,10 +448,13 @@ var (
 
 	// AcceleratorHealthIgnoredNodes is how many nodes report a signal that
 	// is read and not acted on, by its reason: degraded or networking-issue
-	// (TPU health from Cloud Monitoring). No other reason is a label value.
+	// (TPU health from Cloud Monitoring), or the reason of a DRA device taint
+	// that is read and not acted on (non-fatal-xid, peer-tainted,
+	// interconnect, effect-none, undocumented-taint). No other reason is a
+	// label value.
 	AcceleratorHealthIgnoredNodes = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "kubeneuron_accelerator_health_ignored_nodes",
-		Help: "Accelerator nodes reporting a signal that is read and not acted on, by health source, profile and reason (degraded, networking-issue).",
+		Help: "Accelerator nodes reporting a signal that is read and not acted on, by health source, profile and reason (degraded, networking-issue, non-fatal-xid, peer-tainted, interconnect, effect-none, undocumented-taint).",
 	}, []string{"source", "profile", "reason"})
 
 	// AcceleratorFaultsNotActedOn counts the agent's faults that open no
@@ -488,7 +492,7 @@ var (
 	// have not yet completed).
 	ActionsPending = promauto.NewGauge(prometheus.GaugeOpts{
 		Name: "kubeneuron_actions_pending",
-		Help: "Durable queued actions not yet completed by agents.",
+		Help: "Durable queued actions not yet claimed by an agent.",
 	})
 
 	// CordonsUnreadable is how many cordoned nodes the janitor is refusing to
@@ -722,7 +726,7 @@ func RegisterDegradedGPUs(count func() map[DegradedKey]int) {
 	prometheus.MustRegister(&degradedGPUCollector{
 		desc: prometheus.NewDesc(
 			"kubeneuron_degraded_gpus",
-			"Accelerators currently under a non-terminal incident, by problem class and who owns it.",
+			"GPUs currently under a non-terminal incident, by problem class and who owns it; dry-run, cloud-interruption and ecc-dbe-history incidents are not counted.",
 			[]string{"class", "owner"}, nil,
 		),
 		count: count,
