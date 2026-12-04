@@ -64,6 +64,7 @@ func escapeRoutes() map[string]any {
 	incident["observed_lifetime_count"] = true
 	node := answer(reflect.TypeFor[types.Node](), 0).(map[string]any)
 	node["outside_agent_selector"] = true
+	node["agent_start_refusal"] = "s"
 	readiness := page(reflect.TypeFor[operations.Readiness]())
 	readiness["evaluator_version"] = "s"
 	return map[string]any{
