@@ -449,7 +449,9 @@ Three surfaces below — runtime contract coverage, the candidate runtime
 contract impact inside previews, and runtime contract qualifications — form
 the **GPU Runtime Contract Lifecycle** interface. They are unit-tested and driven by the
 CPU-only kind integration harness against a real controller with synthetic
-accelerator evidence; no GPU hardware run has called them. All three are statements
+accelerator evidence. That harness reads coverage for one node, not the fleet
+page `GET /api/v1/runtime-contracts/coverage`, which is unit-tested. No GPU
+hardware run has called them. All three are statements
 about evidence: none of them is read by admission, incidents, action dispatch,
 verification before resolve, or `GPUAutonomyPlan`, and none adds a CRD, RBAC
 rule, or store migration.

@@ -115,7 +115,9 @@ For `audit-events`, fleet runtime contract coverage and the qualification list, 
 `runtime-contracts`, the `runtime_contract_impact` block in `preview` output,
 and `runtime-qualifications` describe the GPU runtime contract lifecycle. They are unit-tested and
 the CPU-only kind integration harness runs them against a real controller
-with synthetic accelerator evidence; no GPU hardware run has called them.
+with synthetic accelerator evidence. That harness runs `runtime-contracts
+coverage` for one node, not the fleet table (`--vendor` without a node,
+`--cursor`), which is unit-tested. No GPU hardware run has called them.
 They are
 evidence-only views; none of them changes what the controller admits.
 
