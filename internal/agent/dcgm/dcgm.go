@@ -107,11 +107,11 @@ func (p *Prober) Version(ctx context.Context) (string, error) {
 	defer cancel()
 	out, err := p.run(ctx, p.Path, "--version")
 	if err != nil {
-		return "", fmt.Errorf("dcgmi --version: %w", err)
+		return "", fmt.Errorf("dcgmi --version: %w (output: %s)", err, firstLine(out))
 	}
 	version, err := parseVersion(string(out))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w (output: %s)", err, firstLine(out))
 	}
 	// The pattern ignores case, so the version may start with "v" or "V".
 	return "dcgm-" + strings.TrimLeft(version, "vV"), nil
@@ -130,17 +130,25 @@ func (p *Prober) GPUCount(ctx context.Context) (int, error) {
 	args := append([]string{"discovery"}, p.hostArgs()...)
 	out, err := p.run(ctx, p.Path, append(args, "-l")...)
 	if err != nil {
-		return 0, fmt.Errorf("dcgmi discovery -l: %w", err)
+		return 0, fmt.Errorf("dcgmi discovery -l: %w (output: %s)", err, firstLine(out))
 	}
 	match := discoveryCountPattern.FindStringSubmatch(string(out))
 	if len(match) != 2 {
-		return 0, fmt.Errorf("dcgmi discovery -l returned no GPU count")
+		return 0, fmt.Errorf("dcgmi discovery -l returned no GPU count (output: %s)", firstLine(out))
 	}
 	count, err := strconv.Atoi(match[1])
 	if err != nil || count <= 0 {
 		return 0, fmt.Errorf("dcgmi discovery -l returned invalid GPU count %q", match[1])
 	}
 	return count, nil
+}
+
+// firstLine is what an error keeps of a probe's output: the line that says
+// why it failed, such as the loader's missing library, goes to the agent
+// log with the error, never into the report.
+func firstLine(out []byte) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	return line
 }
 
 func parseVersion(output string) (string, error) {

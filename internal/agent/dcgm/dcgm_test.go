@@ -5,6 +5,8 @@ package dcgm
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"strings"
 	"testing"
 )
 
@@ -98,4 +100,49 @@ func TestDiscoveryPlacesHostAfterSubcommand(t *testing.T) {
 			t.Fatalf("local probe carried --host: %v", got)
 		}
 	}
+}
+
+// A probe that fails keeps the first line of its output in its error, which
+// the agent logs: a missing library is named there, not only an exit status.
+func TestProbeErrorsKeepTheFirstOutputLine(t *testing.T) {
+	const loader = "dcgmi: error while loading shared libraries: libdcgm.so.4: cannot open shared object file"
+	exit := errors.New("exit status 127")
+	for name, tc := range map[string]struct {
+		out   string
+		err   error
+		probe func(*Prober) error
+		want  string
+	}{
+		"version fails":        {out: loader + "\nsecond line\n", err: exit, want: loader},
+		"discovery fails":      {out: loader + "\nsecond line\n", err: exit, want: loader, probe: discovery},
+		"version unreadable":   {out: "version latest\nsecond line\n", want: "version latest"},
+		"discovery unreadable": {out: "no devices\nsecond line\n", want: "no devices", probe: discovery},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := New("dcgmi")
+			p.run = func(context.Context, string, ...string) ([]byte, error) { return []byte(tc.out), tc.err }
+			probe := tc.probe
+			if probe == nil {
+				probe = func(p *Prober) error { _, err := p.Version(context.Background()); return err }
+			}
+			err := probe(p)
+			if err == nil || !strings.Contains(err.Error(), "(output: "+tc.want+")") || strings.Contains(err.Error(), "second line") {
+				t.Fatalf("error %v, want the first output line %q and no other", err, tc.want)
+			}
+			if tc.err != nil && !errors.Is(err, tc.err) {
+				t.Fatalf("error %v does not wrap %v", err, tc.err)
+			}
+		})
+	}
+	// A missing binary is still told apart from a failing one.
+	p := New("dcgmi")
+	p.run = func(context.Context, string, ...string) ([]byte, error) { return nil, fs.ErrNotExist }
+	if _, err := p.Version(context.Background()); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing binary: %v", err)
+	}
+}
+
+func discovery(p *Prober) error {
+	_, err := p.GPUCount(context.Background())
+	return err
 }
