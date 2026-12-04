@@ -42,6 +42,7 @@ var signInRefusals = map[string]bool{
 	TooManyFailedAuthentications:          true,
 	"too many authentications in flight":  true,
 	"too many sign-in attempts in flight": true,
+	"sign-in request is too large":        true,
 }
 
 // checkSignIn fails t unless a session was issued exactly when it had to be:
