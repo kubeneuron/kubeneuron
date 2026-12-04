@@ -1707,7 +1707,7 @@ func TestPanelReadinessSaysWhyAnAgentDoesNotStart(t *testing.T) {
 	} {
 		row := rows[i]
 		for _, want := range []string{
-			`<td class="state Blocked">`, `<div class="small dim" style="margin-top:.2rem">` + tc.text + `</div></td>`,
+			`<td class="state Blocked">`, `<div class="mt-2 small dim">` + tc.text + `</div></td>`,
 			`<span class="reason">AgentStartRefused</span>`, ">" + tc.action + "</div>",
 			">" + esc.Replace(items[i].Decision.Explanation) + "</div>",
 		} {
