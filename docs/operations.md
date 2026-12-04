@@ -1704,8 +1704,8 @@ diagnosis of the cause. Set `deviceAccess: None` to ask the runtime for
 nothing (`DeviceAccessDisabled`). Nodes with GPUs that
 `spec.agent.nodeSelector` does not select have no agent and are not counted
 there; `kubeneuronctl status` and the overview of the panel give their number
-on a line of their own. This is checked in unit tests and on a kind cluster.
-It has not run on a live cluster.
+on a line of their own. This is checked in unit tests; on a kind cluster,
+only `RuntimeDidNotExposeGPUs` is checked. It has not run on a live cluster.
 
 The agent can then read every GPU of its node, outside the device plugin's
 allocation, and the driver's management library. It sends the controller each
@@ -2356,7 +2356,12 @@ leader counts the incidents it checked in the last two minutes, without
 reading the store: after a restart of the controller or a change of leader, an
 incident is counted from its first check, within a minute.
 
-Checked in unit tests; it has not run on a live cluster.
+The waits, the notifications, the withdrawal of a round and the status
+lines are checked in unit tests. An approval of a withdrawn round is tested
+in the controller, not over HTTP. The PagerDuty severity of an
+`action_taken` notification, the answer to a rejection of a withdrawn round
+and the `409` answer with the channel `provider-unavailable` are read from
+the code. None of it has run on a live cluster.
 
 ## Rebooting a node from the agent container
 
