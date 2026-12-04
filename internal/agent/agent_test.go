@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1540,6 +1541,39 @@ func TestNewRefusesDestructiveActionsWithFakeDriver(t *testing.T) {
 		t.Fatalf("New() with real driver type error = %v", err)
 	}
 	defer func() { _ = releaseActionJournalLock(a.journalLock) }()
+}
+
+// An agent that finds nvidia-smi but cannot read the GPUs with it stops before
+// it registers, with ErrDriverInitialization: the error for which an agent
+// that requires the real driver exits with inventory.ExitDriverUnavailable.
+func TestRunStopsWhenNvidiaSMICannotReadTheGPUs(t *testing.T) {
+	var requests atomic.Int32
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer controller.Close()
+	smi := filepath.Join(t.TempDir(), "nvidia-smi")
+	if err := os.WriteFile(smi, []byte("#!/bin/sh\necho 'driver not loaded' >&2\nexit 9\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(Config{
+		NodeName: "gpu-node-1", ControllerURL: controller.URL, AllowInsecureHTTP: true,
+		SpoolPath: t.TempDir() + "/spool.jsonl", ActionJournalPath: t.TempDir() + "/actions.jsonl",
+		HealthListenAddress: "127.0.0.1:0",
+	}, nvml.NewSMI(smi), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = releaseActionJournalLock(a.journalLock) }()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := a.Run(ctx); !errors.Is(err, ErrDriverInitialization) {
+		t.Fatalf("Run() = %v, want %v", err, ErrDriverInitialization)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("the agent sent %d requests to the controller, want none", n)
+	}
 }
 
 // A response carrying the explicit rejection marker is a permanent semantic
