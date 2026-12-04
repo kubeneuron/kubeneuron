@@ -122,6 +122,13 @@ On later releases, tag a new `pkg/accelerator/vX.Y.Z` or `pkg/cloud/vX.Y.Z`
 only when that module changed, and require it in the root `go.mod` before
 tagging the release.
 
+- [ ] Fetch the published module tags with `git fetch origin 'refs/tags/pkg/*:refs/tags/pkg/*'`
+      and run `make verify-module-tags` in the release checkout. The check lists
+      each Go source or module file that differs from the tag required by the
+      root `go.mod`. Changes confined to `*_test.go` are reported and the check
+      passes. A production source or `go.mod` difference, a missing tag, or a
+      replacement for a required nested module blocks release preflight.
+
 ## 3. Tag and verify
 
 - [ ] For rc.3, verify that Chart.yaml has `version: 1.0.0-rc.3` and `appVersion: v1.0.0-rc.3`, and that the default image tag in values.yaml is `v1.0.0-rc.3`.

@@ -108,13 +108,25 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
+        with:
+          fetch-depth: ${{ matrix.arch == 'amd64' && '0' || '1' }}
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
         with:
           go-version: "1.27.4"
           cache: true
+
+      - name: Test the nested module tag check
+        if: matrix.arch == 'amd64'
+        run: make test-verify-module-tags
+
+      - name: Compare nested module sources with their required tags
+        if: matrix.arch == 'amd64'
+        run: |
+          if ! make verify-module-tags; then
+            echo "::warning::Nested module tag check failed. See the check output above. Release preflight requires a passing check."
+          fi
 
       - name: Verify generated code
         if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'

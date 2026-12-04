@@ -246,6 +246,13 @@ verify-adapter-modules:
 	GO="$(GO)" python3 -I hack/verify-adapter-modules.py
 	GO="$(GO)" python3 -I hack/test-verify-adapter-modules.py
 
+.PHONY: verify-module-tags test-verify-module-tags
+verify-module-tags:
+	GO="$(GO)" python3 -I hack/check-module-tags.py
+
+test-verify-module-tags:
+	GO="$(GO)" python3 -I hack/test-check-module-tags.py
+
 generate:
 	$(GO) tool controller-gen object:headerFile=hack/boilerplate.go.txt paths=./api/v1alpha1
 	$(GO) tool controller-gen crd:allowDangerousTypes=true paths=./api/v1alpha1 output:crd:artifacts:config=config/crd/bases

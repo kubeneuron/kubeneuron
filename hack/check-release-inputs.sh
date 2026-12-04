@@ -37,3 +37,6 @@ if (( ${#groups[@]} != 3 || ${#files[@]} != ${#expected[@]} )); then
   echo "Unexpected release inputs in $root; expected three artifacts containing 16 files." >&2
   exit 1
 fi
+
+repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+(cd "$repo_root" && python3 -I hack/check-module-tags.py)
