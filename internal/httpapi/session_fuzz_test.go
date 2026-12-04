@@ -45,6 +45,15 @@ var signInRefusals = map[string]bool{
 	"sign-in request is too large":        true,
 }
 
+// emptySessions ends every session in s, so that each fuzz input starts
+// with an empty store and no bound on sessions ends one it issued.
+func emptySessions(s *Server) {
+	s.sessions.mu.Lock()
+	defer s.sessions.mu.Unlock()
+	clear(s.sessions.sessions)
+	clear(s.sessions.byIdentity)
+}
+
 // checkSignIn fails t unless a session was issued exactly when it had to be:
 // never without may, always with must.
 func checkSignIn(t *testing.T, s *Server, before int, rec *httptest.ResponseRecorder, body string, may, must bool) {
@@ -77,6 +86,7 @@ func FuzzTokenSignInBody(f *testing.F) {
 	}
 	s, handler := fuzzServer(f)
 	f.Fuzz(func(t *testing.T, body string) {
+		emptySessions(s)
 		before := len(s.sessions.sessions)
 		rec := serve(handler, foreignRequest("/api/v1/session/token", body, panelOrigin, nil))
 		var sent struct {
@@ -108,6 +118,7 @@ func FuzzPasswordSignInBody(f *testing.F) {
 	}
 	s, handler := fuzzServer(f)
 	f.Fuzz(func(t *testing.T, body string) {
+		emptySessions(s)
 		before := len(s.sessions.sessions)
 		rec := serve(handler, foreignRequest("/api/v1/login", body, panelOrigin, nil))
 		var sent struct {
