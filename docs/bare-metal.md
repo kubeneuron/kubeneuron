@@ -65,8 +65,10 @@ drain and EC2 instance termination. That run ended at termination. See the
   action record can fail the step and trigger its configured escalation.
   The agent may already have reset the GPU or rebooted the node. Check the
   node and action record before approving a further intervention. After a
-  controller restart, re-evaluating an interrupted step also leaves its
-  existing queued action in place.
+  controller restart, a step that runs through the agent continues with the
+  action it had queued. If the incident leaves the step instead, an action
+  no agent has taken yet is withdrawn. An action the agent has already taken
+  still runs, and its result is recorded in the audit trail when it arrives.
 - **Reset checks.** The controller checks the last reported device holders
   without checking the age of that observation. The agent still performs
   its local preflight. When node labels or accelerator evidence are missing,

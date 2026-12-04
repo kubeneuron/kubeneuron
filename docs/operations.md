@@ -342,6 +342,25 @@ Three independent mechanisms, all fail toward not acting:
       with labels that select the intended nodes.
     - To stop automation meanwhile, use `kubeneuronctl pause`.
 
+When the controller restarts or another controller takes over while a step
+runs through a node's agent, the step continues under the approval already
+given and keeps its original time limit. A maintenance window that opened in
+the meantime does not hold it back, as it does not hold back a step that is
+already running without a restart. The step does not continue, and is
+evaluated again, when the installation was switched to dry-run or the step no
+longer queues that action. An action no agent has taken yet is then withdrawn;
+the result of an action an agent has already taken is recorded in the audit
+trail when it arrives. When automation or the node is paused, or the policy is
+dry-run, an action no agent has taken yet is withdrawn and the step is
+evaluated again, but an action an agent has already taken is waited for. Steps
+the controller carries out itself, such as a cordon, a drain or a node
+replacement, are evaluated again after a restart, and a step that needs
+approval asks for it again. During a rolling upgrade, a controller of an
+earlier release still gives out an action no agent has taken yet by the
+earlier rule until it is replaced. After a restart, check the audit trail of
+the incident for a withdrawn action or a late result before you act on the
+node.
+
 ## When a configuration change takes effect
 
 The operator publishes a change to a policy, a playbook or
