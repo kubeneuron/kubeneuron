@@ -274,7 +274,11 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	snapshot, err := CompileSnapshot(&installation, policies, playbooks, mappings, maintenance, nodeConfigs, acceleratorProfiles)
 	if err != nil {
-		r.event(&installation, corev1.EventTypeWarning, "ConfigurationInvalid", err.Error())
+		// The Event is in default, where more people may read it than the
+		// KubeNeuron object: the compile error can quote a value from the
+		// configuration, so only ConfigurationValid and the log carry it.
+		ctrl.LoggerFrom(ctx).Error(err, "the installation's configuration does not compile")
+		r.event(&installation, corev1.EventTypeWarning, "ConfigurationInvalid", configurationInvalidNote(installation.Name))
 		statusErr := r.updateChildConfigurationStatuses(ctx, &installation, policies, playbooks, mappings, acceleratorProfiles, maintenance, nodeConfigs, nil, err)
 		if statusErr != nil {
 			statusErr = stepFailed("update child configuration statuses", statusErr)

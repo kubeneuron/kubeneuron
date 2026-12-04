@@ -38,6 +38,12 @@ func ownedf(format string, args ...any) error {
 	return &ownedFailure{message: fmt.Sprintf(format, args...)}
 }
 
+// configurationInvalidNote is the ConfigurationInvalid Event's note for the
+// KubeNeuron object named name.
+func configurationInvalidNote(name string) string {
+	return fmt.Sprintf("The installation's configuration is not valid. Runtime resources are not updated until the configuration is valid. The ConfigurationValid condition of the KubeNeuron object %s says what is wrong: kubectl describe kubeneuron %s", name, name)
+}
+
 // reconcileFailureText is what Events and the Ready condition say about a
 // failed reconcile pass: the failed step and, when the operator wrote the
 // failure itself, its sentence. Any other cause stays in the operator log.

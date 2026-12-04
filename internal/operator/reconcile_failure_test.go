@@ -8,9 +8,13 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
+	"github.com/go-logr/logr/funcr"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -112,5 +116,73 @@ func TestEventNoteStaysWithinTheEventsAPILimit(t *testing.T) {
 		if !utf8.ValidString(got) || !strings.HasSuffix(got, "…") || !strings.HasPrefix(long, strings.TrimSuffix(got, "…")) {
 			t.Errorf("eventNote(%d bytes) = %q, want a valid prefix of the message and an ellipsis", len(long), got)
 		}
+	}
+}
+
+func TestConfigurationInvalidEventLeavesTheCompileErrorToTheConditionAndTheLog(t *testing.T) {
+	var logged strings.Builder
+	ctx := ctrl.LoggerInto(context.Background(), funcr.New(func(prefix, args string) {
+		logged.WriteString(args + "\n")
+	}, funcr.Options{}))
+	scheme := newOperatorScheme(t)
+	installation := testKubeNeuron()
+	playbook, policy := reconcileConfiguration(installation)
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: installation.Spec.Namespace}}
+	start := metav1.Now()
+	end := metav1.NewTime(start.Add(time.Hour))
+	// The compile error names the window, so the marker stands for a value
+	// from the installation's configuration that the error quotes.
+	window := &kubeneuronv1alpha1.GPUMaintenanceWindow{
+		ObjectMeta: metav1.ObjectMeta{Name: failureMarker},
+		Spec: kubeneuronv1alpha1.GPUMaintenanceWindowSpec{
+			KubeNeuronRef: installation.Name,
+			StartsAt:      &start, EndsAt: &end, PauseAutomation: true,
+			NodeSelector: metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "maintenance", Operator: metav1.LabelSelectorOpExists},
+			}},
+		},
+	}
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(
+			&kubeneuronv1alpha1.KubeNeuron{},
+			&kubeneuronv1alpha1.GPUPlaybook{},
+			&kubeneuronv1alpha1.GPURemediationPolicy{},
+			&kubeneuronv1alpha1.GPUMaintenanceWindow{},
+		).
+		WithObjects(installation, namespace, playbook, policy, window).
+		Build()
+	events := record.NewFakeRecorder(16)
+	reconciler := &KubeNeuronReconciler{Client: fakeClient, Scheme: scheme, Recorder: events}
+
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: installation.Name}}); err != nil {
+		t.Fatalf("Reconcile() error = %v", err)
+	}
+	var actual kubeneuronv1alpha1.KubeNeuron
+	if err := fakeClient.Get(ctx, client.ObjectKey{Name: installation.Name}, &actual); err != nil {
+		t.Fatal(err)
+	}
+	if valid := meta.FindStatusCondition(actual.Status.Conditions, "ConfigurationValid"); valid == nil ||
+		valid.Status != metav1.ConditionFalse || !strings.Contains(valid.Message, failureMarker) {
+		t.Fatalf("ConfigurationValid = %#v, want False with the compile error", valid)
+	}
+	if !strings.Contains(logged.String(), failureMarker) {
+		t.Fatalf("operator log = %q, want the compile error", logged.String())
+	}
+	close(events.Events)
+	seen := false
+	for event := range events.Events {
+		if strings.Contains(event, failureMarker) {
+			t.Fatalf("Event %q carries the compile error", event)
+		}
+		if strings.Contains(event, "ConfigurationInvalid") {
+			seen = true
+			if want := configurationInvalidNote(installation.Name); !strings.HasSuffix(event, " "+want) {
+				t.Fatalf("ConfigurationInvalid Event = %q, want %q", event, want)
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("no ConfigurationInvalid Event")
 	}
 }
