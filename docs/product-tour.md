@@ -81,7 +81,12 @@ untouched.
 ![Approved incident with the full audit timeline](assets/tour/05-approved.png)
 
 This trail survives controller restarts and upgrades, each covered by an
-automated test; with PostgreSQL, a leader change is not tested for the trail.
+automated test. A takeover is covered by a controller test: a second
+controller takes over an incident that the first left in the middle of a
+step, on a SQLite and on a PostgreSQL store, and the trail keeps every
+earlier entry and goes on without a gap. The step, which runs through the
+node's agent, continues under the approval already given. The test does not
+run the leader election itself and has not run on a cluster.
 
 ## 6. The big red button
 

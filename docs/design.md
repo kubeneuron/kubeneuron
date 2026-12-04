@@ -67,7 +67,7 @@ Supporting integrations are not KubeNeuron binaries:
 | VictoriaMetrics / vmagent / vmalert | Metric storage, scraping, and rule evaluation | With `spec.observability.store.mode: Managed` the operator runs a single-node VictoriaMetrics on a PersistentVolumeClaim and vmalert with the shipped rules; the installer asks for it on a new installation. The pinned upstream-operator profile under `deploy/kubernetes/dependencies` (vmagent, VMSingle, vmalert, Alertmanager) is a separate administrator workflow for an `External` store. |
 | Alertmanager | Group and route alerts to the controller and humans | Nothing in KubeNeuron runs one. The pinned profile routes to the implemented webhook; a `Managed` store's vmalert sends its alerts to the controller without one. Approval interaction does not exist. |
 | SQLite | Single-process development store | Implemented for controller incidents/audit foundations. |
-| PostgreSQL | Durable workflow store for HA operation | Implemented and operator-accepted: DSN from a mounted Secret, leader-elected controller pair. Some of the store tests run on both stores (see §2.5). |
+| PostgreSQL | Durable workflow store for HA operation | Implemented and operator-accepted: DSN from a mounted Secret, leader-elected controller pair. The shared store tests run on both stores (see §2.5). |
 | ClickHouse | Optional raw-event archive | Not implemented: `spec.archive.clickHouse` may only be omitted or `Disabled`. |
 | Grafana | Dashboards and external drill-through | `Managed` runs the official Grafana image with the store as its datasource and the KubeNeuron dashboards provisioned; `External` is the administrator's own Grafana. Remediation decisions, evidence, and audit remain in the native controller console. |
 
@@ -715,11 +715,19 @@ These are the rules the controller's correctness rests on.
   than its Lease can still write until it notices the loss. Incident updates
   are version-checked, so two writers of one incident conflict instead of
   overwriting each other. A controller that loses the Lease exits.
-- The shared store tests (claims after a lease, pause, decision, backup and
-  audit-detail records, health-check actions, operational expiry, pruning)
-  run on both stores, and PostgreSQL has tests of its own for leases and
-  concurrent claims. The agent registration tests, most approval-round tests
-  and most operational-resource tests run on SQLite only; the backup
+- The shared store tests (claims after a lease, action leases, agent
+  registration, impact previews, operational resources and their
+  transactions, accelerator reports, the event outbox, pause, decision,
+  backup and audit-detail records, health-check actions, operational expiry,
+  pruning) run on both stores. PostgreSQL also has tests of its own for
+  concurrent claims and for migrations at concurrent starts: with eight
+  starts at once each migration is recorded once, and when the newest
+  migration is made to fail it leaves neither its change nor its version
+  row. Other store tests are still written for one store: some run on SQLite
+  only, and some have a separate copy for PostgreSQL. Among them are the
+  tests of restore replay, device identity, training workers, incident
+  listing, repair claims and the regression fixes. The tests of SQLite
+  files, pragmas and older timestamps concern SQLite only, and the backup
   endpoint exists for SQLite only. The DSN from a Secret and the controller
   pair are checked on rendered manifests.
 - On failover the new leader rebuilds gate occupancy from the durable slot
@@ -731,7 +739,9 @@ These are the rules the controller's correctness rests on.
   deadline from the durable delete intent still applies), the arming hold
   anchor, cooldowns and flap history whose write had failed, what the
   controller had read of node health, notifications still queued in memory,
-  and the sign-in sessions of the panel.
+  and the sign-in sessions of the panel. A step that runs through a node's
+  agent continues under the approval already given; a step the controller
+  carries out itself is evaluated again and asks again if it needs approval.
 - The design avoids requiring a message broker: Alertmanager retry, the
   durable agent spool, and the controller-side event outbox cover their
   respective delivery boundaries, with system tests crossing the seams.
