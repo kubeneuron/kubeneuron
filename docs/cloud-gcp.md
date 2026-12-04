@@ -363,6 +363,17 @@ the VM), the incident records it and no recovery step starts.
    opens. Cloud Monitoring API read calls are billed to the project owner at
    Google Cloud rates.
 
+On GKE with the NVIDIA driver that GKE installs, the GPU node in our runs did
+not have the label `nvidia.com/gpu.present`, and the agent did not see its GPU
+through the container runtime. Seen on a GKE cluster with one NVIDIA T4. The
+installer selects host tooling only for nodes with
+`nvidia.com/gpu.present=true`. On a cluster whose GPU nodes have
+`cloud.google.com/gke-accelerator` instead, its summary says that host
+tooling is not set and why, and asks you to set host tooling and allow
+node-level actions; see
+[NVIDIA host tooling](operations.md#nvidia-host-tooling-in-the-agent-daemonset).
+Checked with installer tests against a stand-in for kubectl.
+
 ## Before the first replacement
 
 The installation starts with `spec.safety.executionMode: DryRun`: nothing

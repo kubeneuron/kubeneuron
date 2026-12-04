@@ -1240,6 +1240,7 @@ node_actions=false
 [[ -n $existing_cr || $REQUESTED_PACK != bare-metal-alpha ]] || node_actions=true
 host_tooling_hint="Node-level actions are on (spec.safety.nodeLevelActions). With them the agent reads NVIDIA GPUs only through the host tooling named in spec.agent.hostTooling, which is not set, so agents running with this setting report no NVIDIA GPUs. Set spec.agent.hostTooling for the node image (see docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset). If its binDir or libDirs exist only on the nodes with NVIDIA GPUs, first keep agents off the other nodes with spec.agent.nodeSelector: an agent Pod does not start on a node that lacks a directory it mounts, and the installation stops being Ready. If you do not need node-level actions, turn them off instead."
 runtime_note="By default the agent reads the GPUs through the NVIDIA container runtime; see docs/quickstart.md#check-gpu-visibility"
+nodes_unread=false
 if [[ $PROFILE == auto ]]; then
     PROFILE=none
     if gpu_nodes=$(kubectl get nodes -l "$gpu_selector" -o 'go-template={{range .items}}{{.status.nodeInfo.architecture}}|{{.status.nodeInfo.osImage}}|{{index .metadata.labels "nvidia.com/gpu.deploy.driver"}}{{"\n"}}{{end}}'); then
@@ -1249,7 +1250,7 @@ if [[ $PROFILE == auto ]]; then
             # where the agent does not see the GPUs through the container
             # runtime. If the nodes cannot be read, the line claims neither.
             if ! gpu_node_total=$(gpu_node_count); then
-                :
+                nodes_unread=true
             elif ((gpu_node_total == 0)); then
                 profile_note="NVIDIA host tooling: not needed, no node has a GPU label or advertises nvidia.com/gpu. This is not an error: KubeNeuron runs without GPU nodes."
             else
@@ -1281,6 +1282,18 @@ if [[ $PROFILE == auto ]]; then
             else
                 profile_note="NVIDIA host tooling: not set, the GPU nodes have $layouts. $runtime_note"
             fi
+        fi
+    else
+        nodes_unread=true
+    fi
+    # A new installation on nodes the installer cannot read: the line names
+    # the label it looks for and what the user can set instead.
+    if [[ $nodes_unread == true && -z $existing_cr ]]; then
+        unread="NVIDIA host tooling: not set, the installer could not read the nodes to look for GPU nodes labelled $gpu_selector, for which it selects host tooling."
+        if [[ $node_actions == true ]]; then
+            profile_note="$unread $host_tooling_hint"
+        else
+            profile_note="$unread If the cluster has NVIDIA GPU nodes and the agent does not see their GPUs through the NVIDIA container runtime, set host tooling for their node image and allow node-level actions; see docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset"
         fi
     fi
 fi

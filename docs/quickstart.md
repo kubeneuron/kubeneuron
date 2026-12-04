@@ -110,7 +110,8 @@ one of these layouts explicitly. With mixed or unidentified layouts, or
 where the GPU nodes lack that label, as on GKE with the NVIDIA driver that
 GKE installs, auto-detection leaves host tooling unset and says why. It
 says that host tooling is not needed only where no node has a GPU label or
-advertises `nvidia.com/gpu`. Use `--profile none` to skip
+advertises `nvidia.com/gpu`. Where it cannot read the nodes, it names the
+label it looks for and says what you can set. Use `--profile none` to skip
 host mounts deliberately. With `--policy-pack bare-metal-alpha`, a new
 installation has node-level actions on, and the agent then reads NVIDIA GPUs
 only through host tooling: where the installer leaves it unset on a cluster

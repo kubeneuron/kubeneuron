@@ -46,7 +46,8 @@ case " $* " in
 	# tab-separated. With a jsonpath that reads allocatable resources, as
 	# install.sh reads the other signs of GPU nodes, it is the values of
 	# kubernetes.azure.com/accelerator, karpenter.azure.com/sku-gpu-name and
-	# the entry allocatable/nvidia.com/gpu, joined; SIGNS_RC fails that read.
+	# the entry allocatable/nvidia.com/gpu, joined; SIGNS_RC fails that read,
+	# and TEMPLATE_RC the read with a go-template.
 	selector= previous= output= jsonpath=
 	for arg; do
 		[[ $previous != -l ]] || selector=$arg
@@ -56,6 +57,7 @@ case " $* " in
 		previous=$arg
 	done
 	[[ $output != signs || ${SIGNS_RC:-0} == 0 ]] || exit "$SIGNS_RC"
+	[[ $output != template || ${TEMPLATE_RC:-0} == 0 ]] || exit "$TEMPLATE_RC"
 	IFS=, read -ra terms <<<"$selector"
 	value() { # $1 = key, $2 = the value of a node without it
 		if [[ $labels == *",$1="* ]]; then
@@ -343,11 +345,20 @@ for nodes in "a:eks.amazonaws.com/instance-gpu-count=1 b:kubernetes.io/os=linux"
 	NODES=$nodes install || fail "install on a cluster with GPU nodes without the label failed ($nodes)"
 	grep -Fxq "$unlabelled $runtime" <(plain) || fail "no explanation of host tooling on a cluster with GPU nodes without the label ($nodes)"
 done
-# Where the installer cannot read the other signs of GPU nodes, the line
-# claims neither.
-SIGNS_RC=1 NODES=$gke_cluster install || fail "install that cannot read the signs of GPU nodes failed"
-grep -Fxq "==> NVIDIA host tooling profile: none (see docs/quickstart.md)" <(plain) ||
-	fail "a line about GPU nodes whose signs could not be read"
+# Where the installer cannot read the nodes, the GPU nodes with the label or
+# their other signs, the line claims neither: it names the label it looks for
+# and what the user can set.
+unread="==> NVIDIA host tooling: not set, the installer could not read the nodes to look for GPU nodes labelled nvidia.com/gpu.present=true, for which it selects host tooling."
+unread_set="If the cluster has NVIDIA GPU nodes and the agent does not see their GPUs through the NVIDIA container runtime, set host tooling for their node image and allow node-level actions; see docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset"
+for knob in SIGNS_RC TEMPLATE_RC; do
+	export "$knob=1"
+	NODES=$gke_cluster install || fail "install that cannot read the nodes failed ($knob)"
+	unset "$knob"
+	grep -Fxq "$unread $unread_set" <(plain) || fail "no line naming the label on nodes that could not be read ($knob)"
+	if grep -Fq -e "runs without GPU nodes" -e "do not have that label" -e "host tooling profile:" "$tmp/out"; then
+		fail "the line on nodes that could not be read claims what the nodes have ($knob)"
+	fi
+done
 # GPU nodes that differ in architecture, OS image or driver label have mixed
 # layouts; GPU nodes that do not have one layout, which the installer does not
 # recognise: one node, two, or two that are not x86-64.
@@ -387,6 +398,8 @@ if grep -Fq "reads the GPUs through the NVIDIA container runtime" "$tmp/out"; th
 if grep -Fq generated-secret "$tmp/out"; then fail "the installer printed a generated token or password"; fi
 NODES=$gke_cluster install --policy-pack bare-metal-alpha || fail "bare-metal-alpha install on a GKE cluster with a GPU node failed"
 grep -Fxq "$unlabelled $hint" <(plain) || fail "no host tooling hint for node-level actions on a GKE cluster with a GPU node"
+SIGNS_RC=1 NODES=$gke_cluster install --policy-pack bare-metal-alpha || fail "bare-metal-alpha install that cannot read the nodes failed"
+grep -Fxq "$unread $hint" <(plain) || fail "no host tooling hint for node-level actions on nodes that could not be read"
 NODES="a:kubernetes.io/os=linux" install --policy-pack bare-metal-alpha --profile none || fail "bare-metal-alpha install with --profile none failed"
 grep -Fxq "==> NVIDIA host tooling profile: none. $hint" <(plain) || fail "no host tooling hint for node-level actions with --profile none"
 if grep -Fq generated-secret "$tmp/out"; then fail "the installer printed a generated token or password"; fi
