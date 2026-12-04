@@ -139,10 +139,13 @@ same steps rotate both, without a restart. Rotate at once if
 Alertmanager webhook log the source address of each token they refuse with
 `401` or `403`. A refused panel sign-in with a password or a token is logged
 with the source address as well, without the user name, and so is a single
-sign-on whose identity token fails verification or whose account is not
-allowed (`401` or `403`). A single sign-on that stops earlier (a state that
-does not match, a failed code exchange, an answer without a readable identity
-token) writes no line.
+sign-on that the callback refuses: a state that does not match, a failed code
+exchange, an answer without a readable identity token, an identity token that
+fails verification or an account that is not allowed (`400`, `502`, `401` or
+`403`). A refused single sign-on counts towards the limit of failures from one
+address described below, so users behind one shared address share it; a
+source that reaches the limit gets `429` and no line, and the controller does
+not call the identity provider for it.
 Refusals with `429` (a source blocked after repeated failures) and `503` (too
 many authentications in flight) write no log line of their own. Failed agent
 authentications are counted but not logged.

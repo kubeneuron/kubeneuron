@@ -518,11 +518,13 @@ such limiter. Check the controller log lines for the source: on the
 `operator token sign-in failed` or `operator password sign-in failed`; on the
 `webhook` surface `webhook authentication failed`, `rejecting Alertmanager
 webhook` or `dropping Alertmanager alert for unknown node`. A single sign-on
-whose identity token fails verification or whose account is not allowed logs
-`operator single sign-on refused` and is not counted on any surface; one that
-stops earlier (a state that does not match, a failed code exchange, an answer
-without a readable identity token) logs no line. A request the limiter refuses and a failure on the `agent` surface
-log no line. Verify that the token Secrets match what callers hold. On the `agent`
+that the callback refuses, at the state check, the code exchange, the identity
+token or the account check, logs `operator single sign-on refused` with a
+reason. It counts in the per-source limiter, so a source that reaches the
+limit gets `429` and no line, but it is not counted in
+`kubeneuron_auth_failures_total` on any surface, so it does not raise this
+alert. A request the limiter refuses and a failure on the `agent` surface log
+no line. Verify that the token Secrets match what callers hold. On the `agent`
 API, a node whose clock runs several minutes behind is another cause: agents'
 ServiceAccount tokens expire after 20 minutes, the kubelet of that node
 replaces a token late, and the agent presents it after it has expired. Check
