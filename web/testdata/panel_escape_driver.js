@@ -48,6 +48,8 @@ __harness.done = (async () => {
   // The API refuses: the panel shows what it answers.
   const inc = list(cache.incidents)[0];
   if (inc) {
+    // An approve goes out only on a preview the drawer showed.
+    impactSeen[inc.id + "#1"] = {digest: H.marker("seen.digest"), unavailable: false, doc: null, shown: true};
     for (const conflict of ["already-decided", "request-changed"]) {
       H.setFailing({status: 409, conflict});
       await run("decide " + conflict, () => decide(inc.id, "approve", 1));

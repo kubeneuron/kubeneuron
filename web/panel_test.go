@@ -258,14 +258,15 @@ process.stdout.write(JSON.stringify({
 }
 
 // A round the controller holds no preview for reads as kubeneuronctl says it:
-// previews are off. Any other failure to read the preview stays "none".
+// previews are off. Any other failure to read the preview says it could not
+// be read, with the error escaped and a retry.
 func TestPanelSaysTheImpactPreviewIsOff(t *testing.T) {
 	raw, err := os.ReadFile("dist/index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	page := string(raw)
-	if !strings.Contains(page, `off: e.status === 404`) {
+	if !strings.Contains(page, `e.status === 404 ? {digest: "", unavailable: true, doc: null, off: true}`) {
 		t.Fatal("the drawer does not treat a 404 from the preview route as previews off")
 	}
 	node, err := exec.LookPath("node")
@@ -275,13 +276,14 @@ func TestPanelSaysTheImpactPreviewIsOff(t *testing.T) {
 	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
 	script := escLine + "\n" + panelFunction(t, page, "renderImpact") + `
 const inc = {approval_epoch: 2};
-process.stdout.write(JSON.stringify({off: renderImpact(null, inc, true), none: renderImpact(null, inc, false)}));
+process.stdout.write(JSON.stringify({off: renderImpact(null, inc, true), none: renderImpact(null, inc, false),
+  failed: renderImpact(null, inc, false, "<b>bad gateway</b>")}));
 `
 	out, err := exec.Command(node, "-e", script).Output()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}
-	var got struct{ Off, None string }
+	var got struct{ Off, None, Failed string }
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
@@ -290,6 +292,11 @@ process.stdout.write(JSON.stringify({off: renderImpact(null, inc, true), none: r
 	}
 	if strings.Contains(got.None, types.ImpactPreviewOff) || !strings.Contains(got.None, "no impact preview for round 2") {
 		t.Fatalf("preview not read: %s", got.None)
+	}
+	if strings.Contains(got.Failed, types.ImpactPreviewOff) || !strings.Contains(got.Failed, "could not be read") ||
+		!strings.Contains(got.Failed, "&lt;b&gt;bad gateway&lt;/b&gt;") || !strings.Contains(got.Failed, `data-action="retry-impact"`) ||
+		!strings.Contains(got.Failed, "Approve is not sent until the impact preview of round 2 is read") {
+		t.Fatalf("preview read failed: %s", got.Failed)
 	}
 }
 
@@ -362,7 +369,7 @@ const {id, tags} = JSON.parse(process.argv[1]);
 var filter = "";
 const calls = [];
 for (const name of ["openDrawer", "decide", "acknowledgeIncident", "resolveIncident", "renderIncidents", "showPreview", "createPreview", "revokeCandidate",
-  "cancelHealthCheck", "createIncidentFromSimulation", "showAutonomy", "attachAutonomySimulation", "approveAutonomy", "mutateAutonomy", "recomputeImpact", "toggleImpactItems",
+  "cancelHealthCheck", "createIncidentFromSimulation", "showAutonomy", "attachAutonomySimulation", "approveAutonomy", "mutateAutonomy", "recomputeImpact", "retryImpact", "toggleImpactItems",
   "saveToken", "setPause", "logout", "loadReadiness", "uploadCandidate", "requestHealthCheck", "createSimulation", "createAutonomyPlan", "loadAudit",
   "closeDrawer", "refreshDecidedIncident"]) {
   globalThis[name] = (...args) => calls.push([name, ...args]);

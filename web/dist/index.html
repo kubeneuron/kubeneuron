@@ -567,23 +567,59 @@ window.addEventListener("hashchange", route);
 
 /* ---------- actions ---------- */
 /* impact previews, by incident id and round: the digest the drawer displayed
-   is what an approve binds to. */
+   is what an approve binds to. An entry is {digest, unavailable, doc} as
+   read, off when the controller answered 404 (no preview for the round, or
+   no preview route), failed with the error when the read failed otherwise,
+   and shown once the drawer displayed it. */
 const impactSeen = {};
+/* readImpact reads the round's preview into impactSeen. An answer that is
+   neither a preview with a digest nor one that says why there is none is a
+   failed read, like no answer or a status other than 404. */
+async function readImpact(id, round){
+  const key = id + "#" + round;
+  const object = v => !!v && typeof v === "object" && !Array.isArray(v);
+  try {
+    const p = await api(`/api/v1/incidents/${encodeURIComponent(id)}/impact-preview?round=${round}`);
+    if(object(p) && object(p.unavailable)) impactSeen[key] = {digest: "", unavailable: true, doc: p};
+    else if(object(p) && p.unavailable == null && typeof p.digest === "string" && p.digest) impactSeen[key] = {digest: p.digest, unavailable: false, doc: p};
+    else throw new Error("the answer is not an impact preview");
+  } catch(e){
+    impactSeen[key] = e.status === 404 ? {digest: "", unavailable: true, doc: null, off: true}
+      : {digest: "", unavailable: false, doc: null, failed: e.message || "no answer from the controller"};
+  }
+  return impactSeen[key];
+}
 /* A 409 on approve/reject means the round or the preview the operator read
    is no longer what the server holds. The decision is never resubmitted:
    the stale preview is dropped, the drawer reloads it, and this notice asks
    the human to read it again and decide again. */
 let impactNotice = null; // {id, verb, text} or, for a round already decided, {id, verb, decided:{decision, actor, channel, at}}
 function dropImpactSeen(id){ for(const k of Object.keys(impactSeen)) if(k.startsWith(id + "#")) delete impactSeen[k]; }
+/* An approve binds to the preview the human read. One that was not read yet
+   (the list row) opens the drawer to show it, and one that could not be read
+   is not sent. It goes out unbound only when the round has no preview, and
+   says so. A reject never waits for the preview. */
 async function decide(id, verb, round){
   try {
     const body = {actor: actor()};
     if(round > 0) body.park_epoch = round; // pin to the round the row displayed
-    const seen = impactSeen[id + "#" + round];
-    if(seen && seen.digest && !seen.unavailable) body.impact_digest = seen.digest; // and to the preview the human read
+    let unbound = "";
+    if(verb === "approve" && round > 0){
+      let seen = impactSeen[id + "#" + round];
+      if(!seen || seen.failed) seen = await readImpact(id, round);
+      if(seen.failed || (seen.digest && !seen.shown)){
+        impactNotice = {id, verb, round, unread: seen.failed ? "failed" : "unshown"};
+        if(openIncident === id) await renderDrawer(); else await openDrawer(id);
+        return;
+      }
+      if(seen.digest) body.impact_digest = seen.digest; // and to the preview the human read
+      else unbound = seen.off ? `the controller has no impact preview for round ${round}`
+        : `round ${round} has no computed impact preview` + (seen.doc && seen.doc.unavailable.reason ? ` (${seen.doc.unavailable.reason})` : "");
+    }
     await api(`/api/v1/incidents/${encodeURIComponent(id)}/${verb}`, "POST", body);
     if(impactNotice && impactNotice.id === id) impactNotice = null;
-    toast(`${verb} recorded for ${id.slice(0,34)}…`, verb === "reject" ? "bad" : "good");
+    toast(unbound ? `approve recorded for ${id.slice(0,34)}… without an impact digest: ${unbound}`
+      : `${verb} recorded for ${id.slice(0,34)}…`, verb === "reject" ? "bad" : "good");
     await tick();
   } catch(e){
     if(e.status === 409 && e.approvalConflict === "already-decided"){
@@ -1264,7 +1300,7 @@ const impactShowAll = {}; // incident#round -> true when the operator expanded t
 function toggleImpactItems(key){
   impactShowAll[key] = !impactShowAll[key];
   const seen = impactSeen[key];
-  if(seen && seen.inc) $("dImpact").innerHTML = renderImpact(seen.doc, seen.inc, seen.off);
+  if(seen && seen.inc) $("dImpact").innerHTML = renderImpact(seen.doc, seen.inc, seen.off, seen.failed);
 }
 /* One dimmed line under a workload item: its owner chain and the key facts
    of the resolved context (batch Job, Kueue, Ray). Absent facts are skipped. */
@@ -1313,7 +1349,13 @@ function approvalTrainingJobs(jobs){
 /* off: the controller serves previews and holds none for the round. It
    records a preview, or why it could not compute one, for every round while
    previews are on, so none means they are off (as kubeneuronctl says). */
-function renderImpact(p, inc, off){
+function renderImpact(p, inc, off, failed){
+  if(failed){
+    const round = Number(inc.approval_epoch) || 0;
+    return `<div class="kv"><div class="k">Not read</div><div><span class="pill NEEDS_HUMAN">could not be read</span> <span class="small">${esc(failed)}</span>
+      <button class="ml-5 btn" data-action="retry-impact" data-id="${esc(inc.id)}" data-round="${round}">Retry</button>
+      <div class="small">Approve is not sent until the impact preview of round ${round} is read.</div></div></div>`;
+  }
   if(!p && off) return `<span class="fs-78 dimmer">impact preview is off — set spec.safety.impactPreview.enabled to see what this step affects</span>`;
   if(!p) return `<span class="fs-78 dimmer">no impact preview for round ${esc(String(inc.approval_epoch))} — the controller has none, or the route is not served</span>`;
   if(p.unavailable){
@@ -1350,6 +1392,16 @@ function renderImpact(p, inc, off){
     <div class="k">Computed</div><div class="small">${age}</div>
     <div class="k">Digest</div><div class="wb-all mono small">${esc(p.digest || "")}${p.limits && p.limits.items_truncated ? ' <span class="dimmer">(items truncated)</span>' : ""}</div>
   </div>${items}`;
+}
+async function retryImpact(id, round){
+  delete impactSeen[id + "#" + round];
+  const seen = await readImpact(id, round);
+  // After a good read the notice of the failed one asks to read the preview,
+  // or goes when the round has none; a failed retry keeps it.
+  if(!seen.failed && impactNotice && impactNotice.id === id && impactNotice.unread === "failed" && impactNotice.round === round){
+    impactNotice = seen.digest ? {...impactNotice, unread: "unshown"} : null;
+  }
+  if(openIncident === id) await renderDrawer(); else await openDrawer(id);
 }
 async function recomputeImpact(id){
   try {
@@ -1548,6 +1600,11 @@ async function renderDrawer(){
       notice.style.display = "block";
       notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was already decided: <b>${esc(d.decision || "decided")}</b>${by}${via}${at}. The first decision is final. <button class="btn" type="button" data-action="refresh-decided-incident">Refresh incident</button>`;
     }
+  } else if(impactNotice && impactNotice.id === inc.id && impactNotice.unread){
+    notice.style.display = "block";
+    notice.innerHTML = impactNotice.unread === "failed"
+      ? `<b>approve not sent.</b> The impact preview of round ${esc(String(impactNotice.round))} could not be read, and an approval is bound to the preview you read. Read it below (Retry), then click Approve again.`
+      : `<b>approve not sent.</b> Read the impact preview of round ${esc(String(impactNotice.round))} below, then click Approve again: the approval is bound to that preview.`;
   } else if(impactNotice && impactNotice.id === inc.id){
     notice.style.display = "block";
     notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> The approval request or its impact preview changed since it was displayed. The preview below was reloaded from the controller — review it and click Approve or Reject again. Nothing was resubmitted.<span class="mono">${esc(impactNotice.text || "")}</span>`;
@@ -1555,17 +1612,13 @@ async function renderDrawer(){
 
   // Impact preview of the current approval round. Cached
   // per round so the 5s tick does not refetch it; a 404 is "previews are
-  // off", any other failure "none".
+  // off", any other failure a failed read that Approve does not go past.
   if(inc.state === "AWAITING_APPROVAL" && inc.approval_epoch > 0){
     const key = inc.id + "#" + inc.approval_epoch;
-    if(!impactSeen[key] || (d.impact_preview_digest && impactSeen[key].digest !== d.impact_preview_digest)){
-      try {
-        const p = await api(`/api/v1/incidents/${encodeURIComponent(inc.id)}/impact-preview?round=${inc.approval_epoch}`);
-        impactSeen[key] = {digest: p.digest, unavailable: !!p.unavailable, doc: p};
-      } catch(e){ impactSeen[key] = {digest: "", unavailable: true, doc: null, off: e.status === 404}; }
-    }
+    if(!impactSeen[key] || (d.impact_preview_digest && impactSeen[key].digest !== d.impact_preview_digest)) await readImpact(inc.id, inc.approval_epoch);
     impactSeen[key].inc = inc; // lets the items toggle re-render without a refetch
-    $("dImpact").innerHTML = renderImpact(impactSeen[key].doc, inc, impactSeen[key].off);
+    impactSeen[key].shown = true;
+    $("dImpact").innerHTML = renderImpact(impactSeen[key].doc, inc, impactSeen[key].off, impactSeen[key].failed);
   } else {
     $("dImpact").innerHTML = `<span class="fs-78 dimmer">no pending approval round</span>`;
   }
@@ -1642,6 +1695,7 @@ const ACTIONS = {
   "approve-autonomy": d => approveAutonomy(d.id),
   "mutate-autonomy": d => mutateAutonomy(d.id, d.verb),
   "recompute-impact": d => recomputeImpact(d.id),
+  "retry-impact": d => retryImpact(d.id, Number(d.round) || 0),
   "toggle-impact-items": d => toggleImpactItems(d.key),
   // Controls whose action takes no value.
   "sign-in-token": () => saveToken(),
