@@ -218,6 +218,47 @@ func TestRejectIsNeverHeldBackByThePreview(t *testing.T) {
 	}
 }
 
+// A reject records a digest only when it is the round's current preview; a
+// stale one does not stop the reject and is not recorded.
+func TestRejectRecordsOnlyTheCurrentDigest(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		current bool
+		binding string
+	}{
+		{"current", true, "round_and_impact"},
+		{"stale", false, "round"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, inc, _, _ := impactFixture(t, true)
+			ctx := context.Background()
+			fresh := park(t, c, inc)
+			rec, err := c.store.(store.ImpactPreviewStore).LatestImpactPreview(ctx, inc.ID, fresh.ApprovalEpoch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent, want := "sha256:stale", ""
+			if tc.current {
+				sent, want = rec.Digest, rec.Digest
+			}
+			before := impactCounts()
+			if err := c.DecideApproval(ctx, inc.ID, "alice", "cli", types.ApprovalRejected, fresh.ApprovalEpoch, "not now", sent); err != nil {
+				t.Fatalf("reject: %v", err)
+			}
+			decision, err := c.store.FirstApprovalDecision(ctx, inc.ID, fresh.ApprovalEpoch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if decision.Decision != types.ApprovalRejected || decision.ImpactDigest != want {
+				t.Fatalf("recorded %q with digest %q, want a rejection with %q", decision.Decision, decision.ImpactDigest, want)
+			}
+			if after := impactCounts(); after["bound:"+tc.binding]-before["bound:"+tc.binding] != 1 {
+				t.Fatalf("the reject was not counted as %s", tc.binding)
+			}
+		})
+	}
+}
+
 // Without the requirement the preview is advisory: an approve without a
 // digest is recorded bound to the round; a digest that matches is recorded;
 // a stale one is still refused, because the client said what it saw.

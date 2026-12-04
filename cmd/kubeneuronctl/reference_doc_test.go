@@ -56,7 +56,6 @@ var referenceCLIKnownGaps = map[string]bool{
 	"flag not in its row: autonomy rollback --reason": true,
 	"flag not in its row: health-check --device-id":   true,
 	"flag not in its row: passwd --cost":              true,
-	"flag not in its row: reject --impact-digest":     true,
 	"no row: completion":                              true,
 	"no row: completion bash":                         true,
 	"no row: completion fish":                         true,
