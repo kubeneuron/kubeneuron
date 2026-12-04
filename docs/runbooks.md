@@ -131,7 +131,8 @@ log. In those cases the controller skips the alert without adding an audit
 entry. Read from the code and from the alert rule.
 
 After `spec.agent.nodeSelector` stops selecting a node, the alert fires for
-that node for about an hour after its agent left. Seen on a kind cluster.
+that node for about an hour after its agent left. This was seen once on a
+kind cluster.
 
 Once the controller has loaded the new selector, such a node opens no
 `agent-down` incident. While the change is taking effect, an alert can still
@@ -145,7 +146,8 @@ selector changed.
 If the node's agent still reports to the controller, KubeNeuron opens no
 incident for the alert: check that the agent Pod on the node is not
 restarting and that the agent's metrics reach the metrics store. Checked in
-unit tests and seen on a kind cluster. It has not run on a live cluster.
+unit tests, and was seen once on a kind cluster. It has not run on a live
+cluster.
 
 ## Shadow-only GPU alerts (route to humans, never to the controller)
 
