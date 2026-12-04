@@ -39,7 +39,7 @@ condition() { # $1 = type, $2 = component, $3 = what the operator calls it
 }
 modes=${MODES-Managed|Managed|Managed}
 case " $* " in
-*" version -o json "*) echo '{"serverVersion":{"minor":"33"}}' ;;
+*" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
 *" get kubeneuron kubeneuron --ignore-not-found -o name "*) [[ -z ${EXISTING:-} ]] || echo kubeneuron.kubeneuron.io/kubeneuron ;;
 *" get nodes -o name "*) echo node/a ;;
 *" get nodes -l "*" -o name "*) echo node/a ;;

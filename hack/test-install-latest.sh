@@ -17,7 +17,7 @@ FAKE
 cat >"$work/bin/kubectl" <<'FAKE'
 #!/usr/bin/env bash
 case "$*" in
-version*) echo '{"serverVersion":{"minor": "33"}}' ;;
+"get --raw=/version") echo '{"gitVersion":"v1.33.0"}' ;;
 "get storageclass -o json") echo '{"storageclass.kubernetes.io/is-default-class": "true"}' ;;
 esac
 FAKE

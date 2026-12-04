@@ -16,7 +16,7 @@ cat >"$tmp/bin/kubectl" <<'MOCK'
 # the root's pack is PACK and its revision is in $T/revision.
 ref() { awk '/^kind: / { k=tolower($2) } /^  name: / && !n { n=$2 } END { print k ".kubeneuron.io/" n }' "$1"; }
 case " $* " in
-*" version -o json "*) echo '{"serverVersion":{"minor":"33"}}' ;;
+*" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
 *" get kubeneuron kubeneuron --ignore-not-found -o name "*) echo kubeneuron.kubeneuron.io/kubeneuron ;;
 *" get kubeneuron.kubeneuron.io/kubeneuron -o jsonpath={.metadata.labels.kubeneuron\.io/policy-pack} "*) echo "${PACK:-}" ;;
 *" get kubeneuron kubeneuron -o jsonpath={.metadata.annotations.kubeneuron\.io/policy-pack-revision} "*) cat "$T/revision" ;;

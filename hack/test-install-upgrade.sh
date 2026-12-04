@@ -16,8 +16,13 @@ cat >"$tmp/bin/kubectl" <<'MOCK'
 # or in a file.
 ref() { awk '/^kind: / { k=tolower($2) } /^  name: / && !n { n=$2 } END { print k ".kubeneuron.io/" n }' "$1"; }
 spec() { sed -n '/^spec:/,$p' "${1:-/dev/stdin}" | cksum | cut -d' ' -f1; }
+[[ $1 != apply ]] || touch "$T/applied"
 case " $* " in
-*" version -o json "*) echo '{"serverVersion":{"minor":"33"}}' ;;
+" version -o json ")
+	printf '{\n"clientVersion":{"minor":"%s"},\n"serverVersion":{"minor":"%s"}\n}\n' "${CLIENT_MINOR:-33}" "${SERVER_MINOR:-33}" ;;
+" get --raw=/version ")
+	printf '{"gitVersion":"v1.%s.0%s"}\n' "${SERVER_MINOR:-33}" "${SERVER_SUFFIX:-}"
+	exit "${SERVER_VERSION_RC:-0}" ;;
 *" get kubeneuron kubeneuron --ignore-not-found -o name "*) echo kubeneuron.kubeneuron.io/kubeneuron ;;
 *" get kubeneuron.kubeneuron.io/kubeneuron -o jsonpath={.metadata.labels.kubeneuron\.io/policy-pack} "*) echo cloud ;;
 *" get nodes -o name "*) printf 'node/a\nnode/b\n' ;;
@@ -59,12 +64,31 @@ chmod +x "$tmp/bin/kubectl"
 export T=$tmp
 
 upgrade() {
-	rm -f "$tmp/polls" "$tmp/rollouts"
+	rm -f "$tmp/polls" "$tmp/rollouts" "$tmp/applied"
 	PATH="$tmp/bin:$PATH" bash deploy/install.sh >"$tmp/out" 2>&1
 }
 fail() { echo "$1" >&2; cat "$tmp/out" >&2; exit 1; }
 
-upgrade || fail "the upgrade failed"
+# A new client cannot make an old cluster eligible.
+if CLIENT_MINOR=35 SERVER_MINOR=28 upgrade; then fail "accepted Kubernetes 1.28"; fi
+[[ ! -e $tmp/applied ]] || fail "applied resources on an unsupported cluster"
+grep -Fq 'v1.28.0' "$tmp/out" || fail "missing server version"
+grep -Fq '1.29' "$tmp/out" || fail "missing minimum version"
+
+# A failed request and an unusable version both stop before applying resources.
+check_unreadable_version() {
+	if upgrade; then fail "accepted unreadable server version ($1)"; fi
+	[[ ! -e $tmp/applied ]] || fail "applied resources after version check failed ($1)"
+	for expected in 'Kubernetes server version' 'context' 'access'; do
+		grep -Fq "$expected" "$tmp/out" || fail "missing '$expected' in diagnostic ($1)"
+	done
+}
+SERVER_VERSION_RC=1 check_unreadable_version "failed request"
+SERVER_MINOR=unknown check_unreadable_version "malformed version"
+
+# An older client and a vendor suffix do not prevent installation at the minimum.
+CLIENT_MINOR=28 SERVER_MINOR=29 SERVER_SUFFIX=-gke.100 upgrade || fail "refused a supported server with an old client"
+[[ -e $tmp/applied ]] || fail "did not apply resources on a supported cluster"
 [[ $(cat "$tmp/polls") == 2 ]] || fail "Ready was taken from the replaced operator, after $(cat "$tmp/polls") read(s)"
 grep -Fq "KubeNeuron is Ready" "$tmp/out" || fail "no Ready after the new operator reported"
 if grep -q "Preserving changed" "$tmp/out"; then fail "a policy nobody changed is named as changed"; fi

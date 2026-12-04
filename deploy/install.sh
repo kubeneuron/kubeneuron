@@ -161,7 +161,19 @@ esac
 
 command -v kubectl >/dev/null || die "kubectl is required"
 command -v openssl >/dev/null || die "openssl is required"
-kubectl version >/dev/null 2>&1 || die "no reachable Kubernetes cluster (check KUBECONFIG)"
+if ((UNINSTALL)); then
+	kubectl version >/dev/null 2>&1 || die "no reachable Kubernetes cluster (check KUBECONFIG)"
+else
+	version_hint="Could not read the Kubernetes server version. Check your kubectl context and access to the API server with 'kubectl get --raw=/version'."
+	server_info=$(kubectl get --raw=/version) || die "$version_hint"
+	version_pattern='"gitVersion"[[:space:]]*:[[:space:]]*"(v([0-9]+)\.([0-9]+)\.[0-9]+([-+][0-9A-Za-z.+-]+)?)"'
+	[[ $server_info =~ $version_pattern ]] || die "$version_hint"
+	server_version=${BASH_REMATCH[1]}
+	server_major=$((10#${BASH_REMATCH[2]}))
+	server_minor=$((10#${BASH_REMATCH[3]}))
+	[[ $server_major -gt 1 || $server_major -eq 1 && $server_minor -ge 29 ]] ||
+		die "The cluster runs Kubernetes $server_version. KubeNeuron requires Kubernetes 1.29 or later."
+fi
 
 # Piped execution (curl | bash) has no BASH_SOURCE file: the checkout
 # path is then unavailable and --version/--manifest is required.
@@ -794,8 +806,6 @@ case "$release_line" in
 	""|kubeneurons.kubeneuron.io/v1) ;;
 	*) die "Upgrading from 0.x releases is not supported. Uninstall the 0.x installation, then install v1.0." ;;
 esac
-server_minor=$(kubectl version -o json 2>/dev/null | sed -n 's/.*"minor": *"\([0-9]*\).*/\1/p' | head -1)
-[[ -n $server_minor && $server_minor -ge 29 ]] || die "Kubernetes 1.29+ required (server minor: ${server_minor:-unknown})"
 if ! kubectl get storageclass -o json | grep -q '"storageclass.kubernetes.io/is-default-class": *"true"'; then
 	echo "  WARNING: no default StorageClass — the SQLite and metrics store PVCs will stay Pending until one exists" >&2
 fi

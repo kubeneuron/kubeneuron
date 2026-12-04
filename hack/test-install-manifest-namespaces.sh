@@ -298,7 +298,7 @@ cat >"$tmp/bin/kubectl" <<'MOCK'
 s=$NS_STATE
 case " $* " in
 " version ") ;;
-" version -o json ") echo '{"serverVersion": {"major": "1", "minor": "33"}}' ;;
+" get --raw=/version ") echo '{"gitVersion":"v1.33.0"}' ;;
 *" get crd kubeneurons.kubeneuron.io "*) echo kubeneurons.kubeneuron.io/v1 ;;
 *" get storageclass -o json "*) echo '{"metadata": {"annotations": {"storageclass.kubernetes.io/is-default-class": "true"}}}' ;;
 *"{.spec.controller.allowGPUNodes}"*) ;;

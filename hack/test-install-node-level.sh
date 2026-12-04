@@ -15,7 +15,7 @@ mkdir "$tmp/bin"
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
 case " $* " in
-*" version -o json "*) echo '{"serverVersion":{"minor":"33"}}' ;;
+*" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
 *" get kubeneuron kubeneuron --ignore-not-found -o name "*) [[ -z ${EXISTING:-} ]] || echo kubeneuron.kubeneuron.io/kubeneuron ;;
 *" get kubeneuron.kubeneuron.io/kubeneuron -o jsonpath={.metadata.labels.kubeneuron\.io/policy-pack} "*) echo cloud ;;
 # The installation's node-level actions: EXISTING's, or what the installer

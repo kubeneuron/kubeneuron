@@ -2,7 +2,10 @@
 
 The operator-managed path is the only supported authenticated deployment
 shape. It requires Kubernetes **1.29+** (the CRDs use quantity CEL
-functions); the integration harness pins and tests v1.33.
+functions); the integration harness pins and tests v1.33. Before applying
+resources, `install.sh` reads the server version from the current kubectl
+context. If the check fails, use `kubectl config current-context` to confirm
+the target and `kubectl get --raw=/version` to check access to its API server.
 
 ## Recovery policies installed by the script
 

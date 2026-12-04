@@ -17,7 +17,7 @@ mkdir "$tmp/bin"
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
 case " $* " in
-*" version -o json "*) echo '{"serverVersion":{"minor":"33"}}' ;;
+*" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
 *" get kubeneurons -o jsonpath="*) printf '%s' "${ALLOWED:-}" ;;
 *" get kubeneuron kubeneuron --ignore-not-found -o name "*) [[ -z ${ALLOWED:-} ]] || echo kubeneuron.kubeneuron.io/kubeneuron ;;
 # The existing installation's node-level actions and host tooling, as
