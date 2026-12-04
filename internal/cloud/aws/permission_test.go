@@ -50,16 +50,19 @@ func TestReplacePermission(t *testing.T) {
 			f := &permissionEC2{t: t, response: tc.response}
 			err := NewWithAPI(f).CheckReplacePermission(t.Context(), tc.id)
 			var apiErr smithy.APIError
+			var hold *cloud.RecoveryHold
 			if !tc.allowed && errors.As(tc.response, &apiErr) {
 				want := "EC2 TerminateInstances DryRun failed"
 				if apiErr.ErrorCode() == "UnauthorizedOperation" {
 					want = "ec2:TerminateInstances denied"
 				}
-				if !errors.Is(err, tc.response) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), apiErr.ErrorCode()) {
-					t.Fatalf("expected diagnostic %q with AWS cause, got %v", want, err)
+				// The diagnostic and the AWS code are in the hold's Cause, which
+				// the controller logs; its Message is what a person reads.
+				if !errors.Is(err, tc.response) || !errors.As(err, &hold) || hold.Cause == nil ||
+					!strings.Contains(hold.Cause.Error(), want) || !strings.Contains(hold.Cause.Error(), apiErr.ErrorCode()) {
+					t.Fatalf("expected diagnostic %q with AWS cause in the hold's Cause, got %v", want, err)
 				}
 			}
-			var hold *cloud.RecoveryHold
 			if !tc.allowed && tc.response != nil && (!errors.As(err, &hold) || strings.Contains(hold.Message(), "i-pinned") || strings.Contains(hold.Message(), "DryRun failed")) {
 				t.Fatalf("expected a hold without the raw error, got %v", err)
 			}
