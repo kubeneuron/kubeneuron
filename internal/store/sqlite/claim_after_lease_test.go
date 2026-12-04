@@ -9,6 +9,10 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 )
 
-func TestClaimAfterTheLeaseEndsFollowsTheIncidentState(t *testing.T) {
+func TestClaimFollowsTheIncidentState(t *testing.T) {
 	storetest.ClaimAfterLease(t, func(t *testing.T) *sqlcore.Core { return openTestStore(t).Core })
+}
+
+func TestCancelUnclaimedActionsForIncident(t *testing.T) {
+	storetest.CancelUnclaimed(t, func(t *testing.T) *sqlcore.Core { return openTestStore(t).Core })
 }

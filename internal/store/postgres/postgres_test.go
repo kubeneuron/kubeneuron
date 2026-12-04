@@ -511,6 +511,7 @@ func TestLateResetResultReleasesOnlyMatchingClaim(t *testing.T) {
 	ctx := t.Context()
 	reset, drain := testIncident("reset"), testIncident("drain")
 	drain.Target.GPUUUID = ""
+	reset.State = types.StateExecuting
 	for _, inc := range []*types.Incident{reset, drain} {
 		if err := s.CreateIncident(ctx, inc); err != nil {
 			t.Fatal(err)

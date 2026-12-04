@@ -99,19 +99,17 @@ const MaxActionAttempts = 8
 // aborting each drain batch; past the budget it leaves the claimable pool.
 const MaxEventAttempts = 8
 
-// terminalIncidentStates is the set of incident states past which no queued
-// action may be handed out: the incident is resolved, expired, or parked for a
-// human (quarantine fails closed to NEEDS_HUMAN). CancelPendingActionsForIncident
-// runs once at terminalization and spares an action under an unexpired lease; if
-// that action's agent then crashes, the lease expires and — without this guard —
-// the action would re-enter the claimable pool and be handed to a restarted
-// agent for an incident a human already took over. The join is on incident_id,
-// so an action with no matching incident row (unstamped) stays claimable.
-//
-// This SQL literal must stay in lockstep with types.IncidentState.Halted —
-// the single definition of "automation has ended" — and a test pins the two
-// together so a new state cannot silently join only one of them.
-const terminalIncidentStates = `('RESOLVED','EXPIRED','SUPERSEDED','NEEDS_HUMAN')`
+// executingIncidentState is the only incident state in which an action of an
+// incident is handed to an agent. Such an action is queued by the step that
+// the incident runs in EXECUTING, and only that step waits for its result.
+// Once the incident has left EXECUTING, whether the step was rejected,
+// expired, escalated, quarantined or resolved by hand, an action of it that no
+// agent holds is not handed out: an agent that asks for work later would
+// otherwise run a step that nothing waits for. The transition out of
+// EXECUTING cancels such actions; this guard also covers an action whose lease
+// ends after that transition. The join is on incident_id, so an action with no
+// matching incident row (unstamped) stays claimable.
+const executingIncidentState = `'EXECUTING'`
 
 // healthCheckRunOfCandidate is the ID of the health-check run whose
 // diagnostic the action row aliased candidate would be. A health check queues
@@ -1715,7 +1713,7 @@ func (c *Core) claimNextActionOn(ctx context.Context, db DBTX, node, bootID stri
 			  AND NOT EXISTS (
 				SELECT 1 FROM incidents AS inc
 				WHERE inc.id=candidate.incident_id
-				  AND inc.state IN `+terminalIncidentStates+`
+				  AND inc.state<>`+executingIncidentState+`
 			  )
 			  AND NOT EXISTS (
 				SELECT 1 FROM operational_resources AS run
@@ -1758,6 +1756,44 @@ func (q *Queries) CancelPendingActionsForIncident(ctx context.Context, incidentI
 		return 0, err
 	}
 	return out.RowsAffected()
+}
+
+// CancelUnclaimedActionsForIncident cancels the incident's actions that no
+// agent holds, as CancelPendingActionsForIncident does, and returns each one
+// it cancelled, ordered by ID, so that the caller can record them in the same
+// transaction.
+func (q *Queries) CancelUnclaimedActionsForIncident(ctx context.Context, incidentID string) ([]store.CancelledAction, error) {
+	if incidentID == "" {
+		return nil, fmt.Errorf("cancel actions: incident ID is required")
+	}
+	now := time.Now()
+	rows, err := q.db.QueryContext(ctx, `
+		UPDATE actions SET state='cancelled', lease_token='', updated_at=?
+		WHERE incident_id=?
+		  AND (state='pending'
+		       OR (state='leased' AND lease_expires_at_ns <= ?))
+		RETURNING id, type, attempts`,
+		ts(now), incidentID, now.UnixNano())
+	if err != nil {
+		return nil, fmt.Errorf("cancel actions of incident %s: %w", incidentID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []store.CancelledAction
+	for rows.Next() {
+		var a store.CancelledAction
+		var typ string
+		var attempts int
+		if err := rows.Scan(&a.ID, &typ, &attempts); err != nil {
+			return nil, fmt.Errorf("cancel actions of incident %s: %w", incidentID, err)
+		}
+		a.Type, a.Taken = types.ActionType(typ), attempts > 0
+		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("cancel actions of incident %s: %w", incidentID, err)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
 }
 
 // CancelPendingActionsForSafetyStop revokes every queued action after a

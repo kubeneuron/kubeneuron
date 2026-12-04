@@ -216,7 +216,7 @@ func TestAcceleratorReportDeviceHoldersRoundTripSQLite(t *testing.T) {
 // re-enter the claimable pool once its lease expires. Cancellation runs once at
 // terminalization and spares the unexpired lease; the ClaimNextAction join on
 // incidents is what keeps the orphaned action out of a restarted agent's hands
-// for an incident a human already took over. A live incident's expired-lease
+// for an incident a human already took over. An executing incident's expired-lease
 // action stays reclaimable — the control that proves in-flight work for live
 // incidents is untouched.
 func TestClaimSkipsActionOfTerminalizedIncidentSQLite(t *testing.T) {
@@ -228,6 +228,7 @@ func TestClaimSkipsActionOfTerminalizedIncidentSQLite(t *testing.T) {
 	for _, id := range []string{"inc-taken-over", "inc-live"} {
 		inc := testIncident(id, time.Now())
 		inc.Target.GPUUUID = "GPU-" + id
+		inc.State = types.StateExecuting
 		if err := s.CreateIncident(ctx, inc); err != nil {
 			t.Fatal(err)
 		}
@@ -468,6 +469,7 @@ func TestPruneTerminalIncidentRemovesSparedActionSQLite(t *testing.T) {
 	// (leased, lease expired) and held out of the pool ONLY by the incident guard.
 	inc := testIncident("inc-terminal", time.Now())
 	inc.Target.GPUUUID = "GPU-terminal"
+	inc.State = types.StateExecuting
 	if err := s.CreateIncident(ctx, inc); err != nil {
 		t.Fatal(err)
 	}

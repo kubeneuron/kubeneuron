@@ -150,6 +150,19 @@ type Tx interface {
 	AuditEntries(ctx context.Context, incidentID string, actions ...string) ([]*types.AuditEntry, error)
 	AppendAudit(ctx context.Context, e *types.AuditEntry) error
 	RecordApproval(ctx context.Context, a *types.Approval) error
+	// CancelUnclaimedActionsForIncident cancels the incident's queued actions
+	// that no agent holds: pending ones, and leased ones whose lease has
+	// ended. It returns each action it cancelled.
+	CancelUnclaimedActionsForIncident(ctx context.Context, incidentID string) ([]CancelledAction, error)
+}
+
+// CancelledAction is a queued action that CancelUnclaimedActionsForIncident
+// cancelled. Taken says that an agent had leased it and its lease ended
+// without an answer; otherwise no agent had taken it.
+type CancelledAction struct {
+	ID    string
+	Type  types.ActionType
+	Taken bool
 }
 
 // RepairClaim is an incident's claim on the repair of a node identity, with
