@@ -170,13 +170,15 @@ func TestStoredClassOutsideTheRuleKeepsThePublishedConfiguration(t *testing.T) {
 		c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, want) {
 		t.Fatalf("root ConfigurationValid = %#v, want False naming %s", c, want)
 	}
+	// The playbook and the policy say only that the installation did not
+	// compile; its ConfigurationValid condition carries the reason.
 	for _, obj := range []client.Object{playbook, policy} {
 		if err := fakeClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
 			t.Fatal(err)
 		}
 		if c := meta.FindStatusCondition(conditionsOf(t, obj), "Ready"); c == nil || c.Status != metav1.ConditionFalse ||
-			c.Reason != "CompilationFailed" || !strings.Contains(c.Message, want) {
-			t.Fatalf("%T %s Ready = %#v, want False/CompilationFailed naming %s", obj, obj.GetName(), c, want)
+			c.Reason != "CompilationFailed" || c.Message != installationCompileFailed {
+			t.Fatalf("%T %s Ready = %#v, want False/CompilationFailed with the installation-level text", obj, obj.GetName(), c)
 		}
 	}
 

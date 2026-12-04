@@ -399,8 +399,8 @@ class outside the rule, the operator of this release stops publishing
 configuration and does not update the controller or the agents: they keep
 running the previous version with the configuration they had, until the class
 is renamed. The `KubeNeuron` says `ConfigurationValid` `False` with the
-object, the field and the class, and so do the conditions of its policies,
-playbooks and mappings. Rename such a class before you upgrade. Checked in
+object, the field and the class; its policies, playbooks and mappings say
+`Ready` `False` with reason `CompilationFailed` and point to that condition. Rename such a class before you upgrade. Checked in
 unit tests. To list the classes you use:
 
 ```sh
