@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
@@ -91,5 +92,25 @@ func TestReconcileFailureKeepsDependencyTextOutOfEventsAndConditions(t *testing.
 	}
 	if !seen {
 		t.Fatal("no ReconcileFailed Event")
+	}
+}
+
+func TestEventNoteStaysWithinTheEventsAPILimit(t *testing.T) {
+	short := "TLS material issued or renewed"
+	if got := eventNote(short); got != short {
+		t.Fatalf("eventNote(%q) = %q, want it unchanged", short, got)
+	}
+	exact := strings.Repeat("a", maxEventNote)
+	if got := eventNote(exact); got != exact {
+		t.Fatalf("a note of exactly %d bytes was changed to %d bytes", maxEventNote, len(got))
+	}
+	for _, long := range []string{strings.Repeat("a", 3000), strings.Repeat("é", 1000), strings.Repeat("a", 1021) + "日本"} {
+		got := eventNote(long)
+		if len(got) > maxEventNote {
+			t.Errorf("eventNote of %d bytes is %d bytes, want at most %d", len(long), len(got), maxEventNote)
+		}
+		if !utf8.ValidString(got) || !strings.HasSuffix(got, "…") || !strings.HasPrefix(long, strings.TrimSuffix(got, "…")) {
+			t.Errorf("eventNote(%d bytes) = %q, want a valid prefix of the message and an ellipsis", len(long), got)
+		}
 	}
 }

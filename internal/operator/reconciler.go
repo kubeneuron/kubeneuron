@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 	appsv1 "k8s.io/api/apps/v1"
@@ -116,7 +117,25 @@ func (r *KubeNeuronReconciler) event(installation *kubeneuronv1alpha1.KubeNeuron
 	if r.Recorder == nil {
 		return
 	}
-	r.Recorder.Event(installation, eventType, reason, message)
+	r.Recorder.Event(installation, eventType, reason, eventNote(message))
+}
+
+// maxEventNote is the longest note events.k8s.io/v1 accepts, in bytes.
+const maxEventNote = 1024
+
+// eventNote cuts message to maxEventNote bytes, at a character boundary and
+// with an ellipsis, so that the note stays within what events.k8s.io/v1
+// accepts. The condition the Event repeats keeps the whole sentence.
+func eventNote(message string) string {
+	if len(message) <= maxEventNote {
+		return message
+	}
+	const ellipsis = "…"
+	cut := maxEventNote - len(ellipsis)
+	for cut > 0 && !utf8.RuneStart(message[cut]) {
+		cut--
+	}
+	return message[:cut] + ellipsis
 }
 
 // deniedStepNote is the note of the observe step that takes the place of a
