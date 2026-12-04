@@ -1814,7 +1814,7 @@ fields:
       kind: histogram
       unit: seconds
       factor: 1
-    help: Open-to-halted wall time of incidents, by class and outcome.
+    help: Open-to-terminal-state wall time of incidents, by class and outcome.
   - key: kubeneuron:kubeneuron_incident_evidence_total
     series: kubeneuron_incident_evidence_total
     exporter_exposed: false

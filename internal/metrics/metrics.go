@@ -99,7 +99,7 @@ var (
 	// single average would blend into nonsense.
 	IncidentDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Name: "kubeneuron_incident_duration_seconds",
-		Help: "Wall time from incident open to its halting state, by class and outcome.",
+		Help: "Wall time from incident open to its terminal state, by class and outcome.",
 		// 30s to ~9h: fast automated recoveries at the bottom, approval
 		// waits (12h default TTL) spilling into the top bucket.
 		Buckets: []float64{30, 60, 300, 900, 1800, 3600, 7200, 14400, 32400},
