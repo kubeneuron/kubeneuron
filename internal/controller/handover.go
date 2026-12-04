@@ -81,7 +81,7 @@ func verifyDeadlineHandover(inc *types.Incident, reason, refusal string) handove
 	h := handover{
 		What:        "KubeNeuron could not confirm recovery before the verification deadline.",
 		Check:       "Check the affected node's health yourself, and that the KubeNeuron agent on that node is running. Then run",
-		Command:     "kubeneuronctl resolve " + inc.ID,
+		Command:     resolveCommand(inc.ID),
 		auditParams: map[string]string{"cause": reason},
 	}
 	if cause := inventory.StartRefusalCause(refusal); cause != "" {

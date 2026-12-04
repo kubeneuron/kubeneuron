@@ -1100,7 +1100,7 @@ func resetEvidenceHandover(inc *types.Incident, step *playbook.Step, err error, 
 	h := handover{
 		What:        fmt.Sprintf("KubeNeuron did not start the reset in step %s: before the deadline it did not get the device information it needs from node %s.", step.Name, inc.Target.Node),
 		Check:       "Check that the KubeNeuron agent on the node is running and reports the device, and whether earlier steps of this incident left the node cordoned or drained. After you handle the device by hand, run",
-		Command:     "kubeneuronctl resolve " + inc.ID,
+		Command:     resolveCommand(inc.ID),
 		auditParams: map[string]string{"cause": "accelerator reset evidence still unavailable past the evidence deadline: " + err.Error()},
 	}
 	if cause := inventory.StartRefusalCause(refusal); cause != "" {
