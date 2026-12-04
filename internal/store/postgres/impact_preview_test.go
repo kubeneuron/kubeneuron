@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/internal/store/sqlcore"
+	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -63,4 +65,8 @@ func TestImpactPreviewsAreDurablePerRound(t *testing.T) {
 	if decision.ImpactDigest != "sha256:b" {
 		t.Fatalf("decision digest = %q, want sha256:b", decision.ImpactDigest)
 	}
+}
+
+func TestImpactPreviewConformance(t *testing.T) {
+	storetest.ImpactPreviews(t, func(t *testing.T) *sqlcore.Core { return openTestStore(t).Core })
 }
