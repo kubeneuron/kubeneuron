@@ -67,7 +67,7 @@ func TestDiagnosticsRefusesEveryPanelSession(t *testing.T) {
 	if signIn.Code != http.StatusOK {
 		t.Fatalf("password sign-in = %d", signIn.Code)
 	}
-	ssoID, err := s.sessions.create(session{actor: "bob@example.com", method: "oidc"})
+	ssoID, err := s.sessions.create(session{actor: "bob@example.com", method: "oidc"}, sessionTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
