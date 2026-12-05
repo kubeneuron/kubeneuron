@@ -309,6 +309,14 @@ type Store interface {
 	// one a pause config holds, is kept.
 	DeleteKubernetesInventory(ctx context.Context, name string) error
 	MarkAgentNodeDeleted(ctx context.Context, name, uid string, observed time.Time) error
+	// ListGoneNodes lists the rows of registered nodes marked deleted at or
+	// before goneBefore, not paused, that no incident still reads: none on
+	// the node is open, held by a replacement, repair or waiting follower,
+	// or without its recorded accelerators.
+	ListGoneNodes(ctx context.Context, goneBefore time.Time) ([]*types.Node, error)
+	// DeleteGoneNode deletes such a row only while it still is one, with
+	// the UID read. It reports whether a row was deleted.
+	DeleteGoneNode(ctx context.Context, name, uid string, goneBefore time.Time) (bool, error)
 	GetNode(ctx context.Context, name string) (*types.Node, error)
 	ListNodes(ctx context.Context) ([]*types.Node, error)
 	// ListRetainedNodes includes deleted registrations for historical reporting.

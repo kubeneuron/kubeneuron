@@ -1244,6 +1244,48 @@ func (q *Queries) MarkAgentNodeDeleted(ctx context.Context, name, uid string, ob
 	return err
 }
 
+// goneNodeKept holds the row of a gone node while an incident on it still
+// reads it: one not over; one a replacement, a repair or a waiting follower
+// depends on, the conditions the incident prune keeps it for; or one that
+// did not record its accelerators, whose GPU count the report takes from
+// the row.
+const goneNodeKept = `EXISTS (
+	SELECT 1 FROM incidents AS inc WHERE inc.node=nodes.name AND (
+		inc.state NOT IN ('RESOLVED','EXPIRED','SUPERSEDED')
+		OR inc.successor_open<>0 OR inc.successor_notice_pending<>0
+		OR inc.successor_kept<>0 OR inc.remove_first_open<>0
+		OR inc.accelerators IN ('null','[]','')
+		OR EXISTS (
+			SELECT 1 FROM node_remediation_followers AS follower
+			JOIN incidents AS waiting ON waiting.id=follower.incident_id
+			WHERE follower.owner_id=inc.id
+			  AND waiting.state NOT IN ('RESOLVED','EXPIRED','SUPERSEDED'))))`
+
+const goneNodeWhere = `deleted_at IS NOT NULL AND deleted_at<=? AND paused=0 AND NOT ` + goneNodeKept
+
+// ListGoneNodes lists the rows of registered nodes marked deleted at or
+// before goneBefore that no incident still reads.
+func (q *Queries) ListGoneNodes(ctx context.Context, goneBefore time.Time) ([]*types.Node, error) {
+	return q.listNodes(ctx, nodeSelect+` WHERE `+goneNodeWhere+` ORDER BY name`, ts(goneBefore))
+}
+
+// DeleteGoneNode deletes the row of a gone node only while it is the one
+// read: the same UID, still marked deleted at or before goneBefore, not
+// paused, and no incident still reads it. It reports whether a row was
+// deleted.
+func (q *Queries) DeleteGoneNode(ctx context.Context, name, uid string, goneBefore time.Time) (bool, error) {
+	res, err := q.db.ExecContext(ctx, `DELETE FROM nodes WHERE name=? AND node_uid=? AND `+goneNodeWhere,
+		name, uid, ts(goneBefore))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
 func (q *Queries) GetNode(ctx context.Context, name string) (*types.Node, error) {
 	row := q.db.QueryRowContext(ctx, nodeSelect+` WHERE name=?`, name)
 	return scanNode(row)
@@ -1258,8 +1300,8 @@ func (q *Queries) ListRetainedNodes(ctx context.Context) ([]*types.Node, error) 
 	return q.listNodes(ctx, nodeSelect+` ORDER BY name`)
 }
 
-func (q *Queries) listNodes(ctx context.Context, query string) ([]*types.Node, error) {
-	rows, err := q.db.QueryContext(ctx, query)
+func (q *Queries) listNodes(ctx context.Context, query string, args ...any) ([]*types.Node, error) {
+	rows, err := q.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

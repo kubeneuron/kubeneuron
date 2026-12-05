@@ -283,6 +283,75 @@ func TestInventoryRemovesTheReportsOfGoneNodes(t *testing.T) {
 	}
 }
 
+// The record of a registered node that is gone is deleted once it has been
+// marked deleted for longer than the history floor and no incident reads it;
+// a new machine under the old name does not keep the old one's record.
+func TestInventoryRemovesTheRecordsOfGoneNodes(t *testing.T) {
+	c, ws, plat := inventoryFixture(t)
+	st := ws.Store.(*sqlite.Store)
+	c.store = st
+	ctx := context.Background()
+	now := time.Now().UTC()
+	longAgo := now.Add(-c.HistoryFloor(ctx).Window - time.Hour)
+	for _, n := range []struct{ name, uid string }{
+		{"live", "uid-live"}, {"gone", "uid-gone"}, {"replaced", "uid-old"},
+		{"uidless", ""}, {"recent", "uid-recent"}, {"held", "uid-held"},
+	} {
+		if err := st.UpsertAgentRegistration(ctx, &types.Node{Name: n.name, UID: n.uid, AgentLastSeen: longAgo}); err != nil {
+			t.Fatal(err)
+		}
+		if n.name != "live" && n.name != "recent" {
+			if err := st.MarkAgentNodeDeleted(ctx, n.name, n.uid, longAgo); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	held := &types.Incident{ID: "inc-held", Class: types.ClassFellOffBus, Target: types.Target{Node: "held"},
+		State: types.StateNeedsHuman, OpenedAt: longAgo, UpdatedAt: now, StateChangedAt: now,
+		Accelerators: []types.IncidentAccelerator{{Resource: "nvidia.com/gpu", Unit: types.DeviceUnitGPU, Count: 1}}}
+	if err := st.CreateIncident(ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	plat.nodes = []types.Node{{Name: "live", UID: "uid-live"}, {Name: "replaced", UID: "uid-new"}, {Name: "uidless", UID: "uid-x"}}
+	stored := func() []string {
+		t.Helper()
+		rows, err := st.ListRetainedNodes(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, n := range rows {
+			names = append(names, n.Name)
+		}
+		return names
+	}
+	all := stored()
+
+	c.syncAcceleratorInventory(ctx)
+	if got := stored(); !slices.Equal(got, all) {
+		t.Fatalf("an unsynced inventory removed records: %v, want %v", got, all)
+	}
+
+	plat.synced = true
+	c.syncAcceleratorInventory(ctx)
+	if got, want := stored(), []string{"held", "live", "recent", "uidless"}; !slices.Equal(got, want) {
+		t.Fatalf("records %v, want %v", got, want)
+	}
+	if recent, err := st.GetNode(ctx, "recent"); err != nil || recent.DeletedAt == nil {
+		t.Fatalf("recent = %+v, %v; want it marked deleted and kept", recent, err)
+	}
+
+	// The incident ends: the next pass deletes the record.
+	held.State, held.ResolvedAt = types.StateResolved, &now
+	if err := st.UpdateIncident(ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	c.syncAcceleratorInventory(ctx)
+	if got, want := stored(), []string{"live", "recent", "uidless"}; !slices.Equal(got, want) {
+		t.Fatalf("records %v, want %v", got, want)
+	}
+}
+
 // The store is listed for vanished nodes only when the set of Node names
 // changed, and once again after a new term as leader.
 func TestInventorySweepsOnlyWhenNodesComeOrGo(t *testing.T) {

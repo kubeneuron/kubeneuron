@@ -125,6 +125,7 @@ func (c *Controller) syncAcceleratorInventory(ctx context.Context) {
 	}
 	if canMarkDeleted {
 		c.inventory.rememberUIDs(nodes)
+		c.removeGoneNodes(ctx, nodes)
 	}
 	var reports []*types.AgentAcceleratorReport
 	if source, ok := c.store.(store.AcceleratorReportStore); ok {
@@ -203,6 +204,46 @@ func (c *Controller) removeVanishedInventory(ctx context.Context, present map[st
 		}
 	}
 	return complete
+}
+
+// removeGoneNodes deletes the rows of registered nodes that are gone, from a
+// complete read of the Node objects: marked deleted for longer than the
+// history floor, with no Node of their name or one with another UID, a new
+// machine under the old name. A row is kept while an incident on its node
+// still reads it (see store.ListGoneNodes); its node name is stored with
+// that incident anyway. A row stored without a UID is kept while a Node of
+// its name exists.
+func (c *Controller) removeGoneNodes(ctx context.Context, nodes []types.Node) {
+	goneBefore := time.Now().UTC().Add(-c.HistoryFloor(ctx).Window)
+	rows, err := c.store.ListGoneNodes(ctx, goneBefore)
+	if err != nil {
+		if c.logOnce.first("gone-node-list/" + err.Error()) {
+			c.log.Warn("could not list the records of nodes that are gone", "err", err)
+		}
+		return
+	}
+	if len(rows) == 0 {
+		return
+	}
+	uids := make(map[string]string, len(nodes))
+	for i := range nodes {
+		uids[nodes[i].Name] = nodes[i].UID
+	}
+	for _, row := range rows {
+		if uid, present := uids[row.Name]; present && (uid == "" || row.UID == "" || uid == row.UID) {
+			continue
+		}
+		deleted, err := c.store.DeleteGoneNode(ctx, row.Name, row.UID, goneBefore)
+		if err != nil {
+			if c.logOnce.first("gone-node-delete/" + row.Name + "/" + err.Error()) {
+				c.log.Warn("could not remove the record of a node that is gone", "node", row.Name, "err", err)
+			}
+			continue
+		}
+		if deleted {
+			c.log.Info("removed the stored record of a node that is gone", "node", row.Name)
+		}
+	}
 }
 
 // removeGoneNodeReports deletes the stored accelerator reports of nodes that

@@ -15,6 +15,93 @@ import (
 // AgentRegistration checks what an agent registration writes to a node and
 // what it leaves to the controller. open returns an empty store.
 func AgentRegistration(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
+	t.Run("GoneNodeRecordsGoOnlyWhenNothingReadsThem", func(t *testing.T) {
+		s := open(t)
+		ctx := context.Background()
+		gone := time.Date(2026, time.July, 13, 10, 0, 0, 0, time.UTC)
+		goneBefore := gone.Add(time.Hour)
+		register := func(name, uid string) {
+			t.Helper()
+			if err := s.UpsertAgentRegistration(ctx, &types.Node{Name: name, UID: uid, AgentLastSeen: gone.Add(-time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		markGone := func(name, uid string, at time.Time) {
+			t.Helper()
+			if err := s.MarkAgentNodeDeleted(ctx, name, uid, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		recorded := []types.IncidentAccelerator{{Resource: "nvidia.com/gpu", Unit: types.DeviceUnitGPU, Count: 1}}
+		incident := func(id, node string, state types.IncidentState, accelerators []types.IncidentAccelerator) {
+			t.Helper()
+			inc := &types.Incident{ID: id, Target: types.Target{Node: node}, Class: types.ClassFellOffBus,
+				State: state, OpenedAt: gone, StateChangedAt: gone, UpdatedAt: gone, Accelerators: accelerators}
+			if err := s.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, name := range []string{"gone", "closed", "recent", "open", "unrecorded", "paused", "live", "reused"} {
+			register(name, name+"-uid")
+		}
+		for _, name := range []string{"gone", "closed", "open", "unrecorded", "paused", "reused"} {
+			markGone(name, name+"-uid", gone)
+		}
+		markGone("recent", "recent-uid", goneBefore.Add(time.Minute))
+		if err := s.ApplyNodeConfigPauses(ctx, []string{"paused"}); err != nil {
+			t.Fatal(err)
+		}
+		incident("inc-closed", "closed", types.StateResolved, recorded)
+		incident("inc-open", "open", types.StateExecuting, recorded)
+		incident("inc-unrecorded", "unrecorded", types.StateResolved, nil)
+
+		listed, err := s.ListGoneNodes(ctx, goneBefore)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, n := range listed {
+			names = append(names, n.Name)
+		}
+		if want := []string{"closed", "gone", "reused"}; !reflect.DeepEqual(names, want) {
+			t.Fatalf("ListGoneNodes = %v, want %v", names, want)
+		}
+
+		// A new machine under a reused name registers: the row is its now.
+		register("reused", "reused-new-uid")
+		for _, tc := range []struct {
+			name, uid string
+			want      bool
+		}{
+			{"gone", "other-uid", false},
+			{"reused", "reused-uid", false},
+			{"recent", "recent-uid", false},
+			{"open", "open-uid", false},
+			{"unrecorded", "unrecorded-uid", false},
+			{"paused", "paused-uid", false},
+			{"live", "live-uid", false},
+			{"gone", "gone-uid", true},
+			{"closed", "closed-uid", true},
+		} {
+			deleted, err := s.DeleteGoneNode(ctx, tc.name, tc.uid, goneBefore)
+			if err != nil || deleted != tc.want {
+				t.Fatalf("DeleteGoneNode(%s, %s) = %v, %v; want %v", tc.name, tc.uid, deleted, err, tc.want)
+			}
+		}
+		left, err := s.ListRetainedNodes(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = names[:0]
+		for _, n := range left {
+			names = append(names, n.Name+"/"+n.UID)
+		}
+		want := []string{"live/live-uid", "open/open-uid", "paused/paused-uid", "recent/recent-uid", "reused/reused-new-uid", "unrecorded/unrecorded-uid"}
+		if !reflect.DeepEqual(names, want) {
+			t.Fatalf("rows left = %v, want %v", names, want)
+		}
+	})
+
 	t.Run("UpsertAgentRegistrationInsertsAgentNode", func(t *testing.T) {
 		st := open(t)
 		lastSeen := time.Date(2026, time.July, 13, 10, 11, 12, 345, time.UTC)
