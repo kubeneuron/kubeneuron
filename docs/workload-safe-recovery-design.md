@@ -231,7 +231,8 @@ enabled` is true. The security review for v0.8 checks exactly this diff.
 
 ## Policy shape
 
-All new blocks are optional and off when absent, with the same three
+All new blocks are optional and off when absent, except `impactPreview`,
+which is on when absent (`enabled` defaults to `true`), with the same three
 validation layers as v0.6 (CEL at admission, the operator's compiler, the
 controller's runtime config); a rejected policy leaves the previous one in
 force:

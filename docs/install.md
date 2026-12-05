@@ -59,7 +59,10 @@ one more operator Pod during a rolling upgrade.
 On a cluster where every node has a GPU, run install.sh with
 `--allow-gpu-nodes`.
 It applies the operator without its `affinity` and sets
-`spec.controller.allowGPUNodes: true`, and a later run keeps both.
+`spec.controller.allowGPUNodes: true`, and a later run for the same
+KubeNeuron keeps both. A run for another KubeNeuron does not take the
+setting from this one: without the flag, it applies the operator, which
+the installations share, with its `affinity` again.
 With GPU nodes allowed, the kubelet of a GPU node that runs the operator or
 the controller holds their rights; see
 [Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run). Without
@@ -453,9 +456,10 @@ operator; see [Metrics path](#metrics-path-specobservability).
   that port (by the node's address for a host-network exporter); a
   NetworkPolicy in the exporter's namespace must admit it as well.
 - The four images (collector, store, vmalert, Grafana) are pinned by digest
-  in the operator (override with `--otel-collector-image`,
-  `--metrics-store-image`, `--metrics-rules-image` and `--grafana-image`,
-  for a mirror) and in
+  in the operator (override with the operator flags
+  `--otel-collector-image`, `--metrics-store-image`, `--metrics-rules-image`
+  and `--grafana-image`, for a mirror; neither the Helm chart nor install.sh
+  sets them, so add them to the arguments of the operator Deployment) and in
   `deploy/kubernetes/dependencies/versions.lock.yaml`; they are pulled from
   their publishers, not redistributed by KubeNeuron.
 - **A Managed Grafana installs Grafana (AGPL-3.0), unmodified, pulled from
@@ -523,7 +527,10 @@ kubectl -n kube-neuron get deployment kubeneuron-operator
     (also attached to every release as `install-vX.Y.Z.sh`) performs the
     whole procedure below in one run: CRDs + operator, generated tokens
     and a panel admin password, a starter configuration in DryRun (it includes Approval policies that act only after you enable execution), and
-    a readiness wait — then prints how to access the panel. See [Signing in to the panel](operations.md#signing-in-to-the-panel). It does not
+    a readiness wait — then prints how to access the panel. See [Signing in to the panel](operations.md#signing-in-to-the-panel).
+    `--admin USER` names the panel user it creates (default `admin`;
+    `--admin ""` creates none), and `--manifest FILE` applies an install
+    manifest you downloaded earlier instead of downloading one. It does not
     generate TLS material; the operator issues that itself. It is the fastest path to a working
     DryRun installation; return to this page for production TLS,
     notifications, and real playbooks. In every mode, including `DryRun`,
@@ -541,8 +548,8 @@ kubectl -n kube-neuron get deployment kubeneuron-operator
     installation keeps what it has: the API and webhook tokens, the panel
     users and the KubeNeuron's spec, including its `observability` block
     (External endpoints and Secret references) or its lack of one. It
-    updates only the component images and, when you pass it,
-    `--observability`. `--uninstall` removes the
+    updates only the component images and, when you pass them,
+    `--observability` and `--allow-gpu-nodes`. `--uninstall` removes the
     installation while retaining SQLite state and the metrics store's claim;
     `--uninstall --delete-data` explicitly removes both after confirmation.
     Reinstall with the same name, namespace and storage settings to reuse it. See the [uninstall guide](uninstall.md) for Helm removal, data retention and node cleanup.

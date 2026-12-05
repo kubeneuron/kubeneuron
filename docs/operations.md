@@ -1851,8 +1851,8 @@ The operator renders one `--adapter=<vendor>` agent argument per entry and one
 `--adapter-option=<vendor>.<key>=<value>` per option, in vendor and key order,
 so editing the list rolls the agent DaemonSet once and reordering it changes
 nothing. Each vendor may appear once; the API server and the operator both
-reject a duplicate, a malformed vendor id, an option key outside
-`[A-Za-z0-9._-]`, a relative or `..` path, a device outside `/dev/`, and
+reject a duplicate, a malformed vendor id, an option key that is not 1 to
+63 characters of `[A-Za-z0-9._-]` starting with a letter or digit, a relative or `..` path, a device outside `/dev/`, and
 `/dev/kmsg` (the operator mounts it itself when node-level actions are enabled). Adapter tool directories come after the system
 directories on `PATH`, so a host binary never shadows one the agent image
 ships. When `spec.agent.hostTooling` is unset, the first `libDirs` entry of the

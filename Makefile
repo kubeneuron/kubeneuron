@@ -537,6 +537,10 @@ test-verify-pins:
 test-cloud-pack-render:
 	bash hack/test-cloud-pack-render.sh
 
+.PHONY: test-install-flags
+test-install-flags:
+	bash hack/test-install-flags.sh
+
 .PHONY: check-image-freshness
 check-image-freshness:
 	python3 -I hack/check-image-freshness.py

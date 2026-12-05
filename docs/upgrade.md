@@ -164,8 +164,11 @@ and names the command that deletes both; the installation stays Ready. While
 a new role that the installation needs does not exist, the operator does not
 set the condition, and Ready is False and names the role.
 
-- With install.sh, run this release's install.sh as for any upgrade. Once the
-  condition is True, it deletes the two of the installation it upgrades.
+- With install.sh, run this release's install.sh as for any upgrade. It
+  waits up to 120 seconds for the condition to become True, then deletes the
+  two of the installation it upgrades. If the condition is not True by then,
+  it deletes nothing, says that it kept them, and asks you to run it again
+  later.
 - With Helm or the install manifest, and for any other installation, delete
   them once the first command prints True:
 

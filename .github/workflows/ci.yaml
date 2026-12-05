@@ -707,6 +707,9 @@ jobs:
       - name: Compare installer cloud pack with the shipped manifests
         run: make test-cloud-pack-render
 
+      - name: Installer flags match its --help and the docs
+        run: make test-install-flags
+
       - name: Install manifest keeps each object's namespace
         run: make test-install-manifest-namespaces
 

@@ -40,7 +40,8 @@ spec:
     # slack:
     #   name: kubeneuron-slack
   workflowStore:
-    # SQLite is intended only for a single-controller dry-run installation.
+    # SQLite is for local development and a single controller replica; a
+    # highly available controller needs Postgres.
     type: SQLite
     sqlite:
       size: 5Gi
@@ -55,6 +56,8 @@ spec:
   # These four Secrets are installation-local. No service mesh or external
   # certificate operator is required; hack/kind-integration.sh generates
   # ephemeral fixtures with the same key and SAN contract for its smoke test.
+  # issuer is External when omitted: you create the Secrets, the operator
+  # does not. With issuer: Operator the operator issues and renews them.
   tls:
     serverSecretRef:
       name: kubeneuron-controller-tls
