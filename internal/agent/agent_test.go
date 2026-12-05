@@ -1234,6 +1234,40 @@ func TestNVIDIAAcceleratorReportRequiresRuntimeAttestation(t *testing.T) {
 	}
 }
 
+// A preflight probe that failed is named in the report; its error, which
+// can quote nvidia-smi's output, goes to the agent log only.
+func TestNVIDIAAcceleratorReportLogsPreflightProbeErrors(t *testing.T) {
+	clock := &testClock{now: time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)}
+	var logs bytes.Buffer
+	a := newTestAgent(t, "http://controller.invalid", clock, slog.New(slog.NewJSONHandler(&logs, nil)))
+	const output = "nvidia-smi-output-marker-41c9"
+	snapshot := eligibleNVIDIAPreflight(clock.Now())
+	snapshot.Readiness = nvidia.PreflightBlocked
+	snapshot.Reasons = []string{types.AdapterReason("driver version probe failed")}
+	snapshot.ProbeFailures = []nvidia.ProbeFailure{{Probe: "driver version", Err: "exit status 9 (output: " + output + ")"}}
+	a.nvidia = &nvidiaObservation{
+		preflight:      staticNVIDIAPreflight{report: snapshot},
+		driverVersion:  "550.54.15",
+		runtimeVersion: "gpu-operator-v24.9.2",
+		profileDigest:  "sha256:profile",
+	}
+
+	report, err := a.nvidiaAcceleratorReport(context.Background())
+	if err != nil {
+		t.Fatalf("nvidiaAcceleratorReport() error = %v", err)
+	}
+	if !slices.Contains(report.ReadinessReasons, "driver version probe failed; the agent log has the cause") {
+		t.Fatalf("report reasons = %q, want the failed probe named", report.ReadinessReasons)
+	}
+	if encoded, _ := json.Marshal(report); bytes.Contains(encoded, []byte(output)) {
+		t.Fatalf("report %s carries the probe's output", encoded)
+	}
+	if !strings.Contains(logs.String(), `"level":"WARN","msg":"NVIDIA preflight probe failed","probe":"driver version"`) ||
+		!strings.Contains(logs.String(), output) {
+		t.Fatalf("agent log = %s, want the probe's error at warning", logs.String())
+	}
+}
+
 func TestNVIDIAAcceleratorReportUsesObservedDriverVersionForRealRuntime(t *testing.T) {
 	clock := &testClock{now: time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)}
 	a := newTestAgent(t, "http://controller.invalid", clock, slog.New(slog.NewTextHandler(io.Discard, nil)))

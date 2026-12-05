@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -66,6 +67,61 @@ func TestAcceleratorReportsRequireKnownNodeAndExposeLatestEvidence(t *testing.T)
 	reports, err := c.AcceleratorReports(ctx, "node-a")
 	if err != nil || len(reports) != 1 || reports[0].ProfileDigest != report.ProfileDigest {
 		t.Fatalf("AcceleratorReports() = %+v, %v", reports, err)
+	}
+}
+
+// An NVIDIA agent up to this change put a failed preflight probe's error,
+// which can quote nvidia-smi's output, in its readiness reasons. Neither
+// such a report, nor one the store kept from before the upgrade, reaches an
+// operator reader with that text: the reason names the probe only.
+func TestAcceleratorReportsServeNoPreflightProbeOutput(t *testing.T) {
+	st, err := storesqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	c := New(st, nil, nil, nil, nil, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx := context.Background()
+	if err := st.UpsertNode(ctx, &types.Node{Name: "node-a"}); err != nil {
+		t.Fatal(err)
+	}
+	const output = "nvidia-smi-output-marker-41c9"
+	oldReasons := []string{
+		"partition topology probe failed: exit status 9 (output: " + output + ")",
+		"driver version probe failed: exit status 9 (output: " + output + ")",
+		"inventory probe failed: nvidia adapter: list GPUs: exit status 9 (output: " + output + ")",
+		"capability probe failed: " + output,
+		"node health probe failed: " + output,
+	}
+	want := []string{
+		"partition topology probe failed; the agent log has the cause",
+		"driver version probe failed; the agent log has the cause",
+		"inventory probe failed; the agent log has the cause",
+		"capability probe failed; the agent log has the cause",
+		"node health probe failed; the agent log has the cause",
+	}
+	stored := controllerAcceleratorReport()
+	stored.Readiness = types.AcceleratorReadinessNotReady
+	stored.ReadinessReasons = slices.Clone(oldReasons)
+	// Written past the controller, as a release before this change stored it.
+	if err := st.UpsertAcceleratorReport(ctx, &stored); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := c.AcceleratorReports(ctx, "node-a")
+	if err != nil || len(reports) != 1 || !slices.Equal(reports[0].ReadinessReasons, want) {
+		t.Fatalf("stored report served as %+v, %v; want reasons %q", reports, err, want)
+	}
+
+	posted := stored
+	posted.ObservedAt = stored.ObservedAt.Add(time.Second)
+	posted.ReadinessReasons = slices.Clone(oldReasons)
+	req := httptest.NewRequest("POST", types.AgentAcceleratorReportPath, nil)
+	if err := c.HandleAcceleratorReport(req, posted); err != nil {
+		t.Fatalf("HandleAcceleratorReport() error = %v", err)
+	}
+	reports, err = c.AcceleratorReports(ctx, "node-a")
+	if err != nil || len(reports) != 1 || !slices.Equal(reports[0].ReadinessReasons, want) {
+		t.Fatalf("posted report served as %+v, %v; want reasons %q", reports, err, want)
 	}
 }
 

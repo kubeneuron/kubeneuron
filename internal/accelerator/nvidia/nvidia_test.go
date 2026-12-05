@@ -5,6 +5,7 @@ package nvidia
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -356,6 +357,44 @@ func TestPreflightFailsClosedAndRetainsAllProbeReasons(t *testing.T) {
 		t.Fatalf("blocked preflight allowed reset: %+v", report)
 	}
 }
+
+// A failed probe's error can quote nvidia-smi's output. The reasons name the
+// probe only, as the report the agent sends carries them; the error is kept
+// apart for the agent log.
+func TestPreflightReasonsNameTheProbeNotItsOutput(t *testing.T) {
+	const output = "nvidia-smi-output-marker-41c9"
+	failed := errors.New("exit status 9 (output: " + output + ")")
+	driver := &failingProbesDriver{preflightDriver: &preflightDriver{listErr: failed}, err: failed}
+	adapter := newAdapter(t, Config{NodeName: "n1", PartitionTopology: PartitionTopologyNone}, driver)
+
+	report := adapter.Preflight(context.Background())
+	want := []string{
+		"partition topology probe failed; the agent log has the cause",
+		"driver version probe failed; the agent log has the cause",
+		"inventory probe failed; the agent log has the cause",
+	}
+	if report.Readiness != PreflightBlocked || !slices.Equal(report.Reasons, want) {
+		t.Fatalf("preflight = %q %q, want %q %q", report.Readiness, report.Reasons, PreflightBlocked, want)
+	}
+	var probes []string
+	for _, failure := range report.ProbeFailures {
+		probes = append(probes, failure.Probe)
+		if !strings.Contains(failure.Err, output) {
+			t.Fatalf("probe failure %+v lost the probe's error", failure)
+		}
+	}
+	if !slices.Equal(probes, []string{"partition topology", "driver version", "inventory"}) {
+		t.Fatalf("probe failures = %+v", report.ProbeFailures)
+	}
+}
+
+type failingProbesDriver struct {
+	*preflightDriver
+	err error
+}
+
+func (d *failingProbesDriver) PartitionTopology(context.Context) (string, error) { return "", d.err }
+func (d *failingProbesDriver) DriverVersion(context.Context) (string, error)     { return "", d.err }
 
 func TestPreflightBlocksEmptyInventory(t *testing.T) {
 	adapter := newAdapter(t, Config{NodeName: "n1", PartitionTopology: PartitionTopologyNone}, &preflightDriver{})

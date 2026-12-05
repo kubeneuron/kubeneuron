@@ -21,9 +21,15 @@ func TestNormalizeReadinessReasonsDropsTheCause(t *testing.T) {
 		"amd capabilities are invalid: " + marker,
 		"amd device amd-gpu-0 has no valid target: " + marker,
 		"amd health check of amd-gpu-0 failed: " + marker,
+		"partition topology probe failed: " + marker,
+		"driver version probe failed: " + marker,
+		"inventory probe failed: nvidia adapter: list GPUs: " + marker,
+		"capability probe failed: " + marker,
+		"node health probe failed: " + marker,
 		ReasonDCGMNotAvailable,
 		"amd device amd-gpu-1 health is degraded",
 		AdapterReason("amd inventory failed"),
+		ReasonPrefixResetUnavailable + "partition topology \"unknown\" is not explicitly unpartitioned",
 	}
 	NormalizeReadinessReasons(reasons)
 	want := []string{
@@ -36,9 +42,15 @@ func TestNormalizeReadinessReasonsDropsTheCause(t *testing.T) {
 		"amd capabilities are invalid; the agent log has the cause",
 		"amd device amd-gpu-0 has no valid target; the agent log has the cause",
 		"amd health check of amd-gpu-0 failed; the agent log has the cause",
+		"partition topology probe failed; the agent log has the cause",
+		"driver version probe failed; the agent log has the cause",
+		"inventory probe failed; the agent log has the cause",
+		"capability probe failed; the agent log has the cause",
+		"node health probe failed; the agent log has the cause",
 		ReasonDCGMNotAvailable,
 		"amd device amd-gpu-1 health is degraded",
 		"amd inventory failed; the agent log has the cause",
+		ReasonPrefixResetUnavailable + "partition topology \"unknown\" is not explicitly unpartitioned",
 	}
 	if !slices.Equal(reasons, want) {
 		t.Fatalf("NormalizeReadinessReasons() =\n%q\nwant\n%q", reasons, want)

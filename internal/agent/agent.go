@@ -2044,6 +2044,11 @@ func (a *Agent) nvidiaAcceleratorReportWithProfile(ctx context.Context, profile 
 	preflightCtx, cancel := context.WithTimeout(ctx, nvidiaReportTimeout)
 	defer cancel()
 	snapshot := a.nvidia.preflight.Preflight(preflightCtx)
+	// The report names a probe that failed; its error, which can quote
+	// nvidia-smi's output, stays in this log.
+	for _, failure := range snapshot.ProbeFailures {
+		a.log.Warn("NVIDIA preflight probe failed", "probe", failure.Probe, "err", failure.Err)
+	}
 
 	observedAt := snapshot.Inventory.ObservedAt
 	if observedAt.IsZero() {

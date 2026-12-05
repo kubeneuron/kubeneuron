@@ -105,10 +105,27 @@ type PreflightReport struct {
 	Inventory    accelerator.Inventory     `json:"inventory"`
 	Capabilities accelerator.CapabilitySet `json:"capabilities,omitempty"`
 	NodeHealth   accelerator.HealthReport  `json:"node_health"`
+	// ProbeFailures holds the error of each probe that failed. Its reason in
+	// Reasons names only the probe: the error can quote nvidia-smi's output,
+	// which the caller logs and does not report.
+	ProbeFailures []ProbeFailure `json:"probe_failures,omitempty"`
 
 	nodeName                    string
 	physicalDeviceIDs           map[string]struct{}
 	physicalDeviceResetEligible bool
+}
+
+// ProbeFailure is one preflight probe that failed and its error.
+type ProbeFailure struct {
+	Probe string `json:"probe"`
+	Err   string `json:"error"`
+}
+
+// probeFailed records a failed probe: the report's reason names the probe,
+// and the error goes only to ProbeFailures.
+func (r *PreflightReport) probeFailed(probe string, err error) {
+	r.Reasons = append(r.Reasons, types.AdapterReason(probe+" probe failed"))
+	r.ProbeFailures = append(r.ProbeFailures, ProbeFailure{Probe: probe, Err: err.Error()})
 }
 
 // Ready reports whether this snapshot is eligible for all actions that the
@@ -392,15 +409,15 @@ func (a *Adapter) Preflight(ctx context.Context) PreflightReport {
 		nodeName:  a.cfg.NodeName,
 	}
 	if topologyErr != nil {
-		report.Reasons = append(report.Reasons, fmt.Sprintf("partition topology probe failed: %v", topologyErr))
+		report.probeFailed("partition topology", topologyErr)
 	}
 	if driverVersionErr != nil {
-		report.Reasons = append(report.Reasons, fmt.Sprintf("driver version probe failed: %v", driverVersionErr))
+		report.probeFailed("driver version", driverVersionErr)
 	}
 
 	inventory, inventoryErr := a.inventory(ctx, topology, driverVersion)
 	if inventoryErr != nil {
-		report.Reasons = append(report.Reasons, fmt.Sprintf("inventory probe failed: %v", inventoryErr))
+		report.probeFailed("inventory", inventoryErr)
 	} else {
 		report.Inventory = inventory
 		if err := validatePreflightInventory(inventory, a.cfg.NodeName); err != nil {
@@ -412,7 +429,7 @@ func (a *Adapter) Preflight(ctx context.Context) PreflightReport {
 
 	capabilities, capabilitiesErr := a.capabilities(ctx, topology)
 	if capabilitiesErr != nil {
-		report.Reasons = append(report.Reasons, fmt.Sprintf("capability probe failed: %v", capabilitiesErr))
+		report.probeFailed("capability", capabilitiesErr)
 	} else {
 		report.Capabilities = capabilities
 		if err := capabilities.Validate(); err != nil {
@@ -427,7 +444,7 @@ func (a *Adapter) Preflight(ctx context.Context) PreflightReport {
 	}
 	nodeHealth, healthErr := a.CheckHealth(ctx, nodeTarget)
 	if healthErr != nil {
-		report.Reasons = append(report.Reasons, fmt.Sprintf("node health probe failed: %v", healthErr))
+		report.probeFailed("node health", healthErr)
 	} else {
 		report.NodeHealth = nodeHealth
 		if err := validateNodeHealth(nodeHealth, nodeTarget); err != nil {

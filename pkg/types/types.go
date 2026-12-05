@@ -1221,6 +1221,11 @@ var adapterReasonWithCause = regexp.MustCompile(`^((?:nvidia|amd|intel|google|aw
 	`(?:accelerator adapter is unavailable|inventory failed|inventory is invalid|capabilities unavailable|capabilities are invalid|` +
 	`device \S+ has no valid target|health check of \S+ failed)): `)
 
+// preflightReasonWithCause matches a reason an NVIDIA agent older than
+// v1.0.0 wrote with a preflight probe's error, which can quote nvidia-smi's
+// output, after the probe that failed.
+var preflightReasonWithCause = regexp.MustCompile(`^((?:partition topology|driver version|inventory|capability|node health) probe failed): `)
+
 // NormalizeReadinessReasons rewrites, in place, the readiness reasons that
 // carry the text of a failed probe or adapter call, as older agents wrote
 // them, into the reasons current agents write. The prefixes the controller
@@ -1234,6 +1239,8 @@ func NormalizeReadinessReasons(reasons []string) {
 			reasons[i] = ReasonDCGMDiscoveryProbeFailed
 		default:
 			if m := adapterReasonWithCause.FindStringSubmatch(reason); m != nil {
+				reasons[i] = AdapterReason(m[1])
+			} else if m := preflightReasonWithCause.FindStringSubmatch(reason); m != nil {
 				reasons[i] = AdapterReason(m[1])
 			}
 		}
