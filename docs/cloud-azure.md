@@ -408,7 +408,9 @@ can still refuse a call after the pool has been grown.
 `kubeneuronctl pools` runs the same check. When it fails, the incident and
 the pool row name the missing actions, or the error code Azure answered with,
 and what to do; the Azure error itself goes to the controller log only, as
-its request URL names the subscription and resource group.
+its request URL names the subscription and resource group. When Azure refuses
+the permissions read itself (HTTP 401 or 403), grant `Microsoft.Authorization/permissions/read`
+to the identity KubeNeuron uses, or check that it is the identity you expect.
 
 ## What needs a live AKS cluster
 

@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/cloudid"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
@@ -133,17 +135,29 @@ func (p *Provider) CheckReplacePermission(ctx context.Context, instanceID string
 
 // permissionReadHold says why the permission check could not be made. The ARM
 // error carries the request URL, with the subscription and resource group, so
-// it stays in Cause, for the controller log; only its code is shown.
+// it stays in Cause, for the controller log; only its code is shown. Only an
+// authorization answer (401 or 403) means the identity may not read its own
+// permissions and gets the advice to grant it; any other answer, or none, gets
+// no advice beyond the next check.
 func permissionReadHold(pool string, err error) error {
+	hold := &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Cause: err,
+		Action: "KubeNeuron checks again every minute."}
 	answer := "the Azure Resource Manager call failed"
 	if codes := errorCodes(err); len(codes) > 0 && codes[0] != "" {
 		answer = "Azure Resource Manager answered " + cloudid.Show(codes[0], "an unknown code")
 	}
-	return &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Cause: err,
-		Reason:     fmt.Sprintf("KubeNeuron could not read the controller's permissions on agent pool %s: %s.", pool, answer),
-		Action:     "KubeNeuron checks again every minute.",
-		PoolReason: "could not read permissions: " + answer}
+	var re *azcore.ResponseError
+	if errors.As(err, &re) && (re.StatusCode == http.StatusUnauthorized || re.StatusCode == http.StatusForbidden) {
+		hold.Action = "Grant Microsoft.Authorization/permissions/read to the identity KubeNeuron uses, or check that it is the identity you expect. " + hold.Action
+		hold.PoolAction = readPermissionsAction
+	}
+	hold.Reason = fmt.Sprintf("KubeNeuron could not read the controller's permissions on agent pool %s: %s.", pool, answer)
+	hold.PoolReason = "could not read permissions: " + answer
+	return hold
 }
+
+// readPermissionsAction is fixed text: Azure's answer stays in PoolReason.
+const readPermissionsAction = "grant Microsoft.Authorization/permissions/read to the identity KubeNeuron uses, or check that identity"
 
 // allowed applies Azure RBAC to one action: some permission grants it and that
 // same permission does not exclude it. Deny assignments are not listed here and

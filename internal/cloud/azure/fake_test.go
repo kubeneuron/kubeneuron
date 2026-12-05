@@ -354,6 +354,16 @@ func armFailure(outer, inner string) error {
 	})
 }
 
+// armAnswer is an ARM error response with the given status and code.
+func armAnswer(status int, code string) error {
+	body := fmt.Sprintf(`{"error":{"code":%q,"message":"read failed"}}`, code)
+	req, _ := http.NewRequest(http.MethodGet, "https://management.azure.com/x", nil)
+	return runtime.NewResponseError(&http.Response{
+		StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}},
+		Body: io.NopCloser(bytes.NewBufferString(body)), Request: req,
+	})
+}
+
 // armDenied is ARM's refusal of the permissions read, the subscription in its
 // URL and message as Azure sends them.
 func armDenied() error {
