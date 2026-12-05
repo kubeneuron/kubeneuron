@@ -33,8 +33,7 @@ serviceAccount:
   # kubeneuron-operator-* names. Earlier charts named those after this value
   # too: an upgrade of a release installed with another value creates the
   # kubeneuron-operator-* ones and deletes those named after it. The
-  # operator's messages name the ServiceAccount kubeneuron-operator whatever
-  # this value is.
+  # commands the operator prints name this ServiceAccount.
   name: kubeneuron-operator
 
 # Namespaces where KubeNeuron installations may be: the spec.namespace of

@@ -189,6 +189,7 @@ func main() {
 		// The chart sets POD_NAMESPACE; the collector admits the operator's
 		// own telemetry from that namespace only.
 		OperatorNamespace:       os.Getenv("POD_NAMESPACE"),
+		OperatorServiceAccount:  os.Getenv("POD_SERVICE_ACCOUNT"),
 		InstallationNamespaces:  namespaces,
 		UnusableNamespaces:      access.Unusable,
 		UnusableGrantNamespaces: access.GrantUnusable,

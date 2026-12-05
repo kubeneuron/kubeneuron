@@ -85,6 +85,10 @@ type KubeNeuronReconciler struct {
 	// NetworkPolicy admits the operator's pods from there. Empty admits
 	// them from any namespace.
 	OperatorNamespace string
+	// OperatorServiceAccount is the name of the operator's ServiceAccount,
+	// which the commands the operator prints bind or check. Empty means
+	// kubeneuron-operator, the name before the Deployment passed it.
+	OperatorServiceAccount string
 	// InstallationNamespaces are the namespaces the operator manages
 	// installations in (--installation-namespaces, the Helm value
 	// installationNamespaces): its cache and its permissions cover these

@@ -218,14 +218,17 @@ func (r *KubeNeuronReconciler) watchesNamespaces() bool {
 }
 
 // operatorAccount is the operator's ServiceAccount, as a RoleBinding names
-// it: kubeneuron-operator in the operator's namespace, as the install
-// manifest and the chart make it.
+// it: the one its Deployment runs as, in the operator's namespace.
 func (r *KubeNeuronReconciler) operatorAccount() string {
 	namespace := r.OperatorNamespace
 	if namespace == "" {
 		namespace = DefaultInstallationNamespaces
 	}
-	return namespace + ":kubeneuron-operator"
+	account := r.OperatorServiceAccount
+	if account == "" {
+		account = "kubeneuron-operator"
+	}
+	return namespace + ":" + account
 }
 
 // bindCommand is the command that binds the ClusterRole name to the
