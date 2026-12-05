@@ -2289,12 +2289,25 @@ else
 	headline=$(printf '\033[1;33mKubeNeuron is Ready; metrics are not: %s.\033[0m' "$(component_names "$observability")")
 fi
 
+# The API token and the controller's https, as the installation names them:
+# a re-run keeps the spec of an existing installation, which may name others
+# than a new one. Only the names are read, never what the Secrets hold.
+IFS='|' read -r api_token_secret api_token_key api_tls_secret < <(kubectl get kubeneuron "$NAME" \
+	-o jsonpath='{.spec.notifications.operatorAPIToken.name}|{.spec.notifications.operatorAPIToken.key}|{.spec.tls.publicServerSecretRef.name}') || :
+api_token_secret=${api_token_secret:-$NAME-operator-api-token}
+api_token_key=${api_token_key:-token}
+api_server="--server http://127.0.0.1:8080"
+[[ -z $api_tls_secret ]] || api_server="--server https://127.0.0.1:8080 --ca-file kubeneuron-ca.crt"
 cat <<EOF
 
 $headline
 
-  Panel / API   http://127.0.0.1:8080 once the port-forward under Next steps is running
 EOF
+if [[ -n $api_tls_secret ]]; then
+	echo '  Panel / API   https://127.0.0.1:8080 once the port-forward under Next steps is running'
+else
+	echo '  Panel / API   http://127.0.0.1:8080 once the port-forward under Next steps is running'
+fi
 if ((panel_admin_written)); then
 	cat <<EOF
   Sign in       $ADMIN_USER; the generated password is in Secret $NAME-panel-admin:
@@ -2306,7 +2319,11 @@ elif ((panel_users_kept)); then
   Sign in       unchanged: the $NAME-panel-users Secret was kept
 EOF
 fi
-printf '  API token     stored in Secret %s-operator-api-token; the status command below loads it.\n' "$NAME"
+if [[ $api_token_key == token ]]; then
+	printf '  API token     stored in Secret %s; the status command below loads it.\n' "$api_token_secret"
+else
+	printf '  API token     stored in Secret %s, key %s; the status command below loads it.\n' "$api_token_secret" "$api_token_key"
+fi
 execution_mode=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.spec.safety.executionMode}')
 if [[ $execution_mode == DryRun ]]; then
 	echo "  Mode          DryRun — detection, workflows, approvals, audit; no node is touched."
@@ -2372,15 +2389,22 @@ else
 fi
 echo '  In a second terminal, start port forwarding to the controller and leave it running.'
 printf '  kubectl -n %q port-forward service/%q-controller 8080:8080\n' "$NS" "$NAME"
-echo "  Back in the first terminal, load the API token from the Kubernetes Secret and check the controller's status."
+if [[ -n $api_tls_secret ]]; then
+	printf '  The controller serves https with the certificate in Secret %s. Back in the first terminal, save its CA: the command below writes it from the Secret'\''s ca.crt. If the Secret has no ca.crt, the file is empty: get the CA certificate from whoever issued the certificate and save it as kubeneuron-ca.crt. The commands below reach the controller as 127.0.0.1, so the certificate must name 127.0.0.1; if it does not, put a name it carries that leads to 127.0.0.1 in --server.\n' "$api_tls_secret"
+	# shellcheck disable=SC2016
+	printf '  kubectl -n %q get secret %q -o jsonpath='\''{.data.ca\\.crt}'\'' | base64 -d > kubeneuron-ca.crt\n' "$NS" "$api_tls_secret"
+	echo "  Then load the API token from the Kubernetes Secret and check the controller's status."
+else
+	echo "  Back in the first terminal, load the API token from the Kubernetes Secret and check the controller's status."
+fi
 # shellcheck disable=SC2016
-printf '  KUBENEURONCTL_TOKEN=$(kubectl -n %q get secret %q -o jsonpath='\''{.data.token}'\'' | base64 -d) && export KUBENEURONCTL_TOKEN && kubeneuronctl --server http://127.0.0.1:8080 status\n' "$NS" "$NAME-operator-api-token"
+printf '  KUBENEURONCTL_TOKEN=$(kubectl -n %q get secret %q -o jsonpath='\''{.data.%s}'\'' | base64 -d) && export KUBENEURONCTL_TOKEN && kubeneuronctl %s status\n' "$NS" "$api_token_secret" "${api_token_key//./\\.}" "$api_server"
 if [[ $execution_mode == DryRun ]]; then
 	echo '  In the first terminal, open a DryRun incident for the fictitious node quickstart-demo.'
-	echo '  kubeneuronctl --server http://127.0.0.1:8080 remediate quickstart-demo --class xid-app'
+	echo "  kubeneuronctl $api_server remediate quickstart-demo --class xid-app"
 	echo '  KubeNeuron records the incident and closes it as node-unknown, because the cluster has no node of that name.'
 	echo '  To see what KubeNeuron does on a node of this cluster, run the same command with a name from kubectl get nodes. In DryRun it performs no node actions.'
-	echo '  kubeneuronctl --server http://127.0.0.1:8080 remediate <node> --class xid-app'
+	echo "  kubeneuronctl $api_server remediate <node> --class xid-app"
 fi
 
 # Last, what does not run of what the installer put on the cluster.

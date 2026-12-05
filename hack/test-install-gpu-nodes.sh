@@ -36,6 +36,11 @@ case " $* " in
 	else
 		printf '%s\n' "${OPERATOR_ARGS:-}"
 	fi ;;
+# API_SPEC: the installation's API token Secret, its key and its public
+# server Secret, as name|key|name.
+*" get kubeneuron kubeneuron -o jsonpath={.spec.notifications.operatorAPIToken.name}|{.spec.notifications.operatorAPIToken.key}|{.spec.tls.publicServerSecretRef.name} "*)
+	printf '%s' "${API_SPEC:-}" ;;
+*" get kubeneuron kubeneuron -o jsonpath={.spec.safety.executionMode} "*) printf '%s' "${MODE:-}" ;;
 *" get nodes -o jsonpath={.items[*].spec.providerID} "*) printf '%s' "${PROVIDER_IDS:-}" ;;
 *" get nodes -o name "*) for node in ${NODES:-}; do echo "node/${node%%:*}"; done ;;
 *" get nodes -l "*)
@@ -495,4 +500,27 @@ done
 grep -Fxq "  Panel / API   http://127.0.0.1:8080 once the port-forward under Next steps is running" <(plain) ||
 	fail "the panel's address does not say it needs the port-forward"
 grep -Fxq "Next steps" <(plain) || fail "the summary has no Next steps"
+# A new installation's token Secret and http, as the kind run pins them.
+MODE=DryRun NODES="a:kubernetes.io/os=linux" install || fail "install in DryRun failed"
+default_lines="  API token     stored in Secret kubeneuron-operator-api-token; the status command below loads it.
+  Back in the first terminal, load the API token from the Kubernetes Secret and check the controller's status.
+  KUBENEURONCTL_TOKEN=\$(kubectl -n kube-neuron get secret kubeneuron-operator-api-token -o jsonpath='{.data.token}' | base64 -d) && export KUBENEURONCTL_TOKEN && kubeneuronctl --server http://127.0.0.1:8080 status
+  kubeneuronctl --server http://127.0.0.1:8080 remediate quickstart-demo --class xid-app"
+while IFS= read -r line; do
+	grep -Fxq -- "$line" <(plain) || fail "a new installation does not print: $line"
+done <<<"$default_lines"
+# An installation whose spec names another token Secret and key, and a
+# public server Secret: the commands name those, and https with its CA.
+API_SPEC='ops-token|api.key|ops-tls' MODE=DryRun NODES="a:kubernetes.io/os=linux" install || fail "install with another token Secret failed"
+custom_lines="  Panel / API   https://127.0.0.1:8080 once the port-forward under Next steps is running
+  API token     stored in Secret ops-token, key api.key; the status command below loads it.
+  kubectl -n kube-neuron get secret ops-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > kubeneuron-ca.crt
+  KUBENEURONCTL_TOKEN=\$(kubectl -n kube-neuron get secret ops-token -o jsonpath='{.data.api\.key}' | base64 -d) && export KUBENEURONCTL_TOKEN && kubeneuronctl --server https://127.0.0.1:8080 --ca-file kubeneuron-ca.crt status
+  kubeneuronctl --server https://127.0.0.1:8080 --ca-file kubeneuron-ca.crt remediate quickstart-demo --class xid-app"
+while IFS= read -r line; do
+	grep -Fxq -- "$line" <(plain) || fail "an installation with another token Secret does not print: $line"
+done <<<"$custom_lines"
+grep -Fq 'If the Secret has no ca.crt, the file is empty' <(plain) || fail "an installation with https does not say what to do without ca.crt"
+! grep -Fq -e 'kubeneuron-operator-api-token' -e 'http://' <(plain) || fail "an installation with another token Secret names the default one or http"
+grep -Fq generated-secret- <(plain) && fail "the summary carries a generated secret"
 echo "install on GPU nodes: OK"
