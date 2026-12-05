@@ -93,10 +93,10 @@ func (c *Controller) handOverNotAllowedReset(ctx context.Context, inc *types.Inc
 // ways on are to allow the reset or to bind a playbook without one.
 func notAllowedResetHandover(inc *types.Incident, refusal resetNotAllowedError, step *playbook.Step, hold nodeHold) handover {
 	because := fmt.Sprintf("runtime profile %s does not allow a GPU reset (reset-device is not in its spec.allowedActions)", refusal.profile)
-	allow := fmt.Sprintf("To let KubeNeuron reset GPUs on this node, add reset-device to spec.allowedActions of runtime profile %s; %s.", refusal.profile, allowActionsDoc)
+	allow := fmt.Sprintf("To let KubeNeuron reset GPUs on this node, add an entry with action reset-device to spec.allowedActions of runtime profile %s; %s.", refusal.profile, allowActionsDoc)
 	if refusal.profile == "" {
 		because = "no AcceleratorRuntimeProfile selects this node, and a GPU reset needs one that allows it"
-		allow = "To let KubeNeuron reset GPUs on this node, create an AcceleratorRuntimeProfile that selects the node and has reset-device in spec.allowedActions; " + allowActionsDoc + "."
+		allow = "To let KubeNeuron reset GPUs on this node, create an AcceleratorRuntimeProfile that selects the node and has an entry with action reset-device in spec.allowedActions; " + allowActionsDoc + "."
 	}
 	what := fmt.Sprintf("KubeNeuron did not start playbook %s on node %s: %s.", inc.Playbook, inc.Target.Node, because)
 	if step != nil {

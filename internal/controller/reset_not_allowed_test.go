@@ -127,7 +127,7 @@ func TestProfileWithoutResetGoesToAPersonBeforeTheFirstStep(t *testing.T) {
 			}
 			want := "KubeNeuron did not start playbook drain-and-reset on node node-a: runtime profile nvidia-h100-observe does not allow a GPU reset " +
 				"(reset-device is not in its spec.allowedActions). KubeNeuron ran no step of this playbook: the node was not cordoned or drained by this incident. " +
-				"To let KubeNeuron reset GPUs on this node, add reset-device to spec.allowedActions of runtime profile nvidia-h100-observe; " + allowActionsSee + " " +
+				"To let KubeNeuron reset GPUs on this node, add an entry with action reset-device to spec.allowedActions of runtime profile nvidia-h100-observe; " + allowActionsSee + " " +
 				"If you do not want a GPU reset here, bind this fault class to a playbook without a GPU reset step. " +
 				"To keep new pods off the node meanwhile, run kubectl cordon node-a. After you handle the node, run kubeneuronctl resolve inc-observe"
 			entries := trail(t, f.st, "inc-observe")
@@ -166,7 +166,7 @@ func TestNoRuntimeProfileGoesToAPersonBeforeTheFirstStep(t *testing.T) {
 			}
 			want := "KubeNeuron did not start playbook drain-and-reset on node node-a: no AcceleratorRuntimeProfile selects this node, " +
 				"and a GPU reset needs one that allows it. KubeNeuron ran no step of this playbook: the node was not cordoned or drained by this incident. " +
-				"To let KubeNeuron reset GPUs on this node, create an AcceleratorRuntimeProfile that selects the node and has reset-device " +
+				"To let KubeNeuron reset GPUs on this node, create an AcceleratorRuntimeProfile that selects the node and has an entry with action reset-device " +
 				"in spec.allowedActions; " + allowActionsSee + " " + bindAnother + " " +
 				"To keep new pods off the node meanwhile, run kubectl cordon node-a. After you handle the node, run kubeneuronctl resolve inc-none"
 			entries := trail(t, f.st, "inc-none")
@@ -268,7 +268,7 @@ func TestProfileChangedAfterTheDrainGoesToAPerson(t *testing.T) {
 			want := "KubeNeuron did not run step reset of playbook drain-and-reset on node node-a: runtime profile nvidia-h100-observe " +
 				"does not allow a GPU reset (reset-device is not in its spec.allowedActions). Earlier steps of this incident cordoned and drained " +
 				"the node. It stays cordoned while this incident is open: when you resolve the incident, KubeNeuron uncordons it unless another remediation still holds it. " +
-				"To let KubeNeuron reset GPUs on this node, add reset-device to spec.allowedActions of runtime profile nvidia-h100-observe; " + allowActionsSee + " " +
+				"To let KubeNeuron reset GPUs on this node, add an entry with action reset-device to spec.allowedActions of runtime profile nvidia-h100-observe; " + allowActionsSee + " " +
 				bindAnother + " After you handle the node, run kubeneuronctl resolve inc-late"
 			entries := trail(t, f.st, "inc-late")
 			f.assertHandedOver(t, entries, want, observeCause)
@@ -308,7 +308,7 @@ func TestProfileChangedWhileTheResetStepWaitsForApprovalGoesToAPerson(t *testing
 	want := "KubeNeuron did not run step reset of playbook drain-and-reset on node node-a: runtime profile nvidia-h100-observe " +
 		"does not allow a GPU reset (reset-device is not in its spec.allowedActions). Earlier steps of this incident cordoned and drained " +
 		"the node. It stays cordoned while this incident is open: when you resolve the incident, KubeNeuron uncordons it unless another remediation still holds it. " +
-		"To let KubeNeuron reset GPUs on this node, add reset-device to spec.allowedActions of runtime profile nvidia-h100-observe; " + allowActionsSee + " " +
+		"To let KubeNeuron reset GPUs on this node, add an entry with action reset-device to spec.allowedActions of runtime profile nvidia-h100-observe; " + allowActionsSee + " " +
 		bindAnother + " After you handle the node, run kubeneuronctl resolve inc-late"
 	f.assertHandedOver(t, entries, want, observeCause)
 	f.assertNoSecondDisruption(t, entries)
@@ -333,7 +333,7 @@ func TestResetGateRefusalByTheProfileGoesToAPerson(t *testing.T) {
 	}
 	want := "KubeNeuron did not run step reset of playbook drain-and-reset on node node-a: no AcceleratorRuntimeProfile selects this node, " +
 		"and a GPU reset needs one that allows it. The node was not cordoned or drained by this incident. " +
-		"To let KubeNeuron reset GPUs on this node, create an AcceleratorRuntimeProfile that selects the node and has reset-device " +
+		"To let KubeNeuron reset GPUs on this node, create an AcceleratorRuntimeProfile that selects the node and has an entry with action reset-device " +
 		"in spec.allowedActions; " + allowActionsSee + " " + bindAnother + " " +
 		"To keep new pods off the node meanwhile, run kubectl cordon node-a. After you handle the node, run kubeneuronctl resolve inc-gate"
 	entries := trail(t, f.st, "inc-gate")
@@ -383,7 +383,7 @@ func TestNotAllowedResetHandoverSaysWhatBecameOfTheNode(t *testing.T) {
 	const (
 		started = "KubeNeuron did not start playbook custom on node node-a: runtime profile p does not allow a GPU reset (reset-device is not in its spec.allowedActions)."
 		stopped = "KubeNeuron did not run step reset of playbook custom on node node-a: runtime profile p does not allow a GPU reset (reset-device is not in its spec.allowedActions)."
-		ways    = `To let KubeNeuron reset GPUs on this node, add reset-device to spec.allowedActions of runtime profile p; see "Allow actions on a GPU node" in docs/accelerator-runtime-profiles.md. ` + bindAnother
+		ways    = `To let KubeNeuron reset GPUs on this node, add an entry with action reset-device to spec.allowedActions of runtime profile p; see "Allow actions on a GPU node" in docs/accelerator-runtime-profiles.md. ` + bindAnother
 		cordon  = " To keep new pods off the node meanwhile, run kubectl cordon node-a."
 		after   = " After you handle the node, run"
 	)

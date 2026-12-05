@@ -42,7 +42,7 @@ func observationProfileSnapshot(now time.Time) Snapshot {
 const (
 	noActionAllowed = "the runtime profile nvidia-a100 allows none of the GPU actions that the agent reports on this node, " +
 		"so KubeNeuron runs no GPU reset here"
-	allowTheReset = `. To allow a GPU reset, add reset-device to spec.allowedActions of the profile; ` +
+	allowTheReset = `. To allow a GPU reset, add an entry with action reset-device to spec.allowedActions of the profile; ` +
 		`see "Allow actions on a GPU node" in docs/accelerator-runtime-profiles.md`
 	noActionReported = "the agent on this node reports no GPU action, so KubeNeuron runs no GPU reset here"
 )

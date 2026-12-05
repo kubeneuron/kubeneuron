@@ -1124,7 +1124,7 @@ func TestPanelReadinessShowsANodeWhoseProfileAllowsNoActionInGrey(t *testing.T) 
 		`class="state ObservedOnly noaction"`, ">no GPU action allowed</div>", `<span class="reason">NoActionAllowed</span>`,
 		">review_runtime_profile</div>",
 		">the runtime profile nvidia-t4 allows none of the GPU actions that the agent reports on this node, " +
-			"so KubeNeuron runs no GPU reset here. To allow a GPU reset, add reset-device to spec.allowedActions of the profile; " +
+			"so KubeNeuron runs no GPU reset here. To allow a GPU reset, add an entry with action reset-device to spec.allowedActions of the profile; " +
 			"see &quot;Allow actions on a GPU node&quot; in docs/accelerator-runtime-profiles.md</div>",
 	} {
 		if !strings.Contains(row, want) {

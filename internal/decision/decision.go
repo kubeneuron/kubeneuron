@@ -1035,7 +1035,7 @@ func noActionAllowedExplanation(s Snapshot) string {
 	for _, capability := range s.Report.Capabilities {
 		if capability.Action == types.AcceleratorActionResetDevice &&
 			slices.Contains(capability.Scopes, types.AcceleratorScopePhysicalDevice) {
-			return text + `. To allow a GPU reset, add reset-device to spec.allowedActions of the profile; ` +
+			return text + `. To allow a GPU reset, add an entry with action reset-device to spec.allowedActions of the profile; ` +
 				`see "Allow actions on a GPU node" in docs/accelerator-runtime-profiles.md`
 		}
 	}
@@ -1216,18 +1216,18 @@ func resetUnavailableNamed(report types.AgentAcceleratorReport) bool {
 func topologyExplanation(s Snapshot) string {
 	if s.Report == nil || s.Report.Readiness != types.AcceleratorReadinessReady || s.Topology == nil {
 		return "the GPUs on this node are partitioned or shared, or the agent could not tell how they are divided, " +
-			"so KubeNeuron runs no GPU reset and no diagnostic here. To see what the agent found, run kubeneuronctl topology " + s.Node.Name
+			"so KubeNeuron runs no GPU reset and no diagnostic here. To see what the agent found, run kubeneuronctl nodes topology " + s.Node.Name
 	}
 	causes, shared := topologyCauses(s.Topology.Reasons)
 	if shared {
 		return fmt.Sprintf("KubeNeuron does not reset this GPU as a whole device: it is partitioned or shared (%s), "+
-			"and such a reset would hit every workload on it. To see how the GPU is divided, run kubeneuronctl topology %s", causes, s.Node.Name)
+			"and such a reset would hit every workload on it. To see how the GPU is divided, run kubeneuronctl nodes topology %s", causes, s.Node.Name)
 	}
 	if causes != "" {
 		causes = " (" + causes + ")"
 	}
 	return fmt.Sprintf("KubeNeuron does not reset this GPU as a whole device: it could not tell how the GPU is divided%s. "+
-		"To see what it found, run kubeneuronctl topology %s", causes, s.Node.Name)
+		"To see what it found, run kubeneuronctl nodes topology %s", causes, s.Node.Name)
 }
 
 // topologyWords puts the classifier's reasons in KubeNeuron's words.

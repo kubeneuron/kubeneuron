@@ -352,7 +352,7 @@ func (s *Server) requireOperatorAccess(verb, subresource string, next http.Handl
 				http.Error(w, "A panel session cannot download the workflow-store backup. Download it with your own Kubernetes token, which needs "+BackupRuleHint+", or with the operator API token: GET /api/v1/backup with the token as a bearer credential.", http.StatusForbidden)
 				return
 			case diagnosticsSubresource:
-				http.Error(w, "A panel session cannot read an incident's details. Read them with kubeneuronctl incidents show --details and your own Kubernetes token, which needs "+DiagnosticsRuleHint+", or with the operator API token.", http.StatusForbidden)
+				http.Error(w, "A panel session cannot read an incident's details. Read them with kubeneuronctl incidents show <id> --details and your own Kubernetes token, which needs "+DiagnosticsRuleHint+", or with the operator API token.", http.StatusForbidden)
 				return
 			}
 			if verb != "get" {

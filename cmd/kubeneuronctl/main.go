@@ -1189,7 +1189,7 @@ func cmdAcknowledge() *cobra.Command {
 	}
 	command.Flags().String("actor", "", "audited actor (default: $USER)")
 	command.Flags().String("reason", "", "acknowledgement rationale recorded in audit")
-	command.Flags().Int("resource-version", 0, "optimistic version from incidents show (0 reads current)")
+	command.Flags().Int("resource-version", 0, "optimistic version, as acknowledge and resolve print it and GET /api/v1/incidents/{id} returns it (0 reads current)")
 	return command
 }
 
@@ -1240,7 +1240,7 @@ func cmdResolve() *cobra.Command {
 	command.Flags().Bool("cloud-operation-settled", false, "Record that you verified the cloud operation completed or was canceled, and release the node for repair. KubeNeuron does not verify this. Include what you checked in --reason.")
 	command.Flags().String("actor", "", "audited actor (default: $USER)")
 	command.Flags().String("reason", "", "resolution rationale recorded in audit")
-	command.Flags().Int("resource-version", 0, "optimistic version from incidents show (0 reads current)")
+	command.Flags().Int("resource-version", 0, "optimistic version, as acknowledge and resolve print it and GET /api/v1/incidents/{id} returns it (0 reads current)")
 	return command
 }
 

@@ -124,7 +124,7 @@ func TestReadinessCommandExplainsANodeWhoseProfileAllowsNoAction(t *testing.T) {
 		"gpu-t4  ObservedOnly  nvidia-t4  NoActionAllowed\n" +
 		"\n" +
 		"gpu-t4: the runtime profile nvidia-t4 allows none of the GPU actions that the agent reports on this node, " +
-		"so KubeNeuron runs no GPU reset here. To allow a GPU reset, add reset-device to spec.allowedActions of the profile; " +
+		"so KubeNeuron runs no GPU reset here. To allow a GPU reset, add an entry with action reset-device to spec.allowedActions of the profile; " +
 		"see \"Allow actions on a GPU node\" in docs/accelerator-runtime-profiles.md\n"
 	if got != want {
 		t.Errorf("readiness output:\n%s\nwant:\n%s", got, want)

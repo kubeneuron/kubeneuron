@@ -42,13 +42,13 @@ func TestTopologyUnqualifiedIsExplained(t *testing.T) {
 		want string
 	}{
 		"report not ready, GPUs partitioned": {partitioned, "the GPUs on this node are partitioned or shared, or the agent could not tell how they are divided, " +
-			"so KubeNeuron runs no GPU reset and no diagnostic here. To see what the agent found, run kubeneuronctl topology gpu-a"},
+			"so KubeNeuron runs no GPU reset and no diagnostic here. To see what the agent found, run kubeneuronctl nodes topology gpu-a"},
 		"report ready, GPU time-sliced": {shared, "KubeNeuron does not reset this GPU as a whole device: it is partitioned or shared (time-slicing), " +
-			"and such a reset would hit every workload on it. To see how the GPU is divided, run kubeneuronctl topology gpu-a"},
+			"and such a reset would hit every workload on it. To see how the GPU is divided, run kubeneuronctl nodes topology gpu-a"},
 		"report ready, layout unknown": {unknown, "KubeNeuron does not reset this GPU as a whole device: it could not tell how the GPU is divided. " +
-			"To see what it found, run kubeneuronctl topology gpu-a"},
+			"To see what it found, run kubeneuronctl nodes topology gpu-a"},
 		"report ready, GPU count disagrees": {counted, "KubeNeuron does not reset this GPU as a whole device: it could not tell how the GPU is divided " +
-			"(the agent's report and the node's nvidia.com/gpu resource disagree on the number of GPUs). To see what it found, run kubeneuronctl topology gpu-a"},
+			"(the agent's report and the node's nvidia.com/gpu resource disagree on the number of GPUs). To see what it found, run kubeneuronctl nodes topology gpu-a"},
 	} {
 		got := Evaluate(tc.s)
 		if got.State != StateBlocked || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonTopologyUnqualified}) ||

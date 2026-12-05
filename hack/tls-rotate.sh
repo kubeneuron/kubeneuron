@@ -194,7 +194,9 @@ expand-trust | activate-leaf | retire-old-trust | rollback-retirement | rollback
 *) die "unsupported phase: ${phase:-empty}" ;;
 esac
 for required in root_name rotation_id from_leaf_secret from_ca_secret new_leaf_secret overlap_ca_secret final_ca_secret; do
-	[[ -n ${!required} ]] || die "missing required option for ${required//_/-}"
+	option=${required//_/-}
+	[[ $option != root-name ]] || option=root
+	[[ -n ${!required} ]] || die "missing required option --$option"
 done
 [[ $TIMEOUT_SECONDS =~ ^[1-9][0-9]*$ ]] || die "timeout-seconds must be a positive integer"
 [[ $PATCH_CONFLICT_RETRIES =~ ^[0-9]+$ ]] || die "PATCH_CONFLICT_RETRIES must be a non-negative integer"

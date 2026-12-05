@@ -121,7 +121,9 @@ while (($#)); do
 done
 
 for required in root_name recovery_id server_leaf_secret client_leaf_secret; do
-	[[ -n ${!required} ]] || die "missing required option for ${required//_/-}"
+	option=${required//_/-}
+	[[ $option != root-name ]] || option=root
+	[[ -n ${!required} ]] || die "missing required option --$option"
 done
 ((approved == 1)) || die "--approve-emergency-leaf-recovery is required"
 [[ $TIMEOUT_SECONDS =~ ^[1-9][0-9]*$ ]] || die "timeout-seconds must be a positive integer"

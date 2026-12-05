@@ -128,7 +128,7 @@ func (h repeatHold) heldFor(inc *types.Incident) (waitingFor, text string) {
 		return "remediation to be resumed", "Setting it back is waiting for remediation to be resumed. To restore capacity: run kubeneuronctl resume."
 	case holdNodePause:
 		return fmt.Sprintf("the pause on node %s to be lifted", node),
-			fmt.Sprintf("Setting it back is waiting for the pause on node %s to be lifted. To restore capacity: remove paused: true from the GPUNodeConfig of node %s.", node, node)
+			fmt.Sprintf("Setting it back is waiting for the pause on node %s to be lifted. To restore capacity: set spec.paused to false in the GPUNodeConfig whose spec.nodeName is %s, or delete that GPUNodeConfig.", node, node)
 	case holdConfig:
 		return "the published configuration to be loaded", "held: " + h.config
 	case holdDryRun:

@@ -12,7 +12,7 @@ import "regexp"
 // reason other than space. The cause is SQLite's or the file system's text,
 // so it goes to the controller log only.
 const OpenFailed = "could not open the workflow store; the log of the stopped controller has the cause " +
-	"(kubectl logs --previous). If the volume filled up during a migration, enlarge it (spec.workflowStore.sqlite.size)"
+	"(kubectl logs --previous on the controller Pod). If the volume filled up during a migration, enlarge it (spec.workflowStore.sqlite.size)"
 
 // NotEnoughSpace is the termination message when a migration was refused for
 // want of space. need and free are sizes as the controller rounds them, such
