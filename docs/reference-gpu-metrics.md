@@ -85,36 +85,36 @@ Existing `kubeneuron_*` series registered by internal/metrics; the catalog adds 
 
 | Series | Source | Kind | Unit | Help |
 |---|---|---|---|---|
-| `kubeneuron_actions_pending` | kubeneuron-controller | gauge | count | Agent actions dispatched and not yet claimed; sustained non-zero means an unreachable or unregistered agent. |
+| `kubeneuron_actions_pending` | kubeneuron-controller | gauge | count | Durable queued actions not yet claimed by an agent; sustained non-zero can mean an agent that is unreachable or not registered. |
 | `kubeneuron_agent_detections_deduplicated_total` | kubeneuron-agent | counter | count | Detections suppressed by agent-side deduplication, by the source that was dropped. |
 | `kubeneuron_agent_detections_total` | kubeneuron-agent | counter | count | Accelerator fault detections observed by the agent, by detection source (kmsg, kmsg-amd, gpuhealth, amdhealth, aws-neuron-sysfs). |
 | `kubeneuron_agent_health_source` | kubeneuron-agent | gauge | boolean | Which second-source GPU health probe (dcgm, nvidia-smi, none) served the last poll; 1 for the active source. |
 | `kubeneuron_agent_signal_source_unavailable` | kubeneuron-agent | gauge | boolean | Whether an agent observation source is unavailable for the fault class and reason. Zero describes source access only. |
 | `kubeneuron_approvals_bound_total` | kubeneuron-controller | counter | count | Approval decisions by what the client bound them to (round, round_and_impact, none). |
-| `kubeneuron_checkpoint_advisories_total` | kubeneuron-controller | counter | count | Checkpoint advisory outcomes of an approval round, at park and when it ends (stamped, withdrawn, unreachable, skipped). |
+| `kubeneuron_checkpoint_advisories_total` | kubeneuron-controller | counter | count | Checkpoint advisory outcomes of an approval round: stamped and unreachable per workload at park, withdrawn and unreachable per notice when the round ends, skipped per round that sent nothing. |
 | `kubeneuron_checkpoint_group_requests_total` | kubeneuron-controller | counter | count | Checkpoint requests to group peers by outcome (acknowledged, exited, expired, unreachable, skipped). |
-| `kubeneuron_checkpoint_requests_total` | kubeneuron-controller | counter | count | Checkpoint-coordination outcomes ahead of a drain or GPU-workload eviction, by outcome. |
-| `kubeneuron_checkpoint_wait_seconds` | kubeneuron-controller | histogram | seconds | Seconds a workload that a drain or GPU-workload eviction asked to checkpoint was given before its outcome settled; group peers are not observed. |
+| `kubeneuron_checkpoint_requests_total` | kubeneuron-controller | counter | count | Checkpoint coordination outcomes by workload (acknowledged, exited, expired, unreachable) or per step when nothing was requested (skipped). |
+| `kubeneuron_checkpoint_wait_seconds` | kubeneuron-controller | histogram | seconds | Seconds from a checkpoint request's durable requested-at until its outcome settled, per workload a drain or GPU-workload eviction asked on its node; group peers are not observed. |
 | `kubeneuron_cloud_interruptions_total` | kubeneuron-controller | counter | count | Cloud interruption notices by provider and kind, by outcome: the notice's lifecycle, the interruption queue's handling and the checkpoint warning's result. |
-| `kubeneuron_dead_lettered_total` | kubeneuron-controller | counter | count | Queued actions or agent events that exhausted their attempt budget, by queue. |
-| `kubeneuron_decision_stale_evidence_total` | kubeneuron-controller | counter | count | Decisions held for stale or missing evidence, by adapter and reason. |
-| `kubeneuron_degraded_gpu_seconds_total` | kubeneuron-controller | counter | seconds | GPU-seconds charged when an incident reached a terminal state, by class and outcome; the resolved share is capacity returned to service. |
+| `kubeneuron_dead_lettered_total` | kubeneuron-controller | counter | count | Queued actions or agent events that exhausted their attempt budget and left the claimable pool, by queue (actions, events). |
+| `kubeneuron_decision_stale_evidence_total` | kubeneuron-controller | counter | count | Shared decisions held for stale, absent, or unhealthy evidence by adapter and reason. |
+| `kubeneuron_degraded_gpu_seconds_total` | kubeneuron-controller | counter | seconds | GPU-seconds charged when an incident reached a terminal state, by class and outcome (resolved = returned to service). Parked incidents are counted by kubeneuron_degraded_gpus until they close. |
 | `kubeneuron_degraded_gpus` | kubeneuron-controller | gauge | count | GPUs currently under a non-terminal incident, by problem class and owner (automation or human); dry-run, cloud-interruption and ecc-dbe-history incidents are not counted. Scrape-time collector; absent on a standby replica. |
 | `kubeneuron_destructive_steps_deferred_total` | kubeneuron-controller | counter | count | Times a guard stopped a destructive playbook step, or held one back to wait for checkpoints (checkpoint_wait), by guard. |
-| `kubeneuron_escalations_total` | kubeneuron-controller | counter | count | Ladder escalations after a failed step or verification, or a rung refused before it ran. |
-| `kubeneuron_gate_denials_total` | kubeneuron-controller | counter | count | Step attempts denied by the safety gate (pause, cooldown, concurrency, capability); a held step counts on every retry. |
+| `kubeneuron_escalations_total` | kubeneuron-controller | counter | count | Playbook escalations after a failed step or verification, or a rung refused before it ran. |
+| `kubeneuron_gate_denials_total` | kubeneuron-controller | counter | count | Step attempts denied by the safety gate; a held step counts on every retry. |
 | `kubeneuron_impact_preview_seconds` | kubeneuron-controller | histogram | seconds | Seconds one impact preview took to gather and render. |
 | `kubeneuron_impact_previews_total` | kubeneuron-controller | counter | count | Impact preview computations at approval park or on an operator's recompute, by result (computed, unavailable, truncated). |
-| `kubeneuron_incident_duration_seconds` | kubeneuron-controller | histogram | seconds | Open-to-terminal-state wall time of incidents, by class and outcome. |
+| `kubeneuron_incident_duration_seconds` | kubeneuron-controller | histogram | seconds | Wall time from incident open to its terminal state, by class and outcome. |
 | `kubeneuron_incident_evidence_total` | kubeneuron-controller | counter | count | Incidents opened, by problem class, fault location, vendor software state and network resource state; an unread signal counts as unknown. |
 | `kubeneuron_incidents` | kubeneuron-controller | gauge | count | Incidents currently in each state. Scrape-time collector; absent on a standby replica. |
 | `kubeneuron_incidents_opened_total` | kubeneuron-controller | counter | count | Incidents opened, by problem class. |
-| `kubeneuron_incidents_recovered_total` | kubeneuron-controller | counter | count | Incidents the controller resolved after verifying audited live remediation, by class and whether a human was needed; dry-run incidents excluded. |
-| `kubeneuron_signals_dropped_total` | kubeneuron-controller | counter | count | Signals lost to ingest-queue overflow. |
-| `kubeneuron_signals_total` | kubeneuron-controller | counter | count | Normalised signals entering the pipeline, by source and class. |
-| `kubeneuron_stack_restore_failures_total` | kubeneuron-controller | counter | count | Failed accelerator-stack restores by the janitor. |
+| `kubeneuron_incidents_recovered_total` | kubeneuron-controller | counter | count | Incidents the controller resolved after verifying audited live remediation, by class and whether they needed a human decision. |
+| `kubeneuron_signals_dropped_total` | kubeneuron-controller | counter | count | Signals dropped because the ingest queue was full. |
+| `kubeneuron_signals_total` | kubeneuron-controller | counter | count | Normalized signals ingested, by source and problem class. |
+| `kubeneuron_stack_restore_failures_total` | kubeneuron-controller | counter | count | Failed accelerator-stack restore attempts by the janitor. |
 | `kubeneuron_steps_total` | kubeneuron-controller | counter | count | Playbook steps executed, by outcome (ok, failed, dry_run). |
-| `kubeneuron_workloads_evicted_total` | kubeneuron-controller | counter | count | GPU workloads moved off a node by an evict_gpu_workload step, by problem class; a drain's evictions are not counted. |
+| `kubeneuron_workloads_evicted_total` | kubeneuron-controller | counter | count | GPU workloads evicted by an evict_gpu_workload step, by problem class; a drain's evictions are not counted. |
 
 ## Canonical series (recording-rule contract)
 

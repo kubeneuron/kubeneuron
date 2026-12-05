@@ -289,7 +289,7 @@ func DashboardSpecs() []DashboardSpec {
 						{Expr: "sum by (outcome) (rate(kubeneuron_checkpoint_group_requests_total" + ctl + "[5m]))", Legend: "group peer {{outcome}}"},
 					}},
 				{Title: "Impact previews and approval binding", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
-					Description: "Impact previews computed at approval park by result, and approval decisions by what they were bound to (round, round_and_impact, none). An unavailable preview or a decision bound to nothing is worth a look.",
+					Description: "Impact previews computed at approval park or on an operator's recompute, by result, and approval decisions by what they were bound to (round, round_and_impact, none). An unavailable preview or a decision bound to nothing is worth a look.",
 					Targets: []TargetSpec{
 						{Expr: "sum by (result) (rate(kubeneuron_impact_previews_total" + ctl + "[5m]))", Legend: "preview {{result}}"},
 						{Expr: "sum by (binding) (rate(kubeneuron_approvals_bound_total" + ctl + "[5m]))", Legend: "approval {{binding}}"},

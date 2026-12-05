@@ -697,7 +697,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Workloads evicted ahead of a destructive step (what remediation cost)",
+      "title": "Workloads evicted by an evict_gpu_workload step (what remediation cost)",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"

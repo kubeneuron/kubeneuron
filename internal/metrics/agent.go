@@ -76,14 +76,14 @@ var (
 	// compared independently.
 	AgentDetections = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_agent_detections_total",
-		Help: "Accelerator fault detections observed by the agent, labeled by detection source.",
+		Help: "Accelerator fault detections observed by the agent, by detection source (kmsg, kmsg-amd, gpuhealth, amdhealth, aws-neuron-sysfs).",
 	}, []string{"source"})
 
 	// AgentSignalSourceUnavailable describes access to an observation source.
 	// A zero says nothing about whether the device itself is healthy.
 	AgentSignalSourceUnavailable = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "kubeneuron_agent_signal_source_unavailable",
-		Help: "Whether an agent observation source is unavailable for this fault class.",
+		Help: "Whether an agent observation source is unavailable for the fault class and reason. Zero describes source access only.",
 	}, []string{"source", "class", "reason"})
 
 	// AgentHealthSource reports which second-source health probe actually
@@ -98,7 +98,7 @@ var (
 	// was reported as evidence that it had.
 	AgentHealthSource = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "kubeneuron_agent_health_source",
-		Help: "Which second-source GPU health probe served the last poll (1 for the active source).",
+		Help: "Which second-source GPU health probe (dcgm, nvidia-smi, none) served the last poll; 1 for the active source.",
 	}, []string{"source"})
 
 	// AgentDetectionsDeduplicated counts detections dropped because an
@@ -106,7 +106,7 @@ var (
 	// dedup window — most often the same fault seen by both kmsg and DCGM.
 	AgentDetectionsDeduplicated = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_agent_detections_deduplicated_total",
-		Help: "Detections suppressed by agent-side deduplication, labeled by the source that was dropped.",
+		Help: "Detections suppressed by agent-side deduplication, by the source that was dropped.",
 	}, []string{"source"})
 )
 

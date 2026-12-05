@@ -53,7 +53,7 @@ var (
 	// signal that could not be read counts as unknown, never as ok.
 	IncidentEvidence = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_incident_evidence_total",
-		Help: "Incidents opened, by problem class, fault location, vendor software state and network resource state.",
+		Help: "Incidents opened, by problem class, fault location, vendor software state and network resource state; an unread signal counts as unknown.",
 	}, []string{"class", "location", "software", "network"})
 
 	// StepsExecuted counts playbook step outcomes.
@@ -231,7 +231,7 @@ var (
 	// nothing.
 	DestructiveStepsDeferred = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_destructive_steps_deferred_total",
-		Help: "Times a guard stopped a destructive step, or held one back to wait for checkpoints (checkpoint_wait), by guard.",
+		Help: "Times a guard stopped a destructive playbook step, or held one back to wait for checkpoints (checkpoint_wait), by guard.",
 	}, []string{"reason"})
 
 	// CheckpointRequests counts checkpoint coordination outcomes, one per
@@ -306,7 +306,7 @@ var (
 	// nothing (an older client). Closed label set.
 	ApprovalsBound = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_approvals_bound_total",
-		Help: "Approval decisions by binding (round, round_and_impact, none).",
+		Help: "Approval decisions by what the client bound them to (round, round_and_impact, none).",
 	}, []string{"binding"})
 
 	// CheckpointWaitSeconds observes, per workload with a request in force,
@@ -492,7 +492,7 @@ var (
 	// have not yet completed).
 	ActionsPending = promauto.NewGauge(prometheus.GaugeOpts{
 		Name: "kubeneuron_actions_pending",
-		Help: "Durable queued actions not yet claimed by an agent.",
+		Help: "Durable queued actions not yet claimed by an agent; sustained non-zero can mean an agent that is unreachable or not registered.",
 	})
 
 	// CordonsUnreadable is how many cordoned nodes the janitor is refusing to
@@ -524,7 +524,7 @@ var (
 	// somebody has to be told.
 	DeadLettered = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_dead_lettered_total",
-		Help: "Work that exhausted its attempt budget and left the claimable pool, by queue.",
+		Help: "Queued actions or agent events that exhausted their attempt budget and left the claimable pool, by queue (actions, events).",
 	}, []string{"queue"})
 
 	// TLSCertificateNotAfter exposes the expiry (unix seconds) of every TLS
@@ -685,7 +685,7 @@ func RegisterIncidentStates(count func() map[types.IncidentState]int) {
 	prometheus.MustRegister(&stateCollector{
 		desc: prometheus.NewDesc(
 			"kubeneuron_incidents",
-			"Incidents currently in each state.",
+			"Incidents currently in each state. Scrape-time collector; absent on a standby replica.",
 			[]string{"state"}, nil,
 		),
 		count: count,
@@ -726,7 +726,7 @@ func RegisterDegradedGPUs(count func() map[DegradedKey]int) {
 	prometheus.MustRegister(&degradedGPUCollector{
 		desc: prometheus.NewDesc(
 			"kubeneuron_degraded_gpus",
-			"GPUs currently under a non-terminal incident, by problem class and who owns it; dry-run, cloud-interruption and ecc-dbe-history incidents are not counted.",
+			"GPUs currently under a non-terminal incident, by problem class and owner (automation or human); dry-run, cloud-interruption and ecc-dbe-history incidents are not counted. Scrape-time collector; absent on a standby replica.",
 			[]string{"class", "owner"}, nil,
 		),
 		count: count,
