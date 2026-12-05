@@ -239,12 +239,14 @@ the agent a step that it started:
    agent again. An `agent-down` incident does not stop you either: it only
    says that the agent stopped, gives the agent no step, and closes by itself
    when the agent is back. A step of an incident in another state can be given
-   to the agent again when its lease ends. Wait until such an incident reaches
-   one of these states, and do not move the file before that: a GPU reset that
-   the agent does not answer, for example, goes to a person as `NEEDS_HUMAN`
-   when the step's time runs out. Resolving an open incident also stops its
-   steps, and KubeNeuron then no longer handles its fault; decide that for the
-   incident itself, not to free the journal.
+   to the agent again when its lease ends, while the incident still runs that
+   step; an action of a step that the incident no longer runs is withdrawn, and
+   the withdrawal is recorded in the audit trail. Wait until such an incident
+   reaches one of these states, and do not move the file before that: a GPU
+   reset that the agent does not answer, for example, goes to a person as
+   `NEEDS_HUMAN` when the step's time runs out. Resolving an open incident also
+   stops its steps, and KubeNeuron then no longer handles its fault; decide
+   that for the incident itself, not to free the journal.
 2. On the node, move the journal aside and keep it with the incident history:
    `sudo mv /var/lib/kube-neuron/actions.jsonl /var/lib/kube-neuron-actions.jsonl`.
    Restrict access to any copy of the journal: it can contain per-action lease
