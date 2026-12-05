@@ -54,6 +54,7 @@ cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/bin/sh
 case " $* " in
 *" get deployments --all-namespaces "*) echo "${OPERATOR_NS-kube-neuron}" ;;
+*" get pvc kubeneuron-metrics-store "*) [ -z "$METRICS_STORE" ] || echo "uid-1/1/kubeneuron/metrics-store/kubeneuron-operator" ;;
 esac
 MOCK
 chmod +x "$tmp/bin/kubectl"
@@ -80,6 +81,12 @@ diff -u "$tmp/operator-objects" "$tmp/hinted-objects"
 
 PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --skip-open-incident-check --namespace training >"$tmp/custom-namespace.log"
 grep -Fq "The volume claims retained by this uninstall are in namespace 'training', which the install manifest does not delete." "$tmp/custom-namespace.log"
+
+# The retained metrics claim is described by its retention, which the
+# uninstall does not read, so it names no fixed period.
+METRICS_STORE=1 PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --skip-open-incident-check >"$tmp/metrics-store.log"
+grep -Fq 'retained metrics store PVC kube-neuron/kubeneuron-metrics-store: the metrics of its retention period, including node names.' "$tmp/metrics-store.log"
+if grep -Eq '[0-9]+ days' "$tmp/metrics-store.log"; then exit 1; fi
 
 OPERATOR_NS=ops PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall >"$tmp/ops"
 grep -Fq 'kubectl -n ops delete deployment/kubeneuron-operator' "$tmp/ops"

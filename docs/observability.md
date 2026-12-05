@@ -158,8 +158,8 @@ carries current values. `ObservabilityCollectorReady`,
 ## Uninstalling
 
 `deploy/install.sh --uninstall` keeps the metrics store's claim, with the
-metrics of its retention period (30 days by default) including node names, and prints the command to erase
-it. `--uninstall --delete-data` deletes it together with the controller's
+metrics of its retention period (30 days by default) including node names,
+and prints the command to erase it. `--uninstall --delete-data` deletes it together with the controller's
 state, after confirmation. Only the claim labelled as this installation's
 store is deleted: another installation's in the same namespace and an
 External store are never touched.

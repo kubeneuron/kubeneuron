@@ -739,7 +739,7 @@ if ((UNINSTALL)); then
 	else
 		say "Agent data was left in /var/lib/kube-neuron on every node where the agent ran, control-plane nodes included: the event queue, the action journal, read positions and state files, and any NVIDIA diagnostic bundles collected there. Delete this directory on each node if you no longer need it and no other KubeNeuron installation in the cluster uses it."
 		say "retained SQLite PVC $NS/$claim and its data (if present); reinstall with the same name, namespace and storage settings"
-		[[ -z $metrics_uid ]] || say "retained metrics store PVC $NS/$metrics_claim: up to 30 days of metrics, including node names. Erase them with: kubectl delete pvc $metrics_claim -n $NS"
+		[[ -z $metrics_uid ]] || say "retained metrics store PVC $NS/$metrics_claim: the metrics of its retention period, including node names. Erase them with: kubectl delete pvc $metrics_claim -n $NS"
 	fi
 	((changed_since_read == 0)) || say "An object that changed after the uninstall read it was kept. Run the uninstall again; it checks the object once more."
 	say "This script leaves CRDs, the installation namespace and any external database untouched."

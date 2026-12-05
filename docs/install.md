@@ -324,8 +324,8 @@ operator; see [Metrics path](#metrics-path-specobservability).
   `20Gi`; `storage.storageClassName`; `retention`, default `30d`) survives a
   switch to External or Disabled and the deletion of the installation: the
   operator never deletes it; delete it by hand. After the installation is
-  deleted, the claim still holds up to 30 days of metrics (the configured
-  `retention`), including node names. To erase them:
+  deleted, the claim still holds the metrics of its `retention` period,
+  including node names. To erase them:
   `kubectl delete pvc <name>-metrics-store -n <namespace>`, where `<name>` is
   the KubeNeuron resource and `<namespace>` its `spec.namespace`. Until the
   claim is Bound, `ObservabilityStoreReady` is `False` with reason
