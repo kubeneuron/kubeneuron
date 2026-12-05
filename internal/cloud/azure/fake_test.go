@@ -65,6 +65,10 @@ type fakeAKS struct {
 
 	growErr      error
 	growsMachine bool
+	// lateMachine, with growsMachine off, lists the new machine of a grown
+	// pool only at this read of its machines after the grow: the resize was
+	// answered as done before it was listed.
+	lateMachine int
 	// hold leaves the next growth running, the pool Scaling with no new
 	// machine, until Deliver, and answers it.
 	hold bool
@@ -85,6 +89,9 @@ type fakeAKS struct {
 	slowDelete     bool
 	permissions    []permission
 	permissionsErr error
+	// onMachines, when set, is called on each read of the pool's machines;
+	// an error it returns fails that read.
+	onMachines func() error
 
 	// running is the operation AKS still runs; reads is how many reads it
 	// has been seen by since its last step.
@@ -164,6 +171,16 @@ func (f *fakeAKS) Machines(_ context.Context, name string) ([]machine, error) {
 		return nil, errors.New("no such pool")
 	}
 	defer f.read()
+	if f.onMachines != nil {
+		if err := f.onMachines(); err != nil {
+			return nil, err
+		}
+	}
+	if f.lateMachine > 0 && int32(len(f.machines)) < f.count {
+		if f.lateMachine--; f.lateMachine == 0 {
+			f.addMachine()
+		}
+	}
 	return append([]machine(nil), f.machines...), nil
 }
 

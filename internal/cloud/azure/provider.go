@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
@@ -58,6 +59,10 @@ type Provider struct {
 
 	mu        sync.Mutex
 	nodeGroup string // the cluster's node resource group, read once
+
+	// machineListInterval, when set, replaces the time between reads of a
+	// grown pool that does not list its new machine yet.
+	machineListInterval time.Duration
 }
 
 var (

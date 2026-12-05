@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
@@ -197,20 +198,81 @@ func (p *Provider) ensureSuccessor(ctx context.Context, r *replacement) error {
 			return err
 		}
 		r.started = true
-		var err error
-		if r.state, err = p.api.Pool(ctx, r.pool); err != nil {
-			return &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s failed", r.pool), Cause: err}
-		}
-		if r.machines, err = p.api.Machines(ctx, r.pool); err != nil {
-			return &mutation.Failure{Reason: fmt.Sprintf("azure: listing machines of agent pool %s failed", r.pool), Cause: err}
+		if err := p.reread(ctx, r); err != nil {
+			return err
 		}
 	}
 	want := r.before + 1
+	if err := p.awaitNewMachine(ctx, r, want); err != nil {
+		return err
+	}
 	if !strings.EqualFold(r.state.ProvisioningState, "Succeeded") || r.state.Count != want || int32(len(r.machines)) != want {
 		return fmt.Errorf("azure: agent pool %s lists %d machines at size %d (state %q), not the %d it was grown to: %w",
 			r.pool, len(r.machines), r.state.Count, r.state.ProvisioningState, want, cloud.ErrReplacementCapacity)
 	}
 	return nil
+}
+
+// reread reads the replacement's pool and its machines again.
+func (p *Provider) reread(ctx context.Context, r *replacement) error {
+	var err error
+	if r.state, err = p.api.Pool(ctx, r.pool); err != nil {
+		return &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s failed", r.pool), Cause: err}
+	}
+	if r.machines, err = p.api.Machines(ctx, r.pool); err != nil {
+		return &mutation.Failure{Reason: fmt.Sprintf("azure: listing machines of agent pool %s failed", r.pool), Cause: err}
+	}
+	return nil
+}
+
+// awaitNewMachine reads the pool again while it has settled at the grown
+// size without listing the new machine yet, until the step's deadline, in
+// case the resize is reported done before the machine is listed. A pool that
+// still lists too few machines then is left grown and tagged, with the old
+// machine, for an operator; it is not a capacity shortage. A wait cut short
+// by a stopping controller is no such verdict: the pool stays grown and
+// tagged, and the next attempt finds it so and waits again. Without a
+// deadline it is read once.
+func (p *Provider) awaitNewMachine(ctx context.Context, r *replacement, want int32) error {
+	lagging := func() bool {
+		return strings.EqualFold(r.state.ProvisioningState, "Succeeded") && r.state.Count == want && int32(len(r.machines)) < want
+	}
+	_, bounded := ctx.Deadline()
+	for bounded && lagging() {
+		timer := time.NewTimer(p.machineListEvery())
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if err := p.reread(ctx, r); err != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			return err
+		}
+	}
+	if !lagging() {
+		return nil
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return &mutation.Failure{Reason: fmt.Sprintf("azure: stopped waiting for agent pool %s to list its new machine; machine %s was not deleted", r.pool, r.machine), Cause: ctx.Err()}
+	}
+	return &mutation.Failure{Reason: fmt.Sprintf("azure: agent pool %s is one node larger than before (%d nodes, was %d) and carries the %s tag, but AKS did not list its new machine in time; machine %s was not deleted. "+
+		"List the pool's machines with az aks machine list, set the pool to the size you want and remove the tag (docs/cloud-azure.md, When a pool needs an operator)",
+		r.pool, r.state.Count, r.before, replacingTag, r.machine), Cause: ctx.Err()}
+}
+
+// machineListEvery is how often awaitNewMachine reads the pool: as often as
+// the SDK polls an AKS operation.
+func (p *Provider) machineListEvery() time.Duration {
+	if p.machineListInterval > 0 {
+		return p.machineListInterval
+	}
+	return 15 * time.Second
 }
 
 // deleteMachine deletes the machine and, on a grown pool, checks the pool is

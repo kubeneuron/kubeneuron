@@ -38,11 +38,19 @@ AKS:
   neither cordons nor drains the node. The shipped playbooks cordon and drain
   it before the replacement; a custom playbook must do so itself.
     - On a **fixed-size pool**, KubeNeuron grows the pool by one and waits
-      for the resize to finish. It then reads the pool and its machines once,
+      for the resize to finish. It then reads the pool and its machines,
       and deletes the node's machine only if the pool has settled at the
-      grown size and lists the new machine. Otherwise, as when there is no
-      capacity or quota for the new machine, the step fails as "replacement
-      capacity unavailable" and nothing is deleted. Capacity is added
+      grown size and lists the new machine. A pool settled at the grown size
+      that does not list the new machine yet is read again every 15 seconds
+      until the step's time limit; if the machine is still not listed then,
+      the step stops with a message that the pool is one node larger and
+      carries the `kubeneuron-replacing` tag, nothing is deleted, and the
+      incident needs an operator (see
+      [When a pool needs an operator](#when-a-pool-needs-an-operator)). This
+      was checked with a stand-in for the Azure API; it has not run on a live
+      cluster. Otherwise, as when there is no capacity or quota for the new
+      machine, the step fails as "replacement capacity unavailable" and
+      nothing is deleted. Capacity is added
       before the old instance is deleted, but after the drain: workloads are
       already evicted while the new node comes up. If Azure refuses the removal after the pool was
       grown, KubeNeuron does not shrink the pool back; the added node keeps
@@ -328,7 +336,10 @@ For a remove-first replacement, the
 machine being replaced and the pool's node count before it was grown. While
 the tag is there, KubeNeuron starts no other replacement in that pool. Remove
 it only after the pool is in the state you want; a tag removed earlier lets
-the next replacement grow the pool again.
+the next replacement grow the pool again. If the step stopped because AKS did
+not list the new machine in time, the pool is one node larger than before and
+the old machine is still there: list the pool's machines with
+`az aks machine list`, set the pool to the size you want, then remove the tag.
 
 While either tag is there and no open replacement owns it,
 `kubeneuronctl pools` shows the pool as unavailable and names the operation
@@ -420,7 +431,8 @@ points below one by one, so they stay open:
 
 - whether AKS lists the new machine of a grown pool by the time the pool is
   `Succeeded` (add-first waits for both, and needs an operator if the pool
-  settles without it);
+  settles without it; remove-first reads the pool again until the step's time
+  limit, then needs an operator);
 - whether deleting a machine lowers the pool's node count (the AKS documentation
   does not say; KubeNeuron fails as "needs an operator" if it does not);
 - that a machine AKS lists after the pool grows is a node ready for work

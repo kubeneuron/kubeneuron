@@ -3,11 +3,16 @@
 package azure
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/resizediff"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
@@ -84,14 +89,10 @@ func TestReplaceRetryKeepsOneOperation(t *testing.T) {
 // nothing is deleted, on the first attempt or a retry.
 func TestReplaceCapacityFailureDeletesNothing(t *testing.T) {
 	inModes(t, func(t *testing.T, newFake func(int) *fakeAKS) {
-		for _, scenario := range []string{"scale-refused", "no-new-machine"} {
+		for _, scenario := range []string{"scale-refused"} {
 			t.Run(scenario, func(t *testing.T) {
 				f := newFake(2)
-				if scenario == "scale-refused" {
-					f.growErr = armFailure("ScaleVMSSAgentPoolFailed", "QuotaExceeded")
-				} else {
-					f.growsMachine = false
-				}
+				f.growErr = armFailure("ScaleVMSSAgentPoolFailed", "QuotaExceeded")
 				p := testProvider(f)
 				err := p.Replace(t.Context(), testInstance(0))
 				if !errors.Is(err, cloud.ErrReplacementCapacity) {
@@ -106,6 +107,162 @@ func TestReplaceCapacityFailureDeletesNothing(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+}
+
+// In case AKS answers the resize as done before it lists the new machine,
+// the step reads the pool again until its deadline, and the replacement goes
+// on once the machine is listed.
+func TestReplaceWaitsForTheNewMachineToBeListed(t *testing.T) {
+	inModes(t, func(t *testing.T, newFake func(int) *fakeAKS) {
+		for _, read := range []int{2, 3} {
+			t.Run(fmt.Sprintf("listed at read %d", read), func(t *testing.T) {
+				f := newFake(2)
+				f.growsMachine, f.lateMachine = false, read
+				p := testProvider(f)
+				p.machineListInterval = time.Millisecond
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				named, err := p.ReplaceNamed(ctx, testInstance(0))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if named != testMachine(2).providerID() {
+					t.Fatalf("named %q, want the machine that joined", named)
+				}
+				if f.count != 2 || slices.Contains(f.machines, testMachine(0)) {
+					t.Fatalf("pool at %d with %v, want the old machine replaced", f.count, f.machines)
+				}
+				if _, tagged := f.tags[replacingTag]; tagged {
+					t.Fatal("the replacing tag stayed")
+				}
+			})
+		}
+	})
+}
+
+// A machine still not listed when the step's deadline comes is not a
+// capacity shortage: the step stops with the pool grown and tagged, and the
+// old machine stays, on the first attempt and on a retry.
+func TestReplaceLeavesAGrownPoolWhoseMachineIsNeverListed(t *testing.T) {
+	inModes(t, func(t *testing.T, newFake func(int) *fakeAKS) {
+		f := newFake(2)
+		f.growsMachine = false
+		p := testProvider(f)
+		p.machineListInterval = time.Millisecond
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		want := "azure: agent pool gpu is one node larger than before (3 nodes, was 2) and carries the kubeneuron-replacing tag, but AKS did not list its new machine in time; machine " +
+			testMachine(0).Name + " was not deleted. List the pool's machines with az aks machine list, set the pool to the size you want and remove the tag (docs/cloud-azure.md, When a pool needs an operator)"
+		for _, attempt := range []context.Context{ctx, t.Context()} {
+			err := p.Replace(attempt, testInstance(0))
+			var failure *mutation.Failure
+			if !errors.As(err, &failure) || failure.Reason != want || errors.Is(err, cloud.ErrReplacementCapacity) {
+				t.Fatalf("err = %v, want %q and no capacity verdict", err, want)
+			}
+		}
+		if f.count != 3 || f.tags[replacingTag] != testMachine(0).Name+":2" {
+			t.Fatalf("pool at %d tagged %q, want it left grown and tagged", f.count, f.tags[replacingTag])
+		}
+		for _, c := range f.calls {
+			if strings.HasPrefix(c, "delete") {
+				t.Fatalf("deleted with no successor listed: %q", f.calls)
+			}
+		}
+	})
+}
+
+// awaitingMachine is a pool grown and settled whose new machine is not
+// listed yet.
+func awaitingMachine(f *fakeAKS) bool {
+	return f.count == 3 && len(f.machines) < 3 && strings.EqualFold(f.state, "Succeeded")
+}
+
+// A controller that stops while the step waits for the new machine gets no
+// operator message and no capacity verdict: the pool stays grown and tagged,
+// and the next attempt waits again and goes on once the machine is listed.
+func TestReplaceStoppedWhileWaitingForTheNewMachine(t *testing.T) {
+	inModes(t, func(t *testing.T, newFake func(int) *fakeAKS) {
+		f := newFake(2)
+		f.growsMachine = false
+		p := testProvider(f)
+		p.machineListInterval = time.Millisecond
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		waits := 0
+		f.onMachines = func() error {
+			if awaitingMachine(f) {
+				if waits++; waits == 2 {
+					cancel()
+				}
+			}
+			return nil
+		}
+		err := p.Replace(ctx, testInstance(0))
+		want := "azure: stopped waiting for agent pool gpu to list its new machine; machine " + testMachine(0).Name + " was not deleted"
+		var failure *mutation.Failure
+		if !errors.As(err, &failure) || failure.Reason != want || !errors.Is(err, context.Canceled) || errors.Is(err, cloud.ErrReplacementCapacity) {
+			t.Fatalf("err = %v, want %q, cancelled and no capacity verdict", err, want)
+		}
+		if f.count != 3 || f.tags[replacingTag] != testMachine(0).Name+":2" {
+			t.Fatalf("pool at %d tagged %q, want it left grown and tagged", f.count, f.tags[replacingTag])
+		}
+		for _, c := range f.calls {
+			if strings.HasPrefix(c, "delete") {
+				t.Fatalf("deleted with no successor listed: %q", f.calls)
+			}
+		}
+
+		f.onMachines, f.lateMachine = nil, 2
+		resumed, cancelResumed := context.WithTimeout(t.Context(), time.Minute)
+		defer cancelResumed()
+		if err := p.Replace(resumed, testInstance(0)); err != nil {
+			t.Fatal(err)
+		}
+		if f.count != 2 || slices.Contains(f.machines, testMachine(0)) {
+			t.Fatalf("pool at %d with %v, want the old machine replaced", f.count, f.machines)
+		}
+		if _, tagged := f.tags[replacingTag]; tagged {
+			t.Fatal("the replacing tag stayed")
+		}
+	})
+}
+
+// A failed read while the step waits for the new machine ends the step at
+// once with that failure, not with the operator message.
+func TestReplaceReadFailureWhileWaitingForTheNewMachine(t *testing.T) {
+	inModes(t, func(t *testing.T, newFake func(int) *fakeAKS) {
+		f := newFake(2)
+		f.growsMachine = false
+		p := testProvider(f)
+		p.machineListInterval = time.Millisecond
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		refused := armAnswer(http.StatusInternalServerError, "InternalServerError")
+		waits := 0
+		f.onMachines = func() error {
+			if awaitingMachine(f) {
+				if waits++; waits == 2 {
+					return refused
+				}
+			}
+			return nil
+		}
+		err := p.Replace(ctx, testInstance(0))
+		if !errors.Is(err, refused) || strings.Contains(err.Error(), "did not list its new machine in time") || errors.Is(err, cloud.ErrReplacementCapacity) {
+			t.Fatalf("err = %v, want the read failure and no capacity verdict", err)
+		}
+		if ctx.Err() != nil {
+			t.Fatal("the step waited out its deadline after the read failed")
+		}
+		if f.count != 3 || f.tags[replacingTag] != testMachine(0).Name+":2" {
+			t.Fatalf("pool at %d tagged %q, want it left grown and tagged", f.count, f.tags[replacingTag])
+		}
+		for _, c := range f.calls {
+			if strings.HasPrefix(c, "delete") {
+				t.Fatalf("deleted with no successor listed: %q", f.calls)
+			}
 		}
 	})
 }
