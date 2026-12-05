@@ -23,10 +23,12 @@ cluster; see [Before the first replacement](#before-the-first-replacement).
     KubeNeuron deletes a node's VM with the Compute Engine
     `instanceGroupManagers.deleteInstances` call on the node pool's managed
     instance group. The call is documented by Compute Engine, but GKE does not
-    document using it on the instance group of a node pool. Every change to a
-    pool's size goes through the GKE API.
+    document using it on the instance group of a node pool. The call also
+    lowers the pool's size by the deleted node. Every other change to a pool's
+    size, such as adding a node or setting the size back, goes through the GKE
+    API.
 
-When a replacement fails for lack of capacity, check the incident for the provider's reported cause and a suggested action. When Compute Engine names the quota it refused, such as `PREEMPTIBLE_NVIDIA_T4_GPUS`, while it creates an add-first successor, the incident names that quota and its region. A refused resize of the instance group, a failed GKE resize operation and a failed remove-first resize name no quota. If the error code leaves capacity and quota ambiguous, check the account quota for the machine type, then the provider's status for the zone.
+When a replacement fails for lack of capacity, check the incident for the provider's reported cause and a suggested action. When Compute Engine names the quota it refused, such as `PREEMPTIBLE_NVIDIA_T4_GPUS`, while it creates an add-first successor, the incident names that quota and its region. A refused GKE resize request, a failed GKE resize operation and a failed remove-first resize name no quota. If the error code leaves capacity and quota ambiguous, check the account quota for the machine type, then the provider's status for the zone.
 
 ## What KubeNeuron does on GKE
 
@@ -34,7 +36,11 @@ GKE documents no restart of a single node, so on GKE:
 
 - `RecycleNode` is never available. A ladder goes straight to replacement.
 - **Autopilot** clusters are observe-only: GKE manages their nodes, and
-  KubeNeuron detects and reports but never cordons, drains or replaces.
+  KubeNeuron detects and reports but never replaces a node. It does not
+  cordon, drain or evict GPU workloads from a node it matched to its instance
+  when the incident opened. A ladder without a replacement step still runs its
+  steps on the node, such as a GPU reset, and its cordon and drain on a node
+  that was not matched.
 - With the default `replacement.strategy: AddFirst`, on a **fixed-size node
   pool in one zone**, the new node comes up before the old one is cordoned;
   see [Add-first on GKE](#add-first-on-gke). On a pool under the cluster
@@ -100,9 +106,9 @@ The phases are those of [Add-first replacement](playbook-authoring.md#add-first-
    back to its size.
 
 When the replacement is abandoned, KubeNeuron deletes only the successor (if
-nothing but DaemonSet pods runs on it), by name, whether it runs or is still
-being created: a zone out of GPUs keeps retrying the new member until it is
-deleted. With no new member listed yet while the resize is still running, or
+nothing but DaemonSet and static (mirror) pods runs on it), by name, whether
+it runs or is still being created: a zone out of GPUs keeps retrying the new
+member until it is deleted. With no new member listed yet while the resize is still running, or
 when the pool holds members it cannot account for, it changes nothing: that
 needs an operator. A delete whose result is unknown also needs an operator,
 and the successor is kept.
@@ -146,11 +152,11 @@ command the incident gives:
 kubeneuronctl resolve <incident-id> --cloud-operation-settled --reason "<what you found>"
 ```
 
-If the cluster autoscaler deletes the machine itself in the seconds between
-KubeNeuron's check and its delete, KubeNeuron sends no delete and records
-nothing; a fault that machine still reports afterwards counts as new, so a
-fault of the same class is treated as a recurrence, and the incident runs the
-next playbook of its ladder, or goes to `NEEDS_HUMAN` when there is none.
+If the cluster autoscaler has already deleted the machine when KubeNeuron
+checks it, KubeNeuron sends no delete and records nothing; a fault that
+machine still reports afterwards counts as new, so a fault of the same class is treated as a recurrence, and the incident runs the
+next playbook of its ladder, or goes to `NEEDS_HUMAN` when there is none. If
+the autoscaler is still deleting the machine, the step waits.
 
 ### Remove-first on a fixed-size pool
 
@@ -229,7 +235,7 @@ pool is one node short, unless the pool is now autoscaled; then only check its
 size. To set the size back, for example:
 
 ```sh
-gcloud container clusters resize <cluster> --node-pool <pool> --num-nodes <count> --location <location>
+gcloud container clusters resize <cluster> --node-pool <pool> --num-nodes <count> --location <location> --project <project>
 ```
 
 The incident gives the total for the pool; for a multi-zone pool divide it by the number of zones.
@@ -246,10 +252,10 @@ On GKE Standard, node auto-repair acts on a node that is NotReady, reports no
 status, or has run out of boot disk space, each for some minutes; GKE
 documents no trigger for a GPU fault on a node that stays Ready
 ([node auto-repair](https://cloud.google.com/kubernetes-engine/docs/how-to/node-auto-repair)).
-On a pool with auto-repair, KubeNeuron runs in the `not-ready-only` mode,
-shown on the KubeNeuron resource's `CloudRecoveryAvailable` condition (reason
-`NotReadyOnlyRepair`). Recovery runs only when the node is Ready before and
-after every check and no auto-repair (`AUTO_REPAIR_NODES`) is running on its
+On a pool with auto-repair, KubeNeuron runs in the `not-ready-only` mode.
+The KubeNeuron resource's `CloudRecoveryAvailable` condition shows the reason
+`NotReadyOnlyRepair` on every GKE install, whatever the pools' auto-repair
+setting. Recovery runs only when the node is Ready before and after every check and no auto-repair (`AUTO_REPAIR_NODES`) is running on its
 pool or cluster. Any other GKE operation holds recovery only when it runs on
 the node's pool or one of its nodes; one on the cluster does not. A pool with
 auto-repair turned off has the same checks, but the node's Ready state is
@@ -359,8 +365,9 @@ the VM), the incident records it and no recovery step starts.
    principal, in each project of the TPU nodes, a custom role with the one
    permission `monitoring.timeSeries.list`. `roles/monitoring.viewer` also
    works, but it is wider: it gives read access to every metric of the
-   project. Without the permission the TPU nodes stay unknown and nothing
-   opens. Cloud Monitoring API read calls are billed to the project owner at
+   project. Enable the Cloud Monitoring API (`monitoring.googleapis.com`) in
+   those projects too. Without the permission or the API the TPU nodes stay
+   unknown and nothing opens. Cloud Monitoring API read calls are billed to the project owner at
    Google Cloud rates.
 
 On GKE with the NVIDIA driver that GKE installs, the GPU node in our runs did
@@ -383,8 +390,10 @@ the `<installation>-cloud-replace` playbook, whose drain and replace steps
 each wait for a person. Replacement needs no node-level actions.
 
 1. On a pool under the cluster autoscaler, or one that spans several zones,
-   add-first is unavailable. Set `RemoveFirst` in each of the pack's
-   policies that replace a node: `<installation>-cloud-ecc-dbe`,
+   add-first is unavailable. A fixed-size pool in several zones gets
+   remove-first only while its zones have the same number of nodes; otherwise
+   `kubeneuronctl pools` shows why neither runs. Set `RemoveFirst` in each of
+   the pack's policies that replace a node: `<installation>-cloud-ecc-dbe`,
    `<installation>-cloud-nvlink`, `<installation>-cloud-fell-off-bus`,
    `<installation>-cloud-gpu-lost` and `<installation>-cloud-accelerator-fault`.
    For example:
@@ -429,9 +438,10 @@ in `Automatic` mode. In `spec.automatic`, the `poolLabel` for a GKE pool is
 ## When a pool needs an operator
 
 KubeNeuron stops and reports "needs an operator" rather than guess. The
-incident (`kubeneuronctl incidents show <id>`) names the operation, the successor
-instance, the GKE operation that grew the pool and why it stopped. Read the
-pool:
+incident (`kubeneuronctl incidents show <id>`) names the successor node, its
+pool, the KubeNeuron operation and that it was handed to an operator. The
+provider's message is in the controller log, in the `replacement handed to
+operator` line with the incident ID. Read the pool:
 
 ```sh
 gcloud container node-pools describe <pool> --cluster <cluster> --location <location> \
@@ -446,8 +456,9 @@ instance as needed (`gcloud compute instance-groups managed delete-instances
 <group> --zone <zone> --instances <name>`), or set the pool to the size you
 want (`gcloud container clusters resize <cluster> --node-pool <pool>
 --num-nodes <n> --location <location>`; lowering it lets GKE choose which node
-goes). Then resolve the incident, and run the KubeNeuron step again if the
-node still needs replacing.
+goes). Then record what you found with `kubeneuronctl resolve <id>
+--cloud-operation-settled --reason "<what you found>"`, and run the KubeNeuron
+step again if the node still needs replacing.
 
 ## Limits of the checks
 

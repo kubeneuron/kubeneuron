@@ -182,6 +182,10 @@ how to get them back.
 | `autoscaling:TerminateInstanceInAutoScalingGroup` | Backing Auto Scaling group ARN |
 | `ec2:TerminateInstances` (also probed with a DryRun before any change) | The node group's instances, for example `*` with a condition on the `eks:cluster-name` and `eks:nodegroup-name` resource tags |
 
+Reading an interruption queue also needs `sqs:ReceiveMessage` and
+`sqs:DeleteMessage` on that queue; see
+[The AWS interruption queue](cloud-interruptions.md#the-aws-interruption-queue).
+
 See the AWS authorization references for [EKS](https://docs.aws.amazon.com/service-authorization/latest/reference/list_eks.html) and [EC2 Auto Scaling](https://docs.aws.amazon.com/service-authorization/latest/reference/list_autoscaling.html).
 
 After replacement, the last desired size requested through EKS is the original size plus one. Termination decrements the backing group's desired capacity to the original size. EKS can temporarily show the higher value. When updating the node group's scaling configuration, explicitly setting the intended desired size reconciles the two.

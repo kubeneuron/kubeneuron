@@ -128,7 +128,8 @@ How a message is handled:
   back after five minutes (the visibility timeout used) and is recognised by
   its event ID, or for AWS Health by the event ARN and instance.
 - A notice for an instance that is not a node of this cluster is deleted and
-  counted as `outcome="foreign"`; it opens nothing. This includes an
+  counted as `outcome="foreign"`; it opens nothing. A notice for a node of
+  the cluster that KubeNeuron does not manage is deleted without a count. This includes an
   instance that has not joined the cluster as a node yet, such as one that
   receives a rebalance recommendation in its first minute.
 - A message that is not one of the events above, or cannot be read, is
@@ -178,7 +179,8 @@ the checkpoint warning is still sent.
 The warning is the one step that runs without approval in `Approval` mode. It
 writes annotations on opted-in pods and stops nothing. The circuit breaker,
 the concurrency limits and the cooldowns do not hold it, so a mass reclaim
-warns every node; they apply to the cordon. A global pause holds both.
+warns every node; they apply to the cordon. A global pause, a per-node pause
+and an active maintenance window hold both.
 The cordon of a cloud interruption is not held by `qualifiedProfiles`;
 pauses, maintenance windows, the circuit breaker, limits and cooldowns hold
 it.
@@ -209,8 +211,9 @@ cordoned, unless a notice that takes the node follows.
 
 When the node already has an open incident, the notice is added to that
 incident's audit trail. The checkpoint warning is still sent, but the
-interruption does not cordon the node and does not touch a replacement that
-incident is running.
+interruption does not cordon the node while that incident is open, and does
+not touch a replacement that incident is running. If the notice is still
+there when that incident closes, the interruption cordons the node.
 
 ### Closing
 

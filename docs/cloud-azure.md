@@ -32,24 +32,28 @@ AKS:
   [Add-first on AKS](#add-first-on-aks). On a pool under the cluster
   autoscaler, add-first is unavailable and the incident is held before the
   cordon, with the reason.
-- With `RemoveFirst`, `ReplaceNode` uses only the AKS agent pool API. AKS
+- With `RemoveFirst`, `ReplaceNode` changes the pool only through the AKS
+  agent pool API; it also reads the cluster and the controller's permissions
+  on the pool. AKS
   neither cordons nor drains the node. The shipped playbooks cordon and drain
   it before the replacement; a custom playbook must do so itself.
-    - On a **fixed-size pool**, KubeNeuron grows the pool by one, waits until
-      AKS lists the new machine and the pool has settled, and only then
-      deletes the node's machine. If there is no capacity or quota for the
-      new machine, the step fails as "replacement capacity unavailable" and
-      nothing is deleted. Capacity is added before the old instance is
-      deleted, but after the drain: workloads are already evicted while the
-      new node comes up. If Azure refuses the removal after the pool was
+    - On a **fixed-size pool**, KubeNeuron grows the pool by one and waits
+      for the resize to finish. It then reads the pool and its machines once,
+      and deletes the node's machine only if the pool has settled at the
+      grown size and lists the new machine. Otherwise, as when there is no
+      capacity or quota for the new machine, the step fails as "replacement
+      capacity unavailable" and nothing is deleted. Capacity is added
+      before the old instance is deleted, but after the drain: workloads are
+      already evicted while the new node comes up. If Azure refuses the removal after the pool was
       grown, KubeNeuron does not shrink the pool back; the added node keeps
       running and is billed until you remove it or the pool is resized.
       If the pool has up to 100 machines and exactly one machine is new
       after the growth, the resolution names it (`replacement_correlation:
-      resize-diff`). This comparison is kept in memory only, no tag is
-      written for it: a retry or a controller restart between the growth and
-      the delete finds the new node as the only one that joined the pool
-      (`pool`). It has been exercised with simulated providers only.
+      resize-diff`). The machine list from before the growth is kept in
+      memory only, no tag is written for it: a retry or a controller restart
+      between the growth and the delete finds the new node as the only one
+      that joined the pool (`pool`). It has been exercised with simulated
+      providers only.
     - On a pool under the **cluster autoscaler**, KubeNeuron deletes the
       machine and does not grow the pool. The pool has one node fewer until
       the autoscaler adds one, and the autoscaler decides whether it does.
@@ -151,16 +155,18 @@ cluster.
   default. KubeNeuron refuses nodes of a VirtualMachines pool or of an
   availability set.
 - For add-first, the cluster autoscaler off on the pool.
-- Quota in the pool's zone for one more VM of the pool's size: on a
-  fixed-size pool, both orders grow the pool by one node first.
-- One zone, for the default `SameZone` placement; see
+- Quota in the region for one more VM of the pool's size, and capacity in
+  the pool's zone: on a fixed-size pool, both orders grow the pool by one
+  node first.
+- One zone or none, for the default `SameZone` placement; see
   [Add-first on AKS](#add-first-on-aks).
 - A `NoSchedule` taint on a GPU pool (`--node-taints` of
   `az aks nodepool add`); see
   [Nodes without GPUs for the operator and the controller](install.md#nodes-without-gpus-for-the-operator-and-the-controller).
 - The NVIDIA driver and device plugin on every node the pool creates. A new
-  node is accepted only when it has at least as many allocatable GPUs as the
-  node it replaces.
+  node is accepted only when it is Ready and schedulable, its agent has
+  registered, and it has at least as many allocatable GPUs as the node it
+  replaces had in capacity or allocatable, or as its agent reported.
 - In policies and node selectors, name the pool by its
   `kubernetes.azure.com/agentpool` label, which is also the `poolLabel` for
   `spec.automatic`.
@@ -304,15 +310,18 @@ in `Automatic` mode.
 ## When a pool needs an operator
 
 KubeNeuron stops and reports "needs an operator" rather than guess. For an
-add-first operation, the incident (`kubeneuronctl incidents show <id>`) names the
-operation, the successor machine and why it stopped; the pool carries the
-`kubeneuron-successor` tag `<token>:<count>`, with the pool's count before it
+add-first operation, the incident (`kubeneuronctl incidents show <id>`) names
+the successor node, its pool, the KubeNeuron operation and that it was handed
+to an operator; the provider's message is in the controller log, in the
+`replacement handed to operator` line with the incident ID. The pool
+carries the `kubeneuron-successor` tag `<token>:<count>`, with the pool's count before it
 was grown. The token is `kn-` and the first 16 hex digits of the SHA-256 of
 the operation, so the tag names no node:
 `printf %s <operation> | sha256sum | cut -c1-16`. Bring the pool to the size you want as below, deleting the
 successor or the old machine as needed
 (`az aks machine list` shows which machines the pool runs), then remove the
-tag and resolve the incident.
+tag and record what you found with `kubeneuronctl resolve <id>
+--cloud-operation-settled --reason "<what you found>"`.
 
 For a remove-first replacement, the
 `kubeneuron-replacing` tag on the pool has the form `<machine>:<count>`: the
@@ -361,9 +370,10 @@ az aks nodepool show -g <cluster-resource-group> --cluster-name <cluster> -n <po
   --query "{state: provisioningState, count: count, autoscaler: enableAutoScaling, tags: tags}"
 ```
 
-- **The pool failed while grown** (`state Failed`): the scale-up did not
-  finish. The count is the grown one and the tag is set; the old machine was
-  not deleted. Fix the cause the pool's error names (quota, capacity), then
+- **The pool failed while grown** (`state Failed`): the scale-up or the
+  delete of the old machine did not finish. The count is the grown one and
+  the tag is set; `az aks machine list` shows whether the old machine is
+  still there. Fix the cause the pool's error names (quota, capacity), then
   bring the pool back to `Succeeded` at the size you want, either the grown
   size or the `<count>` from the tag:
   `az aks nodepool scale -g <cluster-resource-group> --cluster-name <cluster> -n <pool> --node-count <count>`.
@@ -389,8 +399,10 @@ Run the KubeNeuron step again afterwards if the node still needs replacing.
 ## Limits of the checks
 
 Before any change, KubeNeuron reads the controller's effective permissions on
-the node's pool and requires every action above, honouring wildcards and
-`notActions`. That API does not show deny assignments, so a deny assignment
+the node's pool and requires every action above but
+`Microsoft.ContainerService/managedClusters/read`, honouring wildcards and
+`notActions`. Without that read the replacement fails earlier, when it reads
+the cluster. That API does not show deny assignments, so a deny assignment
 can still refuse a call after the pool has been grown.
 
 `kubeneuronctl pools` runs the same check. When it fails, the incident and
@@ -400,9 +412,9 @@ its request URL names the subscription and resource group.
 
 ## What needs a live AKS cluster
 
-One live run completed add-first and remove-first replacement on a fixed-size
-single-zone node pool (see the top of this page). That run did not examine
-the points below one by one, so they stay open:
+The live runs (see the top of this page) completed add-first and remove-first
+replacement on a fixed-size single-zone node pool. They did not examine the
+points below one by one, so they stay open:
 
 - whether AKS lists the new machine of a grown pool by the time the pool is
   `Succeeded` (add-first waits for both, and needs an operator if the pool
@@ -414,6 +426,7 @@ the points below one by one, so they stay open:
 - the `aks-auto-repair` event source and reasons, and that auto-repair leaves
   Ready nodes alone;
 - the ARM error codes AKS returns for quota and capacity failures on a scale;
-- that the permissions read works with the custom role alone;
+- that the permissions read and the poll of the AKS operation status work
+  with the custom role alone;
 - the AKS VMSS providerID format and the agent pool name derived from the
   scale set name.
