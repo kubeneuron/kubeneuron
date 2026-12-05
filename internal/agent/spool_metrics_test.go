@@ -220,13 +220,10 @@ func TestFlushSpoolCountsABatchWhoseDirectorySyncFailed(t *testing.T) {
 // spoolBound is the spool's maxEvents.
 const spoolBound = 10000
 
-// An event whose Append wrote and fsynced it, but whose drop of the oldest
-// events past the bound failed the directory sync, is spooled once: it counts
-// as spooled, a second source's detection of the same fault is deduplicated
-// instead of appended again, and the failed sync is logged.
-func TestHandleDetectionSpoolsOnceWhenTheTruncationDirectorySyncFails(t *testing.T) {
-	controller := spoolController(t)
-	clock := &testClock{now: time.Date(2026, 8, 4, 1, 2, 3, 0, time.UTC)}
+// newAgentWithFullSpool builds an agent whose spool holds spoolBound events
+// that share no XID with the tests' detections.
+func newAgentWithFullSpool(t *testing.T, controllerURL string, clock *testClock) (*Agent, string, *bytes.Buffer) {
+	t.Helper()
 	spoolPath := t.TempDir() + "/spool.jsonl"
 	var lines bytes.Buffer
 	for i := range spoolBound {
@@ -241,10 +238,10 @@ func TestHandleDetectionSpoolsOnceWhenTheTruncationDirectorySyncFails(t *testing
 	if err := os.WriteFile(spoolPath, lines.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var logs bytes.Buffer
+	logs := &bytes.Buffer{}
 	a, err := New(Config{
 		NodeName:               "gpu-node-1",
-		ControllerURL:          controller.URL,
+		ControllerURL:          controllerURL,
 		AllowInsecureHTTP:      true,
 		SpoolPath:              spoolPath,
 		ActionJournalPath:      t.TempDir() + "/actions.jsonl",
@@ -252,11 +249,22 @@ func TestHandleDetectionSpoolsOnceWhenTheTruncationDirectorySyncFails(t *testing
 		RegistrationInterval:   10 * time.Second,
 		RegistrationStaleAfter: 30 * time.Second,
 	}, &nvml.Fake{GPUs: []types.GPUInfo{{Index: 0, UUID: "GPU-test", Model: "test"}}},
-		slog.New(slog.NewTextHandler(&logs, nil)))
+		slog.New(slog.NewTextHandler(logs, nil)))
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
 	a.now = clock.Now
+	return a, spoolPath, logs
+}
+
+// An event whose Append wrote and fsynced it, but whose drop of the oldest
+// events past the bound failed the directory sync, is spooled once: it counts
+// as spooled, a second source's detection of the same fault is deduplicated
+// instead of appended again, and the failed sync is logged.
+func TestHandleDetectionSpoolsOnceWhenTheTruncationDirectorySyncFails(t *testing.T) {
+	controller := spoolController(t)
+	clock := &testClock{now: time.Date(2026, 8, 4, 1, 2, 3, 0, time.UTC)}
+	a, spoolPath, logs := newAgentWithFullSpool(t, controller.URL, clock)
 	denyDirectoryListing(t, filepath.Dir(spoolPath))
 	spooledBefore := testutil.ToFloat64(metrics.AgentEventsSpooled)
 	dedupBefore := testutil.ToFloat64(metrics.AgentDetectionsDeduplicated.WithLabelValues("gpuhealth"))
@@ -296,6 +304,88 @@ func TestHandleDetectionSpoolsOnceWhenTheTruncationDirectorySyncFails(t *testing
 	if !strings.Contains(logs.String(), `level=WARN msg="spool replaced without a directory sync`) ||
 		strings.Contains(logs.String(), "spool append failed") {
 		t.Errorf("want a warning and no append failure in logs:\n%s", logs.String())
+	}
+}
+
+// An event whose Append wrote and fsynced it, but whose drop of the oldest
+// events past the bound failed before the spool file was replaced, is spooled
+// once for either source order, and the spool stays one event past the bound
+// until a later Append drops the oldest events.
+func TestHandleDetectionSpoolsOnceWhenDroppingTheOldestFails(t *testing.T) {
+	for _, sources := range [][2]string{{"kmsg", "gpuhealth"}, {"gpuhealth", "kmsg"}} {
+		t.Run(sources[0]+" first", func(t *testing.T) {
+			controller := spoolController(t)
+			clock := &testClock{now: time.Date(2026, 8, 4, 1, 2, 3, 0, time.UTC)}
+			a, spoolPath, logs := newAgentWithFullSpool(t, controller.URL, clock)
+			spoolDir := filepath.Dir(spoolPath)
+			if os.Geteuid() == 0 {
+				t.Skip("root writes into a read-only directory")
+			}
+			if err := os.Chmod(spoolDir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(spoolDir, 0o700) })
+			spooledBefore := testutil.ToFloat64(metrics.AgentEventsSpooled)
+			dedupBefore := testutil.ToFloat64(metrics.AgentDetectionsDeduplicated.WithLabelValues(sources[1]))
+
+			ev := types.AgentEvent{
+				Node: "gpu-node-1", GPUIndex: 0, GPUUUID: "GPU-test", XID: 79, Timestamp: clock.Now(),
+			}
+			if handled := a.handleDetection(context.Background(), ev, sources[0]); !handled {
+				t.Fatal("an event on disk must count as handled")
+			}
+			if handled := a.handleDetection(context.Background(), ev, sources[1]); !handled {
+				t.Fatal("the second source's detection must count as handled")
+			}
+
+			if got := testutil.ToFloat64(metrics.AgentEventsSpooled) - spooledBefore; got != 1 {
+				t.Errorf("events spooled delta = %v, want 1", got)
+			}
+			if got := testutil.ToFloat64(metrics.AgentDetectionsDeduplicated.WithLabelValues(sources[1])) - dedupBefore; got != 1 {
+				t.Errorf("%s detections deduplicated delta = %v, want 1", sources[1], got)
+			}
+			if got := a.spool.Len(); got != spoolBound+1 {
+				t.Errorf("spool length = %d, want %d", got, spoolBound+1)
+			}
+			if got := testutil.ToFloat64(metrics.AgentSpoolDepth); got != spoolBound+1 {
+				t.Errorf("spool depth gauge = %v, want %d", got, spoolBound+1)
+			}
+			data, err := os.ReadFile(spoolPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := bytes.Count(data, []byte(`"xid":79`)); got != 1 {
+				t.Errorf("spool holds %d copies of the new event, want 1", got)
+			}
+			if !strings.Contains(logs.String(), `level=WARN msg="spool holds more events than its bound`) ||
+				strings.Contains(logs.String(), "spool append failed") {
+				t.Errorf("want a warning and no append failure in logs:\n%s", logs.String())
+			}
+
+			if err := os.Chmod(spoolDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			next := types.AgentEvent{
+				Node: "gpu-node-1", GPUIndex: 0, GPUUUID: "GPU-test", XID: 48, Timestamp: clock.Now(),
+			}
+			if handled := a.handleDetection(context.Background(), next, sources[0]); !handled {
+				t.Fatal("a later event must count as handled")
+			}
+			if got := a.spool.Len(); got != spoolBound {
+				t.Errorf("spool length after a later event = %d, want %d", got, spoolBound)
+			}
+			if got := testutil.ToFloat64(metrics.AgentSpoolDepth); got != spoolBound {
+				t.Errorf("spool depth gauge after a later event = %v, want %d", got, spoolBound)
+			}
+			data, err = os.ReadFile(spoolPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(data, []byte(`"old-1"`)) ||
+				bytes.Count(data, []byte(`"xid":79`)) != 1 || bytes.Count(data, []byte(`"xid":48`)) != 1 {
+				t.Error("want the two oldest events dropped and one copy of each new event")
+			}
+		})
 	}
 }
 

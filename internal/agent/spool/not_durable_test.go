@@ -135,8 +135,8 @@ func TestAppendPastTheBoundCountsTheNewFileWhenOnlyTheDirectorySyncFails(t *test
 
 	err = s.Append(types.AgentEvent{Node: "node-1", XID: maxEvents + 1})
 
-	if !errors.Is(err, ErrNotDurable) || !errors.Is(err, errDirSync) {
-		t.Fatalf("Append error = %v, want ErrNotDurable wrapping the sync error", err)
+	if !errors.Is(err, ErrNotDurable) || !errors.Is(err, errDirSync) || errors.Is(err, ErrOverBound) {
+		t.Fatalf("Append error = %v, want ErrNotDurable wrapping the sync error, not ErrOverBound", err)
 	}
 	if got := s.Len(); got != maxEvents {
 		t.Fatalf("Len = %d, want %d", got, maxEvents)

@@ -1107,15 +1107,21 @@ func (a *Agent) handleDetection(ctx context.Context, ev types.AgentEvent, source
 			return true
 		}
 		a.log.Warn("event push failed, spooling", "source", source, "xid", ev.XID, "err", err)
-		if err := a.spool.Append(ev); err != nil && !errors.Is(err, spool.ErrNotDurable) {
+		if err := a.spool.Append(ev); err != nil && !errors.Is(err, spool.ErrNotDurable) &&
+			!errors.Is(err, spool.ErrOverBound) {
 			a.log.Error("spool append failed", "err", err)
 		} else {
-			// ErrNotDurable: the event is on disk and only the drop of the
-			// oldest events past the bound may not survive a crash, so the
-			// event counts as spooled and is not appended again.
-			if err != nil {
+			// ErrNotDurable and ErrOverBound: the event is on disk and only
+			// the drop of the oldest events past the bound failed or may not
+			// survive a crash, so the event counts as spooled and is not
+			// appended again.
+			switch {
+			case errors.Is(err, spool.ErrNotDurable):
 				a.log.Warn("spool replaced without a directory sync; a crash can bring back the dropped events",
 					"err", err)
+			case err != nil:
+				a.log.Warn("spool holds more events than its bound; dropping the oldest failed",
+					"err", err, "events", a.spool.Len())
 			}
 			metrics.AgentEventsSpooled.Inc()
 			durable = true

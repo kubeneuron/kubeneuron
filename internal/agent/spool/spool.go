@@ -158,9 +158,9 @@ func (s *Spool) Len() int {
 
 // Append adds an event to the spool and fsyncs it: an event accepted here
 // survives an agent crash or node reboot. An error that wraps ErrNotDurable
-// comes from dropping the oldest events past the bound, after the event was
-// written and fsynced: the event is spooled, so the caller must not append it
-// again.
+// or ErrOverBound comes from dropping the oldest events past the bound, after
+// the event was written and fsynced: the event is spooled, so the caller must
+// not append it again.
 func (s *Spool) Append(ev types.AgentEvent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -196,7 +196,11 @@ func (s *Spool) Append(ev types.AgentEvent) error {
 	if s.count <= maxEvents {
 		return nil
 	}
-	return s.truncateLocked()
+	err = s.truncateLocked()
+	if err != nil && !errors.Is(err, ErrNotDurable) {
+		return fmt.Errorf("%w: %w", ErrOverBound, err)
+	}
+	return err
 }
 
 // encodeLine is ev as Append writes it, without the newline. Replay skips a
@@ -247,6 +251,12 @@ var ErrReplayNotCommitted = errors.New("commit replayed spool events")
 // new file, since POSIX does not promise that its fsync makes the rename
 // durable.
 var ErrNotDurable = errors.New("sync spool directory after replacing the spool file")
+
+// ErrOverBound marks an Append error from dropping the oldest events past the
+// bound when the spool file was not replaced. The event is written and
+// fsynced, and Len counts it; the spool holds more events than its bound
+// until the drop of a later Append works or a replay removes events.
+var ErrOverBound = errors.New("drop the oldest spool events past the bound")
 
 // ReplayBatch sends at most limit events from the head of the spool. Events
 // remain on disk until send succeeds. If sending fails or ctx is canceled,
