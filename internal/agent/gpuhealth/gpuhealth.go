@@ -478,7 +478,8 @@ func (w *Watcher) recordLevelLocked(c candidate) bool {
 
 // persistState durably writes the emitted-XID snapshot. A failure is warned
 // once and never crashes the poll loop: the worst case is a re-emit on the next
-// restart, which the controller still deduplicates on EventID.
+// restart. The re-emit carries a new event ID, so the controller adds it to the
+// GPU's open incident, or opens a new incident when none is open.
 func (w *Watcher) persistState(snapshot map[string]uint64) {
 	if err := saveHealthState(w.StatePath, w.BootID, snapshot); err != nil {
 		w.mu.Lock()

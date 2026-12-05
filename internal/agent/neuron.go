@@ -6,11 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/kubeneuron/kubeneuron/internal/agent/neuronsysfs"
+	"github.com/kubeneuron/kubeneuron/internal/agent/sentstate"
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -19,6 +22,10 @@ import (
 // neuronStateFile is the file in the agent's state directory that keeps the
 // AWS Neuron counters' baselines.
 const neuronStateFile = "neuron-sysfs.json"
+
+// neuronSentFile is the file in the agent's state directory that keeps the
+// unhealthy components already sent in this boot.
+const neuronSentFile = "neuron-sent.json"
 
 // neuronSysfs reads the AWS Neuron devices' health from the driver's sysfs
 // tree on every registration tick. Reading needs no privilege and no opt-in:
@@ -34,8 +41,13 @@ type neuronSysfs struct {
 	// a state the driver is still settling.
 	listed map[int]map[string]bool
 	// sent is the components already sent, until a read no longer lists
-	// them.
-	sent map[int]map[string]bool
+	// them. It is kept in sentPath for the boot, so a restarted agent does
+	// not send a component that is still listed again.
+	sent     map[int]map[string]bool
+	sentPath string
+	bootID   string
+	// sentSaveFailed is set once a write of sentPath failed, to say so once.
+	sentSaveFailed bool
 	// reason is why the tree could not be read last, empty when it was.
 	reason string
 }
@@ -50,7 +62,37 @@ func (a *Agent) newNeuronSysfs(root, stateDir string) *neuronSysfs {
 	if err != nil {
 		a.log.Warn("AWS Neuron counter baselines unreadable; starting without them", "err", err)
 	}
-	return &neuronSysfs{root: root, tracker: tracker, listed: map[int]map[string]bool{}, sent: map[int]map[string]bool{}}
+	n := &neuronSysfs{root: root, tracker: tracker, listed: map[int]map[string]bool{}, sent: map[int]map[string]bool{},
+		sentPath: filepath.Join(stateDir, neuronSentFile), bootID: a.currentBootID()}
+	keys, err := sentstate.Load(n.sentPath, n.bootID)
+	if err != nil {
+		a.log.Warn("AWS Neuron sent components unreadable; a component still listed is sent again", "err", err)
+	}
+	for key := range keys {
+		device, component, ok := strings.Cut(key, "/")
+		index, err := strconv.Atoi(device)
+		if !ok || err != nil || component == "" {
+			continue
+		}
+		if n.sent[index] == nil {
+			n.sent[index] = map[string]bool{}
+		}
+		n.sent[index][component] = true
+	}
+	return n
+}
+
+// sentKeys is the components sent and still listed, as kept in sentPath.
+func (n *neuronSysfs) sentKeys() map[string]bool {
+	keys := map[string]bool{}
+	for index, components := range n.sent {
+		for c, ok := range components {
+			if ok {
+				keys[strconv.Itoa(index)+"/"+c] = true
+			}
+		}
+	}
+	return keys
 }
 
 // neuronDevice is how a device is named to the controller: its index in the
@@ -100,6 +142,7 @@ func (a *Agent) readNeuron(ctx context.Context) {
 			a.log.Warn("AWS Neuron counter baselines not saved", "err", err)
 		}
 	}
+	before := n.sentKeys()
 	for _, d := range devices {
 		if d.Err != "" || !d.HasComponents {
 			continue
@@ -119,6 +162,14 @@ func (a *Agent) readNeuron(ctx context.Context) {
 			}
 		}
 		n.listed[d.Index], n.sent[d.Index] = now, sent
+	}
+	// A component is recorded once it was delivered or spooled, and dropped
+	// once no read lists it, so its return is sent again.
+	if after := n.sentKeys(); !maps.Equal(before, after) {
+		if err := sentstate.Save(n.sentPath, n.bootID, after); err != nil && !n.sentSaveFailed {
+			a.log.Warn("AWS Neuron sent components not saved; a restart may send a component still listed again", "err", err)
+			n.sentSaveFailed = true
+		}
 	}
 	a.postNeuronReport(ctx, devices, "")
 }

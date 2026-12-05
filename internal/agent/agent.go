@@ -532,6 +532,10 @@ func New(cfg Config, driver nvml.GPUDriver, log *slog.Logger) (*Agent, error) {
 			amd.CorrectableRateMinDelta = cfg.AMDDetection.CorrectableRateMinDelta
 			amd.XGMILinkMinDelta = cfg.AMDDetection.XGMILinkMinDelta
 			amd.BadPageThreshold = cfg.AMDDetection.BadPageThreshold
+			// Which standing faults were delivered in this boot, beside the
+			// spool, so a restart does not report one that still stands again.
+			amd.StatePath = filepath.Join(filepath.Dir(cfg.SpoolPath), "amdhealth-sent.json")
+			amd.BootID = agent.currentBootID()
 			agent.amdHealth = amd
 			log.Info("AMD detection source enabled", "amd_smi", amd.AMDSMIPath, "rocm_smi", amd.ROCmSMIPath,
 				"thermal_critical_c", cfg.AMDDetection.ThermalCriticalC)
@@ -771,7 +775,9 @@ func (a *Agent) Run(ctx context.Context) error {
 				a.log.Error("AMD detection source stopped")
 				continue
 			}
-			a.handleDetection(ctx, ev, "amdhealth")
+			if a.handleDetection(ctx, ev, "amdhealth") {
+				a.amdHealth.Delivered(ev)
+			}
 		case ev, ok := <-adapterEvents:
 			if !ok {
 				// Every adapter stream has ended. Polling continues on the tick.

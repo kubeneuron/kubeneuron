@@ -33,13 +33,15 @@
 // thermal throttling are not read from amd-smi in this release; the rocm-smi
 // fallback reads retired pages and temperature.
 //
-// Unlike gpuhealth it keeps NO durable cross-restart state, and that is a
-// decision rather than an omission: gpuhealth needs one because DCGM retains its
-// last-XID field for the life of nv-hostengine, so a restart re-reads a fault
-// that may be long remediated. No series here has that property — counters are
-// baselined in memory and device presence is compared only against what THIS
-// process has seen — so a restart can only under-report (the safe direction),
-// never re-open a remediated incident.
+// Counters are baselined in memory and device presence is compared only against
+// what THIS process has seen, so after a restart neither is reported again. A
+// level series (thermal throttle, an exhausted page budget) is a condition that
+// is read afresh on every poll, so a restarted watcher would report one that
+// still stands as a new event, and the controller would open a new incident for
+// it once the first one was closed. The level series already delivered are
+// therefore kept in StatePath for the boot (see Delivered): a restart in the
+// same boot does not report them again, and after a reboot one that still
+// stands is reported once.
 package amdhealth
 
 import (
@@ -53,6 +55,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/agent/sentstate"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -132,11 +135,20 @@ type Watcher struct {
 	// claims the device is out of spares. Retired pages are read only from
 	// rocm-smi in this release, so it has no effect while amd-smi answers.
 	BadPageThreshold uint64
+	// StatePath, when set, is the file that keeps which level series were
+	// delivered in this boot, so a restarted watcher does not report a fault
+	// that still stands again. BootID binds the file to the boot; without
+	// either, the watcher keeps that only in memory.
+	StatePath string
+	BootID    string
 	// Logger records source selection, degradation, and every refusal; nil
 	// disables logging, which is only appropriate in tests.
 	Logger *slog.Logger
 
 	run runner
+	// saveMu orders the writes of StatePath, so an older record never
+	// replaces a newer one.
+	saveMu sync.Mutex
 
 	mu sync.Mutex
 	// seen is the last observed value per series key; baselined marks a counter
@@ -154,6 +166,12 @@ type Watcher struct {
 	// loggedOnce suppresses repeat log lines for a condition that persists
 	// across every poll (a missing tool, an unthresholded temperature).
 	loggedOnce map[string]bool
+	// sent is the level series delivered and still standing, as kept in
+	// StatePath; sentDirty marks a change not written yet. stateLoaded
+	// guards the one read of StatePath.
+	sent        map[string]bool
+	sentDirty   bool
+	stateLoaded bool
 }
 
 // deviceIdentity is the last identity a tool reported for a GPU index, and
@@ -470,6 +488,7 @@ func (w *Watcher) thermalCandidateLocked(s sample, source string) *candidate {
 func (w *Watcher) filter(candidates []candidate) []types.AgentEvent {
 	w.mu.Lock()
 	w.initLocked()
+	w.loadStateLocked()
 	var emit []candidate
 	for _, c := range candidates {
 		last, ok := w.seen[c.key]
@@ -481,6 +500,13 @@ func (w *Watcher) filter(candidates []candidate) []types.AgentEvent {
 			// baselined on the first poll: a throttle that is active right now
 			// is a current condition, not an aggregate of unknown age, and
 			// swallowing it at startup would hide a fault that is happening.
+			// One delivered earlier in this boot, by this process or the one
+			// before a restart, was loaded into seen and stays quiet; one that
+			// cleared is dropped from the record, so its return reports again.
+			if c.value == 0 && w.sent[c.key] {
+				delete(w.sent, c.key)
+				w.sentDirty = true
+			}
 			if c.value != 0 && (!ok || c.value != last) {
 				emit = append(emit, c)
 			}
@@ -518,6 +544,7 @@ func (w *Watcher) filter(candidates []candidate) []types.AgentEvent {
 		w.emittedAt[c.key] = c.value
 	}
 	w.mu.Unlock()
+	w.saveSent()
 
 	now := time.Now()
 	out := make([]types.AgentEvent, 0, len(emit))
@@ -563,6 +590,75 @@ func (w *Watcher) initLocked() {
 		w.lastKnown = map[int]deviceIdentity{}
 		w.loggedOnce = map[string]bool{}
 	}
+}
+
+// loadStateLocked reads the level series delivered earlier in this boot, once,
+// and marks them as seen, so a restarted watcher stays quiet about a fault that
+// still stands. A record that cannot be read is said once, and the watcher
+// carries on without it. Called with mu held.
+func (w *Watcher) loadStateLocked() {
+	if w.stateLoaded {
+		return
+	}
+	w.stateLoaded = true
+	sent, err := sentstate.Load(w.StatePath, w.BootID)
+	if err != nil {
+		w.logOnceLocked("state-unreadable", slog.LevelWarn,
+			"AMD delivered-fault record unreadable; a fault that still stands is reported again", "err", err)
+	}
+	w.sent = sent
+	for key := range sent {
+		w.seen[key] = 1
+	}
+}
+
+// Delivered records that ev was accepted by the controller or spooled. The
+// agent calls it after delivery, so a fault lost before that is reported
+// again after a restart rather than recorded as sent. Only a level series is
+// recorded, and only while it still stands.
+func (w *Watcher) Delivered(ev types.AgentEvent) {
+	if ev.Fault == nil || !isLevelCode(ev.Fault.Code) {
+		return
+	}
+	key := seriesKey(ev.Fault.Code, ev.GPUIndex)
+	w.mu.Lock()
+	w.initLocked()
+	w.loadStateLocked()
+	if w.seen[key] == 0 || w.sent[key] {
+		w.mu.Unlock()
+		return
+	}
+	w.sent[key] = true
+	w.sentDirty = true
+	w.mu.Unlock()
+	w.saveSent()
+}
+
+// saveSent writes the delivered level series if they changed. A failed write
+// is said once; the watcher then keeps them only in memory, and a restart may
+// report a fault that still stands again.
+func (w *Watcher) saveSent() {
+	w.saveMu.Lock()
+	defer w.saveMu.Unlock()
+	w.mu.Lock()
+	if !w.sentDirty {
+		w.mu.Unlock()
+		return
+	}
+	w.sentDirty = false
+	snapshot := make(map[string]bool, len(w.sent))
+	for k := range w.sent {
+		snapshot[k] = true
+	}
+	w.mu.Unlock()
+	if err := sentstate.Save(w.StatePath, w.BootID, snapshot); err != nil {
+		w.logOnce("state-unwritable", slog.LevelWarn,
+			"AMD delivered-fault record not written; a restart may report a fault that still stands again", "err", err)
+	}
+}
+
+func isLevelCode(code string) bool {
+	return code == CodeThermal || code == CodePageRetireExhausted || code == CodeGPULost
 }
 
 func (w *Watcher) correctableMinDeltaLocked() uint64 {
@@ -628,6 +724,10 @@ func (w *Watcher) forgetReplacedDeviceLocked(s sample) {
 		delete(w.seen, key)
 		delete(w.baselined, key)
 		delete(w.emittedAt, key)
+		if w.sent[key] {
+			delete(w.sent, key)
+			w.sentDirty = true
+		}
 	}
 	if w.Logger != nil {
 		w.Logger.Info("AMD GPU index now reports a different device; starting its counter series over",
