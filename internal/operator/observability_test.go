@@ -1183,6 +1183,17 @@ func TestAlertDetectionCondition(t *testing.T) {
 		t.Errorf("managed store without a webhook token: %+v", c)
 	}
 	kn.Spec.Notifications.WebhookToken = token
+	collector := kn.Spec.Observability.Collector
+	kn.Spec.Observability.Collector = nil
+	if c := alertDetection(kn, ready, true, nil); c.Status != metav1.ConditionFalse || c.Reason != "NoCollector" ||
+		!strings.Contains(c.Message, "set spec.observability.collector.mode to Managed, or set spec.observability.store.mode to External (with its endpoint) or Disabled") {
+		t.Errorf("managed store without a collector: %+v", c)
+	}
+	kn.Spec.Observability.Collector = &kubeneuronv1alpha1.CollectorSpec{OTLPEndpointSpec: kubeneuronv1alpha1.OTLPEndpointSpec{Mode: kubeneuronv1alpha1.IntegrationModeDisabled}}
+	if c := alertDetection(kn, ready, true, nil); c.Status != metav1.ConditionFalse || c.Reason != "NoCollector" {
+		t.Errorf("managed store, collector Disabled: %+v", c)
+	}
+	kn.Spec.Observability.Collector = collector
 	kn.Spec.Observability.Store = &kubeneuronv1alpha1.MetricsStoreSpec{OTLPEndpointSpec: kubeneuronv1alpha1.OTLPEndpointSpec{Mode: kubeneuronv1alpha1.IntegrationModeExternal, Endpoint: "http://vm:8428/opentelemetry"}}
 	if c := alertDetection(kn, nil, false, nil); c.Status != metav1.ConditionFalse || c.Reason != "ExternalStore" ||
 		!strings.Contains(c.Message, "point them at the controller webhook") {

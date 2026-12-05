@@ -104,6 +104,7 @@ curl -fsSG --data-urlencode 'query=vector(1)' http://127.0.0.1:8428/api/v1/query
 | External | External | Managed (with `grafana.datasource.url`) or Disabled | yes: your Collector routes the metrics; the store is only Grafana's datasource |
 | **External** | **Managed** | any | **not offered**: the Managed store accepts writes only from the Managed Collector and has no authentication to open it to yours |
 | Disabled | Disabled | Disabled | yes: no metrics path at all |
+| Disabled | Managed | any | accepted, but nothing writes into the store: dashboards stay empty and `AlertDetectionConfigured` is `False` with reason `NoCollector` |
 
 The installation is rejected for the External Collector with a Managed
 store, for a Managed Grafana without a store to read, and for a Managed
@@ -132,7 +133,7 @@ NVIDIA hardware with the fault itself.
 
 `AlertDetectionConfigured` on the KubeNeuron resource says whether metric
 alerts reach the controller: `True` with the Managed store once vmalert
-runs and can reach the controller (it needs `spec.notifications.webhookToken`
+runs and can reach the controller (it needs a Managed Collector, `spec.notifications.webhookToken`
 and, with `spec.tls.publicServerSecretRef`, the CA under `ca.crt` in that
 Secret); with an External store `False` until the controller accepts the first
 alert.

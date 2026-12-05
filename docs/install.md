@@ -378,6 +378,8 @@ operator; see [Metrics path](#metrics-path-specobservability).
   Without a certificate in `ca.crt` there,
   `AlertDetectionConfigured` is `False` with reason
   `NotifierCAUnavailable`: add the CA that signed `tls.crt` under that key.
+  Without a Managed Collector nothing writes into the Managed store, and
+  `AlertDetectionConfigured` is `False` with reason `NoCollector`.
   Otherwise it is `True` once vmalert is available.
   **With an External store the alert rules are yours to run** against your
   store, pointed at the controller webhook. `AlertDetectionConfigured` is

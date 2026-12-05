@@ -314,6 +314,12 @@ func (r *KubeNeuronReconciler) firstAlertAccepted(ctx context.Context, installat
 func alertDetection(installation *kubeneuronv1alpha1.KubeNeuron, rules *metav1.Condition, notifierCA bool, firstAlert *time.Time) *metav1.Condition {
 	switch storeMode(installation) {
 	case kubeneuronv1alpha1.IntegrationModeManaged:
+		// Only the managed Collector writes into the managed store: without
+		// it the rules see no series and no alert can fire.
+		if collectorMode(installation) == kubeneuronv1alpha1.IntegrationModeDisabled {
+			return notReady("NoCollector",
+				"nothing writes metrics into the managed store: set spec.observability.collector.mode to Managed, or set spec.observability.store.mode to External (with its endpoint) or Disabled")
+		}
 		if webhookTokenRef(installation) == nil {
 			return notReady("NotifierTokenUnavailable",
 				"vmalert has no notifier: set spec.notifications.webhookToken to the Secret the controller checks the webhook bearer against")
