@@ -432,8 +432,9 @@ func (w *Watcher) finishCatchUpLocked() {
 // like an accelerator fault was deliberately not turned into one. Silence is
 // the dangerous outcome for a detection source: without this an operator
 // cannot tell a node with no faults from a node whose fault lines this parser
-// declines to interpret. The first offending line is included as the evidence
-// needed to fix the parser.
+// declines to interpret. The reason is logged at warning; the first offending
+// line, the evidence needed to fix the parser, only at debug, as kernel text
+// is not written to the agent log at the default level.
 func (w *Watcher) logRefusal(reason, line string) {
 	if w.Logger == nil {
 		return
@@ -448,7 +449,8 @@ func (w *Watcher) logRefusal(reason, line string) {
 	if already {
 		return
 	}
-	w.Logger.Warn("kernel fault line not classified", "reason", reason, "line", strings.TrimSpace(line))
+	w.Logger.Warn("kernel fault line not classified", "reason", reason)
+	w.Logger.Debug("kernel fault line not classified", "reason", reason, "line", strings.TrimSpace(line))
 }
 
 // initCursorState seeds the in-memory watermark from the persisted cursor and

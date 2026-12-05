@@ -342,24 +342,36 @@ func TestUnackedAMDGPUEventPinsTheCursor(t *testing.T) {
 
 // TestRefusalsAreLoggedOnceWithTheOffendingLine keeps a refusal from being an
 // unexplained silence, without letting a repeated driver message become a log
-// storm that hides everything else.
+// storm that hides everything else. The line's text is kernel text: it is
+// logged at debug only, and the default level shows the reason.
 func TestRefusalsAreLoggedOnceWithTheOffendingLine(t *testing.T) {
-	var logged strings.Builder
-	w := &Watcher{Logger: slog.New(slog.NewTextHandler(&logged, nil))}
 	line := `amdgpu 0000:c3:00.0: amdgpu: failed to reserve bad page 0x00012340`
-	for i := 0; i < 5; i++ {
-		_, ok, refusal := parseLine(line)
-		if ok {
-			t.Fatal("a failed reservation must not parse as a fault")
+	for _, tc := range []struct {
+		level    slog.Level
+		wantLine bool
+	}{
+		{slog.LevelInfo, false},
+		{slog.LevelDebug, true},
+	} {
+		var logged strings.Builder
+		w := &Watcher{Logger: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: tc.level}))}
+		for i := 0; i < 5; i++ {
+			_, ok, refusal := parseLine(line)
+			if ok {
+				t.Fatal("a failed reservation must not parse as a fault")
+			}
+			w.logRefusal(refusal, line)
 		}
-		w.logRefusal(refusal, line)
-	}
-	out := logged.String()
-	if !strings.Contains(out, "reserve bad page") || !strings.Contains(out, "refusing") {
-		t.Fatalf("the refusal must name the reason and the line; log was: %s", out)
-	}
-	if strings.Count(out, "kernel fault line not classified") != 1 {
-		t.Fatalf("the refusal must be logged exactly once per reason; log was: %s", out)
+		out := logged.String()
+		if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "refusing") {
+			t.Fatalf("level %s: the refusal must name the reason at warning; log was: %s", tc.level, out)
+		}
+		if got := strings.Contains(out, "reserve bad page"); got != tc.wantLine {
+			t.Fatalf("level %s: log has the line = %v, want %v; log was: %s", tc.level, got, tc.wantLine, out)
+		}
+		if strings.Count(out, "level=WARN msg=\"kernel fault line not classified\"") != 1 {
+			t.Fatalf("level %s: the refusal must be logged exactly once per reason; log was: %s", tc.level, out)
+		}
 	}
 }
 
