@@ -41,7 +41,7 @@ spec:
     #   name: kubeneuron-slack
   workflowStore:
     # SQLite is for local development and a single controller replica; a
-    # highly available controller needs Postgres.
+    # highly available controller needs PostgreSQL.
     type: SQLite
     sqlite:
       size: 5Gi

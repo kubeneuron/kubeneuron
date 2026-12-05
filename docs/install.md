@@ -548,8 +548,9 @@ kubectl -n kube-neuron get deployment kubeneuron-operator
     installation keeps what it has: the API and webhook tokens, the panel
     users and the KubeNeuron's spec, including its `observability` block
     (External endpoints and Secret references) or its lack of one. It
-    updates only the component images and, when you pass them,
-    `--observability` and `--allow-gpu-nodes`. `--uninstall` removes the
+    updates only the component images, the operator Deployment that the
+    installations share and, when you pass them, `--observability` and
+    `--allow-gpu-nodes`. `--uninstall` removes the
     installation while retaining SQLite state and the metrics store's claim;
     `--uninstall --delete-data` explicitly removes both after confirmation.
     Reinstall with the same name, namespace and storage settings to reuse it. See the [uninstall guide](uninstall.md) for Helm removal, data retention and node cleanup.
