@@ -1583,19 +1583,33 @@ func (c *Core) claimNextAction(ctx context.Context, node, bootID string, leaseDu
 	if leaseDuration <= 0 {
 		return nil, fmt.Errorf("claim action: lease duration must be positive")
 	}
-	if c.NodeLock == "" {
-		return c.claimNextActionOn(ctx, c.db, node, bootID, leaseDuration, onlyType)
+	if c.NodeLock == "" && onlyType != "" {
+		// The restorative claim gives only an action no incident owns, so
+		// there is no action of an earlier step to withdraw first.
+		return c.claimNextActionOn(ctx, c.db, node, bootID, leaseDuration, onlyType, time.Now())
 	}
 	tx, err := c.SQL.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("claim action: begin: %w", err)
 	}
 	w := c.wrap(tx)
-	if _, err := w.ExecContext(ctx, c.NodeLock, node); err != nil {
-		_ = tx.Rollback()
-		return nil, fmt.Errorf("claim action: lock node %s: %w", node, err)
+	if c.NodeLock != "" {
+		if _, err := w.ExecContext(ctx, c.NodeLock, node); err != nil {
+			_ = tx.Rollback()
+			return nil, fmt.Errorf("claim action: lock node %s: %w", node, err)
+		}
 	}
-	claimed, err := c.claimNextActionOn(ctx, w, node, bootID, leaseDuration, onlyType)
+	// One instant for the withdrawal and the claim: a lease that ends between
+	// two readings of the clock would be left by the first and claimed by the
+	// second.
+	now := time.Now()
+	if onlyType == "" {
+		if err := withdrawEarlierStepActions(ctx, w, node, now); err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+	}
+	claimed, err := c.claimNextActionOn(ctx, w, node, bootID, leaseDuration, onlyType, now)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		_ = tx.Rollback()
 		return nil, err
@@ -1607,12 +1621,88 @@ func (c *Core) claimNextAction(ctx context.Context, node, bootID string, leaseDu
 	return claimed, err
 }
 
-func (c *Core) claimNextActionOn(ctx context.Context, db DBTX, node, bootID string, leaseDuration time.Duration, onlyType types.ActionType) (*types.QueuedAction, error) {
+// withdrawEarlierStepActions cancels, before a claim on node, each action of
+// an executing incident that is not the incident's current action and that no
+// agent holds: never taken, or taken by an agent whose lease ended without an
+// answer. Each one gets the incident's withdraw-action audit entry.
+//
+// A step can end while its agent still holds the action: the controller stops
+// waiting at the step's timeout, the lease runs for at least an hour, and the
+// transition that leaves the step withdraws only what no agent holds. Once
+// the incident ran a later step, the claim, which gives the oldest action of
+// an executing incident, gave the ended step's action again when its lease
+// ended, ahead of the action of the step the incident runs. The current
+// action's ID is derived from the incident's step and attempt, so it is told
+// apart here, in the claim's transaction, and not by a pass that runs later.
+func withdrawEarlierStepActions(ctx context.Context, db DBTX, node string, now time.Time) error {
+	rows, err := db.QueryContext(ctx, `
+		SELECT a.id, a.type, a.attempts, a.incident_id, inc.step_index, inc.attempt, inc.dry_run
+		FROM actions AS a
+		JOIN incidents AS inc ON inc.id=a.incident_id
+		WHERE a.node=? AND a.incident_id<>''
+		  AND inc.state=`+executingIncidentState+`
+		  AND (a.state='pending' OR (a.state='leased' AND a.lease_expires_at_ns <= ?))
+		ORDER BY a.id`,
+		node, now.UnixNano())
+	if err != nil {
+		return fmt.Errorf("claim action: read actions of earlier steps: %w", err)
+	}
+	type earlier struct {
+		id, typ, incidentID string
+		taken, dryRun       bool
+	}
+	var stale []earlier
+	for rows.Next() {
+		var e earlier
+		var attempts, step, attempt, dryRun int
+		if err := rows.Scan(&e.id, &e.typ, &attempts, &e.incidentID, &step, &attempt, &dryRun); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("claim action: read actions of earlier steps: %w", err)
+		}
+		if e.id != store.IncidentActionID(e.incidentID, step, attempt) {
+			e.taken, e.dryRun = attempts > 0, dryRun != 0
+			stale = append(stale, e)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("claim action: read actions of earlier steps: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("claim action: read actions of earlier steps: %w", err)
+	}
+	q := Queries{db: db}
+	for _, e := range stale {
+		res, err := db.ExecContext(ctx, `
+			UPDATE actions
+			SET state='cancelled', lease_token='', lease_expires_at_ns=0, updated_at=?
+			WHERE id=?
+			  AND (state='pending' OR (state='leased' AND lease_expires_at_ns <= ?))`,
+			ts(now), e.id, now.UnixNano())
+		if err != nil {
+			return fmt.Errorf("claim action: withdraw action %s: %w", e.id, err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			continue
+		}
+		if err := q.AppendAudit(ctx, &types.AuditEntry{
+			IncidentID: e.incidentID, Time: now,
+			FromState: types.StateExecuting, ToState: types.StateExecuting,
+			Actor: "system", Action: "withdraw-action",
+			Params: map[string]string{"action_id": e.id, "action": e.typ},
+			Result: store.WithdrawnActionResult(e.id, types.ActionType(e.typ), "of an earlier step", e.taken),
+			DryRun: e.dryRun,
+		}); err != nil {
+			return fmt.Errorf("claim action: record withdrawn action %s: %w", e.id, err)
+		}
+	}
+	return nil
+}
+
+func (c *Core) claimNextActionOn(ctx context.Context, db DBTX, node, bootID string, leaseDuration time.Duration, onlyType types.ActionType, now time.Time) (*types.QueuedAction, error) {
 	token, err := newLeaseToken()
 	if err != nil {
 		return nil, fmt.Errorf("claim action: generate lease token: %w", err)
 	}
-	now := time.Now()
 	nowNS := now.UnixNano()
 	minimumLeaseNS := int64(leaseDuration)
 	// The lease outlives the action's own deadline by the reporting grace.

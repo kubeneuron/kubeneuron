@@ -55,12 +55,13 @@ func ClaimAfterLease(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 				if err := c.CreateIncident(ctx, inc); err != nil {
 					t.Fatal(err)
 				}
-				enqueue(t, c, "node-a", types.Action{IncidentID: inc.ID, ID: "action-a", Type: types.ActionGPUReset, Timeout: time.Minute})
+				current := store.IncidentActionID(inc.ID, inc.StepIndex, inc.Attempt)
+				enqueue(t, c, "node-a", types.Action{IncidentID: inc.ID, ID: current, Type: types.ActionGPUReset, Timeout: time.Minute})
 				wantAttempts := 1
 				if leased {
 					claim(t, c, "node-a")
 					// The agent did not answer, and the lease has ended.
-					expireLease(t, c, "action-a")
+					expireLease(t, c, current)
 					wantAttempts = 2
 				}
 				query := fmt.Sprintf(`UPDATE incidents SET state=%s WHERE id=%s`, lit(string(tc.state)), lit(inc.ID))
@@ -74,8 +75,8 @@ func ClaimAfterLease(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 					}
 					return
 				}
-				if err != nil || claimed.Action.ID != "action-a" || claimed.Attempts != wantAttempts {
-					t.Fatalf("claim = %+v, %v; want action-a, as attempt %d", claimed, err, wantAttempts)
+				if err != nil || claimed.Action.ID != current || claimed.Attempts != wantAttempts {
+					t.Fatalf("claim = %+v, %v; want %s, as attempt %d", claimed, err, current, wantAttempts)
 				}
 			})
 		}
@@ -88,6 +89,97 @@ func ClaimAfterLease(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 			t.Fatalf("claimed %s, want janitor-a", got.Action.ID)
 		}
 	})
+}
+
+// ClaimAfterStepEnded checks that an executing incident's action of a step
+// the incident no longer runs is not handed to an agent: taken by an agent
+// whose lease ended unanswered, or never taken, it is withdrawn in the claim,
+// with a withdraw-action entry in the incident's audit trail, and the action
+// of the step the incident runs is given. An earlier step's action that an
+// agent still holds is left as it is. open returns an empty store.
+func ClaimAfterStepEnded(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
+	c := open(t)
+	ctx := context.Background()
+	now := time.Now()
+	inc := &types.Incident{
+		ID: "incident-a", Target: types.Target{Node: "node-a", GPUUUID: "GPU-1"},
+		Class: types.ClassECCDBE, State: types.StateExecuting, SignalSeen: 1,
+		OpenedAt: now, UpdatedAt: now, StateChangedAt: now,
+	}
+	if err := c.CreateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	step0 := store.IncidentActionID(inc.ID, 0, 0)
+	enqueue(t, c, "node-a", types.Action{IncidentID: inc.ID, ID: step0, Type: types.ActionCollectBundle, Timeout: time.Minute})
+	claim(t, c, "node-a")
+
+	// Step 0 timed out while its agent still held the action, and the
+	// incident runs step 1 of the next playbook.
+	moveTo := func(step, attempt int) {
+		t.Helper()
+		query := fmt.Sprintf(`UPDATE incidents SET step_index=%d, attempt=%d WHERE id=%s`, step, attempt, lit(inc.ID))
+		if _, err := c.SQL.ExecContext(ctx, query); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	moveTo(1, 1)
+	step1 := store.IncidentActionID(inc.ID, 1, 1)
+	enqueue(t, c, "node-a", types.Action{IncidentID: inc.ID, ID: step1, Type: types.ActionDriverReinstall, Timeout: time.Minute})
+	if got, err := c.ClaimNextAction(ctx, "node-a", "", time.Minute); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("claim while step 0's lease is held = %+v, %v; want no action", got, err)
+	}
+	if q := action(t, c, step0); actionState(q) != "leased" {
+		t.Fatalf("step 0's held action is %s, want leased", actionState(q))
+	}
+
+	expireLease(t, c, step0)
+	if got := claim(t, c, "node-a"); got.Action.ID != step1 {
+		t.Fatalf("claimed %s after step 0's lease ended, want step 1's %s", got.Action.ID, step1)
+	}
+	if q := action(t, c, step0); actionState(q) != "cancelled" {
+		t.Fatalf("step 0's action is %s, want cancelled", actionState(q))
+	}
+
+	// An action of an earlier step that no agent took is withdrawn as well.
+	if err := c.CompleteClaimedAction(ctx, step1, action(t, c, step1).LeaseToken, "", types.ActionResult{ActionID: step1, OK: true}); err != nil {
+		t.Fatal(err)
+	}
+	step2 := store.IncidentActionID(inc.ID, 2, 1)
+	enqueue(t, c, "node-a", types.Action{IncidentID: inc.ID, ID: "untaken", Type: types.ActionGPUReset, Timeout: time.Minute})
+	moveTo(2, 1)
+	enqueue(t, c, "node-a", types.Action{IncidentID: inc.ID, ID: step2, Type: types.ActionReboot, Timeout: time.Minute})
+	if got := claim(t, c, "node-a"); got.Action.ID != step2 {
+		t.Fatalf("claimed %s, want step 2's %s", got.Action.ID, step2)
+	}
+
+	// The action of the step the incident runs is never withdrawn, also
+	// after its lease ended: it is given out again.
+	expireLease(t, c, step2)
+	if got := claim(t, c, "node-a"); got.Action.ID != step2 || got.Attempts != 2 {
+		t.Fatalf("claimed %s (attempt %d) after step 2's lease ended, want step 2's %s again", got.Action.ID, got.Attempts, step2)
+	}
+
+	trail, err := c.AuditTrail(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var withdrawn []string
+	for _, e := range trail {
+		if e.Action != "withdraw-action" {
+			continue
+		}
+		if e.FromState != types.StateExecuting || e.ToState != types.StateExecuting || e.Actor != "system" {
+			t.Errorf("withdraw entry %+v, want system in EXECUTING", e)
+		}
+		withdrawn = append(withdrawn, e.Params["action_id"]+" "+e.Params["action"]+": "+e.Result)
+	}
+	want := []string{
+		step0 + " collect_bundle: " + store.WithdrawnActionResult(step0, types.ActionCollectBundle, "of an earlier step", true),
+		"untaken gpu_reset: " + store.WithdrawnActionResult("untaken", types.ActionGPUReset, "of an earlier step", false),
+	}
+	if fmt.Sprint(withdrawn) != fmt.Sprint(want) {
+		t.Fatalf("withdraw entries\n %q\nwant\n %q", withdrawn, want)
+	}
 }
 
 // CancelUnclaimed checks that the cancel run in a transition's transaction

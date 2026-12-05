@@ -529,8 +529,15 @@ func TestLateResetResultReleasesOnlyMatchingClaim(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	claim(reset.ID, "reset-current", true, true)
-	for _, id := range []string{"reset-old", "reset-current"} {
+	// The reset incident ran step 0, and its claim is for step 1.
+	old, current := store.IncidentActionID(reset.ID, 0, 0), store.IncidentActionID(reset.ID, 1, 0)
+	claim(reset.ID, current, true, true)
+	for _, id := range []string{old, current} {
+		if id == current {
+			if _, err := s.SQL.ExecContext(ctx, `UPDATE incidents SET step_index=1 WHERE id=$1`, reset.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := s.EnqueueAction(ctx, "node-a", types.Action{ID: id, IncidentID: reset.ID, Type: types.ActionGPUReset}); err != nil {
 			t.Fatal(err)
 		}
@@ -549,7 +556,7 @@ func TestLateResetResultReleasesOnlyMatchingClaim(t *testing.T) {
 		if err := s.CompleteClaimedAction(ctx, id, leased.LeaseToken, "boot-a", res); err != nil {
 			t.Fatal(err)
 		}
-		claim(drain.ID, "", false, id == "reset-current")
+		claim(drain.ID, "", false, id == current)
 	}
 }
 

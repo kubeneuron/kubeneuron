@@ -219,6 +219,8 @@ func TestAcceleratorReportDeviceHoldersRoundTripSQLite(t *testing.T) {
 // action stays reclaimable — the control that proves in-flight work for live
 // incidents is untouched.
 func TestClaimSkipsActionOfTerminalizedIncidentSQLite(t *testing.T) {
+	actTerminal := store.IncidentActionID("inc-taken-over", 0, 0)
+	actLive := store.IncidentActionID("inc-live", 0, 0)
 	s := openLeaseTestStore(t)
 	ctx := context.Background()
 
@@ -233,12 +235,12 @@ func TestClaimSkipsActionOfTerminalizedIncidentSQLite(t *testing.T) {
 		}
 	}
 	if err := s.EnqueueAction(ctx, "node-dead", types.Action{IncidentID: "inc-taken-over",
-		ID: "act-terminal", Type: types.ActionGPUReset, Timeout: time.Minute,
+		ID: actTerminal, Type: types.ActionGPUReset, Timeout: time.Minute,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.EnqueueAction(ctx, "node-live", types.Action{IncidentID: "inc-live",
-		ID: "act-live", Type: types.ActionGPUReset, Timeout: time.Minute,
+		ID: actLive, Type: types.ActionGPUReset, Timeout: time.Minute,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -250,8 +252,8 @@ func TestClaimSkipsActionOfTerminalizedIncidentSQLite(t *testing.T) {
 		}
 	}
 	if _, err := s.SQL.ExecContext(ctx,
-		`UPDATE actions SET lease_expires_at_ns=? WHERE id IN ('act-terminal','act-live')`,
-		time.Now().Add(-time.Second).UnixNano()); err != nil {
+		`UPDATE actions SET lease_expires_at_ns=? WHERE id IN (?, ?)`,
+		time.Now().Add(-time.Second).UnixNano(), actTerminal, actLive); err != nil {
 		t.Fatal(err)
 	}
 
@@ -268,8 +270,8 @@ func TestClaimSkipsActionOfTerminalizedIncidentSQLite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reclaim of live incident's action: %v", err)
 	}
-	if claimed.Action.ID != "act-live" {
-		t.Fatalf("reclaimed %q, want act-live (live incident must stay claimable)", claimed.Action.ID)
+	if claimed.Action.ID != actLive {
+		t.Fatalf("reclaimed %q, want %s (live incident must stay claimable)", claimed.Action.ID, actLive)
 	}
 }
 
@@ -459,6 +461,7 @@ func TestOutboxLegacyEventScansNilFaultSQLite(t *testing.T) {
 // (the join finds no incident) and a stale gpu_reset becomes claimable again. An
 // unstamped action with no matching incident must survive.
 func TestPruneTerminalIncidentRemovesSparedActionSQLite(t *testing.T) {
+	actSpared := store.IncidentActionID("inc-terminal", 0, 0)
 	s := openLeaseTestStore(t)
 	ctx := context.Background()
 
@@ -471,7 +474,7 @@ func TestPruneTerminalIncidentRemovesSparedActionSQLite(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.EnqueueAction(ctx, "node-dead", types.Action{IncidentID: "inc-terminal",
-		ID: "act-spared", Type: types.ActionGPUReset, Timeout: time.Minute,
+		ID: actSpared, Type: types.ActionGPUReset, Timeout: time.Minute,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +483,7 @@ func TestPruneTerminalIncidentRemovesSparedActionSQLite(t *testing.T) {
 	}
 	if _, err := s.SQL.ExecContext(ctx,
 		`UPDATE actions SET lease_expires_at_ns=? WHERE id=?`,
-		time.Now().Add(-time.Second).UnixNano(), "act-spared"); err != nil {
+		time.Now().Add(-time.Second).UnixNano(), actSpared); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SQL.ExecContext(ctx,

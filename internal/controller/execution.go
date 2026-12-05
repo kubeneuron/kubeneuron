@@ -4,8 +4,6 @@ package controller
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
@@ -1237,8 +1235,9 @@ func (c *Controller) ladderEnd(ctx context.Context, inc *types.Incident, reason 
 // taken by an agent whose lease ended without an answer. A superseded ladder
 // rung can then never be run later by a slow agent. An action an agent still
 // holds is left to finish or expire; the claim gives none of the incident's
-// actions while it is out of EXECUTING. Each withdrawn action gets its own
-// audit entry.
+// actions while it is out of EXECUTING, and once the incident runs another
+// step, the claim withdraws such an action after its lease ended instead of
+// giving it again. Each withdrawn action gets its own audit entry.
 func withdrawQueuedActions(ctx context.Context, tx store.Tx, fresh *types.Incident, to types.IncidentState, now time.Time) error {
 	cancelled, err := tx.CancelUnclaimedActionsForIncident(ctx, fresh.ID)
 	if err != nil || len(cancelled) == 0 {
@@ -1259,10 +1258,7 @@ func withdrawQueuedActions(ctx context.Context, tx store.Tx, fresh *types.Incide
 		if a.ID == current && step != "" {
 			of, params["step"] = "of step "+step, step
 		}
-		result := fmt.Sprintf("Action %s (%s) %s was withdrawn before any agent took it.", a.ID, a.Type, of)
-		if a.Taken {
-			result = fmt.Sprintf("Action %s (%s) %s was withdrawn: the agent that took it did not answer before its lease ended.", a.ID, a.Type, of)
-		}
+		result := store.WithdrawnActionResult(a.ID, a.Type, of, a.Taken)
 		if err := tx.AppendAudit(ctx, &types.AuditEntry{
 			IncidentID: fresh.ID, Time: now,
 			FromState: to, ToState: to,
@@ -1304,8 +1300,7 @@ func (c *Controller) quarantineAfterStep(ctx context.Context, inc *types.Inciden
 // actionID is deterministic per (incident, step, attempt) so replays after a
 // controller restart are idempotent (executors cache completed IDs).
 func actionID(inc *types.Incident) string {
-	h := sha256.Sum256(fmt.Appendf(nil, "%s|%d|%d", inc.ID, inc.StepIndex, inc.Attempt))
-	return hex.EncodeToString(h[:8])
+	return store.IncidentActionID(inc.ID, inc.StepIndex, inc.Attempt)
 }
 
 func okResult(inc *types.Incident, output string) *types.ActionResult {
