@@ -40,13 +40,17 @@ without one.
 
 **1. KubeNeuron's own metrics.** The controller, agents and operator keep
 their Prometheus `/metrics` endpoints. With a Collector, the controller and
-agents also push the same registry over OTLP; the operator does not: one set of instruments, the same `kubeneuron_*` names
-and labels on both paths. The names stay as they are; the OpenTelemetry GPU
+agents also push the same registry over OTLP: one set of instruments, the
+same `kubeneuron_*` names and labels on both paths. The operator pushes only
+when you set the `OTEL_*` variables on its Deployment yourself
+([OTLP export](reference-metrics.md#otlp-export)); otherwise read its metrics
+from `/metrics`. The names stay as they are; the OpenTelemetry GPU
 semantic conventions are still in development, and
 [Metrics](reference-metrics.md) lists every series. Feed one backend from
 OTLP or from a scrape of `/metrics`, never both, or every series is stored
 twice. Each series the controller and agents push carries
-`k8s.namespace.name`, `kubeneuron.installation` and `k8s.node.name`, never the names of your pods, jobs or namespaces.
+`k8s.namespace.name`, `kubeneuron.installation` and `k8s.node.name`, never
+the names of your pods, jobs or namespaces. Read from the code.
 
 **2. The metrics store.** The Managed store is single-node VictoriaMetrics
 (Apache-2.0), by default on a 20Gi claim with 30 days of retention. It has no backup and
@@ -128,15 +132,16 @@ controller with the real vmalert request. The rules of `exporter-down` and
 `agent-down` have unit tests in vmalert-tool. For `power`, the unit test
 covers the rule's form in `gpu-rules.yaml`, not the one the Managed vmalert
 loads. For `GpuTempCritical` (`thermal`), `row-remap-budget` and `pcie` only
-the rule expression is checked. None of the six has yet been tried on
-NVIDIA hardware with the fault itself.
+the rule expression is checked. None of the six has been tried on NVIDIA
+hardware with the fault itself. Read from the rule tests and the test
+scripts.
 
 `AlertDetectionConfigured` on the KubeNeuron resource says whether metric
 alerts reach the controller: `True` with the Managed store once vmalert
 runs and can reach the controller (it needs a Managed Collector, `spec.notifications.webhookToken`
 and, with `spec.tls.publicServerSecretRef`, the CA under `ca.crt` in that
 Secret); with an External store `False` until the controller accepts the first
-alert.
+alert. Read from the code.
 
 ## When telemetry is lost
 

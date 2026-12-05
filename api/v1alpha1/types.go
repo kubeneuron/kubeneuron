@@ -1063,8 +1063,9 @@ type ObservabilitySpec struct {
 	// controller without one.
 	// +optional
 	Alertmanager *DependencySpec `json:"alertmanager,omitempty"`
-	// Collector receives OTLP over HTTP from the controller, the agents and
-	// the operator, and sends it to the store. Managed runs an OpenTelemetry
+	// Collector receives OTLP over HTTP from the controller and the agents,
+	// and from the operator when its OTEL_* variables point at it, and sends
+	// it to the store. Managed runs an OpenTelemetry
 	// Collector in the installation namespace; External points the
 	// components at the user's own collector; Disabled turns export off.
 	// +optional

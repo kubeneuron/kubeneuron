@@ -349,7 +349,7 @@ func tcpPort(port int32) networkingv1.NetworkPolicyPort {
 }
 
 // operatorPeer matches the operator's pods, which export through the
-// collector too. operatorNamespace is the namespace the operator runs in;
+// collector when the user sets the OTEL_* variables on them. operatorNamespace is the namespace the operator runs in;
 // empty matches it in any namespace.
 func operatorPeer(operatorNamespace string) networkingv1.NetworkPolicyPeer {
 	peer := networkingv1.NetworkPolicyPeer{
