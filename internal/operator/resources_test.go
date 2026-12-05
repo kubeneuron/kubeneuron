@@ -355,7 +355,7 @@ func TestHelmRolesMirrorStaticRBAC(t *testing.T) {
 }
 
 // helmRoleRules are the rules of each Role and ClusterRole of the chart, by
-// kind and name, with the default ServiceAccount name. The template's
+// kind and name. The template's
 // metadata carries Go-template expressions, so only each document's kind,
 // name and `rules:` block, plain YAML by construction, are read; this is
 // deliberately not a Helm render and asserts nothing about chart semantics
@@ -382,7 +382,6 @@ func helmRoleRules(t *testing.T) map[string][]rbacv1.PolicyRule {
 			t.Fatalf("Helm %s document has no name:\n%s", kind, doc)
 		}
 		name, _, _ := strings.Cut(doc[start+len("\n  name: "):], "\n")
-		name = strings.ReplaceAll(name, "{{ .Values.serviceAccount.name }}", "kubeneuron-operator")
 		idx := strings.Index(doc, "\nrules:\n")
 		if idx < 0 {
 			t.Fatalf("Helm %s %s has no rules block:\n%s", kind, name, doc)

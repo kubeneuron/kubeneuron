@@ -929,3 +929,40 @@ jobs:
           assert len(values) == 1, args
           assert json.loads(values[0]) == adapters, values[0]
           print('chart renders agentAdapters as --default-agent-adapters')
+
+      - name: Chart renames only the ServiceAccount and labels every object
+        shell: python
+        run: |
+          import subprocess, yaml
+          def render(*overrides):
+              out = subprocess.check_output(['helm', 'template', 'kubeneuron', 'deploy/helm/kubeneuron',
+                                             '--namespace', 'kube-neuron', *overrides])
+              return [d for d in yaml.safe_load_all(out) if d]
+          default = render()
+          docs = render('--set', 'serviceAccount.name=gpu-ops', '--set', 'additionalLabels.team=gpu')
+          # The operator, install.sh and the docs name the roles and bindings
+          # kubeneuron-operator-*, so they keep those names; only the
+          # ServiceAccount and what points to it follow the value.
+          key = lambda d: (d['kind'], d['metadata'].get('namespace'), d['metadata']['name'])
+          others = lambda ds: sorted(key(d) for d in ds if d['kind'] != 'ServiceAccount')
+          assert others(docs) == others(default), others(docs)
+          assert [key(d) for d in docs if d['kind'] == 'ServiceAccount'] == [('ServiceAccount', 'kube-neuron', 'gpu-ops')]
+          refs = lambda ds: {key(d): d['roleRef'] for d in ds if 'roleRef' in d}
+          assert refs(docs) == refs(default), refs(docs)
+          subjects = [s for d in docs for s in d.get('subjects', [])]
+          assert subjects and all(s == {'kind': 'ServiceAccount', 'name': 'gpu-ops', 'namespace': 'kube-neuron'}
+                                  for s in subjects), subjects
+          pods = [d for d in docs if 'template' in d.get('spec', {})]
+          assert sorted(d['kind'] for d in pods) == ['Deployment', 'Job'], [d['kind'] for d in pods]
+          assert all(d['spec']['template']['spec']['serviceAccountName'] == 'gpu-ops' for d in pods)
+          # Every object and Pod carries the standard labels and additionalLabels.
+          standard = {'app.kubernetes.io/name': 'kube-neuron', 'app.kubernetes.io/managed-by': 'Helm',
+                      'app.kubernetes.io/instance': 'kubeneuron', 'team': 'gpu'}
+          for d in docs + [dict(d['spec']['template'], kind=d['kind'] + ' Pod') for d in pods]:
+              labels = d.get('metadata', {}).get('labels', {})
+              assert standard.items() <= labels.items() and 'helm.sh/chart' in labels, (d['kind'], labels)
+          # The uninstall check's Pod is not one the Deployment selects.
+          dep = next(d for d in pods if d['kind'] == 'Deployment')
+          job = next(d for d in pods if d['kind'] == 'Job')
+          assert not dep['spec']['selector']['matchLabels'].items() <= job['spec']['template'].get('metadata', {}).get('labels', {}).items()
+          print('chart renames only the ServiceAccount and labels every object')

@@ -3,6 +3,8 @@ kind: Job
 metadata:
   name: kubeneuron-operator-uninstall-check
   namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeneuron.uninstallCheckLabels" . | nindent 4 }}
   annotations:
     helm.sh/hook: pre-delete
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
@@ -10,6 +12,9 @@ spec:
   backoffLimit: 0
   activeDeadlineSeconds: 60
   template:
+    metadata:
+      labels:
+        {{- include "kubeneuron.uninstallCheckLabels" . | nindent 8 }}
     spec:
       restartPolicy: Never
       serviceAccountName: {{ .Values.serviceAccount.name }}

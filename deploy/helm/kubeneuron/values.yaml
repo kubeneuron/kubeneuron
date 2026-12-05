@@ -27,7 +27,13 @@ resources:
     memory: 256Mi
 
 serviceAccount:
-  # Name of the operator ServiceAccount the chart creates.
+  # Name of the operator ServiceAccount the chart creates. Only the
+  # ServiceAccount, and the subjects of the bindings that point to it, take
+  # this name; the Roles, ClusterRoles and bindings keep their
+  # kubeneuron-operator-* names, which the operator's messages and install.sh
+  # use. The charts up to v1.0.0-rc.3 named those after this value too:
+  # upgrading a release installed with another value deletes the
+  # ones named after it and creates the kubeneuron-operator-* ones.
   name: kubeneuron-operator
 
 # Namespaces where KubeNeuron installations may be: the spec.namespace of
