@@ -851,6 +851,26 @@ jobs:
           hc = helm_dep['spec']['template']['spec']['containers'][0]
           kc = kust_dep['spec']['template']['spec']['containers'][0]
           assert hc['args'] == kc['args'] and hc['image'] == kc['image'], 'Deployment diverges'
+          # Every binding binds the same role to the same subjects. The chart
+          # adds only the dcgm-exporter RoleBinding, which install.sh makes for
+          # the manifest where it finds dcgm-exporter.
+          binds = lambda docs: {(d['kind'], d['metadata'].get('namespace'), d['metadata']['name']): (d['roleRef'], d['subjects'])
+                                for d in docs if d and d.get('kind') in ('RoleBinding', 'ClusterRoleBinding')}
+          helm_binds, kust_binds = binds(helm_docs), binds(kust)
+          extra = sorted(set(helm_binds) - set(kust_binds))
+          assert extra == [('RoleBinding', 'gpu-operator', 'kubeneuron-operator-dcgm-exporter')], extra
+          for key, bind in kust_binds.items():
+              assert helm_binds.get(key) == bind, f'{key} binding diverges'
+          # The rest of the Pod is the same too: probes, ports, resources,
+          # environment, ServiceAccount, grace period. The chart adds only its
+          # Helm labels and an explicit pull policy, the default for a tag.
+          hp = dict(helm_dep['spec']['template']['spec'], containers=[{k: v for k, v in hc.items() if k != 'imagePullPolicy'}])
+          assert hc['imagePullPolicy'] == 'IfNotPresent' and 'imagePullPolicy' not in kc
+          assert hp == kust_dep['spec']['template']['spec'], 'Deployment Pod diverges'
+          assert helm_dep['spec']['selector'] == kust_dep['spec']['selector'], 'Deployment selector diverges'
+          assert helm_dep['spec']['replicas'] == kust_dep['spec']['replicas'], 'Deployment replicas diverge'
+          for labels in (helm_dep['metadata']['labels'], helm_dep['spec']['template']['metadata']['labels']):
+              assert kust_dep['spec']['template']['metadata']['labels'].items() <= labels.items(), labels
           off_gpu = {'nodeAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': {'nodeSelectorTerms': [
               {'matchExpressions': [{'key': 'nvidia.com/gpu.present', 'operator': 'NotIn', 'values': ['true']},
                                     {'key': 'cloud.google.com/gke-accelerator', 'operator': 'DoesNotExist'},
