@@ -7,6 +7,16 @@ This runbook covers upgrading KubeNeuron itself. Third-party dependencies
 The API is `v1alpha1`: minor releases may change it without conversion
 support. Read the release notes for every version you skip.
 
+The commands on this page are written for the defaults: the operator in
+namespace `kube-neuron`, as the install manifest and `install.sh` place it,
+and an installation named `kubeneuron` in namespace `kube-neuron`. With Helm,
+the operator Deployment `kubeneuron-operator` is in the release namespace:
+use that namespace in the commands that name `deployment/kubeneuron-operator`.
+For another installation, use its namespace (`spec.namespace`) and the names
+of its CA Secrets (`spec.tls.serverCASecretRef.name` and
+`spec.tls.clientCASecretRef.name`; `install.sh` names them
+`<name>-controller-server-ca` and `<name>-agent-client-ca`).
+
 ## Moving from 0.x to v1.0
 
 Upgrading from 0.x releases is not supported. Uninstall the 0.x installation, then install v1.0.
@@ -177,8 +187,8 @@ set the condition, and Ready is False and names the role.
   kubectl delete clusterrolebinding,clusterrole <name>-controller --ignore-not-found
   ```
 
-The operator removes the condition at its next reconcile, which runs every 3
-minutes when nothing else changes.
+The operator removes the condition at its next reconcile, which runs at
+least every 3 minutes when nothing else changes.
 
 With a PostgreSQL store, the controller Service now targets the controller
 Pod's `api` port (8090) instead of its `http` port (8080). The Service's own
@@ -224,9 +234,10 @@ it rewrites only those rows.
 The controller builds the indexes before it starts serving, so the first start after
 the upgrade takes longer on a large store. Until the build finishes the
 controller Pod is not Ready: the controller Service has no endpoint and
-requests through it are refused, and a request sent to the Pod itself is
-answered with 503 "store migration in progress". The Pod is not restarted,
-however long the build takes. If you start the controller yourself, point its
+requests through it are refused. A request sent to the Pod's `http` port
+(8080) is answered with 503 "store migration in progress"; with a PostgreSQL
+store, the Pod's `api` port (8090) is not open until the controller serves.
+The Pod is not restarted, however long the build takes. If you start the controller yourself, point its
 readiness probe at `/readyz` and its liveness probe at `/healthz`: `/healthz`
 answers while the store is migrated, so the build is not interrupted, and
 `/readyz` answers only when the controller serves. With a SQLite store, also
@@ -332,7 +343,9 @@ To return to the rc.2 operator, apply the rc.2 install manifest or Helm chart
 and wait for the rollout. Then put the signing key of each CA back into its CA
 Secret: the rc.2 operator reads the key only from the CA Secret, and this
 release's operator, while it runs, removes it from there again. Do this if the
-Secrets `<CA Secret>-signing-key` exist, under either issuer:
+Secrets `<CA Secret>-signing-key` exist, under either issuer. The commands are
+for the default installation; for another one, use its namespace and CA Secret
+names as described at the top of this page:
 
 ```sh
 kubectl -n kube-neuron rollout status deployment/kubeneuron-operator
@@ -606,7 +619,8 @@ running. Continue only after the database and archive checks succeed.
    binary knows.
 3. If you return from this release, not from rc.2, put the signing key of
    each CA back into its CA Secret, as on the way back to rc.2. Do this if
-   the Secrets `<CA Secret>-signing-key` exist:
+   the Secrets `<CA Secret>-signing-key` exist. The commands are for the
+   default installation:
 
    ```sh
    for ca in kubeneuron-controller-server-ca kubeneuron-agent-client-ca; do
@@ -692,7 +706,13 @@ The KubeNeuron object owns the Role and RoleBinding `<name>-controller`, so
 they are deleted with it; the objects of the manifest are not. The
 manifest's Roles and RoleBindings `kubeneuron-operator-node-events` in
 `default` and `kubeneuron-operator-autoscaler-status` in `kube-system` remain
-too, because `kubectl apply` does not delete objects. To remove these objects
+too, because `kubectl apply` does not delete objects. If this release was
+installed with `install.sh`, its RoleBindings `kubeneuron-operator-namespace`
+in the other installation namespaces and `kubeneuron-operator-dcgm-exporter`
+in the dcgm-exporter namespaces remain as well; they carry the labels
+`app.kubernetes.io/name=kube-neuron` and
+`app.kubernetes.io/component=operator`. Read from the code. Remove them per
+namespace as the RoleBinding in `kube-neuron` below. To remove these objects
 of the manifest:
 
 ```sh
@@ -733,9 +753,9 @@ cluster.
 - **Images only** (no schema migration in between): patch the root object
   back to the previous digests. The store is untouched.
 - **After a schema migration**: the older controller will refuse the newer
-  database (`database schema version N is newer than this binary`). Scale
-  the controller to zero, restore the pre-upgrade snapshot onto the state
-  PVC, then roll the images back. Incidents and audit rows written after the
+  database (`database schema version N is newer than this binary's M;
+  upgrade the binary instead of downgrading the store`). Scale the controller
+  to zero, restore the pre-upgrade snapshot onto the state PVC, then roll the images back. Incidents and audit rows written after the
   backup are lost — that is the RPO of your backup schedule.
 - **Operator/CRDs**: re-apply the previous release's install manifest.
   Kubernetes does not remove already-stored fields; older operators ignore

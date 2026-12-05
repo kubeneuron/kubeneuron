@@ -127,6 +127,29 @@ kubectl get kubeneurons -o custom-columns='NAME:.metadata.name,RUNTIME-NAMESPACE
    curl -fsSLO https://github.com/kubeneuron/kubeneuron/releases/download/v1.0.0-rc.3/install.sh && bash install.sh --uninstall --name kubeneuron --namespace kube-neuron
    ```
 
+   This page describes the v1.0.0-rc.3 installer. Earlier installers differ
+   during `--uninstall`; where they do less, do those parts yourself. The
+   v1.0.0-rc.1 installer does not check for open incidents and rejects
+   `--skip-open-incident-check` as an unknown flag: check the incidents with
+   `kubeneuronctl incidents` as in step 1 and leave the flag out. With
+   `--skip-open-incident-check`, the v1.0.0-rc.2 installer does not run the
+   check and prints no list of unfinished replacements: check the incidents
+   the same way before you run it. The v1.0.0-rc.1 installer does not check
+   first that the operator is installed. With a SQLite store it waits for the
+   operator and then stops with `operator did not acknowledge state retention;
+   installation NOT removed.`, removing nothing; with a PostgreSQL store it
+   removes the installation without the operator. With `--delete-data` it does
+   not empty `/var/lib/kube-neuron` on the nodes. It does not restore GPU
+   Operator labels or Karpenter annotations, and prints no commands for the
+   KubeNeuron cordon or the `kubeneuron.io/degraded` taint: after it, check
+   each node as in the table in [Remove the installation and clean up its
+   data](#remove-the-installation-and-clean-up-its-data). The v1.0.0-rc.1 and
+   v1.0.0-rc.2 installers delete Secrets by name, as described above, and
+   delete the playbooks, policies, Secrets and claims they name even when one
+   of them changed while the script ran, without saying so. They also do not
+   print the line about nodes whose machines a replacement deleted. Read from
+   the code.
+
 4. After the script succeeds, check for other installations with
    `kubectl get kubeneurons`. Keep the operator while another installation uses it.
 
