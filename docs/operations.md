@@ -350,11 +350,12 @@ given and keeps its original time limit. A maintenance window that opened in
 the meantime does not hold it back, as it does not hold back a step that is
 already running without a restart. The step does not continue, and is
 evaluated again, when the installation was switched to dry-run or the step no
-longer queues that action. An action no agent has taken yet is then withdrawn;
-the result of an action an agent has already taken is recorded in the audit
-trail when it arrives. When automation or the node is paused, or the policy is
-dry-run, an action no agent has taken yet is withdrawn and the step is
-evaluated again, but an action an agent has already taken is waited for. Steps
+longer queues that action. An action no agent holds, one never taken or one
+whose lease has expired, is then withdrawn; the result of an action under an
+unexpired lease is recorded in the audit trail when it arrives. When automation
+or the node is paused, or the policy is dry-run, an action no agent holds is
+withdrawn and the step is evaluated again, but an action under an unexpired
+lease is waited for. Steps
 the controller carries out itself, such as a cordon, a drain or a node
 replacement, are evaluated again after a restart, and a step that needs
 approval asks for it again. During a rolling upgrade, a controller of an

@@ -47,8 +47,9 @@ action through an escalation also fails validation.
 ## NVIDIA diagnostics and reset checks
 
 Diagnostics and some pre-reset checks require a working DCGM client that
-you supply under NVIDIA's terms. GPU discovery with `nvidia-smi` alone
-does not enable node-level actions. See [DCGM client](install.md#dcgm-client)
+you supply under NVIDIA's terms. With `nvidia-smi` alone, without a DCGM
+client, the agent does not run a GPU reset or a DCGM diagnostic; a node
+reboot and the other node-level actions do not need the client. See [DCGM client](install.md#dcgm-client)
 for the agent's behavior when runtime attestation is unavailable.
 
 ## What has been tested
@@ -62,13 +63,18 @@ drain and EC2 instance termination. That run ended at termination. See the
 ## Known issues
 
 - **Uncertain action outcomes.** After dispatch, a single error reading the
-  action record can fail the step and trigger its configured escalation.
-  The agent may already have reset the GPU or rebooted the node. Check the
+  action record ends the step. For a GPU reset or a reboot the incident then
+  goes to an operator (NEEDS_HUMAN) as an action whose outcome is unknown; a
+  reboot escalates instead only where the next playbook has no step the
+  agent runs. For other agent steps the step fails and its configured
+  escalation runs. The agent may already have reset the GPU or rebooted the
+  node. Check the
   node and action record before approving a further intervention. After a
   controller restart, a step that runs through the agent continues with the
   action it had queued. If the incident leaves the step instead, an action
-  no agent has taken yet is withdrawn. An action the agent has already taken
-  still runs, and its result is recorded in the audit trail when it arrives.
+  no agent holds is withdrawn: one no agent has taken, and one whose lease
+  has expired. An action under an unexpired lease still runs, and its result
+  is recorded in the audit trail when it arrives.
 - **Reset checks.** The controller checks the last reported device holders
   without checking the age of that observation. The agent still performs
   its local preflight. When node labels or accelerator evidence are missing,
