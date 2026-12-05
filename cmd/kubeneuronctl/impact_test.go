@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -230,11 +231,17 @@ func TestApproveAgainstAControllerWithoutPreviewsStaysUnbound(t *testing.T) {
 }
 
 // previewAnswerServer answers the preview read with answer and records
-// every request, so a test can show that no approve followed.
-func previewAnswerServer(t *testing.T, seen *[]impactRequest, answer http.HandlerFunc) *httptest.Server {
+// every request, so a test can show that no approve followed. seen returns
+// the requests so far; it locks, because a handler that closes the
+// connection gives the client its error without a happens-before edge.
+func previewAnswerServer(t *testing.T, answer http.HandlerFunc) (server *httptest.Server, seen func() []impactRequest) {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		*seen = append(*seen, impactRequest{method: r.Method, path: r.URL.RequestURI()})
+	var mu sync.Mutex
+	var requests []impactRequest
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, impactRequest{method: r.Method, path: r.URL.RequestURI()})
+		mu.Unlock()
 		if strings.HasPrefix(r.URL.Path, "/api/v1/incidents/inc-1/impact-preview") {
 			answer(w, r)
 			return
@@ -242,7 +249,11 @@ func previewAnswerServer(t *testing.T, seen *[]impactRequest, answer http.Handle
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(server.Close)
-	return server
+	return server, func() []impactRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]impactRequest(nil), requests...)
+	}
 }
 
 func previewBody(status int, body string) http.HandlerFunc {
@@ -281,8 +292,7 @@ func TestApproveStopsWhenThePreviewCannotBeRead(t *testing.T) {
 	}
 	for name, answer := range cases {
 		t.Run(name, func(t *testing.T) {
-			var seen []impactRequest
-			server := previewAnswerServer(t, &seen, answer)
+			server, seen := previewAnswerServer(t, answer)
 			out, err := runCommand(t, server.URL, "approve", "inc-1", "--actor", "alice", "--round", "2")
 			if err == nil || !strings.Contains(err.Error(), "could not read the impact preview of round 2 of inc-1, so the approval was not sent") {
 				t.Fatalf("error = %v, want the preview-not-read refusal\noutput: %s", err, out)
@@ -290,9 +300,9 @@ func TestApproveStopsWhenThePreviewCannotBeRead(t *testing.T) {
 			if !strings.Contains(err.Error(), "kubeneuronctl incidents impact inc-1 --round 2") {
 				t.Fatalf("error = %v, want the command that reads the preview", err)
 			}
-			for _, req := range seen {
+			for _, req := range seen() {
 				if req.method != http.MethodGet {
-					t.Fatalf("requests = %+v, want no approve sent", seen)
+					t.Fatalf("requests = %+v, want no approve sent", seen())
 				}
 			}
 			if strings.Contains(out, "Approv") {
@@ -302,8 +312,7 @@ func TestApproveStopsWhenThePreviewCannotBeRead(t *testing.T) {
 	}
 
 	t.Run("controller unreachable", func(t *testing.T) {
-		var seen []impactRequest
-		server := previewAnswerServer(t, &seen, previewBody(http.StatusOK, impactDoc))
+		server, _ := previewAnswerServer(t, previewBody(http.StatusOK, impactDoc))
 		server.Close()
 		_, err := runCommand(t, server.URL, "approve", "inc-1", "--actor", "alice", "--round", "2")
 		if err == nil || !strings.Contains(err.Error(), "so the approval was not sent") {
@@ -328,14 +337,14 @@ func TestApproveGoesOutUnboundOnlyWhenThereIsNoPreview(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var seen []impactRequest
-			server := previewAnswerServer(t, &seen, tc.answer)
+			server, seen := previewAnswerServer(t, tc.answer)
 			out, err := runCommand(t, server.URL, "approve", "inc-1", "--actor", "alice", "--round", "2")
 			if err != nil {
 				t.Fatalf("approve: %v", err)
 			}
-			if len(seen) != 2 || seen[1].method != http.MethodPost || seen[1].path != "/api/v1/incidents/inc-1/approve" {
-				t.Fatalf("requests = %+v, want the preview read then the approve", seen)
+			requests := seen()
+			if len(requests) != 2 || requests[1].method != http.MethodPost || requests[1].path != "/api/v1/incidents/inc-1/approve" {
+				t.Fatalf("requests = %+v, want the preview read then the approve", requests)
 			}
 			if strings.Count(out, "without an impact digest") != 1 || !strings.HasPrefix(out, tc.line) {
 				t.Fatalf("output = %q, want it to start with %q once", out, tc.line)
