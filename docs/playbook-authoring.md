@@ -22,11 +22,11 @@ playbook: step₁ → step₂ → … → verify quiet window → RESOLVED
 
 - One open incident per (target, class); duplicate signals attach to it.
 - A step marked `approval: Required` parks the incident in
-  `AWAITING_APPROVAL` until a human decides (TTL-bounded, never
-  auto-approved). A node-level action
+  `AWAITING_APPROVAL` until a human decides (TTL-bounded), unless a policy
+  in `Automatic` mode authorises it within its limits. A node-level action
   (`IdleCheck`, `WaitIdle`, `GPUReset`, `QuiesceAcceleratorStack`,
   `RestoreAcceleratorStack`, `RunDiag`, `CollectBundle`, `Reboot`) parks
-  there too, whatever its `approval` says.
+  there too, whatever its `approval` says, and no policy authorises it.
 - After the last step the incident waits out the configured quiet window in
   `VERIFYING`; a recurring signal there fails verification and escalates.
 - The playbook `cooldown` throttles repeat runs on the same target.
@@ -39,7 +39,7 @@ not. The EKS and GKE VMs in our runs exposed no PCI reset. On the AKS VM in our 
 
 | CRD action | Intended effect | Notes |
 |---|---|---|
-| `Observe` | records + notifies | observe-first playbooks hold in OBSERVING; policy `params.threshold`/`window` control escalation |
+| `Observe` | records; notifies with `params.note` when set | observe-first playbooks hold in OBSERVING; policy `params.threshold`/`window` control escalation |
 | `Cordon` / `Uncordon` | Kubernetes cordon | intended to annotate the node with the incident reason |
 | `Drain` | Eviction API drain | intended PDB-aware behavior; set a generous `timeout`; `params.force` — see below |
 | `EvictGPUWorkload` | evicts only GPU-consuming pods | intended XID 94 targeted restart |
@@ -52,12 +52,14 @@ not. The EKS and GKE VMs in our runs exposed no PCI reset. On the AKS VM in our 
 | `ReplaceNode` | terminates the instance for the autoscaler to replace | approval-forced; AWS via scoped IRSA |
 | `IdleCheck` / `WaitIdle` | GPU idleness probes | the action journal persists intent and outcome across agent restarts |
 | `VerifyGPUHealth` / `VerifyNodeHealth` | health probes | agent heartbeat freshness is exercised; DCGM verification is roadmap |
-| `OpenTicket` | notification with quarantine note | intended end of the ladder (RMA) |
+| `OpenTicket` | notification carrying `params.note` | intended end of the ladder (RMA) |
 | `CheckpointWarning` | asks opted-in jobs to checkpoint before the deadline the cloud announced | only in a `cloud-interruption` policy's playbook, beside `Cordon`; a policy of another class that reaches it is rejected; needs no approval; see [Announced cloud interruptions](cloud-interruptions.md) |
 
-`DriverReload`/`DriverReinstall`/`RunScript` are reserved for a future
-host-provisioned scripts directory. They must use fixed names (or a strictly
-validated `params.script`), never command content from the CRD.
+`DriverReload`/`DriverReinstall`/`RunScript` are not CRD actions. A file
+playbook spells them `agent.driver_reload`, `agent.driver_reinstall` and
+`agent.run_script`; they run a script from the agent's `--scripts-dir` by a
+fixed name (`driver_reload.sh`, `driver_reinstall.sh`) or a strictly
+validated `params.script`, never command content from configuration.
 
 ### Step params
 
@@ -68,7 +70,7 @@ listed reads none.
 |---|---|---|
 | `diag_level` | `RunDiag` | `1`, `2` or `3`; `1` when absent |
 | `force` | `Drain` | a boolean, off when absent; see below |
-| `note` | `Observe`, `OpenTicket` | the message of the notification; the action's name when absent |
+| `note` | `Observe`, `OpenTicket` | the message of the notification; without it the step sends no message of its own |
 | `script` | `agent.run_script`, in a file playbook | the name of a script in the agent's `--scripts-dir` |
 
 A param that its action does not read does not block the playbook: it has no
@@ -98,15 +100,18 @@ rule — sees an unchanged `Drain`. An ordinary drain moves work; this one ends
 it. `RecycleNode` and `ReplaceNode` force approval because they destroy an
 instance; this destroys a tenant's running job.
 
-The pods a forced drain destroys are named in the step's log line and counted by
+The pods a forced drain destroys are named in a warning in the controller's log
+(`forced drain is destroying pods that nothing will recreate`, field `pods`;
+the step's own output says only `drained <node>`) and counted by
 `kubeneuron_forced_unmanaged_evictions_total`, so "where did my job go" has an
 answer that does not depend on a Kubernetes Event for a pod that no longer
 exists.
 
 The trade-off is real in both directions. Without `force`, one transient bare
 pod makes that node undrainable — and because every rung of the shipped ladder
-begins with `cordon, drain`, the refusal fires at each one in turn: four rungs,
-four pages, and no repair, ending in `NEEDS_HUMAN`. Nothing more destructive
+from `drain-and-reset` on begins with `cordon, drain`, the refusal fires at
+each one in turn: three rungs in the CRD pack (four in the file ladders), as
+many pages, and no repair, ending in `NEEDS_HUMAN`. Nothing more destructive
 runs, which is the point, but nothing is fixed either. Decide per playbook which
 is worse for the fault class it handles.
 
@@ -116,8 +121,9 @@ other than `Drain`, where it was validated and then silently ignored.
 
 ### Checkpoint coordination before `Drain` and `EvictGPUWorkload`
 
-> This protocol has not been exercised on GPU hardware or by a real
-> checkpointing workload.
+> Historical v0.8.0 tests exercised this protocol on one Tesla T4 with a toy
+> trainer (`hack/hw-e2e.sh test-checkpoint`), not with a real checkpointing
+> workload; the v1.0.0 release candidates have not run it on GPU hardware.
 
 A training job that can checkpoint would rather be told than evicted. When the
 installation enables `spec.safety.checkpointCoordination`, the two disruption
@@ -212,7 +218,8 @@ its sync loop, not instantly; budget for that when choosing a short
 **What the wait cannot do.** The deadline is operator policy, stamped on the
 Pod as an absolute time so a controller restart resumes the same window. Each
 Pod gets its own deadline (its `checkpoint-max-wait` request or the policy
-default, never more than `maxWait`), the step waits until the latest of them,
+default, never more than `maxWait` nor, under a policy in `Automatic` mode,
+its `checkpointWait`), the step waits until the latest of them,
 and every deadline is bounded also by the step's own `timeout` minus a
 reserve kept for the disruption itself: a `Drain` with a `timeout` shorter than
 `maxWait` waits less, and one too short to leave anything after the reserve
@@ -220,15 +227,18 @@ does not wait at all. The reserve is kept whatever the platform does: the
 whole pre-phase, including the listing, the patches and its own audit rows,
 runs under its own deadline equal to that budget and borrows nothing from the
 step's remaining time, so a slow API cannot spend the time the disruption
-needs. The deadline stamped on a Pod is measured from the moment that window
-opened, before the listing, so a slow listing shortens what a Pod is promised
+needs. The one exception is the audit row naming the checkpoint groups
+skipped because the budget ran out before they were listed: it is written
+past the spent budget, under its own cap, and may take a little longer. The
+deadline stamped on a Pod is measured from the moment that window opened,
+before the listing, so a slow listing shortens what a Pod is promised
 rather than extending it past the window. When the deadline passes, or the
 budget runs out, the step disrupts exactly as before; a Pod still open when
 the budget ends before its own deadline is counted `unreachable` rather than
 `expired`. Neither is a failure and neither escalates.
-Pods that appear on the node after the step started are not asked. A `Drain`
-asks only the Pods it will evict: finished Pods, mirror and DaemonSet Pods,
-and (unless the step sets `force: "true"`) Pods without a controller are
+Pods that appear on the node after the pre-phase listed it are not asked. A
+`Drain` asks only the Pods it will evict: finished Pods, mirror and DaemonSet
+Pods, and (unless the step sets `force: "true"`) Pods without a controller are
 neither asked nor waited for, since the drain leaves them alone.
 `EvictGPUWorkload` asks every GPU-holding Pod. A `checkpoint-max-wait`
 shorter than a second is honored as written; the stamped deadline keeps the
@@ -265,15 +275,17 @@ should treat the advisory as "checkpoint if you can" and the request as "you
 have until this time". Dry-run stamps nothing and audits how many Pods it
 would have advised. The advisory uses the same allowlist, Pod-identity
 confinement and `pods: patch` grant as the request and adds no RBAC; its
-`budget` (default 10s, at most 60s) bounds one round and never delays the
+`budget` (default 10s, at most 60s) bounds the listing and stamping of one
+round, whose audit row may be written a little after it, and never delays the
 approval. Historical v0.8.0 tests exercised this feature on CPU-only kind and on one Tesla T4 (`hack/hw-e2e.sh
 test-checkpoint`); its hardware evidence is limited to that device.
 
 **Checkpoint groups (default off).** A Pod may declare
 `kubeneuron.io/checkpoint-group: "<name>"` (a DNS label, at most 63
-characters; anything else is ignored and shown as `group-invalid` in the
-impact preview). The group is every live Pod in the same namespace with the
-same value. With `checkpointCoordination.groups.enabled: true`, when a
+characters; anything else is ignored and, while `groups.enabled` is true,
+shown as `group-invalid` in the impact preview). The group is every live Pod
+in the same namespace with the same value. With
+`checkpointCoordination.groups.enabled: true`, when a
 `Drain` or `EvictGPUWorkload` on a node coordinates with a member, the
 member's **peers** receive the same five request keys — the same incident,
 their own deadline from the same formula, from the same request time — and
@@ -301,10 +313,12 @@ live hardware, `nv-hostengine`, `dcgm-exporter` and the device plugin each hold
 running, `nvidia-smi --gpu-reset` fails with exit 19 and the text "currently in
 use by another process", which names nothing.
 
-`QuiesceAcceleratorStack` does two things. It switches the GPU Operator's
-components off through the vendor's own `nvidia.com/gpu.deploy.*` node labels,
-touching only those that were running so a restore never enables something the
-cluster had deliberately switched off. Then it asks the node itself to release
+`QuiesceAcceleratorStack` does two things. It switches off the three GPU
+Operator components that hold the device (`dcgm`, `dcgm-exporter`,
+`device-plugin`) by setting the vendor's own
+`nvidia.com/gpu.deploy.<component>` node label to `false`, touching only those
+whose label was `true` so a restore never enables something the cluster had
+deliberately switched off. Then it asks the node itself to release
 what no label can reach — chiefly `nvidia-persistenced`, an ordinary host
 service that holds the device even on a fully drained node — and to confirm,
 from its own process table, that nothing holds the GPU any more.
@@ -319,9 +333,15 @@ with those processes named rather than clearing a reset that cannot work.
 Two consequences worth knowing:
 
 - **DCGM supplies the attestation the reset gate requires, and stopping it
-  erases that attestation.** The quiesce step therefore validates the evidence
-  first and pins it for the rest of the playbook. If the evidence is not already
-  good enough to admit a reset, nothing is switched off at all.
+  erases that attestation.** For a GPU-target incident the quiesce step
+  therefore validates the evidence first and pins it; if the evidence is not
+  already good enough to admit a reset, nothing is switched off at all. A
+  node-target quiesce checks no evidence and pins only its claim on the node.
+  The reset gate accepts the pinned evidence while the pinned report is at most
+  5 minutes old, counted from when it was observed. The reset asks for approval
+  after the quiesce; approved later than that, it is checked against the live
+  report, which carries no attestation while DCGM is stopped, and is refused.
+  Read from the code.
 - **Monitoring always comes back.** `RestoreAcceleratorStack` is the explicit
   step, but the controller also restores automatically once the incident stops
   running, so a playbook that fails at the reset cannot leave the cluster blind.
@@ -334,9 +354,12 @@ everything else — the DCGM engine, the exporter, the persistence daemon — an
 then failed by name on the one it could not reach:
 
 ```
-quiesce_accelerator_host: GPU 0 is still held by 3 process(es):
-  nvidia-device-p(11621) holds /dev/nvidia-uvm, ... /dev/nvidia0, ... /dev/nvidiactl
+quiesce_accelerator_host: GPU 0 is still held by 3 process(es): nvidia-device-p(<pid>) holds /dev/nvidia-uvm, nvidia-device-p(<pid>) holds /dev/nvidia0, nvidia-device-p(<pid>) holds /dev/nvidiactl
 ```
+
+The message is one line. Its count is of open device nodes per process, so one
+process holding three device nodes counts as 3. When the deadline ended the
+wait, `(the wait for release ended: context deadline exceeded)` follows.
 
 Stand such a plugin down yourself before the reset, or the step will keep
 failing this way. It fails loudly rather than proceeding into a reset that
@@ -359,10 +382,14 @@ not say `approval: required` is refused, and the reload keeps the running
 configuration. The shipped file ladders in `configs/playbooks` set
 `approval: required` at the same steps as the CRD pack in `config/policies`:
 at the first step that ends running work (drain, eviction or device reset),
-and at every reboot. KubeNeuron also asks for approval before every step that
-runs on the node, whatever the step says: an idle check, a wait for an idle
-GPU, a GPU reset, a bundle collection or a reboot. In `drain-and-reset` the
-reset asks again after the drain, and the node stays cordoned while it waits.
+at every reboot and at the ticket step of `rma`; the file-only
+`driver-reinstall` also sets it at its reinstall. KubeNeuron also asks for
+approval before every step that runs on the node, whatever the step says: an
+idle check, a wait for an idle GPU, a GPU reset, a diagnostic run, the quiesce
+or restore of the accelerator stack, a bundle collection, a reboot, and in a
+file playbook a driver reload or reinstall or a script. In `drain-and-reset`
+the reset asks again after the drain, and the node stays cordoned while it
+waits.
 
 File playbooks are decoded strictly: an unknown or misspelt key (for example
 `approve: required`) and a second YAML document in one file are errors at
@@ -392,7 +419,8 @@ character is refused where it is written:
 - the controller configuration file: `match.class` of a policy,
   `safety.checkpoint_coordination.skip_classes`, and `class` of a signal
   override;
-- the class of a simulation (`POST /api/v1/simulations`).
+- the class of a simulation (`POST /api/v1/simulations`) and of a manual
+  incident (`POST /api/v1/incidents`).
 
 Before upgrading: if one of your own policies or signal mappings names a
 class outside the rule, the operator of this release stops publishing
@@ -424,6 +452,11 @@ rule was refused and one with upper-case letters accepted, and the two
 commands above listed the classes. It has not run on a live cluster.
 
 ## A worked example
+
+The quiesce, reset and restore steps are node-level actions, so the operator
+accepts this playbook only when the `KubeNeuron` named `fleet` sets
+`spec.safety.nodeLevelActions: true`, and only beside a playbook named
+`reboot` for its escalation.
 
 ```yaml
 apiVersion: kubeneuron.io/v1alpha1
@@ -459,7 +492,8 @@ spec:
 
 ## Recovery modes
 
-When several policies match, the lower numeric `spec.priority` wins.
+When several policies match, a policy scoped to the incident's vendor wins
+over an unscoped one; within each, the lower numeric `spec.priority` wins.
 The installer's starter policies use 900.
 
 Each `GPURemediationPolicy` says who authorises a step that stops work for the
@@ -513,7 +547,10 @@ carries the limits:
   `poolLabel`) have an open incident or are not Ready, and at least
   `minUnhealthyNodes` of them, the step goes to a person. An open
   `ecc-dbe-history` incident does not count: it is a lifetime count of
-  double-bit ECC errors, not a fault now. The pool is the
+  double-bit ECC errors, not a fault now. An open `cloud-interruption`
+  incident does not count either; the breaker of an interruption's cordon
+  counts only open `cloud-interruption` incidents, not nodes that are not
+  Ready. The pool is the
   nodes that exist in the cluster now, by the labels they carry now; a node
   that was replaced or deleted is not counted, nor one still joining (an
   add-first successor not yet accepted, or a node KubeNeuron has not recorded
@@ -562,15 +599,21 @@ recycle follows the same list.
 When the list is nonempty, `QualifiedProfilesResolved` also reports whether
 all listed profiles exist. A missing name also appears in the REPLACEMENT column of `kubeneuronctl pools` for affected pools. The condition checks references. Node labels and the incident vendor determine which profile applies when an incident opens.
 
-A policy's conditions show that the operator accepted a change; the controller acts on it once it has loaded the configuration, which can be a minute or more later. Until then no step starts and none is parked for approval, whether a policy, a person or no approval at all would start it: the step is held with `the controller has not yet loaded the published configuration` and retried, and a recorded approval stays recorded. It goes on, under the loaded configuration, once `source_digest` in `GET /api/v1/runtime-config` equals `published.config_digest` there (the `config-digest` in the ConfigMap `<name>-runtime`); a switch to DryRun therefore applies to every step that starts after the change. Notification steps are not held. `kubeneuronctl status` reports a configuration left unloaded for more than five minutes. To stop automation at once, use `kubeneuronctl pause`; a cloud operation that has already started may still complete.
+A policy's conditions show that the operator accepted a change; the controller acts on it once it has loaded the configuration, which can be a minute or more later. Until then no step starts and none is parked for approval, whether a policy, a person or no approval at all would start it: the step is held with `the controller has not yet loaded the published configuration` and retried, and a recorded approval stays recorded. It goes on, under the loaded configuration, once `source_digest` in `GET /api/v1/runtime-config` equals `published.config_digest` there (the `config-digest` in the ConfigMap `<name>-runtime`); a switch of the installation to DryRun therefore applies to every step that starts after the change, and a policy switched to DryRun applies as described above. Notification steps are not held. `kubeneuronctl status` reports a configuration left unloaded for more than five minutes. To stop automation at once, use `kubeneuronctl pause`; a cloud operation that has already started may still complete.
 
-A step goes to a person (approval) when the node is outside the policy's pools,
-when the circuit breaker trips, or when the step runs a command on the node
-itself (GPU reset, reboot, driver reload or reinstall, scripts): node-level
+A step goes to a person (approval) when the node is outside the policy's pools
+or when the circuit breaker trips. A policy in `Automatic` mode whose playbook
+or escalation path has a step that runs a command on the node itself (GPU
+reset, reboot, driver reload or reinstall, scripts) is refused when the
+operator compiles the configuration, as for a class outside the rule: the
+`KubeNeuron` says `ConfigurationValid` `False` with `policy "<name>": policy
+in Automatic mode cannot use node-level action "<action>" in playbook
+"<playbook>"; use Approval mode`, and the controller and the agents keep the
+configuration they had. Such a policy needs `Approval` mode: node-level
 actions are alpha, not validated on real hardware, and no automatic policy can
-authorise them. A pool the cloud provider has not confirmed
-can be recovered without its own repair interfering is different: recovery is
-unavailable there in every mode, the step is held, and no approval is asked.
+authorise them. A pool the cloud provider has not confirmed can be recovered
+without its own repair interfering is different: recovery is unavailable there
+in every mode, the step is held, and no approval is asked.
 Switching a policy back to `Approval` parks the next step of incidents already
 in progress.
 
@@ -642,10 +685,10 @@ spec:
   kubeNeuronRef: fleet
   priority: 10
   match: { class: fell-off-bus }
-  playbookRef: cloud-replace  # a cloud ladder: cordon, drain, replace through the cloud API
+  playbookRef: fleet-cloud-replace  # the installer's cloud ladder for `fleet`: cordon, drain, replace
   mode: Approval              # state the mode explicitly
-  # Automatic mode never runs node-level actions (GPU reset, reboot, driver
-  # operations); those always wait for a person.
+  # A policy in Automatic mode whose path has node-level actions (GPU reset,
+  # reboot, driver operations) is refused; those need Approval mode.
   # mode: Automatic
   # automatic:
   #   nodeSelector: { node.kubernetes.io/instance-type: p4d.24xlarge }
@@ -697,8 +740,9 @@ report them:
    as the playbook says, and the replace step removes the old node, leaving
    the pool at its size before the request (`successor-replaced`).
 
-Under `DryRun`, nothing is created: the simulated step carries the same
-sentence as the approval request.
+Under `DryRun`, nothing is created and the pool is not read: the simulated
+step carries the approval request's sentence with `the node's pool` in place
+of `pool <pool>`.
 
 **Timeout.** If the replacement is not ready within
 `replacement.successorTimeout` of the request, the old node is left alone and
@@ -728,10 +772,13 @@ comes up is recorded (`successor-retrying`) and retried until
 may already have been accepted.
 
 **What the replacement must offer** is recorded when the operation is
-planned: each accelerator resource of the old node, at the larger of what
-the node advertises and what its agent last reported. A device that has
-fallen off the bus therefore still counts. A node with no accelerators on
-record is held as unavailable before anything is requested.
+planned: each accelerator resource of the old node, at the larger of its
+capacity and allocatable count, and the number of GPUs its agent last
+registered, which the replacement's agent must register too. On a node with a
+single accelerator resource that resource is also counted at no less than the
+agent's number. A device that has fallen off the bus therefore still counts.
+A node with no accelerators on record is held as unavailable before anything
+is requested.
 
 **No capacity.** If the pool has no capacity or quota for one more node,
 KubeNeuron withdraws its request, the operation ends as `capacity-denied`,
@@ -772,20 +819,23 @@ without a person approving each one.
 ### Verification after a replacement
 
 The node that was replaced is gone, so its incident is verified on the node
-that took its place. That node is found in one of two ways:
+that took its place. That node is found in one of three ways (the
+`replacement_correlation` below):
 
 - **Add-first:** the cloud operation named it. It is the node KubeNeuron
   accepted (`successor-ready`), and its name and UID must still be the ones
   that were accepted.
-- **Remove-first:** no cloud operation of this release names the new node.
-  Before the delete, KubeNeuron records the old node's pool from its pool
-  label (`eks.amazonaws.com/nodegroup`, `cloud.google.com/gke-nodepool` or
-  `kubernetes.azure.com/agentpool`) and the UIDs of the pool's nodes
-  (`replacement-pool`). A node is new when its UID is not in that set, so a
-  node that comes back under the old name counts as new. It is accepted only
-  if it is the only new node of the pool. If two or more nodes joined, for
-  example during a scale-out, KubeNeuron cannot tell which one replaced the
-  node, and it does not guess.
+- **Remove-first:** before the delete, KubeNeuron records the old node's pool
+  from its pool label (`eks.amazonaws.com/nodegroup`,
+  `cloud.google.com/gke-nodepool` or `kubernetes.azure.com/agentpool`) and
+  the UIDs of the pool's nodes (`replacement-pool`). Where the provider
+  compared the pool's instances before and after the resize (GKE fixed-size
+  and AKS fixed pools), the one new instance it found is the node
+  (`resize-diff`). Otherwise (`pool`) a node is new when its UID is not in
+  that set, so a node that comes back under the old name counts as new. It
+  is accepted only if it is the only new node of the pool. If two or more
+  nodes joined, for example during a scale-out, KubeNeuron cannot tell which
+  one replaced the node, and it does not guess. Read from the code.
 
 After the replacement removed the machine, the incident's fault can still be
 reported for it: by its agent while the machine shuts down, by node health from
@@ -826,7 +876,9 @@ agent never reported NVIDIA or AWS Neuron accelerators before the replacement
 example because the container runtime did not expose the devices to it, the
 new node is checked by its Kubernetes readiness and advertised accelerator
 capacity, and its agent must have been heard after the replacement. If the
-new node's agent reports its devices anyway, they are checked as in the table.
+new node's agent reports its devices anyway, they are checked as in the table;
+a report that fails those checks does not hold the new node, which is then
+checked by readiness and capacity as above.
 An agent whose report a fault emptied had still reported, so the new node's
 report is required. The `replaced-node-devices` audit row records, once per
 node, what the old node's agent had reported and how many devices

@@ -69,12 +69,12 @@ var xidTable = map[int]XIDInfo{
 	64: {
 		Code: 64, Name: "row-remap-failed",
 		Class: types.ClassRowRemapFailure, Severity: types.SeverityCritical,
-		Description: "ECC page retirement / row remap could not be recorded. Drain, reset, and re-check row-remap state and diagnostics; escalate to hardware replacement when it recurs.",
+		Description: "ECC page retirement / row remap could not be recorded. Cordon, drain, collect a bundle and open a ticket for hardware service; no reset.",
 	},
 	74: {
 		Code: 74, Name: "nvlink-error",
 		Class: types.ClassNVLink, Severity: types.SeverityCritical,
-		Description: "NVLink error. Drain and reset; if it recurs within 24h, escalate to reboot and flag cabling/topology in the ticket.",
+		Description: "NVLink error. Drain and reset; escalate to reboot when the reset or its check fails. Recurrence suggests cabling/topology.",
 	},
 	79: {
 		Code: 79, Name: "gpu-fell-off-bus",
@@ -93,7 +93,7 @@ var xidTable = map[int]XIDInfo{
 	94: {
 		Code: 94, Name: "contained-ecc-error",
 		Class: types.ClassECCContained, Severity: types.SeverityWarning,
-		Description: "Contained ECC error (A100+). Only the affected workload is corrupted: restart it, count the event; 3+ per week means drain-and-reset.",
+		Description: "Contained ECC error (A100+). Only the affected workload is corrupted: restart it; escalate to drain-and-reset when the eviction or its check fails.",
 	},
 	95: {
 		Code: 95, Name: "uncontained-ecc-error",
@@ -103,12 +103,12 @@ var xidTable = map[int]XIDInfo{
 	119: {
 		Code: 119, Name: "gsp-rpc-timeout",
 		Class: types.ClassGSPError, Severity: types.SeverityCritical,
-		Description: "GSP RPC timeout. GPU reset first; recurrence escalates to reboot, persistent failures to driver reinstall.",
+		Description: "GSP RPC timeout. Reset the GPU when it is idle; on failure escalate to drain-and-reset, reboot, driver reinstall (file install) and RMA.",
 	},
 	120: {
 		Code: 120, Name: "gsp-error",
 		Class: types.ClassGSPError, Severity: types.SeverityCritical,
-		Description: "GSP error. Same ladder as XID 119: reset, then reboot, then driver reinstall.",
+		Description: "GSP error. Same ladder as XID 119.",
 	},
 }
 

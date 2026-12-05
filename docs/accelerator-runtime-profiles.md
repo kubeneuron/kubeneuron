@@ -98,10 +98,11 @@ kubectl label node "$worker" kubeneuron.io/profile-demo-
 
 After cleanup, while the last GPU report was still fresh, the kind worker
 showed `ObservedOnly` / `ProfileMismatch`, the grey **no runtime profile**
-badge and an empty **Profile** column. Readiness keeps that answer once the
-report is old: the agent sends no report while no profile selects its node,
-and its last report names the profile that selected the node then. This is
-checked in unit tests and in kind. It has not run on a live cluster.
+badge and a dash (—) in the **Profile** column. Readiness keeps that answer
+once the report is old: the agent sends no report while no profile selects
+its node, and its last report names the profile that selected the node
+then. This is checked in unit tests and in kind. It has not run on a live
+cluster.
 
 ## Allow actions on a GPU node
 
@@ -150,8 +151,10 @@ This is checked in unit tests; it has not run on a live cluster.
 Where the profile has no `reset-device` entry, as with the empty list, a
 playbook with a GPU reset step does not start on the node: the incident goes
 to a person before the first step, and the node is not cordoned or drained.
-A dry-run incident is not stopped. See "A GPU reset needs a runtime profile
-that allows it" in the
+If a fresh report from the node's agent already says that no GPU reset can
+succeed there, KubeNeuron instead moves on to the next playbook, if any, as
+on a cloud GPU node without reset support. A dry-run incident is not
+stopped. See "A GPU reset needs a runtime profile that allows it" in the
 [Operations guide](operations.md#resetting-a-gpu-means-stopping-nvidias-own-monitoring).
 This is checked in unit tests, and was run once on a kind cluster without
 NVIDIA GPUs with a profile that has `allowedActions: []`; it has not run on a
