@@ -1107,9 +1107,16 @@ func (a *Agent) handleDetection(ctx context.Context, ev types.AgentEvent, source
 			return true
 		}
 		a.log.Warn("event push failed, spooling", "source", source, "xid", ev.XID, "err", err)
-		if err := a.spool.Append(ev); err != nil {
+		if err := a.spool.Append(ev); err != nil && !errors.Is(err, spool.ErrNotDurable) {
 			a.log.Error("spool append failed", "err", err)
 		} else {
+			// ErrNotDurable: the event is on disk and only the drop of the
+			// oldest events past the bound may not survive a crash, so the
+			// event counts as spooled and is not appended again.
+			if err != nil {
+				a.log.Warn("spool replaced without a directory sync; a crash can bring back the dropped events",
+					"err", err)
+			}
 			metrics.AgentEventsSpooled.Inc()
 			durable = true
 		}
@@ -1396,14 +1403,18 @@ func (a *Agent) flushSpool(ctx context.Context) {
 		})
 		// A batch stopped by a failed send, the budget or cancellation has
 		// still removed the events before the stop, so they count. A failed
-		// removal leaves them on disk to be sent again; they count then.
+		// removal leaves them on disk to be sent again; they count then. A
+		// removal whose directory sync failed (ErrNotDurable) has taken effect,
+		// so its events count too; only a crash before the directory reaches
+		// disk sends them again, and the controller drops them by event ID.
 		if sent > 0 && !errors.Is(err, spool.ErrReplayNotCommitted) {
 			metrics.AgentEventsPosted.Add(float64(sent - rejected))
 			metrics.AgentEventsRejected.Add(float64(rejected))
 		}
 		metrics.AgentSpoolDepth.Set(float64(a.spool.Len()))
 		if err != nil {
-			if ctx.Err() == nil && !errors.Is(err, context.DeadlineExceeded) {
+			if errors.Is(err, spool.ErrNotDurable) ||
+				(ctx.Err() == nil && !errors.Is(err, context.DeadlineExceeded)) {
 				a.log.Warn("spool replay stopped", "err", err, "remaining", a.spool.Len())
 			}
 			return

@@ -3,14 +3,17 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -165,5 +168,165 @@ func TestNewSetsSpoolDepthFromTheSpoolOnDisk(t *testing.T) {
 
 	if got := testutil.ToFloat64(metrics.AgentSpoolDepth); got != 2 {
 		t.Errorf("spool depth gauge after New = %v, want 2", got)
+	}
+}
+
+// denyDirectoryListing lets the spool create and rename its files in dir but
+// not open dir itself, so the directory sync after a replace fails.
+func denyDirectoryListing(t *testing.T, dir string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a directory without read permission")
+	}
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+}
+
+// When only the directory sync after the removal of a sent batch fails, the
+// removal has taken effect: the events count, the gauge shows what is left,
+// and the failed sync is logged.
+func TestFlushSpoolCountsABatchWhoseDirectorySyncFailed(t *testing.T) {
+	controller := spoolController(t, "ok", "reject", "ok")
+	clock := &testClock{now: time.Date(2026, 8, 4, 1, 2, 3, 0, time.UTC)}
+	var logs bytes.Buffer
+	a := newTestAgent(t, controller.URL, clock, slog.New(slog.NewTextHandler(&logs, nil)))
+	appendSpoolEvents(t, a, 3)
+	denyDirectoryListing(t, filepath.Dir(a.cfg.SpoolPath))
+	metrics.AgentSpoolDepth.Set(99)
+	before := readSpoolCounters()
+
+	a.flushSpool(context.Background())
+
+	if got := a.spool.Len(); got != 0 {
+		t.Fatalf("spool length after flush = %d, want 0", got)
+	}
+	after := readSpoolCounters()
+	if got := after.posted - before.posted; got != 2 {
+		t.Errorf("events posted delta = %v, want 2", got)
+	}
+	if got := after.rejected - before.rejected; got != 1 {
+		t.Errorf("events rejected delta = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(metrics.AgentSpoolDepth); got != 0 {
+		t.Errorf("spool depth gauge = %v, want 0", got)
+	}
+	if !strings.Contains(logs.String(), `level=WARN msg="spool replay stopped"`) {
+		t.Errorf("no warning for the failed directory sync in logs:\n%s", logs.String())
+	}
+}
+
+// spoolBound is the spool's maxEvents.
+const spoolBound = 10000
+
+// An event whose Append wrote and fsynced it, but whose drop of the oldest
+// events past the bound failed the directory sync, is spooled once: it counts
+// as spooled, a second source's detection of the same fault is deduplicated
+// instead of appended again, and the failed sync is logged.
+func TestHandleDetectionSpoolsOnceWhenTheTruncationDirectorySyncFails(t *testing.T) {
+	controller := spoolController(t)
+	clock := &testClock{now: time.Date(2026, 8, 4, 1, 2, 3, 0, time.UTC)}
+	spoolPath := t.TempDir() + "/spool.jsonl"
+	var lines bytes.Buffer
+	for i := range spoolBound {
+		line, err := json.Marshal(types.AgentEvent{
+			EventID: fmt.Sprintf("old-%d", i), Node: "gpu-node-1", XID: 31, Timestamp: clock.Now(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines.Write(append(line, '\n'))
+	}
+	if err := os.WriteFile(spoolPath, lines.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	a, err := New(Config{
+		NodeName:               "gpu-node-1",
+		ControllerURL:          controller.URL,
+		AllowInsecureHTTP:      true,
+		SpoolPath:              spoolPath,
+		ActionJournalPath:      t.TempDir() + "/actions.jsonl",
+		HealthListenAddress:    "127.0.0.1:0",
+		RegistrationInterval:   10 * time.Second,
+		RegistrationStaleAfter: 30 * time.Second,
+	}, &nvml.Fake{GPUs: []types.GPUInfo{{Index: 0, UUID: "GPU-test", Model: "test"}}},
+		slog.New(slog.NewTextHandler(&logs, nil)))
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	a.now = clock.Now
+	denyDirectoryListing(t, filepath.Dir(spoolPath))
+	spooledBefore := testutil.ToFloat64(metrics.AgentEventsSpooled)
+	dedupBefore := testutil.ToFloat64(metrics.AgentDetectionsDeduplicated.WithLabelValues("gpuhealth"))
+
+	ev := types.AgentEvent{
+		Node: "gpu-node-1", GPUIndex: 0, GPUUUID: "GPU-test", XID: 79, Timestamp: clock.Now(),
+	}
+	if handled := a.handleDetection(context.Background(), ev, "kmsg"); !handled {
+		t.Fatal("an event on disk must count as handled")
+	}
+	if handled := a.handleDetection(context.Background(), ev, "gpuhealth"); !handled {
+		t.Fatal("the second source's detection must count as handled")
+	}
+
+	if got := testutil.ToFloat64(metrics.AgentEventsSpooled) - spooledBefore; got != 1 {
+		t.Errorf("events spooled delta = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(metrics.AgentDetectionsDeduplicated.WithLabelValues("gpuhealth")) - dedupBefore; got != 1 {
+		t.Errorf("gpuhealth detections deduplicated delta = %v, want 1", got)
+	}
+	if got := a.spool.Len(); got != spoolBound {
+		t.Errorf("spool length = %d, want %d", got, spoolBound)
+	}
+	if got := testutil.ToFloat64(metrics.AgentSpoolDepth); got != spoolBound {
+		t.Errorf("spool depth gauge = %v, want %d", got, spoolBound)
+	}
+	data, err := os.ReadFile(spoolPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bytes.Count(data, []byte(`"xid":79`)); got != 1 {
+		t.Errorf("spool holds %d copies of the new event, want 1", got)
+	}
+	if bytes.Contains(data, []byte(`"old-0"`)) {
+		t.Error("spool still holds the oldest event past the bound")
+	}
+	if !strings.Contains(logs.String(), `level=WARN msg="spool replaced without a directory sync`) ||
+		strings.Contains(logs.String(), "spool append failed") {
+		t.Errorf("want a warning and no append failure in logs:\n%s", logs.String())
+	}
+}
+
+// A replay canceled mid-batch logs no stop, but a failed directory sync after
+// the removal of the events it sent is still logged.
+func TestFlushSpoolWarnsOfAFailedDirectorySyncAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	posts := 0
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/events" {
+			if posts++; posts == 2 {
+				cancel()
+			}
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	t.Cleanup(controller.Close)
+	clock := &testClock{now: time.Date(2026, 8, 4, 1, 2, 3, 0, time.UTC)}
+	var logs bytes.Buffer
+	a := newTestAgent(t, controller.URL, clock, slog.New(slog.NewTextHandler(&logs, nil)))
+	appendSpoolEvents(t, a, 3)
+	denyDirectoryListing(t, filepath.Dir(a.cfg.SpoolPath))
+
+	a.flushSpool(ctx)
+
+	if got := a.spool.Len(); got != 2 {
+		t.Fatalf("spool length after flush = %d, want 2", got)
+	}
+	if !strings.Contains(logs.String(), `level=WARN msg="spool replay stopped"`) ||
+		!strings.Contains(logs.String(), "sync spool directory") {
+		t.Errorf("no warning for the failed directory sync in logs:\n%s", logs.String())
 	}
 }

@@ -54,6 +54,9 @@ type Spool struct {
 	// Logger, when set, records spool recovery events: a repaired torn tail and
 	// any corrupt lines skipped during replay. Recovery still proceeds when nil.
 	Logger *slog.Logger
+	// syncDir makes a rename in dir durable; nil means fsyncDir. Tests set it
+	// to fail the directory sync after a replace.
+	syncDir func(dir string) error
 }
 
 // Open creates or opens a spool file, creating its directory if needed. A torn
@@ -154,7 +157,10 @@ func (s *Spool) Len() int {
 }
 
 // Append adds an event to the spool and fsyncs it: an event accepted here
-// survives an agent crash or node reboot.
+// survives an agent crash or node reboot. An error that wraps ErrNotDurable
+// comes from dropping the oldest events past the bound, after the event was
+// written and fsynced: the event is spooled, so the caller must not append it
+// again.
 func (s *Spool) Append(ev types.AgentEvent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -231,13 +237,25 @@ func (s *Spool) encodeLine(ev types.AgentEvent) ([]byte, error) {
 // events it sent: those events may still be on disk and be sent again.
 var ErrReplayNotCommitted = errors.New("commit replayed spool events")
 
+// ErrNotDurable marks a ReplayBatch or Append error from the directory sync
+// after the spool file was replaced. The replace is the commit point: it has
+// taken effect, and Len already counts the new file. Until the directory
+// reaches disk, a crash can bring back the file from before the replace. The
+// events a replay removed are then sent again, and the controller drops them
+// by event ID; the events a truncation dropped are back, and the next Append
+// drops them again. An event appended after the replace may be lost with the
+// new file, since POSIX does not promise that its fsync makes the rename
+// durable.
+var ErrNotDurable = errors.New("sync spool directory after replacing the spool file")
+
 // ReplayBatch sends at most limit events from the head of the spool. Events
 // remain on disk until send succeeds. If sending fails or ctx is canceled,
 // the failed event and every event after it remain in their original FIFO
 // order. Successfully sent events are removed with one atomic file replace.
 // It returns how many events were sent, also alongside the error that
-// stopped the batch; when that removal fails, the error wraps
-// ErrReplayNotCommitted.
+// stopped the batch. When that removal fails, the error wraps
+// ErrReplayNotCommitted; when only the directory sync after it fails, the
+// events are removed and the error wraps ErrNotDurable.
 //
 // The spool lock intentionally spans send calls: Append must not insert events
 // between the batch snapshot and its commit.
@@ -288,7 +306,11 @@ func (s *Spool) ReplayBatch(
 		return 0, replayErr
 	}
 	if err := s.rewriteLocked(events[sent:]); err != nil {
-		return sent, fmt.Errorf("%w: %w", ErrReplayNotCommitted, err)
+		if !errors.Is(err, ErrNotDurable) {
+			return sent, fmt.Errorf("%w: %w", ErrReplayNotCommitted, err)
+		}
+		s.count = len(events) - sent
+		return sent, errors.Join(replayErr, err)
 	}
 	s.count = len(events) - sent
 	return sent, replayErr
@@ -340,6 +362,8 @@ func (s *Spool) readLocked() ([]types.AgentEvent, error) {
 	return events, nil
 }
 
+// rewriteLocked replaces the spool file with events. An error that wraps
+// ErrNotDurable comes after the replace, which has taken effect.
 func (s *Spool) rewriteLocked(events []types.AgentEvent) (retErr error) {
 	dir := filepath.Dir(s.path)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(s.path)+".tmp-*")
@@ -385,7 +409,18 @@ func (s *Spool) rewriteLocked(events []types.AgentEvent) (retErr error) {
 	}
 	// Sync the directory so the rename itself survives a crash; without it
 	// the atomic replace is not durable and recovery can see the old file.
-	dirFile, err := os.Open(filepath.Dir(s.path))
+	syncDir := s.syncDir
+	if syncDir == nil {
+		syncDir = fsyncDir
+	}
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("%w: %w", ErrNotDurable, err)
+	}
+	return nil
+}
+
+func fsyncDir(dir string) error {
+	dirFile, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
@@ -397,7 +432,9 @@ func (s *Spool) rewriteLocked(events []types.AgentEvent) (retErr error) {
 }
 
 // truncateLocked drops oldest events past maxEvents through the same
-// fsynced atomic-replace path as replay commits. Called with mu held.
+// fsynced atomic-replace path as replay commits. Called with mu held. As in
+// ReplayBatch, an error that wraps ErrNotDurable comes after the replace, so
+// the count follows the new file.
 func (s *Spool) truncateLocked() error {
 	events, err := s.readLocked()
 	if err != nil {
@@ -407,6 +444,9 @@ func (s *Spool) truncateLocked() error {
 		events = events[len(events)-maxEvents:]
 	}
 	if err := s.rewriteLocked(events); err != nil {
+		if errors.Is(err, ErrNotDurable) {
+			s.count = len(events)
+		}
 		return err
 	}
 	s.count = len(events)
