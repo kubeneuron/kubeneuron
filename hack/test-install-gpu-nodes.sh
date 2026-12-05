@@ -3,8 +3,8 @@
 # The installer on a cluster where every node has a GPU: it stops before it
 # applies anything and says what to do; --allow-gpu-nodes applies the
 # operator without its affinity and the installation with
-# spec.controller.allowGPUNodes, and a re-run keeps that, also when kubectl
-# lists another installation after it; an operator that cannot be scheduled
+# spec.controller.allowGPUNodes, and a re-run keeps that, but not from
+# another installation that allows them; an operator that cannot be scheduled
 # is explained, not left as a bare timeout; a node that a node provisioner
 # made for the operator's affinity is not a GPU node; the summary says why
 # host tooling is unset, names the page that sets up the cluster's cloud, and
@@ -19,11 +19,10 @@ cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
 case " $* " in
 *" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
-# ALLOWED: spec.controller.allowGPUNodes of each installation, a line each.
-# ALLOWED_GAP pauses after each line, as kubectl writes them one at a time.
-*" get kubeneurons -o jsonpath="*)
-	if [[ -z ${ALLOWED_GAP:-} ]]; then printf '%s' "${ALLOWED:-}"; exit 0; fi
-	while IFS= read -r line; do printf '%s\n' "$line"; sleep "$ALLOWED_GAP"; done <<<"$ALLOWED" ;;
+# ALLOWED: spec.controller.allowGPUNodes of the installation kubeneuron, which
+# exists when it is set. LISTED: that of every installation, a line each.
+*" get kubeneurons -o jsonpath="*) printf '%s' "${LISTED:-${ALLOWED:-}}" ;;
+*" get kubeneuron kubeneuron --ignore-not-found -o jsonpath={.spec.controller.allowGPUNodes} "*) printf '%s' "${ALLOWED:-}" ;;
 *" get kubeneuron kubeneuron --ignore-not-found -o name "*) [[ -z ${ALLOWED:-} ]] || echo kubeneuron.kubeneuron.io/kubeneuron ;;
 # The existing installation's node-level actions and host tooling, as
 # true|{"binDir":...}; EXISTING_SPEC_RC fails the read.
@@ -305,12 +304,23 @@ grep -Fxq "    allowGPUNodes: true" "$tmp/applied.yaml" || fail "the installatio
 ALLOWED=true NODES=$gpu_cluster install || fail "a re-run after --allow-gpu-nodes failed"
 [[ $(operator) == null ]] || fail "a re-run put the affinity back"
 grep -Fq '"allowGPUNodes":true' "$tmp/patches" || fail "a re-run did not keep allowGPUNodes"
-# Also when kubectl lists another installation after it, a while later: the
-# installer reads to the end, so kubectl is not cut off in between.
-ALLOWED=$'true\nfalse' ALLOWED_GAP=0.2 NODES=$gpu_cluster install ||
-	fail "a re-run failed where kubectl lists another installation after the one that allows GPU nodes"
-grep -Fxq "==> GPU nodes stay allowed for the operator and the controller: a KubeNeuron has spec.controller.allowGPUNodes: true" <(plain) ||
-	fail "a re-run did not keep GPU nodes allowed where kubectl lists another installation after the one that allows them"
+grep -Fxq "==> GPU nodes stay allowed for the operator and the controller: KubeNeuron kubeneuron has spec.controller.allowGPUNodes: true" <(plain) ||
+	fail "a re-run did not say that the installation keeps GPU nodes allowed"
+# Another installation that allows GPU nodes does not carry over to the one a
+# re-run updates: on a cluster where every node has a GPU, the re-run stops
+# as a new installation does, and elsewhere it leaves allowGPUNodes unset.
+if ALLOWED=false LISTED=$'true\nfalse' NODES=$gpu_cluster install; then
+	fail "a re-run went on where only another installation allows GPU nodes"
+fi
+grep -Fq "Every node of this cluster has a GPU, and the operator and the controller do not run on GPU nodes by default. $advice" "$tmp/out" ||
+	fail "no advice on a re-run where only another installation allows GPU nodes"
+[[ ! -s $tmp/applied.yaml && ! -s $tmp/patches ]] || fail "a re-run changed objects where only another installation allows GPU nodes"
+ALLOWED=false LISTED=$'true\nfalse' NODES=$mixed_cluster install ||
+	fail "a re-run on a cluster with a node without a GPU failed where another installation allows GPU nodes"
+[[ -s $tmp/patches ]] || fail "the re-run did not update the installation"
+if grep -q allowGPUNodes "$tmp/patches"; then fail "a re-run set allowGPUNodes because another installation allows GPU nodes"; fi
+[[ $(operator) != null ]] || fail "a re-run removed the operator's affinity because another installation allows GPU nodes"
+if grep -q 'GPU nodes stay allowed' "$tmp/out"; then fail "a re-run said GPU nodes stay allowed because another installation allows them"; fi
 
 # The operator cannot be scheduled, as on a cluster whose nodes without a GPU have taints.
 message="0/2 nodes are available: 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint {dedicated: system}."

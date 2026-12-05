@@ -12,32 +12,13 @@ set -euo pipefail
 # with Bash after the download succeeds.
 #
 # Installs CRDs and the operator, generates the operational secrets
-# (operator API token, webhook token, optional panel admin password) and
-# the four-Secret TLS material, applies a starter KubeNeuron with an
-# observe-first playbook, and waits for Ready. Everything stays DryRun:
-# nothing this script installs can touch a node destructively.
+# (operator API token, webhook token, optional panel admin password),
+# applies a starter KubeNeuron whose TLS Secrets the operator issues
+# (tls.issuer: Operator) with an observe-first playbook, and waits for Ready.
+# Everything stays DryRun: nothing this script installs can touch a node
+# destructively.
 #
-# Flags:
-#   --name NAME          root object name           (default: kubeneuron)
-#   --namespace NS       runtime namespace          (default: kube-neuron)
-#   --version vX.Y.Z|latest
-#                        released install manifest to download (public curl,
-#                        gh fallback); omitted: use the local checkout
-#   --manifest FILE      pre-downloaded install manifest (skips download)
-#   --admin USER         panel username to create   (default: admin;
-#                        empty string skips password sign-in)
-#   --controller-image I / --agent-image I
-#                        image overrides (air-gapped / development)
-#   --observability managed|disabled
-#                        managed: the operator runs a Collector, a metrics
-#                        store, its alert rules and Grafana in the namespace;
-#                        disabled: none of them. Omitted: managed for a new
-#                        installation, an existing one keeps its own
-#   --uninstall          remove the installation, retaining SQLite state
-#   --delete-data        also remove SQLite state and the Managed metrics
-#                        store's claim, and clear node agent data for the last installation
-#                        (confirmation required)
-#   --yes                confirm --uninstall --delete-data non-interactively
+# Flags: see usage below, or run it with --help.
 #
 # Requirements: kubectl (>=1.29 server), openssl. For uninstall: jq and curl. For --version: gh.
 # For the panel password hash: htpasswd, or a kubeneuronctl binary.
@@ -854,10 +835,10 @@ gpu_node_count() {
 	echo $((all - others))
 }
 gpu_nodes_advice="Add a node without a GPU, or allow GPU nodes: run install.sh again with --allow-gpu-nodes"
-# grep reads every line: kubectl writes a line per KubeNeuron, and one written
-# after grep -q had left would end kubectl, and the check under pipefail.
-if ((ALLOW_GPU_NODES == 0)) && kubectl get kubeneurons -o jsonpath='{range .items[*]}{.spec.controller.allowGPUNodes}{"\n"}{end}' 2>/dev/null | grep -x true >/dev/null; then
-	say "GPU nodes stay allowed for the operator and the controller: a KubeNeuron has spec.controller.allowGPUNodes: true"
+# A re-run keeps GPU nodes allowed only where the installation it updates
+# allows them: another KubeNeuron's setting is that one's own.
+if ((ALLOW_GPU_NODES == 0)) && [[ $(kubectl get kubeneuron "$NAME" --ignore-not-found -o jsonpath='{.spec.controller.allowGPUNodes}' 2>/dev/null) == true ]]; then
+	say "GPU nodes stay allowed for the operator and the controller: KubeNeuron $NAME has spec.controller.allowGPUNodes: true"
 	ALLOW_GPU_NODES=1
 fi
 if ((ALLOW_GPU_NODES == 0)); then
