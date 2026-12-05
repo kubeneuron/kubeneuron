@@ -51,6 +51,167 @@ kubectl get clusterrole,clusterrolebinding,validatingwebhookconfiguration,mutati
 
 The remaining instructions apply to installations running v1.0.0-rc.1 or later.
 
+## Upgrading from v1.0.0-rc.3
+
+This section covers what changed after v1.0.0-rc.3. From v1.0.0-rc.1 or
+v1.0.0-rc.2, also read the section for your release below.
+
+The workflow store needs no migration: this release keeps the schema of
+v1.0.0-rc.3, SQLite 0044 and PostgreSQL 0035, so a return to v1.0.0-rc.3
+needs no restore. Agents of v1.0.0-rc.3 have the same registration protocols
+and register with the new controller during the rolling upgrade. Back up the
+store all the same, as in [Before any upgrade](#before-any-upgrade). Read from
+the code.
+
+Before you upgrade:
+
+- **Fault class names.** A fault class in `spec.match.class` of a
+  `GPURemediationPolicy`, `spec.class` of a `GPUSignalMapping` and
+  `spec.safety.checkpointCoordination.skipClasses` may now contain only
+  letters, digits, `-`, `_` and `.`, start with a letter or a digit and be at
+  most 63 characters long ([Class names](playbook-authoring.md#class-names)).
+  List the classes you use:
+
+  ```sh
+  kubectl get gpuremediationpolicies -o custom-columns=POLICY:.metadata.name,CLASS:.spec.match.class
+  kubectl get gpusignalmappings -o custom-columns=MAPPING:.metadata.name,CLASS:.spec.class
+  ```
+
+  Rename a class outside the rule before you upgrade. Otherwise the operator
+  of this release stops publishing configuration, the `KubeNeuron` reports
+  `ConfigurationValid=False` with the object, the field and the class, and the
+  controller and the agents keep running the previous version with the
+  configuration they had, until the class is renamed. Read from the code.
+  Seen on a kind cluster with Kubernetes 1.33: after the new CRDs were applied
+  over a policy with the class `xid/79`, a write that left the class unchanged
+  was accepted, a change to `xid/48` was refused and a change to `XID-48` was
+  accepted, and a new signal mapping with the class `xid/79` was refused. On a
+  Kubernetes server without CRD validation ratcheting, any change of the spec
+  of such an object is refused until its class follows the rule; this was not
+  checked.
+- **Playbook params.** A step param whose name starts with `kubeneuron.` is
+  now refused, as described under [Before any upgrade](#before-any-upgrade).
+  This lists each playbook and step with such a param (it needs `jq`):
+
+  ```sh
+  kubectl get gpuplaybooks -o json | jq -r '.items[] | .metadata.name as $p | .spec.steps[] | select((.params // {}) | keys | any(startswith("kubeneuron."))) | "\($p)\t\(.name)"'
+  ```
+
+  Seen on a kind cluster: it listed the step of a playbook with such a param
+  and no step of a playbook without one.
+- **Helm with another `serviceAccount.name`.** The chart's
+  `serviceAccount.name` now names only the operator's ServiceAccount and the
+  subjects of the bindings that point to it. The Roles, ClusterRoles and
+  bindings are named `kubeneuron-operator-*` whatever the value; the
+  v1.0.0-rc.3 chart named them after the value. With the default value nothing
+  changes. With another value, `helm upgrade` creates the
+  `kubeneuron-operator-*` objects and deletes those named after the value. A
+  binding you made yourself to one of the deleted roles then grants nothing:
+  make it again to the `kubeneuron-operator-*` one. This lists the bindings
+  and the roles they point to:
+
+  ```sh
+  kubectl get clusterrolebindings,rolebindings -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,KIND:.roleRef.kind,ROLE:.roleRef.name
+  ```
+
+  Seen on a kind cluster with `--set serviceAccount.name=kn-op`, without
+  operator images: `helm upgrade` from the v1.0.0-rc.3 chart replaced the
+  `kn-op*` Roles, ClusterRoles and bindings with `kubeneuron-operator*` ones,
+  the operator Deployment kept the ServiceAccount `kn-op`, and a
+  ClusterRoleBinding made by hand to `kn-op-namespace` stayed while that
+  ClusterRole was gone.
+- **Reading the text behind audit records.** Text from a cloud provider,
+  Kubernetes or an agent in an incident's audit trail is now left out of
+  `GET /api/v1/incidents/{id}`, `kubeneuronctl incidents show` and the panel.
+  `kubeneuronctl incidents show <id> --details` reads it with the operator API
+  token, or with a Kubernetes token whose RBAC grants `get` on the subresource
+  `kubeneurons/diagnostics`; `get` on the object does not cover it, and a
+  panel session is refused. Give that rule to the people who need the text,
+  as described under [Tokens](operations.md#tokens). Read from the code.
+- **Clients of the operator API.** Readiness has the new reasons
+  `AgentStartRefused` and `NoActionAllowed`: a client that checks reason codes
+  against a closed list must accept them. `GPUVisibility` is now `False` with
+  reason `SMIMissing` or `DriverUnavailable` while the agents on some nodes do
+  not start for those causes, also while other agents report GPUs. A script
+  that signs in with `POST /api/v1/login` must send one JSON object of at most
+  4 KiB, with nothing but white space after it. Read from the code.
+- **The panel.** A token pasted into the panel is exchanged for a session: 1
+  hour with a Kubernetes token, up to 12 hours with the static token. After a
+  sign-in with a token, the panel does not run Extended diagnostics or
+  approvals that require a group: run them with `kubeneuronctl` and your
+  token. Read from the code.
+- **install.sh.** A re-run of this release's `install.sh` reads the Kubernetes
+  server version with `kubectl get --raw=/version`. If it cannot, it stops and
+  says to check your kubectl context and your access to the API server with
+  that command. It keeps GPU nodes allowed for the operator only where the
+  `KubeNeuron` it updates has `spec.controller.allowGPUNodes: true`, not where
+  another one has it. On a cluster where every node has a GPU, run it with
+  `--allow-gpu-nodes` if the resource it updates does not have the setting.
+  Read from the code.
+
+During and after the upgrade:
+
+- The install manifest and the chart pass the operator its ServiceAccount
+  name (`POD_SERVICE_ACCOUNT`), and the commands the operator prints in its
+  messages name that ServiceAccount. An operator Deployment applied from an
+  earlier manifest or chart still prints `kubeneuron-operator`. Read from the
+  code; the variable was seen in the operator Deployment rendered by the chart
+  on a kind cluster.
+- While a controller of v1.0.0-rc.3 still runs, it gives out the actions of
+  agent steps by its own rule. When an agent step ran out of time while an
+  agent held its action without answering, that controller gives the action to
+  an agent again once its lease ends, also after the incident went on to
+  another step. An agent that had not started the action then runs it, the
+  result is stored, and the audit trail has no entry for it. This release
+  withdraws such an action and records the withdrawal. The old rule ends when
+  the last controller Pod of v1.0.0-rc.3 is replaced. To avoid it, upgrade
+  while no incident runs a step through an agent: `kubeneuronctl incidents`
+  shows the state of each incident. Read from the code.
+- Panel sessions are kept in the controller's memory, as in v1.0.0-rc.3: after
+  the controller restarts, sign in again. A browser tab that still holds a
+  token from the v1.0.0-rc.3 panel exchanges it once and erases it. Read from
+  the code.
+- Incidents behave differently in two cases, see the
+  [changelog](https://github.com/kubeneuron/kubeneuron/blob/main/CHANGELOG.md).
+  A playbook with a GPU reset on a node whose runtime profile does not allow
+  the reset needs an operator before its first step, without a cordon or a
+  drain. An incident with an agent step on a node whose agent exits with code
+  78 waits before that step and needs an operator after 15 minutes. Read from
+  the code.
+
+To return to v1.0.0-rc.3, apply the install manifest, the chart or
+`install.sh` of v1.0.0-rc.3 and set the images back, as under
+[Other release pairs](#other-release-pairs); the store needs no restore.
+
+- With Helm and another `serviceAccount.name`, the rollback makes the Roles,
+  ClusterRoles and bindings named after the value again and deletes the
+  `kubeneuron-operator-*` ones. Make again, to the old role, a binding you
+  moved before the upgrade. Seen on a kind cluster with `helm rollback`,
+  without operator images.
+- The v1.0.0-rc.3 CRDs drop the rule for class names; renamed classes stay
+  valid.
+- `GET /api/v1/incidents/{id}` of v1.0.0-rc.3 returns each audit record with
+  its parameters as stored. The text from a cloud provider, Kubernetes or an
+  agent that this release keeps out of that answer, in the parameter
+  `kubeneuron.detail` of records written after the upgrade, is then in it
+  again for every reader of the API, a panel session included. This text can
+  include cloud resource paths, a node address or a GPU serial. The panel and
+  `kubeneuronctl incidents show` of v1.0.0-rc.3 do not print it. Read from the
+  code of v1.0.0-rc.3. Before you return to v1.0.0-rc.3, check who holds an
+  API token or a panel account: each of them can read it again. If someone
+  among them must not see it, take away that access first, or do not return
+  while such incidents are stored.
+- A browser holding a session from this release's panel signs in again.
+  Read from the code.
+- The agents of this release keep `amdhealth-sent.json` in the directory of
+  the spool and `neuron-sent.json` in that of the action journal. The agent of
+  v1.0.0-rc.3 does not read them. After a restart it sends a fault of the AMD
+  health poll or the AWS Neuron source that is still present again, as before
+  the upgrade. Read from the code.
+
+The upgrade and the return were not run with controller and agent images; no
+step of this section was run on a cloud cluster.
+
 ## Upgrading from v1.0.0-rc.2
 
 The operator and the managed observability Pods no longer run on GPU nodes,
