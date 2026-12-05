@@ -6,8 +6,8 @@ Use this table after the provider has identified a replacement capacity failure.
 | --- | --- | --- | --- |
 | AWS | `InsufficientInstanceCapacity` | Unavailable | [Provider reference](https://docs.aws.amazon.com/ec2/latest/devguide/errors-overview.html) |
 | AWS | `InstanceLimitExceeded`, `VcpuLimitExceeded` | Quota | [Provider reference](https://docs.aws.amazon.com/ec2/latest/devguide/errors-overview.html) |
-| AWS | `AsgInstanceLaunchFailures` | Unspecified | [Provider reference](https://docs.aws.amazon.com/eks/latest/APIReference/API_Issue.html) |
-| AWS | `InsufficientFreeAddresses` | NetworkAddresses | [Provider reference](https://docs.aws.amazon.com/eks/latest/APIReference/API_Issue.html) |
+| AWS | `AsgInstanceLaunchFailures`, `EniLimitReached` | Unspecified | [Provider reference](https://docs.aws.amazon.com/eks/latest/APIReference/API_Issue.html) |
+| AWS | `InsufficientFreeAddresses`, `IpNotAvailable` | NetworkAddresses | [Provider reference](https://docs.aws.amazon.com/eks/latest/APIReference/API_Issue.html) |
 | AZURE | `AllocationFailed`, `ZonalAllocationFailed`, `OverconstrainedAllocationRequest`, `OverconstrainedZonalAllocationRequest` | Unavailable | [Provider reference](https://learn.microsoft.com/en-us/troubleshoot/azure/azure-kubernetes/availability-performance/cluster-node-virtual-machine-failed-state) |
 | AZURE | `QuotaExceeded`, `InsufficientVCPUQuota` | Quota | [Provider reference](https://learn.microsoft.com/troubleshoot/azure/azure-kubernetes/create-upgrade-delete/quota-exceeded-during-creation-upgrade) |
 | AZURE | `ResourceGroupQuotaExceeded` | Quota | [Provider reference](https://learn.microsoft.com/en-us/troubleshoot/azure/azure-kubernetes/availability-performance/cluster-node-virtual-machine-failed-state) |

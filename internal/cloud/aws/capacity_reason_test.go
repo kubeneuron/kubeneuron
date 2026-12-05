@@ -16,6 +16,8 @@ func TestCapacityReason(t *testing.T) {
 		{"VcpuLimitExceeded", "quota exceeded for this machine type"},
 		{"AsgInstanceLaunchFailures", "no capacity or quota for this machine type"},
 		{"InsufficientFreeAddresses", "no free network addresses for a new node"},
+		{"IpNotAvailable", "no free network addresses for a new node"},
+		{"EniLimitReached", "no capacity or quota for this machine type"},
 		{"unknown", "no capacity or quota for this machine type"},
 	} {
 		if got := CapacityReason(tc.code); string(got) != tc.want {

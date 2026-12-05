@@ -7,7 +7,7 @@ was updated during the incident. Not repeated on v1.0.0-rc.1. On accelerator
 hardware it was run on a Tesla T4 node pool, with an injected fault on a
 healthy GPU; see the [live cloud evidence table](reference-capabilities.md#live-cloud-evidence). The live run used a single-zone group; add-first across zones (AnyPoolZone) was tested with a simulated EKS provider only.
 
-When a replacement fails for lack of capacity, check the incident for a suggested action. The incident names the provider's reported cause only when the EKS node group update returned one; a failed launch by the Auto Scaling group names no cause and gets the advice for an ambiguous code. If the error code leaves capacity and quota ambiguous, check the account quota for the machine type, then the provider's status for the zone.
+When a replacement fails for lack of capacity, check the incident for a suggested action. The incident names the provider's reported cause only when the EKS node group update returned one: `InsufficientFreeAddresses` and `IpNotAvailable` are shown as no free network addresses for a new node. A node group update that fails with `EniLimitReached`, the account's network interface limit, is shown as no capacity or quota for this machine type: check the account's network interface quota. A failed launch by the Auto Scaling group names no cause and gets the advice for an ambiguous code. If the error code leaves capacity and quota ambiguous, check the account quota for the machine type, then the provider's status for the zone.
 
 ## Check Pod capacity on system nodes
 

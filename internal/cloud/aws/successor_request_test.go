@@ -12,6 +12,7 @@ import (
 	sdk "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 	et "github.com/aws/aws-sdk-go-v2/service/eks/types"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
@@ -138,6 +139,24 @@ func TestScalingUpdateComplete(t *testing.T) {
 				t.Fatalf("complete=%t err=%v", done, err)
 			}
 		})
+	}
+}
+
+// Each failed update code that counts as capacity carries its reason.
+func TestScalingUpdateCapacityReason(t *testing.T) {
+	s := cloud.Successor{Phase: cloud.SuccessorRequested, State: map[string]string{"cluster": "training", "nodegroup": "gpu", "update": "update-1"}}
+	for code, want := range map[et.ErrorCode]capacityreason.Reason{
+		et.ErrorCodeInsufficientFreeAddresses: capacityreason.NetworkAddresses,
+		et.ErrorCodeIpNotAvailable:            capacityreason.NetworkAddresses,
+		et.ErrorCodeEniLimitReached:           capacityreason.Unspecified,
+	} {
+		update := et.Update{Id: sdk.String("update-1"), Status: et.UpdateStatusFailed, Errors: []et.ErrorDetail{{ErrorCode: code}}}
+		p := managedProvider{repairReader: &repairReader{cluster: "training", eks: &scalingUpdateFixture{out: &eks.DescribeUpdateOutput{Update: &update}}}}
+		_, err := p.scalingUpdateComplete(t.Context(), s)
+		var failure *capacityreason.Failure
+		if !errors.As(err, &failure) || failure.Reason != want || !errors.Is(err, cloud.ErrReplacementCapacity) {
+			t.Errorf("%s: err=%v, want reason %q", code, err, want)
+		}
 	}
 }
 

@@ -15,9 +15,12 @@ func CapacityReason(code string) capacityreason.Reason {
 		"VcpuLimitExceeded":
 		return capacityreason.Quota
 	// https://docs.aws.amazon.com/eks/latest/APIReference/API_Issue.html
-	case "InsufficientFreeAddresses":
+	case "InsufficientFreeAddresses",
+		"IpNotAvailable":
 		return capacityreason.NetworkAddresses
-	case "AsgInstanceLaunchFailures":
+	// EniLimitReached is the account's network interface limit: the subnet
+	// advice of NetworkAddresses does not fit it.
+	case "AsgInstanceLaunchFailures", "EniLimitReached":
 		return capacityreason.Unspecified
 	default:
 		return capacityreason.Unspecified
