@@ -160,6 +160,9 @@ type Watcher struct {
 	// than against the previous poll — a slow trickle must still eventually
 	// report, and a fast burst must not report on every tick.
 	emittedAt map[string]uint64
+	// emitted is the last emission of each series and what it replaced, so
+	// Undelivered can put the series back as it was before.
+	emitted map[string]emission
 	// lastKnown remembers each index's identity while it is present, so a GPU
 	// that disappears can still be named in the event that reports its loss.
 	lastKnown map[int]deviceIdentity
@@ -172,6 +175,21 @@ type Watcher struct {
 	sent        map[string]bool
 	sentDirty   bool
 	stateLoaded bool
+}
+
+// emission is one emitted event of a series: the event's time and identity,
+// the value it reported, and the series' values before it.
+type emission struct {
+	at    time.Time
+	index int
+	code  string
+	value uint64
+	level bool
+	// last and ok are a level series' observed value before the emission;
+	// reported is a counter's value at its emission before this one.
+	last     uint64
+	ok       bool
+	reported uint64
 }
 
 // deviceIdentity is the last identity a tool reported for a GPU index, and
@@ -489,6 +507,7 @@ func (w *Watcher) filter(candidates []candidate) []types.AgentEvent {
 	w.mu.Lock()
 	w.initLocked()
 	w.loadStateLocked()
+	now := time.Now()
 	var emit []candidate
 	for _, c := range candidates {
 		last, ok := w.seen[c.key]
@@ -509,6 +528,8 @@ func (w *Watcher) filter(candidates []candidate) []types.AgentEvent {
 			}
 			if c.value != 0 && (!ok || c.value != last) {
 				emit = append(emit, c)
+				w.emitted[c.key] = emission{at: now, index: c.index, code: c.code, value: c.value,
+					level: true, last: last, ok: ok}
 			}
 			continue
 		}
@@ -541,12 +562,12 @@ func (w *Watcher) filter(candidates []candidate) []types.AgentEvent {
 			continue
 		}
 		emit = append(emit, c)
+		w.emitted[c.key] = emission{at: now, index: c.index, code: c.code, value: c.value, reported: reported}
 		w.emittedAt[c.key] = c.value
 	}
 	w.mu.Unlock()
 	w.saveSent()
 
-	now := time.Now()
 	out := make([]types.AgentEvent, 0, len(emit))
 	for _, c := range emit {
 		attrs := map[string]string{}
@@ -587,6 +608,7 @@ func (w *Watcher) initLocked() {
 		w.seen = map[string]uint64{}
 		w.baselined = map[string]bool{}
 		w.emittedAt = map[string]uint64{}
+		w.emitted = map[string]emission{}
 		w.lastKnown = map[int]deviceIdentity{}
 		w.loggedOnce = map[string]bool{}
 	}
@@ -632,6 +654,40 @@ func (w *Watcher) Delivered(ev types.AgentEvent) {
 	w.sentDirty = true
 	w.mu.Unlock()
 	w.saveSent()
+}
+
+// Undelivered puts the series of ev back as it was before ev was emitted, so
+// the next poll that still reads the same value emits it again. The agent
+// calls it when ev was neither accepted by the controller nor spooled. A
+// series that changed since, or an event this watcher emitted earlier than
+// the series' last one, is left as it is: the newer reading reports for it.
+func (w *Watcher) Undelivered(ev types.AgentEvent) {
+	if ev.Fault == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.initLocked()
+	for key, e := range w.emitted {
+		if !e.at.Equal(ev.Timestamp) || e.index != ev.GPUIndex || e.code != ev.Fault.Code {
+			continue
+		}
+		delete(w.emitted, key)
+		if !e.level {
+			if v, ok := w.emittedAt[key]; ok && v == e.value {
+				w.emittedAt[key] = e.reported
+			}
+			continue
+		}
+		if v, ok := w.seen[key]; !ok || v != e.value {
+			continue
+		}
+		if e.ok {
+			w.seen[key] = e.last
+		} else {
+			delete(w.seen, key)
+		}
+	}
 }
 
 // saveSent writes the delivered level series if they changed. A failed write
@@ -724,6 +780,7 @@ func (w *Watcher) forgetReplacedDeviceLocked(s sample) {
 		delete(w.seen, key)
 		delete(w.baselined, key)
 		delete(w.emittedAt, key)
+		delete(w.emitted, key)
 		if w.sent[key] {
 			delete(w.sent, key)
 			w.sentDirty = true

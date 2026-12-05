@@ -287,6 +287,11 @@ type Agent struct {
 	client           *http.Client
 	log              *slog.Logger
 	nvidia           *nvidiaObservation
+
+	// heldKernel is the /dev/kmsg events neither posted nor spooled, oldest
+	// first, which the retry tick sends again. Only the Run loop uses it.
+	heldKernel []kmsg.Event
+
 	// adapters holds one entry per enabled, registered accelerator adapter,
 	// in registry order, including adapters that failed to build (which fail
 	// closed for their own vendor only).
@@ -732,15 +737,7 @@ func (a *Agent) Run(ctx context.Context) error {
 				a.log.Error("kmsg watcher stopped, will reopen")
 				continue
 			}
-			if a.handleKernelEvent(ctx, ev) {
-				// The watcher cursor is advanced only after this event is
-				// accepted by the controller or fsynced to the local spool.
-				// A cursor persistence failure is safe: the event can replay,
-				// whereas acknowledging it early could lose it on restart.
-				if err := ev.Acknowledge(); err != nil {
-					a.log.Warn("kmsg cursor acknowledge failed; event may replay", "err", err)
-				}
-			}
+			a.deliverKernelEvent(ctx, ev)
 		case ev, ok := <-journalEvents:
 			if !ok {
 				journalEvents = nil
@@ -766,7 +763,7 @@ func (a *Agent) Run(ctx context.Context) error {
 				a.log.Error("gpu health second source stopped")
 				continue
 			}
-			a.handleDetection(ctx, ev, "gpuhealth")
+			a.deliverGPUHealthEvent(ctx, ev)
 		case ev, ok := <-amdEvents:
 			if !ok {
 				// Same rule as the NVIDIA second source: a source going dark is
@@ -775,9 +772,7 @@ func (a *Agent) Run(ctx context.Context) error {
 				a.log.Error("AMD detection source stopped")
 				continue
 			}
-			if a.handleDetection(ctx, ev, "amdhealth") {
-				a.amdHealth.Delivered(ev)
-			}
+			a.deliverAMDHealthEvent(ctx, ev)
 		case ev, ok := <-adapterEvents:
 			if !ok {
 				// Every adapter stream has ended. Polling continues on the tick.
@@ -815,6 +810,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.reportAdapters(ctx)
 			a.readNeuron(ctx)
 			a.pollAdapterDetections(ctx)
+			a.retryKernelEvents(ctx)
 			a.flushSpool(ctx)
 		case <-reregister:
 			failedRegistrations, reregister = a.heartbeat(ctx, failedRegistrations)
@@ -1065,6 +1061,76 @@ func (a *Agent) logForeignVendorKernelFault(ev kmsg.Event) {
 	})
 	a.log.Debug("unattributed vendor kernel fault",
 		"vendor", ev.Fault.Vendor, "code", ev.Fault.Code, "pci", ev.PCIAddr, "raw", ev.Raw)
+}
+
+// maxHeldKernelEvents bounds the /dev/kmsg events kept for sending again.
+const maxHeldKernelEvents = 256
+
+// deliverKernelEvent sends a /dev/kmsg event and acknowledges it once it is
+// accepted by the controller or fsynced to the local spool. One that is
+// neither is held, and the retry tick sends it again.
+func (a *Agent) deliverKernelEvent(ctx context.Context, ev kmsg.Event) {
+	if !a.handleKernelEvent(ctx, ev) {
+		a.holdKernelEvent(ev)
+		return
+	}
+	// A cursor persistence failure is safe: the event can replay, whereas
+	// acknowledging it early could lose it on restart.
+	if err := ev.Acknowledge(); err != nil {
+		a.log.Warn("kmsg cursor acknowledge failed; event may replay", "err", err)
+	}
+}
+
+// holdKernelEvent keeps ev for the retry tick. Past maxHeldKernelEvents the
+// oldest is let go; it is not acknowledged, so its record stays below the
+// cursor and a restart in the same boot reads it again.
+func (a *Agent) holdKernelEvent(ev kmsg.Event) {
+	if len(a.heldKernel) >= maxHeldKernelEvents {
+		a.log.Warn("kernel event neither sent nor spooled is no longer held; an agent restart in the same boot can read it again while the kernel log still holds it",
+			"held", len(a.heldKernel), "xid", a.heldKernel[0].XID)
+		a.heldKernel = a.heldKernel[1:]
+	}
+	a.heldKernel = append(a.heldKernel, ev)
+}
+
+// retryKernelEvents sends the held /dev/kmsg events again, oldest first, and
+// stops at the first one that is still neither sent nor spooled. A held
+// event has the ID of its record, so the controller drops a copy that was
+// also read again after a reopen.
+func (a *Agent) retryKernelEvents(ctx context.Context) {
+	for len(a.heldKernel) > 0 && ctx.Err() == nil {
+		ev := a.heldKernel[0]
+		if !a.handleKernelEvent(ctx, ev) {
+			return
+		}
+		a.heldKernel = a.heldKernel[1:]
+		if err := ev.Acknowledge(); err != nil {
+			a.log.Warn("kmsg cursor acknowledge failed; event may replay", "err", err)
+		}
+	}
+	if len(a.heldKernel) == 0 {
+		a.heldKernel = nil
+	}
+}
+
+// deliverGPUHealthEvent sends an event of the NVIDIA second source. One that
+// is neither accepted nor spooled is handed back to the watcher, which emits
+// it again on a later poll that still reads the fault.
+func (a *Agent) deliverGPUHealthEvent(ctx context.Context, ev types.AgentEvent) {
+	if !a.handleDetection(ctx, ev, "gpuhealth") {
+		a.health.Undelivered(ev)
+	}
+}
+
+// deliverAMDHealthEvent sends an event of the AMD source and tells the
+// watcher whether it was accepted or spooled, so that it records a delivered
+// standing fault, or emits an undelivered one again on a later poll.
+func (a *Agent) deliverAMDHealthEvent(ctx context.Context, ev types.AgentEvent) {
+	if a.handleDetection(ctx, ev, "amdhealth") {
+		a.amdHealth.Delivered(ev)
+	} else {
+		a.amdHealth.Undelivered(ev)
+	}
 }
 
 // handleDetection is the shared path every detection source funnels through: it

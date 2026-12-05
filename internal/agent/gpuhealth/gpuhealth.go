@@ -100,6 +100,9 @@ type Watcher struct {
 	BootID string
 
 	run runner
+	// saveMu orders the writes of StatePath, so an older record never
+	// replaces a newer one.
+	saveMu sync.Mutex
 
 	mu        sync.Mutex
 	seen      map[string]uint64
@@ -109,6 +112,9 @@ type Watcher struct {
 	// levelState is the durable set of emitted (or baselined) level-series
 	// values, persisted to StatePath. nil until the first poll in durable mode.
 	levelState map[string]uint64
+	// emitted is the last emission of each series and what it replaced, so
+	// Undelivered can put the series back as it was before.
+	emitted map[string]emission
 	// baselineFirstSight is set in durable mode when no usable record loaded
 	// (missing/unreadable/cross-boot): a level series ALREADY nonzero at process
 	// start is baselined on its first sight rather than re-emitted (unknown age),
@@ -248,6 +254,22 @@ func (w *Watcher) pollAndEmit(ctx context.Context, ch chan<- types.AgentEvent) {
 	}
 }
 
+// emission is one emitted event of a series: the event's time and identity,
+// the value it reported, and the series' values before it.
+type emission struct {
+	at    time.Time
+	index int
+	xid   int
+	code  string
+	value uint64
+	// last and ok are the series' observed value before the emission.
+	last uint64
+	ok   bool
+	// level, levelOK are the series' durable record before the emission.
+	level   uint64
+	levelOK bool
+}
+
 // candidate is one observation before edge/level filtering.
 type candidate struct {
 	index int
@@ -350,6 +372,7 @@ func (w *Watcher) filter(ctx context.Context, candidates []candidate) []types.Ag
 	// 79 two hours in) must EMIT, not be swallowed as "first sight".
 	isFirstPoll := !w.firstPollDone
 	w.firstPollDone = true
+	now := time.Now()
 	var emit []candidate
 	persistDirty := false
 	for _, c := range candidates {
@@ -376,6 +399,7 @@ func (w *Watcher) filter(ctx context.Context, candidates []candidate) []types.Ag
 			// restarts instead of re-opening an incident.
 			if c.value != 0 && (!ok || c.value != last) {
 				emit = append(emit, c)
+				w.noteEmissionLocked(c, now, last, ok)
 				if w.recordLevelLocked(c) {
 					persistDirty = true
 				}
@@ -391,19 +415,13 @@ func (w *Watcher) filter(ctx context.Context, candidates []candidate) []types.Ag
 		}
 		if c.value > last {
 			emit = append(emit, c)
-		}
-	}
-	var snapshot map[string]uint64
-	if persistDirty {
-		snapshot = make(map[string]uint64, len(w.levelState))
-		for k, v := range w.levelState {
-			snapshot[k] = v
+			w.noteEmissionLocked(c, now, last, ok)
 		}
 	}
 	w.mu.Unlock()
 
-	if snapshot != nil {
-		w.persistState(snapshot)
+	if persistDirty {
+		w.saveLevelState()
 	}
 
 	out := make([]types.AgentEvent, 0, len(emit))
@@ -421,7 +439,7 @@ func (w *Watcher) filter(ctx context.Context, candidates []candidate) []types.Ag
 			XID:       c.xid,
 			Fault:     c.fault,
 			Raw:       c.raw,
-			Timestamp: time.Now(),
+			Timestamp: now,
 		})
 	}
 	return out
@@ -474,6 +492,77 @@ func (w *Watcher) recordLevelLocked(c candidate) bool {
 	}
 	w.levelState[c.key] = c.value
 	return true
+}
+
+// noteEmissionLocked keeps what c's emission replaced, before the durable
+// record changes. Called with mu held.
+func (w *Watcher) noteEmissionLocked(c candidate, at time.Time, last uint64, ok bool) {
+	if w.emitted == nil {
+		w.emitted = map[string]emission{}
+	}
+	e := emission{at: at, index: c.index, xid: c.xid, value: c.value, last: last, ok: ok}
+	if c.fault != nil {
+		e.code = c.fault.Code
+	}
+	if w.levelState != nil {
+		e.level, e.levelOK = w.levelState[c.key]
+	}
+	w.emitted[c.key] = e
+}
+
+// Undelivered puts the series of ev back as it was before ev was emitted, so
+// the next poll that still reads the same value emits it again. The agent
+// calls it when ev was neither accepted by the controller nor spooled. A
+// series that changed since, or an event this watcher emitted earlier than
+// the series' last one, is left as it is: the newer reading reports for it.
+func (w *Watcher) Undelivered(ev types.AgentEvent) {
+	code := ""
+	if ev.Fault != nil {
+		code = ev.Fault.Code
+	}
+	w.mu.Lock()
+	persist := false
+	for key, e := range w.emitted {
+		if !e.at.Equal(ev.Timestamp) || e.index != ev.GPUIndex || e.xid != ev.XID || e.code != code {
+			continue
+		}
+		delete(w.emitted, key)
+		if v, ok := w.seen[key]; !ok || v != e.value {
+			continue
+		}
+		if e.ok {
+			w.seen[key] = e.last
+		} else {
+			delete(w.seen, key)
+		}
+		if w.levelState != nil {
+			if v, ok := w.levelState[key]; ok && v == e.value && (!e.levelOK || e.level != e.value) {
+				if e.levelOK {
+					w.levelState[key] = e.level
+				} else {
+					delete(w.levelState, key)
+				}
+				persist = true
+			}
+		}
+	}
+	w.mu.Unlock()
+	if persist {
+		w.saveLevelState()
+	}
+}
+
+// saveLevelState writes the durable record as it is now.
+func (w *Watcher) saveLevelState() {
+	w.saveMu.Lock()
+	defer w.saveMu.Unlock()
+	w.mu.Lock()
+	snapshot := make(map[string]uint64, len(w.levelState))
+	for k, v := range w.levelState {
+		snapshot[k] = v
+	}
+	w.mu.Unlock()
+	w.persistState(snapshot)
 }
 
 // persistState durably writes the emitted-XID snapshot. A failure is warned
