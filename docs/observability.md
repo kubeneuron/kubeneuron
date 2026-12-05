@@ -10,7 +10,7 @@ it stops. Field-by-field configuration is in
 ## What runs where
 
 ```text
-controller, agents, operator ──OTLP/HTTP──▶ Collector ──OTLP──▶ metrics store ◀── Grafana
+controller, agents ────────────OTLP/HTTP──▶ Collector ──OTLP──▶ metrics store ◀── Grafana
 dcgm-exporter (if present)  ◀──scrape─────┘                       │
                                                                    ▼
                                      vmalert: recording rules, and metric alerts ──▶ controller
@@ -39,17 +39,17 @@ without one.
 ## The three contracts
 
 **1. KubeNeuron's own metrics.** The controller, agents and operator keep
-their Prometheus `/metrics` endpoints and, with a Collector, push the same
-registry over OTLP: one set of instruments, the same `kubeneuron_*` names
+their Prometheus `/metrics` endpoints. With a Collector, the controller and
+agents also push the same registry over OTLP; the operator does not: one set of instruments, the same `kubeneuron_*` names
 and labels on both paths. The names stay as they are; the OpenTelemetry GPU
 semantic conventions are still in development, and
 [Metrics](reference-metrics.md) lists every series. Feed one backend from
 OTLP or from a scrape of `/metrics`, never both, or every series is stored
-twice. Each series carries `k8s.namespace.name`, `kubeneuron.installation`
-and `k8s.node.name`, never the names of your pods, jobs or namespaces.
+twice. Each series the controller and agents push carries
+`k8s.namespace.name`, `kubeneuron.installation` and `k8s.node.name`, never the names of your pods, jobs or namespaces.
 
 **2. The metrics store.** The Managed store is single-node VictoriaMetrics
-(Apache-2.0) on a 20Gi claim with 30 days of retention. It has no backup and
+(Apache-2.0), by default on a 20Gi claim with 30 days of retention. It has no backup and
 no authentication: a NetworkPolicy admits only the Collector, vmalert and
 Grafana. It is a starter store; for anything you need to keep, point the
 Collector at your own store instead. The Managed store comes with vmalert,
@@ -59,8 +59,8 @@ metric alerts to the controller. An External store gets neither: run
 `configs/vmalert/gpu-alert-rules.yaml` against it yourself. The rule files
 in `configs/vmalert` and the dashboard queries are plain PromQL: CI loads
 them with promtool (Prometheus v3.16.0) and with vmalert v1.157.0
-(`make check-rules`). The unit tests of `gpu-recording-rules.yaml`,
-`gpu-rules.yaml` and `self-rules.yaml` run in both; those of
+(`make check-rules`). The unit tests of `gpu-rules.yaml`, of `self-rules.yaml`
+and of some of the recording rules in `gpu-recording-rules.yaml` run in both; those of
 `gpu-alert-rules.yaml` run in vmalert-tool only (`make test-alert-rules`),
 and `gpu-shadow-rules.yaml` has none. That is a check of the files, not a run
 against a live Prometheus. One difference stays between the
@@ -106,7 +106,8 @@ curl -fsSG --data-urlencode 'query=vector(1)' http://127.0.0.1:8428/api/v1/query
 | Disabled | Disabled | Disabled | yes: no metrics path at all |
 
 The installation is rejected for the External Collector with a Managed
-store, and for a Managed Grafana without a store to read.
+store, for a Managed Grafana without a store to read, and for a Managed
+Grafana on an External store without `grafana.datasource.url`.
 
 ## Detection from metric alerts
 
@@ -119,15 +120,21 @@ incidents; the table of alerts and thresholds is in
 `exporter-down` and `agent-down` only record and notify: no data is not
 evidence of a GPU fault.
 
-What has been checked: each rule against synthetic series in a
-VictoriaMetrics and vmalert of the pinned versions, and delivery to the
-controller with the real vmalert request. For `pcie` only the rule
-expression is checked. None of the six has yet been tried on NVIDIA
-hardware with the fault itself.
+What has been checked: every rule loads in the pinned promtool and
+vmalert. In a VictoriaMetrics and vmalert of the pinned versions,
+`GpuThermalThrottle` (`thermal`) fires on synthetic series and reaches the
+controller with the real vmalert request. The rules of `exporter-down` and
+`agent-down` have unit tests in vmalert-tool. For `power`, the unit test
+covers the rule's form in `gpu-rules.yaml`, not the one the Managed vmalert
+loads. For `GpuTempCritical` (`thermal`), `row-remap-budget` and `pcie` only
+the rule expression is checked. None of the six has yet been tried on
+NVIDIA hardware with the fault itself.
 
 `AlertDetectionConfigured` on the KubeNeuron resource says whether metric
 alerts reach the controller: `True` with the Managed store once vmalert
-runs; with an External store `False` until the controller accepts the first
+runs and can reach the controller (it needs `spec.notifications.webhookToken`
+and, with `spec.tls.publicServerSecretRef`, the CA under `ca.crt` in that
+Secret); with an External store `False` until the controller accepts the first
 alert.
 
 ## When telemetry is lost
@@ -149,8 +156,8 @@ carries current values. `ObservabilityCollectorReady`,
 
 ## Uninstalling
 
-`deploy/install.sh --uninstall` keeps the metrics store's claim, with up to
-30 days of metrics including node names, and prints the command to erase
+`deploy/install.sh --uninstall` keeps the metrics store's claim, with the
+metrics of its retention period (30 days by default) including node names, and prints the command to erase
 it. `--uninstall --delete-data` deletes it together with the controller's
 state, after confirmation. Only the claim labelled as this installation's
 store is deleted: another installation's in the same namespace and an
