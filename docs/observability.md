@@ -42,9 +42,9 @@ without one.
 their Prometheus `/metrics` endpoints. With a Collector, the controller and
 agents also push the same registry over OTLP: one set of instruments, the
 same `kubeneuron_*` names and labels on both paths. The operator pushes only
-when you set the `OTEL_*` variables on its Deployment yourself
-([OTLP export](reference-metrics.md#otlp-export)); otherwise read its metrics
-from `/metrics`. The names stay as they are; the OpenTelemetry GPU
+when you set the `OTEL_*` variables on its Deployment
+([OTLP export](reference-metrics.md#otlp-export)); the manifest, the chart and
+`install.sh` do not set them. Otherwise read its metrics from `/metrics`. The names stay as they are; the OpenTelemetry GPU
 semantic conventions are still in development, and
 [Metrics](reference-metrics.md) lists every series. Feed one backend from
 OTLP or from a scrape of `/metrics`, never both, or every series is stored

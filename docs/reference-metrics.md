@@ -205,7 +205,9 @@ the same registry that serves `/metrics`, so each series arrives under its
 set of instruments, not two. Feed one backend from either OTLP or a scrape of
 `/metrics`, not both, or every series is stored twice.
 
-Export is off until an endpoint is set. The standard variables configure it:
+Export is off until an endpoint is set. For the operator, set the variables
+on its Deployment; the manifest, the chart and `install.sh` do not set them.
+The standard variables configure it:
 
 | Variable | Effect |
 |---|---|
