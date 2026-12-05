@@ -164,3 +164,27 @@ func TestTrainingReceiverLimitsNoisySender(t *testing.T) {
 		t.Fatalf("authentication calls %d", calls)
 	}
 }
+
+type statusError int
+
+func (e statusError) Error() string   { return "status" }
+func (e statusError) HTTPStatus() int { return int(e) }
+
+func TestTrainingReceiverAnswers503WhenTheTokenCannotBeChecked(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{statusError(http.StatusServiceUnavailable), http.StatusServiceUnavailable},
+		{fmt.Errorf("wrapped: %w", statusError(http.StatusServiceUnavailable)), http.StatusServiceUnavailable},
+		{statusError(http.StatusForbidden), http.StatusUnauthorized},
+		{errors.New("invalid token"), http.StatusUnauthorized},
+	} {
+		h := TrainingReceiver{Authenticate: func(*http.Request) (*corev1.Pod, error) { return nil, tc.err }}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/training/reports", strings.NewReader(`{"kind":"progress","step":0}`)))
+		if rec.Code != tc.want || rec.Body.Len() != 0 {
+			t.Errorf("%v: got %d %q, want %d and no body", tc.err, rec.Code, rec.Body.String(), tc.want)
+		}
+	}
+}

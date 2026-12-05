@@ -4,6 +4,7 @@ package checkpoint
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/netip"
 	"sync"
@@ -68,6 +69,16 @@ func (h *TrainingReceiver) allowSender(remote string, now time.Time) bool {
 	return budget.limiter.TryAccept()
 }
 
+// authStatus answers 503 when the sender could not be checked at all, so a
+// worker retries; every other refusal is 401.
+func authStatus(err error) int {
+	var status interface{ HTTPStatus() int }
+	if errors.As(err, &status) && status.HTTPStatus() == http.StatusServiceUnavailable {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusUnauthorized
+}
+
 func (h *TrainingReceiver) allow(uid string, now time.Time) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -108,7 +119,7 @@ func (h *TrainingReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	pod, err := h.Authenticate(r)
 	<-h.authSlots
 	if err != nil || pod == nil || pod.UID == "" {
-		w.WriteHeader(http.StatusUnauthorized)
+		w.WriteHeader(authStatus(err))
 		return
 	}
 	if !h.allow(string(pod.UID), time.Now()) {

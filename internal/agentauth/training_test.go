@@ -3,6 +3,8 @@
 package agentauth
 
 import (
+	"errors"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -39,5 +41,19 @@ func TestTrainingReportPodBinding(t *testing.T) {
 				t.Fatal("unexpected authentication result", err)
 			}
 		})
+	}
+}
+
+func TestTrainingReportPodReviewUnavailable(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	client.PrependReactor("create", "tokenreviews", func(ktesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("api server unreachable")
+	})
+	req := httptest.NewRequest("POST", "https://controller/", nil)
+	req.Header.Set("Authorization", "Bearer fixture")
+	_, err := TrainingReportPod(req, client, "install")
+	var status interface{ HTTPStatus() int }
+	if !errors.As(err, &status) || status.HTTPStatus() != http.StatusServiceUnavailable {
+		t.Fatalf("a TokenReview that could not run must answer 503, got %v", err)
 	}
 }

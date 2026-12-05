@@ -25,7 +25,9 @@ func TrainingReportPod(r *http.Request, client kubernetes.Interface, installatio
 	audience := "kubeneuron.io/training-report/" + installationUID
 	review, err := client.AuthenticationV1().TokenReviews().Create(r.Context(), &authenticationv1.TokenReview{Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: []string{audience}}}, metav1.CreateOptions{})
 	if err != nil {
-		return nil, forbidden("training token verification unavailable")
+		// The review did not run: a worker should retry, not drop the report
+		// as if its token were bad.
+		return nil, unavailable("training token verification unavailable", err)
 	}
 	if !review.Status.Authenticated || review.Status.Error != "" || !contains(review.Status.Audiences, audience) {
 		return nil, unauthorized("invalid training token")
