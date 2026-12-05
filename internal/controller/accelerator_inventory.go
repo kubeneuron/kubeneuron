@@ -135,6 +135,9 @@ func (c *Controller) syncAcceleratorInventory(ctx context.Context) {
 			}
 			return
 		}
+		if canMarkDeleted {
+			reports = c.removeGoneNodeReports(ctx, source, nodes, reports)
+		}
 	}
 	now := time.Now().UTC()
 	c.logPoolChecks(c.inventory.recordPools(nodes, reports, c.runtimeConfig(ctx), now, c.poolChecker(ctx), c.replacementChecker(ctx), c.markerChecker(ctx)))
@@ -200,6 +203,70 @@ func (c *Controller) removeVanishedInventory(ctx context.Context, present map[st
 		}
 	}
 	return complete
+}
+
+// removeGoneNodeReports deletes the stored accelerator reports of nodes that
+// are gone, from a complete read of the Node objects: no Node of the report's
+// name, or one with another UID, a new machine under the old name. A report
+// stored without a UID is kept while a Node of its name exists: it cannot
+// tell which machine sent it, and the agent's next report replaces it. A
+// report is kept while an incident on its node is not over, which may still
+// read it, and deleted on a pass after. It returns the reports still stored.
+func (c *Controller) removeGoneNodeReports(ctx context.Context, source store.AcceleratorReportStore, nodes []types.Node, reports []*types.AgentAcceleratorReport) []*types.AgentAcceleratorReport {
+	uids := make(map[string]string, len(nodes))
+	for i := range nodes {
+		uids[nodes[i].Name] = nodes[i].UID
+	}
+	var open map[string]bool
+	kept := reports[:0:0]
+	for _, report := range reports {
+		uid, present := uids[report.Node]
+		if present && (uid == "" || report.NodeUID == "" || uid == report.NodeUID) {
+			kept = append(kept, report)
+			continue
+		}
+		if open == nil {
+			var err error
+			if open, err = c.nodesWithUnfinishedIncidents(ctx); err != nil {
+				if c.logOnce.first("report-delete-incidents/" + err.Error()) {
+					c.log.Warn("could not list the incidents before removing the reports of gone nodes", "err", err)
+				}
+				return reports
+			}
+		}
+		if open[report.Node] {
+			kept = append(kept, report)
+			continue
+		}
+		deleted, err := source.DeleteAcceleratorReport(ctx, report)
+		if err != nil {
+			if c.logOnce.first("report-delete/" + report.Node + "/" + err.Error()) {
+				c.log.Warn("could not remove the accelerator report of a gone node", "node", report.Node, "err", err)
+			}
+			kept = append(kept, report)
+			continue
+		}
+		if deleted {
+			c.log.Info("removed the stored accelerator report of a node that is gone", "node", report.Node)
+		}
+	}
+	return kept
+}
+
+// nodesWithUnfinishedIncidents names the nodes of every incident that is not
+// over, a halted one included: a decision can still resume it.
+func (c *Controller) nodesWithUnfinishedIncidents(ctx context.Context) (map[string]bool, error) {
+	incidents, err := c.store.ListIncidents(ctx, store.IncidentFilter{
+		States: append(activeIncidentStates(), types.StateNeedsHuman),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(incidents))
+	for _, inc := range incidents {
+		out[inc.Target.Node] = true
+	}
+	return out, nil
 }
 
 func inventoryNames(present map[string]bool) string {

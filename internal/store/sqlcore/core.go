@@ -1432,6 +1432,20 @@ func (q *Queries) ListAcceleratorReports(ctx context.Context, node string) ([]*t
 	return reports, rows.Err()
 }
 
+func (q *Queries) DeleteAcceleratorReport(ctx context.Context, report *types.AgentAcceleratorReport) (bool, error) {
+	res, err := q.db.ExecContext(ctx, `DELETE FROM accelerator_reports
+		WHERE node=? AND vendor=? AND node_uid=? AND observed_at_ns=?`,
+		report.Node, string(report.Vendor), report.NodeUID, report.ObservedAt.UnixNano())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
 const acceleratorReportSelect = `
 	SELECT node, vendor, node_uid, boot_id, observed_at_ns, profile_digest, profile_uid, profile_generation, readiness, reasons_json,
 	       devices_json, driver_version, runtime_version, topology_safety, capabilities_json, holders_json

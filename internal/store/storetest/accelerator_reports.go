@@ -159,6 +159,54 @@ func AcceleratorReports(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 			}
 		}
 	})
+
+	t.Run("AcceleratorReportsDeleteOnlyTheReportRead", func(t *testing.T) {
+		s := open(t)
+		ctx := context.Background()
+		observedAt := time.Date(2026, time.July, 24, 12, 0, 0, 0, time.UTC)
+		gone := testAcceleratorReport("node-a", types.AcceleratorVendorNVIDIA, observedAt)
+		live := testAcceleratorReport("node-b", types.AcceleratorVendorNVIDIA, observedAt)
+		for _, r := range []*types.AgentAcceleratorReport{gone, live} {
+			if err := s.UpsertAcceleratorReport(ctx, r); err != nil {
+				t.Fatalf("UpsertAcceleratorReport(%s): %v", r.Node, err)
+			}
+		}
+
+		// Another machine's UID, or a later observation, is not the report
+		// read: it stays.
+		otherUID := *gone
+		otherUID.NodeUID = "node-uid-replacement"
+		earlier := *gone
+		earlier.ObservedAt = observedAt.Add(-time.Second)
+		for _, r := range []*types.AgentAcceleratorReport{&otherUID, &earlier} {
+			if deleted, err := s.DeleteAcceleratorReport(ctx, r); err != nil || deleted {
+				t.Fatalf("DeleteAcceleratorReport(%+v) = %v, %v; want nothing deleted", r, deleted, err)
+			}
+		}
+		if _, err := s.GetAcceleratorReport(ctx, gone.Node, gone.Vendor); err != nil {
+			t.Fatalf("report deleted by a stale read: %v", err)
+		}
+
+		if deleted, err := s.DeleteAcceleratorReport(ctx, gone); err != nil || !deleted {
+			t.Fatalf("DeleteAcceleratorReport = %v, %v; want deleted", deleted, err)
+		}
+		if _, err := s.GetAcceleratorReport(ctx, gone.Node, gone.Vendor); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("GetAcceleratorReport after delete = %v, want ErrNotFound", err)
+		}
+		if _, err := s.GetAcceleratorReport(ctx, live.Node, live.Vendor); err != nil {
+			t.Fatalf("another node's report: %v", err)
+		}
+
+		// A node that comes back reports again, also with an older clock.
+		back := testAcceleratorReport("node-a", types.AcceleratorVendorNVIDIA, observedAt.Add(-time.Hour))
+		if err := s.UpsertAcceleratorReport(ctx, back); err != nil {
+			t.Fatalf("UpsertAcceleratorReport after delete: %v", err)
+		}
+		got, err := s.GetAcceleratorReport(ctx, back.Node, back.Vendor)
+		if err != nil || !got.ObservedAt.Equal(back.ObservedAt) {
+			t.Fatalf("report after coming back = %+v, %v", got, err)
+		}
+	})
 }
 
 func testAcceleratorReport(node string, vendor types.AcceleratorVendor, observedAt time.Time) *types.AgentAcceleratorReport {

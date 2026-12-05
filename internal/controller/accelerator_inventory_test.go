@@ -197,6 +197,92 @@ func TestInventoryRemovesAVanishedNode(t *testing.T) {
 	}
 }
 
+// A synced inventory pass deletes the stored accelerator reports of nodes
+// that are gone, or replaced by another machine under the same name, and
+// keeps live nodes' reports and those an unfinished incident may still read.
+func TestInventoryRemovesTheReportsOfGoneNodes(t *testing.T) {
+	c, ws, plat := inventoryFixture(t)
+	st := ws.Store.(*sqlite.Store)
+	c.store = st
+	ctx := context.Background()
+	at := time.Now().UTC().Add(-time.Minute)
+	report := func(node, uid string) *types.AgentAcceleratorReport {
+		return neuronObservationReport(node, cloud.NodeIdentity{NodeUID: uid, BootID: "boot"}, at)
+	}
+	for _, r := range []*types.AgentAcceleratorReport{
+		report("live", "uid-live"),
+		report("replaced", "uid-old"),
+		report("uidless-live", ""),
+		report("gone", "uid-gone"),
+		report("uidless-gone", ""),
+		report("gone-held", "uid-held"),
+		report("gone-resolved", "uid-resolved"),
+	} {
+		if err := st.UpsertAcceleratorReport(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC()
+	for id, state := range map[string]types.IncidentState{"gone-held": types.StateNeedsHuman, "gone-resolved": types.StateResolved} {
+		inc := &types.Incident{ID: "inc-" + id, Class: types.ClassFellOffBus, Target: types.Target{Node: id}, State: state,
+			OpenedAt: now.Add(-time.Hour), UpdatedAt: now, StateChangedAt: now}
+		if state.Terminal() {
+			inc.ResolvedAt = &now
+		}
+		if err := st.CreateIncident(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plat.nodes = []types.Node{{Name: "live", UID: "uid-live"}, {Name: "replaced", UID: "uid-new"}, {Name: "uidless-live", UID: "uid-x"}}
+	stored := func() []string {
+		t.Helper()
+		all, err := st.ListAcceleratorReports(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, r := range all {
+			names = append(names, r.Node)
+		}
+		return names
+	}
+	all := stored()
+
+	c.syncAcceleratorInventory(ctx)
+	if got := stored(); !slices.Equal(got, all) {
+		t.Fatalf("an unsynced inventory removed reports: %v, want %v", got, all)
+	}
+
+	plat.synced = true
+	c.syncAcceleratorInventory(ctx)
+	if got, want := stored(), []string{"gone-held", "live", "uidless-live"}; !slices.Equal(got, want) {
+		t.Fatalf("reports %v, want %v", got, want)
+	}
+
+	// The incident ends: the next pass deletes the report. A gone node that
+	// comes back reports again.
+	held, err := st.GetIncident(ctx, "inc-gone-held")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held.State, held.ResolvedAt = types.StateResolved, &now
+	if err := st.UpdateIncident(ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	c.syncAcceleratorInventory(ctx)
+	if got, want := stored(), []string{"live", "uidless-live"}; !slices.Equal(got, want) {
+		t.Fatalf("reports %v, want %v", got, want)
+	}
+	plat.nodes = append(plat.nodes, types.Node{Name: "gone", UID: "uid-gone"})
+	if err := st.UpsertAcceleratorReport(ctx, report("gone", "uid-gone")); err != nil {
+		t.Fatalf("a node that came back cannot report: %v", err)
+	}
+	c.syncAcceleratorInventory(ctx)
+	if got, want := stored(), []string{"gone", "live", "uidless-live"}; !slices.Equal(got, want) {
+		t.Fatalf("reports %v, want %v", got, want)
+	}
+}
+
 // The store is listed for vanished nodes only when the set of Node names
 // changed, and once again after a new term as leader.
 func TestInventorySweepsOnlyWhenNodesComeOrGo(t *testing.T) {

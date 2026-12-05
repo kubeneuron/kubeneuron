@@ -440,6 +440,11 @@ type AcceleratorReportStore interface {
 	// ListAcceleratorReports returns reports for node, ordered by node then
 	// vendor. An empty node lists the current report for every node/vendor.
 	ListAcceleratorReports(ctx context.Context, node string) ([]*types.AgentAcceleratorReport, error)
+	// DeleteAcceleratorReport deletes the stored report of report's node and
+	// vendor only while it is the one read: same node UID, same observation
+	// time. A report written since the read stays. It reports whether a row
+	// was deleted.
+	DeleteAcceleratorReport(ctx context.Context, report *types.AgentAcceleratorReport) (bool, error)
 }
 
 // ApprovalNotificationStore records which notification channels accepted an
