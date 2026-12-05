@@ -336,9 +336,11 @@ Three independent mechanisms, all fail toward not acting:
     - The root `KubeNeuron` reports `Ready=False` with reason
       `ConfigurationInvalid`, and `ConfigurationValid=False` with reason
       `ValidationFailed` and a message that names the window and says that
-      `nodeSelector.matchExpressions` is not supported. The window and the other
-      configuration objects of the installation report `Ready=False` with
-      reason `CompilationFailed` and the same message. Replace the expressions
+      `nodeSelector.matchExpressions` is not supported. The window reports
+      `Ready=False` with reason `CompilationFailed` and the same message. The
+      other configuration objects of the installation report `Ready=False`
+      with reason `CompilationFailed` and a message that points to the
+      `ConfigurationValid` condition of the installation. Replace the expressions
       with labels that select the intended nodes.
     - To stop automation meanwhile, use `kubeneuronctl pause`.
 
@@ -487,7 +489,9 @@ which machine is the new one, or the cloud did not confirm a removal. The machin
 and the settlement command above for that incident. The notice is sent again,
 with pauses from 1 to 15 minutes, until a notification channel accepts it,
 also while automation is paused. `kubeneuronctl incidents show <id>` shows
-`notice: sent <time>`, `pending`, or `not sent (no notification channel)`.
+`notice: sent <time>`, `pending`, `not sent (no notification channel)`, or
+`not sent (the operation was settled first)` where the settlement command ran
+before a channel accepted the notice.
 Without a notification channel, only the audit trail and
 `kubeneuronctl incidents show` record the kept machine. On an incident that
 is still open, the command settles a replacement from an earlier attempt, and
@@ -1500,8 +1504,9 @@ operator (CloudNativePG, RDS, …) and own its HA, backups, and PITR there:
   profile's vmagent scrapes controller, agent, and operator pods by their
   managed labels. Import
   [`deploy/grafana/kubeneuron-dashboard.json`](https://github.com/kubeneuron/kubeneuron/blob/main/deploy/grafana/kubeneuron-dashboard.json).
-- The dependency profile ships a `kubeneuron-self` rule group that covers
-  the recommended alerts: `KubeNeuronControllerDown`,
+- The dependency profile ships a `kubeneuron-self` rule group;
+  each of its alerts has an entry in [runbooks](runbooks.md). Among them are
+  `KubeNeuronControllerDown`,
   `KubeNeuronIncidentNeedsHuman`, `KubeNeuronSignalsDropped`,
   `KubeNeuronNotificationsDropped`, `KubeNeuronAgentSpoolBacklog`, and
   `KubeNeuronTLSCertExpiringSoon` (30 days before any loaded certificate
@@ -1783,8 +1788,9 @@ it until `nvidia-smi` is there. It exits with code 78 then, and with code 79
 where it finds `nvidia-smi` but cannot read the NVIDIA GPUs with it, and
 writes why in one line as the termination message of its container, which
 `kubectl describe pod` shows. Readiness of that node is then `Blocked` with
-`AgentStartRefused`, and `GPUVisibility` is `False` with the number of such
-nodes, also while other agents report GPUs (see
+`AgentStartRefused`. While other agents report GPUs, `GPUVisibility` is
+`False` with the number of such nodes; while no agent reports, it is
+`Unknown` with the same reason (see
 [An agent Pod restarts with exit code 78 or 79](troubleshooting.md#an-agent-pod-restarts-with-exit-code-78-or-79)).
 This is checked in unit tests; it has not run on a live cluster. On a node
 whose PCI bus has no NVIDIA GPU,

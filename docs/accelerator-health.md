@@ -119,7 +119,7 @@ pending `accelerator-unallocatable`.
 
 ### Read, not acted on
 
-These conditions and reasons are read and never open an incident. A node on which one is `True` is counted as `ignored` in
+These conditions and reasons are read and never open an incident. A node on which one has the status the table names (`True` for AKS, `False` for EKS) is counted as `ignored` in
 `kubeneuron_accelerator_health_nodes` (in addition to its other state), so
 the signal is not silent.
 
@@ -273,11 +273,13 @@ run by hand; CI does not run it.
 | `gpu.nvidia.com` ([NVIDIA DRA driver](https://github.com/kubernetes-sigs/dra-driver-nvidia-gpu) v0.4.0+, health checks behind its `NVMLDeviceHealthCheck` gate) | `nvidia` | `gpu.nvidia.com/xid`, value the XID | `NoSchedule` / `NoExecute` | fault, classed by the XID table and a [`GPUSignalMapping`](#classes-from-a-gpusignalmapping) |
 | | | `gpu.nvidia.com/xid` | `None` | ignored, `non-fatal-xid` |
 | | | `gpu.nvidia.com/gpu-lost` | `NoSchedule` / `NoExecute` | `accelerator-fault` |
+| | | `gpu.nvidia.com/gpu-lost` | `None` | ignored, `effect-none` |
 | | | `gpu.nvidia.com/unmonitored` | any | no signal (`unmonitored`) |
 | `neuron.aws.com` ([Neuron DRA driver](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/deploy/eks/neuron-device-taints-guide.html) 1.3.0+, Kubernetes 1.36+, health monitoring off by default) | `aws-neuron` | `neuron.aws.com/device-unhealthy`: `hbm-uncorrectable-error`, `sram-uncorrectable-error`, `device-unreachable`, `link-host-error`, `firmware-service-processor-error` | `NoSchedule` / `NoExecute` | `accelerator-fault` |
+| | | `neuron.aws.com/device-unhealthy`, one of the values above | `None` | ignored, `effect-none` |
 | | | `neuron.aws.com/device-unhealthy`: `link-intraserver-error`, `link-interserver-error`, `link-efa-error`, `link-switch-error`, `fabric-error` | any | ignored, `interconnect`: it does not place the fault on this device |
 | | | `neuron.aws.com/device-unhealthy`, any other value (including `firmware-service-api-error`) | any | unknown |
-| | | `neuron.aws.com/peer-tainted` | `None` | ignored, `peer-tainted` |
+| | | `neuron.aws.com/peer-tainted` | any | ignored, `peer-tainted` |
 | `gpu.amd.com` | `amd-instinct` | none documented for health | | |
 | any of these | | any other key | any | ignored, `undocumented-taint` |
 

@@ -1,7 +1,10 @@
 # Alert runbooks
 
-One entry per shipped alert. `runbook_url` on every rule points at the
-matching heading. General triage order: check the incident the alert opened
+One entry per shipped alert. `runbook_url` on every rule of
+`configs/vmalert/gpu-rules.yaml` and `self-rules.yaml`, and of their copy in
+the dependency profile, points at the matching heading. The shadow rules
+and the alerts the operator gives a managed vmalert (`gpu-alert-rules.yaml`)
+carry none; their entries are keyed by alert name. General triage order: check the incident the alert opened
 (`kubeneuronctl incidents --node <node>`), then the dashboard, then this
 page. In DryRun mode every "playbook" reference below is a logged plan, not
 an executed action. An alert alone does not let an Automatic policy replace
@@ -103,7 +106,10 @@ while this fires (dependency profile). Check the exporter pod, then
 The KubeNeuron agent on the node is unreachable (3m), or on the Managed
 metrics path its series stopped arriving. The incident is `agent-down`
 ("no data from the node"), and the controller only records and notifies it:
-no step runs, in any mode and whatever policy binds the class. Check the agent pod (`kubectl -n <ns> logs ds/<name>-agent`),
+no step runs, in any mode and whatever policy binds the class. Check the agent Pod of the node
+(`kubectl -n <ns> logs <agent-pod>`, where
+`kubectl -n <ns> get pods -l kubeneuron.io/agent=true --field-selector spec.nodeName=<node>`
+names it),
 its `/readyz`, and the mTLS material if it logs TLS errors.
 
 Where the agent on the node last exited with code 78 or 79 and the kubelet
@@ -319,22 +325,24 @@ measure saved or lost training progress, and no entry here does either.
 This rule does not trigger remediation and goes to humans. An incident
 parked for approval and the impact preview for that round could not be
 computed, so the approver was offered an incident without the counts they
-were promised. The `impact-preview-unavailable` audit row names the reason
-(`budget-exhausted`, `list-failed`, `topology-unavailable`, …).
+were promised. The `impact-preview-unavailable` audit row names the reason:
+`WorkloadListingTimeout`, `WorkloadListingFailed`, `PayloadTooLarge` or
+`NoPendingStep`.
 
 1. Find the round: `kubeneuronctl incidents --state AWAITING_APPROVAL`,
    then `kubeneuronctl incidents impact <id>`; an unavailable preview
-   prints its reason instead of the counts.
+   prints its reason in the `UNAVAILABLE` row and lists no workloads.
 2. If `requireForApproval` is on, the approve is held until a recompute
    succeeds; rejecting is never held. Recompute from the panel's incident
    drawer or with `POST /api/v1/incidents/<id>/impact-preview/recompute`
    (operator token, `Idempotency-Key`), read the new preview
    (`kubeneuronctl incidents impact <id>`), then approve with its digest
    (`kubeneuronctl approve <id> --round <n> --impact-digest <digest>`).
-3. A repeating `budget-exhausted` means the Pod listing or the topology read
-   is slower than `impactPreview.budget` on this fleet: raise the budget (at
-   most 60s) or lower `maxItems`. A repeating `list-failed` is RBAC or API
-   availability: check that the ClusterRoleBinding `<name>-controller-base`
+3. A repeating `WorkloadListingTimeout` means the topology read and the Pod
+   listing of the node together take longer than `impactPreview.budget` on
+   this fleet: raise the budget (at most 60s). A repeating `PayloadTooLarge`
+   means the rendered preview exceeds its record bound: lower `maxItems`. A
+   repeating `WorkloadListingFailed` is RBAC or API availability: check that the ClusterRoleBinding `<name>-controller-base`
    and, for a context resolver, `<name>-controller-context-<group>` still
    name the controller's ServiceAccount, and that their ClusterRoles exist.
    Prevention: watch `kubeneuron_impact_previews_total{result="unavailable"}`
@@ -349,16 +357,20 @@ blocked; those Pods were not warned ahead of the approval and will still
 receive the bounded request itself if the disruption is approved.
 
 1. Read the `checkpoint-advisory` audit row of the incident
-   (`kubeneuronctl incidents show <id>`): it names the Pods and the error.
-2. `forbidden` means the controller lost `pods: patch`: the operator binds
+   (`kubeneuronctl incidents show <id>`): it names the workloads that were
+   stamped and, after `unreachable`, those that were not. The error for each
+   is only in the controller log:
+   `kubectl -n <ns> logs deploy/<name>-controller | grep -F 'checkpoint advisory: stamp failed'`.
+   A workload that was gone by then counts as unreachable and logs nothing.
+2. In that log, `forbidden` means the controller lost `pods: patch`: the operator binds
    it to the ClusterRole `kubeneuron-controller-checkpoint` only while
    `checkpointCoordination.enabled` is true; check that it is still true on
    the KubeNeuron. The operator logs a compile only when it fails, so its log
    does not show the change that removed the grant. A context deadline means `advisory.budget` (default
    10s, ceiling 60s) is too short for the number of opted-in Pods on the
    node.
-3. If this coincides with `KubeNeuronCheckpointExpired`-style outcomes on
-   the request itself (`kubeneuron_checkpoint_requests_total{outcome="unreachable"}`),
+3. If the bounded request itself could not reach the Pods either
+   (`kubeneuron_checkpoint_requests_total{outcome="unreachable"}` grows),
    the cause is the same grant; fix the grant, not the budget.
 
 ## Self-monitoring alerts (route to humans)
@@ -366,7 +378,10 @@ receive the bounded request itself if the disruption is approved.
 ### KubeNeuronControllerDown
 
 The controller is unreachable (3m): no ingestion, no reconcile walk, no
-notifications. Downstream KubeNeuron alerts are inhibited while this fires.
+notifications. While this fires, the dependency profile's Alertmanager
+inhibits `KubeNeuronAgentDown`, `KubeNeuronSignalsDropped`,
+`KubeNeuronNotificationsDropped`, `KubeNeuronAgentSpoolBacklog` and
+`KubeNeuronIncidentNeedsHuman`; the other alerts still fire.
 Check the Deployment (`Recreate` on SQLite and PostgreSQL HA installs — a
 rollout implies a short gap), the PVC, and controller logs. Signals are not
 lost: Alertmanager retries and agents spool events durably. The alert fires
@@ -469,7 +484,9 @@ cordon, drain and replace steps still run.
 `KubeNeuronAgentDown` will NOT fire for this.
 
 1. Read the agent's own verdict:
-   `kubectl -n <ns> logs ds/<name>-agent | grep -i "registration"` — look
+   `kubectl -n <ns> logs <agent-pod> | grep -i "registration"`, where
+   `kubectl -n <ns> get pods -l kubeneuron.io/agent=true --field-selector spec.nodeName=<node>`
+   names the agent Pod of the node — look
    for `controller registration never acknowledged` and the reason it
    carries (a failed TLS handshake, a `401` or `403` status, a refused
    connection). The reason does not name the controller's address.

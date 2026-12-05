@@ -121,9 +121,9 @@ Where it shows:
   the cause in full, with what to do, among its reasons. `kubeneuronctl nodes`
   says it after the heartbeat age, and the `kubeneuronctl readiness` table
   after `AgentStartRefused`.
-- The `GPUVisibility` condition: `False` with reason `SMIMissing` or
-  `DriverUnavailable` and the number of nodes with that cause, also while
-  other agents report GPUs. Where agents on some nodes exit with 78 and on
+- The `GPUVisibility` condition: reason `SMIMissing` or
+  `DriverUnavailable` and the number of nodes with that cause; `False`
+  while other agents report GPUs, `Unknown` while no agent reports. Where agents on some nodes exit with 78 and on
   others with 79, it names `SMIMissing` and counts only those nodes.
 - The nodes: the Pods of every agent DaemonSet, the journal variants
   included, carry the label `kubeneuron.io/agent=true`; those that restart,
