@@ -227,10 +227,17 @@ func (s *Spool) encodeLine(ev types.AgentEvent) ([]byte, error) {
 	return line, nil
 }
 
+// ErrReplayNotCommitted marks a ReplayBatch error from the removal of the
+// events it sent: those events may still be on disk and be sent again.
+var ErrReplayNotCommitted = errors.New("commit replayed spool events")
+
 // ReplayBatch sends at most limit events from the head of the spool. Events
 // remain on disk until send succeeds. If sending fails or ctx is canceled,
 // the failed event and every event after it remain in their original FIFO
 // order. Successfully sent events are removed with one atomic file replace.
+// It returns how many events were sent, also alongside the error that
+// stopped the batch; when that removal fails, the error wraps
+// ErrReplayNotCommitted.
 //
 // The spool lock intentionally spans send calls: Append must not insert events
 // between the batch snapshot and its commit.
@@ -281,7 +288,7 @@ func (s *Spool) ReplayBatch(
 		return 0, replayErr
 	}
 	if err := s.rewriteLocked(events[sent:]); err != nil {
-		return sent, fmt.Errorf("commit replayed spool events: %w", err)
+		return sent, fmt.Errorf("%w: %w", ErrReplayNotCommitted, err)
 	}
 	s.count = len(events) - sent
 	return sent, replayErr

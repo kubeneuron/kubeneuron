@@ -407,6 +407,7 @@ func New(cfg Config, driver nvml.GPUDriver, log *slog.Logger) (*Agent, error) {
 		return nil, fmt.Errorf("opening spool: %w", err)
 	}
 	sp.Logger = log
+	metrics.AgentSpoolDepth.Set(float64(sp.Len()))
 	journal, err := actionjournal.Open(cfg.ActionJournalPath)
 	if err != nil {
 		_ = releaseActionJournalLock(journalLock)
@@ -1393,16 +1394,19 @@ func (a *Agent) flushSpool(ctx context.Context) {
 			}
 			return err
 		})
+		// A batch stopped by a failed send, the budget or cancellation has
+		// still removed the events before the stop, so they count. A failed
+		// removal leaves them on disk to be sent again; they count then.
+		if sent > 0 && !errors.Is(err, spool.ErrReplayNotCommitted) {
+			metrics.AgentEventsPosted.Add(float64(sent - rejected))
+			metrics.AgentEventsRejected.Add(float64(rejected))
+		}
+		metrics.AgentSpoolDepth.Set(float64(a.spool.Len()))
 		if err != nil {
 			if ctx.Err() == nil && !errors.Is(err, context.DeadlineExceeded) {
 				a.log.Warn("spool replay stopped", "err", err, "remaining", a.spool.Len())
 			}
 			return
-		}
-		if sent > 0 {
-			metrics.AgentEventsPosted.Add(float64(sent - rejected))
-			metrics.AgentEventsRejected.Add(float64(rejected))
-			metrics.AgentSpoolDepth.Set(float64(a.spool.Len()))
 		}
 		if sent < spoolReplayBatchSize {
 			return // drained
