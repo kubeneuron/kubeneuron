@@ -89,8 +89,8 @@ const (
 	// evaluated exactly as before.
 	ReasonTopologyUnqualified ReasonCode = "TopologyUnqualified"
 	// ReasonResetUnavailable says the report matches the profile and is
-	// degraded only because the node offers no reset for its GPUs, as on the
-	// cloud VMs tested so far, and at most because the agent has no DCGM
+	// degraded only because the node offers no reset for its GPUs, where the
+	// guest has no PCI reset for the device, and at most because the agent has no DCGM
 	// client, which leaves the runtime version unattested. A diagnostic is
 	// still eligible there when the agent has a client; an accelerator action
 	// never is.
@@ -902,7 +902,7 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 	for _, reason := range reasons {
 		switch reason {
 		case ReasonResetUnavailable:
-			text := "the GPUs on this node cannot be reset: the node offers no device reset for them, as on the cloud VMs tested so far. " +
+			text := "the GPUs on this node cannot be reset: the node offers no device reset for them. " +
 				"KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it"
 			if denial := denialExplanation(s); denial != "" {
 				// A report sent before the permission went missing may still

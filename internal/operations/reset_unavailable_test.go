@@ -12,8 +12,8 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-// On a node whose GPUs cannot be reset, as on the cloud VMs tested so far, a
-// Quick health check is queued, a reset is still refused, and the node's
+// On a node whose GPUs cannot be reset, because the guest has no PCI reset for
+// the device, a Quick health check is queued, a reset is still refused, and the node's
 // readiness is observed only, in the fleet and in a candidate preview.
 func TestHealthCheckRunsWhereTheGPUCannotBeReset(t *testing.T) {
 	st, err := sqlite.Open(":memory:")

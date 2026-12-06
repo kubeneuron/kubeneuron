@@ -17,8 +17,8 @@ const noPCIReset = types.ReasonPrefixResetUnavailable +
 	"GPU 0 cannot be reset: the kernel exposes no PCI reset for device 0000:00:1e.0"
 
 // resetlessSnapshot is a node whose report matches the profile and is
-// degraded only because the node offers no reset for its GPU, as on the
-// cloud VMs tested so far.
+// degraded only because the node offers no reset for its GPU, where the
+// guest has no PCI reset for the device.
 func resetlessSnapshot(now time.Time, request Request) Snapshot {
 	s := testSnapshot(now)
 	s.Report.Readiness = types.AcceleratorReadinessDegraded

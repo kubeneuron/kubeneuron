@@ -9,7 +9,7 @@ gpu-h  ObservedOnly  -              ProfileMismatch
 gpu-i  ObservedOnly  -              ProfileMismatch
 gpu-j  ObservedOnly  -              ProfileMismatch
 
-ResetUnavailable (3 nodes): the GPUs on this node cannot be reset: the node offers no device reset for them, as on the cloud VMs tested so far. KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it
+ResetUnavailable (3 nodes): the GPUs on this node cannot be reset: the node offers no device reset for them. KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it
 gpu-d: the agent could not confirm the GPU runtime on this node: DCGM does not answer the agent. Check that the driver and DCGM on the node are the ones the node's AcceleratorRuntimeProfile names, then run kubeneuronctl health gpu-d
 ProfileMismatch (2 nodes): no AcceleratorRuntimeProfile selects this node, so KubeNeuron runs no GPU reset and no DCGM diagnostic on it. Observation and node replacement do not need a profile. To allow those actions, create an AcceleratorRuntimeProfile that selects the node; see "Allow actions on a GPU node" in docs/accelerator-runtime-profiles.md
 gpu-h: more than one AcceleratorRuntimeProfile selects this node, so KubeNeuron applies none. Change their selectors so that only one selects it

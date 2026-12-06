@@ -382,7 +382,7 @@ resolve→reset renumber window; the source marks them `HARDWARE-DEPENDENT`.
 
 **Per-device reset — not hardware-validated, and no successful reset has ever
 been observed.** `SMI.ResetGPUByUUID` shells out to `nvidia-smi --gpu-reset`. Where
-the hypervisor exposes no PCI reset (`/sys/bus/pci/devices/<addr>/reset`
+the guest has no PCI reset for the device (`/sys/bus/pci/devices/<addr>/reset`
 absent), `nvml.ResetCapability` returns unsupported and the NVIDIA adapter
 withholds the capability. **On EKS and GKE clusters with one NVIDIA T4 the
 agent withheld the reset capability, and on the EKS cluster a requested reset

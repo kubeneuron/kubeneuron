@@ -1282,8 +1282,7 @@ func dcgmProbeFailed(reason string) bool {
 
 // ReasonPrefixResetUnavailable begins every readiness reason an NVIDIA agent
 // gives when its preflight withheld only the GPU reset: the kernel offers no
-// PCI reset for the device, as on the cloud VMs tested so far, or the
-// partition topology is not explicitly unpartitioned. The controller reads it
+// PCI reset for the device, or the partition topology is not explicitly unpartitioned. The controller reads it
 // to let a diagnostic run on such a node. A reason worded otherwise is not
 // this reason, and a diagnostic is refused for it.
 const ReasonPrefixResetUnavailable = "physical-device reset unavailable: "

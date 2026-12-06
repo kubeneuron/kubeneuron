@@ -895,9 +895,9 @@ second sentence says what was confirmed, no more than the new node's report
 says:
 
 - `Fresh accelerator inventory and driver health observed.`: a ready report.
-  On a VM where the hypervisor withholds PCI reset, the agent reports
+  On a node whose guest has no PCI reset for the device, the agent reports
   `degraded` even when DCGM discovery finds every GPU. The replacement
-  therefore cannot produce this resolution on that VM.
+  therefore cannot produce this resolution on that node.
 - `Accelerator inventory and driver probe observed; DCGM not available to the
   agent, device health not checked.`: the agent listed the devices and its
   node health probe through `nvidia-smi` passed in the same observation,

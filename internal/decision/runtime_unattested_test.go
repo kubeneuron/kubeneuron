@@ -146,7 +146,7 @@ func TestAnUnattestedRuntimeIsNotReadyRatherThanUnsupported(t *testing.T) {
 func TestAnAgentWithoutADCGMClientIsExplained(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	const (
-		reset = "the GPUs on this node cannot be reset: the node offers no device reset for them, as on the cloud VMs tested so far. " +
+		reset = "the GPUs on this node cannot be reset: the node offers no device reset for them. " +
 			"KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it. " +
 			"DCGM diagnostics are not set up on this node: the agent has no DCGM client. " +
 			"To run them, install DCGM on the node and set spec.agent.hostTooling.dcgmiPath to its dcgmi client"
@@ -205,7 +205,7 @@ func TestAnAgentWithoutADCGMClientIsExplained(t *testing.T) {
 
 // resetText is what a decision says for ResetUnavailable before it says what
 // keeps DCGM diagnostics from the node.
-const resetText = "the GPUs on this node cannot be reset: the node offers no device reset for them, as on the cloud VMs tested so far. " +
+const resetText = "the GPUs on this node cannot be reset: the node offers no device reset for them. " +
 	"KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it"
 
 // Where the operator reports a permission missing for node-level actions,

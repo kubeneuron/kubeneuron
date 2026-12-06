@@ -2777,10 +2777,11 @@ separately.
    terminated. Each first pins an `AcceleratorRuntimeProfile` to the driver
    and DCGM client versions the agent on that node answers with, because the
    agent attests its runtime only while a profile selects the node and the
-   classifier reads the device layout from that attestation; on g4dn the
-   layout is `whole-device` / `per-pod` with device actions `refused`
-   (`ReportNotReady`: the agent cannot stand behind a reset the hypervisor
-   withholds, see "Check the reset capability reported by the agent" above), and the phases assert exactly that shape, with `eligible`
+   classifier reads the device layout from that attestation; where the guest
+   has no PCI reset for the device, the layout is `whole-device` / `per-pod`
+   with device actions `refused` (`ReportNotReady`: the agent does not report
+   ready without that reset, see "Check the reset capability reported by the
+   agent" above), and the phases assert exactly that shape, with `eligible`
    accepted where the hardware can reset. **`test-impact`** places an
    opted-in toy trainer that holds the Tesla T4, parks a `checkpoint-probe`
    incident at an approval-gated cordon and asserts the impact preview reads
@@ -2807,9 +2808,9 @@ separately.
    acknowledgement string), waits for the **controller** to report that mode
    and that confinement as live — not merely for the operator to stamp the root
    object Ready — and asserts the **ReplaceNode** step terminates the instance
-   and the incident resolves through the ladder. A hardware GPU *reset* is
-   impossible on a virtualized g4dn, so ReplaceNode is the destructive
-   primitive exercised here.
+   and the incident resolves through the ladder. The test runs no hardware
+   GPU *reset*: on an EKS cluster with one NVIDIA T4 the guest had no PCI reset
+   for the device. ReplaceNode is the destructive primitive exercised here.
 
     The separate `node-replaced` audit action (`node-unknown` for a node
     KubeNeuron had no record of) belongs to the vanished-node janitor — the other closure path, taken only when the node disappears

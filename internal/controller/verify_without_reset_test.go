@@ -21,7 +21,8 @@ const noPCIResetReason = types.ReasonPrefixResetUnavailable +
 	"GPU 0 cannot be reset: the kernel exposes no PCI reset for device 0000:00:1e.0"
 
 // resetlessReport is the report of a node that offers no reset for its GPU,
-// as on the cloud VMs tested so far, whose driver answered at probed.
+// because the guest has no PCI reset for the device, whose driver answered at
+// probed.
 func resetlessReport(observedAt, probed time.Time) *types.AgentAcceleratorReport {
 	report := readyNVIDIAResetReport(observedAt, "digest")
 	report.Readiness = types.AcceleratorReadinessDegraded
