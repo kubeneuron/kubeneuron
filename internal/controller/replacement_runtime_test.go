@@ -17,7 +17,7 @@ import (
 // The reasons an agent with nvidia-smi from the container runtime sent from
 // a T4 instance on EKS, before and after the replacement.
 var eksT4Reasons = []string{
-	"physical-device reset unavailable: GPU 0 cannot be reset: the kernel exposes no PCI reset for device 0000:00:1e.0; on a virtualized instance the hypervisor withholds it and no GPU reset can succeed",
+	"physical-device reset unavailable: GPU 0 cannot be reset: the kernel exposes no PCI reset for device 0000:00:1e.0; without it the agent cannot reset this GPU and does not declare the reset capability",
 	"DCGM runtime version probe failed: dcgmi --version: fork/exec /usr/bin/dcgmi: no such file or directory",
 }
 

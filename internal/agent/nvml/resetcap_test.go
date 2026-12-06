@@ -54,8 +54,8 @@ func TestResetCapabilityOnHardwareThatSupportsIt(t *testing.T) {
 	}
 }
 
-// The measured shape of an AWS g4dn.xlarge: the device is present, but the
-// hypervisor exposes no reset for it, and no software change can add one.
+// The shape seen on EKS and GKE nodes with one NVIDIA T4: the device is
+// present, but the kernel exposes no reset attribute for it.
 func TestResetCapabilityOnAVirtualizedInstance(t *testing.T) {
 	sysfs := fakeSysfs(t, "0000:3b:00.0", map[string]string{"vendor": "0x10de\n"})
 	got, err := resetCapSMI(t, sysfs).ResetCapability(context.Background(), 0)
@@ -66,8 +66,8 @@ func TestResetCapabilityOnAVirtualizedInstance(t *testing.T) {
 		t.Fatal("a device with no reset attribute must not report a usable reset")
 	}
 	// The operator must not be sent hunting for a configuration mistake.
-	if !strings.Contains(got.Detail, "virtualized") || !strings.Contains(got.Detail, "0000:3b:00.0") {
-		t.Fatalf("detail = %q, want the cause and the device named", got.Detail)
+	if !strings.Contains(got.Detail, "no PCI reset for device 0000:3b:00.0") || !strings.Contains(got.Detail, "does not declare the reset capability") {
+		t.Fatalf("detail = %q, want the missing reset, the device and the consequence named", got.Detail)
 	}
 }
 

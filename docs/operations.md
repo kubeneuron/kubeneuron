@@ -2094,12 +2094,12 @@ notification that the restore keeps failing.
 
     ```
     physical-device reset unavailable: GPU 0 cannot be reset: the kernel
-    exposes no PCI reset for device 0000:00:1e.0; on a virtualized instance
-    the hypervisor withholds it and no GPU reset can succeed
+    exposes no PCI reset for device <addr>; without it the agent cannot
+    reset this GPU and does not declare the reset capability
     ```
 
-    The message is broader than our records: on an AKS cluster with one
-    NVIDIA T4 the agent declared the reset capability.
+    On an AKS cluster with one NVIDIA T4 the agent declared the reset
+    capability; no reset was requested there.
 
     A playbook with a GPU reset is not started on such a node when a fresh
     report of the node's agent says that a GPU of the node cannot be reset,

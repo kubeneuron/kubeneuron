@@ -81,7 +81,7 @@ func (s *SMI) ResetCapability(ctx context.Context, index int) (ResetCapability, 
 	}
 	if !capability.Supported && capability.Detail == "" {
 		capability.Detail = fmt.Sprintf(
-			"the kernel exposes no PCI reset for device %s; on a virtualized instance the hypervisor withholds it and no GPU reset can succeed",
+			"the kernel exposes no PCI reset for device %s; without it the agent cannot reset this GPU and does not declare the reset capability",
 			address)
 	}
 	return capability, nil

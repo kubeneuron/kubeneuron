@@ -1387,7 +1387,7 @@ func TestNVIDIAObservedOnlyReportCarriesDriverHealth(t *testing.T) {
 			snapshot := eligibleNVIDIAPreflight(clock.Now())
 			snapshot.Readiness = nvidia.PreflightObservedOnly
 			snapshot.Inventory.NodeName = a.cfg.NodeName
-			snapshot.Reasons = []string{"physical-device reset unavailable: GPU 0 cannot be reset: the kernel exposes no PCI reset for device 0000:00:1e.0; on a virtualized instance the hypervisor withholds it and no GPU reset can succeed"}
+			snapshot.Reasons = []string{"physical-device reset unavailable: GPU 0 cannot be reset: the kernel exposes no PCI reset for device 0000:00:1e.0; without it the agent cannot reset this GPU and does not declare the reset capability"}
 			snapshot.NodeHealth = accelerator.HealthReport{
 				Target: accelerator.Target{NodeName: a.cfg.NodeName, Vendor: accelerator.VendorNVIDIA, Scope: accelerator.ScopeNode},
 				Status: tc.status, CheckedAt: clock.Now(),
