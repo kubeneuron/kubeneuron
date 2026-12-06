@@ -1819,13 +1819,16 @@ type GPUSignalMappingList struct {
 // bounded maintenance window.
 // +kubebuilder:validation:XValidation:rule="self.startsAt < self.endsAt",message="startsAt must be before endsAt"
 // +kubebuilder:validation:XValidation:rule="!has(self.nodeSelector.matchExpressions) || size(self.nodeSelector.matchExpressions) == 0",message="nodeSelector.matchExpressions is not supported for maintenance windows; use matchLabels"
+// +kubebuilder:validation:XValidation:rule="self.pauseAutomation == true",message="pauseAutomation must be true: a window always holds remediation on the nodes it selects; delete the window if you do not want that"
 type GPUMaintenanceWindowSpec struct {
 	// +kubebuilder:validation:MinLength=1
-	KubeNeuronRef   string               `json:"kubeNeuronRef"`
-	NodeSelector    metav1.LabelSelector `json:"nodeSelector"`
-	StartsAt        *metav1.Time         `json:"startsAt"`
-	EndsAt          *metav1.Time         `json:"endsAt"`
-	PauseAutomation bool                 `json:"pauseAutomation"`
+	KubeNeuronRef string               `json:"kubeNeuronRef"`
+	NodeSelector  metav1.LabelSelector `json:"nodeSelector"`
+	StartsAt      *metav1.Time         `json:"startsAt"`
+	EndsAt        *metav1.Time         `json:"endsAt"`
+	// PauseAutomation must be true: a window holds remediation on the nodes it
+	// selects while it is open. false is rejected; delete the window instead.
+	PauseAutomation bool `json:"pauseAutomation"`
 }
 
 // GPUMaintenanceWindowStatus records whether the window's spec was accepted.

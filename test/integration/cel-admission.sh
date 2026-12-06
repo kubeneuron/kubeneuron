@@ -579,6 +579,9 @@ check_document "maintenance window with selector expressions" \
 	"$("$JQ_BIN" -c '.spec.nodeSelector.matchExpressions=[{key:"maintenance",operator:"Exists"}]' <<<"$MAINTENANCE_VALID")"
 check_document "maintenance window with empty selector expressions" "" \
 	"$("$JQ_BIN" -c '.spec.nodeSelector.matchExpressions=[]' <<<"$MAINTENANCE_VALID")"
+check_document "maintenance window without the pause" \
+	"pauseAutomation must be true" \
+	"$("$JQ_BIN" -c '.metadata.name="cel-maintenance-nopause" | .spec.pauseAutomation=false' <<<"$MAINTENANCE_VALID")"
 check_document "reversed maintenance window" \
 	"startsAt must be before endsAt" \
 	"$("$JQ_BIN" -c '.metadata.name="cel-maintenance-reversed" | .spec.endsAt="2026-07-11T23:00:00Z"' <<<"$MAINTENANCE_VALID")"
@@ -586,9 +589,15 @@ check_document "reversed maintenance window" \
 check_stored "stored maintenance window with selector expressions" gpumaintenancewindows gpumaintenancewindows.kubeneuron.io \
 	'.["x-kubernetes-validations"] |= map(select(.rule | contains("matchExpressions") | not))' \
 	"$("$JQ_BIN" -c '.metadata.name="cel-maintenance-old" | .spec.nodeSelector.matchExpressions=[{key:"maintenance",operator:"Exists"}]' <<<"$MAINTENANCE_VALID")" \
-	'{"spec":{"pauseAutomation":false}}' \
+	'{"spec":{"endsAt":"2026-07-12T02:00:00Z"}}' \
 	'matchExpressions is not supported for maintenance windows' \
 	'{"spec":{"nodeSelector":{"matchExpressions":null,"matchLabels":{"maintenance":"true"}}}}'
+check_stored "stored maintenance window without the pause" gpumaintenancewindows gpumaintenancewindows.kubeneuron.io \
+	'.["x-kubernetes-validations"] |= map(select(.rule | contains("pauseAutomation") | not))' \
+	"$("$JQ_BIN" -c '.metadata.name="cel-maintenance-nopause-old" | .spec.pauseAutomation=false' <<<"$MAINTENANCE_VALID")" \
+	'{"spec":{"endsAt":"2026-07-12T02:00:00Z"}}' \
+	'pauseAutomation must be true' \
+	'{"spec":{"pauseAutomation":true}}'
 
 POLICY_VALID=$("$JQ_BIN" -cn '{
   apiVersion:"kubeneuron.io/v1alpha1",
@@ -731,5 +740,5 @@ if "$KUBECTL_BIN" get kubeneuron "$FIXTURE_NAME" >/dev/null 2>&1; then
 fi
 pass "persisted CEL fixture cleaned up"
 
-((passed == 162)) || fail "internal check count is $passed, want 162"
+((passed == 168)) || fail "internal check count is $passed, want 168"
 log "admission matrix complete: $passed checks passed on server $server_version"

@@ -37,7 +37,7 @@ GPUAutonomyPlan.spec.selector	exempt	record only: the operator validates the pla
 GPUMaintenanceWindow.spec.endsAt	read
 GPUMaintenanceWindow.spec.kubeNeuronRef	read
 GPUMaintenanceWindow.spec.nodeSelector	read
-GPUMaintenanceWindow.spec.pauseAutomation	exempt	must be true: false is refused when the operator compiles the configuration
+GPUMaintenanceWindow.spec.pauseAutomation	exempt	must be true: false is rejected at admission
 GPUMaintenanceWindow.spec.startsAt	read
 GPUNodeConfig.spec.bmcSecretRef	exempt	rejected at admission and refused in compile: no actuator consumes them
 GPUNodeConfig.spec.bmcSecretRef.key	exempt	rejected at admission and refused in compile: no actuator consumes them

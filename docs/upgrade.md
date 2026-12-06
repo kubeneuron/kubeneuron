@@ -103,6 +103,20 @@ Before you upgrade:
   ```sh
   kubectl get gpuplaybooks -o json | jq -r '.items[] | .metadata.name as $p | .spec.steps[] | select((.action == "Reboot" or .action == "RecycleNode" or .action == "ReplaceNode") and .approval != "Required") | "\($p)\t\(.name)"'
   ```
+- **Maintenance windows with `pauseAutomation: false`.** The API now rejects a
+  `GPUMaintenanceWindow` with `pauseAutomation: false`. Such a window already
+  stopped the configuration of the installation it names. Before you upgrade,
+  set `pauseAutomation: true` in such windows or delete them. One that stays
+  is, on Kubernetes 1.30 or newer, refused at a change of its spec that keeps
+  `false`; on Kubernetes 1.29 every write to it is refused, including the
+  operator's status updates, until it is corrected. It can still be corrected
+  in one change or deleted. List what you have:
+
+  ```sh
+  kubectl get gpumaintenancewindows -o custom-columns=WINDOW:.metadata.name,PAUSE:.spec.pauseAutomation
+  ```
+
+  A row that shows `false` is one to correct.
 - **Fault class names.** A fault class in `spec.match.class` of a
   `GPURemediationPolicy`, `spec.class` of a `GPUSignalMapping` and
   `spec.safety.checkpointCoordination.skipClasses` may now contain only

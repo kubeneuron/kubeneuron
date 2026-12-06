@@ -99,6 +99,9 @@ spec:
                 type: object
                 x-kubernetes-map-type: atomic
               pauseAutomation:
+                description: |-
+                  PauseAutomation must be true: a window holds remediation on the nodes it
+                  selects while it is open. false is rejected; delete the window instead.
                 type: boolean
               startsAt:
                 format: date-time
@@ -117,6 +120,9 @@ spec:
                 windows; use matchLabels
               rule: '!has(self.nodeSelector.matchExpressions) || size(self.nodeSelector.matchExpressions)
                 == 0'
+            - message: 'pauseAutomation must be true: a window always holds remediation
+                on the nodes it selects; delete the window if you do not want that'
+              rule: self.pauseAutomation == true
           status:
             description: |-
               GPUMaintenanceWindowStatus records whether the window's spec was accepted.
