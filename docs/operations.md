@@ -1144,15 +1144,18 @@ spec:
   the incident's opening audit record also carries the text of the kernel
   error. That record follows `incidents`, not `events`: without `incidents`
   it is kept until the store is deleted. See
-  [Data and privacy](data-and-privacy.md). An event is kept while an outbox
-  entry that is not yet delivered or failed refers to it. Idempotency keys, and
-  candidate, preview, health-check, simulation, autonomy-plan, rollout and
-  effect summaries once they are terminal, are deleted when they expired
+  [Data and privacy](data-and-privacy.md). An event is kept while any outbox
+  entry refers to it; delivered and failed entries are deleted once they are
+  older than the events period, so an event can be kept up to that long after
+  its delivery ended. Idempotency keys, and candidate, preview, health-check,
+  simulation, autonomy-plan, rollout and effect summaries, decision snapshots
+  and expired or invalidated runtime contract qualifications once they are
+  terminal, are deleted when they expired
   longer ago than the same period. Without `events`, these are kept 2160h
   (90 days).
 
-Each period is a duration in hours of at least 24h: 720h, 2160h and 8760h are
-30, 90 and 365 days. The API server rejects a value in days, such as `30d`,
+Each period is a duration of at least 24h, written in hours, minutes or
+seconds (`720h`, `1440m`): 720h, 2160h and 8760h are 30, 90 and 365 days. The API server rejects a value in days, such as `30d`,
 with `use hours, for example 720h for 30 days`.
 
 The period counts from an incident's last change, not from when it closed: a

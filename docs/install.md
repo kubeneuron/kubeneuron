@@ -268,7 +268,9 @@ kubectl patch kubeneuron kubeneuron --type merge -p '{"spec": {
   "safety": {"nodeLevelActions": false}, "agent": {"hostTooling": null}}}'
 ```
 
-Without node-level actions the agent does not mount the host tooling. If
+Without node-level actions the agent does not mount `spec.agent.hostTooling`;
+an adapter's own `hostTooling` keeps its read-only bin and lib mounts, without
+devices. If
 `spec.agent.hostTooling` stays set, the message of `NodeLevelActionsAllowed`
 (reason `InstallationOptInRequired`) keeps saying that the host tooling waits
 for node-level actions. Seen on a kind cluster. Then remove
@@ -281,7 +283,8 @@ kubectl -n kube-neuron edit deployment kubeneuron-operator
 
 With Helm, set `operator.allowNodeLevelActions=false`. A later run of
 `deploy/install.sh` keeps the permission off unless it is given
-`--allow-node-level-actions`. An installation that still asks for node-level
+`--allow-node-level-actions`, or `--policy-pack bare-metal-alpha` for an
+installation that does not exist yet, which turns it on and says so. An installation that still asks for node-level
 actions then reports `NodeLevelActionsAllowed` `False` with reason
 `OperatorPermissionRequired`, and its node-level playbooks fall back to
 observation.
