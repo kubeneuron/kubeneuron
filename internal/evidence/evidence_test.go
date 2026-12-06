@@ -162,6 +162,20 @@ func TestLocateRulePerClass(t *testing.T) {
 	}
 }
 
+// The this-node texts say what Locate checked: no open incident of the same
+// class on another node opened within Window of this one.
+func TestLocateThisNodeRuleSaysWhatWasChecked(t *testing.T) {
+	ok := types.SoftwareEvidence{State: types.EvidenceOK}
+	for class, want := range map[types.ProblemClass]string{
+		types.ClassECCDBE:  "evidence points to this node: its accelerator reported a device fault, and no other node has an open incident of the same class opened within 10 minutes of this one",
+		types.ClassGPULost: "evidence points to this node: fewer devices than the inventory while the vendor software is ok, and no other node has an open incident of the same class opened within 10 minutes of this one",
+	} {
+		if got := Locate("i1", class, "n1", t0, nil, ok).Rule; got != want {
+			t.Errorf("%s: rule %q, want %q", class, got, want)
+		}
+	}
+}
+
 func TestLocateGroupsTheSameClassOnSeveralNodes(t *testing.T) {
 	peers := []Peer{
 		{ID: "i0", Node: "n0", Class: types.ClassXIDApp, OpenedAt: t0.Add(-time.Minute)},

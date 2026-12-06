@@ -252,9 +252,9 @@ func Locate(id string, class types.ProblemClass, node string, at time.Time, peer
 	}
 	switch {
 	case deviceClasses[class]:
-		return types.LocationEvidence{Location: types.LocationThisNode, Rule: "evidence points to this node: its accelerator reported a device fault, and no other node the same class"}
+		return types.LocationEvidence{Location: types.LocationThisNode, Rule: "evidence points to this node: its accelerator reported a device fault, and no other node has an open incident of the same class opened within " + fmt.Sprint(int(Window.Minutes())) + " minutes of this one"}
 	case class == types.ClassGPULost && software.State == types.EvidenceOK:
-		return types.LocationEvidence{Location: types.LocationThisNode, Rule: "evidence points to this node: fewer devices than the inventory while the vendor software is ok, and no other node the same class"}
+		return types.LocationEvidence{Location: types.LocationThisNode, Rule: "evidence points to this node: fewer devices than the inventory while the vendor software is ok, and no other node has an open incident of the same class opened within " + fmt.Sprint(int(Window.Minutes())) + " minutes of this one"}
 	case class == types.ClassGPULost:
 		return types.LocationEvidence{Location: types.LocationUnknown, Rule: "fewer devices than the inventory while the vendor software is " + string(software.State) + "; pods may not see a device that is there",
 			Evidence: nonEmpty(software.Reason)}
