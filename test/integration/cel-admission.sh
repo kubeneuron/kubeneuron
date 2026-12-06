@@ -651,6 +651,12 @@ check_stored "stored playbook with a recycle step without approval" gpuplaybooks
 	'{"spec":{"cooldown":"7h"}}' \
 	'require approval Required' \
 	'{"spec":{"steps":[{"name":"drain","action":"Drain","timeout":"10m"},{"name":"recycle","action":"RecycleNode","approval":"Required"}]}}'
+check_stored "stored playbook with a reboot step without approval" gpuplaybooks gpuplaybooks.kubeneuron.io \
+	'.["x-kubernetes-validations"] |= map(select(.rule | contains("Reboot") | not))' \
+	"$("$JQ_BIN" -c '.metadata.name="cel-playbook-reboot" | .spec.steps[1]={name:"reboot",action:"Reboot",approval:"None"}' <<<"$PLAYBOOK_VALID")" \
+	'{"spec":{"cooldown":"7h"}}' \
+	'require approval Required' \
+	'{"spec":{"steps":[{"name":"drain","action":"Drain","timeout":"10m"},{"name":"reboot","action":"Reboot","approval":"Required"}]}}'
 
 check_patch "checkpoint skip class with a slash" "should match" \
 	'{"spec":{"safety":{"checkpointCoordination":{"skipClasses":["xid/79"]}}}}'
@@ -725,5 +731,5 @@ if "$KUBECTL_BIN" get kubeneuron "$FIXTURE_NAME" >/dev/null 2>&1; then
 fi
 pass "persisted CEL fixture cleaned up"
 
-((passed == 157)) || fail "internal check count is $passed, want 157"
+((passed == 162)) || fail "internal check count is $passed, want 162"
 log "admission matrix complete: $passed checks passed on server $server_version"
