@@ -82,14 +82,30 @@ func (c *Controller) authorizeAndStartStep(ctx context.Context, inc *types.Incid
 		}
 		return c.authorizeAutomatic(ctx, inc, step, pol)
 	}
+	// A drain or eviction stops the node's work: on a ladder an automatic
+	// policy recovers, it stays within the policy's checkpoint age and limits
+	// whether or not the playbook asks for approval. A cordon does not stop
+	// running work and is not held here.
+	if stopsWork(step.Action) && c.cloudRecoveryLadder(ctx, inc.Playbook) {
+		if pol, automatic := c.automaticPolicyFor(ctx, inc); automatic {
+			return c.authorizeAutomatic(ctx, inc, step, pol)
+		}
+	}
 	if held, err := c.holdForRepairOwner(ctx, inc, step); held || err != nil {
 		return err
 	}
 	return c.startStep(ctx, inc, step, "system")
 }
 
-// authorizeAutomatic is the automatic gate of a step that needs approval:
-// the policy runs it, holds it at a limit, or hands it to a person.
+// stopsWork reports whether a step of the action stops the work running on
+// the node.
+func stopsWork(action string) bool {
+	return action == "platform.drain" || action == "platform.evict_gpu_workload"
+}
+
+// authorizeAutomatic is the automatic gate of a step that an automatic
+// policy authorises: the policy runs it, holds it at a limit, or hands it to
+// a person.
 func (c *Controller) authorizeAutomatic(ctx context.Context, inc *types.Incident, step *playbook.Step, pol playbook.Policy) error {
 	verdict, reason := c.authorizeByPolicy(ctx, inc, step, pol)
 	switch verdict {

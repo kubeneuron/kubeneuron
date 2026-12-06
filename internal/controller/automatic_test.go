@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -835,5 +836,258 @@ func TestAutomaticDrainCheckpointAge(t *testing.T) {
 				t.Fatalf("state=%s want %s", inc.State, want)
 			}
 		})
+	}
+}
+
+// The policy's checkpoint-age limit holds the drain whatever the playbook
+// says about its approval: a drain marked approval none must not run with a
+// checkpoint older than the policy allows.
+func TestAutomaticDrainCheckpointAgeWithoutApproval(t *testing.T) {
+	for _, approval := range []string{"required", "none"} {
+		t.Run("approval "+approval, func(t *testing.T) {
+			book := &playbook.Playbook{Name: "cloud-replace", Target: "node", Steps: []playbook.Step{
+				{Name: "cordon", Action: "platform.cordon"},
+				{Name: "drain", Action: "platform.drain", Approval: approval},
+				{Name: "replace", Action: "platform.replace_node", Approval: "required"},
+			}}
+			settings := autoSettings()
+			settings.MaxCheckpointAgeMinutes = 1
+			engine, err := playbook.NewEngine(map[string]*playbook.Playbook{"cloud-replace": book}, []playbook.Policy{{
+				Name: autoPolicy, Class: types.ClassFellOffBus, Playbook: "cloud-replace", Mode: recoverymode.Automatic,
+				Automatic: settings, ReplacementStrategy: recoverymode.RemoveFirst,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, st, _ := autoFixture(t, recoverymode.Automatic, settings, 4)
+			c.SetEngine(engine)
+			now := time.Now().UTC()
+			c.checkpointNow = func() time.Time { return now }
+			id := openOn(t, c, "n1")
+			workers := []types.TrainingWorker{{Namespace: "training", PodUID: "pod", Owners: []types.TrainingOwner{{UID: "job"}}}}
+			if err := st.SaveTrainingWorkers(t.Context(), id, workers); err != nil {
+				t.Fatal(err)
+			}
+			r := checkpoint.TrainingReport{Kind: "checkpoint", CheckpointID: "epoch1"}
+			if err := st.SaveTrainingReport(t.Context(), id, "job", "pod", r, now.Add(-2*time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			inc := step(t, c, st, id, 200)
+			actors, results := auditActors(t, st, id)
+			for i := range actors {
+				t.Logf("audit %d: %s: %s", i, actors[i], results[i])
+			}
+			if inc.State != types.StateAwaitingApproval {
+				t.Fatalf("state=%s, want AWAITING_APPROVAL at the drain: the checkpoint is older than the policy allows", inc.State)
+			}
+			pending, done, err := c.runtimeConfig(t.Context()).Engine.NextStep(inc)
+			if err != nil || done || pending == nil || pending.Action != "platform.drain" {
+				t.Fatalf("pending=%v done=%v err=%v, want the drain waiting", pending, done, err)
+			}
+		})
+	}
+}
+
+// drainEngine is modeEngine with the drain's approval as given.
+func drainEngine(t *testing.T, settings *recoverymode.Settings, approval string) *playbook.Engine {
+	t.Helper()
+	return workEngine(t, settings, "platform.drain", approval)
+}
+
+// workEngine is modeEngine with a drain or evict step of the approval given.
+func workEngine(t *testing.T, settings *recoverymode.Settings, action, approval string) *playbook.Engine {
+	t.Helper()
+	book := &playbook.Playbook{Name: "cloud-replace", Target: "node", Steps: []playbook.Step{
+		{Name: "cordon", Action: "platform.cordon"},
+		{Name: "work", Action: action, Approval: approval},
+		{Name: "replace", Action: "platform.replace_node", Approval: "required"},
+	}}
+	engine, err := playbook.NewEngine(map[string]*playbook.Playbook{"cloud-replace": book}, []playbook.Policy{{
+		Name: autoPolicy, Class: types.ClassFellOffBus, Playbook: "cloud-replace", Mode: recoverymode.Automatic,
+		Automatic: settings, ReplacementStrategy: recoverymode.RemoveFirst,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return engine
+}
+
+// requireNoDrain fails when the incident's drain started; it logs the trail.
+func requireNoDrain(t *testing.T, st *sqlite.Store, id string, why string) {
+	t.Helper()
+	if started := startedBy(t, st, id, "platform.drain"); len(started) > 0 {
+		t.Fatalf("the drain started (actor %v): %s", started, why)
+	}
+}
+
+// startedBy lists the actors that started the action in the incident; it
+// logs the trail.
+func startedBy(t *testing.T, st *sqlite.Store, id, action string) []string {
+	t.Helper()
+	actors, results := auditActors(t, st, id)
+	var started []string
+	for i := range actors {
+		t.Logf("audit %d: %s: %s", i, actors[i], results[i])
+		if results[i] == "step-start: "+action {
+			started = append(started, actors[i])
+		}
+	}
+	return started
+}
+
+// The policy's limits hold the drain whatever the playbook says about its
+// approval: one test per limit, each for a drain with approval required and
+// one with approval none.
+func TestAutomaticPoolScopeHoldsADrainWithoutApproval(t *testing.T) {
+	for _, approval := range []string{"required", "none"} {
+		t.Run("approval "+approval, func(t *testing.T) {
+			settings := autoSettings()
+			c, st, _ := autoFixture(t, recoverymode.Automatic, settings, 4)
+			c.SetEngine(drainEngine(t, settings, approval))
+			if err := st.UpsertNode(t.Context(), &types.Node{Name: "other", Labels: map[string]string{"pool": "infer"}}); err != nil {
+				t.Fatal(err)
+			}
+			id := openOn(t, c, "other")
+			inc := step(t, c, st, id, 50)
+			t.Logf("state %s", inc.State)
+			requireNoDrain(t, st, id, "the node is outside the policy's node pools")
+		})
+	}
+}
+
+func TestAutomaticConcurrencyHoldsADrainWithoutApproval(t *testing.T) {
+	for _, approval := range []string{"required", "none"} {
+		t.Run("approval "+approval, func(t *testing.T) {
+			settings := autoSettings()
+			settings.MaxConcurrentNodes = 1
+			c, st, _ := autoFixture(t, recoverymode.Automatic, settings, 8)
+			c.SetEngine(drainEngine(t, settings, approval))
+			busy := openOn(t, c, "n1")
+			setNodePaused(t, st, "n1", true) // keeps the first recovery open
+			if err := st.AppendAudit(t.Context(), &types.AuditEntry{
+				IncidentID: busy, Time: time.Now(), FromState: types.StateEvaluating, ToState: types.StateExecuting,
+				Actor: "policy:" + autoPolicy, Action: "cordon", Result: "step-start: platform.cordon",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			id := openOn(t, c, "n2")
+			inc := step(t, c, st, id, 20)
+			t.Logf("state %s", inc.State)
+			requireNoDrain(t, st, id, "the policy is already recovering 1 node, its limit")
+		})
+	}
+}
+
+func TestAutomaticBreakerHoldsADrainWithoutApproval(t *testing.T) {
+	for _, approval := range []string{"required", "none"} {
+		t.Run("approval "+approval, func(t *testing.T) {
+			settings := autoSettings()
+			c, st, _ := autoFixture(t, recoverymode.Automatic, settings, 2)
+			c.SetEngine(drainEngine(t, settings, approval))
+			first := openOn(t, c, "n1")
+			setNodePaused(t, st, "n1", true) // keeps the first incident open
+			step(t, c, st, first, 10)
+			id := openOn(t, c, "n2") // 2 of 2 nodes unhealthy > 50%, at the floor of 2
+			inc := step(t, c, st, id, 50)
+			t.Logf("state %s", inc.State)
+			requireNoDrain(t, st, id, "2 of 2 pool nodes are unhealthy, above the policy's 50%")
+		})
+	}
+}
+
+func TestAutomaticCooldownHoldsADrainWithoutApproval(t *testing.T) {
+	for _, approval := range []string{"required", "none"} {
+		t.Run("approval "+approval, func(t *testing.T) {
+			settings := autoSettings()
+			c, st, _ := autoFixture(t, recoverymode.Automatic, settings, 8)
+			c.SetEngine(drainEngine(t, settings, approval))
+			first := openOn(t, c, "n1")
+			if inc := step(t, c, st, first, 200); inc.State != types.StateResolved {
+				t.Fatalf("first recovery: state=%s", inc.State)
+			}
+			again := openOn(t, c, "n1")
+			if again == first {
+				t.Fatal("expected a new incident after the first resolved")
+			}
+			inc := step(t, c, st, again, 20)
+			t.Logf("state %s", inc.State)
+			requireNoDrain(t, st, again, "this policy started a recovery of the node less than 1h ago")
+		})
+	}
+}
+
+// Within the limits, the policy authorises a drain or an eviction that needs
+// no approval, so it counts toward the policy's concurrency. Outside the
+// node pools it is not started.
+func TestAutomaticAuthorisesWorkStepsWithoutApproval(t *testing.T) {
+	for _, action := range []string{"platform.drain", "platform.evict_gpu_workload"} {
+		for _, approval := range []string{"required", "none"} {
+			t.Run(action+" approval "+approval, func(t *testing.T) {
+				settings := autoSettings()
+				c, st, _ := autoFixture(t, recoverymode.Automatic, settings, 4)
+				c.SetEngine(workEngine(t, settings, action, approval))
+				if err := st.UpsertNode(t.Context(), &types.Node{Name: "other", Labels: map[string]string{"pool": "infer"}}); err != nil {
+					t.Fatal(err)
+				}
+				outside := openOn(t, c, "other")
+				step(t, c, st, outside, 50)
+				if started := startedBy(t, st, outside, action); len(started) > 0 {
+					t.Fatalf("outside the node pools the step started (actor %v)", started)
+				}
+				// A second incident in this fixture would make the fault shared.
+				c, st, _ = autoFixture(t, recoverymode.Automatic, settings, 4)
+				c.SetEngine(workEngine(t, settings, action, approval))
+				inside := openOn(t, c, "n1")
+				step(t, c, st, inside, 50)
+				started := startedBy(t, st, inside, action)
+				if want := []string{"policy:" + autoPolicy}; !slices.Equal(started, want) {
+					t.Fatalf("started by %v, want %v", started, want)
+				}
+			})
+		}
+	}
+}
+
+// A cordon stops no running work: it is not held at the policy's limits,
+// so a node outside the policy's node pools is still cordoned.
+func TestAutomaticCordonWithoutApprovalIsNotHeld(t *testing.T) {
+	settings := autoSettings()
+	c, st, _ := autoFixture(t, recoverymode.Automatic, settings, 4)
+	c.SetEngine(drainEngine(t, settings, "none"))
+	if err := st.UpsertNode(t.Context(), &types.Node{Name: "other", Labels: map[string]string{"pool": "infer"}}); err != nil {
+		t.Fatal(err)
+	}
+	id := openOn(t, c, "other")
+	step(t, c, st, id, 50)
+	if started := startedBy(t, st, id, "platform.cordon"); !slices.Equal(started, []string{"system"}) {
+		t.Fatalf("cordon started by %v, want system", started)
+	}
+	requireNoDrain(t, st, id, "the node is outside the policy's node pools")
+}
+
+// Automatic recovers only cloud recovery ladders: on any other ladder a
+// drain that needs no approval runs as it does in every other mode.
+func TestAutomaticDrainWithoutApprovalOnOtherLadders(t *testing.T) {
+	book := &playbook.Playbook{Name: "drain-only", Target: "node", Steps: []playbook.Step{
+		{Name: "cordon", Action: "platform.cordon"},
+		{Name: "drain", Action: "platform.drain"},
+	}}
+	settings := autoSettings()
+	engine, err := playbook.NewEngine(map[string]*playbook.Playbook{"drain-only": book}, []playbook.Policy{{
+		Name: autoPolicy, Class: types.ClassFellOffBus, Playbook: "drain-only", Mode: recoverymode.Automatic,
+		Automatic: settings, ReplacementStrategy: recoverymode.RemoveFirst,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, st, _ := autoFixture(t, recoverymode.Automatic, settings, 4)
+	c.SetEngine(engine)
+	if err := st.UpsertNode(t.Context(), &types.Node{Name: "other", Labels: map[string]string{"pool": "infer"}}); err != nil {
+		t.Fatal(err)
+	}
+	id := openOn(t, c, "other")
+	step(t, c, st, id, 50)
+	if started := startedBy(t, st, id, "platform.drain"); !slices.Equal(started, []string{"system"}) {
+		t.Fatalf("drain started by %v, want system", started)
 	}
 }
