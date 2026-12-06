@@ -1815,7 +1815,7 @@ type GPUSignalMappingList struct {
 	Items           []GPUSignalMapping `json:"items"`
 }
 
-// GPUMaintenanceWindowSpec pauses automation for nodes selected during a
+// GPUMaintenanceWindowSpec holds remediation on the nodes it selects during a
 // bounded maintenance window.
 // +kubebuilder:validation:XValidation:rule="self.startsAt < self.endsAt",message="startsAt must be before endsAt"
 // +kubebuilder:validation:XValidation:rule="!has(self.nodeSelector.matchExpressions) || size(self.nodeSelector.matchExpressions) == 0",message="nodeSelector.matchExpressions is not supported for maintenance windows; use matchLabels"
@@ -1846,7 +1846,8 @@ type GPUMaintenanceWindowStatus struct {
 // +kubebuilder:resource:scope=Cluster,shortName=gmaint
 // +kubebuilder:subresource:status
 
-// GPUMaintenanceWindow pauses automation for matching nodes.
+// GPUMaintenanceWindow holds remediation on the nodes it selects while it is
+// open.
 type GPUMaintenanceWindow struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

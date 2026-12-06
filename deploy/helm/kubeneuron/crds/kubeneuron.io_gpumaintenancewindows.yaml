@@ -19,7 +19,9 @@ spec:
   - name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: GPUMaintenanceWindow pauses automation for matching nodes.
+        description: |-
+          GPUMaintenanceWindow holds remediation on the nodes it selects while it is
+          open.
         properties:
           apiVersion:
             description: |-
@@ -40,7 +42,7 @@ spec:
             type: object
           spec:
             description: |-
-              GPUMaintenanceWindowSpec pauses automation for nodes selected during a
+              GPUMaintenanceWindowSpec holds remediation on the nodes it selects during a
               bounded maintenance window.
             properties:
               endsAt:
