@@ -734,6 +734,9 @@ func cmdIncidentImpact() *cobra.Command {
 			return err
 		}
 		round, _ := cmd.Flags().GetInt("round")
+		if round < 0 {
+			return fmt.Errorf("--round must be the round number shown by \"incidents show\", not %d", round)
+		}
 		var preview map[string]any
 		if err := cl.do("GET", impactPreviewPath(args[0], round), nil, &preview); err != nil {
 			if handlerNotFound(err) {
@@ -1044,6 +1047,9 @@ func decisionCommand(use, short, route string, withRound bool) *cobra.Command {
 			// request, instead of binding the click to content the human
 			// never saw. Omitted (0) keeps bind-to-current.
 			round, _ := cmd.Flags().GetInt("round")
+			if round < 0 {
+				return fmt.Errorf("--round must be the round number shown by \"incidents show\", not %d", round)
+			}
 			if round > 0 {
 				body["park_epoch"] = round
 			}
@@ -1256,6 +1262,9 @@ func cmdRemediate() *cobra.Command {
 		}
 		gpuUUID, _ := cmd.Flags().GetString("gpu-uuid")
 		gpu, _ := cmd.Flags().GetInt("gpu")
+		if (gpuUUID != "") != (gpu >= 0) {
+			return fmt.Errorf("--gpu-uuid and --gpu name one GPU together: pass both, or neither for the whole node")
+		}
 		body := map[string]any{
 			"node": args[0], "class": class, "actor": actorOrLocalUser(cmd),
 		}

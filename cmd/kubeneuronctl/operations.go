@@ -209,6 +209,11 @@ func cmdRuntimeContracts() *cobra.Command {
 			}
 			query := url.Values{"vendor": []string{vendor}}
 			if len(args) == 1 {
+				for _, flag := range []string{"tenant", "cluster", "cursor", "limit"} {
+					if cmd.Flags().Changed(flag) {
+						return fmt.Errorf("--%s applies to the fleet list only: leave it out when you name a node", flag)
+					}
+				}
 				var item any
 				path := "/api/v1/nodes/" + url.PathEscape(args[0]) + "/runtime-contract?" + query.Encode()
 				if err := client.do("GET", path, nil, &item); err != nil {
@@ -618,8 +623,10 @@ func autonomyCreateCommand() *cobra.Command {
 			return fmt.Errorf("autonomy plan must be JSON: %w", err)
 		}
 		actor, _ := cmd.Flags().GetString("actor")
-		if _, present := raw["actor"]; !present {
+		if planActor, present := raw["actor"]; !present {
 			raw["actor"] = actorOrLocalUserValue(actor)
+		} else if cmd.Flags().Changed("actor") && planActor != actor {
+			return fmt.Errorf("--actor %q and the plan's actor %q differ: remove one of them", actor, fmt.Sprint(planActor))
 		}
 		var plan operations.GPUAutonomyPlan
 		if err := client.doHeaders("POST", "/api/v1/autonomy/plans", raw, &plan, map[string]string{"Idempotency-Key": operationKey()}); err != nil {

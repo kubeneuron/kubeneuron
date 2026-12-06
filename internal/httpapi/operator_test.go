@@ -1006,3 +1006,26 @@ func TestDecisionNotRecordedAsksToDecideAgain(t *testing.T) {
 		t.Fatalf("%d %v %q", rec.Code, rec.Header(), body)
 	}
 }
+
+// A manual incident that names a GPU by UUID and gives no index is stored
+// with index 0, whatever GPU the UUID names. The controller passes that index
+// to the agent, whose idle check reads the GPU at that index (see
+// TestIdleCheckOfAUUIDWithoutItsIndexReadsTheIndex in the executor).
+func TestManualIncidentWithAUUIDAndNoIndexTargetsIndexZero(t *testing.T) {
+	backend := &registrationBackend{}
+	s := New(backend)
+	s.EnableOperatorAPI(&fakeOperator{}, "secret")
+
+	rec := httptest.NewRecorder()
+	s.Routes().ServeHTTP(rec, operatorRequest("POST", "/api/v1/incidents", "secret",
+		`{"node":"n1","class":"ecc-dbe","gpu_uuid":"GPU-3","actor":"alice"}`))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("manual incident = %d %s", rec.Code, rec.Body.String())
+	}
+	if len(backend.signals) != 1 {
+		t.Fatalf("signals = %+v, want one", backend.signals)
+	}
+	if got := backend.signals[0].Target; got.GPUUUID != "GPU-3" || got.GPUIndex != 0 {
+		t.Fatalf("target = %+v, want GPU-3 at index 0", got)
+	}
+}
