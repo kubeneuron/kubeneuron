@@ -202,6 +202,14 @@ Before you upgrade:
   another one has it. On a cluster where every node has a GPU, run it with
   `--allow-gpu-nodes` if the resource it updates does not have the setting.
   Read from the code.
+- **Incidents for one GPU.** `POST /api/v1/incidents` now refuses `gpu_index`
+  without `gpu_uuid` with `400`; before, it opened an incident for the whole
+  node. Send `gpu_uuid`, with or without `gpu_index`, or neither for the whole
+  node. An incident that was opened before the upgrade with a UUID and an index
+  that is not that GPU's has its idle check, wait and quiesce steps refused
+  before they start, and the GPU is left as it was. Resolve that incident once
+  the refused step has ended (`kubeneuronctl resolve <incident-id>`), and open a
+  new one with the UUID.
 
 During and after the upgrade:
 

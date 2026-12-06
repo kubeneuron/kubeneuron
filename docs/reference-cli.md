@@ -76,7 +76,7 @@ controller does not verify it: anyone who holds the token can send any name.
 With a Kubernetes bearer token the audit records the identity that Kubernetes
 verified, and `--actor` is ignored. Decision commands
 also take `--reason`, recorded alongside the decision. `incidents` filters
-with `--state/-s` and shows detail via `incidents show <id>`; `remediate` targets one GPU with `--gpu-uuid` and `--gpu` together, and the whole node with neither; one without the other is refused.
+with `--state/-s` and shows detail via `incidents show <id>`; `remediate` targets one GPU with `--gpu-uuid`, and the whole node without it; `--gpu` may be added and must then be that GPU's index, and `--gpu` without `--gpu-uuid` is refused.
 
 ### Status output
 
