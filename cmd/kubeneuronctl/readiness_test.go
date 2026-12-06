@@ -121,7 +121,7 @@ func TestReadinessCommandExplainsANodeWhoseProfileAllowsNoAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "NODE    STATE         PROFILE    REASONS\n" +
-		"gpu-t4  ObservedOnly  nvidia-t4  NoActionAllowed\n" +
+		"gpu-t4  ObservedOnly  nvidia-t4  NoGPUActionAllowed\n" +
 		"\n" +
 		"gpu-t4: the runtime profile nvidia-t4 allows none of the GPU actions that the agent reports on this node, " +
 		"so KubeNeuron runs no GPU reset here. To allow a GPU reset, add an entry with action reset-device to spec.allowedActions of the profile; " +

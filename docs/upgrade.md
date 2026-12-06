@@ -137,7 +137,7 @@ Before you upgrade:
   panel session is refused. Give that rule to the people who need the text,
   as described under [Tokens](operations.md#tokens). Read from the code.
 - **Clients of the operator API.** Readiness has the new reasons
-  `AgentStartRefused` and `NoActionAllowed`: a client that checks reason codes
+  `AgentStartRefused` and `NoGPUActionAllowed`: a client that checks reason codes
   against a closed list must accept them. `GPUVisibility` is now `False` with
   reason `SMIMissing` or `DriverUnavailable` while the agents on some nodes do
   not start for those causes, also while other agents report GPUs. A script

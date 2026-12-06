@@ -105,12 +105,14 @@ const (
 	// reports, and never sent an accelerator report, and the node advertises
 	// no accelerator resource or label (see AcceleratorPresence).
 	ReasonNoAccelerators ReasonCode = "NoAccelerators"
-	// ReasonNoActionAllowed says, for a request that observes the node, that
+	// ReasonNoGPUActionAllowed says, for a request that observes the node, that
 	// its report matches the profile and is ready, and that the profile
-	// allows none of the actions the agent reports, at the scopes it reports
-	// them. An empty allowedActions, a profile for observation only, is the
-	// usual case.
-	ReasonNoActionAllowed ReasonCode = "NoActionAllowed"
+	// allows none of the GPU actions the agent reports, at the scopes it
+	// reports them. An empty allowedActions, a profile for observation only,
+	// is the usual case. Agents report no node-level action, so the profile's
+	// node-level entries (NodeStepAction) do not count here: they are checked
+	// when a playbook starts.
+	ReasonNoGPUActionAllowed ReasonCode = "NoGPUActionAllowed"
 	// ReasonAgentStartRefused says, for a request that observes the node,
 	// that the agent on the node does not start, and why, from the exit code
 	// of its Pod (see AgentStartRefusal).
@@ -480,7 +482,7 @@ func Evaluate(s Snapshot) Result {
 
 	if observing(s.Request) {
 		if len(result.AllowedActions) == 0 {
-			return finalize(result, StateObservedOnly, []ReasonCode{ReasonNoActionAllowed}, s)
+			return finalize(result, StateObservedOnly, []ReasonCode{ReasonNoGPUActionAllowed}, s)
 		}
 		return finalize(result, StateEligible, nil, s)
 	}
@@ -800,7 +802,7 @@ var reasonOrder = map[ReasonCode]int{
 	ReasonResetUnavailable:        16,
 	ReasonRuntimeNotReady:         17,
 	ReasonNoAccelerators:          18,
-	ReasonNoActionAllowed:         19,
+	ReasonNoGPUActionAllowed:      19,
 	ReasonAgentStartRefused:       20,
 }
 
@@ -846,7 +848,7 @@ func requiredActions(reasons []ReasonCode, s Snapshot) []string {
 			}
 		case ReasonEvidenceSourceMissing:
 			out = append(out, "restore_required_evidence_source")
-		case ReasonProfileMismatch, ReasonDriverUnsupported, ReasonCapabilityMissing, ReasonNoActionAllowed:
+		case ReasonProfileMismatch, ReasonDriverUnsupported, ReasonCapabilityMissing, ReasonNoGPUActionAllowed:
 			out = append(out, "review_runtime_profile")
 		case ReasonConfigurationChanged:
 			out = append(out, "review_configuration_revision")
@@ -933,8 +935,8 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 			}
 		case ReasonNoAccelerators:
 			out = append(out, noAcceleratorsExplanation(s))
-		case ReasonNoActionAllowed:
-			out = append(out, noActionAllowedExplanation(s))
+		case ReasonNoGPUActionAllowed:
+			out = append(out, noGPUActionAllowedExplanation(s))
 		case ReasonAgentStartRefused:
 			out = append(out, agentStartRefusedExplanation(s))
 		case ReasonNoHealthyAgent:
@@ -1017,16 +1019,22 @@ func noAcceleratorsExplanation(s Snapshot) string {
 		"No KubeNeuron agent has reported from this node since then. If you did not remove the agent on purpose, check the agent pod on this node"
 }
 
-// noActionAllowedExplanation says that the node's profile allows none of the
+// noGPUActionAllowedExplanation says that the node's profile allows none of the
 // actions that its agent reports and, where the agent reports that it can
 // reset the node's GPUs and the profile lists no reset, how to allow one. An
-// agent that reports no action at all is named instead of the profile.
-func noActionAllowedExplanation(s Snapshot) string {
+// agent that reports no action at all is named instead of the profile. Where
+// the profile has node-level entries, it says that they are checked when a
+// playbook starts, not here.
+func noGPUActionAllowedExplanation(s Snapshot) string {
 	if len(s.Report.Capabilities) == 0 {
 		return "the agent on this node reports no GPU action, so KubeNeuron runs no GPU reset here"
 	}
 	text := "the runtime profile " + s.Profile.Name +
 		" allows none of the GPU actions that the agent reports on this node, so KubeNeuron runs no GPU reset here"
+	if names := nodeLevelEntries(s.Profile.AllowedActions); len(names) > 0 {
+		text += ". Its node-level entries (" + strings.Join(names, ", ") +
+			") are not part of this check: they are checked when a playbook starts"
+	}
 	if slices.ContainsFunc(s.Profile.AllowedActions, func(policy config.AcceleratorActionPolicy) bool {
 		return policy.Action == types.AcceleratorActionResetDevice
 	}) {
@@ -1040,6 +1048,34 @@ func noActionAllowedExplanation(s Snapshot) string {
 		}
 	}
 	return text
+}
+
+// NodeStepAction reports whether action is one that a playbook step needs on
+// a node at scope node: cordon, drain, eviction, the stop of the accelerator
+// stack, reboot and replacement. The controller checks these when a playbook
+// starts; its table of step actions is pinned to this list by a test.
+func NodeStepAction(action types.AcceleratorAction) bool {
+	switch action {
+	case types.AcceleratorActionQuarantineNode, types.AcceleratorActionEvacuateWorkloads,
+		types.AcceleratorActionRestartRuntime, types.AcceleratorActionRebootNode,
+		types.AcceleratorActionReplaceNode:
+		return true
+	default:
+		return false
+	}
+}
+
+// nodeLevelEntries names, in the profile's order, the actions of the entries
+// that allow a node step action at scope node. A valid profile lists an action
+// at a scope once.
+func nodeLevelEntries(policies []config.AcceleratorActionPolicy) []string {
+	var names []string
+	for _, policy := range policies {
+		if NodeStepAction(policy.Action) && slices.Contains(policy.Scopes, types.AcceleratorScopeNode) {
+			names = append(names, string(policy.Action))
+		}
+	}
+	return names
 }
 
 // agentStartRefusedExplanation says why the agent on the node does not

@@ -911,7 +911,7 @@ function quietObservation(result, snapshot){
   const codes = (result && result.reason_codes) || [];
   const only = code => state === "ObservedOnly" && codes.length === 1 && codes[0] === code;
   return only("ResetUnavailable") ? ["replaced", "repaired by replacement"] :
-    only("NoActionAllowed") ? ["noaction", "no GPU action allowed"] :
+    only("NoGPUActionAllowed") ? ["noaction", "no GPU action allowed"] :
     only("ProfileMismatch") && snapshot && snapshot.profile_selection === "none" ? ["unprofiled", "no runtime profile"] : ["", ""];
 }
 // startRefusalNote is the short text for a decision that says that the

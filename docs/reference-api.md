@@ -765,7 +765,7 @@ explained as before. This is checked in unit tests; it has not run on a live
 cluster.
 
 A node whose report matches its profile and is `ready` is `ObservedOnly`
-with reason `NoActionAllowed` and required action `review_runtime_profile`
+with reason `NoGPUActionAllowed` and required action `review_runtime_profile`
 for an `observe` request when the profile allows none of the actions that
 the agent reports, at the scopes it reports them. The usual case is a profile
 with an empty `allowedActions`, as in the example of

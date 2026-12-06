@@ -1148,7 +1148,7 @@ func TestPanelReadinessShowsANodeWhoseProfileAllowsNoActionInGrey(t *testing.T) 
 		Request: decision.Request{Class: decision.ActionObserve},
 	}
 	result := decision.Evaluate(snapshot)
-	if result.State != decision.StateObservedOnly || !reflect.DeepEqual(result.ReasonCodes, []decision.ReasonCode{decision.ReasonNoActionAllowed}) {
+	if result.State != decision.StateObservedOnly || !reflect.DeepEqual(result.ReasonCodes, []decision.ReasonCode{decision.ReasonNoGPUActionAllowed}) {
 		t.Fatalf("decision = %s %v", result.State, result.ReasonCodes)
 	}
 	view := renderReadiness(t, "", []operations.Readiness{{Node: "gpu-t4", Snapshot: snapshot, Decision: result}})
@@ -1157,7 +1157,7 @@ func TestPanelReadinessShowsANodeWhoseProfileAllowsNoActionInGrey(t *testing.T) 
 	}
 	row := view.Rows[0]
 	for _, want := range []string{
-		`class="state ObservedOnly noaction"`, ">no GPU action allowed</div>", `<span class="reason">NoActionAllowed</span>`,
+		`class="state ObservedOnly noaction"`, ">no GPU action allowed</div>", `<span class="reason">NoGPUActionAllowed</span>`,
 		">review_runtime_profile</div>",
 		">the runtime profile nvidia-t4 allows none of the GPU actions that the agent reports on this node, " +
 			"so KubeNeuron runs no GPU reset here. To allow a GPU reset, add an entry with action reset-device to spec.allowedActions of the profile; " +
@@ -1223,7 +1223,7 @@ func TestPanelReadinessColoursTheObservedOnlyCardOnlyForANodeThatNeedsAttention(
 	}
 	unprofiled := observed("gpu-a", decision.ProfileSelectionNone, decision.ReasonProfileMismatch)
 	replaced := observed("gpu-b", "", decision.ReasonResetUnavailable)
-	unallowed := observed("gpu-d", "", decision.ReasonNoActionAllowed)
+	unallowed := observed("gpu-d", "", decision.ReasonNoGPUActionAllowed)
 	if view := renderReadiness(t, "", []operations.Readiness{unprofiled, replaced, unallowed}); view.Stats != "eligible=0;observed only=3;blocked=0;unknown=0;" {
 		t.Errorf("nodes observed only as configured: %s", view.Stats)
 	}

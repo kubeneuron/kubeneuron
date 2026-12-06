@@ -66,7 +66,7 @@ func TestADecisionGivesItsExplanationOnItsOwn(t *testing.T) {
 			explained[got.ReasonCodes[0]] = true
 		}
 	}
-	for _, reason := range []ReasonCode{ReasonResetUnavailable, ReasonRuntimeNotReady, ReasonTopologyUnqualified, ReasonProfileMismatch, ReasonNoActionAllowed, ReasonAgentStartRefused} {
+	for _, reason := range []ReasonCode{ReasonResetUnavailable, ReasonRuntimeNotReady, ReasonTopologyUnqualified, ReasonProfileMismatch, ReasonNoGPUActionAllowed, ReasonAgentStartRefused} {
 		if !explained[reason] {
 			t.Errorf("no decision with only %s explains it", reason)
 		}

@@ -175,15 +175,15 @@ stopped.
 `verify-health`; no step needs them. An entry allows a step. It does not
 launch one.
 
-While the selected profile allows none of the actions that the node's agent
+While the selected profile allows none of the GPU actions that the node's agent
 reports, as with the empty list, **Readiness** shows a node whose report
-matches the profile and is ready as `ObservedOnly` / `NoActionAllowed`, in
+matches the profile and is ready as `ObservedOnly` / `NoGPUActionAllowed`, in
 grey with **no GPU action allowed**, and its explanation names the profile.
 This is checked in unit tests; it has not run on a live cluster.
 
 Readiness does not show the node-level steps (cordon, drain, reboot and the
 others in the table above): those are checked when a playbook starts. A
-profile with only node-level entries still shows `NoActionAllowed` while its
+profile with only node-level entries still shows `NoGPUActionAllowed` while its
 cordon and drain steps run.
 
 Where the profile has no `reset-device` entry, as with the empty list, a
