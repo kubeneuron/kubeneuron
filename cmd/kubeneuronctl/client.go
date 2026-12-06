@@ -29,8 +29,9 @@ type client struct {
 }
 
 // newClient resolves the server and token from flags/environment. Token
-// sources, in order: --token-file, KUBENEURONCTL_TOKEN, --token (argv is
-// visible to other local processes; prefer the first two).
+// sources, in order: --token-file, --token, KUBENEURONCTL_TOKEN (argv is
+// visible to other local processes; prefer --token-file or
+// KUBENEURONCTL_TOKEN).
 func newClient(cmd *cobra.Command) (*client, error) {
 	base, _ := cmd.Flags().GetString("server")
 	parsed, err := url.Parse(base)
