@@ -33,9 +33,10 @@ playbook: step₁ → step₂ → … → verify quiet window → RESOLVED
 
 ## Actions (closed set)
 
-`GPUReset`, `Reboot`, `QuiesceAcceleratorStack` and `RestoreAcceleratorStack`
-have been exercised against real NVIDIA hardware; a successful GPU reset has
-not. The EKS and GKE VMs in our runs exposed no PCI reset. On the AKS VM in our run the agent reported that a GPU reset is available. A GPU reset has not run on a live cluster, so whether it works there is unknown.
+`Reboot` has run once on NVIDIA hardware, on an EKS cluster with one NVIDIA
+T4. `GPUReset`, `QuiesceAcceleratorStack` and `RestoreAcceleratorStack` have
+not run on GPU hardware in any run on record. The EKS VM in our run exposed no
+PCI reset. On the AKS VM in our run the agent reported that a GPU reset is available. A GPU reset has not run on a live cluster, so whether it works there is unknown.
 
 | CRD action | Intended effect | Notes |
 |---|---|---|

@@ -2084,11 +2084,10 @@ notification that the restore keeps failing.
     If you do not intend to reset the GPU, remove the GPU reset step from
     the playbook or leave the node unarmed.
 
-    On AWS EC2 g4dn (passthrough T4) the guest has no PCI reset for the device
-    — `/sys/bus/pci/devices/<addr>/reset` does not exist — and the reset fails
-    even with zero holders, persistence mode off, and the NVIDIA kernel modules
-    unloaded. NVIDIA's "currently in use by another process" text is generic and
-    misleading here. Validate resets on bare metal or on-prem.
+    On an EKS cluster with one NVIDIA T4 the guest had no PCI reset for the
+    device: `/sys/bus/pci/devices/<addr>/reset` did not exist. No run on record
+    has attempted a reset on such a node. Validate resets on hardware where that
+    file exists.
 
     The agent probes for this during attestation, so such a node **does not
     advertise `reset-device` at all** and the accelerator report says why:
