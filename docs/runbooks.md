@@ -205,7 +205,7 @@ card or riser, a damaged slot, or a host topology that never offered the
 full width. Compare `kubeneuron_gpu_pcie_link_width{kind="max"}` and
 `{kind="current"}` for the device, check whether other GPUs on the same
 node show the same ratio (a host-level limit rather than a device fault),
-and look at `kubeneuron_gpu_pcie_replays_per_second` on the GPU Passport
+and look at `kubeneuron_gpu_pcie_replays_per_second` on the Health & Errors
 board. On a cloud VM the width is whatever the hypervisor passed through
 and may be below the physical maximum by design. Anything mechanical is a
 maintenance-window task; `GpuPcieReplayHigh` is the controller-facing rule
@@ -288,7 +288,8 @@ the device's memory, and the honest disposition is RMA evaluation. For
 same source and runs the `rma` playbook, so expect an incident alongside
 this alert; for `unrepairable` no controller rule reads field 1507, so this
 alert is the only signal and a person must decide. Read the device's ECC
-and remapped-row history on the Health & Errors and GPU Passport boards and
+error rates and its row-remap failed and pending state on the Health & Errors
+board and
 `kubeneuronctl incidents --node <node>`. Field 1507 has not been observed
 on any GPU by this project.
 
@@ -354,7 +355,13 @@ This rule does not trigger remediation and goes to humans. Opted-in Pods on a
 node whose incident parked for approval could not be stamped with the
 `kubeneuron.io/checkpoint-advisory-*` keys. Nothing waited and nothing was
 blocked; those Pods were not warned ahead of the approval and will still
-receive the bounded request itself if the disruption is approved.
+receive the bounded request itself if the disruption is approved. The rule
+also fires when a round ended without its disruption and a notice could not
+be withdrawn; then the `checkpoint-advisory-withdraw` audit row names the
+workloads after `unreachable`, and the controller log has
+`checkpoint advisory: withdrawal failed` for each, or
+`checkpoint advisory: withdrawal listing failed` when the node's workloads
+could not be listed.
 
 1. Read the `checkpoint-advisory` audit row of the incident
    (`kubeneuronctl incidents show <id>`): it names the workloads that were
@@ -510,16 +517,21 @@ stack was quiesced for a reset. That node's GPU monitoring is **down**, and
 because `GpuExporterDown` inhibits its per-GPU alerts, the blind spot hides
 itself. Act on this alert, not on the silence.
 
-1. Read why the janitor is holding:
-   `kubectl -n <ns> logs deploy/<name>-controller | grep -iE "restore|quiesce"`.
-   The janitor deliberately holds the restore until every incident that
-   quiesced the node has been rewound — an incident stuck mid-rewind blocks
-   it.
-2. Clear the blocker: resolve or escalate that incident
-   (`kubeneuronctl incidents show <id>`, then `resolve` if the hardware is
-   fine). The next janitor pass restores the stack.
-3. Last resort, by hand on the node: restore the GPU-operator labels the
-   quiesce removed (`nvidia.com/gpu.deploy.*=true`) and confirm the
+1. Read why the restore fails:
+   `kubectl -n <ns> logs deploy/<name>-controller | grep -iE "restor|quiesce"`.
+   The counter grows only when a restore attempt fails, on the lines
+   `restoring node accelerator state failed, will retry` (the host side,
+   which the node's agent restores) and
+   `restoring accelerator stack failed, will retry` (the node's labels); the error is on the line. While the janitor holds
+   the restore for an incident that still runs or is not yet rewound, the
+   counter does not grow.
+2. Clear the cause the error names, for example the node's agent (see
+   [KubeNeuronAgentDown](#kubeneuronagentdown)). The next janitor pass
+   restores the stack.
+3. Last resort, by hand on the node: set back to `true` the
+   `nvidia.com/gpu.deploy.<component>` labels that the node annotation
+   `kubeneuron.io/quiesced-accelerator-stack` lists, which the quiesce set to
+   `false`, and confirm the
    device-plugin and DCGM pods return. Re-check
    `kubeneuron_stack_restore_failures_total` stops growing.
 
