@@ -91,6 +91,8 @@ spec:
               labels:
                 additionalProperties:
                   type: string
+                description: 'Labels is not supported: a mapping with entries in it
+                  is rejected.'
                 type: object
               severity:
                 enum:
@@ -99,7 +101,13 @@ spec:
                 - critical
                 type: string
               source:
-                minLength: 1
+                description: |-
+                  Source is the kind of signal the mapping matches: xid with xidCodes,
+                  alertmanager with alertName, or fault with faults.
+                enum:
+                - xid
+                - alertmanager
+                - fault
                 type: string
               xidCodes:
                 items:
@@ -118,6 +126,13 @@ spec:
             - message: exactly one of xidCodes, alertName, or faults must be set
               rule: '(has(self.xidCodes) ? 1 : 0) + (has(self.alertName) ? 1 : 0)
                 + (has(self.faults) ? 1 : 0) == 1'
+            - message: source xid needs xidCodes, source alertmanager needs alertName,
+                and source fault needs faults
+              rule: 'self.source == ''xid'' ? has(self.xidCodes) : (self.source ==
+                ''alertmanager'' ? has(self.alertName) : has(self.faults))'
+            - message: 'labels is not supported: remove it (label matchers are not
+                implemented)'
+              rule: '!has(self.labels) || size(self.labels) == 0'
           status:
             description: GPUSignalMappingStatus records mapping validation.
             properties:

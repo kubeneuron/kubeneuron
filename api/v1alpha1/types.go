@@ -1747,10 +1747,14 @@ type FaultCodeSelector struct {
 // GPUSignalMappingSpec makes signal normalization declarative. Exactly one
 // source matcher should be set for a mapping.
 // +kubebuilder:validation:XValidation:rule="(has(self.xidCodes) ? 1 : 0) + (has(self.alertName) ? 1 : 0) + (has(self.faults) ? 1 : 0) == 1",message="exactly one of xidCodes, alertName, or faults must be set"
+// +kubebuilder:validation:XValidation:rule="self.source == 'xid' ? has(self.xidCodes) : (self.source == 'alertmanager' ? has(self.alertName) : has(self.faults))",message="source xid needs xidCodes, source alertmanager needs alertName, and source fault needs faults"
+// +kubebuilder:validation:XValidation:rule="!has(self.labels) || size(self.labels) == 0",message="labels is not supported: remove it (label matchers are not implemented)"
 type GPUSignalMappingSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	KubeNeuronRef string `json:"kubeNeuronRef"`
-	// +kubebuilder:validation:MinLength=1
+	// Source is the kind of signal the mapping matches: xid with xidCodes,
+	// alertmanager with alertName, or fault with faults.
+	// +kubebuilder:validation:Enum=xid;alertmanager;fault
 	Source string `json:"source"`
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:items:Minimum=1
@@ -1764,7 +1768,8 @@ type GPUSignalMappingSpec struct {
 	// silently applying different policy for one physical condition.
 	// +kubebuilder:validation:MinItems=1
 	Faults []FaultCodeSelector `json:"faults,omitempty"`
-	Labels map[string]string   `json:"labels,omitempty"`
+	// Labels is not supported: a mapping with entries in it is rejected.
+	Labels map[string]string `json:"labels,omitempty"`
 	// Class is the class the mapped signals get: letters, digits, '-', '_'
 	// and '.', starting with a letter or a digit, at most 63 characters.
 	// +kubebuilder:validation:MinLength=1

@@ -397,7 +397,7 @@ SIGNAL_VALID=$("$JQ_BIN" -cn '{
   apiVersion:"kubeneuron.io/v1alpha1",
   kind:"GPUSignalMapping",
   metadata:{name:"cel-signal"},
-  spec:{kubeNeuronRef:"no-such",source:"dcgm",xidCodes:[79],class:"xid-79",severity:"warning"}
+  spec:{kubeNeuronRef:"no-such",source:"xid",xidCodes:[79],class:"xid-79",severity:"warning"}
 }')
 check_document "single xidCodes signal matcher" "" "$SIGNAL_VALID"
 check_document "both signal matchers" \
@@ -414,6 +414,89 @@ check_document "faults beside xidCodes" \
 check_document "fault entry missing code" \
 	"should be at least 1 chars long" \
 	"$("$JQ_BIN" -c '.metadata.name="cel-signal-fault-nocode" | del(.spec.xidCodes) | .spec.faults=[{vendor:"nvidia",code:""}]' <<<"$SIGNAL_VALID")"
+check_document "single alertName signal matcher" "" \
+	"$("$JQ_BIN" -c '.metadata.name="cel-signal-alert" | del(.spec.xidCodes) | .spec.source="alertmanager" | .spec.alertName="GPUXidError"' <<<"$SIGNAL_VALID")"
+check_document "unknown signal source" \
+	'supported values: "xid", "alertmanager", "fault"' \
+	"$("$JQ_BIN" -c '.metadata.name="cel-signal-dcgm" | .spec.source="dcgm"' <<<"$SIGNAL_VALID")"
+check_document "source xid with alertName" \
+	"source xid needs xidCodes, source alertmanager needs alertName, and source fault needs faults" \
+	"$("$JQ_BIN" -c '.metadata.name="cel-signal-xid-alert" | del(.spec.xidCodes) | .spec.alertName="GPUXidError"' <<<"$SIGNAL_VALID")"
+check_document "source alertmanager with xidCodes" \
+	"source xid needs xidCodes, source alertmanager needs alertName, and source fault needs faults" \
+	"$("$JQ_BIN" -c '.metadata.name="cel-signal-alert-xid" | .spec.source="alertmanager"' <<<"$SIGNAL_VALID")"
+check_document "source fault with xidCodes" \
+	"source xid needs xidCodes, source alertmanager needs alertName, and source fault needs faults" \
+	"$("$JQ_BIN" -c '.metadata.name="cel-signal-fault-xid" | .spec.source="fault"' <<<"$SIGNAL_VALID")"
+check_document "signal mapping with label matchers" \
+	"labels is not supported: remove it (label matchers are not implemented)" \
+	"$("$JQ_BIN" -c '.metadata.name="cel-signal-labels" | .spec.labels={gpu:"a100"}' <<<"$SIGNAL_VALID")"
+check_document "signal mapping with an empty labels map" "" \
+	"$("$JQ_BIN" -c '.metadata.name="cel-signal-nolabels" | .spec.labels={}' <<<"$SIGNAL_VALID")"
+
+# A mapping stored before these rules, with a source and labels they reject:
+# a spec change must satisfy them. With ratcheting (Kubernetes 1.30+) its
+# metadata and status stay writable while its spec is unchanged; on 1.29
+# every write is refused, also the status write the operator makes. The
+# rules are taken out of the CRD for the create and put back, as an older
+# CRD would have it. The API server picks up a CRD change within seconds,
+# hence the bounded retries. Without ratcheting the source enum fails first
+# and the API server skips the CEL rules.
+stored_refusal='labels is not supported|Unsupported value: "dcgm"'
+{
+	SIGNAL_CRD=gpusignalmappings.kubeneuron.io
+	signal_crd=$("$KUBECTL_BIN" get crd "$SIGNAL_CRD" -o json | "$JQ_BIN" -c 'del(.metadata.resourceVersion, .metadata.uid, .metadata.creationTimestamp, .metadata.generation, .metadata.managedFields, .status)')
+	restore_signal_crd() {
+		printf '%s\n' "$signal_crd" | "$KUBECTL_BIN" replace -f - >/dev/null
+	}
+	trap 'restore_signal_crd || true; "$KUBECTL_BIN" delete gpusignalmapping cel-signal-old --ignore-not-found >/dev/null 2>&1 || true; cleanup' EXIT
+	"$JQ_BIN" -c '.spec.versions[].schema.openAPIV3Schema.properties.spec |= (del(.["x-kubernetes-validations"]) | del(.properties.source.enum))' <<<"$signal_crd" |
+		"$KUBECTL_BIN" replace -f - >/dev/null
+	old_mapping=$("$JQ_BIN" -c '.metadata.name="cel-signal-old" | .spec.source="dcgm" | .spec.labels={gpu:"a100"}' <<<"$SIGNAL_VALID")
+	for _ in $(seq 1 30); do
+		printf '%s\n' "$old_mapping" | "$KUBECTL_BIN" create -f - >/dev/null 2>&1 && break
+		sleep 1
+	done
+	"$KUBECTL_BIN" get gpusignalmapping cel-signal-old >/dev/null 2>&1 || fail "could not store a mapping under the CRD without the rules"
+	restore_signal_crd
+	ratchet_out=""
+	for _ in $(seq 1 30); do
+		set +e
+		ratchet_out=$("$KUBECTL_BIN" patch gpusignalmapping cel-signal-old --type=merge --dry-run=server -p '{"spec":{"class":"xid-80"}}' 2>&1)
+		rc=$?
+		set -e
+		((rc != 0)) && break
+		sleep 1
+	done
+	grep -Eq "$stored_refusal" <<<"$ratchet_out" || fail "spec change of a stored mapping with labels was not rejected: $ratchet_out"
+	pass "stored mapping: a spec change must satisfy the new rules"
+	set +e
+	label_out=$("$KUBECTL_BIN" label gpusignalmapping cel-signal-old kubeneuron.io/cel-ratchet=1 --dry-run=server 2>&1)
+	label_rc=$?
+	status_out=$("$KUBECTL_BIN" patch gpusignalmapping cel-signal-old --subresource=status --type=merge --dry-run=server -p '{"status":{"observedGeneration":1}}' 2>&1)
+	status_rc=$?
+	set -e
+	if ((server_minor >= 30)); then
+		((label_rc == 0)) || fail "metadata change of a stored mapping with an unchanged spec was rejected: $label_out"
+		pass "stored mapping: metadata stays writable"
+		((status_rc == 0)) || fail "status change of a stored mapping with an unchanged spec was rejected: $status_out"
+		pass "stored mapping: status stays writable"
+	else
+		if ((label_rc == 0)) || ! grep -Eq "$stored_refusal" <<<"$label_out"; then
+			fail "metadata change of a stored mapping was not rejected without ratcheting: $label_out"
+		fi
+		pass "stored mapping without ratcheting: metadata change rejected"
+		if ((status_rc == 0)) || ! grep -Eq "$stored_refusal" <<<"$status_out"; then
+			fail "status change of a stored mapping was not rejected without ratcheting: $status_out"
+		fi
+		pass "stored mapping without ratcheting: status change rejected"
+	fi
+	"$KUBECTL_BIN" patch gpusignalmapping cel-signal-old --type=merge --dry-run=server -p '{"spec":{"source":"xid","labels":null}}' >/dev/null || \
+		fail "one change that fixes source and removes labels of a stored mapping was rejected"
+	pass "stored mapping: one change that follows the rules is accepted"
+	"$KUBECTL_BIN" delete gpusignalmapping cel-signal-old >/dev/null
+	trap cleanup EXIT
+}
 
 MAINTENANCE_VALID=$("$JQ_BIN" -cn '{
   apiVersion:"kubeneuron.io/v1alpha1",
@@ -538,5 +621,5 @@ if "$KUBECTL_BIN" get kubeneuron "$FIXTURE_NAME" >/dev/null 2>&1; then
 fi
 pass "persisted CEL fixture cleaned up"
 
-((passed == 111)) || fail "internal check count is $passed, want 111"
+((passed == 122)) || fail "internal check count is $passed, want 122"
 log "admission matrix complete: $passed checks passed on server $server_version"

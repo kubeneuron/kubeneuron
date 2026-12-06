@@ -73,6 +73,23 @@ Before you upgrade:
   has the table and an example. Without them, and with an empty list, an
   incident on those nodes goes to a person before the first step. Nodes that
   no profile selects are unchanged.
+- **Signal mappings.** The API now rejects a `GPUSignalMapping` with entries
+  in `labels`, or whose `source` is not `xid` with `xidCodes`, `alertmanager`
+  with `alertName` or `fault` with `faults`. Such a mapping already stopped
+  the configuration of the installation it names. Before you upgrade, fix or
+  delete such mappings. One that stays is, on Kubernetes 1.30 or newer,
+  refused at the next change of its spec; on Kubernetes 1.29 every write to
+  it is refused, including the operator's status updates, until it follows
+  the rules. It can still be corrected in one change or deleted. List what
+  you have:
+
+  ```sh
+  kubectl get gpusignalmappings -o custom-columns=MAPPING:.metadata.name,SOURCE:.spec.source,XIDCODES:.spec.xidCodes,ALERT:.spec.alertName,FAULTS:.spec.faults,LABELS:.spec.labels
+  ```
+
+  A row is fine when SOURCE is `xid` and XIDCODES is set, `alertmanager` and
+  ALERT is set, or `fault` and FAULTS is set, and LABELS shows `<none>` or
+  `map[]`. An unset column shows `<none>`.
 - **Fault class names.** A fault class in `spec.match.class` of a
   `GPURemediationPolicy`, `spec.class` of a `GPUSignalMapping` and
   `spec.safety.checkpointCoordination.skipClasses` may now contain only

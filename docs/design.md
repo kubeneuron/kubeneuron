@@ -83,7 +83,7 @@ configuration kind.
 | `KubeNeuron` | Root installation: target namespace, images, execution mode, safety settings, workflow store, TLS references, and observability/archive integration declarations. |
 | `GPURemediationPolicy` | Priority-ordered mapping from a normalized problem class to a playbook. |
 | `GPUPlaybook` | Typed steps selected from a closed action enum, with approval and failure/escalation metadata. |
-| `GPUSignalMapping` | Declarative XID / alert / neutral-fault-code overrides compiled into signal-mappings.yaml and applied by the detection catalog to agent events, alerts, and the signals read from Node conditions and DRA device taints that carry an XID or an NVIDIA fault code; the others keep their built-in class (§2.4c). Label matchers are rejected when the configuration compiles. |
+| `GPUSignalMapping` | Declarative XID / alert / neutral-fault-code overrides compiled into signal-mappings.yaml and applied by the detection catalog to agent events, alerts, and the signals read from Node conditions and DRA device taints that carry an XID or an NVIDIA fault code; the others keep their built-in class (§2.4c). Label matchers, and a source without its matcher, are rejected at admission and when the configuration compiles. |
 | `GPUMaintenanceWindow` | Time-bounded automation pause for selected nodes; compiled into windows.yaml and enforced by the reconcile walk. The node selector takes `matchLabels` only: the API rejects a nonempty `matchExpressions` list. |
 | `GPUNodeConfig` | Per-node settings compiled into node-configs.yaml; `paused` is the complete per-node pause set (SSH/BMC refs rejected fail-closed). |
 | `AcceleratorRuntimeProfile` | Server-owned driver/DCGM/capability contract that narrows accelerator actions; it never enables execution by itself. |
@@ -123,13 +123,16 @@ read the configuration snapshot. `GPUAutonomyPlan` is validated and receives
 a status; the runtime does not act on the resource. The plans created
 through the controller's durable operational API are separate records, and
 that API owns their frozen simulation, distinct approvals, rollout observations, and effect hand-off. A value the runtime cannot consume fails closed: the API rejects
-SSH/BMC references and a maintenance window's nonempty `matchExpressions`,
-and the compile rejects signal-mapping label matchers. A configuration that
+SSH/BMC references, a maintenance window's nonempty `matchExpressions`, and
+a signal mapping with label matchers or with a `source` other than `xid`
+with `xidCodes`, `alertmanager` with `alertName` or `fault` with `faults`;
+the compile rejects such a signal mapping as well. A configuration that
 fails to compile publishes nothing for its installation: the root and every
 configuration object of the installation report `Ready=False` with
 `CompilationFailed` and the error, and the controller keeps the configuration
-published before. A maintenance window saved with `matchExpressions` before
-the API rejected them therefore holds back every configuration change of its
+published before. A maintenance window saved with `matchExpressions`, or a
+signal mapping saved with label matchers or such a source, before the API
+rejected them therefore holds back every configuration change of its
 installation until it is corrected or removed; the windows published before
 keep their selectors and schedules.
 SQLite state is mounted from an owned, grow-only PersistentVolumeClaim.
