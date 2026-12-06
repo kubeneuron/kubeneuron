@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -18,6 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/pair"
 	"github.com/kubeneuron/kubeneuron/internal/pki"
 )
@@ -211,4 +215,71 @@ func TestLeaderAddressFollowsTheLeaseHolder(t *testing.T) {
 	l.observe(ctx, "")
 	time.Sleep(50 * time.Millisecond)
 	waitFor("")
+}
+
+// The pair-port server CA reports its expiry like every other loaded TLS
+// artifact: the bundle's earliest NotAfter, set when pair mode loads it, and
+// nothing when pair mode is off or the file holds no certificate.
+func TestPairServerCAExpiryIsExported(t *testing.T) {
+	const label = "controller-server-ca"
+	exported := func() bool { return metrics.TLSCertificateNotAfter.DeleteLabelValues(label) }
+	exported()
+
+	if _, _, err := setupPairMode(slog.New(slog.DiscardHandler), electionConfig{}, agentServerConfig{}, nil, nil, nil); err == nil {
+		t.Fatal("pair mode without leader election must be refused")
+	}
+	if exported() {
+		t.Fatal("no series may appear outside pair mode")
+	}
+
+	dir := t.TempDir()
+	token := filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte("pair-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	caFile := filepath.Join(dir, "ca.crt")
+	load := func(bundle []byte) error {
+		t.Helper()
+		if err := os.WriteFile(caFile, bundle, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := pairDialer(pairConfig{tokenFile: token, serverCAFile: caFile}, "kn-controller.kube-neuron.svc")
+		return err
+	}
+
+	if err := load([]byte("not pem")); err == nil {
+		t.Fatal("a CA file without a certificate must be refused")
+	}
+	if exported() {
+		t.Fatal("a refused CA file must record nothing")
+	}
+
+	older, err := pki.NewAuthority(label, time.Now().Add(-72*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer, err := pki.NewAuthority(label, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !older.NotAfter().Before(newer.NotAfter()) {
+		t.Fatal("test setup: the older CA must expire first")
+	}
+	for _, step := range []struct {
+		name   string
+		bundle []byte
+		want   time.Time
+	}{
+		{"bundle", append(newer.CertificatePEM(), older.CertificatePEM()...), older.NotAfter()},
+		{"next load", newer.CertificatePEM(), newer.NotAfter()},
+	} {
+		if err := load(step.bundle); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		got := testutil.ToFloat64(metrics.TLSCertificateNotAfter.WithLabelValues(label))
+		if int64(got) != step.want.Unix() {
+			t.Fatalf("%s: exported expiry = %d, want %d", step.name, int64(got), step.want.Unix())
+		}
+	}
+	exported()
 }

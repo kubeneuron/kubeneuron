@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/kubeneuron/kubeneuron/internal/agentauth"
+	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/pair"
 	"github.com/kubeneuron/kubeneuron/internal/platform/kubernetes"
 )
@@ -120,6 +121,9 @@ func pairDialer(cfg pairConfig, serverName string) (*pair.Dialer, error) {
 	if !pool.AppendCertsFromPEM(caPEM) {
 		return nil, fmt.Errorf("controller server CA %s holds no certificate", cfg.serverCAFile)
 	}
+	// The same bundle the agents trust and export under this name; the
+	// standby stops reaching the leader when it expires.
+	metrics.RecordCertBundleExpiry("controller-server-ca", caPEM)
 	if _, err := os.Stat(cfg.tokenFile); err != nil {
 		return nil, fmt.Errorf("pair token: %w", err)
 	}

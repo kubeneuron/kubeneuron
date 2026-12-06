@@ -75,7 +75,7 @@ The panel and CLI compute period estimates from the incident store. See [how the
 | `kubeneuron_agent_auth_live_gets_total` | counter | `resource` | Agent authentication reads that fell back to the Kubernetes API, by resource. The counter increases when the cache has not synchronized or when an object is missing from it, and when the cache shows an agent's Pod Pending, at most once every 10 seconds for each Pod. If it grows steadily, check the controller's Role and its log. |
 | `kubeneuron_auth_failures_total` | counter | `api` (`operator`, `webhook`, `agent`) | rejected authentication attempts: a credential refused with `401` or `403`, including a refused sign-in (`operator`); for `operator`, also a request refused with `503` because too many authentications are in flight, and a known-bad credential sent again from a throttled source; for `webhook`, also every request while no webhook token is configured, and one per alert in an accepted request that names a node the controller does not know. Single sign-on refusals are not counted. Agent requests are never throttled; throttling of the other endpoints is described below the table. A request of an agent whose Pod has not started running yet is not counted here but in `kubeneuron_agent_auth_refusals_total` |
 | `kubeneuron_agent_auth_refusals_total` | counter | `reason` (`pod_pending`) | agent requests that the controller refused although they are not failed authentications: `pod_pending` when the token passes every check but its Pod has not started running yet, as for a moment after an agent starts. When its registration at start is refused this way, the agent registers again every second, up to five times, then leaves later tries to its registration interval; any other request refused this way waits for its own next try |
-| `kubeneuron_tls_certificate_not_after_seconds` | gauge | `certificate` | NotAfter (unix s) of the TLS certificates and CA bundles listed below; bundles report their earliest expiry. The pair-port server CA a controller loads is not exported: it is the agents' `controller-server-ca` bundle. |
+| `kubeneuron_tls_certificate_not_after_seconds` | gauge | `certificate` | NotAfter (unix s) of the TLS certificates and CA bundles listed below; bundles report their earliest expiry. |
 
 Authentication throttling: after 20 authentication failures from one source
 address within a minute of its first failure, counted together across the
@@ -167,8 +167,9 @@ does charge parked incidents.
     scrape timeout that marks the whole target down.
 
 `certificate` label values: `controller-server-leaf`, `agent-client-ca`,
-`public-server-leaf` (when public TLS is enabled) on the controller;
-`fleet-client-leaf`, `controller-server-ca` on the agent.
+`public-server-leaf` (when public TLS is enabled) and `controller-server-ca`
+(in pair mode) on the controller; `fleet-client-leaf`, `controller-server-ca`
+on the agent.
 
 ## Agent
 
