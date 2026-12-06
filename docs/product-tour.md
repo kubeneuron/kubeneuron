@@ -120,9 +120,8 @@ runs on the nodes; the alert pack next to the dashboard
 ## 8. The operator console
 
 An interactive operator console — **[open it live](https://kubeneuron.com/console)**
-— presents the same incident model as three focused views. Every value
-below is from a real remediation cycle recorded on live EKS (g4dn / Tesla
-T4): a kernel-injected XID 79 (`fell-off-bus`) that walked
+— presents the same incident model as three focused views. The values below
+show one remediation cycle: a kernel-injected XID 79 (`fell-off-bus`) that walked
 cordon → drain → approval → `ReplaceNode` → close-as-replaced.
 
 <video controls autoplay muted loop playsinline poster="assets/tour/console-incidents.png" style="width:100%;border-radius:10px">

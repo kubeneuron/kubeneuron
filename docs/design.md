@@ -469,7 +469,7 @@ exact destructive set.
 ### 2.4b The cloud provider seam (`pkg/cloud`)
 
 Node-scope remediation on virtualized instances (where a PCI-level GPU reset
-is impossible — measured on EC2 g4dn) is a cloud concern behind a
+is impossible — seen on an EKS cluster with one NVIDIA T4) is a cloud concern behind a
 provider-neutral seam. Each provider registers by name and owns three things:
 
 1. **Its providerID scheme** — `InstanceID(providerID)` parses the
