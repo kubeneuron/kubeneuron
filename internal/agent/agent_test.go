@@ -27,6 +27,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/agent/actionjournal"
 	"github.com/kubeneuron/kubeneuron/internal/agent/nvml"
 	"github.com/kubeneuron/kubeneuron/internal/httpapi/httpapitest"
+	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/pkg/accelerator"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -2066,5 +2067,84 @@ func TestSignalSourceReportRetriesWithCurrentAvailability(t *testing.T) {
 	a.reportSignalSources(context.Background())
 	if posts.Load() != 2 {
 		t.Fatalf("got %d posts", posts.Load())
+	}
+}
+
+// A DCGM endpoint is read only through a DCGM client. Without one the agent
+// polls no DCGM field, so its signal-source report must not list nvidia-dcgm
+// as a source with an unread XID field; it says so in a start-up warning
+// instead. With a client the rows stay until a poll reads the field.
+func TestSignalSourceReportDCGMClient(t *testing.T) {
+	cases := []struct {
+		name       string
+		client     bool
+		wantRows   bool
+		wantWarned bool
+	}{
+		{name: "endpoint without client", client: false, wantRows: false, wantWarned: true},
+		{name: "endpoint with client", client: true, wantRows: true, wantWarned: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var reported []types.AgentSignalSource
+			controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == types.AgentSignalSourcesPath {
+					if err := json.NewDecoder(r.Body).Decode(&reported); err != nil {
+						t.Error(err)
+					}
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer controller.Close()
+			dcgmi := filepath.Join(t.TempDir(), "dcgmi")
+			if tc.client {
+				if err := os.WriteFile(dcgmi, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var logged bytes.Buffer
+			a, err := New(Config{
+				NodeName: "gpu-node-1", ControllerURL: controller.URL, AllowInsecureHTTP: true,
+				SpoolPath: t.TempDir() + "/spool.jsonl", ActionJournalPath: t.TempDir() + "/actions.jsonl",
+				HealthListenAddress: "127.0.0.1:0",
+				NVIDIAObservation: NVIDIAObservationConfig{
+					DCGMPath:     dcgmi,
+					DCGMEndpoint: "127.0.0.1:5555",
+				},
+			}, nvml.NewSMI(fakeSMIBinary(t)), slog.New(slog.NewTextHandler(&logged, nil)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = releaseActionJournalLock(a.journalLock) }()
+			if a.health == nil || (a.health.DCGMPath != "") != tc.client {
+				t.Fatalf("want a health source with DCGM client %v, got %+v", tc.client, a.health)
+			}
+			warned := strings.Contains(logged.String(), "level=WARN") && strings.Contains(logged.String(), "no DCGM client found")
+			if warned != tc.wantWarned {
+				t.Errorf("start-up warning logged = %v, want %v; log:\n%s", warned, tc.wantWarned, logged.String())
+			}
+			// What Run marks before its first poll, with a readable kernel log.
+			metrics.SetXIDSourceUnavailable("nvidia-dcgm", "xid-field-unavailable", 1)
+			metrics.SetXIDSourceVia("nvidia-kmsg", "kernel-log-unavailable", "kmsg", 0)
+			a.reportSignalSources(t.Context())
+			if len(reported) == 0 {
+				t.Fatal("no signal-source report")
+			}
+			rows := 0
+			for _, row := range reported {
+				if row.Source == "nvidia-dcgm" {
+					rows++
+					if row.Available || row.Reason != "xid-field-unavailable" {
+						t.Errorf("nvidia-dcgm %s: available=%v reason %q", row.Class, row.Available, row.Reason)
+					}
+				}
+			}
+			if got := rows > 0; got != tc.wantRows {
+				t.Errorf("reported %d nvidia-dcgm row(s), want rows %v", rows, tc.wantRows)
+			}
+			if tc.wantRows && rows != 9 {
+				t.Errorf("reported %d nvidia-dcgm rows, want one per XID class (9)", rows)
+			}
+		})
 	}
 }

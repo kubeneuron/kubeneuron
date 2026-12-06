@@ -519,6 +519,11 @@ func New(cfg Config, driver nvml.GPUDriver, log *slog.Logger) (*Agent, error) {
 		health.BootID = agent.currentBootID()
 		agent.health = health
 	}
+	if health.DCGMEndpoint != "" && health.DCGMPath == "" {
+		// The endpoint alone reads nothing: only a DCGM client polls it.
+		log.Warn("spec.agent.hostTooling.dcgmEndpoint is set but no DCGM client found; DCGM is not read on this node (spec.agent.hostTooling.dcgmiPath names the client)",
+			"dcgmi_path", cfg.NVIDIAObservation.DCGMPath)
+	}
 	// The AMD detection source is independent of the NVIDIA driver: an AMD node
 	// runs no nvidia-smi, so gating it on the NVIDIA runtime would make it
 	// permanently dead exactly where it is needed. Its evidence gate is its own
@@ -1967,7 +1972,9 @@ func (a *Agent) register(ctx context.Context) error {
 // reportSignalSources sends a full snapshot independently of the registration ack.
 func (a *Agent) reportSignalSources(ctx context.Context) {
 	rows := metrics.AgentSignalSources(a.cfg.NodeName)
-	if strings.TrimSpace(a.cfg.NVIDIAObservation.DCGMEndpoint) == "" {
+	// DCGM is a source only where a client polls an endpoint. Without one the
+	// marked-unavailable XID field would blame a field nothing reads.
+	if strings.TrimSpace(a.cfg.NVIDIAObservation.DCGMEndpoint) == "" || a.health == nil || a.health.DCGMPath == "" {
 		rows = slices.DeleteFunc(rows, func(r types.AgentSignalSource) bool { return r.Source == "nvidia-dcgm" })
 	}
 	if len(rows) == 0 {
