@@ -1209,8 +1209,8 @@ func TestParseProfileCSV(t *testing.T) {
 }
 
 // Hardware claims stay conservative: not-applicable only for the documented
-// Turing-vs-Ampere feature splits, and no cell is validated: no run of this
-// project is on record.
+// Turing-vs-Ampere feature splits, and no cell is validated: no run on record
+// has read these series on a GPU.
 func TestHardwareClaimsConservative(t *testing.T) {
 	notApplicableOK := map[int]bool{390: true, 391: true, 392: true, 393: true, 394: true, 395: true, 396: true, 409: true, 419: true, 429: true, 439: true}
 	for _, f := range Default().Fields {

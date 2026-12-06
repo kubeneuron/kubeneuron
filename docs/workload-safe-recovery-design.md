@@ -55,13 +55,12 @@ reset gate (`allowNVIDIAReset`) refuses, the result stays refused; a `refused`
 classification additionally holds a reset the gate would have admitted. Missing
 or contradictory input is `unknown` and `unknown` is refused — there is no
 "assume whole-device". Readiness is a separate fact from layout: a fresh,
-verified-unpartitioned, inventoried report the agent degraded (on a cloud VM
-the hypervisor withholds the PCI reset, so no report there is ever `ready`)
+verified-unpartitioned, inventoried report the agent degraded (where the guest
+has no PCI reset for the device, the report is never `ready`)
 still establishes a `whole-device` layout; the verdict is then `refused` with
 `ReportNotReady`, the one refusal that can stand beside a `whole-device`
-layout. An earlier version of the classifier collapsed such nodes to `unknown`,
-which would have left the layout unreachable where the hypervisor exposes no PCI reset; it was
-corrected before v1.0.0-rc.1. Node-scoped rungs (cordon, drain, reboot, recycle,
+layout.
+Node-scoped rungs (cordon, drain, reboot, recycle,
 replace) are unchanged; the classification exists so a preview can say "this
 node is MIG: a drain destroys N instances in M namespaces". No input comes from
 the exporter. The only new metric is a counter with a closed label set.

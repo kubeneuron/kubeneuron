@@ -1832,7 +1832,7 @@ which reads the bus again. A restart of the node starts the agent again too.
 
 The agent ran the `dcgmi` client configured in `spec.agent.hostTooling`, and a Quick health check completed. Run once on an EKS cluster with one NVIDIA T4.
 
-The agent ran its configured `dcgmi` client inside its container. Seen once on a GKE cluster with one NVIDIA T4.
+The agent ran its configured `dcgmi` client inside its container; the Quick health check it ran ended as failed. Seen once on a GKE cluster with one NVIDIA T4.
 
 If the agent log says `error while loading shared libraries` when starting
 `dcgmi`, include the directory containing the named library in
@@ -2086,8 +2086,8 @@ notification that the restore keeps failing.
 
     On an EKS cluster with one NVIDIA T4 the guest had no PCI reset for the
     device (`/sys/bus/pci/devices/<addr>/reset` did not exist) and the agent
-    withheld the reset capability. No run on record has attempted a reset on
-    such a node. Validate resets on hardware where that file exists.
+    withheld the reset capability. On that cluster a requested reset was
+    refused. No reset has run on such a node. Validate resets on hardware where that file exists.
 
     The agent probes for this during attestation, so such a node **does not
     advertise `reset-device` at all** and the accelerator report says why:

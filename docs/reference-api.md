@@ -840,7 +840,7 @@ rendered as `not-observed` with the failed check as the reason (for example
 and add `DraObservationInvalid` to `reasons`; the raw observation is never
 rendered or digested.
 
-No GPU hardware run on record has called this route.
+No GPU hardware run on record has called this route (`GET /api/v1/nodes/{node}/topology`). The layouts seen on GPU hardware were computed by the impact preview; see [Live cloud evidence](reference-capabilities.md#live-cloud-evidence).
 
 ### Impact preview
 
