@@ -356,7 +356,8 @@ above:
       DCGM_FI_DEV_GPU_TEMP, gauge, GPU temperature in degrees Celsius.
 ```
 
-Every controller-facing alert rule reads one of these nine, so the
+Every controller-facing alert rule reads one of these nine or, for
+`GpuExporterDown`, the exporter's scrape `up` series, so the
 incident-opening rules keep their inputs. What the rollback removes is the
 input of the v0.7 layer built on the added series: the canonical and derived
 `kubeneuron_gpu_*` series they fed stop being recorded (no rule synthesises

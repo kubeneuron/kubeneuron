@@ -174,7 +174,8 @@ authentications are counted but not logged.
 
 3. While you wait, do not try the new token more often than every few
    seconds. Each refused attempt counts as a failure, and 20 failures in a
-   minute from one address are answered with `429` for a minute.
+   minute from one address are answered with `429` for the rest of that
+   minute, which counts from the first failure.
 
 `kubectl patch` changes only the `token` key and keeps the labels `install.sh`
 put on the Secret, so an uninstall with `install.sh` still deletes it (see
@@ -262,7 +263,7 @@ It is not resolved automatically. A `dedup_key` longer than 255 characters,
 the most PagerDuty takes, is sent as `sha256:` and the key's SHA-256 digest
 in hex. With the longest built-in fault class, a node name of 105 characters
 or more can make the `node_kept` key that long, one of 221 or more the
-incident's own key, and one of 83 or more the `successor_kept` key; a longer
+incident's own key, and one of 84 or more the `successor_kept` key; a longer
 fault class name lowers all three numbers. The same key always gives the same
 digest, so the events of one alert still share it.
 
@@ -1218,8 +1219,10 @@ transport retry.
 Diagnostic summaries intentionally do not copy agent command output into the
 general console/API record. They contain a digest and a safe outcome; inspect
 the restricted action evidence through the authorized incident/support path
-when raw output is needed. Treat a reported `unsupported` result as a real
-terminal capability outcome, not as a successful empty diagnostic.
+when raw output is needed. A diagnostic the reporting agent does not support
+ends as `failed` with `diagnostic capability is unsupported by the reporting
+agent`; treat it as a real terminal capability outcome, not as a successful
+empty diagnostic.
 
 Extended diagnostics require a Kubernetes TokenReview identity in both the
 `diagnostics-extended` and `disruption-budget-approver` groups; the shared
@@ -1301,8 +1304,7 @@ approval with a disruption downstream, eligible Pods are stamped with the
 unreachable Pods, and a round that ends without its disruption withdraws the
 notice best effort (`checkpoint-advisory-withdraw`). In `DryRun` no notice is
 stamped; a notice stamped before a switch to `DryRun` is still withdrawn. The
-protocol is in [playbook authoring](playbook-authoring.md). A released
-controller has no such field; this tree carries it as development work.
+protocol is in [playbook authoring](playbook-authoring.md).
 
 **Checkpoint groups.** `groups.enabled: true` inside the
 block makes a disruption's request reach a member's peers (same namespace,
@@ -1317,7 +1319,8 @@ Start with `crossNode: false`.
 
 **Impact preview.** By default, the controller computes, at every park for approval, a durable record of what the
 pending step would touch (the [REST API reference](reference-api.md#impact-preview)
-has the document), hands a three-line summary to the notification channels,
+has the document), hands a short summary to the notification channels (one
+line when no preview could be computed, otherwise two to four),
 and shows it in the panel's incident drawer and in
 `kubeneuronctl incidents impact`. It adds no verb: the listing it reads is
 the one the controller already holds. `requireForApproval: true` turns the
@@ -1408,8 +1411,11 @@ in force for …`, `checkpoint: skipped (…)`, and `checkpoint: complete after 
 …; proceeding with platform.drain`. Rows name at most five Pods and count the
 rest. The `checkpoint:` rows are written under the same bounded coordination
 budget as the requests themselves, not under the step's remaining time. The
-`checkpoint-group-request` rows are not bound by that budget: each is written
-with its own 2-second cap, also after the budget is spent. A `checkpoint:` row
+`checkpoint-group-request` rows are written under that budget too, each also
+capped at 2 seconds. Only one of them is written after the budget is spent,
+under its own 2-second cap: `checkpoint group(s) …: skipped (coordination
+budget spent before the group was listed)`, naming the groups that were not
+asked. A `checkpoint:` row
 whose turn comes after the budget is spent (typically the `complete after` row
 of a wait that ran the budget out) is dropped and logged as `checkpoint audit
 append failed`, while the metrics still count every outcome. The `skipped (step
@@ -1585,7 +1591,8 @@ Confirm with a series the old profile lacked, such as
 `DCGM_FI_DEV_POWER_USAGE`, on the exporter's `/metrics` or in VMSingle.
 
 **Rollback.** Restore the nine-series list from the dependency README in `dcgmExporter.config.data` and run the same two commands. Every controller-facing
-alert rule (`Gpu*`) reads one of those nine series, so no incident-opening
+alert rule (`Gpu*`) reads one of those nine series or, for
+`GpuExporterDown`, the exporter's scrape `up` series, so no incident-opening
 rule loses its input; no controller, agent or store state is involved. The
 canonical and derived `kubeneuron_gpu_*` series that were fed by the added
 fields stop being recorded (there is no `or vector(0)` anywhere, so they go
@@ -1793,8 +1800,8 @@ where it finds `nvidia-smi` but cannot read the NVIDIA GPUs with it, and
 writes why in one line as the termination message of its container, which
 `kubectl describe pod` shows. Readiness of that node is then `Blocked` with
 `AgentStartRefused`. While other agents report GPUs, `GPUVisibility` is
-`False` with the number of such nodes; while no agent reports, it is
-`Unknown` with the same reason (see
+`False` with the reason `SMIMissing` or `DriverUnavailable` and the number of
+such nodes; while no agent reports, it is `Unknown` with that reason (see
 [An agent Pod restarts with exit code 78 or 79](troubleshooting.md#an-agent-pod-restarts-with-exit-code-78-or-79)).
 This is checked in unit tests; it has not run on a live cluster. On a node
 whose PCI bus has no NVIDIA GPU,
@@ -1913,9 +1920,10 @@ A node reboot does not need this attestation. A reboot step always waits for
 approval, and the agent runs it only on a node that is armed for destructive
 actions through `spec.safety.destructiveExecution.nodeSelector` (see
 [Remediation scripts on nodes](#remediation-scripts-on-nodes)). On a node that
-is not armed the reboot is refused, and the incident goes to an operator: the
-controller refuses it before it asks for approval when the agent registered
-the node as not armed; otherwise the agent refuses it. Drain the node first:
+is not armed the reboot is refused, and the incident moves on to the next
+playbook of its ladder (`on_failure.escalate_to`), or goes to an operator when
+there is none: the controller refuses it before it asks for approval when the
+agent registered the node as not armed; otherwise the agent refuses it. Drain the node first:
 the shipped `reboot` playbook cordons and drains it before the reboot step.
 
 **The engine is not there by default.** The NVIDIA GPU Operator ships the
@@ -2022,9 +2030,10 @@ guesses that the stack has settled. Because stopping DCGM also erases the
 attestation the reset gate reads, the quiesce step validates that evidence first
 and pins it for the rest of the playbook — and refuses to stop anything when the
 evidence would not have admitted a reset anyway. This check runs only for an
-incident that names a GPU. For an incident that names only the node, the
-quiesce stops the stack without that check; a per-GPU reset later in that
-incident is not started, and the incident is handed over to an operator.
+incident that names a GPU. An incident that names only the node and whose
+playbook resets a GPU is handed over to an operator before its first step, so
+its quiesce does not run; for a node-only incident whose playbook resets no
+GPU, the quiesce stops the stack without that check.
 
 Monitoring is restored automatically once the incident stops running: the
 node's agent first restores the node's own state, then the controller turns
@@ -2082,7 +2091,8 @@ notification that the restore keeps failing.
     the report gives no other reason why the node is not ready, apart from an
     agent without a DCGM client. KubeNeuron then moves the incident on to the
     next playbook (`on_failure.escalate_to`) before the first step: with the
-    shipped playbooks, `gpu-reset` and `drain-and-reset` move on to `reboot`.
+    shipped playbooks, `gpu-reset` moves on to `drain-and-reset`, which is
+    refused the same way and moves on to `reboot`.
     When no next playbook is configured, the incident goes to a person
     (`NEEDS_HUMAN`) and the node is not cordoned; the handover gives the
     command to cordon it. When such a report comes only after earlier steps
@@ -2172,7 +2182,9 @@ On the EKS and GKE VMs in our runs, the guest kernel exposed no PCI reset and th
   fleet — an EKS managed node group, a self-managed ASG, or Karpenter — because
   the group's health check already owns instance lifecycle. The replacement
   boots clean, attests through the full pipeline, and the terminated node's
-  incident closes as replaced once the node object disappears.
+  incident closes as replaced once the controller has verified the node that
+  took its place: Ready, and its agent reporting its accelerators. The old
+  node object disappearing does not close it on its own.
 - **RecycleNode** stops and starts the *same* EC2 instance. Stop/start detaches
   it from its physical host and reattaches it, so the GPU passthrough is torn
   down and re-established from scratch — same node, EBS volumes and IP, a clean
@@ -2199,7 +2211,7 @@ step is refused before anything is stopped, because stop/start recycle is
 disabled there (see below). When the controller can read that the instance is
 a member of an Auto Scaling group, the refusal comes before approval is
 requested, with a message telling you to use ReplaceNode. A playbook whose
-only cloud step is the recycle, such as `cloud-recycle`, does not start on
+only cloud step is the recycle, such as `kubeneuron-cloud-recycle`, does not start on
 AWS: on a node KubeNeuron may replace, it is skipped before its cordon
 (`recycle-skipped`) and the incident goes on with the next playbook of its
 ladder; on a node outside an EKS managed node group, the incident waits
@@ -2273,8 +2285,11 @@ count the incidents that wait
 (see [Incidents that wait for the cloud provider](#incidents-that-wait-for-the-cloud-provider)).
 Recover such a
 node yourself, for example through Karpenter or its Auto Scaling group: once
-its Node is deleted, the incident ends as `SUPERSEDED` (see
-[When two incidents need to repair the same node](#when-two-incidents-need-to-repair-the-same-node)).
+its Node is deleted, an incident whose current playbook has the `ReplaceNode`
+or `RecycleNode` step ends as `SUPERSEDED` (see
+[When two incidents need to repair the same node](#when-two-incidents-need-to-repair-the-same-node)),
+and one whose current playbook has neither is resolved with the audit action
+`node-replaced`.
 Or close the incident with `kubeneuronctl resolve <incident-id>`.
 
 On AKS (experimental; add-first and remove-first each completed on a live
@@ -2316,7 +2331,8 @@ steps:
   - {name: cordon,  action: Cordon}
   - {name: drain,   action: Drain, timeout: "10m"}
   - {name: replace, action: ReplaceNode, approval: Required, timeout: "10m"}
-# The ASG launches a successor after termination. Its readiness is unconfirmed.
+# The ASG launches a successor after termination. The incident closes once
+# that node is Ready and its agent reports its accelerators.
 ```
 
 A recycle-first ladder, which restarts the instance and replaces it only if
