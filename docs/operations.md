@@ -1093,7 +1093,9 @@ with a VolumeSnapshot as described above.
 A fresh installer run selects the cloud recovery pack. See [Recovery policies](install.md#recovery-policies-installed-by-the-script) for ladder selection and the node-level alpha option.
 
 **Retention:** `deploy/install.sh --uninstall --name NAME --namespace NS`
-retains the SQLite PVC and its incidents/audit data by default. The installer
+retains the SQLite PVC and its incidents/audit data by default. It also
+retains the Managed metrics store's claim `NAME-metrics-store`; the series
+stored there carry node names and GPU UUIDs. The installer
 requests retention with the current root's name and UID on the PVC and waits
 for the operator to remove its owner reference before deleting the root. If
 an older or unavailable operator cannot acknowledge retention, uninstall stops
@@ -1108,6 +1110,13 @@ Managed metrics store's claim `NAME-metrics-store` when it is labelled as this
 installation's; physical volume disposal follows the StorageClass reclaim
 policy. External PostgreSQL, an External metrics store and their data are
 never deleted by the installer.
+
+When this is the last installation in the cluster, `--delete-data` also
+tries to empty `/var/lib/kube-neuron` on the nodes where this installation's
+agent Pods run. That directory holds the only copy of each agent's action
+journal. Copy what you need first;
+[Uninstall](uninstall.md#remove-the-installation-and-clean-up-its-data)
+lists what the directory contains.
 
 Directly deleting a root with `kubectl delete` still garbage-collects its owned
 PVC. Deleting the runtime namespace also deletes retained PVCs. Use backups
@@ -1444,8 +1453,11 @@ same reason and may be missing from the trail; the `skipped` count is not.
 
 **Disabling and rollback.** Set `enabled: false` or remove the block. The
 compiled configuration drops the policy, the controller stops waiting on the
-next config reload, and the operator removes `patch` from the controller's
-`pods` rule on the next reconcile. Request annotations already stamped on
+next config reload, and on the next reconcile the operator removes the
+controller's ServiceAccount from the `<name>-controller-checkpoint`
+ClusterRoleBinding. That binding points at the
+`kubeneuron-controller-checkpoint` ClusterRole, the only rule that lets the
+controller `patch` Pods; the binding and the ClusterRole themselves stay. Request annotations already stamped on
 Pods are durable history: they are harmless, nothing reads them once the
 policy is off, and they need no cleanup. Disable the policy before rolling
 back to a release that does not understand it.
@@ -1872,10 +1884,15 @@ reject a duplicate, a malformed vendor id, an option key that is not 1 to
 63 characters of `[A-Za-z0-9._-]` starting with a letter or digit, a relative or `..` path, a device outside `/dev/`, and
 `/dev/kmsg` (the operator mounts it itself when node-level actions are enabled). Adapter tool directories come after the system
 directories on `PATH`, so a host binary never shadows one the agent image
-ships. When `spec.agent.hostTooling` is unset, the first `libDirs` entry of the
-first adapter (in vendor order) is also mounted at `/lib64`, for the same
+ships. When `spec.agent.hostTooling` is unset or node-level actions are off, the
+first `libDirs` entry of the first adapter that has `libDirs` (in vendor
+order) is also mounted at `/lib64`, for the same
 loader reason as the NVIDIA tooling below: it must then contain the dynamic
 loader its tools need. Adapter tooling does not arm `--require-real-driver`.
+Without node-level actions the operator mounts no adapter `devices`, and
+`spec.agent.hostTooling` is not applied, except its `dcgmEndpoint`:
+`dcgmiPath` and its bin and lib directories have no effect. An adapter's
+`binDirs` and `libDirs` stay mounted read-only.
 
 **Mixed fleets.** One agent DaemonSet runs on every accelerator node, so an
 adapter enabled for the installation also starts on nodes without that
@@ -2676,8 +2693,7 @@ suite is a separate, gated target that always destroys its cluster afterward.
   Service really serves the port the checked-in endpoint names) and waits
   for the root to be Ready. A missing root, a lock that disagrees with the
   script, a download that does not verify, or a Service on another port
-  stops the phase with the cause named; nothing is skipped. This phase has
-  not yet been run on hardware.
+  stops the phase with the cause named; nothing is skipped.
 - **`test-observability`:** read-only phase that checks the profile ConfigMap,
   the dcgm-exporter rollout and its T0/T1 series (with `UUID`/`modelName`
   labels), and, on the VictoriaMetrics stack `deploy-observability`
@@ -2700,8 +2716,10 @@ suite is a separate, gated target that always destroys its cluster afterward.
   no remote apply, the README's install order with bounded gates, the
   fail-closed token copy, and refused lock drift, checksum mismatch, missing
   root and port drift). Both phases are steps of the workflow, after
-  `deploy` and before every injection phase. Both ran on hardware for the
-  first time in the v0.8.0 candidate's G3 run (2026-11-05, EKS g4dn).
+  `deploy` and before every injection phase. Neither phase has run on
+  hardware for the v1.0.0 release candidates: the live runs used their own
+  scripts and did not call these phases. They are checked offline only, by
+  `make verify-hw-e2e-observability`.
 
 ### When it runs
 
