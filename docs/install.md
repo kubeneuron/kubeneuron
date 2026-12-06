@@ -369,7 +369,8 @@ operator; see [Metrics path](#metrics-path-specobservability).
   The alert expressions aggregate to the node and GPU, so the workload
   labels never reach an alert, also with `keepWorkloadLabels: true`.
   vmalert reaches nothing but DNS, the store and the controller Pods on
-  ports 8080 and 8090 (the controller Service's port 8080 leads to 8090);
+  ports 8080 and 8090 (with a PostgreSQL workflow store the controller
+  Service's port 8080 leads to 8090, otherwise to 8080);
   with `tls.publicServerSecretRef` it speaks https and verifies the
   controller with that Secret's `ca.crt`. The operator copies the PEM
   certificates in `ca.crt`, and nothing else, into the ConfigMap
@@ -669,7 +670,8 @@ Foreign material in the
 managed Secrets is only read and warned about, never overwritten, and
 per-workload TLS revisions roll exactly the consumers that mount changed
 material. The operator reads these Secrets each time it reconciles the
-installation, every 3 minutes when nothing else changes, and does not watch
+installation, when nothing else changes every 2 minutes while a Managed
+collector scrapes dcgm-exporter and every 3 minutes otherwise, and does not watch
 them, so a Secret that is replaced or deleted is not acted on at once.
 
 To bring your own PKI instead, you (or an offline issuer) create the
