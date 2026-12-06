@@ -840,13 +840,19 @@ func (r *KubeNeuronReconciler) updateChildConfigurationStatuses(
 		}
 	}
 
+	// One refused status write does not hold back the others: on a server
+	// without CRD validation ratcheting (Kubernetes 1.29) the API refuses every
+	// write to a stored object that breaks a newer admission rule, the status
+	// write included. Each object is attempted and the errors are returned
+	// together, so the pass is still retried and the cause logged.
+	var errs []error
 	for i := range playbooks {
 		book := &playbooks[i]
 		if book.Spec.KubeNeuronRef != installation.Name {
 			continue
 		}
 		if err := r.updateGPUPlaybookStatus(ctx, book, snapshot, validationErr); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 	profileNames := make(map[string]bool, len(acceleratorProfiles))
@@ -861,7 +867,7 @@ func (r *KubeNeuronReconciler) updateChildConfigurationStatuses(
 			continue
 		}
 		if err := r.updateGPURemediationPolicyStatus(ctx, installation, policy, books, profileNames, validationErr); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 	for i := range acceleratorProfiles {
@@ -870,7 +876,7 @@ func (r *KubeNeuronReconciler) updateChildConfigurationStatuses(
 			continue
 		}
 		if err := r.updateAcceleratorRuntimeProfileStatus(ctx, profile, validationErr); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 	for i := range mappings {
@@ -879,7 +885,7 @@ func (r *KubeNeuronReconciler) updateChildConfigurationStatuses(
 			continue
 		}
 		if err := r.updateGPUSignalMappingStatus(ctx, installation, mapping, validationErr); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 	// The two kinds below compile into the snapshot and can fail the whole
@@ -903,7 +909,7 @@ func (r *KubeNeuronReconciler) updateChildConfigurationStatuses(
 			continue
 		}
 		if err := r.updateGPUMaintenanceWindowStatus(ctx, installation, window, validationErr); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 	for i := range nodeConfigs {
@@ -912,10 +918,10 @@ func (r *KubeNeuronReconciler) updateChildConfigurationStatuses(
 			continue
 		}
 		if err := r.updateGPUNodeConfigStatus(ctx, installation, nodeConfig, validationErr); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // updateGPUMaintenanceWindowStatus publishes whether a window actually reached

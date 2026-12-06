@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
 )
@@ -194,5 +195,67 @@ func TestStoredMaintenanceWindowWithExpressionsReportsReason(t *testing.T) {
 	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != "CompilationFailed" ||
 		ready.ObservedGeneration != window.Generation || !strings.Contains(ready.Message, "use matchLabels") {
 		t.Fatalf("unexpected Ready condition for legacy selector: %+v", ready)
+	}
+}
+
+// TestRefusedChildStatusWriteDoesNotHoldBackTheOthers: on a server without
+// CRD validation ratcheting (Kubernetes 1.29) the API refuses every write to a
+// stored object that breaks a newer admission rule, its status write
+// included. That refusal must not stop the status of the other children; it
+// is still returned, so the pass is retried and the cause logged.
+func TestRefusedChildStatusWriteDoesNotHoldBackTheOthers(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := kubeneuronv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	for _, refused := range compiledChildKinds(t) {
+		t.Run(refused, func(t *testing.T) {
+			installation := testKubeNeuron()
+			objects := []client.Object{installation}
+			made := map[string]client.Object{}
+			for _, kind := range compiledChildKinds(t) {
+				obj := newChildOfKind(t, scheme, kind, installation.Name)
+				made[kind] = obj
+				objects = append(objects, obj)
+			}
+			refusal := errors.New("admission refused the write")
+			c := fake.NewClientBuilder().WithScheme(scheme).
+				WithObjects(objects...).
+				WithStatusSubresource(objects...).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+						if obj.GetName() == made[refused].GetName() {
+							return refusal
+						}
+						return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+					},
+				}).
+				Build()
+			r := &KubeNeuronReconciler{Client: c, Scheme: scheme}
+
+			ctx := context.Background()
+			policies, playbooks, mappings, maintenance, nodeConfigs, profiles, err := r.configuration(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = r.updateChildConfigurationStatuses(ctx, installation,
+				policies, playbooks, mappings, profiles, maintenance, nodeConfigs,
+				nil, errCompileForTest)
+			if !errors.Is(err, refusal) {
+				t.Fatalf("status pass returned %v, want the refused write reported", err)
+			}
+			for kind, obj := range made {
+				if kind == refused {
+					continue
+				}
+				fetched := obj.DeepCopyObject().(client.Object)
+				if err := c.Get(ctx, client.ObjectKeyFromObject(obj), fetched); err != nil {
+					t.Fatalf("%s: %v", kind, err)
+				}
+				if meta.FindStatusCondition(conditionsOf(t, fetched), "Ready") == nil {
+					t.Errorf("%s got no status after the %s status write was refused", kind, refused)
+				}
+			}
+		})
 	}
 }
