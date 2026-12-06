@@ -485,6 +485,8 @@ Fleet readiness accepts `limit` (1–500), opaque `cursor`, `state`
 `tenant`, `cluster`, and `stale=true`. Tenant and cluster filters map to the
 node labels `kubeneuron.io/tenant` and `kubeneuron.io/cluster`; they are a
 filtering contract, not a substitute for Kubernetes RBAC on the API itself.
+KubeNeuron does not set or protect these labels; see
+[qualification](#runtime-contract-qualifications-evidence-only).
 
 On a kind cluster with v1.0.0-rc.2, the filter `state=NotApplicable`
 returned `400`. That controller accepts the first four states above.
@@ -1163,7 +1165,9 @@ A plan has a non-empty selector, one action class, immutable `policy_ref` and
 positive quotas, `no_active_incident=true`, two distinct approval roles, and an
 expiry. REST defaults a missing expiry to 24 hours; the Kubernetes CRD requires
 one explicitly. The attached simulation must be permitted **and** match the
-plan action, target scope, tenant/cluster boundary and configuration digest.
+plan action, target scope, tenant/cluster scope and configuration digest. A plan matches
+nodes by the same `kubeneuron.io/tenant` and `kubeneuron.io/cluster` node
+labels, which KubeNeuron does not set or protect.
 The live canary evaluator also compares the current captured digest to that
 binding; `ConfigurationChanged` blocks an effect instead of reusing a prior
 approval after a policy/profile revision.
@@ -1228,8 +1232,8 @@ could become ready. The cohort is at most 32 nodes, every member must be
 `Exact` against the same profile and compiled configuration and carry the
 same tenant and cluster. The tenant and cluster are read from the node labels
 `kubeneuron.io/tenant` and `kubeneuron.io/cluster`, never copied from the
-request. KubeNeuron does not set or protect these labels: whoever may label
-Nodes decides them. A request whose `tenant` or `cluster` differs from a
+request. KubeNeuron does not set or protect these labels: whoever may label Nodes decides them,
+and by default that includes each node's kubelet for its own Node. A request whose `tenant` or `cluster` differs from a
 node's labels, or a cohort whose nodes differ among themselves, is refused
 with `409`. Observe strict-decodes only `{"actor","resource_version?"}`;
 the controller captures all evidence itself. Both mutations require an
