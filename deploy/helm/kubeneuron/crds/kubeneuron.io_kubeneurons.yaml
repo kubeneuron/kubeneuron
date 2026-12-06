@@ -285,7 +285,8 @@ spec:
                         description: |-
                           ScriptsDir optionally mounts operator-provisioned remediation scripts
                           read-only at /etc/kube-neuron/scripts (the agent's --scripts-dir).
-                          No playbook action runs a script, so the mount executes nothing.
+                          No GPUPlaybook action runs a script, so in an installation managed by
+                          this operator the mount executes nothing.
                         type: string
                         x-kubernetes-validations:
                         - message: scriptsDir must be an absolute host path without
@@ -436,18 +437,17 @@ spec:
                   omitted or explicitly disabled.
                 properties:
                   clickHouse:
-                    description: |-
-                      DependencySpec describes a dependency managed by its own upstream operator
-                      or supplied as an existing endpoint.
+                    description: ClickHouse is the archive store. Only Disabled is
+                      accepted.
                     properties:
                       endpoint:
                         type: string
                       mode:
                         default: External
                         description: |-
-                          IntegrationMode says who provides a dependency. External: it already exists
-                          and KubeNeuron uses the endpoint it is given. Managed: the KubeNeuron
-                          operator deploys it. Disabled: KubeNeuron does not use it.
+                          IntegrationMode says who provides a dependency: External, Managed or
+                          Disabled. Which of these a field accepts, and what each does there, is
+                          said on the field.
                         enum:
                         - External
                         - Managed
@@ -556,8 +556,10 @@ spec:
                       bcrypt password hash (generate with
                       `htpasswd -bnBC 12 "" 'pass' | tr -d ':\n'`). Namespace must be
                       omitted. The operator mounts the Secret; hashes are re-read per
-                      attempt, so rotation needs no restart. Key is accepted and not used:
-                      the whole Secret is mounted into the Pod.
+                      attempt, so rotation needs no restart. Key is accepted and not used: the
+                      whole Secret is mounted, and every key of it is one user (the key is the
+                      user name, the value its bcrypt hash). An extra key in that Secret is an
+                      extra sign-in.
                     properties:
                       key:
                         maxLength: 253
@@ -888,7 +890,8 @@ spec:
                       notification as versioned JSON; key "token" (optional) is sent as an
                       Authorization bearer credential. Namespace must be omitted. Delivery
                       is retried with backoff and dead-lettered to the log on failure. Key is
-                      accepted and not used: the whole Secret is mounted into the Pod.
+                      accepted and not used: the whole Secret is mounted, and the keys url
+                      (required) and token (optional) are read.
                     properties:
                       key:
                         maxLength: 253
@@ -934,16 +937,17 @@ spec:
                       Alertmanager names the user's Alertmanager. It is informational: the
                       controller receives alerts on its own webhooks and never calls it. Left
                       out, there is none; the Managed store sends metric alerts to the
-                      controller without one.
+                      controller without one. Only External is accepted. The endpoint is
+                      accepted and not read.
                     properties:
                       endpoint:
                         type: string
                       mode:
                         default: External
                         description: |-
-                          IntegrationMode says who provides a dependency. External: it already exists
-                          and KubeNeuron uses the endpoint it is given. Managed: the KubeNeuron
-                          operator deploys it. Disabled: KubeNeuron does not use it.
+                          IntegrationMode says who provides a dependency: External, Managed or
+                          Disabled. Which of these a field accepts, and what each does there, is
+                          said on the field.
                         enum:
                         - External
                         - Managed
@@ -1048,9 +1052,9 @@ spec:
                         type: string
                       mode:
                         description: |-
-                          IntegrationMode says who provides a dependency. External: it already exists
-                          and KubeNeuron uses the endpoint it is given. Managed: the KubeNeuron
-                          operator deploys it. Disabled: KubeNeuron does not use it.
+                          IntegrationMode says who provides a dependency: External, Managed or
+                          Disabled. Which of these a field accepts, and what each does there, is
+                          said on the field.
                         enum:
                         - External
                         - Managed
@@ -1138,7 +1142,8 @@ spec:
                       Grafana shows the dashboards. Managed runs the official, unmodified
                       Grafana image (AGPL-3.0) with the store as its datasource and the
                       KubeNeuron dashboards provisioned; External is the user's own Grafana,
-                      which loads the dashboard files itself.
+                      which loads the dashboard files itself. Disabled: not used. External:
+                      accepted; the endpoint is not read.
                     properties:
                       datasource:
                         description: |-
@@ -1185,9 +1190,9 @@ spec:
                         type: string
                       mode:
                         description: |-
-                          IntegrationMode says who provides a dependency. External: it already exists
-                          and KubeNeuron uses the endpoint it is given. Managed: the KubeNeuron
-                          operator deploys it. Disabled: KubeNeuron does not use it.
+                          IntegrationMode says who provides a dependency: External, Managed or
+                          Disabled. Which of these a field accepts, and what each does there, is
+                          said on the field.
                         enum:
                         - External
                         - Managed
@@ -1269,7 +1274,7 @@ spec:
                       (Prometheus with its OTLP receiver enabled; remote write is not
                       supported). With an External collector the store is not written by
                       KubeNeuron: an External store then only names the datasource a
-                      Managed Grafana reads.
+                      Managed Grafana reads. Disabled: not used.
                     properties:
                       authorizationSecretRef:
                         description: |-
@@ -1391,9 +1396,9 @@ spec:
                         type: object
                       mode:
                         description: |-
-                          IntegrationMode says who provides a dependency. External: it already exists
-                          and KubeNeuron uses the endpoint it is given. Managed: the KubeNeuron
-                          operator deploys it. Disabled: KubeNeuron does not use it.
+                          IntegrationMode says who provides a dependency: External, Managed or
+                          Disabled. Which of these a field accepts, and what each does there, is
+                          said on the field.
                         enum:
                         - External
                         - Managed
@@ -1417,16 +1422,16 @@ spec:
                     description: |-
                       VictoriaMetrics is deprecated: use store. It names a query address,
                       not an OTLP destination, so the collector never sends to it; with no
-                      store the collector drops what it receives.
+                      store the collector drops what it receives. Only External is accepted.
                     properties:
                       endpoint:
                         type: string
                       mode:
                         default: External
                         description: |-
-                          IntegrationMode says who provides a dependency. External: it already exists
-                          and KubeNeuron uses the endpoint it is given. Managed: the KubeNeuron
-                          operator deploys it. Disabled: KubeNeuron does not use it.
+                          IntegrationMode says who provides a dependency: External, Managed or
+                          Disabled. Which of these a field accepts, and what each does there, is
+                          said on the field.
                         enum:
                         - External
                         - Managed
@@ -1757,13 +1762,15 @@ spec:
                   impactPreview:
                     description: |-
                       ImpactPreview, when enabled, computes a durable impact-preview/v1 record
-                      for every approval round: the node and its device topology, the
-                      workloads the downstream disruption would touch and which of them can
-                      checkpoint, and the warnings a human should read before approving. An
-                      approve that carries an impact_digest is refused when the digest does
-                      not match the round's current preview; an approve that carries none is
-                      not checked against the preview. With requireForApproval every approve
-                      must carry the matching digest. Previews are enabled by default.
+                      for every approval round: the node and its device topology, the workloads
+                      the downstream disruption would touch and which of them can checkpoint,
+                      and the warnings a human should read before approving. While impact
+                      previews are enabled, an approve that carries an impact_digest is refused
+                      when the digest is not that of the round's current preview, also when the
+                      round has no preview; an approve that carries none is not checked against
+                      the preview. With requireForApproval every approve must carry the
+                      matching digest. While previews are disabled no digest is checked.
+                      Previews are enabled by default.
                     properties:
                       budget:
                         default: 15s
@@ -1903,9 +1910,9 @@ spec:
                         description: |-
                           Enabled turns the taint on. The taint is applied only while
                           spec.safety.executionMode is Enabled: under DryRun and Paused no taint
-                          is added and an existing one is removed. Incidents of the class
-                          ecc-dbe-history, which counts errors over the device's lifetime, do not
-                          taint the node. Default false, and false is also what an absent block
+                          is added and an existing one is removed. An incident of the class
+                          ecc-dbe-history does not taint the node, and a dry-run incident does
+                          not either. Default false, and false is also what an absent block
                           means: KubeNeuron does not touch node scheduling until somebody asks it
                           to.
                         type: boolean

@@ -19,6 +19,8 @@ that the controller has loaded the published configuration.
 
 The browser holds a session cookie. The leading controller holds the session in memory. Signing out, a controller restart or failover ends it. Password, SSO and shared static token sessions last up to 12 hours. Once the controller reads a rotated static token, the next request ends a session opened with the old token. When a request from an open panel is refused because its session ended, the panel shows the sign-in form with the message "Your session ended. Sign in again."
 
+Password sign-in accounts come from the Secret that `spec.auth.users` names. Every key of that Secret is one account, whatever `key` the reference names: the key is the user name and the value its bcrypt hash.
+
 A Kubernetes token opens a session for up to **1 hour**. The controller checks RBAC on each request using the identity and groups from sign-in. A token expiry, revocation or group change after sign-in takes effect for that user at the next sign-in. For actions that require verified Kubernetes group membership, such as an Extended health check or an autonomy approval, use `kubeneuronctl` with your Kubernetes bearer token.
 
 ## Tokens
@@ -1246,7 +1248,7 @@ the bake needs fresh accelerator evidence observed after the effect and passing
 the shared evaluator. Its deterministic effect record remains retained until
 the plan expires, preventing a retention sweep from enabling a repeat dispatch.
 
-`GPUAutonomyPlan` creation is safe to enable for review, but the stock
+Creating an autonomy plan through the API is safe for review: the stock
 controller has **no hardware autonomy executor**. It records a
 `simulation-only` canary and never touches a device. Before wiring a
 hardware-qualified adapter, rehearse these operations in a non-production

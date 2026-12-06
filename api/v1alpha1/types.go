@@ -18,9 +18,9 @@ const (
 	ExecutionModePaused  ExecutionMode = "Paused"
 )
 
-// IntegrationMode says who provides a dependency. External: it already exists
-// and KubeNeuron uses the endpoint it is given. Managed: the KubeNeuron
-// operator deploys it. Disabled: KubeNeuron does not use it.
+// IntegrationMode says who provides a dependency: External, Managed or
+// Disabled. Which of these a field accepts, and what each does there, is
+// said on the field.
 // +kubebuilder:validation:Enum=External;Managed;Disabled
 type IntegrationMode string
 
@@ -473,7 +473,8 @@ type HostToolingSpec struct {
 	LibDirs []string `json:"libDirs,omitempty"`
 	// ScriptsDir optionally mounts operator-provisioned remediation scripts
 	// read-only at /etc/kube-neuron/scripts (the agent's --scripts-dir).
-	// No playbook action runs a script, so the mount executes nothing.
+	// No GPUPlaybook action runs a script, so in an installation managed by
+	// this operator the mount executes nothing.
 	// +kubebuilder:validation:XValidation:rule="self.startsWith('/') && !self.contains(':')",message="scriptsDir must be an absolute host path without ':'"
 	ScriptsDir string `json:"scriptsDir,omitempty"`
 	// DCGMEndpoint is where this node's DCGM host engine listens. Runtime
@@ -579,13 +580,15 @@ type SafetySpec struct {
 	// read.
 	AcceleratorHealth *AcceleratorHealthSpec `json:"acceleratorHealth,omitempty"`
 	// ImpactPreview, when enabled, computes a durable impact-preview/v1 record
-	// for every approval round: the node and its device topology, the
-	// workloads the downstream disruption would touch and which of them can
-	// checkpoint, and the warnings a human should read before approving. An
-	// approve that carries an impact_digest is refused when the digest does
-	// not match the round's current preview; an approve that carries none is
-	// not checked against the preview. With requireForApproval every approve
-	// must carry the matching digest. Previews are enabled by default.
+	// for every approval round: the node and its device topology, the workloads
+	// the downstream disruption would touch and which of them can checkpoint,
+	// and the warnings a human should read before approving. While impact
+	// previews are enabled, an approve that carries an impact_digest is refused
+	// when the digest is not that of the round's current preview, also when the
+	// round has no preview; an approve that carries none is not checked against
+	// the preview. With requireForApproval every approve must carry the
+	// matching digest. While previews are disabled no digest is checked.
+	// Previews are enabled by default.
 	ImpactPreview *ImpactPreviewSpec `json:"impactPreview,omitempty"`
 }
 
@@ -834,9 +837,9 @@ const (
 type TaintDegradedNodesSpec struct {
 	// Enabled turns the taint on. The taint is applied only while
 	// spec.safety.executionMode is Enabled: under DryRun and Paused no taint
-	// is added and an existing one is removed. Incidents of the class
-	// ecc-dbe-history, which counts errors over the device's lifetime, do not
-	// taint the node. Default false, and false is also what an absent block
+	// is added and an existing one is removed. An incident of the class
+	// ecc-dbe-history does not taint the node, and a dry-run incident does
+	// not either. Default false, and false is also what an absent block
 	// means: KubeNeuron does not touch node scheduling until somebody asks it
 	// to.
 	// +kubebuilder:default=false
@@ -920,7 +923,8 @@ type NotificationsSpec struct {
 	// notification as versioned JSON; key "token" (optional) is sent as an
 	// Authorization bearer credential. Namespace must be omitted. Delivery
 	// is retried with backoff and dead-lettered to the log on failure. Key is
-	// accepted and not used: the whole Secret is mounted into the Pod.
+	// accepted and not used: the whole Secret is mounted, and the keys url
+	// (required) and token (optional) are read.
 	Webhook *SecretReference `json:"webhook,omitempty"`
 	// PagerDuty references a Secret in spec.namespace containing a PagerDuty
 	// Events API v2 routing key. Key defaults to "routing-key". Namespace
@@ -939,8 +943,10 @@ type AuthSpec struct {
 	// bcrypt password hash (generate with
 	// `htpasswd -bnBC 12 "" 'pass' | tr -d ':\n'`). Namespace must be
 	// omitted. The operator mounts the Secret; hashes are re-read per
-	// attempt, so rotation needs no restart. Key is accepted and not used:
-	// the whole Secret is mounted into the Pod.
+	// attempt, so rotation needs no restart. Key is accepted and not used: the
+	// whole Secret is mounted, and every key of it is one user (the key is the
+	// user name, the value its bcrypt hash). An extra key in that Secret is an
+	// extra sign-in.
 	Users *SecretReference `json:"users,omitempty"`
 	// OIDC enables single sign-on through any spec-compliant provider
 	// (Okta, Keycloak, Dex, Entra, Google, …).
@@ -1077,13 +1083,14 @@ type DependencySpec struct {
 type ObservabilitySpec struct {
 	// VictoriaMetrics is deprecated: use store. It names a query address,
 	// not an OTLP destination, so the collector never sends to it; with no
-	// store the collector drops what it receives.
+	// store the collector drops what it receives. Only External is accepted.
 	// +optional
 	VictoriaMetrics *DependencySpec `json:"victoriaMetrics,omitempty"`
 	// Alertmanager names the user's Alertmanager. It is informational: the
 	// controller receives alerts on its own webhooks and never calls it. Left
 	// out, there is none; the Managed store sends metric alerts to the
-	// controller without one.
+	// controller without one. Only External is accepted. The endpoint is
+	// accepted and not read.
 	// +optional
 	Alertmanager *DependencySpec `json:"alertmanager,omitempty"`
 	// Collector receives OTLP over HTTP from the controller and the agents,
@@ -1099,13 +1106,14 @@ type ObservabilitySpec struct {
 	// (Prometheus with its OTLP receiver enabled; remote write is not
 	// supported). With an External collector the store is not written by
 	// KubeNeuron: an External store then only names the datasource a
-	// Managed Grafana reads.
+	// Managed Grafana reads. Disabled: not used.
 	// +optional
 	Store *MetricsStoreSpec `json:"store,omitempty"`
 	// Grafana shows the dashboards. Managed runs the official, unmodified
 	// Grafana image (AGPL-3.0) with the store as its datasource and the
 	// KubeNeuron dashboards provisioned; External is the user's own Grafana,
-	// which loads the dashboard files itself.
+	// which loads the dashboard files itself. Disabled: not used. External:
+	// accepted; the endpoint is not read.
 	// +optional
 	Grafana *GrafanaSpec `json:"grafana,omitempty"`
 }
@@ -1255,6 +1263,7 @@ type GrafanaDatasourceSpec struct {
 // omitted or explicitly disabled.
 // +kubebuilder:validation:XValidation:rule="!has(self.clickHouse) || self.clickHouse.mode == 'Disabled'",message="clickHouse currently supports only Disabled mode"
 type ArchiveSpec struct {
+	// ClickHouse is the archive store. Only Disabled is accepted.
 	ClickHouse *DependencySpec `json:"clickHouse,omitempty"`
 }
 
@@ -1450,15 +1459,18 @@ type GPURemediationPolicySpec struct {
 	Parameters  map[string]string `json:"parameters,omitempty"`
 	// Mode says who authorises the steps that need authorisation, for the
 	// incidents this policy matches. A step needs it when the playbook sets
-	// approval Required, when its action is Reboot, RecycleNode or
-	// ReplaceNode, when it is a node-level action, and when it removes a node
-	// after its replacement was added. DryRun simulates every step. Approval
-	// (the default) waits for a named person before each such step. Automatic
-	// authorises such a step without a person, within spec.automatic, only in
-	// a playbook that recycles or replaces the node and for the cordon after
-	// an interruption notice; any other such step still waits for a person.
-	// The installation-wide spec.safety.executionMode still applies: under
-	// DryRun nothing executes.
+	// approval Required; when its action is Reboot, RecycleNode or ReplaceNode;
+	// when it is a node-level action; and, under the add-first replacement
+	// strategy, when it is the cordon, drain or evict step before a replacement
+	// while no replacement node has been accepted yet. DryRun simulates every
+	// step. Approval (the default) waits for a named person before each such
+	// step. Automatic authorises such steps without a person only for an
+	// incident whose playbook, or a playbook it escalates to, includes a
+	// RecycleNode or ReplaceNode step, and for the cordon of a
+	// cloud-interruption incident; it stays within spec.automatic and the
+	// policy's node pools, and it never authorises a node-level action, Reboot
+	// included. Every other such step waits for a person. The installation-wide
+	// spec.safety.executionMode still applies: under DryRun nothing executes.
 	// +kubebuilder:validation:Enum=DryRun;Approval;Automatic
 	// +optional
 	Mode string `json:"mode,omitempty"`
@@ -1579,8 +1591,9 @@ type AutomaticRecoverySpec struct {
 	// +optional
 	MinUnhealthyNodes int32 `json:"minUnhealthyNodes,omitempty"`
 	// MaxCheckpointAgeMinutes requires a recent worker-reported checkpoint
-	// before a Drain step that this policy authorises. Zero disables the
-	// requirement.
+	// before a Drain step that this policy authorises. A Drain step that needs
+	// no authorisation (approval None, or no approval set) is not checked. Zero
+	// disables the requirement.
 	// +kubebuilder:validation:Minimum=0
 	MaxCheckpointAgeMinutes int32 `json:"maxCheckpointAgeMinutes,omitempty"`
 	// AllowUnknownCheckpoint permits automatic drain when a worker or its
@@ -2104,8 +2117,7 @@ type GPUAutonomyApprovalsSpec struct {
 
 // GPUAutonomyPlanSpec is a declarative record of a narrow autonomous effect
 // envelope. The operator validates it and computes its digest; the runtime
-// does not act on this resource. It does not replace the controller's global
-// execution mode.
+// does not act on this resource.
 // +kubebuilder:validation:XValidation:rule="has(self.selector.matchLabels) && self.selector.matchLabels.size() > 0",message="selector.matchLabels is required and cannot select every node"
 // +kubebuilder:validation:XValidation:rule="!has(self.selector.matchExpressions) || self.selector.matchExpressions.size() == 0",message="selector supports matchLabels only"
 // +kubebuilder:validation:XValidation:rule="self.policyRef.contains('@sha256:') || self.policyRef.contains('#')",message="policyRef must name an immutable revision"

@@ -54,8 +54,7 @@ spec:
             description: |-
               GPUAutonomyPlanSpec is a declarative record of a narrow autonomous effect
               envelope. The operator validates it and computes its digest; the runtime
-              does not act on this resource. It does not replace the controller's global
-              execution mode.
+              does not act on this resource.
             properties:
               allowedActions:
                 description: |-

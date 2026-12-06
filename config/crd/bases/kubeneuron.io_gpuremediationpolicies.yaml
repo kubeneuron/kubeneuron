@@ -111,8 +111,9 @@ spec:
                   maxCheckpointAgeMinutes:
                     description: |-
                       MaxCheckpointAgeMinutes requires a recent worker-reported checkpoint
-                      before a Drain step that this policy authorises. Zero disables the
-                      requirement.
+                      before a Drain step that this policy authorises. A Drain step that needs
+                      no authorisation (approval None, or no approval set) is not checked. Zero
+                      disables the requirement.
                     format: int32
                     minimum: 0
                     type: integer
@@ -298,15 +299,18 @@ spec:
                 description: |-
                   Mode says who authorises the steps that need authorisation, for the
                   incidents this policy matches. A step needs it when the playbook sets
-                  approval Required, when its action is Reboot, RecycleNode or
-                  ReplaceNode, when it is a node-level action, and when it removes a node
-                  after its replacement was added. DryRun simulates every step. Approval
-                  (the default) waits for a named person before each such step. Automatic
-                  authorises such a step without a person, within spec.automatic, only in
-                  a playbook that recycles or replaces the node and for the cordon after
-                  an interruption notice; any other such step still waits for a person.
-                  The installation-wide spec.safety.executionMode still applies: under
-                  DryRun nothing executes.
+                  approval Required; when its action is Reboot, RecycleNode or ReplaceNode;
+                  when it is a node-level action; and, under the add-first replacement
+                  strategy, when it is the cordon, drain or evict step before a replacement
+                  while no replacement node has been accepted yet. DryRun simulates every
+                  step. Approval (the default) waits for a named person before each such
+                  step. Automatic authorises such steps without a person only for an
+                  incident whose playbook, or a playbook it escalates to, includes a
+                  RecycleNode or ReplaceNode step, and for the cordon of a
+                  cloud-interruption incident; it stays within spec.automatic and the
+                  policy's node pools, and it never authorises a node-level action, Reboot
+                  included. Every other such step waits for a person. The installation-wide
+                  spec.safety.executionMode still applies: under DryRun nothing executes.
                 enum:
                 - DryRun
                 - Approval

@@ -1158,6 +1158,12 @@ operator rationale and can be retried safely with its idempotency key.
 | `POST /api/v1/autonomy/plans/{id}/pause`, `/resume`, `/rollback` | first-class fenced lifecycle transitions with a reason |
 | `GET /api/v1/autonomy/plans/{id}/rollout` | canary/bake/expansion observations and effect references |
 
+These routes create and read autonomy plans in the controller's store. They
+are separate from the `GPUAutonomyPlan` custom resource: applying that
+resource creates no plan here, and a plan created here creates no resource.
+The stock controller has no executor for autonomy effects: a plan's canary is
+recorded as `simulation-only` and no device is touched.
+
 A plan has a non-empty selector, one action class, immutable `policy_ref` and
 `profile_ref` (`name@sha256:…` or `name#generation`), fresh required sources,
 positive quotas, `no_active_incident=true`, two distinct approval roles, and an

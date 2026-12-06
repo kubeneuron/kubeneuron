@@ -151,7 +151,7 @@ Scripts should use the version returned by `show`.
 | `kubeneuronctl health-check list`, `show <run-id>`, `cancel <run-id>` | inspect or cancel durable diagnostic work; `list` reads every page, up to 10000 entries, as `readiness` does |
 | `kubeneuronctl simulate <node> --class … --rationale … [--action … --scope … --device-id …]` | create a no-side-effect frozen remediation graph |
 | `kubeneuronctl simulate list`, `show <id>`, `incident <id> --rationale …` | inspect simulations or make a permitted one an incident with an auditable rationale; `list` reads every page, up to 10000 entries, as `readiness` does |
-| `kubeneuronctl autonomy create <json-file>`, `list`, `show <plan-id>` | create/read a bounded GPUAutonomyPlan envelope (see the [draft request example](reference-api.md#gpuautonomyplan)); `list` reads every page, up to 10000 entries, as `readiness` does |
+| `kubeneuronctl autonomy create <json-file>`, `list`, `show <plan-id>` | create/read a bounded autonomy plan in the controller's store, not the `GPUAutonomyPlan` custom resource (see the [draft request example](reference-api.md#gpuautonomyplan)); `list` reads every page, up to 10000 entries, as `readiness` does |
 | `kubeneuronctl autonomy attach-simulation <plan-id> <simulation-id>` | bind a permitted matching simulation to a draft plan |
 | `kubeneuronctl autonomy approve|pause|resume|rollback <plan-id> …` | role-bound approval (`approve` requires `--role`) and explicitly reasoned lifecycle transitions (`pause`, `resume` and `rollback` require `--reason`) |
 | `kubeneuronctl autonomy rollout <plan-id>` | inspect canary, bake, expansion, decision, and effect observations |

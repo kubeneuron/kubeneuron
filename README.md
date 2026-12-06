@@ -78,17 +78,17 @@ custom resources:
 | `GPUMaintenanceWindow` | Bounded automation pause for selected nodes; compiled into the runtime and enforced by the reconcile walk (matchLabels selectors, pauseAutomation only). A window holds new steps; a cloud operation that already started (a remove-first delete or resize, an add-first successor delete) is carried to its end even while a window is active. |
 | `GPUNodeConfig` | Per-node settings; `paused` is enforced by the walk (SSH/BMC credential refs rejected fail-closed until an actuator consumes them). |
 | `AcceleratorRuntimeProfile` | Server-owned accelerator runtime contract (selector, pinned driver/DCGM versions, allowed semantic actions); gates physical reset eligibility, never enables execution. |
-| `GPUAutonomyPlan` | A narrow, expiring, declarative record of an envelope for one action class. The operator validates it and computes its digest; the runtime does not act on this resource. The plans of the operations API, with their simulation, approvals and rollout, are separate controller records. |
+| `GPUAutonomyPlan` | A narrow, expiring, declarative record of one action class. The operator validates the resource and writes its status; the runtime does not act on it. Autonomy plans with a simulation, approvals and rollout observations are separate records, created through the API (`kubeneuronctl autonomy`); the stock controller has no executor for their effects, so they run as a simulation only. |
 
 Configuration objects select their root installation through
-`spec.kubeNeuronRef`; `GPUAutonomyPlan` is intentionally independent so a
-GitOps write cannot itself trigger an effect. The operator compiles the supported subset into runtime
+`spec.kubeNeuronRef`. `GPUAutonomyPlan` has no `kubeNeuronRef`: the runtime
+does not act on it, so a GitOps write of it triggers nothing. The operator compiles the supported subset into runtime
 ConfigMaps, annotates managed workloads with a deterministic configuration
 digest, and reports validation/readiness on the root `KubeNeuron` status.
 All eight kinds are consumed or reconciled: signal mappings override the
 detection catalog, maintenance windows and node-config pauses hold automation,
-accelerator profiles narrow action authority, and autonomy plans receive a
-fail-closed status projection. A maintenance window holds new steps; a cloud
+accelerator profiles narrow action authority, and autonomy plans are validated
+and get a status. A maintenance window holds new steps; a cloud
 operation that already started (a remove-first delete or resize, an add-first
 successor delete) is carried to its end even while a window is active.
 Unsupported sub-fields still fail validation rather than being silently
