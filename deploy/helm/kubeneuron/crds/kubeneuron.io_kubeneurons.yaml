@@ -1184,8 +1184,10 @@ spec:
                         - message: credentials must not be part of the url; use authorizationSecretRef
                           rule: '!self.url.contains(''@'')'
                       endpoint:
-                        description: Endpoint is the address of the user's own Grafana
-                          (External).
+                        description: |-
+                          Endpoint is the address of the user's own Grafana (External). It is
+                          required with External, accepted and not read: KubeNeuron does not call
+                          it or link to it.
                         maxLength: 2048
                         type: string
                       mode:
@@ -2112,6 +2114,10 @@ spec:
                   local development and a single controller replica.
                 properties:
                   database:
+                    description: |-
+                      Database selects nothing. With Postgres the database is the one named
+                      in the DSN of secretRef, and this field is ignored. With SQLite the
+                      operator refuses a configuration that sets it.
                     type: string
                   retention:
                     description: |-

@@ -307,7 +307,7 @@ operator; see [Metrics path](#metrics-path-specobservability).
 |---|---|---|---|
 | `collector` | the operator runs an OpenTelemetry Collector (`otel/opentelemetry-collector-k8s`) as `<name>-otel-collector`; the controller and agents export OTLP/HTTP to it | the controller and agents export to `endpoint` | nothing is exported |
 | `store` | the operator runs single-node VictoriaMetrics as `<name>-metrics-store` on a PersistentVolumeClaim, and vmalert as `<name>-metrics-rules` for its recording rules | the collector exports to `endpoint` | the collector drops what it receives |
-| `grafana` | the operator runs Grafana as `<name>-grafana` with the store as its datasource and the dashboards provisioned | your own Grafana at `endpoint`; load `deploy/grafana/*.json` into it | no Grafana |
+| `grafana` | the operator runs Grafana as `<name>-grafana` with the store as its datasource and the dashboards provisioned | you run your own Grafana and load `deploy/grafana/*.json` into it; `endpoint` is required, accepted and not read: KubeNeuron does not call it or link to it | no Grafana |
 
 - **An external store must accept OTLP over HTTP**: VictoriaMetrics
   (`http://<host>:8428/opentelemetry`) or Prometheus started with

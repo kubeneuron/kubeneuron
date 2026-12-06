@@ -1005,8 +1005,11 @@ type WorkflowStoreSpec struct {
 	// +kubebuilder:validation:Enum=Postgres;SQLite
 	Type      string           `json:"type"`
 	SecretRef *SecretReference `json:"secretRef,omitempty"`
-	Database  string           `json:"database,omitempty"`
-	SQLite    *SQLiteStoreSpec `json:"sqlite,omitempty"`
+	// Database selects nothing. With Postgres the database is the one named
+	// in the DSN of secretRef, and this field is ignored. With SQLite the
+	// operator refuses a configuration that sets it.
+	Database string           `json:"database,omitempty"`
+	SQLite   *SQLiteStoreSpec `json:"sqlite,omitempty"`
 	// Retention sets how long the store keeps closed incidents and raw events
 	// before it deletes them, for either store type. Deletion cannot be
 	// undone. It does not reach copies outside the store: backups, and
@@ -1228,7 +1231,9 @@ type StoreStorageSpec struct {
 // +kubebuilder:validation:XValidation:rule="self.mode == 'Managed' || (!has(self.datasource) && !has(self.resources))",message="datasource and resources apply only to a Managed grafana"
 type GrafanaSpec struct {
 	Mode IntegrationMode `json:"mode"`
-	// Endpoint is the address of the user's own Grafana (External).
+	// Endpoint is the address of the user's own Grafana (External). It is
+	// required with External, accepted and not read: KubeNeuron does not call
+	// it or link to it.
 	// +kubebuilder:validation:MaxLength=2048
 	// +optional
 	Endpoint string `json:"endpoint,omitempty"`

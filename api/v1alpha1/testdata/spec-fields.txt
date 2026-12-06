@@ -1,0 +1,341 @@
+# Every spec field path of every kind, checked by TestEverySpecFieldIsClassified.
+# <path> TAB read: the operator, controller, agent or CLI reads it.
+# <path> TAB exempt TAB <reason>: nothing reads it, and its description says so.
+# Read in the audit of fields the API accepts and nothing reads.
+AcceleratorRuntimeProfile.spec.allowedActions	read
+AcceleratorRuntimeProfile.spec.allowedActions.action	read
+AcceleratorRuntimeProfile.spec.allowedActions.requireVerifiedUnpartitionedTopology	read
+AcceleratorRuntimeProfile.spec.allowedActions.scopes	read
+AcceleratorRuntimeProfile.spec.driverVersion	read
+AcceleratorRuntimeProfile.spec.kubeNeuronRef	read
+AcceleratorRuntimeProfile.spec.maxReportAge	read
+AcceleratorRuntimeProfile.spec.nodeSelector	read
+AcceleratorRuntimeProfile.spec.profileDigest	read
+AcceleratorRuntimeProfile.spec.runtimeVersion	read
+AcceleratorRuntimeProfile.spec.vendor	read
+GPUAutonomyPlan.spec.allowedActions	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.approvals	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.approvals.distinctSubjects	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.approvals.requiredRoles	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.evidence	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.evidence.maxAge	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.evidence.requiredSources	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.expiresAt	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.guardrails	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.guardrails.errorBudget	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.guardrails.maintenanceWindows	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.guardrails.maxActionsPerHour	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.guardrails.maxConcurrentNodes	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.guardrails.noActiveIncident	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.policyRef	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.profileRef	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.rollout	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.rollout.bakeDuration	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.rollout.canaryNodes	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.rollout.expansionSteps	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUAutonomyPlan.spec.selector	exempt	record only: the operator validates the plan and computes its digest; the runtime does not act on it
+GPUMaintenanceWindow.spec.endsAt	read
+GPUMaintenanceWindow.spec.kubeNeuronRef	read
+GPUMaintenanceWindow.spec.nodeSelector	read
+GPUMaintenanceWindow.spec.pauseAutomation	exempt	must be true: false is refused when the operator compiles the configuration
+GPUMaintenanceWindow.spec.startsAt	read
+GPUNodeConfig.spec.bmcSecretRef	exempt	rejected at admission and refused in compile: no actuator consumes them
+GPUNodeConfig.spec.bmcSecretRef.key	exempt	rejected at admission and refused in compile: no actuator consumes them
+GPUNodeConfig.spec.bmcSecretRef.name	exempt	rejected at admission and refused in compile: no actuator consumes them
+GPUNodeConfig.spec.bmcSecretRef.namespace	exempt	rejected at admission and refused in compile: no actuator consumes them
+GPUNodeConfig.spec.kubeNeuronRef	read
+GPUNodeConfig.spec.nodeName	read
+GPUNodeConfig.spec.paused	read
+GPUNodeConfig.spec.sshSecretRef	exempt	rejected at admission and refused in compile: no actuator consumes them
+GPUNodeConfig.spec.sshSecretRef.key	exempt	rejected at admission and refused in compile: no actuator consumes them
+GPUNodeConfig.spec.sshSecretRef.name	exempt	rejected at admission and refused in compile: no actuator consumes them
+GPUNodeConfig.spec.sshSecretRef.namespace	exempt	rejected at admission and refused in compile: no actuator consumes them
+GPUPlaybook.spec.cooldown	read
+GPUPlaybook.spec.effects	read
+GPUPlaybook.spec.kubeNeuronRef	read
+GPUPlaybook.spec.onFailure	read
+GPUPlaybook.spec.onFailure.playbookRef	read
+GPUPlaybook.spec.steps	read
+GPUPlaybook.spec.steps.action	read
+GPUPlaybook.spec.steps.approval	read
+GPUPlaybook.spec.steps.name	read
+GPUPlaybook.spec.steps.params	read
+GPUPlaybook.spec.steps.timeout	read
+GPUPlaybook.spec.target	read
+GPURemediationPolicy.spec.automatic	read
+GPURemediationPolicy.spec.automatic.acknowledgement	exempt	acknowledgement: only compared with the fixed text that opts in
+GPURemediationPolicy.spec.automatic.allowUnknownCheckpoint	read
+GPURemediationPolicy.spec.automatic.checkpointWait	read
+GPURemediationPolicy.spec.automatic.enabledAt	read
+GPURemediationPolicy.spec.automatic.enabledBy	read
+GPURemediationPolicy.spec.automatic.maxCheckpointAgeMinutes	read
+GPURemediationPolicy.spec.automatic.maxConcurrentNodes	read
+GPURemediationPolicy.spec.automatic.maxConcurrentNodesPerPool	read
+GPURemediationPolicy.spec.automatic.maxUnhealthyPercent	read
+GPURemediationPolicy.spec.automatic.minUnhealthyNodes	read
+GPURemediationPolicy.spec.automatic.nodeCooldown	read
+GPURemediationPolicy.spec.automatic.nodeSelector	read
+GPURemediationPolicy.spec.automatic.poolLabel	read
+GPURemediationPolicy.spec.automatic.qualifiedProfiles	read
+GPURemediationPolicy.spec.interruption	read
+GPURemediationPolicy.spec.interruption.lead	read
+GPURemediationPolicy.spec.kubeNeuronRef	read
+GPURemediationPolicy.spec.match	read
+GPURemediationPolicy.spec.match.class	read
+GPURemediationPolicy.spec.match.nodeSelector	exempt	rejected at admission and refused in compile: not supported by the runtime
+GPURemediationPolicy.spec.match.severity	exempt	rejected at admission and refused in compile: not supported by the runtime
+GPURemediationPolicy.spec.match.source	exempt	rejected at admission and refused in compile: not supported by the runtime
+GPURemediationPolicy.spec.match.vendor	read
+GPURemediationPolicy.spec.mode	read
+GPURemediationPolicy.spec.parameters	read
+GPURemediationPolicy.spec.playbookRef	read
+GPURemediationPolicy.spec.priority	read
+GPURemediationPolicy.spec.recycle	read
+GPURemediationPolicy.spec.recycle.enabled	read
+GPURemediationPolicy.spec.replacement	read
+GPURemediationPolicy.spec.replacement.strategy	read
+GPURemediationPolicy.spec.replacement.successorTimeout	read
+GPURemediationPolicy.spec.replacement.successorZone	read
+GPUSignalMapping.spec.alertName	read
+GPUSignalMapping.spec.class	read
+GPUSignalMapping.spec.faults	read
+GPUSignalMapping.spec.faults.code	read
+GPUSignalMapping.spec.faults.vendor	read
+GPUSignalMapping.spec.kubeNeuronRef	read
+GPUSignalMapping.spec.labels	exempt	rejected at admission and refused in compile: label matchers are not implemented
+GPUSignalMapping.spec.severity	read
+GPUSignalMapping.spec.source	read
+GPUSignalMapping.spec.xidCodes	read
+KubeNeuron.spec.agent	read
+KubeNeuron.spec.agent.adapters	read
+KubeNeuron.spec.agent.adapters.hostTooling	read
+KubeNeuron.spec.agent.adapters.hostTooling.binDirs	read
+KubeNeuron.spec.agent.adapters.hostTooling.devices	read
+KubeNeuron.spec.agent.adapters.hostTooling.libDirs	read
+KubeNeuron.spec.agent.adapters.options	read
+KubeNeuron.spec.agent.adapters.vendor	read
+KubeNeuron.spec.agent.deviceAccess	read
+KubeNeuron.spec.agent.hostTooling	read
+KubeNeuron.spec.agent.hostTooling.binDir	read
+KubeNeuron.spec.agent.hostTooling.dcgmEndpoint	read
+KubeNeuron.spec.agent.hostTooling.dcgmiPath	read
+KubeNeuron.spec.agent.hostTooling.libDirs	read
+KubeNeuron.spec.agent.hostTooling.scriptsDir	read
+KubeNeuron.spec.agent.image	read
+KubeNeuron.spec.agent.kernelLog	read
+KubeNeuron.spec.agent.kernelLog.journal	read
+KubeNeuron.spec.agent.kernelLog.journal.enabled	read
+KubeNeuron.spec.agent.kernelLog.journal.nodeOverrides	read
+KubeNeuron.spec.agent.kernelLog.journal.nodeOverrides.dir	read
+KubeNeuron.spec.agent.kernelLog.journal.nodeOverrides.nodeSelector	read
+KubeNeuron.spec.agent.nodeSelector	read
+KubeNeuron.spec.agent.runtimeClassName	read
+KubeNeuron.spec.agent.tolerations	read
+KubeNeuron.spec.approvals	read
+KubeNeuron.spec.approvals.channels	read
+KubeNeuron.spec.approvals.ttl	read
+KubeNeuron.spec.archive	exempt	not implemented: clickHouse may only be omitted or Disabled
+KubeNeuron.spec.archive.clickHouse	exempt	not implemented: clickHouse may only be omitted or Disabled
+KubeNeuron.spec.archive.clickHouse.endpoint	exempt	not implemented: clickHouse may only be omitted or Disabled
+KubeNeuron.spec.archive.clickHouse.mode	exempt	not implemented: clickHouse may only be omitted or Disabled
+KubeNeuron.spec.archive.clickHouse.secretRef	exempt	not implemented: clickHouse may only be omitted or Disabled
+KubeNeuron.spec.archive.clickHouse.secretRef.key	exempt	not implemented: clickHouse may only be omitted or Disabled
+KubeNeuron.spec.archive.clickHouse.secretRef.name	exempt	not implemented: clickHouse may only be omitted or Disabled
+KubeNeuron.spec.archive.clickHouse.secretRef.namespace	exempt	not implemented: clickHouse may only be omitted or Disabled
+KubeNeuron.spec.auth	read
+KubeNeuron.spec.auth.oidc	read
+KubeNeuron.spec.auth.oidc.allowedEmailDomains	read
+KubeNeuron.spec.auth.oidc.clientID	read
+KubeNeuron.spec.auth.oidc.clientSecretRef	read
+KubeNeuron.spec.auth.oidc.clientSecretRef.key	read
+KubeNeuron.spec.auth.oidc.clientSecretRef.name	read
+KubeNeuron.spec.auth.oidc.clientSecretRef.namespace	exempt	only checked: must be omitted (or name the installation namespace); the Secret is read from the installation namespace
+KubeNeuron.spec.auth.oidc.issuerURL	read
+KubeNeuron.spec.auth.oidc.redirectURL	read
+KubeNeuron.spec.auth.users	read
+KubeNeuron.spec.auth.users.key	exempt	accepted and not used: the whole Secret is mounted and every key of it is one user
+KubeNeuron.spec.auth.users.name	read
+KubeNeuron.spec.auth.users.namespace	exempt	only checked: must be omitted (or name the installation namespace); the Secret is read from the installation namespace
+KubeNeuron.spec.cloud	read
+KubeNeuron.spec.cloud.aws	read
+KubeNeuron.spec.cloud.aws.clusterName	read
+KubeNeuron.spec.cloud.aws.iamRoleARN	read
+KubeNeuron.spec.cloud.aws.interruptionQueueURL	read
+KubeNeuron.spec.cloud.aws.region	read
+KubeNeuron.spec.cloud.azure	read
+KubeNeuron.spec.cloud.azure.clientID	read
+KubeNeuron.spec.cloud.azure.clusterName	read
+KubeNeuron.spec.cloud.azure.resourceGroup	read
+KubeNeuron.spec.cloud.azure.subscriptionID	read
+KubeNeuron.spec.cloud.azure.tenantID	read
+KubeNeuron.spec.cloud.gcp	read
+KubeNeuron.spec.cloud.gcp.clusterName	read
+KubeNeuron.spec.cloud.gcp.location	read
+KubeNeuron.spec.cloud.gcp.project	read
+KubeNeuron.spec.cloud.gcp.tpuInfraHealth	read
+KubeNeuron.spec.cloud.gcp.tpuInfraHealth.enabled	read
+KubeNeuron.spec.cloud.provider	read
+KubeNeuron.spec.controller	read
+KubeNeuron.spec.controller.allowGPUNodes	read
+KubeNeuron.spec.controller.image	read
+KubeNeuron.spec.controller.resources	read
+KubeNeuron.spec.manualRecoveryBaseline	read
+KubeNeuron.spec.namespace	read
+KubeNeuron.spec.notifications	read
+KubeNeuron.spec.notifications.operatorAPIToken	read
+KubeNeuron.spec.notifications.operatorAPIToken.key	read
+KubeNeuron.spec.notifications.operatorAPIToken.name	read
+KubeNeuron.spec.notifications.operatorAPIToken.namespace	exempt	only checked: must be omitted (or name the installation namespace); the Secret is read from the installation namespace
+KubeNeuron.spec.notifications.pagerduty	read
+KubeNeuron.spec.notifications.pagerduty.key	read
+KubeNeuron.spec.notifications.pagerduty.name	read
+KubeNeuron.spec.notifications.pagerduty.namespace	exempt	only checked: must be omitted (or name the installation namespace); the Secret is read from the installation namespace
+KubeNeuron.spec.notifications.slack	read
+KubeNeuron.spec.notifications.slack.key	read
+KubeNeuron.spec.notifications.slack.name	read
+KubeNeuron.spec.notifications.slack.namespace	exempt	only checked: must be omitted (or name the installation namespace); the Secret is read from the installation namespace
+KubeNeuron.spec.notifications.webhook	read
+KubeNeuron.spec.notifications.webhook.key	exempt	accepted and not used: the whole Secret is mounted and its keys url and token are read
+KubeNeuron.spec.notifications.webhook.name	read
+KubeNeuron.spec.notifications.webhook.namespace	exempt	only checked: must be omitted (or name the installation namespace); the Secret is read from the installation namespace
+KubeNeuron.spec.notifications.webhookToken	read
+KubeNeuron.spec.notifications.webhookToken.key	read
+KubeNeuron.spec.notifications.webhookToken.name	read
+KubeNeuron.spec.notifications.webhookToken.namespace	exempt	only checked: must be omitted (or name the installation namespace); the Secret is read from the installation namespace
+KubeNeuron.spec.observability	read
+KubeNeuron.spec.observability.alertmanager	exempt	informational: the controller never calls the user's Alertmanager; secretRef, Managed and Disabled are refused
+KubeNeuron.spec.observability.alertmanager.endpoint	exempt	informational: the controller never calls the user's Alertmanager; secretRef, Managed and Disabled are refused
+KubeNeuron.spec.observability.alertmanager.mode	exempt	informational: the controller never calls the user's Alertmanager; secretRef, Managed and Disabled are refused
+KubeNeuron.spec.observability.alertmanager.secretRef	exempt	informational: the controller never calls the user's Alertmanager; secretRef, Managed and Disabled are refused
+KubeNeuron.spec.observability.alertmanager.secretRef.key	exempt	informational: the controller never calls the user's Alertmanager; secretRef, Managed and Disabled are refused
+KubeNeuron.spec.observability.alertmanager.secretRef.name	exempt	informational: the controller never calls the user's Alertmanager; secretRef, Managed and Disabled are refused
+KubeNeuron.spec.observability.alertmanager.secretRef.namespace	exempt	informational: the controller never calls the user's Alertmanager; secretRef, Managed and Disabled are refused
+KubeNeuron.spec.observability.collector	read
+KubeNeuron.spec.observability.collector.authorizationSecretRef	read
+KubeNeuron.spec.observability.collector.authorizationSecretRef.key	read
+KubeNeuron.spec.observability.collector.authorizationSecretRef.name	read
+KubeNeuron.spec.observability.collector.authorizationSecretRef.namespace	exempt	only checked: must be omitted (or name the installation namespace); the Secret is read from the installation namespace
+KubeNeuron.spec.observability.collector.dcgmExporter	read
+KubeNeuron.spec.observability.collector.dcgmExporter.keepWorkloadLabels	read
+KubeNeuron.spec.observability.collector.dcgmExporter.namespace	read
+KubeNeuron.spec.observability.collector.dcgmExporter.scrape	read
+KubeNeuron.spec.observability.collector.dcgmExporter.serviceName	read
+KubeNeuron.spec.observability.collector.endpoint	read
+KubeNeuron.spec.observability.collector.mode	read
+KubeNeuron.spec.observability.collector.resources	read
+KubeNeuron.spec.observability.grafana	read
+KubeNeuron.spec.observability.grafana.datasource	read
+KubeNeuron.spec.observability.grafana.datasource.authorizationSecretRef	read
+KubeNeuron.spec.observability.grafana.datasource.authorizationSecretRef.key	read
+KubeNeuron.spec.observability.grafana.datasource.authorizationSecretRef.name	read
+KubeNeuron.spec.observability.grafana.datasource.authorizationSecretRef.namespace	exempt	only checked: must be omitted (or name the installation namespace); the Secret is read from the installation namespace
+KubeNeuron.spec.observability.grafana.datasource.url	read
+KubeNeuron.spec.observability.grafana.endpoint	exempt	accepted and not read: KubeNeuron does not call or link to the user's Grafana; required with External
+KubeNeuron.spec.observability.grafana.mode	read
+KubeNeuron.spec.observability.grafana.resources	read
+KubeNeuron.spec.observability.store	read
+KubeNeuron.spec.observability.store.authorizationSecretRef	read
+KubeNeuron.spec.observability.store.authorizationSecretRef.key	read
+KubeNeuron.spec.observability.store.authorizationSecretRef.name	read
+KubeNeuron.spec.observability.store.authorizationSecretRef.namespace	exempt	only checked: must be omitted (or name the installation namespace); the Secret is read from the installation namespace
+KubeNeuron.spec.observability.store.endpoint	read
+KubeNeuron.spec.observability.store.managed	read
+KubeNeuron.spec.observability.store.managed.resources	read
+KubeNeuron.spec.observability.store.managed.retention	read
+KubeNeuron.spec.observability.store.managed.storage	read
+KubeNeuron.spec.observability.store.managed.storage.ephemeral	read
+KubeNeuron.spec.observability.store.managed.storage.size	read
+KubeNeuron.spec.observability.store.managed.storage.storageClassName	read
+KubeNeuron.spec.observability.store.mode	read
+KubeNeuron.spec.observability.victoriaMetrics	exempt	deprecated: only reported as not used; secretRef, Managed and Disabled are refused
+KubeNeuron.spec.observability.victoriaMetrics.endpoint	exempt	deprecated: only reported as not used; secretRef, Managed and Disabled are refused
+KubeNeuron.spec.observability.victoriaMetrics.mode	exempt	deprecated: only reported as not used; secretRef, Managed and Disabled are refused
+KubeNeuron.spec.observability.victoriaMetrics.secretRef	exempt	deprecated: only reported as not used; secretRef, Managed and Disabled are refused
+KubeNeuron.spec.observability.victoriaMetrics.secretRef.key	exempt	deprecated: only reported as not used; secretRef, Managed and Disabled are refused
+KubeNeuron.spec.observability.victoriaMetrics.secretRef.name	exempt	deprecated: only reported as not used; secretRef, Managed and Disabled are refused
+KubeNeuron.spec.observability.victoriaMetrics.secretRef.namespace	exempt	deprecated: only reported as not used; secretRef, Managed and Disabled are refused
+KubeNeuron.spec.recoveryCostRates	read
+KubeNeuron.spec.recoveryCostRates.currency	read
+KubeNeuron.spec.recoveryCostRates.perDeviceHour	read
+KubeNeuron.spec.safety	read
+KubeNeuron.spec.safety.acceleratorHealth	read
+KubeNeuron.spec.safety.acceleratorHealth.awsNeuronSysfs	read
+KubeNeuron.spec.safety.acceleratorHealth.awsNeuronSysfs.enabled	read
+KubeNeuron.spec.safety.acceleratorHealth.dra	read
+KubeNeuron.spec.safety.acceleratorHealth.dra.enabled	read
+KubeNeuron.spec.safety.checkpointCoordination	read
+KubeNeuron.spec.safety.checkpointCoordination.advisory	read
+KubeNeuron.spec.safety.checkpointCoordination.advisory.budget	read
+KubeNeuron.spec.safety.checkpointCoordination.advisory.enabled	read
+KubeNeuron.spec.safety.checkpointCoordination.defaultWait	read
+KubeNeuron.spec.safety.checkpointCoordination.enabled	read
+KubeNeuron.spec.safety.checkpointCoordination.groups	read
+KubeNeuron.spec.safety.checkpointCoordination.groups.crossNode	read
+KubeNeuron.spec.safety.checkpointCoordination.groups.enabled	read
+KubeNeuron.spec.safety.checkpointCoordination.groups.maxGroupSize	read
+KubeNeuron.spec.safety.checkpointCoordination.maxWait	read
+KubeNeuron.spec.safety.checkpointCoordination.namespaces	read
+KubeNeuron.spec.safety.checkpointCoordination.skipClasses	read
+KubeNeuron.spec.safety.destructiveExecution	read
+KubeNeuron.spec.safety.destructiveExecution.acknowledgement	exempt	acknowledgement: only compared with the fixed text that opts in
+KubeNeuron.spec.safety.destructiveExecution.nodeSelector	read
+KubeNeuron.spec.safety.executionMode	read
+KubeNeuron.spec.safety.flapCount	read
+KubeNeuron.spec.safety.flapWindow	read
+KubeNeuron.spec.safety.impactPreview	read
+KubeNeuron.spec.safety.impactPreview.budget	read
+KubeNeuron.spec.safety.impactPreview.enabled	read
+KubeNeuron.spec.safety.impactPreview.maxItems	read
+KubeNeuron.spec.safety.impactPreview.requireForApproval	read
+KubeNeuron.spec.safety.impactPreview.workloadContext	read
+KubeNeuron.spec.safety.impactPreview.workloadContext.batchJobs	read
+KubeNeuron.spec.safety.impactPreview.workloadContext.kuberay	read
+KubeNeuron.spec.safety.impactPreview.workloadContext.kueue	read
+KubeNeuron.spec.safety.maxConcurrentReboots	read
+KubeNeuron.spec.safety.maxConcurrentRemediations	read
+KubeNeuron.spec.safety.nodeLevelActions	read
+KubeNeuron.spec.safety.quiesce	read
+KubeNeuron.spec.safety.quiesce.forbidResetWhenPresent	read
+KubeNeuron.spec.safety.taintDegradedNodes	read
+KubeNeuron.spec.safety.taintDegradedNodes.effect	read
+KubeNeuron.spec.safety.taintDegradedNodes.enabled	read
+KubeNeuron.spec.safety.topologyClassifier	read
+KubeNeuron.spec.safety.topologyClassifier.dra	read
+KubeNeuron.spec.safety.topologyClassifier.dra.enabled	read
+KubeNeuron.spec.safety.verifyQuietWindow	read
+KubeNeuron.spec.tls	read
+KubeNeuron.spec.tls.clientCASecretRef	read
+KubeNeuron.spec.tls.clientCASecretRef.key	read
+KubeNeuron.spec.tls.clientCASecretRef.name	read
+KubeNeuron.spec.tls.clientCASecretRef.namespace	exempt	only checked: must be omitted (or name the installation namespace); the Secret is read from the installation namespace
+KubeNeuron.spec.tls.clientSecretRef	read
+KubeNeuron.spec.tls.clientSecretRef.key	exempt	refused: a key-pair Secret is read by its standard keys
+KubeNeuron.spec.tls.clientSecretRef.name	read
+KubeNeuron.spec.tls.clientSecretRef.namespace	exempt	only checked: must be omitted (or name the installation namespace); the Secret is read from the installation namespace
+KubeNeuron.spec.tls.issuer	read
+KubeNeuron.spec.tls.publicServerSecretRef	read
+KubeNeuron.spec.tls.publicServerSecretRef.key	exempt	refused: a key-pair Secret is read by its standard keys
+KubeNeuron.spec.tls.publicServerSecretRef.name	read
+KubeNeuron.spec.tls.publicServerSecretRef.namespace	exempt	only checked: must be omitted (or name the installation namespace); the Secret is read from the installation namespace
+KubeNeuron.spec.tls.serverCASecretRef	read
+KubeNeuron.spec.tls.serverCASecretRef.key	read
+KubeNeuron.spec.tls.serverCASecretRef.name	read
+KubeNeuron.spec.tls.serverCASecretRef.namespace	exempt	only checked: must be omitted (or name the installation namespace); the Secret is read from the installation namespace
+KubeNeuron.spec.tls.serverSecretRef	read
+KubeNeuron.spec.tls.serverSecretRef.key	exempt	refused: a key-pair Secret is read by its standard keys
+KubeNeuron.spec.tls.serverSecretRef.name	read
+KubeNeuron.spec.tls.serverSecretRef.namespace	exempt	only checked: must be omitted (or name the installation namespace); the Secret is read from the installation namespace
+KubeNeuron.spec.trainingReports	read
+KubeNeuron.spec.workflowStore	read
+KubeNeuron.spec.workflowStore.database	exempt	not read: with Postgres the DSN names the database; refused with SQLite
+KubeNeuron.spec.workflowStore.retention	read
+KubeNeuron.spec.workflowStore.retention.events	read
+KubeNeuron.spec.workflowStore.retention.incidents	read
+KubeNeuron.spec.workflowStore.secretRef	read
+KubeNeuron.spec.workflowStore.secretRef.key	read
+KubeNeuron.spec.workflowStore.secretRef.name	read
+KubeNeuron.spec.workflowStore.secretRef.namespace	exempt	only checked: must be omitted (or name the installation namespace); the Secret is read from the installation namespace
+KubeNeuron.spec.workflowStore.sqlite	read
+KubeNeuron.spec.workflowStore.sqlite.size	read
+KubeNeuron.spec.workflowStore.sqlite.storageClassName	read
+KubeNeuron.spec.workflowStore.type	read
