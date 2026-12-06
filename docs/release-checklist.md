@@ -18,10 +18,13 @@ tags: admins only").
 - [ ] Before tagging, dispatch the **Rehearse release image verification** workflow on the release branch and wait for a successful run. Confirm the run SHA matches the release commit.
 - [ ] CI is green on `main` at the release commit.
 
-## 2. Adapter contract modules (required before the next release)
+## 2. Adapter contract modules
 
 `pkg/accelerator` and `pkg/cloud` are separate Go modules (the adapter
-contract). Until they are tagged, the root `go.mod` requires them at a
+contract). Both are tagged at `v0.1.0`, and the root `go.mod` requires that
+version without `replace` directives, so the one-time steps below are done
+and kept for reference; on each release, follow the paragraph after them.
+Before the tags, the root `go.mod` required them at a
 placeholder version (`v0.0.0-00010101000000-000000000000`) through local
 `replace` directives. Consumers of the root module ignore its replacements
 and cannot resolve the placeholder. Versioned `go install` rejects the

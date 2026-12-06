@@ -72,6 +72,7 @@ eksctl needs CloudFormation, EC2, and IAM role creation; bound every one:
 Set the role ARN as the repository secret `AWS_GPU_LAB_ROLE_ARN` (see above),
 set the repository variable `HW_E2E_ENABLED=true` to arm the schedules, keep
 the typed confirmation input, and require environment reviewers on
-`gpu-lab`. The first
-dispatched run proves reproducibility without a workstation; until then the
-weekly cron should stay disabled or it will fail red on missing credentials.
+`gpu-lab`. That one variable arms both the 30-minute reaper and the weekly
+E2E cron; while it is unset both scheduled jobs are skipped, and a manual
+dispatch of the E2E workflow still runs. The first dispatched run proves reproducibility
+without a workstation.
