@@ -194,7 +194,7 @@ signal.
 The metrics path follows `spec.observability`. With the `Managed` components:
 
 ```text
-kubeneuron-agent / controller / operator metrics (OTLP), dcgm-exporter (scraped)
+kubeneuron-agent / controller metrics (OTLP), dcgm-exporter (scraped)
   -> OpenTelemetry Collector -> VictoriaMetrics -> vmalert
   -> POST /api/v1/webhooks/vmalert/api/v2/alerts on kubeneuron-controller
 ```
@@ -202,7 +202,7 @@ kubeneuron-agent / controller / operator metrics (OTLP), dcgm-exporter (scraped)
 With the pinned upstream-operator profile:
 
 ```text
-dcgm-exporter / node_exporter / kubeneuron-agent metrics
+dcgm-exporter / kubeneuron-controller / agent / operator metrics
   -> vmagent -> VictoriaMetrics -> vmalert -> Alertmanager
   -> POST /api/v1/webhooks/alertmanager on kubeneuron-controller
 ```

@@ -65,21 +65,22 @@ checked-in `deploy/grafana` boards into that exact image.
 ## What this profile installs
 
 ```text
-NVIDIA GPU Operator -> dcgm-exporter Service
-                              |
-                              v
-                         VMAgent
-                              |
-                              v
-                         VMSingle
-                              |
-                              v
-VMRule -----------------> VMAlert -> VMAlertmanager
-                                      |              \
-                                      v               v
-                         KubeNeuron controller    human-default receiver
-                         webhook (Gpu* alerts)    (ShadowGpu* and
-                                                   KubeNeuron* alerts)
+NVIDIA GPU Operator -> dcgm-exporter Service ---+
+KubeNeuron controller, agents and operator -----+
+                                                |
+                                                v
+                                             VMAgent
+                                                |
+                                                v
+                                            VMSingle
+                                                |
+                                                v
+VMRule ----------------------------------> VMAlert -> VMAlertmanager
+                                                       |            \
+                                                       v             v
+                               KubeNeuron controller webhook   human-default receiver
+                               (Gpu* alerts and                (ShadowGpu* and the other
+                                KubeNeuronAgentDown)            KubeNeuron* alerts)
 ```
 
 Three VMRules are deployed from `observability/rules.yaml`: `kubeneuron-gpu`
