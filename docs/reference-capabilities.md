@@ -66,6 +66,16 @@ On Amazon EKS, in a node pool with real NVIDIA Tesla T4 GPUs, KubeNeuron replace
 
 Add-first and remove-first replacement each completed once on an EKS fixed-size node group with NVIDIA T4 nodes, with a synthetic GPU fault signal. No agent-down incident opened for either removed node. KubeNeuron observed the accelerator inventory and driver response on both replacement nodes. Device health was not checked. On AKS, add-first and remove-first each completed once on a fixed-size pool with NVIDIA T4 nodes, with a synthetic GPU fault signal. KubeNeuron observed the accelerator inventory and driver response on both replacement nodes. Device health was not checked. For both removed nodes the controller logged that it ignored the alert, and no agent-down incident opened.
 
+In runs on 4 December 2026, on a pre-release build, on clusters with NVIDIA T4 nodes, the following was also seen. Each item names the clouds where it was seen.
+
+- **Fault read by the agent (EKS, GKE).** The test wrote an XID 79 line to the node's kernel log and set no Node condition. The agent read the line and the incident opened from that read. The GPU itself was healthy.
+- **Accelerator inventory (EKS, AKS, GKE).** The agent reported the node's Tesla T4. No other GPU model was read.
+- **Reset capability (EKS, GKE, AKS).** On EKS and GKE the agent reported that the guest has no PCI reset for the device and did not declare the reset capability; on EKS a requested reset was refused. On AKS the agent declared the reset capability, and no reset was requested there. No reset ran on any of them.
+- **Impact preview (EKS, AKS).** It was computed each time an incident waited for an approval, and showed the `whole-device` layout, device actions refused and no Pod eligible for checkpoint. On AKS each approval was given with the preview's digest, and the decision recorded on the incident carries the same digest.
+- **Quick health check (EKS, GKE).** Requested by the operator and run by the agent as `dcgmi diag -r 1` through its configured `dcgmi` client. On EKS it completed. On GKE it ran and ended as failed.
+- **Reboot (EKS).** A reboot playbook ran with dry-run off: drain and reboot were approved, the agent reported the reboot as started, the Node came back Ready with a new boot ID and was uncordoned, and the incident was resolved. A reboot on a node that was not armed was refused. The idempotency guard was not exercised on a rebooted node.
+- **Cordon and drain (EKS, AKS, GKE).** Both ran before each replacement named above.
+
 On GKE, add-first completed once on a fixed-size pool of CPU nodes that advertised a GPU resource.
 
 On GKE with v1.0.0-rc.2, in one check in November 2026 on a Tesla T4 node, when the add-first resize was refused for GPU quota, KubeNeuron withdrew its request, the pool returned to its size of one node, the original node stayed in service and was not cordoned, and the incident was handed to the operator (`NEEDS_HUMAN`). GKE's record of the node pool still showed the requested size afterwards. KubeNeuron's next request is computed from the instance group's size, not from that record; we have not checked on a live cluster whether GKE itself acts on it.
@@ -375,9 +385,9 @@ resolve→reset renumber window; the source marks them `HARDWARE-DEPENDENT`.
 been observed.** `SMI.ResetGPUByUUID` shells out to `nvidia-smi --gpu-reset`. Where
 the hypervisor exposes no PCI reset (`/sys/bus/pci/devices/<addr>/reset`
 absent), `nvml.ResetCapability` returns unsupported and the NVIDIA adapter
-withholds the capability. **On an EKS cluster with one NVIDIA T4 the agent
-withheld the reset capability and a requested reset was refused; no reset has
-run on hardware.** On an AKS cluster with one NVIDIA T4 the agent declared the
+withholds the capability. **On EKS and GKE clusters with one NVIDIA T4 the
+agent withheld the reset capability, and on the EKS cluster a requested reset
+was refused; no reset has run on hardware.** On an AKS cluster with one NVIDIA T4 the agent declared the
 reset capability; no reset was requested there. When the node's fresh
 report says so, the controller does not start a playbook with a GPU reset on
 the node and moves the incident on to the next playbook, such as reboot; the
@@ -396,8 +406,7 @@ succeeded.
 **Vendor diagnostics — hardware evidence limited (Quick check only).** An operator-requested Quick health
 check (`dcgmi diag -r 1`, run by the agent through its configured `dcgmi`
 client) completed on an EKS cluster with one NVIDIA T4; on a GKE cluster with
-one NVIDIA T4 the agent ran its configured `dcgmi` client inside its container
-(see the [Operations guide](operations.md)). No run on record has run
+one NVIDIA T4 it ran and ended as failed. No run on record has run
 `dcgmi diag` as a playbook step outside dry-run, or `nvidia-bug-report.sh`.
 
 **Node reboot — hardware evidence limited (seen once on NVIDIA T4).** On an EKS cluster with one NVIDIA T4
