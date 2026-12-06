@@ -494,13 +494,19 @@ func TestWebhookTokenEnforcement(t *testing.T) {
 }
 
 // inventoryOperator knows only an explicit set of nodes, so the webhook's
-// node-inventory cross-check can be exercised.
+// node-inventory cross-check can be exercised. A node in gone has a record
+// with the controller's "gone" mark.
 type inventoryOperator struct {
 	*fakeOperator
 	known map[string]bool
+	gone  map[string]bool
 }
 
 func (o *inventoryOperator) Node(_ context.Context, name string) (*types.Node, error) {
+	if o.gone[name] {
+		deleted := time.Now()
+		return &types.Node{Name: name, DeletedAt: &deleted}, nil
+	}
 	if o.known[name] {
 		return &types.Node{Name: name}, nil
 	}
@@ -522,7 +528,7 @@ func TestWebhookFailsClosedWithoutToken(t *testing.T) {
 func TestWebhookDropsAlertsForUnknownNodes(t *testing.T) {
 	backend := &registrationBackend{}
 	s := New(backend)
-	s.EnableOperatorAPI(&inventoryOperator{fakeOperator: &fakeOperator{}, known: map[string]bool{"known-node": true}}, "op")
+	s.EnableOperatorAPI(&inventoryOperator{fakeOperator: &fakeOperator{}, known: map[string]bool{"known-node": true}, gone: map[string]bool{"gone-node": true}}, "op")
 	s.SetWebhookToken("hook")
 	handler := s.Routes()
 
@@ -538,6 +544,14 @@ func TestWebhookDropsAlertsForUnknownNodes(t *testing.T) {
 	}
 	if len(backend.signals) != 0 {
 		t.Fatalf("an alert for an unknown node must not drive remediation; got %d signals", len(backend.signals))
+	}
+
+	// A node whose Node object Kubernetes deleted keeps its record for a while;
+	// an alert for it is dropped like one for a node never seen.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, operatorRequest("POST", "/api/v1/webhooks/alertmanager", "hook", firing("gone-node")))
+	if rec.Code != http.StatusAccepted || len(backend.signals) != 0 {
+		t.Fatalf("an alert for a gone node = %d with %d signals, want 202 with none", rec.Code, len(backend.signals))
 	}
 
 	// Spaces around a known node's name do not make the label that node: the

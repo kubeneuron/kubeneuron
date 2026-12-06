@@ -44,6 +44,7 @@ func TestOperationsErrorLeavesDependencyTextToTheLog(t *testing.T) {
 		"dependency fmt.Errorf with sentinel": {fmt.Errorf("%s: %w", errorPoison, operations.ErrInvalidState), http.StatusConflict, "conflicting request"},
 		"join with unmarked plain error":      {errors.Join(operations.ErrUnavailable, errors.New(errorPoison)), http.StatusServiceUnavailable, "operational workflows are unavailable"},
 		"wrapped missing":                     {fmt.Errorf("%s: %w", errorPoison, store.ErrNotFound), http.StatusNotFound, "resource not found"},
+		"gone node":                           {owntext.Errorf("node %q is gone: %w", "gpu-a", operations.ErrNodeGone), http.StatusNotFound, `node "gpu-a" is gone: Kubernetes deleted its Node object`},
 		"foreign":                             {foreignError{}, http.StatusBadRequest, "invalid request"},
 		"wrapped foreign":                     {fmt.Errorf("readiness for node %q: %w", "gpu-a", foreignError{}), http.StatusBadRequest, "invalid request"},
 		"unavailable":                         {fmt.Errorf("%w: topology: load node %q: %w", operations.ErrUnavailable, "gpu-a", foreignError{}), http.StatusServiceUnavailable, "operational workflows are unavailable"},

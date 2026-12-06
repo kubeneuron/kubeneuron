@@ -52,6 +52,8 @@ func operationalIdempotencyKey(w http.ResponseWriter, r *http.Request) (string, 
 // operationsError selects the status independently of the origin of the text.
 func operationsError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, operations.ErrNodeGone):
+		http.Error(w, refusalText(err), http.StatusNotFound)
 	case errors.Is(err, store.ErrNotFound):
 		if !owntext.Is(err) {
 			slog.Warn("operator API request failed", "status", http.StatusNotFound, "err", err)

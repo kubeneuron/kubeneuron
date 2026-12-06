@@ -276,6 +276,25 @@ func (m *Manager) listOperationalResources(ctx context.Context, kind types.Opera
 	})
 }
 
+// ErrNodeGone refuses a node whose stored record carries the controller's
+// "gone" mark. The API answers it with 404 and the error's text.
+var ErrNodeGone = owntext.New("Kubernetes deleted its Node object")
+
+// refuseGoneNode is ErrNodeGone for a node whose stored record carries the
+// controller's "gone" mark. The routes that judge one node refuse such a node
+// instead of judging its stored record. A read that fails, or a node with no
+// record, is left to the builder, which answers as it did before.
+func (m *Manager) refuseGoneNode(ctx context.Context, node string) error {
+	if m.workflow == nil {
+		return nil
+	}
+	record, err := m.workflow.GetNode(ctx, node)
+	if err != nil || record == nil || record.DeletedAt == nil {
+		return nil
+	}
+	return owntext.Errorf("node %q is gone: %w", node, ErrNodeGone)
+}
+
 // NodeReadiness evaluates one current snapshot without persisting it.
 func (m *Manager) NodeReadiness(ctx context.Context, node string) (*Readiness, error) {
 	if err := m.requireSnapshots(); err != nil {
@@ -283,6 +302,9 @@ func (m *Manager) NodeReadiness(ctx context.Context, node string) (*Readiness, e
 	}
 	if strings.TrimSpace(node) == "" {
 		return nil, owntext.New("node is required")
+	}
+	if err := m.refuseGoneNode(ctx, node); err != nil {
+		return nil, err
 	}
 	snapshot, err := m.buildSnapshot(ctx, node, decision.Request{Class: decision.ActionObserve})
 	if err != nil {
@@ -320,6 +342,9 @@ func (m *Manager) NodeTopology(ctx context.Context, node string) (*topology.Clas
 	}
 	if strings.TrimSpace(node) == "" {
 		return nil, owntext.New("node is required")
+	}
+	if err := m.refuseGoneNode(ctx, node); err != nil {
+		return nil, err
 	}
 	classification, err := m.buildTopology(ctx, node)
 	if err != nil {
@@ -481,6 +506,9 @@ func (m *Manager) NodeRuntimeContractCoverage(ctx context.Context, node string, 
 		return nil, owntext.New("node is required")
 	}
 	if err := validRuntimeContractVendor(vendor); err != nil {
+		return nil, err
+	}
+	if err := m.refuseGoneNode(ctx, node); err != nil {
 		return nil, err
 	}
 	coverage, err := m.buildRuntimeContractCoverage(ctx, node, vendor)
@@ -1698,6 +1726,9 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 		decisionRequest.ElevatedAuthorizationGranted = request.ElevatedAuthorizationGranted
 		decisionRequest.DisruptionBudgetApproved = request.DisruptionBudgetApproved
 	}
+	if err := m.refuseGoneNode(ctx, request.Node); err != nil {
+		return nil, false, err
+	}
 	snapshot, err := m.buildSnapshot(ctx, request.Node, decisionRequest)
 	if err != nil {
 		return nil, false, err
@@ -2466,6 +2497,9 @@ func (m *Manager) CreateSimulation(ctx context.Context, actor string, request Si
 	} else if !errors.Is(lookupErr, store.ErrNotFound) {
 		return nil, false, lookupErr
 	}
+	if err := m.refuseGoneNode(ctx, request.Node); err != nil {
+		return nil, false, err
+	}
 	snapshot, err := m.buildSnapshot(ctx, request.Node, decision.Request{
 		Class: decision.ActionSimulate, AcceleratorAction: request.Action, Scope: request.Scope, TargetDeviceID: request.DeviceID,
 	})
@@ -2637,6 +2671,9 @@ func (m *Manager) createIncidentFromSimulation(ctx context.Context, actor, simul
 	}
 	if strings.TrimSpace(rationale) == "" {
 		return nil, false, owntext.New("incident rationale is required")
+	}
+	if err := m.refuseGoneNode(ctx, simulation.Node); err != nil {
+		return nil, false, err
 	}
 	incident, err := m.createIncident(ctx, types.Signal{
 		Target: types.Target{Node: simulation.Node, GPUUUID: simulation.DeviceID}, Class: simulation.Class,

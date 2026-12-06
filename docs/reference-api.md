@@ -165,12 +165,13 @@ inventory without opening an incident.
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `POST /api/v1/webhooks/alertmanager` | webhook token | Alertmanager `webhook_config` receiver; firing alerts become signals. An alert whose node is not in the controller's inventory is dropped; without the operator API there is no inventory, and an alert whose node label cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is dropped. An alert alone does not place a fault on the node ([incident evidence](#incident-evidence)). The signal's evidence keeps the `alertname` label and the `summary`, `description` and `runbook_url` annotations, each cut to 512 bytes; other annotations are dropped |
+| `POST /api/v1/webhooks/alertmanager` | webhook token | Alertmanager `webhook_config` receiver; firing alerts become signals. An alert whose node is not in the controller's inventory is dropped, and so is one whose node's record carries `deleted_at`; without the operator API there is no inventory, and an alert whose node label cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is dropped. An alert alone does not place a fault on the node ([incident evidence](#incident-evidence)). The signal's evidence keeps the `alertname` label and the `summary`, `description` and `runbook_url` annotations, each cut to 512 bytes; other annotations are dropped |
 
 ### Check an incoming Alertmanager alert
 
 HTTP `202` acknowledges the batch. With the operator API enabled, the
-controller drops alerts for nodes outside its inventory. For a missing
+controller drops alerts for nodes outside its inventory and for nodes
+whose record carries `deleted_at`. For a missing
 incident, check the node name with `kubeneuronctl nodes` and look for
 `dropping Alertmanager alert for unknown node` in the controller log.
 
@@ -378,7 +379,7 @@ replaces a node without approval only when the fault location is
 |---|---|
 | `GET /api/v1/pools` | Read the leader’s cached accelerator pool assessments before an incident; the [CLI reference](reference-cli.md) says, under `kubeneuronctl pools`, when the leader checks a pool again. The response contains a `pools` array with pool name, cloud, accelerator node count, replacement policy, capability flag, and assessment. When present, `checked_at` gives the UTC assessment time, `reason_code` and `reason` explain the status, and `action` gives the operator a next step. On AKS, `tags_read` says whether the last check read the pool's replacement tags; when it is `false`, `tags_unread_reason` is `read-failed` (the check could not read the tags from Azure) or `node-machine-unknown` (the check could not find the cloud machine of the pool's node). Both are absent on EKS and GKE, for policy `none`, and before the first check. `last_capacity_refusal` gives the `reason` and the UTC time `at` of the last add-first request for a new node in the pool that the cloud refused for lack of capacity or quota in the last 7 days; it is absent when a later replacement in the pool succeeded, and for `RemoveFirst` and `none`. An explicit `RemoveFirst` policy omits the assessment status. Reads require operator authentication. A standby returns `503`. |
 | `GET /api/v1/nodes` | registered nodes with GPU inventory and the `agent_last_seen` timestamp, from which the client can calculate heartbeat age; on Kubernetes, only records matching a node name and UID in the latest successful inventory. The SSH and BMC addresses of a bare-metal node are left out. A node whose agent does not start carries `agent_start_refusal`, `SMIMissing` or `DriverUnavailable`, from the reading of the agent Pods that readiness names the cause from (see `AgentStartRefused` below); any other node, and every node of a controller of v1.0.0-rc.3 or earlier, has no such field. Every node carries `agent_reporting`: `true` while its agent reported within the last three minutes, the bound by which the inventory summary counts reporting nodes; the panel shows the GPUs of a node without it as last known. A node that `spec.agent.nodeSelector` does not select, so no agent runs there, carries `outside_agent_selector: true`; the field is absent when the selector is unset or the node's labels could not be read |
-| `GET /api/v1/nodes/{node}` | one retained node record by name, including optional `deleted_at` when the controller observed its disappearance; without the SSH and BMC addresses |
+| `GET /api/v1/nodes/{node}` | one retained node record by name, including optional `deleted_at` when the controller observed its disappearance; without the SSH and BMC addresses. The record goes when the controller deletes it, as [data and privacy](data-and-privacy.md#deletion-and-access) describes; then the route answers `404` |
 | `GET /api/v1/nodes/{node}/accelerators` | latest per-vendor accelerator runtime reports |
 | `GET /api/v1/accelerator-health?node=<node>` | the elected leader's last read of every accelerator health source, one row per node, source, profile, rule and device (state `healthy`, `fault`, `unknown`, `ignored`, `no-signal`, `not-read-this-term`, or `available` for an agent's source, and `no-accelerator` for a node whose agent found no accelerator), at most 5000 rows with `truncated`; `node` is an exact name; a standby answers `503`. See [accelerator health](accelerator-health.md#seeing-what-was-read) |
 | `GET /api/v1/targets?port=<p>` | Prometheus `http_sd` target groups for the same nodes returned by the node list |
@@ -465,6 +466,15 @@ rule, or store migration.
 | `GET /api/v1/nodes/{node}/readiness` | one live explainability response: snapshot (without the node's SSH and BMC addresses), typed decision, reason codes, limits, evidence references and effective digest; plus an additive `topology` object (the device topology classification below) when the controller classifies device topology |
 | `GET /api/v1/nodes/{node}/topology` | one live, read-only `topology-classification/v1` document: the node's device layout and whether device-scoped actions are eligible on it |
 | `GET /api/v1/nodes/{node}/evidence` | redacted evidence-reference timeline for the current node decision |
+
+A node whose record carries `deleted_at` is answered `404` with the text
+`node "<name>" is gone: Kubernetes deleted its Node object` by the readiness, topology and evidence
+routes of that node, by `GET /api/v1/nodes/{node}/runtime-contract`, and by
+`POST /api/v1/health-checks`, `POST /api/v1/simulations` and
+`POST /api/v1/incidents/from-simulation` for that node. `GET /api/v1/nodes/{node}`
+still returns the record. A node of that name registered again with another
+UID is answered as before. The controller's own work on open incidents of
+the node does not go through these routes and is not changed by this answer.
 
 Fleet readiness accepts `limit` (1–500), opaque `cursor`, `state`
 (`Eligible`, `ObservedOnly`, `Blocked`, `Unknown`, `NotApplicable`), `vendor`, `profile`,
@@ -919,7 +929,7 @@ filters used by fleet readiness. Both routes require only the ordinary
 operator `get` authorization: no leader fencing, `Idempotency-Key`, or
 per-source, per-operation quota applies to them, because that quota guards
 mutations. A missing or malformed vendor ID, a bad `limit`, or an invalid
-cursor returns `400`. An unknown node returns `404`. An inventory entry
+cursor returns `400`. An unknown node returns `404`, and so does a node whose record carries `deleted_at`, with the text given under [readiness and evidence](#readiness-and-evidence). An inventory entry
 without a name fails the whole fleet page with `422`; a controller whose store cannot retain
 accelerator reports, or whose node or report read fails, answers `503` rather
 than presenting a node as assessed. A fleet page also fails as a whole when
