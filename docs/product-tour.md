@@ -79,6 +79,8 @@ untouched.
 
 ![The incident list with remediation paused](assets/tour/05-approved.png)
 
+![The incident drawer with the audit trail](assets/tour/panel-incident-drawer.png)
+
 This trail survives controller restarts and upgrades, each covered by an
 automated test. A takeover is covered by a controller test: a second
 controller takes over an incident that the first left in the middle of a
@@ -117,43 +119,15 @@ runs on the nodes; the alert pack next to the dashboard
 `KubeNeuronTLSCertExpiringSoon`, …) ships with per-alert
 [runbooks](runbooks.md).
 
-## 8. The operator console
+## 8. The fleet view
 
-An interactive operator console — **[open it live](https://kubeneuron.com/console)**
-— presents the same incident model as three focused views. The values below
-show one remediation cycle: a kernel-injected XID 79 (`fell-off-bus`) that walked
-cordon → drain → approval → `ReplaceNode` → close-as-replaced.
+The **Fleet** view lists the nodes the controller knows: for each node the
+number of GPUs and their model, the partition topology, whether the node is
+paused, and when its agent was last seen. Like the pictures above, it was
+captured from the simulated fleet (`go run ./test/paneldemo .`), with
+generated sample data.
 
-<video controls autoplay muted loop playsinline poster="assets/tour/console-incidents.png" style="width:100%;border-radius:10px">
-  <source src="assets/tour/console-demo.webm" type="video/webm">
-  <source src="assets/tour/console-demo.mp4" type="video/mp4">
-</video>
-
-The **incident** view is master/detail: the escalation ladder as a
-timeline, the destructive step held at an approval gate, the raw kernel
-signal and its classification, and the audit trail — including
-evidence-based reset refusal, where a virtualized instance has no PCI
-reset and the console shows the cloud replace substituted for it.
-
-![Operator console — incident detail with the escalation ladder and approval gate](assets/tour/console-incidents.png)
-
-The **fleet** view is a node map: every GPU node with its accelerators,
-ECC state, temperature, utilization, and exactly where it sits in
-remediation — healthy, observing, cordoned, remediating, needs-human, or
-replaced.
-
-![Operator console — fleet node map](assets/tour/console-fleet.png)
-
-The **playbook** view renders each escalation ladder as a step flow. The
-whole-node rungs (`Reboot`, `RecycleNode`, `ReplaceNode`) are forced to
-require approval by the compiler, and the engine asks approval for every
-step that runs on the node, `GPUReset` included; the action catalog beside
-it is the closed set of allow-listed steps.
-
-![Operator console — playbook editor and action catalog](assets/tour/console-playbooks.png)
-
-The screenshots show a mock of the console with sample data, not the shipped panel; the banner in them refers to
-a run of which no record is kept.
+![Fleet view of the panel, generated sample data](assets/tour/panel-fleet.png)
 
 ## Using it day to day
 
