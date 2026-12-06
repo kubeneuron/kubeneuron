@@ -111,9 +111,9 @@ spec:
                   maxCheckpointAgeMinutes:
                     description: |-
                       MaxCheckpointAgeMinutes requires a recent worker-reported checkpoint
-                      before a Drain step that this policy authorises. A Drain step that needs
-                      no authorisation (approval None, or no approval set) is not checked. Zero
-                      disables the requirement.
+                      before a Drain step of an incident this policy recovers automatically,
+                      whatever approval the playbook sets on the step. A Drain step of any
+                      other incident is not checked. Zero disables the requirement.
                     format: int32
                     minimum: 0
                     type: integer
@@ -309,8 +309,12 @@ spec:
                   RecycleNode or ReplaceNode step, and for the cordon of a
                   cloud-interruption incident; it stays within spec.automatic and the
                   policy's node pools, and it never authorises a node-level action, Reboot
-                  included. Every other such step waits for a person. The installation-wide
-                  spec.safety.executionMode still applies: under DryRun nothing executes.
+                  included. For such an incident a Drain or evict step goes through the
+                  same checks also when the playbook sets no approval on it. A Cordon step
+                  that needs no authorisation is not held: the policy's limits start at the
+                  first drain or evict step, not at the cordon. Every other such step waits
+                  for a person. The installation-wide spec.safety.executionMode still
+                  applies: under DryRun nothing executes.
                 enum:
                 - DryRun
                 - Approval
