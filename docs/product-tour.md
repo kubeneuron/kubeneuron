@@ -1,14 +1,6 @@
 # Product tour
 
-What KubeNeuron does and how you use it, on live, moving data. The panel
-and Grafana visuals below were captured against a real controller driving
-a simulated four-node GPU fleet (`go run ./test/paneldemo .` — the same
-controller code and API as production, run in-process with the repository's
-sample playbooks in `configs/`, with synthetic XID events).
-
-**Demo video:** [kubeneuron-demo.webm](assets/tour/kubeneuron-demo.webm) —
-one take: connect, inspect a parked incident, approve the destructive step
-as a named human, watch the ladder finish, hit the big red button.
+What KubeNeuron does and how you use it, shown on generated sample data. The panel and Grafana pictures below were captured from a simulated four-node GPU fleet (`go run ./test/paneldemo .`): the controller code and API of the product, run in-process with the repository's sample playbooks in `configs/` and synthetic XID events. No cluster and no GPU hardware is involved.
 
 ## What you are looking at
 
@@ -49,37 +41,26 @@ a T4 inference box — 28 GPUs.
 ## 3. Incidents, filtered to what matters
 
 Filter chips (active / awaiting approval / needs human / closed) keep the
-queue readable at fleet scale. Row-remap events (`row-remap-ok`, XID 63)
-ride observe-first playbooks; the ECC double-bit error walked
-drain-and-reset; the H100 that fell off the bus is parked at its reboot
-approval gate.
+queue readable at fleet scale. In this picture four sample incidents wait for a decision: two row-remap incidents (`row-remap-ok`, XID 63) on the `reset-when-idle` playbook, an ECC double-bit error on `drain-and-reset`, and an H100 that fell off the bus on `fell-off-bus`.
 
 ![Incidents](assets/tour/03-incidents.png)
 
 ## 4. Destructive steps wait for a named human
 
-Clicking an incident opens its drawer: metadata, **playbook progress**
-(cordon ✓ → drain ✓ → collect-bundle ✓ → reboot, waiting), and the audit
-timeline. `Reboot` is declared `approval: Required` in the playbook — a
-CRD admission rule refuses reboot playbooks without it — so the incident
-holds in `AWAITING_APPROVAL` until someone decides or the approval TTL
-(`spec.approvals.ttl`, 12h by default) runs out. Approve and Reject exist only in that state.
+Clicking an incident opens its drawer: what is known about the incident (class, node, fault location, the approval request), **playbook progress** (cordon ✓ → drain, waiting) and the audit timeline. Here the drain waits for a decision: the incident holds in `AWAITING_APPROVAL` until someone decides or the approval TTL (`spec.approvals.ttl`, 12h by default) runs out. Approve and Reject exist only in that state. A `Reboot` step must be declared `approval: Required`: a CRD admission rule refuses reboot playbooks without it.
 
 ![Approval gate in the incident drawer](assets/tour/04-drawer-approval.png)
 
 ## 5. The audit trail is the system of record
 
 Click any incident: its full history renders as a timeline — every state
-transition, the acting identity, each step's outcome. The golden-ringed
-entry is the human approval, recorded as `user:demo` — the identity that
+transition, the acting identity, each step's outcome. The gold-ringed entries record the human approval as `user:demo` — the identity that
 signed in, not a free-text claim; OIDC sign-ins carry the verified email
 and actions with the shared static token are marked `token:<name>`. In DryRun mode every action is stored as
 `DRY-RUN: would execute …` — the workflow runs end to end, the node stays
 untouched.
 
-![The incident list with remediation paused](assets/tour/05-approved.png)
-
-![The incident drawer with the audit trail](assets/tour/panel-incident-drawer.png)
+![The audit trail after a human approval](assets/tour/05-approved.png)
 
 This trail survives controller restarts and upgrades, each covered by an
 automated test. A takeover is covered by a controller test: a second
@@ -92,8 +73,8 @@ run the leader election itself and has not run on a cluster.
 ## 6. The big red button
 
 One click pauses all automation globally: incidents hold position, nothing
-new executes, the pause itself is audited, and a banner stays up until an
-(audited) resume. Two more independent brakes exist — per-node pause via
+new executes, the pause itself is audited, and an "Automation paused" notice
+with a **Resume** button stays in the side bar until an (audited) resume. Two more independent brakes exist — per-node pause via
 `GPUNodeConfig` and time-boxed `GPUMaintenanceWindow`s.
 
 ![Automation paused](assets/tour/06-paused.png)
