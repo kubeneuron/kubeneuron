@@ -342,23 +342,6 @@ binding, as in [Metrics path](install.md#metrics-path-specobservability). Until
 then `ObservabilityGPUMetricsReady` is False and names the namespaces where the
 operator looked.
 
-- **Maintenance windows with `matchExpressions`.** The API rejects a
-  maintenance window whose `nodeSelector` has a nonempty `matchExpressions`
-  list. A window stored with one already stopped the configuration of its
-  installation. Before you upgrade, replace the expressions with
-  `matchLabels` or delete the window. One that stays is, on Kubernetes 1.30
-  or newer, refused at a change of its spec that keeps the expressions; on
-  Kubernetes 1.29 every write to it is refused, including the operator's
-  status updates, until the expressions are removed, so its own status no
-  longer changes. It can still be corrected in one change or deleted. The
-  `KubeNeuron` reports `ConfigurationValid=False` with a message that names
-  the window; with several such objects it names one at a time. This lists
-  the windows to correct (it needs `jq`):
-
-  ```sh
-  kubectl get gpumaintenancewindows -o json | jq -r '.items[] | select(.spec.nodeSelector.matchExpressions | length > 0) | .metadata.name'
-  ```
-
 During an upgrade from v1.0.0-rc.2 with managed observability, if the
 KubeNeuron resource names no dcgm-exporter namespace, the `Ready` condition
 can report `ReconciliationFailed` with a message that the operator cannot
@@ -635,6 +618,23 @@ the rollback, let open replacements finish or pause remediation.
 
 For the Service port, returning to rc.2 needs no extra step: the rc.2
 operator sends the Service back to the http port.
+
+**Maintenance windows with `matchExpressions`.** The API rejects a
+maintenance window whose `nodeSelector` has a nonempty `matchExpressions`
+list. A window stored with one already stopped the configuration of its
+installation. Before you upgrade, replace the expressions with `matchLabels`
+or delete the window. One that stays is, on Kubernetes 1.30 or newer, refused
+at a change of its spec that keeps the expressions; on Kubernetes 1.29 every
+write to it is refused, including the operator's status updates, until the
+expressions are removed, so its own status no longer changes. It can still be
+corrected in one change or deleted. The `KubeNeuron` reports
+`ConfigurationValid=False` with a message that names the window; with several
+such objects it names one at a time. This lists the windows to correct (it
+needs `jq`):
+
+```sh
+kubectl get gpumaintenancewindows -o json | jq -r '.items[] | select(.spec.nodeSelector.matchExpressions | length > 0) | .metadata.name'
+```
 
 ## Upgrading from v1.0.0-rc.1
 
