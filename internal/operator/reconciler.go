@@ -681,6 +681,11 @@ func (r *KubeNeuronReconciler) updateStatus(ctx context.Context, installation *k
 		})
 		meta.SetStatusCondition(&installation.Status.Conditions, storeRetentionCondition(installation))
 		meta.SetStatusCondition(&installation.Status.Conditions, notificationChannelsCondition(installation))
+		if signIn, ok := signInCondition(installation); ok {
+			meta.SetStatusCondition(&installation.Status.Conditions, signIn)
+		} else {
+			meta.RemoveStatusCondition(&installation.Status.Conditions, "SignInActive")
+		}
 		status := metav1.ConditionFalse
 		reason := "RuntimeUnavailable"
 		message := runtimeMessage

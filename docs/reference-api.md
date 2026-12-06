@@ -51,6 +51,8 @@ controller holds at most 16 sessions per user and 4096 in all: a user's
 sign-in past 16 ends that user's oldest session, and past 4096 a sign-in is
 refused with `503` and `Retry-After` until a session ends or expires.
 
+Both need the operator API, which `spec.notifications.operatorAPIToken` enables; without it sign-in and every operator API call are refused, and the `KubeNeuron` reports `SignInActive=False`.
+
 The panel's token sign-in, `POST /api/v1/session/token` with
 `{"token": "…"}`, exchanges an operator token for a session too, so the page
 keeps no token where its scripts can read it:

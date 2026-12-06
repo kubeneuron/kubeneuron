@@ -636,6 +636,9 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		}
 	} else {
 		log.Warn("operator API disabled: no -api-token-file configured")
+		if auth.usersDir != "" || auth.oidcIssuer != "" {
+			log.Warn("sign-in not active: spec.auth configures sign-in, and sign-in needs the operator API, which spec.notifications.operatorAPIToken enables")
+		}
 	}
 	if err := configureAlertmanagerWebhook(api, webhookTokenFile, allowInsecureWebhook, log); err != nil {
 		return err

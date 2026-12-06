@@ -21,6 +21,10 @@ The browser holds a session cookie. The leading controller holds the session in 
 
 Password sign-in accounts come from the Secret that `spec.auth.users` names. Every key of that Secret is one account, whatever `key` the reference names: the key is the user name and the value its bcrypt hash.
 
+Password and single sign-on need the operator API: set `spec.notifications.operatorAPIToken`. Without it the panel page loads, but sign-in and every operator API call are refused; nothing is served beyond the page itself. This holds whatever `spec.auth` sets, and the `KubeNeuron` then reports the condition `SignInActive=False` with reason `OperatorAPITokenMissing`.
+
+`SignInActive` is reported when `spec.auth` sets `users` or `oidc`. `True` means the operator API that serves sign-in is enabled; it does not test a sign-in. `False` means sign-in is configured and not served. It does not change `Ready`.
+
 A Kubernetes token opens a session for up to **1 hour**. The controller checks RBAC on each request using the identity and groups from sign-in. A token expiry, revocation or group change after sign-in takes effect for that user at the next sign-in. For actions that require verified Kubernetes group membership, such as an Extended health check or an autonomy approval, use `kubeneuronctl` with your Kubernetes bearer token.
 
 ## Tokens
