@@ -39,14 +39,18 @@ func OperationalTx(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 		// Commit: every write lands, the two appends chain, and a read through the
 		// transaction sees the transaction's own insert.
 		err = s.WithOperationalTx(ctx, func(tx store.OperationalTx) error {
-			if _, created, err := tx.PutOperationalIdempotency(ctx, key("create:k1")); err != nil || !created {
-				return fmt.Errorf("put key = (%v, %v)", created, err)
+			if _, created, err := tx.PutOperationalIdempotency(ctx, key("create:k1")); err != nil {
+				return fmt.Errorf("put key: %w", err)
+			} else if !created {
+				return errors.New("put key: not created")
 			}
 			if err := tx.CreateOperationalResource(ctx, &types.OperationalResource{Kind: kind, ID: "rcq-1", State: "Observing", Tenant: "team-a", Cluster: "east", Actor: "alice", Payload: []byte(`{"v":1}`)}); err != nil {
 				return err
 			}
-			if seen, err := tx.GetOperationalResource(ctx, kind, "rcq-1"); err != nil || seen.Version != 1 {
-				return fmt.Errorf("read of own insert = (%#v, %v)", seen, err)
+			if seen, err := tx.GetOperationalResource(ctx, kind, "rcq-1"); err != nil {
+				return fmt.Errorf("read of own insert: %w", err)
+			} else if seen.Version != 1 {
+				return fmt.Errorf("read of own insert = %#v, want version 1", seen)
 			}
 			if err := tx.AppendOperationalAudit(ctx, event("create")); err != nil {
 				return err
@@ -78,8 +82,10 @@ func OperationalTx(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 		// passes through unchanged, and nothing it wrote survives.
 		boom := errors.New("callback failed")
 		err = s.WithOperationalTx(ctx, func(tx store.OperationalTx) error {
-			if _, created, err := tx.PutOperationalIdempotency(ctx, key("observe:k2")); err != nil || !created {
-				return fmt.Errorf("put key = (%v, %v)", created, err)
+			if _, created, err := tx.PutOperationalIdempotency(ctx, key("observe:k2")); err != nil {
+				return fmt.Errorf("put key: %w", err)
+			} else if !created {
+				return errors.New("put key: not created")
 			}
 			resource, err := tx.GetOperationalResource(ctx, kind, "rcq-1")
 			if err != nil {
@@ -126,8 +132,10 @@ func OperationalTx(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 		// A version conflict inside the transaction rolls the key claim back with
 		// it, so the same key is free for a retry that read the current version.
 		err = s.WithOperationalTx(ctx, func(tx store.OperationalTx) error {
-			if _, created, err := tx.PutOperationalIdempotency(ctx, key("observe:k3")); err != nil || !created {
-				return fmt.Errorf("put key = (%v, %v)", created, err)
+			if _, created, err := tx.PutOperationalIdempotency(ctx, key("observe:k3")); err != nil {
+				return fmt.Errorf("put key: %w", err)
+			} else if !created {
+				return errors.New("put key: not created")
 			}
 			return tx.UpdateOperationalResource(ctx, &types.OperationalResource{Kind: kind, ID: "rcq-1", State: "Observing", Payload: []byte(`{"v":2}`)}, 7)
 		})
@@ -138,8 +146,10 @@ func OperationalTx(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 			t.Fatalf("key after conflict = %v, want ErrNotFound", err)
 		}
 		err = s.WithOperationalTx(ctx, func(tx store.OperationalTx) error {
-			if _, created, err := tx.PutOperationalIdempotency(ctx, key("observe:k3")); err != nil || !created {
-				return fmt.Errorf("retry put key = (%v, %v), want a fresh claim", created, err)
+			if _, created, err := tx.PutOperationalIdempotency(ctx, key("observe:k3")); err != nil {
+				return fmt.Errorf("retry put key, want a fresh claim: %w", err)
+			} else if !created {
+				return errors.New("retry put key: not created, want a fresh claim")
 			}
 			return tx.UpdateOperationalResource(ctx, &types.OperationalResource{Kind: kind, ID: "rcq-1", State: "Observing", Payload: []byte(`{"v":2}`)}, 1)
 		})
@@ -152,8 +162,11 @@ func OperationalTx(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 		// A replay inside a transaction sees the committed claim.
 		err = s.WithOperationalTx(ctx, func(tx store.OperationalTx) error {
 			existing, created, err := tx.PutOperationalIdempotency(ctx, key("observe:k3"))
-			if err != nil || created || existing.ResourceID != "rcq-1" {
-				return fmt.Errorf("replay put = (%#v, %v, %v)", existing, created, err)
+			if err != nil {
+				return fmt.Errorf("replay put: %w", err)
+			}
+			if created || existing.ResourceID != "rcq-1" {
+				return fmt.Errorf("replay put = (%#v, %v), want the committed claim", existing, created)
 			}
 			return nil
 		})
