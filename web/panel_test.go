@@ -534,6 +534,42 @@ process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(cases).map
 	}
 }
 
+// The drawer of an incident that waits for approval says what Approve and
+// Reject do next to the buttons; the incidents table leaves it out of its rows
+// and says it once above them.
+func TestPanelApprovalHelpIsInTheDrawerAndOnceAboveTheTable(t *testing.T) {
+	const help = "Clicking records your decision immediately. Reject stops this repair; the incident then waits for the operator."
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	if !strings.Contains(page, `$("dActions").innerHTML = rowActions(inc, true);`) {
+		t.Error("the drawer does not ask rowActions for the help")
+	}
+	if !strings.Contains(page, `<td class="ta-r ws-nw">${rowActions(inc)}</td>`) {
+		t.Error("the table rows do not build their actions without the help")
+	}
+	if !regexp.MustCompile(`<p id="incHelp"[^>]*>` + regexp.QuoteMeta(help) + `</p>`).MatchString(page) {
+		t.Error("the incidents page has no help line above the table")
+	}
+	var got map[string]string
+	panelScript(t, []string{"rowActions"}, `
+const inc = {id: "i-1", state: "AWAITING_APPROVAL", approval_epoch: 2, resource_version: 7};
+const busy = {id: "i-2", state: "EXECUTING", resource_version: 3};
+process.stdout.write(JSON.stringify({drawer: rowActions(inc, true), row: rowActions(inc), executing: rowActions(busy, true)}));
+`, nil, &got)
+	if strings.Count(got["drawer"], help) != 1 || !strings.Contains(got["drawer"], ">Reject</button>") {
+		t.Errorf("drawer of an incident awaiting approval = %s", got["drawer"])
+	}
+	if strings.Contains(got["row"], "Clicking records") || !strings.Contains(got["row"], ">Approve</button>") {
+		t.Errorf("table row = %s", got["row"])
+	}
+	if strings.Contains(got["executing"], "Clicking records") {
+		t.Errorf("drawer of an executing incident = %s", got["executing"])
+	}
+}
+
 // The overview lists the remove-first lines the controller sends, escaped,
 // and nothing when no replacement waits.
 func TestPanelOverviewListsRemoveFirstHeld(t *testing.T) {

@@ -144,6 +144,7 @@ a.why:hover{color:var(--fg)}
 
 /* ============ incidents ============ */
 .chips{display:flex;gap:.45rem;flex-wrap:wrap;margin-bottom:.9rem}
+#incHelp{margin:-.3rem 0 .8rem}
 .chip{background:#ffffff08;border:1px solid var(--line2);color:var(--dim);border-radius:99px;
   padding:.28rem .85rem;font-size:.78rem;font-weight:550;cursor:pointer;transition:all .15s}
 .chip:hover{color:var(--fg);border-color:var(--accent)}
@@ -357,6 +358,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
     <section id="view-incidents" class="hide">
       <div class="viewhead"><h1>Incidents</h1><span class="live">live</span></div>
       <div class="chips" id="chips"></div>
+      <p id="incHelp" class="small dim hide">Clicking records your decision immediately. Reject stops this repair; the incident then waits for the operator.</p>
       <table class="card"><thead><tr>
         <th>Incident</th><th>State</th><th>Class</th><th>Node</th><th>Playbook</th><th>Signals</th><th class="ta-r">Actions</th>
       </tr></thead><tbody id="incRows"></tbody></table>
@@ -689,12 +691,15 @@ const FILTERS = [
 function statCard(n, label, cls){
   return `<div class="stat card ${cls||""}"><div class="n">${n}</div><div class="l">${label}</div></div>`;
 }
-function rowActions(inc){
+function rowActions(inc, help){
   let out = "";
   if(inc.state === "AWAITING_APPROVAL"){
     const round = inc.approval_epoch || 0;
     out += `<button class="btn good" data-action="decide" data-id="${esc(inc.id)}" data-decision="approve" data-round="${Number(round)||0}">Approve</button>
-      <button class="btn danger" data-action="decide" data-id="${esc(inc.id)}" data-decision="reject" data-round="${Number(round)||0}">Reject</button> <span class="small">Clicking records your decision immediately. Reject stops this repair; the incident then waits for the operator.</span> `;
+      <button class="btn danger" data-action="decide" data-id="${esc(inc.id)}" data-decision="reject" data-round="${Number(round)||0}">Reject</button> `;
+    // The drawer, where a person decides, keeps the help next to the buttons;
+    // the incidents table shows it once above the rows.
+    if(help) out += `<span class="small">Clicking records your decision immediately. Reject stops this repair; the incident then waits for the operator.</span> `;
   }
   if(ACTIVE(inc.state))
     out += `<button class="btn" data-action="acknowledge" data-id="${esc(inc.id)}" data-version="${Number(inc.resource_version)||0}">Acknowledge</button> <button class="btn" data-action="resolve" data-id="${esc(inc.id)}" data-version="${Number(inc.resource_version)||0}">Resolve</button>`;
@@ -707,8 +712,9 @@ function renderIncidents(){
     return `<button class="chip ${key===filter?"on":""}" data-action="filter" data-filter="${esc(key)}">${label} · ${count}</button>`;
   }).join("");
   const rows = cache.incidents.filter(f[2]);
+  $("incHelp").classList.toggle("hide", !rows.some(inc => inc.state === "AWAITING_APPROVAL"));
   $("incRows").innerHTML = rows.map(inc => `<tr class="sel ${inc.id===openIncident?"selected":""}" data-action="open-incident" data-id="${esc(inc.id)}">
-      <td class="mono">${esc(inc.id.length > 42 ? inc.id.slice(0,42)+"…" : inc.id)}${inc.dry_run ? ' <span class="dimmer">dry-run</span>':''}</td>
+      <td class="mono" title="${esc(inc.id)}">${esc(inc.id.length > 42 ? inc.id.slice(0,42)+"…" : inc.id)}${inc.dry_run ? ' <span class="dimmer">dry-run</span>':''}</td>
       <td><span class="pill ${esc(inc.state)}">${esc(inc.state).replace("_"," ")}</span></td>
       <td>${esc(inc.class)}</td>
       <td class="mono">${esc(inc.target.node)}</td>
@@ -1560,7 +1566,7 @@ async function renderDrawer(){
   $("dState").className = "pill " + esc(inc.state);
   $("dState").textContent = inc.state.replace("_"," ");
   $("dId").textContent = inc.id;
-  $("dActions").innerHTML = rowActions(inc);
+  $("dActions").innerHTML = rowActions(inc, true);
   $("dMeta").innerHTML = [
     ["Class", `<span class="mono">${esc(inc.class)}</span>`],
     ["Node", `<span class="mono">${esc(inc.target.node)}</span>`],
