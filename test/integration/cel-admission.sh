@@ -434,69 +434,132 @@ check_document "signal mapping with label matchers" \
 check_document "signal mapping with an empty labels map" "" \
 	"$("$JQ_BIN" -c '.metadata.name="cel-signal-nolabels" | .spec.labels={}' <<<"$SIGNAL_VALID")"
 
-# A mapping stored before these rules, with a source and labels they reject:
-# a spec change must satisfy them. With ratcheting (Kubernetes 1.30+) its
-# metadata and status stay writable while its spec is unchanged; on 1.29
-# every write is refused, also the status write the operator makes. The
-# rules are taken out of the CRD for the create and put back, as an older
-# CRD would have it. The API server picks up a CRD change within seconds,
-# hence the bounded retries. Without ratcheting the source enum fails first
-# and the API server skips the CEL rules.
-stored_refusal='labels is not supported|Unsupported value: "dcgm"'
-{
-	SIGNAL_CRD=gpusignalmappings.kubeneuron.io
-	signal_crd=$("$KUBECTL_BIN" get crd "$SIGNAL_CRD" -o json | "$JQ_BIN" -c 'del(.metadata.resourceVersion, .metadata.uid, .metadata.creationTimestamp, .metadata.generation, .metadata.managedFields, .status)')
-	restore_signal_crd() {
-		printf '%s\n' "$signal_crd" | "$KUBECTL_BIN" replace -f - >/dev/null
-	}
-	trap 'restore_signal_crd || true; "$KUBECTL_BIN" delete gpusignalmapping cel-signal-old --ignore-not-found >/dev/null 2>&1 || true; cleanup' EXIT
-	"$JQ_BIN" -c '.spec.versions[].schema.openAPIV3Schema.properties.spec |= (del(.["x-kubernetes-validations"]) | del(.properties.source.enum))' <<<"$signal_crd" |
+# An object stored before a rule: with ratcheting (Kubernetes 1.30+) its
+# metadata and status stay writable while its spec is unchanged, and a spec
+# change must satisfy the rules; on 1.29 every write is refused, also the
+# status write the operator makes, except where STATUS_129 says the status
+# write is accepted there. Ratcheting is per field: when the rule is on the
+# field itself, a change of another field of the spec is accepted too. Either way one change that follows the
+# rules is accepted and the object can be deleted. The rule is taken out of
+# the CRD for the create and put back, as an older CRD would have it. The API
+# server picks up a CRD change within seconds, hence the bounded retries.
+stored_crd=""
+stored_resource=""
+stored_name=""
+restore_stored_crd() {
+	[[ -n $stored_crd ]] || return 0
+	printf '%s\n' "$stored_crd" | "$KUBECTL_BIN" replace -f - >/dev/null
+}
+cleanup_stored() {
+	restore_stored_crd || true
+	if [[ -n $stored_name ]]; then
+		"$KUBECTL_BIN" delete "$stored_resource" "$stored_name" --ignore-not-found >/dev/null 2>&1 || true
+	fi
+	cleanup
+}
+
+# check_stored LABEL RESOURCE CRD STRIP OBJECT SPEC_PATCH REFUSAL FIX_PATCH [OTHER_PATCH [STATUS_129]]
+# STRIP is a jq filter on the CRD's spec schema that removes the rule.
+# SPEC_PATCH breaks the rule; OTHER_PATCH, for a rule on one field, changes
+# another field of the spec. STATUS_129 is refused (the default) or accepted.
+check_stored() {
+	local label=$1 resource=$2 crd=$3 strip=$4 object=$5 spec_patch=$6 refusal=$7 fix_patch=$8 other_patch=${9:-} status_129=${10:-refused}
+	local name out rc label_out label_rc status_out status_rc other_out other_rc
+	name=$("$JQ_BIN" -r '.metadata.name' <<<"$object")
+	stored_crd=$("$KUBECTL_BIN" get crd "$crd" -o json | "$JQ_BIN" -c 'del(.metadata.resourceVersion, .metadata.uid, .metadata.creationTimestamp, .metadata.generation, .metadata.managedFields, .status)')
+	stored_resource=$resource
+	stored_name=$name
+	trap cleanup_stored EXIT
+	"$JQ_BIN" -c ".spec.versions[].schema.openAPIV3Schema.properties.spec |= ($strip)" <<<"$stored_crd" |
 		"$KUBECTL_BIN" replace -f - >/dev/null
-	old_mapping=$("$JQ_BIN" -c '.metadata.name="cel-signal-old" | .spec.source="dcgm" | .spec.labels={gpu:"a100"}' <<<"$SIGNAL_VALID")
 	for _ in $(seq 1 30); do
-		printf '%s\n' "$old_mapping" | "$KUBECTL_BIN" create -f - >/dev/null 2>&1 && break
+		printf '%s\n' "$object" | "$KUBECTL_BIN" create -f - >/dev/null 2>&1 && break
 		sleep 1
 	done
-	"$KUBECTL_BIN" get gpusignalmapping cel-signal-old >/dev/null 2>&1 || fail "could not store a mapping under the CRD without the rules"
-	restore_signal_crd
-	ratchet_out=""
+	"$KUBECTL_BIN" get "$resource" "$name" >/dev/null 2>&1 || fail "could not store $label under the CRD without the rule"
+	restore_stored_crd
+	out=""
 	for _ in $(seq 1 30); do
 		set +e
-		ratchet_out=$("$KUBECTL_BIN" patch gpusignalmapping cel-signal-old --type=merge --dry-run=server -p '{"spec":{"class":"xid-80"}}' 2>&1)
+		out=$("$KUBECTL_BIN" patch "$resource" "$name" --type=merge --dry-run=server -p "$spec_patch" 2>&1)
 		rc=$?
 		set -e
 		((rc != 0)) && break
 		sleep 1
 	done
-	grep -Eq "$stored_refusal" <<<"$ratchet_out" || fail "spec change of a stored mapping with labels was not rejected: $ratchet_out"
-	pass "stored mapping: a spec change must satisfy the new rules"
+	grep -Eq "$refusal" <<<"$out" || fail "spec change of $label was not rejected: $out"
+	pass "$label: a spec change must satisfy the new rules"
 	set +e
-	label_out=$("$KUBECTL_BIN" label gpusignalmapping cel-signal-old kubeneuron.io/cel-ratchet=1 --dry-run=server 2>&1)
+	label_out=$("$KUBECTL_BIN" label "$resource" "$name" kubeneuron.io/cel-ratchet=1 --dry-run=server 2>&1)
 	label_rc=$?
-	status_out=$("$KUBECTL_BIN" patch gpusignalmapping cel-signal-old --subresource=status --type=merge --dry-run=server -p '{"status":{"observedGeneration":1}}' 2>&1)
+	status_out=$("$KUBECTL_BIN" patch "$resource" "$name" --subresource=status --type=merge --dry-run=server -p '{"status":{"observedGeneration":1}}' 2>&1)
 	status_rc=$?
+	if [[ -n $other_patch ]]; then
+		other_out=$("$KUBECTL_BIN" patch "$resource" "$name" --type=merge --dry-run=server -p "$other_patch" 2>&1)
+		other_rc=$?
+	fi
 	set -e
 	if ((server_minor >= 30)); then
-		((label_rc == 0)) || fail "metadata change of a stored mapping with an unchanged spec was rejected: $label_out"
-		pass "stored mapping: metadata stays writable"
-		((status_rc == 0)) || fail "status change of a stored mapping with an unchanged spec was rejected: $status_out"
-		pass "stored mapping: status stays writable"
+		((label_rc == 0)) || fail "metadata change of $label with an unchanged spec was rejected: $label_out"
+		pass "$label: metadata stays writable"
+		((status_rc == 0)) || fail "status change of $label with an unchanged spec was rejected: $status_out"
+		pass "$label: status stays writable"
+		if [[ -n $other_patch ]]; then
+			((other_rc == 0)) || fail "change of another field of $label was rejected: $other_out"
+			pass "$label: another field of the spec stays writable"
+		fi
 	else
-		if ((label_rc == 0)) || ! grep -Eq "$stored_refusal" <<<"$label_out"; then
-			fail "metadata change of a stored mapping was not rejected without ratcheting: $label_out"
+		if ((label_rc == 0)) || ! grep -Eq "$refusal" <<<"$label_out"; then
+			fail "metadata change of $label was not rejected without ratcheting: $label_out"
 		fi
-		pass "stored mapping without ratcheting: metadata change rejected"
-		if ((status_rc == 0)) || ! grep -Eq "$stored_refusal" <<<"$status_out"; then
-			fail "status change of a stored mapping was not rejected without ratcheting: $status_out"
+		pass "$label without ratcheting: metadata change rejected"
+		if [[ $status_129 == accepted ]]; then
+			((status_rc == 0)) || fail "status change of $label was rejected without ratcheting: $status_out"
+			pass "$label without ratcheting: status change accepted"
+		else
+			if ((status_rc == 0)) || ! grep -Eq "$refusal" <<<"$status_out"; then
+				fail "status change of $label was not rejected without ratcheting: $status_out"
+			fi
+			pass "$label without ratcheting: status change rejected"
 		fi
-		pass "stored mapping without ratcheting: status change rejected"
+		if [[ -n $other_patch ]]; then
+			if ((other_rc == 0)) || ! grep -Eq "$refusal" <<<"$other_out"; then
+				fail "change of another field of $label was not rejected without ratcheting: $other_out"
+			fi
+			pass "$label without ratcheting: change of another field rejected"
+		fi
 	fi
-	"$KUBECTL_BIN" patch gpusignalmapping cel-signal-old --type=merge --dry-run=server -p '{"spec":{"source":"xid","labels":null}}' >/dev/null || \
-		fail "one change that fixes source and removes labels of a stored mapping was rejected"
-	pass "stored mapping: one change that follows the rules is accepted"
-	"$KUBECTL_BIN" delete gpusignalmapping cel-signal-old >/dev/null
+	"$KUBECTL_BIN" patch "$resource" "$name" --type=merge --dry-run=server -p "$fix_patch" >/dev/null || \
+		fail "one change that makes $label follow the rules was rejected"
+	pass "$label: one change that follows the rules is accepted"
+	"$KUBECTL_BIN" delete "$resource" "$name" --wait=true --timeout=60s >/dev/null || fail "$label could not be deleted"
+	if "$KUBECTL_BIN" get "$resource" "$name" >/dev/null 2>&1; then
+		fail "$label is still there after its deletion"
+	fi
+	pass "$label: deleted"
+	stored_crd=""
+	stored_name=""
 	trap cleanup EXIT
 }
+
+# A mapping with a source and labels the rules reject. Without ratcheting the
+# source enum fails first and the API server skips the CEL rules.
+check_stored "stored mapping" gpusignalmappings gpusignalmappings.kubeneuron.io \
+	'del(.["x-kubernetes-validations"]) | del(.properties.source.enum)' \
+	"$("$JQ_BIN" -c '.metadata.name="cel-signal-old" | .spec.source="dcgm" | .spec.labels={gpu:"a100"}' <<<"$SIGNAL_VALID")" \
+	'{"spec":{"class":"xid-80"}}' \
+	'labels is not supported|Unsupported value: "dcgm"' \
+	'{"spec":{"source":"xid","labels":null}}'
+check_document "mapping class with a slash" "should match" \
+	"$("$JQ_BIN" -c '.metadata.name="cel-signal-slash" | .spec.class="xid/79"' <<<"$SIGNAL_VALID")"
+check_stored "stored mapping with an old class" gpusignalmappings gpusignalmappings.kubeneuron.io \
+	'.properties.class |= del(.pattern, .maxLength)' \
+	"$("$JQ_BIN" -c '.metadata.name="cel-signal-class" | .spec.class="xid/79"' <<<"$SIGNAL_VALID")" \
+	'{"spec":{"class":"xid/80"}}' \
+	'class in body should match' \
+	'{"spec":{"class":"XID-79"}}' \
+	'{"spec":{"severity":"critical"}}' \
+	accepted
 
 MAINTENANCE_VALID=$("$JQ_BIN" -cn '{
   apiVersion:"kubeneuron.io/v1alpha1",
@@ -519,6 +582,13 @@ check_document "maintenance window with empty selector expressions" "" \
 check_document "reversed maintenance window" \
 	"startsAt must be before endsAt" \
 	"$("$JQ_BIN" -c '.metadata.name="cel-maintenance-reversed" | .spec.endsAt="2026-07-11T23:00:00Z"' <<<"$MAINTENANCE_VALID")"
+
+check_stored "stored maintenance window with selector expressions" gpumaintenancewindows gpumaintenancewindows.kubeneuron.io \
+	'.["x-kubernetes-validations"] |= map(select(.rule | contains("matchExpressions") | not))' \
+	"$("$JQ_BIN" -c '.metadata.name="cel-maintenance-old" | .spec.nodeSelector.matchExpressions=[{key:"maintenance",operator:"Exists"}]' <<<"$MAINTENANCE_VALID")" \
+	'{"spec":{"pauseAutomation":false}}' \
+	'matchExpressions is not supported for maintenance windows' \
+	'{"spec":{"nodeSelector":{"matchExpressions":null,"matchLabels":{"maintenance":"true"}}}}'
 
 POLICY_VALID=$("$JQ_BIN" -cn '{
   apiVersion:"kubeneuron.io/v1alpha1",
@@ -560,6 +630,40 @@ check_document "replace step with required approval" "" \
 check_document "malformed playbook cooldown" \
 	"should match" \
 	"$("$JQ_BIN" -c '.metadata.name="cel-playbook-cooldown" | .spec.cooldown="6 hours"' <<<"$PLAYBOOK_VALID")"
+
+check_document "policy class with a slash" "should match" \
+	"$("$JQ_BIN" -c '.metadata.name="cel-policy-slash" | .spec.match.class="xid/79"' <<<"$POLICY_VALID")"
+check_document "policy class of 64 characters" "Too long" \
+	"$("$JQ_BIN" -c '.metadata.name="cel-policy-long" | .spec.match.class=("a" * 64)' <<<"$POLICY_VALID")"
+check_document "policy class of 63 characters" "" \
+	"$("$JQ_BIN" -c '.metadata.name="cel-policy-63" | .spec.match.class=("a" * 63)' <<<"$POLICY_VALID")"
+check_stored "stored policy with an old class" gpuremediationpolicies gpuremediationpolicies.kubeneuron.io \
+	'.properties.match.properties.class |= del(.pattern, .maxLength)' \
+	"$("$JQ_BIN" -c '.metadata.name="cel-policy-old" | .spec.match.class="xid/79"' <<<"$POLICY_VALID")" \
+	'{"spec":{"match":{"class":"xid/80"}}}' \
+	'class in body should match' \
+	'{"spec":{"match":{"class":"XID-79"}}}' \
+	'{"spec":{"priority":11}}' \
+	accepted
+check_stored "stored playbook with a recycle step without approval" gpuplaybooks gpuplaybooks.kubeneuron.io \
+	'.["x-kubernetes-validations"] |= map(select(.rule | contains("RecycleNode") | not))' \
+	"$("$JQ_BIN" -c '.metadata.name="cel-playbook-old" | .spec.steps[1]={name:"recycle",action:"RecycleNode",approval:"None"}' <<<"$PLAYBOOK_VALID")" \
+	'{"spec":{"cooldown":"7h"}}' \
+	'require approval Required' \
+	'{"spec":{"steps":[{"name":"drain","action":"Drain","timeout":"10m"},{"name":"recycle","action":"RecycleNode","approval":"Required"}]}}'
+
+check_patch "checkpoint skip class with a slash" "should match" \
+	'{"spec":{"safety":{"checkpointCoordination":{"skipClasses":["xid/79"]}}}}'
+check_patch "checkpoint skip class in capitals" "" \
+	'{"spec":{"safety":{"checkpointCoordination":{"skipClasses":["XID-79"]}}}}'
+check_stored "stored installation with an old skip class" kubeneurons kubeneurons.kubeneuron.io \
+	'.properties.safety.properties.checkpointCoordination.properties.skipClasses.items |= del(.pattern, .maxLength)' \
+	"$("$JQ_BIN" -c '.metadata.name="cel-root-old" | .spec.safety.checkpointCoordination={skipClasses:["xid/79"]}' <<<"$BASE")" \
+	'{"spec":{"safety":{"checkpointCoordination":{"skipClasses":["xid/80"]}}}}' \
+	'skipClasses\[0\] in body should match' \
+	'{"spec":{"safety":{"checkpointCoordination":{"skipClasses":["XID-79"]}}}}' \
+	'{"spec":{"agent":{"image":"example.invalid/agent:other"}}}' \
+	accepted
 
 NODECONFIG_VALID=$("$JQ_BIN" -cn '{
   apiVersion:"kubeneuron.io/v1alpha1",
@@ -621,5 +725,5 @@ if "$KUBECTL_BIN" get kubeneuron "$FIXTURE_NAME" >/dev/null 2>&1; then
 fi
 pass "persisted CEL fixture cleaned up"
 
-((passed == 122)) || fail "internal check count is $passed, want 122"
+((passed == 157)) || fail "internal check count is $passed, want 157"
 log "admission matrix complete: $passed checks passed on server $server_version"
