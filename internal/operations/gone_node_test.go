@@ -107,7 +107,7 @@ func TestRoutesThatJudgeOneNodeRefuseAGoneNode(t *testing.T) {
 	}
 
 	// The same name registered again under a new UID is a live node.
-	if err := st.UpsertAgentRegistration(ctx, &types.Node{Name: "gpu-a", UID: "new-uid", AgentLastSeen: now}); err != nil {
+	if err := st.UpsertAgentRegistration(ctx, &types.Node{Name: "gpu-a", UID: "new-uid", AgentLastSeen: now, GPUs: []types.GPUInfo{{Index: 0, UUID: "GPU-a"}}}); err != nil {
 		t.Fatal(err)
 	}
 	for name, route := range routes {

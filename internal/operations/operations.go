@@ -2675,8 +2675,12 @@ func (m *Manager) createIncidentFromSimulation(ctx context.Context, actor, simul
 	if err := m.refuseGoneNode(ctx, simulation.Node); err != nil {
 		return nil, false, err
 	}
+	gpuIndex, err := m.simulationGPUIndex(ctx, simulation.Node, simulation.DeviceID)
+	if err != nil {
+		return nil, false, err
+	}
 	incident, err := m.createIncident(ctx, types.Signal{
-		Target: types.Target{Node: simulation.Node, GPUUUID: simulation.DeviceID}, Class: simulation.Class,
+		Target: types.Target{Node: simulation.Node, GPUUUID: simulation.DeviceID, GPUIndex: gpuIndex}, Class: simulation.Class,
 		Severity: simulation.Severity, Source: types.SourceManual, ObservedAt: m.now().UTC(),
 		Evidence: map[string]string{"actor": actor, "trigger": "simulation", "simulation_id": simulation.ID, "rationale": rationale},
 	})
@@ -2718,6 +2722,31 @@ func (m *Manager) createIncidentFromSimulation(ctx context.Context, actor, simul
 		return nil, false, err
 	}
 	return incident, replay, nil
+}
+
+// simulationGPUIndex is the index of the GPU that the simulation names by
+// UUID, as the node's agent last reported it. A simulation stores no index,
+// and the steps that read a GPU by index would otherwise read GPU 0.
+func (m *Manager) simulationGPUIndex(ctx context.Context, node, uuid string) (int, error) {
+	if uuid == "" {
+		return 0, nil
+	}
+	if m.workflow == nil {
+		return 0, ErrUnavailable
+	}
+	record, err := m.workflow.GetNode(ctx, node)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, owntext.Errorf("node %q is not in the inventory, so GPU %q cannot be found on it", node, uuid)
+	}
+	if err != nil || record == nil {
+		return 0, ErrUnavailable
+	}
+	for _, gpu := range record.GPUs {
+		if gpu.UUID == uuid {
+			return gpu.Index, nil
+		}
+	}
+	return 0, owntext.Errorf("GPU %q is not among the GPUs that the agent of node %q reported: simulate again with a UUID from GET /api/v1/nodes/%s", uuid, node, node)
 }
 
 // CreateIncidentFromSimulationRequest makes the simulation bridge safe under

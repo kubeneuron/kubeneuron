@@ -1263,19 +1263,36 @@ func cmdRemediate() *cobra.Command {
 		gpuUUID, _ := cmd.Flags().GetString("gpu-uuid")
 		gpu, _ := cmd.Flags().GetInt("gpu")
 		gpuGiven := cmd.Flags().Changed("gpu")
-		if (gpuUUID != "") != gpuGiven {
-			return fmt.Errorf("--gpu-uuid and --gpu name one GPU together: pass both, or neither for the whole node")
+		if gpuGiven && gpuUUID == "" {
+			return fmt.Errorf("--gpu needs --gpu-uuid: pass the UUID of the GPU, with or without its index, or neither for the whole node")
 		}
 		if gpuGiven && gpu < 0 {
 			return fmt.Errorf("--gpu must be the index of the GPU that --gpu-uuid names, not %d", gpu)
+		}
+		// Without --gpu the index is read from the node, as its agent
+		// reported it: a controller of an earlier version takes index 0 for
+		// a UUID sent alone.
+		if gpuUUID != "" && !gpuGiven {
+			var node types.Node
+			if err := cl.do("GET", "/api/v1/nodes/"+url.PathEscape(args[0]), nil, &node); err != nil {
+				return err
+			}
+			gpu = -1
+			for _, info := range node.GPUs {
+				if info.UUID == gpuUUID {
+					gpu = info.Index
+					break
+				}
+			}
+			if gpu < 0 {
+				return fmt.Errorf("GPU %q is not among the GPUs that the agent of node %q reported: take a UUID from GET /api/v1/nodes/%s", gpuUUID, args[0], args[0])
+			}
 		}
 		body := map[string]any{
 			"node": args[0], "class": class, "actor": actorOrLocalUser(cmd),
 		}
 		if gpuUUID != "" {
 			body["gpu_uuid"] = gpuUUID
-		}
-		if gpuGiven {
 			body["gpu_index"] = gpu
 		}
 		if err := cl.do("POST", "/api/v1/incidents", body, nil); err != nil {
@@ -1285,8 +1302,8 @@ func cmdRemediate() *cobra.Command {
 		return nil
 	}}
 	c.Flags().String("class", "", "problem class, e.g. ecc-dbe (required)")
-	c.Flags().String("gpu-uuid", "", "GPU UUID (for gpu-scoped playbooks; pass with --gpu)")
-	c.Flags().Int("gpu", -1, "GPU index (for gpu-scoped playbooks; pass with --gpu-uuid)")
+	c.Flags().String("gpu-uuid", "", "GPU UUID (for gpu-scoped playbooks)")
+	c.Flags().Int("gpu", -1, "GPU index (optional; must be the index of the GPU that --gpu-uuid names)")
 	c.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	return c
 }

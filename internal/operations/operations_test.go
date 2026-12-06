@@ -268,8 +268,13 @@ func TestHealthCheckCancellationAndSimulationIncidentLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The simulation names the GPU by UUID only; the incident takes the
+	// index the node's agent reported for it, not 0.
+	if err := st.UpsertAgentRegistration(ctx, &types.Node{Name: "gpu-a", AgentLastSeen: now, GPUs: []types.GPUInfo{{Index: 0, UUID: "GPU-z"}, {Index: 2, UUID: "GPU-a"}}}); err != nil {
+		t.Fatal(err)
+	}
 	incident, err := mgr.CreateIncidentFromSimulation(ctx, "alice", simulation.ID, "approved after review", simResource.Version)
-	if err != nil || incident.ID != "incident-1" {
+	if err != nil || incident.ID != "incident-1" || incident.Target.GPUUUID != "GPU-a" || incident.Target.GPUIndex != 2 {
 		t.Fatalf("incident = %#v err=%v", incident, err)
 	}
 	stored, err := mgr.GetSimulation(ctx, simulation.ID)
