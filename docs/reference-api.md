@@ -699,6 +699,7 @@ an unknown node answer the same `503`), the node or report read fails, or
 `GET /api/v1/nodes/{node}/topology` has no classifier wired. A report store
 that simply holds no NVIDIA report for the node is not an error: that is
 ordinary evidence, classified `unknown`/`refused` with `ReportMissing`.
+This is what a node shows until its agent posts its first device report: right after an installation, or while no runtime profile selects the node. An impact preview computed in that time shows the `unknown` layout with device actions refused. Cordon, drain and replacement do not depend on the layout.
 
 The same classification is also captured into every decision snapshot built
 for a `reset-device` request with `physical-device` scope, whichever adapter
