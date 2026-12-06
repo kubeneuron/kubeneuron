@@ -2085,9 +2085,9 @@ notification that the restore keeps failing.
     the playbook or leave the node unarmed.
 
     On an EKS cluster with one NVIDIA T4 the guest had no PCI reset for the
-    device: `/sys/bus/pci/devices/<addr>/reset` did not exist. No run on record
-    has attempted a reset on such a node. Validate resets on hardware where that
-    file exists.
+    device (`/sys/bus/pci/devices/<addr>/reset` did not exist) and the agent
+    withheld the reset capability. No run on record has attempted a reset on
+    such a node. Validate resets on hardware where that file exists.
 
     The agent probes for this during attestation, so such a node **does not
     advertise `reset-device` at all** and the accelerator report says why:

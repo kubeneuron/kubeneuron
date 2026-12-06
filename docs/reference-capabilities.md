@@ -107,11 +107,13 @@ Each live-cloud entry applies only to the path and run shown.
 
 | Status | Means |
 |---|---|
-| **shipped & hardware-validated** | The code path exists, is tested, **and has executed against real accelerator hardware of that vendor** with recorded evidence (a run listed under [Live cloud evidence](#live-cloud-evidence), or a captured fixture). |
+| **shipped & hardware-validated** | The code path exists, is tested, **and has executed against real accelerator hardware of that vendor** with recorded evidence: a run listed under [Live cloud evidence](#live-cloud-evidence) that covers the cell's whole claim, or a captured fixture. |
 | **shipped, not hardware-validated** | The code path exists and is exercised by unit tests against fixtures. It has never run against that vendor's hardware. Fixtures are written by humans; they prove the parser, not the world. |
 | **shipped, hardware evidence limited** | The code path exists, is tested, **and a stated part of it has executed against real hardware** in a run listed under [Live cloud evidence](#live-cloud-evidence), but the recorded assertions cover only a subset of what the row claims. The cell's note names the cloud, the GPU, exactly what was observed, and what was not. This is not *hardware-validated*: everything the note does not list keeps the standing of the row above. |
 | **seam only (no implementation)** | The interface, type, registry entry, or config surface accepts the vendor, and nothing implements it. An operator enabling it gets nothing — see the *silent no-op* warnings below for the two places where "nothing" is worse than an error. |
 | **not applicable** | The capability is meaningless for that vendor by construction (an NVIDIA-native encoding for a non-NVIDIA device). |
+
+At present no cell on this page holds **shipped & hardware-validated**.
 
 Two rules govern edits to this page:
 
@@ -157,7 +159,7 @@ resource name (`isAcceleratorResource` in
 `internal/platform/kubernetes/kubernetes.go`, including NVIDIA MIG
 partitions), and node inventory counts the resources of the recognised
 vendor domains (`acceleratorCount`), so they need no vendor package and belong on this side of the
-line — validated on NVIDIA hardware, exercised by unit tests for the rest.
+line — hardware evidence limited on NVIDIA (T4 only), exercised by unit tests for the rest.
 
 These actions use platform APIs. Experimental AMD detection reads ring
 timeouts, uncorrectable ECC errors, page retirement and PCIe errors from
@@ -173,7 +175,7 @@ The table below records the evidence for each action.
 
 | Capability | Status | Notes |
 |---|---|---|
-| Cordon / drain | shipped & hardware-validated | `internal/platform/kubernetes/kubernetes.go`. Both ran on NVIDIA T4 nodes in the runs under [Live cloud evidence](#live-cloud-evidence) (cordon → drain → `ReplaceNode`). Vendor-blind: eviction is a pod operation. The PDB-blocked retry loop is fixture-tested only — no run on record has had an eviction refused by a budget. |
+| Cordon / drain | shipped, hardware evidence limited | `internal/platform/kubernetes/kubernetes.go`. Both ran on NVIDIA T4 nodes in the runs under [Live cloud evidence](#live-cloud-evidence) (cordon → drain → `ReplaceNode`). Vendor-blind: eviction is a pod operation. The PDB-blocked retry loop is fixture-tested only — no run on record has had an eviction refused by a budget. |
 | Uncordon | shipped, hardware evidence limited | Same file. The uncordon after a reboot playbook ran once on an EKS cluster with one NVIDIA T4. The cordon janitor's recovery path has not run on hardware. |
 | Node reboot | shipped, hardware evidence limited | `internal/agent/executor/executor.go`. See the note below. |
 | Cloud node replacement | See [live cloud evidence](#live-cloud-evidence) for provider-specific test coverage. | Historical and current paths are listed separately there. |
@@ -237,7 +239,7 @@ carries the argument.
 | Device topology classification (`whole-device`, `mig`, `time-sliced`, `dra-managed`, `mixed`, `unknown`; fail-closed) | shipped, not hardware-validated | `internal/topology`, read from node status, GPU Feature Discovery labels and, under the DRA opt-in alone, read-only `resourceslices`. Anything but `whole-device` renders `device_actions: refused`; the classifier only narrows, and the action registry gains no device-scoped action (pinned by the bijection test). Evidence: unit tables, and eight synthetic node forms the kind gate places on a node and removes (`hack/kind-integration.sh`). On GPU hardware only `whole-device` with device actions refused has been seen, inside that preview. |
 | Checkpoint advisory at approval park | shipped, not hardware-validated | `internal/checkpoint/advisory.go`, `internal/controller/advisory.go`. Closed `kubeneuron.io/checkpoint-advisory-*` key set, round-bound, withdrawn best effort when the round ends without its disruption, nothing patched in `DryRun`, bounded by its own budget (default 10s, ceiling 60s). Evidence: unit tests; the kind gate sees the advisory on opted-in Pods only, the withdrawal after a rejection, and the dry-run audit row; the examples fixture, which no CI job runs, sees the toy trainers checkpoint on it. |
 | Checkpoint groups (gang peers, `crossNode` opt-in, `maxGroupSize`) | shipped, not hardware-validated | `internal/checkpoint/group.go`, `internal/platform/kubernetes/group.go`, `internal/controller/group.go`. One paged, read-only Pod list per group, capped; peers get a deadline from the Phase 1 formula and no veto. Evidence: unit tests; the kind gate's second worker receives the peer request, acknowledges, and keeps its Pod and its node untouched. No run on record has exercised a cross-node gang on GPUs. |
-| Impact preview and digest-bound approve | shipped, not hardware-validated | `internal/impact`, `internal/controller/impact.go`, store migrations SQLite 0024 / PostgreSQL 0015, `GET …/impact-preview`, `kubeneuronctl incidents impact`, the panel drawer. Counts and contexts, never an estimate of saved or lost training. `requireForApproval` refuses an approve without the current round's digest (409). Evidence: unit tests on both stores; the kind gate's 409 without and with a stale digest, 204 with the current one, and the digest on the incident detail. On GPU hardware: the preview was computed in the two runs named above the table. In the AKS run each approval was given with the preview's digest, and the decision recorded on the incident carries the same digest. That an approve with another digest is refused is checked in an offline test only. An approve sent without a digest is still accepted. |
+| Impact preview and digest-bound approve | shipped, not hardware-validated | `internal/impact`, `internal/controller/impact.go`, store migrations SQLite 0024 / PostgreSQL 0015, `GET …/impact-preview`, `kubeneuronctl incidents impact`, the panel drawer. Counts and contexts, never an estimate of saved or lost training. `requireForApproval` refuses an approve without the current round's digest (409). Evidence: unit tests on both stores; the kind gate's 409 without and with a stale digest, 204 with the current one, and the digest on the incident detail. On GPU hardware: the preview was computed in the two runs named above the table. In the AKS run each approval was given with the preview's digest, and the decision recorded on the incident carries the same digest. That an approve with another digest is refused is checked in an offline test only. An approve sent without `--impact-digest` carries no digest; see [`kubeneuronctl approve`](reference-cli.md#commands). |
 | Incident job map | Controller RBAC | By default the controller may `get` individual Jobs, JobSets, RayClusters and RayJobs named in the controller owner chain of an affected pod. Missing or inaccessible owners leave the job status unknown. |
 | Read-only workload context (`batchJobs`, `kueue`, `kuberay`) | shipped, not hardware-validated | `internal/platform/kubernetes/context.go`, dynamic clients, `get,list,watch` alone on `batch/jobs` and `ray.io/{rayclusters,rayjobs}` and `list` alone on `kueue.x-k8s.io/workloads`, granted only while the matching opt-in is set (pinned by `internal/operator` tests). Read-only context from Kueue and KubeRay, demonstrated in kind, not validated on a production fleet: the examples fixture installs Kueue v0.20.9 and the KubeRay operator chart 1.7.1 from pinned archives, sees `context.kueue` and `context.ray` on the toy Pods, and checks that no Kueue or Ray object gained a KubeNeuron field manager. That is a demonstration of the annotation protocol, not evidence that any framework integrates with KubeNeuron. |
 | One eligibility function (`drain-excluded`, `not-gpu-holder`, `group-invalid`, `group-too-large`, `budget-exhausted`, `platform-unsupported`, beside the Phase 1 codes) | shipped, not hardware-validated | `internal/checkpoint/eligibility.go`, shared by the advisory, the groups, the preview and the request. Evidence: unit tables; the kind gate's bystander Pod stays `not-opted-in` in the preview and is never stamped. On GPU hardware only the not-eligible side has been seen, inside that preview. |
@@ -245,7 +247,7 @@ carries the argument.
 
 ## Evidence, per shipped cell
 
-**Kernel-log detection — injected XID 79 only.** `internal/agent/kmsg/watcher.go`
+**Kernel-log detection — hardware evidence limited (injected XID 79 only).** `internal/agent/kmsg/watcher.go`
 parses `NVRM: Xid (PCI:…): NN,` lines. In the runs under
 [Live cloud evidence](#live-cloud-evidence) the agent read an injected XID 79
 line from the kernel log of NVIDIA T4 nodes on Amazon EKS and GKE, and the
@@ -276,7 +278,7 @@ v1.147.0 is replayed in a unit test.
 `GpuDoubleBitEccAggregate`, a lifetime count) are observe only. No hardware
 run has fired an alert through vmalert into the controller.
 
-**XID catalog — injected XID 79 only.** `internal/detect/xid.go` classified
+**XID catalog — hardware evidence limited (injected XID 79 only).** `internal/detect/xid.go` classified
 the injected XID 79 lines of the runs above into `ClassFellOffBus`. No run on
 record has classified another XID read off a live node; `ClassECCSBERate` and
 its 3-in-24h threshold hold for XID 92 are checked in unit tests only.
@@ -347,14 +349,14 @@ and resolution work; the destructive rungs do not. The honest summary is that
 for AMD this is a detect-protect-and-close product, not yet a
 repair-the-device one.
 
-**Accelerator inventory — seen on NVIDIA T4 only.** In the runs under
+**Accelerator inventory — hardware evidence limited (NVIDIA T4 only).** In the runs under
 [Live cloud evidence](#live-cloud-evidence) the agent reported the device
 inventory of NVIDIA T4 nodes. The parser of
 `nvidia-smi --query-gpu=index,uuid,name,pci.bus_id`, `driver_version` and
 `mig.mode.current` is also checked against the Tesla T4 sample in
 `internal/agent/nvml/testdata/`. No run on record has read another GPU model.
 
-**Kubernetes GPU inventory — seen on NVIDIA T4 only; targeted eviction — not hardware-validated.**
+**Kubernetes GPU inventory — hardware evidence limited (NVIDIA T4 only); targeted eviction — not hardware-validated.**
 `internal/platform/kubernetes/kubernetes.go` now spans every recognised
 vendor: `acceleratorCount` reads the device count from whichever vendor
 resource the node advertises, and `podUsesGPU` matches any vendor's GPU or MIG
@@ -391,14 +393,14 @@ controller does not recognise and still hold `/dev/nvidia0` after the step
 reports success. It remains the prerequisite for a reset that has itself never
 succeeded.
 
-**Vendor diagnostics — Quick check only.** An operator-requested Quick health
+**Vendor diagnostics — hardware evidence limited (Quick check only).** An operator-requested Quick health
 check (`dcgmi diag -r 1`, run by the agent through its configured `dcgmi`
 client) completed on an EKS cluster with one NVIDIA T4; on a GKE cluster with
 one NVIDIA T4 the agent ran its configured `dcgmi` client inside its container
 (see the [Operations guide](operations.md)). No run on record has run
 `dcgmi diag` as a playbook step outside dry-run, or `nvidia-bug-report.sh`.
 
-**Node reboot — ran once on NVIDIA T4.** On an EKS cluster with one NVIDIA T4
+**Node reboot — hardware evidence limited (seen once on NVIDIA T4).** On an EKS cluster with one NVIDIA T4
 a reboot playbook ran with dry-run off: drain and reboot were approved, the
 agent reported the reboot as started, the Node came back Ready with a new boot
 ID, and the incident was resolved after the check that follows the reboot. The

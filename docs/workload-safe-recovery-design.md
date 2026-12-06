@@ -60,7 +60,7 @@ the hypervisor withholds the PCI reset, so no report there is ever `ready`)
 still establishes a `whole-device` layout; the verdict is then `refused` with
 `ReportNotReady`, the one refusal that can stand beside a `whole-device`
 layout. An earlier version of the classifier collapsed such nodes to `unknown`,
-which would have left the layout unreachable on any virtualized fleet; it was
+which would have left the layout unreachable where the hypervisor exposes no PCI reset; it was
 corrected before v1.0.0-rc.1. Node-scoped rungs (cordon, drain, reboot, recycle,
 replace) are unchanged; the classification exists so a preview can say "this
 node is MIG: a drain destroys N instances in M namespaces". No input comes from
