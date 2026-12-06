@@ -157,7 +157,8 @@ func TestDocsScopeStatements(t *testing.T) {
 		}},
 		operationsDoc: {ops, []string{
 			"nothing here starts a remediation",
-			"have not been observed on a GPU by this project",
+			"No v1.0.0 release-candidate run has read these exporter series on a GPU",
+			"the fields are listed from NVIDIA documentation",
 			"`driver` is **intentionally absent**",
 			"kubectl rollout restart daemonset/nvidia-dcgm-exporter",
 			"reference-gpu-metrics.md",
