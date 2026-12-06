@@ -53,7 +53,7 @@ var profileDigestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 //
 // A profile has no execution-mode switch. It can only constrain a controller
 // whose global safety gate has independently allowed execution. An empty
-// AllowedActions list is an explicit observation-only profile.
+// AllowedActions list allows no repair step on the nodes the profile selects.
 type AcceleratorRuntimeProfile struct {
 	// Name is a stable, human-readable profile identity. It is not used to
 	// break ties between selectors: overlapping profiles are an error at use

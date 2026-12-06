@@ -171,6 +171,28 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 			auditParams: map[string]string{"cause": reason + "; still unresolvable past the confinement deadline"},
 		})
 	}
+	// The runtime profile that selects the node allows the step's action, or
+	// the incident goes to a person: the profile can change after approval.
+	// While that cannot be told the step is held, as for confinement above.
+	switch profile, verdict, reason := c.stepNotAllowed(ctx, inc, step); verdict {
+	case stepRefused:
+		c.deferStep(inc, step, metrics.DeferProfileAction)
+		want, _ := profileAction(step)
+		return c.handOverNotAllowedStep(ctx, inc, stepNotAllowedError{playbook: inc.Playbook, node: inc.Target.Node, profile: profile, step: step.Name, action: want}, step)
+	case stepUnresolved:
+		c.deferStep(inc, step, metrics.DeferProfileAction)
+		if time.Since(inc.StateChangedAt) < c.verifyEvidenceDeadline(ctx) {
+			c.log.Info("runtime profile check: cannot tell yet whether the profile allows the step, holding",
+				"incident", inc.ID, "node", inc.Target.Node, "step", step.Name, "reason", reason)
+			return nil
+		}
+		return c.quarantine(ctx, inc, handover{
+			What:        fmt.Sprintf("KubeNeuron did not run step %s on node %s: it could not tell before the deadline whether the runtime profiles that select the node allow the step's action.", step.Name, inc.Target.Node),
+			Check:       "Check that the controller can list the cluster's nodes, that the node's labels select at most one AcceleratorRuntimeProfile of each vendor, and whether earlier steps of this incident left the node cordoned or drained. After you handle the node by hand, run",
+			Command:     resolveCommand(inc.ID),
+			auditParams: map[string]string{"cause": reason + "; still unresolved past the deadline"},
+		})
+	}
 	// Capability evidence is a precondition, not an execution failure. If a
 	// reset cannot be admitted because its runtime profile/report is absent,
 	// stale, or unsafe, leave the incident in EVALUATING. Escalating from a

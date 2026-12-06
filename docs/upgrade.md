@@ -65,6 +65,14 @@ the code.
 
 Before you upgrade:
 
+- A runtime profile's `allowedActions` list now limits every repair step on
+  the nodes the profile selects, not only a GPU reset. Before you upgrade,
+  add to each AcceleratorRuntimeProfile the entries for the steps you want
+  KubeNeuron to run there;
+  [Allow actions on a GPU node](accelerator-runtime-profiles.md#allow-actions-on-a-gpu-node)
+  has the table and an example. Without them, and with an empty list, an
+  incident on those nodes goes to a person before the first step. Nodes that
+  no profile selects are unchanged.
 - **Fault class names.** A fault class in `spec.match.class` of a
   `GPURemediationPolicy`, `spec.class` of a `GPUSignalMapping` and
   `spec.safety.checkpointCoordination.skipClasses` may now contain only

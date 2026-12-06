@@ -247,11 +247,11 @@ func testNVIDIAResetProfile() config.AcceleratorRuntimeProfile {
 		ProfileUID:        "nvidia-h100-reset-uid",
 		ProfileGeneration: 1,
 		MaxReportAge:      config.Duration(5 * time.Minute),
-		AllowedActions: []config.AcceleratorActionPolicy{{
+		AllowedActions: append([]config.AcceleratorActionPolicy{{
 			Action:                               types.AcceleratorActionResetDevice,
 			Scopes:                               []types.AcceleratorTargetScope{types.AcceleratorScopePhysicalDevice},
 			RequireVerifiedUnpartitionedTopology: true,
-		}},
+		}}, nodeStepActions()...),
 	}
 }
 

@@ -787,7 +787,9 @@ Where the profile has no `reset-device` entry, a playbook with a GPU reset
 step does not start on such a node: before the first step the incident goes
 to a person, and the node is not cordoned or drained. The handover names the
 profile and says to add `reset-device` to its `spec.allowedActions`. A
-dry-run incident is not stopped. See "A GPU reset needs a runtime profile
+dry-run incident is not stopped. The same holds for a node-recovery step
+whose action the profile does not allow; a node that no profile selects is
+not checked for those steps. See "A GPU reset needs a runtime profile
 that allows it" in the
 [Operations guide](operations.md#resetting-a-gpu-means-stopping-nvidias-own-monitoring).
 This is checked in unit tests, and was run once on a kind cluster without

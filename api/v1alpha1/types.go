@@ -1948,9 +1948,17 @@ const (
 // AcceleratorRuntimeActionPolicy permits a semantic action at explicit target
 // scopes. It is only a server-owned allow-list: it does not enable execution
 // and must still be combined with a fresh, matching agent report and all
-// normal controller safety gates. The controller checks this list before a
-// device reset (reset-device at physical-device scope); for the other actions
-// the list is used in decision previews only.
+// normal controller safety gates. On a node the profile selects, the
+// controller checks this list for every repair step of a playbook, before the
+// playbook starts and again before each step: a step runs only when the list
+// has an entry with the action it needs. Cordon needs quarantine-node; Drain
+// and EvictGPUWorkload need evacuate-workloads; QuiesceAcceleratorStack needs
+// restart-runtime; Reboot needs reboot-node; RecycleNode and ReplaceNode need
+// replace-node, each at scope node; GPUReset needs reset-device at scope
+// physical-device. Where the controller loads playbook files written by hand,
+// agent.driver_reload needs restart-runtime, and agent.driver_reinstall and
+// agent.run_script need reboot-node, at scope node. Diagnostic, verify, wait,
+// notice, uncordon and restore steps are not checked.
 //
 // A reset is deliberately narrower than other semantic actions. It may target
 // only a physical device and must require verified-unpartitioned topology; an
@@ -2017,9 +2025,10 @@ type AcceleratorRuntimeProfileSpec struct {
 	// +kubebuilder:validation:Format=duration
 	MaxReportAge metav1.Duration `json:"maxReportAge"`
 	// AllowedActions is optional. It never authorizes a side effect on its
-	// own. The controller checks this list before a device reset
-	// (reset-device at physical-device scope); for the other actions the list
-	// is used in decision previews only.
+	// own: it limits which repair steps may run on the nodes the profile
+	// selects. A playbook with a step whose action the list does not name does
+	// not start on such a node, and the incident goes to a person. An empty
+	// list allows no repair step.
 	// Bounded by the closed action vocabulary (eight actions, one entry per
 	// action via the map list key).
 	// +kubebuilder:validation:MaxItems=8

@@ -133,20 +133,58 @@ including `collect-diagnostics`. An empty list can therefore be used for
 diagnostics. Extended also checks maintenance, elevated authorization and
 disruption-budget approval.
 
-**Node recovery** uses the playbook and its own safety checks. Leaving
-`replace-node`, `quarantine-node`, `evacuate-workloads` or `reboot-node` out
-of a selected profile does not disable the corresponding node-level steps.
+**Node recovery** steps are checked against the same list. On a node that a
+profile selects, a playbook step runs only when `allowedActions` has an entry
+with the action the step needs, at scope `node`:
 
-**Physical GPU reset** requires a `reset-device` entry. The schema also
-accepts `restart-runtime`, `collect-diagnostics`, `verify-health` and the
-four node-level action names above. These names describe capabilities used
-in decisions and plans. Adding a name does not launch a playbook step.
+| Step action | Entry it needs |
+|---|---|
+| `Cordon` | `quarantine-node` |
+| `Drain`, `EvictGPUWorkload` | `evacuate-workloads` |
+| `QuiesceAcceleratorStack` | `restart-runtime` |
+| `Reboot` | `reboot-node` |
+| `RecycleNode`, `ReplaceNode` | `replace-node` |
+| `agent.driver_reload` | `restart-runtime` |
+| `agent.driver_reinstall` | `reboot-node` |
+| `agent.run_script` | `reboot-node` |
+
+The last three rows are actions of a playbook file. They can be used only in
+an installation where the controller loads playbook files written by hand
+(not managed by the operator); a GPUPlaybook has no such action. No profile
+action describes a script, so a script step needs `reboot-node`.
+
+Diagnostics, health verification, idle checks, notices and tickets, uncordon
+and the restore of the accelerator stack need no entry. If the profile lacks
+an entry that any step of the playbook needs, as with the empty list, the
+playbook does not start: the incident goes to a person before the first step,
+also when a next playbook is configured, and the node is not cordoned or
+drained by this incident. The handover names the profile, the step and the
+entry to add. If profiles of more than one vendor select the node, each of
+them must have the entry. If the profile changes after the playbook started
+and no longer allows a later step, that step is not run and the incident goes
+to a person; the node stays as the earlier steps left it, and may be cordoned
+or drained. If KubeNeuron cannot tell which profile applies (for example,
+more than one profile of the same vendor selects the node, or the node list
+cannot be read), the step waits, and the incident goes to a person after the
+evidence deadline. A node that no profile
+selects is not checked for these steps, and a dry-run incident is not
+stopped.
+
+**Physical GPU reset** requires a `reset-device` entry at scope
+`physical-device`. The schema also accepts `collect-diagnostics` and
+`verify-health`; no step needs them. An entry allows a step. It does not
+launch one.
 
 While the selected profile allows none of the actions that the node's agent
 reports, as with the empty list, **Readiness** shows a node whose report
 matches the profile and is ready as `ObservedOnly` / `NoActionAllowed`, in
 grey with **no GPU action allowed**, and its explanation names the profile.
 This is checked in unit tests; it has not run on a live cluster.
+
+Readiness does not show the node-level steps (cordon, drain, reboot and the
+others in the table above): those are checked when a playbook starts. A
+profile with only node-level entries still shows `NoActionAllowed` while its
+cordon and drain steps run.
 
 Where the profile has no `reset-device` entry, as with the empty list, a
 playbook with a GPU reset step does not start on the node: the incident goes
@@ -160,8 +198,24 @@ This is checked in unit tests, and was run once on a kind cluster without
 NVIDIA GPUs with a profile that has `allowedActions: []`; it has not run on a
 live cluster.
 
-For a reset, replace the empty list with the entry below. The agent must
-also report a matching physical GPU with verified unpartitioned topology,
+With the empty list no playbook with a repair step starts on the selected
+nodes; playbooks without a repair step still run, and agent health checks are
+not affected. To let the shipped recovery playbooks run there, use the
+entries below. For a reset, add the `reset-device` entry as well.
+
+```yaml
+allowedActions:
+  - action: quarantine-node
+    scopes: [node]
+  - action: evacuate-workloads
+    scopes: [node]
+  - action: reboot-node
+    scopes: [node]
+  - action: replace-node
+    scopes: [node]
+```
+
+For a reset, the agent must also report a matching physical GPU with verified unpartitioned topology,
 and the controller's execution and safety checks must pass.
 
 ```yaml

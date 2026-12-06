@@ -2170,7 +2170,13 @@ notification that the restore keeps failing.
     without a GPU reset step. This is checked in unit tests, and was run
     once on a kind cluster without NVIDIA GPUs, with a profile that has
     `allowedActions: []` and with no profile; it has not run on a live
-    cluster.
+    cluster. The other repair steps (cordon, drain, eviction,
+    accelerator-stack quiesce, reboot, recycle and replace, and the driver
+    reload, driver reinstall and script steps of a hand-written playbook
+    file) are checked against the same list on a node that a profile
+    selects; see
+    [Allow actions on a GPU node](accelerator-runtime-profiles.md#allow-actions-on-a-gpu-node).
+    Unlike a reset, they are not checked on a node that no profile selects.
 
     A profile that selects nodes by a label set after the node joins the
     cluster, for example by GPU feature discovery, selects a new node only

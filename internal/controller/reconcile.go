@@ -359,6 +359,12 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 			c.deferPlaybook(ctx, inc, metrics.DeferDeviceHolders)
 			return c.escalate(ctx, inc, errorFailure(fmt.Sprintf("playbook %s resets a GPU, which cannot succeed on node %s while processes use it", inc.Playbook, inc.Target.Node), err, ""))
 		}
+		// A step the node's runtime profile does not allow goes to a person
+		// before the first step disrupts anything, as a reset it does not
+		// allow does above.
+		if refusal, refused := c.playbookStepNotAllowed(ctx, inc, book); refused {
+			return c.handOverNotAllowedStep(ctx, inc, refusal, nil)
+		}
 		// Same principle for the arming boundary: if any rung of this playbook
 		// is agent-destructive and the node's agent has definitively declared
 		// itself unarmed, escalate before the first cordon/drain — not after
@@ -523,6 +529,9 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 			return err
 		}
 		if refused, err := c.refuseNotAllowedReset(ctx, inc, step); refused || err != nil {
+			return err
+		}
+		if refused, err := c.refuseNotAllowedStep(ctx, inc, step); refused || err != nil {
 			return err
 		}
 		// An agent that stopped starting after earlier steps ran: the first

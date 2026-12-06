@@ -612,6 +612,9 @@ const (
 	// or its topology could not be established. Narrowing only: nothing the
 	// classifier says ever lets a reset through that the legacy gate refused.
 	DeferTopologyUnqualified = "topology_unqualified"
+	// DeferProfileAction: the runtime profile that selects the node does not
+	// allow the step's action, or whether it does cannot be told yet.
+	DeferProfileAction = "profile_action"
 )
 
 // RecordCertBundleExpiry parses PEM material and records the earliest

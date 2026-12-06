@@ -626,8 +626,9 @@ func (f *resetlessFixture) countReads(t *testing.T, books map[string]*playbook.P
 // The check reads the node live only for a playbook with a GPU reset step:
 // once a pass while such an incident is at its first step or at its reset
 // step, and not while it is held before them (a paused node here, as in a
-// maintenance window or a cooldown). A playbook without a reset step costs no
-// read on any pass.
+// maintenance window or a cooldown). For a playbook without a reset step the
+// reset checks read nothing; its node-level steps are checked against the
+// profile on their own.
 func TestResetNotAllowedReadsTheNodeOnlyForAResetStep(t *testing.T) {
 	ctx := context.Background()
 	reset, reboot := resetPlaybook(""), rebootPlaybook()
@@ -645,14 +646,17 @@ func TestResetNotAllowedReadsTheNodeOnlyForAResetStep(t *testing.T) {
 				t.Fatalf("step %s refused: %v", reboot.Steps[i].Name, err)
 			}
 		}
+		if n := counting.reads.Load(); n != 0 {
+			t.Fatalf("%d node reads, want none", n)
+		}
+		// The reboot playbook's own steps need node actions, which the
+		// observe-only profile does not allow (TestAllowListIsCheckedForEveryRepairStep).
+		f.profiles(t, allowingProfile(types.AcceleratorActionQuarantineNode, types.AcceleratorActionRebootNode))
 		if got := f.advance(t, "inc-reboot"); got.StepIndex != 1 {
 			t.Fatalf("%s at step %d, want past the cordon", got.State, got.StepIndex)
 		}
 		if got := f.advance(t, "inc-reboot"); got.State != types.StateAwaitingApproval {
 			t.Fatalf("%s, want the reboot waiting for approval", got.State)
-		}
-		if n := counting.reads.Load(); n != 0 {
-			t.Fatalf("%d node reads, want none", n)
 		}
 	})
 

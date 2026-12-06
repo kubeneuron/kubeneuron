@@ -107,6 +107,9 @@ destructiveExecution blast radius), `recycle_not_viable`,
 `checkpoint_wait` (a drain or GPU-workload eviction really paused for
 opted-in workloads to checkpoint first; counted once per step and only when a
 wait actually happened, never for a request that settled on the first look),
+`profile_action` (at the start of a step, the runtime profile that selects the
+node has no entry for the step's action at scope node, and the step goes to a
+person; or the profile cannot be resolved yet, and the step waits),
 and `topology_unqualified` (the runtime evidence passed but
 the device topology classifier refused the device-scoped reset because the
 node is MIG-partitioned, time-sliced, DRA-managed, mixed, or its topology
