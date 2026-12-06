@@ -3031,7 +3031,9 @@ cmd_reap() {
 			log "reap: $name expired at $expiry — force-deleting"
 			CLUSTER_NAME="$name" eksctl delete cluster --name "$name" \
 				--region "$AWS_REGION" --force --wait || true
-			CLUSTER_NAME="$name" RECYCLE_ROLE_NAME="${name}-recycle" cmd_sweep || true
+			# In a subshell: cmd_sweep dies when it cannot report clean, and
+			# that must end this cluster's sweep, not the scan of the rest.
+			(CLUSTER_NAME="$name" RECYCLE_ROLE_NAME="${name}-recycle" cmd_sweep) || true
 		fi
 	done
 	log "reap: done"

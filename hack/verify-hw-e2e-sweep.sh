@@ -1264,10 +1264,66 @@ set -e
 grep -q "CLUSTER_NAME must start with" "$work/guard.out" || bad "guard: no prefix refusal in the output"
 [ ! -s "$work/guard.log" ] || bad "guard: aws was called before the name guard"
 
+# --- reaper: a failed sweep does not end the loop ------------------------------
+# cmd_sweep dies (exit 1) when it cannot report clean, and the reaper sweeps
+# each expired cluster in turn. Two expired clusters that the fake eksctl
+# never deletes: the sweep of the first fails, and the reaper must still
+# delete and sweep the second and finish its scan. A direct `sweep` of one of
+# them must still exit non-zero.
+note "reap: a sweep that fails for the first expired cluster does not stop the second"
+reapdir="$work/reap"
+reapbin="$work/reapbin"
+mkdir -p "$reapdir" "$reapbin"
+# GNU `date -u -d <ISO> +%s`, which the reaper uses, for a BSD host; every
+# other call goes to the system date.
+cat >"$reapbin/date" <<'EOF'
+#!/usr/bin/env bash
+if [ "$#" -eq 4 ] && [ "$1" = -u ] && [ "$2" = -d ] && [ "$4" = +%s ]; then
+	exec python3 -c 'import datetime, sys; print(int(datetime.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00")).timestamp()))' "$3"
+fi
+exec /bin/date "$@"
+EOF
+chmod +x "$reapbin/date"
+jq -n --arg c "$CLUSTER" --arg o "$OTHER" '{
+  clusters: [$c, $o],
+  cluster_tags: {($c): {"kubeneuron:e2e-expires-at": "2020-01-01T00:00:00Z"},
+                 ($o): {"kubeneuron:e2e-expires-at": "2020-01-01T00:00:00Z"}},
+  stacks: {}, vpcs: {}, enis: {}, sgs: {}, instances: {}, volumes: {}
+}' >"$reapdir/state.json"
+: >"$reapdir/calls.log"
+set +e
+env -i PATH="$reapbin:$fakebin:$PATH" HOME="$reapdir" \
+	FAKE_AWS_STATE="$reapdir/state.json" FAKE_AWS_LOG="$reapdir/calls.log" \
+	AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
+	AWS_REGION=us-east-1 E2E_STATE_DIR="$reapdir/e2e-state" RUNNER_TEMP="$reapdir" \
+	FAKE_KUBE_STATE="$reapdir/kube.json" FAKE_KUBE_ENDPOINT="https://$CLUSTER.eks.fake" \
+	bash hack/hw-e2e.sh reap >"$reapdir/output.log" 2>&1
+reap_rc=$?
+set -e
+[ "$reap_rc" -eq 0 ] || bad "reap: exited $reap_rc; a failed sweep ended the reaper"
+grep -q '^=== reap: done$' "$reapdir/output.log" || bad "reap: never reached the end of its scan"
+for c in "$CLUSTER" "$OTHER"; do
+	[ "$(grep -c "^eksctl delete cluster --name $c " "$reapdir/calls.log")" -ge 1 ] || bad "reap: expired cluster $c was not deleted"
+	grep -q "^=== reap: $c expired at " "$reapdir/output.log" || bad "reap: expired cluster $c was not reached"
+done
+grep -q '^hw-e2e: ' "$reapdir/output.log" || bad "reap: the scenario no longer makes a sweep fail; it proves nothing"
+# The same cluster swept directly: the sweep's own failure still fails the command.
+cp -- "$reapdir/state.json" "$reapdir/direct.json"
+set +e
+env -i PATH="$reapbin:$fakebin:$PATH" HOME="$reapdir" \
+	FAKE_AWS_STATE="$reapdir/direct.json" FAKE_AWS_LOG="$reapdir/direct.log" \
+	AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
+	CLUSTER_NAME="$CLUSTER" AWS_REGION=us-east-1 E2E_STATE_DIR="$reapdir/direct-state" RUNNER_TEMP="$reapdir" \
+	FAKE_KUBE_STATE="$reapdir/kube.json" FAKE_KUBE_ENDPOINT="https://$CLUSTER.eks.fake" \
+	bash hack/hw-e2e.sh sweep >"$reapdir/direct.out" 2>&1
+direct_rc=$?
+set -e
+[ "$direct_rc" -ne 0 ] || bad "reap: a direct sweep of a cluster that is still present exited 0"
+
 # --- verdict ------------------------------------------------------------------
 echo
 if [ "$fail" -ne 0 ]; then
 	echo "verify-hw-e2e-sweep: FAILED — the sweep's networking cleanup or one of its refusals regressed (see above)" >&2
 	exit 1
 fi
-echo "verify-hw-e2e-sweep: OK (a17 orphan cleanup in two passes, one-pass, delete-in-progress waited out, idempotent, clean account, aged-out instance, leaked node; refusals: live cluster, mistagged VPC, ambiguous VPC, no VPC, default VPC, revalidation near-misses incl. field-shift mismatch and non-'interface' InterfaceType, name guard; EBS volumes: swept by this run's tag and the exact cluster tag only, a same-namespace same-claim volume never deleted nor queried, run records read per cluster, a de-tagged record reported and left, unproven claims withhold clean, a live cluster's claim resolved PVC->PV->EBS and tagged before the delete (CSI, and a legacy in-tree PV on its exact KubernetesCluster tag), a stale PV refused and recorded, a PV with no, a foreign, both or a malformed EBS source refused before any AWS call, the live cluster's kubeconfig (written or reused) validated against this cluster's EKS endpoint before any claim lookup and a wrong target recording both claims with nothing read or tagged, every link of the resolution chain refused on its own incl. a tag that did not land; structurally no namespace-scoped volume query anywhere, tagging ordered at deploy/deploy-observability/teardown/sweep)"
+echo "verify-hw-e2e-sweep: OK (a17 orphan cleanup in two passes, one-pass, delete-in-progress waited out, idempotent, clean account, aged-out instance, leaked node; refusals: live cluster, mistagged VPC, ambiguous VPC, no VPC, default VPC, revalidation near-misses incl. field-shift mismatch and non-'interface' InterfaceType, name guard; EBS volumes: swept by this run's tag and the exact cluster tag only, a same-namespace same-claim volume never deleted nor queried, run records read per cluster, a de-tagged record reported and left, unproven claims withhold clean, a live cluster's claim resolved PVC->PV->EBS and tagged before the delete (CSI, and a legacy in-tree PV on its exact KubernetesCluster tag), a stale PV refused and recorded, a PV with no, a foreign, both or a malformed EBS source refused before any AWS call, the live cluster's kubeconfig (written or reused) validated against this cluster's EKS endpoint before any claim lookup and a wrong target recording both claims with nothing read or tagged, every link of the resolution chain refused on its own incl. a tag that did not land; structurally no namespace-scoped volume query anywhere, tagging ordered at deploy/deploy-observability/teardown/sweep; reaper: a failed sweep of one expired cluster does not stop the next, a direct sweep still fails)"

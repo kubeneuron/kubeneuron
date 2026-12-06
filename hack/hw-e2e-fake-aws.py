@@ -19,6 +19,9 @@ on a silent no-op.
 State file (FAKE_AWS_STATE) shape, tags as plain maps for readability:
 
   clusters:  [name]
+  cluster_tags?: {name: tags}  read by describe-cluster --query
+             'cluster.tags."<key>"' (the reaper's expiry lookup);
+             a missing tag prints None, as the CLI does.
   stacks:    {name: {status, cluster, vpcs: [vpc-id], wedged?: bool}}
   vpcs:      {id: {default: bool, tags}}
   enis:      {id: {vpc, status, attached: bool, requester_managed: bool,
@@ -304,7 +307,10 @@ def main(argv):
         if name not in state["clusters"]:
             fail("ResourceNotFoundException: No cluster found for name: %s" % name)
         endpoint = "https://%s.eks.fake" % name
-        if glob["output"] == "json":
+        m = re.fullmatch(r'cluster\.tags\."([^"]+)"', query)
+        if m:
+            print(state.get("cluster_tags", {}).get(name, {}).get(m.group(1), "None"))
+        elif glob["output"] == "json":
             print(json.dumps({"cluster": {"name": name, "endpoint": endpoint}}))
         elif "endpoint" in query:
             print(endpoint)
