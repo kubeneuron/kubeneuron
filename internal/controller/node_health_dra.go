@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
@@ -88,6 +89,10 @@ func (s draHealthSource) read(ctx context.Context, catalog *detect.Catalog) ([]n
 	// read is held; that of a Node that is gone is not.
 	s.c.health.mu.Lock()
 	s.c.health.draQuiet = quiet
+	s.c.health.draFailed = nil
+	if err != nil && outcome != draAPIUnavailable {
+		s.c.health.draFailed = &draReadFailure{reason: outcome, at: s.c.checkpointNowFunc()()}
+	}
 	var held []string
 	for key := range s.c.health.pending {
 		if strings.HasPrefix(key, draHealthSourceName+"/") {
@@ -139,6 +144,18 @@ func (s draHealthSource) read(ctx context.Context, catalog *detect.Catalog) ([]n
 		out = append(out, *nodes[node])
 	}
 	return out, nil
+}
+
+// draAPIUnavailable is the reason of a read on a cluster that serves no
+// resource.k8s.io/v1 ResourceSlices: that cluster has no DRA, and the read
+// did not fail.
+const draAPIUnavailable = "api-unavailable"
+
+// draReadFailure is a DRA read that could not be made: its reason, one of
+// those of platform.DRAHealthError, and when.
+type draReadFailure struct {
+	reason string
+	at     time.Time
 }
 
 // draQuietDevice is a device the DRA read lists without a health signal.

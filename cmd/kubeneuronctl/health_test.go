@@ -134,3 +134,44 @@ func TestHealthAgentReportGuidance(t *testing.T) {
 		}
 	}
 }
+
+// A DRA read that failed is one table row in the usual columns, and the JSON
+// keeps its reason and time.
+func TestHealthDRAReadFailedRow(t *testing.T) {
+	failedAt := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(types.AcceleratorHealthView{ProfileVersion: "v1", Rows: []types.AcceleratorHealthRow{
+			{Source: "dra", State: "unknown", Reason: "forbidden", ReadAt: failedAt,
+				Why: "the ResourceSlices could not be read at 2026-12-05T09:00:00Z; the pending faults of their devices are held"},
+		}})
+	}))
+	defer server.Close()
+	run := func(args ...string) string {
+		t.Helper()
+		root := &cobra.Command{Use: "kubeneuronctl", SilenceUsage: true, SilenceErrors: true}
+		root.PersistentFlags().String("server", server.URL, "")
+		root.PersistentFlags().String("token", "test-token", "")
+		root.PersistentFlags().String("token-file", "", "")
+		root.AddCommand(cmdHealth())
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetArgs(args)
+		if err := root.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	lines := strings.Split(strings.TrimRight(run("health"), "\n"), "\n")
+	if len(lines) != 2 || strings.Join(strings.Fields(lines[0]), " ") != "NODE SOURCE PROFILE RULE CLASS DEVICE STATE REASON READ WHY" {
+		t.Fatalf("table %q", lines)
+	}
+	fields := strings.Fields(lines[1])
+	if got := strings.Join(fields[:9], " "); got != "(all) dra - - - - unknown forbidden 2026-12-05T09:00:00Z" {
+		t.Fatalf("row %q", lines[1])
+	}
+	var view types.AcceleratorHealthView
+	if err := json.Unmarshal([]byte(run("health", "--json")), &view); err != nil || len(view.Rows) != 1 ||
+		view.Rows[0].Reason != "forbidden" || !view.Rows[0].ReadAt.Equal(failedAt) {
+		t.Fatalf("json %+v %v", view, err)
+	}
+}

@@ -477,12 +477,16 @@ nothing new and changes nothing.
   drain, evict, recycle or replace a node is held on every node (see [Before the first read](#when-kubeneuron-only-observes)).
   A source whose reads fail says so on that row; once read, a later failed read
   adds an `unknown` row and the other rows stay those of the read before.
-  A failed read of DRA ResourceSlices is the exception: it adds no row. The
-  controller holds the pending faults of those devices, writes `could not
-  read device health from the DRA ResourceSlices; their pending faults are
-  held` to its log and counts the read in
-  `kubeneuron_dra_health_reads_total` by `outcome`. A
-  node another repairer acts on has a row with the rule `other-repairer`.
+  A failed read of DRA ResourceSlices adds one `unknown` row for the
+  source, with the time of the read and its reason: `forbidden`, `timeout`,
+  `list-failed`, `bounds-exceeded` or `dynamic-client-unavailable`. The row
+  goes once a read succeeds. A cluster that serves no ResourceSlices has no
+  DRA, and has no such row. The controller holds the pending faults of those
+  devices, writes `could not read device health from the DRA ResourceSlices;
+  their pending faults are held` to its log and counts the read in
+  `kubeneuron_dra_health_reads_total` by `outcome`. Checked in unit tests; it
+  has not run on a live cluster. A node another repairer acts on has a row
+  with the rule `other-repairer`.
 - **Text.** The explanation is KubeNeuron's own. What a source reports is
   shown only as its reason, cut to 256 characters; a condition's message and a
   cloud's error text are never shown. An agent's source name or reason is

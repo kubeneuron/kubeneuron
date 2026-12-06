@@ -71,6 +71,10 @@ func (c *Controller) AcceleratorHealth(ctx context.Context, node string) types.A
 		if name != draHealthSourceName {
 			continue
 		}
+		if f := c.health.draFailed; f != nil {
+			rows = append(rows, types.AcceleratorHealthRow{Node: node, Source: name, State: string(nodehealth.StateUnknown), Reason: f.reason, ReadAt: f.at,
+				Why: "the ResourceSlices could not be read at " + f.at.UTC().Format(time.RFC3339) + "; the pending faults of their devices are held"})
+		}
 		for n, devices := range c.health.draQuiet {
 			if !want(n) {
 				continue

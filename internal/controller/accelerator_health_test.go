@@ -139,6 +139,86 @@ func TestAcceleratorHealthDRANoSignal(t *testing.T) {
 	}
 }
 
+// A DRA read that cannot be made has a source row with its fixed reason and
+// time, never the API server's text, until a read succeeds. A cluster that
+// serves no ResourceSlices has no such row: it has no DRA.
+func TestAcceleratorHealthDRAReadFailedRow(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		err    error
+	}{
+		{"forbidden", &platform.DRAHealthError{Reason: "forbidden", Err: errors.New("resourceslices is forbidden: User cannot list")}},
+		{"timeout", &platform.DRAHealthError{Reason: "timeout", Err: errors.New("context deadline exceeded")}},
+		{"list-failed", errors.New("connection refused by the API server")},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			c, plat, clock := draFixture(t, true)
+			ctx := context.Background()
+			plat.setDevices("gpu-1", gpuDevice())
+			c.pollNodeHealth(ctx)
+			if r := draSourceRows(c.AcceleratorHealth(ctx, "")); len(r) != 0 {
+				t.Fatalf("a read that worked has a source row: %+v", r)
+			}
+
+			clock.Advance(30 * time.Second)
+			failedAt := clock.Now()
+			plat.dmu.Lock()
+			plat.err = tc.err
+			plat.dmu.Unlock()
+			c.pollNodeHealth(ctx)
+			for _, node := range []string{"", "gpu-1"} {
+				view := c.AcceleratorHealth(ctx, node)
+				rows := draSourceRows(view)
+				if len(rows) != 1 {
+					t.Fatalf("node %q: failed read rows %+v", node, rows)
+				}
+				r := rows[0]
+				if r.State != string(nodehealth.StateUnknown) || r.Reason != tc.reason || !r.ReadAt.Equal(failedAt) ||
+					!strings.Contains(r.Why, "could not be read") || r.Node != node {
+					t.Fatalf("node %q: row %+v", node, r)
+				}
+				raw, err := json.Marshal(view)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(raw), "User cannot list") || strings.Contains(string(raw), "connection refused") ||
+					strings.Contains(string(raw), "deadline exceeded") {
+					t.Fatalf("the API server's text is in the view: %s", raw)
+				}
+			}
+
+			plat.dmu.Lock()
+			plat.err = nil
+			plat.dmu.Unlock()
+			c.pollNodeHealth(ctx)
+			if r := draSourceRows(c.AcceleratorHealth(ctx, "")); len(r) != 0 {
+				t.Fatalf("the row stayed after a read that worked: %+v", r)
+			}
+		})
+	}
+}
+
+func TestAcceleratorHealthDRAAbsentAPIHasNoRow(t *testing.T) {
+	c, plat, _ := draFixture(t, true)
+	ctx := context.Background()
+	plat.err = &platform.DRAHealthError{Reason: "api-unavailable", Err: errors.New("the server could not find the requested resource")}
+	c.pollNodeHealth(ctx)
+	if r := draSourceRows(c.AcceleratorHealth(ctx, "")); len(r) != 0 {
+		t.Fatalf("a cluster without DRA has a failed read row: %+v", r)
+	}
+}
+
+// draSourceRows are the DRA rows about the source, not about a device.
+func draSourceRows(view types.AcceleratorHealthView) []types.AcceleratorHealthRow {
+	var out []types.AcceleratorHealthRow
+	for _, r := range healthRowsOf(view, draHealthSourceName) {
+		if r.Profile == "" && r.Device == "" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // The text of a row is KubeNeuron's: a cloud's error is not repeated, and
 // what a node reports is bounded.
 func TestAcceleratorHealthKeepsSourceTextOut(t *testing.T) {

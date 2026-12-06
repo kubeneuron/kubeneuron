@@ -141,6 +141,9 @@ type healthSignals struct {
 	// draQuiet are the devices of each node the DRA read lists without a
 	// health signal: no taint, or a driver that does not watch them.
 	draQuiet map[string][]draQuietDevice
+	// draFailed is the last DRA read that could not be made, while no later
+	// read succeeded. A cluster that serves no ResourceSlices is not one.
+	draFailed *draReadFailure
 	// cloudAt is when the cloud's monitoring was last read in this term,
 	// cloudNodes what it said and cloudEvery the wait before the next read.
 	cloudAt    time.Time
@@ -163,6 +166,7 @@ func (h *healthSignals) reset() {
 	defer h.mu.Unlock()
 	h.agentReports = nil
 	h.pending, h.latest, h.read, h.readAt, h.failedAt, h.draQuiet = nil, nil, nil, nil, nil, nil
+	h.draFailed = nil
 	h.cloudAt, h.cloudNodes, h.cloudEvery = time.Time{}, nil, 0
 	h.neuronHeld, h.neuronRestored, h.neuronRestoreFailed = nil, false, time.Time{}
 }
