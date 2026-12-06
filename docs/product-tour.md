@@ -152,6 +152,9 @@ it is the closed set of allow-listed steps.
 
 ![Operator console — playbook editor and action catalog](assets/tour/console-playbooks.png)
 
+The screenshots were made with an earlier build; the banner in them refers to
+a run of which no record is kept.
+
 ## Using it day to day
 
 Everything the panel shows is also in the CLI and REST API:

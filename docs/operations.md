@@ -2098,6 +2098,9 @@ notification that the restore keeps failing.
     the hypervisor withholds it and no GPU reset can succeed
     ```
 
+    The message is broader than our records: on an AKS cluster with one
+    NVIDIA T4 the agent declared the reset capability.
+
     A playbook with a GPU reset is not started on such a node when a fresh
     report of the node's agent says that a GPU of the node cannot be reset,
     the report is bound to the node by its UID and matches the node's
