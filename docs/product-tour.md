@@ -77,7 +77,7 @@ and actions with the shared static token are marked `token:<name>`. In DryRun mo
 `DRY-RUN: would execute …` — the workflow runs end to end, the node stays
 untouched.
 
-![Approved incident with the full audit timeline](assets/tour/05-approved.png)
+![The incident list with remediation paused](assets/tour/05-approved.png)
 
 This trail survives controller restarts and upgrades, each covered by an
 automated test. A takeover is covered by a controller test: a second
