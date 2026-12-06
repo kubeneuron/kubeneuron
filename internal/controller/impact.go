@@ -25,13 +25,13 @@ import (
 )
 
 // The impact preview of an approval round (docs/workload-safe-recovery-design.md,
-// S4). At every park and re-park the controller gathers, under the policy
-// budget, what the pending step and the disruptions downstream of it would
-// touch — the node's topology classification, its workloads and which of
-// them can checkpoint — and renders a durable impact-preview/v1 record sealed
-// with a digest. The preview is advisory: it cannot block an approve. With
-// requireForApproval the approve is bound to the digest the human saw, the
-// same way it is bound to the round.
+// "Impact preview for the human approve"). At every park and re-park the
+// controller gathers, under the policy budget, what the pending step and the
+// disruptions downstream of it would touch — the node's topology
+// classification, its workloads and which of them can checkpoint — and
+// renders a durable impact-preview/v1 record sealed with a digest. The preview
+// is advisory: it cannot block an approve. With requireForApproval the approve
+// is bound to the digest the human saw, the same way it is bound to the round.
 
 const (
 	auditActionImpactComputed    = "impact-preview-computed"

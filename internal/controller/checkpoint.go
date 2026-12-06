@@ -120,9 +120,10 @@ func (c *Controller) checkpointCandidates(ctx context.Context, policy checkpoint
 		return nil, 0, err
 	}
 	for _, w := range workloads {
-		// The one eligibility function (S6): the request, the advisory and
-		// the preview all ask checkpoint.Evaluate, so no surface can name a
-		// workload another would not.
+		// The one eligibility function ("One eligibility function" in
+		// docs/workload-safe-recovery-design.md): the request, the advisory
+		// and the preview all ask checkpoint.Evaluate, so no surface can name
+		// a workload another would not.
 		code := checkpoint.Evaluate(checkpoint.Candidate{
 			Workload: w.Checkpoint(), DrainEligible: w.DrainEligible(force), UsesGPU: w.UsesGPU,
 		}, policy, inc.Class, op)

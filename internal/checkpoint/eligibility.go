@@ -8,7 +8,8 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-// The one eligibility function (docs/workload-safe-recovery-design.md, S6).
+// The one eligibility function (docs/workload-safe-recovery-design.md,
+// "One eligibility function").
 //
 // The Phase 1 request, the advisory, the group stamp and the impact preview
 // all decide "is this workload one we coordinate with" through Evaluate, so
@@ -87,9 +88,10 @@ func Evaluate(c Candidate, policy Policy, class types.ProblemClass, op string) I
 	return policy.Eligibility(c.Workload, class)
 }
 
-// AnnotationGroup is the Pod annotation naming a checkpoint group (S3). It
-// is read here because the group is part of eligibility rendering; the
-// group semantics live in group.go.
+// AnnotationGroup is the Pod annotation naming a checkpoint group ("Bounded
+// gang coordination" in the design record). It is read here because the
+// group is part of eligibility rendering; the group semantics live in
+// group.go.
 const AnnotationGroup = "kubeneuron.io/checkpoint-group"
 
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)

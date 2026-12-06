@@ -6,7 +6,8 @@ import (
 	"fmt"
 )
 
-// Bounded gang coordination (docs/workload-safe-recovery-design.md, S3).
+// Bounded gang coordination (docs/workload-safe-recovery-design.md,
+// "Bounded gang coordination").
 //
 // A Pod may declare kubeneuron.io/checkpoint-group: <name>; the group is every
 // Pod in the same namespace with the same value. When a disruption step on a

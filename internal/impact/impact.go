@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package impact renders the impact preview of an approval round
-// (docs/workload-safe-recovery-design.md, S4): what a human is shown about
-// the node, its workloads and the disruption downstream before they approve
-// a destructive step.
+// (docs/workload-safe-recovery-design.md, "Impact preview for the human
+// approve"): what a human is shown about the node, its workloads and the
+// disruption downstream before they approve a destructive step.
 //
 // Nothing here talks to a cluster or a store. Compute takes a snapshot the
 // controller gathered under its own budget and renders a durable, canonical
@@ -128,15 +128,17 @@ type Input struct {
 	GroupTotals    map[string]int
 	GroupTruncated map[string]bool
 	// Contexts, per "namespace/name", is what the read-only resolvers found
-	// (S5); nil entries are absent. Resolvers that are on but answered
-	// not-observed add their name to ContextNotObserved.
+	// ("Read-only context resolvers and examples" in the design record); nil
+	// entries are absent. Resolvers that are on but answered not-observed add
+	// their name to ContextNotObserved.
 	Contexts           map[string]json.RawMessage
 	Owners             map[string][]string
 	ContextNotObserved []string
 	MaxItems           int
 }
 
-// GroupPolicy mirrors the S3 policy the renderer needs.
+// GroupPolicy mirrors the group policy (design record, "Bounded gang
+// coordination") the renderer needs.
 type GroupPolicy struct {
 	MaxGroupSize int
 	CrossNode    bool

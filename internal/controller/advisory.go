@@ -16,7 +16,8 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-// The checkpoint advisory (docs/workload-safe-recovery-design.md, S2).
+// The checkpoint advisory (docs/workload-safe-recovery-design.md,
+// "Advisory at approval park").
 //
 // When an incident parks for a human decision and a drain or GPU-workload
 // eviction still lies downstream in its playbook, every eligible opted-in

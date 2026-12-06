@@ -15,9 +15,10 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-// Bounded gang coordination (docs/workload-safe-recovery-design.md, S3): the
-// peers of a coordinated workload's checkpoint group receive the same request
-// with their own deadline from the same formula, and nothing else. This file
+// Bounded gang coordination (docs/workload-safe-recovery-design.md,
+// "Bounded gang coordination"): the peers of a coordinated workload's
+// checkpoint group receive the same request with their own deadline from the
+// same formula, and nothing else. This file
 // finds and stamps the peers; the observation loop in checkpoint.go waits for
 // them exactly as it waits for the node's own candidates, within the same
 // bounded window. Peers are never evicted and their nodes never cordoned:

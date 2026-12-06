@@ -769,9 +769,11 @@ type WorkloadContext struct {
 }
 
 // WorkloadContextResolver is the optional, strictly read-only capability
-// behind the impact preview's context (S5). An implementation reads only
-// get/list on the owning objects, never writes, bounds its own time, and
-// never fails: anything short of a read is NotObserved with a reason.
+// behind the impact preview's context ("Read-only context resolvers and
+// examples" in docs/workload-safe-recovery-design.md). An implementation
+// reads only get/list on the owning objects, never writes, bounds its own
+// time, and never fails: anything short of a read is NotObserved with a
+// reason.
 type WorkloadContextResolver interface {
 	ResolveWorkloadContext(ctx context.Context, w Workload, which ContextSelection) WorkloadContext
 }

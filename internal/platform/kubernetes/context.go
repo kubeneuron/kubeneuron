@@ -19,10 +19,11 @@ import (
 )
 
 // Read-only workload context resolvers (docs/workload-safe-recovery-design.md,
-// S5). Each answers one question for the impact preview — whose Pod is this
-// — through get/list of the owning object, and does nothing else: no write,
-// no compiled dependency on Kueue or KubeRay, every read bounded. An absent
-// CRD group is "not observed", never an error.
+// "Read-only context resolvers and examples"). Each answers one question for
+// the impact preview — whose Pod is this — through get/list of the owning
+// object, and does nothing else: no write, no compiled dependency on Kueue or
+// KubeRay, every read bounded. An absent CRD group is "not observed", never
+// an error.
 
 // Resource identities, read through the dynamic client as unstructured
 // objects.
