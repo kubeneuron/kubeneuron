@@ -29,6 +29,8 @@ func TestFlagsTheCommandWouldNotHonourAreRefused(t *testing.T) {
 	}{
 		{[]string{"remediate", "n1", "--class", "ecc-dbe", "--gpu-uuid", "GPU-3"}, "--gpu-uuid and --gpu name one GPU together"},
 		{[]string{"remediate", "n1", "--class", "ecc-dbe", "--gpu", "3"}, "--gpu-uuid and --gpu name one GPU together"},
+		{[]string{"remediate", "n1", "--class", "ecc-dbe", "--gpu", "-5"}, "--gpu-uuid and --gpu name one GPU together"},
+		{[]string{"remediate", "n1", "--class", "ecc-dbe", "--gpu-uuid", "GPU-3", "--gpu", "-5"}, "--gpu must be the index of the GPU that --gpu-uuid names, not -5"},
 		{[]string{"runtime-contracts", "coverage", "n1", "--vendor", "nvidia", "--tenant", "t1"}, "--tenant applies to the fleet list only: leave it out when you name a node"},
 		{[]string{"runtime-contracts", "coverage", "n1", "--vendor", "nvidia", "--cluster", "c1"}, "--cluster applies to the fleet list only: leave it out when you name a node"},
 		{[]string{"runtime-contracts", "coverage", "n1", "--vendor", "nvidia", "--cursor", "x"}, "--cursor applies to the fleet list only: leave it out when you name a node"},

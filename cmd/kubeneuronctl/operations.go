@@ -209,9 +209,9 @@ func cmdRuntimeContracts() *cobra.Command {
 			}
 			query := url.Values{"vendor": []string{vendor}}
 			if len(args) == 1 {
-				for _, flag := range []string{"tenant", "cluster", "cursor", "limit"} {
-					if cmd.Flags().Changed(flag) {
-						return fmt.Errorf("--%s applies to the fleet list only: leave it out when you name a node", flag)
+				for _, name := range []string{"tenant", "cluster", "cursor", "limit"} {
+					if cmd.Flags().Changed(name) {
+						return fmt.Errorf("--%s applies to the fleet list only: leave it out when you name a node", name)
 					}
 				}
 				var item any

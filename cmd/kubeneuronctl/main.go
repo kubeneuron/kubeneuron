@@ -1262,8 +1262,12 @@ func cmdRemediate() *cobra.Command {
 		}
 		gpuUUID, _ := cmd.Flags().GetString("gpu-uuid")
 		gpu, _ := cmd.Flags().GetInt("gpu")
-		if (gpuUUID != "") != (gpu >= 0) {
+		gpuGiven := cmd.Flags().Changed("gpu")
+		if (gpuUUID != "") != gpuGiven {
 			return fmt.Errorf("--gpu-uuid and --gpu name one GPU together: pass both, or neither for the whole node")
+		}
+		if gpuGiven && gpu < 0 {
+			return fmt.Errorf("--gpu must be the index of the GPU that --gpu-uuid names, not %d", gpu)
 		}
 		body := map[string]any{
 			"node": args[0], "class": class, "actor": actorOrLocalUser(cmd),
@@ -1271,7 +1275,7 @@ func cmdRemediate() *cobra.Command {
 		if gpuUUID != "" {
 			body["gpu_uuid"] = gpuUUID
 		}
-		if gpu >= 0 {
+		if gpuGiven {
 			body["gpu_index"] = gpu
 		}
 		if err := cl.do("POST", "/api/v1/incidents", body, nil); err != nil {
