@@ -40,8 +40,10 @@ boundaries of Phase 1 are the boundaries of this release: a workload influences
 
 **Decision.** A pure controller function `topology.Classify` renders a node's
 device layout into a closed enum (`whole-device`, `mig`, `time-sliced`,
-`dra-managed`, `mixed`, `unknown`) with a verdict on device-scoped actions
-(`eligible` or `refused`), stable reason codes, and an attribution mode
+`dra-managed`, `mixed`, `unknown`, and `none` for a node with no accelerators)
+with a verdict on device-scoped actions (`eligible`, `refused`, or
+`not-applicable` for a node with no accelerators, reason `NoAccelerators`),
+stable reason codes, and an attribution mode
 (`per-pod`, `device-wide`, `unknown`). It reads only what the controller already
 holds — the node's capacity and GFD labels, the NVIDIA agent report — plus,
 behind an explicit opt-in, a read-only list of `resource.k8s.io/v1`
@@ -69,7 +71,7 @@ the cause is not observable from the node object alone, so the mismatch is
 reported as its own code and refused as `unknown` rather than guessed.
 *Read ResourceClaim objects* — unnecessary; the Pod spec's `resourceClaims`
 entries already prove a claim exists on the node, so no claim object is read
-and the RBAC grant is `resourceslices` get/list/watch alone. *A gauge per node*
+and the RBAC grant is `list` on `resourceslices` alone. *A gauge per node*
 — rejected as a new series with a node label; the fleet already has a
 readiness page per node.
 
@@ -163,8 +165,8 @@ operator's to make.
 
 **Decision.** An "adapter" in v0.8 answers one question for the preview —
 *whose Pod is this* — and does nothing else. Three resolvers, each behind its
-own `impactPreview.workloadContext.<x>` opt-in and each granted `get,list,
-watch` alone on its group: `batchJobs` (owner reference to a `batch/v1` Job),
+own `impactPreview.workloadContext.<x>` opt-in and each granted read access
+on its group alone: `batchJobs` (owner reference to a `batch/v1` Job),
 `kueue` (queue-name label and `Workload` admission), `kuberay` (cluster and
 node-type labels, RayJob). An absent CRD group answers `not-observed`; the
 preview shows it and nothing fails. Clients are dynamic and unstructured, so
@@ -187,10 +189,11 @@ than a code path nobody has run on a real fleet, and it makes no claim.
 
 ### S6. One eligibility function
 
-**Decision.** A single `eligibility.Evaluate(workload, policy, topology)`
-with closed codes (`NotOptedIn`, `NamespaceNotAllowed`, `DrainExcluded`,
-`ClassSkipped`, `GroupInvalid`, `GroupTooLarge`, `BudgetExhausted`,
-`PlatformUnsupported`) is used by the Phase 1 request, the advisory, the group
+**Decision.** A single `checkpoint.Evaluate(candidate, policy, class, op)`
+with closed codes (`policy-disabled`, `class-skipped`, `namespace-not-allowed`,
+`not-opted-in`, `drain-excluded`, `not-gpu-holder`, `group-invalid`,
+`group-too-large`, `budget-exhausted`, `platform-unsupported`,
+`no-disruption`) is used by the Phase 1 request, the advisory, the group
 stamp and the preview, so the four surfaces cannot disagree about who is
 eligible. Device-scoped eligibility comes **only** from S1 and the existing
 `AcceleratorRuntimeProfile` gate; the profile gains no field that widens
@@ -222,12 +225,20 @@ a test or lint in the local gate:
 8. Dry-run remains the default and every new policy block defaults to off; in
    dry-run no patch is performed.
 
-RBAC additions are conditional and read-only: `resourceslices` get/list/watch
-when the DRA opt-in is set, and get/list/watch on `batch/jobs`,
-`kueue.x-k8s.io/{workloads,localqueues,clusterqueues}` and
+These are the controller's grants, and they are conditional: each set is a
+ClusterRole installed with the operator (`kubeneuron-controller-dra`,
+`-context-batch`, `-context-kueue`, `-context-ray`, `-checkpoint`), and the
+operator binds the controller to it only while the opt-in is set. The operator
+holds none of these rules itself; it may only read and bind these roles. The
+DRA and context roles are read-only: `list` on `resourceslices` when a DRA
+opt-in (topology classifier or accelerator health) is set, and get/list/watch
+on `batch/jobs`, `list` on `kueue.x-k8s.io` `workloads` and get/list/watch on
 `ray.io/{rayclusters,rayjobs}` when the corresponding context opt-in is set.
-`pods: patch` continues to be granted only while `checkpointCoordination.
-enabled` is true. The security review for v0.8 checks exactly this diff.
+The `-checkpoint` role holds `patch` on `pods` and is bound only while
+`checkpointCoordination.enabled` is true. Independently of these opt-ins, the
+controller always holds `get` on `batch/jobs`, `jobset.x-k8s.io/jobsets` and
+`ray.io/{rayclusters,rayjobs}` to map an incident's pods to their jobs. The
+security review for v0.8 checks exactly this diff.
 
 ## Policy shape
 
@@ -257,15 +268,17 @@ spec:
 
 - Store: a new `impact_previews` table keyed by `(incident_id, epoch,
   computed_at)` with digest, bounded payload and an `unavailable_reason`;
-  a nullable `impact_digest` column on the decision record. Migrations are
+  an `impact_digest` column on the decision record (empty when no preview
+  was bound). Migrations are
   forward-only and lockstep for SQLite and PostgreSQL; rollback follows the
   existing rule — restore the pre-upgrade snapshot, never run the old binary on
   the new schema — and the upgrade page will say so before v0.8 ships.
-- Audit: new `action` values on the existing hash chain —
+- Audit: new `action` values on the incident audit trail —
   `checkpoint-advisory`, `checkpoint-advisory-withdraw`,
   `checkpoint-group-request`, `impact-preview-computed`,
-  `impact-preview-unavailable`, `impact-preview-recompute`,
-  `topology-classified` (at approval park and at a reset-gate refusal only).
+  `impact-preview-unavailable`, `impact-preview-recompute`. A topology refusal
+  is not a separate audit row: it fails the step with the classifier's reasons
+  and is counted in `kubeneuron_destructive_steps_deferred_total`.
   Rows are written under `system`, name at most five Pods plus a count, and
   may be dropped under pressure; metrics may not.
 - Metrics, all with closed label sets and no node, pod or namespace label:

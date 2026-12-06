@@ -107,7 +107,9 @@ see [Phases](#phases).
 
 ### 2. KubeNeuron requests
 
-The controller patches the same Pod, and only these five keys:
+For the request the controller patches the same Pod with only these five keys
+(with the advisory enabled it also writes its own
+`kubeneuron.io/checkpoint-advisory*` keys, below):
 
 ```yaml
 kubeneuron.io/checkpoint-requested-at: "2026-08-05T11:02:13Z"
@@ -346,7 +348,8 @@ The rule: **a workload may influence how it dies, never whether.**
   on the incident's node, and the exact UID that was listed; the write is a
   JSON Patch whose `test` operations re-assert the UID, the node, and the
   current value of every key it changes; and the key set it may write is a
-  closed list of the five request keys. The operator itself does not hold
+  closed list: the five request keys and, with the advisory enabled, the
+  advisory keys. The operator itself does not hold
   `pods: patch`: it may only read and bind that ClusterRole, which the install
   manifest and the Helm chart bring.
 - **The audit is the narrative; the metrics are the count.** Requests,

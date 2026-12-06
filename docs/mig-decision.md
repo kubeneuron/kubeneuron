@@ -47,13 +47,9 @@ which option below is chosen.
 
 Two further facts, found while writing this page:
 
-- **Targeted GPU-pod eviction can be a silent no-op on MIG.**
-  `podUsesGPU` matches the `nvidia.com/gpu` limit. Under the device plugin's
-  *mixed* strategy MIG pods request `nvidia.com/mig-1g.5gb`, so
-  `platform.evict_gpu_workload` evicts nothing and reports success. Under the
-  *single* strategy pods still request `nvidia.com/gpu` and it works. The step's
-  behavior therefore depends on a device-plugin setting KubeNeuron never reads.
-  (Drain is unaffected — it evicts by pod, not by resource.)
+- Targeted GPU-pod eviction used to match only `nvidia.com/gpu` and was a
+  silent no-op under the mixed strategy; `podUsesGPU` now matches any
+  accelerator resource, including `nvidia.com/mig-*`.
 - **The holder preflight is blind on a MIG parent.** `DeviceHolders` resolves
   the device minor from `nvidia-smi -q`'s `Minor Number` and then scans
   `/proc/*/fd` for `/dev/nvidiaN`. MIG consumers hold `/dev/nvidia-caps/*`
@@ -139,11 +135,12 @@ Concretely, the decided semantics:
    without MIG hardware (see below). Off means today's fail-closed refusal,
    which is a safe default rather than a placeholder.
 6. **Fix the inversion regardless of (5).** Two changes are correctness fixes,
-   not part of the gated feature: the GPU resource name must become a set that
-   includes `nvidia.com/mig-*` (and, for §1.3 of the definition plan, other
-   vendors' names), and a refusal on a partitioned device must say *why* —
-   "GPU 0 is partitioned into MIG instances; per-instance reset is not a
-   remediation unit" beats "cannot determine which processes hold GPU 0".
+   not part of the gated feature. The GPU resource name had to become a set
+   that includes `nvidia.com/mig-*` (and, for §1.3 of the definition plan,
+   other vendors' names); that is done: `podUsesGPU` now matches any
+   accelerator resource. Still open: a refusal on a partitioned device must say
+   *why* — "GPU 0 is partitioned into MIG instances; per-instance reset is not
+   a remediation unit" beats "cannot determine which processes hold GPU 0".
 
 ### Why this and not the others
 
@@ -186,8 +183,7 @@ The current preflight cannot implement (3) as written:
 ## What this implies for the workload-protection story
 
 - Targeted eviction must select GPU pods by any accelerator resource, not by one
-  constant. Until then, `EvictGPUWorkload` is a documented no-op under the mixed
-  strategy and the honest advice is to reach the same effect through `Drain`.
+  constant.
 - The protection metric proposed in §3.1 of the definition plan
   (`kubeneuron_destructive_steps_deferred_total{reason}`) gains a `mig-busy`
   reason: on a MIG fleet, "we declined to reset because instance 3 was training"
