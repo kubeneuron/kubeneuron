@@ -87,7 +87,7 @@ configuration kind.
 | `GPUMaintenanceWindow` | Time-bounded automation pause for selected nodes; compiled into windows.yaml and enforced by the reconcile walk. The node selector takes `matchLabels` only: the API rejects a nonempty `matchExpressions` list. |
 | `GPUNodeConfig` | Per-node settings compiled into node-configs.yaml; `paused` is the complete per-node pause set (SSH/BMC refs rejected fail-closed). |
 | `AcceleratorRuntimeProfile` | Server-owned driver/DCGM/capability contract that narrows accelerator actions; it never enables execution by itself. |
-| `GPUAutonomyPlan` | Declarative, time-bounded autonomy envelope validated and status-projected by the operator; durable simulations, approvals, effects, and audit remain controller-owned. |
+| `GPUAutonomyPlan` | Declarative, time-bounded record of an autonomy envelope. The operator validates it and computes its digest; the runtime does not act on this resource. The plans of the operations API, with their simulations, approvals, effects and audit, are separate controller records. |
 
 The configuration objects use `spec.kubeNeuronRef` to select their root
 `KubeNeuron` object. `GPUAutonomyPlan` deliberately has its own narrow
@@ -120,9 +120,9 @@ kubelet updates the mounted ConfigMaps, the controller re-reads them every 15
 seconds and applies a new digest in place on every replica, and a file that
 fails to parse leaves the previous configuration in force. The agents do not
 read the configuration snapshot. `GPUAutonomyPlan` is validated and receives
-a status projection, while the controller's durable operational API owns its
-frozen simulation, distinct approvals, rollout observations, and effect
-hand-off. A value the runtime cannot consume fails closed: the API rejects
+a status projection; the runtime does not act on this resource. The
+controller's durable operational API keeps its own plans, with their frozen
+simulation, distinct approvals, rollout observations, and effect hand-off. A value the runtime cannot consume fails closed: the API rejects
 SSH/BMC references and a maintenance window's nonempty `matchExpressions`,
 and the compile rejects signal-mapping label matchers. A configuration that
 fails to compile publishes nothing for its installation: the root and every

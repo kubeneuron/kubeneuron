@@ -99,9 +99,11 @@ spec:
                 them yet'
               rule: '!has(self.sshSecretRef) && !has(self.bmcSecretRef)'
           status:
-            description: GPUNodeConfigStatus reflects the native node and agent observation.
+            description: GPUNodeConfigStatus records whether the node configuration
+              was accepted.
             properties:
               agentLastSeen:
+                description: AgentLastSeen is not populated.
                 format: date-time
                 type: string
               conditions:
@@ -164,6 +166,7 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               nodeUID:
+                description: NodeUID is not populated.
                 type: string
               observedGeneration:
                 format: int64

@@ -138,8 +138,10 @@ explicit `unavailable: {reason}`. A SHA-256 digest over the canonical JSON
 identifies what the human saw.
 
 **Rules.** The preview is advisory by default and optionally required for
-approval: without `requireForApproval` it cannot block an approve; with it,
-an approve is held while the preview is unavailable or carries no digest.
+approval: without `requireForApproval` an approve that carries no digest is
+not checked against it, and one whose digest does not match the round's
+current preview is refused; with it, an approve is also held while the
+preview is unavailable or carries no digest.
 Either way an approve is **bound** to what was seen: the decision record carries the
 existing `park_epoch` and, new, an optional `impact_digest`. With
 `impactPreview.requireForApproval: true` (default `false`) an approve without a

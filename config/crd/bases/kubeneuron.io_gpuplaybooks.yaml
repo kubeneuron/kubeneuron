@@ -41,9 +41,8 @@ spec:
           spec:
             description: |-
               GPUPlaybookSpec describes a typed, declarative remediation workflow.
-              Reboot, RecycleNode and ReplaceNode restart or destroy the machine;
-              requiring their approval at admission mirrors the compiler's fail-closed
-              rule.
+              Reboot, RecycleNode and ReplaceNode steps require approval Required at
+              admission, as they do in the compiler.
             properties:
               cooldown:
                 description: Cooldown is a Go duration (e.g. "6h").

@@ -54,13 +54,16 @@ spec:
           spec:
             description: |-
               AcceleratorRuntimeProfileSpec is the server-owned accelerator runtime
-              contract for a selected NVIDIA node fleet. It intentionally has no
+              contract for a selected node fleet of one vendor. Any vendor id is accepted;
+              only an NVIDIA node gives a ready report. It intentionally has no
               execution-mode field and cannot make the Kubernetes runtime Enabled.
             properties:
               allowedActions:
                 description: |-
-                  AllowedActions is intentionally optional: an empty list is an explicit
-                  observation-only profile. It never authorizes a side effect on its own.
+                  AllowedActions is optional. It never authorizes a side effect on its
+                  own. The controller checks this list before a device reset
+                  (reset-device at physical-device scope); for the other actions the list
+                  is used in decision previews only.
                   Bounded by the closed action vocabulary (eight actions, one entry per
                   action via the map list key).
                 items:
@@ -68,7 +71,9 @@ spec:
                     AcceleratorRuntimeActionPolicy permits a semantic action at explicit target
                     scopes. It is only a server-owned allow-list: it does not enable execution
                     and must still be combined with a fresh, matching agent report and all
-                    normal controller safety gates.
+                    normal controller safety gates. The controller checks this list before a
+                    device reset (reset-device at physical-device scope); for the other actions
+                    the list is used in decision previews only.
 
                     A reset is deliberately narrower than other semantic actions. It may target
                     only a physical device and must require verified-unpartitioned topology; an
@@ -202,8 +207,10 @@ spec:
                 type: string
               runtimeVersion:
                 description: |-
-                  RuntimeVersion pins the exact locally attested DCGM/runtime version
-                  reviewed with this profile, normalized as dcgm-X.Y[.Z...]. It must match
+                  RuntimeVersion is the locally attested DCGM/runtime version reviewed
+                  with this profile, normalized as dcgm-X.Y[.Z...]. The prefix and the
+                  major and minor numbers are compared with the node's value; patch and
+                  build parts are ignored. It must match
                   a bounded node-local probe; this declaration never substitutes for
                   runtime evidence.
 

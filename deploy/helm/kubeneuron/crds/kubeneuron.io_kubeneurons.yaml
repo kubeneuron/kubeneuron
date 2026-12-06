@@ -102,7 +102,8 @@ spec:
                             devices:
                               description: |-
                                 Devices are host device nodes the tools open, such as /dev/kfd. Each is
-                                mounted at the same path in the agent container. /dev/kmsg is always
+                                mounted at the same path in the agent container, only while node-level
+                                actions are in effect; otherwise none is mounted. /dev/kmsg is always
                                 mounted and cannot be listed.
                               items:
                                 maxLength: 256
@@ -119,7 +120,8 @@ spec:
                                 LibDirs are host directories holding the libraries those tools are
                                 linked against. Each is mounted read-only at
                                 /host/adapters/<vendor>/lib/<i> and appended to LD_LIBRARY_PATH. When
-                                spec.agent.hostTooling is unset, the first libDirs entry of the first
+                                spec.agent.hostTooling is unset or not in effect (it applies only while
+                                node-level actions are in effect), the first libDirs entry of the first
                                 adapter (in vendor order) is also mounted at /lib64, because the agent
                                 image has no ELF loader of its own: that directory must then contain
                                 the loader a dynamically linked tool needs.
@@ -175,8 +177,8 @@ spec:
                       for every GPU of the node and for nvidia-smi, read-only, and stays
                       unprivileged: no host path is mounted for it. Where the runtime exposes
                       nothing, the agent reports no GPUs and keeps watching the kernel log.
-                      None asks for nothing. It applies without node-level actions only: a
-                      privileged agent reads the GPUs through HostTooling alone.
+                      None asks for nothing. It applies only while node-level actions are not
+                      in effect: a privileged agent reads the GPUs through HostTooling alone.
                     enum:
                     - NvidiaRuntime
                     - None
@@ -190,6 +192,12 @@ spec:
                       fallback becomes a startup failure instead of a lie. Leave unset on
                       CPU-only installs and on nodes where the device plugin injects the
                       tooling by other means.
+
+                      HostTooling applies only while node-level actions are in effect
+                      (spec.safety.nodeLevelActions set and allowed by the operator).
+                      Otherwise the operator mounts none of these paths and does not set
+                      --require-real-driver; of this block only dcgmEndpoint is passed to the
+                      agent.
 
                       On a MIXED cluster, with tooling declared and no selector, the DaemonSet
                       lands on CPU nodes too. There --require-real-driver applies only where
@@ -232,6 +240,10 @@ spec:
                           (dcgm.enabled=false) because its exporter embeds a private one. Empty
                           here keeps dcgmi's local default and, with no reachable engine,
                           leaves the report degraded — fail-closed, no destructive action.
+
+                          It has an effect only together with dcgmiPath, so only while node-level
+                          actions are in effect: without a DCGM client the agent uses nvidia-smi
+                          and logs a warning.
                         type: string
                         x-kubernetes-validations:
                         - message: dcgmEndpoint must be host:port, for example nvidia-dcgm.gpu-operator.svc:5555
@@ -246,9 +258,9 @@ spec:
                           nvidia-smi source, runtime attestation stays degraded, and destructive
                           actions remain blocked. A client on the node is not picked up on its own
                           because the attested runtime version is whichever client answers, and an
-                          AcceleratorRuntimeProfile pins one exact value: nodes built from
-                          different images would attest different versions. Pin the profile's
-                          runtimeVersion to this client's version.
+                          AcceleratorRuntimeProfile names one major.minor version: nodes built
+                          from different images could attest different versions. Set the
+                          profile's runtimeVersion to this client's version.
                         type: string
                         x-kubernetes-validations:
                         - message: dcgmiPath must be an absolute host path without
@@ -273,8 +285,7 @@ spec:
                         description: |-
                           ScriptsDir optionally mounts operator-provisioned remediation scripts
                           read-only at /etc/kube-neuron/scripts (the agent's --scripts-dir).
-                          The run_script action additionally requires destructive enablement,
-                          which the operator does not set; the mount alone executes nothing.
+                          No playbook action runs a script, so the mount executes nothing.
                         type: string
                         x-kubernetes-validations:
                         - message: scriptsDir must be an absolute host path without
@@ -295,8 +306,8 @@ spec:
                   kernelLog:
                     description: |-
                       KernelLog configures where an agent without node-level actions reads
-                      kernel messages. It has no effect while spec.safety.nodeLevelActions
-                      is true: that agent reads /dev/kmsg.
+                      kernel messages. It has no effect while node-level actions are in
+                      effect: that agent reads /dev/kmsg.
                     properties:
                       journal:
                         description: |-
@@ -409,6 +420,7 @@ spec:
                 description: ApprovalSpec configures human approval behavior.
                 properties:
                   channels:
+                    description: Channels is accepted and not used.
                     items:
                       type: string
                     type: array
@@ -433,8 +445,9 @@ spec:
                       mode:
                         default: External
                         description: |-
-                          IntegrationMode describes whether a dependency is supplied by the cluster
-                          or managed by its dedicated upstream operator.
+                          IntegrationMode says who provides a dependency. External: it already exists
+                          and KubeNeuron uses the endpoint it is given. Managed: the KubeNeuron
+                          operator deploys it. Disabled: KubeNeuron does not use it.
                         enum:
                         - External
                         - Managed
@@ -543,7 +556,8 @@ spec:
                       bcrypt password hash (generate with
                       `htpasswd -bnBC 12 "" 'pass' | tr -d ':\n'`). Namespace must be
                       omitted. The operator mounts the Secret; hashes are re-read per
-                      attempt, so rotation needs no restart.
+                      attempt, so rotation needs no restart. Key is accepted and not used:
+                      the whole Secret is mounted into the Pod.
                     properties:
                       key:
                         maxLength: 253
@@ -803,10 +817,8 @@ spec:
                 - message: namespace is immutable
                   rule: self == oldSelf
               notifications:
-                description: |-
-                  NotificationsSpec configures human-facing notification delivery. Enabled
-                  execution is deliberately unavailable in the current Kubernetes runtime;
-                  notification delivery remains useful for dry-run and paused installations.
+                description: NotificationsSpec configures human-facing notification
+                  delivery.
                 properties:
                   operatorAPIToken:
                     description: |-
@@ -875,7 +887,8 @@ spec:
                       notification endpoint: key "url" (required) receives every incident
                       notification as versioned JSON; key "token" (optional) is sent as an
                       Authorization bearer credential. Namespace must be omitted. Delivery
-                      is retried with backoff and dead-lettered to the log on failure.
+                      is retried with backoff and dead-lettered to the log on failure. Key is
+                      accepted and not used: the whole Secret is mounted into the Pod.
                     properties:
                       key:
                         maxLength: 253
@@ -928,8 +941,9 @@ spec:
                       mode:
                         default: External
                         description: |-
-                          IntegrationMode describes whether a dependency is supplied by the cluster
-                          or managed by its dedicated upstream operator.
+                          IntegrationMode says who provides a dependency. External: it already exists
+                          and KubeNeuron uses the endpoint it is given. Managed: the KubeNeuron
+                          operator deploys it. Disabled: KubeNeuron does not use it.
                         enum:
                         - External
                         - Managed
@@ -1034,8 +1048,9 @@ spec:
                         type: string
                       mode:
                         description: |-
-                          IntegrationMode describes whether a dependency is supplied by the cluster
-                          or managed by its dedicated upstream operator.
+                          IntegrationMode says who provides a dependency. External: it already exists
+                          and KubeNeuron uses the endpoint it is given. Managed: the KubeNeuron
+                          operator deploys it. Disabled: KubeNeuron does not use it.
                         enum:
                         - External
                         - Managed
@@ -1170,8 +1185,9 @@ spec:
                         type: string
                       mode:
                         description: |-
-                          IntegrationMode describes whether a dependency is supplied by the cluster
-                          or managed by its dedicated upstream operator.
+                          IntegrationMode says who provides a dependency. External: it already exists
+                          and KubeNeuron uses the endpoint it is given. Managed: the KubeNeuron
+                          operator deploys it. Disabled: KubeNeuron does not use it.
                         enum:
                         - External
                         - Managed
@@ -1375,8 +1391,9 @@ spec:
                         type: object
                       mode:
                         description: |-
-                          IntegrationMode describes whether a dependency is supplied by the cluster
-                          or managed by its dedicated upstream operator.
+                          IntegrationMode says who provides a dependency. External: it already exists
+                          and KubeNeuron uses the endpoint it is given. Managed: the KubeNeuron
+                          operator deploys it. Disabled: KubeNeuron does not use it.
                         enum:
                         - External
                         - Managed
@@ -1407,8 +1424,9 @@ spec:
                       mode:
                         default: External
                         description: |-
-                          IntegrationMode describes whether a dependency is supplied by the cluster
-                          or managed by its dedicated upstream operator.
+                          IntegrationMode says who provides a dependency. External: it already exists
+                          and KubeNeuron uses the endpoint it is given. Managed: the KubeNeuron
+                          operator deploys it. Disabled: KubeNeuron does not use it.
                         enum:
                         - External
                         - Managed
@@ -1710,8 +1728,9 @@ spec:
                           type: string
                         description: |-
                           NodeSelector selects the nodes permitted to execute destructive
-                          actions. It must be non-empty, and the operator arms the agent only
-                          on nodes that match it.
+                          actions. It must be non-empty. Agents start unarmed on every node; the
+                          controller arms an agent when it registers from a node that matches
+                          this selector.
                         minProperties: 1
                         type: object
                     required:
@@ -1740,9 +1759,11 @@ spec:
                       ImpactPreview, when enabled, computes a durable impact-preview/v1 record
                       for every approval round: the node and its device topology, the
                       workloads the downstream disruption would touch and which of them can
-                      checkpoint, and the warnings a human should read before approving. It
-                      is advisory and cannot block an approve; with requireForApproval it
-                      binds the approve to the exact preview the human saw. Previews are enabled by default.
+                      checkpoint, and the warnings a human should read before approving. An
+                      approve that carries an impact_digest is refused when the digest does
+                      not match the round's current preview; an approve that carries none is
+                      not checked against the preview. With requireForApproval every approve
+                      must carry the matching digest. Previews are enabled by default.
                     properties:
                       budget:
                         default: 15s
@@ -1766,10 +1787,10 @@ spec:
                       requireForApproval:
                         default: false
                         description: |-
-                          RequireForApproval refuses an approve that carries no impact_digest, or
-                          a digest that does not match the round's current preview, and refuses
-                          every approve while the round's preview is unavailable. Default false:
-                          the preview is advisory unless the operator makes it a condition.
+                          RequireForApproval also refuses an approve that carries no
+                          impact_digest, and every approve while the round's preview is
+                          unavailable. A digest that does not match the round's current preview
+                          is refused whether or not this is set. Default false.
                         type: boolean
                       workloadContext:
                         description: |-
@@ -1819,7 +1840,11 @@ spec:
                   nodeLevelActions:
                     default: false
                     description: |-
-                      NodeLevelActions enables agent recovery actions on this installation.
+                      NodeLevelActions asks for agent recovery actions on this installation.
+                      It takes effect only when the operator was started with
+                      --allow-node-level-actions; otherwise the operator treats it as false
+                      and sets the condition NodeLevelActionsAllowed to False. While
+                      node-level actions are in effect the agent runs privileged.
                       Alpha, not validated on real hardware. Defaults to false.
                       Existing destructive-action and approval checks still apply.
                     type: boolean
@@ -1851,8 +1876,8 @@ spec:
                     type: object
                   taintDegradedNodes:
                     description: |-
-                      TaintDegradedNodes optionally stops a node under an open incident from
-                      attracting NEW GPU work, before any playbook cordons it.
+                      TaintDegradedNodes optionally stops a node under an open incident, while
+                      executionMode is Enabled, from attracting NEW GPU work, before any playbook cordons it.
 
                       Omitted means off. Scheduling is the one thing every workload in the
                       cluster depends on, so this must never arrive by default with an
@@ -1876,9 +1901,13 @@ spec:
                       enabled:
                         default: false
                         description: |-
-                          Enabled turns the taint on. Default false, and false is also what an
-                          absent block means: KubeNeuron does not touch node scheduling until
-                          somebody asks it to.
+                          Enabled turns the taint on. The taint is applied only while
+                          spec.safety.executionMode is Enabled: under DryRun and Paused no taint
+                          is added and an existing one is removed. Incidents of the class
+                          ecc-dbe-history, which counts errors over the device's lifetime, do not
+                          taint the node. Default false, and false is also what an absent block
+                          means: KubeNeuron does not touch node scheduling until somebody asks it
+                          to.
                         type: boolean
                     type: object
                   topologyClassifier:
@@ -1901,10 +1930,10 @@ spec:
                             default: false
                             description: |-
                               Enabled makes the controller list ResourceSlices (resource.k8s.io/v1,
-                              list only, never any other version or verb) for a node when
-                              it classifies that node, and inspect the ResourceClaim references of
-                              the Pods scheduled on it through the core Pod list it already holds
-                              (ResourceClaim objects are never read). While this is true the
+                              list only, never any other version or verb) when it classifies a node,
+                              and inspect the ResourceClaim references of the Pods scheduled on that
+                              node, read from the core Pod list (ResourceClaim objects are never
+                              read). While this is true the
                               controller is also bound to the ClusterRole kubeneuron-controller-dra,
                               which holds only that read-only ResourceSlice rule. When the
                               group/version is not served, either read fails, or a ResourceSlice
@@ -1924,8 +1953,9 @@ spec:
                 description: |-
                   TLSSpec references mTLS material used for agent/controller traffic. The
                   operator writes Secret volume references into managed workloads; kubelet
-                  performs the mounts. The operator never reads or copies private key bytes
-                  into a ConfigMap or custom-resource status.
+                  performs the mounts. The operator reads these Secrets to check them and,
+                  with the Operator issuer, creates and renews them. It never copies private
+                  key bytes into a ConfigMap or a custom-resource status.
                 properties:
                   clientCASecretRef:
                     description: |-

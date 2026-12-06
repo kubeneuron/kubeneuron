@@ -52,9 +52,10 @@ spec:
             type: object
           spec:
             description: |-
-              GPUAutonomyPlanSpec is a deliberately narrow autonomous effect envelope.
-              It does not replace the controller's global execution mode; every effect is
-              still re-evaluated against the profile, evidence, ownership and pause gates.
+              GPUAutonomyPlanSpec is a declarative record of a narrow autonomous effect
+              envelope. The operator validates it and computes its digest; the runtime
+              does not act on this resource. It does not replace the controller's global
+              execution mode.
             properties:
               allowedActions:
                 description: |-
@@ -80,9 +81,8 @@ spec:
                 x-kubernetes-list-type: set
               approvals:
                 description: |-
-                  GPUAutonomyApprovalsSpec requires multi-party approval before a plan can
-                  leave simulation. The API/controller bind every approval to the immutable
-                  configuration digest in status; this spec cannot be a global switch.
+                  GPUAutonomyApprovalsSpec names the roles whose approval the plan asks for;
+                  distinctSubjects must be true. This spec cannot be a global switch.
                 properties:
                   distinctSubjects:
                     type: boolean
@@ -102,8 +102,8 @@ spec:
                   rule: self.distinctSubjects == true
               evidence:
                 description: |-
-                  GPUAutonomyEvidenceSpec names the bounded evidence contract an autonomy
-                  plan must re-check immediately before an effect. Sources are names, not
+                  GPUAutonomyEvidenceSpec names the bounded evidence contract of a plan.
+                  Sources are names, not
                   arbitrary URLs or credentials; raw diagnostics remain outside the CRD.
                 properties:
                   maxAge:
@@ -129,9 +129,8 @@ spec:
                 type: string
               guardrails:
                 description: |-
-                  GPUAutonomyGuardrailsSpec bounds one plan's blast radius. These are upper
-                  bounds, never permissions: the controller's global pause, runtime profile,
-                  agent arming and existing safety gates remain mandatory.
+                  GPUAutonomyGuardrailsSpec records the bounds of one plan's blast radius.
+                  These are upper bounds, never permissions.
                 properties:
                   errorBudget:
                     format: int32
@@ -170,7 +169,7 @@ spec:
                 minLength: 1
                 type: string
               rollout:
-                description: GPUAutonomyRolloutSpec defines the bounded canary and
+                description: GPUAutonomyRolloutSpec records the bounded canary and
                   bake envelope.
                 properties:
                   bakeDuration:
@@ -272,11 +271,13 @@ spec:
               rule: self.rollout.canaryNodes <= self.guardrails.maxConcurrentNodes
           status:
             description: |-
-              GPUAutonomyPlanStatus projects the durable autonomy lifecycle for kubectl
-              and GitOps readers. It is not an authority to execute: the controller's
-              operational store remains the append-only audit and effect authority.
+              GPUAutonomyPlanStatus records the operator's validation of the spec: the
+              state Draft, Expired or Invalid, the configuration digest and the Ready
+              condition. It is not an authority to execute: the controller's operational
+              store remains the append-only audit and effect authority.
             properties:
               approvals:
+                description: Approvals is not populated.
                 items:
                   description: |-
                     GPUAutonomyApprovalStatus is a non-secret audit summary. The approving
@@ -367,8 +368,10 @@ spec:
                 format: int64
                 type: integer
               rolloutID:
+                description: RolloutID is not populated.
                 type: string
               simulationID:
+                description: SimulationID is not populated.
                 type: string
               state:
                 type: string

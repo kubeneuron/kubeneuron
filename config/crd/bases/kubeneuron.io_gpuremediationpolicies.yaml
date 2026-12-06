@@ -55,9 +55,10 @@ spec:
           spec:
             description: |-
               GPURemediationPolicySpec binds one normalized signal class to a playbook.
-              The runtime consumes only class matching today; the other match fields are
-              rejected at admission so a policy cannot silently mean less than it says
-              (the compiler applies the same fail-closed rule).
+              The runtime matches on class and, when set, vendor. The match fields source,
+              severity and nodeSelector are rejected at admission so a policy cannot
+              silently mean less than it says (the compiler applies the same fail-closed
+              rule).
             properties:
               automatic:
                 description: |-
@@ -83,13 +84,18 @@ spec:
                       asking
                     type: string
                   allowUnknownCheckpoint:
-                    description: AllowUnknownCheckpoint permits automatic drain when
-                      a worker or its checkpoint is unknown.
+                    description: |-
+                      AllowUnknownCheckpoint permits automatic drain when a worker or its
+                      checkpoint is unknown. It is read only when maxCheckpointAgeMinutes is
+                      above zero.
                     type: boolean
                   checkpointWait:
                     description: |-
-                      CheckpointWait is how long a step that stops work waits for the job's
-                      checkpoint before it proceeds.
+                      CheckpointWait is an upper bound on how long a step this policy
+                      authorises waits for the job's checkpoint: it caps the wait of
+                      spec.safety.checkpointCoordination. Zero or unset leaves that wait
+                      unchanged. A value above zero requires checkpoint coordination to be
+                      enabled.
                     pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
                     type: string
                   enabledAt:
@@ -104,8 +110,9 @@ spec:
                     type: string
                   maxCheckpointAgeMinutes:
                     description: |-
-                      MaxCheckpointAgeMinutes requires a recent worker-reported checkpoint for automatic drain.
-                      Zero disables the requirement.
+                      MaxCheckpointAgeMinutes requires a recent worker-reported checkpoint
+                      before a Drain step that this policy authorises. Zero disables the
+                      requirement.
                     format: int32
                     minimum: 0
                     type: integer
@@ -136,7 +143,7 @@ spec:
                   nodeCooldown:
                     description: |-
                       NodeCooldown is the minimum time between two automatic recoveries of one
-                      node.
+                      node by this policy.
                     pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
                     type: string
                   nodeSelector:
@@ -289,11 +296,17 @@ spec:
                 type: object
               mode:
                 description: |-
-                  Mode says who authorises a step that stops work for the incidents this
-                  policy matches. DryRun simulates every step. Approval (the default)
-                  waits for a named person before each such step. Automatic runs them
-                  without a person, within spec.automatic. The installation-wide
-                  spec.safety.executionMode still applies: under DryRun nothing executes.
+                  Mode says who authorises the steps that need authorisation, for the
+                  incidents this policy matches. A step needs it when the playbook sets
+                  approval Required, when its action is Reboot, RecycleNode or
+                  ReplaceNode, when it is a node-level action, and when it removes a node
+                  after its replacement was added. DryRun simulates every step. Approval
+                  (the default) waits for a named person before each such step. Automatic
+                  authorises such a step without a person, within spec.automatic, only in
+                  a playbook that recycles or replaces the node and for the cordon after
+                  an interruption notice; any other such step still waits for a person.
+                  The installation-wide spec.safety.executionMode still applies: under
+                  DryRun nothing executes.
                 enum:
                 - DryRun
                 - Approval

@@ -1961,9 +1961,9 @@ stays `degraded`, and a GPU reset remains blocked.
 automatically, even though `hostTooling.binDir` comes first on the agent's PATH
 (it has to, so `nvidia-smi` matches the host driver). This is deliberate: the
 attested version is whatever client answers, and an `AcceleratorRuntimeProfile`
-pins one exact value for the whole fleet. Letting the node decide would make
+names one major.minor version for the whole fleet. Letting the node decide would make
 that value a property of how each node was provisioned — nodes built from
-different images would attest different versions and part of the fleet would go
+different images could attest different versions and part of the fleet would go
 degraded for no visible reason. Name it explicitly when you mean it:
 
 ```yaml

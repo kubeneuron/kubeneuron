@@ -118,10 +118,12 @@ spec:
               rule: '!has(self.nodeSelector.matchExpressions) || size(self.nodeSelector.matchExpressions)
                 == 0'
           status:
-            description: GPUMaintenanceWindowStatus records whether a maintenance
-              window is active.
+            description: |-
+              GPUMaintenanceWindowStatus records whether the window's spec was accepted.
+              It does not say whether the window is active now.
             properties:
               affectedNodes:
+                description: AffectedNodes is not populated.
                 format: int32
                 type: integer
               conditions:

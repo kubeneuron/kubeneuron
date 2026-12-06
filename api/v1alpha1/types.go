@@ -18,8 +18,9 @@ const (
 	ExecutionModePaused  ExecutionMode = "Paused"
 )
 
-// IntegrationMode describes whether a dependency is supplied by the cluster
-// or managed by its dedicated upstream operator.
+// IntegrationMode says who provides a dependency. External: it already exists
+// and KubeNeuron uses the endpoint it is given. Managed: the KubeNeuron
+// operator deploys it. Disabled: KubeNeuron does not use it.
 // +kubebuilder:validation:Enum=External;Managed;Disabled
 type IntegrationMode string
 
@@ -258,8 +259,8 @@ type AgentSpec struct {
 	// for every GPU of the node and for nvidia-smi, read-only, and stays
 	// unprivileged: no host path is mounted for it. Where the runtime exposes
 	// nothing, the agent reports no GPUs and keeps watching the kernel log.
-	// None asks for nothing. It applies without node-level actions only: a
-	// privileged agent reads the GPUs through HostTooling alone.
+	// None asks for nothing. It applies only while node-level actions are not
+	// in effect: a privileged agent reads the GPUs through HostTooling alone.
 	// +kubebuilder:validation:Enum=NvidiaRuntime;None
 	// +kubebuilder:default=NvidiaRuntime
 	DeviceAccess AgentDeviceAccess `json:"deviceAccess,omitempty"`
@@ -279,6 +280,12 @@ type AgentSpec struct {
 	// fallback becomes a startup failure instead of a lie. Leave unset on
 	// CPU-only installs and on nodes where the device plugin injects the
 	// tooling by other means.
+	//
+	// HostTooling applies only while node-level actions are in effect
+	// (spec.safety.nodeLevelActions set and allowed by the operator).
+	// Otherwise the operator mounts none of these paths and does not set
+	// --require-real-driver; of this block only dcgmEndpoint is passed to the
+	// agent.
 	//
 	// On a MIXED cluster, with tooling declared and no selector, the DaemonSet
 	// lands on CPU nodes too. There --require-real-driver applies only where
@@ -309,8 +316,8 @@ type AgentSpec struct {
 	// +listMapKey=vendor
 	Adapters []AgentAdapterSpec `json:"adapters,omitempty"`
 	// KernelLog configures where an agent without node-level actions reads
-	// kernel messages. It has no effect while spec.safety.nodeLevelActions
-	// is true: that agent reads /dev/kmsg.
+	// kernel messages. It has no effect while node-level actions are in
+	// effect: that agent reads /dev/kmsg.
 	KernelLog *AgentKernelLogSpec `json:"kernelLog,omitempty"`
 }
 
@@ -424,7 +431,8 @@ type AdapterHostToolingSpec struct {
 	// LibDirs are host directories holding the libraries those tools are
 	// linked against. Each is mounted read-only at
 	// /host/adapters/<vendor>/lib/<i> and appended to LD_LIBRARY_PATH. When
-	// spec.agent.hostTooling is unset, the first libDirs entry of the first
+	// spec.agent.hostTooling is unset or not in effect (it applies only while
+	// node-level actions are in effect), the first libDirs entry of the first
 	// adapter (in vendor order) is also mounted at /lib64, because the agent
 	// image has no ELF loader of its own: that directory must then contain
 	// the loader a dynamically linked tool needs.
@@ -433,7 +441,8 @@ type AdapterHostToolingSpec struct {
 	// +kubebuilder:validation:items:XValidation:rule="self.startsWith('/') && !self.contains(':') && !self.contains('..')",message="libDirs entries must be absolute host paths without ':' or '..'"
 	LibDirs []string `json:"libDirs,omitempty"`
 	// Devices are host device nodes the tools open, such as /dev/kfd. Each is
-	// mounted at the same path in the agent container. /dev/kmsg is always
+	// mounted at the same path in the agent container, only while node-level
+	// actions are in effect; otherwise none is mounted. /dev/kmsg is always
 	// mounted and cannot be listed.
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:items:MaxLength=256
@@ -442,7 +451,8 @@ type AdapterHostToolingSpec struct {
 }
 
 // HostToolingSpec mounts NVIDIA userspace tooling from the node into the
-// agent container. All paths are host paths and are mounted read-only; the
+// agent container. This block applies only while node-level actions are in
+// effect. All paths are host paths and are mounted read-only; the
 // defaults match the AL2023 EKS NVIDIA AMI (nvidia-smi in /usr/bin, driver
 // libraries in /usr/lib64).
 type HostToolingSpec struct {
@@ -463,8 +473,7 @@ type HostToolingSpec struct {
 	LibDirs []string `json:"libDirs,omitempty"`
 	// ScriptsDir optionally mounts operator-provisioned remediation scripts
 	// read-only at /etc/kube-neuron/scripts (the agent's --scripts-dir).
-	// The run_script action additionally requires destructive enablement,
-	// which the operator does not set; the mount alone executes nothing.
+	// No playbook action runs a script, so the mount executes nothing.
 	// +kubebuilder:validation:XValidation:rule="self.startsWith('/') && !self.contains(':')",message="scriptsDir must be an absolute host path without ':'"
 	ScriptsDir string `json:"scriptsDir,omitempty"`
 	// DCGMEndpoint is where this node's DCGM host engine listens. Runtime
@@ -484,6 +493,10 @@ type HostToolingSpec struct {
 	// (dcgm.enabled=false) because its exporter embeds a private one. Empty
 	// here keeps dcgmi's local default and, with no reachable engine,
 	// leaves the report degraded — fail-closed, no destructive action.
+	//
+	// It has an effect only together with dcgmiPath, so only while node-level
+	// actions are in effect: without a DCGM client the agent uses nvidia-smi
+	// and logs a warning.
 	// +kubebuilder:validation:XValidation:rule="self.contains(':')",message="dcgmEndpoint must be host:port, for example nvidia-dcgm.gpu-operator.svc:5555"
 	DCGMEndpoint string `json:"dcgmEndpoint,omitempty"`
 	// DCGMIPath is the path on the node to the dcgmi client that the agent
@@ -494,9 +507,9 @@ type HostToolingSpec struct {
 	// nvidia-smi source, runtime attestation stays degraded, and destructive
 	// actions remain blocked. A client on the node is not picked up on its own
 	// because the attested runtime version is whichever client answers, and an
-	// AcceleratorRuntimeProfile pins one exact value: nodes built from
-	// different images would attest different versions. Pin the profile's
-	// runtimeVersion to this client's version.
+	// AcceleratorRuntimeProfile names one major.minor version: nodes built
+	// from different images could attest different versions. Set the
+	// profile's runtimeVersion to this client's version.
 	// +kubebuilder:validation:XValidation:rule="self.startsWith('/') && !self.contains(':')",message="dcgmiPath must be an absolute host path without ':'"
 	DCGMIPath string `json:"dcgmiPath,omitempty"`
 }
@@ -504,7 +517,11 @@ type HostToolingSpec struct {
 // SafetySpec holds execution limits. ExecutionMode defaults to DryRun in the
 // operator, even when omitted from the CR.
 type SafetySpec struct {
-	// NodeLevelActions enables agent recovery actions on this installation.
+	// NodeLevelActions asks for agent recovery actions on this installation.
+	// It takes effect only when the operator was started with
+	// --allow-node-level-actions; otherwise the operator treats it as false
+	// and sets the condition NodeLevelActionsAllowed to False. While
+	// node-level actions are in effect the agent runs privileged.
 	// Alpha, not validated on real hardware. Defaults to false.
 	// Existing destructive-action and approval checks still apply.
 	// +optional
@@ -535,8 +552,8 @@ type SafetySpec struct {
 	// Quiesce tunes how the vendor's own components are stood down before a
 	// GPU reset.
 	Quiesce *QuiesceSpec `json:"quiesce,omitempty"`
-	// TaintDegradedNodes optionally stops a node under an open incident from
-	// attracting NEW GPU work, before any playbook cordons it.
+	// TaintDegradedNodes optionally stops a node under an open incident, while
+	// executionMode is Enabled, from attracting NEW GPU work, before any playbook cordons it.
 	//
 	// Omitted means off. Scheduling is the one thing every workload in the
 	// cluster depends on, so this must never arrive by default with an
@@ -564,9 +581,11 @@ type SafetySpec struct {
 	// ImpactPreview, when enabled, computes a durable impact-preview/v1 record
 	// for every approval round: the node and its device topology, the
 	// workloads the downstream disruption would touch and which of them can
-	// checkpoint, and the warnings a human should read before approving. It
-	// is advisory and cannot block an approve; with requireForApproval it
-	// binds the approve to the exact preview the human saw. Previews are enabled by default.
+	// checkpoint, and the warnings a human should read before approving. An
+	// approve that carries an impact_digest is refused when the digest does
+	// not match the round's current preview; an approve that carries none is
+	// not checked against the preview. With requireForApproval every approve
+	// must carry the matching digest. Previews are enabled by default.
 	ImpactPreview *ImpactPreviewSpec `json:"impactPreview,omitempty"`
 }
 
@@ -583,10 +602,10 @@ type TopologyClassifierSpec struct {
 // TopologyClassifierDRASpec is the opt-in read of resource.k8s.io/v1.
 type TopologyClassifierDRASpec struct {
 	// Enabled makes the controller list ResourceSlices (resource.k8s.io/v1,
-	// list only, never any other version or verb) for a node when
-	// it classifies that node, and inspect the ResourceClaim references of
-	// the Pods scheduled on it through the core Pod list it already holds
-	// (ResourceClaim objects are never read). While this is true the
+	// list only, never any other version or verb) when it classifies a node,
+	// and inspect the ResourceClaim references of the Pods scheduled on that
+	// node, read from the core Pod list (ResourceClaim objects are never
+	// read). While this is true the
 	// controller is also bound to the ClusterRole kubeneuron-controller-dra,
 	// which holds only that read-only ResourceSlice rule. When the
 	// group/version is not served, either read fails, or a ResourceSlice
@@ -643,9 +662,8 @@ type AcceleratorHealthDRASpec struct {
 // its own Pod, that a disruption is coming and by when, and the disruption
 // waits for it to acknowledge or for the deadline, whichever is first.
 //
-// The clock belongs to the operator. A workload may ask for less time than
-// defaultWait and never for more than maxWait, so the only power it gains is
-// to make its own disruption cleaner, never later.
+// The clock belongs to the operator. A workload may ask for its own wait,
+// shorter or longer than defaultWait; it never gets more than maxWait.
 // +kubebuilder:validation:XValidation:rule="!self.enabled || (has(self.namespaces) && self.namespaces.size() > 0)",message="checkpointCoordination.enabled requires a non-empty namespaces allowlist: self-declaration is a trust decision and is never fleet-wide by default"
 // +kubebuilder:validation:XValidation:rule="!has(self.defaultWait) || duration(self.defaultWait) > duration('0s')",message="defaultWait must be a positive duration"
 // +kubebuilder:validation:XValidation:rule="!has(self.maxWait) || (duration(self.maxWait) > duration('0s') && duration(self.maxWait) <= duration('30m'))",message="maxWait must be a positive duration of at most 30m"
@@ -762,10 +780,10 @@ type ImpactPreviewSpec struct {
 	// +kubebuilder:validation:Minimum=10
 	// +kubebuilder:validation:Maximum=1000
 	MaxItems int `json:"maxItems,omitempty"`
-	// RequireForApproval refuses an approve that carries no impact_digest, or
-	// a digest that does not match the round's current preview, and refuses
-	// every approve while the round's preview is unavailable. Default false:
-	// the preview is advisory unless the operator makes it a condition.
+	// RequireForApproval also refuses an approve that carries no
+	// impact_digest, and every approve while the round's preview is
+	// unavailable. A digest that does not match the round's current preview
+	// is refused whether or not this is set. Default false.
 	// +kubebuilder:default=false
 	RequireForApproval bool `json:"requireForApproval,omitempty"`
 	// WorkloadContext selects read-only resolvers that add "whose Pod is
@@ -814,9 +832,13 @@ const (
 // remediation has to evict. The taint closes that window without taking any
 // capacity away: nothing already running is touched.
 type TaintDegradedNodesSpec struct {
-	// Enabled turns the taint on. Default false, and false is also what an
-	// absent block means: KubeNeuron does not touch node scheduling until
-	// somebody asks it to.
+	// Enabled turns the taint on. The taint is applied only while
+	// spec.safety.executionMode is Enabled: under DryRun and Paused no taint
+	// is added and an existing one is removed. Incidents of the class
+	// ecc-dbe-history, which counts errors over the device's lifetime, do not
+	// taint the node. Default false, and false is also what an absent block
+	// means: KubeNeuron does not touch node scheduling until somebody asks it
+	// to.
 	// +kubebuilder:default=false
 	Enabled bool `json:"enabled,omitempty"`
 	// Effect selects how hard the hint is.
@@ -856,8 +878,9 @@ type QuiesceSpec struct {
 // half-configured block must not resolve to "the whole fleet".
 type DestructiveExecutionSpec struct {
 	// NodeSelector selects the nodes permitted to execute destructive
-	// actions. It must be non-empty, and the operator arms the agent only
-	// on nodes that match it.
+	// actions. It must be non-empty. Agents start unarmed on every node; the
+	// controller arms an agent when it registers from a node that matches
+	// this selector.
 	// +kubebuilder:validation:MinProperties=1
 	NodeSelector map[string]string `json:"nodeSelector"`
 	// Acknowledgement must read exactly
@@ -869,14 +892,13 @@ type DestructiveExecutionSpec struct {
 
 // ApprovalSpec configures human approval behavior.
 type ApprovalSpec struct {
+	// Channels is accepted and not used.
 	Channels []string `json:"channels,omitempty"`
 	// +kubebuilder:default="12h"
 	TTL string `json:"ttl,omitempty"`
 }
 
-// NotificationsSpec configures human-facing notification delivery. Enabled
-// execution is deliberately unavailable in the current Kubernetes runtime;
-// notification delivery remains useful for dry-run and paused installations.
+// NotificationsSpec configures human-facing notification delivery.
 type NotificationsSpec struct {
 	// Slack references a Secret in spec.namespace containing a Slack
 	// incoming-webhook URL. Key defaults to "webhook-url". Namespace must be
@@ -897,7 +919,8 @@ type NotificationsSpec struct {
 	// notification endpoint: key "url" (required) receives every incident
 	// notification as versioned JSON; key "token" (optional) is sent as an
 	// Authorization bearer credential. Namespace must be omitted. Delivery
-	// is retried with backoff and dead-lettered to the log on failure.
+	// is retried with backoff and dead-lettered to the log on failure. Key is
+	// accepted and not used: the whole Secret is mounted into the Pod.
 	Webhook *SecretReference `json:"webhook,omitempty"`
 	// PagerDuty references a Secret in spec.namespace containing a PagerDuty
 	// Events API v2 routing key. Key defaults to "routing-key". Namespace
@@ -916,7 +939,8 @@ type AuthSpec struct {
 	// bcrypt password hash (generate with
 	// `htpasswd -bnBC 12 "" 'pass' | tr -d ':\n'`). Namespace must be
 	// omitted. The operator mounts the Secret; hashes are re-read per
-	// attempt, so rotation needs no restart.
+	// attempt, so rotation needs no restart. Key is accepted and not used:
+	// the whole Secret is mounted into the Pod.
 	Users *SecretReference `json:"users,omitempty"`
 	// OIDC enables single sign-on through any spec-compliant provider
 	// (Okta, Keycloak, Dex, Entra, Google, …).
@@ -1236,8 +1260,9 @@ type ArchiveSpec struct {
 
 // TLSSpec references mTLS material used for agent/controller traffic. The
 // operator writes Secret volume references into managed workloads; kubelet
-// performs the mounts. The operator never reads or copies private key bytes
-// into a ConfigMap or custom-resource status.
+// performs the mounts. The operator reads these Secrets to check them and,
+// with the Operator issuer, creates and renews them. It never copies private
+// key bytes into a ConfigMap or a custom-resource status.
 // +kubebuilder:validation:XValidation:rule="has(self.serverSecretRef) && has(self.clientCASecretRef) && has(self.clientSecretRef) && has(self.serverCASecretRef)",message="serverSecretRef, clientCASecretRef, clientSecretRef, and serverCASecretRef are required"
 // +kubebuilder:validation:XValidation:rule="!has(self.serverSecretRef.key) && !has(self.clientSecretRef.key) && (!has(self.publicServerSecretRef) || !has(self.publicServerSecretRef.key))",message="TLS key-pair Secret references cannot select one key"
 type TLSSpec struct {
@@ -1409,9 +1434,10 @@ type SignalMatch struct {
 }
 
 // GPURemediationPolicySpec binds one normalized signal class to a playbook.
-// The runtime consumes only class matching today; the other match fields are
-// rejected at admission so a policy cannot silently mean less than it says
-// (the compiler applies the same fail-closed rule).
+// The runtime matches on class and, when set, vendor. The match fields source,
+// severity and nodeSelector are rejected at admission so a policy cannot
+// silently mean less than it says (the compiler applies the same fail-closed
+// rule).
 // +kubebuilder:validation:XValidation:rule="!has(self.match.source) && !has(self.match.severity) && !has(self.match.nodeSelector)",message="match fields source/severity/nodeSelector are not supported by the current runtime"
 // +kubebuilder:validation:XValidation:rule="(has(self.mode) && self.mode == 'Automatic') == has(self.automatic)",message="spec.automatic is required with mode Automatic and not allowed with any other mode"
 type GPURemediationPolicySpec struct {
@@ -1422,11 +1448,17 @@ type GPURemediationPolicySpec struct {
 	// +kubebuilder:validation:MinLength=1
 	PlaybookRef string            `json:"playbookRef"`
 	Parameters  map[string]string `json:"parameters,omitempty"`
-	// Mode says who authorises a step that stops work for the incidents this
-	// policy matches. DryRun simulates every step. Approval (the default)
-	// waits for a named person before each such step. Automatic runs them
-	// without a person, within spec.automatic. The installation-wide
-	// spec.safety.executionMode still applies: under DryRun nothing executes.
+	// Mode says who authorises the steps that need authorisation, for the
+	// incidents this policy matches. A step needs it when the playbook sets
+	// approval Required, when its action is Reboot, RecycleNode or
+	// ReplaceNode, when it is a node-level action, and when it removes a node
+	// after its replacement was added. DryRun simulates every step. Approval
+	// (the default) waits for a named person before each such step. Automatic
+	// authorises such a step without a person, within spec.automatic, only in
+	// a playbook that recycles or replaces the node and for the cordon after
+	// an interruption notice; any other such step still waits for a person.
+	// The installation-wide spec.safety.executionMode still applies: under
+	// DryRun nothing executes.
 	// +kubebuilder:validation:Enum=DryRun;Approval;Automatic
 	// +optional
 	Mode string `json:"mode,omitempty"`
@@ -1523,13 +1555,16 @@ type AutomaticRecoverySpec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	MaxConcurrentNodesPerPool int32 `json:"maxConcurrentNodesPerPool,omitempty"`
-	// CheckpointWait is how long a step that stops work waits for the job's
-	// checkpoint before it proceeds.
+	// CheckpointWait is an upper bound on how long a step this policy
+	// authorises waits for the job's checkpoint: it caps the wait of
+	// spec.safety.checkpointCoordination. Zero or unset leaves that wait
+	// unchanged. A value above zero requires checkpoint coordination to be
+	// enabled.
 	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`
 	// +optional
 	CheckpointWait string `json:"checkpointWait,omitempty"`
 	// NodeCooldown is the minimum time between two automatic recoveries of one
-	// node.
+	// node by this policy.
 	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`
 	NodeCooldown string `json:"nodeCooldown"`
 	// MaxUnhealthyPercent is the circuit breaker: when more than this share of
@@ -1543,11 +1578,14 @@ type AutomaticRecoverySpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	MinUnhealthyNodes int32 `json:"minUnhealthyNodes,omitempty"`
-	// MaxCheckpointAgeMinutes requires a recent worker-reported checkpoint for automatic drain.
-	// Zero disables the requirement.
+	// MaxCheckpointAgeMinutes requires a recent worker-reported checkpoint
+	// before a Drain step that this policy authorises. Zero disables the
+	// requirement.
 	// +kubebuilder:validation:Minimum=0
 	MaxCheckpointAgeMinutes int32 `json:"maxCheckpointAgeMinutes,omitempty"`
-	// AllowUnknownCheckpoint permits automatic drain when a worker or its checkpoint is unknown.
+	// AllowUnknownCheckpoint permits automatic drain when a worker or its
+	// checkpoint is unknown. It is read only when maxCheckpointAgeMinutes is
+	// above zero.
 	AllowUnknownCheckpoint bool `json:"allowUnknownCheckpoint,omitempty"`
 	// QualifiedProfiles names the accelerator runtime profiles on which this
 	// policy's problem class is qualified for automatic recovery. Together with
@@ -1628,9 +1666,8 @@ type PlaybookFailure struct {
 }
 
 // GPUPlaybookSpec describes a typed, declarative remediation workflow.
-// Reboot, RecycleNode and ReplaceNode restart or destroy the machine;
-// requiring their approval at admission mirrors the compiler's fail-closed
-// rule.
+// Reboot, RecycleNode and ReplaceNode steps require approval Required at
+// admission, as they do in the compiler.
 // +kubebuilder:validation:XValidation:rule="self.steps.all(s, !(s.action in ['Reboot', 'RecycleNode', 'ReplaceNode']) || (has(s.approval) && s.approval == 'Required'))",message="Reboot, RecycleNode and ReplaceNode steps require approval Required"
 type GPUPlaybookSpec struct {
 	// +kubebuilder:validation:MinLength=1
@@ -1764,13 +1801,15 @@ type GPUMaintenanceWindowSpec struct {
 	PauseAutomation bool                 `json:"pauseAutomation"`
 }
 
-// GPUMaintenanceWindowStatus records whether a maintenance window is active.
+// GPUMaintenanceWindowStatus records whether the window's spec was accepted.
+// It does not say whether the window is active now.
 type GPUMaintenanceWindowStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 	// +listType=map
 	// +listMapKey=type
-	Conditions    []metav1.Condition `json:"conditions,omitempty"`
-	AffectedNodes int32              `json:"affectedNodes,omitempty"`
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// AffectedNodes is not populated.
+	AffectedNodes int32 `json:"affectedNodes,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -1810,14 +1849,16 @@ type GPUNodeConfigSpec struct {
 	BMCSecretRef *SecretReference `json:"bmcSecretRef,omitempty"`
 }
 
-// GPUNodeConfigStatus reflects the native node and agent observation.
+// GPUNodeConfigStatus records whether the node configuration was accepted.
 type GPUNodeConfigStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 	// +listType=map
 	// +listMapKey=type
-	Conditions    []metav1.Condition `json:"conditions,omitempty"`
-	NodeUID       string             `json:"nodeUID,omitempty"`
-	AgentLastSeen *metav1.Time       `json:"agentLastSeen,omitempty"`
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// NodeUID is not populated.
+	NodeUID string `json:"nodeUID,omitempty"`
+	// AgentLastSeen is not populated.
+	AgentLastSeen *metav1.Time `json:"agentLastSeen,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -1890,7 +1931,9 @@ const (
 // AcceleratorRuntimeActionPolicy permits a semantic action at explicit target
 // scopes. It is only a server-owned allow-list: it does not enable execution
 // and must still be combined with a fresh, matching agent report and all
-// normal controller safety gates.
+// normal controller safety gates. The controller checks this list before a
+// device reset (reset-device at physical-device scope); for the other actions
+// the list is used in decision previews only.
 //
 // A reset is deliberately narrower than other semantic actions. It may target
 // only a physical device and must require verified-unpartitioned topology; an
@@ -1913,7 +1956,8 @@ type AcceleratorRuntimeActionPolicy struct {
 }
 
 // AcceleratorRuntimeProfileSpec is the server-owned accelerator runtime
-// contract for a selected NVIDIA node fleet. It intentionally has no
+// contract for a selected node fleet of one vendor. Any vendor id is accepted;
+// only an NVIDIA node gives a ready report. It intentionally has no
 // execution-mode field and cannot make the Kubernetes runtime Enabled.
 //
 // +kubebuilder:validation:XValidation:rule="has(self.nodeSelector.matchLabels) && self.nodeSelector.matchLabels.size() > 0",message="nodeSelector.matchLabels is required and cannot select every node"
@@ -1935,8 +1979,10 @@ type AcceleratorRuntimeProfileSpec struct {
 	// evidence.
 	// +kubebuilder:validation:MinLength=1
 	DriverVersion string `json:"driverVersion"`
-	// RuntimeVersion pins the exact locally attested DCGM/runtime version
-	// reviewed with this profile, normalized as dcgm-X.Y[.Z...]. It must match
+	// RuntimeVersion is the locally attested DCGM/runtime version reviewed
+	// with this profile, normalized as dcgm-X.Y[.Z...]. The prefix and the
+	// major and minor numbers are compared with the node's value; patch and
+	// build parts are ignored. It must match
 	// a bounded node-local probe; this declaration never substitutes for
 	// runtime evidence.
 	//
@@ -1953,8 +1999,10 @@ type AcceleratorRuntimeProfileSpec struct {
 	// capability decision. A missing or non-positive duration is rejected.
 	// +kubebuilder:validation:Format=duration
 	MaxReportAge metav1.Duration `json:"maxReportAge"`
-	// AllowedActions is intentionally optional: an empty list is an explicit
-	// observation-only profile. It never authorizes a side effect on its own.
+	// AllowedActions is optional. It never authorizes a side effect on its
+	// own. The controller checks this list before a device reset
+	// (reset-device at physical-device scope); for the other actions the list
+	// is used in decision previews only.
 	// Bounded by the closed action vocabulary (eight actions, one entry per
 	// action via the map list key).
 	// +kubebuilder:validation:MaxItems=8
@@ -2000,8 +2048,8 @@ type AcceleratorRuntimeProfileList struct {
 	Items           []AcceleratorRuntimeProfile `json:"items"`
 }
 
-// GPUAutonomyEvidenceSpec names the bounded evidence contract an autonomy
-// plan must re-check immediately before an effect. Sources are names, not
+// GPUAutonomyEvidenceSpec names the bounded evidence contract of a plan.
+// Sources are names, not
 // arbitrary URLs or credentials; raw diagnostics remain outside the CRD.
 type GPUAutonomyEvidenceSpec struct {
 	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`
@@ -2013,9 +2061,8 @@ type GPUAutonomyEvidenceSpec struct {
 	RequiredSources []string `json:"requiredSources"`
 }
 
-// GPUAutonomyGuardrailsSpec bounds one plan's blast radius. These are upper
-// bounds, never permissions: the controller's global pause, runtime profile,
-// agent arming and existing safety gates remain mandatory.
+// GPUAutonomyGuardrailsSpec records the bounds of one plan's blast radius.
+// These are upper bounds, never permissions.
 type GPUAutonomyGuardrailsSpec struct {
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:items:MinLength=1
@@ -2030,7 +2077,7 @@ type GPUAutonomyGuardrailsSpec struct {
 	NoActiveIncident bool  `json:"noActiveIncident"`
 }
 
-// GPUAutonomyRolloutSpec defines the bounded canary and bake envelope.
+// GPUAutonomyRolloutSpec records the bounded canary and bake envelope.
 type GPUAutonomyRolloutSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	CanaryNodes int32 `json:"canaryNodes"`
@@ -2044,9 +2091,8 @@ type GPUAutonomyRolloutSpec struct {
 	ExpansionSteps []int32 `json:"expansionSteps,omitempty"`
 }
 
-// GPUAutonomyApprovalsSpec requires multi-party approval before a plan can
-// leave simulation. The API/controller bind every approval to the immutable
-// configuration digest in status; this spec cannot be a global switch.
+// GPUAutonomyApprovalsSpec names the roles whose approval the plan asks for;
+// distinctSubjects must be true. This spec cannot be a global switch.
 // +kubebuilder:validation:XValidation:rule="self.distinctSubjects == true",message="GPUAutonomyPlan requires distinctSubjects=true"
 type GPUAutonomyApprovalsSpec struct {
 	// +kubebuilder:validation:MinItems=2
@@ -2056,9 +2102,10 @@ type GPUAutonomyApprovalsSpec struct {
 	DistinctSubjects bool     `json:"distinctSubjects"`
 }
 
-// GPUAutonomyPlanSpec is a deliberately narrow autonomous effect envelope.
-// It does not replace the controller's global execution mode; every effect is
-// still re-evaluated against the profile, evidence, ownership and pause gates.
+// GPUAutonomyPlanSpec is a declarative record of a narrow autonomous effect
+// envelope. The operator validates it and computes its digest; the runtime
+// does not act on this resource. It does not replace the controller's global
+// execution mode.
 // +kubebuilder:validation:XValidation:rule="has(self.selector.matchLabels) && self.selector.matchLabels.size() > 0",message="selector.matchLabels is required and cannot select every node"
 // +kubebuilder:validation:XValidation:rule="!has(self.selector.matchExpressions) || self.selector.matchExpressions.size() == 0",message="selector supports matchLabels only"
 // +kubebuilder:validation:XValidation:rule="self.policyRef.contains('@sha256:') || self.policyRef.contains('#')",message="policyRef must name an immutable revision"
@@ -2096,15 +2143,19 @@ type GPUAutonomyApprovalStatus struct {
 	ApprovedAt   metav1.Time `json:"approvedAt"`
 }
 
-// GPUAutonomyPlanStatus projects the durable autonomy lifecycle for kubectl
-// and GitOps readers. It is not an authority to execute: the controller's
-// operational store remains the append-only audit and effect authority.
+// GPUAutonomyPlanStatus records the operator's validation of the spec: the
+// state Draft, Expired or Invalid, the configuration digest and the Ready
+// condition. It is not an authority to execute: the controller's operational
+// store remains the append-only audit and effect authority.
 type GPUAutonomyPlanStatus struct {
-	ObservedGeneration int64                       `json:"observedGeneration,omitempty"`
-	State              string                      `json:"state,omitempty"`
-	ConfigDigest       string                      `json:"configDigest,omitempty"`
-	SimulationID       string                      `json:"simulationID,omitempty"`
-	RolloutID          string                      `json:"rolloutID,omitempty"`
+	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
+	State              string `json:"state,omitempty"`
+	ConfigDigest       string `json:"configDigest,omitempty"`
+	// SimulationID is not populated.
+	SimulationID string `json:"simulationID,omitempty"`
+	// RolloutID is not populated.
+	RolloutID string `json:"rolloutID,omitempty"`
+	// Approvals is not populated.
 	Approvals          []GPUAutonomyApprovalStatus `json:"approvals,omitempty"`
 	LastTransitionTime *metav1.Time                `json:"lastTransitionTime,omitempty"`
 	// +listType=map
