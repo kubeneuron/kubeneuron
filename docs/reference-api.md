@@ -212,7 +212,7 @@ show <id>` to see its audit.
 | `GET /api/v1/incidents/{id}/impact-preview[?round=N]` | the newest `impact-preview/v1` document of one approval round (the current round by default) — what the pending step and the disruptions downstream of it would touch (see below) |
 | `POST /api/v1/incidents/{id}/impact-preview/recompute` | recompute the current round's preview; body `{"actor"}` and `Idempotency-Key` required; answers the new document |
 | `POST /api/v1/incidents/{id}/acknowledge` | record operator custody without changing remediation state; body `{"actor","reason?","resource_version?"}` and `Idempotency-Key` required |
-| `POST /api/v1/incidents/{id}/resolve` | manually resolve with an `Idempotency-Key`. The JSON body takes `actor`, an optional `resource_version` and an optional `reason`. For cloud settlement, set `cloud_operation_settled` to `true` and give a `reason` describing what you verified with the provider. Read from the controller code. See the [cloud settlement procedure](operations.md#when-two-incidents-need-to-repair-the-same-node). |
+| `POST /api/v1/incidents/{id}/resolve` | manually resolve with an `Idempotency-Key`. The JSON body takes `actor`, an optional `resource_version` and an optional `reason`. For cloud settlement, set `cloud_operation_settled` to `true` and give a `reason` describing what you verified with the provider. See the [cloud settlement procedure](operations.md#when-two-incidents-need-to-repair-the-same-node). |
 
 Decisions return `204 No Content`. `park_epoch` pins the decision to the
 approval round shown to the human; a decision against a superseded round
@@ -401,7 +401,7 @@ routes. Read from the code.
 | `GET /api/v1/inventory-summary` | requires operator read access. Returns a JSON object with string-valued counts, including `reportingNodes` and `gpuCount`, and timestamps. |
 | `GET /api/v1/runtime-config` | requires operator read access. Returns a JSON summary of the loaded configuration, including its load time, execution mode and policy and playbook counts. The [Quickstart](quickstart.md) compares `source_digest` with `published.config_digest` after a configuration change. |
 | `GET /api/v1/version` | responding leader's build version as `{"version":"<tag>"}`; requires operator authentication, returns 503 on standby |
-| `GET /api/v1/store-retention` | how long the workflow store keeps records: for `incidents` and `events`, the period configured and the period the next retention pass applies (`configured_seconds`, `applied_seconds`; `0` keeps records until the store is deleted), and the history that raises a shorter period (`floor_seconds`, `floor_reason`); on the leader, while a period is set, how the last retention pass stands (`last_pass`: `state` is `running`, `finished`, `interrupted` (the controller stopped or no longer leads), `failed` (a statement failed; the controller log says why), or `none` before the first pass since this controller became the leader, `at` is when it started running or when it ended, and `events_seconds` and `incidents_seconds` are the periods it applied); requires operator authentication |
+| `GET /api/v1/store-retention` | how long the workflow store keeps records: for `incidents` and `events`, the period configured and the period the next retention pass applies (`configured_seconds`, `applied_seconds`; `0` keeps records until the store is deleted), and, at the top level, the history that raises a shorter period (`floor_seconds`, `floor_reason`); on the leader, while a period is set, how the last retention pass stands (`last_pass`: `state` is `running`, `finished`, `interrupted` (the controller stopped or no longer leads), `failed` (a statement failed; the controller log says why), or `none` before the first pass since this controller became the leader, `at` is when it started running or when it ended, and `events_seconds` and `incidents_seconds` are the periods it applied); requires operator authentication |
 | `GET /api/v1/notification-drops` | the notifications the leader's channels lost since the controller started: `since`, and for `queue_full` (dropped because a channel's queue was full) and `dead_letter` (dead-lettered after the last delivery attempt failed) the `count`, the `approval_requests` among them, and the time and channel of the last loss (`last_at`, `last_channel`; absent while `count` is `0`). Only counts, times and channel names: no channel address and nothing a notification said. Requires operator authentication, returns 503 on standby |
 | `GET /api/v1/provider-holds` | the incidents that wait because their cloud provider does not let KubeNeuron take the node out of service, as `holds`: one entry for each reason code, one for the node pool's codes together and one for the waits without a code, each with `line` (the line `kubeneuronctl status` prints: how many incidents wait, why, what to do, up to five of the incidents and the reason codes), `incidents` (the IDs of all of them) and `codes` (their reason codes, absent for the waits without a code); an empty list when none waits. The leader counts the incidents it checked in the last two minutes: after a restart of the controller or a change of leader, an incident is counted from its first check, within a minute. See [Incidents that wait for the cloud provider](operations.md#incidents-that-wait-for-the-cloud-provider). Requires operator authentication, returns 503 on standby |
 | `GET /api/v1/pause` | current global pause state as `paused`; `actor` and `changed_at` (UTC) say who made the last pause or resume and when, both absent while the controller knows of no such change; `store_older` is `true` when the pause includes the controller's own pause for a store older than the one it last used |
@@ -681,7 +681,7 @@ readiness response omits the field is a controller with no classifier wired
 readiness request fails with the error below rather than silently dropping
 `topology`. It explains; it never changes the readiness `decision` beside
 it. The route is a read behind the ordinary operator `get` authorization: no
-`Idempotency-Key`, leader fencing or per-source quota, nothing persisted,
+`Idempotency-Key` or per-source quota, nothing persisted,
 nothing in admission changed by asking. The classifier can only narrow: a
 reset the existing evidence gate refuses stays refused, and a `refused`
 classification holds a reset that gate would have admitted.
@@ -931,9 +931,9 @@ configured profile.
 The fleet route also accepts `limit` (1–500, default 100),
 the opaque `cursor` from a previous page, and the `tenant`/`cluster` label
 filters used by fleet readiness. Both routes require only the ordinary
-operator `get` authorization: no leader fencing, `Idempotency-Key`, or
+operator `get` authorization: no `Idempotency-Key` or
 per-source, per-operation quota applies to them, because that quota guards
-mutations. A missing or malformed vendor ID, a bad `limit`, or an invalid
+mutations. Like every operator route, they answer `503` on a standby replica. A missing or malformed vendor ID, a bad `limit`, or an invalid
 cursor returns `400`. An unknown node returns `404`, and so does a node whose record carries `deleted_at`, with the text given under [readiness and evidence](#readiness-and-evidence). An inventory entry
 without a name fails the whole fleet page with `422`; a controller whose store cannot retain
 accelerator reports, or whose node or report read fails, answers `503` rather

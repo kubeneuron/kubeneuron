@@ -47,7 +47,7 @@ unrelated to the AWS Neuron SDK.
   incident began verifying is therefore recorded on the incident as
   `signal-before-step`, and the verification does not fail. Once the
   detector renews the condition with the fault, the verification fails.
-  If you set `safety.verify_quiet_window` below 10 minutes, a condition
+  If you set `spec.safety.verifyQuietWindow` below 10 minutes, a condition
   from before the step can still be fresh when the incident resolves, and
   then opens a new incident. The heartbeat is written by the node's clock
   and compared with the controller's. If the node's clock is behind, a
@@ -183,7 +183,7 @@ mean a replaced node.
 
 After a restart or a change of leader the controller reads the faults of
 the last day back from its event archive; a fault that came while an
-incident of its node was open is not listed, since that incident says what
+incident of its node and class was open is not listed, since that incident says what
 was done. With an external event archive the rows are not restored after a
 restart.
 
@@ -337,7 +337,8 @@ and the
 The driver version that adds the component list (2.30.2) is AWS's statement,
 not something KubeNeuron checked. Every test tree is synthetic.
 
-- **What is read.** For each `neuron<N>` directory, at most 64 of them:
+- **What is read.** For each `neuron<N>` directory, at most 64 of them (a tree
+  with more is not read at all: `too-many-devices`):
   the HBM and SRAM ECC counters under `stats/hardware` and
   `stats/hardware/health_status/unhealthy_components`. Only numbers and
   component names are read, each file at most 4 KiB. The agent runs no AWS
@@ -357,8 +358,10 @@ not something KubeNeuron checked. Every test tree is synthetic.
 - **Components.** A component the driver lists as failing is an
   `accelerator-fault` once two consecutive reads list it; one read is no
   fault. It is sent once, and again only after a read no longer lists it.
-  The agent keeps this in memory: after it restarts, a component still listed
-  is sent again after two reads, under a new event ID. A name not in the
+  What was sent is kept in the agent's state directory for the current boot:
+  after a restart in the same boot, a component still listed is not sent
+  again; after a reboot, or when that file cannot be read, it is sent again
+  after two reads, under a new event ID. A name not in the
   documented list (`hbm`, `sram`, `firmware_service_api`,
   `firmware_service_processor`,
   `link_intraserver`, `link_host`, `link_efa`, `link_interserver`,

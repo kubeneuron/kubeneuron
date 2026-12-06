@@ -16,7 +16,7 @@ reader would assume, the note says so.
 | NVIDIA DCGM hostengine | Field 230 reports the most recent numeric XID. Repeated identical XIDs between polls may be missed, so an `xid-app` threshold may never be reached. The shipped exporter profile omits field 230. Without a readable kernel log or a reachable DCGM hostengine, numeric XIDs are unavailable. A CPU-only test uses a DCGM fixture to verify that an XID reaches the controller and opens an incident. |
 | NVIDIA SMI | When available, successive samples can show a rise in volatile uncorrectable ECC errors or a transition to row-remap failure. Neither reading supplies a numeric XID. |
 | AMD kernel log | Without kernel log access, kernel ring timeouts (`driver-hang`) and kernel PCIe errors (`pcie`) are unavailable. The agent reads the kernel log from the node's journal where it can; see [Kernel log from the journal](#kernel-log-from-the-journal). |
-| AMD SMI | ECC and page retirement remain observable when the SMI tooling and devices are accessible. |
+| AMD SMI | Not read in an operator-managed installation: the operator does not set the agent's `--amd-detection` flag. With it set, ECC counts come from amd-smi and retired pages only from the rocm-smi fallback. |
 
 ## Kernel log from the journal
 
@@ -157,16 +157,17 @@ tooling, kernel-log format, or Kubernetes resource names.
 Two capabilities moved here in the round that added AMD detection: Kubernetes
 node GPU inventory and `evict_gpu_workload` used to hardcode `nvidia.com/gpu`,
 which made an AMD or Intel node inventory as zero GPUs and made the eviction
-step report success without evicting anything. They now match any vendor's GPU
+step report success without evicting anything. Pod matching now accepts any vendor's GPU
 resource name (`isAcceleratorResource` in
 `internal/platform/kubernetes/kubernetes.go`, including NVIDIA MIG
-partitions), so they need no vendor package and belong on this side of the
+partitions), and node inventory counts the resources of the recognised
+vendor domains (`acceleratorCount`), so they need no vendor package and belong on this side of the
 line — validated on NVIDIA hardware, exercised by unit tests for the rest.
 
 These actions use platform APIs. Experimental AMD detection reads ring
 timeouts, uncorrectable ECC errors, page retirement and PCIe errors from
-the amdgpu kernel log. The agent also reads health data from available
-AMD SMI tools. Synthetic tests cover both paths. AMD hardware validation
+the amdgpu kernel log. With its `--amd-detection` flag, which the operator
+does not set, the agent also reads health data from AMD SMI tools. Synthetic tests cover both paths. AMD hardware validation
 is still outstanding. Intel requires a manually opened incident or a
 configured supported alert source.
 
@@ -198,7 +199,7 @@ short list of assertions. Four rows below are therefore **shipped, hardware
 evidence limited**, and their notes name exactly what that phase observed;
 the other three stay **shipped, not hardware-validated**, because the phase
 does not look at Grafana, fires no shadow alert, and never computed a
-fail-slow score for a real peer group. No row is *hardware-validated*. The
+fail-slow score for a real peer group. No row is *hardware-validated*.
 The catalog maps NVIDIA/DCGM sources only, and mapping
 any other vendor's exporter is a later phase. The layer adds no action, no rung,
 no controller or agent code path, no CRD field, no store migration and no
@@ -212,7 +213,7 @@ never about what KubeNeuron *does*.
 | Scrape label contract (`gpu_uuid`, `gpu_model`, optional `node_pool`, `mig_profile`, admin-set `cluster`; no `driver`) | shipped, hardware evidence limited (Tesla T4 / EKS) | `deploy/kubernetes/dependencies/observability/vmagent.yaml`, relabel rules evaluated by `internal/depprofile`. Needs read-only `nodes` access that the VictoriaMetrics operator's generated ClusterRole grants. Hardware evidence (same run): on the three canonical series named in the rows above, `node`, `gpu_uuid` and `gpu_model` were present and equal to the real node's name and the exporter's own `UUID` and `modelName`, and `node_pool` equalled the EKS nodegroup label read from that node. Not observed: `node_pool` on GKE or Karpenter nodes (still derived from documented labels), the admin-set `cluster` label, and `mig_profile` beyond its expected absence on a GPU without MIG. |
 | Canonical and derived recording rules | shipped, hardware evidence limited (Tesla T4, three canonical rules) | `configs/vmalert/gpu-recording-rules.yaml`, mirrored in the deployed VMRule; catalog ⇄ rules pinned in both directions by `internal/gpucatalog`. No formula synthesises a sample: a missing input is a missing series. `promtool check rules` (Prometheus v3.16.0) and `vmalert -dryRun` (v1.157.0) pass on the rule files and on the dashboard queries, and one set of rule unit tests passes in both promtool and vmalert-tool (`make check-rules`, in CI; a check of the files, not a run against a live Prometheus). The unit tests have no expectations for the derived memory thermal headroom, power, throttle-share, clock and memory-used ratios or the per-second rates of retired pages, PCIe replays and NVLink errors; those rules have the syntax checks only. Hardware evidence (same run): the deployed VMRule, evaluated by a live vmalert against a live VMSingle, recorded `kubeneuron_gpu_temperature_celsius`, `kubeneuron_gpu_power_watts` and `kubeneuron_gpu_memory_used_bytes` from the real exporter's samples for one GPU; `kubeneuron_gpu_memory_used_bytes` equalled `DCGM_FI_DEV_FB_USED` × 2^20 at the same instant; and the row-remap, NVLink and fail-slow rules recorded no sample for a GPU with no such input (the missing-input rule held on hardware for those three). Every other canonical rule and every derived rule were not asserted on hardware. The hardware run predates the rewrite of the derived rules to plain PromQL; the rewritten expressions were checked by the rule unit tests and syntax checks only. |
 | Fail-slow peer score (`kubeneuron_gpu_fail_slow_score_ratio`) | shipped, not hardware-validated — experimental | The fallback ratio-to-peer-median score with a throttle gate and a three-device floor, not a robust median/MAD score; formula in the catalog. Has never been computed for a peer group larger than one by this project, so its discrimination is untested. The only hardware observation is negative: on the single Tesla T4 of the 2026-10-18 run the score was absent, as the three-device floor requires. |
-| Grafana boards (Fleet Reliability Overview, Health & Errors, Fail-slow Radar, Remediation & Recovered Capacity, GPU Passport) | shipped, not hardware-validated | `deploy/grafana/*.json`, generated from `internal/gpucatalog/dashboards.go` and pinned by `internal/metrics/dashboard_test.go`. Provisioned into a pinned Grafana 12.4.16 by the kind fixture (`make test-gpu-observability-kind`), where every variable and panel query executes against synthetic series without a query error; never loaded against live GPU data. The hardware run of 2026-10-18 did not look at Grafana. |
+| Grafana boards (Fleet Reliability Overview, Health & Errors, Fail-slow Radar, Remediation & Recovered Capacity, GPU Passport) | shipped, not hardware-validated | The five boards in `deploy/grafana/` generated from `internal/gpucatalog/dashboards.go` and pinned by `internal/metrics/dashboard_test.go`. Provisioned into a pinned Grafana 12.4.16 by the kind fixture (`make test-gpu-observability-kind`), where every variable and panel query executes against synthetic series without a query error; never loaded against live GPU data. The hardware run of 2026-10-18 did not look at Grafana. |
 | Shadow-only alerts (`ShadowGpu*`) | shipped, not hardware-validated — observation only | `configs/vmalert/gpu-shadow-rules.yaml`, mirrored in the deployed VMRule. Routed to humans ahead of the controller webhook, absent from the controller's alert-to-class map, pinned by `internal/detect/shadow_isolation_test.go` and `internal/depprofile/shadow_routing_test.go`; the kind fixture fires one rule on a synthetic input through vmalert and the shipped Alertmanager route tree and sees it reach the human receiver only, with zero requests at the controller webhook address. The hardware run of 2026-10-18 fired no shadow alert, so no rule has fired on a real cluster. Not a detection capability of the product: no shadow alert opens an incident. |
 
 Promoting any row to *hardware-validated* follows rule 1 above: a recorded
@@ -312,8 +313,9 @@ catalog can reach stops being reachable through a neutral `(vendor, code)` row.
 
 **Classification is vendor-neutral; verification DEPTH is not.** A GPU-scoped
 incident clears `verifyRuntimeEvidence` (`internal/controller/reconcile.go`)
-against an accelerator report — and a report exists only for vendors this
-build has a runtime adapter for, which today means NVIDIA alone. An AMD
+against an accelerator report — and a runtime-attested report exists only
+for NVIDIA; the agent's AWS Neuron sysfs reader posts an observation-only
+`aws` report. An AMD
 incident is therefore verified on the agent's durable heartbeat, the same
 evidence a node-scoped incident uses, and the controller logs that the depth
 was reduced. It resolves; it is simply attested less strongly, and that is
@@ -323,8 +325,8 @@ stated rather than hidden.
 accelerator adapter for such a vendor (`spec.agent.adapters`), the adapter
 posts an observation-only report for the node and vendor. The accelerator
 report protocol accepts any well-formed vendor id (lowercase letters, digits,
-and hyphens, at most 32 characters), so this works for vendors beyond the four
-built-in constants. When a current (at most five minutes old) report exists,
+and hyphens, at most 32 characters), so this works for vendors beyond the five
+built-in constants (`nvidia`, `amd`, `intel`, `google`, `aws`). When a current (at most five minutes old) report exists,
 the incident is verified against it instead of the heartbeat alone: the report
 must not be `not-ready`, and the target device must be in its inventory as a
 physical GPU. An observation-only report is `degraded` or `observed` at best
@@ -461,7 +463,7 @@ resource from anywhere else is ignored and logged.
 Neutral **by construction** and proven by tests: the fault envelope
 (`types.FaultSignal{Vendor, Source, Code}`), the `(vendor, code) → ProblemClass`
 table, `AcceleratorVendor` as a first-class type (`nvidia`, `amd`, `intel`,
-`google` all validate), the accelerator report protocol, `GPUSignalMapping`
+`google`, `aws` all validate), the accelerator report protocol, `GPUSignalMapping`
 fault overrides, the action registry's `Vendor` field, the incident model, the
 safety gates, and the approval protocol.
 
