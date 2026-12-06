@@ -90,6 +90,19 @@ Before you upgrade:
   A row is fine when SOURCE is `xid` and XIDCODES is set, `alertmanager` and
   ALERT is set, or `fault` and FAULTS is set, and LABELS shows `<none>` or
   `map[]`. An unset column shows `<none>`.
+- **Playbook approvals.** The API now rejects a `GPUPlaybook` with a
+  `RecycleNode` or `ReplaceNode` step whose approval is not `Required`, as it
+  already did for `Reboot`. Such a playbook already stopped the configuration
+  of its installation. Before you upgrade, fix or delete such playbooks. One
+  that stays is, on Kubernetes 1.30 or newer, refused at a change of its spec
+  that does not fix the approval; on Kubernetes 1.29 every write to it is
+  refused, including the operator's status updates, until its approval is
+  fixed. It can still be corrected in one change or deleted. This lists each
+  playbook and step to fix (it needs `jq`):
+
+  ```sh
+  kubectl get gpuplaybooks -o json | jq -r '.items[] | .metadata.name as $p | .spec.steps[] | select((.action == "Reboot" or .action == "RecycleNode" or .action == "ReplaceNode") and .approval != "Required") | "\($p)\t\(.name)"'
+  ```
 - **Fault class names.** A fault class in `spec.match.class` of a
   `GPURemediationPolicy`, `spec.class` of a `GPUSignalMapping` and
   `spec.safety.checkpointCoordination.skipClasses` may now contain only
@@ -100,6 +113,7 @@ Before you upgrade:
   ```sh
   kubectl get gpuremediationpolicies -o custom-columns=POLICY:.metadata.name,CLASS:.spec.match.class
   kubectl get gpusignalmappings -o custom-columns=MAPPING:.metadata.name,CLASS:.spec.class
+  kubectl get kubeneurons -o custom-columns=NAME:.metadata.name,SKIPCLASSES:.spec.safety.checkpointCoordination.skipClasses
   ```
 
   Rename a class outside the rule before you upgrade. Otherwise the operator
@@ -110,10 +124,11 @@ Before you upgrade:
   Seen on a kind cluster with Kubernetes 1.33: after the new CRDs were applied
   over a policy with the class `xid/79`, a write that left the class unchanged
   was accepted, a change to `xid/48` was refused and a change to `XID-48` was
-  accepted, and a new signal mapping with the class `xid/79` was refused. On a
-  Kubernetes server without CRD validation ratcheting, any change of the spec
-  of such an object is refused until its class follows the rule; this was not
-  checked.
+  accepted, and a new signal mapping with the class `xid/79` was refused. On
+  Kubernetes 1.29 a change of the metadata or of the spec of such an object is
+  refused until its class follows the rule; the operator's status updates are
+  accepted, and the object can still be corrected in one change or deleted.
+  Seen on a kind cluster with Kubernetes 1.29.
 - **Playbook params.** A step param whose name starts with `kubeneuron.` is
   now refused, as described under [Before any upgrade](#before-any-upgrade).
   This lists each playbook and step with such a param (it needs `jq`):
@@ -326,6 +341,23 @@ list them in `dcgmExporterNamespaces`. With the install manifest, create the
 binding, as in [Metrics path](install.md#metrics-path-specobservability). Until
 then `ObservabilityGPUMetricsReady` is False and names the namespaces where the
 operator looked.
+
+- **Maintenance windows with `matchExpressions`.** The API rejects a
+  maintenance window whose `nodeSelector` has a nonempty `matchExpressions`
+  list. A window stored with one already stopped the configuration of its
+  installation. Before you upgrade, replace the expressions with
+  `matchLabels` or delete the window. One that stays is, on Kubernetes 1.30
+  or newer, refused at a change of its spec that keeps the expressions; on
+  Kubernetes 1.29 every write to it is refused, including the operator's
+  status updates, until the expressions are removed, so its own status no
+  longer changes. It can still be corrected in one change or deleted. The
+  `KubeNeuron` reports `ConfigurationValid=False` with a message that names
+  the window; with several such objects it names one at a time. This lists
+  the windows to correct (it needs `jq`):
+
+  ```sh
+  kubectl get gpumaintenancewindows -o json | jq -r '.items[] | select(.spec.nodeSelector.matchExpressions | length > 0) | .metadata.name'
+  ```
 
 During an upgrade from v1.0.0-rc.2 with managed observability, if the
 KubeNeuron resource names no dcgm-exporter namespace, the `Ready` condition
