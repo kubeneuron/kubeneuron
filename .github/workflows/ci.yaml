@@ -731,6 +731,9 @@ jobs:
       - name: Installer names the Pods it installed that do not run
         run: make test-install-pending
 
+      - name: Released installer takes its image digests only from the release
+        run: make test-install-stamp
+
       - name: DCO check accepts a signed-off root commit
         run: make test-verify-dco
 

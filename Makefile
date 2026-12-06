@@ -525,6 +525,10 @@ test-install-pack-revision:
 test-install-pending:
 	bash hack/test-install-pending.sh
 
+.PHONY: test-install-stamp
+test-install-stamp:
+	bash hack/test-install-stamp.sh
+
 .PHONY: test-verify-dco
 test-verify-dco:
 	bash hack/test-verify-dco.sh

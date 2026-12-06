@@ -114,6 +114,11 @@ warn() { printf '\033[1;33mWARNING:\033[0m %s\n' "$*" >&2; }
 
 ((SKIP_INCIDENT_CHECK == 0 || UNINSTALL == 1)) || die "--skip-open-incident-check requires --uninstall"
 ((DELETE_DATA == 0 || UNINSTALL == 1)) || die "--delete-data requires --uninstall"
+# --manifest is applied as given, so "latest" would never be resolved and the
+# images would be set to the :latest tag the KubeNeuron CRD refuses — after the
+# CRDs and the operator were already applied.
+[[ -z $MANIFEST || $VERSION != latest ]] ||
+	die "--version latest cannot be used with --manifest: pass --version vX.Y.Z, or leave --version out"
 # The operator is shared by every installation in the cluster: the installer
 # only adds its permission and never takes it back.
 case $ALLOW_NODE_LEVEL in
@@ -1186,10 +1191,12 @@ image_repo=ghcr.io/kubeneuron/kubeneuron
 # a RELEASE artifact: without it, a stamping step that half-succeeded would be
 # indistinguishable from a plain source checkout, and both digests would fall
 # silently back to moveable tags — the precise failure this stamping exists to
-# prevent, reappearing quietly.
-RELEASE_STAMPED=${RELEASE_STAMPED:-}
-CONTROLLER_DIGEST=${CONTROLLER_DIGEST:-}
-AGENT_DIGEST=${AGENT_DIGEST:-}
+# prevent, reappearing quietly. hack/stamp-installer.sh writes all three as
+# literals: none of them is read from the environment, so only
+# --controller-image and --agent-image can change the images of a release.
+RELEASE_STAMPED=
+CONTROLLER_DIGEST=
+AGENT_DIGEST=
 if [[ -n $RELEASE_STAMPED ]]; then
 	[[ $CONTROLLER_DIGEST == sha256:* && $AGENT_DIGEST == sha256:* ]] ||
 		die "this installer was published for $RELEASE_STAMPED but carries no image digests; refusing to fall back to moveable tags"

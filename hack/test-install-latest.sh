@@ -34,4 +34,11 @@ out=$(run 000)
 grep -q 'could not resolve the latest release' <<<"$out" || fail "a network failure is not reported as one"
 ! grep -q 'no stable release' <<<"$out" || fail "a network failure is reported as a missing release"
 run 200 '{"tag_name": "v1.0.0"}' | grep -q 'using release v1.0.0' || fail "the latest release tag is not used"
-echo "install --version latest: OK (404 asks for --version, network failure, latest tag)"
+# With --manifest, "latest" is refused before the installer calls kubectl.
+printf '#!/usr/bin/env bash\necho "$*" >>"%s/kubectl.log"\n' "$work" >"$work/bin/kubectl"
+out=$(PATH="$work/bin:$PATH" bash "$REPO_ROOT/deploy/install.sh" --manifest "$work/none.yaml" --version latest 2>&1) &&
+	fail "--manifest with --version latest did not fail"
+grep -q -- '--version latest cannot be used with --manifest' <<<"$out" ||
+	fail "--manifest with --version latest is not refused: $out"
+[[ ! -s $work/kubectl.log ]] || fail "kubectl ran before the refusal: $(cat "$work/kubectl.log")"
+echo "install --version latest: OK (404 asks for --version, network failure, latest tag, refused with --manifest)"

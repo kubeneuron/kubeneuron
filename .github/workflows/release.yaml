@@ -278,15 +278,8 @@ jobs:
           controller_digest="$(jq -r .controller <<<"$DIGESTS")"
           agent_digest="$(jq -r .agent <<<"$DIGESTS")"
           [[ "$controller_digest" == sha256:* && "$agent_digest" == sha256:* ]]
-          sed -E \
-            -e "s|^RELEASE_STAMPED=.*|RELEASE_STAMPED=\${RELEASE_STAMPED:-${version}}|" \
-            -e "s|^CONTROLLER_DIGEST=.*|CONTROLLER_DIGEST=\${CONTROLLER_DIGEST:-${controller_digest}}|" \
-            -e "s|^AGENT_DIGEST=.*|AGENT_DIGEST=\${AGENT_DIGEST:-${agent_digest}}|" \
-            deploy/install.sh > "dist/install-${version}.sh"
-          grep -q "RELEASE_STAMPED:-${version}" "dist/install-${version}.sh"
-          grep -q "CONTROLLER_DIGEST:-${controller_digest}" "dist/install-${version}.sh"
-          grep -q "AGENT_DIGEST:-${agent_digest}" "dist/install-${version}.sh"
-          bash -n "dist/install-${version}.sh"
+          bash hack/stamp-installer.sh "$version" "$controller_digest" "$agent_digest" \
+            deploy/install.sh "dist/install-${version}.sh"
           cp "dist/install-${version}.sh" dist/install.sh
           # The Helm chart and the kustomize base pin their own image tag, and
           # this job used to sed the tag's version over them at release time.
