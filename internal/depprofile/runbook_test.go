@@ -99,14 +99,11 @@ func TestRunbookControllerDownInhibitedAlertsMatchAlertmanager(t *testing.T) {
 }
 
 // The ImpactPreviewUnavailable entry names, as a reason, only codes the
-// preview carries, and every code the controller sets. TopologyUnavailable
-// and StoreUnavailable are declared but nothing sets them: a failed topology
-// read only leaves the topology out of the preview.
+// preview carries, and every code the controller sets.
 func TestRunbookImpactPreviewReasonsAreCodes(t *testing.T) {
 	codes := map[string]bool{
 		impact.UnavailableListingFailed: true, impact.UnavailableListingTimeout: true,
 		impact.UnavailablePayloadTooLarge: true, impact.UnavailableNoPendingStep: true,
-		impact.UnavailableTopologyFailed: false, impact.UnavailableStoreMissing: false,
 	}
 	reasonLike := regexp.MustCompile(`^[A-Z][a-z]+(?:[A-Z][a-z]+)+$`)
 	entry := section(t, string(readFile(t, runbooksPath)), "### KubeNeuronImpactPreviewUnavailable")

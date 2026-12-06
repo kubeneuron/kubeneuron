@@ -408,3 +408,51 @@ func TestImpactPreviewCarriesWorkloadContext(t *testing.T) {
 		t.Fatalf("resolver called %d times, want once per itemised workload", resolved)
 	}
 }
+
+// labelFailingPlatform cannot read any node's labels, so the node's device
+// topology cannot be classified.
+type labelFailingPlatform struct{ *checkpointPlatform }
+
+func (labelFailingPlatform) NodeLabels(context.Context, string) (map[string]string, bool, error) {
+	return nil, false, errors.New("apiserver down")
+}
+
+// A topology read that fails is a warning on a preview that still counts
+// the workloads; a classified node carries no such warning.
+func TestImpactPreviewWarnsWhenTheTopologyCannotBeRead(t *testing.T) {
+	preview := func(t *testing.T, failLabels bool) (*types.ImpactPreview, impact.Preview) {
+		t.Helper()
+		c, inc, plat, _ := impactFixture(t, false)
+		if failLabels {
+			c.platform = labelFailingPlatform{plat}
+		}
+		fresh := park(t, c, inc)
+		rec, err := c.store.(store.ImpactPreviewStore).LatestImpactPreview(context.Background(), inc.ID, fresh.ApprovalEpoch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := impact.Parse(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec, p
+	}
+	hasWarning := func(p impact.Preview) bool {
+		for _, w := range p.Warnings {
+			if w == impact.WarningTopologyUnavailable {
+				return true
+			}
+		}
+		return false
+	}
+	if _, p := preview(t, false); hasWarning(p) || p.Node.Topology == nil {
+		t.Fatalf("classified node: warnings %v, topology %v", p.Warnings, p.Node.Topology)
+	}
+	rec, p := preview(t, true)
+	if rec.UnavailableReason != "" || !hasWarning(p) || p.Node.Topology != nil {
+		t.Fatalf("unreadable topology: reason %q, warnings %v, topology %v", rec.UnavailableReason, p.Warnings, p.Node.Topology)
+	}
+	if p.Workloads.Total != 3 || p.Workloads.GPUHolders != 2 {
+		t.Fatalf("workloads = %+v, want them still counted", p.Workloads)
+	}
+}

@@ -310,3 +310,27 @@ func TestANodeWithNoAcceleratorIsNoTopologyRefusal(t *testing.T) {
 		t.Fatalf("warnings %v", p.Warnings)
 	}
 }
+
+// A topology that could not be classified is a warning on a preview that
+// still lists the workloads, and on an unavailable one; it is never the
+// reason a preview is unavailable.
+func TestTopologyUnavailableIsAWarning(t *testing.T) {
+	in := input()
+	in.Topology, in.TopologyUnreadable = nil, true
+	p := Compute(in)
+	if p.Unavailable != nil || len(p.Workloads.Items) == 0 || !contains(p.Warnings, WarningTopologyUnavailable) {
+		t.Fatalf("preview = unavailable %+v, %d items, warnings %v; want the workloads with %s",
+			p.Unavailable, len(p.Workloads.Items), p.Warnings, WarningTopologyUnavailable)
+	}
+	if p.Devices.Attribution != string(topology.AttributionUnknown) {
+		t.Fatalf("devices = %+v, want unknown attribution", p.Devices)
+	}
+	u := Unavailable(in, UnavailableListingFailed, "list workloads")
+	if u.Unavailable.Reason != UnavailableListingFailed || !contains(u.Warnings, WarningTopologyUnavailable) {
+		t.Fatalf("unavailable preview = %+v, warnings %v", u.Unavailable, u.Warnings)
+	}
+	in.TopologyUnreadable = false
+	if p := Compute(in); contains(p.Warnings, WarningTopologyUnavailable) {
+		t.Fatalf("warnings = %v without a failed classification", p.Warnings)
+	}
+}

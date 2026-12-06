@@ -106,6 +106,7 @@ func (c *Controller) previewImpactDurable(ctx context.Context, inc *types.Incide
 	} else {
 		c.log.Warn("impact preview: topology classification unavailable", "incident", inc.ID, "node", inc.Target.Node, "err", err)
 		in.Topology = nil
+		in.TopologyUnreadable = true
 	}
 	workloads, err := c.platform.NodeWorkloads(roundCtx, inc.Target.Node)
 	if err != nil {

@@ -49,9 +49,7 @@ const (
 const (
 	UnavailableListingFailed   = "WorkloadListingFailed"
 	UnavailableListingTimeout  = "WorkloadListingTimeout"
-	UnavailableTopologyFailed  = "TopologyUnavailable"
 	UnavailablePayloadTooLarge = "PayloadTooLarge"
-	UnavailableStoreMissing    = "StoreUnavailable"
 	UnavailableNoPendingStep   = "NoPendingStep"
 )
 
@@ -63,6 +61,12 @@ const (
 	WarningContextNotResolved    = "WorkloadContextNotResolved"
 	WarningGroupTooLarge         = "GroupTooLarge"
 	WarningGroupTotalUnknown     = "GroupTotalUnknown"
+	// WarningTopologyUnavailable: the node's device topology could not be
+	// classified, so the preview shows no device counts or attribution.
+	WarningTopologyUnavailable = "TopologyUnavailable"
+	// WarningCheckpointReceiptsUnavailable: the checkpoint receipts could
+	// not be read, so no affected job shows its last checkpoint.
+	WarningCheckpointReceiptsUnavailable = "CheckpointReceiptsUnavailable"
 )
 
 // Policy is the compiled spec.safety.impactPreview the renderer needs.
@@ -88,10 +92,11 @@ type Input struct {
 	Round                     int
 	ComputedAt                time.Time
 	Node                      string
-	// Topology is the node's classification, or nil when none could be built
-	// (TopologyUnavailable is then a warning, not an unavailable preview:
-	// the workloads are still worth showing).
-	Topology *topology.Classification
+	// Topology is the node's classification, or nil when none could be built.
+	// TopologyUnreadable says the classification failed: the preview then
+	// warns TopologyUnavailable and still shows the workloads.
+	Topology           *topology.Classification
+	TopologyUnreadable bool
 	// PendingStep is the step waiting for approval; Downstream the
 	// coordinating platform ops at or after it ("platform.drain", ...).
 	PendingStep string
@@ -302,7 +307,7 @@ func Compute(in Input) Preview {
 		Warnings: []string{},
 	}
 	if in.CheckpointReadFailed {
-		p.Warnings = append(p.Warnings, "CheckpointReceiptsUnavailable")
+		p.Warnings = append(p.Warnings, WarningCheckpointReceiptsUnavailable)
 	}
 	for i := range p.AffectedJobs {
 		job := &p.AffectedJobs[i]
@@ -317,6 +322,9 @@ func Compute(in Input) Preview {
 	if in.Checkpoint.Enabled {
 		p.CheckpointPolicy.DefaultWait = in.Checkpoint.DefaultWait.String()
 		p.CheckpointPolicy.MaxWait = in.Checkpoint.MaxWait.String()
+	}
+	if in.TopologyUnreadable {
+		p.Warnings = append(p.Warnings, WarningTopologyUnavailable)
 	}
 	if in.Topology != nil {
 		p.Devices = devices(*in.Topology)
@@ -453,6 +461,9 @@ func Unavailable(in Input, reason, detail string) Preview {
 	}
 	if in.ZoneConstraintsUnreadable {
 		p.Warnings = append(p.Warnings, zoneConstraintsUnreadableWarning)
+	}
+	if in.TopologyUnreadable {
+		p.Warnings = append(p.Warnings, WarningTopologyUnavailable)
 	}
 	return seal(p)
 }

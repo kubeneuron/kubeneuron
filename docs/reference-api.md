@@ -860,7 +860,12 @@ on-node count as a lower bound and is flagged, never shown as a total),
 device counts and attribution, the effective checkpoint policy, `limits`,
 `warnings` (`TimeSlicedAttributionDeviceWide`, `DeviceActionsRefused`,
 `ItemsTruncated`, `WorkloadContextNotResolved`, `GroupTooLarge`,
-`GroupTotalUnknown`), and either `unavailable:
+`GroupTotalUnknown`, `CheckpointReceiptsUnavailable` when the checkpoint
+receipts could not be read, `TopologyUnavailable` when the node's device
+topology could not be classified, and, when the zone constraints of the
+pods on the node could not be read, the sentence "The replacement may join
+another zone of this pool. Zone constraints of the pods on this node could
+not be read."), and either `unavailable:
 null` or `unavailable: {reason}` when it could not be computed
 (`WorkloadListingFailed`, `WorkloadListingTimeout`, `NoPendingStep`,
 `PayloadTooLarge`). `digest` is `sha256:` over the canonical document with an
