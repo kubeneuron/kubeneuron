@@ -43,7 +43,7 @@ var deviceReleaseWaitTimeout = 2 * time.Minute
 func (e *Executor) quiesceAcceleratorHost(ctx context.Context, a types.Action, res *types.ActionResult) error {
 	e.acceleratorHostMu.Lock()
 	defer e.acceleratorHostMu.Unlock()
-	index, err := paramInt(a.Params, "gpu_index")
+	index, err := e.boundGPUIndex(ctx, "quiesce_accelerator_host", a)
 	if err != nil {
 		return err
 	}
@@ -53,7 +53,8 @@ func (e *Executor) quiesceAcceleratorHost(ctx context.Context, a types.Action, r
 	}
 	// The device UUID is the stable identity restore re-applies persistence
 	// against, so an enumeration shift between quiesce and restore cannot touch a
-	// neighbor. It is optional so drivers/tests without a UUID keep the index path.
+	// neighbor. It is optional so drivers/tests without a UUID keep the index path;
+	// with one, boundGPUIndex has checked that it is the GPU at index.
 	uuid := strings.TrimSpace(a.Params["gpu_uuid"])
 	serviceActive, err := e.persistenceServiceActive(ctx)
 	if err != nil {

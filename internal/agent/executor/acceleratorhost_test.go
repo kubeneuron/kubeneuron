@@ -248,7 +248,7 @@ func TestWaitDeviceReleasedIsBoundedWithoutAnActionTimeout(t *testing.T) {
 // toggle pinned to the original physical device.
 func TestRestoreScopesPersistenceToTheSnapshottedUUID(t *testing.T) {
 	run := &scripted{outputs: []string{"active", "", ""}}
-	d := &uuidHostDriver{hostDriver: &hostDriver{holdingDriver: &holdingDriver{Fake: &nvml.Fake{}}, mode: true}}
+	d := &uuidHostDriver{hostDriver: &hostDriver{holdingDriver: &holdingDriver{Fake: &nvml.Fake{GPUs: []types.GPUInfo{{Index: 3, UUID: "GPU-abc"}}}}, mode: true}}
 	t.Setenv(destructiveLabEnv, "1")
 	e := NewWithOptions(d, Options{EnableDestructiveActions: true, AcceleratorHostStatePath: t.TempDir() + "/accelerator-host-state.json"})
 	e.run = run.run

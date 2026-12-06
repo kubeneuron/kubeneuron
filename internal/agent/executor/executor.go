@@ -397,7 +397,7 @@ func runningGoTest() bool {
 }
 
 func (e *Executor) idleCheck(ctx context.Context, a types.Action) error {
-	idx, err := paramInt(a.Params, "gpu_index")
+	idx, err := e.boundGPUIndex(ctx, "idle_check", a)
 	if err != nil {
 		return err
 	}
@@ -405,6 +405,36 @@ func (e *Executor) idleCheck(ctx context.Context, a types.Action) error {
 		return fmt.Errorf("idle_check: %w", err)
 	}
 	return nil
+}
+
+// boundGPUIndex is the gpu_index of a step that reads the GPU by index. When
+// the step also names the GPU by gpu_uuid, the GPU with that UUID must be at
+// that index now; otherwise the step is refused before it reads anything, so
+// it cannot read one GPU and act on another. A step with no gpu_uuid keeps
+// the index alone.
+func (e *Executor) boundGPUIndex(ctx context.Context, step string, a types.Action) (int, error) {
+	index, err := paramInt(a.Params, "gpu_index")
+	if err != nil {
+		return 0, err
+	}
+	uuid := strings.TrimSpace(a.Params["gpu_uuid"])
+	if uuid == "" {
+		return index, nil
+	}
+	gpus, err := e.driver.ListGPUs(ctx)
+	if err != nil {
+		return 0, notStartedError{fmt.Errorf("%s: cannot read the GPUs to find %s: %w", step, uuid, err)}
+	}
+	for _, g := range gpus {
+		if strings.TrimSpace(g.UUID) != uuid {
+			continue
+		}
+		if g.Index != index {
+			return 0, notStartedError{fmt.Errorf("%s: GPU %s is at index %d, not at index %d as the step says; refusing to read either GPU", step, uuid, g.Index, index)}
+		}
+		return index, nil
+	}
+	return 0, notStartedError{fmt.Errorf("%s: GPU %s is not among the GPUs of this node; refusing to read GPU %d in its place", step, uuid, index)}
 }
 
 // resolveResetIndex binds a gpu_reset to a physical device by its stable UUID
@@ -588,7 +618,7 @@ func (e *Executor) waitIdle(ctx context.Context, a types.Action) error {
 	if _, ok := ctx.Deadline(); !ok {
 		return fmt.Errorf("wait_idle requires a positive action timeout")
 	}
-	idx, err := paramInt(a.Params, "gpu_index")
+	idx, err := e.boundGPUIndex(ctx, "wait_idle", a)
 	if err != nil {
 		return err
 	}

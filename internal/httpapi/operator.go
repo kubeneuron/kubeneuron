@@ -1124,11 +1124,12 @@ func writeImpactPreview(w http.ResponseWriter, preview *types.ImpactPreview) {
 	writeJSON(w, preview)
 }
 
-// ManualIncidentRequest triggers a manual remediation signal.
+// ManualIncidentRequest triggers a manual remediation signal. GPUIndex is a
+// pointer so that an absent index and index 0 differ.
 type ManualIncidentRequest struct {
 	Node     string `json:"node"`
 	GPUUUID  string `json:"gpu_uuid,omitempty"`
-	GPUIndex int    `json:"gpu_index,omitempty"`
+	GPUIndex *int   `json:"gpu_index,omitempty"`
 	Class    string `json:"class"`
 	Actor    string `json:"actor"`
 }
@@ -1157,8 +1158,13 @@ func (s *Server) handleManualIncident(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	gpuIndex, status, err := s.manualIncidentGPUIndex(r.Context(), req)
+	if err != nil {
+		http.Error(w, err.Error(), status)
+		return
+	}
 	signal := types.Signal{
-		Target:   types.Target{Node: req.Node, GPUUUID: req.GPUUUID, GPUIndex: req.GPUIndex},
+		Target:   types.Target{Node: req.Node, GPUUUID: req.GPUUUID, GPUIndex: gpuIndex},
 		Class:    types.ProblemClass(req.Class),
 		Severity: types.SeverityWarning,
 		Source:   types.SourceManual,
@@ -1178,6 +1184,39 @@ func (s *Server) handleManualIncident(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// manualIncidentGPUIndex is the index of the GPU a manual incident names. A
+// GPU is named by its UUID; its index is the one the node's agent last
+// reported for that UUID, so every step of the incident reads and acts on the
+// same GPU. An index sent with the UUID must be that index, and an index
+// without a UUID names no GPU. With neither, the incident is for the whole
+// node, at index 0 as before.
+func (s *Server) manualIncidentGPUIndex(ctx context.Context, req ManualIncidentRequest) (int, int, error) {
+	uuid := req.GPUUUID
+	if uuid == "" {
+		if req.GPUIndex != nil {
+			return 0, http.StatusBadRequest, fmt.Errorf("gpu_index needs gpu_uuid: send the UUID of the GPU with its index, or neither for the whole node")
+		}
+		return 0, 0, nil
+	}
+	node, err := s.operator.Node(ctx, req.Node)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, http.StatusBadRequest, fmt.Errorf("node %q is not in the inventory, so GPU %q cannot be found on it", req.Node, uuid)
+	}
+	if err != nil || node == nil {
+		return 0, http.StatusServiceUnavailable, fmt.Errorf("node inventory unavailable")
+	}
+	for _, gpu := range node.GPUs {
+		if gpu.UUID != uuid {
+			continue
+		}
+		if req.GPUIndex != nil && *req.GPUIndex != gpu.Index {
+			return 0, http.StatusBadRequest, fmt.Errorf("gpu_index %d is not the index of GPU %q on node %q, which is %d: send %d, or leave gpu_index out", *req.GPUIndex, uuid, req.Node, gpu.Index, gpu.Index)
+		}
+		return gpu.Index, 0, nil
+	}
+	return 0, http.StatusBadRequest, fmt.Errorf("GPU %q is not among the GPUs that the agent of node %q reported: send a UUID from GET /api/v1/nodes/%s", uuid, req.Node, req.Node)
 }
 
 // DecisionRequest carries the audited actor of an approve/reject/resolve.

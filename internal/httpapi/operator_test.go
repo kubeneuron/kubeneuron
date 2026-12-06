@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/kubeneuron/kubeneuron/internal/approval"
 	"github.com/kubeneuron/kubeneuron/internal/owntext"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -1007,25 +1008,80 @@ func TestDecisionNotRecordedAsksToDecideAgain(t *testing.T) {
 	}
 }
 
-// A manual incident that names a GPU by UUID and gives no index is stored
-// with index 0, whatever GPU the UUID names. The controller passes that index
-// to the agent, whose idle check reads the GPU at that index (see
-// TestIdleCheckOfAUUIDWithoutItsIndexReadsTheIndex in the executor).
-func TestManualIncidentWithAUUIDAndNoIndexTargetsIndexZero(t *testing.T) {
+// gpuNodeOperator knows node n1 with GPU-0 at index 0 and GPU-3 at index 3,
+// and no other node.
+type gpuNodeOperator struct{ *fakeOperator }
+
+func (gpuNodeOperator) Node(_ context.Context, name string) (*types.Node, error) {
+	if name != "n1" {
+		return nil, store.ErrNotFound
+	}
+	return &types.Node{Name: name, GPUs: []types.GPUInfo{{Index: 0, UUID: "GPU-0"}, {Index: 3, UUID: "GPU-3"}}}, nil
+}
+
+// A manual incident names a GPU by its UUID; the server takes the index from
+// the node's inventory and refuses an index that is not that GPU's, an index
+// without a UUID, and a UUID the node does not have.
+func TestManualIncidentResolvesTheGPUIndexFromItsUUID(t *testing.T) {
+	for _, tc := range []struct {
+		name, gpu string
+		code      int
+		uuid      string
+		index     int
+		error     string
+	}{
+		{"UUID only", `"gpu_uuid":"GPU-3"`, http.StatusAccepted, "GPU-3", 3, ""},
+		{"matching pair", `"gpu_uuid":"GPU-3","gpu_index":3`, http.StatusAccepted, "GPU-3", 3, ""},
+		{"neither", ``, http.StatusAccepted, "", 0, ""},
+		{"index only", `"gpu_index":3`, http.StatusBadRequest, "", 0,
+			"gpu_index needs gpu_uuid: send the UUID of the GPU with its index, or neither for the whole node"},
+		{"index 0 only", `"gpu_index":0`, http.StatusBadRequest, "", 0, "gpu_index needs gpu_uuid"},
+		{"mismatched pair", `"gpu_uuid":"GPU-3","gpu_index":0`, http.StatusBadRequest, "", 0,
+			`gpu_index 0 is not the index of GPU "GPU-3" on node "n1", which is 3: send 3, or leave gpu_index out`},
+		{"unknown UUID", `"gpu_uuid":"GPU-9","gpu_index":0`, http.StatusBadRequest, "", 0,
+			`GPU "GPU-9" is not among the GPUs that the agent of node "n1" reported: send a UUID from GET /api/v1/nodes/n1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &registrationBackend{}
+			s := New(backend)
+			s.EnableOperatorAPI(gpuNodeOperator{&fakeOperator{}}, "secret")
+			body := `{"node":"n1","class":"ecc-dbe","actor":"alice"}`
+			if tc.gpu != "" {
+				body = `{"node":"n1","class":"ecc-dbe","actor":"alice",` + tc.gpu + `}`
+			}
+			rec := httptest.NewRecorder()
+			s.Routes().ServeHTTP(rec, operatorRequest("POST", "/api/v1/incidents", "secret", body))
+			if rec.Code != tc.code || !strings.Contains(rec.Body.String(), tc.error) {
+				t.Fatalf("manual incident = %d %q, want %d %q", rec.Code, rec.Body.String(), tc.code, tc.error)
+			}
+			if tc.code != http.StatusAccepted {
+				if len(backend.signals) != 0 {
+					t.Fatalf("signals = %+v, want none", backend.signals)
+				}
+				return
+			}
+			if len(backend.signals) != 1 {
+				t.Fatalf("signals = %+v, want one", backend.signals)
+			}
+			if got := backend.signals[0].Target; got.GPUUUID != tc.uuid || got.GPUIndex != tc.index {
+				t.Fatalf("target = %+v, want %q at index %d", got, tc.uuid, tc.index)
+			}
+		})
+	}
+}
+
+// A GPU on a node that is not in the inventory cannot be found.
+func TestManualIncidentForAGPUOfAnUnknownNodeIsRefused(t *testing.T) {
 	backend := &registrationBackend{}
 	s := New(backend)
-	s.EnableOperatorAPI(&fakeOperator{}, "secret")
-
+	s.EnableOperatorAPI(gpuNodeOperator{&fakeOperator{}}, "secret")
 	rec := httptest.NewRecorder()
 	s.Routes().ServeHTTP(rec, operatorRequest("POST", "/api/v1/incidents", "secret",
-		`{"node":"n1","class":"ecc-dbe","gpu_uuid":"GPU-3","actor":"alice"}`))
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("manual incident = %d %s", rec.Code, rec.Body.String())
+		`{"node":"n2","class":"ecc-dbe","gpu_uuid":"GPU-3","actor":"alice"}`))
+	if want := `node "n2" is not in the inventory, so GPU "GPU-3" cannot be found on it`; rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("manual incident = %d %q, want 400 %q", rec.Code, rec.Body.String(), want)
 	}
-	if len(backend.signals) != 1 {
-		t.Fatalf("signals = %+v, want one", backend.signals)
-	}
-	if got := backend.signals[0].Target; got.GPUUUID != "GPU-3" || got.GPUIndex != 0 {
-		t.Fatalf("target = %+v, want GPU-3 at index 0", got)
+	if len(backend.signals) != 0 {
+		t.Fatalf("signals = %+v, want none", backend.signals)
 	}
 }
