@@ -229,9 +229,10 @@ func (c *Controller) refuseInfeasibleReset(ctx context.Context, inc *types.Incid
 		return mismatchedResetHandover(inc, book.Name, fmt.Errorf("playbook %q resets a %s GPU but node %s reports no %s runtime; that reset can never run: %w",
 			book.Name, vendor, inc.Target.Node, vendor, errResetVendorMismatch))
 	}
-	// A node whose fresh report says no GPU reset can succeed there, as on the
-	// cloud VMs tested so far: the ladder moves on before the cordon and drain
-	// a reset step would otherwise follow and then be held after.
+	// A node whose fresh report says no GPU reset can succeed there, because
+	// the guest has no PCI reset for the device: the ladder moves on before the
+	// cordon and drain a reset step would otherwise follow and then be held
+	// after.
 	if reason, unavailable := c.resetUnavailable(ctx, inc); unavailable {
 		return resetUnavailableError{playbook: book.Name, node: inc.Target.Node, reason: reason}
 	}

@@ -29,13 +29,11 @@ type ResetCapability struct {
 // ResetCapability reports whether the GPU at the given index can actually be
 // reset on this machine.
 //
-// This is a property of the platform, not of the driver or the card. On a
-// virtualized cloud instance the hypervisor does not expose a reset method to
-// the guest: measured on an AWS g4dn.xlarge, /sys/bus/pci/devices/<addr>/reset
-// does not exist and nvidia-smi --gpu-reset fails with "GPU is currently in use
-// by another process" even with nothing using the GPU, no persistence daemon,
-// and the kernel modules unloaded. That message names no cause, so a fleet can
-// spend a long time believing it has a software problem.
+// This is a property of the platform, not of the driver or the card. Where the
+// guest has no PCI reset for the device, /sys/bus/pci/devices/<addr>/reset does
+// not exist and a reset requested through the driver fails with a message that
+// names no cause, so a fleet can spend a long time believing it has a software
+// problem.
 //
 // Probing it during attestation lets the capability gate refuse a reset before
 // a playbook cordons and drains a node for one that cannot succeed.

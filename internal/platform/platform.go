@@ -604,9 +604,8 @@ type InstanceRecycler interface {
 // NodeRecycler is implemented by platforms that can recycle or replace the
 // cloud instance behind a GPU node.
 //
-// It is the cloud-native stand-in for a hardware GPU reset, which is impossible
-// on a virtualized instance: the hypervisor withholds the PCI reset from the
-// guest. Recycling (stop/start) reinitializes the GPU passthrough on the same
+// It is the cloud-native stand-in for a hardware GPU reset where the guest has
+// no PCI reset for the device. Recycling (stop/start) reinitializes the GPU passthrough on the same
 // node; replacing (terminate) hands the node to the autoscaler. Both are driven
 // by the controller, never the agent, because the agent dies with its node.
 type NodeRecycler interface {

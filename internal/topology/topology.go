@@ -624,13 +624,12 @@ func Classify(s Snapshot) Classification {
 	// each shortfall is named so the operator can see which one. Readiness
 	// is a separate fact: it says whether the agent could stand behind a
 	// device-scoped action, not what the device layout is. A report the
-	// agent degrades because the hypervisor withholds the PCI reset (every
-	// cloud VM: measured on EC2 g4dn, see docs/operations.md) still carries
-	// a verified, inventoried layout, so the layout is reported and the
+	// agent degrades because the guest has no PCI reset for the device
+	// still carries a verified, inventoried layout, so the layout is reported and the
 	// readiness shortfall refuses device actions with ReportNotReady. The
 	// first hardware run of the classifier (2026-11-05) read every such node
 	// as unknown, which would have made whole-device unreachable on any
-	// virtualized fleet.
+	// such node.
 	reportVerified := false
 	reportReady := false
 	if s.Report == nil {

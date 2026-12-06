@@ -2,9 +2,9 @@
 
 // Package aws recycles or replaces the EC2 instance behind a GPU node.
 //
-// It exists because a hardware GPU reset is impossible on a virtualized EC2
-// instance: the hypervisor withholds the PCI reset from the guest (measured on
-// g4dn). The cloud-native equivalent is to reinitialize the instance itself —
+// It exists for EC2 instances where the guest has no PCI reset for the GPU, so
+// no hardware GPU reset can run there. The cloud-native equivalent is to
+// reinitialize the instance itself —
 // stop/start tears down and re-establishes the GPU passthrough, and terminate
 // hands the node back to the autoscaler for a clean replacement.
 //

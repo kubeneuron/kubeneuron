@@ -538,9 +538,9 @@ func TestClassifyTable(t *testing.T) {
 			attribution: AttributionUnknown,
 		},
 		{
-			// The shape of every virtualized GPU node: the agent attests one
-			// whole, unpartitioned device and degrades the report because the
-			// hypervisor withholds the PCI reset. The layout is reported; the
+			// A GPU node where the guest has no PCI reset for the device: the
+			// agent attests one whole, unpartitioned device and degrades the
+			// report because it cannot reset it. The layout is reported; the
 			// device action is refused by name.
 			name: "degraded report keeps the whole-device layout and refuses device actions as not ready",
 			mutate: func(s *Snapshot) {

@@ -348,10 +348,9 @@ func (a *Adapter) capabilities(ctx context.Context, topology PartitionTopology) 
 
 // platformCanReset reports whether the machine can actually reset a GPU.
 //
-// An unpartitioned topology and a healthy driver are not enough: on a
-// virtualized instance the hypervisor withholds the PCI reset entirely, and the
-// only symptom is a reset that fails after a playbook has already cordoned and
-// drained the node. Declaring the capability only when the kernel exposes a
+// An unpartitioned topology and a healthy driver are not enough: where the
+// guest has no PCI reset for the device, the only symptom is a reset that fails
+// after a playbook has already cordoned and drained the node. Declaring the capability only when the kernel exposes a
 // reset turns that into an honest ladder that ends in reboot or replacement.
 //
 // A driver that cannot answer keeps the previous behaviour rather than losing
@@ -472,8 +471,8 @@ func (a *Adapter) Preflight(ctx context.Context) PreflightReport {
 		report.Readiness = PreflightObservedOnly
 		reason := types.ReasonPrefixResetUnavailable + "adapter did not declare reset capability"
 		// Say why. "Capability not declared" sends an operator looking for a
-		// configuration mistake; "the hypervisor exposes no PCI reset" tells
-		// them the machine is the wrong shape and no setting will help.
+		// configuration mistake; "the kernel exposes no PCI reset" tells them
+		// the machine is the wrong shape and no setting will help.
 		if detail, _ := a.resetCapability(ctx); detail != "" {
 			reason = types.ReasonPrefixResetUnavailable + detail
 		}

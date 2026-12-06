@@ -184,9 +184,9 @@ const (
 	ActionCollectBundle           PlaybookAction = "CollectBundle"
 	ActionReboot                  PlaybookAction = "Reboot"
 	// ActionRecycleNode stops and starts the node's cloud instance. It is the
-	// cloud-native stand-in for a GPU reset on a virtualized instance, where a
-	// hardware reset is impossible: stop/start reinitializes the GPU passthrough
-	// on the same node. Whole-VM restart, so approval is required.
+	// cloud-native stand-in for a GPU reset on a virtualized instance where the
+	// guest has no PCI reset for the device: stop/start reinitializes the GPU
+	// passthrough on the same node. Whole-VM restart, so approval is required.
 	ActionRecycleNode PlaybookAction = "RecycleNode"
 	// ActionReplaceNode terminates the node's cloud instance for the autoscaler
 	// to replace with a fresh one. The escalation rung after RecycleNode.

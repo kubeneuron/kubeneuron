@@ -34,10 +34,9 @@ func gpuDriver(capability nvml.ResetCapability, err error) *resetProbeDriver {
 	}
 }
 
-// A node whose hypervisor withholds the PCI reset must not advertise the
-// capability. Otherwise a playbook cordons and drains the node before anyone
-// discovers the reset was never possible — the exact sequence measured on an
-// AWS g4dn.xlarge.
+// A node where the guest has no PCI reset for the device must not advertise
+// the capability. Otherwise a playbook cordons and drains the node before
+// anyone discovers the reset was never possible.
 func TestResetIsNotAdvertisedWhenThePlatformCannotDoIt(t *testing.T) {
 	adapter := newAdapter(t, Config{NodeName: "n1", PartitionTopology: PartitionTopologyNone},
 		gpuDriver(nvml.ResetCapability{Supported: false, Detail: "the kernel exposes no PCI reset for device 0000:00:1e.0"}, nil))

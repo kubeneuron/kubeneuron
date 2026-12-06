@@ -20,8 +20,7 @@ set -Eeuo pipefail
 # workflow, via GitHub OIDC) supplies ambient AWS credentials; identifiers come
 # from environment variables documented under "Configuration" below.
 #
-# Provenance: encodes the proven ephemeral-EKS recipe from live runs
-# (kubeneuron-e2e<N>, us-east-1, g4dn.xlarge / Tesla T4, driver 580.159.03),
+# Provenance: encodes the ephemeral-EKS recipe from earlier live runs,
 # including the two infra findings that each cost a whole run — the EBS CSI
 # addon is a prerequisite, and the controller's CSI volume needs fsGroup.
 
@@ -1376,7 +1375,7 @@ cmd_test_destructive() {
 	log "test-destructive: confining destructive execution to the e2e GPU node"
 	# executionMode Enabled is admissible only with a destructiveExecution block
 	# (node selector + exact acknowledgement). A ReplaceNode ladder is used
-	# because a hardware GPU reset is impossible on a virtualized g4dn.
+	# because the guest on this stand has no PCI reset for the GPU.
 	kubectl -n "$RUNTIME_NAMESPACE" patch kubeneuron "$ROOT_NAME" --type merge -p "$(
 		cat <<EOF
 {"spec":{"cloud":{"provider":"aws","aws":{"region":"${AWS_REGION}","iamRoleARN":"${RECYCLE_ROLE_ARN}"}},
@@ -1899,10 +1898,8 @@ readonly WS_PROFILE_LABEL="kubeneuron.io/e2e-runtime-profile"
 _WS_PROFILE_NODE=""
 # What "whole-device" looks like on this stand. The layout is one whole,
 # per-pod-attributable device either way; device actions are eligible only on
-# hardware that can reset. On a virtualized GPU node (every EC2 g4dn) the agent
-# degrades its report because the hypervisor withholds the PCI reset
-# (docs/operations.md, "GPU reset is not available on the cloud VMs tested so
-# far"), so the classifier refuses device actions with exactly ReportNotReady
+# hardware that can reset. Where the guest has no PCI reset for the device the
+# agent degrades its report, so the classifier refuses device actions with exactly ReportNotReady
 # while the layout stands. Any other refusal is a finding, not this stand's
 # shape.
 # "eligible" is accepted only as the classifier defines it — no reason at all

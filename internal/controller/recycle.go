@@ -18,9 +18,9 @@ import (
 // recycleNodeStep stops and starts (recycle) or terminates (replace) the cloud
 // instance behind the incident's node.
 //
-// This is the cloud-native stand-in for a GPU reset. On a virtualized instance
-// a hardware reset is impossible — the hypervisor withholds the PCI reset — so
-// the remediation reinitializes the instance instead: stop/start re-establishes
+// This is the cloud-native stand-in for a GPU reset. Where the guest has no PCI
+// reset for the device, no hardware reset can run, so the remediation
+// reinitializes the instance instead: stop/start re-establishes
 // the GPU passthrough on the same node, and terminate hands the node to the
 // autoscaler. Both restart the whole VM, so the compiler already forces
 // approval on the playbook step.
