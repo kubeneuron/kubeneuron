@@ -105,7 +105,7 @@ func runtimeQualificationCreateCommand() *cobra.Command {
 	command.Flags().String("expires-at", "", "RFC3339 instant after which the qualification is Expired; required")
 	command.Flags().String("tenant", "", "optional tenant assertion; must match the kubeneuron.io/tenant label of every node")
 	command.Flags().String("cluster", "", "optional cluster assertion; must match the kubeneuron.io/cluster label of every node")
-	command.Flags().String("actor", "", "audited actor (default: $USER)")
+	command.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	return command
 }
 
@@ -196,7 +196,7 @@ func runtimeQualificationObserveCommand() *cobra.Command {
 			return printOperationJSON(cmd, qualification)
 		},
 	}
-	command.Flags().String("actor", "", "audited actor (default: $USER)")
+	command.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	command.Flags().Int("resource-version", 0, "optimistic version from runtime-qualifications show (0 reads current)")
 	return command
 }

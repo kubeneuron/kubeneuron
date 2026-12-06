@@ -1088,7 +1088,7 @@ func decisionCommand(use, short, route string, withRound bool) *cobra.Command {
 		}
 		return nil
 	}}
-	c.Flags().String("actor", "", "audited actor (default: $USER)")
+	c.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	c.Flags().String("reason", "", "reason recorded in the audit trail")
 	if withRound {
 		c.Flags().Int("round", 0, "approval round from the notification; refused if the request changed since")
@@ -1193,7 +1193,7 @@ func cmdAcknowledge() *cobra.Command {
 			return err
 		},
 	}
-	command.Flags().String("actor", "", "audited actor (default: $USER)")
+	command.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	command.Flags().String("reason", "", "acknowledgement rationale recorded in audit")
 	command.Flags().Int("resource-version", 0, "optimistic version, as acknowledge and resolve print it and GET /api/v1/incidents/{id} returns it (0 reads current)")
 	return command
@@ -1244,7 +1244,7 @@ func cmdResolve() *cobra.Command {
 		},
 	}
 	command.Flags().Bool("cloud-operation-settled", false, "Record that you verified the cloud operation completed or was canceled, and release the node for repair. KubeNeuron does not verify this. Include what you checked in --reason.")
-	command.Flags().String("actor", "", "audited actor (default: $USER)")
+	command.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	command.Flags().String("reason", "", "resolution rationale recorded in audit")
 	command.Flags().Int("resource-version", 0, "optimistic version, as acknowledge and resolve print it and GET /api/v1/incidents/{id} returns it (0 reads current)")
 	return command
@@ -1281,9 +1281,9 @@ func cmdRemediate() *cobra.Command {
 		return nil
 	}}
 	c.Flags().String("class", "", "problem class, e.g. ecc-dbe (required)")
-	c.Flags().String("gpu-uuid", "", "GPU UUID (for gpu-scoped playbooks)")
-	c.Flags().Int("gpu", -1, "GPU index (for gpu-scoped playbooks)")
-	c.Flags().String("actor", "", "audited actor (default: $USER)")
+	c.Flags().String("gpu-uuid", "", "GPU UUID (for gpu-scoped playbooks; pass with --gpu)")
+	c.Flags().Int("gpu", -1, "GPU index (for gpu-scoped playbooks; pass with --gpu-uuid)")
+	c.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	return c
 }
 
@@ -1299,7 +1299,7 @@ func cmdPause() *cobra.Command {
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "automation paused")
 		return nil
 	}}
-	c.Flags().String("actor", "", "audited actor (default: $USER)")
+	c.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	return c
 }
 
@@ -1315,7 +1315,7 @@ func cmdResume() *cobra.Command {
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "automation resumed")
 		return nil
 	}}
-	c.Flags().String("actor", "", "audited actor (default: $USER)")
+	c.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	return c
 }
 

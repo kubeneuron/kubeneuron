@@ -304,7 +304,7 @@ func cmdCandidates() *cobra.Command {
 			return printOperationJSON(cmd, candidate)
 		},
 	}
-	upload.Flags().String("actor", "", "audited actor (default: $USER)")
+	upload.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	upload.Flags().String("tenant", "", "optional tenant scope")
 	upload.Flags().String("cluster", "", "optional cluster scope")
 	upload.Flags().String("expires-at", "", "optional RFC3339 expiry (default: 24h)")
@@ -347,7 +347,7 @@ func cmdCandidates() *cobra.Command {
 		}
 		return printOperationJSON(cmd, candidate)
 	}}
-	revoke.Flags().String("actor", "", "audited actor (default: $USER)")
+	revoke.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	revoke.Flags().String("reason", "", "why this candidate is revoked")
 	revoke.Flags().Int("resource-version", 0, "optimistic version from candidates show (0 reads current)")
 	root.AddCommand(upload, list, show, revoke)
@@ -372,7 +372,7 @@ func cmdPreview() *cobra.Command {
 			return printOperationJSON(cmd, preview)
 		},
 	}
-	command.Flags().String("actor", "", "audited actor (default: $USER)")
+	command.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	return command
 }
 
@@ -404,7 +404,7 @@ func cmdHealthCheck() *cobra.Command {
 	command.Flags().String("profile", string(operations.HealthCheckPassive), "Passive, Quick, or Extended")
 	command.Flags().String("reason", "", "why this check is required")
 	command.Flags().String("device-id", "", "optional physical device ID")
-	command.Flags().String("actor", "", "audited actor (default: $USER)")
+	command.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	command.AddCommand(
 		&cobra.Command{Use: "list", Short: "List retained health-check runs", RunE: func(cmd *cobra.Command, _ []string) error {
 			client, err := newClient(cmd)
@@ -447,7 +447,7 @@ func healthCancelCommand() *cobra.Command {
 		}
 		return printOperationJSON(cmd, run)
 	}}
-	command.Flags().String("actor", "", "audited actor (default: $USER)")
+	command.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	command.Flags().Int("resource-version", 0, "optimistic version from health-check show (0 reads current)")
 	return command
 }
@@ -485,7 +485,7 @@ func cmdSimulate() *cobra.Command {
 	command.Flags().String("action", "", "requested semantic accelerator action")
 	command.Flags().String("scope", "", "node, physical-device, or partition")
 	command.Flags().String("device-id", "", "target device ID")
-	command.Flags().String("actor", "", "audited actor (default: $USER)")
+	command.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	command.AddCommand(
 		&cobra.Command{Use: "list", Short: "List frozen remediation simulations", RunE: func(cmd *cobra.Command, _ []string) error {
 			client, err := newClient(cmd)
@@ -532,7 +532,7 @@ func simulationIncidentCommand() *cobra.Command {
 		}
 		return printOperationJSON(cmd, incident)
 	}}
-	command.Flags().String("actor", "", "audited actor (default: $USER)")
+	command.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	command.Flags().String("rationale", "", "why the simulation should become an incident")
 	command.Flags().Int("resource-version", 0, "optimistic version from simulate show (0 reads current)")
 	return command
@@ -575,7 +575,7 @@ func autonomyAttachSimulationCommand() *cobra.Command {
 		}
 		return printOperationJSON(cmd, plan)
 	}}
-	command.Flags().String("actor", "", "audited actor (default: $USER)")
+	command.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	command.Flags().Int("resource-version", 0, "optimistic version from autonomy show (0 reads current)")
 	return command
 }
@@ -634,7 +634,7 @@ func autonomyCreateCommand() *cobra.Command {
 		}
 		return printOperationJSON(cmd, plan)
 	}}
-	command.Flags().String("actor", "", "audited actor (default: $USER)")
+	command.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	return command
 }
 
@@ -667,7 +667,7 @@ func autonomyMutationCommand(use, short, operation string, needsRole bool) *cobr
 		}
 		return printOperationJSON(cmd, plan)
 	}}
-	command.Flags().String("actor", "", "audited actor (default: $USER)")
+	command.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	command.Flags().Int("resource-version", 0, "optimistic version from autonomy show (0 reads current)")
 	if needsRole {
 		command.Flags().String("role", "", "required approval role")

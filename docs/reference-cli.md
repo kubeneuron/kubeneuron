@@ -9,7 +9,7 @@ Commands that connect to the controller accept these options.
 | Flag | Default | Meaning |
 |---|---|---|
 | `--server` | `http://localhost:8080` | controller public URL (use `https://` with `spec.tls.publicServerSecretRef`) |
-| `--token` / `--token-file` / `KUBENEURONCTL_TOKEN` | — | operator API bearer token (prefer the file or env form) |
+| `--token` / `--token-file` / `KUBENEURONCTL_TOKEN` | — | operator API bearer token (prefer the file or env form); when more than one is set, `--token-file` is used, then `--token`, then `KUBENEURONCTL_TOKEN` |
 | `--ca-file` / `KUBENEURONCTL_CA_FILE` | — | PEM file with the CA that signed the controller's `https://` certificate; added to the system roots, not replacing them |
 
 In-cluster, port-forward first:
@@ -76,8 +76,7 @@ controller does not verify it: anyone who holds the token can send any name.
 With a Kubernetes bearer token the audit records the identity that Kubernetes
 verified, and `--actor` is ignored. Decision commands
 also take `--reason`, recorded alongside the decision. `incidents` filters
-with `--state/-s` and shows detail via `incidents show <id>`; `remediate`
-targets a GPU with `--gpu-uuid`/`--gpu`.
+with `--state/-s` and shows detail via `incidents show <id>`; `remediate` targets one GPU with `--gpu-uuid` and `--gpu` together, and the whole node with neither; one without the other is refused.
 
 ### Status output
 
@@ -155,7 +154,7 @@ Scripts should use the version returned by `show`.
 | `kubeneuronctl autonomy attach-simulation <plan-id> <simulation-id>` | bind a permitted matching simulation to a draft plan |
 | `kubeneuronctl autonomy approve|pause|resume|rollback <plan-id> …` | role-bound approval (`approve` requires `--role`) and explicitly reasoned lifecycle transitions (`pause`, `resume` and `rollback` require `--reason`) |
 | `kubeneuronctl autonomy rollout <plan-id>` | inspect canary, bake, expansion, decision, and effect observations |
-| `kubeneuronctl audit-events [--kind … --tenant … --cluster … --actor … --request-id … --resource-id … --decision-id … --action … --since … --until … --cursor …]` | query the operational audit. `--since` and `--until` take RFC3339 timestamps. Pass its opaque cursor to read the next page |
+| `kubeneuronctl audit-events [--kind … --tenant … --cluster … --actor … --request-id … --resource-id … --decision-id … --action … --since … --until … --cursor …]` | query the operational audit. `--since` and `--until` take RFC3339 timestamps. Pass its opaque cursor to read the next page. `--actor` matches the recorded name exactly: events written with the shared operator token are recorded as `token:<name>`, so search for `token:<name>` |
 | `kubeneuronctl runtime-contracts coverage <node> --vendor <v>` | print one node's read-only `runtime-contract-coverage/v1` assessment as JSON: `selection`, `attestation`, `verification_depth`, the selected profile identity for `Exact`, reason codes, and the observed heartbeat/report timestamps. `--vendor` is required. Built-in IDs are `nvidia`, `amd`, `intel` and `google`. Valid custom IDs are accepted. Check the spelling if you get an unexpected `Uncovered`. Nothing is written and nothing in admission changes |
 | `kubeneuronctl runtime-contracts coverage --vendor <v> [--tenant … --cluster … --limit … --cursor …]` | fleet coverage table (`NODE SELECTION ATTESTATION VERIFICATION PROFILE REASONS`) in stable node-name order, `--limit` 1–500; when a page continues, the command prints the `--cursor` value to pass back. The page fails as a whole if any node's coverage cannot be built, so a row is never silently missing. `coverage` is the only subcommand |
 | `kubeneuronctl runtime-qualifications create --nodes … --vendor … --min-samples … --min-duration … --expires-at … [--tenant … --cluster … --actor …]` | freeze an explicit node cohort against its runtime profile and start an evidence-only qualification. For each node, check that `kubeneuronctl runtime-contracts coverage <node> --vendor <v>` reports `selection` as `Exact` for the chosen vendor. Creation returns HTTP 409 for an uncovered node. `--min-duration` is a Go duration, `--expires-at` is RFC3339 |

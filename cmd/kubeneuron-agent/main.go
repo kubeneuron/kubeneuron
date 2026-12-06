@@ -117,7 +117,7 @@ func main() {
 			false,
 			"poll amd-smi/rocm-smi as an observation-only AMD detection source; it stays disabled unless one of those binaries is actually present, and it never enables remediation",
 		)
-		amdSMIPath  = flag.String("amd-smi", "amd-smi", "amd-smi binary used by the AMD detection source (preferred over rocm-smi)")
+		amdSMIPath  = flag.String("amd-smi", "amd-smi", "amd-smi binary used by the AMD detection source (preferred over rocm-smi) (used only with --amd-detection)")
 		rocmSMIPath = flag.String(
 			"rocm-smi",
 			"rocm-smi",
