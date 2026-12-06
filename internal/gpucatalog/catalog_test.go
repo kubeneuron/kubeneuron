@@ -83,7 +83,7 @@ func TestValidateRejects(t *testing.T) {
 		"recovery action validated": func(c *Catalog) {
 			mutDCGM(c, 1523, func(f *Field) {
 				f.Support[HardwareT4] = SupportValidated
-				f.Evidence = "a run, not v0.7"
+				f.Evidence = "a run"
 			})
 		},
 		"exposed without shipped profile": func(c *Catalog) { mutDCGM(c, 190, func(f *Field) { f.ExporterExposed = true }) },
@@ -127,9 +127,11 @@ func TestValidateRejects(t *testing.T) {
 		"DCGM field with empty source":   func(c *Catalog) { c.Fields[0].Source = "" },
 		"series alias collides":          func(c *Catalog) { c.Fields[0].SeriesAliases = []string{"DCGM_FI_DEV_MEM_CLOCK"} },
 		"private evidence path": func(c *Catalog) {
-			mutDCGM(c, 230, func(f *Field) { f.Evidence = "not v0.7: /home/someone/run.log" })
+			mutDCGM(c, 230, func(f *Field) {
+				f.Support[HardwareT4] = SupportValidated
+				f.Evidence = "/home/someone/run.log"
+			})
 		},
-		"evidence claims v0.7": func(c *Catalog) { mutDCGM(c, 230, func(f *Field) { f.Evidence = "validated in v0.7" }) },
 		"T4 help names Tesla": func(c *Catalog) {
 			for i := range c.Fields {
 				if c.Fields[i].Tier == TierT4 {
@@ -1207,8 +1209,8 @@ func TestParseProfileCSV(t *testing.T) {
 }
 
 // Hardware claims stay conservative: not-applicable only for the documented
-// Turing-vs-Ampere feature splits, and the only validated cells cite the
-// v0.6.0-era Tesla T4 run.
+// Turing-vs-Ampere feature splits, and no cell is validated: no run of this
+// project is on record.
 func TestHardwareClaimsConservative(t *testing.T) {
 	notApplicableOK := map[int]bool{390: true, 391: true, 392: true, 393: true, 394: true, 395: true, 396: true, 409: true, 419: true, 429: true, 439: true}
 	for _, f := range Default().Fields {
@@ -1219,8 +1221,8 @@ func TestHardwareClaimsConservative(t *testing.T) {
 			if s == SupportNotApplicable && !notApplicableOK[f.DCGMFieldID] {
 				t.Errorf("field %d %s: not-applicable asserted without a documented feature split", f.DCGMFieldID, hw)
 			}
-			if s == SupportValidated && (hw != HardwareT4 || !strings.Contains(f.Evidence, "not v0.7")) {
-				t.Errorf("field %d %s: validated cell outside the v0.6.0-era Tesla T4 evidence", f.DCGMFieldID, hw)
+			if s == SupportValidated {
+				t.Errorf("field %d %s: validated cell without a recorded run", f.DCGMFieldID, hw)
 			}
 		}
 		if strings.Contains(f.Evidence, "TRANSFER_HANDOFF") {
@@ -1360,7 +1362,8 @@ func TestRenderIsDeterministic(t *testing.T) {
 	}
 	md := string(a[PathMarkdown])
 	for _, want := range []string{
-		"Neither run used v1.0.0-rc.1",
+		"No cell is `validated`: no run on record has read these series on a GPU.",
+		"None: no cell is `validated`.",
 		"**T2** DCGM effective-work / profiling telemetry (deferred, no entries)",
 		"**T3** serving / Triton telemetry (deferred, no entries)",
 		"unrelated to the Tesla T4 GPU",

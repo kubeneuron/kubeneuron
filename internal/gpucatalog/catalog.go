@@ -273,7 +273,7 @@ type Canonical struct {
 type Hardware string
 
 const (
-	HardwareT4   Hardware = "tesla-t4" // Turing; the only hardware a recorded run of this project has touched
+	HardwareT4   Hardware = "tesla-t4" // Turing; MIG-incapable
 	HardwareA100 Hardware = "a100"     // Ampere; declared from DCGM docs only
 	HardwareH100 Hardware = "h100"     // Hopper; declared from DCGM docs only
 )
@@ -452,11 +452,11 @@ var Deferred = []Deferral{
 	{Area: "Tier T2: DCGM effective-work / profiling fields (DCGM_FI_PROF_*)", Reason: "require DCGM profiling support and exclusive access to hardware counters; not part of the MVP baseline. The only exception is the baseline PCIe byte-rate fields DCGM_FI_PROF_PCIE_TX_BYTES (1009) and DCGM_FI_PROF_PCIE_RX_BYTES (1010), which are link-traffic telemetry and sit in T0."},
 	{Area: "Tier T3: Triton / inference-serving metrics (nv_inference_*)", Reason: "come from a different exporter with per-model cardinality; they need their own catalog. No kubeneuron_serving_* series is cataloged here."},
 	{Area: "vGPU fields (DCGM_FI_DEV_VGPU_*)", Reason: "no vGPU host in any validated environment; semantics differ per hypervisor."},
-	{Area: "MIG-instance scoping of listed fields", Reason: "the only hardware this project has run on (Tesla T4) is MIG-incapable; instance-level labels stay unvalidated until an A100/H100 run exists."},
+	{Area: "MIG-instance scoping of listed fields", Reason: "the Tesla T4 is MIG-incapable, and no run on record has read an A100 or H100; instance-level labels stay unvalidated."},
 	{Area: "Recovery-action automation keyed to catalog entries", Reason: "the catalog describes signals only. Alert rules, detector thresholds, playbooks and controller behaviour are unchanged by it; wiring a field or XID bucket to an action is a separate, reviewed change. DCGM_FI_DEV_GPU_RECOVERY_ACTION (1523) is cataloged for its id and semantics only: it is not enabled in any profile, not shown to be exposed by the pinned dcgm-exporter, attached to no action, and mapped to no canonical series (kubeneuron_gpu_recovery_action is reserved)."},
 	{Area: "XID event counter (kubeneuron_gpu_xid_errors_total)", Reason: "an XID rate needs a counter per code. The catalog's only XID field, DCGM_FI_DEV_XID_ERRORS (230), is a sticky last-value gauge and is deliberately not mapped to that counter; the name is reserved until DCGM_EXP_XID_ERRORS_TOTAL or a kernel-log watcher is cataloged as the source."},
-	{Area: "Alerts, consumers of the experimental fail-slow score, an aggregate health or error score and hardware evidence for the canonical and derived series", Reason: "the shipped recording rules (configs/vmalert/gpu-recording-rules.yaml and the deployed VMRule) normalise (gpu-canonical-* groups: each kubeneuron_gpu_* series is its source series times the catalog factor with the fixed labels, produced when the source exists and absent otherwise) and derive (gpu-derived-* groups: headroom, ratios, rates and hard-fault components computed from canonical series or from derived series declared earlier in the list, listed under derived). The only alerts reading them are the shadow-only ShadowGpu* rules (configs/vmalert/gpu-shadow-rules.yaml), which route to humans and trigger no remediation; the experimental fail-slow score (kubeneuron_gpu_fail_slow_score_ratio) is recorded from the derived ratios and read only by the Fail-slow Radar board and the shadow-only ShadowGpuFailSlow alert; no aggregate health or error score is defined because one number would hide which component moved, and recording a series validates nothing: every support cell stands as declared, validated (v0.6.0-era Tesla T4 evidence) or unknown exactly as before. Signals whose DCGM fields are not cataloged (NVLink byte rates 1011, 1012, which are DCGM_FI_PROF_* and tier T2; the exporter-computed DCGM_EXP_GPU_HEALTH_STATUS, which has no DCGM field id) have no mapping and no rule."},
-	{Area: "Recorded hardware runs", Reason: "The 2026-10-18 Tesla T4 run on the v0.7.0 release source (a 0.x release, no longer published) recorded temperature, power and framebuffer memory usage. See Table 3 in docs/reference-capabilities.md. These measurements have not been repeated on v1.0.0-rc.1. The catalog marks the historical field 230 read as validated and unsupported hardware/field combinations as not-applicable. Every other cell is declared from NVIDIA documentation or is unknown."},
+	{Area: "Alerts, consumers of the experimental fail-slow score, an aggregate health or error score and hardware evidence for the canonical and derived series", Reason: "the shipped recording rules (configs/vmalert/gpu-recording-rules.yaml and the deployed VMRule) normalise (gpu-canonical-* groups: each kubeneuron_gpu_* series is its source series times the catalog factor with the fixed labels, produced when the source exists and absent otherwise) and derive (gpu-derived-* groups: headroom, ratios, rates and hard-fault components computed from canonical series or from derived series declared earlier in the list, listed under derived). The only alerts reading them are the shadow-only ShadowGpu* rules (configs/vmalert/gpu-shadow-rules.yaml), which route to humans and trigger no remediation; the experimental fail-slow score (kubeneuron_gpu_fail_slow_score_ratio) is recorded from the derived ratios and read only by the Fail-slow Radar board and the shadow-only ShadowGpuFailSlow alert; no aggregate health or error score is defined because one number would hide which component moved, and recording a series validates nothing: every support cell stands as declared, not-applicable or unknown. Signals whose DCGM fields are not cataloged (NVLink byte rates 1011, 1012, which are DCGM_FI_PROF_* and tier T2; the exporter-computed DCGM_EXP_GPU_HEALTH_STATUS, which has no DCGM field id) have no mapping and no rule."},
+	{Area: "Recorded hardware runs", Reason: "No run on record has read these series on a GPU; the live runs of the v1.0.0 release candidates did not read them. Combinations NVIDIA documentation rules out are not-applicable; every other cell is declared from NVIDIA documentation or is unknown."},
 }
 
 // XIDBuckets mirrors internal/detect's classification table; the test
@@ -708,9 +708,8 @@ var Fields = []Field{
 		// Read by the agent through dcgmi by numeric id, not through the
 		// exporter: the shipped exporter profile does not list it.
 		f := legacy(dcgm(230, "DCGM_FI_DEV_XID_ERROR", KindGauge, TierT1, UnitCode,
-			"Last XID code recorded by nv-hostengine. Sticky for the engine's lifetime: a non-zero value is not a new fault.", sup(SupportValidated, SupportDeclared, SupportDeclared)),
+			"Last XID code recorded by nv-hostengine. Sticky for the engine's lifetime: a non-zero value is not a new fault.", allDeclared),
 			"DCGM_FI_DEV_XID_ERRORS")
-		f.Evidence = "v0.6.0-era run, not v0.7: the agent gpuhealth source (internal/agent/gpuhealth, dcgmi dmon -e 230) read this field on the Tesla T4 stand during the hw-e2e test-dcgm phase. The XID was injected, not a natural fault."
 		f = unmapped(f, "a sticky last-value gauge cannot feed "+CanonicalXIDEventsTotal+": a rate over it sees no repeats and keeps the last code forever. The counter is reserved until an event-counter source (DCGM_EXP_XID_ERRORS_TOTAL or a kernel-log watcher) is cataloged; see reserved_canonical")
 		return withConsumers(f, "internal/agent/gpuhealth")
 	}(),
@@ -797,8 +796,7 @@ var Fields = []Field{
 	// deprecates that spelling in favour of the header name). The exporter
 	// resolves CSV names through that table, so the header name is unknown
 	// to it: the shipped profile and the rules must spell it _FLAG (see
-	// legacy()). The 2026-10-18 G4dn run listed the header name and the
-	// exporter served nothing.
+	// legacy()).
 	canon(recordedBy(legacy(dcgm(1507, "DCGM_FI_DEV_MEMORY_UNREPAIRABLE", KindGauge, TierT1, UnitBool, "Memory has unrepairable errors (1 = yes, 0 = no): row remapping or page retirement can no longer repair it. Cataloged from dcgm_fields.h; listed in the shipped profile under the pinned exporter's DCGM_FI_DEV_MEMORY_UNREPAIRABLE_FLAG spelling, observed on no hardware by this project.", allUnknown),
 		"DCGM_FI_DEV_MEMORY_UNREPAIRABLE_FLAG")),
 		"kubeneuron_gpu_memory_unrepairable", UnitBool, 1),
@@ -1277,17 +1275,13 @@ func validateSupport(where string, f Field) []error {
 // reader of the repository cannot audit.
 var privateEvidenceMarkers = []string{"/home/", "/tmp/", "/Users/", "s3://", "gs://", "http://", "https://", "~/"}
 
-// validateEvidence requires evidence to be auditable from the source tree
-// and to distinguish the historical field 230 read from the later v0.7 run.
+// validateEvidence requires evidence to be auditable from the source tree.
 func validateEvidence(where, evidence string) []error {
 	var errs []error
 	for _, m := range privateEvidenceMarkers {
 		if strings.Contains(evidence, m) {
 			errs = append(errs, fmt.Errorf("%s: evidence references a private or transient path (%q); cite a source-tree file or release note", where, m))
 		}
-	}
-	if !strings.Contains(evidence, "not v0.7") {
-		errs = append(errs, fmt.Errorf("%s: evidence must state that it is not a v0.7 validation", where))
 	}
 	return errs
 }

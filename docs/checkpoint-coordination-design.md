@@ -6,9 +6,7 @@ This historical design record describes decisions made for 0.x. See the [capabil
 Status: **Phase 1 implemented and released before v1.0.0-rc.1**; a later 0.x release added the advisory and group settings described in the
 [workload-safe recovery design record](workload-safe-recovery-design.md).
 Nothing in this document is a claim that the feature has been exercised on
-GPU hardware: the release source passed the full AWS hardware harness on
-2026-10-07, but that harness drives the shared runtime against injected
-faults and carries no opted-in checkpointing Pod.
+GPU hardware.
 
 A training job that supports checkpointing would rather be **told** than
 evicted. Without coordination KubeNeuron evicts: `platform.drain` calls the
@@ -439,10 +437,9 @@ wait on `drain` and `evict_gpu_workload`, metrics, audit, dry-run visibility,
 conditional RBAC. Useful on its own: a single-pod trainer gets a bounded
 opportunity to checkpoint before a reboot; whether it does is the
 trainer's. It has been exercised by unit tests, the CPU-only integration
-harness's CEL cases, the dual-store upgrade/rollback rehearsal and, on
-2026-11-05, one toy trainer holding a Tesla T4 on EKS (`hack/hw-e2e.sh
-test-checkpoint`); it has **not** been exercised by a real checkpointing
-workload, and no such claim is made.
+harness's CEL cases and the dual-store upgrade/rollback rehearsal; no run on
+record has exercised it on GPU hardware, and it has **not** been exercised by
+a real checkpointing workload.
 
 **Phase 2 — lead time and gangs.** *Implemented and released before v1.0.0-rc.1
 (published 2026-11-08) as designed in the

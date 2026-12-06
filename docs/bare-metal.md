@@ -56,8 +56,7 @@ for the agent's behavior when runtime attestation is unavailable.
 
 Tests with simulated devices exercise action refusal and execution. Physical
 bare-metal GPU reset, host reboot and driver recovery have yet to be validated.
-The historical EKS hardware run used a synthetic fault to exercise cordon,
-drain and EC2 instance termination. That run ended at termination. See the
+See the
 [capability reference](reference-capabilities.md) for evidence by action.
 
 ## Known issues

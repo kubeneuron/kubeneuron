@@ -840,10 +840,7 @@ rendered as `not-observed` with the failed check as the reason (for example
 and add `DraObservationInvalid` to `reasons`; the raw observation is never
 rendered or digested.
 
-On the historical v0.8.0 build, this route was
-exercised on one Tesla T4 (`hack/hw-e2e.sh test-impact`, where every
-classification was `whole-device` refused with `ReportNotReady`, because a
-guest cannot reset the GPU); nothing is claimed for any other device.
+No GPU hardware run on record has called this route.
 
 ### Impact preview
 

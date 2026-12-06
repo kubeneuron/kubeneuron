@@ -1274,7 +1274,7 @@ must be recorded by the adapter and its operating procedure.
 
 ## Checkpoint coordination (opt-in)
 
-The v0.8.0 hardware test used a toy trainer on one Tesla T4. Validation with a production checkpointing workload is pending.
+Checkpoint coordination has not run on a live cluster for the v1.0.0 release candidates. It is checked in unit tests (`internal/checkpoint`, `internal/controller`) and the kind gate `hack/kind-integration.sh` only, and it has not been tried with a production checkpointing workload.
 
 `spec.safety.checkpointCoordination` lets opted-in Pods be told, and given a
 bounded deadline, before a `Drain` or `EvictGPUWorkload` step disrupts them.
@@ -1579,7 +1579,7 @@ the [GPU metric catalog](reference-gpu-metrics.md) that have a canonical
 pinned dcgm-exporter uses. A unit test pins the list to the catalog in both
 directions. The sticky last-XID gauge (230), the recovery-action field
 (1523), the P-state (190) and every profiling field except the PCIe byte
-rates are deliberately not listed. The v0.7.0 run on one Tesla T4 observed a subset of the configured fields. See the [capability matrix](reference-capabilities.md) for the fields and recording rules checked on that build. Fields outside that subset are listed from NVIDIA documentation and have not been observed on a GPU by this project. Series documented as absent for a GPU
+rates are deliberately not listed. No v1.0.0 release-candidate run has read these exporter series on a GPU; the fields are listed from NVIDIA documentation. Series documented as absent for a GPU
 model (NVLink and row remapping on a Tesla T4) are expected to be missing,
 not zero, and anything built on them later shows No data.
 
@@ -1844,10 +1844,8 @@ requires the directory to exist on the node). If `binDir` or `libDirs` exist
 only on the nodes with NVIDIA GPUs, for example where a driver container
 creates them, keep agents off the other nodes with `nodeSelector`.
 
-The defaults are the directories of the EKS Amazon Linux 2023 NVIDIA AMI, on
-which an earlier release read a Tesla T4 through host tooling (see
-[Proven on real hardware](product-tour.md#proven-on-real-hardware)). The
-installer's other layout, `--profile gpu-operator-ubuntu`, has not run on
+The defaults are the directories of the EKS Amazon Linux 2023 NVIDIA AMI; the
+EKS run named above used them. The installer's other layout, `--profile gpu-operator-ubuntu`, has not run on
 real hardware. For any other node image, set the directories where it keeps
 `nvidia-smi` and the driver libraries.
 
@@ -2760,7 +2758,7 @@ separately.
    recording-rule series are queryable, and points the `KubeNeuron` root at
    the profile's endpoints. Then runs the **read-only observability check**:
    T0/T1 exporter series, the canonical label contract, the EKS `node_pool`,
-   the MiB-to-bytes rule and the Tesla T4 absences. The [capability matrix](reference-capabilities.md) records the subset of these checks exercised on the v0.7.0 build.
+   the MiB-to-bytes rule and the Tesla T4 absences. See the [capability matrix](reference-capabilities.md) for what has run on hardware.
 4. Injects a kernel **XID 79** into a GPU node's `/dev/kmsg` and asserts the
    incident walks cordon → drain → approval → dry-run reboot ladder, with the
    approver identity recorded in the audit trail — and that the controller

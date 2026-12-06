@@ -175,7 +175,7 @@ func renderMarkdown(c Catalog) []byte {
 	b.WriteString("**T4** KubeNeuron control-plane telemetry. Tier T4 is the control plane and is unrelated to the Tesla T4 GPU, which is a hardware column. ")
 	b.WriteString("Hardware support is a separate dimension; `validated` means a recorded run of this project observed the value, and every such cell cites its evidence; ")
 	b.WriteString("`not-applicable` is asserted only where NVIDIA documentation establishes the feature is absent, otherwise a cell is `unknown`. ")
-	b.WriteString("The validated field 230 cell cites the v0.6.0-era Tesla T4 run. For measurements from the later v0.7.0 run, see [the capability matrix](reference-capabilities.md). Neither run used v1.0.0-rc.1. `declared` cells cite no run in this catalog; the v0.7.0 measurements are recorded in the capability matrix only.\n\n")
+	b.WriteString("No cell is `validated`: no run on record has read these series on a GPU. `declared` cells cite no run.\n\n")
 	b.WriteString("Units: `raw` is what the source emits; `canonical` is the normalised unit with `canonical = raw × factor` (a decode, marked `decoded`, has no factor). ")
 	fmt.Fprintf(&b, "`Profiled` is `yes` only when the shipped exporter profile (%s) lists the source series, so the pinned exporter is configured to emit it; ", ShippedProfilePath)
 	b.WriteString("every other field is cataloged from NVIDIA documentation and no exporter is asserted to emit it. ")
@@ -345,10 +345,15 @@ func renderMarkdown(c Catalog) []byte {
 	}
 
 	b.WriteString("\n## Evidence\n\n")
+	evidence := 0
 	for _, f := range c.Fields {
 		if f.Evidence != "" {
 			fmt.Fprintf(&b, "- `%s`: %s\n", f.Series, f.Evidence)
+			evidence++
 		}
+	}
+	if evidence == 0 {
+		b.WriteString("None: no cell is `validated`.\n")
 	}
 	b.WriteString("\n## Shipped consumers\n\n")
 	fmt.Fprintf(&b, "Files and components whose expressions or code read the source series today. This is a claim independent of `Profiled`: the exporter profile (%s) is never listed here, and a profiled series with no reader is a legitimate state (the profile can list a series before any rule reads it). Since v1.6.0 every profiled series is read by the canonical recording rules (`%s`, mirrored in `%s`); only the nine v0.6.1 series are also read by the legacy raw alerts (`%s`).\n\n", ShippedProfilePath, CanonicalRulePath, DeployedRulePath, LegacyRulePath)

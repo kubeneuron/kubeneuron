@@ -121,9 +121,9 @@ other than `Drain`, where it was validated and then silently ignored.
 
 ### Checkpoint coordination before `Drain` and `EvictGPUWorkload`
 
-> Historical v0.8.0 tests exercised this protocol on one Tesla T4 with a toy
-> trainer (`hack/hw-e2e.sh test-checkpoint`), not with a real checkpointing
-> workload; the v1.0.0 release candidates have not run it on GPU hardware.
+> The v1.0.0 release candidates have not run this protocol on GPU hardware. It
+> is checked in unit tests and the kind gate `hack/kind-integration.sh` only,
+> and it has not been tried with a real checkpointing workload.
 
 A training job that can checkpoint would rather be told than evicted. When the
 installation enables `spec.safety.checkpointCoordination`, the two disruption
@@ -277,8 +277,8 @@ would have advised. The advisory uses the same allowlist, Pod-identity
 confinement and `pods: patch` grant as the request and adds no RBAC; its
 `budget` (default 10s, at most 60s) bounds the listing and stamping of one
 round, whose audit row may be written a little after it, and never delays the
-approval. Historical v0.8.0 tests exercised this feature on CPU-only kind and on one Tesla T4 (`hack/hw-e2e.sh
-test-checkpoint`); its hardware evidence is limited to that device.
+approval. The v1.0.0 release candidates have not run this feature on GPU hardware; it is
+checked in unit tests and on CPU-only kind.
 
 **Checkpoint groups (default off).** A Pod may declare
 `kubeneuron.io/checkpoint-group: "<name>"` (a DNS label, at most 63

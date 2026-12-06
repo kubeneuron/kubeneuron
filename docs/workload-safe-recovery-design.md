@@ -5,11 +5,10 @@ This historical design record describes decisions made for 0.x. See the [capabil
 
 Status: **design accepted; implemented and released in a 0.x release before
 v1.0.0-rc.1 (published 2026-11-08 UTC, no longer published), validated by that
-release's gates (unit, kind, the CPU-only examples fixture, and hardware runs on a
-single Tesla T4).** Recorded 2026-11-05. Every sentence below is
+release's gates (unit, kind and the CPU-only examples fixture).** Recorded 2026-11-05. Every sentence below is
 a decision about what to build and in which order; what shipped, and with
 which evidence, is stated by each surface's reference page and by the
-capability matrix with the gate, SHA and date that proved it. This page
+capability matrix. This page
 records the decisions, not the evidence.
 
 Scope: the "Phases" section of the
@@ -60,10 +59,9 @@ verified-unpartitioned, inventoried report the agent degraded (on a cloud VM
 the hypervisor withholds the PCI reset, so no report there is ever `ready`)
 still establishes a `whole-device` layout; the verdict is then `refused` with
 `ReportNotReady`, the one refusal that can stand beside a `whole-device`
-layout. The first hardware run (2026-11-05, EC2 g4dn) found the classifier
-collapsing such nodes to `unknown`, which would have left the layout
-unreachable on any virtualized fleet; it was corrected on the candidate before
-the gate was recorded. Node-scoped rungs (cordon, drain, reboot, recycle,
+layout. An earlier version of the classifier collapsed such nodes to `unknown`,
+which would have left the layout unreachable on any virtualized fleet; it was
+corrected before v1.0.0-rc.1. Node-scoped rungs (cordon, drain, reboot, recycle,
 replace) are unchanged; the classification exists so a preview can say "this
 node is MIG: a drain destroys N instances in M namespaces". No input comes from
 the exporter. The only new metric is a counter with a closed label set.
