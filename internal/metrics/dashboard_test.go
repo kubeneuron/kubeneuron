@@ -591,7 +591,7 @@ func TestGeneratedDashboardsAreTheGeneratorOutput(t *testing.T) {
 
 // TestGeneratedDashboardsCarryEveryVariable fails when a generated board
 // lacks one of the seven shared template variables, or carries one that is
-// not All/multi with allValue ".*" (the S3 label contract: a board on a
+// not All/multi with allValue ".*" (the scrape label contract: a board on a
 // cluster that never sets the label still renders), or references a $var
 // no variable defines.
 func TestGeneratedDashboardsCarryEveryVariable(t *testing.T) {

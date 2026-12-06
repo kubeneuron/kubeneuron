@@ -487,10 +487,10 @@ func TestSourceMatchesProfile(t *testing.T) {
 	}
 }
 
-// The Appendix A throttle-time row is complete and finite: all five
+// The throttle-time series is complete and finite: all five
 // violation fields feed kubeneuron_gpu_throttle_seconds_total, each with its
 // own reason, as nanosecond counters scaled to seconds. Removing any of them
-// fails here, in TestAppendixAMappings and in TestTierSemantics.
+// fails here, in TestCanonicalMappings and in TestTierSemantics.
 func TestThrottleReasonsComplete(t *testing.T) {
 	c := Default()
 	want := map[int]string{240: "power", 241: "thermal", 242: "sync_boost", 243: "board_limit", 245: "reliability"}
@@ -503,7 +503,7 @@ func TestThrottleReasonsComplete(t *testing.T) {
 	for _, f := range rows {
 		reason, ok := want[f.DCGMFieldID]
 		if !ok {
-			t.Errorf("field %d feeds the throttle series but is not an Appendix A violation field", f.DCGMFieldID)
+			t.Errorf("field %d feeds the throttle series but is not one of the five violation fields", f.DCGMFieldID)
 			continue
 		}
 		if len(f.Canonical.Labels) != 1 || f.Canonical.Labels[0] != L("reason", reason) {
@@ -527,7 +527,7 @@ func TestThrottleReasonsComplete(t *testing.T) {
 	}
 }
 
-// Field 1507 is the Appendix A unrepairable-memory flag: a boolean gauge
+// Field 1507 is the unrepairable-memory flag: a boolean gauge
 // mapped to kubeneuron_gpu_memory_unrepairable, T1, profiled (read where
 // the hardware reports it), read only by the canonical recording rules, and
 // neither deferred nor validated.
@@ -602,9 +602,9 @@ func TestPCIeByteRateException(t *testing.T) {
 	}
 }
 
-// Appendix A of the feature brief is the source of every canonical
-// mapping. This pins the rows the brief spells out, label by label.
-func TestAppendixAMappings(t *testing.T) {
+// This pins the scalar canonical mappings, label by label, and the decode
+// of field 112.
+func TestCanonicalMappings(t *testing.T) {
 	c := Default()
 	type want struct {
 		series string
@@ -685,11 +685,11 @@ func TestAppendixAMappings(t *testing.T) {
 		len(f.Canonical.ValueLabels) != 1 || f.Canonical.ValueLabels[0] != "reason" || f.Canonical.Factor != 0 || len(f.Canonical.Labels) != 0 {
 		t.Errorf("field 112: %+v", f.Canonical)
 	}
-	// Rows outside Appendix A must say so.
+	// The mappings whose name or labels need explaining carry a note.
 	for _, id := range []int{250, 312, 313} {
 		f, _ := c.LookupDCGM(id)
-		if f.Canonical == nil || !strings.Contains(f.Canonical.Note, "Appendix A") {
-			t.Errorf("field %d: a mapping beyond Appendix A must carry a note saying so: %+v", id, f.Canonical)
+		if f.Canonical == nil || strings.TrimSpace(f.Canonical.Note) == "" {
+			t.Errorf("field %d: the mapping must carry a note: %+v", id, f.Canonical)
 		}
 	}
 	// Every DCGM entry is either mapped or explains why not.

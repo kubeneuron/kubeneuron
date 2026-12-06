@@ -73,7 +73,7 @@ import (
 // v1.2.0 added the canonical side of every entry (series, kind, unit,
 // factor, fixed labels) and the reserved canonical names; no key changed.
 //
-// v1.3.0 added the remaining Appendix A throttle-time fields (242, 243, 245)
+// v1.3.0 added the remaining throttle-time fields (242, 243, 245)
 // and the unrepairable-memory flag (1507), and split the DCGM source value:
 // dcgm-exporter now means "listed in the shipped exporter profile" and the
 // new dcgm-field value marks a field that is merely cataloged. No key changed.
@@ -264,8 +264,8 @@ type Canonical struct {
 	// the raw value instead of fixing here (a bitmask decoded into one
 	// series per bit). A mapping with ValueLabels is a decode: Factor is 0.
 	ValueLabels []string `yaml:"value_labels,omitempty" json:"value_labels,omitempty"`
-	// Note records where the mapping comes from when it is not a row of
-	// Appendix A of the feature brief, or how a decode is meant to work.
+	// Note records why a mapping is named or labelled as it is, or how a
+	// decode is meant to work.
 	Note string `yaml:"note,omitempty" json:"note,omitempty"`
 }
 
@@ -391,8 +391,8 @@ type Deferral struct {
 	Reason string `yaml:"reason" json:"reason"`
 }
 
-// Reservation is a canonical series name the brief defines that no
-// cataloged source may claim yet, with the reason. Validate rejects any
+// Reservation is a canonical series name kept for a source the catalog
+// does not list yet: no cataloged source may claim it, with the reason. Validate rejects any
 // field mapped to a reserved name.
 type Reservation struct {
 	Series string `yaml:"series" json:"series"`
@@ -416,14 +416,14 @@ type Catalog struct {
 // XIDBucketOther is the catch-all bucket for any code not listed.
 const XIDBucketOther = "other"
 
-// Canonical series names the brief defines but this version does not map,
+// Canonical series names this version reserves but does not map,
 // so the reservation is visible to both the validator and a reader.
 const (
-	// CanonicalXIDEventsTotal is the XID event counter the brief's Health &
-	// Errors board needs. The only XID field in the catalog, 230, is a sticky
+	// CanonicalXIDEventsTotal is the XID event counter a per-code XID rate
+	// needs. The only XID field in the catalog, 230, is a sticky
 	// last-value gauge; turning it into this counter would invent events.
 	CanonicalXIDEventsTotal = "kubeneuron_gpu_xid_errors_total"
-	// CanonicalRecoveryAction is the brief's name for field 1523, which this
+	// CanonicalRecoveryAction is the reserved name for field 1523, which this
 	// version catalogs for id and semantics only.
 	CanonicalRecoveryAction = "kubeneuron_gpu_recovery_action"
 )
@@ -450,12 +450,12 @@ var CanonicalLabelNames = []string{"bits", "cause", "direction", "domain", "kind
 // Deferred is the scope this version explicitly does not cover.
 var Deferred = []Deferral{
 	{Area: "Tier T2: DCGM effective-work / profiling fields (DCGM_FI_PROF_*)", Reason: "require DCGM profiling support and exclusive access to hardware counters; not part of the MVP baseline. The only exception is the baseline PCIe byte-rate fields DCGM_FI_PROF_PCIE_TX_BYTES (1009) and DCGM_FI_PROF_PCIE_RX_BYTES (1010), which are link-traffic telemetry and sit in T0."},
-	{Area: "Tier T3: Triton / inference-serving metrics (nv_inference_*)", Reason: "come from a different exporter with per-model cardinality; they need their own catalog once a serving stack exists in a reference environment. The kubeneuron_serving_* names in Appendix A of the brief are not cataloged here."},
+	{Area: "Tier T3: Triton / inference-serving metrics (nv_inference_*)", Reason: "come from a different exporter with per-model cardinality; they need their own catalog. No kubeneuron_serving_* series is cataloged here."},
 	{Area: "vGPU fields (DCGM_FI_DEV_VGPU_*)", Reason: "no vGPU host in any validated environment; semantics differ per hypervisor."},
 	{Area: "MIG-instance scoping of listed fields", Reason: "the only hardware this project has run on (Tesla T4) is MIG-incapable; instance-level labels stay unvalidated until an A100/H100 run exists."},
 	{Area: "Recovery-action automation keyed to catalog entries", Reason: "the catalog describes signals only. Alert rules, detector thresholds, playbooks and controller behaviour are unchanged by it; wiring a field or XID bucket to an action is a separate, reviewed change. DCGM_FI_DEV_GPU_RECOVERY_ACTION (1523) is cataloged for its id and semantics only: it is not enabled in any profile, not shown to be exposed by the pinned dcgm-exporter, attached to no action, and mapped to no canonical series (kubeneuron_gpu_recovery_action is reserved)."},
-	{Area: "XID event counter (kubeneuron_gpu_xid_errors_total)", Reason: "the brief derives XID rate from a counter per code. The catalog's only XID field, DCGM_FI_DEV_XID_ERRORS (230), is a sticky last-value gauge and is deliberately not mapped to that counter; the name is reserved until DCGM_EXP_XID_ERRORS_TOTAL or a kernel-log watcher is cataloged as the source."},
-	{Area: "Alerts, consumers of the experimental fail-slow score, an aggregate health or error score and hardware evidence for the canonical and derived series", Reason: "the shipped recording rules (configs/vmalert/gpu-recording-rules.yaml and the deployed VMRule) normalise (gpu-canonical-* groups: each kubeneuron_gpu_* series is its source series times the catalog factor with the fixed labels, produced when the source exists and absent otherwise) and derive (gpu-derived-* groups: headroom, ratios, rates and hard-fault components computed from canonical series or from derived series declared earlier in the list, listed under derived). The only alerts reading them are the shadow-only ShadowGpu* rules (configs/vmalert/gpu-shadow-rules.yaml), which route to humans and trigger no remediation; the experimental fail-slow score (kubeneuron_gpu_fail_slow_score_ratio) is recorded from the derived ratios and read only by the Fail-slow Radar board and the shadow-only ShadowGpuFailSlow alert; no aggregate health or error score is defined because one number would hide which component moved, and recording a series validates nothing: every support cell stands as declared, validated (v0.6.0-era Tesla T4 evidence) or unknown exactly as before. Appendix A rows whose DCGM fields are not cataloged (NVLink byte rates 1011, 1012, which are DCGM_FI_PROF_* and tier T2; the exporter-computed DCGM_EXP_GPU_HEALTH_STATUS, which has no DCGM field id) have no mapping and no rule until their fields are added."},
+	{Area: "XID event counter (kubeneuron_gpu_xid_errors_total)", Reason: "an XID rate needs a counter per code. The catalog's only XID field, DCGM_FI_DEV_XID_ERRORS (230), is a sticky last-value gauge and is deliberately not mapped to that counter; the name is reserved until DCGM_EXP_XID_ERRORS_TOTAL or a kernel-log watcher is cataloged as the source."},
+	{Area: "Alerts, consumers of the experimental fail-slow score, an aggregate health or error score and hardware evidence for the canonical and derived series", Reason: "the shipped recording rules (configs/vmalert/gpu-recording-rules.yaml and the deployed VMRule) normalise (gpu-canonical-* groups: each kubeneuron_gpu_* series is its source series times the catalog factor with the fixed labels, produced when the source exists and absent otherwise) and derive (gpu-derived-* groups: headroom, ratios, rates and hard-fault components computed from canonical series or from derived series declared earlier in the list, listed under derived). The only alerts reading them are the shadow-only ShadowGpu* rules (configs/vmalert/gpu-shadow-rules.yaml), which route to humans and trigger no remediation; the experimental fail-slow score (kubeneuron_gpu_fail_slow_score_ratio) is recorded from the derived ratios and read only by the Fail-slow Radar board and the shadow-only ShadowGpuFailSlow alert; no aggregate health or error score is defined because one number would hide which component moved, and recording a series validates nothing: every support cell stands as declared, validated (v0.6.0-era Tesla T4 evidence) or unknown exactly as before. Signals whose DCGM fields are not cataloged (NVLink byte rates 1011, 1012, which are DCGM_FI_PROF_* and tier T2; the exporter-computed DCGM_EXP_GPU_HEALTH_STATUS, which has no DCGM field id) have no mapping and no rule."},
 	{Area: "Recorded hardware runs", Reason: "The 2026-10-18 Tesla T4 run on the v0.7.0 release source (a 0.x release, no longer published) recorded temperature, power and framebuffer memory usage. See Table 3 in docs/reference-capabilities.md. These measurements have not been repeated on v1.0.0-rc.1. The catalog marks the historical field 230 read as validated and unsupported hardware/field combinations as not-applicable. Every other cell is declared from NVIDIA documentation or is unknown."},
 }
 
@@ -653,9 +653,8 @@ const (
 // Fields is the catalog body. DCGM entries ascend by field id, then
 // control-plane entries ascend by series name; Validate enforces it.
 //
-// Canonical mappings follow Appendix A of the feature brief (DCGM table).
-// Rows not in Appendix A say so in a note; fields the brief maps but this
-// version does not are unmapped() with the reason.
+// A field this version does not map is unmapped() with the reason; a
+// mapping whose name or labels need explaining carries a note.
 var Fields = []Field{
 	// --- T0 baseline -----------------------------------------------------
 	canon(recordedBy(dcgm(100, "DCGM_FI_DEV_SM_CLOCK", KindGauge, TierT0, UnitMegahertz, "Current SM clock.", allDeclared)),
@@ -680,7 +679,7 @@ var Fields = []Field{
 		"kubeneuron_gpu_memory_temperature_celsius", UnitCelsius, 1),
 	// No public source-tree document records a scrape of this field, so the
 	// Tesla T4 cell is declared (documented and in the shipped profile), not
-	// validated, until a v0.7 run is recorded.
+	// validated, until a recorded run observes it.
 	canon(readBy(recordedBy(legacy(dcgm(150, "DCGM_FI_DEV_GPU_TEMP_CELSIUS", KindGauge, TierT0, UnitCelsius, "GPU die temperature.", allDeclared), "DCGM_FI_DEV_GPU_TEMP")), LegacyRuleConsumerPaths...),
 		"kubeneuron_gpu_temperature_celsius", UnitCelsius, 1),
 	canon(recordedBy(legacy(dcgm(151, "DCGM_FI_DEV_MEMORY_MAX_OP_TEMP_CELSIUS", KindGauge, TierT0, UnitCelsius, "Maximum operating temperature of the memory. Whether the Tesla T4 reports a value is not established by any cited source.", t4Unknown), "DCGM_FI_DEV_MEM_MAX_OP_TEMP")),
@@ -698,7 +697,7 @@ var Fields = []Field{
 	canon(recordedBy(dcgm(164, "DCGM_FI_DEV_ENFORCED_POWER_LIMIT", KindGauge, TierT0, UnitWatts, "Power limit currently enforced by the driver.", allDeclared)),
 		"kubeneuron_gpu_power_limit_watts", UnitWatts, 1),
 	unmapped(dcgm(190, "DCGM_FI_DEV_PSTATE", KindGauge, TierT0, UnitCode, "Performance state (0 = max performance, 15 = idle).", allDeclared),
-		"not a row of Appendix A; no canonical series is assigned until a dashboard or rule needs the P-state"),
+		"no canonical series is assigned until a dashboard or rule needs the P-state"),
 	canon(readBy(recordedBy(legacy(dcgm(202, "DCGM_FI_DEV_PCIE_REPLAY_TOTAL", KindCounter, TierT1, UnitCount, "PCIe link replays (retries).", allDeclared), "DCGM_FI_DEV_PCIE_REPLAY_COUNTER")), LegacyRuleConsumerPaths...),
 		"kubeneuron_gpu_pcie_replays_total", UnitCount, 1),
 	canon(recordedBy(legacy(dcgm(203, "DCGM_FI_DEV_GPU_UTIL_RATIO", KindGauge, TierT0, UnitPercent, "Coarse GPU utilisation: fraction of time any kernel ran.", allDeclared), "DCGM_FI_DEV_GPU_UTIL")),
@@ -727,7 +726,7 @@ var Fields = []Field{
 		"kubeneuron_gpu_throttle_seconds_total", UnitSeconds, factorNanos, L("reason", "power")),
 	canon(recordedBy(dcgm(241, "DCGM_FI_DEV_THERMAL_VIOLATION", KindCounter, TierT1, UnitNanoseconds, "Time the GPU was thermally capped (raw nanoseconds).", allDeclared)),
 		"kubeneuron_gpu_throttle_seconds_total", UnitSeconds, factorNanos, L("reason", "thermal")),
-	// 242, 243 and 245 complete the Appendix A throttle-time row. dcgm_fields.h
+	// 242, 243 and 245 complete the throttle-time series with 240 and 241. dcgm_fields.h
 	// documents all of them as cumulative violation time in nanoseconds, like
 	// 240 and 241. The exporter's stock default CSV lists them commented out;
 	// the reliability profile this repository ships enables all five, none of
@@ -740,7 +739,7 @@ var Fields = []Field{
 		"kubeneuron_gpu_throttle_seconds_total", UnitSeconds, factorNanos, L("reason", "reliability")),
 	noted(canon(recordedBy(dcgm(250, "DCGM_FI_DEV_FB_TOTAL", KindGauge, TierT0, UnitMiB, "Framebuffer total.", allDeclared)),
 		"kubeneuron_gpu_memory_total_bytes", UnitBytes, factorMiB),
-		"not a row of Appendix A; named like its used/free siblings"),
+		"named like its used/free siblings"),
 	canon(recordedBy(dcgm(251, "DCGM_FI_DEV_FB_FREE", KindGauge, TierT0, UnitMiB, "Framebuffer free.", allDeclared)),
 		"kubeneuron_gpu_memory_free_bytes", UnitBytes, factorMiB),
 	canon(recordedBy(dcgm(252, "DCGM_FI_DEV_FB_USED", KindGauge, TierT0, UnitMiB, "Framebuffer used.", allDeclared)),
@@ -751,10 +750,10 @@ var Fields = []Field{
 		"kubeneuron_gpu_ecc_errors_total", UnitCount, 1, L("bits", "double"), L("scope", "volatile")),
 	noted(canon(recordedBy(dcgm(312, "DCGM_FI_DEV_ECC_SBE_AGG_TOTAL", KindCounter, TierT1, UnitCount, "Aggregate (lifetime) single-bit ECC errors.", allDeclared)),
 		"kubeneuron_gpu_ecc_errors_total", UnitCount, 1, L("bits", "single"), L("scope", "aggregate")),
-		"Appendix A maps only the volatile counters with {bits}; the scope label distinguishes the lifetime aggregate"),
+		"the scope label separates this lifetime aggregate from the volatile counters (310, 311)"),
 	noted(canon(readBy(recordedBy(dcgm(313, "DCGM_FI_DEV_ECC_DBE_AGG_TOTAL", KindCounter, TierT1, UnitCount, "Aggregate (lifetime) double-bit ECC errors.", allDeclared)), LegacyRuleConsumerPaths...),
 		"kubeneuron_gpu_ecc_errors_total", UnitCount, 1, L("bits", "double"), L("scope", "aggregate")),
-		"Appendix A maps only the volatile counters with {bits}; the scope label distinguishes the lifetime aggregate"),
+		"the scope label separates this lifetime aggregate from the volatile counters (310, 311)"),
 	canon(recordedBy(dcgm(390, "DCGM_FI_DEV_RETIRED_SBE", KindCounter, TierT1, UnitCount, "Pages retired for single-bit errors (pre-Ampere retirement).", preAmpere)),
 		"kubeneuron_gpu_retired_pages_total", UnitCount, 1, L("cause", "single_bit")),
 	canon(recordedBy(dcgm(391, "DCGM_FI_DEV_RETIRED_DBE", KindCounter, TierT1, UnitCount, "Pages retired for double-bit errors (pre-Ampere retirement).", preAmpere)),

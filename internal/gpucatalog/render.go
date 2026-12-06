@@ -339,7 +339,7 @@ func renderMarkdown(c Catalog) []byte {
 	}
 
 	b.WriteString("\n### Reserved canonical names\n\n")
-	b.WriteString("Names the brief defines that no cataloged source may claim yet. The validator rejects any mapping to them.\n\n")
+	b.WriteString("Canonical names reserved for a source the catalog does not list yet; no cataloged source may claim them. The validator rejects any mapping to them.\n\n")
 	for _, r := range c.ReservedCanonical {
 		fmt.Fprintf(&b, "- `%s`: %s\n", r.Series, r.Reason)
 	}
