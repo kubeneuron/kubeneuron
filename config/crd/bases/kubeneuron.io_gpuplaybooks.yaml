@@ -41,8 +41,9 @@ spec:
           spec:
             description: |-
               GPUPlaybookSpec describes a typed, declarative remediation workflow.
-              Reboot is the most destructive typed action; requiring its approval at
-              admission mirrors the compiler's fail-closed rule.
+              Reboot, RecycleNode and ReplaceNode restart or destroy the machine;
+              requiring their approval at admission mirrors the compiler's fail-closed
+              rule.
             properties:
               cooldown:
                 description: Cooldown is a Go duration (e.g. "6h").
@@ -128,9 +129,10 @@ spec:
             - target
             type: object
             x-kubernetes-validations:
-            - message: Reboot steps require approval Required
-              rule: self.steps.all(s, s.action != 'Reboot' || (has(s.approval) &&
-                s.approval == 'Required'))
+            - message: Reboot, RecycleNode and ReplaceNode steps require approval
+                Required
+              rule: self.steps.all(s, !(s.action in ['Reboot', 'RecycleNode', 'ReplaceNode'])
+                || (has(s.approval) && s.approval == 'Required'))
           status:
             description: GPUPlaybookStatus records validation and its immutable effective
               digest.

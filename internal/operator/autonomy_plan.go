@@ -111,7 +111,7 @@ func validateGPUAutonomyPlanSpec(spec kubeneuronv1alpha1.GPUAutonomyPlanSpec, no
 	if len(spec.AllowedActions) != 1 {
 		return "", "", fmt.Errorf("exactly one allowedActions item is required")
 	}
-	if _, err := time.ParseDuration(spec.Evidence.MaxAge); err != nil || spec.Evidence.MaxAge == "0s" {
+	if maxAge, err := time.ParseDuration(spec.Evidence.MaxAge); err != nil || maxAge <= 0 {
 		return "", "", fmt.Errorf("evidence.maxAge must be a positive duration")
 	}
 	if len(spec.Evidence.RequiredSources) == 0 {

@@ -124,3 +124,30 @@ func validGPUAutonomyPlan(now time.Time) *kubeneuronv1alpha1.GPUAutonomyPlan {
 		},
 	}
 }
+
+func TestGPUAutonomyPlanReconcilerRejectsZeroEvidenceAge(t *testing.T) {
+	now := time.Date(2026, 9, 5, 12, 0, 0, 0, time.UTC)
+	for _, maxAge := range []string{"0s", "0m", "0h", "0ms", "-5m"} {
+		t.Run(maxAge, func(t *testing.T) {
+			ctx := context.Background()
+			plan := validGPUAutonomyPlan(now)
+			plan.Name = "zero-evidence-age"
+			plan.Spec.Evidence.MaxAge = maxAge
+			scheme := newOperatorScheme(t)
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).
+				WithStatusSubresource(&kubeneuronv1alpha1.GPUAutonomyPlan{}).
+				WithObjects(plan).Build()
+			reconciler := &GPUAutonomyPlanReconciler{Client: fakeClient, Scheme: scheme, Now: func() time.Time { return now }}
+			if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: plan.Name}}); err != nil {
+				t.Fatal(err)
+			}
+			var got kubeneuronv1alpha1.GPUAutonomyPlan
+			if err := fakeClient.Get(ctx, client.ObjectKey{Name: plan.Name}, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Status.State != "Invalid" {
+				t.Fatalf("evidence.maxAge %q must be invalid: %#v", maxAge, got.Status)
+			}
+		})
+	}
+}

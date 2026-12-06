@@ -1033,18 +1033,13 @@ spec:
                         pattern: ^https?://\S+$
                         type: string
                       mode:
-                        allOf:
-                        - enum:
-                          - External
-                          - Managed
-                          - Disabled
-                        - enum:
-                          - Managed
-                          - External
-                          - Disabled
                         description: |-
                           IntegrationMode describes whether a dependency is supplied by the cluster
                           or managed by its dedicated upstream operator.
+                        enum:
+                        - External
+                        - Managed
+                        - Disabled
                         type: string
                       resources:
                         description: |-
@@ -1174,18 +1169,13 @@ spec:
                         maxLength: 2048
                         type: string
                       mode:
-                        allOf:
-                        - enum:
-                          - External
-                          - Managed
-                          - Disabled
-                        - enum:
-                          - Managed
-                          - External
-                          - Disabled
                         description: |-
                           IntegrationMode describes whether a dependency is supplied by the cluster
                           or managed by its dedicated upstream operator.
+                        enum:
+                        - External
+                        - Managed
+                        - Disabled
                         type: string
                       resources:
                         description: Resources of the managed Grafana container.
@@ -1384,18 +1374,13 @@ spec:
                             type: object
                         type: object
                       mode:
-                        allOf:
-                        - enum:
-                          - External
-                          - Managed
-                          - Disabled
-                        - enum:
-                          - Managed
-                          - External
-                          - Disabled
                         description: |-
                           IntegrationMode describes whether a dependency is supplied by the cluster
                           or managed by its dedicated upstream operator.
+                        enum:
+                        - External
+                        - Managed
+                        - Disabled
                         type: string
                     required:
                     - mode
@@ -1981,13 +1966,6 @@ spec:
                     - name
                     type: object
                   issuer:
-                    allOf:
-                    - enum:
-                      - External
-                      - Operator
-                    - enum:
-                      - External
-                      - Operator
                     default: External
                     description: |-
                       Issuer decides who fills in the Secrets this block names.
@@ -2009,6 +1987,9 @@ spec:
                       treating a missing Secret as an invitation would let the operator take
                       over material somebody else manages the moment they deleted it mid-
                       rotation.
+                    enum:
+                    - External
+                    - Operator
                     type: string
                   publicServerSecretRef:
                     description: |-

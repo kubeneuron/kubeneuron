@@ -150,7 +150,6 @@ const (
 
 // PlaybookTarget is the failure-domain target a playbook addresses.
 // +kubebuilder:validation:Enum=GPU;Node
-// +kubebuilder:validation:Enum=GPU;Node
 type PlaybookTarget string
 
 const (
@@ -1094,7 +1093,6 @@ type ObservabilitySpec struct {
 // +kubebuilder:validation:XValidation:rule="self.mode == 'External' || (!has(self.endpoint) && !has(self.authorizationSecretRef))",message="endpoint and authorizationSecretRef apply only to External"
 // +kubebuilder:validation:XValidation:rule="!has(self.endpoint) || !self.endpoint.contains('@')",message="credentials must not be part of the endpoint URL; use authorizationSecretRef"
 type OTLPEndpointSpec struct {
-	// +kubebuilder:validation:Enum=Managed;External;Disabled
 	Mode IntegrationMode `json:"mode"`
 	// Endpoint is the OTLP/HTTP base URL; the sender appends /v1/metrics.
 	// For VictoriaMetrics: http://<host>:8428/opentelemetry. For Prometheus
@@ -1197,7 +1195,6 @@ type StoreStorageSpec struct {
 // +kubebuilder:validation:XValidation:rule="self.mode != 'External' || (has(self.endpoint) && self.endpoint.size() > 0)",message="External requires an endpoint"
 // +kubebuilder:validation:XValidation:rule="self.mode == 'Managed' || (!has(self.datasource) && !has(self.resources))",message="datasource and resources apply only to a Managed grafana"
 type GrafanaSpec struct {
-	// +kubebuilder:validation:Enum=Managed;External;Disabled
 	Mode IntegrationMode `json:"mode"`
 	// Endpoint is the address of the user's own Grafana (External).
 	// +kubebuilder:validation:MaxLength=2048
@@ -1263,7 +1260,6 @@ type TLSSpec struct {
 	// treating a missing Secret as an invitation would let the operator take
 	// over material somebody else manages the moment they deleted it mid-
 	// rotation.
-	// +kubebuilder:validation:Enum=External;Operator
 	// +kubebuilder:default=External
 	Issuer TLSIssuer `json:"issuer,omitempty"`
 	// ServerSecretRef selects a kubernetes.io/tls-style Secret containing
@@ -1632,9 +1628,10 @@ type PlaybookFailure struct {
 }
 
 // GPUPlaybookSpec describes a typed, declarative remediation workflow.
-// Reboot is the most destructive typed action; requiring its approval at
-// admission mirrors the compiler's fail-closed rule.
-// +kubebuilder:validation:XValidation:rule="self.steps.all(s, s.action != 'Reboot' || (has(s.approval) && s.approval == 'Required'))",message="Reboot steps require approval Required"
+// Reboot, RecycleNode and ReplaceNode restart or destroy the machine;
+// requiring their approval at admission mirrors the compiler's fail-closed
+// rule.
+// +kubebuilder:validation:XValidation:rule="self.steps.all(s, !(s.action in ['Reboot', 'RecycleNode', 'ReplaceNode']) || (has(s.approval) && s.approval == 'Required'))",message="Reboot, RecycleNode and ReplaceNode steps require approval Required"
 type GPUPlaybookSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	KubeNeuronRef string         `json:"kubeNeuronRef"`

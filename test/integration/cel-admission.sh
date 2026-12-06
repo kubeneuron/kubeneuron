@@ -464,8 +464,16 @@ PLAYBOOK_VALID=$("$JQ_BIN" -cn '{
 }')
 check_document "reboot playbook with required approval" "" "$PLAYBOOK_VALID"
 check_document "reboot step without approval" \
-	"Reboot steps require approval Required" \
+	"Reboot, RecycleNode and ReplaceNode steps require approval Required" \
 	"$("$JQ_BIN" -c '.metadata.name="cel-playbook-noapproval" | .spec.steps[1].approval="None"' <<<"$PLAYBOOK_VALID")"
+check_document "recycle step without approval" \
+	"Reboot, RecycleNode and ReplaceNode steps require approval Required" \
+	"$("$JQ_BIN" -c '.metadata.name="cel-playbook-recycle" | .spec.steps[1]={name:"recycle",action:"RecycleNode",approval:"None"}' <<<"$PLAYBOOK_VALID")"
+check_document "replace step without approval" \
+	"Reboot, RecycleNode and ReplaceNode steps require approval Required" \
+	"$("$JQ_BIN" -c '.metadata.name="cel-playbook-replace" | .spec.steps[1]={name:"replace",action:"ReplaceNode"}' <<<"$PLAYBOOK_VALID")"
+check_document "replace step with required approval" "" \
+	"$("$JQ_BIN" -c '.metadata.name="cel-playbook-replace-ok" | .spec.steps[1]={name:"replace",action:"ReplaceNode",approval:"Required"}' <<<"$PLAYBOOK_VALID")"
 check_document "malformed playbook cooldown" \
 	"should match" \
 	"$("$JQ_BIN" -c '.metadata.name="cel-playbook-cooldown" | .spec.cooldown="6 hours"' <<<"$PLAYBOOK_VALID")"
@@ -530,5 +538,5 @@ if "$KUBECTL_BIN" get kubeneuron "$FIXTURE_NAME" >/dev/null 2>&1; then
 fi
 pass "persisted CEL fixture cleaned up"
 
-((passed == 108)) || fail "internal check count is $passed, want 108"
+((passed == 111)) || fail "internal check count is $passed, want 111"
 log "admission matrix complete: $passed checks passed on server $server_version"
