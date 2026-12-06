@@ -1466,3 +1466,117 @@ func TestKernelLogSourceDoesNotHoldReady(t *testing.T) {
 		}
 	}
 }
+
+// On Kubernetes 1.29 the API refuses every write to a stored object that
+// breaks a newer admission rule, its status write included. Such an object
+// must not hold back TLS renewal or the rollout of an installation whose
+// configuration compiles; the refusal is still reported and returned.
+func TestReconcileGoesOnPastARefusedChildStatusWrite(t *testing.T) {
+	ctx := context.Background()
+	scheme := newOperatorScheme(t)
+	installation := testKubeNeuron()
+	installation.Spec.TLS.Issuer = kubeneuronv1alpha1.TLSIssuerOperator
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: installation.Spec.Namespace}}
+	playbook, policy := reconcileConfiguration(installation)
+	refusal := errors.New("admission refused the write")
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(
+			&kubeneuronv1alpha1.KubeNeuron{},
+			&kubeneuronv1alpha1.GPUPlaybook{},
+			&kubeneuronv1alpha1.GPURemediationPolicy{},
+			&appsv1.Deployment{},
+			&appsv1.DaemonSet{},
+		).
+		WithObjects(installation, namespace, playbook, policy).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if _, ok := obj.(*kubeneuronv1alpha1.GPUPlaybook); ok {
+					return refusal
+				}
+				return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+			},
+		}).
+		Build()
+	reconciler := &KubeNeuronReconciler{Client: fakeClient, Scheme: scheme}
+
+	_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: installation.Name}})
+	if !errors.Is(err, refusal) {
+		t.Fatalf("Reconcile() error = %v, want the refused status write returned", err)
+	}
+
+	var runtimeConfig corev1.ConfigMap
+	if err := fakeClient.Get(ctx, client.ObjectKey{Name: installation.Name + RuntimeConfigSuffix, Namespace: installation.Spec.Namespace}, &runtimeConfig); err != nil {
+		t.Fatalf("runtime ConfigMap must be written past a refused child status write: %v", err)
+	}
+	for _, name := range []string{
+		"fleet-controller-server-ca", "fleet-agent-client-ca",
+		"fleet-controller-tls", "fleet-agent-tls",
+	} {
+		var secret corev1.Secret
+		if err := fakeClient.Get(ctx, client.ObjectKey{Name: name, Namespace: installation.Spec.Namespace}, &secret); err != nil {
+			t.Fatalf("PKI Secret %s must be issued past a refused child status write: %v", name, err)
+		}
+	}
+	var deployments appsv1.DeploymentList
+	if err := fakeClient.List(ctx, &deployments, client.InNamespace(installation.Spec.Namespace)); err != nil || len(deployments.Items) == 0 {
+		t.Fatalf("controller Deployment must be rolled past a refused child status write: %v, %d", err, len(deployments.Items))
+	}
+	var actual kubeneuronv1alpha1.KubeNeuron
+	if err := fakeClient.Get(ctx, client.ObjectKey{Name: installation.Name}, &actual); err != nil {
+		t.Fatal(err)
+	}
+	ready := meta.FindStatusCondition(actual.Status.Conditions, "Ready")
+	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != "ReconciliationFailed" {
+		t.Fatalf("root Ready = %#v, want ReconciliationFailed for the refused child status write", ready)
+	}
+}
+
+// A later step that fails after a refused child status write reports its own
+// error; the refusal is joined to it, not put in its place.
+func TestReconcileReportsALaterStepPastARefusedChildStatusWrite(t *testing.T) {
+	ctx := context.Background()
+	scheme := newOperatorScheme(t)
+	installation := testKubeNeuron()
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: installation.Spec.Namespace}}
+	playbook, policy := reconcileConfiguration(installation)
+	refusal := errors.New("admission refused the write")
+	createErr := errors.New("ConfigMap create failed")
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(
+			&kubeneuronv1alpha1.KubeNeuron{},
+			&kubeneuronv1alpha1.GPUPlaybook{},
+			&kubeneuronv1alpha1.GPURemediationPolicy{},
+		).
+		WithObjects(installation, namespace, playbook, policy).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if _, ok := obj.(*kubeneuronv1alpha1.GPUPlaybook); ok {
+					return refusal
+				}
+				return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+			},
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, ok := obj.(*corev1.ConfigMap); ok {
+					return createErr
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		}).
+		Build()
+	reconciler := &KubeNeuronReconciler{Client: fakeClient, Scheme: scheme}
+
+	_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: installation.Name}})
+	if !errors.Is(err, createErr) || !errors.Is(err, refusal) {
+		t.Fatalf("Reconcile() error = %v, want both the failed step and the refused status write", err)
+	}
+	var actual kubeneuronv1alpha1.KubeNeuron
+	if err := fakeClient.Get(ctx, client.ObjectKey{Name: installation.Name}, &actual); err != nil {
+		t.Fatal(err)
+	}
+	ready := meta.FindStatusCondition(actual.Status.Conditions, "Ready")
+	if ready == nil || !strings.Contains(ready.Message, "ConfigMap") {
+		t.Fatalf("root Ready = %#v, want the failed ConfigMap step named", ready)
+	}
+}

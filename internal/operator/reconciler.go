@@ -307,12 +307,22 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 		r.event(&installation, corev1.EventTypeNormal, "SnapshotPublished",
 			"configuration snapshot "+snapshot.Digest+" compiled and rolling out")
 	}
-	if err := r.updateChildConfigurationStatuses(ctx, &installation, policies, playbooks, mappings, acceleratorProfiles, maintenance, nodeConfigs, snapshot, nil); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("update child configuration statuses", err))
+	// A refused child status write does not stop the pass: on a server
+	// without CRD validation ratcheting (Kubernetes 1.29) the API refuses
+	// every write to a stored object that breaks a newer admission rule, and
+	// that object must not hold back TLS renewal or the rollout of its
+	// installation. The error is reported at the end of the pass, and joined
+	// to the error of a later step that fails.
+	childStatusErr := r.updateChildConfigurationStatuses(ctx, &installation, policies, playbooks, mappings, acceleratorProfiles, maintenance, nodeConfigs, snapshot, nil)
+	if childStatusErr != nil {
+		childStatusErr = stepFailed("update child configuration statuses", childStatusErr)
+	}
+	fail := func(stepErr error) (ctrl.Result, error) {
+		return ctrl.Result{}, errors.Join(r.updateReconcileFailure(ctx, &installation, snapshot, stepErr), childStatusErr)
 	}
 
 	if err := r.targetNamespaceExists(ctx, &installation); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, err)
+		return fail(err)
 	}
 
 	// TLS material is settled before anything that mounts it is created or
@@ -320,69 +330,69 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 	// installation stopped authenticating about a year after it was made.
 	pkiResult, err := r.ReconcilePKI(ctx, &installation, time.Now())
 	if err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile TLS material", err))
+		return fail(stepFailed("reconcile TLS material", err))
 	}
 
 	if err := r.ensureConfigMap(ctx, &installation, runtimeConfigMap(&installation, snapshot)); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile runtime ConfigMap", err))
+		return fail(stepFailed("reconcile runtime ConfigMap", err))
 	}
 	if err := r.ensureConfigMap(ctx, &installation, playbooksConfigMap(&installation, snapshot)); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile playbooks ConfigMap", err))
+		return fail(stepFailed("reconcile playbooks ConfigMap", err))
 	}
 	if err := r.ensureAutoscalerStatusAccess(ctx, &installation); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile autoscaler status access", err))
+		return fail(stepFailed("reconcile autoscaler status access", err))
 	}
 	if err := r.ensureAgentAuthAccess(ctx, &installation); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile agent authentication access", err))
+		return fail(stepFailed("reconcile agent authentication access", err))
 	}
 	if err := r.ensureInventorySummary(ctx, &installation); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile inventory summary", err))
+		return fail(stepFailed("reconcile inventory summary", err))
 	}
 	if err := r.ensureRuntimeConfigAccess(ctx, &installation); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile runtime configuration access", err))
+		return fail(stepFailed("reconcile runtime configuration access", err))
 	}
 	if err := r.ensureServiceAccount(ctx, &installation, controllerServiceAccount(&installation)); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile controller ServiceAccount", err))
+		return fail(stepFailed("reconcile controller ServiceAccount", err))
 	}
 	if err := r.ensureServiceAccount(ctx, &installation, agentServiceAccount(&installation)); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile agent ServiceAccount", err))
+		return fail(stepFailed("reconcile agent ServiceAccount", err))
 	}
 	missingRoles, err := r.ensureControllerAccess(ctx, &installation)
 	if err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile controller access", err))
+		return fail(stepFailed("reconcile controller access", err))
 	}
 	if err := r.setLegacyControllerRole(ctx, &installation, len(missingRoles) == 0); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("record the legacy controller role", err))
+		return fail(stepFailed("record the legacy controller role", err))
 	}
 	if err := r.ensureNodeEventsAccess(ctx, &installation); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile controller node-event access", err))
+		return fail(stepFailed("reconcile controller node-event access", err))
 	}
 	if err := r.ensureService(ctx, &installation, controllerService(&installation)); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile controller Service", err))
+		return fail(stepFailed("reconcile controller Service", err))
 	}
 	if installation.Spec.WorkflowStore.Type == "SQLite" {
 		// Postgres installations have no state PVC: the database owns
 		// durability and the controller becomes stateless.
 		claim, err := controllerPVC(&installation)
 		if err != nil {
-			return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("render controller PersistentVolumeClaim", err))
+			return fail(stepFailed("render controller PersistentVolumeClaim", err))
 		}
 		if err := r.ensurePersistentVolumeClaim(ctx, &installation, claim); err != nil {
-			return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile controller PersistentVolumeClaim", err))
+			return fail(stepFailed("reconcile controller PersistentVolumeClaim", err))
 		}
 	}
 	deployment, err := controllerDeployment(&installation, snapshot, pkiResult.Revisions.Controller)
 	if err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("render controller Deployment", err))
+		return fail(stepFailed("render controller Deployment", err))
 	}
 	replaced, err := r.replaceDeployment(ctx, &installation, deployment)
 	if err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile controller Deployment", err))
+		return fail(stepFailed("reconcile controller Deployment", err))
 	}
 	r.reportIncidentRetention(&installation, replaced, deployment)
 	for _, agents := range agentDaemonSets(&installation, snapshot, pkiResult.Revisions.Agent) {
 		if err := r.ensureDaemonSet(ctx, &installation, agents); err != nil {
-			return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile agent DaemonSet "+agents.Name, err))
+			return fail(stepFailed("reconcile agent DaemonSet "+agents.Name, err))
 		}
 	}
 	// Remove the agent DaemonSets this configuration does not run: the
@@ -392,23 +402,26 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 	// installation are removed.
 	for _, name := range retiredAgentDaemonSets(&installation, snapshot) {
 		if err := r.removeOwnedDaemonSet(ctx, &installation, name); err != nil {
-			return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("remove agent DaemonSet "+name, err))
+			return fail(stepFailed("remove agent DaemonSet "+name, err))
 		}
 	}
 	if err := r.ensurePDB(ctx, &installation, controllerPDB(&installation)); err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile controller PodDisruptionBudget", err))
+		return fail(stepFailed("reconcile controller PodDisruptionBudget", err))
 	}
 	observability, err := r.reconcileObservability(ctx, &installation)
 	if err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("reconcile observability", err))
+		return fail(stepFailed("reconcile observability", err))
 	}
 
 	ready, readinessMessage, err := r.runtimeReady(ctx, &installation)
 	if err != nil {
-		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, stepFailed("check runtime readiness", err))
+		return fail(stepFailed("check runtime readiness", err))
 	}
 	if len(missingRoles) > 0 {
 		ready, readinessMessage = false, missingControllerClusterRolesMessage(missingRoles)
+	}
+	if childStatusErr != nil {
+		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, childStatusErr)
 	}
 	if err := r.updateStatus(ctx, &installation, snapshot, nil, ready, readinessMessage, observability...); err != nil {
 		return ctrl.Result{}, err
