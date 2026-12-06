@@ -10,7 +10,9 @@ reports; it has no human-facing routes and is not documented for direct use.
 For routes that require operator authentication, use an `Authorization: Bearer`
 credential or a signed-in panel session. The route determines the permissions
 required. The Alertmanager and vmalert ingestion routes both require the
-separate webhook bearer token.
+separate webhook bearer token. The development-only controller flag
+`-allow-insecure-webhook` turns that requirement off; do not set it on a
+cluster others can reach.
 
 - **Kubernetes credential (recommended on managed installations).** The API
   server can verify a ServiceAccount token or an OIDC user token. The
@@ -42,7 +44,9 @@ header: **password users** declared in `spec.auth.users`
 (`GET /api/v1/auth/oidc/login` → provider →
 `GET /api/v1/auth/oidc/callback`). `GET /api/v1/session` returns the
 current session's identity; audit rows record the verified user. A request
-that carries more than one session cookie is treated as signed out. The
+that carries more than one session cookie is treated as signed out. A
+session from a password or SSO sign-in lasts 12 hours. A password session
+also ends when that user's password hash changes. The
 controller holds at most 16 sessions per user and 4096 in all: a user's
 sign-in past 16 ends that user's oldest session, and past 4096 a sign-in is
 refused with `503` and `Retry-After` until a session ends or expires.
@@ -868,10 +872,25 @@ another zone of this pool. Zone constraints of the pods on this node could
 not be read."), and either `unavailable:
 null` or `unavailable: {reason}` when it could not be computed
 (`WorkloadListingFailed`, `WorkloadListingTimeout`, `NoPendingStep`,
-`PayloadTooLarge`). `digest` is `sha256:` over the canonical document with an
+`PayloadTooLarge`). `affected_jobs` lists the affected training jobs and is
+not limited by `maxItems`: per job, `namespace`, `owner` (`api_version`,
+`kind`, `name`, `uid`; absent for a worker whose owner is not resolved, which
+has its own entry), `last_checkpoint` (`received_at`, `age_seconds`,
+`source`), `recovery` (`progress_status`, `infrastructure_ready_at`,
+`progress_confirmed_at`, `checkpoint_age_at_decision_seconds`,
+`steps_after_checkpoint`, `confirmed_repeated_steps`) and `workers`, each with
+`source`, `observed_at`, `worker_recreation`, `completion_index`,
+`controller_state`, `namespace`, `pod`, `pod_uid`, `owners` (`api_version`,
+`kind`, `name`, `uid`) and `owner_unknown_reason`. When the incident's
+training workers could not be read from the workflow store,
+`affected_jobs_unavailable` is `SnapshotReadFailed` and `affected_jobs` is
+null. `zone_constraints` (`zone`, `pods`, `persistent_volumes`) is present
+only when the replacement record counted pods bound to the node's zone. `digest` is `sha256:` over the canonical document with an
 empty digest field; a recompute is a new record with a new digest, and the
 newest by `computed_at` is the round's current one. The preview counts only
 what it listed: it never estimates lost or saved training progress.
+Every caller with the operator `get` permission receives the whole record,
+including workload namespaces, Pod names and owner names.
 
 Each itemised workload may carry `owner_chain` (its controller references
 as `Kind/name`) and a `context` object filled by the **read-only context
@@ -1206,9 +1225,13 @@ Create strict-decodes `{"actor","nodes":[…],"vendor","tenant?","cluster?",
 is a positive Go duration string (`30m`, `12h`); `expires_at` is RFC3339 and
 must leave at least five minutes after the earliest instant the qualification
 could become ready. The cohort is at most 32 nodes, every member must be
-`Exact` against the same profile and compiled configuration, and the tenant
-and cluster are derived from the controller-owned node labels, never copied
-from the request. Observe strict-decodes only `{"actor","resource_version?"}`;
+`Exact` against the same profile and compiled configuration and carry the
+same tenant and cluster. The tenant and cluster are read from the node labels
+`kubeneuron.io/tenant` and `kubeneuron.io/cluster`, never copied from the
+request. KubeNeuron does not set or protect these labels: whoever may label
+Nodes decides them. A request whose `tenant` or `cluster` differs from a
+node's labels, or a cohort whose nodes differ among themselves, is refused
+with `409`. Observe strict-decodes only `{"actor","resource_version?"}`;
 the controller captures all evidence itself. Both mutations require an
 `Idempotency-Key`, are fenced to the elected leader, and share the
 per-source quotas above (`20/min` create, `30/min` observe).

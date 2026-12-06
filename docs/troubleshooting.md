@@ -78,12 +78,17 @@ Readiness = a durable controller registration acknowledgment in the last
 
 1. Controller up? `kubectl -n <ns> logs deploy/<name>-controller`
 2. TLS: agent logs showing certificate verification errors → wrong CA
-   bundle, expired leaf (>100-day leaves are rejected), or a URI SAN that
-   does not match `spiffe://kubeneuron.io/installation/<ROOT_UID>/agent`
-   (did you recreate the root? the UID changed).
-3. Token: `403` on registration → TokenReview rejected the projected token
-   (wrong audience/ServiceAccount) or the Pod/DaemonSet binding check
-   failed.
+   bundle or an expired leaf.
+3. `401` on registration → the token was not accepted: wrong audience, or
+   not a valid projected token. `403` on registration → the certificate or
+   the Pod binding was refused: a leaf valid for more than 100 days, a URI
+   SAN that does not match
+   `spiffe://kubeneuron.io/installation/<ROOT_UID>/agent` (did you recreate
+   the root? the UID changed), an unexpected ServiceAccount, or a Pod that is
+   not a running agent Pod of the installation's DaemonSet. The agent log
+   shows only the status code, and the controller does not log which check
+   failed; `kubeneuron_auth_failures_total{api="agent"}` counts the
+   refusals.
 4. A first `403` right after a rollout is normal (token projection racing
    the first heartbeat); it must clear within one 30 s retry.
 

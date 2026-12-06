@@ -476,7 +476,12 @@ nothing new and changes nothing.
   state `not-read-this-term`: it is the reason every step that would cordon,
   drain, evict, recycle or replace a node is held on every node (see [Before the first read](#when-kubeneuron-only-observes)).
   A source whose reads fail says so on that row; once read, a later failed read
-  adds an `unknown` row and the other rows stay those of the read before. A
+  adds an `unknown` row and the other rows stay those of the read before.
+  A failed read of DRA ResourceSlices is the exception: it adds no row. The
+  controller holds the pending faults of those devices, writes `could not
+  read device health from the DRA ResourceSlices; their pending faults are
+  held` to its log and counts the read in
+  `kubeneuron_dra_health_reads_total` by `outcome`. A
   node another repairer acts on has a row with the rule `other-repairer`.
 - **Text.** The explanation is KubeNeuron's own. What a source reports is
   shown only as its reason, cut to 256 characters; a condition's message and a

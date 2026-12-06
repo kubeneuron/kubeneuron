@@ -30,8 +30,9 @@ drain-and-reset → reboot → driver remediation → hardware escalation.
   controller by the Managed store or through your Alertmanager (slow
   path), converging on one incident per (target, class).
 - **No new trust surface for actions** — agents poll a durable work queue
-  over their existing mTLS + Pod-token channel; nodes run no listener and
-  hold no server certificate.
+  over their existing mTLS + Pod-token channel; nodes accept no inbound
+  actions and hold no server certificate. The agent's only listener is
+  plain HTTP on port 9402, for probes and metrics.
 
 ## Where to start
 

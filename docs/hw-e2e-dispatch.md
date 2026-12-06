@@ -60,12 +60,22 @@ eksctl needs CloudFormation, EC2, and IAM role creation; bound every one:
 - EKS cluster names: `kubeneuron-e2e*`.
 - `ec2:RunInstances` with an instance-type condition allowing only
   `g4dn.*` and `m6i.large` (the CPU nodegroup).
-- `iam:CreateRole` only with a mandatory `iam:PermissionsBoundary` — attach
-  a boundary policy that denies `iam:*` (except read), `organizations:*`,
-  and `account:*`, so no role eksctl creates can mint further IAM power.
-- `iam:CreateRole`/`DeleteRole`/`PutRolePolicy` resources:
-  `arn:aws:iam::*:role/eksctl-kubeneuron-e2e*` and
+- `iam:CreateRole`: the scripts set no permissions boundary, so a policy
+  that requires `iam:PermissionsBoundary` makes cluster creation fail.
+- `iam:CreateRole`, `TagRole`, `GetRole`, `ListRoleTags`,
+  `UpdateAssumeRolePolicy`, `PutRolePolicy`, `ListRolePolicies`,
+  `ListAttachedRolePolicies`, `DeleteRolePolicy`, `DetachRolePolicy` and
+  `DeleteRole` resources: `arn:aws:iam::*:role/eksctl-kubeneuron-e2e*` and
   `arn:aws:iam::*:role/kubeneuron-e2e*` (the run-scoped recycle role).
+- ECR: `ecr:GetAuthorizationToken` on `*`; `ecr:DescribeRepositories`,
+  `CreateRepository`, `BatchDeleteImage` and the ECR push actions
+  (`BatchCheckLayerAvailability`, `InitiateLayerUpload`, `UploadLayerPart`,
+  `CompleteLayerUpload`, `PutImage`) on
+  `arn:aws:ecr:us-east-1:*:repository/kubeneuron/*` (the repositories
+  `kubeneuron/operator`, `kubeneuron/controller` and `kubeneuron/agent`).
+- eksctl creates an IAM OIDC provider for the cluster and deletes it with
+  the cluster; the role needs the IAM actions eksctl documents for that.
+  The sweep does not delete a leftover OIDC provider.
 
 ## 4. Wire it
 
