@@ -104,5 +104,8 @@ helm upgrade --install kubeneuron ./deploy/helm/kubeneuron \
   --set-json 'agentAdapters=[{"vendor":"amd","options":{"tool":"amd-smi"}}]'
 ```
 
-The adapter must be registered in the agent image. See
+The adapter must be registered in the agent image. The published agent image
+registers only the NVIDIA adapter, so the `amd` entry above is an example for a
+custom agent build; a vendor that has no registered adapter gets a not-ready
+report on every node. See
 [docs/operations.md](../../../docs/operations.md#accelerator-adapters-in-the-agent).

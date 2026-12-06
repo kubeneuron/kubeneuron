@@ -1,7 +1,8 @@
 # KubeNeuron operator chart values.
 #
-# The chart deploys only the cluster-scoped CRDs and the operator. Creating
-# a KubeNeuron installation (controller, agents, TLS Secrets, tokens) is a
+# The chart deploys the CRDs, the operator, its RBAC objects and a pre-delete
+# check Job (the chart README lists them). It creates no KubeNeuron
+# installation: creating one (controller, agents, TLS Secrets, tokens) is a
 # separate, deliberate step — see the production install guide.
 # Approval previews default to enabled on that installation. To opt out, set
 # spec.safety.impactPreview.enabled to false on its KubeNeuron resource.
@@ -60,7 +61,10 @@ dcgmExporterNamespaces:
 #
 # A vendor enabled here starts on every accelerator node of a mixed fleet; on
 # a node without that vendor's hardware the adapter reports "not present" and
-# the agent skips it quietly.
+# the agent skips it quietly. The published agent image registers only the
+# NVIDIA adapter. A vendor listed here that has no registered adapter gets a
+# not-ready report on every node. The amd entry below is an example for a
+# custom agent build that registers an AMD adapter.
 #
 # agentAdapters:
 #   - vendor: amd
@@ -77,15 +81,15 @@ agentAdapters: []
 # mode. See docs/playbook-authoring.md, "Recovery modes".
 #
 # WARNING: Automatic mode acts without asking. For the node pools and fault
-# classes you list here, KubeNeuron drains the node and restarts or replaces
-# it through your cloud provider's API as soon as the conditions of your
-# policy are met. Workloads on that node are stopped. A replacement instance
-# may not be available, and the cloud provider bills instances according to
-# its own terms. When replacement adds a node first, two instances run and
-# are billed until the old one is removed, and your quota must allow the
-# extra instance. You are responsible for the policy you set here and for
-# its effect on your workloads. Start in dry-run, then in approval mode,
-# before enabling automatic mode.
+# classes you list in a GPURemediationPolicy, KubeNeuron drains the node and
+# restarts or replaces it through your cloud provider's API as soon as the
+# conditions of your policy are met. Workloads on that node are stopped. A
+# replacement instance may not be available, and the cloud provider bills
+# instances according to its own terms. When replacement adds a node first,
+# two instances run and are billed until the old one is removed, and your
+# quota must allow the extra instance. You are responsible for the policy you
+# set and for its effect on your workloads. Start in dry-run, then in
+# approval mode, before enabling automatic mode.
 
 nodeSelector: {}
 tolerations: []

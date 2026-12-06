@@ -20,7 +20,7 @@ set -euo pipefail
 #
 # Flags: see usage below, or run it with --help.
 #
-# Requirements: kubectl (>=1.29 server), openssl. For uninstall: jq and curl. For --version: gh.
+# Requirements: kubectl (>=1.29 server), openssl. For uninstall: jq and curl. For --version: curl, and gh when the plain download fails.
 # For the panel password hash: htpasswd, or a kubeneuronctl binary.
 
 NAME=kubeneuron
@@ -81,6 +81,11 @@ Flags:
   --skip-open-incident-check   uninstall even with unfinished cloud replacements; the check
                          still runs and lists them as a warning
   --yes                  confirm --delete-data without an interactive prompt
+
+Environment:
+  KUBENEURON_REPO OWNER/REPO  GitHub repository where --version looks up and downloads
+                         the release (default: kubeneuron/kubeneuron). The images still
+                         come from ghcr.io/kubeneuron/kubeneuron. No effect with --manifest.
 USAGE
 }
 
