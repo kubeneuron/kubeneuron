@@ -9,7 +9,8 @@ type FaultLocation string
 
 const (
 	// LocationThisNode: a device fault the node's own accelerator reported,
-	// with no other node showing the same class at the same time.
+	// with no other node having an open incident of the same class opened
+	// within the evidence window of this one.
 	LocationThisNode FaultLocation = "this-node"
 	// LocationShared: the same class on several nodes within a short window,
 	// which looks like one cause (a driver rollout, a fabric, monitoring)
