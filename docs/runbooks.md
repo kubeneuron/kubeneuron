@@ -60,7 +60,9 @@ quarantine, hardware escalation. Do not return the GPU to service.
 
 ≥8 uncorrectable remapped rows: the remap budget (bank exhaustion proxy) is
 nearly spent. Plan RMA before `GpuRowRemapFailure` fires in production
-hours.
+hours. The alert opens a `row-remap-budget` incident: the `cloud` policy
+pack only observes it, and the `bare-metal-alpha` pack runs the `rma`
+playbook, which cordons the node and asks for approval before the drain.
 
 ### GpuNvlinkCrcErrors
 
@@ -408,8 +410,8 @@ them has a target left.
 Automation deliberately stopped: quarantine after flapping, a rejected
 approval, or an exhausted escalation ladder. Read the incident's audit
 trail (`kubeneuronctl incidents show <id>`), fix or RMA the underlying
-issue, then `resolve` with your actor identity. The node stays cordoned
-until a human decides.
+issue, then `resolve` with your actor identity. If a step of the incident
+cordoned the node, it stays cordoned until `resolve`.
 
 ### KubeNeuronSignalsDropped
 
@@ -553,8 +555,11 @@ token or the account check, logs `operator single sign-on refused` with a
 reason. It counts in the per-source limiter, so a source that reaches the
 limit gets `429` and no line, but it is not counted in
 `kubeneuron_auth_failures_total` on any surface, so it does not raise this
-alert. A request the limiter refuses and a failure on the `agent` surface log
-no line. Verify that the token Secrets match what callers hold. On the `agent`
+alert. On the `operator` surface, a request refused with `503` while too
+many authentications are in flight, and one refused with `429` because its
+source is blocked and the credential was already refused, count in this
+metric but log no line. A failure on the `agent` surface logs no line
+either. Verify that the token Secrets match what callers hold. On the `agent`
 API, a node whose clock runs several minutes behind is another cause: agents'
 ServiceAccount tokens expire after 20 minutes, the kubelet of that node
 replaces a token late, and the agent presents it after it has expired. Check
