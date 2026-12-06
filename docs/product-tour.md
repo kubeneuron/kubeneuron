@@ -3,8 +3,8 @@
 What KubeNeuron does and how you use it, on live, moving data. The panel
 and Grafana visuals below were captured against a real controller driving
 a simulated four-node GPU fleet (`go run ./test/paneldemo .` — the same
-controller binary, playbooks, and API as production, with synthetic XID
-events). The identical flow has also been proven end to end on real
+controller code and API as production, run in-process with the repository's
+sample playbooks in `configs/`, with synthetic XID events). The identical flow has also been proven end to end on real
 hardware — see [Proven on real hardware](#proven-on-real-hardware).
 
 **Demo video:** [kubeneuron-demo.webm](assets/tour/kubeneuron-demo.webm) —
@@ -25,7 +25,7 @@ Three components, all shipped as distroless images:
 |---|---|---|
 | **operator** | Deployment | compiles your CRDs into an immutable config snapshot; owns controller/agent workloads |
 | **controller** | Deployment (1 replica SQLite / 2 replicas PostgreSQL HA) | the incident state machine, safety gates, REST API, this panel |
-| **agent** | DaemonSet on GPU nodes | kmsg XID watcher, `nvidia-smi` runtime evidence, action executor over mTLS |
+| **agent** | DaemonSet on the nodes `spec.agent.nodeSelector` selects (every node when unset) | kmsg XID watcher, `nvidia-smi` runtime evidence, action executor over mTLS |
 
 ## 1. Sign in as yourself
 
@@ -63,8 +63,8 @@ Clicking an incident opens its drawer: metadata, **playbook progress**
 (cordon ✓ → drain ✓ → collect-bundle ✓ → reboot, waiting), and the audit
 timeline. `Reboot` is declared `approval: Required` in the playbook — a
 CRD admission rule refuses reboot playbooks without it — so the incident
-holds in `AWAITING_APPROVAL`, for hours or days if need be, until someone
-decides. Approve and Reject exist only in that state.
+holds in `AWAITING_APPROVAL` until someone decides or the approval TTL
+(`spec.approvals.ttl`, 12h by default) runs out. Approve and Reject exist only in that state.
 
 ![Approval gate in the incident drawer](assets/tour/04-drawer-approval.png)
 
@@ -100,7 +100,7 @@ new executes, the pause itself is audited, and a banner stays up until an
 ## 7. Grafana: the fleet on one screen
 
 The shipped dashboard (`deploy/grafana/kubeneuron-dashboard.json`,
-23 panels) leads with the recovery row a capacity owner reads — GPU-hours
+35 panels) leads with the recovery row a capacity owner reads — GPU-hours
 degraded and returned to service, unattended-recovery share, MTTR p50/p90
 by class — and then covers both the fleet and KubeNeuron itself: incident
 states and rates, playbook step outcomes, escalations, gate denials, agent
@@ -147,8 +147,9 @@ replaced.
 ![Operator console — fleet node map](assets/tour/console-fleet.png)
 
 The **playbook** view renders each escalation ladder as a step flow. The
-destructive rungs (`ResetDevice`, `Reboot`, `RecycleNode`, `ReplaceNode`)
-are forced to require approval by the compiler; the action catalog beside
+whole-node rungs (`Reboot`, `RecycleNode`, `ReplaceNode`) are forced to
+require approval by the compiler, and the engine asks approval for every
+step that runs on the node, `GPUReset` included; the action catalog beside
 it is the closed set of allow-listed steps.
 
 ![Operator console — playbook editor and action catalog](assets/tour/console-playbooks.png)

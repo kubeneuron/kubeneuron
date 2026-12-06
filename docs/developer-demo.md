@@ -21,9 +21,9 @@ go test ./test/e2e/ -v -run TestDryRunLadderWithApproval
 ```
 
 Read the test: it posts an agent event for XID 79 ("GPU has fallen off the
-bus"), waits for the incident to park in `AWAITING_APPROVAL` on the reboot
-step, approves it via `POST /api/v1/incidents/{id}/approve`, and asserts
-the full dry-run audit trail down to `RESOLVED`.
+bus"), waits for the incident to park in `AWAITING_APPROVAL` at the first
+gated step (drain), approves it via `POST /api/v1/incidents/{id}/approve`,
+approves the later rounds as they come, and asserts the full dry-run audit trail down to `RESOLVED`.
 
 ## 3. Run the controller interactively
 

@@ -200,7 +200,8 @@ kubectl -n kube-neuron logs deploy/kubeneuron-controller | grep -F 'incident not
 To see what KubeNeuron does on a node of your cluster, run `kubeneuronctl remediate`
 with a node name from `kubectl get nodes`, as shown below. The incident shows the node's
 conditions and any training jobs on it, stays under the observe playbook, and
-closes after an hour without another signal. In DryRun KubeNeuron performs no
+closes after 24 hours without another signal (one hour with
+`--policy-pack bare-metal-alpha`). In DryRun KubeNeuron performs no
 node actions.
 
 ```sh
