@@ -94,6 +94,9 @@ any Grafana at it and import the dashboard (UID `kubeneuron-overview`).
 
 ![Grafana overview dashboard](assets/tour/grafana-dashboard.png)
 
+In this picture the recovery row is empty: its panels fill in as incidents
+close, and none of the four sample incidents has closed yet.
+
 The DCGM panels (ECC errors, GPU temperature) fill in when dcgm-exporter
 runs on the nodes; the alert pack next to the dashboard
 (`KubeNeuronIncidentNeedsHuman`, `KubeNeuronAgentSpoolBacklog`,
