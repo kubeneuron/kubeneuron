@@ -321,8 +321,8 @@ after the next probe. Before posting, the agent requires an exact versioned
 capability token; this prevents a new narrow-payload agent from corrupting
 inventory through a legacy full-node controller endpoint, but it is not a
 complete rolling-upgrade protocol. The server supplies the heartbeat time and
-agent registration cannot overwrite controller-owned platform, labels,
-actuation addresses, or pause state. This is a connectivity/persistence signal,
+agent registration cannot overwrite the platform, the labels read from the
+Kubernetes Node, actuation addresses, or pause state. This is a connectivity/persistence signal,
 not GPU health. Registration and event routes exist only on the controller's
 TLS 1.3 client-certificate listener at port 8443. Public health and the
 Alertmanager webhook remain on port 8080. In the operator-managed path the

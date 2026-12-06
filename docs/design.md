@@ -228,8 +228,9 @@ kernel /dev/kmsg, DCGM and nvidia-smi reads (and the AMD and AWS Neuron sources)
 The HTTP event and registration receivers, kernel watcher, and on-disk spool
 exist. Registration uses a versioned narrow agent-owned payload, returns
 success only after a store upsert, server-stamps the heartbeat, and drives
-agent readiness from a recent acknowledgment. It preserves controller-owned
-node metadata and fails closed against a legacy full-node registration route.
+agent readiness from a recent acknowledgment. It does not overwrite
+the node metadata registration does not carry, such as the labels read from the
+Kubernetes Node, and fails closed against a legacy full-node registration route.
 Spool replay is bounded, FIFO, and leaves a failed tail on disk. Registration
 and event transport authentication plus Kubernetes node authorization exist
 on the operator path, and the store keeps the Kubernetes Node UID of each node
@@ -1212,7 +1213,7 @@ Existing unit coverage includes selected XID parsing/mapping, playbook/state
 validation, safety behavior, kernel parsing, operator snapshot compilation,
 PVC mutation rules, generation-aware runtime readiness, ownership collisions,
 and stale Ready-condition clearing. Registration tests cover strict HTTP
-acknowledgment, preservation of controller-owned node fields, staleness, and
+acknowledgment, preservation of node fields registration does not carry, staleness, and
 loss/recovery transitions. A checked-in, CPU-only kind target installs and
 establishes all eight CRDs, exercises the CEL admission matrix of every kind
 except `AcceleratorRuntimeProfile`, whose CEL rules no harness checks, and
