@@ -1,10 +1,10 @@
-# Workload-safe GPU recovery — design record (v0.8.0)
+# Workload-safe GPU recovery — design record
 
 This historical design record describes decisions made for 0.x. See the [capability matrix](reference-capabilities.md) for current behavior and validation.
 
 
-Status: **design accepted for v0.8 development; implemented and released
-in v0.8.0 (published 2026-11-08 UTC, no longer published), validated by that
+Status: **design accepted; implemented and released in a 0.x release before
+v1.0.0-rc.1 (published 2026-11-08 UTC, no longer published), validated by that
 release's gates (unit, kind, the CPU-only examples fixture, and hardware runs on a
 single Tesla T4).** Recorded 2026-11-05. Every sentence below is
 a decision about what to build and in which order; what shipped, and with
@@ -16,7 +16,9 @@ Scope: the "Phases" section of the
 [checkpoint coordination design](checkpoint-coordination-design.md) (Phase 2:
 advisory at approval park, gang scope, documented adapters), the
 [MIG semantics decision](mig-decision.md) (blast radius named in the approval),
-and §2.4d of the [design document](design.md) (MIG is not a remediation unit).
+and §2.4d, Concurrency and lifecycle invariants, of the
+[design document](design.md#24d-concurrency-and-lifecycle-invariants) (MIG is
+not a remediation unit).
 
 ## The problem this release addresses
 
@@ -29,14 +31,14 @@ checkpointed first. Phase 1 checkpoint coordination gives an opted-in Pod a
 bounded warning at the moment of disruption; the six minutes an incident spends
 parked in `AWAITING_APPROVAL` are six minutes nobody told the job about.
 
-v0.8 closes that gap in one direction only: **the human sees more, the job gets
+This design closes that gap in one direction only: **the human sees more, the job gets
 more lead time, and no workload gains any power over the ladder.** The
 boundaries of Phase 1 are the boundaries of this release: a workload influences
 *how* it stops, never *whether*.
 
 ## Six decisions
 
-### S1. Device topology classification — read-only, fail-closed
+### Device topology classification: read-only, fail-closed
 
 **Decision.** A pure controller function `topology.Classify` renders a node's
 device layout into a closed enum (`whole-device`, `mig`, `time-sliced`,
@@ -49,7 +51,7 @@ holds — the node's capacity and GFD labels, the NVIDIA agent report — plus,
 behind an explicit opt-in, a read-only list of `resource.k8s.io/v1`
 ResourceSlices.
 
-**Rules.** The classifier can only narrow. For every input on which the v0.7
+**Rules.** The classifier can only narrow. For every input on which the existing
 reset gate (`allowNVIDIAReset`) refuses, the result stays refused; a `refused`
 classification additionally holds a reset the gate would have admitted. Missing
 or contradictory input is `unknown` and `unknown` is refused — there is no
@@ -75,7 +77,7 @@ and the RBAC grant is `list` on `resourceslices` alone. *A gauge per node*
 — rejected as a new series with a node label; the fleet already has a
 readiness page per node.
 
-### S2. Advisory at approval park
+### Advisory at approval park
 
 **Decision.** When an incident parks in `AWAITING_APPROVAL` and a `Drain` or
 `EvictGPUWorkload` step remains downstream, the controller stamps a **closed
@@ -102,7 +104,7 @@ let an advisory look like a veto window. *A single fleet-wide advisory event*
 — the Pod annotation is the only channel that reaches the trainer without a
 listener, and it is per-Pod by construction.
 
-### S3. Bounded gang coordination
+### Bounded gang coordination
 
 **Decision.** A Pod may declare `kubeneuron.io/checkpoint-group: <name>`
 (DNS label); a group is every Pod in the same namespace with the same value.
@@ -118,7 +120,7 @@ shortens only itself. Groups larger than `maxGroupSize` (default 64, ceiling
 preview says so. `crossNode` is **off by default**: the group is then the
 members on the same node (lead time for local ranks, zero new blast radius).
 There is no group leader, no aggregate state, and no derivation of a group from
-an owner reference in v0.8 — only the explicit annotation.
+an owner reference in this design — only the explicit annotation.
 
 **Alternatives rejected.** *Derive groups from Job/RayCluster/PyTorchJob
 owners* — convenient and wrong: an owner is not a checkpoint domain, and the
@@ -126,7 +128,7 @@ derivation would silently widen the stamp set when an operator changes its
 controller. *Wait for the whole gang to acknowledge* — a gang that cannot
 checkpoint would hold the ladder; the ceiling stays the ceiling.
 
-### S4. Impact preview for the human approve
+### Impact preview for the human approve
 
 **Decision.** At every park and re-park the controller computes a **durable,
 immutable** `impact-preview/v1` record bound to `(incident, epoch)`: the node
@@ -161,9 +163,9 @@ list timed out must not hold a reboot the policy already allowed; the
 `requireForApproval` opt-in is the only place that trade is made, and it is the
 operator's to make.
 
-### S5. Read-only context resolvers and examples
+### Read-only context resolvers and examples
 
-**Decision.** An "adapter" in v0.8 answers one question for the preview —
+**Decision.** An "adapter" in this design answers one question for the preview —
 *whose Pod is this* — and does nothing else. Three resolvers, each behind its
 own `impactPreview.workloadContext.<x>` opt-in and each granted read access
 on its group alone: `batchJobs` (owner reference to a `batch/v1` Job),
@@ -187,7 +189,7 @@ non-goal of this release and a test pins the RBAC verbs. *Ship the adapters as
 controller code* — an example a platform team can read and copy is worth more
 than a code path nobody has run on a real fleet, and it makes no claim.
 
-### S6. One eligibility function
+### One eligibility function
 
 **Decision.** A single `checkpoint.Evaluate(candidate, policy, class, op)`
 with closed codes (`policy-disabled`, `class-skipped`, `namespace-not-allowed`,
@@ -195,9 +197,10 @@ with closed codes (`policy-disabled`, `class-skipped`, `namespace-not-allowed`,
 `group-too-large`, `budget-exhausted`, `platform-unsupported`,
 `no-disruption`) is used by the Phase 1 request, the advisory, the group
 stamp and the preview, so the four surfaces cannot disagree about who is
-eligible. Device-scoped eligibility comes **only** from S1 and the existing
+eligible. Device-scoped eligibility comes **only** from
+[Device topology classification](#device-topology-classification-read-only-fail-closed) and the existing
 `AcceleratorRuntimeProfile` gate; the profile gains no field that widens
-permission in v0.8. The only profile change contemplated is a narrowing field,
+permission in this design. The only profile change contemplated is a narrowing field,
 `partitionPolicy: Refuse`, whose single admissible value is also its default
 and which exists so a later decision under the MIG page needs no API change.
 
@@ -237,30 +240,30 @@ on `batch/jobs`, `list` on `kueue.x-k8s.io` `workloads` and get/list/watch on
 The `-checkpoint` role holds `patch` on `pods` and is bound only while
 `checkpointCoordination.enabled` is true. Independently of these opt-ins, the
 controller always holds `get` on `batch/jobs`, `jobset.x-k8s.io/jobsets` and
-`ray.io/{rayclusters,rayjobs}` to map an incident's pods to their jobs. The
-security review for v0.8 checks exactly this diff.
+`ray.io/{rayclusters,rayjobs}` to map an incident's pods to their jobs. A test
+pins the verbs of these roles.
 
 ## Policy shape
 
 All new blocks are optional and off when absent, except `impactPreview`,
 which is on when absent (`enabled` defaults to `true`), with the same three
-validation layers as v0.6 (CEL at admission, the operator's compiler, the
-controller's runtime config); a rejected policy leaves the previous one in
+validation layers as the existing policy blocks (CEL at admission, the
+operator's compiler, the controller's runtime config); a rejected policy leaves the previous one in
 force:
 
 ```yaml
 spec:
   safety:
-    checkpointCoordination:        # v0.6, unchanged
-      advisory:   {enabled: false, budget: 10s}            # S2; requires checkpointCoordination.enabled
-      groups:     {enabled: false, maxGroupSize: 64, crossNode: false}   # S3; same requirement
-    impactPreview:                 # S4
+    checkpointCoordination:        # unchanged
+      advisory:   {enabled: false, budget: 10s}            # Advisory at approval park; requires checkpointCoordination.enabled
+      groups:     {enabled: false, maxGroupSize: 64, crossNode: false}   # Bounded gang coordination; same requirement
+    impactPreview:                 # Impact preview for the human approve
       enabled: true
       budget: 15s
       maxItems: 200
       requireForApproval: false    # requires impactPreview.enabled
-      workloadContext: {batchJobs: false, kueue: false, kuberay: false}  # S5
-    topologyClassifier:            # S1; always on, no enabled switch
+      workloadContext: {batchJobs: false, kueue: false, kuberay: false}  # Read-only context resolvers and examples
+    topologyClassifier:            # Device topology classification; always on, no enabled switch
       dra: {enabled: false}        # the only knob: read ResourceSlices
 ```
 
@@ -272,7 +275,7 @@ spec:
   was bound). Migrations are
   forward-only and lockstep for SQLite and PostgreSQL; rollback follows the
   existing rule — restore the pre-upgrade snapshot, never run the old binary on
-  the new schema — and the upgrade page will say so before v0.8 ships.
+  the new schema — and the upgrade page says so.
 - Audit: new `action` values on the incident audit trail —
   `checkpoint-advisory`, `checkpoint-advisory-withdraw`,
   `checkpoint-group-request`, `impact-preview-computed`,
@@ -295,19 +298,22 @@ spec:
 The hardware the project can rent is a single Tesla T4 on an EKS node. That
 machine can exercise time-slicing and an opted-in checkpointing Pod; it cannot
 partition into MIG instances and it cannot run a DRA driver. So MIG and DRA
-exist in v0.8 only as **refusals a classifier renders from read-only
-evidence**, exercised by unit and kind fixtures. The v0.8.0 release notes
-were to carry the sentence in the security boundary above verbatim and a block
-naming what the hardware gate did not cover. No public document will call any
-of this "validated", "pilot" or "supported with Kueue/Ray" before the
+exist in this design only as **refusals a classifier renders from read-only
+evidence**, exercised by unit and kind fixtures. No public document will
+call any of this "validated", "pilot" or "supported with Kueue/Ray" before the
 corresponding gate has passed on the code it describes.
 
 ## Order of work
 
-Design record (this page) → S1 classifier → S2 advisory → S4 preview with S6
-eligibility, store, API, CLI and UI → S5 resolvers in parallel with S3 groups
-→ examples and the kind fixture → documentation, runbooks and the capability
+Design record (this page) →
+[Device topology classification](#device-topology-classification-read-only-fail-closed)
+→ [Advisory at approval park](#advisory-at-approval-park) →
+[Impact preview for the human approve](#impact-preview-for-the-human-approve)
+with [One eligibility function](#one-eligibility-function), store, API, CLI
+and UI →
+[Read-only context resolvers and examples](#read-only-context-resolvers-and-examples)
+in parallel with [Bounded gang coordination](#bounded-gang-coordination) →
+examples and the kind fixture → documentation, runbooks and the capability
 matrix → release preparation, the local and kind gates on the candidate, the
-hardware gate, tag and publication. The discovery gate that precedes feature
-code is a product decision recorded privately; it is not a code artifact and
-this page does not describe it.
+hardware gate, tag and publication. A discovery gate precedes feature code; it
+is not a code artifact and this page does not describe it.

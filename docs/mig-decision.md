@@ -136,9 +136,8 @@ Concretely, the decided semantics:
    which is a safe default rather than a placeholder.
 6. **Fix the inversion regardless of (5).** Two changes are correctness fixes,
    not part of the gated feature. The GPU resource name had to become a set
-   that includes `nvidia.com/mig-*` (and, for §1.3 of the definition plan,
-   other vendors' names); that is done: `podUsesGPU` now matches any
-   accelerator resource. Still open: a refusal on a partitioned device must say
+   that includes `nvidia.com/mig-*` (and other vendors' names); that is done:
+   `podUsesGPU` now matches any accelerator resource. Still open: a refusal on a partitioned device must say
    *why* — "GPU 0 is partitioned into MIG instances; per-instance reset is not
    a remediation unit" beats "cannot determine which processes hold GPU 0".
 
@@ -184,9 +183,8 @@ The current preflight cannot implement (3) as written:
 
 - Targeted eviction must select GPU pods by any accelerator resource, not by one
   constant.
-- The protection metric proposed in §3.1 of the definition plan
-  (`kubeneuron_destructive_steps_deferred_total{reason}`) gains a `mig-busy`
-  reason: on a MIG fleet, "we declined to reset because instance 3 was training"
+- The protection metric (`kubeneuron_destructive_steps_deferred_total{reason}`)
+  gains a `mig-busy` reason: on a MIG fleet, "we declined to reset because instance 3 was training"
   is the protection story, and it is invisible otherwise.
 - Approval text is part of the protection, not decoration. The blast-radius
   sentence is what makes B safe; if it cannot be rendered, the step must refuse.
@@ -218,8 +216,8 @@ Estimated cost: one rented A100 or H100 day, in the same shape as the existing
 
 ## What changed with this decision
 
-- [design.md §2.4d](design.md) — the MIG invariant now records the decided
-  parent semantics (all-instances-idle, enumerated blast radius, per-instance
+- [design.md §2.4d Concurrency and lifecycle invariants](design.md#24d-concurrency-and-lifecycle-invariants)
+  — the MIG invariant now records the decided parent semantics (all-instances-idle, enumerated blast radius, per-instance
   reset permanently rejected) instead of "semantics remain a gated decision".
 - `internal/agent/executor/executor.go` — the `MIG-` refusal's comment now
   states *why* the parent is the unit and what an implementation would owe,

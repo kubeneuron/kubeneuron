@@ -56,12 +56,12 @@ kubeneuronctl --server http://127.0.0.1:8080 readiness "$worker"
 Under `status.conditions`, look for `type: Ready`, `status: "True"` and
 `reason: Compiled`. This condition tells you whether the operator compiled
 the profile. For the worker's readiness decision, open **Readiness** in the
-panel or use the single-node command above. In the rc.3 CLI, the fleet
+panel or use the single-node command above. In the v1.0.0-rc.3 CLI, the fleet
 `kubeneuronctl readiness` table also has a `PROFILE` column.
 
 On a CPU-only kind worker with the published rc.2 controller, the profile
 reported `Ready=True` and `Compiled` while the worker's readiness remained
-`Unknown` with `EvidenceStale`. In the rc.3 controller code, a worker
+`Unknown` with `EvidenceStale`. In the v1.0.0-rc.3 controller code, a worker
 whose agent reports no GPUs and whose node has no accelerator resources or
 labels gets
 `NotApplicable` with reason `NoAccelerators`: **Readiness** names the worker

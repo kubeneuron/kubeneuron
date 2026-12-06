@@ -3,7 +3,7 @@
 This historical design record describes decisions made for 0.x. See the [capability matrix](reference-capabilities.md) for current behavior and validation.
 
 
-Status: **Phase 1 implemented and released in v0.6.0**; v0.8.0 added the advisory and group settings described in the
+Status: **Phase 1 implemented and released before v1.0.0-rc.1**; a later 0.x release added the advisory and group settings described in the
 [workload-safe recovery design record](workload-safe-recovery-design.md).
 Nothing in this document is a claim that the feature has been exercised on
 GPU hardware: the release source passed the full AWS hardware harness on
@@ -125,7 +125,8 @@ from the Pod: a stamp of the same incident already on the Pod resolves to the
 *earlier* of the stamp and the fresh proposal, so a crash cannot silently
 restart an 8-minute grant, and an already-expired stamp is found expired and
 disrupted immediately. This is the same shape as the "durable bit is truth,
-the gate is a projection" invariant in [design.md §2.4d](design.md).
+the gate is a projection" invariant in
+[design.md §2.4d Concurrency and lifecycle invariants](design.md#24d-concurrency-and-lifecycle-invariants).
 
 The workload reads these with no RBAC at all through a downward-API volume:
 
@@ -409,11 +410,10 @@ paused before disrupting — counted once per step and only when a wait
 actually happened.
 
 **What is deliberately not claimed:** KubeNeuron cannot measure GPU-hours of
-training preserved. It does not know what the job would have lost, and inventing
-that number would be exactly the kind of claim this project spent two rounds
-purging. The honest artifact is "N disruptions, M coordinated, p50 wait 42s".
+training preserved. It does not know what the job would have lost, and it
+does not invent that number. The honest artifact is "N disruptions, M coordinated, p50 wait 42s".
 
-## Implementation (Phase 1, on `main`)
+## Implementation (Phase 1)
 
 | File | What it holds |
 |---|---|
@@ -432,7 +432,7 @@ purging. The honest artifact is "N disruptions, M coordinated, p50 wait 42s".
 
 ## Phases
 
-**Phase 1 — the protocol, single-pod scope.** *Released in v0.6.0
+**Phase 1 — the protocol, single-pod scope.** *Released before v1.0.0-rc.1
 (2026-10-11).* Opt-in annotation,
 request/acknowledge, bounded
 wait on `drain` and `evict_gpu_workload`, metrics, audit, dry-run visibility,
@@ -444,7 +444,7 @@ harness's CEL cases, the dual-store upgrade/rollback rehearsal and, on
 test-checkpoint`); it has **not** been exercised by a real checkpointing
 workload, and no such claim is made.
 
-**Phase 2 — lead time and gangs.** *Implemented and released in v0.8.0
+**Phase 2 — lead time and gangs.** *Implemented and released before v1.0.0-rc.1
 (published 2026-11-08) as designed in the
 [workload-safe recovery design record](workload-safe-recovery-design.md),
 validated by that release's gates (the gangs on CPU-only kind,
