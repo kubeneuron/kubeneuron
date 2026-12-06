@@ -81,6 +81,15 @@ func main() {
 	})
 	flap := safety.NewFlapDetector(cfg.Safety.Flap.Count, cfg.Safety.Flap.Window.Std())
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	// Restore and persist cooldowns, flap history and the global pause as the
+	// controller does when it takes the lead; without a store the pause
+	// button answers 503.
+	if err := gate.RestoreAndPersist(context.Background(), st, log); err != nil {
+		panic(fmt.Errorf("restore gate cooldowns: %w", err))
+	}
+	if err := flap.RestoreAndPersist(context.Background(), st, log); err != nil {
+		panic(fmt.Errorf("restore flap history: %w", err))
+	}
 
 	ctrl := controller.New(st, st, engine, gate, flap, nil, nil, &notify.Log{Logger: log}, log)
 	ctrl.SetTimings(10*time.Minute, time.Hour)
