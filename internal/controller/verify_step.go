@@ -27,7 +27,8 @@ var verifyStepPoll = 2 * time.Second
 //   - after a reboot in the same playbook run, a boot ID that is set and
 //     differs from the one the agent had when the reboot was sent;
 //   - for an incident that names a GPU, an accelerator report observed after
-//     then that lists the GPU.
+//     then that lists the GPU, where the node's agent reports one (see
+//     gpuReportedSince).
 //
 // Until then the step waits. At its timeout it fails, with the last reason
 // the evidence fell short, and the playbook goes on to its failure path.
@@ -94,18 +95,37 @@ func (c *Controller) verifyStepEvidence(ctx context.Context, inc *types.Incident
 // observed after since and lists the incident's GPU. The report carries the
 // agent's clock, so it counts only when stamped later than since by
 // verifyDriverClockMargin, as the driver probe VERIFYING reads.
+//
+// Where no report can exist, the step asks for none, by the rule VERIFYING
+// uses: this build has no runtime adapter for the incident's vendor, or no
+// runtime profile selects the node, so its agent holds observation. The
+// heartbeat and boot ID checked before are then the evidence. A current
+// report, where one exists all the same, must still be from after the step.
 func (c *Controller) gpuReportedSince(ctx context.Context, inc *types.Incident, since time.Time) error {
-	reports, ok := c.store.(store.AcceleratorReportStore)
-	if !ok {
-		return errors.New("accelerator report store is not configured")
-	}
 	vendor := inc.Vendor
+	attested := !vendor.Valid() || vendorRuntimeAttested(vendor)
 	if !vendor.Valid() {
 		vendor = types.AcceleratorVendorNVIDIA
 	}
+	reports, ok := c.store.(store.AcceleratorReportStore)
+	if !ok {
+		if !attested {
+			c.logReducedVerificationOnce(inc, vendor)
+			return nil
+		}
+		return errors.New("accelerator report store is not configured")
+	}
 	report, err := reports.GetAcceleratorReport(ctx, inc.Target.Node, vendor)
-	if err != nil {
-		return fmt.Errorf("no %s accelerator report for %s: %w", vendor, inc.Target.Node, err)
+	if err != nil || report == nil || time.Since(report.ObservedAt) > verifyEvidenceMaxAge {
+		if !attested {
+			c.logReducedVerificationOnce(inc, vendor)
+			return nil
+		}
+		absence := fmt.Sprintf("no current %s accelerator report for %s", vendor, inc.Target.Node)
+		if ok, reason := c.verifyWithoutCurrentReport(ctx, inc, vendor, absence); !ok {
+			return errors.New(reason)
+		}
+		return nil
 	}
 	if !report.ObservedAt.After(since.Add(verifyDriverClockMargin)) {
 		return fmt.Errorf("no %s accelerator report from %s since the step before ended", vendor, inc.Target.Node)

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -176,6 +177,60 @@ func TestVerifyAfterRebootFailsAtItsTimeoutWithoutAHeartbeat(t *testing.T) {
 	failedOnVerify(t, st, got, "no agent heartbeat from n1 since the step before ended")
 }
 
+// gpuVerifyRig is a playbook that cordons n1, verifies its GPU GPU-a and
+// uncordons it, with n1 labeled for the H100 runtime profile and its agent
+// sending heartbeats but no accelerator report. profiled installs that
+// profile.
+func gpuVerifyRig(t *testing.T, profiled bool) (*Controller, *sqlite.Store, *types.Incident) {
+	t.Helper()
+	c, st, _ := executionRig(t, []playbook.Step{
+		{Name: "cordon", Action: "platform.cordon"},
+		{Name: "verify", Action: "verify.gpu_health", Timeout: playbook.Duration(verifyStepTimeout)},
+		{Name: "uncordon", Action: "platform.uncordon"},
+	})
+	c.platform = &labelledNodes{Platform: &basePlatform{}, labels: map[string]map[string]string{"n1": h100Labels}}
+	if profiled {
+		if err := c.SetAcceleratorRuntimeProfiles([]config.AcceleratorRuntimeProfile{testNVIDIAResetProfile()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	register(t, c, "boot-1")
+	inc := rigIncident()
+	inc.Target.GPUUUID = "GPU-a"
+	if err := st.CreateIncident(context.Background(), inc); err != nil {
+		t.Fatal(err)
+	}
+	agent := &rigAgent{c: c, node: "n1", bootID: "boot-1"}
+	agent.serve(t)
+	keepRegistering(t, c, func() string { return "boot-1" })
+	return c, st, inc
+}
+
+// No runtime profile selects the node, so its agent sends no accelerator
+// report: the GPU verify step passes on the heartbeat, and the uncordon runs.
+func TestVerifyGPUWithoutARuntimeProfilePassesOnTheHeartbeat(t *testing.T) {
+	t.Parallel()
+	c, st, inc := gpuVerifyRig(t, false)
+
+	got := driveVerify(t, c, st, inc.ID)
+
+	if got.State != types.StateVerifying || !stepStarted(trail(t, st, inc.ID), "uncordon") {
+		t.Fatalf("state=%s, want VERIFYING after the uncordon%s", got.State, dump(trail(t, st, inc.ID)))
+	}
+}
+
+// A runtime profile selects the node, but no accelerator report comes after
+// the step before: the GPU verify step fails at its timeout, and the uncordon
+// does not run.
+func TestVerifyGPUOnAProfiledNodeFailsAtItsTimeoutWithoutAReport(t *testing.T) {
+	t.Parallel()
+	c, st, inc := gpuVerifyRig(t, true)
+
+	got := driveVerify(t, c, st, inc.ID)
+
+	failedOnVerify(t, st, got, "no current nvidia accelerator report for n1")
+}
+
 func mustNode(t *testing.T, st *sqlite.Store, name string) *types.Node {
 	t.Helper()
 	n, err := st.GetNode(context.Background(), name)
@@ -216,29 +271,54 @@ func TestVerifyStepEvidence(t *testing.T) {
 		seen    time.Duration // heartbeat relative to the step's start
 		report  *time.Duration
 		devices []string
+		vendor  types.AcceleratorVendor
+		profile int    // runtime profiles that select n1: two make the lookup fail
 		want    string // "" passes
 	}{
-		"heartbeat after the step before":          {step: nodeStep, seen: time.Second},
-		"heartbeat before the step began":          {step: nodeStep, seen: -time.Second, want: "no agent heartbeat"},
-		"new boot after a reboot":                  {actions: reboot, step: nodeStep, boot: "boot-2", seen: time.Second},
-		"old boot after a reboot":                  {actions: reboot, step: nodeStep, boot: "boot-1", seen: time.Second, want: "still reports the boot from before"},
-		"no boot ID after a reboot":                {actions: reboot, step: nodeStep, boot: "", seen: time.Second, want: "reports no boot ID"},
-		"a GPU step without a GPU needs no report": {step: gpuStep, seen: time.Second},
-		"GPU in a report after the step before":    {step: gpuStep, gpu: "GPU-a", seen: time.Second, report: ptr.To(verifyDriverClockMargin + time.Second), devices: []string{"GPU-a"}},
-		"GPU in a report within the clock margin":  {step: gpuStep, gpu: "GPU-a", seen: time.Second, report: ptr.To(verifyDriverClockMargin - time.Second), devices: []string{"GPU-a"}, want: "no nvidia accelerator report from n1"},
-		"GPU missing from the report":              {step: gpuStep, gpu: "GPU-a", seen: time.Second, report: ptr.To(verifyDriverClockMargin + time.Second), devices: []string{"GPU-b"}, want: "GPU GPU-a is missing"},
-		"no report":                                {step: gpuStep, gpu: "GPU-a", seen: time.Second, want: "no nvidia accelerator report for n1"},
+		"heartbeat after the step before":             {step: nodeStep, seen: time.Second},
+		"heartbeat before the step began":             {step: nodeStep, seen: -time.Second, want: "no agent heartbeat"},
+		"new boot after a reboot":                     {actions: reboot, step: nodeStep, boot: "boot-2", seen: time.Second},
+		"old boot after a reboot":                     {actions: reboot, step: nodeStep, boot: "boot-1", seen: time.Second, want: "still reports the boot from before"},
+		"no boot ID after a reboot":                   {actions: reboot, step: nodeStep, boot: "", seen: time.Second, want: "reports no boot ID"},
+		"a GPU step without a GPU needs no report":    {step: gpuStep, seen: time.Second},
+		"GPU in a report after the step before":       {step: gpuStep, gpu: "GPU-a", seen: time.Second, report: ptr.To(verifyDriverClockMargin + time.Second), devices: []string{"GPU-a"}},
+		"GPU in a report within the clock margin":     {step: gpuStep, gpu: "GPU-a", seen: time.Second, report: ptr.To(verifyDriverClockMargin - time.Second), devices: []string{"GPU-a"}, want: "no nvidia accelerator report from n1"},
+		"GPU missing from the report":                 {step: gpuStep, gpu: "GPU-a", seen: time.Second, report: ptr.To(verifyDriverClockMargin + time.Second), devices: []string{"GPU-b"}, want: "GPU GPU-a is missing"},
+		"no report and no profile":                    {step: gpuStep, gpu: "GPU-a", seen: time.Second},
+		"no report for the node a profile selects":    {step: gpuStep, gpu: "GPU-a", seen: time.Second, profile: 1, want: "no current nvidia accelerator report for n1"},
+		"no report and the profile lookup fails":      {step: gpuStep, gpu: "GPU-a", seen: time.Second, profile: 2, want: "cannot tell whether a runtime profile selects the node"},
+		"stale report for the node a profile selects": {step: gpuStep, gpu: "GPU-a", seen: time.Second, profile: 1, report: ptr.To(-verifyEvidenceMaxAge), devices: []string{"GPU-a"}, want: "no current nvidia accelerator report for n1"},
+		"AMD GPU without a report":                    {step: gpuStep, gpu: "GPU-a", seen: time.Second, vendor: types.AcceleratorVendorAMD},
+		"AMD GPU in a report from before the step":    {step: gpuStep, gpu: "GPU-a", seen: time.Second, vendor: types.AcceleratorVendorAMD, report: ptr.To(-time.Second), devices: []string{"GPU-a"}, want: "no amd accelerator report from n1"},
+		"AMD GPU without a heartbeat":                 {step: gpuStep, gpu: "GPU-a", seen: -time.Second, vendor: types.AcceleratorVendorAMD, want: "no agent heartbeat"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			since := time.Now().Add(-time.Minute)
 			c, st, inc := verifyEvidenceRig(t, since, tc.actions)
-			inc.Target.GPUUUID = tc.gpu
-			if err := st.UpsertNode(ctx, &types.Node{Name: "n1", BootID: tc.boot, AgentLastSeen: since.Add(tc.seen)}); err != nil {
+			inc.Target.GPUUUID, inc.Vendor = tc.gpu, tc.vendor
+			node := &types.Node{Name: "n1", BootID: tc.boot, AgentLastSeen: since.Add(tc.seen), Labels: map[string]string{"pool": "train"}}
+			if tc.profile > 0 {
+				profiles := []config.AcceleratorRuntimeProfile{testNVIDIAResetProfile()}
+				if tc.profile > 1 {
+					second := profiles[0]
+					second.Name = "second"
+					profiles = append(profiles, second)
+				}
+				if err := c.SetAcceleratorRuntimeProfiles(profiles); err != nil {
+					t.Fatal(err)
+				}
+				node.Labels = h100Labels
+			}
+			if err := st.UpsertNode(ctx, node); err != nil {
 				t.Fatal(err)
 			}
 			if tc.report != nil {
-				report := types.AgentAcceleratorReport{Node: "n1", Vendor: types.AcceleratorVendorNVIDIA, ObservedAt: since.Add(*tc.report),
+				vendor := tc.vendor
+				if vendor == "" {
+					vendor = types.AcceleratorVendorNVIDIA
+				}
+				report := types.AgentAcceleratorReport{Node: "n1", Vendor: vendor, ObservedAt: since.Add(*tc.report),
 					Readiness: types.AcceleratorReadinessReady, DriverVersion: "570.42", RuntimeVersion: "gpu-operator-25.3", TopologySafety: types.AcceleratorTopologyVerifiedUnpartitioned}
 				for _, id := range tc.devices {
 					report.Devices = append(report.Devices, types.AgentAcceleratorDevice{ID: id, Kind: types.AcceleratorDevicePhysical, Family: types.AcceleratorFamilyGPU})
