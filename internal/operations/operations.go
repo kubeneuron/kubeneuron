@@ -305,22 +305,23 @@ func (m *Manager) refuseGoneNode(ctx context.Context, node string) error {
 // refuseGoneNodeOutsideCluster is refuseGoneNode for the routes that judge a
 // node of the cluster without an agent: a node marked gone whose name the
 // cluster lists again is judged as such a node, and the controller's snapshot
-// builder leaves its stored record out. A failed read of the cluster is
-// ErrUnavailable.
-func (m *Manager) refuseGoneNodeOutsideCluster(ctx context.Context, node string) error {
+// builder leaves its stored record out. rejoined reports such a node, so the
+// caller leaves out the accelerator reports of the node that left as well. A
+// failed read of the cluster is ErrUnavailable.
+func (m *Manager) refuseGoneNodeOutsideCluster(ctx context.Context, node string) (rejoined bool, err error) {
 	gone := m.refuseGoneNode(ctx, node)
 	if gone == nil || m.nodeInCluster == nil {
-		return gone
+		return false, gone
 	}
 	found, err := m.nodeInCluster(ctx, node)
 	if err != nil {
 		m.log.Warn("gone node check: reading the cluster's node failed", "node", node, "err", err)
-		return errNodeInventoryUnavailable
+		return false, errNodeInventoryUnavailable
 	}
 	if found {
-		return nil
+		return true, nil
 	}
-	return gone
+	return false, gone
 }
 
 // errNodeInventoryUnavailable is ErrUnavailable with the text the API gives
@@ -341,7 +342,7 @@ func (m *Manager) NodeReadiness(ctx context.Context, node string) (*Readiness, e
 	if strings.TrimSpace(node) == "" {
 		return nil, owntext.New("node is required")
 	}
-	if err := m.refuseGoneNodeOutsideCluster(ctx, node); err != nil {
+	if _, err := m.refuseGoneNodeOutsideCluster(ctx, node); err != nil {
 		return nil, err
 	}
 	snapshot, err := m.buildSnapshot(ctx, node, decision.Request{Class: decision.ActionObserve})
@@ -647,12 +648,14 @@ func requireSnapshotScope(snapshot decision.Snapshot, tenant, cluster string) er
 // would otherwise accept any string as its device and store it. The snapshot
 // holds one report, picked by vendor, so the device is looked up in every
 // report the node has, as GET /api/v1/nodes/{name}/accelerators lists them.
-func (m *Manager) requireReportedDevice(ctx context.Context, snapshot decision.Snapshot, deviceID string) error {
+// A node marked gone that the cluster lists again (rejoined) has no report of
+// its own yet: the stored reports are those of the node that left.
+func (m *Manager) requireReportedDevice(ctx context.Context, snapshot decision.Snapshot, rejoined bool, deviceID string) error {
 	if deviceID == "" {
 		return nil
 	}
 	var reports []*types.AgentAcceleratorReport
-	if source, ok := m.workflow.(store.AcceleratorReportStore); ok {
+	if source, ok := m.workflow.(store.AcceleratorReportStore); ok && !rejoined {
 		listed, err := source.ListAcceleratorReports(ctx, snapshot.Node.Name)
 		if err != nil {
 			m.log.Warn("device check: reading the node's accelerator reports failed", "node", snapshot.Node.Name, "err", err)
@@ -1829,7 +1832,8 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 		decisionRequest.ElevatedAuthorizationGranted = request.ElevatedAuthorizationGranted
 		decisionRequest.DisruptionBudgetApproved = request.DisruptionBudgetApproved
 	}
-	if err := m.refuseGoneNodeOutsideCluster(ctx, request.Node); err != nil {
+	rejoined, err := m.refuseGoneNodeOutsideCluster(ctx, request.Node)
+	if err != nil {
 		return nil, false, err
 	}
 	snapshot, err := m.buildSnapshot(ctx, request.Node, decisionRequest)
@@ -1840,7 +1844,7 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 		return nil, false, err
 	}
 	request.Tenant, request.Cluster = scopeOrNodeLabels(snapshot, request.Tenant, request.Cluster)
-	if err := m.requireReportedDevice(ctx, snapshot, request.DeviceID); err != nil {
+	if err := m.requireReportedDevice(ctx, snapshot, rejoined, request.DeviceID); err != nil {
 		return nil, false, err
 	}
 	if request.Profile != HealthCheckPassive && m.workflow == nil {
@@ -2605,7 +2609,8 @@ func (m *Manager) CreateSimulation(ctx context.Context, actor string, request Si
 	} else if !errors.Is(lookupErr, store.ErrNotFound) {
 		return nil, false, lookupErr
 	}
-	if err := m.refuseGoneNodeOutsideCluster(ctx, request.Node); err != nil {
+	rejoined, err := m.refuseGoneNodeOutsideCluster(ctx, request.Node)
+	if err != nil {
 		return nil, false, err
 	}
 	snapshot, err := m.buildSnapshot(ctx, request.Node, decision.Request{
@@ -2618,7 +2623,7 @@ func (m *Manager) CreateSimulation(ctx context.Context, actor string, request Si
 		return nil, false, err
 	}
 	request.Tenant, request.Cluster = scopeOrNodeLabels(snapshot, request.Tenant, request.Cluster)
-	if err := m.requireReportedDevice(ctx, snapshot, request.DeviceID); err != nil {
+	if err := m.requireReportedDevice(ctx, snapshot, rejoined, request.DeviceID); err != nil {
 		return nil, false, err
 	}
 	var simulation, replayed *RemediationSimulation

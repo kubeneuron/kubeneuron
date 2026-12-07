@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/decision"
+	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -177,5 +178,81 @@ func twoVendorReport(vendor types.AcceleratorVendor, device string, observedAt t
 		TopologySafety: types.AcceleratorTopologyVerifiedUnpartitioned,
 		Readiness:      types.AcceleratorReadinessReady,
 		Devices:        []types.AgentAcceleratorDevice{{ID: device, Kind: types.AcceleratorDevicePhysical, Family: types.AcceleratorFamilyGPU}},
+	}
+}
+
+// TestADeviceIDOfANodeThatLeftIsRefusedOnTheNodeBackInTheCluster: a node
+// marked gone whose name the cluster lists again is judged without the
+// record and the reports of the node that left, so a device of those reports
+// is refused on both routes as on a node with no report, and nothing is
+// stored. Without a device the request is taken as before.
+func TestADeviceIDOfANodeThatLeftIsRefusedOnTheNodeBackInTheCluster(t *testing.T) {
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	ctx := context.Background()
+	now := time.Date(2026, 9, 5, 12, 0, 0, 0, time.UTC)
+	if err := st.UpsertAgentRegistration(ctx, &types.Node{Name: "gpu-a", UID: "node-uid-gpu-a", AgentLastSeen: now.Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertAcceleratorReport(ctx, twoVendorReport(types.AcceleratorVendorNVIDIA, "GPU-a", now)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkAgentNodeDeleted(ctx, "gpu-a", "node-uid-gpu-a", now); err != nil {
+		t.Fatal(err)
+	}
+	if record, err := st.GetNode(ctx, "gpu-a"); err != nil || record.DeletedAt == nil {
+		t.Fatalf("node record = %+v, %v, want one marked gone", record, err)
+	}
+	mgr := New(Options{
+		Resources: st,
+		Workflow:  st,
+		Now:       func() time.Time { return now },
+		// As the controller's operator builder judges a node back in the
+		// cluster: no stored record, no report.
+		BuildSnapshot: func(_ context.Context, node string, request decision.Request) (decision.Snapshot, error) {
+			snapshot := operationSnapshot(now, request)
+			snapshot.Node, snapshot.Report = types.Node{Name: node}, nil
+			return snapshot, nil
+		},
+		NodeInCluster: func(context.Context, string) (bool, error) { return true, nil },
+	})
+	const noReport = `node "gpu-a" has no accelerator report, so device "GPU-a" cannot be checked: leave device_id out, or send it once the node's agent has reported`
+	for _, tc := range []struct{ device, want string }{
+		{"GPU-a", noReport},
+		{"", ""},
+	} {
+		simulation, _, err := mgr.CreateSimulation(ctx, "alice", SimulationRequest{
+			Node: "gpu-a", DeviceID: tc.device, Class: types.ClassECCDBE,
+			Rationale: "check the device", IdempotencyKey: "simulation-" + tc.device,
+		})
+		if !refusedWith(err, tc.want) {
+			t.Fatalf("simulation of %q: err = %v, want %q", tc.device, err, tc.want)
+		}
+		if err == nil && simulation.DeviceID != "" {
+			t.Fatalf("simulation stored device %q", simulation.DeviceID)
+		}
+		run, _, err := mgr.CreateHealthCheck(ctx, "alice", HealthCheckRequest{
+			Node: "gpu-a", DeviceID: tc.device, Profile: HealthCheckPassive, Reason: "check the device", IdempotencyKey: "health-" + tc.device,
+		})
+		if !refusedWith(err, tc.want) {
+			t.Fatalf("health check of %q: err = %v, want %q", tc.device, err, tc.want)
+		}
+		if err == nil && run.DeviceID != "" {
+			t.Fatalf("health check stored device %q", run.DeviceID)
+		}
+	}
+	simulations, err := mgr.ListSimulations(ctx, OperationalListOptions{IncludeExpired: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := mgr.ListHealthChecks(ctx, OperationalListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(simulations) != 1 || simulations[0].DeviceID != "" || len(runs) != 1 || runs[0].DeviceID != "" {
+		t.Fatalf("stored simulations %+v and health checks %+v, want one of each without a device", simulations, runs)
 	}
 }
