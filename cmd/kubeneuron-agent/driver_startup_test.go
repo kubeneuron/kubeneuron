@@ -157,7 +157,8 @@ func pciBusOf(t *testing.T, bus map[string]string) string {
 // them ends on the fake driver, which passes every idle check and reset:
 // where the PCI bus lists no NVIDIA GPU they end on NoGPU, and otherwise on
 // NoDriver, which refuses every step on a device and names the missing
-// nvidia-smi, or the agent does not start. Only -fake-gpu takes the fake
+// nvidia-smi (on P1 also spec.agent.hostTooling, which is to be set), or the
+// agent does not start. Only -fake-gpu takes the fake
 // driver.
 func TestSelectDriverWithoutSMI(t *testing.T) {
 	smi := filepath.Join(t.TempDir(), "nvidia-smi")
@@ -176,9 +177,12 @@ func TestSelectDriverWithoutSMI(t *testing.T) {
 		want  string
 		says  string
 	}{
-		{"P1/P3 no driver flag, no NVIDIA GPU", driverFlags{}, cpu, noGPU, "no NVIDIA GPU on this node"},
-		{"P1/P3 no driver flag, NVIDIA GPU", driverFlags{}, gpu, noDriver, "no nvidia-smi at " + smi},
-		{"P1/P3 no driver flag, bus not readable", driverFlags{}, nil, noDriver, "no nvidia-smi at " + smi},
+		{"P1 node-level actions, no NVIDIA GPU", driverFlags{nodeActions: true}, cpu, noGPU, "no NVIDIA GPU on this node"},
+		{"P1 node-level actions, NVIDIA GPU", driverFlags{nodeActions: true}, gpu, noDriver, "no nvidia-smi at " + smi + ": set spec.agent.hostTooling"},
+		{"P1 node-level actions, bus not readable", driverFlags{nodeActions: true}, nil, noDriver, "no nvidia-smi at " + smi + ": set spec.agent.hostTooling"},
+		{"P3 no driver flag, no NVIDIA GPU", driverFlags{}, cpu, noGPU, "no NVIDIA GPU on this node"},
+		{"P3 no driver flag, NVIDIA GPU", driverFlags{}, gpu, noDriver, "no nvidia-smi at " + smi},
+		{"P3 no driver flag, bus not readable", driverFlags{}, nil, noDriver, "no nvidia-smi at " + smi},
 		{"P2 runtime devices, no NVIDIA GPU", driverFlags{runtimeDevices: true}, cpu, noGPU, "no NVIDIA GPU on this node"},
 		{"P2 runtime devices, NVIDIA GPU", driverFlags{runtimeDevices: true}, gpu, noDriver, "the container runtime injected no nvidia-smi"},
 		{"P2 runtime devices, bus not readable", driverFlags{runtimeDevices: true}, nil, noDriver, "the container runtime injected no nvidia-smi"},
@@ -215,8 +219,8 @@ func TestSelectDriverWithoutSMI(t *testing.T) {
 				"EnsureIdle": driver.EnsureIdle(context.Background(), 0),
 				"ResetGPU":   driver.ResetGPU(context.Background(), 0),
 			} {
-				if err == nil || !strings.Contains(err.Error(), tc.says) {
-					t.Errorf("%s = %v, want a refusal saying %q", name, err, tc.says)
+				if err == nil || !strings.HasSuffix(err.Error(), tc.says) {
+					t.Errorf("%s = %v, want a refusal ending in %q", name, err, tc.says)
 				}
 			}
 		})

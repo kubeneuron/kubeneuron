@@ -173,6 +173,7 @@ func main() {
 		runtimeDevices: *runtimeDevices,
 		requireReal:    *requireRealDriver,
 		smiPath:        *nvidiaSMIPath,
+		nodeActions:    *nodeLevelActions,
 	}, sysfsRoot)
 	switch exit {
 	case 0:
@@ -331,6 +332,9 @@ func driverWithoutSMI(log *slog.Logger, smiPath, sysfsRoot string) (nvml.GPUDriv
 type driverFlags struct {
 	fake, runtimeDevices, requireReal bool
 	smiPath                           string
+	// nodeActions is --enable-node-level-actions. Without a driver flag it
+	// means that spec.agent.hostTooling is not set.
+	nodeActions bool
 }
 
 // selectDriver is the GPU driver the agent runs with, or the code it exits
@@ -368,7 +372,7 @@ func selectDriver(log *slog.Logger, f driverFlags, sysfsRoot string) (nvml.GPUDr
 	default:
 		// Only -fake-gpu takes the fake driver: it passes every idle check
 		// and reset, which an agent without tooling must not do.
-		return driverWithoutTooling(log, f.smiPath, sysfsRoot), 0
+		return driverWithoutTooling(log, f.smiPath, sysfsRoot, f.nodeActions), 0
 	}
 }
 
@@ -376,8 +380,11 @@ func selectDriver(log *slog.Logger, f driverFlags, sysfsRoot string) (nvml.GPUDr
 // smiPath that need not refuse to start. A node whose PCI bus, read from the
 // sysfs at sysfsRoot, has no NVIDIA GPU gets nvml.NoGPU. A node whose bus has
 // one, or whose bus cannot be read, gets nvml.NoDriver, which lists no GPU and
-// refuses every operation on a device, saying that nvidia-smi is missing.
-func driverWithoutTooling(log *slog.Logger, smiPath, sysfsRoot string) nvml.GPUDriver {
+// refuses every operation on a device, saying that nvidia-smi is missing. An
+// agent with node-level actions and no driver flag runs without
+// spec.agent.hostTooling (see driverFlags), so with hostTooling its refusals
+// also say to set it.
+func driverWithoutTooling(log *slog.Logger, smiPath, sysfsRoot string, hostTooling bool) nvml.GPUDriver {
 	where := "at " + smiPath
 	if smiPath == "" {
 		where = "on PATH " + os.Getenv("PATH")
@@ -392,7 +399,11 @@ func driverWithoutTooling(log *slog.Logger, smiPath, sysfsRoot string) nvml.GPUD
 		log.Info("no nvidia-smi " + where + "; no NVIDIA GPU on the PCI bus. The agent runs without GPUs, and GPU and destructive actions do not run on this node.")
 		return nvml.NoGPU{}
 	}
-	return nvml.NoDriver{Reason: "no nvidia-smi " + where}
+	reason := "no nvidia-smi " + where
+	if hostTooling {
+		reason += ": set spec.agent.hostTooling"
+	}
+	return nvml.NoDriver{Reason: reason}
 }
 
 // adapterFlags collects -adapter and -adapter-option into the agent's
