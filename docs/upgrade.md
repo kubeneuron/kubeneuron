@@ -230,6 +230,12 @@ Before you upgrade:
   `kubeneuronctl` and the panel send none of the refused body fields. A health
   check or a simulation created before the upgrade keeps an empty tenant and
   cluster, so the `tenant` and `cluster` list filters still do not find it.
+- **Idle steps without NVIDIA tooling.** With node-level actions on and no
+  `spec.agent.hostTooling`, `IdleCheck` and `WaitIdle` are now refused, and
+  the playbook stops with the incident handed to a person (`NEEDS_HUMAN`),
+  where, for an incident that names a GPU, the step used to pass unchecked and
+  the playbook went on. Set `spec.agent.hostTooling` together with node-level
+  actions, so that the steps can check the GPU.
 
 During and after the upgrade:
 

@@ -56,6 +56,35 @@ exposed no PCI reset. On the AKS VM in our run the agent reported that a GPU res
 | `OpenTicket` | notification carrying `params.note` | intended end of the ladder (RMA) |
 | `CheckpointWarning` | asks opted-in jobs to checkpoint before the deadline the cloud announced | only in a `cloud-interruption` policy's playbook, beside `Cordon`; a policy of another class that reaches it is rejected; needs no approval; see [Announced cloud interruptions](cloud-interruptions.md) |
 
+**Incidents that name no NVIDIA GPU.** `IdleCheck`, `WaitIdle`,
+`QuiesceAcceleratorStack` and `GPUReset` work on an NVIDIA GPU that the node's
+agent lists. An incident for a device of another vendor (an AMD GPU, an AWS
+Neuron device), and an incident for a kernel-log fault that the agent could
+not match to a GPU, name no such GPU. For these incidents:
+
+- A playbook that has a `GPUReset` step is refused before its first step:
+  nothing is cordoned, drained or reset, and the incident goes to a person
+  (`NEEDS_HUMAN`).
+- In a playbook without `GPUReset`, `IdleCheck` and `WaitIdle` fail or are
+  refused. That stops the playbook: the incident goes to a person
+  (`NEEDS_HUMAN`), the steps after it do not run, and the node keeps a cordon
+  that an earlier step applied.
+- In a playbook without `GPUReset`, `QuiesceAcceleratorStack` fails. When the
+  incident carries no GPU UUID, it stops the stack components before it fails;
+  the components then stay stopped while the incident runs, and are restored
+  by a `RestoreAcceleratorStack` step, or after the incident is handed to a
+  person or ends. When the incident names a device the agent does not list,
+  the step is refused before anything is stopped. No built-in playbook uses
+  this step.
+
+Steps for the whole node run as on any node: for these incidents use a
+playbook that has node steps only. In the built-in pack, an AMD ring timeout,
+page retirement and uncorrectable ECC error go to playbooks that have a reset
+step, so these incidents go to a person before the first step, with the node
+untouched; an AWS Neuron fault goes to a playbook of node steps only. Read
+from the code; the AMD routes are covered by tests. Not run on AMD or Neuron
+hardware.
+
 `DriverReload`/`DriverReinstall`/`RunScript` are not CRD actions. A file
 playbook spells them `agent.driver_reload`, `agent.driver_reinstall` and
 `agent.run_script`; they run a script from the agent's `--scripts-dir` by a

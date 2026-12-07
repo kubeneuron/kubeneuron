@@ -1878,7 +1878,9 @@ spec:
 ```
 
 This release registers no AMD adapter: an `amd` entry makes the agent report that
-vendor as not ready. The example shows the shape of the field only.
+vendor as not ready. The example shows the shape of the field only. The
+per-GPU playbook steps do not work for a device that is not an NVIDIA GPU;
+see [playbook authoring](playbook-authoring.md).
 
 The operator renders one `--adapter=<vendor>` agent argument per entry and one
 `--adapter-option=<vendor>.<key>=<value>` per option, in vendor and key order,
