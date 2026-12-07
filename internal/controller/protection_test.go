@@ -370,6 +370,9 @@ func TestAnyIdleGuardFailureHandsOverInsteadOfEscalating(t *testing.T) {
 	}{
 		{"agent reports the device is busy", types.RefusalNotIdle},
 		{"agent predates the refusal field", ""},
+		// An agent with no GPU or no tooling refuses the step before it
+		// reads anything.
+		{"agent refused the step before it started", types.RefusalNotStarted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, inc, book := idleRefusalFixture(t, tc.refusal)

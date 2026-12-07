@@ -514,14 +514,28 @@ func (s *SMI) PersistenceMode(ctx context.Context, index int) (bool, error) {
 // It is the real driver when the runtime injected a working nvidia-smi.
 // Otherwise it is a driver with no GPUs, and the error says why: such an
 // agent still watches the kernel log, so it must not stop over a node the
-// runtime gave nothing to, and it must not report a GPU it cannot see.
-func RuntimeInjected(path string) (GPUDriver, error) {
+// runtime gave nothing to, and it must not report a GPU it cannot see. That
+// driver is NoGPU when the PCI bus under sysfsRoot lists no NVIDIA GPU, and
+// NoDriver otherwise, so a step on a device is refused rather than passed.
+func RuntimeInjected(path, sysfsRoot string) (GPUDriver, error) {
 	if !DetectSMI(path) {
-		return &Fake{}, errors.New("the container runtime injected no nvidia-smi")
+		err := errors.New("the container runtime injected no nvidia-smi")
+		return withoutTooling(sysfsRoot, err), err
 	}
 	smi := NewSMI(path)
 	if err := smi.Init(); err != nil {
-		return &Fake{}, fmt.Errorf("the container runtime injected nvidia-smi, but it could not read the GPUs: %w", err)
+		err = fmt.Errorf("the container runtime injected nvidia-smi, but it could not read the GPUs: %w", err)
+		return withoutTooling(sysfsRoot, err), err
 	}
 	return smi, nil
+}
+
+// withoutTooling is the driver of an agent whose NVIDIA tooling is missing
+// for the reason why: NoGPU when the PCI bus under sysfsRoot lists no NVIDIA
+// GPU, NoDriver when it lists one or cannot be read.
+func withoutTooling(sysfsRoot string, why error) GPUDriver {
+	if gpu, err := NVIDIAGPUOnPCI(sysfsRoot); err == nil && gpu == "" {
+		return NoGPU{}
+	}
+	return NoDriver{Reason: why.Error()}
 }

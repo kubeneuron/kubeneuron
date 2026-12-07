@@ -1085,7 +1085,7 @@ func TestNVIDIAObservationNeverTreatsFakeDriverAsRuntimeEvidence(t *testing.T) {
 // registers none: the controller then verifies a replacement of its node by
 // readiness and advertised capacity, not by a report the new node cannot send.
 func TestRuntimeDeviceAgentWithoutGPUsSendsNoNVIDIAReport(t *testing.T) {
-	driver, err := nvml.RuntimeInjected(t.TempDir() + "/nvidia-smi")
+	driver, err := nvml.RuntimeInjected(t.TempDir()+"/nvidia-smi", t.TempDir())
 	if err == nil {
 		t.Fatal("RuntimeInjected found an nvidia-smi in an empty directory")
 	}

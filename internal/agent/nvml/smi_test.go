@@ -478,26 +478,52 @@ func TestUUIDThatIsNotUTF8IsRefused(t *testing.T) {
 }
 
 // An agent the runtime gave no working nvidia-smi runs with no GPUs and says
-// why; it never takes the fake driver's simulated GPUs or stops.
+// why; it never takes the fake driver, which passes every idle check, or
+// stops. On a node whose PCI bus lists no NVIDIA GPU it runs with NoGPU;
+// where the bus lists one or cannot be read, with NoDriver, which refuses
+// every operation on a device and says what is missing.
 func TestRuntimeInjectedWithoutWorkingSMI(t *testing.T) {
 	dir := t.TempDir()
 	broken := filepath.Join(dir, "nvidia-smi")
 	if err := os.WriteFile(broken, []byte("#!/bin/sh\necho 'Failed to initialize NVML: Unknown Error' >&2\nexit 9\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	cpuOnly := pciBus(t, map[string][2]string{"0000:00:00.0": {"0x8086", "0x060000"}})
+	withGPU := pciBus(t, map[string][2]string{"0000:00:1e.0": {"0x10de", "0x030200"}})
+	unreadable := t.TempDir()
 	for name, path := range map[string]string{"not injected": filepath.Join(dir, "missing"), "injected but failing": broken} {
-		t.Run(name, func(t *testing.T) {
-			driver, err := RuntimeInjected(path)
-			if err == nil {
-				t.Fatal("no reason given")
-			}
-			fake, ok := driver.(*Fake)
-			if !ok || len(fake.GPUs) != 0 {
-				t.Fatalf("driver = %#v, want one with no GPUs", driver)
-			}
-			if err := driver.Init(); err != nil {
-				t.Fatalf("the agent could not start on it: %v", err)
-			}
-		})
+		for _, bus := range []struct {
+			name, root string
+			noGPU      bool
+		}{{"no NVIDIA GPU on the bus", cpuOnly, true}, {"NVIDIA GPU on the bus", withGPU, false}, {"bus unreadable", unreadable, false}} {
+			t.Run(name+"/"+bus.name, func(t *testing.T) {
+				driver, why := RuntimeInjected(path, bus.root)
+				if why == nil {
+					t.Fatal("no reason given")
+				}
+				if _, fake := driver.(*Fake); fake {
+					t.Fatalf("driver = %#v, want no fake driver", driver)
+				}
+				if err := driver.Init(); err != nil {
+					t.Fatalf("the agent could not start on it: %v", err)
+				}
+				if gpus, err := driver.ListGPUs(context.Background()); err != nil || len(gpus) != 0 {
+					t.Fatalf("ListGPUs = %v, %v; want none", gpus, err)
+				}
+				err := driver.EnsureIdle(context.Background(), 0)
+				if !errors.Is(err, ErrNoGPU) && !errors.Is(err, ErrNoDriver) {
+					t.Fatalf("EnsureIdle = %v, want a refusal for want of a device", err)
+				}
+				if err := driver.ResetGPU(context.Background(), 0); !errors.Is(err, ErrNoGPU) && !errors.Is(err, ErrNoDriver) {
+					t.Fatalf("ResetGPU = %v, want a refusal for want of a device", err)
+				}
+				if _, noGPU := driver.(NoGPU); noGPU != bus.noGPU {
+					t.Fatalf("driver = %#v, NoGPU %v; want NoGPU %v", driver, noGPU, bus.noGPU)
+				}
+				if !bus.noGPU && !strings.Contains(err.Error(), why.Error()) {
+					t.Fatalf("EnsureIdle = %v, want it to say %q", err, why)
+				}
+			})
+		}
 	}
 }

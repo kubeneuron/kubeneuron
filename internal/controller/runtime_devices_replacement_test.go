@@ -21,7 +21,7 @@ import (
 // send.
 func registerRuntimeAgent(t *testing.T, st *sqlite.Store, node, uid string, seen time.Time) {
 	t.Helper()
-	driver, err := nvml.RuntimeInjected(filepath.Join(t.TempDir(), "nvidia-smi"))
+	driver, err := nvml.RuntimeInjected(filepath.Join(t.TempDir(), "nvidia-smi"), t.TempDir())
 	if err == nil {
 		t.Fatal("RuntimeInjected found an nvidia-smi in an empty directory")
 	}

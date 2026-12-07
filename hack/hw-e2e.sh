@@ -634,7 +634,7 @@ cmd_deploy() {
 	# container runtime gives the agent the GPUs and nvidia-smi. An agent that
 	# gets no GPUs from the runtime runs with none; an agent with no nvidia-smi
 	# on PATH and without that flag takes the default branch of
-	# cmd/kubeneuron-agent/main.go: warn once, run on nvml.Fake. Either way
+	# cmd/kubeneuron-agent/main.go: warn once, run with no GPUs. Either way
 	# everything this target claims to prove unravels quietly: the
 	# DCGM/nvidia-smi watcher is only built for a real driver, no accelerator
 	# report names a GPU, and every incident is node-scoped rather than
@@ -715,8 +715,8 @@ assert_real_driver() {
 	# after an early match, would die of SIGPIPE, and pipefail would turn the
 	# match into none.
 	if kubectl -n "$RUNTIME_NAMESPACE" logs "$agent_pod" --tail=-1 2>/dev/null |
-		grep -E "using fake GPU driver|no NVIDIA GPUs visible to the agent" >/dev/null; then
-		die "the agent on $node fell back to the fake GPU driver on real hardware; every NVIDIA assertion after this point would pass against a simulator"
+		grep -E "using fake GPU driver|no NVIDIA GPUs visible to the agent|the agent runs without GPUs" >/dev/null; then
+		die "the agent on $node fell back to the fake GPU driver or to no GPUs on real hardware; every NVIDIA assertion after this point would pass against a simulator"
 	fi
 	log "deploy: the agent on $node is on a real driver"
 	assert_dcgm_versions_agree "$agent_pod"

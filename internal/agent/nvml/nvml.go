@@ -132,3 +132,67 @@ func (NoGPU) WatchEvents(ctx context.Context) (<-chan types.AgentEvent, error) {
 
 // Healthy implements GPUDriver: there is no driver to be wedged.
 func (NoGPU) Healthy(context.Context) error { return nil }
+
+// NoDriver is the GPUDriver of an agent that has no usable NVIDIA tooling on
+// a node that may have an NVIDIA GPU. Like NoGPU it lists no GPU, and every
+// operation on a device fails, here with Reason, which names the missing host
+// tooling. It is not the real nvidia-smi driver, so nothing arms destructive
+// actions on it.
+type NoDriver struct {
+	// Reason says which tooling is missing or does not work.
+	Reason string
+}
+
+var _ GPUDriver = NoDriver{}
+
+// ErrNoDriver is what every NoDriver error wraps.
+var ErrNoDriver = errors.New("no usable NVIDIA driver tooling in the agent")
+
+func (d NoDriver) err() error {
+	if d.Reason == "" {
+		return ErrNoDriver
+	}
+	return fmt.Errorf("%w: %s", ErrNoDriver, d.Reason)
+}
+
+// Init implements GPUDriver.
+func (NoDriver) Init() error { return nil }
+
+// Shutdown implements GPUDriver.
+func (NoDriver) Shutdown() error { return nil }
+
+// ListGPUs implements GPUDriver: the agent cannot see any GPU.
+func (NoDriver) ListGPUs(context.Context) ([]types.GPUInfo, error) { return nil, nil }
+
+// GPUByPCIAddr implements GPUDriver.
+func (d NoDriver) GPUByPCIAddr(context.Context, string) (types.GPUInfo, error) {
+	return types.GPUInfo{}, d.err()
+}
+
+// ResetGPU implements GPUDriver.
+func (d NoDriver) ResetGPU(context.Context, int) error { return d.err() }
+
+// EnsureIdle implements GPUDriver.
+func (d NoDriver) EnsureIdle(context.Context, int) error { return d.err() }
+
+// WatchEvents implements GPUDriver.
+func (NoDriver) WatchEvents(ctx context.Context) (<-chan types.AgentEvent, error) {
+	ch := make(chan types.AgentEvent)
+	go func() { <-ctx.Done(); close(ch) }()
+	return ch, nil
+}
+
+// Healthy implements GPUDriver: there is no driver the agent could probe.
+func (NoDriver) Healthy(context.Context) error { return nil }
+
+// Unusable is why the driver d acts on no device, or nil for a driver that
+// may: ErrNoGPU for NoGPU, the NoDriver error for NoDriver.
+func Unusable(d GPUDriver) error {
+	switch d := d.(type) {
+	case NoGPU:
+		return ErrNoGPU
+	case NoDriver:
+		return d.err()
+	}
+	return nil
+}

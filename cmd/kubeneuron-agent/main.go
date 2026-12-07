@@ -168,36 +168,18 @@ func main() {
 
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 
-	var driver nvml.GPUDriver
-	switch {
-	case *fakeGPU:
-		if *requireRealDriver {
-			log.Error("-fake-gpu and -require-real-driver are mutually exclusive")
-			os.Exit(1)
-		}
-		driver = &nvml.Fake{}
-	case *runtimeDevices && !*requireRealDriver:
-		var err error
-		if driver, err = nvml.RuntimeInjected(*nvidiaSMIPath); err != nil {
-			log.Error("no NVIDIA GPUs visible to the agent; the kernel log is still watched", "err", err)
-		} else {
-			log.Info("using nvidia-smi GPU driver from the container runtime")
-		}
-	case nvml.DetectSMI(*nvidiaSMIPath):
-		log.Info("using nvidia-smi GPU driver")
-		driver = nvml.NewSMI(*nvidiaSMIPath)
-	case *requireRealDriver:
-		// A managed GPU node must never run on the fake driver: it reports
-		// success for ResetGPU and would turn missing tooling into a silent
-		// lie. Crash-looping here is the honest failure mode. A node without
-		// an NVIDIA GPU is not such a node (see driverWithoutSMI).
-		var ok bool
-		if driver, ok = driverWithoutSMI(log, *nvidiaSMIPath, sysfsRoot); !ok {
-			refuseToStart(inventory.ExitSMIMissing)
-		}
+	driver, exit := selectDriver(log, driverFlags{
+		fake:           *fakeGPU,
+		runtimeDevices: *runtimeDevices,
+		requireReal:    *requireRealDriver,
+		smiPath:        *nvidiaSMIPath,
+	}, sysfsRoot)
+	switch exit {
+	case 0:
+	case inventory.ExitSMIMissing:
+		refuseToStart(exit)
 	default:
-		log.Warn("nvidia-smi not found; using fake GPU driver (no real GPU telemetry or actions)")
-		driver = &nvml.Fake{}
+		os.Exit(exit)
 	}
 	if *nodeLevelActions {
 		log.Warn("Node-level recovery enabled. Alpha, not validated on real hardware.")
@@ -343,6 +325,74 @@ func driverWithoutSMI(log *slog.Logger, smiPath, sysfsRoot string) (nvml.GPUDriv
 	}
 	log.Info("no nvidia-smi " + where + "; no NVIDIA GPU on the PCI bus. The agent runs without GPUs, and GPU and destructive actions do not run on this node. If the node should have an NVIDIA GPU, check that its PCI bus lists it.")
 	return nvml.NoGPU{}, true
+}
+
+// driverFlags are the agent flags that choose its GPU driver.
+type driverFlags struct {
+	fake, runtimeDevices, requireReal bool
+	smiPath                           string
+}
+
+// selectDriver is the GPU driver the agent runs with, or the code it exits
+// with instead when that is not 0. The fake driver is taken only for
+// -fake-gpu.
+func selectDriver(log *slog.Logger, f driverFlags, sysfsRoot string) (nvml.GPUDriver, int) {
+	switch {
+	case f.fake:
+		if f.requireReal {
+			log.Error("-fake-gpu and -require-real-driver are mutually exclusive")
+			return nil, 1
+		}
+		return &nvml.Fake{}, 0
+	case f.runtimeDevices && !f.requireReal:
+		driver, err := nvml.RuntimeInjected(f.smiPath, sysfsRoot)
+		if err != nil {
+			log.Error("no NVIDIA GPUs visible to the agent; the kernel log is still watched", "err", err)
+		} else {
+			log.Info("using nvidia-smi GPU driver from the container runtime")
+		}
+		return driver, 0
+	case nvml.DetectSMI(f.smiPath):
+		log.Info("using nvidia-smi GPU driver")
+		return nvml.NewSMI(f.smiPath), 0
+	case f.requireReal:
+		// A managed GPU node must never run on the fake driver: it reports
+		// success for ResetGPU and would turn missing tooling into a silent
+		// lie. Crash-looping here is the honest failure mode. A node without
+		// an NVIDIA GPU is not such a node (see driverWithoutSMI).
+		driver, ok := driverWithoutSMI(log, f.smiPath, sysfsRoot)
+		if !ok {
+			return nil, inventory.ExitSMIMissing
+		}
+		return driver, 0
+	default:
+		// Only -fake-gpu takes the fake driver: it passes every idle check
+		// and reset, which an agent without tooling must not do.
+		return driverWithoutTooling(log, f.smiPath, sysfsRoot), 0
+	}
+}
+
+// driverWithoutTooling is the driver of an agent with no nvidia-smi at
+// smiPath that need not refuse to start. A node whose PCI bus, read from the
+// sysfs at sysfsRoot, has no NVIDIA GPU gets nvml.NoGPU. A node whose bus has
+// one, or whose bus cannot be read, gets nvml.NoDriver, which lists no GPU and
+// refuses every operation on a device, saying that nvidia-smi is missing.
+func driverWithoutTooling(log *slog.Logger, smiPath, sysfsRoot string) nvml.GPUDriver {
+	where := "at " + smiPath
+	if smiPath == "" {
+		where = "on PATH " + os.Getenv("PATH")
+	}
+	gpu, err := nvml.NVIDIAGPUOnPCI(sysfsRoot)
+	switch {
+	case err != nil:
+		log.Warn("no nvidia-smi "+where+", and the PCI bus cannot be read; the agent runs without GPUs and refuses GPU steps", "err", err)
+	case gpu != "":
+		log.Warn("NVIDIA GPU " + gpu + " on the PCI bus, but no nvidia-smi " + where + "; the agent runs without GPUs and refuses GPU steps")
+	default:
+		log.Info("no nvidia-smi " + where + "; no NVIDIA GPU on the PCI bus. The agent runs without GPUs, and GPU and destructive actions do not run on this node.")
+		return nvml.NoGPU{}
+	}
+	return nvml.NoDriver{Reason: "no nvidia-smi " + where}
 }
 
 // adapterFlags collects -adapter and -adapter-option into the agent's

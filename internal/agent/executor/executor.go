@@ -347,7 +347,9 @@ func IsDestructive(action types.ActionType) bool { return isDestructive(action) 
 var ErrDeadlineBeforeSideEffect = errors.New("not executed: the action's deadline passed before the side effect")
 
 // notStartedError is a gpu_reset or a reboot that failed before the reset or
-// the reboot command was issued, so the device or the node is as it was. The
+// the reboot command was issued, so the device or the node is as it was, or
+// an idle step that could not read a GPU because the agent has none or has no
+// tooling to read it with. The
 // agent says so with types.RefusalNotStarted; a failure of the side effect
 // itself is not wrapped, as the agent cannot tell what it left behind.
 type notStartedError struct{ error }
@@ -413,6 +415,11 @@ func (e *Executor) idleCheck(ctx context.Context, a types.Action) error {
 // it cannot read one GPU and act on another. A step with no gpu_uuid keeps
 // the index alone.
 func (e *Executor) boundGPUIndex(ctx context.Context, step string, a types.Action) (int, error) {
+	if err := nvml.Unusable(e.driver); err != nil {
+		// An agent with no GPU or no tooling has no GPU to read: say why,
+		// whatever the step names.
+		return 0, notStartedError{fmt.Errorf("%s: %w", step, err)}
+	}
 	index, err := paramInt(a.Params, "gpu_index")
 	if err != nil {
 		return 0, err
