@@ -5,6 +5,7 @@ package operations
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -104,10 +105,77 @@ func TestIncidentFromSimulationOfAUUIDReportedTwiceIsRefused(t *testing.T) {
 func TestADeviceIDOnANodeWithoutAReportIsRefused(t *testing.T) {
 	snapshot := decision.Snapshot{Node: types.Node{Name: "gpu-a"}}
 	want := `node "gpu-a" has no accelerator report, so device "GPU-a" cannot be checked: leave device_id out, or send it once the node's agent has reported`
-	if err := requireReportedDevice(snapshot, "GPU-a"); err == nil || err.Error() != want {
+	if err := requireReportedDevice(snapshot, nil, "GPU-a"); err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
 	}
-	if err := requireReportedDevice(snapshot, ""); err != nil {
+	if err := requireReportedDevice(snapshot, nil, ""); err != nil {
 		t.Fatalf("no device: err = %v", err)
+	}
+}
+
+// A node with reports from two vendors: the snapshot holds one of them, and a
+// device of the other is still a device of the node, as the accelerators
+// route lists it. A device of neither is refused.
+func TestADeviceIDIsLookedUpInEveryReportOfTheNode(t *testing.T) {
+	mgr, st, now := newOperationManager(t)
+	defer func() { _ = st.Close() }()
+	ctx := context.Background()
+	for _, report := range []*types.AgentAcceleratorReport{
+		twoVendorReport(types.AcceleratorVendorNVIDIA, "GPU-a", now),
+		twoVendorReport(types.AcceleratorVendorAMD, "AMD-b", now),
+	} {
+		if err := st.UpsertAcceleratorReport(ctx, report); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const unknown = `device "GPU-x" is not among the devices in the last accelerator report of node "gpu-a": send a device ID from GET /api/v1/nodes/gpu-a/accelerators`
+	for _, tc := range []struct{ device, want string }{
+		{"GPU-a", ""},
+		{"AMD-b", ""},
+		{"GPU-x", unknown},
+	} {
+		simulation, _, err := mgr.CreateSimulation(ctx, "alice", SimulationRequest{
+			Node: "gpu-a", DeviceID: tc.device, Class: types.ClassECCDBE,
+			Rationale: "check the device", IdempotencyKey: "simulation-" + tc.device,
+		})
+		if !refusedWith(err, tc.want) {
+			t.Fatalf("simulation of %q: err = %v, want %q", tc.device, err, tc.want)
+		}
+		if err == nil && simulation.DeviceID != tc.device {
+			t.Fatalf("simulation stored device %q, want %q", simulation.DeviceID, tc.device)
+		}
+		run, _, err := mgr.CreateHealthCheck(ctx, "alice", HealthCheckRequest{
+			Node: "gpu-a", DeviceID: tc.device, Profile: HealthCheckPassive, Reason: "check the device", IdempotencyKey: "health-" + tc.device,
+		})
+		if !refusedWith(err, tc.want) {
+			t.Fatalf("health check of %q: err = %v, want %q", tc.device, err, tc.want)
+		}
+		if err == nil && run.DeviceID != tc.device {
+			t.Fatalf("health check stored device %q, want %q", run.DeviceID, tc.device)
+		}
+	}
+}
+
+// With no report in the snapshot, a report the store holds is enough; with
+// none anywhere, the text says the node has no report.
+func TestADeviceIDOfAStoredReportIsKnownWithoutTheSnapshotsReport(t *testing.T) {
+	snapshot := decision.Snapshot{Node: types.Node{Name: "gpu-a"}}
+	stored := []*types.AgentAcceleratorReport{twoVendorReport(types.AcceleratorVendorAMD, "AMD-b", time.Now())}
+	if err := requireReportedDevice(snapshot, stored, "AMD-b"); err != nil {
+		t.Fatalf("stored report: err = %v", err)
+	}
+	want := `device "GPU-a" is not among the devices in the last accelerator report of node "gpu-a": send a device ID from GET /api/v1/nodes/gpu-a/accelerators`
+	if err := requireReportedDevice(snapshot, stored, "GPU-a"); err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+}
+
+func twoVendorReport(vendor types.AcceleratorVendor, device string, observedAt time.Time) *types.AgentAcceleratorReport {
+	return &types.AgentAcceleratorReport{
+		Node: "gpu-a", NodeUID: "node-uid-gpu-a", BootID: "boot-gpu-a", Vendor: vendor,
+		ObservedAt: observedAt.UTC(), DriverVersion: "1", RuntimeVersion: "1",
+		TopologySafety: types.AcceleratorTopologyVerifiedUnpartitioned,
+		Readiness:      types.AcceleratorReadinessReady,
+		Devices:        []types.AgentAcceleratorDevice{{ID: device, Kind: types.AcceleratorDevicePhysical, Family: types.AcceleratorFamilyGPU}},
 	}
 }

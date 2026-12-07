@@ -601,20 +601,48 @@ func requireSnapshotScope(snapshot decision.Snapshot, tenant, cluster string) er
 	return nil
 }
 
-// requireReportedDevice refuses a device ID that the node's last accelerator
-// report does not list. The decision checks the device only for an
+// requireReportedDevice refuses a device ID that no retained accelerator
+// report of the node lists. The decision checks the device only for an
 // accelerator action, so a health check, or a simulation without an action,
-// would otherwise accept any string as its device and store it.
-func requireReportedDevice(snapshot decision.Snapshot, deviceID string) error {
+// would otherwise accept any string as its device and store it. The snapshot
+// holds one report, picked by vendor, so the device is looked up in every
+// report the node has, as GET /api/v1/nodes/{name}/accelerators lists them.
+func (m *Manager) requireReportedDevice(ctx context.Context, snapshot decision.Snapshot, deviceID string) error {
 	if deviceID == "" {
 		return nil
 	}
-	if snapshot.Report == nil {
+	var reports []*types.AgentAcceleratorReport
+	if source, ok := m.workflow.(store.AcceleratorReportStore); ok {
+		listed, err := source.ListAcceleratorReports(ctx, snapshot.Node.Name)
+		if err != nil {
+			m.log.Warn("device check: reading the node's accelerator reports failed", "node", snapshot.Node.Name, "err", err)
+			return ErrUnavailable
+		}
+		reports = listed
+	}
+	return requireReportedDevice(snapshot, reports, deviceID)
+}
+
+// requireReportedDevice is the check of a device ID against the snapshot's
+// report and the node's other reports.
+func requireReportedDevice(snapshot decision.Snapshot, reports []*types.AgentAcceleratorReport, deviceID string) error {
+	if deviceID == "" {
+		return nil
+	}
+	if snapshot.Report != nil {
+		reports = append([]*types.AgentAcceleratorReport{snapshot.Report}, reports...)
+	}
+	if len(reports) == 0 {
 		return owntext.Errorf("node %q has no accelerator report, so device %q cannot be checked: leave device_id out, or send it once the node's agent has reported", snapshot.Node.Name, deviceID)
 	}
-	for _, device := range snapshot.Report.Devices {
-		if device.ID == deviceID {
-			return nil
+	for _, report := range reports {
+		if report == nil {
+			continue
+		}
+		for _, device := range report.Devices {
+			if device.ID == deviceID {
+				return nil
+			}
 		}
 	}
 	return owntext.Errorf("device %q is not among the devices in the last accelerator report of node %q: send a device ID from GET /api/v1/nodes/%s/accelerators", deviceID, snapshot.Node.Name, snapshot.Node.Name)
@@ -1756,7 +1784,7 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 	if err := requireSnapshotScope(snapshot, request.Tenant, request.Cluster); err != nil {
 		return nil, false, err
 	}
-	if err := requireReportedDevice(snapshot, request.DeviceID); err != nil {
+	if err := m.requireReportedDevice(ctx, snapshot, request.DeviceID); err != nil {
 		return nil, false, err
 	}
 	if request.Profile != HealthCheckPassive && m.workflow == nil {
@@ -2533,7 +2561,7 @@ func (m *Manager) CreateSimulation(ctx context.Context, actor string, request Si
 	if err := requireSnapshotScope(snapshot, request.Tenant, request.Cluster); err != nil {
 		return nil, false, err
 	}
-	if err := requireReportedDevice(snapshot, request.DeviceID); err != nil {
+	if err := m.requireReportedDevice(ctx, snapshot, request.DeviceID); err != nil {
 		return nil, false, err
 	}
 	var simulation, replayed *RemediationSimulation

@@ -1209,7 +1209,9 @@ type ClusterNodeReader interface {
 // of the cluster that the controller has not marked gone, so that an
 // incident is not opened for a node no agent can act on. A node of the
 // cluster that is not in the inventory, such as one whose agent never
-// started, takes a whole-node incident; it has no GPUs to name.
+// started, takes a whole-node incident; it has no GPUs to name. So does a
+// node marked gone that has joined the cluster again under its name: the
+// mark is cleared only when its agent registers or it advertises a device.
 func (s *Server) manualIncidentNode(ctx context.Context, req ManualIncidentRequest) (*types.Node, int, error) {
 	node, err := s.operator.Node(ctx, req.Node)
 	if errors.Is(err, store.ErrNotFound) {
@@ -1219,9 +1221,27 @@ func (s *Server) manualIncidentNode(ctx context.Context, req ManualIncidentReque
 		return nil, http.StatusServiceUnavailable, fmt.Errorf("node inventory unavailable")
 	}
 	if node.DeletedAt != nil {
-		return nil, http.StatusBadRequest, fmt.Errorf("node %q is gone from the cluster, so no incident is opened for it", req.Node)
+		return s.manualIncidentGoneNode(ctx, req)
 	}
 	return node, 0, nil
+}
+
+// manualIncidentGoneNode is the node of a manual incident that the inventory
+// has marked gone: refused unless the cluster has a node of that name again.
+func (s *Server) manualIncidentGoneNode(ctx context.Context, req ManualIncidentRequest) (*types.Node, int, error) {
+	gone := fmt.Errorf("node %q is gone from the cluster, so no incident is opened for it", req.Node)
+	cluster, ok := s.operator.(ClusterNodeReader)
+	if !ok {
+		return nil, http.StatusBadRequest, gone
+	}
+	found, err := cluster.NodeInCluster(ctx, req.Node)
+	if err != nil {
+		return nil, http.StatusServiceUnavailable, fmt.Errorf("node inventory unavailable")
+	}
+	if !found {
+		return nil, http.StatusBadRequest, gone
+	}
+	return manualIncidentAgentlessNode(req)
 }
 
 // manualIncidentClusterNode is the node of a manual incident that the
@@ -1241,6 +1261,12 @@ func (s *Server) manualIncidentClusterNode(ctx context.Context, req ManualIncide
 	if !found {
 		return nil, http.StatusBadRequest, fmt.Errorf("node %q is not a node of the cluster, so no incident is opened for it", req.Node)
 	}
+	return manualIncidentAgentlessNode(req)
+}
+
+// manualIncidentAgentlessNode is a node of the cluster without a registered
+// agent: it takes a whole-node incident and has no GPU to name.
+func manualIncidentAgentlessNode(req ManualIncidentRequest) (*types.Node, int, error) {
 	if req.GPUUUID != "" {
 		return nil, http.StatusBadRequest, fmt.Errorf("node %q has no registered agent, so GPU %q is not known on it: leave gpu_uuid out for an incident for the whole node", req.Node, req.GPUUUID)
 	}

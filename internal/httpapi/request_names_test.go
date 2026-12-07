@@ -88,11 +88,12 @@ func (o clusterNodesOperator) NodeInCluster(_ context.Context, name string) (boo
 
 // With the cluster's nodes to read, a node that is not in the inventory but
 // is a node of the cluster takes a whole-node incident; it has no GPU to
-// name, and a name the cluster does not have is refused.
+// name, and a name the cluster does not have is refused. A node marked gone
+// that the cluster has again is such a node; one it does not have is gone.
 func TestManualIncidentForAClusterNodeOutsideTheInventory(t *testing.T) {
 	deleted := time.Now()
-	nodes := map[string]*types.Node{"gone": {Name: "gone", DeletedAt: &deleted}}
-	cluster := map[string]bool{"no-agent": true, "gone": true}
+	nodes := map[string]*types.Node{"gone": {Name: "gone", DeletedAt: &deleted}, "back": {Name: "back", DeletedAt: &deleted}}
+	cluster := map[string]bool{"no-agent": true, "back": true}
 	for _, tc := range []struct {
 		name, body string
 		err        error
@@ -104,9 +105,14 @@ func TestManualIncidentForAClusterNodeOutsideTheInventory(t *testing.T) {
 			`node "no-agent" has no registered agent, so GPU "GPU-0" is not known on it: leave gpu_uuid out for an incident for the whole node`},
 		{"not a node of the cluster", `{"node":"n2","class":"ecc-dbe","actor":"alice"}`, nil, http.StatusBadRequest,
 			`node "n2" is not a node of the cluster, so no incident is opened for it`},
-		{"gone node of the cluster", `{"node":"gone","class":"ecc-dbe","actor":"alice"}`, nil, http.StatusBadRequest,
+		{"gone node", `{"node":"gone","class":"ecc-dbe","actor":"alice"}`, nil, http.StatusBadRequest,
 			`node "gone" is gone from the cluster, so no incident is opened for it`},
+		{"gone node back in the cluster", `{"node":"back","class":"ecc-dbe","actor":"alice"}`, nil, http.StatusAccepted, ""},
+		{"GPU on a gone node back in the cluster", `{"node":"back","class":"ecc-dbe","gpu_uuid":"GPU-0","actor":"alice"}`, nil, http.StatusBadRequest,
+			`node "back" has no registered agent, so GPU "GPU-0" is not known on it: leave gpu_uuid out for an incident for the whole node`},
 		{"cluster unreadable", `{"node":"no-agent","class":"ecc-dbe","actor":"alice"}`, errors.New("apiserver timeout"), http.StatusServiceUnavailable,
+			"node inventory unavailable"},
+		{"cluster unreadable for a gone node", `{"node":"gone","class":"ecc-dbe","actor":"alice"}`, errors.New("apiserver timeout"), http.StatusServiceUnavailable,
 			"node inventory unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -121,8 +127,8 @@ func TestManualIncidentForAClusterNodeOutsideTheInventory(t *testing.T) {
 			if signals := len(backend.signals); (tc.code == http.StatusAccepted) != (signals == 1) {
 				t.Fatalf("signals = %+v", backend.signals)
 			}
-			if tc.code == http.StatusAccepted && (backend.signals[0].Target.Node != "no-agent" || backend.signals[0].Target.GPUUUID != "") {
-				t.Fatalf("signal target = %+v, want the whole node no-agent", backend.signals[0].Target)
+			if tc.code == http.StatusAccepted && (!strings.Contains(tc.body, `"node":"`+backend.signals[0].Target.Node+`"`) || backend.signals[0].Target.GPUUUID != "") {
+				t.Fatalf("signal target = %+v, want the whole node of %s", backend.signals[0].Target, tc.body)
 			}
 		})
 	}
