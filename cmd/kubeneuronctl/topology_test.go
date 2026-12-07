@@ -116,31 +116,34 @@ func TestNodesTopologyRequiresTheOperatorToken(t *testing.T) {
 	}
 }
 
-// TestNodesGroupHasOnlyTheReadOnlyTopologySubcommand: the nodes group grows
-// exactly one subcommand, and it cannot approve, change or request anything.
-func TestNodesGroupHasOnlyTheReadOnlyTopologySubcommand(t *testing.T) {
+// TestNodesGroupHasOnlyReadOnlySubcommands: the nodes group has exactly the
+// topology and gpus subcommands, and neither can approve, change or request
+// anything.
+func TestNodesGroupHasOnlyReadOnlySubcommands(t *testing.T) {
 	root := newRootCommand()
 	nodes, _, err := root.Find([]string{"nodes"})
 	if err != nil || nodes == nil || nodes.Name() != "nodes" {
 		t.Fatalf("nodes is not registered on the root command: %v", err)
 	}
 	subs := nodes.Commands()
-	if len(subs) != 1 || subs[0].Name() != "topology" {
-		names := make([]string, 0, len(subs))
-		for _, sub := range subs {
-			names = append(names, sub.Name())
+	names := make([]string, 0, len(subs))
+	for _, sub := range subs {
+		names = append(names, sub.Name())
+	}
+	if strings.Join(names, ",") != "gpus,topology" {
+		t.Fatalf("nodes subcommands = %v, want gpus and topology", names)
+	}
+	for _, sub := range subs {
+		if sub.Flags().Lookup("json") == nil {
+			t.Errorf("nodes %s lacks --json", sub.Name())
 		}
-		t.Fatalf("nodes subcommands = %v, want only topology", names)
-	}
-	if subs[0].Flags().Lookup("json") == nil {
-		t.Fatal("nodes topology lacks --json")
-	}
-	if len(subs[0].Commands()) != 0 {
-		t.Fatalf("nodes topology has subcommands: %v", subs[0].Commands())
-	}
-	for _, flag := range []string{"approve", "reset", "apply", "force", "confirm"} {
-		if subs[0].Flags().Lookup(flag) != nil {
-			t.Errorf("nodes topology carries a mutating-looking flag --%s", flag)
+		if len(sub.Commands()) != 0 {
+			t.Errorf("nodes %s has subcommands: %v", sub.Name(), sub.Commands())
+		}
+		for _, flag := range []string{"approve", "reset", "apply", "force", "confirm"} {
+			if sub.Flags().Lookup(flag) != nil {
+				t.Errorf("nodes %s carries a mutating-looking flag --%s", sub.Name(), flag)
+			}
 		}
 	}
 }

@@ -379,8 +379,59 @@ func cmdNodes() *cobra.Command {
 		}
 		return printNodes(cmd.OutOrStdout(), nodes, time.Now())
 	}}
-	nodes.AddCommand(cmdNodeTopology())
+	nodes.AddCommand(cmdNodeTopology(), cmdNodeGPUs())
 	return nodes
+}
+
+// cmdNodeGPUs prints the GPUs that one node's agent reported, with the index
+// and UUID that remediate --gpu-uuid takes. It reads GET /api/v1/nodes/{node}
+// and writes nothing.
+func cmdNodeGPUs() *cobra.Command {
+	c := &cobra.Command{
+		Use:   "gpus <node>",
+		Short: "List the GPUs that a node's agent reported, by index and UUID",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cl, err := newClient(cmd)
+			if err != nil {
+				return err
+			}
+			var node types.Node
+			if err := cl.do("GET", "/api/v1/nodes/"+url.PathEscape(args[0]), nil, &node); err != nil {
+				return err
+			}
+			gpus := append([]types.GPUInfo{}, node.GPUs...)
+			sort.SliceStable(gpus, func(i, j int) bool { return gpus[i].Index < gpus[j].Index })
+			if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+				return printOperationJSON(cmd, gpus)
+			}
+			return printNodeGPUs(cmd.OutOrStdout(), args[0], node.AgentLastSeen.IsZero(), gpus)
+		},
+	}
+	c.Flags().Bool("json", false, "print the GPUs as a JSON array of {index, uuid, model}")
+	return c
+}
+
+// printNodeGPUs prints one line per GPU, or says why there is none.
+func printNodeGPUs(out io.Writer, node string, neverSeen bool, gpus []types.GPUInfo) error {
+	if len(gpus) == 0 {
+		if neverSeen {
+			_, err := fmt.Fprintf(out, "node %s: its agent has not registered, so no GPUs are known\n", node)
+			return err
+		}
+		_, err := fmt.Fprintf(out, "node %s: its agent reported no GPUs\n", node)
+		return err
+	}
+	w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "INDEX\tUUID\tMODEL")
+	for _, g := range gpus {
+		model := g.Model
+		if model == "" {
+			model = "-"
+		}
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\n", g.Index, g.UUID, model)
+	}
+	return w.Flush()
 }
 
 // nodeRow is a node as the node list sends it, with the cause that the
@@ -423,8 +474,8 @@ func agentStartRefusalText(cause string) string {
 }
 
 // cmdNodeTopology prints one node's read-only device topology classification
-// (GET /api/v1/nodes/{node}/topology). It is the only `nodes` subcommand and
-// it is read-only: nothing here can approve, change or request anything.
+// (GET /api/v1/nodes/{node}/topology). It is read-only: nothing here can
+// approve, change or request anything.
 func cmdNodeTopology() *cobra.Command {
 	topologyCmd := &cobra.Command{
 		Use:   "topology <node>",
@@ -1261,6 +1312,7 @@ func cmdRemediate() *cobra.Command {
 			return fmt.Errorf("--class is required (the policy for that class selects the playbook)")
 		}
 		gpuUUID, _ := cmd.Flags().GetString("gpu-uuid")
+		gpuUUID = strings.TrimSpace(gpuUUID)
 		gpu, _ := cmd.Flags().GetInt("gpu")
 		gpuGiven := cmd.Flags().Changed("gpu")
 		if gpuGiven && gpuUUID == "" {
@@ -1279,7 +1331,7 @@ func cmdRemediate() *cobra.Command {
 			}
 			gpu = -1
 			for _, info := range node.GPUs {
-				if info.UUID == gpuUUID {
+				if strings.TrimSpace(info.UUID) == gpuUUID {
 					gpu = info.Index
 					break
 				}
