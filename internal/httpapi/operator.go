@@ -789,6 +789,28 @@ func (s *Server) sendBackup(ctx context.Context, deadline *backupDeadline, w io.
 // maxStateFilter caps the ?state= list. See the comment at its use.
 const maxStateFilter = 32
 
+// incidentListState returns the incident state that state names, compared
+// without regard to case or the spaces around it, and false when it names
+// none.
+func incidentListState(state string) (string, bool) {
+	state = strings.TrimSpace(state)
+	for _, known := range types.IncidentStates() {
+		if strings.EqualFold(string(known), state) {
+			return string(known), true
+		}
+	}
+	return "", false
+}
+
+// incidentStateNames lists the incident states for a refusal.
+func incidentStateNames() string {
+	names := make([]string, 0, len(types.IncidentStates()))
+	for _, state := range types.IncidentStates() {
+		names = append(names, string(state))
+	}
+	return strings.Join(names, ", ")
+}
+
 func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if v := q.Get("kept_machines"); v != "" {
@@ -812,11 +834,21 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 		// Every element becomes one SQL placeholder. PostgreSQL's extended
 		// protocol refuses a statement past 65535 of them and SQLite's limit is
 		// lower, so an unbounded list turns one authenticated GET into a 500.
-		// There are nine incident states; anything beyond a generous multiple
+		// There are ten incident states; anything beyond a generous multiple
 		// of that is a mistake or an attempt.
 		if len(states) > maxStateFilter {
 			http.Error(w, "too many state values", http.StatusBadRequest)
 			return
+		}
+		// The store matches a state exactly, so a padded, lower-case or
+		// unknown state used to give an empty list.
+		for i, state := range states {
+			known, ok := incidentListState(state)
+			if !ok {
+				http.Error(w, fmt.Sprintf("state %q is not an incident state: send one or more of %s, separated by commas", strings.TrimSpace(state), incidentStateNames()), http.StatusBadRequest)
+				return
+			}
+			states[i] = known
 		}
 	}
 	limit := 0
@@ -828,7 +860,7 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	incidents, err := s.operator.ListIncidents(r.Context(), states, q.Get("node"), limit)
+	incidents, err := s.operator.ListIncidents(r.Context(), states, strings.TrimSpace(q.Get("node")), limit)
 	if err != nil {
 		http.Error(w, "listing incidents failed", http.StatusInternalServerError)
 		return
@@ -1081,7 +1113,10 @@ func (s *Server) handleRecomputeImpactPreview(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	var req DecisionRequest
+	// The route used to take a whole DecisionRequest and read only its actor.
+	var req struct {
+		Actor string `json:"actor,omitempty"`
+	}
 	if !decodeStrict(w, r, &req) {
 		return
 	}
@@ -1687,10 +1722,14 @@ func (s *Server) handleTargets(w http.ResponseWriter, r *http.Request) {
 	if port == "" {
 		port = "9400" // dcgm-exporter default
 	}
-	if _, err := strconv.Atoi(port); err != nil {
-		http.Error(w, "bad port", http.StatusBadRequest)
+	// Atoi used to take 0, a negative or a signed number and any number past
+	// 65535, and the scrape targets then named a port no exporter listens on.
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		http.Error(w, fmt.Sprintf("port %q is not a TCP port: send a number from 1 to 65535, or leave port out for 9400", port), http.StatusBadRequest)
 		return
 	}
+	port = strconv.FormatUint(n, 10)
 	groups := make([]sdTarget, 0, len(nodes))
 	for _, n := range nodes {
 		groups = append(groups, sdTarget{
@@ -1743,22 +1782,48 @@ func (s *Server) handleGetPause(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, body)
 }
 
+// PauseReasonRecorder is the optional extension that records the operator's
+// reason for a pause in the audit row of the change.
+type PauseReasonRecorder interface {
+	SetPausedWithReason(ctx context.Context, paused bool, actor, reason string) error
+}
+
+// pauseRequest is the body of POST /api/v1/pause. The route used to take a
+// whole DecisionRequest and read only its actor.
+type pauseRequest struct {
+	Actor  string `json:"actor,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
 func (s *Server) handleSetPause(paused bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		claimed := strings.TrimSpace(r.URL.Query().Get("actor"))
+		var req pauseRequest
 		if r.Method == http.MethodPost {
-			var req DecisionRequest
 			if !decodeStrict(w, r, &req) {
 				return
 			}
-			claimed = strings.TrimSpace(req.Actor)
+			// A body without an actor used to blank the one in the query.
+			if body := strings.TrimSpace(req.Actor); body != "" {
+				claimed = body
+			}
 		}
 		actor, err := s.resolveActor(r, claimed)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := s.operator.SetPaused(r.Context(), paused, actor); err != nil {
+		if req.Reason != "" {
+			recorder, ok := s.operator.(PauseReasonRecorder)
+			if !ok {
+				http.Error(w, "the reason of a pause cannot be recorded here, so automation was not paused: send the pause without reason", http.StatusServiceUnavailable)
+				return
+			}
+			err = recorder.SetPausedWithReason(r.Context(), paused, actor, req.Reason)
+		} else {
+			err = s.operator.SetPaused(r.Context(), paused, actor)
+		}
+		if err != nil {
 			http.Error(w, "persisting global pause failed", http.StatusServiceUnavailable)
 			return
 		}

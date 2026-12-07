@@ -155,7 +155,7 @@ func TestFailureBetweenChangeAndAuditLeavesNeither(t *testing.T) {
 		plan := atomicityPlan(t, mgr, now)
 		mutation := AutonomyMutation{IdempotencyKey: "approve-1", ExpectedVersion: plan.ResourceVersion}
 		faulty.failAuditAt, faulty.failAuditErr = 1, errors.New("injected audit failure")
-		if _, _, err := mgr.ApproveAutonomyPlanRequest(ctx, "alice", plan.ID, "platform", mutation); err == nil {
+		if _, _, err := mgr.ApproveAutonomyPlanRequest(ctx, "alice", plan.ID, "platform", "", mutation); err == nil {
 			t.Fatal("approve with a failing audit append succeeded")
 		}
 		faulty.clear()
@@ -167,7 +167,7 @@ func TestFailureBetweenChangeAndAuditLeavesNeither(t *testing.T) {
 			t.Fatalf("plan after a failed approve = v%d %s %d approvals; the change committed without its audit event",
 				stored.ResourceVersion, stored.State, len(stored.ApprovalRecords))
 		}
-		approved, replay, err := mgr.ApproveAutonomyPlanRequest(ctx, "alice", plan.ID, "platform", mutation)
+		approved, replay, err := mgr.ApproveAutonomyPlanRequest(ctx, "alice", plan.ID, "platform", "", mutation)
 		if err != nil || replay || len(approved.ApprovalRecords) != 1 {
 			t.Fatalf("retry after the failure = %#v replay=%v err=%v; want a real execution", approved, replay, err)
 		}
@@ -252,5 +252,37 @@ func TestMutationsRequireATransactionalStore(t *testing.T) {
 	mgr := New(Options{Resources: plainOperationalStore{st}, Workflow: st})
 	if _, _, err := mgr.CreateCandidate(context.Background(), "alice", CandidateUpload{IdempotencyKey: "k", Content: []byte("apiVersion: kubeneuron.io/v1alpha1\nkind: CandidateConfiguration\n")}); err == nil {
 		t.Fatal("a non-transactional store accepted a mutation")
+	}
+}
+
+// An approval's reason is recorded next to its role; an approval without one
+// keeps the request digest it had before the reason was read.
+func TestApproveRecordsItsReason(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, mgr *Manager, _ *faultyQualificationStore, _ store.Store, now time.Time) {
+		ctx := context.Background()
+		plan := atomicityPlan(t, mgr, now)
+		mutation := AutonomyMutation{IdempotencyKey: "approve-reason", ExpectedVersion: plan.ResourceVersion}
+		if _, _, err := mgr.ApproveAutonomyPlanRequest(ctx, "alice", plan.ID, "platform", "simulation reviewed", mutation); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := mgr.ApproveAutonomyPlanRequest(ctx, "alice", plan.ID, "platform", "another reason", mutation); !errors.Is(err, ErrIdempotencyConflict) {
+			t.Fatalf("same key with another reason = %v, want an idempotency conflict", err)
+		}
+		events, err := mgr.resources.ListOperationalAudit(ctx, types.ResourceAutonomyPlan, plan.ID, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, e := range events {
+			if e.Action == "approve" {
+				found = e.Params["role"] == "platform" && e.Params["reason"] == "simulation reviewed"
+			}
+		}
+		if !found {
+			t.Fatalf("approve audit = %#v, want role and reason", events)
+		}
+	})
+	if got, want := digestJSON(approveParams("platform", "")), digestJSON(map[string]string{"role": "platform"}); got != want {
+		t.Fatalf("params without a reason = %s, want %s", got, want)
 	}
 }

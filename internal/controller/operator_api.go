@@ -573,6 +573,12 @@ func (c *Controller) nodeLabelsOf(ctx context.Context, node, uid string) (map[st
 // its replacement state is durable.  The caller returns an error instead of
 // acknowledging a process-local pause that a leader failover would erase.
 func (c *Controller) SetPaused(ctx context.Context, paused bool, actor string) error {
+	return c.SetPausedWithReason(ctx, paused, actor, "")
+}
+
+// SetPausedWithReason is SetPaused with the operator's reason, which the audit
+// row of the change records.
+func (c *Controller) SetPausedWithReason(ctx context.Context, paused bool, actor, reason string) error {
 	if c.gate == nil {
 		return fmt.Errorf("global pause is unavailable: safety gate is not configured")
 	}
@@ -592,14 +598,14 @@ func (c *Controller) SetPaused(ctx context.Context, paused bool, actor string) e
 		if err := c.cancelUndeliveredActionsForSafetyStop(ctx); err != nil {
 			return fmt.Errorf("cancel queued actions before resuming automation: %w", err)
 		}
-		if err := c.gate.SetPausedBecause(ctx, false, actor, "operator"); err != nil {
+		if err := c.gate.SetPausedWithNote(ctx, false, actor, "operator", reason); err != nil {
 			return err
 		}
 	} else {
 		// Persist the red button before acknowledging it. Once that succeeds the
 		// controller is fail-closed even if queue cancellation has a transient
 		// store error and the caller receives a retryable response.
-		if err := c.gate.SetPausedBecause(ctx, true, actor, "operator"); err != nil {
+		if err := c.gate.SetPausedWithNote(ctx, true, actor, "operator", reason); err != nil {
 			return err
 		}
 		// Pausing what is paused cancels again: it retries a cancellation

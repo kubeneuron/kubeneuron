@@ -107,6 +107,10 @@ the controller refuses a sign-in that a page on another origin sent, and
 accepts a request with none of the three headers, as a command-line client
 sends it. Its body must be `application/json`, otherwise `415`.
 
+The body of `POST /api/v1/login` has `username` and `password` and that of
+`POST /api/v1/session/token` has `token`; a body with any other field is
+refused with `400`. JSON field names match without case.
+
 Critical operations additionally require Kubernetes TokenReview group
 membership. A browser session, including one signed in with a Kubernetes
 token, and the shared static token intentionally carry no such groups and
@@ -209,14 +213,14 @@ show <id>` to see its audit.
 
 | Route | Purpose |
 |---|---|
-| `GET /api/v1/incidents` | list; filters `?state=OPEN,EXECUTING&node=<node>&limit=<n>`, or `?kept_machines=true` alone for the [machines kept for an operator](operations.md#kept-machines) (with any other filter `400`; a value that is not a boolean `400`). An incident whose remove-first replacement waits carries `remove_first_held`, the line `kubeneuronctl status` prints for it. An `ecc-dbe-history` incident in `OBSERVING` carries `observed_lifetime_count: true`: `kubeneuronctl status` and the panel's Overview do not count it with the other incidents |
+| `GET /api/v1/incidents` | list; filters `?state=OPEN,EXECUTING&node=<node>&limit=<n>`. A state matches without case and around spaces; a value that is not one of the ten incident states is refused with `400`, which lists them. `limit` has no upper bound, and `0` or none lists every match. Or or `?kept_machines=true` alone for the [machines kept for an operator](operations.md#kept-machines) (with any other filter `400`; a value that is not a boolean `400`). An incident whose remove-first replacement waits carries `remove_first_held`, the line `kubeneuronctl status` prints for it. An `ecc-dbe-history` incident in `OBSERVING` carries `observed_lifetime_count: true`: `kubeneuronctl status` and the panel's Overview do not count it with the other incidents |
 | `GET /api/v1/incidents/{id}` | detail including the audit trail, the latest observed Kubernetes node conditions and the [incident evidence](#incident-evidence). Both provide context only and cannot trigger or authorize recovery. The audit trail leaves out text from a cloud provider or an agent (see [Details in the audit trail](#details-in-the-audit-trail)) |
 | `GET /api/v1/incidents/{id}/diagnostics` | the same detail with that text. Needs the operator API token, or a Kubernetes token whose RBAC grants `get` on the subresource `kubeneurons/diagnostics` of this installation; `get` on the object alone is refused with `403` naming that rule. A panel session gets `403` |
 | `POST /api/v1/incidents` | manual remediation trigger; body `{"node","class","actor?","gpu_uuid?","gpu_index?"}` — `node` and `class` are required; a `node` that cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is refused with `400`, and so is a `class` with a character other than the letters a–z and A–Z, digits, `-`, `_` and `.`, one that does not start with a letter or a digit, or one longer than 63 characters; `actor` only with the static token; `gpu_uuid` names one GPU, at the index its node's agent last reported; `gpu_index` may be left out and, when sent, must be that index. `gpu_index` without `gpu_uuid`, a UUID that is not among the GPUs the agent reported, and a `gpu_uuid` on a node whose agent has not registered are refused with `400`; with neither, the incident is for the whole node. The UUID of a MIG instance and the ID of an AWS Neuron device are refused: use the UUID of the GPU, or leave `gpu_uuid` out for the whole node. A `node` that is not a node of the cluster, or one that is gone from it, is refused with `400`. |
 | `POST /api/v1/incidents/{id}/approve` | approve the pending step; body `{"actor","reason?","park_epoch?","impact_digest?"}` |
 | `POST /api/v1/incidents/{id}/reject` | reject the pending step; body `{"actor","reason?","park_epoch?","impact_digest?"}` |
 | `GET /api/v1/incidents/{id}/impact-preview[?round=N]` | the newest `impact-preview/v1` document of one approval round (the current round by default) — what the pending step and the disruptions downstream of it would touch (see below) |
-| `POST /api/v1/incidents/{id}/impact-preview/recompute` | recompute the current round's preview; body `{"actor"}` and `Idempotency-Key` required; answers the new document |
+| `POST /api/v1/incidents/{id}/impact-preview/recompute` | recompute the current round's preview; body `{"actor"}` and `Idempotency-Key` required, any other body field `400`; answers the new document |
 | `POST /api/v1/incidents/{id}/acknowledge` | record operator custody without changing remediation state; body `{"actor","reason?","resource_version?"}` and `Idempotency-Key` required |
 | `POST /api/v1/incidents/{id}/resolve` | manually resolve with an `Idempotency-Key`. The JSON body takes `actor`, an optional `resource_version` and an optional `reason`. For cloud settlement, set `cloud_operation_settled` to `true` and give a `reason` describing what you verified with the provider. See the [cloud settlement procedure](operations.md#when-two-incidents-need-to-repair-the-same-node). |
 
@@ -388,7 +392,7 @@ replaces a node without approval only when the fault location is
 | `GET /api/v1/nodes/{node}` | one retained node record by name, including optional `deleted_at` when the controller observed its disappearance; without the SSH and BMC addresses. The record goes when the controller deletes it, as [data and privacy](data-and-privacy.md#deletion-and-access) describes; then the route answers `404` |
 | `GET /api/v1/nodes/{node}/accelerators` | latest per-vendor accelerator runtime reports |
 | `GET /api/v1/accelerator-health?node=<node>` | the elected leader's last read of every accelerator health source, one row per node, source, profile, rule and device (state `healthy`, `fault`, `unknown`, `ignored`, `no-signal`, `not-read-this-term`, or `available` for an agent's source, and `no-accelerator` for a node whose agent found no accelerator), at most 5000 rows with `truncated`; `node` is an exact name; a standby answers `503`. See [accelerator health](accelerator-health.md#seeing-what-was-read) |
-| `GET /api/v1/targets?port=<p>` | Prometheus `http_sd` target groups for the same nodes returned by the node list |
+| `GET /api/v1/targets?port=<p>` | Prometheus `http_sd` target groups for the same nodes returned by the node list; `port` is 1–65535, `9400` when left out, anything else `400` |
 | `GET /api/v1/report/recovery?window=<Go duration>` | recovery report aggregated from the incident store over a trailing window (default `168h`, max `8784h`): degraded GPU-hours, time to recover, incident details and optional savings estimates with the manual baseline. `accelerator_groups` counts the window per accelerator resource in its own unit (`saved_estimate` with `cost_estimate` where `spec.recoveryCostRates` sets a rate, `saved_cost_estimate_total`), and `device_count_unknown` the node-hours of incidents with no recorded device count (`classes[]` carry the same two per class, without saved estimate or cost; `incident_details[].accelerators` is what each incident recorded when it opened); the `*_gpu_hours` fields count `nvidia.com/gpu` and `amd.com/gpu` only. See [`kubeneuronctl report`](reference-cli.md#recovery-report) for what each number counts. A controller that cannot compute it answers `500` (`recovery report failed`), never an empty report |
 
 Pool entries on v1.0.0-rc.2 omit `tags_read`, `tags_unread_reason` and
@@ -411,8 +415,8 @@ routes. Read from the code.
 | `GET /api/v1/notification-drops` | the notifications the leader's channels lost since the controller started: `since`, and for `queue_full` (dropped because a channel's queue was full) and `dead_letter` (dead-lettered after the last delivery attempt failed) the `count`, the `approval_requests` among them, and the time and channel of the last loss (`last_at`, `last_channel`; absent while `count` is `0`). Only counts, times and channel names: no channel address and nothing a notification said. Requires operator authentication, returns 503 on standby |
 | `GET /api/v1/provider-holds` | the incidents that wait because their cloud provider does not let KubeNeuron take the node out of service, as `holds`: one entry for each reason code, one for the node pool's codes together and one for the waits without a code, each with `line` (the line `kubeneuronctl status` prints: how many incidents wait, why, what to do, up to five of the incidents and the reason codes), `incidents` (the IDs of all of them) and `codes` (their reason codes, absent for the waits without a code); an empty list when none waits. The leader counts the incidents it checked in the last two minutes: after a restart of the controller or a change of leader, an incident is counted from its first check, within a minute. See [Incidents that wait for the cloud provider](operations.md#incidents-that-wait-for-the-cloud-provider). Requires operator authentication, returns 503 on standby |
 | `GET /api/v1/pause` | current global pause state as `paused`; `actor` and `changed_at` (UTC) say who made the last pause or resume and when, both absent while the controller knows of no such change; `store_older` is `true` when the pause includes the controller's own pause for a store older than the one it last used |
-| `POST /api/v1/pause` | Pause automated remediation. With the shared token, send `{"actor":"<label>"}` in the JSON body. Repeating a pause keeps the first pause and cancels undelivered actions again without writing another audit event. See [Pausing automation](operations.md#pausing-automation). |
-| `DELETE /api/v1/pause` | Resume automation. With the shared token, use `DELETE /api/v1/pause?actor=<label>`. Repeating a resume leaves queued actions and the audit unchanged. |
+| `POST /api/v1/pause` | Pause automated remediation. Body `{"actor?","reason?"}`, any other field `400`. With the shared token, send `{"actor":"<label>"}` in the JSON body, or `?actor=<label>`; a body without `actor` keeps the query's. `reason?` is recorded in the audit event of the pause as `params.operator_reason`, and only when the request pauses: a pause sent while automation is already paused writes no event, so its reason is not kept. It is stored as sent and is read back only from the audit events, by everyone who can read them: put no secret or personal data in it. Repeating a pause keeps the first pause and cancels undelivered actions again without writing another audit event. See [Pausing automation](operations.md#pausing-automation). |
+| `DELETE /api/v1/pause` | Resume automation. With the shared token, use `DELETE /api/v1/pause?actor=<label>`. The request body is not read. Repeating a resume leaves queued actions and the audit unchanged. |
 
 Seen on a kind cluster with v1.0.0-rc.2. With the shared token, pausing
 with a JSON actor returned `204`. Resuming with the actor only in JSON returned
@@ -1028,8 +1032,10 @@ Upload uses `application/yaml`, `application/x-yaml`, `text/yaml`, or
 `application/json`, is limited to 1 MiB, rejects unknown schema fields and
 multiple YAML documents, and has no Kubernetes write path. It stores the
 original and normalized digests, compiler version, actor, expiry and optional
-tenant/cluster scope. `expires_at` on upload is RFC3339; omitted means a
-24-hour candidate lifetime. The candidate compiler has no Kubernetes client or
+tenant/cluster scope. The `tenant` and `cluster` query values are stored as
+sent, trimmed; they are not checked against node labels. `expires_at` on
+upload is RFC3339 and must be in the future, with no upper bound; omitted
+means a 24-hour candidate lifetime. The candidate compiler has no Kubernetes client or
 write credential; deployments needing content scanning should put their
 malware/content scanner in front of this endpoint.
 
@@ -1059,8 +1065,13 @@ another `normalized_digest`. This is checked in unit tests; it has not run
 on a live cluster.
 
 Durable resource list routes (candidates, previews, health checks,
-simulations, and autonomy plans) accept `limit`, opaque `cursor`, `state`,
-`tenant`, `cluster`, `since`, `until`, and `include_expired`.
+simulations, autonomy plans, and runtime contract qualifications) accept
+`limit`, opaque `cursor`, `state`, `tenant`, `cluster`, `since`, `until`, and
+`include_expired`. `state` matches without case and around spaces; a state
+the list does not hold is refused with `400`, which lists the states it does.
+`tenant` and `cluster` are trimmed. A cursor holds only the position after
+the last item of its page, not the filters: send it with the filters of the
+page it came from.
 `since`/`until` are RFC3339 creation-time bounds. A preview records the
 candidate digest, inventory snapshot ID, evaluator version, and per-node
 before/after reason/limit deltas; stale or incomplete inventory fails with
@@ -1128,7 +1139,7 @@ approves a candidate.
 
 | Route | Purpose |
 |---|---|
-| `POST /api/v1/health-checks` | create a durable `Passive`, `Quick`, or `Extended` health check. `device_id` (`--device-id`) must be a device from the node's last accelerator report; a node with no report takes a health check only without it. The diagnostic runs on the whole node; the record names the device asked for, not a device diagnosed. |
+| `POST /api/v1/health-checks` | create a durable `Passive`, `Quick`, or `Extended` health check. A `tenant` or `cluster` left out is taken from the node's `kubeneuron.io/tenant` or `kubeneuron.io/cluster` label, the same for `POST /api/v1/simulations`. `device_id` (`--device-id`) must be a device from the node's last accelerator report; a node with no report takes a health check only without it. The diagnostic runs on the whole node; the record names the device asked for, not a device diagnosed. |
 | `GET /api/v1/health-checks`, `GET /api/v1/health-checks/{id}`, `GET /api/v1/nodes/{node}/health-checks` | inspect bounded diagnostic runs and outcomes |
 | `POST /api/v1/health-checks/{id}/cancel` | cancel an unleased diagnostic action with idempotency/version fencing |
 | `POST /api/v1/simulations`, `GET /api/v1/simulations`, `GET /api/v1/simulations/{id}` | create and inspect a no-side-effect frozen remediation graph; `POST` refuses a `class` outside the rule of `POST /api/v1/incidents` with `400` |
@@ -1157,10 +1168,12 @@ operator rationale and can be retried safely with its idempotency key.
 | Route | Purpose |
 |---|---|
 | `POST /api/v1/autonomy/plans`, `GET /api/v1/autonomy/plans`, `GET /api/v1/autonomy/plans/{id}` | create/list/read a time-bounded autonomy envelope |
-| `POST /api/v1/autonomy/plans/{id}/simulation` | attach the exact permitted simulation before approvals |
-| `POST /api/v1/autonomy/plans/{id}/approve` | add one role-bound approval; required roles must be distinct subjects |
-| `POST /api/v1/autonomy/plans/{id}/pause`, `/resume`, `/rollback` | first-class fenced lifecycle transitions with a reason |
+| `POST /api/v1/autonomy/plans/{id}/simulation` | attach the exact permitted simulation before approvals; body `{"actor","simulation_id","resource_version?"}` |
+| `POST /api/v1/autonomy/plans/{id}/approve` | add one role-bound approval; required roles must be distinct subjects; body `{"actor","role","reason?","resource_version?"}`. `reason?` is recorded in `params.reason` of the approval's audit event; the same idempotency key with another reason is refused as a conflict. It is stored as sent and is read back only from the audit events, by everyone who can read them: put no secret or personal data in it. |
+| `POST /api/v1/autonomy/plans/{id}/pause`, `/resume`, `/rollback` | first-class fenced lifecycle transitions with a reason; body `{"actor","reason","resource_version?"}` |
 | `GET /api/v1/autonomy/plans/{id}/rollout` | canary/bake/expansion observations and effect references |
+
+A body field the mutation route does not list above is refused with `400`.
 
 These routes create and read autonomy plans in the controller's store. They
 are separate from the `GPUAutonomyPlan` custom resource: applying that
@@ -1275,7 +1288,7 @@ Responses present `requirements.min_duration` as a duration string.
 
 | Route | Purpose |
 |---|---|
-| `GET /api/v1/audit-events` | globally ordered, opaque-cursor-paged append-only audit events; filters `kind`, `resource_id`, `tenant`, `cluster`, `actor`, `request_id`, `decision_id`, `action`, `since`, `until` |
+| `GET /api/v1/audit-events` | globally ordered, opaque-cursor-paged append-only audit events; filters `kind`, `resource_id`, `tenant`, `cluster`, `actor`, `request_id`, `decision_id`, `action`, `since`, `until`; filter values are trimmed |
 | `GET /api/v1/backup` | streams a transactionally consistent SQLite snapshot (`VACUUM INTO`); one at a time: while one is in progress, `503` with `Retry-After: 30`. Needs the operator API token, or a Kubernetes token whose RBAC grants `get` on the subresource `kubeneurons/backup` of this installation; `get` on the object alone is not enough. A panel session gets `403`. Each download is recorded in the operational audit (kind `workflow-store-backup`, action `download`) with the actor, the time and the sign-in method; if that record cannot be written, the answer is `500` and no snapshot is sent. The snapshot is the whole workflow store, including incidents, their audit trails, approvals with the names of the operators who decided them, and the operational audit. Grant that right only to people who may see this data. The route exists only on a controller with a SQLite workflow store; with PostgreSQL there is no such route; see [operations](operations.md#postgresql-workflow-store-ha-installations) for its backups. For SQLite, see [operations](operations.md#sqlite-workflow-store-backup-and-restore) |
 
 Operational audit events form a per-resource SHA-256 chain (`prev_hash`,
@@ -1289,7 +1302,7 @@ as read from the controller code, each change is an event of kind
 and `params.reason`: `operator` for `/api/v1/pause`, `start-paused` for
 `--start-paused` (actor `startup`), and `store-older` when the controller
 pauses because a restored store is older than the one it last used (actor
-`controller`).
+`controller`). The audit event of a pause keeps `params.reason` as `operator`; the reason sent with the pause is in `params.operator_reason`.
 
 ## Not implemented
 

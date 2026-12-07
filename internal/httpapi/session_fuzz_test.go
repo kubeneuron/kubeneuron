@@ -35,21 +35,24 @@ func fuzzServer(tb testing.TB) (*Server, http.Handler) {
 
 // signInRefusals are the bodies of a refused sign-in.
 var signInRefusals = map[string]bool{
-	"bad request":                         true,
-	"token is required":                   true,
-	"operator authentication failed":      true,
-	"invalid username or password":        true,
-	TooManyFailedAuthentications:          true,
-	"too many authentications in flight":  true,
-	"too many sign-in attempts in flight": true,
-	"sign-in request is too large":        true,
-	errSignInTrailingData.Error():         true,
+	"bad request":                                                       true,
+	"token is required":                                                 true,
+	"operator authentication failed":                                    true,
+	"invalid username or password":                                      true,
+	TooManyFailedAuthentications:                                        true,
+	"too many authentications in flight":                                true,
+	"too many sign-in attempts in flight":                               true,
+	"sign-in request is too large":                                      true,
+	errSignInTrailingData.Error():                                       true,
+	errSignInUnknownField.Error() + ": send only username and password": true,
+	errSignInUnknownField.Error() + ": send only token":                 true,
 }
 
 // decodesAlone reports whether body decodes into v as one JSON value with
-// nothing but JSON white space after it.
+// only the fields v declares and nothing but JSON white space after it.
 func decodesAlone(body string, v any) bool {
 	dec := json.NewDecoder(strings.NewReader(body))
+	dec.DisallowUnknownFields()
 	return dec.Decode(v) == nil && strings.Trim(body[dec.InputOffset():], " \t\r\n") == ""
 }
 

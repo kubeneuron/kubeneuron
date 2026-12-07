@@ -47,6 +47,8 @@ func (s *Server) handleTokenLogin(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "sign-in request is too large", http.StatusRequestEntityTooLarge)
 		case errors.Is(err, errSignInTrailingData):
 			http.Error(w, err.Error(), http.StatusBadRequest)
+		case errors.Is(err, errSignInUnknownField):
+			http.Error(w, err.Error()+": send only token", http.StatusBadRequest)
 		default:
 			http.Error(w, "bad request", http.StatusBadRequest)
 		}

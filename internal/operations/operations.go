@@ -655,6 +655,21 @@ func snapshotNodeScope(snapshot decision.Snapshot) (string, string) {
 	return strings.TrimSpace(snapshot.Node.Labels["kubeneuron.io/tenant"]), strings.TrimSpace(snapshot.Node.Labels["kubeneuron.io/cluster"])
 }
 
+// scopeOrNodeLabels fills a tenant or cluster the request left out from the
+// node's labels. The stored run or simulation used to keep an empty scope, so
+// a list filtered by the node's tenant or cluster did not show it. The request
+// digest is taken before this, so a retry that again leaves them out replays.
+func scopeOrNodeLabels(snapshot decision.Snapshot, tenant, cluster string) (string, string) {
+	labelTenant, labelCluster := snapshotNodeScope(snapshot)
+	if tenant == "" {
+		tenant = labelTenant
+	}
+	if cluster == "" {
+		cluster = labelCluster
+	}
+	return tenant, cluster
+}
+
 func decisionIsStale(result decision.Result) bool {
 	for _, reason := range result.ReasonCodes {
 		if reason == decision.ReasonEvidenceStale || reason == decision.ReasonNoHealthyAgent || reason == decision.ReasonEvidenceSourceMissing {
@@ -1784,6 +1799,7 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 	if err := requireSnapshotScope(snapshot, request.Tenant, request.Cluster); err != nil {
 		return nil, false, err
 	}
+	request.Tenant, request.Cluster = scopeOrNodeLabels(snapshot, request.Tenant, request.Cluster)
 	if err := m.requireReportedDevice(ctx, snapshot, request.DeviceID); err != nil {
 		return nil, false, err
 	}
@@ -2561,6 +2577,7 @@ func (m *Manager) CreateSimulation(ctx context.Context, actor string, request Si
 	if err := requireSnapshotScope(snapshot, request.Tenant, request.Cluster); err != nil {
 		return nil, false, err
 	}
+	request.Tenant, request.Cluster = scopeOrNodeLabels(snapshot, request.Tenant, request.Cluster)
 	if err := m.requireReportedDevice(ctx, snapshot, request.DeviceID); err != nil {
 		return nil, false, err
 	}

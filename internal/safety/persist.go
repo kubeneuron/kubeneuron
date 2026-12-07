@@ -144,7 +144,7 @@ func (g *Gate) persistPauseChangeLocked(ctx context.Context, pause pauseSnapshot
 // pauseEvent is the audit event of a change from the gate's current pause to
 // next, or nil when nothing the audit records changed: pausing what is paused
 // or resuming what runs writes no row.
-func (g *Gate) pauseEvent(next pauseSnapshot, reason string) *types.OperationalAuditEvent {
+func (g *Gate) pauseEvent(next pauseSnapshot, reason, note string) *types.OperationalAuditEvent {
 	action := ""
 	switch {
 	case next.Paused && !g.paused:
@@ -162,8 +162,14 @@ func (g *Gate) pauseEvent(next pauseSnapshot, reason string) *types.OperationalA
 		event.Actor = "controller"
 		reason = "store-older"
 	}
+	if reason != "" || note != "" {
+		event.Params = map[string]string{}
+	}
 	if reason != "" {
-		event.Params = map[string]string{"reason": reason}
+		event.Params["reason"] = reason
+	}
+	if note != "" {
+		event.Params["operator_reason"] = note
 	}
 	return event
 }

@@ -113,7 +113,7 @@ func (s *Server) handleListRuntimeContractQualifications(w http.ResponseWriter, 
 	if manager == nil {
 		return
 	}
-	options, err := operationalListOptions(r, true)
+	options, err := operationalListOptions(r, true, types.ResourceRuntimeContractQualification)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

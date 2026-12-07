@@ -61,6 +61,24 @@ func TestPauseChangesWriteOneAuditRowEach(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.rows(t, "alice", "pause", "operator", "bob", "resume", "operator")
+		if _, ok := s.events[0].Params["operator_reason"]; ok {
+			t.Fatalf("pause without an operator reason = %+v", s.events[0])
+		}
+	})
+
+	t.Run("the operator's reason goes next to the source", func(t *testing.T) {
+		s := &auditStateStore{}
+		g := restore(t, s)
+		if err := g.SetPausedWithNote(ctx, true, "alice", "operator", "rack 7 maintenance"); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.SetPausedWithNote(ctx, true, "bob", "operator", "again"); err != nil {
+			t.Fatal(err)
+		}
+		s.rows(t, "alice", "pause", "operator")
+		if got := s.events[0].Params["operator_reason"]; got != "rack 7 maintenance" {
+			t.Fatalf("operator_reason = %q", got)
+		}
 	})
 
 	// Product's choice for a second pause: it keeps the first, so the state

@@ -338,6 +338,14 @@ const (
 )
 
 // Terminal reports whether the state ends the incident lifecycle.
+// IncidentStates is every state of the incident state machine.
+func IncidentStates() []IncidentState {
+	return []IncidentState{
+		StateOpen, StateObserving, StateEvaluating, StateAwaitingApproval, StateExecuting,
+		StateVerifying, StateNeedsHuman, StateResolved, StateExpired, StateSuperseded,
+	}
+}
+
 func (s IncidentState) Terminal() bool {
 	return s == StateResolved || s == StateExpired || s == StateSuperseded
 }

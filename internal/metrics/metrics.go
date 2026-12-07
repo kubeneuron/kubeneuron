@@ -669,11 +669,7 @@ func (g loggedGatherer) Gather() ([]*dto.MetricFamily, error) {
 }
 
 // incidentStates is the fixed label set for the state gauge.
-var incidentStates = []types.IncidentState{
-	types.StateOpen, types.StateObserving, types.StateEvaluating,
-	types.StateAwaitingApproval, types.StateExecuting, types.StateVerifying,
-	types.StateNeedsHuman, types.StateResolved, types.StateExpired, types.StateSuperseded,
-}
+var incidentStates = types.IncidentStates()
 
 // stateCollector exports kubeneuron_incidents{state} from a count function
 // evaluated at scrape time.

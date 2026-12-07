@@ -397,11 +397,13 @@ func (m *Manager) AttachSimulationRequest(ctx context.Context, actor, planID, si
 // the exact immutable simulation/config digest it reviewed.
 func (m *Manager) ApproveAutonomyPlan(ctx context.Context, actor, planID, role string, expectedVersion int) (*GPUAutonomyPlan, error) {
 	return m.planInTx(ctx, func(w store.OperationalTx) (*GPUAutonomyPlan, error) {
-		return m.approveAutonomyPlan(ctx, w, actor, planID, role, expectedVersion)
+		return m.approveAutonomyPlan(ctx, w, actor, planID, role, "", expectedVersion)
 	})
 }
 
-func (m *Manager) approveAutonomyPlan(ctx context.Context, w store.OperationalWriter, actor, planID, role string, expectedVersion int) (*GPUAutonomyPlan, error) {
+// approveAutonomyPlan records reason, when there is one, in the audit row of
+// the approval next to the role.
+func (m *Manager) approveAutonomyPlan(ctx context.Context, w store.OperationalWriter, actor, planID, role, reason string, expectedVersion int) (*GPUAutonomyPlan, error) {
 	resource, plan, err := m.loadAutonomyPlan(ctx, w, planID)
 	if err != nil {
 		return nil, err
@@ -439,7 +441,7 @@ func (m *Manager) approveAutonomyPlan(ctx context.Context, w store.OperationalWr
 	if err := m.saveAutonomyPlan(ctx, w, resource, plan, actor); err != nil {
 		return nil, err
 	}
-	if err := m.auditThrough(ctx, w, types.ResourceAutonomyPlan, plan.ID, actor, "approve", "", plan.SimulationID, map[string]string{"role": role}, string(plan.State)); err != nil {
+	if err := m.auditThrough(ctx, w, types.ResourceAutonomyPlan, plan.ID, actor, "approve", "", plan.SimulationID, approveParams(role, reason), string(plan.State)); err != nil {
 		return nil, err
 	}
 	return plan, nil
@@ -448,11 +450,21 @@ func (m *Manager) approveAutonomyPlan(ctx context.Context, w store.OperationalWr
 // ApproveAutonomyPlanRequest is the idempotent public mutation. Replaying a
 // successful click returns the plan instead of recording a second approval or
 // advancing a rollout twice.
-func (m *Manager) ApproveAutonomyPlanRequest(ctx context.Context, actor, planID, role string, mutation AutonomyMutation) (*GPUAutonomyPlan, bool, error) {
-	return m.autonomyRequest(ctx, actor, planID, "approve", mutation, map[string]string{"role": role},
+func (m *Manager) ApproveAutonomyPlanRequest(ctx context.Context, actor, planID, role, reason string, mutation AutonomyMutation) (*GPUAutonomyPlan, bool, error) {
+	return m.autonomyRequest(ctx, actor, planID, "approve", mutation, approveParams(role, reason),
 		func(w store.OperationalTx) (*GPUAutonomyPlan, error) {
-			return m.approveAutonomyPlan(ctx, w, actor, planID, role, mutation.ExpectedVersion)
+			return m.approveAutonomyPlan(ctx, w, actor, planID, role, reason, mutation.ExpectedVersion)
 		})
+}
+
+// approveParams leaves reason out when there is none, so the request digest
+// of an approval without one is the one earlier releases stored.
+func approveParams(role, reason string) map[string]string {
+	params := map[string]string{"role": role}
+	if reason != "" {
+		params["reason"] = reason
+	}
+	return params
 }
 
 func (m *Manager) PauseAutonomyPlan(ctx context.Context, actor, planID, reason string, expectedVersion int) (*GPUAutonomyPlan, error) {

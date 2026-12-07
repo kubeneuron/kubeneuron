@@ -298,13 +298,23 @@ func (s *Server) sessionIdentity(r *http.Request) (OperatorIdentity, *OperatorPr
 // space after its JSON value.
 var errSignInTrailingData = errors.New("sign-in request has data after its JSON body")
 
-// decodeSignIn decodes a sign-in body into v. The body is one JSON value and
-// at most white space after it: whatever else follows is refused with
-// errSignInTrailingData rather than ignored. An error reading the body, a
-// body past its limit included, is returned as it is.
+// errSignInUnknownField refuses a sign-in body with a field the route does
+// not read. The field's name is not echoed: the route answers callers that
+// have not signed in.
+var errSignInUnknownField = errors.New("sign-in request has a field this route does not read")
+
+// decodeSignIn decodes a sign-in body into v. The body is one JSON value with
+// only the fields v declares, and at most white space after it: a field v
+// does not declare is refused with errSignInUnknownField and whatever follows
+// the value with errSignInTrailingData, rather than ignored. An error reading
+// the body, a body past its limit included, is returned as it is.
 func decodeSignIn(body io.Reader, v any) error {
 	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
+		if strings.HasPrefix(err.Error(), "json: unknown field ") {
+			return errSignInUnknownField
+		}
 		return err
 	}
 	if err := ensureJSONEOF(dec); err != nil {
@@ -342,6 +352,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "sign-in request is too large", http.StatusRequestEntityTooLarge)
 		case errors.Is(err, errSignInTrailingData):
 			http.Error(w, err.Error(), http.StatusBadRequest)
+		case errors.Is(err, errSignInUnknownField):
+			http.Error(w, err.Error()+": send only username and password", http.StatusBadRequest)
 		default:
 			http.Error(w, "bad request", http.StatusBadRequest)
 		}

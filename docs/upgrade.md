@@ -219,6 +219,17 @@ Before you upgrade:
   no report. `resource_version` and `park_epoch` must not
   be negative: send the value you read, or leave the field out for no check.
   Each of these was accepted before and now gets `400`.
+- **More requests the API now refuses.** For scripts that call the API
+  themselves: send only `username` and `password` to `POST /api/v1/login`; in a
+  `state` filter send only states the list holds, with no empty item (a state
+  that is not known used to match nothing and now gets `400`, also through
+  `kubeneuronctl incidents --state` and
+  `kubeneuronctl runtime-qualifications list --state`); `port` in
+  `GET /api/v1/targets` must be a number from 1 to 65535; and leave out body
+  fields that a route does not read, which the API reference lists per route.
+  `kubeneuronctl` and the panel send none of the refused body fields. A health
+  check or a simulation created before the upgrade keeps an empty tenant and
+  cluster, so the `tenant` and `cluster` list filters still do not find it.
 
 During and after the upgrade:
 

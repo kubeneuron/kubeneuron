@@ -9,13 +9,16 @@ import (
 	"testing"
 )
 
-// A sign-in body is one JSON object and at most white space after it.
-// Anything else after the object is refused with a fixed sentence and adds
-// no session; a body past the route's limit is refused with 413.
+// A sign-in body is one JSON object with only the route's fields and at most
+// white space after it. Another field, or anything else after the object, is
+// refused with a fixed sentence that does not echo the field and adds no
+// session; a body past the route's limit is refused with 413.
 func TestSignInRefusesDataAfterTheJSONBody(t *testing.T) {
 	s, handler, _ := basicAuthServer(t)
 	s.SetOperatorAuthenticator(&principalAuth{token: "kube-token-of-alice"})
 	const trailing = "sign-in request has data after its JSON body"
+	const unknownLogin = "sign-in request has a field this route does not read: send only username and password"
+	const unknownToken = "sign-in request has a field this route does not read: send only token"
 	pad := func(body string, size int) string { return body + strings.Repeat(" ", size-len(body)) }
 	for i, c := range []struct {
 		path, body string
@@ -34,6 +37,9 @@ func TestSignInRefusesDataAfterTheJSONBody(t *testing.T) {
 		{"/api/v1/login", pad(passwordSignIn, maxLoginBytes+1), http.StatusRequestEntityTooLarge, "sign-in request is too large"},
 		{"/api/v1/login", pad(passwordSignIn, maxLoginBytes) + "x", http.StatusRequestEntityTooLarge, "sign-in request is too large"},
 		{"/api/v1/login", `{"username":"alice"`, http.StatusBadRequest, "bad request"},
+		{"/api/v1/login", `{"username":"alice","password":"s3cret-pass","remember":true}`, http.StatusBadRequest, unknownLogin},
+		{"/api/v1/login", `{"username":"alice","password":"s3cret-pass","token":"static-token"}`, http.StatusBadRequest, unknownLogin},
+		{"/api/v1/login", `{"Username":"alice","Password":"s3cret-pass"}`, http.StatusOK, ""},
 		{"/api/v1/session/token", staticSignIn, http.StatusOK, ""},
 		{"/api/v1/session/token", kubeSignIn + "\r\n", http.StatusOK, ""},
 		{"/api/v1/session/token", pad(staticSignIn, maxTokenLoginBytes), http.StatusOK, ""},
@@ -43,6 +49,8 @@ func TestSignInRefusesDataAfterTheJSONBody(t *testing.T) {
 		{"/api/v1/session/token", pad(staticSignIn, maxTokenLoginBytes+1), http.StatusRequestEntityTooLarge, "sign-in request is too large"},
 		{"/api/v1/session/token", `{"token":"` + strings.Repeat("x", maxTokenLoginBytes) + `"}`, http.StatusRequestEntityTooLarge, "sign-in request is too large"},
 		{"/api/v1/session/token", `{"token":"static-token"`, http.StatusBadRequest, "bad request"},
+		{"/api/v1/session/token", `{"token":"static-token","username":"alice"}`, http.StatusBadRequest, unknownToken},
+		{"/api/v1/session/token", `{"token":"static-token","\u0000x":1}`, http.StatusBadRequest, unknownToken},
 	} {
 		before := len(s.sessions.sessions)
 		req := foreignRequest(c.path, c.body, panelOrigin, nil)

@@ -329,7 +329,7 @@ func (s *Server) handleListCandidates(w http.ResponseWriter, r *http.Request) {
 	if manager == nil {
 		return
 	}
-	options, err := operationalListOptions(r, true)
+	options, err := operationalListOptions(r, true, types.ResourceCandidateConfiguration)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -444,7 +444,7 @@ func (s *Server) handleListPreviews(w http.ResponseWriter, r *http.Request) {
 	if manager == nil {
 		return
 	}
-	options, err := operationalListOptions(r, true)
+	options, err := operationalListOptions(r, true, types.ResourcePolicyImpactPreview)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -533,7 +533,7 @@ func (s *Server) handleListHealthChecks(w http.ResponseWriter, r *http.Request) 
 	if manager == nil {
 		return
 	}
-	options, err := operationalListOptions(r, true)
+	options, err := operationalListOptions(r, true, types.ResourceHealthCheckRun)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -551,7 +551,7 @@ func (s *Server) handleListNodeHealthChecks(w http.ResponseWriter, r *http.Reque
 	if manager == nil {
 		return
 	}
-	options, err := operationalListOptions(r, true)
+	options, err := operationalListOptions(r, true, types.ResourceHealthCheckRun)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -669,7 +669,7 @@ func (s *Server) handleListSimulations(w http.ResponseWriter, r *http.Request) {
 	if manager == nil {
 		return
 	}
-	options, err := operationalListOptions(r, true)
+	options, err := operationalListOptions(r, true, types.ResourceRemediationSimulation)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -802,14 +802,23 @@ func decodeReadinessCursor(raw string) (string, bool) {
 	return cursor.Node, true
 }
 
-func operationalListOptions(r *http.Request, includeExpiredDefault bool) (operations.OperationalListOptions, error) {
+func operationalListOptions(r *http.Request, includeExpiredDefault bool, kind types.OperationalResourceKind) (operations.OperationalListOptions, error) {
 	limit, err := positiveLimit(r.URL.Query().Get("limit"))
 	if err != nil {
 		return operations.OperationalListOptions{}, err
 	}
 	options := operations.OperationalListOptions{
-		State: r.URL.Query().Get("state"), Tenant: r.URL.Query().Get("tenant"), Cluster: r.URL.Query().Get("cluster"),
+		Tenant: strings.TrimSpace(r.URL.Query().Get("tenant")), Cluster: strings.TrimSpace(r.URL.Query().Get("cluster")),
 		Limit: limit, IncludeExpired: includeExpiredDefault,
+	}
+	// The store matches a state exactly, so a state in another case or one
+	// the list never holds used to give an empty list.
+	if raw := strings.TrimSpace(r.URL.Query().Get("state")); raw != "" {
+		state, ok := operations.ListState(kind, raw)
+		if !ok {
+			return operations.OperationalListOptions{}, fmt.Errorf("state %q is not a state of this list: send one of %s", raw, strings.Join(operations.ListStates(kind), ", "))
+		}
+		options.State = state
 	}
 	if raw := r.URL.Query().Get("include_expired"); raw != "" {
 		value, parseErr := strconv.ParseBool(raw)
@@ -949,7 +958,7 @@ func (s *Server) handleListAutonomyPlans(w http.ResponseWriter, r *http.Request)
 	if manager == nil {
 		return
 	}
-	options, err := operationalListOptions(r, true)
+	options, err := operationalListOptions(r, true, types.ResourceAutonomyPlan)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -988,29 +997,42 @@ func (s *Server) handleGetAutonomyRollout(w http.ResponseWriter, r *http.Request
 	writeJSON(w, rollout)
 }
 
-type autonomyMutationAPIRequest struct {
+// Each autonomy mutation route has its own body. They used to share one
+// with role, reason and simulation_id, and a route that does not read a field
+// took it and dropped it.
+type autonomyAttachAPIRequest struct {
 	Actor           string `json:"actor"`
-	Role            string `json:"role,omitempty"`
-	Reason          string `json:"reason,omitempty"`
 	SimulationID    string `json:"simulation_id,omitempty"`
 	ResourceVersion int    `json:"resource_version,omitempty"`
 }
 
-func (s *Server) decodeAutonomyMutation(w http.ResponseWriter, r *http.Request) (string, autonomyMutationAPIRequest, bool) {
+type autonomyApproveAPIRequest struct {
+	Actor           string `json:"actor"`
+	Role            string `json:"role,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+	ResourceVersion int    `json:"resource_version,omitempty"`
+}
+
+type autonomyTransitionAPIRequest struct {
+	Actor           string `json:"actor"`
+	Reason          string `json:"reason,omitempty"`
+	ResourceVersion int    `json:"resource_version,omitempty"`
+}
+
+func decodeAutonomyMutation[T any](s *Server, w http.ResponseWriter, r *http.Request, request *T, claimedActor func(*T) string) (string, bool) {
 	key, ok := operationalIdempotencyKey(w, r)
 	if !ok {
-		return "", autonomyMutationAPIRequest{}, false
+		return "", false
 	}
-	var request autonomyMutationAPIRequest
-	if !decodeStrict(w, r, &request) {
-		return "", autonomyMutationAPIRequest{}, false
+	if !decodeStrict(w, r, request) {
+		return "", false
 	}
-	actor, err := s.resolveActor(r, request.Actor)
+	actor, err := s.resolveActor(r, claimedActor(request))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
-		return "", autonomyMutationAPIRequest{}, false
+		return "", false
 	}
-	return actor + "\x00" + key, request, true
+	return actor + "\x00" + key, true
 }
 
 func splitAutonomyActorKey(value string) (string, string) {
@@ -1023,7 +1045,8 @@ func (s *Server) handleAttachAutonomySimulation(w http.ResponseWriter, r *http.R
 	if manager == nil {
 		return
 	}
-	actorKey, request, ok := s.decodeAutonomyMutation(w, r)
+	var request autonomyAttachAPIRequest
+	actorKey, ok := decodeAutonomyMutation(s, w, r, &request, func(r *autonomyAttachAPIRequest) string { return r.Actor })
 	if !ok {
 		return
 	}
@@ -1044,7 +1067,8 @@ func (s *Server) handleApproveAutonomyPlan(w http.ResponseWriter, r *http.Reques
 	if manager == nil {
 		return
 	}
-	actorKey, request, ok := s.decodeAutonomyMutation(w, r)
+	var request autonomyApproveAPIRequest
+	actorKey, ok := decodeAutonomyMutation(s, w, r, &request, func(r *autonomyApproveAPIRequest) string { return r.Actor })
 	if !ok {
 		return
 	}
@@ -1055,7 +1079,7 @@ func (s *Server) handleApproveAutonomyPlan(w http.ResponseWriter, r *http.Reques
 	if !versionNotNegative(w, "resource_version", request.ResourceVersion) {
 		return
 	}
-	plan, replayed, err := manager.ApproveAutonomyPlanRequest(r.Context(), actor, r.PathValue("id"), request.Role, operations.AutonomyMutation{ExpectedVersion: request.ResourceVersion, IdempotencyKey: key})
+	plan, replayed, err := manager.ApproveAutonomyPlanRequest(r.Context(), actor, r.PathValue("id"), request.Role, request.Reason, operations.AutonomyMutation{ExpectedVersion: request.ResourceVersion, IdempotencyKey: key})
 	s.writeAutonomyMutation(w, plan, replayed, err)
 }
 
@@ -1064,7 +1088,8 @@ func (s *Server) handlePauseAutonomyPlan(w http.ResponseWriter, r *http.Request)
 	if manager == nil {
 		return
 	}
-	actorKey, request, ok := s.decodeAutonomyMutation(w, r)
+	var request autonomyTransitionAPIRequest
+	actorKey, ok := decodeAutonomyMutation(s, w, r, &request, func(r *autonomyTransitionAPIRequest) string { return r.Actor })
 	if !ok {
 		return
 	}
@@ -1081,7 +1106,8 @@ func (s *Server) handleResumeAutonomyPlan(w http.ResponseWriter, r *http.Request
 	if manager == nil {
 		return
 	}
-	actorKey, request, ok := s.decodeAutonomyMutation(w, r)
+	var request autonomyTransitionAPIRequest
+	actorKey, ok := decodeAutonomyMutation(s, w, r, &request, func(r *autonomyTransitionAPIRequest) string { return r.Actor })
 	if !ok {
 		return
 	}
@@ -1098,7 +1124,8 @@ func (s *Server) handleRollbackAutonomyPlan(w http.ResponseWriter, r *http.Reque
 	if manager == nil {
 		return
 	}
-	actorKey, request, ok := s.decodeAutonomyMutation(w, r)
+	var request autonomyTransitionAPIRequest
+	actorKey, ok := decodeAutonomyMutation(s, w, r, &request, func(r *autonomyTransitionAPIRequest) string { return r.Actor })
 	if !ok {
 		return
 	}
@@ -1132,10 +1159,10 @@ func (s *Server) handleListOperationalAuditEvents(w http.ResponseWriter, r *http
 		return
 	}
 	filter := types.OperationalAuditFilter{
-		Kind:       types.OperationalResourceKind(r.URL.Query().Get("kind")),
-		ResourceID: r.URL.Query().Get("resource_id"), Tenant: strings.TrimSpace(r.URL.Query().Get("tenant")), Cluster: strings.TrimSpace(r.URL.Query().Get("cluster")), Actor: r.URL.Query().Get("actor"),
-		RequestID: r.URL.Query().Get("request_id"), DecisionID: r.URL.Query().Get("decision_id"),
-		Action: r.URL.Query().Get("action"), Limit: limit,
+		Kind:       types.OperationalResourceKind(strings.TrimSpace(r.URL.Query().Get("kind"))),
+		ResourceID: strings.TrimSpace(r.URL.Query().Get("resource_id")), Tenant: strings.TrimSpace(r.URL.Query().Get("tenant")), Cluster: strings.TrimSpace(r.URL.Query().Get("cluster")), Actor: strings.TrimSpace(r.URL.Query().Get("actor")),
+		RequestID: strings.TrimSpace(r.URL.Query().Get("request_id")), DecisionID: strings.TrimSpace(r.URL.Query().Get("decision_id")),
+		Action: strings.TrimSpace(r.URL.Query().Get("action")), Limit: limit,
 	}
 	if cursor := r.URL.Query().Get("cursor"); cursor != "" {
 		blob, decodeErr := base64.RawURLEncoding.DecodeString(cursor)

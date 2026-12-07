@@ -630,6 +630,20 @@ func TestTargetsServesHTTPSD(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "n1:9100") {
 		t.Fatalf("custom port body = %s", rec.Body.String())
 	}
+	for port, want := range map[string]string{"1": "n1:1", "65535": "n1:65535", "%2009100": "n1:9100"} {
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, operatorRequest("GET", "/api/v1/targets?port="+port, "secret", ""))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"`+want+`"`) {
+			t.Fatalf("port %s = %d %s, want %s", port, rec.Code, rec.Body.String(), want)
+		}
+	}
+	for _, port := range []string{"0", "-1", "%2B9100", "65536", "99999999999", "http"} {
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, operatorRequest("GET", "/api/v1/targets?port="+port, "secret", ""))
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "is not a TCP port: send a number from 1 to 65535") {
+			t.Fatalf("port %s = %d %s, want 400", port, rec.Code, rec.Body.String())
+		}
+	}
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, operatorRequest("GET", "/api/v1/targets", "", ""))
 	if rec.Code != http.StatusUnauthorized {

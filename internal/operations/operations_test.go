@@ -1287,3 +1287,44 @@ func TestStoppedHealthChecksPersistWithoutAction(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthCheckAndSimulationTakeTheirScopeFromTheNodeWhenLeftOut(t *testing.T) {
+	mgr, st, now := newOperationManager(t)
+	defer func() { _ = st.Close() }()
+	ctx := context.Background()
+	mgr.buildSnapshot = func(_ context.Context, node string, request decision.Request) (decision.Snapshot, error) {
+		snapshot := operationSnapshot(now, request)
+		snapshot.Node.Name, snapshot.Report.Node = node, node
+		snapshot.Node.Labels["kubeneuron.io/tenant"] = "tenant-a"
+		snapshot.Node.Labels["kubeneuron.io/cluster"] = "east"
+		return snapshot, nil
+	}
+	healthRequest := HealthCheckRequest{Node: "gpu-a", Profile: HealthCheckPassive, Reason: "check", IdempotencyKey: "scope-health"}
+	run, _, err := mgr.CreateHealthCheck(ctx, "alice", healthRequest)
+	if err != nil || run.Tenant != "tenant-a" || run.Cluster != "east" {
+		t.Fatalf("health check = %#v err=%v, want the node's tenant and cluster", run, err)
+	}
+	if replay, replayed, err := mgr.CreateHealthCheck(ctx, "alice", healthRequest); err != nil || !replayed || replay.ID != run.ID {
+		t.Fatalf("health check retry = %#v replayed=%v err=%v", replay, replayed, err)
+	}
+	runs, err := mgr.ListHealthChecks(ctx, OperationalListOptions{Tenant: "tenant-a", Cluster: "east", IncludeExpired: true})
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("health checks of tenant-a/east = %d err=%v, want 1", len(runs), err)
+	}
+	simulationRequest := SimulationRequest{
+		Node: "gpu-a", DeviceID: "GPU-a", Action: types.AcceleratorActionResetDevice,
+		Scope: types.AcceleratorScopePhysicalDevice, Class: types.ClassECCDBE,
+		Rationale: "reset only", Cluster: "east", IdempotencyKey: "scope-simulation",
+	}
+	simulation, _, err := mgr.CreateSimulation(ctx, "alice", simulationRequest)
+	if err != nil || simulation.Tenant != "tenant-a" || simulation.Cluster != "east" {
+		t.Fatalf("simulation = %#v err=%v, want the node's tenant and cluster", simulation, err)
+	}
+	if replay, replayed, err := mgr.CreateSimulation(ctx, "alice", simulationRequest); err != nil || !replayed || replay.ID != simulation.ID {
+		t.Fatalf("simulation retry = %#v replayed=%v err=%v", replay, replayed, err)
+	}
+	simulations, err := mgr.ListSimulations(ctx, OperationalListOptions{Tenant: "tenant-a", IncludeExpired: true})
+	if err != nil || len(simulations) != 1 {
+		t.Fatalf("simulations of tenant-a = %d err=%v, want 1", len(simulations), err)
+	}
+}

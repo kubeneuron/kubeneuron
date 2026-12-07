@@ -102,14 +102,19 @@ func TestKubernetesSessionIsReviewedOnEveryRoute(t *testing.T) {
 	}
 }
 
-// pauseRecorder records who changed the pause.
+// pauseRecorder records who changed the pause, and why.
 type pauseRecorder struct {
 	*fakeOperator
-	actors []string
+	actors  []string
+	reasons []string
 }
 
 func (p *pauseRecorder) SetPaused(ctx context.Context, paused bool, actor string) error {
-	p.actors = append(p.actors, actor)
+	return p.SetPausedWithReason(ctx, paused, actor, "")
+}
+
+func (p *pauseRecorder) SetPausedWithReason(ctx context.Context, paused bool, actor, reason string) error {
+	p.actors, p.reasons = append(p.actors, actor), append(p.reasons, reason)
 	return p.fakeOperator.SetPaused(ctx, paused, actor)
 }
 

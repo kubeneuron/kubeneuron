@@ -149,7 +149,7 @@ func (g *Gate) PauseForOlderStore(ctx context.Context) error {
 		pause = pauseSnapshot{Paused: true, Actor: "controller", ChangedAt: g.now().UTC()}
 	}
 	pause.StoreOlder = true
-	event := g.pauseEvent(pause, "")
+	event := g.pauseEvent(pause, "", "")
 	if event != nil {
 		event.Time = g.now().UTC()
 	}
@@ -185,6 +185,13 @@ func (g *Gate) SetPaused(ctx context.Context, paused bool, actor string) error {
 // resuming what runs changes nothing: only a change writes state and an audit
 // row, so the actor in the pause state is always the one its row names.
 func (g *Gate) SetPausedBecause(ctx context.Context, paused bool, actor, reason string) error {
+	return g.SetPausedWithNote(ctx, paused, actor, reason, "")
+}
+
+// SetPausedWithNote is SetPausedBecause with the operator's own reason for the
+// change, which the audit row records as operator_reason next to reason, the
+// source of the change. A request that changes nothing records nothing.
+func (g *Gate) SetPausedWithNote(ctx context.Context, paused bool, actor, reason, note string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.store == nil {
@@ -197,7 +204,7 @@ func (g *Gate) SetPausedBecause(ctx context.Context, paused bool, actor, reason 
 	pause := pauseSnapshot{Paused: paused, Actor: actor, ChangedAt: g.now().UTC()}
 	persistCtx, cancel := boundedStateContext(ctx)
 	defer cancel()
-	if err := g.persistPauseChangeLocked(persistCtx, pause, g.pauseEvent(pause, reason)); err != nil {
+	if err := g.persistPauseChangeLocked(persistCtx, pause, g.pauseEvent(pause, reason, note)); err != nil {
 		return err
 	}
 	g.setPauseLocked(pause)
