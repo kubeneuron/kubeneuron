@@ -2107,11 +2107,13 @@ A node reboot does not need this attestation. A reboot step always waits for
 approval, and the agent runs it only on a node that is armed for destructive
 actions through `spec.safety.destructiveExecution.nodeSelector` (see
 [Remediation scripts on nodes](#remediation-scripts-on-nodes)). On a node that
-is not armed the reboot is refused, and the incident moves on to the next
-playbook of its ladder (`on_failure.escalate_to`), or goes to an operator when
-there is none: the controller refuses it before it asks for approval when the
-agent registered the node as not armed; otherwise the agent refuses it. Drain the node first:
-the shipped `reboot` playbook cordons and drains it before the reboot step.
+is not armed the reboot is refused. When the agent registered the node as not
+armed, the controller refuses the playbook before its first step, and the
+incident moves on to the next playbook of its ladder
+(`on_failure.escalate_to`), or goes to an operator when there is none.
+Otherwise the agent refuses the reboot, and the incident goes to an operator
+with the reason. Drain the node first: the shipped `reboot` playbook cordons
+and drains it before the reboot step.
 
 **The engine is not there by default.** The NVIDIA GPU Operator ships the
 standalone host engine disabled (`dcgm.enabled=false`) because its metrics
