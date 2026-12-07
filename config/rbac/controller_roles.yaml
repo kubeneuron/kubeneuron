@@ -50,8 +50,9 @@ rules:
       - pods/eviction
     verbs:
       - create
-  # The evict_gpu_workload step reads, one by one, the claims of the pods on
-  # the node that reference one, to see whether a claim holds a GPU.
+  # The evict_gpu_workload step and the impact preview read, one by one, the
+  # claims of the pods on the node that reference one, to see whether a claim
+  # holds a GPU.
   - apiGroups:
       - resource.k8s.io
     resources:
@@ -117,7 +118,7 @@ rules:
 # spec.safety.acceleratorHealth.dra.enabled is true. The controller cannot
 # write any resource of the group. ResourceClaim use is seen through the Pod
 # specs the base role reads; the base role's get on resourceclaims is for the
-# evict_gpu_workload step only.
+# evict_gpu_workload step and the impact preview only.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

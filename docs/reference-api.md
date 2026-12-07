@@ -833,7 +833,7 @@ five seconds; beta versions are never consulted) and inspects the
 through the core Pod list it already holds. DRA discovery reads no
 ResourceClaim object and writes nothing in the group, so its conditional RBAC
 grant is `resourceslices` list alone. ResourceClaims are read by the
-`EvictGPUWorkload` step only, with `get`, for the pods on the node that
+`EvictGPUWorkload` step and the impact preview only, with `get`, for the pods on the node that
 reference a claim, through a rule every installation holds; of each claim the
 step uses `status.allocation.devices.results[].driver` (see
 [Writing playbooks](playbook-authoring.md)). `observed` carries `api_version`, bounded
@@ -888,7 +888,8 @@ device counts and attribution, the effective checkpoint policy, `limits`,
 `warnings` (`TimeSlicedAttributionDeviceWide`, `DeviceActionsRefused`,
 `ItemsTruncated`, `WorkloadContextNotResolved`, `GroupTooLarge`,
 `GroupTotalUnknown`, `CheckpointReceiptsUnavailable` when the checkpoint
-receipts could not be read, `TopologyUnavailable` when the node's device
+receipts could not be read, `ResourceClaimUnreadable` when a resource claim
+of a workload could not be read, `TopologyUnavailable` when the node's device
 topology could not be classified, and, when the zone constraints of the
 pods on the node could not be read, the sentence "The replacement may join
 another zone of this pool. Zone constraints of the pods on this node could
@@ -914,6 +915,18 @@ newest by `computed_at` is the round's current one. The preview counts only
 what it listed: it never estimates lost or saved training progress.
 Every caller with the operator `get` permission receives the whole record,
 including workload namespaces, Pod names and owner names.
+
+A workload counts in `gpu_holders`, and its item has `uses_gpu` true, by the
+rule `EvictGPUWorkload` uses (see [Writing playbooks](playbook-authoring.md)).
+After its other reads, the preview reads the ResourceClaims of each Pod that
+references one and is not otherwise counted, one claim at a time, each read
+bounded to five seconds and all of them within the preview's `budget`. A
+claim that cannot be read does not make the preview unavailable: the
+workload is counted as using a GPU, its item carries `claim_unreadable` with
+the reason (`forbidden`, `not-found`, `timeout`, `read-failed`,
+`not-created` or `dynamic-client-unavailable`; a read the budget cuts short
+is `timeout`), and the preview warns `ResourceClaimUnreadable`. The API's
+error text is not in the record.
 
 Each itemised workload may carry `owner_chain` (its controller references
 as `Kind/name`) and a `context` object filled by the **read-only context

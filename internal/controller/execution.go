@@ -964,34 +964,61 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 }
 
 // gpuWorkloads lists the node's workloads for the evict step with each one's
-// GPU use resolved. A pod that holds its GPU through a Dynamic Resource
-// Allocation claim shows it only in the claim, so the claim of a pod not
-// already counted is read. A claim that cannot be read fails the step:
-// "no accelerator workloads" must not be said of a pod that may hold the GPU.
+// GPU use resolved by resolveGPUClaims, which fails the step on a claim it
+// cannot read: "no accelerator workloads" must not be said of a pod that may
+// hold the GPU.
 func (c *Controller) gpuWorkloads(ctx context.Context, inc *types.Incident, node string) ([]platform.Workload, error) {
 	workloads, err := c.platform.NodeWorkloads(ctx, node)
 	if err != nil {
 		return nil, err
 	}
+	if _, err := c.resolveGPUClaims(ctx, inc, node, "evict_gpu_workload", workloads, true); err != nil {
+		return nil, err
+	}
+	return workloads, nil
+}
+
+// resolveGPUClaims is the one decision of whether a listed pod holds a GPU,
+// shared by the evict step, its checkpoint request and the impact preview.
+// The listing already counts a GPU resource request and a device volume
+// (Workload.UsesGPU); a pod that holds its GPU through a Dynamic Resource
+// Allocation claim shows it only in the claim, so the claims of a pod not
+// already counted are read, one at a time, each read bounded by the platform
+// (5 s). It sets UsesGPU in place.
+//
+// A claim that cannot be read fails the call when failClosed is set (the
+// step). Otherwise (the preview) the pod is counted as holding a GPU and the
+// returned map names it ("namespace/name") with the reason word of the first
+// claim that could not be read; the API's error goes to the log only.
+func (c *Controller) resolveGPUClaims(ctx context.Context, inc *types.Incident, node, reader string, workloads []platform.Workload, failClosed bool) (map[string]string, error) {
+	var unreadable map[string]string
 	for i := range workloads {
 		w := &workloads[i]
 		if w.UsesGPU || len(w.ResourceClaims) == 0 {
 			continue
 		}
 		holds, err := c.platform.ClaimsHoldGPU(ctx, *w)
-		if err != nil {
-			var claimErr *platform.ClaimReadError
-			if !errors.As(err, &claimErr) {
-				return nil, fmt.Errorf("reading the resource claims of %s/%s: %w", w.Namespace, w.Name, err)
-			}
-			c.log.Warn("evict_gpu_workload could not read a resource claim",
-				"incident", inc.ID, "node", node, "pod", w.Namespace+"/"+w.Name, "claim", claimErr.Claim, "error", claimErr.Err)
+		if err == nil {
+			w.UsesGPU = holds
+			continue
+		}
+		claimErr := &platform.ClaimReadError{Reason: "read-failed", Err: err}
+		if !errors.As(err, &claimErr) && failClosed {
+			return nil, fmt.Errorf("reading the resource claims of %s/%s: %w", w.Namespace, w.Name, err)
+		}
+		c.log.Warn(reader+" could not read a resource claim",
+			"incident", inc.ID, "node", node, "pod", w.Namespace+"/"+w.Name, "claim", claimErr.Claim, "error", claimErr.Err)
+		if failClosed {
 			return nil, fmt.Errorf("cannot tell whether pod %s/%s holds a GPU: its resource claim %q could not be read (%s); nothing was evicted",
 				w.Namespace, w.Name, claimErr.Claim, claimErr.Reason)
 		}
-		w.UsesGPU = holds
+		w.UsesGPU = true
+		if unreadable == nil {
+			unreadable = map[string]string{}
+		}
+		unreadable[w.Namespace+"/"+w.Name] = claimErr.Reason
 	}
-	return workloads, nil
+	return unreadable, nil
 }
 
 // stillPresent keeps the workloads of set that present still lists as the

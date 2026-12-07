@@ -210,10 +210,10 @@ var controllerClusterRoles = []controllerClusterRole{
 			{APIGroups: []string{""}, Resources: []string{"persistentvolumes"}, Verbs: []string{"get"}},
 			{APIGroups: []string{""}, Resources: []string{"persistentvolumeclaims"}, Verbs: []string{"get"}},
 			{APIGroups: []string{""}, Resources: []string{"pods/eviction"}, Verbs: []string{"create"}},
-			// The evict_gpu_workload step reads, one by one, the claims of
-			// the pods on the node that reference one, to see whether a claim
-			// holds a GPU. Always bound: a pod with a claim on an installation
-			// without the grant would fail the step.
+			// The evict_gpu_workload step and the impact preview read, one
+			// by one, the claims of the pods on the node that reference one,
+			// to see whether a claim holds a GPU. Always bound: a pod with a
+			// claim on an installation without the grant would fail the step.
 			{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceclaims"}, Verbs: []string{"get"}},
 			{APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"tokenreviews"}, Verbs: []string{"create"}},
 			// Operator-API authorization: callers authenticated by TokenReview

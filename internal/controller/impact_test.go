@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -454,5 +455,106 @@ func TestImpactPreviewWarnsWhenTheTopologyCannotBeRead(t *testing.T) {
 	}
 	if p.Workloads.Total != 3 || p.Workloads.GPUHolders != 2 {
 		t.Fatalf("workloads = %+v, want them still counted", p.Workloads)
+	}
+}
+
+// parkedPreview parks inc and returns the preview stored for its round.
+func parkedPreview(t *testing.T, c *Controller, inc *types.Incident) (*types.Incident, impact.Preview) {
+	t.Helper()
+	fresh := park(t, c, inc)
+	rec, err := c.store.(store.ImpactPreviewStore).LatestImpactPreview(context.Background(), inc.ID, fresh.ApprovalEpoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := impact.Parse(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fresh, p
+}
+
+func previewItem(t *testing.T, p impact.Preview, name string) impact.Item {
+	t.Helper()
+	for _, it := range p.Workloads.Items {
+		if it.Name == name {
+			return it
+		}
+	}
+	t.Fatalf("no item %q in %+v", name, p.Workloads.Items)
+	return impact.Item{}
+}
+
+// A pod that holds its GPU only through a resource claim is decided the same
+// way by the preview and by the evict step: the preview counts it as a GPU
+// holder, and the step asks it to checkpoint and evicts it.
+func TestADRAOnlyPodIsPreviewedAskedAndEvicted(t *testing.T) {
+	c, inc, plat, _, clock := impactFixtureClock(t, false)
+	dra := optedIn("dra-trainer", false)
+	dra.ResourceClaims = []string{"gpu-claim"}
+	plat.workloads = []platform.Workload{dra}
+	plat.claims = func(w platform.Workload) (bool, error) { return w.Name == "dra-trainer", nil }
+	plat.observe = func(w platform.Workload, _ int) checkpoint.Observation {
+		return stampedAck(w, inc.ID, clock.Now().Add(5*time.Minute))
+	}
+
+	fresh, p := parkedPreview(t, c, inc)
+	if p.Workloads.GPUHolders != 1 || slices.Contains(p.Warnings, impact.WarningResourceClaimUnreadable) {
+		t.Fatalf("workloads = %+v, warnings %v; want the claim-only pod counted as a GPU holder", p.Workloads, p.Warnings)
+	}
+	if it := previewItem(t, p, "dra-trainer"); !it.UsesGPU || it.ClaimUnreadable != "" {
+		t.Fatalf("item = %+v", it)
+	}
+
+	if _, err := c.executePlatformStep(context.Background(), fresh, "evict_gpu_workload", evictStep()); err != nil {
+		t.Fatal(err)
+	}
+	var asked, evicted bool
+	for _, call := range plat.Calls() {
+		asked = asked || strings.HasPrefix(call, "request training/dra-trainer")
+		evicted = evicted || call == "evict training/dra-trainer"
+	}
+	if !asked || !evicted {
+		t.Fatalf("asked %v, evicted %v; calls %v", asked, evicted, plat.Calls())
+	}
+}
+
+// A claim that cannot be read does not fail the preview: the pod is counted as
+// using a GPU, its item carries the reason word and the preview warns, with
+// none of the API's text. The evict step, from the same decision, fails
+// before anything is evicted.
+func TestAnUnreadableClaimIsMarkedInThePreviewAndFailsTheStep(t *testing.T) {
+	c, inc, plat, _ := impactFixture(t, false)
+	dra := optedIn("dra-trainer", false)
+	dra.ResourceClaims = []string{"gpu-claim"}
+	plat.workloads = []platform.Workload{optedIn("trainer", true), dra}
+	plat.claims = func(platform.Workload) (bool, error) {
+		return false, &platform.ClaimReadError{Claim: "gpu-claim", Reason: "forbidden", Err: errors.New("apiserver: secret-api-text")}
+	}
+
+	fresh, p := parkedPreview(t, c, inc)
+	if p.Unavailable != nil || p.Workloads.GPUHolders != 2 {
+		t.Fatalf("unavailable %+v, workloads %+v; want both pods counted", p.Unavailable, p.Workloads)
+	}
+	if it := previewItem(t, p, "dra-trainer"); !it.UsesGPU || it.ClaimUnreadable != "forbidden" {
+		t.Fatalf("item = %+v", it)
+	}
+	if !slices.Contains(p.Warnings, impact.WarningResourceClaimUnreadable) {
+		t.Fatalf("warnings = %v", p.Warnings)
+	}
+	rec, err := impact.Record(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rec.Payload), "secret-api-text") {
+		t.Fatal("the preview carries the API's error text")
+	}
+
+	if _, err := c.executePlatformStep(context.Background(), fresh, "evict_gpu_workload", evictStep()); err == nil {
+		t.Fatal("an unreadable claim must fail the step")
+	}
+	for _, call := range plat.Calls() {
+		if strings.HasPrefix(call, "evict ") || strings.HasPrefix(call, "request ") {
+			t.Fatalf("%q after an unreadable claim; calls %v", call, plat.Calls())
+		}
 	}
 }
