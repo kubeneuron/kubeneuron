@@ -141,8 +141,8 @@ func TestNeuronRestartInTheSameBootOpensNoSecondIncident(t *testing.T) {
 	// The controller turns the archived events into incidents on its own
 	// loop.
 	runCtx, stop := context.WithCancel(ctx)
-	ran := make(chan error, 1)
-	go func() { ran <- c.Run(runCtx) }()
+	ran := make(chan struct{})
+	go func() { _ = c.Run(runCtx); close(ran) }()
 	defer func() {
 		stop()
 		<-ran

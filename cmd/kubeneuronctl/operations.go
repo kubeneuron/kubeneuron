@@ -399,7 +399,7 @@ func cmdHealthCheck() *cobra.Command {
 				return err
 			}
 			if strings.TrimSpace(deviceID) != "" {
-				fmt.Fprintln(cmd.ErrOrStderr(), "--device-id is recorded with the run; the diagnostic runs on the whole node")
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "--device-id is recorded with the run; the diagnostic runs on the whole node")
 			}
 			return printOperationJSON(cmd, run)
 		},
