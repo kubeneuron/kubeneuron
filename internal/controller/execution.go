@@ -1021,6 +1021,21 @@ func (c *Controller) resolveGPUClaims(ctx context.Context, inc *types.Incident, 
 	return unreadable, nil
 }
 
+// claimNote is the audit wording for the pods resolveGPUClaims counted as
+// GPU holders because a claim of theirs could not be read: KubeNeuron's own
+// text, the reason word only, in name order and bounded as the other audit
+// lists are (checkpointJoin). Empty when there are none.
+func claimNote(unreadable map[string]string) string {
+	if len(unreadable) == 0 {
+		return ""
+	}
+	pods := make([]string, 0, len(unreadable))
+	for pod, reason := range unreadable {
+		pods = append(pods, pod+" ("+reason+")")
+	}
+	return "; counted as using a GPU because a resource claim could not be read: " + checkpointJoin(pods)
+}
+
 // stillPresent keeps the workloads of set that present still lists as the
 // same object: the same namespace and name, and the same UID where both carry
 // one.

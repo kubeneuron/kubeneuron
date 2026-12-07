@@ -16,9 +16,10 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 )
 
-// draResourceClaims is read only by the evict_gpu_workload step and the
-// impact preview, with get, one claim at a time, for a pod on the node that
-// references the claim.
+// draResourceClaims is read only to decide whether a pod holds a GPU
+// (resolveGPUClaims in the controller: the evict_gpu_workload step, the
+// impact preview, the checkpoint advisory before that step and its dry run),
+// with get, one claim at a time, for a pod on the node that references it.
 var draResourceClaims = draGroupVersion.WithResource("resourceclaims")
 
 // claimReadTimeout bounds the read of one claim.

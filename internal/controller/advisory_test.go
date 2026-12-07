@@ -448,3 +448,67 @@ func TestAdvisoryWithdrawalFailureIsCountedNotFatal(t *testing.T) {
 		return snapshotAdvisories()[checkpoint.AdvisoryUnreachable]-before[checkpoint.AdvisoryUnreachable] == 1
 	})
 }
+
+// claimPods are three opted-in pods that reference a claim: one whose claim
+// holds a GPU, one whose claim holds another device, and one whose claim
+// cannot be read.
+func claimPods(plat *checkpointPlatform) {
+	dra := optedIn("dra-trainer", false)
+	dra.ResourceClaims = []string{"gpu-claim"}
+	nic := optedIn("nic-user", false)
+	nic.ResourceClaims = []string{"nic-claim"}
+	hidden := optedIn("dra-hidden", false)
+	hidden.ResourceClaims = []string{"hidden-claim"}
+	plat.workloads = []platform.Workload{dra, nic, hidden}
+	plat.claims = func(w platform.Workload) (bool, error) {
+		if w.Name == "dra-hidden" {
+			return false, &platform.ClaimReadError{Claim: "hidden-claim", Reason: "forbidden", Err: errors.New("apiserver: secret-api-text")}
+		}
+		return w.Name == "dra-trainer", nil
+	}
+}
+
+const claimNoteHidden = "; counted as using a GPU because a resource claim could not be read: training/dra-hidden (forbidden)"
+
+// The approval-time advisory decides GPU holding as the evict step does: a pod
+// that holds its GPU through a claim is advised, and a pod whose claim cannot
+// be read is advised too and named, with the reason word only, in the row.
+func TestAdvisoryCountsAPodThatHoldsItsGPUThroughAClaim(t *testing.T) {
+	plat := &checkpointPlatform{}
+	claimPods(plat)
+	book := &playbook.Playbook{Name: "gated-evict", Target: "node", Steps: []playbook.Step{
+		{Name: "cordon", Action: "platform.cordon", Approval: "required"},
+		{Name: "evict", Action: "platform.evict_gpu_workload"},
+	}}
+	c, inc, _ := advisoryFixture(t, book, plat, advisoryPolicy())
+
+	park(t, c, inc)
+	if got := len(plat.advisories()); got != 2 {
+		t.Fatalf("advised %d workloads, want dra-trainer and dra-hidden; calls %v", got, plat.Calls())
+	}
+	results := auditResults(t, c, inc)
+	requireAudit(t, results, "round 1: advised 2 of 3 workload(s) training/dra-hidden, training/dra-trainer before platform.evict_gpu_workload"+claimNoteHidden)
+	for _, r := range results {
+		if strings.Contains(r, "secret-api-text") {
+			t.Fatalf("audit row carries the API's text: %q", r)
+		}
+	}
+}
+
+// The dry-run count of the pods a real run would ask comes from the same
+// decision.
+func TestDryRunCountsAPodThatHoldsItsGPUThroughAClaim(t *testing.T) {
+	plat := &checkpointPlatform{}
+	claimPods(plat)
+	c, inc, _ := checkpointFixture(t, plat, enabledPolicy())
+	inc.DryRun = true
+
+	res, err := c.executeStep(context.Background(), inc, evictStep())
+	if err != nil || !res.OK {
+		t.Fatalf("dry run = %+v, %v", res, err)
+	}
+	want := "DRY-RUN: would execute platform.evict_gpu_workload on n1; checkpoint coordination would request 2 candidate workload(s) of 3 listed" + claimNoteHidden
+	if res.Output != want {
+		t.Fatalf("output = %q, want %q", res.Output, want)
+	}
+}

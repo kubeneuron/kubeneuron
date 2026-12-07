@@ -832,9 +832,11 @@ five seconds; beta versions are never consulted) and inspects the
 `resourceClaims` entries in the Pod spec of the Pods scheduled on the node
 through the core Pod list it already holds. DRA discovery reads no
 ResourceClaim object and writes nothing in the group, so its conditional RBAC
-grant is `resourceslices` list alone. ResourceClaims are read by the
-`EvictGPUWorkload` step and the impact preview only, with `get`, for the pods on the node that
-reference a claim, through a rule every installation holds; of each claim the
+grant is `resourceslices` list alone. ResourceClaims are read only to decide
+whether a pod holds a GPU, by the `EvictGPUWorkload` step, the impact
+preview, the checkpoint advisory before that step and its dry run, with
+`get`, for the pods on the node that reference a claim, through a rule every
+installation holds; of each claim the
 step uses `status.allocation.devices.results[].driver` (see
 [Writing playbooks](playbook-authoring.md)). `observed` carries `api_version`, bounded
 `resource_slices` and `devices` counts for slices published for this node by

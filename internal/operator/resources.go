@@ -210,7 +210,8 @@ var controllerClusterRoles = []controllerClusterRole{
 			{APIGroups: []string{""}, Resources: []string{"persistentvolumes"}, Verbs: []string{"get"}},
 			{APIGroups: []string{""}, Resources: []string{"persistentvolumeclaims"}, Verbs: []string{"get"}},
 			{APIGroups: []string{""}, Resources: []string{"pods/eviction"}, Verbs: []string{"create"}},
-			// The evict_gpu_workload step and the impact preview read, one
+			// The evict_gpu_workload step, the impact preview, the
+			// checkpoint advisory before that step and its dry run read, one
 			// by one, the claims of the pods on the node that reference one,
 			// to see whether a claim holds a GPU. Always bound: a pod with a
 			// claim on an installation without the grant would fail the step.

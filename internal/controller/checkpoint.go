@@ -113,14 +113,21 @@ func checkpointBudget(ctx context.Context, step *playbook.Step) time.Duration {
 // will skip — finished, a mirror or DaemonSet pod, or an unmanaged pod on a
 // non-forced drain — is neither asked nor waited for. For evict_gpu_workload
 // it is the GPU holders, which that step evicts whatever their drain
-// exclusion. The count of what was listed comes back too, for the audit row.
-func (c *Controller) checkpointCandidates(ctx context.Context, policy checkpoint.Policy, inc *types.Incident, op string, force bool) (candidates []platform.Workload, listed int, err error) {
+// exclusion, decided by resolveGPUClaims as the step decides it; reader
+// names the caller in the log. A claim that cannot be read fails nothing
+// here: the pod counts as a GPU holder and unreadable names it with the
+// reason word, for the caller's audit row (claimNote). The count of what was
+// listed comes back too.
+func (c *Controller) checkpointCandidates(ctx context.Context, policy checkpoint.Policy, inc *types.Incident, op string, force bool, reader string) (candidates []platform.Workload, listed int, unreadable map[string]string, err error) {
 	workloads, err := c.platform.NodeWorkloads(ctx, inc.Target.Node)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
+	}
+	if op == "evict_gpu_workload" {
+		unreadable, _ = c.resolveGPUClaims(ctx, inc, inc.Target.Node, reader, workloads, false)
 	}
 	candidates = checkpointCandidatesOf(workloads, policy, inc, op, force)
-	return candidates, len(workloads), nil
+	return candidates, len(workloads), unreadable, nil
 }
 
 // checkpointCandidatesOf is checkpointCandidates over workloads already
@@ -166,13 +173,13 @@ func (c *Controller) checkpointDryRunProjection(ctx context.Context, inc *types.
 	if _, ok := c.platform.(platform.WorkloadCheckpointer); !ok {
 		return "; checkpoint coordination would be skipped (platform does not support it)"
 	}
-	candidates, listed, err := c.checkpointCandidates(ctx, policy, inc, op, drainForce(step))
+	candidates, listed, unreadable, err := c.checkpointCandidates(ctx, policy, inc, op, drainForce(step), "checkpoint dry-run projection")
 	if err != nil {
 		c.log.Warn("checkpoint dry-run projection unavailable", "incident", inc.ID, "node", inc.Target.Node, "err", err)
 		return "; checkpoint projection unavailable (workload listing failed)"
 	}
 	return fmt.Sprintf("; checkpoint coordination would request %d candidate workload(s) of %d listed",
-		len(candidates), listed)
+		len(candidates), listed) + claimNote(unreadable)
 }
 
 // checkpointTracked is one workload a request went out to, or one carrying a
@@ -329,7 +336,7 @@ func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incide
 		// evict, or miss one it will.
 		candidates, listed = checkpointCandidatesOf(evictSet, policy, inc, op, drainForce(step)), len(evictSet)
 	} else {
-		candidates, listed, err = c.checkpointCandidates(coordCtx, policy, inc, op, drainForce(step))
+		candidates, listed, _, err = c.checkpointCandidates(coordCtx, policy, inc, op, drainForce(step), "checkpoint "+op)
 	}
 	if err != nil {
 		// Coordination could not even see the node. That is one unreachable

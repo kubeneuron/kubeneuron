@@ -626,7 +626,7 @@ func (c *Controller) warnCheckpoint(ctx context.Context, inc *types.Incident) (*
 	if !ok {
 		return outcome("not-asked", "platform "+c.platform.Name()+" does not support checkpoint coordination; no workload was asked")
 	}
-	candidates, listed, err := c.checkpointCandidates(ctx, policy, inc, "drain", true)
+	candidates, listed, _, err := c.checkpointCandidates(ctx, policy, inc, "drain", true, "checkpoint warning")
 	if err != nil {
 		c.log.Warn("checkpoint warning: workload listing failed", "incident", inc.ID, "node", inc.Target.Node, "err", err)
 		return outcome("not-asked", "the node's workloads could not be listed; no workload was asked")
