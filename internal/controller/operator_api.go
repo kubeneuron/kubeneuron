@@ -472,6 +472,21 @@ func (c *Controller) Node(ctx context.Context, name string) (*types.Node, error)
 	return c.store.GetNode(ctx, name)
 }
 
+// NodeInCluster implements httpapi.ClusterNodeReader from the platform's own
+// node objects: the inventory leaves out a node that has no registered agent
+// and advertises no accelerator device. A platform that cannot read one exact
+// node answers false.
+func (c *Controller) NodeInCluster(ctx context.Context, name string) (bool, error) {
+	if labeler, ok := c.platform.(platform.NodeLabeler); ok {
+		_, found, err := labeler.NodeLabels(ctx, name)
+		return found, err
+	}
+	if presence, ok := c.platform.(platform.NodePresence); ok {
+		return presence.NodeExists(ctx, name)
+	}
+	return false, nil
+}
+
 // AcceleratorReports returns the latest retained report for each accelerator
 // vendor on one known node. It is read-only operational evidence: exposing a
 // ready report never changes execution mode or grants an action capability.

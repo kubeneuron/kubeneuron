@@ -366,6 +366,9 @@ func (s *Server) handleRevokeCandidate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if !versionNotNegative(w, "resource_version", request.ResourceVersion) {
+		return
+	}
 	candidate, replayed, err := manager.RevokeCandidate(r.Context(), actor, r.PathValue("id"), request.Reason, key, request.ResourceVersion)
 	if err != nil {
 		operationsError(w, err)
@@ -588,6 +591,9 @@ func (s *Server) handleCancelHealthCheck(w http.ResponseWriter, r *http.Request)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if !versionNotNegative(w, "resource_version", request.ResourceVersion) {
+		return
+	}
 	run, replayed, err := manager.CancelHealthCheckRequest(r.Context(), actor, r.PathValue("id"), key, request.ResourceVersion)
 	if err != nil {
 		operationsError(w, err)
@@ -699,6 +705,9 @@ func (s *Server) handleCreateIncidentFromSimulation(w http.ResponseWriter, r *ht
 	actor, err := s.resolveActor(r, request.Actor)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !versionNotNegative(w, "resource_version", request.ResourceVersion) {
 		return
 	}
 	incident, replayed, err := manager.CreateIncidentFromSimulationRequest(r.Context(), actor, request.SimulationID, request.Rationale, key, request.ResourceVersion)
@@ -1019,6 +1028,9 @@ func (s *Server) handleAttachAutonomySimulation(w http.ResponseWriter, r *http.R
 		return
 	}
 	actor, key := splitAutonomyActorKey(actorKey)
+	if !versionNotNegative(w, "resource_version", request.ResourceVersion) {
+		return
+	}
 	plan, replayed, err := manager.AttachSimulationRequest(r.Context(), actor, r.PathValue("id"), request.SimulationID, operations.AutonomyMutation{ExpectedVersion: request.ResourceVersion, IdempotencyKey: key})
 	s.writeAutonomyMutation(w, plan, replayed, err)
 }
@@ -1040,6 +1052,9 @@ func (s *Server) handleApproveAutonomyPlan(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	actor, key := splitAutonomyActorKey(actorKey)
+	if !versionNotNegative(w, "resource_version", request.ResourceVersion) {
+		return
+	}
 	plan, replayed, err := manager.ApproveAutonomyPlanRequest(r.Context(), actor, r.PathValue("id"), request.Role, operations.AutonomyMutation{ExpectedVersion: request.ResourceVersion, IdempotencyKey: key})
 	s.writeAutonomyMutation(w, plan, replayed, err)
 }
@@ -1054,6 +1069,9 @@ func (s *Server) handlePauseAutonomyPlan(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	actor, key := splitAutonomyActorKey(actorKey)
+	if !versionNotNegative(w, "resource_version", request.ResourceVersion) {
+		return
+	}
 	plan, replayed, err := manager.PauseAutonomyPlanRequest(r.Context(), actor, r.PathValue("id"), request.Reason, operations.AutonomyMutation{ExpectedVersion: request.ResourceVersion, IdempotencyKey: key})
 	s.writeAutonomyMutation(w, plan, replayed, err)
 }
@@ -1068,6 +1086,9 @@ func (s *Server) handleResumeAutonomyPlan(w http.ResponseWriter, r *http.Request
 		return
 	}
 	actor, key := splitAutonomyActorKey(actorKey)
+	if !versionNotNegative(w, "resource_version", request.ResourceVersion) {
+		return
+	}
 	plan, replayed, err := manager.ResumeAutonomyPlanRequest(r.Context(), actor, r.PathValue("id"), request.Reason, operations.AutonomyMutation{ExpectedVersion: request.ResourceVersion, IdempotencyKey: key})
 	s.writeAutonomyMutation(w, plan, replayed, err)
 }
@@ -1082,6 +1103,9 @@ func (s *Server) handleRollbackAutonomyPlan(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	actor, key := splitAutonomyActorKey(actorKey)
+	if !versionNotNegative(w, "resource_version", request.ResourceVersion) {
+		return
+	}
 	plan, replayed, err := manager.RollbackAutonomyPlanRequest(r.Context(), actor, r.PathValue("id"), request.Reason, operations.AutonomyMutation{ExpectedVersion: request.ResourceVersion, IdempotencyKey: key})
 	s.writeAutonomyMutation(w, plan, replayed, err)
 }

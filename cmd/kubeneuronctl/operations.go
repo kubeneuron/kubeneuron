@@ -398,12 +398,15 @@ func cmdHealthCheck() *cobra.Command {
 			if err := client.doHeaders("POST", "/api/v1/health-checks", body, &run, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
 				return err
 			}
+			if strings.TrimSpace(deviceID) != "" {
+				fmt.Fprintln(cmd.ErrOrStderr(), "--device-id is recorded with the run; the diagnostic runs on the whole node")
+			}
 			return printOperationJSON(cmd, run)
 		},
 	}
 	command.Flags().String("profile", string(operations.HealthCheckPassive), "Passive, Quick, or Extended")
 	command.Flags().String("reason", "", "why this check is required")
-	command.Flags().String("device-id", "", "optional physical device ID")
+	command.Flags().String("device-id", "", "device from the node's accelerator report, recorded with the run (the diagnostic runs on the whole node)")
 	command.Flags().String("actor", "", "audited actor when the shared operator token is used (default: $USER); ignored with a Kubernetes bearer token")
 	command.AddCommand(
 		&cobra.Command{Use: "list", Short: "List retained health-check runs", RunE: func(cmd *cobra.Command, _ []string) error {

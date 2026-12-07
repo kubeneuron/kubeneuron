@@ -210,6 +210,15 @@ Before you upgrade:
   before they start, and the GPU is left as it was. Resolve that incident once
   the refused step has ended (`kubeneuronctl resolve <incident-id>`), and open a
   new one with the UUID.
+- **Requests the API now refuses.** `POST /api/v1/incidents` needs the name of
+  a node of the cluster that is not gone from it, and, when it names a GPU, a
+  UUID that the node's agent reported once. A `device_id` in
+  `POST /api/v1/simulations` or `POST /api/v1/health-checks` must be a device
+  from the node's last accelerator report
+  (`GET /api/v1/nodes/<node>/accelerators`); leave it out for a node that has
+  no report. `resource_version` and `park_epoch` must not
+  be negative: send the value you read, or leave the field out for no check.
+  Each of these was accepted before and now gets `400`.
 
 During and after the upgrade:
 

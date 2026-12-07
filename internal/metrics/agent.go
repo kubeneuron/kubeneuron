@@ -40,7 +40,7 @@ var (
 	// and the agent therefore dropped instead of spooling or replaying: only
 	// an answer that carries types.AgentEventRejectedHeader, which the
 	// controller sets on a verdict about the payload (conflicting-identity,
-	// invalid-vendor). Any other refusal, a bare 400 or 413 included, is
+	// invalid-vendor, invalid-gpu-index). Any other refusal, a bare 400 or 413 included, is
 	// spooled and retried. A nonzero rate means an agent is emitting payloads
 	// the controller refuses and detections are being discarded.
 	AgentEventsRejected = promauto.NewCounter(prometheus.CounterOpts{

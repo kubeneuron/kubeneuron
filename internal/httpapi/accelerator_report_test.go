@@ -5,6 +5,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -228,6 +229,31 @@ func TestAgentRoutesAcceptAnyWellFormedVendorAndRejectAMalformedOne(t *testing.T
 			}
 			if want == http.StatusBadRequest && response.Header().Get(types.AgentEventRejectedHeader) != "invalid-vendor" {
 				t.Fatalf("a malformed vendor must be marked as a poison event, headers = %v", response.Header())
+			}
+		})
+	}
+}
+
+// An event whose gpu_index is below -1 names no GPU and is refused as poison;
+// -1 stays the way a source says it names no GPU by index.
+func TestAgentEventGPUIndexBelowMinusOneIsRefused(t *testing.T) {
+	for index, want := range map[int]int{0: http.StatusAccepted, -1: http.StatusAccepted, -2: http.StatusBadRequest, -1 << 31: http.StatusBadRequest} {
+		t.Run(fmt.Sprint(index), func(t *testing.T) {
+			backend := &registrationBackend{}
+			body := fmt.Sprintf(`{"node":"node-a","gpu_index":%d,"xid":79,"timestamp":"2026-11-14T09:00:00Z"}`, index)
+			request := httptest.NewRequest(http.MethodPost, "/api/v1/events", strings.NewReader(body))
+			response := httptest.NewRecorder()
+			authenticatedAgentRoutes(backend).ServeHTTP(response, request)
+			if response.Code != want {
+				t.Fatalf("status = %d, want %d; body = %q", response.Code, want, response.Body.String())
+			}
+			if want == http.StatusBadRequest {
+				if got := response.Header().Get(types.AgentEventRejectedHeader); got != "invalid-gpu-index" {
+					t.Fatalf("rejected header = %q, want invalid-gpu-index", got)
+				}
+				if len(backend.events) != 0 {
+					t.Fatalf("refused event recorded: %+v", backend.events)
+				}
 			}
 		})
 	}

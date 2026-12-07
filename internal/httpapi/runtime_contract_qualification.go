@@ -146,6 +146,9 @@ func (s *Server) handleObserveRuntimeContractQualification(w http.ResponseWriter
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if !versionNotNegative(w, "resource_version", request.ResourceVersion) {
+		return
+	}
 	qualification, replayed, err := manager.ObserveRuntimeContractQualification(r.Context(), actor, r.PathValue("id"), operations.RuntimeContractQualificationMutation{
 		ExpectedVersion: request.ResourceVersion, IdempotencyKey: key,
 	})

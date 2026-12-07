@@ -601,6 +601,25 @@ func requireSnapshotScope(snapshot decision.Snapshot, tenant, cluster string) er
 	return nil
 }
 
+// requireReportedDevice refuses a device ID that the node's last accelerator
+// report does not list. The decision checks the device only for an
+// accelerator action, so a health check, or a simulation without an action,
+// would otherwise accept any string as its device and store it.
+func requireReportedDevice(snapshot decision.Snapshot, deviceID string) error {
+	if deviceID == "" {
+		return nil
+	}
+	if snapshot.Report == nil {
+		return owntext.Errorf("node %q has no accelerator report, so device %q cannot be checked: leave device_id out, or send it once the node's agent has reported", snapshot.Node.Name, deviceID)
+	}
+	for _, device := range snapshot.Report.Devices {
+		if device.ID == deviceID {
+			return nil
+		}
+	}
+	return owntext.Errorf("device %q is not among the devices in the last accelerator report of node %q: send a device ID from GET /api/v1/nodes/%s/accelerators", deviceID, snapshot.Node.Name, snapshot.Node.Name)
+}
+
 // snapshotNodeScope copies controller-owned tenant/cluster labels into a
 // durable evidence envelope. Captures use labels rather than request fields so
 // a caller cannot relabel a cross-tenant node in an otherwise valid payload.
@@ -1683,6 +1702,7 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 		return nil, false, owntext.Errorf("unsupported health-check profile %q", request.Profile)
 	}
 	request.Tenant, request.Cluster = strings.TrimSpace(request.Tenant), strings.TrimSpace(request.Cluster)
+	request.DeviceID = strings.TrimSpace(request.DeviceID)
 	now := m.now().UTC()
 	requestedDeadline := request.Deadline.UTC()
 	deadline, err := diagnosticDeadline(now, request.Profile, requestedDeadline)
@@ -1734,6 +1754,9 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 		return nil, false, err
 	}
 	if err := requireSnapshotScope(snapshot, request.Tenant, request.Cluster); err != nil {
+		return nil, false, err
+	}
+	if err := requireReportedDevice(snapshot, request.DeviceID); err != nil {
 		return nil, false, err
 	}
 	if request.Profile != HealthCheckPassive && m.workflow == nil {
@@ -2480,6 +2503,7 @@ func (m *Manager) CreateSimulation(ctx context.Context, actor string, request Si
 		request.Severity = types.SeverityWarning
 	}
 	request.Tenant, request.Cluster = strings.TrimSpace(request.Tenant), strings.TrimSpace(request.Cluster)
+	request.DeviceID = strings.TrimSpace(request.DeviceID)
 	digest := digestJSON(struct {
 		Node, DeviceID, Action, Scope, Class, Severity, Rationale string
 		Tenant, Cluster                                           string
@@ -2507,6 +2531,9 @@ func (m *Manager) CreateSimulation(ctx context.Context, actor string, request Si
 		return nil, false, err
 	}
 	if err := requireSnapshotScope(snapshot, request.Tenant, request.Cluster); err != nil {
+		return nil, false, err
+	}
+	if err := requireReportedDevice(snapshot, request.DeviceID); err != nil {
 		return nil, false, err
 	}
 	var simulation, replayed *RemediationSimulation
@@ -2742,10 +2769,11 @@ func (m *Manager) simulationGPUIndex(ctx context.Context, node, uuid string) (in
 	if err != nil || record == nil {
 		return 0, ErrUnavailable
 	}
-	for _, gpu := range record.GPUs {
-		if strings.TrimSpace(gpu.UUID) == uuid {
-			return gpu.Index, nil
-		}
+	switch index, count := types.RegisteredGPUIndex(record.GPUs, uuid); {
+	case count == 1:
+		return index, nil
+	case count > 1:
+		return 0, owntext.Errorf("GPU %q appears %d times among the GPUs that the agent of node %q reported, so its index is not known: no incident is opened for that GPU", uuid, count, node)
 	}
 	return 0, owntext.Errorf("GPU %q is not among the GPUs that the agent of node %q reported: simulate again with a UUID from GET /api/v1/nodes/%s", uuid, node, node)
 }

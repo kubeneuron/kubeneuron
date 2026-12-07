@@ -831,6 +831,24 @@ type GPUInfo struct {
 	Model string `json:"model,omitempty"`
 }
 
+// RegisteredGPUIndex is the index that gpus give the GPU with uuid, compared
+// trimmed, and the number of entries in gpus with that UUID. Only a count of 1
+// names one index: 0 is a GPU the list does not have, and more is a UUID
+// reported twice, which the shipped agent does not send but an older or
+// another client can.
+func RegisteredGPUIndex(gpus []GPUInfo, uuid string) (index, count int) {
+	for _, gpu := range gpus {
+		if strings.TrimSpace(gpu.UUID) != uuid {
+			continue
+		}
+		if count == 0 {
+			index = gpu.Index
+		}
+		count++
+	}
+	return index, count
+}
+
 // GPUVendor is the vendor that every one of gpus names by its model or UUID:
 // NVIDIA for a model that starts "NVIDIA" or a GPU-… or MIG-… UUID, AMD for
 // a model that starts "AMD". Empty for no GPUs, for a GPU that names

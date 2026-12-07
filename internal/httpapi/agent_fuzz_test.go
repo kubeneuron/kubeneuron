@@ -74,7 +74,8 @@ func requireDecodeRefusal(t *testing.T, rec *httptest.ResponseRecorder, body []b
 
 // FuzzAgentEvent posts arbitrary bodies to the event route. An event is
 // accepted only for the agent's own node, with at most one fault identity
-// and a well-formed vendor, and recorded with its text bounded.
+// a well-formed vendor and a gpu_index of at least -1, and recorded with its
+// text bounded.
 func FuzzAgentEvent(f *testing.F) {
 	attributes := make([]string, 0, 40)
 	for i := range 40 {
@@ -91,6 +92,8 @@ func FuzzAgentEvent(f *testing.F) {
 		`{"node":"node-b","xid":79}`,
 		`{"node":"node-a","platform":"baremetal"}`,
 		`{"node":"node-a","gpu_index":"0"}`,
+		`{"node":"node-a","gpu_index":-1,"xid":79}`,
+		`{"node":"node-a","gpu_index":-2,"xid":79}`,
 		`{"node":"node-a"} {"node":"node-a"}`,
 		`null`,
 	} {
@@ -110,6 +113,8 @@ func FuzzAgentEvent(f *testing.F) {
 		case want.XID != 0 && want.Fault != nil:
 			requireStatus(t, rec, http.StatusBadRequest, body)
 		case want.Fault != nil && !types.AcceleratorVendor(want.Fault.Vendor).Valid():
+			requireStatus(t, rec, http.StatusBadRequest, body)
+		case want.GPUIndex < -1:
 			requireStatus(t, rec, http.StatusBadRequest, body)
 		default:
 			requireStatus(t, rec, http.StatusAccepted, body)

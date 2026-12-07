@@ -791,6 +791,13 @@ func (s *Server) handleAgentEvent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "event fault vendor is not a valid vendor id", http.StatusBadRequest)
 		return
 	}
+	// gpu_index -1 is how a source says it names no GPU by index; anything
+	// below it is no index at all and is refused as poison as well.
+	if ev.GPUIndex < -1 {
+		w.Header().Set(types.AgentEventRejectedHeader, "invalid-gpu-index")
+		http.Error(w, fmt.Sprintf("event gpu_index %d is below -1: send the GPU's index, or -1 when the event names no GPU by index", ev.GPUIndex), http.StatusBadRequest)
+		return
+	}
 	// Everything after this point keeps the event: the archive, the incident
 	// it opens and the notifications about it. They get its text bounded.
 	ev = detect.BoundAgentEvent(ev)

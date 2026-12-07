@@ -1161,7 +1161,12 @@ func (s *Server) handleManualIncident(w http.ResponseWriter, r *http.Request) {
 	// The agent trims the UUID before it looks the GPU up, so the server
 	// looks it up, and stores it, trimmed too.
 	req.GPUUUID = strings.TrimSpace(req.GPUUUID)
-	gpuIndex, status, err := s.manualIncidentGPUIndex(r.Context(), req)
+	node, status, err := s.manualIncidentNode(r.Context(), req)
+	if err != nil {
+		http.Error(w, err.Error(), status)
+		return
+	}
+	gpuIndex, status, err := manualIncidentGPUIndex(node, req)
 	if err != nil {
 		http.Error(w, err.Error(), status)
 		return
@@ -1189,13 +1194,66 @@ func (s *Server) handleManualIncident(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
+// ClusterNodeReader is implemented by an operator backend that can tell
+// whether the cluster has a node of a name, from the cluster's own node
+// objects rather than the inventory. The inventory records a node without a
+// registered agent only while it advertises an accelerator device, so a node
+// whose agent never started can be missing from it.
+type ClusterNodeReader interface {
+	// NodeInCluster reports whether the cluster has the node. A backend that
+	// cannot read the cluster's nodes answers false.
+	NodeInCluster(ctx context.Context, name string) (bool, error)
+}
+
+// manualIncidentNode is the node a manual incident names. It must be a node
+// of the cluster that the controller has not marked gone, so that an
+// incident is not opened for a node no agent can act on. A node of the
+// cluster that is not in the inventory, such as one whose agent never
+// started, takes a whole-node incident; it has no GPUs to name.
+func (s *Server) manualIncidentNode(ctx context.Context, req ManualIncidentRequest) (*types.Node, int, error) {
+	node, err := s.operator.Node(ctx, req.Node)
+	if errors.Is(err, store.ErrNotFound) {
+		return s.manualIncidentClusterNode(ctx, req)
+	}
+	if err != nil || node == nil {
+		return nil, http.StatusServiceUnavailable, fmt.Errorf("node inventory unavailable")
+	}
+	if node.DeletedAt != nil {
+		return nil, http.StatusBadRequest, fmt.Errorf("node %q is gone from the cluster, so no incident is opened for it", req.Node)
+	}
+	return node, 0, nil
+}
+
+// manualIncidentClusterNode is the node of a manual incident that the
+// inventory does not have, read from the cluster's nodes.
+func (s *Server) manualIncidentClusterNode(ctx context.Context, req ManualIncidentRequest) (*types.Node, int, error) {
+	cluster, ok := s.operator.(ClusterNodeReader)
+	if !ok {
+		if req.GPUUUID != "" {
+			return nil, http.StatusBadRequest, fmt.Errorf("node %q is not in the inventory, so GPU %q cannot be found on it", req.Node, req.GPUUUID)
+		}
+		return nil, http.StatusBadRequest, fmt.Errorf("node %q is not in the inventory: send a node from GET /api/v1/nodes", req.Node)
+	}
+	found, err := cluster.NodeInCluster(ctx, req.Node)
+	if err != nil {
+		return nil, http.StatusServiceUnavailable, fmt.Errorf("node inventory unavailable")
+	}
+	if !found {
+		return nil, http.StatusBadRequest, fmt.Errorf("node %q is not a node of the cluster, so no incident is opened for it", req.Node)
+	}
+	if req.GPUUUID != "" {
+		return nil, http.StatusBadRequest, fmt.Errorf("node %q has no registered agent, so GPU %q is not known on it: leave gpu_uuid out for an incident for the whole node", req.Node, req.GPUUUID)
+	}
+	return &types.Node{Name: req.Node}, 0, nil
+}
+
 // manualIncidentGPUIndex is the index of the GPU a manual incident names. A
 // GPU is named by its UUID; its index is the one the node's agent last
 // reported for that UUID, so every step of the incident reads and acts on the
 // same GPU. An index sent with the UUID must be that index, and an index
 // without a UUID names no GPU. With neither, the incident is for the whole
 // node, at index 0 as before.
-func (s *Server) manualIncidentGPUIndex(ctx context.Context, req ManualIncidentRequest) (int, int, error) {
+func manualIncidentGPUIndex(node *types.Node, req ManualIncidentRequest) (int, int, error) {
 	uuid := req.GPUUUID
 	if uuid == "" {
 		if req.GPUIndex != nil {
@@ -1203,21 +1261,14 @@ func (s *Server) manualIncidentGPUIndex(ctx context.Context, req ManualIncidentR
 		}
 		return 0, 0, nil
 	}
-	node, err := s.operator.Node(ctx, req.Node)
-	if errors.Is(err, store.ErrNotFound) {
-		return 0, http.StatusBadRequest, fmt.Errorf("node %q is not in the inventory, so GPU %q cannot be found on it", req.Node, uuid)
-	}
-	if err != nil || node == nil {
-		return 0, http.StatusServiceUnavailable, fmt.Errorf("node inventory unavailable")
-	}
-	for _, gpu := range node.GPUs {
-		if strings.TrimSpace(gpu.UUID) != uuid {
-			continue
+	switch index, count := types.RegisteredGPUIndex(node.GPUs, uuid); {
+	case count > 1:
+		return 0, http.StatusBadRequest, fmt.Errorf("GPU %q appears %d times among the GPUs that the agent of node %q reported, so its index is not known: no incident is opened for that GPU", uuid, count, req.Node)
+	case count == 1:
+		if req.GPUIndex != nil && *req.GPUIndex != index {
+			return 0, http.StatusBadRequest, fmt.Errorf("gpu_index %d is not the index of GPU %q on node %q, which is %d: send %d, or leave gpu_index out", *req.GPUIndex, uuid, req.Node, index, index)
 		}
-		if req.GPUIndex != nil && *req.GPUIndex != gpu.Index {
-			return 0, http.StatusBadRequest, fmt.Errorf("gpu_index %d is not the index of GPU %q on node %q, which is %d: send %d, or leave gpu_index out", *req.GPUIndex, uuid, req.Node, gpu.Index, gpu.Index)
-		}
-		return gpu.Index, 0, nil
+		return index, 0, nil
 	}
 	return 0, http.StatusBadRequest, fmt.Errorf("GPU %q is not among the GPUs that the agent of node %q reported: send a UUID from GET /api/v1/nodes/%s", uuid, req.Node, req.Node)
 }
@@ -1246,6 +1297,18 @@ func setTerminalIncidentHeader(w http.ResponseWriter, err error) {
 	}
 }
 
+// versionNotNegative answers 400 for a negative optimistic version or
+// approval round and reports whether v may be used. A positive value is the
+// one the client read and 0 leaves it out; a negative one is neither, and
+// used to be taken as 0.
+func versionNotNegative(w http.ResponseWriter, field string, v int) bool {
+	if v < 0 {
+		http.Error(w, fmt.Sprintf("%s must not be negative, got %d: send the value you read, or leave it out for no check", field, v), http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
 func (s *Server) handleDecision(decision types.ApprovalDecision) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req DecisionRequest
@@ -1255,6 +1318,9 @@ func (s *Server) handleDecision(decision types.ApprovalDecision) http.HandlerFun
 		actor, err := s.resolveActor(r, req.Actor)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if !versionNotNegative(w, "park_epoch", req.ParkEpoch) {
 			return
 		}
 		if err := s.operator.DecideApproval(r.Context(), r.PathValue("id"), actor, "api", decision, req.ParkEpoch, req.Reason, req.ImpactDigest); err != nil {
@@ -1345,6 +1411,9 @@ func (s *Server) handleIdempotentResolve(w http.ResponseWriter, r *http.Request,
 		}
 		resolve = settler.ResolveSettledCloudOperation
 	}
+	if !versionNotNegative(w, "resource_version", request.ResourceVersion) {
+		return
+	}
 	incident, replayed, err := resolve(r.Context(), r.PathValue("id"), actor, request.Reason, request.ResourceVersion, key)
 	if err != nil {
 		setTerminalIncidentHeader(w, err)
@@ -1395,6 +1464,9 @@ func (s *Server) handleAcknowledge(w http.ResponseWriter, r *http.Request) {
 	actor, err := s.resolveActor(r, request.Actor)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !versionNotNegative(w, "resource_version", request.ResourceVersion) {
 		return
 	}
 	incident, replayed, err := backend.AcknowledgeIncident(r.Context(), r.PathValue("id"), actor, request.Reason, request.ResourceVersion, key)
