@@ -27,10 +27,24 @@ import (
 // operations service: preview and simulation receive the resulting immutable
 // value, never a pointer back into controller state.
 func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string, request decision.Request) (decision.Snapshot, error) {
+	return c.buildDecisionSnapshot(ctx, nodeName, request, false)
+}
+
+// BuildOperatorDecisionSnapshot is BuildDecisionSnapshot for the operator
+// API's routes: a node marked gone whose name the cluster lists again is
+// judged as a node with no agent, not by the record and the reports of the
+// node that left. The controller's own reads, which its open incidents run
+// on, keep the stored record.
+func (c *Controller) BuildOperatorDecisionSnapshot(ctx context.Context, nodeName string, request decision.Request) (decision.Snapshot, error) {
+	return c.buildDecisionSnapshot(ctx, nodeName, request, true)
+}
+
+func (c *Controller) buildDecisionSnapshot(ctx context.Context, nodeName string, request decision.Request, judgeRejoined bool) (decision.Snapshot, error) {
 	if c.store == nil {
 		return decision.Snapshot{}, fmt.Errorf("decision snapshot: workflow store is unavailable")
 	}
 	node, err := c.store.GetNode(ctx, nodeName)
+	rejoined := false
 	if errors.Is(err, store.ErrNotFound) {
 		// A node of the cluster that is not in the inventory, such as one
 		// whose agent never started, is judged as a node with no agent.
@@ -40,6 +54,14 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 		}
 		if found {
 			node, err = &types.Node{Name: nodeName}, nil
+		}
+	} else if err == nil && node.DeletedAt != nil && judgeRejoined {
+		found, clusterErr := c.NodeInCluster(ctx, nodeName)
+		if clusterErr != nil {
+			return decision.Snapshot{}, fmt.Errorf("decision snapshot: %w", clusterErr)
+		}
+		if found {
+			node, rejoined = &types.Node{Name: nodeName}, true
 		}
 	}
 	if err != nil {
@@ -148,6 +170,10 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 	allReports, err := reports.ListAcceleratorReports(ctx, nodeName)
 	if err != nil {
 		return decision.Snapshot{}, fmt.Errorf("decision snapshot: list accelerator reports: %w", err)
+	}
+	if rejoined {
+		// The reports kept under the name are those of the node that left.
+		allReports = nil
 	}
 	if len(allReports) == 0 {
 		// Readiness tells a node with no accelerator detected, and a GPU node

@@ -84,16 +84,40 @@ func TestDecisionRoutesOnAClusterNodeWithoutAnAgent(t *testing.T) {
 	c, _ := newIngestTestController(t)
 	c.platform = &labelledNodes{labels: map[string]map[string]string{"no-agent": {}}}
 	ops := c.Operations()
+	checkJudgedWithoutAnAgent(t, ops, "no-agent")
+	if _, err := ops.NodeReadiness(t.Context(), "nowhere"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("readiness of a node the cluster does not have = %v, want not found", err)
+	}
+	_, _, err := ops.CreateHealthCheck(t.Context(), "alice", operations.HealthCheckRequest{
+		Node: "nowhere", Profile: operations.HealthCheckPassive, Reason: "check", IdempotencyKey: "nowhere",
+	})
+	if !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("health check on a node the cluster does not have = %v, want not found", err)
+	}
+	_, _, err = ops.CreateSimulation(t.Context(), "alice", operations.SimulationRequest{
+		Node: "nowhere", Class: "gpu-xid-79", Rationale: "check", IdempotencyKey: "nowhere",
+	})
+	if !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("simulation on a node the cluster does not have = %v, want not found", err)
+	}
+}
+
+// checkJudgedWithoutAnAgent asserts that readiness, health checks and
+// simulations judge node as a node of the cluster with no agent: each gets a
+// record that is Unknown/SnapshotIncomplete and not permitted, and none of
+// them queues an action.
+func checkJudgedWithoutAnAgent(t *testing.T, ops *operations.Manager, node string) {
+	t.Helper()
 	incomplete := func(result decision.Result) bool {
 		return result.State == decision.StateUnknown && !result.Permitted() && slices.Contains(result.ReasonCodes, decision.ReasonSnapshotIncomplete)
 	}
-	readiness, err := ops.NodeReadiness(t.Context(), "no-agent")
+	readiness, err := ops.NodeReadiness(t.Context(), node)
 	if err != nil || !incomplete(readiness.Decision) {
 		t.Fatalf("readiness = %+v, %v; want Unknown/SnapshotIncomplete", readiness, err)
 	}
 	for _, profile := range []operations.HealthCheckProfile{operations.HealthCheckPassive, operations.HealthCheckQuick, operations.HealthCheckExtended} {
 		run, _, err := ops.CreateHealthCheck(t.Context(), "alice", operations.HealthCheckRequest{
-			Node: "no-agent", Profile: profile, Reason: "check", IdempotencyKey: string(profile),
+			Node: node, Profile: profile, Reason: "check", IdempotencyKey: node + string(profile),
 		})
 		if err != nil {
 			t.Fatalf("%s health check = %v, want a run", profile, err)
@@ -107,8 +131,8 @@ func TestDecisionRoutesOnAClusterNodeWithoutAnAgent(t *testing.T) {
 		}
 	}
 	simulation, _, err := ops.CreateSimulation(t.Context(), "alice", operations.SimulationRequest{
-		Node: "no-agent", Action: types.AcceleratorActionResetDevice, Scope: types.AcceleratorScopePhysicalDevice,
-		Class: "gpu-xid-79", Rationale: "check", IdempotencyKey: "simulate",
+		Node: node, Action: types.AcceleratorActionResetDevice, Scope: types.AcceleratorScopePhysicalDevice,
+		Class: "gpu-xid-79", Rationale: "check", IdempotencyKey: node + "/simulate",
 	})
 	if err != nil {
 		t.Fatalf("simulation with an action = %v, want a record", err)
@@ -129,19 +153,79 @@ func TestDecisionRoutesOnAClusterNodeWithoutAnAgent(t *testing.T) {
 	if !dispatch {
 		t.Fatalf("simulation steps = %+v, want a dispatch step that would not run", simulation.Steps)
 	}
-	if _, err := ops.NodeReadiness(t.Context(), "nowhere"); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("readiness of a node the cluster does not have = %v, want not found", err)
+}
+
+// A node marked gone whose name the cluster lists again, with no agent and no
+// advertised device, is judged by readiness, health checks and simulations as
+// a node of the cluster without an agent, not by the record or the reports of
+// the node that left. A gone node the cluster does not list is still refused
+// as gone, and a failed read of the cluster is unavailable.
+func TestDecisionRoutesOnAGoneNodeTheClusterListsAgain(t *testing.T) {
+	c, st := newIngestTestController(t)
+	nodes := &labelledNodes{labels: map[string]map[string]string{"back": {}}}
+	c.platform = nodes
+	for _, name := range []string{"back", "gone"} {
+		if err := st.UpsertAgentRegistration(t.Context(), &types.Node{Name: name, UID: name + "-uid", AgentLastSeen: time.Now(), GPUs: []types.GPUInfo{{Index: 0, UUID: "GPU-" + name}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.UpsertAcceleratorReport(t.Context(), &types.AgentAcceleratorReport{
+			Node: name, NodeUID: name + "-uid", BootID: "boot", Vendor: types.AcceleratorVendorNVIDIA,
+			ObservedAt: time.Now().UTC(), DriverVersion: "1", RuntimeVersion: "1",
+			TopologySafety: types.AcceleratorTopologyVerifiedUnpartitioned,
+			Readiness:      types.AcceleratorReadinessReady,
+			Devices:        []types.AgentAcceleratorDevice{{ID: "GPU-" + name, Kind: types.AcceleratorDevicePhysical, Family: types.AcceleratorFamilyGPU}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.MarkAgentNodeDeleted(t.Context(), name, name+"-uid", time.Now()); err != nil {
+			t.Fatal(err)
+		}
 	}
-	_, _, err = ops.CreateHealthCheck(t.Context(), "alice", operations.HealthCheckRequest{
-		Node: "nowhere", Profile: operations.HealthCheckPassive, Reason: "check", IdempotencyKey: "nowhere",
-	})
-	if !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("health check on a node the cluster does not have = %v, want not found", err)
+	if reports, err := st.ListAcceleratorReports(t.Context(), "back"); err != nil || len(reports) != 1 {
+		t.Fatalf("reports kept for the node that left = %d, %v; want 1", len(reports), err)
 	}
-	_, _, err = ops.CreateSimulation(t.Context(), "alice", operations.SimulationRequest{
-		Node: "nowhere", Class: "gpu-xid-79", Rationale: "check", IdempotencyKey: "nowhere",
-	})
-	if !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("simulation on a node the cluster does not have = %v, want not found", err)
+	ops := c.Operations()
+	checkJudgedWithoutAnAgent(t, ops, "back")
+	if readiness, err := ops.NodeReadiness(t.Context(), "back"); err != nil || readiness.Snapshot.Node.UID != "" || readiness.Snapshot.Report != nil {
+		t.Fatalf("readiness of the node back in the cluster = %+v, %v; want no record or report of the node that left", readiness, err)
+	}
+	if readiness, err := ops.NodeReadinessWithTopology(t.Context(), "back"); err != nil || readiness.Topology != nil {
+		t.Fatalf("readiness with topology of the node back in the cluster = %+v, %v; want readiness without the topology of the node that left", readiness, err)
+	}
+
+	routes := func(node string) map[string]func() error {
+		return map[string]func() error{
+			"readiness": func() error { _, err := ops.NodeReadiness(t.Context(), node); return err },
+			"health check": func() error {
+				_, _, err := ops.CreateHealthCheck(t.Context(), "alice", operations.HealthCheckRequest{
+					Node: node, Profile: operations.HealthCheckQuick, Reason: "check", IdempotencyKey: node + "/refused-check",
+				})
+				return err
+			},
+			"simulation": func() error {
+				_, _, err := ops.CreateSimulation(t.Context(), "alice", operations.SimulationRequest{
+					Node: node, Class: "gpu-xid-79", Rationale: "check", IdempotencyKey: node + "/refused-simulation",
+				})
+				return err
+			},
+		}
+	}
+	for name, route := range routes("gone") {
+		if err := route(); !errors.Is(err, operations.ErrNodeGone) {
+			t.Fatalf("%s on a gone node the cluster does not list = %v, want gone", name, err)
+		}
+	}
+	nodes.mu.Lock()
+	nodes.err = errors.New("node read failed")
+	nodes.mu.Unlock()
+	for name, route := range routes("back") {
+		if err := route(); !errors.Is(err, operations.ErrUnavailable) || err.Error() != "node inventory unavailable" {
+			t.Fatalf("%s while the cluster cannot be read = %v, want unavailable", name, err)
+		}
+	}
+	for _, node := range []string{"back", "gone"} {
+		if action, err := st.NextPendingAction(t.Context(), node); action != nil || (err != nil && !errors.Is(err, store.ErrNotFound)) {
+			t.Fatalf("pending action on %s = %+v, %v; want none", node, action, err)
+		}
 	}
 }

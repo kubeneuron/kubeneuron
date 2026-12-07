@@ -14,9 +14,10 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-// The "gone" mark refuses a node at the operator API's routes that judge one
-// node. The controller's own reads of the node, which its open incidents run
-// on, answer as they did before the mark, and the incident is untouched.
+// The "gone" mark makes the operator API's readiness judge a node the cluster
+// still lists as a node without an agent. The controller's own reads of the
+// node, which its open incidents run on, answer as they did before the mark,
+// and the incident is untouched.
 func TestTheGoneMarkLeavesTheControllersOwnReadsAlone(t *testing.T) {
 	ctx := context.Background()
 	c, st := newLabeledRuntimeContractController(t, signsPlatform(true, nil))
@@ -56,7 +57,8 @@ func TestTheGoneMarkLeavesTheControllersOwnReadsAlone(t *testing.T) {
 	if incidentAfter.State != incidentBefore.State || !incidentAfter.UpdatedAt.Equal(incidentBefore.UpdatedAt) {
 		t.Fatalf("incident = %s at %s, was %s at %s", incidentAfter.State, incidentAfter.UpdatedAt, incidentBefore.State, incidentBefore.UpdatedAt)
 	}
-	if _, err := c.Operations().NodeReadiness(ctx, "gpu-a"); !errors.Is(err, operations.ErrNodeGone) {
-		t.Fatalf("readiness of a gone node = %v, want ErrNodeGone", err)
+	readiness, err := c.Operations().NodeReadiness(ctx, "gpu-a")
+	if err != nil || readiness.Snapshot.Node.UID != "" {
+		t.Fatalf("readiness of a gone node the cluster lists = %+v, %v; want it judged without its stored record", readiness, err)
 	}
 }

@@ -109,6 +109,10 @@ type RuntimeContractCoverageBuilder func(context.Context, string, types.Accelera
 // "could not assess" is never presented as an assessed node.
 type TopologyBuilder func(context.Context, string) (topology.Classification, error)
 
+// NodeInCluster reports whether the cluster lists a node of that name. It
+// reads the cluster's own node objects, not the inventory.
+type NodeInCluster func(context.Context, string) (bool, error)
+
 // Manager owns only durable product resources.  The workflow store is also
 // the existing controller action queue, which lets quick/extended diagnostics
 // retain lease and emergency-stop semantics rather than inventing a second
@@ -125,6 +129,7 @@ type Manager struct {
 	autonomyMaintenanceWindowActive AutonomyMaintenanceWindowResolver
 	buildRuntimeContractCoverage    RuntimeContractCoverageBuilder
 	buildTopology                   TopologyBuilder
+	nodeInCluster                   NodeInCluster
 	// diagnosticMu serializes the check-and-admit portion of a diagnostic
 	// request in the elected controller. The durable queue remains the source
 	// of truth across restart; this narrow mutex closes the otherwise ordinary
@@ -148,6 +153,7 @@ type Options struct {
 	AutonomyMaintenanceWindowActive AutonomyMaintenanceWindowResolver
 	BuildRuntimeContractCoverage    RuntimeContractCoverageBuilder
 	BuildTopology                   TopologyBuilder
+	NodeInCluster                   NodeInCluster
 	Now                             func() time.Time
 	// Logger receives what reconciliation does to the action queue. Nil
 	// discards it.
@@ -175,6 +181,7 @@ func New(options Options) *Manager {
 		autonomyMaintenanceWindowActive: options.AutonomyMaintenanceWindowActive,
 		buildRuntimeContractCoverage:    options.BuildRuntimeContractCoverage,
 		buildTopology:                   options.BuildTopology,
+		nodeInCluster:                   options.NodeInCluster,
 		now:                             now,
 		log:                             log,
 	}
@@ -295,6 +302,37 @@ func (m *Manager) refuseGoneNode(ctx context.Context, node string) error {
 	return owntext.Errorf("node %q is gone: %w", node, ErrNodeGone)
 }
 
+// refuseGoneNodeOutsideCluster is refuseGoneNode for the routes that judge a
+// node of the cluster without an agent: a node marked gone whose name the
+// cluster lists again is judged as such a node, and the controller's snapshot
+// builder leaves its stored record out. A failed read of the cluster is
+// ErrUnavailable.
+func (m *Manager) refuseGoneNodeOutsideCluster(ctx context.Context, node string) error {
+	gone := m.refuseGoneNode(ctx, node)
+	if gone == nil || m.nodeInCluster == nil {
+		return gone
+	}
+	found, err := m.nodeInCluster(ctx, node)
+	if err != nil {
+		m.log.Warn("gone node check: reading the cluster's node failed", "node", node, "err", err)
+		return errNodeInventoryUnavailable
+	}
+	if found {
+		return nil
+	}
+	return gone
+}
+
+// errNodeInventoryUnavailable is ErrUnavailable with the text the API gives
+// for a failed read of the cluster's nodes.
+var errNodeInventoryUnavailable error = nodeInventoryUnavailable{}
+
+type nodeInventoryUnavailable struct{}
+
+func (nodeInventoryUnavailable) Error() string        { return "node inventory unavailable" }
+func (nodeInventoryUnavailable) KubeNeuronText()      {}
+func (nodeInventoryUnavailable) Is(target error) bool { return target == ErrUnavailable }
+
 // NodeReadiness evaluates one current snapshot without persisting it.
 func (m *Manager) NodeReadiness(ctx context.Context, node string) (*Readiness, error) {
 	if err := m.requireSnapshots(); err != nil {
@@ -303,7 +341,7 @@ func (m *Manager) NodeReadiness(ctx context.Context, node string) (*Readiness, e
 	if strings.TrimSpace(node) == "" {
 		return nil, owntext.New("node is required")
 	}
-	if err := m.refuseGoneNode(ctx, node); err != nil {
+	if err := m.refuseGoneNodeOutsideCluster(ctx, node); err != nil {
 		return nil, err
 	}
 	snapshot, err := m.buildSnapshot(ctx, node, decision.Request{Class: decision.ActionObserve})
@@ -322,7 +360,9 @@ func (m *Manager) NodeReadinessWithTopology(ctx context.Context, node string) (*
 	if err != nil {
 		return nil, err
 	}
-	if m.buildTopology == nil {
+	if m.buildTopology == nil || m.refuseGoneNode(ctx, node) != nil {
+		// The topology of a node marked gone would be read from its stored
+		// record, which the readiness above left out.
 		return item, nil
 	}
 	classification, err := m.buildTopology(ctx, node)
@@ -1789,7 +1829,7 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 		decisionRequest.ElevatedAuthorizationGranted = request.ElevatedAuthorizationGranted
 		decisionRequest.DisruptionBudgetApproved = request.DisruptionBudgetApproved
 	}
-	if err := m.refuseGoneNode(ctx, request.Node); err != nil {
+	if err := m.refuseGoneNodeOutsideCluster(ctx, request.Node); err != nil {
 		return nil, false, err
 	}
 	snapshot, err := m.buildSnapshot(ctx, request.Node, decisionRequest)
@@ -2565,7 +2605,7 @@ func (m *Manager) CreateSimulation(ctx context.Context, actor string, request Si
 	} else if !errors.Is(lookupErr, store.ErrNotFound) {
 		return nil, false, lookupErr
 	}
-	if err := m.refuseGoneNode(ctx, request.Node); err != nil {
+	if err := m.refuseGoneNodeOutsideCluster(ctx, request.Node); err != nil {
 		return nil, false, err
 	}
 	snapshot, err := m.buildSnapshot(ctx, request.Node, decision.Request{

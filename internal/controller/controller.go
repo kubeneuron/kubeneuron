@@ -439,13 +439,14 @@ func New(
 			HealthCheckStopReason:           c.dispatchStopReason,
 			Resources:                       resources,
 			Workflow:                        st,
-			BuildSnapshot:                   c.BuildDecisionSnapshot,
+			BuildSnapshot:                   c.BuildOperatorDecisionSnapshot,
 			ListNodes:                       c.Nodes,
 			CreateIncident:                  c.CreateIncidentFromSimulation,
 			GetIncident:                     c.store.GetIncident,
 			AutonomyMaintenanceWindowActive: c.autonomyMaintenanceWindowActive,
 			BuildRuntimeContractCoverage:    c.BuildRuntimeContractCoverage,
 			BuildTopology:                   c.BuildTopologyClassification,
+			NodeInCluster:                   c.NodeInCluster,
 			Logger:                          c.log,
 		})
 	}
