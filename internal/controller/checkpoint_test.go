@@ -2302,6 +2302,26 @@ func TestEvictFailsClosedOnAnUnreadableClaim(t *testing.T) {
 	assertCalls(t, plat.Calls(), []string{"list n1", "claims training/dra-trainer"})
 }
 
+// An error that is not a ClaimReadError fails the step with KubeNeuron's own
+// text and reason read-failed; the error itself goes to the log only.
+func TestEvictFailsClosedOnAPlainClaimError(t *testing.T) {
+	plat := &checkpointPlatform{}
+	dra := optedIn("dra-trainer", false)
+	dra.ResourceClaims = []string{"gpu-claim"}
+	plat.workloads = []platform.Workload{dra}
+	plat.claims = func(platform.Workload) (bool, error) {
+		return false, errors.New("apiserver: secret-api-text")
+	}
+	c, inc, _ := checkpointFixture(t, plat, checkpoint.Policy{})
+
+	_, err := c.executePlatformStep(context.Background(), inc, "evict_gpu_workload", evictStep())
+	want := `cannot tell whether pod training/dra-trainer holds a GPU: its resource claims could not be read (read-failed); nothing was evicted`
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+	assertCalls(t, plat.Calls(), []string{"list n1", "claims training/dra-trainer"})
+}
+
 // The pods asked to checkpoint and the pods evicted come from one set, worked
 // out once before the pre-phase: a pod that holds its GPU only through a claim
 // is asked and then evicted, its claim is read once, and a pod that is

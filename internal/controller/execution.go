@@ -1003,11 +1003,13 @@ func (c *Controller) resolveGPUClaims(ctx context.Context, inc *types.Incident, 
 			continue
 		}
 		claimErr := &platform.ClaimReadError{Reason: "read-failed", Err: err}
-		if !errors.As(err, &claimErr) && failClosed {
-			return nil, fmt.Errorf("reading the resource claims of %s/%s: %w", w.Namespace, w.Name, err)
-		}
+		errors.As(err, &claimErr)
 		c.log.Warn(reader+" could not read a resource claim",
 			"incident", inc.ID, "node", node, "pod", w.Namespace+"/"+w.Name, "claim", claimErr.Claim, "error", claimErr.Err)
+		if failClosed && claimErr.Claim == "" {
+			return nil, fmt.Errorf("cannot tell whether pod %s/%s holds a GPU: its resource claims could not be read (%s); nothing was evicted",
+				w.Namespace, w.Name, claimErr.Reason)
+		}
 		if failClosed {
 			return nil, fmt.Errorf("cannot tell whether pod %s/%s holds a GPU: its resource claim %q could not be read (%s); nothing was evicted",
 				w.Namespace, w.Name, claimErr.Claim, claimErr.Reason)

@@ -2251,19 +2251,28 @@ func (p *Platform) EvictWorkload(ctx context.Context, w platform.Workload) error
 // pod counts as left while an object with its namespace and name, and its UID
 // where ws carries one, is on the node and has not finished: a replacement
 // with the same name is a new object, and a finished pod holds no device.
-// When ctx ends first it fails and names what is left.
+// When ctx ends first, also during a listing, it fails and names what is
+// left as last seen.
 func (p *Platform) WaitWorkloadsGone(ctx context.Context, node string, ws []platform.Workload) error {
 	if len(ws) == 0 {
 		return nil
 	}
+	left := make([]string, 0, len(ws))
+	for _, w := range ws {
+		left = append(left, w.Namespace+"/"+w.Name)
+	}
+	sort.Strings(left)
 	tick := time.NewTicker(drainPollInterval)
 	defer tick.Stop()
 	for {
 		pods, err := p.nodePods(ctx, node)
 		if err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("evicted pods still on %s: %d (%s): %w", node, len(left), namesShown(left), ctx.Err())
+			}
 			return err
 		}
-		left := workloadsLeft(pods, ws)
+		left = workloadsLeft(pods, ws)
 		if len(left) == 0 {
 			return nil
 		}
@@ -2448,10 +2457,18 @@ func podHoldsGPU(pod *corev1.Pod) bool {
 // isAcceleratorResource knows: NVIDIA (/dev/nvidia0, nvidiactl, nvidia-uvm,
 // nvidia-caps), AMD (/dev/kfd, /dev/dri), Intel (/dev/dri), Habana
 // (/dev/accel) and AWS Neuron (/dev/neuron0).
-var acceleratorDevicePrefixes = []string{"/dev/nvidia", "/dev/kfd", "/dev/dri", "/dev/accel", "/dev/neuron"}
+// acceleratorDevicePrefixes name device files by their start (nvidia0,
+// nvidiactl, neuron0); acceleratorDevicePaths are a device file or directory
+// matched as itself or a path below it, so /dev/drive or /dev/accelerometer
+// does not count.
+var (
+	acceleratorDevicePrefixes = []string{"/dev/nvidia", "/dev/neuron"}
+	acceleratorDevicePaths    = []string{"/dev/kfd", "/dev/dri", "/dev/accel"}
+)
 
 // isAcceleratorDevicePath reports a hostPath that reaches accelerator device
-// files: /dev itself, or a path under one of acceleratorDevicePrefixes.
+// files: /dev itself, a path starting with one of acceleratorDevicePrefixes,
+// or one of acceleratorDevicePaths or a path below it.
 func isAcceleratorDevicePath(path string) bool {
 	path = filepath.Clean(path)
 	if path == "/dev" {
@@ -2459,6 +2476,11 @@ func isAcceleratorDevicePath(path string) bool {
 	}
 	for _, prefix := range acceleratorDevicePrefixes {
 		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	for _, dev := range acceleratorDevicePaths {
+		if path == dev || strings.HasPrefix(path, dev+"/") {
 			return true
 		}
 	}

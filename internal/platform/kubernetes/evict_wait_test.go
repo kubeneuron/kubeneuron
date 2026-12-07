@@ -4,6 +4,7 @@ package kubernetes
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 )
@@ -41,6 +43,11 @@ func TestNodeWorkloadsCountsHostPathDevicePods(t *testing.T) {
 		{withHostPath(pod("static", nil, corev1.PodRunning, true), "/dev/nvidia0"), false},
 		{withHostPath(pod("logs", controllerRef("ReplicaSet"), corev1.PodRunning, false), "/var/log"), false},
 		{withHostPath(pod("null", controllerRef("ReplicaSet"), corev1.PodRunning, false), "/dev/null"), false},
+		{withHostPath(pod("dri-dir", controllerRef("ReplicaSet"), corev1.PodRunning, false), "/dev/dri"), true},
+		{withHostPath(pod("accel", controllerRef("ReplicaSet"), corev1.PodRunning, false), "/dev/accel/accel0"), true},
+		{withHostPath(pod("drive", controllerRef("ReplicaSet"), corev1.PodRunning, false), "/dev/drive0"), false},
+		{withHostPath(pod("accelerometer", controllerRef("ReplicaSet"), corev1.PodRunning, false), "/dev/accelerometer"), false},
+		{withHostPath(pod("kfd-like", controllerRef("ReplicaSet"), corev1.PodRunning, false), "/dev/kfdx"), false},
 		{pod("web", controllerRef("ReplicaSet"), corev1.PodRunning, false), false},
 	}
 	objects := make([]runtime.Object, 0, len(cases))
@@ -108,6 +115,20 @@ func TestWaitWorkloadsGone(t *testing.T) {
 		defer cancel()
 		if err := p.WaitWorkloadsGone(ctx, "n1", []platform.Workload{evicted}); err != nil {
 			t.Fatal(err)
+		}
+	})
+
+	t.Run("deadline during a listing", func(t *testing.T) {
+		client := fake.NewSimpleClientset()
+		client.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, errors.New("client: secret-api-text")
+		})
+		p := &Platform{client: client}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := p.WaitWorkloadsGone(ctx, "n1", []platform.Workload{evicted})
+		if want := "evicted pods still on n1: 1 (default/trainer)"; err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "secret-api-text") {
+			t.Fatalf("error = %v, want it to contain %q and no client text", err, want)
 		}
 	})
 
