@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/playbook"
+	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+// verifyStepPoll is how often a verify step reads the node again while it
+// waits for evidence from after the step before it. Tests shorten it.
+var verifyStepPoll = 2 * time.Second
+
+// verifyStep runs a VerifyNodeHealth or VerifyGPUHealth step. The agent
+// answers a reboot as soon as it has issued the command, and its last
+// heartbeat stays current for a while after: read at once, the node would
+// pass on what the agent said before the step. So the step passes only on
+// evidence the node sent after the step before it ended, which is when the
+// incident entered this step:
+//   - an agent heartbeat received after then;
+//   - after a reboot in the same playbook run, a boot ID that is set and
+//     differs from the one the agent had when the reboot was sent;
+//   - for an incident that names a GPU, an accelerator report observed after
+//     then that lists the GPU.
+//
+// Until then the step waits. At its timeout it fails, with the last reason
+// the evidence fell short, and the playbook goes on to its failure path.
+func (c *Controller) verifyStep(ctx context.Context, inc *types.Incident, step *playbook.Step) (*types.ActionResult, error) {
+	since := inc.StateChangedAt
+	before, rebooted, err := c.bootIDBeforeReboot(ctx, inc)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", step.Action, err)
+	}
+	if rebooted && before == "" {
+		// Never set by a reboot the agent ran: its executor refuses one
+		// without a boot ID. Nothing the node sends can show it rebooted.
+		return nil, fmt.Errorf("%s: the reboot was sent without the node's boot ID, so a new boot cannot be told from the old one", step.Action)
+	}
+	tick := time.NewTicker(verifyStepPoll)
+	defer tick.Stop()
+	var missing error
+	for {
+		err := c.verifyStepEvidence(ctx, inc, step, since, before, rebooted)
+		if err == nil {
+			return okResult(inc, step.Action+" passed"), nil
+		}
+		// A read the deadline cut short says nothing about the node: the
+		// step fails with what the last whole read found missing.
+		if missing == nil || ctx.Err() == nil {
+			missing = err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%s: %w (%w)", step.Action, missing, ctx.Err())
+		case <-tick.C:
+		}
+	}
+}
+
+// verifyStepEvidence returns nil when the node has sent all the evidence
+// verifyStep needs, and otherwise what is missing.
+func (c *Controller) verifyStepEvidence(ctx context.Context, inc *types.Incident, step *playbook.Step, since time.Time, before string, rebooted bool) error {
+	node, err := c.nodeFor(ctx, inc.Target.Node)
+	if err != nil {
+		return err
+	}
+	if err := c.actuator.Healthy(ctx, node); err != nil {
+		return err
+	}
+	if !node.AgentLastSeen.After(since) {
+		return fmt.Errorf("no agent heartbeat from %s since the step before ended", inc.Target.Node)
+	}
+	if rebooted {
+		if node.BootID == "" {
+			return fmt.Errorf("the agent on %s reports no boot ID since the reboot", inc.Target.Node)
+		}
+		if node.BootID == before {
+			return fmt.Errorf("the agent on %s still reports the boot from before the reboot", inc.Target.Node)
+		}
+	}
+	if step.Action == "verify.gpu_health" && inc.Target.GPUUUID != "" {
+		return c.gpuReportedSince(ctx, inc, since)
+	}
+	return nil
+}
+
+// gpuReportedSince returns nil when the node's accelerator report was
+// observed after since and lists the incident's GPU. The report carries the
+// agent's clock, so it counts only when stamped later than since by
+// verifyDriverClockMargin, as the driver probe VERIFYING reads.
+func (c *Controller) gpuReportedSince(ctx context.Context, inc *types.Incident, since time.Time) error {
+	reports, ok := c.store.(store.AcceleratorReportStore)
+	if !ok {
+		return errors.New("accelerator report store is not configured")
+	}
+	vendor := inc.Vendor
+	if !vendor.Valid() {
+		vendor = types.AcceleratorVendorNVIDIA
+	}
+	report, err := reports.GetAcceleratorReport(ctx, inc.Target.Node, vendor)
+	if err != nil {
+		return fmt.Errorf("no %s accelerator report for %s: %w", vendor, inc.Target.Node, err)
+	}
+	if !report.ObservedAt.After(since.Add(verifyDriverClockMargin)) {
+		return fmt.Errorf("no %s accelerator report from %s since the step before ended", vendor, inc.Target.Node)
+	}
+	for _, device := range report.Devices {
+		if device.ID == inc.Target.GPUUUID && device.Kind == types.AcceleratorDevicePhysical &&
+			device.Family == types.AcceleratorFamilyGPU {
+			return nil
+		}
+	}
+	return fmt.Errorf("GPU %s is missing from the %s accelerator report since the step before ended", inc.Target.GPUUUID, vendor)
+}
+
+// bootIDBeforeReboot finds the last reboot this playbook run sent before the
+// current step and returns the boot ID the controller sent with it: the boot
+// the agent was on when the reboot was sent. rebooted is false when the run
+// sent no reboot.
+func (c *Controller) bootIDBeforeReboot(ctx context.Context, inc *types.Incident) (before string, rebooted bool, err error) {
+	for i := inc.StepIndex - 1; i >= 0; i-- {
+		probe := types.Incident{ID: inc.ID, StepIndex: i, Attempt: inc.Attempt}
+		a, err := c.store.GetAction(ctx, actionID(&probe))
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if a.Action.Type == types.ActionReboot {
+			return a.Action.Params["boot_id"], true, nil
+		}
+	}
+	return "", false, nil
+}

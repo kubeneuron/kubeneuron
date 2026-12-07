@@ -770,11 +770,7 @@ func (c *Controller) executeStep(ctx context.Context, inc *types.Incident, step 
 	case action.KindAgent:
 		return c.executeAgentStep(ctx, inc, def.Op, step)
 	case action.KindVerify:
-		node, _ := c.nodeFor(ctx, inc.Target.Node)
-		if err := c.actuator.Healthy(ctx, node); err != nil {
-			return nil, fmt.Errorf("%s: %w", step.Action, err)
-		}
-		return okResult(inc, step.Action+" passed"), nil
+		return c.verifyStep(ctx, inc, step)
 	case action.KindNotify:
 		// Without a note there is nothing to say beyond "step <name> done",
 		// which follows at once: the step sends no message of its own.
