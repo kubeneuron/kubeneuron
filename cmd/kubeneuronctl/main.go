@@ -416,10 +416,10 @@ func cmdNodeGPUs() *cobra.Command {
 func printNodeGPUs(out io.Writer, node string, neverSeen bool, gpus []types.GPUInfo) error {
 	if len(gpus) == 0 {
 		if neverSeen {
-			_, err := fmt.Fprintf(out, "node %s: its agent has not registered, so no GPUs are known\n", node)
+			_, err := fmt.Fprintf(out, "node %s: its agent has not registered, so no GPUs are known; \"kubeneuronctl nodes\" shows when the agent was last seen\n", node)
 			return err
 		}
-		_, err := fmt.Fprintf(out, "node %s: its agent reported no GPUs\n", node)
+		_, err := fmt.Fprintf(out, "node %s: its agent reported no GPUs, so there is no UUID for remediate --gpu-uuid; remediate without it opens an incident for the whole node\n", node)
 		return err
 	}
 	w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
@@ -1337,7 +1337,7 @@ func cmdRemediate() *cobra.Command {
 				}
 			}
 			if gpu < 0 {
-				return fmt.Errorf("GPU %q is not among the GPUs that the agent of node %q reported: take a UUID from GET /api/v1/nodes/%s", gpuUUID, args[0], args[0])
+				return fmt.Errorf("GPU %q is not among the GPUs that the agent of node %q reported: take a UUID from \"kubeneuronctl nodes gpus %s\"", gpuUUID, args[0], args[0])
 			}
 		}
 		body := map[string]any{

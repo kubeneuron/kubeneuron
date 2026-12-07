@@ -97,7 +97,7 @@ func TestRemediateReadsTheGPUIndexFromTheNode(t *testing.T) {
 	}{
 		{name: "UUID found", args: []string{"--gpu-uuid", "GPU-3"}, nodeCode: http.StatusOK, reads: 1, sent: `"gpu_index":3`},
 		{name: "UUID not found", args: []string{"--gpu-uuid", "GPU-9"}, nodeCode: http.StatusOK, reads: 1,
-			wantErr: `GPU "GPU-9" is not among the GPUs that the agent of node "n1" reported: take a UUID from GET /api/v1/nodes/n1`},
+			wantErr: `GPU "GPU-9" is not among the GPUs that the agent of node "n1" reported: take a UUID from "kubeneuronctl nodes gpus n1"`},
 		{name: "node read fails", args: []string{"--gpu-uuid", "GPU-3"}, nodeCode: http.StatusServiceUnavailable, reads: 1, wantErr: "503"},
 		{name: "index given", args: []string{"--gpu-uuid", "GPU-3", "--gpu", "3"}, nodeCode: http.StatusOK, sent: `"gpu_index":3`},
 	} {

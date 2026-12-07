@@ -72,8 +72,8 @@ func TestNodesGPUsCommandSaysWhyThereAreNone(t *testing.T) {
 	defer server.Close()
 
 	for node, want := range map[string]string{
-		"cpu-a": "node cpu-a: its agent reported no GPUs\n",
-		"new-a": "node new-a: its agent has not registered, so no GPUs are known\n",
+		"cpu-a": "node cpu-a: its agent reported no GPUs, so there is no UUID for remediate --gpu-uuid; remediate without it opens an incident for the whole node\n",
+		"new-a": "node new-a: its agent has not registered, so no GPUs are known; \"kubeneuronctl nodes\" shows when the agent was last seen\n",
 	} {
 		out, err := runCommand(t, server.URL, "nodes", "gpus", node)
 		if err != nil || out != want {
