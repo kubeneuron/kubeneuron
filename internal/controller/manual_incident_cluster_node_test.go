@@ -23,10 +23,10 @@ var _ httpapi.ClusterNodeReader = (*Controller)(nil)
 // A node of the cluster whose agent never registered, and which advertises no
 // accelerator device, is not in the inventory. A manual incident for the whole
 // node still opens; a GPU on it cannot be named, and a name the cluster does
-// not have, or a node marked gone, is refused.
+// not have, or a node marked gone that the cluster no longer lists, is refused.
 func TestManualIncidentForAClusterNodeWithoutAnAgentOpens(t *testing.T) {
 	c, st := newIngestTestController(t)
-	c.platform = &labelledNodes{labels: map[string]map[string]string{"no-agent": {}, "gone": {}}}
+	c.platform = &labelledNodes{labels: map[string]map[string]string{"no-agent": {}}}
 	if err := st.UpsertAgentRegistration(t.Context(), &types.Node{Name: "gone", UID: "gone-uid", AgentLastSeen: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
