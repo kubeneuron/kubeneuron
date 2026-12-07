@@ -236,6 +236,27 @@ Before you upgrade:
   where, for an incident that names a GPU, the step used to pass unchecked and
   the playbook went on. Set `spec.agent.hostTooling` together with node-level
   actions, so that the steps can check the GPU.
+- **Playbooks with a verify step.** A verify step now waits for evidence from
+  after the step before it (see Fixed). It waits up to the step's `timeout`,
+  or 30 minutes when the step sets none; the playbooks of the policy packs set
+  none. When the evidence does not come, the step's audit entry reads `FAILED:
+  the step did not finish in time`, with a detail such as `verify.node_health:
+  no agent heartbeat from <node> since the step before ended (context deadline
+  exceeded)`, and the playbook's failure path runs. When KubeNeuron cannot
+  tell whether a runtime profile selects the node, for example because two
+  profiles select it, the detail says so, and the step fails at its timeout in
+  the same way. Until then `kubeneuronctl incidents show` gives the state
+  `EXECUTING`, and the last audit row is the verify step's. If a playbook of
+  your own has a verify step, set a `timeout` on it that fits how long your
+  nodes take to report again after the step before it. If it runs
+  `VerifyGPUHealth` on NVIDIA nodes that an `AcceleratorRuntimeProfile`
+  selects, check before you upgrade that those nodes' agents send accelerator
+  reports: `kubeneuronctl runtime-contracts coverage --vendor nvidia` lists
+  those nodes with `SELECTION Exact`, and `ATTESTATION Missing` or `Stale` on
+  such a row means no current report. Without a report from after the step
+  before, the step now fails. A verify step after a `Reboot` fails at once,
+  with `FAILED: the step returned an error`, when the node's agent had sent no
+  boot ID before the reboot.
 
 During and after the upgrade:
 

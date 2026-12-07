@@ -90,7 +90,13 @@ See the
   or `failed` and says why, and a `RunDiag` step hands the incident to an
   operator (`NEEDS_HUMAN`) instead of moving to the next playbook. This
   is checked in unit tests; it has not run on a live cluster. A
-  successful `verify.gpu_health` step checks actuator health; confirming
+  successful `verify.gpu_health` step shows that the node's agent reported
+  after the step before it. Only for an incident that names an NVIDIA GPU
+  on a node that an `AcceleratorRuntimeProfile` selects does it also show
+  that the agent's accelerator report from after that step lists the GPU.
+  On any other node no GPU is looked at, unless the agent sent a report for
+  that vendor in the last five minutes, which must then list the GPU. In
+  neither case does the step check the health of the GPU; confirming
   physical recovery requires separate GPU evidence.
 - **Alerts after a repair in place.** After a GPU reset or a reboot, an
   alert rule that looks back over a window can still fire for errors from
