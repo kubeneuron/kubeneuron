@@ -312,7 +312,11 @@ run by hand; CI does not run it.
 - **Permission.** While this, or the topology classifier's DRA read, is on,
   the operator binds the controller to the ClusterRole
   `kubeneuron-controller-dra`, which grants `list` on `resource.k8s.io`
-  `resourceslices` and nothing else in the group.
+  `resourceslices` and nothing else in the group. The `EvictGPUWorkload` step,
+  the impact preview, the checkpoint advisory and the dry run of that step
+  read ResourceClaims under another rule: `get` on `resourceclaims` in
+  `kubeneuron-controller-base`, which lets the controller read any
+  ResourceClaim in any namespace, in every installation.
 
 ## AWS Neuron device health from the driver's sysfs (incidents opt-in)
 

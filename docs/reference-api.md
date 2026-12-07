@@ -836,8 +836,8 @@ grant is `resourceslices` list alone. ResourceClaims are read only to decide
 whether a pod holds a GPU, by the `EvictGPUWorkload` step, the impact
 preview, the checkpoint advisory before that step and its dry run, with
 `get`, for the pods on the node that reference a claim, through a rule every
-installation holds; of each claim the
-step uses `status.allocation.devices.results[].driver` (see
+installation holds; of each claim only
+`status.allocation.devices.results[].driver` is used (see
 [Writing playbooks](playbook-authoring.md)). `observed` carries `api_version`, bounded
 `resource_slices` and `devices` counts for slices published for this node by
 `spec.nodeName`, `drivers` (the sorted list of distinct validated driver
@@ -927,8 +927,9 @@ claim that cannot be read does not make the preview unavailable: the
 workload is counted as using a GPU, its item carries `claim_unreadable` with
 the reason (`forbidden`, `not-found`, `timeout`, `read-failed`,
 `not-created` or `dynamic-client-unavailable`; a read the budget cuts short
-is `timeout`), and the preview warns `ResourceClaimUnreadable`. The API's
-error text is not in the record.
+is `timeout`), and the preview warns `ResourceClaimUnreadable`. Such a
+workload is shown as using a GPU although it may not be. The API's error
+text is not in the record.
 
 Each itemised workload may carry `owner_chain` (its controller references
 as `Kind/name`) and a `context` object filled by the **read-only context

@@ -260,6 +260,31 @@ Before you upgrade:
   before, the step now fails. A verify step after a `Reboot` fails at once,
   with `FAILED: the step returned an error`, when the node's agent had sent no
   boot ID before the reboot.
+- **Playbooks with an `EvictGPUWorkload` step, and the impact preview.** The
+  step now evicts more pods and takes longer. It also evicts a pod that mounts
+  `/dev` or a GPU device file from the host, and a pod whose ResourceClaim
+  holds a GPU; DaemonSet and mirror pods are not counted through a volume or a
+  claim ([the rule](playbook-authoring.md)). A pod that mounts `/dev` or a
+  path under `/dev/dri` for another purpose is evicted too. The impact
+  preview, the checkpoint advisory and the dry-run count use the same rule.
+  After the evictions the step waits until the evicted pods are gone from the
+  node. The built-in `kubeneuron-workload-restart` playbook gives its evict
+  step 10 minutes; a step with no timeout of its own has 30 minutes;
+  checkpoint coordination uses the same time. Then the step fails with
+  `evicted pods still on <node>: …` and the playbook's failure path runs.
+  Before, the step ended at once and the next step started. To tell GPU pods
+  from others the controller now needs `get` on `resourceclaims` in
+  `resource.k8s.io`. The install manifest and the Helm chart add this rule to
+  the ClusterRole `kubeneuron-controller-base`. If you edited the controller's
+  ClusterRoles by hand, add the rule before you upgrade (`apiGroups:
+  ["resource.k8s.io"]`, `resources: ["resourceclaims"]`, `verbs: ["get"]`).
+  Without it the step fails on the first pod that references a claim and is
+  not counted in another way, with `… could not be read (forbidden); nothing
+  was evicted`, and evicts nothing; the impact preview shows each such pod as
+  using a GPU, with `claim_unreadable: forbidden` and the warning
+  `ResourceClaimUnreadable`. On a cluster that does not serve
+  `resource.k8s.io/v1` the same happens with `not-found`, at every approval.
+  Pods that reference no ResourceClaim are not affected.
 
 During and after the upgrade:
 
