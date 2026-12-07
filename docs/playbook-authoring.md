@@ -270,10 +270,15 @@ Pods that appear on the node after the pre-phase listed it are not asked. A
 `Drain` asks only the Pods it will evict: finished Pods, mirror and DaemonSet
 Pods, and (unless the step sets `force: "true"`) Pods without a controller are
 neither asked nor waited for, since the drain leaves them alone.
-`EvictGPUWorkload` asks every GPU-holding Pod. A `checkpoint-max-wait`
-shorter than a second is honored as written; the stamped deadline keeps the
-fraction. In `DryRun` nothing is patched and nothing waits; the audited
-output says how many Pods would have been asked.
+`EvictGPUWorkload` asks every Pod it will evict: the step lists the node and
+counts its GPU Pods (see its row above) once, before the pre-phase, and
+evicts only the Pods of that listing that are still on the node as the same
+Pod. A Pod that appears during the wait is neither asked nor evicted. A
+`checkpoint-max-wait` shorter than a second is honored as written; the stamped
+deadline keeps the fraction. In `DryRun` nothing is patched and nothing waits;
+the audited output says how many Pods would have been asked. A dry run reads
+no ResourceClaim, so that count leaves out a Pod that `EvictGPUWorkload`
+counts only through its claim.
 
 **Advisory at approval park (default off).** With
 `checkpointCoordination.advisory.enabled: true`, the moment an incident parks
@@ -291,6 +296,9 @@ kubeneuron.io/checkpoint-advisory-round:       "3"              # the approval r
 kubeneuron.io/checkpoint-advisory-reason:      "ecc-dbe"
 kubeneuron.io/checkpoint-advisory-next-action: "platform.drain"
 ```
+
+The advisory reads no ResourceClaim, so a Pod that `EvictGPUWorkload` counts
+only through its claim gets no advisory; the step's own request still asks it.
 
 An advisory carries no deadline and starts no wait: it is the minutes a
 human takes to decide, handed to the job as lead time. The request with its

@@ -14,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -2230,7 +2232,7 @@ func TestEvictFailsWhenTheEvictedPodStays(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want the step to fail at its deadline", err)
 	}
-	assertCalls(t, plat.Calls(), []string{"list n1", "evict training/trainer", "wait gone training/trainer"})
+	assertCalls(t, plat.Calls(), []string{"list n1", "list n1", "evict training/trainer", "wait gone training/trainer"})
 }
 
 // With no accelerator pod on the node nothing is evicted, so there is nothing
@@ -2271,7 +2273,7 @@ func TestEvictFindsAPodThatHoldsItsGPUThroughAClaim(t *testing.T) {
 	}
 	assertCalls(t, plat.Calls(), []string{
 		"list n1", "claims training/dra-trainer", "claims training/nic-user",
-		"evict training/dra-trainer", "wait gone training/dra-trainer",
+		"list n1", "evict training/dra-trainer", "wait gone training/dra-trainer",
 	})
 }
 
@@ -2296,6 +2298,75 @@ func TestEvictFailsClosedOnAnUnreadableClaim(t *testing.T) {
 	want := `cannot tell whether pod training/dra-trainer holds a GPU: its resource claim "gpu-claim" could not be read (forbidden); nothing was evicted`
 	if err.Error() != want {
 		t.Fatalf("err = %q, want %q", err, want)
+	}
+	assertCalls(t, plat.Calls(), []string{"list n1", "claims training/dra-trainer"})
+}
+
+// The pods asked to checkpoint and the pods evicted come from one set, worked
+// out once before the pre-phase: a pod that holds its GPU only through a claim
+// is asked and then evicted, its claim is read once, and a pod that is
+// replaced or arrives during the checkpoint wait is neither asked nor evicted.
+func TestEvictAsksAndEvictsTheSameSet(t *testing.T) {
+	plat := &checkpointPlatform{}
+	dra := optedIn("dra-trainer", false)
+	dra.ResourceClaims = []string{"gpu-claim"}
+	gpu := optedIn("trainer", true)
+	plat.workloads = []platform.Workload{dra, gpu}
+	plat.claims = func(w platform.Workload) (bool, error) { return w.Name == "dra-trainer", nil }
+	c, inc, clock := checkpointFixture(t, plat, enabledPolicy())
+	plat.observe = func(w platform.Workload, pass int) checkpoint.Observation {
+		if pass == 1 && w.Name == "trainer" {
+			// While the step waits, the trainer is replaced by a pod of the
+			// same name and a new GPU pod lands on the node.
+			replaced := optedIn("trainer", true)
+			replaced.UID = "uid-trainer-2"
+			plat.mu.Lock()
+			plat.workloads = []platform.Workload{dra, replaced, optedIn("late", true)}
+			plat.mu.Unlock()
+		}
+		return stampedAck(w, fixtureIncidentID, clock.Now().Add(5*time.Minute))
+	}
+
+	if _, err := c.executePlatformStep(context.Background(), inc, "evict_gpu_workload", evictStep()); err != nil {
+		t.Fatal(err)
+	}
+	var claims, asked, evicted []string
+	for _, call := range plat.Calls() {
+		switch {
+		case strings.HasPrefix(call, "claims "):
+			claims = append(claims, strings.TrimPrefix(call, "claims "))
+		case strings.HasPrefix(call, "request "):
+			asked = append(asked, strings.TrimSuffix(strings.TrimPrefix(call, "request "), "@n1"))
+		case strings.HasPrefix(call, "evict "):
+			evicted = append(evicted, strings.TrimPrefix(call, "evict "))
+		}
+	}
+	sort.Strings(asked)
+	if want := []string{"training/dra-trainer"}; !reflect.DeepEqual(claims, want) {
+		t.Fatalf("claims read = %v, want %v", claims, want)
+	}
+	if want := []string{"training/dra-trainer", "training/trainer"}; !reflect.DeepEqual(asked, want) {
+		t.Fatalf("asked = %v, want %v", asked, want)
+	}
+	if want := []string{"training/dra-trainer"}; !reflect.DeepEqual(evicted, want) {
+		t.Fatalf("evicted = %v, want %v (the replaced trainer and the late pod were not in the set)", evicted, want)
+	}
+}
+
+// With checkpoint coordination on, a claim that cannot be read still fails the
+// step before any pod is asked.
+func TestEvictUnreadableClaimFailsBeforeAnyRequest(t *testing.T) {
+	plat := &checkpointPlatform{}
+	dra := optedIn("dra-trainer", false)
+	dra.ResourceClaims = []string{"gpu-claim"}
+	plat.workloads = []platform.Workload{optedIn("trainer", true), dra}
+	plat.claims = func(platform.Workload) (bool, error) {
+		return false, &platform.ClaimReadError{Claim: "gpu-claim", Reason: "forbidden", Err: errors.New("denied")}
+	}
+	c, inc, _ := checkpointFixture(t, plat, enabledPolicy())
+
+	if _, err := c.executePlatformStep(context.Background(), inc, "evict_gpu_workload", evictStep()); err == nil {
+		t.Fatal("an unreadable claim must fail the step")
 	}
 	assertCalls(t, plat.Calls(), []string{"list n1", "claims training/dra-trainer"})
 }

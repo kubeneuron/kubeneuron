@@ -119,6 +119,15 @@ func (c *Controller) checkpointCandidates(ctx context.Context, policy checkpoint
 	if err != nil {
 		return nil, 0, err
 	}
+	candidates = checkpointCandidatesOf(workloads, policy, inc, op, force)
+	return candidates, len(workloads), nil
+}
+
+// checkpointCandidatesOf is checkpointCandidates over workloads already
+// listed. The evict step hands it the workloads whose GPU use it has already
+// resolved, claims included, so the pods it asks are drawn from the very set
+// it then evicts.
+func checkpointCandidatesOf(workloads []platform.Workload, policy checkpoint.Policy, inc *types.Incident, op string, force bool) (candidates []platform.Workload) {
 	for _, w := range workloads {
 		// The one eligibility function ("One eligibility function" in
 		// docs/workload-safe-recovery-design.md): the request, the advisory
@@ -132,7 +141,7 @@ func (c *Controller) checkpointCandidates(ctx context.Context, policy checkpoint
 		}
 		candidates = append(candidates, w)
 	}
-	return candidates, len(workloads), nil
+	return candidates
 }
 
 // checkpointDryRunProjection is the read-only half of the pre-phase for a
@@ -230,6 +239,10 @@ type checkpointSummary struct {
 // budget is spent. It never returns an error: the step's own disruption
 // follows whatever happened here.
 //
+// For evict_gpu_workload the candidates come from evictSet, the node's
+// workloads as the step resolved them before this phase; drain lists the node
+// itself.
+//
 // A disabled policy returns before touching the platform, the store, or a
 // metric, so an installation that never asked for the feature runs exactly the
 // code it ran before.
@@ -247,7 +260,7 @@ type checkpointSummary struct {
 // either, and the one row that says so is attempted under an already
 // cancelled child of the step's ctx for the same reason. The audit trail of
 // the pre-phase is best effort in exactly those cases; the reserve is not.
-func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incident, step *playbook.Step, op string) checkpointSummary {
+func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incident, step *playbook.Step, op string, evictSet []platform.Workload) checkpointSummary {
 	summary := checkpointSummary{counts: map[checkpoint.Outcome]int{}}
 	if !checkpointOpCoordinates(op) {
 		return summary
@@ -307,7 +320,17 @@ func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incide
 		return skip(coordCtx, "platform "+c.platform.Name()+" does not support checkpoint coordination")
 	}
 
-	candidates, listed, err := c.checkpointCandidates(coordCtx, policy, inc, op, drainForce(step))
+	var candidates []platform.Workload
+	var listed int
+	var err error
+	if op == "evict_gpu_workload" {
+		// The evict step has listed the node and resolved each pod's GPU use
+		// already; asking from a second listing could ask a pod it will not
+		// evict, or miss one it will.
+		candidates, listed = checkpointCandidatesOf(evictSet, policy, inc, op, drainForce(step)), len(evictSet)
+	} else {
+		candidates, listed, err = c.checkpointCandidates(coordCtx, policy, inc, op, drainForce(step))
+	}
 	if err != nil {
 		// Coordination could not even see the node. That is one unreachable
 		// answer for the step, with an audit row attempted under the budget,

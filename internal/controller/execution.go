@@ -837,7 +837,18 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 			return nil, stepNotStarted{err}
 		}
 	}
-	c.coordinateCheckpoint(ctx, inc, step, op)
+	// The evict step works out its GPU workloads once, here, before the
+	// pre-phase: the pods asked to checkpoint and the pods evicted come from
+	// the same set, and a claim that cannot be read fails the step before
+	// any pod is asked or evicted.
+	var evictSet []platform.Workload
+	if op == "evict_gpu_workload" {
+		var err error
+		if evictSet, err = c.gpuWorkloads(ctx, inc, node); err != nil {
+			return nil, err
+		}
+	}
+	c.coordinateCheckpoint(ctx, inc, step, op, evictSet)
 	// Checkpoint coordination can wait long enough for native repair or a node
 	// replacement. Re-read evidence after that wait, before any disruption.
 	if err := c.requireCloudRecovery(ctx, inc, step); err != nil {
@@ -896,38 +907,35 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 	case "replace_node":
 		return c.recycleNodeStep(ctx, inc, true)
 	case "evict_gpu_workload":
-		workloads, err := c.platform.NodeWorkloads(ctx, node)
+		var holders []platform.Workload
+		for _, w := range evictSet {
+			if w.UsesGPU {
+				holders = append(holders, w)
+			}
+		}
+		if len(holders) == 0 {
+			// "evicted 0" used to read as success and let the ladder proceed
+			// to a reset believing the device was clear. Say plainly that
+			// nothing matched: either the node genuinely runs no accelerator
+			// pods, or their resource name is one the matcher does not know —
+			// and the operator must be able to tell those apart from the
+			// audit trail alone.
+			c.log.Info("evict_gpu_workload matched no accelerator workloads",
+				"incident", inc.ID, "node", node, "pods_considered", len(evictSet))
+			return okResult(inc, fmt.Sprintf(
+				"no accelerator workloads to evict from %s (%d pods considered)", node, len(evictSet))), nil
+		}
+		// Pods are evicted from the set worked out before the pre-phase, and
+		// only while they are still on the node as the same object: a pod
+		// that left during the checkpoint wait, or was replaced by one with
+		// its name, is not evicted, and a pod that arrived meanwhile is not
+		// either.
+		present, err := c.platform.NodeWorkloads(ctx, node)
 		if err != nil {
 			return nil, err
 		}
-		// A pod that holds its GPU through a Dynamic Resource Allocation
-		// claim shows it only in the claim, so the claims are read before
-		// anything is evicted. A claim that cannot be read fails the step:
-		// "no accelerator workloads" must not be said of a pod that may hold
-		// the GPU.
-		for i := range workloads {
-			w := &workloads[i]
-			if w.UsesGPU || len(w.ResourceClaims) == 0 {
-				continue
-			}
-			holds, err := c.platform.ClaimsHoldGPU(ctx, *w)
-			if err != nil {
-				var claimErr *platform.ClaimReadError
-				if !errors.As(err, &claimErr) {
-					return nil, fmt.Errorf("reading the resource claims of %s/%s: %w", w.Namespace, w.Name, err)
-				}
-				c.log.Warn("evict_gpu_workload could not read a resource claim",
-					"incident", inc.ID, "node", node, "pod", w.Namespace+"/"+w.Name, "claim", claimErr.Claim, "error", claimErr.Err)
-				return nil, fmt.Errorf("cannot tell whether pod %s/%s holds a GPU: its resource claim %q could not be read (%s); nothing was evicted",
-					w.Namespace, w.Name, claimErr.Claim, claimErr.Reason)
-			}
-			w.UsesGPU = holds
-		}
 		var evicted []platform.Workload
-		for _, w := range workloads {
-			if !w.UsesGPU {
-				continue
-			}
+		for _, w := range stillPresent(holders, present) {
 			if err := c.platform.EvictWorkload(ctx, w); err != nil {
 				return nil, fmt.Errorf("evicting %s/%s: %w", w.Namespace, w.Name, err)
 			}
@@ -939,16 +947,8 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 			metrics.WorkloadsEvicted.WithLabelValues(string(inc.Class)).Inc()
 		}
 		if len(evicted) == 0 {
-			// "evicted 0" used to read as success and let the ladder proceed
-			// to a reset believing the device was clear. Say plainly that
-			// nothing matched: either the node genuinely runs no accelerator
-			// pods, or their resource name is one the matcher does not know —
-			// and the operator must be able to tell those apart from the
-			// audit trail alone.
-			c.log.Info("evict_gpu_workload matched no accelerator workloads",
-				"incident", inc.ID, "node", node, "pods_considered", len(workloads))
 			return okResult(inc, fmt.Sprintf(
-				"no accelerator workloads to evict from %s (%d pods considered)", node, len(workloads))), nil
+				"the %d GPU workloads on %s left the node before the eviction", len(holders), node)), nil
 		}
 		// An accepted eviction is not a released device: the pod still runs
 		// through its grace period, and the next step (a verify or a reset)
@@ -961,6 +961,53 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 	default:
 		return nil, fmt.Errorf("unknown platform action %q", op)
 	}
+}
+
+// gpuWorkloads lists the node's workloads for the evict step with each one's
+// GPU use resolved. A pod that holds its GPU through a Dynamic Resource
+// Allocation claim shows it only in the claim, so the claim of a pod not
+// already counted is read. A claim that cannot be read fails the step:
+// "no accelerator workloads" must not be said of a pod that may hold the GPU.
+func (c *Controller) gpuWorkloads(ctx context.Context, inc *types.Incident, node string) ([]platform.Workload, error) {
+	workloads, err := c.platform.NodeWorkloads(ctx, node)
+	if err != nil {
+		return nil, err
+	}
+	for i := range workloads {
+		w := &workloads[i]
+		if w.UsesGPU || len(w.ResourceClaims) == 0 {
+			continue
+		}
+		holds, err := c.platform.ClaimsHoldGPU(ctx, *w)
+		if err != nil {
+			var claimErr *platform.ClaimReadError
+			if !errors.As(err, &claimErr) {
+				return nil, fmt.Errorf("reading the resource claims of %s/%s: %w", w.Namespace, w.Name, err)
+			}
+			c.log.Warn("evict_gpu_workload could not read a resource claim",
+				"incident", inc.ID, "node", node, "pod", w.Namespace+"/"+w.Name, "claim", claimErr.Claim, "error", claimErr.Err)
+			return nil, fmt.Errorf("cannot tell whether pod %s/%s holds a GPU: its resource claim %q could not be read (%s); nothing was evicted",
+				w.Namespace, w.Name, claimErr.Claim, claimErr.Reason)
+		}
+		w.UsesGPU = holds
+	}
+	return workloads, nil
+}
+
+// stillPresent keeps the workloads of set that present still lists as the
+// same object: the same namespace and name, and the same UID where both carry
+// one.
+func stillPresent(set, present []platform.Workload) []platform.Workload {
+	out := make([]platform.Workload, 0, len(set))
+	for _, w := range set {
+		for _, p := range present {
+			if p.Namespace == w.Namespace && p.Name == w.Name && (w.UID == "" || p.UID == "" || p.UID == w.UID) {
+				out = append(out, w)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // drainForce reads a drain step's params.force. It is the one reading of that

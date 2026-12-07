@@ -188,7 +188,8 @@ to the step.
 **A property of the disruption, not a new action.** `platform.drain` and
 `platform.evict_gpu_workload` carry a coordination pre-phase (`Drain` and
 `EvictGPUWorkload` in playbooks). The candidates are exactly the pods the
-disruption will touch: for the eviction step the GPU-holding pods; for the
+disruption will touch: for the eviction step the GPU-holding pods, counted
+once before the pre-phase from the listing the step then evicts from; for the
 drain, the pods the drain itself will evict under the step's `force`
 setting, which is the platform's own drain rule published on each listed
 workload (`platform.Workload.DrainExclusion`) rather than a second copy of
