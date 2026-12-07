@@ -3,13 +3,17 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/httpapi"
+	"github.com/kubeneuron/kubeneuron/internal/operations"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -68,5 +72,76 @@ func TestManualIncidentForAClusterNodeWithoutAnAgentOpens(t *testing.T) {
 	}
 	if len(incidents) != 1 || incidents[0].Target.Node != "no-agent" || incidents[0].Target.GPUUUID != "" {
 		t.Fatalf("incidents = %+v, want one whole-node incident on no-agent", incidents)
+	}
+}
+
+// A node of the cluster whose agent never registered has no inventory row and
+// no UID, so the shared evaluator answers Unknown/SnapshotIncomplete for every
+// request: readiness, health checks and simulations get a record, and none of
+// them queues an action or is permitted. A name the cluster does not have is
+// still not found.
+func TestDecisionRoutesOnAClusterNodeWithoutAnAgent(t *testing.T) {
+	c, _ := newIngestTestController(t)
+	c.platform = &labelledNodes{labels: map[string]map[string]string{"no-agent": {}}}
+	ops := c.Operations()
+	incomplete := func(result decision.Result) bool {
+		return result.State == decision.StateUnknown && !result.Permitted() && slices.Contains(result.ReasonCodes, decision.ReasonSnapshotIncomplete)
+	}
+	readiness, err := ops.NodeReadiness(t.Context(), "no-agent")
+	if err != nil || !incomplete(readiness.Decision) {
+		t.Fatalf("readiness = %+v, %v; want Unknown/SnapshotIncomplete", readiness, err)
+	}
+	for _, profile := range []operations.HealthCheckProfile{operations.HealthCheckPassive, operations.HealthCheckQuick, operations.HealthCheckExtended} {
+		run, _, err := ops.CreateHealthCheck(t.Context(), "alice", operations.HealthCheckRequest{
+			Node: "no-agent", Profile: profile, Reason: "check", IdempotencyKey: string(profile),
+		})
+		if err != nil {
+			t.Fatalf("%s health check = %v, want a run", profile, err)
+		}
+		want := "blocked"
+		if profile == operations.HealthCheckPassive {
+			want = "completed"
+		}
+		if run.State != want || run.ActionID != "" || !incomplete(run.Decision) {
+			t.Fatalf("%s health check = state %s action %q decision %s %v, want %s, no action, Unknown/SnapshotIncomplete", profile, run.State, run.ActionID, run.Decision.State, run.Decision.ReasonCodes, want)
+		}
+	}
+	simulation, _, err := ops.CreateSimulation(t.Context(), "alice", operations.SimulationRequest{
+		Node: "no-agent", Action: types.AcceleratorActionResetDevice, Scope: types.AcceleratorScopePhysicalDevice,
+		Class: "gpu-xid-79", Rationale: "check", IdempotencyKey: "simulate",
+	})
+	if err != nil {
+		t.Fatalf("simulation with an action = %v, want a record", err)
+	}
+	if !incomplete(simulation.Decision) {
+		t.Fatalf("simulation decision = %s %v, want Unknown/SnapshotIncomplete", simulation.Decision.State, simulation.Decision.ReasonCodes)
+	}
+	dispatch := false
+	for _, step := range simulation.Steps {
+		switch step.ID {
+		case "acquire-ownership", "dispatch", "verify":
+			dispatch = dispatch || step.ID == "dispatch"
+			if step.WouldRun {
+				t.Fatalf("simulation step %s would run on a node without an agent", step.ID)
+			}
+		}
+	}
+	if !dispatch {
+		t.Fatalf("simulation steps = %+v, want a dispatch step that would not run", simulation.Steps)
+	}
+	if _, err := ops.NodeReadiness(t.Context(), "nowhere"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("readiness of a node the cluster does not have = %v, want not found", err)
+	}
+	_, _, err = ops.CreateHealthCheck(t.Context(), "alice", operations.HealthCheckRequest{
+		Node: "nowhere", Profile: operations.HealthCheckPassive, Reason: "check", IdempotencyKey: "nowhere",
+	})
+	if !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("health check on a node the cluster does not have = %v, want not found", err)
+	}
+	_, _, err = ops.CreateSimulation(t.Context(), "alice", operations.SimulationRequest{
+		Node: "nowhere", Class: "gpu-xid-79", Rationale: "check", IdempotencyKey: "nowhere",
+	})
+	if !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("simulation on a node the cluster does not have = %v, want not found", err)
 	}
 }

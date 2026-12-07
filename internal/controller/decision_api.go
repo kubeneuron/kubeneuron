@@ -31,6 +31,17 @@ func (c *Controller) BuildDecisionSnapshot(ctx context.Context, nodeName string,
 		return decision.Snapshot{}, fmt.Errorf("decision snapshot: workflow store is unavailable")
 	}
 	node, err := c.store.GetNode(ctx, nodeName)
+	if errors.Is(err, store.ErrNotFound) {
+		// A node of the cluster that is not in the inventory, such as one
+		// whose agent never started, is judged as a node with no agent.
+		found, clusterErr := c.NodeInCluster(ctx, nodeName)
+		if clusterErr != nil {
+			return decision.Snapshot{}, fmt.Errorf("decision snapshot: %w", clusterErr)
+		}
+		if found {
+			node, err = &types.Node{Name: nodeName}, nil
+		}
+	}
 	if err != nil {
 		return decision.Snapshot{}, err
 	}
