@@ -2322,6 +2322,27 @@ func TestEvictFailsClosedOnAPlainClaimError(t *testing.T) {
 	assertCalls(t, plat.Calls(), []string{"list n1", "claims training/dra-trainer"})
 }
 
+// A claim from a template that is not created yet has no object name: the
+// refusal names the pod's claim entry, as the documented text does for any
+// claim that cannot be read.
+func TestEvictFailsClosedOnAClaimNotCreated(t *testing.T) {
+	plat := &checkpointPlatform{}
+	dra := optedIn("dra-trainer", false)
+	dra.UnrecordedClaims = []string{"gpu"}
+	plat.workloads = []platform.Workload{dra}
+	plat.claims = func(w platform.Workload) (bool, error) {
+		return false, &platform.ClaimReadError{Claim: w.UnrecordedClaims[0], Reason: "not-created", Err: errors.New("not recorded")}
+	}
+	c, inc, _ := checkpointFixture(t, plat, checkpoint.Policy{})
+
+	_, err := c.executePlatformStep(context.Background(), inc, "evict_gpu_workload", evictStep())
+	want := `cannot tell whether pod training/dra-trainer holds a GPU: its resource claim "gpu" could not be read (not-created); nothing was evicted`
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+	assertCalls(t, plat.Calls(), []string{"list n1", "claims training/dra-trainer"})
+}
+
 // The pods asked to checkpoint and the pods evicted come from one set, worked
 // out once before the pre-phase: a pod that holds its GPU only through a claim
 // is asked and then evicted, its claim is read once, and a pod that is

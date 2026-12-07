@@ -38,19 +38,17 @@ const (
 // podClaimNames returns the names of the ResourceClaim objects pod uses: the
 // claim an entry of spec.resourceClaims names, or, for an entry made from a
 // template, the claim status.resourceClaimStatuses records for it. An entry
-// from a template with no record yet gives an empty name, so the step that
-// reads the claims cannot take it as no claim. Node infrastructure gets none,
-// as in podHoldsGPU.
-func podClaimNames(pod *corev1.Pod) []string {
+// from a template with no record yet is returned in unrecorded, by its entry
+// name. Node infrastructure gets none, as in podHoldsGPU.
+func podClaimNames(pod *corev1.Pod) (names, unrecorded []string) {
 	if len(pod.Spec.ResourceClaims) == 0 || drainExclusion(pod) == platform.DrainExclusionInfrastructure {
-		return nil
+		return nil, nil
 	}
 	recorded := make(map[string]*string, len(pod.Status.ResourceClaimStatuses))
 	for i := range pod.Status.ResourceClaimStatuses {
 		st := &pod.Status.ResourceClaimStatuses[i]
 		recorded[st.Name] = st.ResourceClaimName
 	}
-	var names []string
 	for i := range pod.Spec.ResourceClaims {
 		claim := &pod.Spec.ResourceClaims[i]
 		switch {
@@ -60,21 +58,25 @@ func podClaimNames(pod *corev1.Pod) []string {
 			name, ok := recorded[claim.Name]
 			switch {
 			case !ok:
-				names = append(names, "")
+				unrecorded = append(unrecorded, claim.Name)
 			case name != nil:
 				names = append(names, *name)
 			}
 			// A recorded nil name means the template needed no claim.
 		}
 	}
-	return names
+	return names, unrecorded
 }
 
 // ClaimsHoldGPU reads each of w's claims and reports whether one is allocated
 // a device of an accelerator driver (nodehealth.AcceleratorDRADriver). A
-// claim of any other driver, or one with no allocation, holds no GPU. The
-// first claim that cannot be read fails the call.
+// claim of any other driver, or one with no allocation, holds no GPU. A claim
+// entry not recorded yet, or the first claim that cannot be read, fails the
+// call.
 func (p *Platform) ClaimsHoldGPU(ctx context.Context, w platform.Workload) (bool, error) {
+	if len(w.UnrecordedClaims) > 0 {
+		return false, &platform.ClaimReadError{Claim: w.UnrecordedClaims[0], Reason: claimReasonNotCreated, Err: errors.New("claim from a template not recorded in the pod status")}
+	}
 	for _, name := range w.ResourceClaims {
 		holds, err := p.claimHoldsGPU(ctx, w.Namespace, name)
 		if err != nil || holds {
@@ -85,9 +87,6 @@ func (p *Platform) ClaimsHoldGPU(ctx context.Context, w platform.Workload) (bool
 }
 
 func (p *Platform) claimHoldsGPU(ctx context.Context, namespace, name string) (bool, error) {
-	if name == "" {
-		return false, &platform.ClaimReadError{Claim: name, Reason: claimReasonNotCreated, Err: errors.New("claim from a template not recorded in the pod status")}
-	}
 	if p.dynamic == nil {
 		return false, &platform.ClaimReadError{Claim: name, Reason: claimReasonClientUnavailable, Err: errors.New("no dynamic client")}
 	}

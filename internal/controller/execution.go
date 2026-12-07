@@ -994,7 +994,7 @@ func (c *Controller) resolveGPUClaims(ctx context.Context, inc *types.Incident, 
 	var unreadable map[string]string
 	for i := range workloads {
 		w := &workloads[i]
-		if w.UsesGPU || len(w.ResourceClaims) == 0 {
+		if w.UsesGPU || len(w.ResourceClaims)+len(w.UnrecordedClaims) == 0 {
 			continue
 		}
 		holds, err := c.platform.ClaimsHoldGPU(ctx, *w)
@@ -1003,10 +1003,10 @@ func (c *Controller) resolveGPUClaims(ctx context.Context, inc *types.Incident, 
 			continue
 		}
 		claimErr := &platform.ClaimReadError{Reason: "read-failed", Err: err}
-		errors.As(err, &claimErr)
+		typed := errors.As(err, &claimErr)
 		c.log.Warn(reader+" could not read a resource claim",
 			"incident", inc.ID, "node", node, "pod", w.Namespace+"/"+w.Name, "claim", claimErr.Claim, "error", claimErr.Err)
-		if failClosed && claimErr.Claim == "" {
+		if failClosed && !typed {
 			return nil, fmt.Errorf("cannot tell whether pod %s/%s holds a GPU: its resource claims could not be read (%s); nothing was evicted",
 				w.Namespace, w.Name, claimErr.Reason)
 		}

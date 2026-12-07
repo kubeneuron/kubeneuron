@@ -2185,16 +2185,18 @@ func (p *Platform) NodeWorkloads(ctx context.Context, node string) ([]platform.W
 	}
 	out := make([]platform.Workload, 0, len(pods))
 	for i := range pods {
+		claims, unrecorded := podClaimNames(&pods[i])
 		out = append(out, platform.Workload{
-			Name:           pods[i].Name,
-			Namespace:      pods[i].Namespace,
-			Kind:           "Pod",
-			UsesGPU:        podHoldsGPU(&pods[i]),
-			DrainExclusion: drainExclusion(&pods[i]),
-			UID:            string(pods[i].UID),
-			Annotations:    copyAnnotations(pods[i].Annotations),
-			Node:           pods[i].Spec.NodeName,
-			ResourceClaims: podClaimNames(&pods[i]),
+			Name:             pods[i].Name,
+			Namespace:        pods[i].Namespace,
+			Kind:             "Pod",
+			UsesGPU:          podHoldsGPU(&pods[i]),
+			DrainExclusion:   drainExclusion(&pods[i]),
+			UID:              string(pods[i].UID),
+			Annotations:      copyAnnotations(pods[i].Annotations),
+			Node:             pods[i].Spec.NodeName,
+			ResourceClaims:   claims,
+			UnrecordedClaims: unrecorded,
 		})
 	}
 	return out, nil

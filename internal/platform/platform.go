@@ -150,10 +150,13 @@ type Workload struct {
 	// node they asked for.
 	Node string
 	// ResourceClaims names the Dynamic Resource Allocation claims, in the
-	// workload's namespace, that its pod uses. A name is empty where the pod
-	// references a claim template whose claim is not recorded yet. Left empty
-	// for node infrastructure (see UsesGPU) and on platforms without DRA.
+	// workload's namespace, that its pod uses. Left empty for node
+	// infrastructure (see UsesGPU) and on platforms without DRA.
 	ResourceClaims []string
+	// UnrecordedClaims names the pod's claim entries (spec.resourceClaims[].name)
+	// made from a claim template whose claim is not recorded yet, so the step
+	// that reads the claims cannot take them as no claim and can name them.
+	UnrecordedClaims []string
 }
 
 // ClaimReadError says why a workload's resource claim could not be read. Its

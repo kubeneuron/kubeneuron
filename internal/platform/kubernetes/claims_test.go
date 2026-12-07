@@ -54,14 +54,18 @@ func TestPodClaimNames(t *testing.T) {
 		{Name: "templ", ResourceClaimName: strPtr("trainer-templ-x7")},
 		{Name: "unneeded"},
 	}
-	if got, want := podClaimNames(p), []string{"shared-gpu", "trainer-templ-x7", ""}; !reflect.DeepEqual(got, want) {
+	got, unrecorded := podClaimNames(p)
+	if want := []string{"shared-gpu", "trainer-templ-x7"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("podClaimNames = %q, want %q", got, want)
+	}
+	if want := []string{"pending"}; !reflect.DeepEqual(unrecorded, want) {
+		t.Fatalf("podClaimNames unrecorded = %q, want %q", unrecorded, want)
 	}
 
 	ds := pod("plugin", controllerRef("DaemonSet"), corev1.PodRunning, false)
 	ds.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "direct", ResourceClaimName: strPtr("shared-gpu")}}
-	if got := podClaimNames(ds); got != nil {
-		t.Fatalf("a DaemonSet pod's claims must be left out, got %q", got)
+	if got, unrecorded := podClaimNames(ds); got != nil || unrecorded != nil {
+		t.Fatalf("a DaemonSet pod's claims must be left out, got %q, %q", got, unrecorded)
 	}
 }
 
@@ -103,7 +107,14 @@ func TestClaimsHoldGPU(t *testing.T) {
 		}
 	}
 	t.Run("missing", func(t *testing.T) { failsWith(t, p, "gone", claimReasonNotFound) })
-	t.Run("not created", func(t *testing.T) { failsWith(t, p, "", claimReasonNotCreated) })
+	t.Run("not created", func(t *testing.T) {
+		_, err := p.ClaimsHoldGPU(context.Background(), platform.Workload{Namespace: "default", Name: "trainer",
+			ResourceClaims: []string{"nvidia"}, UnrecordedClaims: []string{"pending"}})
+		var claimErr *platform.ClaimReadError
+		if !errors.As(err, &claimErr) || claimErr.Reason != claimReasonNotCreated || claimErr.Claim != "pending" {
+			t.Fatalf("err = %v, want a claim read error for entry \"pending\" with reason %q", err, claimReasonNotCreated)
+		}
+	})
 	t.Run("no client", func(t *testing.T) { failsWith(t, &Platform{}, "nvidia", claimReasonClientUnavailable) })
 	t.Run("forbidden", func(t *testing.T) {
 		dyn.PrependReactor("get", "resourceclaims", func(k8stesting.Action) (bool, runtime.Object, error) {
