@@ -2675,12 +2675,13 @@ func (m *Manager) createIncidentFromSimulation(ctx context.Context, actor, simul
 	if err := m.refuseGoneNode(ctx, simulation.Node); err != nil {
 		return nil, false, err
 	}
-	gpuIndex, err := m.simulationGPUIndex(ctx, simulation.Node, simulation.DeviceID)
+	deviceID := strings.TrimSpace(simulation.DeviceID)
+	gpuIndex, err := m.simulationGPUIndex(ctx, simulation.Node, deviceID)
 	if err != nil {
 		return nil, false, err
 	}
 	incident, err := m.createIncident(ctx, types.Signal{
-		Target: types.Target{Node: simulation.Node, GPUUUID: simulation.DeviceID, GPUIndex: gpuIndex}, Class: simulation.Class,
+		Target: types.Target{Node: simulation.Node, GPUUUID: deviceID, GPUIndex: gpuIndex}, Class: simulation.Class,
 		Severity: simulation.Severity, Source: types.SourceManual, ObservedAt: m.now().UTC(),
 		Evidence: map[string]string{"actor": actor, "trigger": "simulation", "simulation_id": simulation.ID, "rationale": rationale},
 	})
@@ -2742,7 +2743,7 @@ func (m *Manager) simulationGPUIndex(ctx context.Context, node, uuid string) (in
 		return 0, ErrUnavailable
 	}
 	for _, gpu := range record.GPUs {
-		if gpu.UUID == uuid {
+		if strings.TrimSpace(gpu.UUID) == uuid {
 			return gpu.Index, nil
 		}
 	}

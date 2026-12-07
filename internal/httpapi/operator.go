@@ -1158,6 +1158,9 @@ func (s *Server) handleManualIncident(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// The agent trims the UUID before it looks the GPU up, so the server
+	// looks it up, and stores it, trimmed too.
+	req.GPUUUID = strings.TrimSpace(req.GPUUUID)
 	gpuIndex, status, err := s.manualIncidentGPUIndex(r.Context(), req)
 	if err != nil {
 		http.Error(w, err.Error(), status)
@@ -1208,7 +1211,7 @@ func (s *Server) manualIncidentGPUIndex(ctx context.Context, req ManualIncidentR
 		return 0, http.StatusServiceUnavailable, fmt.Errorf("node inventory unavailable")
 	}
 	for _, gpu := range node.GPUs {
-		if gpu.UUID != uuid {
+		if strings.TrimSpace(gpu.UUID) != uuid {
 			continue
 		}
 		if req.GPUIndex != nil && *req.GPUIndex != gpu.Index {

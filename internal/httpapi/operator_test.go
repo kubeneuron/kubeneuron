@@ -1013,6 +1013,10 @@ func TestDecisionNotRecordedAsksToDecideAgain(t *testing.T) {
 type gpuNodeOperator struct{ *fakeOperator }
 
 func (gpuNodeOperator) Node(_ context.Context, name string) (*types.Node, error) {
+	if name == "trn1" {
+		// An AWS Neuron node: its agent reports no NVIDIA GPU.
+		return &types.Node{Name: name}, nil
+	}
 	if name != "n1" {
 		return nil, store.ErrNotFound
 	}
@@ -1032,6 +1036,8 @@ func TestManualIncidentResolvesTheGPUIndexFromItsUUID(t *testing.T) {
 	}{
 		{"UUID only", `"gpu_uuid":"GPU-3"`, http.StatusAccepted, "GPU-3", 3, ""},
 		{"matching pair", `"gpu_uuid":"GPU-3","gpu_index":3`, http.StatusAccepted, "GPU-3", 3, ""},
+		{"UUID with spaces", `"gpu_uuid":" GPU-3 "`, http.StatusAccepted, "GPU-3", 3, ""},
+		{"blank UUID with an index", `"gpu_uuid":" ","gpu_index":3`, http.StatusBadRequest, "", 0, "gpu_index needs gpu_uuid"},
 		{"neither", ``, http.StatusAccepted, "", 0, ""},
 		{"index only", `"gpu_index":3`, http.StatusBadRequest, "", 0,
 			"gpu_index needs gpu_uuid: send the UUID of the GPU with its index, or neither for the whole node"},
@@ -1067,6 +1073,29 @@ func TestManualIncidentResolvesTheGPUIndexFromItsUUID(t *testing.T) {
 				t.Fatalf("target = %+v, want %q at index %d", got, tc.uuid, tc.index)
 			}
 		})
+	}
+}
+
+// An AWS Neuron device is not a GPU the agent reports, so a manual incident
+// that names it is refused rather than run against GPU 0.
+func TestManualIncidentForANeuronDeviceIsRefused(t *testing.T) {
+	backend := &registrationBackend{}
+	s := New(backend)
+	s.EnableOperatorAPI(gpuNodeOperator{&fakeOperator{}}, "secret")
+	rec := httptest.NewRecorder()
+	s.Routes().ServeHTTP(rec, operatorRequest("POST", "/api/v1/incidents", "secret",
+		`{"node":"trn1","class":"ecc-dbe","gpu_uuid":"neuron0","actor":"alice"}`))
+	if want := `GPU "neuron0" is not among the GPUs that the agent of node "trn1" reported`; rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("manual incident = %d %q, want 400 %q", rec.Code, rec.Body.String(), want)
+	}
+	if len(backend.signals) != 0 {
+		t.Fatalf("signals = %+v, want none", backend.signals)
+	}
+	rec = httptest.NewRecorder()
+	s.Routes().ServeHTTP(rec, operatorRequest("POST", "/api/v1/incidents", "secret",
+		`{"node":"trn1","class":"ecc-dbe","actor":"alice"}`))
+	if rec.Code != http.StatusAccepted || len(backend.signals) != 1 || backend.signals[0].Target.GPUUUID != "" {
+		t.Fatalf("whole-node incident = %d %q signals=%+v, want 202", rec.Code, rec.Body.String(), backend.signals)
 	}
 }
 
