@@ -337,7 +337,6 @@ const (
 	StateSuperseded       IncidentState = "SUPERSEDED"
 )
 
-// Terminal reports whether the state ends the incident lifecycle.
 // IncidentStates is every state of the incident state machine.
 func IncidentStates() []IncidentState {
 	return []IncidentState{
@@ -346,6 +345,7 @@ func IncidentStates() []IncidentState {
 	}
 }
 
+// Terminal reports whether the state ends the incident lifecycle.
 func (s IncidentState) Terminal() bool {
 	return s == StateResolved || s == StateExpired || s == StateSuperseded
 }

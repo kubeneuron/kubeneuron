@@ -1246,7 +1246,8 @@ type ClusterNodeReader interface {
 // cluster that is not in the inventory, such as one whose agent never
 // started, takes a whole-node incident; it has no GPUs to name. So does a
 // node marked gone that has joined the cluster again under its name: the
-// mark is cleared only when its agent registers or it advertises a device.
+// mark is cleared only when its agent registers with the new Node's UID, and
+// a device the Node advertises does not clear it.
 func (s *Server) manualIncidentNode(ctx context.Context, req ManualIncidentRequest) (*types.Node, int, error) {
 	node, err := s.operator.Node(ctx, req.Node)
 	if errors.Is(err, store.ErrNotFound) {

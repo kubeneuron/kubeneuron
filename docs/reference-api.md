@@ -109,7 +109,7 @@ sends it. Its body must be `application/json`, otherwise `415`.
 
 The body of `POST /api/v1/login` has `username` and `password` and that of
 `POST /api/v1/session/token` has `token`; a body with any other field is
-refused with `400`. JSON field names match without case.
+refused with `400`. JSON field names match in any letter case.
 
 Critical operations additionally require Kubernetes TokenReview group
 membership. A browser session, including one signed in with a Kubernetes
@@ -213,7 +213,7 @@ show <id>` to see its audit.
 
 | Route | Purpose |
 |---|---|
-| `GET /api/v1/incidents` | list; filters `?state=OPEN,EXECUTING&node=<node>&limit=<n>`. A state matches without case and around spaces; a value that is not one of the ten incident states is refused with `400`, which lists them. `limit` has no upper bound, and `0` or none lists every match. Or or `?kept_machines=true` alone for the [machines kept for an operator](operations.md#kept-machines) (with any other filter `400`; a value that is not a boolean `400`). An incident whose remove-first replacement waits carries `remove_first_held`, the line `kubeneuronctl status` prints for it. An `ecc-dbe-history` incident in `OBSERVING` carries `observed_lifetime_count: true`: `kubeneuronctl status` and the panel's Overview do not count it with the other incidents |
+| `GET /api/v1/incidents` | list; filters `?state=OPEN,EXECUTING&node=<node>&limit=<n>`. A state matches in any letter case and with spaces around it; a value that is not one of the ten incident states is refused with `400`, which lists them. `limit` has no upper bound, and `0` or none lists every match. Or `?kept_machines=true` alone for the [machines kept for an operator](operations.md#kept-machines) (with any other filter `400`; a value that is not a boolean `400`). An incident whose remove-first replacement waits carries `remove_first_held`, the line `kubeneuronctl status` prints for it. An `ecc-dbe-history` incident in `OBSERVING` carries `observed_lifetime_count: true`: `kubeneuronctl status` and the panel's Overview do not count it with the other incidents |
 | `GET /api/v1/incidents/{id}` | detail including the audit trail, the latest observed Kubernetes node conditions and the [incident evidence](#incident-evidence). Both provide context only and cannot trigger or authorize recovery. The audit trail leaves out text from a cloud provider or an agent (see [Details in the audit trail](#details-in-the-audit-trail)) |
 | `GET /api/v1/incidents/{id}/diagnostics` | the same detail with that text. Needs the operator API token, or a Kubernetes token whose RBAC grants `get` on the subresource `kubeneurons/diagnostics` of this installation; `get` on the object alone is refused with `403` naming that rule. A panel session gets `403` |
 | `POST /api/v1/incidents` | manual remediation trigger; body `{"node","class","actor?","gpu_uuid?","gpu_index?"}` — `node` and `class` are required; a `node` that cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is refused with `400`, and so is a `class` with a character other than the letters a–z and A–Z, digits, `-`, `_` and `.`, one that does not start with a letter or a digit, or one longer than 63 characters; `actor` only with the static token; `gpu_uuid` names one GPU, at the index its node's agent last reported; `gpu_index` may be left out and, when sent, must be that index. `gpu_index` without `gpu_uuid`, a UUID that is not among the GPUs the agent reported, and a `gpu_uuid` on a node whose agent has not registered are refused with `400`; with neither, the incident is for the whole node. The UUID of a MIG instance and the ID of an AWS Neuron device are refused: use the UUID of the GPU, or leave `gpu_uuid` out for the whole node. A `node` that is not a node of the cluster, or one that is gone from it, is refused with `400`. |
@@ -1067,11 +1067,11 @@ on a live cluster.
 Durable resource list routes (candidates, previews, health checks,
 simulations, autonomy plans, and runtime contract qualifications) accept
 `limit`, opaque `cursor`, `state`, `tenant`, `cluster`, `since`, `until`, and
-`include_expired`. `state` matches without case and around spaces; a state
-the list does not hold is refused with `400`, which lists the states it does.
-`tenant` and `cluster` are trimmed. A cursor holds only the position after
-the last item of its page, not the filters: send it with the filters of the
-page it came from.
+`include_expired`. `state` matches in any letter case and with spaces around
+it; a state the list does not hold is refused with `400`, which lists the
+states it does. `tenant` and `cluster` are trimmed. A cursor holds only the
+position after the last item of its page, not the filters: send it with the
+filters of the page it came from.
 `since`/`until` are RFC3339 creation-time bounds. A preview records the
 candidate digest, inventory snapshot ID, evaluator version, and per-node
 before/after reason/limit deltas; stale or incomplete inventory fails with
