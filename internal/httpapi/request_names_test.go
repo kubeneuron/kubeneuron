@@ -211,7 +211,7 @@ func TestOperationsRefuseADeviceTheReportDoesNotList(t *testing.T) {
 		r.Header.Set("Idempotency-Key", "device-"+string(rune('a'+i)))
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, r)
-		want := `device "GPU-x" is not among the devices in the last accelerator report of node "gpu-a": send a device ID from GET /api/v1/nodes/gpu-a/accelerators`
+		want := `device "GPU-x" is not among the devices in the accelerator reports of node "gpu-a": send a device ID from GET /api/v1/nodes/gpu-a/accelerators`
 		if rec.Code != http.StatusBadRequest || strings.TrimSpace(rec.Body.String()) != want {
 			t.Errorf("%s %s = %d %q, want 400 %q", route.url, route.body, rec.Code, rec.Body.String(), want)
 		}

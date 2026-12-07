@@ -478,13 +478,20 @@ rule, or store migration.
 | `GET /api/v1/nodes/{node}/evidence` | redacted evidence-reference timeline for the current node decision |
 
 A node whose record carries `deleted_at` is answered `404` with the text
-`node "<name>" is gone: Kubernetes deleted its Node object` by the readiness, topology and evidence
-routes of that node, by `GET /api/v1/nodes/{node}/runtime-contract`, and by
-`POST /api/v1/health-checks`, `POST /api/v1/simulations` and
-`POST /api/v1/incidents/from-simulation` for that node. `GET /api/v1/nodes/{node}`
-still returns the record. A node of that name registered again with another
-UID is answered as before. The controller's own work on open incidents of
-the node does not go through these routes and is not changed by this answer.
+`node "<name>" is gone: Kubernetes deleted its Node object` by the topology and
+evidence routes of that node, by `GET /api/v1/nodes/{node}/runtime-contract`
+and by `POST /api/v1/incidents/from-simulation` for that node. The readiness
+route of the node, `POST /api/v1/health-checks` and `POST /api/v1/simulations`
+answer the same way, unless the cluster has a node of that name again: then the
+node is judged as a node with no registered agent, the stored record and the
+accelerator reports of the deleted node are not used, and readiness comes
+without the `topology` object. When the cluster cannot be read, these three
+answer `503` with `node inventory unavailable`. `POST /api/v1/incidents` takes
+such a node for the whole node only: with a `gpu_uuid` it is refused with
+`400`. `GET /api/v1/nodes/{node}` still returns the record. A node of that name
+registered again with another UID is answered as before. The controller's own
+work on open incidents of the node does not go through these routes and is not
+changed by this answer.
 
 Fleet readiness accepts `limit` (1–500), opaque `cursor`, `state`
 (`Eligible`, `ObservedOnly`, `Blocked`, `Unknown`, `NotApplicable`), `vendor`, `profile`,
@@ -1139,7 +1146,7 @@ approves a candidate.
 
 | Route | Purpose |
 |---|---|
-| `POST /api/v1/health-checks` | create a durable `Passive`, `Quick`, or `Extended` health check. A `tenant` or `cluster` left out is taken from the node's `kubeneuron.io/tenant` or `kubeneuron.io/cluster` label, the same for `POST /api/v1/simulations`. `device_id` (`--device-id`) must be a device from the node's last accelerator report; a node with no report takes a health check only without it. The diagnostic runs on the whole node; the record names the device asked for, not a device diagnosed. |
+| `POST /api/v1/health-checks` | create a durable `Passive`, `Quick`, or `Extended` health check. A `tenant` or `cluster` left out is taken from the node's `kubeneuron.io/tenant` or `kubeneuron.io/cluster` label, the same for `POST /api/v1/simulations`. `device_id` (`--device-id`) must be a device from one of the node's accelerator reports; a node with no report takes a health check only without it. The diagnostic runs on the whole node; the record names the device asked for, not a device diagnosed. |
 | `GET /api/v1/health-checks`, `GET /api/v1/health-checks/{id}`, `GET /api/v1/nodes/{node}/health-checks` | inspect bounded diagnostic runs and outcomes |
 | `POST /api/v1/health-checks/{id}/cancel` | cancel an unleased diagnostic action with idempotency/version fencing |
 | `POST /api/v1/simulations`, `GET /api/v1/simulations`, `GET /api/v1/simulations/{id}` | create and inspect a no-side-effect frozen remediation graph; `POST` refuses a `class` outside the rule of `POST /api/v1/incidents` with `400` |

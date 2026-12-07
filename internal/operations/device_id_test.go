@@ -12,11 +12,11 @@ import (
 )
 
 // TestADeviceIDMustBeInTheNodesReport: a simulation, with or without an
-// action, and a health check of any profile name a device of the node's
-// last accelerator report or none. The ID is trimmed first; another ID is
+// action, and a health check of any profile name a device of one of the
+// node's accelerator reports or none. The ID is trimmed first; another ID is
 // refused, not stored as the target.
 func TestADeviceIDMustBeInTheNodesReport(t *testing.T) {
-	const unknown = `device "GPU-x" is not among the devices in the last accelerator report of node "gpu-a": send a device ID from GET /api/v1/nodes/gpu-a/accelerators`
+	const unknown = `device "GPU-x" is not among the devices in the accelerator reports of node "gpu-a": send a device ID from GET /api/v1/nodes/gpu-a/accelerators`
 	for _, tc := range []struct {
 		name, device, want, stored string
 	}{
@@ -128,7 +128,7 @@ func TestADeviceIDIsLookedUpInEveryReportOfTheNode(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const unknown = `device "GPU-x" is not among the devices in the last accelerator report of node "gpu-a": send a device ID from GET /api/v1/nodes/gpu-a/accelerators`
+	const unknown = `device "GPU-x" is not among the devices in the accelerator reports of node "gpu-a": send a device ID from GET /api/v1/nodes/gpu-a/accelerators`
 	for _, tc := range []struct{ device, want string }{
 		{"GPU-a", ""},
 		{"AMD-b", ""},
@@ -164,7 +164,7 @@ func TestADeviceIDOfAStoredReportIsKnownWithoutTheSnapshotsReport(t *testing.T) 
 	if err := requireReportedDevice(snapshot, stored, "AMD-b"); err != nil {
 		t.Fatalf("stored report: err = %v", err)
 	}
-	want := `device "GPU-a" is not among the devices in the last accelerator report of node "gpu-a": send a device ID from GET /api/v1/nodes/gpu-a/accelerators`
+	want := `device "GPU-a" is not among the devices in the accelerator reports of node "gpu-a": send a device ID from GET /api/v1/nodes/gpu-a/accelerators`
 	if err := requireReportedDevice(snapshot, stored, "GPU-a"); err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
 	}

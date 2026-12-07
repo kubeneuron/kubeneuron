@@ -685,7 +685,7 @@ func requireReportedDevice(snapshot decision.Snapshot, reports []*types.AgentAcc
 			}
 		}
 	}
-	return owntext.Errorf("device %q is not among the devices in the last accelerator report of node %q: send a device ID from GET /api/v1/nodes/%s/accelerators", deviceID, snapshot.Node.Name, snapshot.Node.Name)
+	return owntext.Errorf("device %q is not among the devices in the accelerator reports of node %q: send a device ID from GET /api/v1/nodes/%s/accelerators", deviceID, snapshot.Node.Name, snapshot.Node.Name)
 }
 
 // snapshotNodeScope copies controller-owned tenant/cluster labels into a
