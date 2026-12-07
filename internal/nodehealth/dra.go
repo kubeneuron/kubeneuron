@@ -36,6 +36,13 @@ var draDriverProfiles = map[string]string{
 	"gpu.amd.com":    "amd-instinct",
 }
 
+// AcceleratorDRADriver reports whether driver is one of the Dynamic Resource
+// Allocation drivers whose devices are accelerators KubeNeuron knows.
+func AcceleratorDRADriver(driver string) bool {
+	_, ok := draDriverProfiles[driver]
+	return ok
+}
+
 // Reasons of a device taint that is read and not acted on.
 const (
 	DRAReasonNonFatalXID       = "non-fatal-xid"

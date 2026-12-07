@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -148,7 +149,26 @@ type Workload struct {
 	// platforms without node identity; NodeWorkloads callers may assume the
 	// node they asked for.
 	Node string
+	// ResourceClaims names the Dynamic Resource Allocation claims, in the
+	// workload's namespace, that its pod uses. A name is empty where the pod
+	// references a claim template whose claim is not recorded yet. Left empty
+	// for node infrastructure (see UsesGPU) and on platforms without DRA.
+	ResourceClaims []string
 }
+
+// ClaimReadError says why a workload's resource claim could not be read. Its
+// text is KubeNeuron's own; the API's error is in Err, for the log only.
+type ClaimReadError struct {
+	Claim  string
+	Reason string
+	Err    error
+}
+
+func (e *ClaimReadError) Error() string {
+	return fmt.Sprintf("resource claim %q could not be read (%s)", e.Claim, e.Reason)
+}
+
+func (e *ClaimReadError) Unwrap() error { return e.Err }
 
 // DrainExclusion is the reason a Drain skips a workload. It is the
 // platform-neutral spelling of what `kubectl drain` decides per pod, carried
@@ -262,6 +282,10 @@ type Platform interface {
 	// WaitWorkloadsGone returns once none of ws is left on the node, and
 	// fails when ctx ends first.
 	WaitWorkloadsGone(ctx context.Context, node string, ws []Workload) error
+	// ClaimsHoldGPU reports whether one of w's resource claims is allocated
+	// a device of an accelerator driver. It fails with a *ClaimReadError
+	// when a claim cannot be read.
+	ClaimsHoldGPU(ctx context.Context, w Workload) (bool, error)
 }
 
 // CordonedNode is a node this product cordoned, with the reason it recorded.
@@ -788,7 +812,8 @@ type WorkloadContextResolver interface {
 // resource.k8s.io/v1 AND of the node's Pods is reported as
 // topology.DRANotObserved with a reason, which the classifier refuses; an
 // observed result must set PodsInspected or the classifier treats it as
-// invalid. ResourceClaim objects themselves are never read. An
+// invalid. The observation reads no ResourceClaim object (only
+// Platform.ClaimsHoldGPU, for the evict_gpu_workload step, does). An
 // implementation must bound its own time and must never block reconciliation
 // on an unavailable API.
 type DRAObserver interface {

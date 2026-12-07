@@ -456,6 +456,10 @@ type evictPlatform struct {
 
 func (p *evictPlatform) Name() string { return "evict-test" }
 
+func (p *evictPlatform) ClaimsHoldGPU(context.Context, platform.Workload) (bool, error) {
+	return false, nil
+}
+
 func (p *evictPlatform) WaitWorkloadsGone(_ context.Context, _ string, ws []platform.Workload) error {
 	for _, w := range ws {
 		p.waited = append(p.waited, w.Namespace+"/"+w.Name)

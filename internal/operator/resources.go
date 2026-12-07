@@ -210,6 +210,11 @@ var controllerClusterRoles = []controllerClusterRole{
 			{APIGroups: []string{""}, Resources: []string{"persistentvolumes"}, Verbs: []string{"get"}},
 			{APIGroups: []string{""}, Resources: []string{"persistentvolumeclaims"}, Verbs: []string{"get"}},
 			{APIGroups: []string{""}, Resources: []string{"pods/eviction"}, Verbs: []string{"create"}},
+			// The evict_gpu_workload step reads, one by one, the claims of
+			// the pods on the node that reference one, to see whether a claim
+			// holds a GPU. Always bound: a pod with a claim on an installation
+			// without the grant would fail the step.
+			{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceclaims"}, Verbs: []string{"get"}},
 			{APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"tokenreviews"}, Verbs: []string{"create"}},
 			// Operator-API authorization: callers authenticated by TokenReview
 			// are admitted only if RBAC lets them get/update this KubeNeuron.
@@ -240,14 +245,14 @@ var controllerClusterRoles = []controllerClusterRole{
 	// spec.safety.topologyClassifier.dra.enabled or
 	// spec.safety.acceleratorHealth.dra.enabled is true. It is list on
 	// resource.k8s.io resourceslices and nothing else: both read the slices
-	// with one list, and neither gets or watches one; no claims, no other
-	// version, no write verb.
+	// with one list, and neither gets or watches one; no other version, no
+	// write verb.
 	//
-	// ResourceClaim use is deliberately NOT a grant here. The classifier
-	// detects it from spec.resourceClaims of the Pods scheduled on the node,
-	// through the core Pods get/list/watch of the base role, so enabling
-	// discovery costs exactly one read-only rule and the group's claim objects
-	// are never readable by KubeNeuron.
+	// ResourceClaim use is not a grant here. The classifier detects it from
+	// spec.resourceClaims of the Pods scheduled on the node, through the core
+	// Pods get/list/watch of the base role, so enabling discovery costs
+	// exactly one read-only rule. The one claim read, get by the
+	// evict_gpu_workload step, is in the base role.
 	{
 		suffix: "dra",
 		needed: func(installation *kubeneuronv1alpha1.KubeNeuron) bool {

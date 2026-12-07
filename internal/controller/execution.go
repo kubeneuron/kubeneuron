@@ -900,6 +900,29 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 		if err != nil {
 			return nil, err
 		}
+		// A pod that holds its GPU through a Dynamic Resource Allocation
+		// claim shows it only in the claim, so the claims are read before
+		// anything is evicted. A claim that cannot be read fails the step:
+		// "no accelerator workloads" must not be said of a pod that may hold
+		// the GPU.
+		for i := range workloads {
+			w := &workloads[i]
+			if w.UsesGPU || len(w.ResourceClaims) == 0 {
+				continue
+			}
+			holds, err := c.platform.ClaimsHoldGPU(ctx, *w)
+			if err != nil {
+				var claimErr *platform.ClaimReadError
+				if !errors.As(err, &claimErr) {
+					return nil, fmt.Errorf("reading the resource claims of %s/%s: %w", w.Namespace, w.Name, err)
+				}
+				c.log.Warn("evict_gpu_workload could not read a resource claim",
+					"incident", inc.ID, "node", node, "pod", w.Namespace+"/"+w.Name, "claim", claimErr.Claim, "error", claimErr.Err)
+				return nil, fmt.Errorf("cannot tell whether pod %s/%s holds a GPU: its resource claim %q could not be read (%s); nothing was evicted",
+					w.Namespace, w.Name, claimErr.Claim, claimErr.Reason)
+			}
+			w.UsesGPU = holds
+		}
 		var evicted []platform.Workload
 		for _, w := range workloads {
 			if !w.UsesGPU {

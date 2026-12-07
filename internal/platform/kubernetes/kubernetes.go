@@ -2194,6 +2194,7 @@ func (p *Platform) NodeWorkloads(ctx context.Context, node string) ([]platform.W
 			UID:            string(pods[i].UID),
 			Annotations:    copyAnnotations(pods[i].Annotations),
 			Node:           pods[i].Spec.NodeName,
+			ResourceClaims: podClaimNames(&pods[i]),
 		})
 	}
 	return out, nil

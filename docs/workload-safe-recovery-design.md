@@ -68,9 +68,11 @@ the exporter. The only new metric is a counter with a closed label set.
 **Alternatives rejected.** *Infer time-slicing from a replica count mismatch* —
 the cause is not observable from the node object alone, so the mismatch is
 reported as its own code and refused as `unknown` rather than guessed.
-*Read ResourceClaim objects* — unnecessary; the Pod spec's `resourceClaims`
-entries already prove a claim exists on the node, so no claim object is read
-and the RBAC grant is `list` on `resourceslices` alone. *A gauge per node*
+*Read ResourceClaim objects* — unnecessary for this classification; the Pod
+spec's `resourceClaims` entries already prove a claim exists on the node, so
+the classifier reads no claim object and its RBAC grant is `list` on
+`resourceslices` alone. The `EvictGPUWorkload` step later gained its own `get`
+on `resourceclaims`, to tell a claim on a GPU from a claim on another device. *A gauge per node*
 — rejected as a new series with a node label; the fleet already has a
 readiness page per node.
 

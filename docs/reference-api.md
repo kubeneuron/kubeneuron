@@ -830,9 +830,13 @@ classification says so. When enabled the controller lists
 `resource.k8s.io/v1` ResourceSlices (that version only, list only, bounded to
 five seconds; beta versions are never consulted) and inspects the
 `resourceClaims` entries in the Pod spec of the Pods scheduled on the node
-through the core Pod list it already holds. No ResourceClaim object is ever read and nothing in
-the group is written, so the conditional RBAC grant is `resourceslices`
-list alone. `observed` carries `api_version`, bounded
+through the core Pod list it already holds. DRA discovery reads no
+ResourceClaim object and writes nothing in the group, so its conditional RBAC
+grant is `resourceslices` list alone. ResourceClaims are read by the
+`EvictGPUWorkload` step only, with `get`, for the pods on the node that
+reference a claim, through a rule every installation holds; of each claim the
+step uses `status.allocation.devices.results[].driver` (see
+[Writing playbooks](playbook-authoring.md)). `observed` carries `api_version`, bounded
 `resource_slices` and `devices` counts for slices published for this node by
 `spec.nodeName`, `drivers` (the sorted list of distinct validated driver
 names across those slices, at most eight, not a count), `pods_inspected:
