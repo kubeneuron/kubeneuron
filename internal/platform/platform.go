@@ -259,6 +259,9 @@ type Platform interface {
 	// EvictWorkload removes a single workload (targeted restart for
 	// contained errors like XID 94).
 	EvictWorkload(ctx context.Context, w Workload) error
+	// WaitWorkloadsGone returns once none of ws is left on the node, and
+	// fails when ctx ends first.
+	WaitWorkloadsGone(ctx context.Context, node string, ws []Workload) error
 }
 
 // CordonedNode is a node this product cordoned, with the reason it recorded.

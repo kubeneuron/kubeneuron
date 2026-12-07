@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package kubernetes
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	k8stypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/kubeneuron/kubeneuron/internal/platform"
+)
+
+func withHostPath(p *corev1.Pod, path string) *corev1.Pod {
+	p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{
+		Name:         "dev",
+		VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: path}},
+	})
+	return p
+}
+
+func TestNodeWorkloadsCountsHostPathDevicePods(t *testing.T) {
+	cases := []struct {
+		pod  *corev1.Pod
+		want bool
+	}{
+		{withHostPath(pod("nvidia0", controllerRef("ReplicaSet"), corev1.PodRunning, false), "/dev/nvidia0"), true},
+		{withHostPath(pod("nvidiactl", controllerRef("Job"), corev1.PodRunning, false), "/dev/nvidiactl"), true},
+		{withHostPath(pod("whole-dev", controllerRef("ReplicaSet"), corev1.PodRunning, false), "/dev/"), true},
+		{withHostPath(pod("amd", controllerRef("ReplicaSet"), corev1.PodRunning, false), "/dev/kfd"), true},
+		{withHostPath(pod("dri", controllerRef("ReplicaSet"), corev1.PodRunning, false), "/dev/dri/renderD128"), true},
+		{withHostPath(pod("neuron", controllerRef("ReplicaSet"), corev1.PodRunning, false), "/dev/neuron0"), true},
+		{withHostPath(pod("bare", nil, corev1.PodRunning, false), "/dev/nvidia0"), true},
+		{withHostPath(pod("device-plugin", controllerRef("DaemonSet"), corev1.PodRunning, false), "/dev/nvidia0"), false},
+		{withHostPath(pod("static", nil, corev1.PodRunning, true), "/dev/nvidia0"), false},
+		{withHostPath(pod("logs", controllerRef("ReplicaSet"), corev1.PodRunning, false), "/var/log"), false},
+		{withHostPath(pod("null", controllerRef("ReplicaSet"), corev1.PodRunning, false), "/dev/null"), false},
+		{pod("web", controllerRef("ReplicaSet"), corev1.PodRunning, false), false},
+	}
+	objects := make([]runtime.Object, 0, len(cases))
+	for _, c := range cases {
+		objects = append(objects, c.pod)
+	}
+	p := &Platform{client: fake.NewSimpleClientset(objects...)}
+	workloads, err := p.NodeWorkloads(context.Background(), "n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, w := range workloads {
+		got[w.Name] = w.UsesGPU
+	}
+	for _, c := range cases {
+		if got[c.pod.Name] != c.want {
+			t.Errorf("%s: UsesGPU = %v, want %v", c.pod.Name, got[c.pod.Name], c.want)
+		}
+	}
+}
+
+func TestWaitWorkloadsGone(t *testing.T) {
+	old := drainPollInterval
+	drainPollInterval = 10 * time.Millisecond
+	defer func() { drainPollInterval = old }()
+
+	evicted := platform.Workload{Name: "trainer", Namespace: "default", UID: "uid-1"}
+
+	t.Run("no pod left", func(t *testing.T) {
+		p := &Platform{client: fake.NewSimpleClientset()}
+		if err := p.WaitWorkloadsGone(context.Background(), "n1", []platform.Workload{evicted}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("replacement with the same name", func(t *testing.T) {
+		replacement := pod("trainer", controllerRef("StatefulSet"), corev1.PodRunning, false)
+		replacement.UID = k8stypes.UID("uid-2")
+		p := &Platform{client: fake.NewSimpleClientset(replacement)}
+		if err := p.WaitWorkloadsGone(context.Background(), "n1", []platform.Workload{evicted}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("finished pod", func(t *testing.T) {
+		done := pod("trainer", controllerRef("Job"), corev1.PodSucceeded, false)
+		done.UID = k8stypes.UID("uid-1")
+		p := &Platform{client: fake.NewSimpleClientset(done)}
+		if err := p.WaitWorkloadsGone(context.Background(), "n1", []platform.Workload{evicted}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("pod that leaves during the wait", func(t *testing.T) {
+		terminating := pod("trainer", controllerRef("ReplicaSet"), corev1.PodRunning, false)
+		terminating.UID = k8stypes.UID("uid-1")
+		client := fake.NewSimpleClientset(terminating)
+		p := &Platform{client: client}
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			_ = client.CoreV1().Pods("default").Delete(context.Background(), "trainer", metav1.DeleteOptions{})
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := p.WaitWorkloadsGone(ctx, "n1", []platform.Workload{evicted}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("pod that stays terminating", func(t *testing.T) {
+		stuck := pod("trainer", controllerRef("ReplicaSet"), corev1.PodRunning, false)
+		stuck.UID = k8stypes.UID("uid-1")
+		now := metav1.Now()
+		stuck.DeletionTimestamp = &now
+		stuck.Finalizers = []string{"example.com/hold"}
+		p := &Platform{client: fake.NewSimpleClientset(stuck)}
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		err := p.WaitWorkloadsGone(ctx, "n1", []platform.Workload{evicted})
+		if err == nil {
+			t.Fatal("a pod that stays must fail the wait at the deadline")
+		}
+		if want := "evicted pods still on n1: 1 (default/trainer)"; !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want it to contain %q", err, want)
+		}
+	})
+}

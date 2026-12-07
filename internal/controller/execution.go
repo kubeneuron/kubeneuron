@@ -900,7 +900,7 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 		if err != nil {
 			return nil, err
 		}
-		evicted := 0
+		var evicted []platform.Workload
 		for _, w := range workloads {
 			if !w.UsesGPU {
 				continue
@@ -908,14 +908,14 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 			if err := c.platform.EvictWorkload(ctx, w); err != nil {
 				return nil, fmt.Errorf("evicting %s/%s: %w", w.Namespace, w.Name, err)
 			}
-			evicted++
+			evicted = append(evicted, w)
 			// Counted per workload and only after the eviction was accepted, so
 			// the series is what the fleet actually lost rather than what the
 			// step intended. Dry-run never reaches here (executeStep returns
 			// earlier), which is why no DryRun guard is needed.
 			metrics.WorkloadsEvicted.WithLabelValues(string(inc.Class)).Inc()
 		}
-		if evicted == 0 {
+		if len(evicted) == 0 {
 			// "evicted 0" used to read as success and let the ladder proceed
 			// to a reset believing the device was clear. Say plainly that
 			// nothing matched: either the node genuinely runs no accelerator
@@ -927,7 +927,14 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 			return okResult(inc, fmt.Sprintf(
 				"no accelerator workloads to evict from %s (%d pods considered)", node, len(workloads))), nil
 		}
-		return okResult(inc, fmt.Sprintf("evicted %d GPU workloads from %s", evicted, node)), nil
+		// An accepted eviction is not a released device: the pod still runs
+		// through its grace period, and the next step (a verify or a reset)
+		// must not start while it holds the GPU. So the step waits, within its
+		// timeout, until the evicted pods are gone, as Drain does.
+		if err := c.platform.WaitWorkloadsGone(ctx, node, evicted); err != nil {
+			return nil, err
+		}
+		return okResult(inc, fmt.Sprintf("evicted %d GPU workloads from %s", len(evicted), node)), nil
 	default:
 		return nil, fmt.Errorf("unknown platform action %q", op)
 	}

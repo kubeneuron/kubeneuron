@@ -103,6 +103,17 @@ func (p *basePlatform) EvictWorkload(ctx context.Context, w platform.Workload) e
 	p.record(ctx, "evict "+w.Namespace+"/"+w.Name)
 	return nil
 }
+func (p *basePlatform) WaitWorkloadsGone(ctx context.Context, _ string, ws []platform.Workload) error {
+	names := make([]string, 0, len(ws))
+	for _, w := range ws {
+		names = append(names, w.Namespace+"/"+w.Name)
+	}
+	p.record(ctx, "wait gone "+strings.Join(names, ","))
+	if p.blocked(ctx, "wait") {
+		return ctx.Err()
+	}
+	return nil
+}
 
 // checkpointPlatform adds the optional capability. request and observe are
 // per-test scripts; the fake records what the controller asked for.
@@ -525,6 +536,8 @@ func TestCheckpointEvictOnlyRequestsGPUWorkloads(t *testing.T) {
 		// The eviction itself re-lists, as it always did, and evicts only the
 		// GPU holder — after the acknowledgement, never before.
 		"list n1", "evict training/trainer",
+		// It then waits for the evicted pod to leave the node.
+		"wait gone training/trainer",
 	})
 	assertCheckpointMetrics(t, before, map[checkpoint.Outcome]float64{checkpoint.OutcomeAcknowledged: 1}, 1, true)
 }
@@ -546,7 +559,7 @@ func TestCheckpointExitedWorkloadSettlesWithoutWaiting(t *testing.T) {
 	}
 	assertCalls(t, plat.Calls(), []string{
 		"list n1", "request training/trainer@n1", "observe training/trainer",
-		"list n1", "evict training/trainer",
+		"list n1", "evict training/trainer", "wait gone training/trainer",
 	})
 	assertCheckpointMetrics(t, before, map[checkpoint.Outcome]float64{checkpoint.OutcomeExited: 1}, 1, false)
 }
@@ -2190,4 +2203,39 @@ func TestCheckpointMixedForeignAndOwnRequestsAuditGenerically(t *testing.T) {
 			}
 		}
 	}
+}
+
+// An evicted pod that never leaves the node holds the step until its own
+// timeout, and the step then fails, so the playbook takes its failure path
+// instead of moving on to a reset while the device is still held.
+func TestEvictFailsWhenTheEvictedPodStays(t *testing.T) {
+	plat := &checkpointPlatform{}
+	plat.workloads = []platform.Workload{optedIn("trainer", true)}
+	plat.blockOn = map[string]bool{"wait": true}
+	c, inc, _ := checkpointFixture(t, plat, checkpoint.Policy{})
+	step := evictStep()
+	step.Timeout = playbook.Duration(200 * time.Millisecond)
+
+	_, err := c.executePlatformStep(stepContext(t, 200*time.Millisecond), inc, "evict_gpu_workload", step)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the step to fail at its deadline", err)
+	}
+	assertCalls(t, plat.Calls(), []string{"list n1", "evict training/trainer", "wait gone training/trainer"})
+}
+
+// With no accelerator pod on the node nothing is evicted, so there is nothing
+// to wait for.
+func TestEvictWithoutAcceleratorPodsDoesNotWait(t *testing.T) {
+	plat := &checkpointPlatform{}
+	plat.workloads = []platform.Workload{optedIn("logger", false)}
+	c, inc, _ := checkpointFixture(t, plat, checkpoint.Policy{})
+
+	res, err := c.executePlatformStep(context.Background(), inc, "evict_gpu_workload", evictStep())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Output, "no accelerator workloads to evict from n1") {
+		t.Fatalf("output = %q", res.Output)
+	}
+	assertCalls(t, plat.Calls(), []string{"list n1"})
 }

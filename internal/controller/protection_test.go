@@ -451,9 +451,17 @@ func TestObserveOnlyPlaybookDeferralsAreNotCounted(t *testing.T) {
 type evictPlatform struct {
 	platform.Platform
 	evicted []string
+	waited  []string
 }
 
 func (p *evictPlatform) Name() string { return "evict-test" }
+
+func (p *evictPlatform) WaitWorkloadsGone(_ context.Context, _ string, ws []platform.Workload) error {
+	for _, w := range ws {
+		p.waited = append(p.waited, w.Namespace+"/"+w.Name)
+	}
+	return nil
+}
 
 func (p *evictPlatform) NodeWorkloads(context.Context, string) ([]platform.Workload, error) {
 	return []platform.Workload{
@@ -482,6 +490,9 @@ func TestEvictedGPUWorkloadsAreCounted(t *testing.T) {
 	}
 	if len(plat.evicted) != 1 || plat.evicted[0] != "ml/trainer" {
 		t.Fatalf("evicted %v, want only the GPU workload", plat.evicted)
+	}
+	if len(plat.waited) != 1 || plat.waited[0] != "ml/trainer" {
+		t.Fatalf("waited for %v, want the evicted GPU workload", plat.waited)
 	}
 	after := testutil.ToFloat64(metrics.WorkloadsEvicted.WithLabelValues(string(types.ClassFellOffBus)))
 	if after-before != 1 {

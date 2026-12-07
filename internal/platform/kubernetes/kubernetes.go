@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -2188,7 +2189,7 @@ func (p *Platform) NodeWorkloads(ctx context.Context, node string) ([]platform.W
 			Name:           pods[i].Name,
 			Namespace:      pods[i].Namespace,
 			Kind:           "Pod",
-			UsesGPU:        podUsesGPU(&pods[i]),
+			UsesGPU:        podHoldsGPU(&pods[i]),
 			DrainExclusion: drainExclusion(&pods[i]),
 			UID:            string(pods[i].UID),
 			Annotations:    copyAnnotations(pods[i].Annotations),
@@ -2243,6 +2244,69 @@ func (p *Platform) EvictWorkload(ctx context.Context, w platform.Workload) error
 			return fmt.Errorf("evicting %s/%s: %w", w.Namespace, w.Name, err)
 		}
 	}
+}
+
+// WaitWorkloadsGone polls the node's pods until none of ws is left on it. A
+// pod counts as left while an object with its namespace and name, and its UID
+// where ws carries one, is on the node and has not finished: a replacement
+// with the same name is a new object, and a finished pod holds no device.
+// When ctx ends first it fails and names what is left.
+func (p *Platform) WaitWorkloadsGone(ctx context.Context, node string, ws []platform.Workload) error {
+	if len(ws) == 0 {
+		return nil
+	}
+	tick := time.NewTicker(drainPollInterval)
+	defer tick.Stop()
+	for {
+		pods, err := p.nodePods(ctx, node)
+		if err != nil {
+			return err
+		}
+		left := workloadsLeft(pods, ws)
+		if len(left) == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("evicted pods still on %s: %d (%s): %w", node, len(left), namesShown(left), ctx.Err())
+		case <-tick.C:
+		}
+	}
+}
+
+// workloadsLeft returns, sorted, namespace/name of each of ws still running
+// among pods.
+func workloadsLeft(pods []corev1.Pod, ws []platform.Workload) []string {
+	var left []string
+	for _, w := range ws {
+		for i := range pods {
+			pod := &pods[i]
+			if pod.Namespace != w.Namespace || pod.Name != w.Name || (w.UID != "" && string(pod.UID) != w.UID) || podFinished(pod) {
+				continue
+			}
+			left = append(left, w.Namespace+"/"+w.Name)
+			break
+		}
+	}
+	sort.Strings(left)
+	return left
+}
+
+// podFinished reports a pod whose containers have all ended. Unlike
+// podTerminal, a pod that is only being deleted is not finished: through its
+// grace period its processes still hold the device.
+func podFinished(pod *corev1.Pod) bool {
+	return pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
+}
+
+// maxNamesShown bounds the pod names one error message carries.
+const maxNamesShown = 5
+
+func namesShown(names []string) string {
+	if len(names) <= maxNamesShown {
+		return strings.Join(names, ", ")
+	}
+	return strings.Join(names[:maxNamesShown], ", ") + ", …"
 }
 
 func (p *Platform) nodePods(ctx context.Context, node string) ([]corev1.Pod, error) {
@@ -2351,6 +2415,50 @@ func podUsesGPU(pod *corev1.Pod) bool {
 					}
 				}
 			}
+		}
+	}
+	return false
+}
+
+// podHoldsGPU reports whether a pod holds an accelerator the way the
+// evict_gpu_workload step and checkpoint coordination ask: through an
+// accelerator resource (podUsesGPU), or through a hostPath volume to the
+// device files. A DaemonSet or mirror pod with such a volume is node
+// infrastructure (device plugin, exporter, the agent itself) that Drain leaves
+// alone too; evicting it would only bring it back at once. A privileged
+// container with no such volume is not counted: its spec does not say that it
+// uses a GPU.
+func podHoldsGPU(pod *corev1.Pod) bool {
+	if podUsesGPU(pod) {
+		return true
+	}
+	if drainExclusion(pod) == platform.DrainExclusionInfrastructure {
+		return false
+	}
+	for _, volume := range pod.Spec.Volumes {
+		if volume.HostPath != nil && isAcceleratorDevicePath(volume.HostPath.Path) {
+			return true
+		}
+	}
+	return false
+}
+
+// acceleratorDevicePrefixes are the device files of the accelerators
+// isAcceleratorResource knows: NVIDIA (/dev/nvidia0, nvidiactl, nvidia-uvm,
+// nvidia-caps), AMD (/dev/kfd, /dev/dri), Intel (/dev/dri), Habana
+// (/dev/accel) and AWS Neuron (/dev/neuron0).
+var acceleratorDevicePrefixes = []string{"/dev/nvidia", "/dev/kfd", "/dev/dri", "/dev/accel", "/dev/neuron"}
+
+// isAcceleratorDevicePath reports a hostPath that reaches accelerator device
+// files: /dev itself, or a path under one of acceleratorDevicePrefixes.
+func isAcceleratorDevicePath(path string) bool {
+	path = filepath.Clean(path)
+	if path == "/dev" {
+		return true
+	}
+	for _, prefix := range acceleratorDevicePrefixes {
+		if strings.HasPrefix(path, prefix) {
+			return true
 		}
 	}
 	return false
