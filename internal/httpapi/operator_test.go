@@ -1040,7 +1040,7 @@ func TestManualIncidentResolvesTheGPUIndexFromItsUUID(t *testing.T) {
 		{"blank UUID with an index", `"gpu_uuid":" ","gpu_index":3`, http.StatusBadRequest, "", 0, "gpu_index needs gpu_uuid"},
 		{"neither", ``, http.StatusAccepted, "", 0, ""},
 		{"index only", `"gpu_index":3`, http.StatusBadRequest, "", 0,
-			"gpu_index needs gpu_uuid: send the UUID of the GPU with its index, or neither for the whole node"},
+			"gpu_index needs gpu_uuid: send the UUID of the GPU, with or without its index, or neither for the whole node"},
 		{"index 0 only", `"gpu_index":0`, http.StatusBadRequest, "", 0, "gpu_index needs gpu_uuid"},
 		{"mismatched pair", `"gpu_uuid":"GPU-3","gpu_index":0`, http.StatusBadRequest, "", 0,
 			`gpu_index 0 is not the index of GPU "GPU-3" on node "n1", which is 3: send 3, or leave gpu_index out`},

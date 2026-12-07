@@ -1199,7 +1199,7 @@ func (s *Server) manualIncidentGPUIndex(ctx context.Context, req ManualIncidentR
 	uuid := req.GPUUUID
 	if uuid == "" {
 		if req.GPUIndex != nil {
-			return 0, http.StatusBadRequest, fmt.Errorf("gpu_index needs gpu_uuid: send the UUID of the GPU with its index, or neither for the whole node")
+			return 0, http.StatusBadRequest, fmt.Errorf("gpu_index needs gpu_uuid: send the UUID of the GPU, with or without its index, or neither for the whole node")
 		}
 		return 0, 0, nil
 	}
