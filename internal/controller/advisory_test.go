@@ -495,6 +495,29 @@ func TestAdvisoryCountsAPodThatHoldsItsGPUThroughAClaim(t *testing.T) {
 	}
 }
 
+// A pod whose only claim is not created yet is advised and named with the
+// reason word not-created.
+func TestAdvisoryCountsAPodWhoseClaimIsNotCreated(t *testing.T) {
+	plat := &checkpointPlatform{}
+	pending := optedIn("dra-pending", false)
+	pending.UnrecordedClaims = []string{"gpu"}
+	plat.workloads = []platform.Workload{pending}
+	plat.claims = func(w platform.Workload) (bool, error) {
+		return false, &platform.ClaimReadError{Claim: w.UnrecordedClaims[0], Reason: "not-created", Err: errors.New("not recorded")}
+	}
+	book := &playbook.Playbook{Name: "gated-evict", Target: "node", Steps: []playbook.Step{
+		{Name: "cordon", Action: "platform.cordon", Approval: "required"},
+		{Name: "evict", Action: "platform.evict_gpu_workload"},
+	}}
+	c, inc, _ := advisoryFixture(t, book, plat, advisoryPolicy())
+
+	park(t, c, inc)
+	if got := len(plat.advisories()); got != 1 {
+		t.Fatalf("advised %d workloads, want dra-pending; calls %v", got, plat.Calls())
+	}
+	requireAudit(t, auditResults(t, c, inc), "round 1: advised 1 of 1 workload(s) training/dra-pending before platform.evict_gpu_workload; counted as using a GPU because a resource claim could not be read: training/dra-pending (not-created)")
+}
+
 // The dry-run count of the pods a real run would ask comes from the same
 // decision.
 func TestDryRunCountsAPodThatHoldsItsGPUThroughAClaim(t *testing.T) {

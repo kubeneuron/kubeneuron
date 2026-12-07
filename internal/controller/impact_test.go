@@ -518,6 +518,27 @@ func TestADRAOnlyPodIsPreviewedAskedAndEvicted(t *testing.T) {
 	}
 }
 
+// A pod whose only claim comes from a template and is not created yet is
+// still read: the preview counts it as using a GPU with the reason word
+// not-created.
+func TestAClaimNotCreatedIsMarkedInThePreview(t *testing.T) {
+	c, inc, plat, _ := impactFixture(t, false)
+	dra := optedIn("dra-trainer", false)
+	dra.UnrecordedClaims = []string{"gpu"}
+	plat.workloads = []platform.Workload{dra}
+	plat.claims = func(w platform.Workload) (bool, error) {
+		return false, &platform.ClaimReadError{Claim: w.UnrecordedClaims[0], Reason: "not-created", Err: errors.New("not recorded")}
+	}
+
+	_, p := parkedPreview(t, c, inc)
+	if p.Unavailable != nil || p.Workloads.GPUHolders != 1 {
+		t.Fatalf("unavailable %+v, workloads %+v; want the pod counted", p.Unavailable, p.Workloads)
+	}
+	if it := previewItem(t, p, "dra-trainer"); !it.UsesGPU || it.ClaimUnreadable != "not-created" {
+		t.Fatalf("item = %+v", it)
+	}
+}
+
 // A claim that cannot be read does not fail the preview: the pod is counted as
 // using a GPU, its item carries the reason word and the preview warns, with
 // none of the API's text. The evict step, from the same decision, fails
