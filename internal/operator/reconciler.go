@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -114,7 +115,17 @@ type KubeNeuronReconciler struct {
 	// The operator may read Services and Pods there only. Empty looks in
 	// none.
 	DCGMExporterNamespaces []string
+
+	// conflicts counts each installation's reconcile passes in a row that
+	// ended in a write conflict.
+	conflictsMu sync.Mutex
+	conflicts   map[types.NamespacedName]int
 }
+
+// lastingConflictPasses is how many reconcile passes in a row may end in a
+// write conflict, a second apart, before the operator logs it: by then the
+// conflict is not the passing kind.
+const lastingConflictPasses = 20
 
 // event emits a Kubernetes Event when a recorder is wired.
 func (r *KubeNeuronReconciler) event(installation *kubeneuronv1alpha1.KubeNeuron, eventType, reason, message string) {
@@ -210,10 +221,35 @@ func (r *KubeNeuronReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		// reads with concurrent writers (kubelet status, GC, our own earlier
 		// write not yet reflected in the cache). They self-heal on the next
 		// pass; surfacing them as reconciler errors floods the error stream
-		// on slow clusters and trips log-based test gates.
+		// on slow clusters and trips log-based test gates. One that does
+		// not heal is logged once.
+		if r.countConflict(req.NamespacedName) == lastingConflictPasses {
+			ctrl.LoggerFrom(ctx).Info("reconcile passes keep ending in a write conflict",
+				"installation", req.Name, "passes", lastingConflictPasses, "lastConflict", err.Error())
+		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
+	r.endConflicts(req.NamespacedName)
 	return result, err
+}
+
+// countConflict adds a conflict to the installation's run and returns its
+// length.
+func (r *KubeNeuronReconciler) countConflict(key types.NamespacedName) int {
+	r.conflictsMu.Lock()
+	defer r.conflictsMu.Unlock()
+	if r.conflicts == nil {
+		r.conflicts = map[types.NamespacedName]int{}
+	}
+	r.conflicts[key]++
+	return r.conflicts[key]
+}
+
+// endConflicts ends the installation's run of conflicts.
+func (r *KubeNeuronReconciler) endConflicts(key types.NamespacedName) {
+	r.conflictsMu.Lock()
+	defer r.conflictsMu.Unlock()
+	delete(r.conflicts, key)
 }
 
 func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
