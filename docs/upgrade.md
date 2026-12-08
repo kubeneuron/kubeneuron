@@ -326,6 +326,15 @@ Before you upgrade:
   running at the start and whose playbook is no longer in the configuration
   now counts against `spec.safety.maxConcurrentReboots` until it ends. No
   setting changes. Read from the code.
+- **Playbooks with a Drain step.** Without `params.force`, Drain now waits for
+  a pod with no controller whose deletion was already requested, until the pod
+  is gone (see Fixed in the changelog). Before, the step ended without waiting
+  for it. On a node with such a pod the step now takes as long as the pod
+  takes to go. A pod that does not go, for example one with a finalizer that
+  nothing removes, fails every Drain of that node at the step's `timeout`,
+  with `params.force` too, until the pod or what keeps it is removed; what
+  follows is the same as for any Drain that times out. The error names the
+  pods left: find the named pod and remove what keeps it. Read from the code.
 
 During and after the upgrade:
 

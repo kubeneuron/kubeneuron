@@ -119,6 +119,10 @@ evicting it destroys work outright. `kubectl drain` refuses such a node for that
 reason and makes you type `--force`; `Drain` refuses for the same reason, before
 it evicts anything, and names the pods.
 
+A pod with no controller whose deletion was already requested is not refused:
+without `params.force` Drain does not evict it, and waits until it is gone,
+within the step's `timeout`.
+
 `params.force: "true"` is how a playbook says the eviction should happen anyway.
 It is off by default, there is no global switch, and **the step must also set
 `approval: Required`** — the loader refuses the playbook otherwise. The pods it
