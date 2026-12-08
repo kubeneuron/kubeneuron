@@ -14,6 +14,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/checkpoint"
 	"github.com/kubeneuron/kubeneuron/internal/interruption"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
+	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -819,9 +820,10 @@ func (c *Controller) endInterruptions(ctx context.Context, incidents []*types.In
 			}
 		}
 		if _, _, err := c.platform.ReleaseCordonOwners(ctx, node, []string{inc.ID}); err != nil {
-			c.log.Warn("could not release an ended interruption's cordon", "incident", inc.ID, "err", err)
+			c.endedInterruptionReleaseFailed(ctx, node, inc, err)
 			continue
 		}
+		c.failedReleases.reset(node, endedInterruptionRefusals+inc.ID)
 		if inc.State == types.StateExecuting {
 			if err := c.transition(ctx, inc, types.StateEvaluating, "system", interruptionEndedAction,
 				"the announced interruption ended while a step was orphaned", nil); err != nil {
@@ -845,6 +847,55 @@ func (c *Controller) endInterruptions(ctx context.Context, incidents []*types.In
 			metrics.CloudInterruptions.WithLabelValues(n.provider(), string(n.Kind), "ended").Inc()
 		}
 	}
+}
+
+// endedInterruptionRefusals prefixes the incident ID under which failedReleases
+// counts the passes in a row in which the Kubernetes API refused to release
+// an ended interruption's cordon.
+const endedInterruptionRefusals = "interruption-ended/"
+
+// interruptionKeptAction is the key of the notice of endedInterruptionReleaseFailed.
+const interruptionKeptAction = "interruption-kept"
+
+// endedInterruptionReleaseFailed handles a pass that could not release the
+// cordon of an interruption that ended: the incident stays open and the next
+// pass tries again.
+//
+// As for a resolved incident's hold, the API server's answer is logged once
+// per node and incident when the API refused the release, and on every pass
+// otherwise. Only a refusal counts: after abandonedReleaseNoticeAfter refused
+// passes in a row an operator is told, once per controller start or change of
+// leader, that the node stays cordoned.
+func (c *Controller) endedInterruptionReleaseFailed(ctx context.Context, node string, inc *types.Incident, err error) {
+	refused := errors.Is(err, platform.ErrNodeChangeRefused)
+	if !refused || c.logOnce.first("interruption-ended/"+node+"/"+inc.ID) {
+		c.log.Warn("could not release an ended interruption's cordon", "incident", inc.ID, "err", err)
+	}
+	if !refused || c.failedReleases.add(node, endedInterruptionRefusals+inc.ID) < abandonedReleaseNoticeAfter {
+		return
+	}
+	key := interruptionKeptAction + "/" + node
+	if c.notifier == nil || !c.markCordonReported(key, inc.ID) {
+		return
+	}
+	c.log.Warn("node left cordoned by an ended interruption", "node", node, "incident", inc.ID, "err", err)
+	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+		Kind: notify.EventNodeKept, Node: node, IncidentID: inc.ID,
+		Message: interruptionKeptMessage(node, inc.ID),
+	}); err != nil {
+		c.log.Warn("reporting a node an ended interruption left cordoned failed, will retry",
+			"node", node, "incident", inc.ID, "err", err)
+		c.forgetCordonReported(key, inc.ID)
+	}
+}
+
+// interruptionKeptMessage is the notice of an ended interruption whose cordon
+// could not be released.
+func interruptionKeptMessage(node, incidentID string) string {
+	return "The cloud interruption behind incident " + incidentID + " has ended, but " + nodeStaysCordoned{node: node}.Error() + ". " +
+		"The incident stays open. KubeNeuron tries again on every pass. " +
+		"Find out why KubeNeuron's change to the Node does not go through (the controller log has the last answer of the API server) and remove the cause; " +
+		"KubeNeuron then tries the release again and closes the incident when it goes through."
 }
 
 // overdueInterruption hands a VERIFYING cloud-interruption incident to a
