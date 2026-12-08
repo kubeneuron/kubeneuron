@@ -51,12 +51,23 @@ var ErrNodeNotFound = errors.New("no node of that name exists")
 // to the machine.
 var ErrCloudNotAsked = errors.New("the cloud provider was not asked")
 
-// ErrNodeChangeRefused is in the chain of a ReleaseCordonOwners error when the
-// Kubernetes API answered the write itself and did not take it: it refused it
-// (an admission policy, a webhook, missing rights), or the Node changed under
-// every attempt. A failed read, a timeout or a server error is not one: they
-// say nothing about whether the write would be taken.
+// ErrNodeChangeRefused is in the chain of the error of a change to a Node's
+// cordon or its bookkeeping (ReleaseCordonOwners, the cordon janitor's marks
+// and clean-ups) when the Kubernetes API answered the write itself and did not
+// take it: it refused it (an admission policy, a webhook, missing rights), or
+// the Node changed under every attempt. A failed read, a timeout or a server
+// error is not one: they say nothing about whether the write would be taken.
 var ErrNodeChangeRefused = errors.New("the Kubernetes API did not take the change to the node")
+
+// NodeChangeRefused names the node of a refused change when one call changes
+// several nodes. Err has ErrNodeChangeRefused in its chain.
+type NodeChangeRefused struct {
+	Node string
+	Err  error
+}
+
+func (e NodeChangeRefused) Error() string { return "node " + e.Node + ": " + e.Err.Error() }
+func (e NodeChangeRefused) Unwrap() error { return e.Err }
 
 // CloudNotAsked marks err as a refusal before the provider was called. Its
 // message stays err's.
@@ -498,7 +509,9 @@ type UnknownCordonKeeper interface {
 	// nodes a human has uncordoned after MarkCordonUnknownIfOwner kept them, so
 	// one `kubectl uncordon` returns the node to service. It removes
 	// karpenter.sh/do-not-disrupt only when KubeNeuron set it and the node
-	// carries no takeover. It reports the nodes it cleaned.
+	// carries no takeover. It reports the nodes it cleaned. A node whose
+	// change the Kubernetes API refused does not stop the others; its refusal
+	// is in the returned error as a NodeChangeRefused.
 	ClearUnknownCordonsReleasedByHand(ctx context.Context) ([]string, error)
 	// ForgetUnknownCordon undoes MarkCordonUnknownIfOwner for one hold when
 	// the notice could not be sent, so the next pass marks and notifies

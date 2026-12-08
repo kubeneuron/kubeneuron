@@ -10,6 +10,7 @@ package kubernetes
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -902,6 +903,47 @@ func (e nodeChangeRefused) Unwrap() []error {
 	return []error{platform.ErrNodeChangeRefused, e.err}
 }
 
+// changeNode runs one read-decide-write attempt of a bookkeeping change to
+// node against a fresh read, up to cordonPatchAttempts times.
+//
+// A 422 or a 409 from the write says the node moved, or that an admission
+// policy refused the write; neither says the decision still holds, so the node
+// is read again and attempt decides again. A 403, or a 422 or a 409 on every
+// attempt, is returned as a refusal. A node that is gone has nothing to change.
+func (p *Platform) changeNode(ctx context.Context, node, what string, attempt func(current *corev1.Node) (bool, error)) (bool, error) {
+	var lastErr error
+	for range cordonPatchAttempts {
+		current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("reading %s before %s: %w", node, what, err)
+		}
+		changed, err := attempt(current)
+		switch {
+		case apierrors.IsForbidden(err):
+			return false, nodeChangeRefused{err}
+		case apierrors.IsInvalid(err) || apierrors.IsConflict(err):
+			lastErr = err
+			continue
+		}
+		return changed, err
+	}
+	return false, nodeChangeRefused{fmt.Errorf("node %s changed under every attempt at %s: %w", node, what, lastErr)}
+}
+
+// jsonPatchNode sends a JSON Patch to node and returns the API server's answer
+// as it is.
+func (p *Platform) jsonPatchNode(ctx context.Context, node string, ops []map[string]any) error {
+	patch, err := json.Marshal(ops)
+	if err != nil {
+		return err
+	}
+	_, err = p.client.CoreV1().Nodes().Patch(ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{})
+	return err
+}
+
 // releaseUntrackedCordon handles the node that carries a cordon reason but no
 // owner set: one this build's predecessor cordoned, still held across the
 // upgrade.
@@ -1087,14 +1129,19 @@ func (p *Platform) clearOurAnnotations(ctx context.Context, node string, current
 // been pruned, one halted remediation made every abandoned hold beside it
 // permanent — the owner set could never empty, and the mark is only cleared when
 // it does.
+//
+// A 422 or a 409 from the write is decided again on a fresh read (changeNode):
+// an owner that left in between is still not marked, and a write the API
+// does not take is returned as platform.ErrNodeChangeRefused.
 func (p *Platform) MarkCordonHeldIfOwner(ctx context.Context, node, owner string) (bool, error) {
-	current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("reading %s before marking its cordon held: %w", node, err)
-	}
+	return p.changeNode(ctx, node, "marking its cordon held", func(current *corev1.Node) (bool, error) {
+		return p.markCordonHeldIfOwner(ctx, node, current, owner)
+	})
+}
+
+// markCordonHeldIfOwner is one attempt of MarkCordonHeldIfOwner against
+// current.
+func (p *Platform) markCordonHeldIfOwner(ctx context.Context, node string, current *corev1.Node, owner string) (bool, error) {
 	raw, hasOwners := current.Annotations[cordonOwnersAnnotation]
 	if !hasOwners {
 		return false, nil // untracked cordon; MarkCordonHeldIfReason owns that case
@@ -1130,12 +1177,7 @@ func (p *Platform) MarkCordonHeldIfOwner(ctx context.Context, node, owner string
 		// it is what an operator greps for.
 		setAnnotationOp(cordonHeldAnnotation, "true"),
 	}
-	patch, _ := json.Marshal(ops)
-	if _, err := p.client.CoreV1().Nodes().Patch(
-		ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
-		if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
-			return false, nil // the test op lost the race; the next pass re-decides
-		}
+	if err := p.jsonPatchNode(ctx, node, ops); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -1148,15 +1190,18 @@ var _ platform.UnknownCordonKeeper = (*Platform)(nil)
 // It writes the held mark and the unknown-incident record in one patch, tested
 // against the owner set (or the reason, for an untracked cordon) and against
 // both records as read, so a hold that left or a verdict that landed since the
-// janitor's listing makes the write fail and the next pass decide again.
+// janitor's listing makes the write fail and the node is read again
+// (changeNode). A write the API does not take is returned as
+// platform.ErrNodeChangeRefused.
 func (p *Platform) MarkCordonUnknownIfOwner(ctx context.Context, node, owner string) (bool, error) {
-	current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("reading %s before keeping its cordon: %w", node, err)
-	}
+	return p.changeNode(ctx, node, "keeping its cordon", func(current *corev1.Node) (bool, error) {
+		return p.markCordonUnknownIfOwner(ctx, node, current, owner)
+	})
+}
+
+// markCordonUnknownIfOwner is one attempt of MarkCordonUnknownIfOwner against
+// current.
+func (p *Platform) markCordonUnknownIfOwner(ctx context.Context, node string, current *corev1.Node, owner string) (bool, error) {
 	rawUnknown, hasUnknown := current.Annotations[cordonUnknownOwnersAnnotation]
 	unknown, err := decodeCordonOwners(rawUnknown)
 	if err != nil {
@@ -1195,12 +1240,7 @@ func (p *Platform) MarkCordonUnknownIfOwner(ctx context.Context, node, owner str
 	ops = append(ops,
 		setAnnotationOp(cordonHeldAnnotation, "true"),
 		setAnnotationOp(cordonUnknownOwnersAnnotation, encodeCordonOwners(append(unknown, owner))))
-	patch, _ := json.Marshal(ops)
-	if _, err := p.client.CoreV1().Nodes().Patch(
-		ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
-		if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
-			return false, nil // the node moved under us; the next pass re-decides
-		}
+	if err := p.jsonPatchNode(ctx, node, ops); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -1225,32 +1265,34 @@ func (p *Platform) ClearUnknownCordonsReleasedByHand(ctx context.Context) ([]str
 			candidates = append(candidates, node.Name)
 		}
 	}
+	// A node whose write the API does not take keeps its bookkeeping, and the
+	// others are still cleared: the refusals come back together, each one
+	// naming its node.
 	var cleared []string
+	var refused []error
 	for _, name := range candidates {
-		current, err := p.client.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			return cleared, fmt.Errorf("reading %s before clearing its released cordon: %w", name, err)
-		}
-		if !releasedUnknownCordon(current) {
-			continue
-		}
-		ops, err := releasedUnknownCordonOps(current)
-		if err != nil {
-			return cleared, fmt.Errorf("reading the cordon owners of %s: %w", name, err)
-		}
-		patch, _ := json.Marshal(ops)
-		if _, err := p.client.CoreV1().Nodes().Patch(ctx, name, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
-			if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
-				continue // the node moved under us; the next pass re-reads
+		done, err := p.changeNode(ctx, name, "clearing its released cordon", func(current *corev1.Node) (bool, error) {
+			if !releasedUnknownCordon(current) {
+				return false, nil
 			}
-			return cleared, err
+			ops, err := releasedUnknownCordonOps(current)
+			if err != nil {
+				return false, fmt.Errorf("reading the cordon owners of %s: %w", name, err)
+			}
+			return true, p.jsonPatchNode(ctx, name, ops)
+		})
+		if errors.Is(err, platform.ErrNodeChangeRefused) {
+			refused = append(refused, platform.NodeChangeRefused{Node: name, Err: err})
+			continue
 		}
-		cleared = append(cleared, name)
+		if err != nil {
+			return cleared, errors.Join(append(refused, err)...)
+		}
+		if done {
+			cleared = append(cleared, name)
+		}
 	}
-	return cleared, nil
+	return cleared, errors.Join(refused...)
 }
 
 // releasedUnknownCordonOps is the write that follows a human's uncordon of a
@@ -1335,32 +1377,24 @@ func (p *Platform) UncordonedByHand(ctx context.Context) ([]platform.CordonedNod
 // KubeNeuron's record of the holds goes. The node is not cordoned again, not
 // even when the restore record says it was unschedulable before KubeNeuron,
 // which an incident's own release would restore.
+//
+// A 422 or a 409 from the write is decided again on a fresh read
+// (changeNode); a write the API does not take is returned as
+// platform.ErrNodeChangeRefused.
 func (p *Platform) DropHoldsUncordonedByHand(ctx context.Context, node string, owners []string) (bool, error) {
-	current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("reading %s before dropping the holds on it: %w", node, err)
-	}
-	if current.Spec.Unschedulable {
-		return false, nil // cordoned again: the pass over cordoned nodes decides
-	}
-	ops, err := p.uncordonedByHandOps(node, current, owners)
-	if err != nil || ops == nil {
-		return false, err
-	}
-	patch, err := json.Marshal(ops)
-	if err != nil {
-		return false, err
-	}
-	if _, err := p.client.CoreV1().Nodes().Patch(ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
-		if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
-			return false, nil // the node moved under us; the next pass re-reads
+	return p.changeNode(ctx, node, "dropping the holds on it", func(current *corev1.Node) (bool, error) {
+		if current.Spec.Unschedulable {
+			return false, nil // cordoned again: the pass over cordoned nodes decides
 		}
-		return false, err
-	}
-	return true, nil
+		ops, err := p.uncordonedByHandOps(node, current, owners)
+		if err != nil || ops == nil {
+			return false, err
+		}
+		if err := p.jsonPatchNode(ctx, node, ops); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
 }
 
 // uncordonedByHandOps is the write that drops leaving from the holds recorded
@@ -1417,14 +1451,19 @@ func (p *Platform) uncordonedByHandOps(node string, current *corev1.Node, leavin
 }
 
 // ForgetUnknownCordon implements platform.UnknownCordonKeeper.
+//
+// A 422 or a 409 from the write is decided again on a fresh read
+// (changeNode); a write the API does not take is returned as
+// platform.ErrNodeChangeRefused.
 func (p *Platform) ForgetUnknownCordon(ctx context.Context, node, owner string) error {
-	current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("reading %s before forgetting its kept cordon: %w", node, err)
-	}
+	_, err := p.changeNode(ctx, node, "forgetting its kept cordon", func(current *corev1.Node) (bool, error) {
+		return true, p.forgetUnknownCordon(ctx, node, current, owner)
+	})
+	return err
+}
+
+// forgetUnknownCordon is one attempt of ForgetUnknownCordon against current.
+func (p *Platform) forgetUnknownCordon(ctx context.Context, node string, current *corev1.Node, owner string) error {
 	rawUnknown := current.Annotations[cordonUnknownOwnersAnnotation]
 	unknown, err := decodeCordonOwners(rawUnknown)
 	if err != nil {
@@ -1451,14 +1490,7 @@ func (p *Platform) ForgetUnknownCordon(ctx context.Context, node, owner string) 
 	} else if _, held := current.Annotations[cordonHeldAnnotation]; held {
 		ops = append(ops, map[string]any{"op": "remove", "path": "/metadata/annotations/" + escapeJSONPointer(cordonHeldAnnotation)})
 	}
-	patch, _ := json.Marshal(ops)
-	if _, err := p.client.CoreV1().Nodes().Patch(ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
-		if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
-			return nil // the node moved under us; the next pass re-decides
-		}
-		return err
-	}
-	return nil
+	return p.jsonPatchNode(ctx, node, ops)
 }
 
 type janitorSnapshotKey struct{}
@@ -1851,13 +1883,14 @@ func (p *Platform) uncordonIfReason(ctx context.Context, node string, current *c
 // permanently once that incident is pruned, on the strength of a decision made
 // about a different incident.
 func (p *Platform) MarkCordonHeldIfReason(ctx context.Context, node, expectedReason string) (bool, error) {
-	current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("reading %s before marking its cordon held: %w", node, err)
-	}
+	return p.changeNode(ctx, node, "marking its cordon held", func(current *corev1.Node) (bool, error) {
+		return p.markCordonHeldIfReason(ctx, node, current, expectedReason)
+	})
+}
+
+// markCordonHeldIfReason is one attempt of MarkCordonHeldIfReason against
+// current.
+func (p *Platform) markCordonHeldIfReason(ctx context.Context, node string, current *corev1.Node, expectedReason string) (bool, error) {
 	if current.Annotations[cordonReasonAnnotation] != expectedReason {
 		return false, nil // replaced since we listed it; not ours to mark
 	}
@@ -1887,12 +1920,7 @@ func (p *Platform) MarkCordonHeldIfReason(ctx context.Context, node, expectedRea
 		"path":  "/metadata/annotations/" + escapeJSONPointer(cordonHeldAnnotation),
 		"value": "true",
 	}}
-	patch, _ := json.Marshal(ops)
-	if _, err := p.client.CoreV1().Nodes().Patch(
-		ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
-		if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
-			return false, nil // the test op lost the race
-		}
+	if err := p.jsonPatchNode(ctx, node, ops); err != nil {
 		return false, err
 	}
 	return true, nil
