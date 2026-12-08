@@ -20,8 +20,9 @@ import (
 
 // ErrStoredActionDiffers is returned by Execute when the action ID already
 // holds an action of another type or with other params: the step that asks
-// is not the one that action was queued for. Nothing is sent to the node.
-var ErrStoredActionDiffers = errors.New("the action ID of this step already holds a different action, so nothing was sent to the node")
+// is not the one that action was queued for. This step's action is not
+// sent to the node.
+var ErrStoredActionDiffers = errors.New("the action ID of this step already holds a different action, so this step's action was not sent to the node")
 
 // DispatchParams are the action params the controller fills in from the
 // incident's target, the node's state or its own bookkeeping when it

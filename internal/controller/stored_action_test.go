@@ -50,7 +50,9 @@ func TestAChangedStepDoesNotTakeAnEarlierActionsResult(t *testing.T) {
 
 		var failed bool
 		for _, e := range f.entries("diag") {
-			if e.Result == types.FailedStepPrefix+actuator.ErrStoredActionDiffers.Error() {
+			// The audit and the notifications carry this text, so it is pinned.
+			if e.Result == types.FailedStepPrefix+actuator.ErrStoredActionDiffers.Error() &&
+				e.Result == "FAILED: the action ID of this step already holds a different action, so this step's action was not sent to the node" {
 				failed = true
 			}
 			if e.ToState != e.FromState && e.FromState == types.StateExecuting && e.Result == types.StepCompleteNote {
