@@ -103,3 +103,82 @@ func TestAReleaseTheAPIDidNotTakeIsMarkedRefused(t *testing.T) {
 		}
 	}
 }
+
+// A cordon the Kubernetes API answered and did not take is marked as refused
+// in the same way: a 403, or a 409 or 422 on every attempt. A failed read, a
+// timeout or a server error is not. The API server's own answer stays in the
+// chain, and the node is left as it was.
+func TestACordonTheAPIDidNotTakeIsMarkedRefused(t *testing.T) {
+	free := func() *corev1.Node { return gpuNode("gpu-1", "8") }
+	heldByAnother := func() *corev1.Node {
+		node := gpuNode("gpu-1", "8")
+		node.Spec.Unschedulable = true
+		node.Annotations = map[string]string{
+			cordonOwnersAnnotation:  encodeCordonOwners([]string{"inc-other"}),
+			cordonReasonAnnotation:  "kubeneuron: ecc-dbe (inc-other)",
+			cordonRestoreAnnotation: "",
+		}
+		return node
+	}
+	readFails := apierrors.NewInternalError(errors.New("etcd is not ready"))
+
+	for shape, node := range map[string]func() *corev1.Node{
+		"node not cordoned":                 free,
+		"node cordoned by another incident": heldByAnother,
+	} {
+		for name, answer := range map[string]struct {
+			write, read error
+			refused     bool
+			attempts    int32
+			is          func(error) bool
+		}{
+			"422 on every attempt": {write: invalidAnswer, refused: true, attempts: cordonPatchAttempts, is: apierrors.IsInvalid},
+			"409 on every attempt": {write: conflictAnswer, refused: true, attempts: cordonPatchAttempts, is: apierrors.IsConflict},
+			"403 on the write":     {write: forbiddenAnswer, refused: true, attempts: 1, is: apierrors.IsForbidden},
+			"503 on the write":     {write: unavailableAnswer, attempts: 1, is: apierrors.IsServiceUnavailable},
+			"timeout on the write": {write: timeoutAnswer, attempts: 1, is: apierrors.IsTimeout},
+			"the read fails":       {read: readFails, is: apierrors.IsInternalError},
+		} {
+			t.Run(shape+"/"+name, func(t *testing.T) {
+				before := node()
+				client := fake.NewSimpleClientset(before)
+				applyAPIServerPatchSemantics(client)
+				patches := patchAnswers(t, client, nil, answer.write)
+				if answer.read != nil {
+					client.PrependReactor("get", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+						return true, nil, answer.read
+					})
+				}
+				p := &Platform{client: client}
+
+				err := p.CordonForOwner(context.Background(), "gpu-1", "successor-release/inc-1", "kubeneuron: removing an unused replacement")
+				if err == nil {
+					t.Fatal("the cordon succeeded, want it to fail")
+				}
+				if got := errors.Is(err, platform.ErrNodeChangeRefused); got != answer.refused {
+					t.Fatalf("refused = %v for %v, want %v", got, err, answer.refused)
+				}
+				said := answer.write
+				if answer.read != nil {
+					said = answer.read
+				}
+				if !answer.is(err) || !strings.Contains(err.Error(), said.Error()) {
+					t.Fatalf("err = %v lost the API server's answer", err)
+				}
+				if got := patches.Load(); got != answer.attempts {
+					t.Fatalf("%d patches, want %d", got, answer.attempts)
+				}
+				stored, err := client.Tracker().Get(nodesResource, "", "gpu-1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				after := stored.(*corev1.Node)
+				if after.Spec.Unschedulable != before.Spec.Unschedulable ||
+					after.Annotations[cordonOwnersAnnotation] != before.Annotations[cordonOwnersAnnotation] {
+					t.Fatalf("a cordon that failed changed the node: unschedulable=%v owners=%q",
+						after.Spec.Unschedulable, after.Annotations[cordonOwnersAnnotation])
+				}
+			})
+		}
+	}
+}

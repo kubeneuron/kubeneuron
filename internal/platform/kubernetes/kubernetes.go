@@ -777,6 +777,9 @@ func (p *Platform) CordonForOwner(ctx context.Context, node, owner, reason strin
 		}
 		if _, err := p.client.CoreV1().Nodes().Patch(
 			ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
+			if apierrors.IsForbidden(err) {
+				return nodeChangeRefused{err}
+			}
 			if !apierrors.IsInvalid(err) && !apierrors.IsConflict(err) {
 				return err
 			}
@@ -785,7 +788,7 @@ func (p *Platform) CordonForOwner(ctx context.Context, node, owner, reason strin
 		}
 		return nil
 	}
-	return fmt.Errorf("the cordon owners of node %s changed under every attempt to join them: %w", node, lastErr)
+	return nodeChangeRefused{fmt.Errorf("the cordon owners of node %s changed under every attempt to join them: %w", node, lastErr)}
 }
 
 // ReleaseCordonOwners implements platform.Platform.

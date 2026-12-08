@@ -52,10 +52,10 @@ var ErrNodeNotFound = errors.New("no node of that name exists")
 var ErrCloudNotAsked = errors.New("the cloud provider was not asked")
 
 // ErrNodeChangeRefused is in the chain of the error of a change to a Node's
-// cordon or its bookkeeping (ReleaseCordonOwners, the cordon janitor's marks
-// and clean-ups) when the Kubernetes API answered the write itself and did not
-// take it: it refused it (an admission policy, a webhook, missing rights), or
-// the Node changed under every attempt. A failed read, a timeout or a server
+// cordon or its bookkeeping (CordonForOwner, ReleaseCordonOwners, the cordon
+// janitor's marks and clean-ups) when the Kubernetes API answered the write
+// itself and did not take it: it refused it (an admission policy, a webhook,
+// missing rights), or the Node changed under every attempt. A failed read, a timeout or a server
 // error is not one: they say nothing about whether the write would be taken.
 var ErrNodeChangeRefused = errors.New("the Kubernetes API did not take the change to the node")
 
