@@ -246,6 +246,8 @@ After checking the outcome, record what you found:
 kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what you found>"
 ```
 
+Set the pool back to its size before the next repair on it. On a GKE node pool of fixed size in one zone, a repair that starts while the pool is still one node short takes the size it reads then as the pool's size: it removes one instance and sets the pool back to that smaller size. Its audit entries, `planned operation <op>: delete the instance, then set node pool <pool> back to its size` and then `remove-first-restored`, do not name the size, and nothing refers to the earlier hand-over. A pool in several zones with one zone short is not touched: the plan is refused with a message that begins `node pool <pool> has zones of different sizes`.
+
 ### GKE node auto-repair and host maintenance
 
 On GKE Standard, node auto-repair acts on a node that is NotReady, reports no
