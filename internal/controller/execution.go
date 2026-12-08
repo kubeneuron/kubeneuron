@@ -1402,12 +1402,19 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 // ladderEnd is h, the handover where the ladder ends, unless the cloud
 // refused the failed step's successor and no action of the incident ran:
 // then it is the handover that says the node is as it was, with h's audit.
+// While a removal of the node's machine is past its plan and not settled,
+// it gives the settlement command: a plain resolve would leave the removal
+// open and the node's repair claimed.
 func (c *Controller) ladderEnd(ctx context.Context, inc *types.Incident, reason failure, h handover) handover {
 	if reason.mutationOutcome != "" {
 		h.What += " " + reason.mutationOutcome + "."
 	}
 	if reason.cloudDiagnosticLogged {
 		h.Check = "See the controller log for the full provider message. " + h.Check
+	}
+	if rec := inc.RemoveFirst; rec.Open() && rec.Phase != cloud.RemoveFirstPlanned {
+		h.Check = fmt.Sprintf("KubeNeuron has not confirmed that the removal of node %s from pool %s completed: check the original machine and the size of the pool before you act on the node. ", inc.Target.Node, rec.Pool) + h.Check
+		h.Command = settlementCommand(inc.ID)
 	}
 	if reason.denied == nil {
 		return h
