@@ -5,6 +5,7 @@ package kubernetes
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -803,20 +804,21 @@ func TestUncordonWithNoRecordDoesNotClearSomebodysPin(t *testing.T) {
 // covers what that does to a cordon whose state used to be a single reason and a
 // single restore snapshot.
 
-// applyAPIServerPatchSemantics makes the fake client answer a failed JSON-Patch
-// `test` operation the way a real apiserver does.
+// applyAPIServerPatchSemantics makes the fake client answer a JSON Patch that
+// does not apply the way a real apiserver does.
 //
 // The fake applies patches in-process and hands back the patch library's own
-// error; an apiserver turns the same failure into HTTP 422, which client-go
-// surfaces as apierrors.Invalid — and "the compare-and-swap lost" is the only
-// thing the production code is allowed to read out of that error. Without this,
-// every test below would exercise a failure mode that cannot happen against a
-// cluster, and the retry paths would never be reached at all.
+// error; an apiserver turns every such failure — a failed `test` operation, a
+// `remove` of an annotation that is no longer there — into HTTP 422, which
+// client-go surfaces as apierrors.Invalid. Without this, every test below would
+// exercise a failure mode that cannot happen against a cluster, and the retry
+// paths would never be reached at all.
 func applyAPIServerPatchSemantics(client *fake.Clientset) {
 	react := k8stesting.ObjectReaction(client.Tracker())
 	client.PrependReactor("patch", "nodes", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		handled, obj, err := react(action)
-		if err != nil && strings.Contains(err.Error(), "test failed") {
+		var status apierrors.APIStatus
+		if err != nil && !errors.As(err, &status) {
 			return handled, nil, apierrors.NewInvalid(
 				schema.GroupKind{Kind: "Node"}, action.(k8stesting.PatchAction).GetName(), nil)
 		}

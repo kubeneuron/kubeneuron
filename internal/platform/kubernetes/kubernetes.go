@@ -810,6 +810,14 @@ func (p *Platform) ReleaseCordonOwners(ctx context.Context, node string, owners 
 		raw, hasOwners := current.Annotations[cordonOwnersAnnotation]
 		if !hasOwners {
 			released, err := p.releaseUntrackedCordon(ctx, node, current, owners)
+			if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
+				// The node moved between the read and the write. Whether the
+				// cordon is still this caller's is a question for the re-read:
+				// answering "not ours" here left the node cordoned while the
+				// step reported nothing to release.
+				lastErr = err
+				continue
+			}
 			return released, 0, err
 		}
 		held, err := decodeCordonOwners(raw)
@@ -884,6 +892,9 @@ func (p *Platform) ReleaseCordonOwners(ctx context.Context, node string, owners 
 // not match belongs to somebody else and is left alone — the same fail-closed
 // answer UncordonIfReason gives, which is where the actual write happens so the
 // live re-check and the restore rules stay in one place.
+//
+// The write is a single attempt against current. A 422 or a 409 is returned
+// as it is, so the caller re-reads the node and decides again.
 func (p *Platform) releaseUntrackedCordon(ctx context.Context, node string, current *corev1.Node, owners []string) (bool, error) {
 	reason, ours := current.Annotations[cordonReasonAnnotation]
 	if !ours {
@@ -904,7 +915,7 @@ func (p *Platform) releaseUntrackedCordon(ctx context.Context, node string, curr
 					"node", node, "annotation", cordonHandoffAnnotation)
 				return false, p.clearOurAnnotations(ctx, node, current)
 			}
-			return p.UncordonIfReason(ctx, node, reason)
+			return p.uncordonIfReason(ctx, node, current, reason)
 		}
 	}
 	return false, nil
@@ -1030,6 +1041,10 @@ func removeOurAnnotationOps(current *corev1.Node) []map[string]any {
 // nothing else — the node's unschedulable flag and any Karpenter pin stay as
 // the person holding it left them. Used when a takeover forbids the restore but
 // the node must not keep looking KubeNeuron-cordoned to the next janitor pass.
+//
+// A 422 or a 409 is returned, not dropped: the takeover or one of our
+// annotations moved under the write, and the caller re-reads the node. A
+// takeover removed in the meantime then takes the ordinary restore.
 func (p *Platform) clearOurAnnotations(ctx context.Context, node string, current *corev1.Node) error {
 	ops := append([]map[string]any{
 		annotationTestOp(cordonHandoffAnnotation, current.Annotations[cordonHandoffAnnotation], true),
@@ -1042,9 +1057,6 @@ func (p *Platform) clearOurAnnotations(ctx context.Context, node string, current
 		return err
 	}
 	_, err = p.client.CoreV1().Nodes().Patch(ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{})
-	if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
-		return nil // the takeover moved under us; the next pass re-reads
-	}
 	return err
 }
 
@@ -1731,11 +1743,32 @@ func reportUnreadableCordonSet(node, annotation, value string, err error) {
 // a decision made about its predecessor. A JSON Patch `test` op is the only way
 // to say that without a read-modify-write race, and it stays on the `patch`
 // verb this controller already holds.
+//
+// A 422 or a 409 is not an answer about whose cordon this is. The test op
+// fails with 422 when the reason was replaced, but so does a remove of an
+// annotation somebody took off after the read, and so does an admission
+// policy that refuses the write. The node is re-read and the decision made
+// again; after the last attempt the error is returned, so the caller does not
+// report a release that did not happen as nothing to release.
 func (p *Platform) UncordonIfReason(ctx context.Context, node, expectedReason string) (bool, error) {
-	current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
-	if err != nil {
-		return false, fmt.Errorf("reading %s before releasing its cordon: %w", node, err)
+	var lastErr error
+	for range cordonPatchAttempts {
+		current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
+		if err != nil {
+			return false, fmt.Errorf("reading %s before releasing its cordon: %w", node, err)
+		}
+		released, err := p.uncordonIfReason(ctx, node, current, expectedReason)
+		if !apierrors.IsInvalid(err) && !apierrors.IsConflict(err) {
+			return released, err
+		}
+		lastErr = err // the node moved under us: re-read and decide again
 	}
+	return false, fmt.Errorf("the cordon of node %s changed under every attempt to release it: %w", node, lastErr)
+}
+
+// uncordonIfReason is one attempt of UncordonIfReason against current. A 422
+// or a 409 from the write is returned as it is.
+func (p *Platform) uncordonIfReason(ctx context.Context, node string, current *corev1.Node, expectedReason string) (bool, error) {
 	if current.Annotations[cordonReasonAnnotation] != expectedReason {
 		return false, nil // replaced since we listed it; not ours to release
 	}
@@ -1783,11 +1816,6 @@ func (p *Platform) UncordonIfReason(ctx context.Context, node, expectedReason st
 	}
 	patch, _ := json.Marshal(ops)
 	if _, err := p.client.CoreV1().Nodes().Patch(ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
-		if apierrors.IsInvalid(err) {
-			// The test op failed: the reason changed between the Get and the
-			// Patch. Not an error — the next pass sees the new one.
-			return false, nil
-		}
 		return false, err
 	}
 	return true, nil
