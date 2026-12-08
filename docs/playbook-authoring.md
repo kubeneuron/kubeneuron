@@ -29,6 +29,8 @@ playbook: step₁ → step₂ → … → verify quiet window → RESOLVED
   there too, whatever its `approval` says, and no policy authorises it.
 - After the last step the incident waits out the configured quiet window in
   `VERIFYING`; a recurring signal there fails verification and escalates.
+  Outside dry-run it resolves only on a heartbeat of the node's agent, and
+  an accelerator report where one is read, from after the last step ended.
 - The playbook `cooldown` throttles repeat runs on the same target.
 
 ## Actions (closed set)

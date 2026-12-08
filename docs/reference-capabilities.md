@@ -310,7 +310,8 @@ for NVIDIA; the agent's AWS Neuron sysfs reader posts an observation-only
 incident is therefore verified on the agent's durable heartbeat, the same
 evidence a node-scoped incident uses, and the controller logs that the depth
 was reduced. It resolves; it is simply attested less strongly, and that is
-stated rather than hidden.
+stated rather than hidden. In every case the heartbeat counts only if the
+controller received it after the incident began verifying.
 
 **An accelerator adapter's report raises that depth.** When the agent runs an
 accelerator adapter for such a vendor (`spec.agent.adapters`), the adapter
@@ -319,7 +320,8 @@ report protocol accepts any well-formed vendor id (lowercase letters, digits,
 and hyphens, at most 32 characters), so this works for vendors beyond the five
 built-in constants (`nvidia`, `amd`, `intel`, `google`, `aws`). When a current (at most five minutes old) report exists,
 the incident is verified against it instead of the heartbeat alone: the report
-must not be `not-ready`, and the target device must be in its inventory as a
+must be stamped by the agent more than a minute after the incident began
+verifying, must not be `not-ready`, and the target device must be in its inventory as a
 physical GPU. An observation-only report is `degraded` or `observed` at best
 by design, and that is accepted; the resolve audit entry says the device was present and the
 runtime was not attested. With no current report the heartbeat path above
