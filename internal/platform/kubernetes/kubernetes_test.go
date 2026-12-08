@@ -401,6 +401,142 @@ func TestDrainPermanentPDBBlockTimesOut(t *testing.T) {
 	}
 }
 
+// terminatingPod returns a running pod whose deletion was requested and that a
+// finalizer keeps on the node, with a GPU limit.
+func terminatingPod(name string, owner *metav1.OwnerReference, mirror bool) *corev1.Pod {
+	p := pod(name, owner, corev1.PodRunning, mirror)
+	now := metav1.Now()
+	p.DeletionTimestamp = &now
+	p.Finalizers = []string{"example.com/hold"}
+	p.Spec.Containers = []corev1.Container{{
+		Name: "main",
+		Resources: corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")},
+		},
+	}}
+	return p
+}
+
+// evictByDeleting makes every eviction delete its pod and records the names.
+func evictByDeleting(client *fake.Clientset, evicted *[]string) {
+	client.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		ev := action.(k8stesting.CreateAction).GetObject().(*policyv1.Eviction)
+		*evicted = append(*evicted, ev.Name)
+		return true, nil, client.Tracker().Delete(
+			corev1.SchemeGroupVersion.WithResource("pods"), ev.Namespace, ev.Name)
+	})
+}
+
+// A pod with no controller whose deletion was requested is not refused and
+// not evicted, but its processes run until it is gone and can hold the GPU.
+// Drain must not report the node drained before then.
+func TestDrainWaitsForAnUnmanagedPodBeingDeleted(t *testing.T) {
+	old := drainPollInterval
+	drainPollInterval = 10 * time.Millisecond
+	defer func() { drainPollInterval = old }()
+
+	client := fake.NewSimpleClientset(
+		pod("app", controllerRef("ReplicaSet"), corev1.PodRunning, false),
+		terminatingPod("bare", nil, false))
+	var evicted []string
+	evictByDeleting(client, &evicted)
+	lists := make(chan struct{}, 1)
+	client.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		select {
+		case lists <- struct{}{}:
+		default:
+		}
+		return false, nil, nil
+	})
+
+	p := &Platform{client: client}
+	done := make(chan error, 1)
+	go func() {
+		done <- p.Drain(context.Background(), "n1", platform.DrainOptions{
+			Timeout: 10 * time.Second, GracePeriod: platform.DrainUsePodGracePeriod,
+		})
+	}()
+	// The listing before the evictions, then polls of waitDrained.
+	for range 4 {
+		select {
+		case <-lists:
+		case err := <-done:
+			t.Fatalf("Drain returned (%v) while default/bare, being deleted, still holds the GPU", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("Drain stopped listing the node's pods")
+		}
+	}
+	if err := client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "default", "bare"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Drain after the pod is gone: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Drain did not end after the pod being deleted was gone")
+	}
+	if !slices.Equal(evicted, []string{"app"}) {
+		t.Fatalf("evicted = %v, want [app]: a pod being deleted is not evicted again", evicted)
+	}
+}
+
+// If such a pod stays, the drain fails at its timeout and names it.
+func TestDrainTimesOutOnAnUnmanagedPodThatStays(t *testing.T) {
+	old := drainPollInterval
+	drainPollInterval = 10 * time.Millisecond
+	defer func() { drainPollInterval = old }()
+
+	client := fake.NewSimpleClientset(terminatingPod("bare", nil, false))
+	var evicted []string
+	evictByDeleting(client, &evicted)
+
+	p := &Platform{client: client}
+	err := p.Drain(context.Background(), "n1", platform.DrainOptions{
+		Timeout: 100 * time.Millisecond, GracePeriod: platform.DrainUsePodGracePeriod,
+	})
+	if err == nil {
+		t.Fatal("Drain reported success while default/bare, being deleted, was still on the node")
+	}
+	if want := "timed out with 1 pods remaining (default/bare)"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %v, want it to contain %q", err, want)
+	}
+	if len(evicted) != 0 {
+		t.Fatalf("evicted = %v, want none", evicted)
+	}
+}
+
+// DaemonSet and mirror pods are left alone by a drain, also while they are
+// being deleted, and so is a finished pod.
+func TestDrainDoesNotWaitForInfrastructurePodsBeingDeleted(t *testing.T) {
+	old := drainPollInterval
+	drainPollInterval = 10 * time.Millisecond
+	defer func() { drainPollInterval = old }()
+
+	finished := terminatingPod("done", nil, false)
+	finished.Status.Phase = corev1.PodSucceeded
+	client := fake.NewSimpleClientset(
+		terminatingPod("ds", controllerRef("DaemonSet"), false),
+		terminatingPod("mirror", nil, true),
+		finished)
+	var evicted []string
+	evictByDeleting(client, &evicted)
+
+	p := &Platform{client: client}
+	if err := p.Drain(context.Background(), "n1", platform.DrainOptions{
+		Timeout: 5 * time.Second, GracePeriod: platform.DrainUsePodGracePeriod,
+	}); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+	if len(evicted) != 0 {
+		t.Fatalf("evicted = %v, want none", evicted)
+	}
+}
+
 func TestNodeWorkloadsReportsGPUUsage(t *testing.T) {
 	gpuPod := pod("training", controllerRef("ReplicaSet"), corev1.PodRunning, false)
 	gpuPod.Spec.Containers = []corev1.Container{{

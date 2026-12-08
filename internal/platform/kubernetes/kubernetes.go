@@ -2150,7 +2150,14 @@ func (p *Platform) evictPod(ctx context.Context, pod *corev1.Pod, opts platform.
 	return p.client.PolicyV1().Evictions(pod.Namespace).Evict(ctx, eviction)
 }
 
-// waitDrained polls until no evictable pod remains on the node.
+// waitDrained polls until no evictable pod remains on the node, and no pod
+// without a controller that is already being deleted.
+//
+// The second kind is never evicted: unmanagedPod lets the drain past it
+// because its deletion was requested, and skipDuringDrain leaves it alone
+// without force. Through its grace period, or while a finalizer holds it, its
+// processes still run and can hold the GPU, so the drain is not done until it
+// is gone.
 func (p *Platform) waitDrained(ctx context.Context, node string, opts platform.DrainOptions, tick *time.Ticker) error {
 	defer tick.Stop()
 	for {
@@ -2158,21 +2165,30 @@ func (p *Platform) waitDrained(ctx context.Context, node string, opts platform.D
 		if err != nil {
 			return err
 		}
-		n := 0
+		var left []string
 		for i := range remaining {
-			if !skipDuringDrain(&remaining[i], opts.Force) {
-				n++
+			pod := &remaining[i]
+			if !skipDuringDrain(pod, opts.Force) || unmanagedTerminating(pod) {
+				left = append(left, pod.Namespace+"/"+pod.Name)
 			}
 		}
-		if n == 0 {
+		if len(left) == 0 {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("drain of %s timed out with %d pods remaining: %w", node, n, ctx.Err())
+			sort.Strings(left)
+			return fmt.Errorf("drain of %s timed out with %d pods remaining (%s): %w",
+				node, len(left), namesShown(left), ctx.Err())
 		case <-tick.C:
 		}
 	}
+}
+
+// unmanagedTerminating reports a pod with no controller whose deletion was
+// requested and that has not finished.
+func unmanagedTerminating(pod *corev1.Pod) bool {
+	return pod.DeletionTimestamp != nil && drainExclusion(pod) == platform.DrainExclusionUnmanaged
 }
 
 // NodeWorkloads lists pods on the node, each with its live UID, a copy of its
