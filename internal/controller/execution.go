@@ -1134,7 +1134,17 @@ func (c *Controller) uncordonForIncident(ctx context.Context, inc *types.Inciden
 	released, remaining, err := c.platform.ReleaseCordonOwners(ctx, node,
 		[]string{inc.ID, platform.LegacyCordonOwner(reason)})
 	if err != nil {
-		return nil, err
+		// The API server's answer can be an admission policy's own message,
+		// so it goes to the controller log only; the step fails in
+		// KubeNeuron's words. Only a write the API answered and did not take
+		// leaves the node cordoned for certain: one that got no answer may
+		// have landed, so the log line claims neither.
+		c.log.Warn("releasing this incident's cordon failed",
+			"incident", inc.ID, "node", node, "err", err)
+		if errors.Is(err, platform.ErrNodeChangeRefused) {
+			return nil, nodeStaysCordoned{node: node}
+		}
+		return nil, uncordonUnfinished{node: node}
 	}
 	if released {
 		return okResult(inc, "uncordoned "+node), nil
@@ -1151,6 +1161,35 @@ func (c *Controller) uncordonForIncident(ctx context.Context, inc *types.Inciden
 		"released this incident's hold on %s; %d other remediation(s) still hold it, so it stays cordoned",
 		node, remaining)), nil
 }
+
+// errNodeStaysCordoned marks an uncordon step that could not release the
+// cordon: the node is still out of service.
+var errNodeStaysCordoned = errors.New("the node could not be uncordoned and stays cordoned")
+
+// nodeStaysCordoned is the error of such a step. It names the node and
+// nothing else: what the API server answered is in the controller log.
+type nodeStaysCordoned struct{ node string }
+
+func (e nodeStaysCordoned) Error() string {
+	return "node " + e.node + " could not be uncordoned and stays cordoned"
+}
+
+func (e nodeStaysCordoned) Is(target error) bool { return target == errNodeStaysCordoned }
+
+// errUncordonUnfinished marks an uncordon step whose release got no answer: a
+// failed read, a timeout or a server error. The write may have landed, so it
+// only says that the node may still be cordoned.
+var errUncordonUnfinished = errors.New("the uncordon of the node was not confirmed; the node may still be cordoned")
+
+// uncordonUnfinished is the error of such a step. Like nodeStaysCordoned, it
+// names the node and nothing else.
+type uncordonUnfinished struct{ node string }
+
+func (e uncordonUnfinished) Error() string {
+	return "the uncordon of node " + e.node + " was not confirmed; the node may still be cordoned"
+}
+
+func (e uncordonUnfinished) Is(target error) bool { return target == errUncordonUnfinished }
 
 func (c *Controller) executeAgentStep(ctx context.Context, inc *types.Incident, op string, step *playbook.Step) (*types.ActionResult, error) {
 	if c.actuator == nil {
