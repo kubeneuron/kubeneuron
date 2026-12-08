@@ -41,18 +41,21 @@ type plannedPlatform struct {
 	loseDelete, loseResize, needsOperator, poolGone bool
 	planErr, recheckErr, resizeErr                  error
 	deletes, resizes                                map[string]int
+	// plans counts the plans asked for, by operation.
+	plans map[string]int
 	// atDelete runs before each delete is sent.
 	atDelete func(op string)
 }
 
 func newPlannedPlatform() *plannedPlatform {
 	return &plannedPlatform{successorPlatform: newSuccessorPlatform(), before: 4, size: 4, gone: map[string]bool{},
-		deletes: map[string]int{}, resizes: map[string]int{}}
+		deletes: map[string]int{}, resizes: map[string]int{}, plans: map[string]int{}}
 }
 
 func (p *plannedPlatform) PlanRemoveFirst(_ context.Context, pin cloud.NodeIdentity, op string) (cloud.RemoveFirstPlan, error) {
 	p.pmu.Lock()
 	defer p.pmu.Unlock()
+	p.plans[op]++
 	if p.planErr != nil {
 		return cloud.RemoveFirstPlan{}, p.planErr
 	}
@@ -458,12 +461,17 @@ func TestRemoveFirstOnePlanPerPool(t *testing.T) {
 		}
 		return false
 	}
-	deadline := time.Now().Add(300 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		approved(mustIncident(t, st, second))
-		c.reconcile(context.Background())
-		time.Sleep(2 * time.Millisecond)
-	}
+	// The step has waited once it plans again after its first plan was
+	// refused.
+	waitSettled(t, c, st, second, func(inc *types.Incident) bool {
+		approved(inc)
+		if inc.State != types.StateExecuting {
+			return false
+		}
+		p.pmu.Lock()
+		defer p.pmu.Unlock()
+		return p.plans[successorOperation(inc)] >= 2
+	})
 	if inc := mustIncident(t, st, second); inc.State != types.StateExecuting {
 		t.Fatalf("the second incident is %s, want waiting in its replace step%s", inc.State, dump(trail(t, st, second)))
 	}
