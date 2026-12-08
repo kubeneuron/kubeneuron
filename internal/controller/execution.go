@@ -31,10 +31,11 @@ var errDeviceOutcomeUnknown = errors.New("device action outcome is unknown")
 // before any agent took its action: the step did not run.
 var errNodePaused = errors.New("the node was paused by a GPUNodeConfig before any agent took the step's action")
 
-// errNodePausedLeaseEnded ends an agent step whose node was paused by a
+// errNodePausedLeaseEnded fails an agent step whose node was paused by a
 // GPUNodeConfig and whose action the agent that took it did not answer
-// before its lease ended: the action may have run.
-var errNodePausedLeaseEnded = errors.New("the node was paused by a GPUNodeConfig, and the agent that took the step's action did not answer before its lease ended")
+// before its lease ended: the action may have run, and it is not given out
+// again.
+var errNodePausedLeaseEnded = errors.New("the node was paused by a GPUNodeConfig, and the agent that took the step's action did not answer before its lease ended; the action may have run on the node")
 
 // This file is the execution seam: dispatching an admitted step to the
 // platform, the agent, verification, or notification, and routing its outcome
@@ -380,7 +381,7 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 	// A step held on a paused node before any agent took its action did not
 	// run, so it records no outcome.
 	if errors.Is(err, errNodePaused) {
-		c.holdOnPausedNode(ctx, inc, step, errNodePaused, err)
+		c.holdOnPausedNode(ctx, inc, step, err)
 		return
 	}
 	outcome := &types.AuditEntry{
@@ -419,13 +420,6 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		if closeErr := c.supersedeCloudTarget(ctx, inc, err); closeErr != nil {
 			c.log.Error("cloud target supersede failed", "incident", inc.ID, "err", closeErr)
 		}
-		return
-	}
-	// An action whose agent did not answer before its lease ended may have
-	// run: its outcome is unknown, and the step is held as when no agent took
-	// it.
-	if errors.Is(err, errNodePausedLeaseEnded) {
-		c.holdOnPausedNode(ctx, inc, step, errNodePausedLeaseEnded, err)
 		return
 	}
 	// A recorded add-first delete is confirmed from the pool, by the
@@ -1207,7 +1201,14 @@ func (c *Controller) executeAgentStep(ctx context.Context, inc *types.Incident, 
 		Timeout:    effectiveStepTimeout(step),
 	})
 	if errors.Is(err, actuator.ErrLeaseEnded) {
-		return nil, fmt.Errorf("%w: %w", errNodePausedLeaseEnded, err)
+		// The step fails: asking for it again would ask a person to approve
+		// a step whose action is not given out again.
+		err = fmt.Errorf("%w: %w", errNodePausedLeaseEnded, err)
+		if sideEffectOnTheAgent(step.Action) {
+			// As for any device action whose agent did not answer.
+			return nil, fmt.Errorf("%w (%s): %w", errDeviceOutcomeUnknown, step.Action, err)
+		}
+		return nil, err
 	}
 	if errors.Is(err, actuator.ErrHeld) {
 		// No agent took the action.
@@ -1484,8 +1485,8 @@ func (c *Controller) quarantineAfterStep(ctx context.Context, inc *types.Inciden
 // holdOnPausedNode moves a step held on a paused node to EVALUATING, where it
 // is evaluated again once the pause is lifted; the transition withdraws its
 // action.
-func (c *Controller) holdOnPausedNode(ctx context.Context, inc *types.Incident, step *playbook.Step, held, err error) {
-	if holdErr := c.transition(ctx, inc, types.StateEvaluating, "system", step.Name, held.Error(), withDetail(step.Params, err.Error())); holdErr != nil {
+func (c *Controller) holdOnPausedNode(ctx context.Context, inc *types.Incident, step *playbook.Step, err error) {
+	if holdErr := c.transition(ctx, inc, types.StateEvaluating, "system", step.Name, errNodePaused.Error(), withDetail(step.Params, err.Error())); holdErr != nil {
 		c.log.Error("node pause hold transition failed", "incident", inc.ID, "err", holdErr)
 	}
 }

@@ -138,10 +138,151 @@ func TestANodePausedMidStepWaitsForATakenAction(t *testing.T) {
 	})
 }
 
-// An action whose agent did not answer before its lease ended is withdrawn
-// on a paused node, as after a restart.
-func TestANodePausedMidStepWithdrawsATakenActionWhoseLeaseEnded(t *testing.T) {
+// approvalsAsked is how many approvals n was asked for.
+func approvalsAsked(n *recordingNotifier) int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return len(n.approvals)
+}
+
+// failedAtThePause checks that the step failed once, with the sentence of a
+// lease that ended on a paused node, after the unknown outcome of its action,
+// and was not walked back.
+func (f *resumeFixture) failedAtThePause(step, wire string) {
+	f.t.Helper()
+	var failed []*types.AuditEntry
+	unknown := false
+	for _, e := range f.entries(step) {
+		if e.ToState == types.StateEvaluating && e.FromState == types.StateExecuting {
+			f.t.Fatalf("the step was walked back: %+v", e)
+		}
+		if strings.HasPrefix(e.Result, types.FailedStepPrefix) {
+			failed = append(failed, e)
+		}
+		unknown = unknown || e.Result == auditStepOutcomeResult(wire, false, false)
+	}
+	if len(failed) != 1 || failed[0].Result != types.FailedStepPrefix+errNodePausedLeaseEnded.Error() || !unknown {
+		f.t.Fatalf("failed entries = %+v, unknown outcome %v; want one failure with the lease sentence", failed, unknown)
+	}
+	if w := f.entries("withdraw-action"); len(w) != 1 || !strings.Contains(w[0].Result, "the agent that took it did not answer before its lease ended") {
+		f.t.Fatalf("withdraw entries = %+v", w)
+	}
+}
+
+// An action whose agent did not answer before its lease ended on a paused
+// node may have run: the step fails there, once, and its action is not given
+// out again. With no playbook to escalate to, the incident goes to a person,
+// and lifting the pause asks for no approval.
+func TestANodePausedMidStepFailsATakenStepWhoseLeaseEnded(t *testing.T) {
 	onEachStore(t, diagBook, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
+		c, n := f.controller()
+		ctx, stop := context.WithCancel(context.Background())
+		defer func() { stop(); f.dead(c) }()
+		id := f.startStep(ctx, c)
+		if claim(t, c, "boot-1") == nil {
+			t.Fatal("the agent was not given the action")
+		}
+		asked := approvalsAsked(n)
+
+		f.setNodePause(c, true)
+		f.endLease(id)
+		f.wait(func(i *types.Incident) bool { return i.State == types.StateNeedsHuman })
+		f.dead(c)
+		if a := f.action(id); !a.Cancelled || a.Attempts != 1 {
+			t.Fatalf("action = %+v, want withdrawn after one hand-out", a)
+		}
+		f.failedAtThePause("diag", "agent.run_diag")
+		if len(f.entries("quarantine")) != 1 {
+			t.Fatalf("quarantine entries = %d, want 1", len(f.entries("quarantine")))
+		}
+		if q := claim(t, c, "boot-2"); q != nil {
+			t.Fatalf("boot-2 was given %s on the paused node", q.Action.ID)
+		}
+
+		f.setNodePause(c, false)
+		c.reconcile(ctx)
+		c.reconcile(ctx)
+		f.dead(c)
+		if s := f.get().State; s != types.StateNeedsHuman {
+			t.Fatalf("state after the pause was lifted = %s, want NEEDS_HUMAN", s)
+		}
+		if got := approvalsAsked(n); got != asked {
+			t.Fatalf("approvals asked = %d, want %d", got, asked)
+		}
+		if q := claim(t, c, "boot-2"); q != nil {
+			t.Fatalf("the agent was given %s after the pause was lifted", q.Action.ID)
+		}
+	})
+}
+
+// A failed step escalates on a paused node as anywhere, and the next
+// playbook's step waits for the pause to be lifted before it asks for
+// approval; then it runs with an action of its own.
+func TestALeaseEndedStepOnAPausedNodeEscalatesAndTheNextStepWaits(t *testing.T) {
+	book := &playbook.Playbook{Name: "rig", Target: "node", Steps: diagBook.Steps, OnFailure: playbook.OnFailure{EscalateTo: "rig-next"}}
+	onEachStore(t, book, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
+		f.next = []*playbook.Playbook{{Name: "rig-next", Target: "node", Steps: []playbook.Step{
+			{Name: "diag-next", Action: "agent.run_diag"},
+		}}}
+		c, n := f.controller()
+		ctx, stop := context.WithCancel(context.Background())
+		defer func() { stop(); f.dead(c) }()
+		id := f.startStep(ctx, c)
+		if claim(t, c, "boot-1") == nil {
+			t.Fatal("the agent was not given the action")
+		}
+		asked := approvalsAsked(n)
+
+		f.setNodePause(c, true)
+		f.endLease(id)
+		f.wait(func(i *types.Incident) bool { return i.Playbook == "rig-next" && i.State == types.StateEvaluating })
+		f.dead(c)
+		f.failedAtThePause("diag", "agent.run_diag")
+		c.reconcile(ctx)
+		c.reconcile(ctx)
+		f.dead(c)
+		if s := f.get().State; s != types.StateEvaluating {
+			t.Fatalf("state under the pause = %s, want EVALUATING", s)
+		}
+		if got := approvalsAsked(n); got != asked {
+			t.Fatalf("approvals asked under the pause = %d, want %d", got, asked)
+		}
+		if q := claim(t, c, "boot-2"); q != nil {
+			t.Fatalf("boot-2 was given %s on the paused node", q.Action.ID)
+		}
+
+		f.setNodePause(c, false)
+		c.reconcile(ctx)
+		f.wait(func(i *types.Incident) bool { return i.State == types.StateAwaitingApproval })
+		if err := c.DecideApproval(ctx, "inc-rig", "alice", "cli", types.ApprovalApproved, 0, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		c.reconcile(ctx)
+		f.queued(f.wait(func(i *types.Incident) bool { return i.State == types.StateExecuting }))
+		q := claim(t, c, "boot-2")
+		if q == nil || q.Action.ID == id {
+			t.Fatalf("claim after the pause was lifted = %+v, want the next step's action", q)
+		}
+		answer(t, c, "boot-2", q, true)
+		f.wait(func(i *types.Incident) bool { return i.State == types.StateVerifying })
+		if again := claim(t, c, "boot-2"); again != nil {
+			t.Fatalf("the agent was given %s again", again.Action.ID)
+		}
+		if got := approvalsAsked(n); got != asked+1 {
+			t.Fatalf("approvals asked = %d, want one for the next step", got-asked)
+		}
+	})
+}
+
+// A device action whose agent did not answer before its lease ended on a
+// paused node goes to a person as any device action whose outcome is
+// unknown, and the incident does not escalate to a bigger step.
+func TestALeaseEndedDeviceStepOnAPausedNodeGoesToAPerson(t *testing.T) {
+	book := &playbook.Playbook{Name: "rig", Target: "node", Steps: []playbook.Step{
+		{Name: "reboot", Action: "agent.reboot"},
+	}, OnFailure: playbook.OnFailure{EscalateTo: "rig-next"}}
+	onEachStore(t, book, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
+		f.next = []*playbook.Playbook{{Name: "rig-next", Target: "node", Steps: diagBook.Steps}}
 		c, _ := f.controller()
 		ctx, stop := context.WithCancel(context.Background())
 		defer func() { stop(); f.dead(c) }()
@@ -152,23 +293,89 @@ func TestANodePausedMidStepWithdrawsATakenActionWhoseLeaseEnded(t *testing.T) {
 
 		f.setNodePause(c, true)
 		f.endLease(id)
-		f.wait(func(i *types.Incident) bool { return i.State == types.StateEvaluating })
+		inc := f.wait(func(i *types.Incident) bool { return i.State == types.StateNeedsHuman })
 		f.dead(c)
-		if a := f.action(id); !a.Cancelled {
-			t.Fatalf("action = %+v, want withdrawn", a)
+		if inc.Playbook != "rig" || len(f.entries("escalate")) != 0 {
+			t.Fatalf("playbook %s, escalate entries %d; want no escalation", inc.Playbook, len(f.entries("escalate")))
 		}
-		held := f.entries("diag")
-		if last := held[len(held)-1]; last.ToState != types.StateEvaluating || last.Result != errNodePausedLeaseEnded.Error() {
-			t.Fatalf("last step entry = %+v, want the pause hold after the lease", last)
+		f.failedAtThePause("reboot", "agent.reboot")
+		q := f.entries("quarantine")
+		if len(q) != 1 || !strings.Contains(q[0].Result, "cannot confirm whether the reboot ran") {
+			t.Fatalf("quarantine entries = %+v, want the unknown-outcome hand-over", q)
 		}
-		if outcome := held[len(held)-2]; outcome.Result != auditStepOutcomeResult("agent.run_diag", false, false) {
-			t.Fatalf("outcome entry = %+v, want the unknown outcome of a taken action", outcome)
+	})
+}
+
+// As any reboot whose outcome is unknown, one whose lease ended on a paused
+// node escalates where the next playbook has no step the node's agent runs;
+// that playbook's step waits for the pause.
+func TestALeaseEndedRebootOnAPausedNodeEscalatesToAPlaybookItsAgentDoesNotRun(t *testing.T) {
+	book := &playbook.Playbook{Name: "rig", Target: "node", Steps: []playbook.Step{
+		{Name: "reboot", Action: "agent.reboot"},
+	}, OnFailure: playbook.OnFailure{EscalateTo: "rig-next"}}
+	onEachStore(t, book, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
+		f.next = []*playbook.Playbook{{Name: "rig-next", Target: "node", Steps: []playbook.Step{
+			{Name: "cordon", Action: "platform.cordon"},
+		}}}
+		c, n := f.controller()
+		ctx, stop := context.WithCancel(context.Background())
+		defer func() { stop(); f.dead(c) }()
+		id := f.startStep(ctx, c)
+		if claim(t, c, "boot-1") == nil {
+			t.Fatal("the agent was not given the action")
 		}
-		if w := f.entries("withdraw-action"); len(w) != 1 || !strings.Contains(w[0].Result, "the agent that took it did not answer before its lease ended") {
-			t.Fatalf("withdraw entries = %+v", w)
+		asked := approvalsAsked(n)
+
+		f.setNodePause(c, true)
+		f.endLease(id)
+		f.wait(func(i *types.Incident) bool { return i.Playbook == "rig-next" && i.State == types.StateEvaluating })
+		f.dead(c)
+		f.failedAtThePause("reboot", "agent.reboot")
+		if len(f.entries("escalate")) != 1 || len(f.entries("quarantine")) != 0 {
+			t.Fatalf("escalate entries %d, quarantine entries %d; want one escalation", len(f.entries("escalate")), len(f.entries("quarantine")))
 		}
-		if q := claim(t, c, "boot-2"); q != nil {
-			t.Fatalf("boot-2 was given %s on the paused node", q.Action.ID)
+		c.reconcile(ctx)
+		f.dead(c)
+		if s := f.get().State; s != types.StateEvaluating || approvalsAsked(n) != asked {
+			t.Fatalf("state under the pause = %s, approvals asked %d; want EVALUATING and none", s, approvalsAsked(n)-asked)
+		}
+	})
+}
+
+// At the attempt limit, such a reboot goes to a person, as the outcome of the
+// reboot is unknown, and not on the escalation cap.
+func TestALeaseEndedRebootOnAPausedNodeAtTheAttemptLimitGoesToAPerson(t *testing.T) {
+	book := &playbook.Playbook{Name: "rig", Target: "node", Steps: []playbook.Step{
+		{Name: "reboot", Action: "agent.reboot"},
+	}, OnFailure: playbook.OnFailure{EscalateTo: "rig-next"}}
+	onEachStore(t, book, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
+		f.next = []*playbook.Playbook{{Name: "rig-next", Target: "node", Steps: []playbook.Step{
+			{Name: "cordon", Action: "platform.cordon"},
+		}}}
+		inc := f.get()
+		inc.Attempt = maxEscalationAttempts
+		if err := f.st.UpdateIncident(context.Background(), inc); err != nil {
+			t.Fatal(err)
+		}
+		c, _ := f.controller()
+		ctx, stop := context.WithCancel(context.Background())
+		defer func() { stop(); f.dead(c) }()
+		id := f.startStep(ctx, c)
+		if claim(t, c, "boot-1") == nil {
+			t.Fatal("the agent was not given the action")
+		}
+
+		f.setNodePause(c, true)
+		f.endLease(id)
+		inc = f.wait(func(i *types.Incident) bool { return i.State == types.StateNeedsHuman })
+		f.dead(c)
+		if inc.Playbook != "rig" || len(f.entries("escalate")) != 0 {
+			t.Fatalf("playbook %s, escalate entries %d; want no escalation", inc.Playbook, len(f.entries("escalate")))
+		}
+		f.failedAtThePause("reboot", "agent.reboot")
+		q := f.entries("quarantine")
+		if len(q) != 1 || !strings.Contains(q[0].Result, "cannot confirm whether the reboot ran") {
+			t.Fatalf("quarantine entries = %+v, want the unknown-outcome hand-over", q)
 		}
 	})
 }
