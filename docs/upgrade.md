@@ -301,6 +301,20 @@ Before you upgrade:
   `ResourceClaimUnreadable`. On a cluster that does not serve
   `resource.k8s.io/v1` the same happens with `not-found`, at every approval.
   Pods that reference no ResourceClaim are not affected.
+- **Installations with `spec.safety.verifyQuietWindow` of 6 minutes or less.**
+  An incident in `VERIFYING` now resolves only on a heartbeat that the
+  controller received after the incident entered `VERIFYING`, and on an
+  accelerator report stamped by the agent more than a minute after that (see
+  Fixed in the changelog). Before, a heartbeat or a report from before the
+  last step ended could count. With such a window an incident can now stay in
+  `VERIFYING` after the window has passed, until that evidence comes; a
+  `verify-waiting` entry of its audit trail then says `no agent heartbeat
+  since the last step ended` or, for example, `no nvidia accelerator report
+  since the last step ended`. If none comes by the evidence deadline (three
+  quiet windows, at least 10 minutes), the incident goes to a person. On a
+  node whose clock is behind the controller's, a report counts that much
+  later; if that is past the evidence deadline, the incident goes to a person.
+  With a window of more than 6 minutes nothing changes. Read from the code.
 
 During and after the upgrade:
 
