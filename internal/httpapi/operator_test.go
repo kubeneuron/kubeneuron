@@ -571,6 +571,43 @@ func TestWebhookDropsAlertsForUnknownNodes(t *testing.T) {
 	}
 }
 
+// removedMachineBackend says an incident removed the machine of the nodes in
+// removed.
+type removedMachineBackend struct {
+	registrationBackend
+	removed map[string]bool
+}
+
+func (b *removedMachineBackend) RemovedMachineOf(_ context.Context, node string) bool {
+	return b.removed[node]
+}
+
+// An alert rule that looks back over a window goes on reporting a machine an
+// incident removed after Kubernetes deleted its Node: that alert reaches the
+// controller, which records it on the incident. One for a gone node whose
+// machine no incident removed is still dropped.
+func TestWebhookTakesAlertsForAMachineAnIncidentRemoved(t *testing.T) {
+	backend := &removedMachineBackend{removed: map[string]bool{"replaced-node": true}}
+	s := New(backend)
+	s.EnableOperatorAPI(&inventoryOperator{fakeOperator: &fakeOperator{}, gone: map[string]bool{"replaced-node": true, "gone-node": true}}, "op")
+	s.SetWebhookToken("hook")
+	handler := s.Routes()
+
+	firing := func(node string) string {
+		return `{"alerts":[{"status":"firing","labels":{"alertname":"GpuRowRemapFailure","node":"` + node + `"}}]}`
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, operatorRequest("POST", "/api/v1/webhooks/alertmanager", "hook", firing("gone-node")))
+	if rec.Code != http.StatusAccepted || len(backend.signals) != 0 {
+		t.Fatalf("an alert for a gone node = %d with %d signals, want 202 with none", rec.Code, len(backend.signals))
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, operatorRequest("POST", "/api/v1/webhooks/alertmanager", "hook", firing("replaced-node")))
+	if len(backend.signals) != 1 || backend.signals[0].Target.Node != "replaced-node" {
+		t.Fatalf("an alert for a node whose machine an incident removed must reach the controller; got %+v", backend.signals)
+	}
+}
+
 // Without the operator API there is no inventory to look a node up in, so an
 // alert for any node's name drives a signal. A label that no Kubernetes node
 // could be named does not: it would become part of the incident's ID, which

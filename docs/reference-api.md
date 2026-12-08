@@ -175,13 +175,17 @@ inventory without opening an incident.
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `POST /api/v1/webhooks/alertmanager` | webhook token | Alertmanager `webhook_config` receiver; firing alerts become signals. An alert whose node is not in the controller's inventory is dropped, and so is one whose node's record carries `deleted_at`; without the operator API there is no inventory, and an alert whose node label cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is dropped. An alert alone does not place a fault on the node ([incident evidence](#incident-evidence)). The signal's evidence keeps the `alertname` label and the `summary`, `description` and `runbook_url` annotations, each cut to 512 bytes; other annotations are dropped |
+| `POST /api/v1/webhooks/alertmanager` | webhook token | Alertmanager `webhook_config` receiver; firing alerts become signals. An alert whose node is not in the controller's inventory is dropped. So is one whose node's record carries `deleted_at`, with one exception: an alert for a node whose machine an incident's replacement has removed is recorded, once per fault class and device, in that incident's audit trail as `replaced-node-signal` while the incident is open and for two hours after it ended or went to `NEEDS_HUMAN`; without the operator API there is no inventory, and an alert whose node label cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is dropped. An alert alone does not place a fault on the node ([incident evidence](#incident-evidence)). The signal's evidence keeps the `alertname` label and the `summary`, `description` and `runbook_url` annotations, each cut to 512 bytes; other annotations are dropped |
 
 ### Check an incoming Alertmanager alert
 
 HTTP `202` acknowledges the batch. With the operator API enabled, the
 controller drops alerts for nodes outside its inventory and for nodes
-whose record carries `deleted_at`. For a missing
+whose record carries `deleted_at`. The exception is a node whose machine an
+incident's replacement has removed: while that incident is open and for two
+hours after it ended or went to `NEEDS_HUMAN`, the alert is not dropped but
+recorded, once per fault class and device, in the incident's audit trail as
+`replaced-node-signal`, and opens no incident of its own. For a missing
 incident, check the node name with `kubeneuronctl nodes` and look for
 `dropping Alertmanager alert for unknown node` in the controller log.
 

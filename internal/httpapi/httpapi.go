@@ -120,6 +120,13 @@ type AlertAcceptanceRecorder interface {
 	RecordAlertAccepted(ctx context.Context) error
 }
 
+// RemovedMachineSignals reports whether an incident removed the machine of a
+// node whose Node Kubernetes deleted, so that an alert still reported for the
+// node is recorded on that incident instead of being dropped.
+type RemovedMachineSignals interface {
+	RemovedMachineOf(ctx context.Context, node string) bool
+}
+
 // AcceleratorReportBackend is the narrow optional extension for the
 // versioned accelerator-preflight report. It intentionally remains separate
 // while the controller/store integration lands: a controller that has not
@@ -696,7 +703,7 @@ func (s *Server) ingestAlerts(w http.ResponseWriter, r *http.Request, alerts []d
 		// identity comes from spoofable alert labels, so an alert for a node the
 		// controller has never seen must not be allowed to drive remediation on an
 		// arbitrary target. Drop it (loudly) rather than opening an incident.
-		if !s.alertTargetKnown(r.Context(), sig.Target.Node) {
+		if !s.alertTargetKnown(r.Context(), sig.Target.Node, s.removedMachineOf) {
 			metrics.AuthFailures.WithLabelValues("webhook").Inc()
 			slog.Warn("dropping Alertmanager alert for unknown node",
 				"node", sig.Target.Node, "remote", remoteSource(r))
@@ -729,11 +736,14 @@ func (s *Server) ingestAlerts(w http.ResponseWriter, r *http.Request, alerts []d
 // is disabled, which the installation allows outside Paused mode) it cannot
 // verify and returns true rather than dropping every alert; with the operator
 // backend wired, an unknown or spoofed node label is dropped, and so is a node
-// whose record carries the controller's "gone" mark. Either way the
+// whose record carries the controller's "gone" mark unless removedMachineOf
+// says an incident removed its machine: alert rules that look back over a
+// window go on reporting the machine, and the incident records what they
+// report. Either way the
 // label, as the signal carries it, must be a name the Kubernetes API can give
 // a node: it becomes part of the incident's ID, which notifications and the
 // commands they print carry.
-func (s *Server) alertTargetKnown(ctx context.Context, node string) bool {
+func (s *Server) alertTargetKnown(ctx context.Context, node string, removedMachineOf func(context.Context, string) bool) bool {
 	if len(validation.IsDNS1123Subdomain(node)) != 0 {
 		return false
 	}
@@ -741,7 +751,17 @@ func (s *Server) alertTargetKnown(ctx context.Context, node string) bool {
 		return true
 	}
 	n, err := s.operator.Node(ctx, node)
-	return err == nil && n != nil && n.DeletedAt == nil
+	if err != nil || n == nil {
+		return false
+	}
+	return n.DeletedAt == nil || removedMachineOf(ctx, node)
+}
+
+// removedMachineOf asks the backend whether an incident removed the machine
+// of node, a node Kubernetes deleted. A backend that cannot say never has.
+func (s *Server) removedMachineOf(ctx context.Context, node string) bool {
+	removed, ok := s.backend.(RemovedMachineSignals)
+	return ok && removed.RemovedMachineOf(ctx, node)
 }
 
 // handleAgentEvent ingests the fast-path XID events.

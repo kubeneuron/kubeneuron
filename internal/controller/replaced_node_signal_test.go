@@ -1221,3 +1221,37 @@ func TestSignalRecordedAfterTheEndShiftsNothing(t *testing.T) {
 		t.Errorf("pruned %d incidents and %d audit entries, want the incident and its %d entries", stats.Incidents, stats.Audit, len(afterTrail))
 	}
 }
+
+// The webhook drops an alert for a node Kubernetes deleted unless an incident
+// removed its machine and still takes what is reported for it.
+func TestRemovedMachineOfSaysWhichIncidentTakesTheAlertsOfADeletedNode(t *testing.T) {
+	ctx := context.Background()
+	c, _, _, _ := replacedNodeFixture(t, replacing(types.StateVerifying, types.SuccessorReplaced))
+	if !c.RemovedMachineOf(ctx, "node-a") {
+		t.Error("an incident verifying the replacement of node-a's machine does not take its alerts")
+	}
+	if c.RemovedMachineOf(ctx, "node-b") {
+		t.Error("node-b, with no incident, takes alerts of an incident")
+	}
+
+	c, _, _, _ = replacedNodeFixture(t, replacing(types.StateVerifying, ""))
+	if c.RemovedMachineOf(ctx, "node-a") {
+		t.Error("an incident that removed no machine takes the alerts of its node")
+	}
+
+	ended := replacing(types.StateResolved, types.SuccessorReplaced)
+	long := time.Now().Add(-replacedNodeSignalWindow - time.Minute)
+	ended.ResolvedAt, ended.StateChangedAt, ended.UpdatedAt = &long, long, long
+	c, _, _, _ = replacedNodeFixture(t, ended)
+	if c.RemovedMachineOf(ctx, "node-a") {
+		t.Error("an incident resolved longer ago than the window takes the alerts of its node")
+	}
+
+	recent := replacing(types.StateResolved, types.SuccessorReplaced)
+	now := time.Now().Add(-time.Minute)
+	recent.ResolvedAt, recent.StateChangedAt, recent.UpdatedAt = &now, now, now
+	c, _, _, _ = replacedNodeFixture(t, recent)
+	if !c.RemovedMachineOf(ctx, "node-a") {
+		t.Error("an incident resolved a minute ago does not take the alerts of its node")
+	}
+}
