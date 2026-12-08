@@ -70,37 +70,38 @@ func (q *Queries) ReleaseNodeRemediation(ctx context.Context, incidentID string)
 }
 
 // ReleaseRepairFollowers lets each waiting incident seek a new authorization
-// when approval ended before the owner executed a step.
-func (q *Queries) ReleaseRepairFollowers(ctx context.Context, ownerID string, at time.Time, reason string) error {
+// when approval ended before the owner executed a step. It returns how many
+// it released.
+func (q *Queries) ReleaseRepairFollowers(ctx context.Context, ownerID string, at time.Time, reason string) (int, error) {
 	rows, err := q.db.QueryContext(ctx, "DELETE FROM node_remediation_followers WHERE owner_id=? RETURNING incident_id", ownerID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			_ = rows.Close()
-			return err
+			return 0, err
 		}
 		ids = append(ids, id)
 	}
 	if err := rows.Close(); err != nil {
-		return err
+		return 0, err
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	for _, id := range ids {
 		inc, err := q.GetIncident(ctx, id)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if err := q.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: at, Actor: "system", Action: "node-repair-released", FromState: inc.State, ToState: inc.State, Params: map[string]string{"owner_id": ownerID}, Result: "previous owner released repair: " + reason}); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	return len(ids), nil
 }
 
 // ClaimRepairStep admits concurrent device steps or one node step. The
@@ -228,10 +229,14 @@ func (q *Queries) ListRepairNodeIdentities(ctx context.Context) ([]types.Node, e
 	return nodes, rows.Err()
 }
 
-// ListRepairClaims lists the owner of each node repair with the owner's state.
+// ListRepairClaims lists the owner of each node repair with the owner's state,
+// and, without a node, each incident that others still wait for although its
+// claim is gone, as when the node vanished.
 func (q *Queries) ListRepairClaims(ctx context.Context) ([]store.RepairClaim, error) {
 	rows, err := q.db.QueryContext(ctx, `SELECT o.node,o.node_uid,o.incident_id,i.state FROM node_remediation_owners AS o
- JOIN incidents AS i ON i.id=o.incident_id ORDER BY o.incident_id`)
+ JOIN incidents AS i ON i.id=o.incident_id
+ UNION SELECT '','',f.owner_id,i.state FROM node_remediation_followers AS f JOIN incidents AS i ON i.id=f.owner_id
+ WHERE NOT EXISTS (SELECT 1 FROM node_remediation_owners AS o WHERE o.incident_id=f.owner_id) ORDER BY 3`)
 	if err != nil {
 		return nil, err
 	}

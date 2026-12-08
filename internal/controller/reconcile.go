@@ -1767,7 +1767,7 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 			}
 		}
 		if releaseRepair && releaseFollowers {
-			if err := tx.ReleaseRepairFollowers(ctx, inc.ID, now, result); err != nil {
+			if _, err := tx.ReleaseRepairFollowers(ctx, inc.ID, now, result); err != nil {
 				return err
 			}
 		}

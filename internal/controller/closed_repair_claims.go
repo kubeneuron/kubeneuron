@@ -76,7 +76,9 @@ func releasedAfterClose(inc *types.Incident, trail func() ([]*types.AuditEntry, 
 // when a pass took the claim for an incident it had read before an operator
 // resolved it, or as when a cloud operation that kept the claim at the close
 // ended after it. Until then every later incident on the node waits for the
-// closed one. The incidents that waited take the repair on their next pass.
+// closed one. It also lets go the incidents that still wait for a closed
+// incident whose claim went with its vanished node. The incidents that
+// waited take the repair on their next pass.
 func (c *Controller) releaseRepairsOfClosedIncidents(ctx context.Context) {
 	claims, err := c.store.ListRepairClaims(ctx)
 	if err != nil {
@@ -88,10 +90,14 @@ func (c *Controller) releaseRepairsOfClosedIncidents(ctx context.Context) {
 			continue
 		}
 		var released bool
+		node := claim.Node
 		err := c.store.WithTx(ctx, func(tx store.Tx) error {
-			owner, err := tx.NodeRemediationOwner(ctx, claim.Node, claim.NodeUID)
-			if err != nil || owner != claim.IncidentID {
-				return err
+			owner := claim.IncidentID
+			if claim.NodeUID != "" {
+				var err error
+				if owner, err = tx.NodeRemediationOwner(ctx, claim.Node, claim.NodeUID); err != nil || owner != claim.IncidentID {
+					return err
+				}
 			}
 			inc, err := tx.GetIncident(ctx, owner)
 			if err != nil {
@@ -103,20 +109,31 @@ func (c *Controller) releaseRepairsOfClosedIncidents(ctx context.Context) {
 			if err != nil || !release {
 				return err
 			}
+			// A claim listed without a node went with its vanished node,
+			// while the incidents that waited for it still wait.
+			gone := claim.NodeUID == ""
+			if gone && !followers {
+				return nil
+			}
 			now := time.Now()
 			if followers {
-				if err := tx.ReleaseRepairFollowers(ctx, owner, now, "it was closed and still held the repair"); err != nil {
+				n, err := tx.ReleaseRepairFollowers(ctx, owner, now, "it was closed and still held the repair")
+				if err != nil || (gone && n == 0) {
 					return err
 				}
 			}
-			if err := tx.ReleaseNodeRemediation(ctx, owner); err != nil {
+			result := fmt.Sprintf("Released the repair of node %s, which this incident still held after it closed.", node)
+			if gone {
+				node = inc.Target.Node
+				result = fmt.Sprintf("Released the incidents that waited for this incident's repair of node %s after it closed.", node)
+			} else if err := tx.ReleaseNodeRemediation(ctx, owner); err != nil {
 				return err
 			}
 			released = true
 			return tx.AppendAudit(ctx, &types.AuditEntry{
 				IncidentID: owner, Time: now, FromState: inc.State, ToState: inc.State,
-				Actor: "system", Action: releaseNodeRepairAction, Params: map[string]string{"node": claim.Node},
-				Result: fmt.Sprintf("Released the repair of node %s, which this incident still held after it closed.", claim.Node),
+				Actor: "system", Action: releaseNodeRepairAction, Params: map[string]string{"node": node},
+				Result: result,
 			})
 		})
 		if err != nil {
@@ -124,7 +141,7 @@ func (c *Controller) releaseRepairsOfClosedIncidents(ctx context.Context) {
 			continue
 		}
 		if released {
-			c.log.Info("released the repair of a node that a closed incident still held", "incident", claim.IncidentID, "node", claim.Node)
+			c.log.Info("released the repair of a node that a closed incident still held", "incident", claim.IncidentID, "node", node)
 		}
 	}
 }

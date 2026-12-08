@@ -131,7 +131,7 @@ func (c *Controller) ResolveSettledCloudOperation(ctx context.Context, id, actor
 		if err := tx.UpdateIncident(ctx, inc); err != nil {
 			return err
 		}
-		if err := tx.ReleaseRepairFollowers(ctx, id, now, reason); err != nil {
+		if _, err := tx.ReleaseRepairFollowers(ctx, id, now, reason); err != nil {
 			return err
 		}
 		if err := tx.ReleaseNodeRemediation(ctx, id); err != nil {
