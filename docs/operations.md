@@ -453,15 +453,21 @@ failed poll no step other than a `notify.*` step starts. A single failed poll,
 such as a read while the kubelet swaps the mounted files, shows nothing
 beyond the log line. When the next poll fails too, KubeNeuron shows it:
 
-- the incident's audit shows `<step> held: the controller has failed to load
-  its configuration files and still runs the configuration it loaded before`
-  as a `recovery-held` row, with `config_reload_failed_since` in the row's
+- the incident's audit shows a `recovery-held` row that begins with
+  `<step> held: the controller has failed to load its configuration files and
+  still runs the configuration it loaded before` (or
+  `<step> held by policy <p>: …` under an automatic policy), with `config_reload_failed_since` in the row's
   params, and `kubeneuron_destructive_steps_deferred_total` counts it under
   `reason="config_not_loaded"`;
 - `GET /api/v1/runtime-config` returns `reload_failed_at`, the first failed
   poll since the last good load, without the error;
-- `kubeneuronctl status` prints `the controller has failed to load its
-  configuration files since <t>`;
+- `kubeneuronctl status` prints a line that begins with `the controller has
+  failed to load its configuration files since <t>`;
+- when a node pool's size is waiting to be set back after a remove-first
+  replacement, the incident's audit gets a `remove-first-held` row ending in
+  `held: the controller has failed to load its configuration files …`, and
+  `kubeneuronctl status` shows the pool as waiting for "the configuration
+  files to be loaded";
 - the leader sends one `config_not_loaded` notice per failure: per set of
   files that fails to load, and once for files it cannot read.
 
