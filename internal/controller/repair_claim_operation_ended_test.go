@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+// An incident closed while one of its cloud operations was open keeps the
+// repair of its node until the operation ends. The settlement command takes
+// only an operation that has not ended, so once the operation ends after the
+// close the janitors release the claim, and the incidents that waited go on
+// as when it ended before the close. An operation left for an operator
+// keeps the claim until the operator settles it.
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/safety"
+	storesqlite "github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+// restartOn is a new controller process on the store and the playbooks of c.
+func restartOn(t *testing.T, c *Controller, st *storesqlite.Store) *Controller {
+	t.Helper()
+	r := New(st, st, nil, safety.NewGate(safety.Limits{MaxConcurrentRemediations: 4, MaxConcurrentReboots: 1}),
+		safety.NewFlapDetector(3, 24*time.Hour), nil, nil, &recordingNotifier{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	r.SetEngine(c.runtimeConfig(context.Background()).Engine)
+	return r
+}
+
+// operationEnding is how one of an incident's cloud operations ends.
+type operationEnding struct {
+	successor bool // an add-first successor, else a remove-first plan
+	outcome   string
+	held      bool // the outcome leaves the operation for an operator
+}
+
+func (e operationEnding) open(ctx context.Context, t *testing.T, st *storesqlite.Store, id string) {
+	t.Helper()
+	inc := mustIncident(t, st, id)
+	if e.successor {
+		inc.Successor = &types.SuccessorRecord{Successor: cloud.Successor{Operation: "op-1"}}
+	} else {
+		inc.RemoveFirst = &types.RemoveFirstRecord{RemoveFirstPlan: cloud.RemoveFirstPlan{Operation: "op-1"}, Version: 1}
+	}
+	if err := st.UpdateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e operationEnding) end(ctx context.Context, t *testing.T, c *Controller, st *storesqlite.Store, id string) {
+	t.Helper()
+	var err error
+	if e.successor {
+		err = c.endSuccessor(ctx, mustIncident(t, st, id), e.outcome, "the cloud answered")
+	} else {
+		err = c.endRemoveFirst(ctx, mustIncident(t, st, id), e.outcome, "the cloud answered")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+var operationEndings = []operationEnding{
+	{false, types.RemoveFirstDeleteConfirmed, false},
+	{false, types.RemoveFirstRestored, false},
+	{false, types.RemoveFirstNotStarted, false},
+	{false, types.RemoveFirstNeedsOperator, true},
+	{true, types.SuccessorReplaced, false},
+	{true, types.SuccessorReleased, false},
+	{true, types.SuccessorNotCreated, false},
+	{true, types.SuccessorCapacityDenied, false},
+	{true, types.SuccessorHandedOver, true},
+}
+
+func (e operationEnding) String() string {
+	if e.successor {
+		return "successor " + e.outcome
+	}
+	return "remove-first " + e.outcome
+}
+
+func TestTheRepairIsReleasedOnceTheCloudOperationEnds(t *testing.T) {
+	for _, ending := range operationEndings {
+		for _, resolveFirst := range []bool{true, false} {
+			for _, restart := range []bool{false, true} {
+				name := ending.String()
+				if resolveFirst {
+					name += "/resolve then end"
+				} else {
+					name += "/end then resolve"
+				}
+				if restart {
+					name += "/restart between"
+				}
+				t.Run(name, func(t *testing.T) {
+					ctx := context.Background()
+					c, st, _ := claimFixture(t)
+					first := openOnClaimNode(t, c, st, claimClasses[0])
+					if got := step(t, c, st, first.ID, 3); got.State != types.StateAwaitingApproval || claimOwner(t, st) != first.ID {
+						t.Fatalf("first incident %s, owner %q; want AWAITING_APPROVAL, owning the repair", got.State, claimOwner(t, st))
+					}
+					next := openOnClaimNode(t, c, st, claimClasses[1])
+					if got := step(t, c, st, next.ID, 3); got.State != types.StateEvaluating ||
+						!auditHas(trail(t, st, next.ID), "wait-for-node-repair", "node repair is owned by incident "+first.ID) {
+						t.Fatalf("next incident %s, want EVALUATING, waiting for %s%s", got.State, first.ID, dump(trail(t, st, next.ID)))
+					}
+					ending.open(ctx, t, st, first.ID)
+
+					events := []func(*Controller){
+						func(c *Controller) { resolveByHand(ctx, t, c, first.ID) },
+						func(c *Controller) { ending.end(ctx, t, c, st, first.ID) },
+					}
+					if !resolveFirst {
+						events[0], events[1] = events[1], events[0]
+					}
+					events[0](c)
+					if restart {
+						c = restartOn(t, c, st)
+					}
+					events[1](c)
+					if got := mustIncident(t, st, first.ID); got.State != types.StateResolved {
+						t.Fatalf("first incident %s, want RESOLVED", got.State)
+					}
+					c.releaseRepairsOfClosedIncidents(ctx)
+					c.releaseRepairsOfClosedIncidents(ctx)
+
+					released := countAudit(trail(t, st, next.ID), "node-repair-released")
+					if ending.held {
+						want := first.ID
+						if owner := claimOwner(t, st); owner != want || released != 0 {
+							t.Fatalf("%q owns the repair, next incident released %d times; want %q, the next incident waiting", owner, released, want)
+						}
+						if got := step(t, c, st, next.ID, 2); got.State != types.StateEvaluating {
+							t.Fatalf("next incident %s, want EVALUATING, still waiting%s", got.State, dump(trail(t, st, next.ID)))
+						}
+						return
+					}
+					if owner := claimOwner(t, st); owner != "" || released != 1 {
+						t.Fatalf("%q owns the repair, next incident released %d times; want nobody, released once%s",
+							owner, released, dump(trail(t, st, first.ID)))
+					}
+					// The janitors release it only when the close could not.
+					want := 0
+					if resolveFirst {
+						want = 1
+					}
+					if n := countAudit(trail(t, st, first.ID), releaseNodeRepairAction); n != want {
+						t.Fatalf("%d releases by the janitors recorded, want %d", n, want)
+					}
+					// The incident that waited takes the repair of the node
+					// that is still there and asks for its own approval.
+					if got := step(t, c, st, next.ID, 2); got.State != types.StateAwaitingApproval || claimOwner(t, st) != next.ID {
+						t.Fatalf("next incident %s, owner %q; want AWAITING_APPROVAL, owning the repair%s",
+							got.State, claimOwner(t, st), dump(trail(t, st, next.ID)))
+					}
+				})
+			}
+		}
+	}
+}

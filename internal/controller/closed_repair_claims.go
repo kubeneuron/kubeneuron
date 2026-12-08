@@ -45,19 +45,17 @@ func releasedByClose(inc *types.Incident, from, to types.IncidentState, action s
 }
 
 // releasedAfterClose says whether a closed incident holds a claim that its
-// close would have released, and whether the incidents waiting for it go
-// with it. A cloud operation that ended after the close was open when the
-// incident closed, and kept the claim then; such a claim is kept, as is one
-// whose close the trail does not show. trail is read only when no cloud
-// operation keeps the claim.
+// close would have released with its cloud operations as they are now, and
+// whether the incidents waiting for it go with it. A cloud operation still
+// open, or left for an operator, keeps the claim. One that ended after the
+// close kept the claim at the close, and nothing else releases it once it
+// has ended: the settlement command accepts only an operation not yet ended.
+// Its claim is released as if the operation had ended before the close. A
+// claim whose close the trail does not show is kept. trail is read only when
+// no cloud operation keeps the claim.
 func releasedAfterClose(inc *types.Incident, trail func() ([]*types.AuditEntry, error)) (claim, followers bool, err error) {
-	if !inc.State.Terminal() {
+	if !inc.State.Terminal() || cloudOperationUnsettled(inc) {
 		return false, false, nil
-	}
-	for _, ended := range cloudOperationEnds(inc) {
-		if ended == nil || ended.After(inc.StateChangedAt) {
-			return false, false, nil
-		}
 	}
 	entries, err := trail()
 	if err != nil {
@@ -73,23 +71,11 @@ func releasedAfterClose(inc *types.Incident, trail func() ([]*types.AuditEntry, 
 	return false, false, nil
 }
 
-// cloudOperationEnds lists when each of the incident's cloud operations
-// ended, nil for one that has not.
-func cloudOperationEnds(inc *types.Incident) []*time.Time {
-	var ends []*time.Time
-	if inc.Successor != nil {
-		ends = append(ends, inc.Successor.EndedAt)
-	}
-	if inc.RemoveFirst != nil {
-		ends = append(ends, inc.RemoveFirst.EndedAt)
-	}
-	return ends
-}
-
 // releaseRepairsOfClosedIncidents releases the repair of a node that a
 // closed incident still holds although its close would have released it, as
 // when a pass took the claim for an incident it had read before an operator
-// resolved it. Until then every later incident on the node waits for the
+// resolved it, or as when a cloud operation that kept the claim at the close
+// ended after it. Until then every later incident on the node waits for the
 // closed one. The incidents that waited take the repair on their next pass.
 func (c *Controller) releaseRepairsOfClosedIncidents(ctx context.Context) {
 	claims, err := c.store.ListRepairClaims(ctx)
