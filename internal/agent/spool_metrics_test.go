@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -394,12 +395,16 @@ func TestHandleDetectionSpoolsOnceWhenDroppingTheOldestFails(t *testing.T) {
 func TestFlushSpoolWarnsOfAFailedDirectorySyncAfterCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	posts := 0
+	var posts atomic.Int32
 	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/events" {
-			if posts++; posts == 2 {
-				cancel()
-			}
+		if r.URL.Path == "/api/v1/events" && posts.Add(1) == 2 {
+			// The second post gets no answer before the agent gives it up
+			// on the cancellation, so its event stays in the spool. An
+			// answer sent with the cancellation could reach the agent first.
+			cancel()
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+			return
 		}
 		w.WriteHeader(http.StatusAccepted)
 	}))
