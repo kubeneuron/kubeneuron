@@ -5,6 +5,7 @@ package safety
 import (
 	"context"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -43,6 +44,90 @@ func NewFlapDetector(threshold int, window time.Duration) *FlapDetector {
 		pendingResolve: map[string]time.Time{},
 		now:            time.Now,
 	}
+}
+
+// Window is the time within which resolutions and reopens of a pair count.
+func (f *FlapDetector) Window() time.Duration {
+	if f.threshold <= 0 {
+		return 0
+	}
+	return f.window
+}
+
+// FlapHistory is what the store says of one incident for the flap history:
+// when it opened, and when it resolved in a way that counts as a resolution
+// of its pair, or zero.
+type FlapHistory struct {
+	Target   types.Target
+	Class    types.ProblemClass
+	Opened   time.Time
+	Resolved time.Time
+}
+
+// Rebuild adds to the detector the resolutions and reopens that history,
+// read from the store, shows, so flap history whose write was lost, or never
+// made because the process ended first, counts after a restart. A reopen is
+// an incident that opened while a resolution of its pair inside the window
+// had not yet been followed by another incident. Of the reopens of a pair,
+// the longer list of the detector's and the store's stays. A resolution not
+// yet followed by an incident is kept, from the detector or from the store,
+// unless the store shows an incident of the pair opened after it.
+func (f *FlapDetector) Rebuild(history []FlapHistory) {
+	if f.threshold <= 0 {
+		return
+	}
+	type event struct {
+		at   time.Time
+		open bool
+	}
+	byKey := map[string][]event{}
+	for _, h := range history {
+		key := targetKey(h.Target) + "|" + string(h.Class)
+		byKey[key] = append(byKey[key], event{at: h.Opened, open: true})
+		if !h.Resolved.IsZero() {
+			byKey[key] = append(byKey[key], event{at: h.Resolved})
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cutoff := f.now().Add(-f.window)
+	for key, events := range byKey {
+		// At the same instant a resolution goes first: the next incident of
+		// a pair opens after the one before it closed.
+		sort.SliceStable(events, func(i, j int) bool {
+			if events[i].at.Equal(events[j].at) {
+				return !events[i].open && events[j].open
+			}
+			return events[i].at.Before(events[j].at)
+		})
+		var reopens []time.Time
+		var pending, lastOpen time.Time
+		for _, e := range events {
+			if !e.open {
+				pending = e.at
+				continue
+			}
+			if !pending.IsZero() && pending.After(e.at.Add(-f.window)) && e.at.After(cutoff) {
+				reopens = append(reopens, e.at)
+			}
+			pending, lastOpen = time.Time{}, e.at
+		}
+		if len(reopens) > len(f.reopens[key]) {
+			f.reopens[key] = reopens
+		}
+		if held, ok := f.pendingResolve[key]; ok && held.After(pending) && held.After(lastOpen) {
+			pending = held
+		}
+		if pending.IsZero() {
+			delete(f.pendingResolve, key)
+		} else {
+			f.pendingResolve[key] = pending
+		}
+	}
+	f.gcLocked()
+	persistCtx, cancel := boundedStateContext(context.Background())
+	f.persistLocked(persistCtx)
+	cancel()
 }
 
 // RecordResolved registers that an incident on (target, class) resolved. The

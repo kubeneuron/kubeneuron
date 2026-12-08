@@ -171,6 +171,11 @@ func (c *Controller) advanceOpen(ctx context.Context, inc *types.Incident) (err 
 		return err
 	}
 	flapping := false
+	if c.flap != nil && c.gate != nil && c.gate.Uncounted() {
+		// The flap history is read back from the store with the count: until
+		// then, an incident that may be flapping waits here.
+		return nil
+	}
 	if c.flap != nil {
 		var undoReopen func()
 		flapping, undoReopen = c.flap.Reopen(inc.Target, inc.Class)

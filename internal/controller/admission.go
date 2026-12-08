@@ -14,6 +14,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
+	"github.com/kubeneuron/kubeneuron/internal/safety"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -66,6 +67,9 @@ func (c *Controller) RebuildGateOccupancy(ctx context.Context) error {
 			types.StateExecuting, types.StateVerifying,
 		},
 	})
+	if err == nil {
+		err = c.rebuildResolvedHistory(ctx)
+	}
 	if err != nil {
 		c.gate.SetUncounted(true)
 		return err
@@ -103,6 +107,77 @@ func (c *Controller) RebuildGateOccupancy(ctx context.Context) error {
 	}
 	c.releasedUncounted = nil
 	c.gate.SetUncounted(false)
+	return nil
+}
+
+// flapResolutions are the actions of the RESOLVED transitions that record a
+// resolution with the flap detector.
+var flapResolutions = map[string]bool{
+	"resolve": true, "observe-quiet": true, "agent-reports-again": true,
+	"node-replaced": true, "node-unknown": true,
+}
+
+// rebuildResolvedHistory gives the gate the playbook cooldowns, and the flap
+// detector the resolutions and reopens, that the incidents in the store show
+// within the longest cooldown and the flap window. Both are written to the
+// state store after the RESOLVED transition commits, and best effort: a
+// failed write, or a process that ended in between, would otherwise lose
+// them. A cooldown counts from the incident's resolution, with the cooldown
+// its playbook has now, and only after a live recovery, as when it is
+// recorded.
+func (c *Controller) rebuildResolvedHistory(ctx context.Context) error {
+	engine := c.currentEngine()
+	var span time.Duration
+	if c.flap != nil {
+		span = c.flap.Window()
+	}
+	if engine != nil {
+		span = max(span, engine.MaxCooldown())
+	}
+	if span <= 0 {
+		return nil
+	}
+	incidents, err := c.store.ListIncidents(ctx, store.IncidentFilter{ActiveSince: time.Now().Add(-span)})
+	if err != nil {
+		return err
+	}
+	var cooldowns []safety.Cooldown
+	history := make([]safety.FlapHistory, 0, len(incidents))
+	for _, inc := range incidents {
+		h := safety.FlapHistory{Target: inc.Target, Class: inc.Class, Opened: inc.OpenedAt}
+		if inc.State == types.StateResolved && inc.ResolvedAt != nil {
+			trail, err := c.store.AuditTrail(ctx, inc.ID)
+			if err != nil {
+				return err
+			}
+			resolved := resolvingEntry(trail)
+			if resolved != nil && flapResolutions[resolved.Action] {
+				h.Resolved = *inc.ResolvedAt
+			}
+			if resolved != nil && resolved.Action == "resolve" && !resolved.DryRun && engine != nil && !c.simulating(ctx, inc) {
+				if book, ok := engine.Playbook(inc.Playbook); ok && book.Cooldown.Std() > 0 {
+					cooldowns = append(cooldowns, safety.Cooldown{Target: inc.Target,
+						Action: playbookCooldownAction(inc.Playbook), Until: inc.ResolvedAt.Add(book.Cooldown.Std())})
+				}
+			}
+		}
+		history = append(history, h)
+	}
+	c.gate.RestoreCooldowns(cooldowns)
+	if c.flap != nil {
+		c.flap.Rebuild(history)
+	}
+	return nil
+}
+
+// resolvingEntry is the audit entry of the incident's last transition to
+// RESOLVED, or nil.
+func resolvingEntry(trail []*types.AuditEntry) *types.AuditEntry {
+	for i := len(trail) - 1; i >= 0; i-- {
+		if e := trail[i]; e.ToState == types.StateResolved && e.FromState != types.StateResolved {
+			return e
+		}
+	}
 	return nil
 }
 

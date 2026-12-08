@@ -443,6 +443,41 @@ func (g *Gate) RecordCooldown(target types.Target, action types.ActionType, cool
 	cancel()
 }
 
+// Cooldown is a cooldown read back from the store: the pair of target and
+// action may not run again before Until.
+type Cooldown struct {
+	Target types.Target
+	Action types.ActionType
+	Until  time.Time
+}
+
+// RestoreCooldowns keeps the cooldowns that resolutions recorded in the store
+// started, so a cooldown whose write was lost, or never made because the
+// process ended first, holds after a restart. A cooldown that already ended
+// is dropped, and one that ends later than the restored one stays.
+func (g *Gate) RestoreCooldowns(cooldowns []Cooldown) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now, changed := g.now(), false
+	for _, c := range cooldowns {
+		key := targetKey(c.Target) + "|" + string(c.Action)
+		if !c.Until.After(now) {
+			continue
+		}
+		if held, ok := g.cooldownUntil[key]; ok && !held.Before(c.Until) {
+			continue
+		}
+		g.cooldownUntil[key], changed = c.Until, true
+	}
+	if !changed {
+		return
+	}
+	g.pruneCooldownsLocked()
+	persistCtx, cancel := boundedStateContext(context.Background())
+	g.persistLocked(persistCtx)
+	cancel()
+}
+
 // CooldownRemaining reports how long the (target, action) pair remains in
 // cooldown; zero means it may run now.
 func (g *Gate) CooldownRemaining(target types.Target, action types.ActionType) time.Duration {
