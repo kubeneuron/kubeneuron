@@ -399,6 +399,7 @@ func TestGKEAutoscaledPoolRestartBetweenTheRecordAndTheAnswer(t *testing.T) {
 			id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
 			crashWhen(t, c, st, id, func(*types.Incident) bool { return g.reached() })
 			c = restartWith(t, c, st, g)
+			repeatDue(t, c, st, id)
 			passes := 0
 			inc, entries := reconcileUntil(t, c, st, id, func(*types.Incident, []*types.AuditEntry) bool { passes++; return passes == 5 })
 			deletes, retries := g.sent()
