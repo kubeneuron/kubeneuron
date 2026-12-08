@@ -1837,6 +1837,11 @@ func (c *Core) claimNextActionOn(ctx context.Context, db DBTX, node, bootID stri
 	// the claim itself, because an agent can poll before that pass runs. An
 	// action with no health-check run of its ID, such as an incident's or a
 	// janitor's, is not affected.
+	//
+	// On a node a GPUNodeConfig pauses, the claim gives only
+	// restore_accelerator_host, as under the global pause, and so nothing else
+	// that was queued before the pause reaches the node. The pause is read in
+	// this statement, not by a query of its own.
 	candidateTypeFilter := ""
 	if onlyType != "" {
 		candidateTypeFilter = " AND candidate.type=?"
@@ -1845,7 +1850,8 @@ func (c *Core) claimNextActionOn(ctx context.Context, db DBTX, node, bootID stri
 	if onlyType != "" {
 		claimArgs = append(claimArgs, string(onlyType))
 	}
-	claimArgs = append(claimArgs, nowNS, MaxActionAttempts, nowNS, string(types.ResourceHealthCheckRun), nowNS)
+	claimArgs = append(claimArgs, nowNS, MaxActionAttempts, nowNS, string(types.ResourceHealthCheckRun),
+		string(types.ActionRestoreAcceleratorHost), nowNS)
 	row := db.QueryRowContext(ctx, `
 		UPDATE actions
 		SET state='leased', lease_token=?,
@@ -1876,6 +1882,12 @@ func (c *Core) claimNextActionOn(ctx context.Context, db DBTX, node, bootID stri
 				  AND run.id=`+healthCheckRunOfCandidate+`
 				  AND run.state<>'queued'
 			  )
+			  AND (candidate.type=?
+			       OR NOT EXISTS (
+				SELECT 1 FROM nodes AS paused
+				WHERE paused.name=candidate.node
+				  AND paused.paused<>0
+			  ))
 			ORDER BY candidate.created_at, candidate.id
 			LIMIT 1
 		)
