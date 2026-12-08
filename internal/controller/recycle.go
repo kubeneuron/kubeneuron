@@ -149,7 +149,9 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 		}
 		if named != "" {
 			// Not written, the replacement is still found by its pool.
-			_ = c.recordReplacementInstance(ctx, inc, pin, named)
+			if err := c.recordReplacementInstance(ctx, inc, pin, named); err != nil {
+				c.log.Warn("recording the replacement's instance failed; the replacement is looked for in its pool", "incident", inc.ID, "err", err)
+			}
 		}
 		// Termination is not proof of replacement or accelerator recovery.
 		return okResult(inc, "terminated the instance behind "+node+"; KubeNeuron now waits for the replacement node and checks it"), nil
