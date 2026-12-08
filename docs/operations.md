@@ -359,7 +359,11 @@ already running without a restart. The step does not continue, and is
 evaluated again, when the installation was switched to dry-run or the step no
 longer queues that action. An action no agent holds, one never taken or one
 whose lease has expired, is then withdrawn; the result of an action under an
-unexpired lease is recorded in the audit trail when it arrives. When automation
+unexpired lease is recorded in the audit trail when it arrives.
+When the step, evaluated again, queues a different action under the same
+action ID, it fails with `FAILED: the action ID of this step already holds a
+different action, so this step's action was not sent to the node`.
+When automation
 or the node is paused, or the policy is dry-run, an action no agent holds is
 withdrawn and the step is evaluated again, but an action under an unexpired
 lease is waited for. Steps

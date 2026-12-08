@@ -365,6 +365,23 @@ During and after the upgrade:
   drain. An incident with an agent step on a node whose agent exits with code
   78 waits before that step and needs an operator after 15 minutes. Read from
   the code.
+- **Playbooks changed while an incident is in progress.** When a controller
+  restarts in the middle of an agent step whose action or parameters were
+  changed in the configuration since the action was queued, the step now fails
+  with `FAILED: the action ID of this step already holds a different action,
+  so this step's action was not sent to the node`, and the playbook named in
+  its `spec.onFailure.playbookRef` (`on_failure.escalate_to` in a playbook
+  file) runs or the incident goes to a person (see Fixed in the changelog).
+  Before, the step was recorded as done with the earlier action's result.
+  Change the steps of a playbook when no incident is in the middle of it, or
+  expect this failure for such an incident. An upgrade does not change your
+  playbooks by itself: the installer keeps the GPUPlaybook resources that
+  exist. If you replace the playbooks of v1.0.0-rc.1 or v1.0.0-rc.2 with the
+  current ones, two steps differ in their parameters: the `collect-bundle`
+  step of `kubeneuron-rma` (`rma` in the playbook files) no longer sets
+  `diag_level`, and the `reinstall` step of `driver-reinstall` (playbook files
+  only) no longer sets `script`. Replace them when no incident is in the
+  middle of one of these steps. Read from the code.
 
 To return to v1.0.0-rc.3, apply the install manifest, the chart or
 `install.sh` of v1.0.0-rc.3 and set the images back, as under
