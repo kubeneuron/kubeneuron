@@ -54,7 +54,7 @@ func (c *Controller) storeFloor(ctx context.Context) HistoryFloor {
 	floor := c.HistoryFloor(ctx)
 	if c.flap != nil && c.flap.Window() > floor.Window {
 		floor = HistoryFloor{Window: c.flap.Window(),
-			Reason: "the flap history is read back from the incidents of the last " + store.InHours(c.flap.Window()) + " (flapWindow)"}
+			Reason: "flapWindow is " + store.InHours(c.flap.Window())}
 	}
 	if engine := c.runtimeConfig(ctx).Engine; engine != nil {
 		if name, cooldown := engine.LongestCooldown(); cooldown > floor.Window {

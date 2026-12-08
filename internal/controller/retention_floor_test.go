@@ -54,7 +54,7 @@ func TestStoreRetentionCoversTheFlapWindowAndPlaybookCooldowns(t *testing.T) {
 		reason            string
 	}{
 		{"a flap window longer than the floor", time.Hour, 3 * day, day, 3 * day,
-			"the flap history is read back from the incidents of the last 72h (flapWindow)"},
+			"flapWindow is 72h"},
 		{"a cooldown longer than the flap window", 4 * day, 3 * day, day, 4 * day, "playbook rig has cooldown 96h"},
 		{"both within the floor", time.Hour, time.Hour, day, day, "training reports go to the incidents of the last 24h"},
 		{"a retention longer than both", 4 * day, 3 * day, 10 * day, 10 * day, "playbook rig has cooldown 96h"},
