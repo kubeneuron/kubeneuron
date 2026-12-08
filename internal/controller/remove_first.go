@@ -542,7 +542,8 @@ func (c *Controller) sweepTargetedDelete(ctx context.Context, inc *types.Inciden
 
 // Re-evaluate a repeat as a new mutation. An earlier approval alone cannot
 // authorize another delete following a controller restart. The repeat is
-// recorded before it is sent. It reports whether the platform was asked.
+// recorded just before it is sent. It reports whether the platform was asked
+// and nothing failed to be recorded.
 func (c *Controller) retryTargetedDelete(ctx context.Context, inc *types.Incident, state removefirst.Observation) (bool, error) {
 	rec := inc.RemoveFirst
 	c.runtimeMu.RLock()
@@ -557,18 +558,23 @@ func (c *Controller) retryTargetedDelete(ctx context.Context, inc *types.Inciden
 		return false, err
 	}
 	target, ok := c.platform.(interface {
-		RetryPinnedDelete(context.Context, cloud.NodeIdentity, string, string, removefirst.Observation) error
+		RetryPinnedDelete(context.Context, cloud.NodeIdentity, string, string, removefirst.Observation, func() error) error
 	})
 	if !ok {
 		return false, nil
 	}
-	if err := c.saveRemoveFirst(ctx, inc, rec.Clone(), deleteRepeatAction,
-		fmt.Sprintf("the cloud still listed machine %s; sending its delete again", rec.MachineName)); err != nil {
-		return false, err
-	}
 	callCtx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 	defer cancel()
-	return true, target.RetryPinnedDelete(callCtx, *inc.RemoveFirst.DeleteTarget, rec.Pool, rec.MachineName, state)
+	// Only a delete that goes out is recorded: a provider with no way to
+	// repeat it sends nothing. A repeat that could not be recorded is tried
+	// again on the next pass.
+	var recordErr error
+	err := target.RetryPinnedDelete(callCtx, *rec.DeleteTarget, rec.Pool, rec.MachineName, state, func() error {
+		recordErr = c.saveRemoveFirst(ctx, inc, rec.Clone(), deleteRepeatAction,
+			fmt.Sprintf("the cloud still listed machine %s; sending its delete again", rec.MachineName))
+		return recordErr
+	})
+	return recordErr == nil, err
 }
 
 func restoreHandover(err error, pool, planned, id string) handover {

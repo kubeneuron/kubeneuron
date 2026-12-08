@@ -235,7 +235,7 @@ func (g *gkePool) ObservePinnedDelete(ctx context.Context, pin cloud.NodeIdentit
 	return removefirst.Listed, nil
 }
 
-func (g *gkePool) RetryPinnedDelete(ctx context.Context, pin cloud.NodeIdentity, _, _ string, state removefirst.Observation) error {
+func (g *gkePool) RetryPinnedDelete(ctx context.Context, pin cloud.NodeIdentity, _, _ string, state removefirst.Observation, _ func() error) error {
 	g.set(func(g *gkePool) { g.retries++ })
 	v, err := g.RecoveryEligibility(ctx, pin)
 	if err != nil {
@@ -379,7 +379,7 @@ func TestGKEAutoscaledPoolRestartBeforeTheRecord(t *testing.T) {
 // The same pool: the controller ends between the record and the delete's
 // answer. The restarted controller does not send the delete again, whether
 // it was sent or not: the machine reads as still in its pool, or as unknown,
-// as when the group of its pool cannot be read.
+// as when the group of its pool cannot be read. No repeat is recorded either.
 // The record stays open, and an hour after it was made the incident goes to
 // a person with what to check and the command that settles it.
 func TestGKEAutoscaledPoolRestartBetweenTheRecordAndTheAnswer(t *testing.T) {
@@ -408,6 +408,11 @@ func TestGKEAutoscaledPoolRestartBetweenTheRecordAndTheAnswer(t *testing.T) {
 			}
 			if listed := tc.hold == holdBeforeDelete; listed != (retries > 0) {
 				t.Fatalf("asked to send the delete again %d times", retries)
+			}
+			for _, e := range entries {
+				if e.Action == deleteRepeatAction {
+					t.Fatalf("a repeat recorded where none is sent%s", dump(entries))
+				}
 			}
 			inc.RemoveFirst.PlannedAt = time.Now().Add(-removeFirstDeadline)
 			if err := st.UpdateIncident(context.Background(), inc); err != nil {

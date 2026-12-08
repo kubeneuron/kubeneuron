@@ -348,7 +348,10 @@ func (p *lostGrowPlatform) ObservePinnedDelete(context.Context, cloud.NodeIdenti
 	return p.deleteState, p.deleteErr
 }
 
-func (p *lostGrowPlatform) RetryPinnedDelete(context.Context, cloud.NodeIdentity, string, string, removefirst.Observation) error {
+func (p *lostGrowPlatform) RetryPinnedDelete(_ context.Context, _ cloud.NodeIdentity, _, _ string, _ removefirst.Observation, record func() error) error {
+	if err := record(); err != nil {
+		return err
+	}
 	p.retries++
 	p.deleteState = removefirst.Deleted
 	return nil
