@@ -618,8 +618,12 @@ a live cluster.
 
 For an active diagnostic request the snapshot can carry `health_check_stop_reason`.
 `HealthCheckPaused` means automation is paused. `HealthCheckDryRun` means the
-installation is in DryRun. Either reason blocks Quick and Extended checks.
-Passive checks read existing evidence and omit this field.
+installation is in DryRun. `HealthCheckNodePaused` means a `GPUNodeConfig`
+pauses the node; the explanation names the node. Each of these reasons
+blocks Quick and Extended checks, and a check that is queued and not yet
+given to the agent is cancelled with the same explanation. Automation paused
+goes before DryRun, and both go before a node pause. Passive checks read
+existing evidence and omit this field.
 
 The readiness snapshot also records how the installation configures host tooling.
 `host_tooling_disabled` is true when node-level actions are disabled in the

@@ -134,10 +134,16 @@ const (
 const (
 	HealthCheckDryRun ReasonCode = "HealthCheckDryRun"
 	HealthCheckPaused ReasonCode = "HealthCheckPaused"
+	// HealthCheckNodePaused says a GPUNodeConfig pauses the check's node.
+	HealthCheckNodePaused ReasonCode = "HealthCheckNodePaused"
 )
 
-func HealthCheckExplanation(r ReasonCode) string {
+// HealthCheckExplanation says why a Quick or Extended check on node does not
+// run and what to do; it is empty for a reason that does not stop one.
+func HealthCheckExplanation(r ReasonCode, node string) string {
 	switch r {
+	case HealthCheckNodePaused:
+		return "Quick and Extended health checks do not run on node " + node + " while a GPUNodeConfig pauses it. A Passive check still works. To run this check, set paused: false in that GPUNodeConfig or delete it"
 	case HealthCheckPaused:
 		return "Quick and Extended health checks do not run while automation is paused. A Passive check still works. To run this check, resume automation: kubeneuronctl resume"
 	case HealthCheckDryRun:
@@ -367,7 +373,7 @@ func Evaluate(s Snapshot) Result {
 	// A global stop is always first.  It blocks effects even if the evidence is
 	// otherwise excellent, and it must not be hidden behind a lower-level
 	// profile mismatch.
-	if s.Request.Class == ActionDiagnostic && HealthCheckExplanation(s.HealthCheckStopReason) != "" {
+	if s.Request.Class == ActionDiagnostic && HealthCheckExplanation(s.HealthCheckStopReason, s.Node.Name) != "" {
 		return finalize(result, StateBlocked, []ReasonCode{s.HealthCheckStopReason}, s)
 	}
 	if s.EmergencyStop || s.GlobalPaused {
@@ -896,7 +902,7 @@ func summary(state State, reasons []ReasonCode) string {
 // check, in the agent's terms rather than its raw output.
 func explanation(reasons []ReasonCode, s Snapshot) string {
 	if len(reasons) == 1 {
-		if text := HealthCheckExplanation(reasons[0]); text != "" {
+		if text := HealthCheckExplanation(reasons[0], s.Node.Name); text != "" {
 			return text
 		}
 	}

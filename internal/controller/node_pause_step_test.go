@@ -13,8 +13,11 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/actuator"
 	"github.com/kubeneuron/kubeneuron/internal/config"
+	"github.com/kubeneuron/kubeneuron/internal/decision"
+	"github.com/kubeneuron/kubeneuron/internal/operations"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/safety"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -271,3 +274,62 @@ func TestAPausedNodeHoldsEveryAgentActionButTheRestore(t *testing.T) {
 	}
 }
 
+// A Quick or Extended health check on a paused node is blocked with
+// HealthCheckNodePaused and an explanation that names the node; a Passive
+// check still runs, another node is not held, and a pause of all automation
+// is named first.
+func TestAHealthCheckOnAPausedNodeIsBlocked(t *testing.T) {
+	c, st := newIngestTestController(t)
+	ctx := t.Context()
+	limits := safety.Limits{MaxConcurrentRemediations: 2, MaxConcurrentReboots: 1}
+	if err := c.InstallRuntimeConfig(RuntimeConfig{SafetyLimits: &limits}); err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range []string{"node-a", "node-b"} {
+		if err := st.UpsertNode(ctx, &types.Node{Name: node, UID: node + "-uid", AgentLastSeen: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.ApplyNodeConfigs(ctx, []config.NodeConfig{{NodeName: "node-a", Paused: true}}); err != nil {
+		t.Fatal(err)
+	}
+	stop := func(node string) (decision.ReasonCode, decision.Result) {
+		t.Helper()
+		s, err := c.BuildDecisionSnapshot(ctx, node, decision.Request{Class: decision.ActionDiagnostic})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.HealthCheckStopReason, decision.Evaluate(s)
+	}
+	reason, d := stop("node-a")
+	if reason != decision.HealthCheckNodePaused || d.State != decision.StateBlocked || d.ReasonCodes[0] != decision.HealthCheckNodePaused ||
+		!strings.Contains(d.Explanation, "on node node-a while a GPUNodeConfig pauses it") {
+		t.Fatalf("paused node: stop %q, decision %+v", reason, d)
+	}
+	if reason, _ := stop("node-b"); reason != "" {
+		t.Fatalf("unpaused node: stop %q", reason)
+	}
+
+	for _, profile := range []operations.HealthCheckProfile{operations.HealthCheckPassive, operations.HealthCheckQuick, operations.HealthCheckExtended} {
+		run, _, err := c.Operations().CreateHealthCheck(ctx, "alice", operations.HealthCheckRequest{
+			Node: "node-a", Profile: profile, Reason: "check", IdempotencyKey: "node-a/" + string(profile),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if profile == operations.HealthCheckPassive {
+			if run.State != "completed" {
+				t.Fatalf("passive check on the paused node = %s, want completed", run.State)
+			}
+			continue
+		}
+		if run.State != "blocked" || run.ActionID != "" || run.Decision.ReasonCodes[0] != decision.HealthCheckNodePaused {
+			t.Fatalf("%s check on the paused node = %s action %q %v, want blocked by the node pause", profile, run.State, run.ActionID, run.Decision.ReasonCodes)
+		}
+	}
+
+	c.gate.Pause()
+	if reason, _ := stop("node-a"); reason != decision.HealthCheckPaused {
+		t.Fatalf("paused automation on a paused node: stop %q, want %s", reason, decision.HealthCheckPaused)
+	}
+}

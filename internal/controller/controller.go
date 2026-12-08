@@ -464,7 +464,7 @@ func New(
 	}
 	if resources, ok := st.(store.OperationalStore); ok {
 		c.operations = operations.New(operations.Options{
-			HealthCheckStopReason:           c.dispatchStopReason,
+			HealthCheckStopReason:           c.healthCheckStopReason,
 			Resources:                       resources,
 			Workflow:                        st,
 			BuildSnapshot:                   c.BuildOperatorDecisionSnapshot,
@@ -867,6 +867,19 @@ func (c *Controller) dispatchStopReason() decision.ReasonCode {
 	rc := c.runtime.Load()
 	if rc != nil && rc.SafetyLimits != nil && rc.SafetyLimits.DryRun {
 		return decision.HealthCheckDryRun
+	}
+	return ""
+}
+
+// healthCheckStopReason is why a Quick or Extended check on node is not
+// given to its agent now: the installation's dispatch stop first, then a
+// GPUNodeConfig that pauses the node.
+func (c *Controller) healthCheckStopReason(ctx context.Context, node string) decision.ReasonCode {
+	if reason := c.dispatchStopReason(); reason != "" || c.gate == nil {
+		return reason
+	}
+	if c.nodePauseHolds(ctx, node) {
+		return decision.HealthCheckNodePaused
 	}
 	return ""
 }
