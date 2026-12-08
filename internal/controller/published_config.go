@@ -64,9 +64,24 @@ func (c *Controller) PublishedConfig(ctx context.Context) (digest string, at tim
 }
 
 // unloadedConfig says why the loaded configuration cannot be taken as the
+// one in force, or "" when it is: the operator published another one, or
+// the configuration files changed and could not be loaded. The params go to
+// the audit row of a held step. quiet is a failed reload not yet confirmed:
+// the step is held, but nobody is told yet.
+func (c *Controller) unloadedConfig(ctx context.Context) (reason string, params map[string]string, quiet bool) {
+	if reason, params := c.unpublishedConfig(ctx); reason != "" {
+		return reason, params, false
+	}
+	if failing, confirmed, since := c.configReloadState(); failing {
+		return configFilesNotLoadedReason, map[string]string{"config_reload_failed_since": since.UTC().Format(time.RFC3339)}, !confirmed
+	}
+	return "", nil, false
+}
+
+// unpublishedConfig says why the loaded configuration cannot be taken as the
 // published one, or "" when it is. It never says "" on a failed read. The
 // digests it compared go to the audit row of a held step.
-func (c *Controller) unloadedConfig(ctx context.Context) (string, map[string]string) {
+func (c *Controller) unpublishedConfig(ctx context.Context) (string, map[string]string) {
 	p := c.published
 	if p.maps == nil {
 		return "", nil
@@ -93,8 +108,9 @@ func (c *Controller) unloadedConfig(ctx context.Context) (string, map[string]str
 }
 
 // holdUnloadedConfig holds a step, before anything decides whether it may
-// run, while the loaded configuration is not the published one: a policy,
-// an approval or the execution mode the operator has replaced could
+// run, while the loaded configuration is not the published one or the
+// changed configuration files could not be loaded: a policy, an approval,
+// the execution mode or a maintenance window that was replaced could
 // otherwise still start it. The decision is taken again under the new
 // configuration once it is loaded; an approval stays recorded. A
 // notification step acts on no node and is not held.
@@ -102,22 +118,26 @@ func (c *Controller) holdUnloadedConfig(ctx context.Context, inc *types.Incident
 	if strings.HasPrefix(step.Action, "notify.") {
 		return false
 	}
-	reason, digests := c.unloadedConfig(ctx)
+	reason, params, quiet := c.unloadedConfig(ctx)
 	if reason == "" {
 		return false
+	}
+	if quiet {
+		return true
 	}
 	c.deferStep(inc, step, metrics.DeferConfigNotLoaded)
 	held := step.Name + " held: " + reason
 	if pol, ok := c.automaticPolicyFor(ctx, inc); ok {
 		held = step.Name + " held by policy " + pol.Name + ": " + reason
 	}
-	if !c.logOnce.first("config-held/" + inc.ID + "/" + step.Name + "/" + held) {
+	// A later failure of the files is a new hold to record, with its own time.
+	if !c.logOnce.first("config-held/" + inc.ID + "/" + step.Name + "/" + held + params["config_reload_failed_since"]) {
 		return true
 	}
-	c.log.Info("holding the step until the published configuration is loaded", "incident", inc.ID, "step", step.Name, "reason", reason)
+	c.log.Info("holding the step until the configuration in force is loaded", "incident", inc.ID, "step", step.Name, "reason", reason)
 	if err := c.store.AppendAudit(ctx, &types.AuditEntry{
 		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
-		Actor: "system", Action: "recovery-held", Params: digests, Result: held, DryRun: inc.DryRun,
+		Actor: "system", Action: "recovery-held", Params: params, Result: held, DryRun: inc.DryRun,
 	}); err != nil {
 		c.log.Error("recovery-held audit append failed", "incident", inc.ID, "err", err)
 	}

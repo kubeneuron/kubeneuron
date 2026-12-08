@@ -118,7 +118,8 @@ accelerator-profile data, and the configuration digest covers every runtime
 file. A change of the compiled configuration does not roll a workload: the
 kubelet updates the mounted ConfigMaps, the controller re-reads them every 15
 seconds and applies a new digest in place on every replica, and a file that
-fails to parse leaves the previous configuration in force. The agents do not
+fails to parse leaves the previous configuration in force while steps other
+than notifications are held until the files load. The agents do not
 read the configuration snapshot. `GPUAutonomyPlan` is validated and receives
 a status; the runtime does not act on the resource. The plans created
 through the controller's durable operational API are separate records, and

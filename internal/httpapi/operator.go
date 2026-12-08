@@ -1873,6 +1873,13 @@ func (s *Server) handleRuntimeConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info := *loaded
+	if reload, ok := s.operator.(interface {
+		ConfigReloadFailedAt() (time.Time, bool)
+	}); ok {
+		if since, failing := reload.ConfigReloadFailedAt(); failing {
+			info.ReloadFailedAt = &since
+		}
+	}
 	if reader, ok := s.operator.(interface {
 		PublishedConfig(context.Context) (string, time.Time, bool, error)
 	}); ok {

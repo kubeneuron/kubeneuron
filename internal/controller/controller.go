@@ -231,6 +231,7 @@ type Controller struct {
 	runtimeClassDiagnostic func(context.Context) (string, int, error)
 	firstAlert             firstAlertRecord
 	published              publishedConfig
+	configReload           configReload
 	retention              configuredRetention
 
 	// agentGPUAccess reads agentGPUAccessDiagnostic of the agent DaemonSet;

@@ -342,13 +342,15 @@ func lastPassLine(info httpapi.StoreRetentionInfo) string {
 // a minute or two after the operator writes it.
 const unloadedConfigThreshold = 5 * time.Minute
 
-// unloadedConfigLine names a configuration the operator published that the
+// unloadedConfigLine names changed configuration files the controller could
+// not load, at once, and a configuration the operator published that the
 // controller has not loaded for longer than the threshold; "" otherwise, also
 // when the controller does not say what was published.
 func unloadedConfigLine(c *client, now time.Time) string {
 	var info struct {
-		SourceDigest string `json:"source_digest"`
-		Published    *struct {
+		SourceDigest   string     `json:"source_digest"`
+		ReloadFailedAt *time.Time `json:"reload_failed_at"`
+		Published      *struct {
 			Digest string    `json:"config_digest"`
 			At     time.Time `json:"published_at"`
 			Error  string    `json:"error"`
@@ -357,15 +359,22 @@ func unloadedConfigLine(c *client, now time.Time) string {
 	if err := c.do("GET", "/api/v1/runtime-config", nil, &info); err != nil {
 		return ""
 	}
+	var lines []string
+	if info.ReloadFailedAt != nil {
+		lines = append(lines, fmt.Sprintf(configFilesNotLoadedStatus, info.ReloadFailedAt.UTC().Format(time.RFC3339)))
+	}
 	p := info.Published
-	if p == nil || p.Error != "" || p.Digest == "" || p.At.IsZero() || p.Digest == info.SourceDigest {
-		return ""
+	if p != nil && p.Error == "" && p.Digest != "" && !p.At.IsZero() && p.Digest != info.SourceDigest {
+		if age := now.Sub(p.At); age > unloadedConfigThreshold {
+			lines = append(lines, fmt.Sprintf("configuration published %s ago is not loaded by the controller", age.Round(time.Second)))
+		}
 	}
-	if age := now.Sub(p.At); age > unloadedConfigThreshold {
-		return fmt.Sprintf("configuration published %s ago is not loaded by the controller", age.Round(time.Second))
-	}
-	return ""
+	return strings.Join(lines, "\n")
 }
+
+// configFilesNotLoadedStatus is the status line while the configuration
+// files cannot be loaded; %s is when they first failed.
+const configFilesNotLoadedStatus = "the controller has failed to load its configuration files since %s: it runs the configuration it loaded before and holds every step except notifications; see `runtime configuration reload failed` in the controller log"
 
 func cmdNodes() *cobra.Command {
 	nodes := &cobra.Command{Use: "nodes", Short: "List nodes and their GPU state", RunE: func(cmd *cobra.Command, _ []string) error {

@@ -261,6 +261,10 @@ is not resolved automatically. Resolve it in PagerDuty after you have checked
 the node. `store_older` pages at `critical` with `dedup_key` `store-older`
 when the controller paused automation because the workflow store is older
 than the one it last used; it is not resolved automatically either.
+`config_not_loaded` triggers at `warning` with `dedup_key`
+`config-not-loaded` when the controller has failed to load its configuration
+files (see [When a configuration change takes effect](#when-a-configuration-change-takes-effect));
+it is not resolved automatically.
 `successor_kept` triggers at `warning` with `dedup_key`
 `successor-kept/<incident>/<operation>`: KubeNeuron kept a replacement
 machine that an incident which has ended or gone on to another attempt no
@@ -278,7 +282,8 @@ The generic webhook receives `POST` JSON
 A `node_kept` notice has no `incident` object; it carries
 `{"version":1,"kind":"node_kept","message","node","incident_id?"}`, with
 `incident_id` absent when the taint records no incident. A `store_older`
-notice carries only `{"version":1,"kind":"store_older","message"}`. The request has an
+notice carries only `{"version":1,"kind":"store_older","message"}`, and a
+`config_not_loaded` notice only `{"version":1,"kind":"config_not_loaded","message"}`. The request has an
 optional `Authorization: Bearer` header from the Secret's `token` key.
 With an `http://` URL the token crosses the network unencrypted; use `https://`.
 For an approval request, the message includes the approve and reject commands for its round, the decision deadline when available, and the effect of rejecting the step. When the notification includes an impact digest, the approve command carries it. Consumers must ignore unknown fields.
@@ -435,6 +440,39 @@ differ after five minutes, `kubeneuronctl status` prints
 `configuration published <t> ago is not loaded by the controller`; check the
 controller's log for a rejected reload. A pause, a `notify.*` step and a
 rejected approval do not wait for the reload.
+
+The controller re-reads its configuration files every 15 seconds. When a
+read or a load fails, for a file that does not parse or validate, a file it
+cannot read, or a failed write of the node pause set, it keeps the whole
+configuration it loaded before: no part of the change is in force, including a
+new maintenance window. Each failed poll logs
+`runtime configuration reload failed; keeping previous configuration` with the
+error, the only place the error is shown; it does not always name a file, so
+correct what it reports, also when it is the node pause set. From the first
+failed poll no step other than a `notify.*` step starts. A single failed poll,
+such as a read while the kubelet swaps the mounted files, shows nothing
+beyond the log line. When the next poll fails too, KubeNeuron shows it:
+
+- the incident's audit shows `<step> held: the controller has failed to load
+  its configuration files and still runs the configuration it loaded before`
+  as a `recovery-held` row, with `config_reload_failed_since` in the row's
+  params, and `kubeneuron_destructive_steps_deferred_total` counts it under
+  `reason="config_not_loaded"`;
+- `GET /api/v1/runtime-config` returns `reload_failed_at`, the first failed
+  poll since the last good load, without the error;
+- `kubeneuronctl status` prints `the controller has failed to load its
+  configuration files since <t>`;
+- the leader sends one `config_not_loaded` notice per failure: per set of
+  files that fails to load, and once for files it cannot read.
+
+The next good load clears all of it; nothing is sent then, and a PagerDuty
+alert for the notice is closed by a person. An approval given while the files
+fail stays recorded, and the step runs after the good load without a new
+approval, unless the loaded playbook changed the step, then a new approval is
+asked; an active maintenance window still holds it. A step that is already
+running goes on. On an operator-managed install whose published configuration
+is not loaded either, the held row prints the published-configuration reason
+above.
 
 ## When two incidents need to repair the same node
 
