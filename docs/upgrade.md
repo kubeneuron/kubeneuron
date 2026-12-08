@@ -469,6 +469,17 @@ To return to v1.0.0-rc.3, apply the install manifest, the chart or
   v1.0.0-rc.3 does not read them. After a restart it sends a fault of the AMD
   health poll or the AWS Neuron source that is still present again, as before
   the upgrade. Read from the code.
+- **A failed `Uncordon` step.** The audit entry and the escalation notice of a
+  failed `Uncordon` step no longer carry the API server's answer. They carry
+  one of two fixed sentences (see Changed in the changelog), and the answer is
+  in the controller log. If you match on the old text, or read the cause in
+  the notice, change that. If you alert on the repeated log line
+  `releasing an abandoned remediation's hold on a node failed, will retry`,
+  use the `node_kept` notice or the `uncordon-failed` audit entry instead; the
+  line is now written once. A `node_kept` notice is now also sent when the
+  node of a closed incident cannot be uncordoned (see Fixed in the changelog).
+  The PagerDuty alert of that notice is closed by a person. Read from the
+  code.
 
 The upgrade and the return were not run with controller and agent images; no
 step of this section was run on a cloud cluster.
