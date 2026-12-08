@@ -210,17 +210,18 @@ func TestFailedRebootWaitsForTheNodesNewBoot(t *testing.T) {
 // as it is. Params the controller fills in at dispatch may differ.
 func TestExecuteRefusesAStoredActionItWasNotAskedFor(t *testing.T) {
 	stored := types.Action{ID: "act-m", Type: types.ActionRunDiag,
-		Params: map[string]string{"gpu_index": "0", "boot_id": "b1"}}
+		Params: map[string]string{"diag_level": "2", "gpu_index": "0", "boot_id": "b1"}}
 	for _, tc := range []struct {
 		name   string
 		act    types.Action
 		differ bool
 	}{
-		{"other type", types.Action{ID: "act-m", Type: types.ActionGPUReset, Params: map[string]string{"gpu_index": "0"}}, true},
-		{"other param value", types.Action{ID: "act-m", Type: types.ActionRunDiag, Params: map[string]string{"gpu_index": "1"}}, true},
-		{"param added", types.Action{ID: "act-m", Type: types.ActionRunDiag, Params: map[string]string{"gpu_index": "0", "diag_level": "3"}}, true},
-		{"param removed", types.Action{ID: "act-m", Type: types.ActionRunDiag}, true},
-		{"same, other boot ID", types.Action{ID: "act-m", Type: types.ActionRunDiag, Params: map[string]string{"gpu_index": "0", "boot_id": "b2"}}, false},
+		{"other type", types.Action{ID: "act-m", Type: types.ActionGPUReset, Params: map[string]string{"diag_level": "2", "gpu_index": "0"}}, true},
+		{"other param value", types.Action{ID: "act-m", Type: types.ActionRunDiag, Params: map[string]string{"diag_level": "3", "gpu_index": "0"}}, true},
+		{"param added", types.Action{ID: "act-m", Type: types.ActionRunDiag, Params: map[string]string{"diag_level": "2", "gpu_index": "0", "mode": "long"}}, true},
+		{"param removed", types.Action{ID: "act-m", Type: types.ActionRunDiag, Params: map[string]string{"gpu_index": "0"}}, true},
+		{"same, other boot ID", types.Action{ID: "act-m", Type: types.ActionRunDiag, Params: map[string]string{"diag_level": "2", "gpu_index": "0", "boot_id": "b2"}}, false},
+		{"same, GPU named since", types.Action{ID: "act-m", Type: types.ActionRunDiag, Params: map[string]string{"diag_level": "2", "gpu_uuid": "GPU-1", "gpu_index": "0"}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := openStore(t)
@@ -245,7 +246,7 @@ func TestExecuteRefusesAStoredActionItWasNotAskedFor(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !q.Done || q.Cancelled || q.Action.Type != stored.Type || len(q.Action.Params) != 2 {
+			if !q.Done || q.Cancelled || q.Action.Type != stored.Type || len(q.Action.Params) != 3 {
 				t.Fatalf("stored row changed: %+v", q)
 			}
 		})

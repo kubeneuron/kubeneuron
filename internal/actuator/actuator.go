@@ -24,10 +24,15 @@ import (
 var ErrStoredActionDiffers = errors.New("the action ID of this step already holds a different action, so nothing was sent to the node")
 
 // DispatchParams are the action params the controller fills in from the
-// node's state or its own bookkeeping when it dispatches, not from the step:
-// a replay of the same step may carry other values, and the queued row's
-// values are the ones the agent sees.
-var DispatchParams = map[string]bool{"boot_id": true, "orphaned_incident": true}
+// incident's target, the node's state or its own bookkeeping when it
+// dispatches, not from the step: a replay of the same step may carry other
+// values, and the queued row's values are the ones the agent sees. The GPU
+// of an incident's target is known from its start or named once later, by a
+// signal that identifies a device first known only by its PCI address, so a
+// step queued before that carries no GPU params and its replay does.
+var DispatchParams = map[string]bool{
+	"boot_id": true, "orphaned_incident": true, "gpu_uuid": true, "gpu_index": true,
+}
 
 // SameIntent reports whether two actions ask the node for the same thing:
 // the same type and the same params, apart from DispatchParams.
