@@ -248,6 +248,10 @@ type Controller struct {
 	// nodeAgentPods reads the live agent Pods of one node, for a decision
 	// about that node (see nodeHostToolingRefusal).
 	nodeAgentPods nodeAgentPodsReader
+
+	// nodePauses is the node pause set this process last wrote to the store
+	// (see ApplyNodeConfigs); nil until the first write.
+	nodePauses atomic.Pointer[map[string]bool]
 }
 
 // SetSignalCatalog installs the declarative signal-override catalog.
@@ -265,8 +269,24 @@ func (c *Controller) ApplyNodeConfigs(ctx context.Context, configs []config.Node
 		}
 	}
 	if err := c.store.ApplyNodeConfigPauses(ctx, paused); err != nil {
+		// The new pauses hold at once; a lifted one holds until written.
+		if prev := c.nodePauses.Load(); prev != nil {
+			held := map[string]bool{}
+			for n := range *prev {
+				held[n] = true
+			}
+			for _, n := range paused {
+				held[n] = true
+			}
+			c.nodePauses.Store(&held)
+		}
 		return err
 	}
+	set := make(map[string]bool, len(paused))
+	for _, n := range paused {
+		set[n] = true
+	}
+	c.nodePauses.Store(&set)
 	if len(paused) > 0 {
 		c.log.Warn("nodes paused by GPUNodeConfig", "nodes", paused)
 	}

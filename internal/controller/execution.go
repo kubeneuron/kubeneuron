@@ -27,6 +27,15 @@ import (
 
 var errDeviceOutcomeUnknown = errors.New("device action outcome is unknown")
 
+// errNodePaused ends an agent step whose node was paused by a GPUNodeConfig
+// before any agent took its action: the step did not run.
+var errNodePaused = errors.New("the node was paused by a GPUNodeConfig before any agent took the step's action")
+
+// errNodePausedLeaseEnded ends an agent step whose node was paused by a
+// GPUNodeConfig and whose action the agent that took it did not answer
+// before its lease ended: the action may have run.
+var errNodePausedLeaseEnded = errors.New("the node was paused by a GPUNodeConfig, and the agent that took the step's action did not answer before its lease ended")
+
 // This file is the execution seam: dispatching an admitted step to the
 // platform, the agent, verification, or notification, and routing its outcome
 // (advance, escalate, quarantine). Admission decisions are made before
@@ -368,6 +377,12 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 // the engine snapshot that admitted the step.
 func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *types.Incident, step *playbook.Step) {
 	result, err := c.executeStep(ctx, inc, step)
+	// A step held on a paused node before any agent took its action did not
+	// run, so it records no outcome.
+	if errors.Is(err, errNodePaused) {
+		c.holdOnPausedNode(ctx, inc, step, errNodePaused, err)
+		return
+	}
 	outcome := &types.AuditEntry{
 		IncidentID: inc.ID, FromState: inc.State, ToState: inc.State,
 		Actor: "system", Action: step.Name, Result: c.stepOutcome(ctx, inc, step, result, err), DryRun: inc.DryRun,
@@ -404,6 +419,13 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		if closeErr := c.supersedeCloudTarget(ctx, inc, err); closeErr != nil {
 			c.log.Error("cloud target supersede failed", "incident", inc.ID, "err", closeErr)
 		}
+		return
+	}
+	// An action whose agent did not answer before its lease ended may have
+	// run: its outcome is unknown, and the step is held as when no agent took
+	// it.
+	if errors.Is(err, errNodePausedLeaseEnded) {
+		c.holdOnPausedNode(ctx, inc, step, errNodePausedLeaseEnded, err)
 		return
 	}
 	// A recorded add-first delete is confirmed from the pool, by the
@@ -1171,13 +1193,26 @@ func (c *Controller) executeAgentStep(ctx context.Context, inc *types.Incident, 
 		// rebooted (boot ID changed) succeeds without bouncing it again.
 		params["boot_id"] = node.BootID
 	}
-	result, err := c.actuator.Execute(ctx, node, types.Action{
+	execCtx := ctx
+	if op != string(types.ActionRestoreAcceleratorHost) {
+		// A node paused while the step waits stops the wait for an action no
+		// agent holds; the step is walked back and its action withdrawn.
+		execCtx = actuator.WithHold(ctx, func(node string) bool { return c.nodePauseHolds(ctx, node) })
+	}
+	result, err := c.actuator.Execute(execCtx, node, types.Action{
 		ID:         actionID(inc),
 		IncidentID: inc.ID,
 		Type:       types.ActionType(op),
 		Params:     params,
 		Timeout:    effectiveStepTimeout(step),
 	})
+	if errors.Is(err, actuator.ErrLeaseEnded) {
+		return nil, fmt.Errorf("%w: %w", errNodePausedLeaseEnded, err)
+	}
+	if errors.Is(err, actuator.ErrHeld) {
+		// No agent took the action.
+		return nil, fmt.Errorf("%w: %w", errNodePaused, err)
+	}
 	if err != nil {
 		// The agent's refusal code is its claim that the step did not start,
 		// so the device or the node is as it was. Without one, a failure may
@@ -1444,6 +1479,15 @@ func (c *Controller) quarantineAfterStep(ctx context.Context, inc *types.Inciden
 		Kind: notify.EventNeedsHuman, Incident: inc,
 		Message: reason.message(),
 	})
+}
+
+// holdOnPausedNode moves a step held on a paused node to EVALUATING, where it
+// is evaluated again once the pause is lifted; the transition withdraws its
+// action.
+func (c *Controller) holdOnPausedNode(ctx context.Context, inc *types.Incident, step *playbook.Step, held, err error) {
+	if holdErr := c.transition(ctx, inc, types.StateEvaluating, "system", step.Name, held.Error(), withDetail(step.Params, err.Error())); holdErr != nil {
+		c.log.Error("node pause hold transition failed", "incident", inc.ID, "err", holdErr)
+	}
 }
 
 // actionID is deterministic per (incident, step, attempt) so replays after a

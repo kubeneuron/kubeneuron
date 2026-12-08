@@ -71,6 +71,31 @@ type Actuator interface {
 	Healthy(ctx context.Context, node types.Node) error
 }
 
+// ErrHeld ends an Execute whose action no agent holds once the hold of its
+// context says the action must not run now. The actuator leaves the action
+// queued; the caller withdraws it.
+var ErrHeld = errors.New("held while no agent holds the action")
+
+// ErrLeaseEnded comes with ErrHeld when an agent took the action and did not
+// answer before its lease ended: the action may have run.
+var ErrLeaseEnded = errors.New("the agent that took the action did not answer before its lease ended")
+
+type holdKey struct{}
+
+// WithHold returns ctx with hold, which an actuator that queues the action
+// for the node's agent asks on each wait for the result, while no agent holds
+// the action. An action an agent holds under an unexpired lease is waited
+// for: withdrawing it would not stop the agent.
+func WithHold(ctx context.Context, hold func(node string) bool) context.Context {
+	return context.WithValue(ctx, holdKey{}, hold)
+}
+
+// HoldFrom returns the hold of ctx, nil if it has none.
+func HoldFrom(ctx context.Context) func(node string) bool {
+	hold, _ := ctx.Value(holdKey{}).(func(node string) bool)
+	return hold
+}
+
 // DryRun wraps an actuator and turns every Execute into a logged no-op. It
 // reports the inner actuator's capabilities so playbook planning behaves
 // identically in dry-run mode.

@@ -162,6 +162,15 @@ func (a *Actuator) Execute(ctx context.Context, node types.Node, act types.Actio
 				return queued.Result, nil
 			}
 		}
+		// An action no agent holds under an unexpired lease is not waited
+		// for once the hold says it must not run now, as on a paused node.
+		if hold := actuator.HoldFrom(ctx); hold != nil && failed == nil && !queued.Done &&
+			!queued.LeaseExpiresAt.After(a.now()) && hold(node.Name) {
+			if queued.Attempts > 0 {
+				return nil, fmt.Errorf("agentrpc: %s on %s: %w: %w", act.Type, node.Name, actuator.ErrHeld, actuator.ErrLeaseEnded)
+			}
+			return nil, fmt.Errorf("agentrpc: %s on %s: %w", act.Type, node.Name, actuator.ErrHeld)
+		}
 		select {
 		case <-ctx.Done():
 			if failed != nil {
