@@ -483,6 +483,17 @@ To return to v1.0.0-rc.3, apply the install manifest, the chart or
   node of a closed incident cannot be uncordoned (see Fixed in the changelog).
   The PagerDuty alert of that notice is closed by a person. Read from the
   code.
+- **Cordon janitor log lines.** After a refusal by the API server (HTTP 403,
+  or a conflict or an invalid object that remains after four attempts), the
+  WARN lines `recording a held cordon failed, will retry` and
+  `recording a cordon kept for an unknown incident failed, will retry` are now
+  written once per controller start or change of leader for each node and
+  hold, not on every pass, and
+  `clearing the cordon bookkeeping of uncordoned nodes failed, will retry` is
+  replaced by
+  `clearing the cordon bookkeeping of a node a human uncordoned failed, will retry`,
+  written once per node (see Changed in the changelog). If you alert on these
+  lines, alert on a single line and on the new text.
 
 The upgrade and the return were not run with controller and agent images; no
 step of this section was run on a cloud cluster.

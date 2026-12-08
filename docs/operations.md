@@ -258,10 +258,21 @@ because its store has no record of the incident that placed it (after a
 reinstall with a new store, or after restoring an older backup). This covers
 the cordon and the degraded taint only. It is also sent when a node stays
 cordoned because KubeNeuron could not uncordon it after its incident was
-resolved. The notice is sent once, and for a node KubeNeuron could not
-uncordon, once per controller start or change of leader; the alert is not
-resolved automatically. Resolve it in PagerDuty after you have checked the
-node. `store_older` pages at `critical` with `dedup_key` `store-older`
+resolved. It is also sent, with no incident and `dedup_key`
+`node-kept/<node>/`, when a node was uncordoned by hand and KubeNeuron could
+not remove from it the annotations of incidents that have ended. The notice
+for a kept cordon or degraded taint is sent once. For a node KubeNeuron
+could not uncordon, and for a kept cordon whose mark the API server refused
+on the node, it is sent once per controller start or change of leader; when
+the mark is written later, the notice for the kept cordon is sent as well,
+once. For annotations KubeNeuron could not remove after an uncordon by hand,
+it is sent once per controller start or change of leader, after the API
+server has refused the change on three passes in a row, and again in the
+same run after a removal went through and three more passes were refused. A
+pass that fails with any other error, such as a timeout or an HTTP 5xx
+answer, neither counts nor breaks the row. The alert is not resolved
+automatically. Resolve it in PagerDuty after you have checked the node.
+`store_older` pages at `critical` with `dedup_key` `store-older`
 when the controller paused automation because the workflow store is older
 than the one it last used; it is not resolved automatically either.
 `config_not_loaded` triggers at `warning` with `dedup_key`
