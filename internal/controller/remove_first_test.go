@@ -942,6 +942,88 @@ func TestRemoveFirstDeleteRepeatIsRecordedAndPaced(t *testing.T) {
 	}
 }
 
+// A removal left open by an incident that has ended, as one superseded when
+// a later rung found its node registered again, or one whose approval
+// expired, is handed to an operator an hour after it was planned without
+// moving the incident out of its state. The node stays claimed until the
+// settlement, which releases it.
+func TestRemoveFirstOfAnEndedIncidentWaitsForAnOperator(t *testing.T) {
+	for _, tc := range []struct {
+		state types.IncidentState
+		end   func(t *testing.T, r *Controller, st *sqlite.Store, p *retryCountingPlatform, id string)
+	}{
+		{types.StateSuperseded, func(t *testing.T, r *Controller, st *sqlite.Store, p *retryCountingPlatform, id string) {
+			ctx := t.Context()
+			inc := mustIncident(t, st, id)
+			inc.State, inc.StepIndex, inc.Attempt = types.StateEvaluating, 0, 1
+			if err := st.UpdateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			p.registerAgain("n1")
+			r.reconcile(ctx)
+			waitStepDone(t, r, id)
+		}},
+		{types.StateExpired, func(t *testing.T, _ *Controller, st *sqlite.Store, _ *retryCountingPlatform, id string) {
+			inc := mustIncident(t, st, id)
+			inc.State = types.StateExpired
+			if err := st.UpdateIncident(t.Context(), inc); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(string(tc.state), func(t *testing.T) {
+			r, st, p, id := listedAfterRestart(t)
+			ctx := t.Context()
+			tc.end(t, r, st, p, id)
+			inc := mustIncident(t, st, id)
+			if inc.State != tc.state || !inc.RemoveFirst.Open() {
+				t.Fatalf("state=%s record=%+v, want %s with its removal open", inc.State, inc.RemoveFirst, tc.state)
+			}
+			inc.RemoveFirst.PlannedAt = inc.RemoveFirst.PlannedAt.Add(-2 * removeFirstDeadline)
+			if err := st.UpdateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.sweepTargetedDelete(ctx, mustIncident(t, st, id)); err != nil {
+				t.Fatal(err)
+			}
+			got := mustIncident(t, st, id)
+			entries := trail(t, st, id)
+			if got.State != tc.state || got.RemoveFirst.Open() || got.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator ||
+				!strings.Contains(got.RemoveFirst.Reason, settlementCommand(id)) {
+				t.Fatalf("state=%s record=%+v%s", got.State, got.RemoveFirst, dump(entries))
+			}
+			if !auditHas(entries, "remove-first-needs-operator", settlementCommand(id)) {
+				t.Fatalf("no remove-first-needs-operator entry with the settlement command%s", dump(entries))
+			}
+			if s := got.PendingCloudSettlement(); s == nil || s.Command != settlementCommand(id) {
+				t.Fatalf("pending settlement = %+v, want the settlement command", s)
+			}
+			pin := got.RemoveFirst.DeleteTarget
+			owner := func() string {
+				t.Helper()
+				var owner string
+				if err := st.WithTx(ctx, func(tx store.Tx) error {
+					var err error
+					owner, err = tx.NodeRemediationOwner(ctx, pin.Node, pin.NodeUID)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return owner
+			}
+			if o := owner(); o != id {
+				t.Fatalf("owner=%q before the settlement, want the node still claimed by %s", o, id)
+			}
+			if _, _, err := r.ResolveSettledCloudOperation(ctx, id, "alice", "machine checked", 0, "settle"); err != nil {
+				t.Fatal(err)
+			}
+			if got, o := mustIncident(t, st, id), owner(); got.State != tc.state || got.RemoveFirst.Outcome != settledByOperator || o != "" {
+				t.Fatalf("state=%s outcome=%s owner=%q", got.State, got.RemoveFirst.Outcome, o)
+			}
+		})
+	}
+}
+
 // repeatRefusingStore fails the row that records a repeated delete.
 type repeatRefusingStore struct{ *sqlite.Store }
 
