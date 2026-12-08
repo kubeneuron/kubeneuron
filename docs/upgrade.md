@@ -502,6 +502,15 @@ To return to v1.0.0-rc.3, apply the install manifest, the chart or
   node and incident per controller start or change of leader, not on every
   pass (see Changed in the changelog). If you alert on these lines, alert on a
   single line.
+- **Degraded-taint log lines.** After a refusal by the API server (HTTP 403,
+  or a conflict or an invalid object that remains after four attempts), the
+  WARN lines about the degraded taint that are listed under Changed in the
+  changelog are now written once per node per controller start or change of
+  leader, and
+  `clearing the records of degraded taints removed by hand failed, will retry`
+  is replaced by
+  `clearing the records of a degraded taint removed by hand failed, will retry`.
+  If you alert on these lines, alert on a single line and on the new text.
 
 The upgrade and the return were not run with controller and agent images; no
 step of this section was run on a cloud cluster.

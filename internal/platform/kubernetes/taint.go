@@ -5,6 +5,7 @@ package kubernetes
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -120,6 +121,9 @@ func (p *Platform) rewriteTaints(ctx context.Context, node string, extra func(*c
 		if err == nil {
 			return nil
 		}
+		if apierrors.IsForbidden(err) {
+			return nodeChangeRefused{err}
+		}
 		// A failed test op comes back 422 (Invalid); a genuine write conflict
 		// comes back 409. Both mean "somebody else moved the taints" — re-read
 		// and recompute rather than forcing our list over theirs.
@@ -128,7 +132,9 @@ func (p *Platform) rewriteTaints(ctx context.Context, node string, extra func(*c
 		}
 		lastErr = err
 	}
-	return fmt.Errorf("taints on node %s changed under every attempt to rewrite them: %w", node, lastErr)
+	// An admission policy that refuses the write answers 422 as well, so this
+	// is a refusal as often as a node that kept moving.
+	return nodeChangeRefused{fmt.Errorf("taints on node %s changed under every attempt to rewrite them: %w", node, lastErr)}
 }
 
 // DegradedTaintedNodes lists the nodes currently carrying the degraded mark.
@@ -174,33 +180,28 @@ var _ platform.DegradedTaintOwnership = (*Platform)(nil)
 
 // UpdateDegradedTaintOwners implements platform.DegradedTaintOwnership.
 func (p *Platform) UpdateDegradedTaintOwners(ctx context.Context, node string, add, drop []string) error {
-	current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
+	_, err := p.changeNode(ctx, node, "recording the owners of its degraded taint", func(current *corev1.Node) (bool, error) {
+		if !hasDegradedTaint(current.Spec.Taints) {
+			return false, nil
 		}
-		return err
-	}
-	if !hasDegradedTaint(current.Spec.Taints) {
-		return nil
-	}
-	raw, present := current.Annotations[degradedOwnersAnnotation]
-	owners, err := decodeCordonOwners(raw)
-	if err != nil {
-		return fmt.Errorf("reading the degraded-taint owners of %s: %w", node, err)
-	}
-	updated := slices.DeleteFunc(slices.Clone(owners), func(o string) bool { return slices.Contains(drop, o) })
-	for _, owner := range add {
-		if !slices.Contains(updated, owner) {
-			updated = append(updated, owner)
+		raw, present := current.Annotations[degradedOwnersAnnotation]
+		owners, err := decodeCordonOwners(raw)
+		if err != nil {
+			return false, fmt.Errorf("reading the degraded-taint owners of %s: %w", node, err)
 		}
-	}
-	if present && slices.Equal(updated, owners) {
-		return nil
-	}
-	ops := ownerSetGuardFor(current, degradedOwnersAnnotation, raw, present)
-	ops = append(ops, setAnnotationOp(degradedOwnersAnnotation, encodeCordonOwners(updated)))
-	_, err = p.patchAnnotations(ctx, node, ops)
+		updated := slices.DeleteFunc(slices.Clone(owners), func(o string) bool { return slices.Contains(drop, o) })
+		for _, owner := range add {
+			if !slices.Contains(updated, owner) {
+				updated = append(updated, owner)
+			}
+		}
+		if present && slices.Equal(updated, owners) {
+			return false, nil
+		}
+		ops := ownerSetGuardFor(current, degradedOwnersAnnotation, raw, present)
+		ops = append(ops, setAnnotationOp(degradedOwnersAnnotation, encodeCordonOwners(updated)))
+		return true, p.jsonPatchNode(ctx, node, ops)
+	})
 	return err
 }
 
@@ -242,40 +243,30 @@ func (p *Platform) DegradedTaintOwners(ctx context.Context, node string) ([]stri
 
 // MarkDegradedTaintUnknown implements platform.DegradedTaintOwnership.
 func (p *Platform) MarkDegradedTaintUnknown(ctx context.Context, node string) (bool, error) {
-	current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
+	return p.changeNode(ctx, node, "keeping its degraded taint", func(current *corev1.Node) (bool, error) {
+		if !hasDegradedTaint(current.Spec.Taints) {
 			return false, nil
 		}
-		return false, err
-	}
-	if !hasDegradedTaint(current.Spec.Taints) {
-		return false, nil
-	}
-	if _, kept := current.Annotations[degradedUnknownAnnotation]; kept {
-		return false, nil
-	}
-	ops := ownerSetGuardFor(current, degradedUnknownAnnotation, "", false)
-	ops = append(ops, setAnnotationOp(degradedUnknownAnnotation, "true"))
-	return p.patchAnnotations(ctx, node, ops)
+		if _, kept := current.Annotations[degradedUnknownAnnotation]; kept {
+			return false, nil
+		}
+		ops := ownerSetGuardFor(current, degradedUnknownAnnotation, "", false)
+		ops = append(ops, setAnnotationOp(degradedUnknownAnnotation, "true"))
+		return true, p.jsonPatchNode(ctx, node, ops)
+	})
 }
 
 // ForgetDegradedTaintUnknown implements platform.DegradedTaintOwnership.
 func (p *Platform) ForgetDegradedTaintUnknown(ctx context.Context, node string) error {
-	current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
+	_, err := p.changeNode(ctx, node, "forgetting its kept degraded taint", func(current *corev1.Node) (bool, error) {
+		value, present := current.Annotations[degradedUnknownAnnotation]
+		if !present {
+			return false, nil
 		}
-		return err
-	}
-	value, present := current.Annotations[degradedUnknownAnnotation]
-	if !present {
-		return nil
-	}
-	_, err = p.patchAnnotations(ctx, node, []map[string]any{
-		annotationTestOp(degradedUnknownAnnotation, value, true),
-		{"op": "remove", "path": "/metadata/annotations/" + escapeJSONPointer(degradedUnknownAnnotation)},
+		return true, p.jsonPatchNode(ctx, node, []map[string]any{
+			annotationTestOp(degradedUnknownAnnotation, value, true),
+			{"op": "remove", "path": "/metadata/annotations/" + escapeJSONPointer(degradedUnknownAnnotation)},
+		})
 	})
 	return err
 }
@@ -286,37 +277,41 @@ func (p *Platform) ClearDegradedTaintRecords(ctx context.Context) ([]string, err
 	if err != nil {
 		return nil, err
 	}
+	// A node whose write the API does not take keeps its records, and the
+	// others are still cleared: the refusals come back together, each one
+	// naming its node.
 	var cleared []string
+	var refused []error
 	for _, cached := range nodes {
 		if !staleDegradedRecords(cached) {
 			continue
 		}
-		current, err := p.client.CoreV1().Nodes().Get(ctx, cached.Name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		name := cached.Name
+		done, err := p.changeNode(ctx, name, "clearing the records of its degraded taint", func(current *corev1.Node) (bool, error) {
+			if !staleDegradedRecords(current) {
+				return false, nil
+			}
+			// The taint list is pinned with the records: a taint applied
+			// since this read fails the patch, and the next attempt sees it.
+			ops := []map[string]any{{"op": "test", "path": "/spec/taints", "value": current.Spec.Taints}}
+			if len(current.Spec.Taints) == 0 {
+				ops = nil
+			}
+			ops = append(ops, degradedRecordRemoveOps(current)...)
+			return true, p.jsonPatchNode(ctx, name, ops)
+		})
+		if errors.Is(err, platform.ErrNodeChangeRefused) {
+			refused = append(refused, platform.NodeChangeRefused{Node: name, Err: err})
 			continue
 		}
 		if err != nil {
-			return cleared, err
+			return cleared, errors.Join(append(refused, err)...)
 		}
-		if !staleDegradedRecords(current) {
-			continue
-		}
-		// The taint list is pinned with the records: a taint applied since
-		// this read fails the patch, and the next pass sees it.
-		ops := []map[string]any{{"op": "test", "path": "/spec/taints", "value": current.Spec.Taints}}
-		if len(current.Spec.Taints) == 0 {
-			ops = nil
-		}
-		ops = append(ops, degradedRecordRemoveOps(current)...)
-		applied, err := p.patchAnnotations(ctx, current.Name, ops)
-		if err != nil {
-			return cleared, err
-		}
-		if applied {
-			cleared = append(cleared, current.Name)
+		if done {
+			cleared = append(cleared, name)
 		}
 	}
-	return cleared, nil
+	return cleared, errors.Join(refused...)
 }
 
 // staleDegradedRecords reports a node that carries the degraded-taint records
@@ -354,22 +349,6 @@ func ownerSetGuardFor(current *corev1.Node, key, raw string, present bool) []map
 		}
 	}
 	return []map[string]any{annotationTestOp(key, raw, present)}
-}
-
-// patchAnnotations applies a JSON Patch whose test ops pin what was read, and
-// reports whether it was written. A failed test means the node moved since:
-// nothing was written, and the caller's next pass re-reads, so it is not an
-// error.
-func (p *Platform) patchAnnotations(ctx context.Context, node string, ops []map[string]any) (bool, error) {
-	patch, err := json.Marshal(ops)
-	if err != nil {
-		return false, err
-	}
-	_, err = p.client.CoreV1().Nodes().Patch(ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{})
-	if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
-		return false, nil
-	}
-	return err == nil, err
 }
 
 // cachedNode reads a node from the informer cache once synced, and live

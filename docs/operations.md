@@ -274,8 +274,17 @@ passes in a row the cordon of an abandoned add-first replacement, the release
 of that cordon, or the release of the cordon of a cloud interruption that has
 ended; each of these is sent once per controller start or change of leader. A
 pass that fails with any other error, such as a timeout or an HTTP 5xx
-answer, neither counts nor breaks the row. The alert is not resolved
-automatically. Resolve it in PagerDuty after you have checked the node.
+answer, neither counts nor breaks the row. The same holds for the degraded
+taint: for a kept taint whose mark the API server refused on the node, the
+notice is sent once per controller start or change of leader, and when the
+mark is written later, the notice for the kept taint is sent as well, once.
+When the taint `kubeneuron.io/degraded` was removed from a node outside
+KubeNeuron and KubeNeuron could not remove its records of that taint from
+the node, the notice is sent with no incident, under the same rule of three
+refused passes in a row. Notices with no incident for the same node have the
+same `dedup_key`, so PagerDuty keeps them in one alert while it is open. The
+alert is not resolved automatically. Resolve it in PagerDuty after you have
+checked the node.
 `store_older` pages at `critical` with `dedup_key` `store-older`
 when the controller paused automation because the workflow store is older
 than the one it last used; it is not resolved automatically either.
