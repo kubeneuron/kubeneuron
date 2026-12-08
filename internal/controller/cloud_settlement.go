@@ -44,10 +44,11 @@ func settleCloudOperation(inc *types.Incident, reason string, at time.Time) erro
 
 // removalConfirmedBeforeSettlement says whether an incident left for a person
 // has no cloud operation to settle because the cloud reported the machine it
-// removed as deleted.
+// removed as deleted, or the pool's final state showed the removal done and
+// the pool back at its size.
 func removalConfirmedBeforeSettlement(inc *types.Incident, from types.IncidentState) bool {
-	return from == types.StateNeedsHuman && !cloudOperationUnsettled(inc) &&
-		inc.RemoveFirst != nil && inc.RemoveFirst.Outcome == types.RemoveFirstDeleteConfirmed
+	return from == types.StateNeedsHuman && !cloudOperationUnsettled(inc) && inc.RemoveFirst != nil &&
+		(inc.RemoveFirst.Outcome == types.RemoveFirstDeleteConfirmed || inc.RemoveFirst.Outcome == types.RemoveFirstRestored)
 }
 
 // ResolveSettledCloudOperation records the operator's attestation, including

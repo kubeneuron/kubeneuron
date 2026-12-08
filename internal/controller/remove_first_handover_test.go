@@ -217,7 +217,7 @@ func TestOnlyAConfirmedRemovalWaitingForAPersonIsClosedWithNothingToSettle(t *te
 		{"confirmed", types.StateNeedsHuman, types.Incident{RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstDeleteConfirmed}}, true},
 		{"no removal", types.StateNeedsHuman, types.Incident{}, false},
 		{"not started", types.StateNeedsHuman, types.Incident{RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstNotStarted}}, false},
-		{"restored", types.StateNeedsHuman, types.Incident{RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstRestored}}, false},
+		{"restored", types.StateNeedsHuman, types.Incident{RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstRestored}}, true},
 		{"settled", types.StateNeedsHuman, types.Incident{RemoveFirst: &types.RemoveFirstRecord{Outcome: settledByOperator}}, false},
 		{"successor open", types.StateNeedsHuman, types.Incident{RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstDeleteConfirmed}, Successor: &types.SuccessorRecord{}}, false},
 		{"closed", types.StateResolved, types.Incident{RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstDeleteConfirmed}}, false},
@@ -226,5 +226,43 @@ func TestOnlyAConfirmedRemovalWaitingForAPersonIsClosedWithNothingToSettle(t *te
 		if got := removalConfirmedBeforeSettlement(&tc.inc, tc.from); got != tc.want {
 			t.Errorf("%s: closed with nothing to settle = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// On the planned path the removal may end restored while the incident waits
+// for a person: the pool reads back at its size. The settlement command the
+// hand-over gave closes the incident then too.
+func TestASettlementAfterThePoolWasRestoredClosesTheIncident(t *testing.T) {
+	p := newPlannedPlatform()
+	p.resizeErr = errors.New("resize refused for now")
+	c, st, _ := successorFixture(t, recoverymode.Automatic, p.successorPlatform, recoverymode.RemoveFirst)
+	c.platform = p
+	c.successorPoll = time.Millisecond
+	shortReplaceEngine(t, c)
+	id := openOn(t, c, "n1")
+	uid := repairNodeUID(untilHalted(t, c, st, id))
+	p.pmu.Lock()
+	p.size, p.resizeErr = p.before, nil
+	p.pmu.Unlock()
+	c.sweepRemoveFirst(t.Context())
+	if inc := mustIncident(t, st, id); inc.State != types.StateNeedsHuman || inc.RemoveFirst.Outcome != types.RemoveFirstRestored {
+		t.Fatalf("before settlement: state=%s record=%+v", inc.State, inc.RemoveFirst)
+	}
+	const reason = "the instance is gone and the pool has its size"
+	if _, _, err := c.ResolveSettledCloudOperation(t.Context(), id, "bob", reason, 0, "k1"); err != nil {
+		t.Fatal(err)
+	}
+	var owner string
+	if err := st.WithTx(t.Context(), func(tx store.Tx) (err error) {
+		owner, err = tx.NodeRemediationOwner(t.Context(), "n1", uid)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if inc := mustIncident(t, st, id); inc.State != types.StateResolved || inc.RemoveFirst.Outcome != types.RemoveFirstRestored || owner != "" {
+		t.Fatalf("after settlement: state=%s record=%+v owner=%q", inc.State, inc.RemoveFirst, owner)
+	}
+	if e := trail(t, st, id); e[len(e)-1].Action != "cloud-operation-settled" || e[len(e)-1].Result != reason {
+		t.Fatalf("last audit = %+v", e[len(e)-1])
 	}
 }
