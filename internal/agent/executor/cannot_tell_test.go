@@ -30,9 +30,9 @@ func TestIdleStepsFailWhenTheProbeCannotTell(t *testing.T) {
 		want   string
 	}{
 		{types.Action{ID: "idle", Type: types.ActionIdleCheck, Params: map[string]string{"gpu_index": "0"}},
-			"idle_check: cannot tell whether GPU 0 is idle: the driver listed a process without its ID"},
+			"idle_check: cannot tell whether GPU 0 is idle: the process list had a line that is not a process ID"},
 		{types.Action{ID: "wait", Type: types.ActionWaitIdle, Params: map[string]string{"gpu_index": "0"}, Timeout: 50 * time.Millisecond},
-			"wait_idle: cannot tell whether GPU 0 is idle: the driver listed a process without its ID"},
+			"wait_idle: cannot tell whether GPU 0 is idle: the process list had a line that is not a process ID"},
 	} {
 		res, err := e.Execute(context.Background(), tt.action)
 		if res == nil || res.OK || res.Error != tt.want {
