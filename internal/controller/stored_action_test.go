@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,6 +79,100 @@ func TestAChangedStepDoesNotTakeAnEarlierActionsResult(t *testing.T) {
 		f.wait(func(i *types.Incident) bool { return i.State == types.StateVerifying })
 		if q := claim(t, c2, "boot-1"); q != nil {
 			t.Fatalf("a further action was queued: %+v", q)
+		}
+	})
+}
+
+// changedStepFixture runs the first test's set-up with a step whose earlier
+// action no agent took (taken false) or one an agent still holds under its
+// lease: the step is changed during the restart, the new controller runs the
+// incident until the next rung executes, then runs that rung to its end.
+func changedStepFixture(t *testing.T, taken bool, then func(t *testing.T, f *resumeFixture, c2 *Controller, id string, held *types.QueuedAction)) {
+	next := &playbook.Playbook{Name: "next", Target: "node", Steps: []playbook.Step{
+		{Name: "diag-next", Action: "agent.run_diag", Params: map[string]string{"diag_level": "2"}},
+	}}
+	book := &playbook.Playbook{Name: "rig", Target: "node", OnFailure: playbook.OnFailure{EscalateTo: "next"},
+		Steps: []playbook.Step{{Name: "diag", Action: "agent.run_diag"}}}
+	onEachStore(t, book, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
+		f.next = []*playbook.Playbook{next}
+		c1, _ := f.controller()
+		var held *types.QueuedAction
+		started := f.startThenDie(c1, true, func(inc *types.Incident) {
+			f.queued(inc)
+			if taken {
+				if held = claim(t, c1, "boot-1"); held == nil {
+					t.Fatal("the agent was not given the action")
+				}
+			}
+		})
+		id := actionID(started)
+
+		f.book = &playbook.Playbook{Name: "rig", Target: "node", OnFailure: book.OnFailure,
+			Steps: []playbook.Step{{Name: "diag", Action: "agent.run_diag", Params: map[string]string{"diag_level": "3"}}}}
+		c2, _ := f.controller()
+		escalated := f.drive(c2, func(i *types.Incident) bool { return i.Playbook == "next" && i.State == types.StateExecuting })
+
+		var failed bool
+		for _, e := range f.entries("diag") {
+			if e.Result == types.FailedStepPrefix+actuator.ErrStoredActionDiffers.Error() {
+				failed = true
+			}
+			if e.ToState != e.FromState && e.FromState == types.StateExecuting && e.Result == types.StepCompleteNote {
+				t.Fatalf("the changed step was recorded as done: %+v", e)
+			}
+		}
+		if !failed {
+			t.Fatalf("no failure of step diag with the mismatch reason; entries %+v", f.entries("diag"))
+		}
+		then(t, f, c2, id, held)
+
+		// The next rung runs its own action under a new ID.
+		fresh := store.IncidentActionID(escalated.ID, escalated.StepIndex, escalated.Attempt)
+		got := claim(t, c2, "boot-1")
+		if got == nil || got.Action.ID != fresh || got.Action.ID == id || got.Action.Params["diag_level"] != "2" {
+			t.Fatalf("the agent was given %+v, want the next rung's own action %s", got, fresh)
+		}
+		answer(t, c2, "boot-1", got, true)
+		f.wait(func(i *types.Incident) bool { return i.State == types.StateVerifying })
+	})
+}
+
+// A changed step whose earlier action is still queued and no agent took
+// fails with the mismatch reason, and the earlier action is withdrawn with
+// its audit entry: no agent is given it later.
+func TestAChangedStepWithdrawsAnEarlierActionNoAgentTook(t *testing.T) {
+	changedStepFixture(t, false, func(t *testing.T, f *resumeFixture, _ *Controller, id string, _ *types.QueuedAction) {
+		if a := f.action(id); !a.Cancelled || a.Attempts != 0 || a.Action.Params["diag_level"] != "" {
+			t.Fatalf("action = %+v, want the earlier action withdrawn untaken", a)
+		}
+		w := f.entries("withdraw-action")
+		if len(w) != 1 || w[0].Params["action_id"] != id || !strings.Contains(w[0].Result, "withdrawn before any agent took it") {
+			t.Fatalf("withdraw entries = %+v, want one for %s", w, id)
+		}
+	})
+}
+
+// A changed step whose earlier action an agent holds under an unexpired
+// lease fails with the mismatch reason; the earlier action is left to
+// finish, and its answer is recorded in the audit trail when it arrives.
+func TestAChangedStepLeavesAHeldEarlierActionToFinish(t *testing.T) {
+	changedStepFixture(t, true, func(t *testing.T, f *resumeFixture, c2 *Controller, id string, held *types.QueuedAction) {
+		if a := f.action(id); a.Cancelled || a.Done {
+			t.Fatalf("action = %+v, want the held action left to finish", a)
+		}
+		if len(f.entries("withdraw-action")) != 0 {
+			t.Fatalf("the held action was withdrawn: %+v", f.entries("withdraw-action"))
+		}
+		answer(t, c2, "boot-1", held, true)
+		late := f.entries("late-result")
+		// The incident runs the next rung by then, so the entry names the
+		// action as one of an earlier step.
+		if len(late) != 1 || !mapsEqual(late[0].Params, map[string]string{"action_id": id, "outcome": "ok"}) ||
+			late[0].Result != "The agent on node n1 answered action "+id+" of an earlier step after the step had ended: ok." {
+			t.Fatalf("late-result entries = %+v, want one for %s", late, id)
+		}
+		if a := f.action(id); !a.Done || !a.Result.OK || a.Action.Params["diag_level"] != "" {
+			t.Fatalf("action = %+v, want the earlier action's own answer", a)
 		}
 	})
 }
