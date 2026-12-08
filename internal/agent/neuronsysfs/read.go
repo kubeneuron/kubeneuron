@@ -9,9 +9,10 @@
 //
 // EXPERIMENTAL, NOT VALIDATED AGAINST A LIVE AWS TRAINIUM OR INFERENTIA NODE.
 // The file names and their meanings are taken from the AWS Neuron sysfs user
-// guide and the Neuron driver release notes (reviewed 2026-11-18):
+// guide and the Neuron driver release notes (reviewed 2026-12-08):
 // https://awsdocs-neuron.readthedocs-hosted.com/en/v2.25.0/tools/neuron-sys-tools/neuron-sysfs-user-guide.html
-// https://awsdocs-neuron.readthedocs-hosted.com/en/v2.32.0/release-notes/components/runtime.html
+// https://awsdocs-neuron.readthedocs-hosted.com/en/v2.34.0/tools/neuron-sys-tools/neuron-sysfs-user-guide.html
+// https://awsdocs-neuron.readthedocs-hosted.com/en/v2.34.0/release-notes/components/runtime.html
 // Every test tree here is synthetic.
 //
 // It only reads. The driver's counters are cleared by writing to them, and
@@ -46,8 +47,7 @@ const (
 	maxFileBytes = 4 << 10
 )
 
-// Counter is one of the driver's error counters, by its file under
-// stats/hardware.
+// Counter is one of the driver's error counters, by its file name.
 type Counter string
 
 const (
@@ -80,6 +80,16 @@ var components = map[string]bool{
 
 // UnknownComponent stands for a component name not in the closed list.
 const UnknownComponent = "unknown-component"
+
+// Where a device's health files are, relative to its directory, the newer
+// driver's path first. Driver 2.31 moved them from stats/hardware to
+// health_status (release notes of Neuron 2.33.0) and still keeps copies of
+// the ECC counters at the older path. Each file is read at the first of its
+// paths that exists, so a driver of either layout is read the same way.
+var (
+	counterDirs    = []string{filepath.Join("health_status", "ecc_counters"), filepath.Join("stats", "hardware")}
+	componentPaths = []string{filepath.Join("health_status", "unhealthy_components"), filepath.Join("stats", "hardware", "health_status", "unhealthy_components")}
+)
 
 // Device is what one read found for one device. A counter or the component
 // list is absent when its file is: an older driver does not have it, and
@@ -194,23 +204,28 @@ func deviceIndex(name string) (int, bool) {
 
 func readDevice(dir string, index int) (Device, error) {
 	d := Device{Index: index, Counters: map[Counter]uint64{}}
-	hardware := filepath.Join(dir, "stats", "hardware")
 	for _, c := range Counters {
-		v, ok, err := readCounter(filepath.Join(hardware, string(c)))
+		for _, sub := range counterDirs {
+			v, ok, err := readCounter(filepath.Join(dir, sub, string(c)))
+			if err != nil {
+				return Device{}, err
+			}
+			if ok {
+				d.Counters[c] = v
+				break
+			}
+		}
+	}
+	for _, sub := range componentPaths {
+		list, ok, err := readFile(filepath.Join(dir, sub))
 		if err != nil {
 			return Device{}, err
 		}
 		if ok {
-			d.Counters[c] = v
+			d.HasComponents = true
+			d.Components = parseComponents(list)
+			break
 		}
-	}
-	list, ok, err := readFile(filepath.Join(hardware, "health_status", "unhealthy_components"))
-	if err != nil {
-		return Device{}, err
-	}
-	if ok {
-		d.HasComponents = true
-		d.Components = parseComponents(list)
 	}
 	return d, nil
 }
