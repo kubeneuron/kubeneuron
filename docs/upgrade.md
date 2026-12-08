@@ -315,6 +315,17 @@ Before you upgrade:
   node whose clock is behind the controller's, a report counts that much
   later; if that is past the evidence deadline, the incident goes to a person.
   With a window of more than 6 minutes nothing changes. Read from the code.
+- **After a controller start or a change of leader.** New remediations, and
+  reboot and driver reinstall steps, now wait until the controller has counted
+  the remediations in progress from its workflow store (see Fixed in the
+  changelog). Before, they were admitted also when that count had failed.
+  While the store cannot be read they stay held, and the controller log gives
+  the reason `the remediations already in progress are not counted yet: this
+  controller could not read them from the workflow store when it took the
+  lead`; check why the controller cannot read its store. A step that was
+  running at the start and whose playbook is no longer in the configuration
+  now counts against `spec.safety.maxConcurrentReboots` until it ends. No
+  setting changes. Read from the code.
 
 During and after the upgrade:
 
