@@ -46,6 +46,8 @@ type resumeFixture struct {
 	plat platform.Platform
 	// dryRun is the install's dry-run setting of the next controller.
 	dryRun bool
+	// paused is whether automation is paused for the next controller.
+	paused bool
 }
 
 // onEachStore runs fn on SQLite and, with a DSN set, on PostgreSQL.
@@ -100,7 +102,11 @@ func (f *resumeFixture) controller() (*Controller, *recordingNotifier) {
 		f.t.Fatal(err)
 	}
 	notifier := &recordingNotifier{}
-	c := New(f.st, f.sink, engine, safety.NewGate(safety.Limits{MaxConcurrentRemediations: 4, MaxConcurrentReboots: 1, DryRun: f.dryRun}),
+	gate := safety.NewGate(safety.Limits{MaxConcurrentRemediations: 4, MaxConcurrentReboots: 1, DryRun: f.dryRun})
+	if f.paused {
+		gate.Pause()
+	}
+	c := New(f.st, f.sink, engine, gate,
 		nil, f.plat, agentrpc.New(f.st, 0), notifier, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err := c.RebuildGateOccupancy(context.Background()); err != nil {
 		f.t.Fatal(err)
@@ -446,6 +452,7 @@ func TestARestartWithdrawsAnUntakenActionTheStepWouldNotQueueNow(t *testing.T) {
 		change func(f *resumeFixture)
 	}{
 		{"node paused", func(f *resumeFixture) { f.pauseNode() }},
+		{"automation paused", func(f *resumeFixture) { f.paused = true }},
 		{"install dry-run", func(f *resumeFixture) { f.dryRun = true }},
 		{"policy dry-run", func(f *resumeFixture) { f.mode = recoverymode.DryRun }},
 		{"step changed", func(f *resumeFixture) {
@@ -482,32 +489,39 @@ func TestARestartWithdrawsAnUntakenActionTheStepWouldNotQueueNow(t *testing.T) {
 	}
 }
 
-// An action an agent has already taken is waited for though the node was
-// paused during the restart: withdrawing it would not stop the agent, and
-// its result ends the step.
-func TestARestartWaitsForATakenActionOnAPausedNode(t *testing.T) {
-	onEachStore(t, diagBook, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
-		c1, _ := f.controller()
-		var taken *types.QueuedAction
-		f.startThenDie(c1, true, func(inc *types.Incident) {
-			f.queued(inc)
-			if taken = claim(t, c1, "boot-1"); taken == nil {
-				t.Fatal("the agent was not given the action")
-			}
-		})
-		f.pauseNode()
+// An action an agent has already taken is waited for though the node or
+// automation was paused during the restart: withdrawing it would not stop
+// the agent, and its result ends the step.
+func TestARestartWaitsForATakenActionUnderAPause(t *testing.T) {
+	for name, pause := range map[string]func(f *resumeFixture){
+		"node paused":       func(f *resumeFixture) { f.pauseNode() },
+		"automation paused": func(f *resumeFixture) { f.paused = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			onEachStore(t, diagBook, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
+				c1, _ := f.controller()
+				var taken *types.QueuedAction
+				f.startThenDie(c1, true, func(inc *types.Incident) {
+					f.queued(inc)
+					if taken = claim(t, c1, "boot-1"); taken == nil {
+						t.Fatal("the agent was not given the action")
+					}
+				})
+				pause(f)
 
-		c2, _ := f.controller()
-		c2.reconcile(context.Background())
-		if len(f.entries("resume")) != 1 {
-			t.Fatal("the step with a taken action was not resumed")
-		}
-		answer(t, c2, "boot-1", taken, true)
-		f.wait(func(i *types.Incident) bool { return i.State == types.StateVerifying })
-		if len(f.entries("withdraw-action")) != 0 || len(f.entries("late-result")) != 0 {
-			t.Fatal("the taken action was withdrawn or its result recorded as late")
-		}
-	})
+				c2, _ := f.controller()
+				c2.reconcile(context.Background())
+				if len(f.entries("resume")) != 1 {
+					t.Fatal("the step with a taken action was not resumed")
+				}
+				answer(t, c2, "boot-1", taken, true)
+				f.wait(func(i *types.Incident) bool { return i.State == types.StateVerifying })
+				if len(f.entries("withdraw-action")) != 0 || len(f.entries("late-result")) != 0 {
+					t.Fatal("the taken action was withdrawn or its result recorded as late")
+				}
+			})
+		})
+	}
 }
 
 // An action an agent has taken is not simulated after a restart that set
@@ -585,6 +599,7 @@ func TestARestartWithdrawsATakenActionWhoseLeaseEndedWhereTheStepWouldNotStart(t
 	}{
 		{"install dry-run", func(f *resumeFixture) { f.dryRun = true }},
 		{"node paused", func(f *resumeFixture) { f.pauseNode() }},
+		{"automation paused", func(f *resumeFixture) { f.paused = true }},
 		{"policy dry-run", func(f *resumeFixture) { f.mode = recoverymode.DryRun }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
