@@ -736,7 +736,11 @@ func (c *Controller) executeStep(ctx context.Context, inc *types.Incident, step 
 	if !ok {
 		return nil, fmt.Errorf("unknown step action %q", step.Action)
 	}
-	if (c.simulating(ctx, inc) || c.currentRuntimeDryRun()) &&
+	// A resumed step whose action an agent took waits for that action's
+	// result: the action ran or may have run, so it is not simulated.
+	resumed, isResumed := resumedFrom(ctx)
+	resumedTaken := isResumed && resumed.taken
+	if !resumedTaken && (c.simulating(ctx, inc) || c.currentRuntimeDryRun()) &&
 		(!def.Compensating || !c.hasRecordedAcceleratorStackQuiesce(ctx, inc)) {
 		now := time.Now()
 		output := fmt.Sprintf("DRY-RUN: would execute %s on %s", step.Action, inc.Target.Node)

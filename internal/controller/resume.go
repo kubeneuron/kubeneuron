@@ -20,10 +20,12 @@ import (
 type resumedStepKey struct{}
 
 // resumedStep is the start of a resumed step, which its timeout counts
-// from, and whether its queued action already had a result.
+// from, whether its queued action already had a result, and whether an agent
+// had taken that action.
 type resumedStep struct {
 	start time.Time
 	done  bool
+	taken bool
 }
 
 func resumedFrom(ctx context.Context) (resumedStep, bool) {
@@ -39,8 +41,15 @@ func resumedFrom(ctx context.Context) (resumedStep, bool) {
 // from its original start, and a result already in the queue ends the step
 // without a second request. It reports false, with nothing done, where the
 // step is not such a step: the caller then walks the incident back.
+//
+// Under dry-run, an action that an agent answered, or still holds under an
+// unexpired lease, ran or may have run on the node, so its step is resumed
+// and records the agent's real result: walked back, the step would be
+// admitted again as simulated and record the action as one that did not run.
+// Any other action is withdrawn by the walk back, so that no agent is given
+// it again while the installation only simulates.
 func (c *Controller) resumeQueuedStep(ctx context.Context, inc *types.Incident) (bool, error) {
-	if c.actuator == nil || inc.DryRun || c.simulating(ctx, inc) || c.currentRuntimeDryRun() {
+	if c.actuator == nil {
 		return false, nil
 	}
 	engine := c.runtimeConfig(ctx).Engine
@@ -69,8 +78,13 @@ func (c *Controller) resumeQueuedStep(ctx context.Context, inc *types.Incident) 
 	// An action no agent has taken yet is withdrawn by the walk back where
 	// the step would not start now: automation or the node is paused, or
 	// the policy now only simulates. An action an agent took is waited for
-	// either way.
-	if !queued.Done && queued.Attempts == 0 {
+	// then. Under dry-run, only one that an agent answered or still holds is.
+	taken := queued.Done || queued.Attempts > 0
+	holds := queued.Done || (queued.Attempts > 0 && queued.LeaseExpiresAt.After(time.Now()))
+	if !holds && (inc.DryRun || c.simulating(ctx, inc) || c.currentRuntimeDryRun()) {
+		return false, nil
+	}
+	if !taken {
 		if (c.gate != nil && c.gate.Paused()) || c.pauseHolds(ctx, inc) {
 			return false, nil
 		}
@@ -103,7 +117,11 @@ func (c *Controller) resumeQueuedStep(ctx context.Context, inc *types.Incident) 
 	}
 	c.log.Info("resuming a step whose action was queued before the restart",
 		"incident", inc.ID, "step", step.Name, "action", id, "done", queued.Done)
-	ctx = context.WithValue(ctx, resumedStepKey{}, resumedStep{start: inc.StateChangedAt, done: queued.Done})
+	ctx = context.WithValue(ctx, resumedStepKey{}, resumedStep{start: inc.StateChangedAt, done: queued.Done, taken: taken})
+	if taken {
+		// The step records what the agent did, not a simulation.
+		ctx = context.WithValue(ctx, pinnedSimulateKey{}, false)
+	}
 	c.setInFlight(inc.ID, true)
 	go func() {
 		defer c.setInFlight(inc.ID, false)

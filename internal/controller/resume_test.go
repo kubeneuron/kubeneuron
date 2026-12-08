@@ -510,6 +510,106 @@ func TestARestartWaitsForATakenActionOnAPausedNode(t *testing.T) {
 	})
 }
 
+// An action an agent has taken is not simulated after a restart that set
+// the install to dry-run: the agent ran it or may have, so the step waits for
+// its result and records it as run, whether the result came before the
+// restart or after. A policy set to dry-run then reaches no open incident;
+// its case guards that the step still records the action as run.
+func TestARestartUnderDryRunRecordsATakenActionAsRun(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(f *resumeFixture)
+	}{
+		{"install dry-run", func(f *resumeFixture) { f.dryRun = true }},
+		{"policy dry-run", func(f *resumeFixture) { f.mode = recoverymode.DryRun }},
+	} {
+		for _, answered := range []bool{true, false} {
+			name := tc.name + "/answered after the restart"
+			if answered {
+				name = tc.name + "/answered before the restart"
+			}
+			t.Run(name, func(t *testing.T) {
+				onEachStore(t, diagBook, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
+					c1, _ := f.controller()
+					var taken *types.QueuedAction
+					f.startThenDie(c1, true, func(inc *types.Incident) {
+						f.queued(inc)
+						if taken = claim(t, c1, "boot-1"); taken == nil {
+							t.Fatal("the agent was not given the action")
+						}
+					})
+					if answered {
+						answer(t, c1, "boot-1", taken, true)
+					}
+					tc.change(f)
+
+					c2, _ := f.controller()
+					c2.reconcile(context.Background())
+					if len(f.entries("resume")) != 1 {
+						t.Fatal("the step with a taken action was not resumed")
+					}
+					if !answered {
+						answer(t, c2, "boot-1", taken, true)
+					}
+					f.wait(func(i *types.Incident) bool { return i.State == types.StateVerifying })
+					f.dead(c2)
+					want := auditStepOutcomeResult("agent.run_diag", false, true)
+					var outcome *types.AuditEntry
+					for _, e := range f.entries("diag") {
+						if strings.HasPrefix(e.Result, auditSimulatingPrefix) || strings.HasPrefix(e.Result, types.DryRunPrefix) {
+							t.Fatalf("step entry %q says the action was simulated", e.Result)
+						}
+						if e.Result == want {
+							outcome = e
+						}
+					}
+					if outcome == nil || outcome.DryRun {
+						t.Fatalf("outcome entry = %+v, want %q not dry-run", outcome, want)
+					}
+					if len(f.entries("withdraw-action")) != 0 || len(f.entries("recover")) != 0 {
+						t.Fatal("the taken action was withdrawn or its step walked back")
+					}
+				})
+			})
+		}
+	}
+}
+
+// Under dry-run, an action whose agent went silent until its lease ended is
+// withdrawn after a restart, as one no agent took: waited for, it would be
+// given to an agent again while the installation only simulates.
+func TestARestartUnderDryRunWithdrawsATakenActionWhoseLeaseEnded(t *testing.T) {
+	onEachStore(t, diagBook, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
+		c1, _ := f.controller()
+		started := f.startThenDie(c1, true, func(inc *types.Incident) {
+			f.queued(inc)
+			if claim(t, c1, "boot-1") == nil {
+				t.Fatal("the agent was not given the action")
+			}
+		})
+		id := actionID(started)
+		f.endLease(id)
+		f.dryRun = true
+
+		c2, _ := f.controller()
+		c2.reconcile(context.Background())
+		f.wait(func(i *types.Incident) bool { return i.State != types.StateExecuting })
+		f.dead(c2)
+		if len(f.entries("resume")) != 0 || len(f.entries("recover")) != 1 {
+			t.Fatalf("resume entries %d, recover entries %d; want none and one", len(f.entries("resume")), len(f.entries("recover")))
+		}
+		if a := f.action(id); !a.Cancelled {
+			t.Fatalf("action = %+v, want withdrawn", a)
+		}
+		if w := f.entries("withdraw-action"); len(w) != 1 || !strings.Contains(w[0].Result, "the agent that took it did not answer before its lease ended") {
+			t.Fatalf("withdraw entries = %+v", w)
+		}
+		if q := claim(t, c2, "boot-1"); q != nil && q.Action.ID == id {
+			t.Fatalf("an agent was given the withdrawn action %s", id)
+		}
+	})
+}
+
 func (f *resumeFixture) pauseNode() {
 	f.t.Helper()
 	ctx := context.Background()
