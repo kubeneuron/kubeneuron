@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-set -euo pipefail
+set -Eeuo pipefail
+# A check that does not hold ends the run; say which one.
+trap 'echo "run-scenarios: ${BASH_SOURCE[0]##*/}:$LINENO failed: $BASH_COMMAND" >&2' ERR
 : "${CLUSTER_NAME:?}" "${KUBECONFIG:?}" "${AGENT_IMAGE:?}" "${API_URL:?}" "${API_HEADER:?}" "${WEBHOOK_HEADER:?}" "${EVIDENCE_DIR:?}"
 cd "$(dirname "$0")"
 mkdir -p "$EVIDENCE_DIR"
@@ -43,6 +45,17 @@ audit_matches() {
     echo "Unexpected hold for $id; see $audit" >&2; exit 1
   fi
   jq -e "$1" "$audit" >/dev/null
+}
+# The replace step terminated the instance behind the node. What a step
+# answered stays in its record's detail, which only the diagnostics route
+# shows.
+replace_answered='any(.audit[]; .action=="replace" and (.params["kubeneuron.detail"]//""|startswith("terminated the instance behind ")))'
+# diagnostics_matches is audit_matches on the incident as the diagnostics
+# route shows it.
+diagnostics_matches() {
+  audit_matches true || return 1
+  api "incidents/$id/diagnostics" >"${audit%.json}-diagnostics.json" || return 1
+  jq -e "$1" "${audit%.json}-diagnostics.json" >/dev/null
 }
 inject() {
   wait_until report_ready "$1"
@@ -159,13 +172,14 @@ join_created() {
   gate_open "joined-$1"
 }
 # The machine behind Node $1, provider ID $2, goes and then its Node, while the
-# delete runs: the incident must not record the jq condition $3, the delete's
-# answer, before the Node is gone.
+# delete runs: the incident, as the diagnostics route shows it, must not
+# record the jq condition $3, the delete's answer, before the Node is gone.
 delete_gone() {
   wait_until gate_seen "deleted-$1"
   remove_worker "$1" "$2"
-  api "incidents/$id" >"$audit"
-  if jq -e "$3" "$audit" >/dev/null; then echo "The delete of $1 answered before its Node went; see $audit" >&2; exit 1; fi
+  local diagnostics=${audit%.json}-diagnostics.json
+  api "incidents/$id/diagnostics" >"$diagnostics"
+  if jq -e "$3" "$diagnostics" >/dev/null; then echo "The delete of $1 answered before its Node went; see $diagnostics" >&2; exit 1; fi
   gate_open "gone-$1"
 }
 # Node health reads the condition again while the incident verifies the
@@ -354,7 +368,7 @@ if aks_order; then
   # The pool grows first: the final Node joins before the delete is sent,
   # and the successor's Node goes before the delete answers.
   join_created aks-gpu-12345678-vmss000002
-  delete_gone "$successor" "$successor_id" 'any(.audit[];.action=="replace" and (.result//""|startswith("terminated the instance behind ")))'
+  delete_gone "$successor" "$successor_id" "$replace_answered"
 fi
 if [[ ${REPLACEMENT_PROVIDER:-aws} == gke ]]; then
   wait_until audit_matches '.incident.remove_first.phase=="done" and .incident.remove_first.state.size=="1" and (.incident.remove_first.state.resize_diff|strings|length)>0 and any(.audit[];.action=="remove-first-planned")'
@@ -363,7 +377,7 @@ if [[ ${REPLACEMENT_PROVIDER:-aws} == gke ]]; then
   test "$final" = "$worker"
   correlation=resize-diff
 else
-  wait_until audit_matches 'any(.audit[];.action=="replace" and (.result//""|startswith("terminated the instance behind ")))'
+  wait_until diagnostics_matches "$replace_answered"
   if [[ ${REPLACEMENT_PROVIDER:-aws} == aks ]]; then
     final_id=$(jq -er --arg old "$successor" '.audit[] | select(.action=="replacement-instance" and .params.node==$old) | .params.provider_id' "$audit")
     test "$final_id" = "${INITIAL_ID%/*}/2"

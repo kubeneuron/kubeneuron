@@ -549,7 +549,8 @@ such limiter. Check the controller log lines for the source: on the
 `operator token sign-in failed` or `operator password sign-in failed`; on the
 `webhook` surface `webhook authentication failed`, `rejecting Alertmanager
 webhook` or `dropping Alertmanager alert for unknown node` (a node outside
-the inventory, or one Kubernetes deleted). A single sign-on
+the inventory, or one Kubernetes deleted, unless the incident that replaced
+it is open or ended less than two hours ago). A single sign-on
 that the callback refuses, at the state check, the code exchange, the identity
 token or the account check, logs `operator single sign-on refused` with a
 reason. It counts in the per-source limiter, so a source that reaches the

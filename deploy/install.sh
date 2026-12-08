@@ -2412,11 +2412,9 @@ fi
 # shellcheck disable=SC2016
 printf '  KUBENEURONCTL_TOKEN=$(kubectl -n %q get secret %q -o jsonpath='\''{.data.%s}'\'' | base64 -d) && export KUBENEURONCTL_TOKEN && kubeneuronctl %s status\n' "$NS" "$api_token_secret" "${api_token_key//./\\.}" "$api_server"
 if [[ $execution_mode == DryRun ]]; then
-	echo '  In the first terminal, open a DryRun incident for the fictitious node quickstart-demo.'
-	echo "  kubeneuronctl $api_server remediate quickstart-demo --class xid-app"
-	echo '  KubeNeuron records the incident and closes it as node-unknown, because the cluster has no node of that name.'
-	echo '  To see what KubeNeuron does on a node of this cluster, run the same command with a name from kubectl get nodes. In DryRun it performs no node actions.'
+	echo '  In the first terminal, open a DryRun incident for a node of this cluster: put a name from kubectl get nodes in place of <node>.'
 	echo "  kubeneuronctl $api_server remediate <node> --class xid-app"
+	echo '  KubeNeuron puts the incident under the observe playbook. In DryRun it performs no node actions.'
 fi
 
 # Last, what does not run of what the installer put on the cluster.

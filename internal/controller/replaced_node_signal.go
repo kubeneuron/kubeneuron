@@ -149,6 +149,29 @@ func replacingIncidentTx(ctx context.Context, tx store.Tx, sig types.Signal, nod
 	return nil, nil
 }
 
+// RemovedMachineOf reports whether an incident of node removed its machine
+// and still takes the signals reported for it: one still worked on, or one
+// that went to a person or ended within replacedNodeSignalWindow. The webhook
+// asks it for a node Kubernetes deleted, whose alerts it drops otherwise;
+// ingest then records the alert on that incident.
+func (c *Controller) RemovedMachineOf(ctx context.Context, node string) bool {
+	now := time.Now()
+	recent, err := c.store.ListIncidents(ctx, store.IncidentFilter{Node: node, ActiveSince: now.Add(-replacedNodeSignalWindow)})
+	if err != nil {
+		return false
+	}
+	for _, inc := range recent {
+		if removedMachine(inc) == nil {
+			continue
+		}
+		if slices.Contains(replacingStates, inc.State) ||
+			(inc.State == types.StateNeedsHuman || inc.State.Terminal()) && now.Sub(stoppedAt(inc)) <= replacedNodeSignalWindow {
+			return true
+		}
+	}
+	return false
+}
+
 // recordReplacedNodeSignal records sig on inc once for each class and device:
 // the sources repeat a signal while it holds (vmalert on every evaluation,
 // node health on every read), and a repeat adds nothing. Only the audit trail

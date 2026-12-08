@@ -8,12 +8,12 @@
 # controller's checks: the replacement ends without a person. The second, of
 # the node that took its place, is applied and its answer lost, and
 # restart-controller.sh replaces the controller.
-: "${worker:?}" "${successor:?}" "${final:?}" "${audit:?}"
+: "${worker:?}" "${successor:?}" "${final:?}" "${audit:?}" "${replace_answered:?}"
 "${k[@]}" patch gpuremediationpolicy rehearsal-cloud-fell-off-bus --type merge -p '{"spec":{"replacement":{"strategy":"RemoveFirst"}}}'
 wait_until pool_ready mixed
 wait_until policy_loaded "strategy: remove-first"
 inject "$worker" 124c:3b:00
-wait_until audit_matches 'any(.audit[]; .action=="remove-first-delete-confirmed") and any(.audit[]; .action=="replace" and (.result//""|startswith("terminated the instance behind ")))'
+wait_until diagnostics_matches 'any(.audit[]; .action=="remove-first-delete-confirmed") and '"$replace_answered"
 remove_worker "$worker" "$INITIAL_ID"
 successor_id="${INITIAL_ID%/*}/$successor"
 ./join-worker.sh "$successor" "$successor_id"

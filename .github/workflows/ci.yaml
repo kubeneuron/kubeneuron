@@ -643,7 +643,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.provider }}${{ matrix.restart && format('-restart-{0}', matrix.restart) || '' }}${{ matrix.removed_outside && '-removed-outside' || '' }}${{ matrix.tag && format('-{0}', matrix.tag) || '' }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ matrix.provider }}${{ matrix.restart && format('-restart-{0}', matrix.restart) || '' }}${{ matrix.removed_outside && '-removed-outside' || '' }}${{ matrix.tag && format('-{0}', matrix.tag) || '' }}${{ matrix.capacity && format('-{0}', matrix.capacity) || '' }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.KIND_ARTIFACTS_DIR }}
           if-no-files-found: warn
           retention-days: 7

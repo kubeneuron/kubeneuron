@@ -427,7 +427,9 @@ incident_of() {
 	  if . == null then [] elif type == "array" then . else .incidents end |
 	  [.[] | select(.class == $class)] | select(length == 1) | .[0].id')
 }
-detail() { api "incidents/$1" >"$work/incident-$1.json"; }
+# The diagnostics route, which the operator API token may read: the step's
+# output and a handover's cause are left out of the ordinary incident route.
+detail() { api "incidents/$1/diagnostics" >"$work/incident-$1.json"; }
 # incident <id> <jq condition> [jq arguments]: the incident's detail meets
 # the condition.
 incident() {
@@ -463,7 +465,7 @@ handed_over() {
 before=$(diag_calls)
 open_incident pass
 wait_for "step diag of incident $id to pass" incident "$id" \
-	'any(.audit[]; .action == "diag" and .to_state == "VERIFYING" and (.result | contains("Diagnostic level 1: Pass (kubeneuron-test-dcgmi")))'
+	'any(.audit[]; .action == "diag" and .to_state == "VERIFYING" and (.params["kubeneuron.detail"] // "" | contains("Diagnostic level 1: Pass (kubeneuron-test-dcgmi")))'
 one_diag "$before" "incident $id"
 resolve "$id"
 note "PASS: RunDiag ran the double as diag --host $ENDPOINT -r 1 and passed with its output"

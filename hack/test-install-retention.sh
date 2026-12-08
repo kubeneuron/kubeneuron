@@ -131,12 +131,7 @@ operator_args() {
 		fail "steps without the Next steps heading"
 	awk '/^  kubectl -n .* port-forward service\/.*-controller 8080:8080$/ {print substr($0,3); n++} END {exit n!=1}' "$work/install.log" > "$work/forward-command"
 	printed 'KUBENEURONCTL_TOKEN=' > "$work/status-command"
-	printed 'kubeneuronctl --server http://127.0.0.1:8080 remediate quickstart-demo ' > "$work/demo-command"
-	# The same command for a node of the cluster, as the quickstart gives it.
 	printed 'kubeneuronctl --server http://127.0.0.1:8080 remediate <node> ' > "$work/node-command"
-	[[ $(<"$work/node-command") == "$(sed 's/ quickstart-demo / <node> /' "$work/demo-command")" ]] ||
-		fail "the command for a node of the cluster is not the demo command"
-	grep -Fxq -f "$work/node-command" "$REPO_ROOT/docs/quickstart.md" || fail "Quickstart node command differs from installer"
 	unset KUBENEURONCTL_TOKEN
 	export HOME="$work/clean-home" TMPDIR="$work/downloads"
 	cd "$HOME"
@@ -155,12 +150,16 @@ operator_args() {
 	# shellcheck disable=SC1091
 	source "$work/status-command" > "$work/first-status"
 	grep -Fxq 'automation paused: false' "$work/first-status" || fail "unexpected first status"
-	# shellcheck disable=SC1091
-	source "$work/demo-command" > "$work/demo-result"
 	# Run the rest of the documented demo recipe using the same CLI.
 	awk '/^<!-- first-run-recipe -->$/ {found=1; next} found && /^```sh$/ {copy=1; next} copy && /^```$/ {exit} copy {print}' \
 		"$REPO_ROOT/docs/quickstart.md" >"$work/demo-recipe"
-	head -1 "$work/demo-recipe" | cmp - "$work/demo-command" || fail "Quickstart demo differs from installer"
+	# The recipe names the node in its first line and then runs the command
+	# the installer printed for it; here the node is one of this cluster's.
+	[[ $(sed -n 1p "$work/demo-recipe") == "node='<node>'" ]] || fail "Quickstart demo does not start with the node"
+	# shellcheck disable=SC2016 # the recipe names the variable, not its value
+	sed -n 2p "$work/demo-recipe" | cmp - <(sed 's/ <node> / "$node" /' "$work/node-command") ||
+		fail "Quickstart demo differs from installer"
+	node=$("$KUBECTL_BIN" get nodes -o jsonpath='{.items[0].metadata.name}')
 	tail -n +2 "$work/demo-recipe" >"$work/show-demo"
 	# shellcheck disable=SC1091
 	source "$work/show-demo" >"$work/first-run.out"
@@ -256,7 +255,7 @@ install
 	fail "a re-run reset the installation's execution mode"
 grep -Fxq "  kubectl -n $namespace port-forward service/$name-controller 8080:8080" "$work/install.log" || fail "missing fallback port-forward"
 grep -Fxq "  KUBENEURONCTL_TOKEN=\$(kubectl -n $namespace get secret $name-operator-api-token -o jsonpath='{.data.token}' | base64 -d) && export KUBENEURONCTL_TOKEN && kubeneuronctl --server http://127.0.0.1:8080 status" "$work/install.log" || fail "missing fallback status command"
-if grep -Fq -e 'remediate quickstart-demo' -e 'remediate <node>' "$work/install.log"; then fail "paused installation printed a DryRun command"; fi
+if grep -Fq 'remediate <node>' "$work/install.log"; then fail "paused installation printed a DryRun command"; fi
 if grep -Fq -f <("$KUBECTL_BIN" -n "$namespace" get secret "$name-operator-api-token" -o jsonpath='{.data.token}' | base64 -d) "$work/install.log"; then
 	fail "installer printed the API token"
 fi
@@ -312,6 +311,16 @@ ready=$("$KUBECTL_BIN" get node "$node" -o jsonpath='{.status.conditions[?(@.typ
 		sleep 2
 	done
 	fail "the incident for a node of the cluster is not a DryRun incident in OBSERVING under the observe playbook with the node's UID and readiness"
+)
+# The quickstart closes its incident with resolve.
+(
+	ctl=(env "KUBENEURONCTL_TOKEN=$(sed 's/^Authorization: Bearer //' "$work/header")" kubeneuronctl --server "http://127.0.0.1:$port")
+	"${ctl[@]}" resolve "$incident" >"$work/resolve.out" || fail "resolve of the quickstart incident failed"
+	grep -q "^resolved: $incident " "$work/resolve.out" || fail "resolve did not name the quickstart incident"
+	"${ctl[@]}" incidents show "$incident" >"$work/resolved.out"
+	grep -Fxq 'state:     RESOLVED' "$work/resolved.out" || fail "the quickstart incident is not RESOLVED after resolve"
+	grep -Eq '^[^ ]+ +OBSERVING +RESOLVED +token:[^ ]+ +manual-resolve +manually resolved$' "$work/resolved.out" ||
+		fail "the quickstart incident's audit trail lacks the manual resolve from OBSERVING"
 )
 # Legacy objects lack the new installation label. Foreign and mislabeled
 # objects both carry the old global label; neither may be deleted.

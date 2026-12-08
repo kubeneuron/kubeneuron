@@ -35,7 +35,8 @@ for f in testdata/any-zone/*.json; do
 done
 for f in testdata/quota-refused/*.json; do
   rc=0
-  jq -e -f assert-quota-refused.jq "$f" >/dev/null || rc=$?
+  # A fixture that fails names its failed checks on stderr.
+  jq -e -f assert-quota-refused.jq "$f" >/dev/null 2>&1 || rc=$?
   case "$(basename "$f"):$rc" in
     pass-*:0|fail-*:1) ;;
     *) echo "assert-quota-refused.jq: $f returned $rc" >&2; failed=1 ;;

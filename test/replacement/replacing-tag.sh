@@ -9,7 +9,7 @@
 # stays, and the replacement is left for an operator. The tag holds the next replacement in the pool
 # before its node is cordoned, until a person removes it; the held
 # replacement then goes on and resolves.
-: "${worker:?}" "${gate:?}" "${gate_host:?}" "${KUBENEURONCTL:?}"
+: "${worker:?}" "${gate:?}" "${gate_host:?}" "${KUBENEURONCTL:?}" "${replace_answered:?}"
 k=(kubectl --context "kind-${CLUSTER_NAME:?}")
 controller_log() { "${k[@]}" -n rehearsal logs deploy/rehearsal-controller >"$EVIDENCE_DIR/tag-controller.log"; }
 # The controller runs with the deadline of the scenario, not the hour.
@@ -82,8 +82,8 @@ gate_set tags remove
 wait_until pool_seen '.tags_removed==1'
 wait_until audit_matches 'any(.audit[]; .action=="cordon")'
 join_created "$final"
-delete_gone "$grown" "$grown_id" 'any(.audit[];.action=="replace" and (.result//""|startswith("terminated the instance behind ")))'
-wait_until audit_matches 'any(.audit[];.action=="replace" and (.result//""|startswith("terminated the instance behind ")))'
+delete_gone "$grown" "$grown_id" "$replace_answered"
+wait_until diagnostics_matches "$replace_answered"
 test "$(jq -er --arg old "$grown" '.audit[] | select(.action=="replacement-instance" and .params.node==$old) | .params.provider_id' "$audit")" = "${INITIAL_ID%/*}/2"
 # The pools table no longer shows the tag the person removed.
 tag_gone() {

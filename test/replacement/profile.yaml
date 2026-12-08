@@ -10,4 +10,11 @@ spec:
   driverVersion: "simulated"
   runtimeVersion: "unattested"
   maxReportAge: 90s
-  allowedActions: []
+  # The steps of the cloud replace playbook: cordon, drain and replace.
+  allowedActions:
+    - action: quarantine-node
+      scopes: [node]
+    - action: evacuate-workloads
+      scopes: [node]
+    - action: replace-node
+      scopes: [node]
