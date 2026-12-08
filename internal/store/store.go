@@ -249,7 +249,8 @@ type Store interface {
 	DecideApprovalRound(ctx context.Context, a *types.Approval, audit *types.AuditEntry) (first *types.Approval, recorded bool, err error)
 
 	// Action queue (controller -> agent dispatch). EnqueueAction is
-	// idempotent on Action.ID; the owning incident is Action.IncidentID
+	// idempotent on Action.ID, except that an action withdrawn before any
+	// agent took it is queued again; the owning incident is Action.IncidentID
 	// (empty for unowned work such as janitor restores).
 	// ClaimNextAction atomically leases the oldest
 	// available action for a node. At most one unexpired lease can exist for a

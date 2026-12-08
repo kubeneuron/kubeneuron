@@ -1606,6 +1606,10 @@ func scanAcceleratorReport(r rowScanner) (*types.AgentAcceleratorReport, error) 
 
 // --- action queue ---
 
+// EnqueueAction queues a; an action with its ID that is already queued,
+// taken or done stays as it is. An action with its ID that was withdrawn
+// before any agent took it is queued again as a: a step walked back to
+// EVALUATING runs again with the same action ID, and no agent has run it.
 func (q *Queries) EnqueueAction(ctx context.Context, node string, a types.Action) error {
 	params, err := json.Marshal(a.Params)
 	if err != nil {
@@ -1615,7 +1619,12 @@ func (q *Queries) EnqueueAction(ctx context.Context, node string, a types.Action
 	_, err = q.db.ExecContext(ctx, `
 		INSERT INTO actions (id, node, incident_id, type, params, timeout_ns, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO NOTHING`,
+		ON CONFLICT(id) DO UPDATE SET
+			state='pending', node=excluded.node, incident_id=excluded.incident_id,
+			type=excluded.type, params=excluded.params, timeout_ns=excluded.timeout_ns,
+			result='', lease_token='', lease_expires_at_ns=0, executor_boot_id='',
+			created_at=excluded.created_at, updated_at=excluded.updated_at
+		WHERE actions.state='cancelled' AND actions.attempts=0`,
 		a.ID, node, a.IncidentID, string(a.Type), string(params), int64(a.Timeout), now, now)
 	return err
 }

@@ -300,6 +300,63 @@ func ActionLeases(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 			t.Fatalf("claim after cancel = %q, want action-3 (skipping cancelled action-2)", next.Action.ID)
 		}
 	})
+
+	t.Run("EnqueueQueuesAgainAnActionWithdrawnBeforeAnyAgentTookIt", func(t *testing.T) {
+		s := open(t)
+		ctx := context.Background()
+		// untaken is withdrawn while pending; taken after its lease ended;
+		// done keeps its result.
+		enqueueLeaseTestAction(t, s, "done")
+		first, err := s.ClaimNextAction(ctx, "node-a", "boot-1", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CompleteClaimedAction(ctx, first.Action.ID, first.LeaseToken, "boot-1", types.ActionResult{
+			ActionID: first.Action.ID, OK: true, Output: "ran",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		enqueueLeaseTestAction(t, s, "taken")
+		if _, err := s.ClaimNextAction(ctx, "node-a", "boot-1", time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		expireLease(t, s, "taken")
+		enqueueLeaseTestAction(t, s, "untaken")
+		if cancelled := CancelIncidentActions(t, s, "incident-a"); cancelled != 2 {
+			t.Fatalf("cancelled = %d, want 2", cancelled)
+		}
+		if err := s.EnqueueAction(ctx, "node-b", types.Action{IncidentID: "incident-b", ID: "pending", Type: types.ActionGPUReset}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.EnqueueAction(ctx, "node-b", types.Action{IncidentID: "incident-b", ID: "pending", Type: types.ActionRunDiag}); err != nil {
+			t.Fatal(err)
+		}
+		if a, err := s.GetAction(ctx, "pending"); err != nil || a.Action.Type != types.ActionGPUReset {
+			t.Fatalf("queued action = %+v, %v; want the first enqueue kept", a, err)
+		}
+
+		for _, id := range []string{"done", "taken", "untaken"} {
+			if err := s.EnqueueAction(ctx, "node-a", types.Action{IncidentID: "incident-a",
+				ID: id, Type: types.ActionRunDiag, Params: map[string]string{"diag_level": "3"}, Timeout: time.Minute,
+			}); err != nil {
+				t.Fatalf("EnqueueAction(%q) again: %v", id, err)
+			}
+		}
+		if a, err := s.GetAction(ctx, "done"); err != nil || !a.Done || a.Result == nil || a.Result.Output != "ran" || a.Action.Type != types.ActionGPUReset {
+			t.Fatalf("done action = %+v, %v; want its result kept", a, err)
+		}
+		if a, err := s.GetAction(ctx, "taken"); err != nil || !a.Cancelled || a.Attempts != 1 {
+			t.Fatalf("taken action = %+v, %v; want it left withdrawn", a, err)
+		}
+		again, err := s.ClaimNextAction(ctx, "node-a", "boot-1", time.Minute)
+		if err != nil {
+			t.Fatalf("claim after the second enqueue: %v", err)
+		}
+		if again.Action.ID != "untaken" || again.Action.Type != types.ActionRunDiag ||
+			again.Action.Params["diag_level"] != "3" || again.Action.Timeout != time.Minute || again.Attempts != 1 {
+			t.Fatalf("claimed %+v, want untaken queued again as enqueued", again)
+		}
+	})
 }
 
 func enqueueLeaseTestAction(t *testing.T, s *sqlcore.Core, id string) {
