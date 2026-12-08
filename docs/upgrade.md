@@ -260,6 +260,22 @@ Before you upgrade:
   before, the step now fails. A verify step after a `Reboot` fails at once,
   with `FAILED: the step returned an error`, when the node's agent had sent no
   boot ID before the reboot.
+- **Idle checks where nvidia-smi gives no process ID.** The agent's idle check
+  now fails when the GPU's process list from `nvidia-smi
+  --query-compute-apps=pid` has a line that is not a process ID, such as
+  `[N/A]`. Before, a list of only one `[N/A]` line counted as idle; any other
+  list with a line that is not a process ID was a `not_idle` refusal. On a
+  node where nvidia-smi prints one `[N/A]` line for a GPU, an idle check step
+  that passed before now fails, a wait for an idle GPU that passed before runs
+  to its timeout and fails, and a GPU reset is refused, each with `cannot tell
+  whether GPU <n> is idle: the process list had a line that is not a process
+  ID`; the playbook stops there and the incident goes to a person. To see
+  whether a node answers this way, run `nvidia-smi --query-compute-apps=pid
+  --format=csv,noheader` on it while a workload uses its GPUs: every line is a
+  process ID; any other line makes the check fail. If there is one, run GPU
+  steps on that node by hand, after you have checked yourself that no workload
+  uses the GPU, until nvidia-smi there gives process IDs. No such node was
+  looked for or tested. Read from the code.
 - **Playbooks with an `EvictGPUWorkload` step, and the impact preview.** The
   step now evicts more pods and takes longer. It also evicts a pod that mounts
   `/dev` or a GPU device file from the host, and a pod whose ResourceClaim
