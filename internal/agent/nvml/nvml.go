@@ -28,6 +28,11 @@ import (
 // counts the second as protection reports a broken driver as value delivered.
 var ErrNotIdle = errors.New("device is not idle")
 
+// ErrCannotTell means the idle probe ran but listed a process without its ID,
+// so it can say neither that the device is idle nor that live work holds it.
+// It fails closed like a probe that could not run, and is not ErrNotIdle.
+var ErrCannotTell = errors.New("the driver listed a process without its ID")
+
 // GPUDriver is what the agent needs from NVML.
 type GPUDriver interface {
 	// Init attaches to the driver; Shutdown releases it.

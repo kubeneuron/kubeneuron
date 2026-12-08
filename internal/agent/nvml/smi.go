@@ -327,7 +327,7 @@ func (s *SMI) ensureIdleSelector(ctx context.Context, selector, label string) er
 		}
 		if !isProcessID(line) {
 			slog.Warn("idle check: nvidia-smi listed a process without its ID", "gpu", label, "line", firstLine([]byte(line)))
-			return fmt.Errorf("cannot tell whether %s is idle: the driver listed a process without its ID", label)
+			return fmt.Errorf("cannot tell whether %s is idle: %w", label, ErrCannotTell)
 		}
 		pids = append(pids, line)
 	}

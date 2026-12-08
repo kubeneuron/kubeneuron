@@ -410,7 +410,7 @@ func TestSMIEnsureIdle(t *testing.T) {
 		if want := "cannot tell whether GPU 0 is idle: the driver listed a process without its ID"; err == nil || err.Error() != want {
 			t.Fatalf("%q: EnsureIdle = %v, want %q", out, err, want)
 		}
-		if errors.Is(err, ErrNotIdle) {
+		if errors.Is(err, ErrNotIdle) || !errors.Is(err, ErrCannotTell) {
 			t.Fatalf("%q: a process without an ID must not count as spared work", out)
 		}
 	}
