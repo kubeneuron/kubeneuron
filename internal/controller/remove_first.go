@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/resizediff"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
@@ -424,6 +425,42 @@ func (c *Controller) observeDeleteTarget(ctx context.Context, rec *types.RemoveF
 		cancel()
 	}
 	return state, err
+}
+
+// awaitDeletedTarget holds the replace step whose delete was sent until the
+// cloud reports the machine deleted, then confirms the delete. A machine the
+// cloud has not reported deleted by the step's deadline fails the step with
+// what was last read; the record stays open for the reconcile pass.
+func (c *Controller) awaitDeletedTarget(ctx context.Context, inc *types.Incident) error {
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultRecycleWaitTimeout)
+		defer cancel()
+	}
+	rec := inc.RemoveFirst
+	for {
+		state, err := c.observeDeleteTarget(ctx, rec)
+		if err == nil && state == removefirst.Deleted {
+			return c.endRemoveFirst(ctx, inc, types.RemoveFirstDeleteConfirmed, "")
+		}
+		if !c.pause(ctx) {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return fmt.Errorf("platform.replace_node: waiting for the cloud to report machine %s deleted: %w", rec.MachineName, ctx.Err())
+			}
+			reason := "KubeNeuron sent the delete, and could not read whether the machine was deleted before the step timed out"
+			switch {
+			case err != nil:
+			case state == removefirst.SameMachine || state == removefirst.Listed:
+				reason = "KubeNeuron sent the delete, and the cloud still listed the machine when the step timed out"
+			case state == removefirst.Deleting:
+				reason = "KubeNeuron sent the delete, and the cloud was still deleting the machine when the step timed out"
+			case state == removefirst.IdentityChanged:
+				reason = "KubeNeuron sent the delete, and when the step timed out the cloud listed a machine by that name that KubeNeuron could not confirm as the original one"
+			}
+			return fmt.Errorf("platform.replace_node: machine %s in pool %s: %w", rec.MachineName, rec.Pool,
+				&mutation.Failure{Reason: reason, Cause: errors.Join(ctx.Err(), err)})
+		}
+	}
 }
 
 func (c *Controller) settleRefusedDelete(ctx context.Context, inc *types.Incident, cause error) error {

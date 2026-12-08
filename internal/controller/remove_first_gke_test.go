@@ -27,7 +27,8 @@ import (
 // The machine is recorded with its pool immediately before the delete, and a
 // refused delete changes nothing. The record is read as the provider reads
 // it: listed while the machine is still a running member of its pool and its
-// Node keeps its UID, unknown otherwise, never deleted. A listed delete is
+// Node keeps its UID, deleted once it is gone, unknown otherwise. A refused
+// delete of a machine read deleted finishes the replacement. A listed delete is
 // not sent again: the provider has no delete of a listed machine. The
 // autoscaler may delete the machine itself, as it deletes a drained node it
 // no longer needs.
@@ -200,6 +201,9 @@ func (g *gkePool) ReplacePinnedNodeWithIntent(ctx context.Context, pin cloud.Nod
 		g.autoscalerRemoves(ctx)
 	}
 	if refuse != nil {
+		if state, _ := g.ObservePinnedDelete(ctx, pin, "train", pin.InstanceID); errors.Is(refuse, removefirst.ErrRefused) && state == removefirst.Deleted {
+			return "", nil
+		}
 		return "", fmt.Errorf("gcp: deleting instance %s from node pool train: %w", pin.InstanceID, refuse)
 	}
 	if _, err := g.ReplacePinnedNodeNamed(ctx, pin); err != nil {
@@ -212,8 +216,11 @@ func (g *gkePool) ObservePinnedDelete(ctx context.Context, pin cloud.NodeIdentit
 	g.gmu.Lock()
 	unread := g.unread
 	g.gmu.Unlock()
-	if unread || pool != "train" || machine != pin.InstanceID || g.machineGone() {
+	if unread || pool != "train" || machine != pin.InstanceID {
 		return removefirst.Unknown, nil
+	}
+	if g.machineGone() {
+		return removefirst.Deleted, nil
 	}
 	live, err := g.MatchCloudNodeUID(ctx, pin.Node, pin.NodeUID)
 	if err == nil {
@@ -371,7 +378,8 @@ func TestGKEAutoscaledPoolRestartBeforeTheRecord(t *testing.T) {
 
 // The same pool: the controller ends between the record and the delete's
 // answer. The restarted controller does not send the delete again, whether
-// it was sent or not: the machine reads as still in its pool, or as unknown.
+// it was sent or not: the machine reads as still in its pool, or as unknown,
+// as when the group of its pool cannot be read.
 // The record stays open, and an hour after it was made the incident goes to
 // a person with what to check and the command that settles it.
 func TestGKEAutoscaledPoolRestartBetweenTheRecordAndTheAnswer(t *testing.T) {
@@ -379,13 +387,14 @@ func TestGKEAutoscaledPoolRestartBetweenTheRecordAndTheAnswer(t *testing.T) {
 		name    string
 		hold    gkeHold
 		deletes int
+		unread  bool
 	}{
-		{"before the delete is sent", holdBeforeDelete, 0},
-		{"after the delete, its answer lost", holdAfterDelete, 1},
+		{"before the delete is sent", holdBeforeDelete, 0, false},
+		{"after the delete, its answer lost", holdAfterDelete, 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newGKEPool()
-			g.holdAt = tc.hold
+			g.holdAt, g.unread = tc.hold, tc.unread
 			c, st := gkeFixture(t, g)
 			id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
 			crashWhen(t, c, st, id, func(*types.Incident) bool { return g.reached() })
@@ -603,13 +612,14 @@ func TestGKEAutoscaledPoolMachineTheAutoscalerDeletedFirst(t *testing.T) {
 
 // The same pool: the cluster autoscaler finishes deleting the machine itself
 // after the record, and Compute Engine refuses the delete of a machine it no
-// longer has. The read does not say the machine is deleted, so the record
+// longer has. The read does not say the machine is deleted, as when the
+// group of its pool cannot be read, so the record
 // stays open, though the machine is gone: the failed step goes to a person,
 // and an hour after the record the incident says the removal could not be
 // confirmed.
 func TestGKEAutoscaledPoolDeleteOfAMachineGoneMeanwhile(t *testing.T) {
 	g := newGKEPool()
-	g.goneMeanwhile = true
+	g.goneMeanwhile, g.unread = true, true
 	g.refuse = fmt.Errorf("%w: googleapi: Error 404: The resource was not found", removefirst.ErrRefused)
 	c, st := gkeFixture(t, g)
 	id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)

@@ -120,7 +120,11 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 			} else if errors.Is(err, removefirst.ErrRefused) && inc.RemoveFirst.Open() {
 				err = errors.Join(err, c.settleRefusedDelete(ctx, inc, err))
 			} else if err == nil && inc.RemoveFirst.Open() {
-				err = c.endRemoveFirst(ctx, inc, types.RemoveFirstDeleteConfirmed, "")
+				// Sent is not done: the step waits until the cloud reports the
+				// machine deleted.
+				if err := c.awaitDeletedTarget(ctx, inc); err != nil {
+					return nil, err
+				}
 			}
 		} else {
 			// A provider that records no intent of its own: the request is
