@@ -2,7 +2,9 @@
 # An add-first replacement whose new node the GKE pool refused for GPU quota
 # (quota-refused.sh): the request was withdrawn once, the node is as it was,
 # and the incident, its notification and incidents show say what the cloud
-# refused.
+# refused. The incident route leaves the handover's cause out; the
+# diagnostics route (.diagnostics) has it. Where a check does not hold, the
+# names of those that failed go to stderr.
 "The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider." as $why
 | .detail.incident as $inc
 | .detail.audit as $audit
@@ -15,17 +17,23 @@
   + " An Automatic policy starts that attempt no sooner than its nodeCooldown after this one."
   + " To close this incident, run: kubeneuronctl resolve \($inc.id)") as $handover
 | [.log | split("\n")[] | fromjson? | select(.msg == "incident notification" and .incident == $inc.id and .kind == "needs_human")] as $sent
-| $inc.state == "NEEDS_HUMAN"
-and $inc.successor.outcome == "capacity-denied"
-and $inc.successor.reason == $why
-and .detail.successor_facts == [{label: "successor", text: $successor}, {label: "why", text: $why}]
-and ([$audit[] | select(.action == "successor-requesting")] | length) == 1
-and any($audit[]; .action == "cordon" and .result == "step-outcome: not started platform.cordon")
-and all($audit[]; .result // "" | startswith("step-outcome: unknown ") | not)
-and any($audit[]; .action == "quarantine" and .to_state == "NEEDS_HUMAN" and .result == $handover
-  and (.params.cause // "" | contains("replacement capacity unavailable")))
-and ($sent | length > 0 and all(.[]; .message == $handover))
-and (.show | contains("\nsuccessor: \($successor)\n") and contains("\nwhy:       \($why)\n"))
-and (.uid | type == "string" and length > 0)
-and .node.metadata.uid == .uid
-and (.node.spec.unschedulable // false) == false
+| [(.diagnostics.audit // [])[] | select(.action == "quarantine")] as $withCause
+| [
+  ["state", ($inc.state == "NEEDS_HUMAN")],
+  ["outcome", ($inc.successor.outcome == "capacity-denied")],
+  ["reason", ($inc.successor.reason == $why)],
+  ["successor facts", (.detail.successor_facts == [{label: "successor", text: $successor}, {label: "why", text: $why}])],
+  ["one request", (([$audit[] | select(.action == "successor-requesting")] | length) == 1)],
+  ["cordon not started", (any($audit[]; .action == "cordon" and .result == "step-outcome: not started platform.cordon"))],
+  ["no unknown outcome", (all($audit[]; .result // "" | startswith("step-outcome: unknown ") | not))],
+  ["handover", (any($audit[]; .action == "quarantine" and .to_state == "NEEDS_HUMAN" and .result == $handover))],
+  ["cause withheld", (all($audit[]; .action != "quarantine" or (.params.cause == null)))],
+  ["cause in the diagnostics", (any($withCause[]; .result == $handover
+    and (.params.cause // "" | contains("replacement capacity unavailable"))))],
+  ["notification", ($sent | length > 0 and all(.[]; .message == $handover))],
+  ["incidents show", (.show | contains("\nsuccessor: \($successor)\n") and contains("\nwhy:       \($why)\n"))],
+  ["node uid", ((.uid | type == "string" and length > 0) and .node.metadata.uid == .uid)],
+  ["node schedulable", ((.node.spec.unschedulable // false) == false)]
+]
+| [.[] | select(.[1] != true) | .[0]] as $failed
+| if $failed == [] then true else ($failed | "assert-quota-refused.jq: failed: \(join(", "))\n" | stderr) | false end

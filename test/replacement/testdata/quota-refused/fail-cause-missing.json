@@ -1,0 +1,116 @@
+{
+  "detail": {
+    "incident": {
+      "id": "inc-quota",
+      "state": "NEEDS_HUMAN",
+      "target": {
+        "node": "replacement-test-worker"
+      },
+      "successor": {
+        "operation": "op-1",
+        "pool": "gpu",
+        "outcome": "capacity-denied",
+        "reason": "The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider."
+      }
+    },
+    "audit": [
+      {
+        "from_state": "EVALUATING",
+        "to_state": "EXECUTING",
+        "action": "cordon",
+        "result": "step-start: platform.cordon"
+      },
+      {
+        "from_state": "EXECUTING",
+        "to_state": "EXECUTING",
+        "action": "successor-requesting",
+        "result": "operation op-1"
+      },
+      {
+        "from_state": "EXECUTING",
+        "to_state": "EXECUTING",
+        "action": "successor-capacity-denied",
+        "result": "The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider."
+      },
+      {
+        "from_state": "EXECUTING",
+        "to_state": "EVALUATING",
+        "action": "cordon",
+        "result": "step-outcome: not started platform.cordon"
+      },
+      {
+        "from_state": "EVALUATING",
+        "to_state": "NEEDS_HUMAN",
+        "action": "quarantine",
+        "result": "Nothing was changed: node replacement-test-worker still runs and is not cordoned, and KubeNeuron withdrew its request for a new node in pool gpu. The cloud refused the new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. KubeNeuron does not try again for this incident. Check whether the node needs repair meanwhile, and request an increase of this quota from the cloud provider. After this incident is closed, a later signal for the node opens a new incident and a new attempt under its policy. An Automatic policy starts that attempt no sooner than its nodeCooldown after this one. To close this incident, run: kubeneuronctl resolve inc-quota",
+        "details_withheld": true
+      }
+    ],
+    "successor_facts": [
+      {
+        "label": "successor",
+        "text": "none, the cloud refused a new node in pool gpu (capacity-denied, operation op-1)"
+      },
+      {
+        "label": "why",
+        "text": "The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider."
+      }
+    ]
+  },
+  "diagnostics": {
+    "incident": {
+      "id": "inc-quota",
+      "state": "NEEDS_HUMAN",
+      "target": {
+        "node": "replacement-test-worker"
+      },
+      "successor": {
+        "operation": "op-1",
+        "pool": "gpu",
+        "outcome": "capacity-denied",
+        "reason": "The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider."
+      }
+    },
+    "audit": [
+      {
+        "from_state": "EVALUATING",
+        "to_state": "EXECUTING",
+        "action": "cordon",
+        "result": "step-start: platform.cordon"
+      },
+      {
+        "from_state": "EXECUTING",
+        "to_state": "EXECUTING",
+        "action": "successor-requesting",
+        "result": "operation op-1"
+      },
+      {
+        "from_state": "EXECUTING",
+        "to_state": "EXECUTING",
+        "action": "successor-capacity-denied",
+        "result": "The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider."
+      },
+      {
+        "from_state": "EXECUTING",
+        "to_state": "EVALUATING",
+        "action": "cordon",
+        "result": "step-outcome: not started platform.cordon"
+      },
+      {
+        "from_state": "EVALUATING",
+        "to_state": "NEEDS_HUMAN",
+        "action": "quarantine",
+        "result": "Nothing was changed: node replacement-test-worker still runs and is not cordoned, and KubeNeuron withdrew its request for a new node in pool gpu. The cloud refused the new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. KubeNeuron does not try again for this incident. Check whether the node needs repair meanwhile, and request an increase of this quota from the cloud provider. After this incident is closed, a later signal for the node opens a new incident and a new attempt under its policy. An Automatic policy starts that attempt no sooner than its nodeCooldown after this one. To close this incident, run: kubeneuronctl resolve inc-quota"
+      }
+    ]
+  },
+  "log": "{\"msg\": \"incident notification\", \"kind\": \"opened\", \"incident\": \"inc-quota\", \"state\": \"EVALUATING\", \"message\": \"fell-off-bus on replacement-test-worker\"}\n{\"msg\": \"incident notification\", \"kind\": \"needs_human\", \"incident\": \"inc-quota\", \"state\": \"NEEDS_HUMAN\", \"message\": \"Nothing was changed: node replacement-test-worker still runs and is not cordoned, and KubeNeuron withdrew its request for a new node in pool gpu. The cloud refused the new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. KubeNeuron does not try again for this incident. Check whether the node needs repair meanwhile, and request an increase of this quota from the cloud provider. After this incident is closed, a later signal for the node opens a new incident and a new attempt under its policy. An Automatic policy starts that attempt no sooner than its nodeCooldown after this one. To close this incident, run: kubeneuronctl resolve inc-quota\"}\n",
+  "node": {
+    "metadata": {
+      "uid": "original"
+    },
+    "spec": {}
+  },
+  "show": "id:        inc-quota\nstate:     NEEDS_HUMAN\nsuccessor: none, the cloud refused a new node in pool gpu (capacity-denied, operation op-1)\nwhy:       The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider.\n\naudit trail:\n",
+  "uid": "original"
+}

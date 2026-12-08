@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-set -euo pipefail
+set -Eeuo pipefail
+# A check that does not hold ends the run; say which one.
+trap 'echo "run-scenarios: ${BASH_SOURCE[0]##*/}:$LINENO failed: $BASH_COMMAND" >&2' ERR
 : "${CLUSTER_NAME:?}" "${KUBECONFIG:?}" "${AGENT_IMAGE:?}" "${API_URL:?}" "${API_HEADER:?}" "${WEBHOOK_HEADER:?}" "${EVIDENCE_DIR:?}"
 cd "$(dirname "$0")"
 mkdir -p "$EVIDENCE_DIR"

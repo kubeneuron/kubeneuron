@@ -21,10 +21,12 @@ wait_until notified
 KUBENEURONCTL_TOKEN=$token "${ctl[@]}" incidents show "$id" >"$EVIDENCE_DIR/quota-show.txt"
 "${k[@]}" get node "$worker" -o json >"$EVIDENCE_DIR/quota-node.json"
 api "incidents/$id" >"$audit"
-jq -ne --arg uid "$initial_uid" --slurpfile detail "$audit" --slurpfile node "$EVIDENCE_DIR/quota-node.json" \
+api "incidents/$id/diagnostics" >"$EVIDENCE_DIR/quota-diagnostics.json"
+jq -ne --arg uid "$initial_uid" --slurpfile detail "$audit" --slurpfile diagnostics "$EVIDENCE_DIR/quota-diagnostics.json" \
+  --slurpfile node "$EVIDENCE_DIR/quota-node.json" \
   --rawfile log "$EVIDENCE_DIR/quota-controller.log" --rawfile show "$EVIDENCE_DIR/quota-show.txt" \
-  '{detail:$detail[0],node:$node[0],log:$log,show:$show,uid:$uid}' |
-  jq -e -f assert-quota-refused.jq >/dev/null
+  '{detail:$detail[0],diagnostics:$diagnostics[0],node:$node[0],log:$log,show:$show,uid:$uid}' >"$EVIDENCE_DIR/quota-assert-input.json"
+jq -e -f assert-quota-refused.jq "$EVIDENCE_DIR/quota-assert-input.json" >/dev/null
 # The command the handover ends with closes the incident.
 KUBENEURONCTL_TOKEN=$token "${ctl[@]}" resolve "$id" >"$EVIDENCE_DIR/quota-resolve.txt"
 grep -Fq "resolved: $id (resource version " "$EVIDENCE_DIR/quota-resolve.txt"
