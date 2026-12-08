@@ -351,29 +351,28 @@ Three independent mechanisms, all fail toward not acting:
       with labels that select the intended nodes.
     - To stop automation meanwhile, use `kubeneuronctl pause`.
 
-When the controller restarts or another controller takes over while a step
-runs through a node's agent, the step continues under the approval already
-given and keeps its original time limit. A maintenance window that opened in
-the meantime does not hold it back, as it does not hold back a step that is
-already running without a restart. The step does not continue, and is
-evaluated again, when the installation was switched to dry-run or the step no
-longer queues that action. An action no agent holds, one never taken or one
-whose lease has expired, is then withdrawn; the result of an action under an
-unexpired lease is recorded in the audit trail when it arrives.
+When the controller restarts or another controller takes over while a step runs
+through a node's agent, the step continues under the approval already given and
+keeps its original time limit. A maintenance window that opened in the meantime
+does not hold it back, as it does not hold back a step that is already running
+without a restart. The step does not continue, and is evaluated again, when the
+step no longer queues that action. An action no agent holds, one never taken or
+one whose lease has expired, is then withdrawn; the result of an action under
+an unexpired lease is recorded in the audit trail when it arrives.
 When the step, evaluated again, queues a different action under the same
 action ID, it fails with `FAILED: the action ID of this step already holds a
 different action, so this step's action was not sent to the node`.
-When automation
-or the node is paused, or the policy is dry-run, an action no agent holds is
-withdrawn and the step is evaluated again, but an action under an unexpired
-lease is waited for. Steps
-the controller carries out itself, such as a cordon, a drain or a node
+When
+automation or the node is paused, the installation was switched to dry-run, or
+the policy is dry-run, an action no agent holds is withdrawn and the step is
+evaluated again, but an action that an agent has answered or holds under an
+unexpired lease is waited for, and the step is recorded with its real result.
+Steps the controller carries out itself, such as a cordon, a drain or a node
 replacement, are evaluated again after a restart, and a step that needs
 approval asks for it again. During a rolling upgrade, a controller of an
-earlier release still gives out an action no agent has taken yet by the
-earlier rule until it is replaced. After a restart, check the audit trail of
-the incident for a withdrawn action or a late result before you act on the
-node.
+earlier release still gives out an action no agent has taken yet by the earlier
+rule until it is replaced. After a restart, check the audit trail of the
+incident for a withdrawn action or a late result before you act on the node.
 
 ## When a configuration change takes effect
 

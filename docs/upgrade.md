@@ -335,6 +335,14 @@ Before you upgrade:
   with `params.force` too, until the pod or what keeps it is removed; what
   follows is the same as for any Drain that times out. The error names the
   pods left: find the named pod and remove what keeps it. Read from the code.
+- **Dry-run and a controller restart.** After a restart with the installation
+  switched to dry-run, the controller now waits for the result of an action
+  that the node's agent has answered or still holds under an unexpired lease,
+  within the step's `timeout`, and records the step with its real result; when
+  the action succeeded, the recovery report counts the step as a remediation
+  (see Fixed in the changelog). Before, the step was recorded as simulated.
+  Steps whose action is withdrawn, and the steps that follow, are simulated as
+  before. Read from the code.
 
 During and after the upgrade:
 

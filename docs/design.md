@@ -1064,7 +1064,7 @@ opens no ticket.
 
 | Mechanism | Behavior |
 |---|---|
-| dry-run | An installation starts in dry-run: the file configuration seeds `dry_run: true`, and an omitted `executionMode` compiles to dry-run. Steps are simulated and audited as `DRY-RUN: would execute`; notifications are still sent, marked as dry-run. A compensating restore of an accelerator stack the incident quiesced runs live. |
+| dry-run | An installation starts in dry-run: the file configuration seeds `dry_run: true`, and an omitted `executionMode` compiles to dry-run. Steps are simulated and audited as `DRY-RUN: would execute`, except a step whose action a node's agent had answered or still held when a controller restarted: its result is waited for and recorded as it is; notifications are still sent, marked as dry-run. A compensating restore of an accelerator stack the incident quiesced runs live. |
 | typed actions | A playbook step names an action of a closed set: the CRD enum and the playbook validation reject any other. Configuration cannot pass a command line to a node; a playbook file written by hand can select `agent.run_script`, which runs a script from the agent's scripts directory chosen by an allow-listed file name. |
 | concurrency/cooldown | The gate caps concurrent remediations and reboots and holds an action on a target for its playbook's cooldown. Cooldowns are stored, and on leader hand-off the occupancy is rebuilt from the incidents that hold a slot. |
 | flap detection | A target and class whose incident reopens a third time within 24 hours (the default) go to a person (`NEEDS_HUMAN`) with a needs-human notification, before a playbook starts. |
