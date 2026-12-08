@@ -364,8 +364,14 @@ func TestJournalSourceRereadsOnlyWhatWasNotTaken(t *testing.T) {
 		at = append(at, time.Now())
 		ev.Abandon()
 	}
-	if first, last := at[1].Sub(at[0]), at[4].Sub(at[3]); last < 4*first || last < 30*time.Millisecond {
-		t.Fatalf("redelivery gaps %v then %v, want a growing pause", first, last)
+	// Each pause lasts at least the wait the source slept before the read,
+	// which doubles from Idle. A sleep never ends early, so these lower
+	// bounds hold on a loaded machine, where a ratio of two measured gaps
+	// does not.
+	for i := 1; i < len(at); i++ {
+		if gap, want := at[i].Sub(at[i-1]), s.Idle<<(i-1); gap < want {
+			t.Fatalf("redelivery gap %d = %v, want at least %v (a growing pause)", i, gap, want)
+		}
 	}
 	ev := nextEvent(t, ch)
 	if ev.XID != 48 {
