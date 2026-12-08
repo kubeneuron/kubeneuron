@@ -218,7 +218,10 @@ Before you upgrade:
   (`GET /api/v1/nodes/<node>/accelerators`); leave it out for a node that has
   no report. `resource_version` and `park_epoch` must not
   be negative: send the value you read, or leave the field out for no check.
-  Each of these was accepted before and now gets `400`.
+  Each of these was accepted before and now gets `400`. The
+  `kubeneuronctl remediate quickstart-demo` command from the quickstart of
+  earlier releases is one of these requests: run it with the name of a node of
+  the cluster.
 - **More requests the API now refuses.** For scripts that call the API
   themselves: send only `username` and `password` to `POST /api/v1/login`; in a
   `state` filter send only states the list holds, with no empty item (a state

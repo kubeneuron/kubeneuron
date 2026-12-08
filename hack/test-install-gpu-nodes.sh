@@ -505,7 +505,7 @@ MODE=DryRun NODES="a:kubernetes.io/os=linux" install || fail "install in DryRun 
 default_lines="  API token     stored in Secret kubeneuron-operator-api-token; the status command below loads it.
   Back in the first terminal, load the API token from the Kubernetes Secret and check the controller's status.
   KUBENEURONCTL_TOKEN=\$(kubectl -n kube-neuron get secret kubeneuron-operator-api-token -o jsonpath='{.data.token}' | base64 -d) && export KUBENEURONCTL_TOKEN && kubeneuronctl --server http://127.0.0.1:8080 status
-  kubeneuronctl --server http://127.0.0.1:8080 remediate quickstart-demo --class xid-app"
+  kubeneuronctl --server http://127.0.0.1:8080 remediate <node> --class xid-app"
 while IFS= read -r line; do
 	grep -Fxq -- "$line" <(plain) || fail "a new installation does not print: $line"
 done <<<"$default_lines"
@@ -516,7 +516,7 @@ custom_lines="  Panel / API   https://127.0.0.1:8080 once the port-forward under
   API token     stored in Secret ops-token, key api.key; the status command below loads it.
   kubectl -n kube-neuron get secret ops-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > kubeneuron-ca.crt
   KUBENEURONCTL_TOKEN=\$(kubectl -n kube-neuron get secret ops-token -o jsonpath='{.data.api\.key}' | base64 -d) && export KUBENEURONCTL_TOKEN && kubeneuronctl --server https://127.0.0.1:8080 --ca-file kubeneuron-ca.crt status
-  kubeneuronctl --server https://127.0.0.1:8080 --ca-file kubeneuron-ca.crt remediate quickstart-demo --class xid-app"
+  kubeneuronctl --server https://127.0.0.1:8080 --ca-file kubeneuron-ca.crt remediate <node> --class xid-app"
 while IFS= read -r line; do
 	grep -Fxq -- "$line" <(plain) || fail "an installation with another token Secret does not print: $line"
 done <<<"$custom_lines"

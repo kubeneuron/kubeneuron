@@ -160,16 +160,19 @@ device plugin. For driver paths and DCGM client requirements, see
 ## Open a first dry-run incident
 
 Use a fresh DryRun installation. These commands submit a synthetic XID
-application fault for the fictitious node `quickstart-demo`, find its
-incident, and show its policy-selected playbook and audit trail. The
-installer binds this class to the observe playbook.
+application fault for a node of your cluster, find its incident, and show its
+policy-selected playbook and audit trail. The installer binds this class to the
+observe playbook, which has no node action, and in DryRun KubeNeuron performs
+no node actions: nothing is cordoned, drained or sent to the node's agent. In
+the first line, replace `<node>` with a name from `kubectl get nodes`.
 
 <!-- first-run-recipe -->
 ```sh
-kubeneuronctl --server http://127.0.0.1:8080 remediate quickstart-demo --class xid-app
+node='<node>'
+kubeneuronctl --server http://127.0.0.1:8080 remediate "$node" --class xid-app
 [ "$?" -eq 0 ] &&
 rows=$(kubeneuronctl --server http://127.0.0.1:8080 incidents) &&
-incident=$(printf '%s\n' "$rows" | awk '$3 == "xid-app" && $4 == "quickstart-demo" && !id {id=$1} END {print id}') &&
+incident=$(printf '%s\n' "$rows" | awk -v node="$node" '$3 == "xid-app" && $4 == node && !id {id=$1} END {print id}') &&
 if [ -n "$incident" ]; then
   kubeneuronctl --server http://127.0.0.1:8080 incidents show "$incident"
 else
@@ -183,8 +186,23 @@ terminal. If the CLI already printed `manual signal accepted`, repeat the lookup
 starting at `rows=$(...)` to find the incident you submitted.
 
 Look for `dry-run:   true` and the observe playbook. You may first see `OPEN` or
-`OBSERVING`. The expected outcome is `RESOLVED` with `node-unknown` because
-the demo node is fictitious. Repeat the show command to see the final audit trail.
+`OBSERVING`. The incident shows the node's conditions and any training jobs on
+it and stays under the observe playbook. Close it when you have looked: while
+it is open, an XID application fault that the node's agent reports is added to
+it instead of opening an incident of its own, and so is this command if you run
+it again for the same node (`signals:   2`).
+
+```sh
+kubeneuronctl --server http://127.0.0.1:8080 resolve "$incident"
+```
+
+Repeat the show command: it now has `state:     RESOLVED` and the audit entry
+`manual-resolve` with `manually resolved`. If you leave the incident open, it
+closes by itself after 24 hours without another signal (audit entry
+`observe-quiet`, `no recurrence within 24h0m0s`; one hour with
+`--policy-pack bare-metal-alpha`); unlike `resolve`, that close is counted in
+the node's flap history for this fault class, so a later whole-node incident of
+this class on that node inside the flap window counts as a reopen.
 
 Open the panel at the address printed by the installer. After the demo incident
 closes, choose **Incidents → Closed** and open the row with the ID from the CLI.
@@ -196,20 +214,6 @@ the controller log. The `message` field contains the text.
 ```sh
 kubectl -n kube-neuron logs deploy/kubeneuron-controller | grep -F 'incident notification' | grep -F -- "$incident"
 ```
-
-To see what KubeNeuron does on a node of your cluster, run `kubeneuronctl remediate`
-with a node name from `kubectl get nodes`, as shown below. The incident shows the node's
-conditions and any training jobs on it, stays under the observe playbook, and
-closes after 24 hours without another signal (one hour with
-`--policy-pack bare-metal-alpha`). In DryRun KubeNeuron performs no
-node actions.
-
-```sh
-kubeneuronctl --server http://127.0.0.1:8080 remediate <node> --class xid-app
-```
-
-To close it sooner, run
-`kubeneuronctl --server http://127.0.0.1:8080 resolve <incident-id>`.
 
 For the local Go walkthrough, see the [developer demo](developer-demo.md).
 To configure real node replacement, follow the guide for your provider:
