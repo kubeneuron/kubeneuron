@@ -51,6 +51,13 @@ var ErrNodeNotFound = errors.New("no node of that name exists")
 // to the machine.
 var ErrCloudNotAsked = errors.New("the cloud provider was not asked")
 
+// ErrNodeChangeRefused is in the chain of a ReleaseCordonOwners error when the
+// Kubernetes API answered the write itself and did not take it: it refused it
+// (an admission policy, a webhook, missing rights), or the Node changed under
+// every attempt. A failed read, a timeout or a server error is not one: they
+// say nothing about whether the write would be taken.
+var ErrNodeChangeRefused = errors.New("the Kubernetes API did not take the change to the node")
+
 // CloudNotAsked marks err as a refusal before the provider was called. Its
 // message stays err's.
 func CloudNotAsked(err error) error { return cloudNotAsked{err} }

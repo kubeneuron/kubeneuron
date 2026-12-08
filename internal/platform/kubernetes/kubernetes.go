@@ -818,6 +818,9 @@ func (p *Platform) ReleaseCordonOwners(ctx context.Context, node string, owners 
 				lastErr = err
 				continue
 			}
+			if apierrors.IsForbidden(err) {
+				return false, 0, nodeChangeRefused{err}
+			}
 			return released, 0, err
 		}
 		held, err := decodeCordonOwners(raw)
@@ -872,6 +875,9 @@ func (p *Platform) ReleaseCordonOwners(ctx context.Context, node string, owners 
 		}
 		if _, err := p.client.CoreV1().Nodes().Patch(
 			ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
+			if apierrors.IsForbidden(err) {
+				return false, 0, nodeChangeRefused{err}
+			}
 			if !apierrors.IsInvalid(err) && !apierrors.IsConflict(err) {
 				return false, 0, err
 			}
@@ -880,7 +886,20 @@ func (p *Platform) ReleaseCordonOwners(ctx context.Context, node string, owners 
 		}
 		return len(remaining) == 0, len(remaining), nil
 	}
-	return false, 0, fmt.Errorf("the cordon owners of node %s changed under every attempt to leave them: %w", node, lastErr)
+	// An admission policy that refuses the write answers 422 as well, so this
+	// is a refusal as often as a node that kept moving.
+	return false, 0, nodeChangeRefused{fmt.Errorf("the cordon owners of node %s changed under every attempt to leave them: %w", node, lastErr)}
+}
+
+// nodeChangeRefused is the error of a node write the Kubernetes API answered
+// and did not take: platform.ErrNodeChangeRefused is in its chain, and its
+// message is the answer's own.
+type nodeChangeRefused struct{ err error }
+
+func (e nodeChangeRefused) Error() string { return e.err.Error() }
+
+func (e nodeChangeRefused) Unwrap() []error {
+	return []error{platform.ErrNodeChangeRefused, e.err}
 }
 
 // releaseUntrackedCordon handles the node that carries a cordon reason but no

@@ -182,6 +182,8 @@ type Controller struct {
 
 	// cordonReported remembers which stuck cordons have been announced.
 	cordonReported cordonReportedKeys
+	// failedReleases counts the failed releases of finished remediations' holds.
+	failedReleases failedReleases
 
 	// firstJanitorPass is closed when this process completes its first janitor
 	// pass. See FirstJanitorPass.

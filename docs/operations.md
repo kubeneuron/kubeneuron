@@ -256,9 +256,12 @@ requests page at `critical`; lifecycle updates re-trigger at
 `node-kept/<node>/<incident>`: KubeNeuron keeps a cordon or degraded taint
 because its store has no record of the incident that placed it (after a
 reinstall with a new store, or after restoring an older backup). This covers
-the cordon and the degraded taint only. The notice is sent once; the alert
-is not resolved automatically. Resolve it in PagerDuty after you have checked
-the node. `store_older` pages at `critical` with `dedup_key` `store-older`
+the cordon and the degraded taint only. It is also sent when a node stays
+cordoned because KubeNeuron could not uncordon it after its incident was
+resolved. The notice is sent once, and for a node KubeNeuron could not
+uncordon, once per controller start or change of leader; the alert is not
+resolved automatically. Resolve it in PagerDuty after you have checked the
+node. `store_older` pages at `critical` with `dedup_key` `store-older`
 when the controller paused automation because the workflow store is older
 than the one it last used; it is not resolved automatically either.
 `config_not_loaded` triggers at `warning` with `dedup_key`
@@ -674,6 +677,26 @@ The check is made against the live object at the moment of the write, so
 annotating a node while a release is already in flight is safe: the write is
 rejected and retried, and the retry sees your claim.
 
+### When an uncordon step fails
+
+An `Uncordon` step that cannot release the node fails with one of two
+sentences:
+
+- `the node could not be uncordoned and stays cordoned`: the API server refused
+  the change, for example because an admission policy denies it.
+- `the uncordon of the node was not confirmed; the node may still be cordoned`:
+  KubeNeuron has no answer that confirms or refuses the change, for example
+  because reading the node failed, the request timed out or the API server
+  returned a server error. Check the node with `kubectl get node <node>`.
+
+The API server's answer is in the controller log, in the `err` field of the
+line `releasing this incident's cordon failed`. Either way the playbook's
+failure path runs, as for any other failed step. While the incident runs, and
+when it ends in `NEEDS_HUMAN`, KubeNeuron keeps the node cordoned. If the node
+is still cordoned when the incident has ended in `NEEDS_HUMAN`, resolve the
+incident when the node can return to service; the cordon janitor then releases
+its hold, as described in the next section.
+
 ### Returning a node to service yourself
 
 To put a node that KubeNeuron cordoned back into service, resolve each
@@ -687,6 +710,22 @@ When the last of them is resolved, KubeNeuron uncordons the node and removes
 its `kubeneuron.io/cordon-*` annotations. It also removes
 `karpenter.sh/do-not-disrupt` unless the node had that annotation before
 KubeNeuron cordoned it.
+
+If the API server does not take that change, for example because an
+admission policy denies it, the node stays cordoned and the cordon janitor tries
+again on each of its passes, every 10 seconds. After the API server has not
+taken it on three passes in a row, KubeNeuron records `uncordon-failed` in the
+incident's audit trail and sends a `node_kept` notice. A pass that fails before
+the API server answers the change, such as a failed read or a timeout, neither
+counts nor breaks the row. The controller log has the API server's answer in
+the `err` field of the line `node left cordoned by a resolved incident`,
+written when the notice is sent. The line `releasing an abandoned
+remediation's hold on a node failed, will retry`, written once per controller
+start when the release first fails, may carry an earlier, different error. The
+notice is sent again after a controller restart or a change of leader. If the
+incident's records are deleted by retention before that, KubeNeuron keeps the
+node cordoned and no longer tries to uncordon it; then run
+`kubectl uncordon <node>` when the node can return to service.
 
 A `kubectl uncordon` returns the node to service at once. What KubeNeuron
 leaves on the node depends on the incidents that hold it:
