@@ -313,10 +313,26 @@ func (s *SMI) ensureIdleSelector(ctx context.Context, selector, label string) er
 	if err != nil {
 		return fmt.Errorf("idle check on %s failed: %w (output: %s)", label, err, firstLine(out))
 	}
-	if pids := strings.TrimSpace(string(out)); pids != "" && !strings.EqualFold(pids, "[N/A]") {
-		return fmt.Errorf("%s: processes still attached (%s): %w", label, firstLine([]byte(pids)), ErrNotIdle)
+	pids := strings.TrimSpace(string(out))
+	if pids == "" {
+		return nil
 	}
-	return nil
+	// A line that is not a process ID ("[N/A]", "[Insufficient Permissions]")
+	// is a process nvidia-smi listed without its ID. That is neither idle nor
+	// proof of live work, so it is not ErrNotIdle: the check cannot tell, and
+	// fails closed in its own words.
+	for _, line := range strings.Split(pids, "\n") {
+		if !isProcessID(strings.TrimSpace(line)) {
+			return fmt.Errorf("cannot tell whether %s is idle: the driver listed a process without its ID", label)
+		}
+	}
+	return fmt.Errorf("%s: processes still attached (%s): %w", label, firstLine([]byte(pids)), ErrNotIdle)
+}
+
+// isProcessID reports whether s is a decimal process ID.
+func isProcessID(s string) bool {
+	n, err := strconv.Atoi(s)
+	return err == nil && n > 0 && strconv.Itoa(n) == s
 }
 
 // WatchEvents implements GPUDriver. The nvidia-smi driver has no event

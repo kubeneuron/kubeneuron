@@ -153,8 +153,11 @@ func FuzzSMIQueries(f *testing.F) {
 		}
 
 		listed := strings.TrimSpace(apps)
-		busy := listed != "" && !strings.EqualFold(listed, "[N/A]")
-		if err := s.EnsureIdle(ctx, 0); busy != errors.Is(err, ErrNotIdle) || !busy && err != nil {
+		lines := strings.Split(listed, "\n")
+		allPIDs := !slices.ContainsFunc(lines, func(l string) bool { return !isProcessID(strings.TrimSpace(l)) })
+		busy := listed != "" && allPIDs
+		idle := listed == ""
+		if err := s.EnsureIdle(ctx, 0); busy != errors.Is(err, ErrNotIdle) || idle != (err == nil) {
 			t.Fatalf("idle check %v for %q", err, apps)
 		}
 

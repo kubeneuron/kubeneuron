@@ -396,6 +396,25 @@ func TestSMIEnsureIdle(t *testing.T) {
 		t.Fatalf("busy GPU = %v, want not-idle error", err)
 	}
 
+	// A process listed without its ID: the check cannot tell. It fails in its
+	// own words and is not a not-idle refusal, alone or next to a real PID.
+	for _, out := range []string{"[N/A]\n", "12345\n[N/A]\n", "[Insufficient Permissions]\n"} {
+		unlisted := NewSMI("")
+		unlisted.run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if strings.Contains(strings.Join(args, " "), "query-compute-apps") {
+				return []byte(out), nil
+			}
+			return nil, nil
+		}
+		err := unlisted.EnsureIdle(context.Background(), 0)
+		if want := "cannot tell whether GPU 0 is idle: the driver listed a process without its ID"; err == nil || err.Error() != want {
+			t.Fatalf("%q: EnsureIdle = %v, want %q", out, err, want)
+		}
+		if errors.Is(err, ErrNotIdle) {
+			t.Fatalf("%q: a process without an ID must not count as spared work", out)
+		}
+	}
+
 	// Probe failure fails closed.
 	failing, _ := newTestSMI(map[string]error{"--query-compute-apps=pid": errors.New("hang")})
 	if err := failing.EnsureIdle(context.Background(), 0); err == nil {

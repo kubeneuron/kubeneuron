@@ -124,9 +124,9 @@ neither was going to touch a workload.
 
 `not_idle` counts only a guard the agent reported as a refusal: the device was
 genuinely held by live processes. An idle probe that could not run at all — a
-missing `nvidia-smi`, a wedged driver, a timeout — fails the same step and
-fails just as closed, but it is not evidence that a workload was spared, so it
-is deliberately absent. An agent older than the refusal field reports no
+missing `nvidia-smi`, a wedged driver, a timeout — or one that listed a process
+without its ID fails the same step and fails just as closed, but it is not
+evidence that a workload was spared, so it is deliberately absent. An agent older than the refusal field reports no
 refusals, which under-counts protection rather than inventing it. A `not_idle`
 refusal also stops the ladder and hands the incident to a human rather than
 escalating, because every rung above the guard is more destructive than the one
