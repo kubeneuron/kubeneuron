@@ -129,6 +129,8 @@ func errorKind(err error) string {
 		return actuator.ErrStoredActionDiffers.Error()
 	case errors.Is(err, errNodePausedLeaseEnded):
 		return errNodePausedLeaseEnded.Error()
+	case errors.Is(err, errRestartHeldLeaseEnded):
+		return errRestartHeldLeaseEnded.Error()
 	case errors.Is(err, errAgentStepFailed):
 		return "the node's agent reported that the action failed"
 	case errors.Is(err, context.DeadlineExceeded):

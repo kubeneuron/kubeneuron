@@ -150,6 +150,14 @@ func approvalsAsked(n *recordingNotifier) int {
 // and was not walked back.
 func (f *resumeFixture) failedAtThePause(step, wire string) {
 	f.t.Helper()
+	f.failedOnce(step, wire, errNodePausedLeaseEnded)
+}
+
+// failedOnce checks that the step failed once, with why's sentence, after
+// the unknown outcome of its action, and was not walked back; and that its
+// action was withdrawn as one whose lease ended.
+func (f *resumeFixture) failedOnce(step, wire string, why error) {
+	f.t.Helper()
 	var failed []*types.AuditEntry
 	unknown := false
 	for _, e := range f.entries(step) {
@@ -161,7 +169,7 @@ func (f *resumeFixture) failedAtThePause(step, wire string) {
 		}
 		unknown = unknown || e.Result == auditStepOutcomeResult(wire, false, false)
 	}
-	if len(failed) != 1 || failed[0].Result != types.FailedStepPrefix+errNodePausedLeaseEnded.Error() || !unknown {
+	if len(failed) != 1 || failed[0].Result != types.FailedStepPrefix+why.Error() || !unknown {
 		f.t.Fatalf("failed entries = %+v, unknown outcome %v; want one failure with the lease sentence", failed, unknown)
 	}
 	if w := f.entries("withdraw-action"); len(w) != 1 || !strings.Contains(w[0].Result, "the agent that took it did not answer before its lease ended") {

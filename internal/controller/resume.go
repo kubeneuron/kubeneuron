@@ -20,12 +20,14 @@ import (
 type resumedStepKey struct{}
 
 // resumedStep is the start of a resumed step, which its timeout counts
-// from, whether its queued action already had a result, and whether an agent
-// had taken that action.
+// from, whether its queued action already had a result, whether an agent
+// had taken that action, and whether the step fails for an agent that did
+// not answer before its lease ended where the step would not start now.
 type resumedStep struct {
-	start time.Time
-	done  bool
-	taken bool
+	start      time.Time
+	done       bool
+	taken      bool
+	leaseEnded bool
 }
 
 func resumedFrom(ctx context.Context) (resumedStep, bool) {
@@ -47,9 +49,12 @@ func resumedFrom(ctx context.Context) (resumedStep, bool) {
 // agent answered, or still holds under an unexpired lease, ran or may have
 // run on the node, so its step is resumed and records the agent's real
 // result: walked back, under dry-run the step would be admitted again as
-// simulated and record the action as one that did not run. Any other action
-// is withdrawn by the walk back, so that no agent takes it while the step
-// would not start.
+// simulated and record the action as one that did not run. An action an
+// agent took and did not answer before its lease ended may have run too:
+// its step is resumed only to fail, which withdraws the action, as asking
+// for the step again would ask a person to approve a step whose action is
+// not given out again. Any other action is withdrawn by the walk back, so
+// that no agent takes it while the step would not start.
 func (c *Controller) resumeQueuedStep(ctx context.Context, inc *types.Incident) (bool, error) {
 	if c.actuator == nil {
 		return false, nil
@@ -77,31 +82,30 @@ func (c *Controller) resumeQueuedStep(ctx context.Context, inc *types.Incident) 
 	if queued.Cancelled || queued.Dead || queued.IncidentID != inc.ID || !queuedForStep(queued.Action, def.Op, step) {
 		return false, nil
 	}
-	// An action no agent answered or still holds is withdrawn by the walk
-	// back where the step would not start now.
+	// An action no agent took is withdrawn by the walk back where the step
+	// would not start now; one whose agent did not answer before its lease
+	// ended, by the step's failure.
 	taken := queued.Done || queued.Attempts > 0
 	holds := queued.Done || (queued.Attempts > 0 && queued.LeaseExpiresAt.After(time.Now()))
-	if !holds {
-		if inc.DryRun || c.simulating(ctx, inc) || c.currentRuntimeDryRun() {
+	leaseEnded := false
+	if !holds && c.stepHeldAtRestart(ctx, engine, inc) {
+		if !taken {
 			return false, nil
 		}
-		if (c.gate != nil && c.gate.Paused()) || c.pauseHolds(ctx, inc) {
-			return false, nil
-		}
-		if pol, ok := engine.PolicyFor(inc.Class, inc.Vendor); ok && pol.Mode.Effective() == recoverymode.DryRun {
-			return false, nil
-		}
+		leaseEnded = true
 	}
-	// Not a transition: the step's start, which its timeout counts from and
-	// which fences the transition that ends it, stays as it was.
-	if err := c.store.AppendAudit(ctx, &types.AuditEntry{
-		IncidentID: inc.ID, Time: time.Now(),
-		FromState: types.StateExecuting, ToState: types.StateExecuting,
-		Actor: "system", Action: "resume",
-		Params: map[string]string{"action_id": id},
-		Result: fmt.Sprintf("controller restarted mid-step; resuming step %s with its queued action %s under the approval already given", step.Name, id),
-	}); err != nil {
-		return false, err
+	if !leaseEnded {
+		// Not a transition: the step's start, which its timeout counts from
+		// and which fences the transition that ends it, stays as it was.
+		if err := c.store.AppendAudit(ctx, &types.AuditEntry{
+			IncidentID: inc.ID, Time: time.Now(),
+			FromState: types.StateExecuting, ToState: types.StateExecuting,
+			Actor: "system", Action: "resume",
+			Params: map[string]string{"action_id": id},
+			Result: fmt.Sprintf("controller restarted mid-step; resuming step %s with its queued action %s under the approval already given", step.Name, id),
+		}); err != nil {
+			return false, err
+		}
 	}
 	// The step keeps the per-step slot seeded for it at the restart, now
 	// released when the step ends rather than when the incident leaves
@@ -117,7 +121,7 @@ func (c *Controller) resumeQueuedStep(ctx context.Context, inc *types.Incident) 
 	}
 	c.log.Info("resuming a step whose action was queued before the restart",
 		"incident", inc.ID, "step", step.Name, "action", id, "done", queued.Done)
-	ctx = context.WithValue(ctx, resumedStepKey{}, resumedStep{start: inc.StateChangedAt, done: queued.Done, taken: taken})
+	ctx = context.WithValue(ctx, resumedStepKey{}, resumedStep{start: inc.StateChangedAt, done: queued.Done, taken: taken, leaseEnded: leaseEnded})
 	if taken {
 		// The step records what the agent did, not a simulation.
 		ctx = context.WithValue(ctx, pinnedSimulateKey{}, false)
@@ -131,6 +135,20 @@ func (c *Controller) resumeQueuedStep(ctx context.Context, inc *types.Incident) 
 		c.runStep(ctx, engine, inc, step)
 	}()
 	return true, nil
+}
+
+// stepHeldAtRestart reports whether the incident's step would not start
+// now: automation or the node is paused, dry-run is on or the policy now
+// only simulates.
+func (c *Controller) stepHeldAtRestart(ctx context.Context, engine *playbook.Engine, inc *types.Incident) bool {
+	if inc.DryRun || c.simulating(ctx, inc) || c.currentRuntimeDryRun() {
+		return true
+	}
+	if (c.gate != nil && c.gate.Paused()) || c.pauseHolds(ctx, inc) {
+		return true
+	}
+	pol, ok := engine.PolicyFor(inc.Class, inc.Vendor)
+	return ok && pol.Mode.Effective() == recoverymode.DryRun
 }
 
 // queuedForStep reports whether the queued action is the one the step

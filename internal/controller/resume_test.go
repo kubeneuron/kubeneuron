@@ -589,47 +589,114 @@ func TestARestartUnderDryRunRecordsATakenActionAsRun(t *testing.T) {
 	}
 }
 
-// Where the step would not start after a restart, an action whose agent went
-// silent until its lease ended is withdrawn, as one no agent took: waited
-// for, it would be given to an agent again while the step would not start.
-func TestARestartWithdrawsATakenActionWhoseLeaseEndedWhereTheStepWouldNotStart(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		change func(f *resumeFixture)
-	}{
-		{"install dry-run", func(f *resumeFixture) { f.dryRun = true }},
-		{"node paused", func(f *resumeFixture) { f.pauseNode() }},
-		{"automation paused", func(f *resumeFixture) { f.paused = true }},
-		{"policy dry-run", func(f *resumeFixture) { f.mode = recoverymode.DryRun }},
-	} {
+// heldAtRestart are the holds under which a restarted controller would not
+// start a step, each set or lifted for the next controller.
+var heldAtRestart = []struct {
+	name string
+	set  func(f *resumeFixture, on bool)
+}{
+	{"install dry-run", func(f *resumeFixture, on bool) { f.dryRun = on }},
+	{"node paused", func(f *resumeFixture, on bool) { f.setNodePaused(on) }},
+	{"automation paused", func(f *resumeFixture, on bool) { f.paused = on }},
+	{"policy dry-run", func(f *resumeFixture, on bool) {
+		f.mode = recoverymode.Approval
+		if on {
+			f.mode = recoverymode.DryRun
+		}
+	}},
+}
+
+// restartHeldAfterLeaseEnded starts the incident's step, lets the agent
+// take its action, and ends the controller and then the action's lease; the
+// next controller, under the hold, recovers the incident until it leaves
+// EXECUTING. It returns the action's ID and the incident.
+func (f *resumeFixture) restartHeldAfterLeaseEnded(set func(f *resumeFixture, on bool)) (string, *types.Incident, *recordingNotifier) {
+	f.t.Helper()
+	c1, _ := f.controller()
+	started := f.startThenDie(c1, true, func(inc *types.Incident) {
+		f.queued(inc)
+		if claim(f.t, c1, "boot-1") == nil {
+			f.t.Fatal("the agent was not given the action")
+		}
+	})
+	id := actionID(started)
+	f.endLease(id)
+	set(f, true)
+
+	c2, n2 := f.controller()
+	c2.reconcile(context.Background())
+	inc := f.wait(func(i *types.Incident) bool { return i.State != types.StateExecuting })
+	f.dead(c2)
+	if len(f.entries("resume")) != 0 || len(f.entries("recover")) != 0 {
+		f.t.Fatalf("resume entries %d, recover entries %d; want none", len(f.entries("resume")), len(f.entries("recover")))
+	}
+	if a := f.action(id); !a.Cancelled || a.Attempts != 1 {
+		f.t.Fatalf("action = %+v, want withdrawn after one hand-out", a)
+	}
+	if q := claim(f.t, c2, "boot-1"); q != nil {
+		f.t.Fatalf("an agent was given %s under the hold", q.Action.ID)
+	}
+	return id, inc, n2
+}
+
+// Where the step would not start after a restart, a step whose action an
+// agent took and did not answer before its lease ended fails, once, with a
+// sentence true of every hold: its action may have run, so it is withdrawn,
+// not given out again and not recorded as simulated, and no approval is
+// asked for the step, under the hold or once it is lifted.
+func TestARestartFailsATakenStepWhoseLeaseEndedWhereTheStepWouldNotStart(t *testing.T) {
+	for _, tc := range heldAtRestart {
 		t.Run(tc.name, func(t *testing.T) {
 			onEachStore(t, diagBook, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
-				c1, _ := f.controller()
-				started := f.startThenDie(c1, true, func(inc *types.Incident) {
-					f.queued(inc)
-					if claim(t, c1, "boot-1") == nil {
-						t.Fatal("the agent was not given the action")
+				_, inc, n2 := f.restartHeldAfterLeaseEnded(tc.set)
+				if inc.State != types.StateNeedsHuman {
+					t.Fatalf("state = %s, want NEEDS_HUMAN", inc.State)
+				}
+				f.failedOnce("diag", "agent.run_diag", errRestartHeldLeaseEnded)
+				for _, e := range f.entries("diag") {
+					if strings.HasPrefix(e.Result, auditSimulatingPrefix) || strings.HasPrefix(e.Result, types.DryRunPrefix) || e.DryRun {
+						t.Fatalf("step entry %+v says the action was simulated", e)
 					}
-				})
-				id := actionID(started)
-				f.endLease(id)
-				tc.change(f)
+				}
 
-				c2, _ := f.controller()
-				c2.reconcile(context.Background())
-				f.wait(func(i *types.Incident) bool { return i.State != types.StateExecuting })
-				f.dead(c2)
-				if len(f.entries("resume")) != 0 || len(f.entries("recover")) != 1 {
-					t.Fatalf("resume entries %d, recover entries %d; want none and one", len(f.entries("resume")), len(f.entries("recover")))
+				tc.set(f, false)
+				c3, n3 := f.controller()
+				ctx := context.Background()
+				c3.reconcile(ctx)
+				c3.reconcile(ctx)
+				f.dead(c3)
+				if s := f.get().State; s != types.StateNeedsHuman {
+					t.Fatalf("state after the hold was lifted = %s, want NEEDS_HUMAN", s)
 				}
-				if a := f.action(id); !a.Cancelled {
-					t.Fatalf("action = %+v, want withdrawn", a)
+				if got := approvalsAsked(n2) + approvalsAsked(n3); got != 0 {
+					t.Fatalf("approvals asked after the restart = %d, want none", got)
 				}
-				if w := f.entries("withdraw-action"); len(w) != 1 || !strings.Contains(w[0].Result, "the agent that took it did not answer before its lease ended") {
-					t.Fatalf("withdraw entries = %+v", w)
+				if q := claim(t, c3, "boot-1"); q != nil {
+					t.Fatalf("an agent was given %s after the hold was lifted", q.Action.ID)
 				}
-				if q := claim(t, c2, "boot-1"); q != nil && q.Action.ID == id {
-					t.Fatalf("an agent was given the withdrawn action %s", id)
+			})
+		})
+	}
+}
+
+// Such a step that reboots the node goes to a person as any reboot whose
+// outcome is unknown, without escalating to a playbook its agent runs.
+func TestARestartSendsAHeldRebootWhoseLeaseEndedToAPerson(t *testing.T) {
+	book := &playbook.Playbook{Name: "rig", Target: "node", Steps: []playbook.Step{
+		{Name: "reboot", Action: "agent.reboot"},
+	}, OnFailure: playbook.OnFailure{EscalateTo: "rig-next"}}
+	for _, tc := range heldAtRestart {
+		t.Run(tc.name, func(t *testing.T) {
+			onEachStore(t, book, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
+				f.next = []*playbook.Playbook{{Name: "rig-next", Target: "node", Steps: diagBook.Steps}}
+				_, inc, _ := f.restartHeldAfterLeaseEnded(tc.set)
+				if inc.State != types.StateNeedsHuman || inc.Playbook != "rig" || len(f.entries("escalate")) != 0 {
+					t.Fatalf("state %s, playbook %s, escalate entries %d; want NEEDS_HUMAN without escalation", inc.State, inc.Playbook, len(f.entries("escalate")))
+				}
+				f.failedOnce("reboot", "agent.reboot", errRestartHeldLeaseEnded)
+				q := f.entries("quarantine")
+				if len(q) != 1 || !strings.Contains(q[0].Result, "cannot confirm whether the reboot ran") {
+					t.Fatalf("quarantine entries = %+v, want the unknown-outcome hand-over", q)
 				}
 			})
 		})
@@ -638,12 +705,17 @@ func TestARestartWithdrawsATakenActionWhoseLeaseEndedWhereTheStepWouldNotStart(t
 
 func (f *resumeFixture) pauseNode() {
 	f.t.Helper()
+	f.setNodePaused(true)
+}
+
+func (f *resumeFixture) setNodePaused(on bool) {
+	f.t.Helper()
 	ctx := context.Background()
 	n, err := f.st.GetNode(ctx, "n1")
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	n.Paused = true
+	n.Paused = on
 	if err := f.st.UpsertNode(ctx, n); err != nil {
 		f.t.Fatal(err)
 	}

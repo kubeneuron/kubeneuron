@@ -31,6 +31,12 @@ var errDeviceOutcomeUnknown = errors.New("device action outcome is unknown")
 // before any agent took its action: the step did not run.
 var errNodePaused = errors.New("the node was paused by a GPUNodeConfig before any agent took the step's action")
 
+// errRestartHeldLeaseEnded fails an agent step that a restarted controller
+// found held, by a pause or a dry-run, and whose action the agent that took
+// it did not answer before its lease ended: the action may have run, and it
+// is not given out again.
+var errRestartHeldLeaseEnded = errors.New("the controller restarted while this step was held, and the agent that took its action did not answer before its lease ended; the action may have run on the node")
+
 // errNodePausedLeaseEnded fails an agent step whose node was paused by a
 // GPUNodeConfig and whose action the agent that took it did not answer
 // before its lease ended: the action may have run, and it is not given out
@@ -1159,7 +1165,14 @@ func (c *Controller) executeAgentStep(ctx context.Context, inc *types.Incident, 
 	// above, so normal planning stays observable without fabricating a
 	// capability.
 	// A resumed step's action was queued after the gate cleared it.
-	_, resumed := resumedFrom(ctx)
+	r, resumed := resumedFrom(ctx)
+	if resumed && r.leaseEnded {
+		// Failed, as for a lease that ends on a paused node.
+		if sideEffectOnTheAgent(step.Action) {
+			return nil, fmt.Errorf("%w (%s): %w", errDeviceOutcomeUnknown, step.Action, errRestartHeldLeaseEnded)
+		}
+		return nil, errRestartHeldLeaseEnded
+	}
 	if def, ok := action.ByWire(step.Action); ok && !resumed && def.CapabilityGate == action.CapabilityNVIDIAReset {
 		if err := c.allowNVIDIAReset(ctx, inc, inc.Target); err != nil {
 			return nil, fmt.Errorf("%s: accelerator capability gate: %w", step.Action, err)
