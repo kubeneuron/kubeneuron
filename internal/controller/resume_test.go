@@ -40,6 +40,8 @@ type resumeFixture struct {
 	db   *sql.DB
 	pg   bool
 	book *playbook.Playbook
+	// next are the other playbooks of the next controller's configuration.
+	next []*playbook.Playbook
 	mode recoverymode.Mode
 	plat platform.Platform
 	// dryRun is the install's dry-run setting of the next controller.
@@ -87,7 +89,11 @@ func (f *resumeFixture) seed() {
 // controller is a controller process started over the fixture's store.
 func (f *resumeFixture) controller() (*Controller, *recordingNotifier) {
 	f.t.Helper()
-	engine, err := playbook.NewEngine(map[string]*playbook.Playbook{f.book.Name: f.book}, []playbook.Policy{
+	books := map[string]*playbook.Playbook{f.book.Name: f.book}
+	for _, b := range f.next {
+		books[b.Name] = b
+	}
+	engine, err := playbook.NewEngine(books, []playbook.Policy{
 		{Name: "rig", Class: types.ClassFellOffBus, Playbook: f.book.Name, Mode: f.mode},
 	})
 	if err != nil {

@@ -11,11 +11,44 @@ package actuator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
+
+// ErrStoredActionDiffers is returned by Execute when the action ID already
+// holds an action of another type or with other params: the step that asks
+// is not the one that action was queued for. Nothing is sent to the node.
+var ErrStoredActionDiffers = errors.New("the action ID of this step already holds a different action, so nothing was sent to the node")
+
+// DispatchParams are the action params the controller fills in from the
+// node's state or its own bookkeeping when it dispatches, not from the step:
+// a replay of the same step may carry other values, and the queued row's
+// values are the ones the agent sees.
+var DispatchParams = map[string]bool{"boot_id": true, "orphaned_incident": true}
+
+// SameIntent reports whether two actions ask the node for the same thing:
+// the same type and the same params, apart from DispatchParams.
+func SameIntent(a, b types.Action) bool {
+	if a.Type != b.Type {
+		return false
+	}
+	return paramsCovered(a.Params, b.Params) && paramsCovered(b.Params, a.Params)
+}
+
+func paramsCovered(a, b map[string]string) bool {
+	for k, v := range a {
+		if DispatchParams[k] {
+			continue
+		}
+		if w, ok := b[k]; !ok || w != v {
+			return false
+		}
+	}
+	return true
+}
 
 // Actuator executes actions on nodes.
 type Actuator interface {

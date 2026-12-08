@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/action"
+	"github.com/kubeneuron/kubeneuron/internal/actuator"
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
@@ -1178,6 +1179,11 @@ func (c *Controller) executeAgentStep(ctx context.Context, inc *types.Incident, 
 		// so the device or the node is as it was. Without one, a failure may
 		// have come after the side effect, or from no answer of the agent at
 		// all.
+		// A queued action that is not this step's was not sent: the node is
+		// as it was, and the ladder goes on.
+		if errors.Is(err, actuator.ErrStoredActionDiffers) {
+			return nil, err
+		}
 		if sideEffectOnTheAgent(step.Action) && !refusedBeforeStart(result) {
 			return nil, fmt.Errorf("%w (%s): %w", errDeviceOutcomeUnknown, step.Action, err)
 		}
