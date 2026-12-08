@@ -89,7 +89,7 @@ func (e operationEnding) String() string {
 func TestTheRepairIsReleasedOnceTheCloudOperationEnds(t *testing.T) {
 	for _, ending := range operationEndings {
 		for _, resolveFirst := range []bool{true, false} {
-			for _, restart := range []bool{false, true} {
+			for _, restart := range []string{"", "between", "after both"} {
 				for _, vanish := range []bool{false, true} {
 					name := ending.String()
 					if resolveFirst {
@@ -97,8 +97,8 @@ func TestTheRepairIsReleasedOnceTheCloudOperationEnds(t *testing.T) {
 					} else {
 						name += "/end then resolve"
 					}
-					if restart {
-						name += "/restart between"
+					if restart != "" {
+						name += "/restart " + restart
 					}
 					if vanish {
 						name += "/node vanished"
@@ -125,7 +125,7 @@ func TestTheRepairIsReleasedOnceTheCloudOperationEnds(t *testing.T) {
 							events[0], events[1] = events[1], events[0]
 						}
 						events[0](c)
-						if restart {
+						if restart == "between" {
 							c = restartOn(t, c, st)
 						}
 						events[1](c)
@@ -137,6 +137,11 @@ func TestTheRepairIsReleasedOnceTheCloudOperationEnds(t *testing.T) {
 							if err := st.WithTx(ctx, func(tx store.Tx) error { return tx.ReleaseVanishedRepairNode(ctx, claimNode, claimNodeUID) }); err != nil {
 								t.Fatal(err)
 							}
+						}
+						if restart == "after both" {
+							// Both happened before this controller started, as for an
+							// incident closed before an upgrade.
+							c = restartOn(t, c, st)
 						}
 						c.releaseRepairsOfClosedIncidents(ctx)
 						c.releaseRepairsOfClosedIncidents(ctx)
