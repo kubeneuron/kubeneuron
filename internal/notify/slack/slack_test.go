@@ -5,6 +5,7 @@ package slack
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -101,6 +102,17 @@ func TestStoreOlderNoticeIsTheMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, want := (*texts)[0], ":no_entry: "+notify.StoreOlderMessage; got != want {
+		t.Fatalf("text = %q, want %q", got, want)
+	}
+}
+
+func TestConfigNotLoadedNoticeIsTheMessage(t *testing.T) {
+	n, texts := capture(t, http.StatusOK)
+	message := fmt.Sprintf(notify.ConfigNotLoadedMessage, "2026-12-08T10:00:00Z")
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventConfigNotLoaded, Message: message}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := (*texts)[0], ":warning: "+message; got != want {
 		t.Fatalf("text = %q, want %q", got, want)
 	}
 }

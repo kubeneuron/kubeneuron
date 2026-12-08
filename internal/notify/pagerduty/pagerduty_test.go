@@ -225,6 +225,23 @@ func TestStoreOlderNoticePages(t *testing.T) {
 	}
 }
 
+// A failure to load the configuration files is a warning a person closes:
+// nothing resolves it when the files load.
+func TestConfigNotLoadedNoticeIsAWarning(t *testing.T) {
+	n, got, done := capture(t)
+	defer done()
+	message := fmt.Sprintf(notify.ConfigNotLoadedMessage, "2026-12-08T10:00:00Z")
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventConfigNotLoaded, Message: message}); err != nil {
+		t.Fatal(err)
+	}
+	if got.EventAction != "trigger" || got.DedupKey != "config-not-loaded" || got.Payload == nil {
+		t.Fatalf("event = %+v", got)
+	}
+	if p := got.Payload; p.Summary != message || p.Source != "kubeneuron-controller" || p.Severity != "warning" || len(p.CustomDetails) != 0 {
+		t.Fatalf("payload = %+v", p)
+	}
+}
+
 // A kept successor is its own alert, at warning: the incident's alert may be
 // resolved already, and a trigger on its key would open it again.
 func TestSuccessorKeptNoticeIsItsOwnWarning(t *testing.T) {

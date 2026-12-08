@@ -468,8 +468,10 @@ beyond the log line. When the next poll fails too, KubeNeuron shows it:
   `held: the controller has failed to load its configuration files …`, and
   `kubeneuronctl status` shows the pool as waiting for "the configuration
   files to be loaded";
-- the leader sends one `config_not_loaded` notice per failure: per set of
-  files that fails to load, and once for files it cannot read.
+- the leader sends a `config_not_loaded` notice once per failure: per set of
+  files that fails to load, and once for files it cannot read. It sends the
+  notice again after a controller restart or a change of leader while the
+  files still fail.
 
 The next good load clears all of it; nothing is sent then, and a PagerDuty
 alert for the notice is closed by a person. An approval given while the files
