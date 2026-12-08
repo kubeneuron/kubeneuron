@@ -408,6 +408,10 @@ func (c *Controller) sweepRemoveFirst(ctx context.Context) {
 		if removefirst.ResizeMaySend(inc.RemoveFirst.RemoveFirstPlan) {
 			err = c.sweepResize(sctx, inc, plat)
 		} else {
+			// Not under repeatHold, unlike the resize: a pause, dry-run or a
+			// node pause does not hold it. While the old instance is present,
+			// this resends the plan's own delete with the same request ID,
+			// which Compute Engine runs once for as long as it keeps that ID.
 			err = c.continueRemoveFirst(sctx, inc, plat, *inc.CloudIdentity)
 		}
 		if err != nil {
