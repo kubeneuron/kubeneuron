@@ -381,6 +381,17 @@ Before you upgrade:
   --cloud-operation-settled --reason "<what you found>"`; use it, not a plain
   `resolve`, which closes the incident and leaves the removal open. Read from
   the code.
+- **Configuration files that fail to load.** While the controller cannot load
+  its configuration files, it now starts no step other than a `notify.*` step;
+  before, it went on under the configuration it had loaded (see Fixed in the
+  changelog). A change with a mistake in one file, or a file the controller
+  cannot read, therefore holds every new recovery step on every node until the
+  files load (running steps go on, notifications are sent). After a change,
+  check `kubeneuronctl status`: when two polls in a row have failed, it prints
+  a line that begins `the controller has failed to load its configuration
+  files since <time>`. A webhook receiver gets the new `kind` value
+  `config_not_loaded`; in PagerDuty the alert is closed by a person. Read from
+  the code.
 
 During and after the upgrade:
 
