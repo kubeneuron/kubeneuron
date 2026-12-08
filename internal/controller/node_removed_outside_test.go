@@ -1044,7 +1044,7 @@ func TestKeptSuccessorOfANodeSomeoneElseDeletedFollowsThePool(t *testing.T) {
 		{"pool not explained", addfirst.Unknown, nil, nil, true, func(id string) string { return machineRemovalUnconfirmed + " " + settlementCommand(id) }},
 		{"pool unreadable", addfirst.Unknown, unreadable, nil, true, func(id string) string { return machineRemovalUnconfirmed + " " + settlementCommand(id) }},
 		{"operation does not close", addfirst.Settled, nil, errors.New("the pool tag could not be removed"), true, func(id string) string {
-			return "Node n1 was deleted from the cluster, not by KubeNeuron, and its machine has left pool train. The new node n9 was kept, and the pool has the planned number of nodes, but KubeNeuron could not close its replacement operation within an hour. Check that the new node is Ready, then run kubeneuronctl resolve " + id
+			return "Node n1 was deleted from the cluster, not by KubeNeuron, and its machine has left pool train. The new node n9 was kept, and the pool has the planned number of nodes, but KubeNeuron could not close its replacement operation within an hour. Check that the new node is Ready, then run " + settlementCommand(id)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1087,6 +1087,7 @@ func TestKeptSuccessorOfANodeSomeoneElseDeletedFollowsThePool(t *testing.T) {
 			if _, released, replaced, plain, _ := p.counts(); released != 0 || replaced+plain != 0 || p.cordonedNode(successorNodeName) {
 				t.Fatalf("released=%d replacements=%d removals=%d; want the successor kept and nothing deleted", released, replaced, plain)
 			}
+			printedSettlementReleasesTheNode(t, c, st, id)
 		})
 	}
 }
