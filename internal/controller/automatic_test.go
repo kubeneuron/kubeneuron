@@ -252,6 +252,35 @@ func TestDryRunPolicyStampsIncidentsDryRun(t *testing.T) {
 	}
 }
 
+// A policy switched to dry-run simulates only the incidents opened after the
+// switch: one already open keeps running as it was opened.
+func TestDryRunPolicySwitchReachesOnlyNewIncidents(t *testing.T) {
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	live := safety.NewGate(safety.Limits{MaxConcurrentRemediations: 8, MaxConcurrentReboots: 8, DryRun: false})
+	c := New(st, st, modeEngine(t, recoverymode.Approval, nil), live, nil, nil, nil, &recordingNotifier{},
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx := context.Background()
+	before, err := st.GetIncident(ctx, openOn(t, c, "n1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetEngine(modeEngine(t, recoverymode.DryRun, nil))
+	after, err := st.GetIncident(ctx, openOn(t, c, "n2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.DryRun || c.effectiveDryRun(ctx, before) {
+		t.Fatal("an incident opened before the switch must not turn dry-run")
+	}
+	if !after.DryRun || !c.effectiveDryRun(ctx, after) {
+		t.Fatal("an incident opened after the switch must be dry-run")
+	}
+}
+
 func parkReason(t *testing.T, st *sqlite.Store, id string) string {
 	t.Helper()
 	_, results := auditActors(t, st, id)

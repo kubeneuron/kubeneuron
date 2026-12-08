@@ -22,7 +22,9 @@ type Mode string
 const (
 	// Unset is the mode of a policy that names none: Approval.
 	Unset Mode = ""
-	// DryRun simulates every step of the incidents the policy matches.
+	// DryRun simulates every step of the incidents opened while the policy
+	// is in this mode: they are stamped dry-run at open. An incident already
+	// open when the policy switches to it is not simulated.
 	DryRun Mode = "dry-run"
 	// Approval parks every step that stops work for a named person.
 	Approval Mode = "approval"
