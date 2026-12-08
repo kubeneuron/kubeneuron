@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -637,6 +638,12 @@ func cmdIncidents() *cobra.Command {
 		if err := cl.do("GET", path, nil, &detail); err != nil {
 			return incidentNotFound(cmd, args[0], err)
 		}
+		// A controller always sends the incident; anything else at this
+		// address, such as a proxy that answers {} or null, does not.
+		if detail.Incident == nil {
+			return fmt.Errorf("GET %s: the answer holds no incident", path)
+		}
+		detail.Audit = slices.DeleteFunc(detail.Audit, func(e *types.AuditEntry) bool { return e == nil })
 		out := cmd.OutOrStdout()
 		inc := detail.Incident
 		gpu := inc.Target.GPUUUID
