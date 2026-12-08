@@ -109,7 +109,7 @@ wait_until ecc_incident "$successor"
 b_id=$id
 send_alert "$successor"
 wait_until matches '.incident.signals_seen>=2'
-wait_until matches 'any(.audit[];.action=="replace" and (.result//""|startswith("terminated the instance behind ")))'
+wait_until diagnostics_matches "$replace_answered"
 final_id=aws:///az/i-final
 JOIN_ADVERTISE=0 ./join-worker.sh "$final" "$final_id"
 wait_until matches '.incident.remove_first.phase=="done"'
