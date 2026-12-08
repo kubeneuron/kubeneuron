@@ -42,6 +42,14 @@ func settleCloudOperation(inc *types.Incident, reason string, at time.Time) erro
 	return nil
 }
 
+// removalConfirmedBeforeSettlement says whether an incident left for a person
+// has no cloud operation to settle because the cloud reported the machine it
+// removed as deleted.
+func removalConfirmedBeforeSettlement(inc *types.Incident, from types.IncidentState) bool {
+	return from == types.StateNeedsHuman && !cloudOperationUnsettled(inc) &&
+		inc.RemoveFirst != nil && inc.RemoveFirst.Outcome == types.RemoveFirstDeleteConfirmed
+}
+
 // ResolveSettledCloudOperation records the operator's attestation, including
 // when a previous ordinary resolve already closed the incident.
 func (c *Controller) ResolveSettledCloudOperation(ctx context.Context, id, actor, reason string, version int, key string) (*types.Incident, bool, error) {
@@ -101,8 +109,13 @@ func (c *Controller) ResolveSettledCloudOperation(ctx context.Context, id, actor
 			}
 			from = inc.State
 		}
-		if err := settleCloudOperation(inc, reason, now); err != nil {
-			return err
+		// The hand-over named this command while the removal was open; the
+		// cloud may have confirmed it before the person ran it. The removal
+		// keeps its outcome, and the person's account closes the incident.
+		if !removalConfirmedBeforeSettlement(inc, from) {
+			if err := settleCloudOperation(inc, reason, now); err != nil {
+				return err
+			}
 		}
 		// An incident that expired or was superseded keeps its state: those
 		// end it as well, and a settlement records only the operation.

@@ -13,6 +13,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -120,6 +121,110 @@ func TestALadderEndWithNoRemovalOpenGivesThePlainResolve(t *testing.T) {
 		h := c.ladderEnd(t.Context(), inc, ownFailure("failed"), handover{What: "w", Check: "Then run", Command: resolveCommand(inc.ID)})
 		if h.Command != resolveCommand(inc.ID) || h.Check != "Then run" {
 			t.Fatalf("record %+v: %+v", rec, h)
+		}
+	}
+}
+
+// The cloud may confirm the removal after the hand-over named the settlement
+// command and before the person runs it: the command then closes the
+// incident with the person's reason and releases the node's repair, and the
+// removal keeps the outcome the cloud reported.
+func TestASettlementAfterTheRemovalWasConfirmedClosesTheIncident(t *testing.T) {
+	p := &readbackPlatform{plannedPlatform: newPlannedPlatform(), state: removefirst.SameMachine}
+	c, st, _ := successorFixture(t, recoverymode.Automatic, p.successorPlatform, recoverymode.RemoveFirst)
+	c.platform = p
+	c.successorPoll = time.Millisecond
+	shortReplaceEngine(t, c)
+	id := openOn(t, c, "n1")
+	uid := repairNodeUID(untilHalted(t, c, st, id))
+	owner := func() string {
+		var o string
+		if err := st.WithTx(t.Context(), func(tx store.Tx) (err error) {
+			o, err = tx.NodeRemediationOwner(t.Context(), "n1", uid)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	p.set(removefirst.Deleted)
+	c.sweepRemoveFirst(t.Context())
+	if inc := mustIncident(t, st, id); inc.State != types.StateNeedsHuman || inc.RemoveFirst.Outcome != types.RemoveFirstDeleteConfirmed || owner() != id {
+		t.Fatalf("before settlement: state=%s record=%+v owner=%q", inc.State, inc.RemoveFirst, owner())
+	}
+	const reason = "the instance is terminated and the pool has its size"
+	got, _, err := c.ResolveSettledCloudOperation(t.Context(), id, "bob", reason, 0, "k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != types.StateResolved {
+		t.Fatalf("settlement returned state %s", got.State)
+	}
+	if inc := mustIncident(t, st, id); inc.State != types.StateResolved || inc.RemoveFirst.Outcome != types.RemoveFirstDeleteConfirmed || inc.RemoveFirst.Reason == reason || owner() != "" {
+		t.Fatalf("after settlement: state=%s record=%+v owner=%q", inc.State, inc.RemoveFirst, owner())
+	}
+	entries := trail(t, st, id)
+	if e := entries[len(entries)-1]; e.Action != "cloud-operation-settled" || e.FromState != types.StateNeedsHuman || e.ToState != types.StateResolved || e.Actor != "bob" || e.Result != reason {
+		t.Fatalf("last audit = %+v", e)
+	}
+	if _, _, err := c.ResolveSettledCloudOperation(t.Context(), id, "bob", reason, 0, "k2"); err == nil || err.Error() != "Incident "+id+" has no open cloud operation to mark as settled." {
+		t.Fatalf("second settlement: %v", err)
+	}
+}
+
+// A settlement while the removal is still open closes the incident as before:
+// the removal ends settled by the person, and a later answer from the cloud
+// does not reopen or change it.
+func TestASettlementWhileTheRemovalIsOpenClosesTheIncident(t *testing.T) {
+	p := &readbackPlatform{plannedPlatform: newPlannedPlatform(), state: removefirst.SameMachine}
+	c, st, _ := successorFixture(t, recoverymode.Automatic, p.successorPlatform, recoverymode.RemoveFirst)
+	c.platform = p
+	c.successorPoll = time.Millisecond
+	shortReplaceEngine(t, c)
+	id := openOn(t, c, "n1")
+	uid := repairNodeUID(untilHalted(t, c, st, id))
+	if inc := mustIncident(t, st, id); inc.State != types.StateNeedsHuman || !inc.RemoveFirst.Open() {
+		t.Fatalf("before settlement: state=%s record=%+v", inc.State, inc.RemoveFirst)
+	}
+	const reason = "the instance is terminated and the pool has its size"
+	if _, _, err := c.ResolveSettledCloudOperation(t.Context(), id, "bob", reason, 0, "k1"); err != nil {
+		t.Fatal(err)
+	}
+	p.set(removefirst.Deleted)
+	c.sweepRemoveFirst(t.Context())
+	var owner string
+	if err := st.WithTx(t.Context(), func(tx store.Tx) (err error) {
+		owner, err = tx.NodeRemediationOwner(t.Context(), "n1", uid)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if inc := mustIncident(t, st, id); inc.State != types.StateResolved || inc.RemoveFirst.Outcome != settledByOperator || inc.RemoveFirst.Reason != reason || owner != "" {
+		t.Fatalf("after settlement: state=%s record=%+v owner=%q", inc.State, inc.RemoveFirst, owner)
+	}
+}
+
+// Only an incident left for a person whose removal the cloud confirmed
+// accepts the settlement with nothing open; any other incident with no open
+// cloud operation is refused as before.
+func TestOnlyAConfirmedRemovalWaitingForAPersonIsClosedWithNothingToSettle(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		from types.IncidentState
+		inc  types.Incident
+		want bool
+	}{
+		{"confirmed", types.StateNeedsHuman, types.Incident{RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstDeleteConfirmed}}, true},
+		{"no removal", types.StateNeedsHuman, types.Incident{}, false},
+		{"not started", types.StateNeedsHuman, types.Incident{RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstNotStarted}}, false},
+		{"restored", types.StateNeedsHuman, types.Incident{RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstRestored}}, false},
+		{"settled", types.StateNeedsHuman, types.Incident{RemoveFirst: &types.RemoveFirstRecord{Outcome: settledByOperator}}, false},
+		{"successor open", types.StateNeedsHuman, types.Incident{RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstDeleteConfirmed}, Successor: &types.SuccessorRecord{}}, false},
+		{"closed", types.StateResolved, types.Incident{RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstDeleteConfirmed}}, false},
+		{"still repairing", types.StateVerifying, types.Incident{RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstDeleteConfirmed}}, false},
+	} {
+		if got := removalConfirmedBeforeSettlement(&tc.inc, tc.from); got != tc.want {
+			t.Errorf("%s: closed with nothing to settle = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
