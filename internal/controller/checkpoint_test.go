@@ -1641,8 +1641,11 @@ func TestCheckpointBudgetExpiryEndsTheWaitAsUnreachable(t *testing.T) {
 	before := snapshotCheckpointMetrics(t)
 	step := drainStep()
 	step.Timeout = playbook.Duration(checkpointBudgetReserve + budget)
-	ctx := stepContext(t, checkpointBudgetReserve+budget)
+	// The budget is measured from the step context's deadline, so the clock
+	// starts before that context is made: started later, a step that ends
+	// with the budget reads as just under it.
 	started := time.Now()
+	ctx := stepContext(t, checkpointBudgetReserve+budget)
 	if _, err := c.executePlatformStep(ctx, inc, "drain", step); err != nil {
 		t.Fatal(err)
 	}
