@@ -107,7 +107,7 @@ func storeRetentionCondition(installation *kubeneuronv1alpha1.KubeNeuron) metav1
 	}
 	message := "incidents " + incidents + ", events " + events + ". "
 	if reason == "Configured" {
-		message += "A longer period can apply (nodeCooldown of an Automatic policy). "
+		message += "A longer period can apply (nodeCooldown of an Automatic policy, flapWindow or a playbook's cooldown). "
 	}
 	return metav1.Condition{
 		Type: "StoreRetention", Status: metav1.ConditionTrue, Reason: reason,

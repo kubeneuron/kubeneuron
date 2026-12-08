@@ -359,6 +359,11 @@ Before you upgrade:
   the reason, add the new one. During a rolling upgrade, a controller of the
   earlier release still gives out queued actions by the earlier rule until it is
   replaced. Read from the code.
+- **Store retention.** If `spec.workflowStore.retention` is shorter than
+  `spec.safety.flapWindow` (24h when not set) or than the longest `cooldown`
+  of your playbooks, the longer value now applies, and incidents and events
+  are kept that long. `kubeneuronctl status` shows the period that applies and
+  what raised it. Read from the code.
 
 During and after the upgrade:
 

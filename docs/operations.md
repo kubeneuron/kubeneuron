@@ -1237,8 +1237,11 @@ moves its deletion later. These are not deleted by age:
 
 The controller reads recent history for its own decisions, so the period that
 applies is never shorter than the longest `nodeCooldown` of your Automatic
-policies. `kubeneuronctl status` shows the period that applies and what raised
-it:
+policies, `spec.safety.flapWindow`, or the longest `cooldown` of your
+playbooks. This holds also when you set a shorter period: incidents and their
+audit entries are then kept for the longer one. To get the shorter period
+back, lower the value that raised it; the period is never below 24h.
+`kubeneuronctl status` shows the period that applies and what raised it:
 
 ```text
 store retention:
@@ -1247,7 +1250,9 @@ store retention:
   last pass: finished 2026-11-25T09:15:00Z
 ```
 
-`GET /api/v1/store-retention` returns the same. The first pass after you set
+`GET /api/v1/store-retention` returns the same, in `floor_seconds` and
+`floor_reason`, and the controller logs a `WARN` line `store retention raised
+to the history floor` with the `reason`. The first pass after you set
 or shorten a period deletes everything older than it and can take much longer
 than later passes; the store keeps answering meanwhile. `kubeneuronctl status`
 shows when the last pass finished. A pass that stops on an error is shown as
