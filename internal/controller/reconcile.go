@@ -83,6 +83,7 @@ func (c *Controller) reconcile(ctx context.Context) {
 	defer func(start time.Time) {
 		metrics.ReconcileSeconds.Observe(time.Since(start).Seconds())
 	}(time.Now())
+	c.recountGate(ctx)
 	c.sweepSuccessors(ctx)
 	c.sweepSuccessorNotices(ctx)
 	c.sweepRemoveFirst(ctx)
@@ -1817,7 +1818,7 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 		// with a PCI address by that immutable physical identity. A stale step
 		// snapshot therefore releases the same reservation as the promoted row,
 		// without a post-commit re-key race.
-		c.gate.ReleaseRemediation(inc.Target)
+		c.releaseRemediationSlot(inc)
 	}
 	// Any committed transition ends the arming-in-flight hold epoch: if the
 	// incident re-enters EVALUATING later, the propagation grace starts over
@@ -2056,6 +2057,17 @@ func (c *Controller) isInFlight(id string) bool {
 	c.inFlightMu.Lock()
 	defer c.inFlightMu.Unlock()
 	return c.inFlight[id]
+}
+
+// inFlightIDs returns the incidents whose step is running now.
+func (c *Controller) inFlightIDs() map[string]bool {
+	c.inFlightMu.Lock()
+	defer c.inFlightMu.Unlock()
+	ids := make(map[string]bool, len(c.inFlight))
+	for id := range c.inFlight {
+		ids[id] = true
+	}
+	return ids
 }
 
 func (c *Controller) setInFlight(id string, v bool) {

@@ -41,10 +41,18 @@ type recoveredSlot struct {
 // Each seeded slot is released by releaseRecoveredSlot the first time its
 // incident leaves EXECUTING (recovery re-admits it through the normal Allow
 // path, or closes it), so the occupancy is a hand-off, not a leak.
+//
+// When the store cannot be read, the gate is marked uncounted and the error
+// returned; countGate retries on each reconcile pass. A retry runs beside
+// steps admitted in the meantime: an incident whose step is in flight already
+// holds its step slot, and one that halted since is in releasedUncounted, so
+// neither is seeded twice.
 func (c *Controller) RebuildGateOccupancy(ctx context.Context) error {
 	if c.gate == nil {
 		return nil
 	}
+	// Taken before the listing: only the walk, which runs this, starts steps.
+	inFlight := c.inFlightIDs()
 	// Ownership is the durable bit on the incident row, not an inference from
 	// state/StepIndex: escalate() resets StepIndex to 0 mid-remediation, so
 	// the old inference silently dropped an escalated incident's slot across
@@ -59,22 +67,27 @@ func (c *Controller) RebuildGateOccupancy(ctx context.Context) error {
 		},
 	})
 	if err != nil {
+		c.gate.SetUncounted(true)
 		return err
 	}
 	engine := c.currentEngine()
+	c.gateCountMu.Lock()
+	defer c.gateCountMu.Unlock()
 	for _, inc := range incidents {
-		if !inc.RemediationSlotHeld {
+		if !inc.RemediationSlotHeld || c.releasedUncounted[inc.ID] {
 			continue
 		}
 		c.gate.OccupyRemediation(inc.Target)
-		if inc.State == types.StateExecuting {
+		if inc.State == types.StateExecuting && !inFlight[inc.ID] {
 			// The previous leader also held this incident's per-step (reboot
 			// class) slot; reserve it too until recovery moves the incident out
 			// of EXECUTING. This stays a rebuilt in-memory hand-off: its action
 			// class is derived from the engine at rebuild time (persisting it
 			// would go stale across hot-swaps) and its lifetime is one recovery
 			// pass.
-			var action types.ActionType
+			// A step that cannot be resolved counts as a reboot: the cap
+			// it might belong to is the one that must not be undercounted.
+			action := types.ActionReboot
 			if engine != nil {
 				if step, done, stepErr := engine.NextStep(inc); stepErr == nil && !done && step != nil {
 					action = gateAction(step)
@@ -88,7 +101,56 @@ func (c *Controller) RebuildGateOccupancy(ctx context.Context) error {
 		c.log.Info("re-seeded safety gate slot from a durable mid-remediation incident",
 			"incident", inc.ID, "state", inc.State, "node", inc.Target.Node, "gpu", inc.Target.GPUUUID)
 	}
+	c.releasedUncounted = nil
+	c.gate.SetUncounted(false)
 	return nil
+}
+
+// countGate runs RebuildGateOccupancy and says once what a failure holds:
+// the warning when the gate becomes uncounted, the all-clear when a retry
+// counts it. A retry that fails again is logged at debug level only.
+func (c *Controller) countGate(ctx context.Context) {
+	if c.gate == nil {
+		return
+	}
+	retry := c.gate.Uncounted()
+	if err := c.RebuildGateOccupancy(ctx); err != nil {
+		if retry {
+			c.log.Debug("counting the remediations in progress failed again", "err", err)
+			return
+		}
+		c.log.Warn("counting the remediations in progress failed; no new remediation and no reboot-class step is admitted until they are counted, retried on each reconcile pass", "err", err)
+		return
+	}
+	if retry {
+		c.log.Info("counted the remediations in progress; new remediations and reboot-class steps are admitted again")
+	}
+}
+
+// recountGate retries the count on a reconcile pass while the gate is
+// uncounted.
+func (c *Controller) recountGate(ctx context.Context) {
+	if c.gate != nil && c.gate.Uncounted() {
+		c.countGate(ctx)
+	}
+}
+
+// releaseRemediationSlot frees an incident's remediation slot after its
+// halting transition committed. While the gate is uncounted the slot was
+// never seeded; the incident is remembered so a rebuild does not seed it.
+func (c *Controller) releaseRemediationSlot(inc *types.Incident) {
+	if c.gate == nil {
+		return
+	}
+	c.gateCountMu.Lock()
+	defer c.gateCountMu.Unlock()
+	if c.gate.Uncounted() {
+		if c.releasedUncounted == nil {
+			c.releasedUncounted = map[string]bool{}
+		}
+		c.releasedUncounted[inc.ID] = true
+	}
+	c.gate.ReleaseRemediation(inc.Target)
 }
 
 // releaseRecoveredSlot hands back the per-step slot seeded by

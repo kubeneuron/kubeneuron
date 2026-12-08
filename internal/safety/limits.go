@@ -85,6 +85,12 @@ type Gate struct {
 	// last in-flight action for it finishes.
 	active  map[string]int
 	reboots map[string]int // subset of active running reboot-class actions
+	// uncounted is set while active and reboots do not yet hold the
+	// remediations a previous leader admitted: a new leader that could not
+	// read them from the store. The caps cannot be checked against counts
+	// that are known to be short, so new remediations and reboot-class steps
+	// wait until the controller has counted them (SetUncounted(false)).
+	uncounted bool
 	// cooldownUntil[key] = time before which the (target, action) pair may
 	// not run again. Key: target|action.
 	cooldownUntil map[string]time.Time
@@ -270,6 +276,9 @@ func (g *Gate) Allow(target types.Target, action types.ActionType) error {
 	if kind, reason := g.stepDenialLocked(key, action); reason != "" {
 		return &Denial{Kind: kind, Reason: reason}
 	}
+	if g.uncounted {
+		return &Denial{Kind: DenialConcurrency, Reason: uncountedReason}
+	}
 	if g.active[key] == 0 && len(g.active) >= g.limits.MaxConcurrentRemediations {
 		return &Denial{Kind: DenialConcurrency,
 			Reason: fmt.Sprintf("concurrency limit reached (%d targets in remediation)", len(g.active))}
@@ -296,9 +305,33 @@ func (g *Gate) AllowHeld(target types.Target, action types.ActionType) error {
 		return &Denial{Kind: kind, Reason: reason}
 	}
 	if isRebootClass(action) {
+		if g.uncounted {
+			return &Denial{Kind: DenialConcurrency, Reason: uncountedReason}
+		}
 		g.reboots[targetKey(target)]++
 	}
 	return nil
+}
+
+// uncountedReason is the denial while the gate's counts are known to be short.
+const uncountedReason = "the remediations already in progress are not counted yet: this controller could not read them from the workflow store when it took the lead"
+
+// SetUncounted marks the gate's counts as short of the remediations in
+// progress (true) or complete again (false). While they are short, Allow
+// admits no new remediation and AllowHeld no reboot-class step, because
+// neither cap can be checked; other steps of a remediation that already holds
+// its slot still run.
+func (g *Gate) SetUncounted(uncounted bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.uncounted = uncounted
+}
+
+// Uncounted reports whether the gate's counts are marked short.
+func (g *Gate) Uncounted() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.uncounted
 }
 
 // stepDenialLocked evaluates the per-step admission checks shared by Allow and

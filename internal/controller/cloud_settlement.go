@@ -132,7 +132,7 @@ func (c *Controller) ResolveSettledCloudOperation(ctx context.Context, id, actor
 		return nil, false, err
 	}
 	if held {
-		c.gate.ReleaseRemediation(inc.Target)
+		c.releaseRemediationSlot(inc)
 	}
 	return inc, replay, nil
 }

@@ -147,6 +147,14 @@ type Controller struct {
 	recoveredMu    sync.Mutex
 	recoveredSlots map[string]recoveredSlot
 
+	// gateCountMu orders a rebuild's seeding of remediation slots against
+	// the halting releases. While the gate is uncounted, a halting release
+	// finds no slot to free; releasedUncounted keeps the incident's ID so a
+	// later rebuild, whose listing may still show the incident holding its
+	// slot, does not seed a slot nothing would release.
+	gateCountMu       sync.Mutex
+	releasedUncounted map[string]bool
+
 	// reconcileEvery paces the walk; set before Run only, never reloaded.
 	reconcileEvery time.Duration
 
@@ -474,11 +482,10 @@ func (c *Controller) Run(ctx context.Context) error {
 	defer outboxTick.Stop()
 	// Before the first reconcile, rebuild the safety gate's occupancy from the
 	// durable EXECUTING incidents so the concurrency caps hold across a leader
-	// failover (see RebuildGateOccupancy). Best-effort: a store error here only
-	// degrades to the pre-fix transient undercount, never to a blocked walk.
-	if err := c.RebuildGateOccupancy(ctx); err != nil {
-		c.log.Warn("rebuilding safety gate occupancy failed; concurrency caps may transiently undercount until recovery re-admits each incident", "err", err)
-	}
+	// failover (see RebuildGateOccupancy). A store error does not block the
+	// walk: the gate admits no new remediation and no reboot-class step until
+	// a later reconcile pass has counted the ones in progress.
+	c.countGate(ctx)
 	// Drain once before waiting for new input so a restart resumes events that
 	// were archived before the previous controller process died.
 	c.drainEventOutbox(ctx)
