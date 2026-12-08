@@ -364,6 +364,23 @@ Before you upgrade:
   of your playbooks, the longer value now applies, and incidents and events
   are kept that long. `kubeneuronctl status` shows the period that applies and
   what raised it. Read from the code.
+- **Remove-first replacement.** A `ReplaceNode` step that removes the node
+  first now ends only when the cloud reports the machine as deleted (see Fixed
+  in the changelog). Before, it ended when the terminate request was accepted
+  (AWS) or when the cloud's delete operation finished (GCP in a node pool with
+  the autoscaler, Azure); a GKE node pool of fixed size already waited. On AWS
+  the step now waits until the instance is `terminated`; on GCP and Azure it
+  then reads until the machine is gone. A step with a short `timeout` can fail
+  where it passed before. The installer's cloud pack gives the step `timeout:
+  20m`; if your own playbook gives it less, check the value. The timeout does
+  not send the delete again, and the removal stays watched until the machine
+  is read as deleted or, after an hour, is handed to a person. If the step
+  fails this way, check in the cloud whether the machine is gone before you
+  act on the node; a next playbook named in your configuration still runs its
+  cordon and drain. The hand-over then names `kubeneuronctl resolve <id>
+  --cloud-operation-settled --reason "<what you found>"`; use it, not a plain
+  `resolve`, which closes the incident and leaves the removal open. Read from
+  the code.
 
 During and after the upgrade:
 
