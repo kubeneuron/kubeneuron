@@ -16,6 +16,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/impact"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
+	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
@@ -881,7 +882,7 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 		}
 		if node.Found {
 			if err := c.platform.CordonForOwner(ctx, node.Name, owner, "kubeneuron: removing an unused replacement"); err != nil {
-				return err
+				return successorHoldFailed(node.Name, true, err)
 			}
 			cordoned = node.Name
 			workloads, err := c.platform.NodeWorkloads(ctx, node.Name)
@@ -890,7 +891,7 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 			}
 			if busy := runningWork(workloads); busy != "" {
 				if _, _, err := c.platform.ReleaseCordonOwners(ctx, node.Name, []string{owner}); err != nil {
-					return err
+					return successorHoldFailed(node.Name, false, err)
 				}
 				what := fmt.Sprintf("Replacement node %s in pool %s is running %s, so KubeNeuron did not remove it. Pool %s may now have one node more than planned, and that node is billed.", node.Name, rec.Pool, busy, rec.Pool)
 				return c.handOverSuccessorCleanup(ctx, inc, handover{What: what, Check: busySuccessorCheck, Command: settlementCommand(inc.ID)})
@@ -901,7 +902,7 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 	if errors.Is(err, cloud.ErrNeedsOperator) {
 		if cordoned != "" {
 			if _, _, rerr := c.platform.ReleaseCordonOwners(ctx, cordoned, []string{owner}); rerr != nil {
-				return rerr
+				return successorHoldFailed(cordoned, false, rerr)
 			}
 		}
 		if errors.Is(err, addfirst.ErrOldInstanceGone) {
@@ -1006,9 +1007,102 @@ func (c *Controller) sweepSuccessor(ctx context.Context, inc *types.Incident, wh
 		}
 		return
 	}
-	if err := c.releaseSuccessor(ctx, inc, why); err != nil {
+	err := c.releaseSuccessor(ctx, inc, why)
+	if err == nil {
+		c.failedReleases.reset(inc.ID, successorSweepRefusals)
+		return
+	}
+	var refused successorHoldRefused
+	if !errors.As(err, &refused) {
+		c.log.Warn("removing an abandoned successor failed; retrying", "incident", inc.ID, "operation", inc.Successor.Operation, "err", err)
+		return
+	}
+	if c.logOnce.first("successor-sweep/" + refused.node + "/" + inc.ID) {
 		c.log.Warn("removing an abandoned successor failed; retrying", "incident", inc.ID, "operation", inc.Successor.Operation, "err", err)
 	}
+	if c.failedReleases.add(inc.ID, successorSweepRefusals) >= abandonedReleaseNoticeAfter {
+		c.reportSuccessorKept(ctx, inc, refused, err)
+	}
+}
+
+// successorSweepRefusals counts in failedReleases, per incident, the sweeps in
+// a row that ended in a refusal of the Kubernetes API to cordon an abandoned
+// successor's node or to release KubeNeuron's hold on it.
+const successorSweepRefusals = "successor-sweep"
+
+// successorHoldRefused is the error of a successor release that the Kubernetes
+// API refused on the successor's Node: the cordon that comes before the
+// removal (cordon), or the release of that cordon when the node is not
+// removed. Its text is the API's.
+type successorHoldRefused struct {
+	node   string
+	cordon bool
+	err    error
+}
+
+func (e successorHoldRefused) Error() string { return e.err.Error() }
+
+func (e successorHoldRefused) Unwrap() error { return e.err }
+
+// successorHoldFailed marks err as a successorHoldRefused when the Kubernetes
+// API refused the change to node; any other error is returned as it is.
+func successorHoldFailed(node string, cordon bool, err error) error {
+	if errors.Is(err, platform.ErrNodeChangeRefused) {
+		return successorHoldRefused{node: node, cordon: cordon, err: err}
+	}
+	return err
+}
+
+// reportSuccessorKept tells an operator that an abandoned successor stays as
+// it is because the Kubernetes API keeps refusing the change to its Node: an
+// unused replacement that could not be cordoned stays in its pool, and one
+// whose cordon could not be released stays cordoned. Like a resolved
+// incident's hold, it is told once per controller start or change of leader,
+// and the answer of the refusal that sends the notice is logged with it.
+func (c *Controller) reportSuccessorKept(ctx context.Context, inc *types.Incident, refused successorHoldRefused, err error) {
+	key, message := successorReleaseKeptAction+"/"+refused.node, successorReleaseKeptMessage(refused.node, inc.Successor.Pool, inc.ID)
+	if refused.cordon {
+		key, message = successorCordonKeptAction+"/"+refused.node, successorCordonKeptMessage(refused.node, inc.Successor.Pool, inc.ID)
+	}
+	if c.notifier == nil || !c.markCordonReported(key, inc.ID) {
+		return
+	}
+	c.log.Warn("an abandoned successor stays because its node could not be changed",
+		"node", refused.node, "incident", inc.ID, "operation", inc.Successor.Operation, "err", err)
+	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+		Kind: notify.EventNodeKept, Node: refused.node, IncidentID: inc.ID, Message: message,
+	}); err != nil {
+		c.log.Warn("reporting an abandoned successor that stays failed, will retry",
+			"node", refused.node, "incident", inc.ID, "err", err)
+		c.forgetCordonReported(key, inc.ID)
+	}
+}
+
+// The keys of the notices of reportSuccessorKept.
+const (
+	successorCordonKeptAction  = "successor-cordon-kept"
+	successorReleaseKeptAction = "successor-release-kept"
+)
+
+// successorCordonKeptMessage is the notice of an unused replacement that
+// could not be cordoned to be removed.
+func successorCordonKeptMessage(node, pool, incidentID string) string {
+	return fmt.Sprintf("KubeNeuron added node %s to pool %s as a replacement for incident %s and has abandoned the replacement. "+
+		"KubeNeuron could not cordon the node, so it has not removed it: the node stays in the pool, can take new pods, and is billed. "+
+		"KubeNeuron tries again on every pass while the replacement is abandoned. "+
+		"Find out why KubeNeuron's change to the Node does not go through (the controller log has the last answer of the API server) and remove the cause. "+
+		"Until then, check pool %s.", node, pool, incidentID, pool)
+}
+
+// successorReleaseKeptMessage is the notice of a replacement whose cordon
+// could not be released after KubeNeuron left it in its pool.
+func successorReleaseKeptMessage(node, pool, incidentID string) string {
+	return fmt.Sprintf("KubeNeuron added node %s to pool %s as a replacement for incident %s and has abandoned the replacement. "+
+		"KubeNeuron cordoned the node to remove it, stopped because a workload runs on it, the machine it replaces is gone, or the cloud did not confirm the removal, and could not release its cordon: the node stays cordoned and is billed. "+
+		"KubeNeuron does not evict the pods on it. "+
+		"KubeNeuron tries again on every pass while the replacement is abandoned. "+
+		"Find out why KubeNeuron's change to the Node does not go through (the controller log has the last answer of the API server) and remove the cause. "+
+		"Until then, check pool %s and decide whether this node stays.", node, pool, incidentID, pool)
 }
 
 // keepSuccessorOfGoneNode ends inc's requested successor operation handed
