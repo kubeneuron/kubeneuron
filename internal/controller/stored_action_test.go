@@ -84,10 +84,11 @@ func TestAChangedStepDoesNotTakeAnEarlierActionsResult(t *testing.T) {
 }
 
 // changedStepFixture runs the first test's set-up with a step whose earlier
-// action no agent took (taken false) or one an agent still holds under its
-// lease: the step is changed during the restart, the new controller runs the
-// incident until the next rung executes, then runs that rung to its end.
-func changedStepFixture(t *testing.T, taken bool, then func(t *testing.T, f *resumeFixture, c2 *Controller, id string, held *types.QueuedAction)) {
+// action an agent took and still holds under its lease, or took and did not
+// answer before its lease ended (leaseEnded): the step is changed during the
+// restart, the new controller runs the incident until the next rung executes,
+// then runs that rung to its end.
+func changedStepFixture(t *testing.T, leaseEnded bool, then func(t *testing.T, f *resumeFixture, c2 *Controller, id string, held *types.QueuedAction)) {
 	next := &playbook.Playbook{Name: "next", Target: "node", Steps: []playbook.Step{
 		{Name: "diag-next", Action: "agent.run_diag", Params: map[string]string{"diag_level": "2"}},
 	}}
@@ -99,13 +100,14 @@ func changedStepFixture(t *testing.T, taken bool, then func(t *testing.T, f *res
 		var held *types.QueuedAction
 		started := f.startThenDie(c1, true, func(inc *types.Incident) {
 			f.queued(inc)
-			if taken {
-				if held = claim(t, c1, "boot-1"); held == nil {
-					t.Fatal("the agent was not given the action")
-				}
+			if held = claim(t, c1, "boot-1"); held == nil {
+				t.Fatal("the agent was not given the action")
 			}
 		})
 		id := actionID(started)
+		if leaseEnded {
+			f.endLease(id)
+		}
 
 		f.book = &playbook.Playbook{Name: "rig", Target: "node", OnFailure: book.OnFailure,
 			Steps: []playbook.Step{{Name: "diag", Action: "agent.run_diag", Params: map[string]string{"diag_level": "3"}}}}
@@ -138,16 +140,40 @@ func changedStepFixture(t *testing.T, taken bool, then func(t *testing.T, f *res
 }
 
 // A changed step whose earlier action is still queued and no agent took
-// fails with the mismatch reason, and the earlier action is withdrawn with
-// its audit entry: no agent is given it later.
-func TestAChangedStepWithdrawsAnEarlierActionNoAgentTook(t *testing.T) {
-	changedStepFixture(t, false, func(t *testing.T, f *resumeFixture, _ *Controller, id string, _ *types.QueuedAction) {
-		if a := f.action(id); !a.Cancelled || a.Attempts != 0 || a.Action.Params["diag_level"] != "" {
-			t.Fatalf("action = %+v, want the earlier action withdrawn untaken", a)
-		}
+// does not fail: the earlier action is withdrawn with its audit entry, and
+// the step queues its own action again under the same action ID, so the
+// agent is given the step's own params, not the earlier ones.
+func TestAChangedStepTakesBackAnEarlierActionNoAgentTook(t *testing.T) {
+	book := &playbook.Playbook{Name: "rig", Target: "node", Steps: []playbook.Step{{Name: "diag", Action: "agent.run_diag"}}}
+	onEachStore(t, book, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
+		c1, _ := f.controller()
+		started := f.startThenDie(c1, true, func(inc *types.Incident) { f.queued(inc) })
+		id := actionID(started)
+
+		f.book = &playbook.Playbook{Name: "rig", Target: "node",
+			Steps: []playbook.Step{{Name: "diag", Action: "agent.run_diag", Params: map[string]string{"diag_level": "3"}}}}
+		c2, _ := f.controller()
+		f.drive(c2, func(*types.Incident) bool {
+			a := f.action(id)
+			return !a.Cancelled && a.Action.Params["diag_level"] == "3"
+		})
 		w := f.entries("withdraw-action")
 		if len(w) != 1 || w[0].Params["action_id"] != id || !strings.Contains(w[0].Result, "withdrawn before any agent took it") {
 			t.Fatalf("withdraw entries = %+v, want one for %s", w, id)
+		}
+		got := claim(t, c2, "boot-1")
+		if got == nil || got.Action.ID != id || got.Action.Params["diag_level"] != "3" {
+			t.Fatalf("the agent was given %+v, want the step's own action under %s", got, id)
+		}
+		answer(t, c2, "boot-1", got, true)
+		inc := f.wait(func(i *types.Incident) bool { return i.State == types.StateVerifying })
+		if inc.Playbook != "rig" {
+			t.Fatalf("playbook = %s, want the step to end in its own playbook", inc.Playbook)
+		}
+		for _, e := range f.entries("diag") {
+			if strings.HasPrefix(e.Result, types.FailedStepPrefix) {
+				t.Fatalf("the step failed: %+v", e)
+			}
 		}
 	})
 }
@@ -156,7 +182,7 @@ func TestAChangedStepWithdrawsAnEarlierActionNoAgentTook(t *testing.T) {
 // lease fails with the mismatch reason; the earlier action is left to
 // finish, and its answer is recorded in the audit trail when it arrives.
 func TestAChangedStepLeavesAHeldEarlierActionToFinish(t *testing.T) {
-	changedStepFixture(t, true, func(t *testing.T, f *resumeFixture, c2 *Controller, id string, held *types.QueuedAction) {
+	changedStepFixture(t, false, func(t *testing.T, f *resumeFixture, c2 *Controller, id string, held *types.QueuedAction) {
 		if a := f.action(id); a.Cancelled || a.Done {
 			t.Fatalf("action = %+v, want the held action left to finish", a)
 		}
@@ -173,6 +199,22 @@ func TestAChangedStepLeavesAHeldEarlierActionToFinish(t *testing.T) {
 		}
 		if a := f.action(id); !a.Done || !a.Result.OK || a.Action.Params["diag_level"] != "" {
 			t.Fatalf("action = %+v, want the earlier action's own answer", a)
+		}
+	})
+}
+
+// A changed step whose earlier action an agent took and did not answer before
+// its lease ended fails with the mismatch reason: the earlier action is
+// withdrawn as one whose agent did not answer, and it is not queued again
+// with the changed step's params.
+func TestAChangedStepFailsOnAnEarlierActionWhoseLeaseEnded(t *testing.T) {
+	changedStepFixture(t, true, func(t *testing.T, f *resumeFixture, _ *Controller, id string, _ *types.QueuedAction) {
+		if a := f.action(id); !a.Cancelled || a.Attempts == 0 || a.Action.Params["diag_level"] != "" {
+			t.Fatalf("action = %+v, want the earlier action withdrawn as taken", a)
+		}
+		w := f.entries("withdraw-action")
+		if len(w) != 1 || w[0].Params["action_id"] != id || !strings.Contains(w[0].Result, "the agent that took it did not answer before its lease ended") {
+			t.Fatalf("withdraw entries = %+v, want one for %s", w, id)
 		}
 	})
 }
