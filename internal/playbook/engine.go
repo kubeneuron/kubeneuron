@@ -165,6 +165,18 @@ func (e *Engine) MaxCooldown() time.Duration {
 	return longest
 }
 
+// LongestCooldown is the playbook with the longest cooldown and that
+// cooldown; of playbooks with the same cooldown, the first by name. Zero
+// when no playbook has a cooldown.
+func (e *Engine) LongestCooldown() (name string, cooldown time.Duration) {
+	for n, book := range e.books {
+		if d := book.Cooldown.Std(); d > cooldown || (d == cooldown && d > 0 && n < name) {
+			name, cooldown = n, d
+		}
+	}
+	return name, cooldown
+}
+
 // Playbook returns a playbook by name.
 func (e *Engine) Playbook(name string) (*Playbook, bool) {
 	p, ok := e.books[name]
