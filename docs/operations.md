@@ -268,7 +268,11 @@ the mark is written later, the notice for the kept cordon is sent as well,
 once. For annotations KubeNeuron could not remove after an uncordon by hand,
 it is sent once per controller start or change of leader, after the API
 server has refused the change on three passes in a row, and again in the
-same run after a removal went through and three more passes were refused. A
+same run after a removal went through and three more passes were refused. It
+is also sent, with the incident, after the API server has refused on three
+passes in a row the cordon of an abandoned add-first replacement, the release
+of that cordon, or the release of the cordon of a cloud interruption that has
+ended; each of these is sent once per controller start or change of leader. A
 pass that fails with any other error, such as a timeout or an HTTP 5xx
 answer, neither counts nor breaks the row. The alert is not resolved
 automatically. Resolve it in PagerDuty after you have checked the node.

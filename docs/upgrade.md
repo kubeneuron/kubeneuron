@@ -494,6 +494,14 @@ To return to v1.0.0-rc.3, apply the install manifest, the chart or
   `clearing the cordon bookkeeping of a node a human uncordoned failed, will retry`,
   written once per node (see Changed in the changelog). If you alert on these
   lines, alert on a single line and on the new text.
+- **Replacement and interruption clean-up log lines.** After a refusal by the
+  API server (HTTP 403, or a conflict or an invalid object that remains after
+  four attempts), the WARN lines
+  `removing an abandoned successor failed; retrying` and
+  `could not release an ended interruption's cordon` are now written once per
+  node and incident per controller start or change of leader, not on every
+  pass (see Changed in the changelog). If you alert on these lines, alert on a
+  single line.
 
 The upgrade and the return were not run with controller and agent images; no
 step of this section was run on a cloud cluster.
