@@ -148,6 +148,12 @@ jobs:
         if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
         run: go vet ./...
 
+      - name: Root module tidy
+        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
+        # A dependency the root module imports must be required directly,
+        # not marked indirect, and go.sum must hold what the build needs.
+        run: go mod tidy -diff
+
       - name: Adapter contract modules (pkg/accelerator, pkg/cloud)
         if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
         # Each has its own go.mod, so the root ./... does not reach them. They
