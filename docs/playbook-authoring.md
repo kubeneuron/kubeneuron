@@ -547,14 +547,20 @@ incidents it matches (`spec.mode`):
 | Mode | What happens |
 |---|---|
 | `DryRun` | Every step is simulated and audited; nothing executes. |
-| `Approval` (default) | Each step that stops work waits for a named person. A `CheckpointWarning` runs without approval. |
+| `Approval` (default) | Each step that needs approval waits for a named person: a step with `approval: required`, a [node-level action](#the-mental-model), recycling or replacing the node, and, where the policy adds the replacement node first, the first cordon, drain or GPU workload eviction before the replacement, unless the playbook recycles the node in between. Any other step, such as a cordon, a drain or a GPU workload eviction without `approval: required`, runs without one. A `CheckpointWarning` runs without approval. |
 | `Automatic` | The same steps run without a person, within `spec.automatic`. |
 
 Switching a policy to `DryRun` simulates only incidents opened after the change.
-A replacement already running continues. Its next step that stops work requires
-a person's approval, while verification and notification can proceed. An
-add-first successor already requested stays in the pool. To hold subsequent
-steps, run `kubeneuronctl pause`. A step already running can finish.
+A replacement already running continues. Its next step that needs approval (a
+step with `approval: required`, a [node-level action](#the-mental-model),
+recycling or replacing the node, or, where the policy adds the replacement node
+first, the first cordon, drain or GPU workload eviction before the replacement,
+unless the playbook recycles the node in between) waits for a person, also where
+the policy was `Automatic`. Any other step, such as a cordon, a drain or a GPU
+workload eviction without `approval: required`, runs as before the switch, and
+verification and notification proceed. An add-first successor already requested
+stays in the pool. To hold subsequent steps, run `kubeneuronctl pause`. A step
+already running can finish.
 
 The installation-wide `spec.safety.executionMode` still applies on top: under
 `DryRun` nothing executes whatever the policy says.

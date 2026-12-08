@@ -324,7 +324,35 @@ Three independent mechanisms, all fail toward not acting:
     instead of resuming.
 
 2. **Per-node pause:** create a `GPUNodeConfig` with `paused: true` for the
-   node. The compiled set is authoritative: deleting the CR unpauses.
+   node. The compiled set is authoritative: deleting the CR unpauses. While a
+   node is paused, its agent is given only `restore_accelerator_host`: no step
+   action, and no Quick or Extended health check. An action of the step in
+   progress that no agent holds is withdrawn, the incident waits in
+   `EVALUATING`, and after the pause is lifted the step is evaluated again and
+   asks for approval again if it needs approval. An action an agent already
+   holds under an unexpired lease is not stopped and may be running: check the
+   incident's audit trail for its result before you touch the node. If that
+   lease ends without an answer, the step fails at once, while the node is still
+   paused (`FAILED: the node was paused by a GPUNodeConfig, and the agent that
+   took the step's action did not answer before its lease ended; the action may
+   have run on the node`): the action is not given to an agent again and no
+   approval is asked for that step again. The incident goes to the next playbook
+   if one is configured, whose first step waits until the pause is lifted, or to
+   `NEEDS_HUMAN`. A `GPUReset` step goes to `NEEDS_HUMAN` without trying the
+   next playbook, because KubeNeuron cannot confirm whether the reset ran. A
+   `Reboot` step does the same, unless the next playbook has no step that the
+   node's agent runs (for example only `ReplaceNode` or `RecycleNode`) and the
+   attempt limit is not used up: then the incident goes to that playbook, whose
+   first step waits until the pause is lifted. Check on the node whether the
+   action ran before you lift the pause. A node pause does not stop a step the
+   controller carries out itself (cordon, drain, eviction, recycling or
+   replacing the node, and the GPU Operator half of `QuiesceAcceleratorStack`)
+   once it has started: it runs to its end, and the next step waits. If the
+   pause comes while a `QuiesceAcceleratorStack` step waits for its agent, the
+   GPU Operator components that step switched off, GPU monitoring among them,
+   stay off on that node for the whole pause. They come back when the step runs
+   again after the pause and the playbook reaches its restore step, or once the
+   incident stops running.
 3. **Maintenance windows:** `GPUMaintenanceWindow` with a time range and
    optional `matchLabels` node selector. Incidents hold their position and
    continue after the window closes; recorded approvals survive the wait.
@@ -357,22 +385,39 @@ keeps its original time limit. A maintenance window that opened in the meantime
 does not hold it back, as it does not hold back a step that is already running
 without a restart. The step does not continue, and is evaluated again, when the
 step no longer queues that action. An action no agent holds, one never taken or
-one whose lease has expired, is then withdrawn; the result of an action under
-an unexpired lease is recorded in the audit trail when it arrives.
+one whose lease has expired, is then withdrawn; the result of an action under an
+unexpired lease is recorded in the audit trail when it arrives.
 When the step, evaluated again, queues a different action under the same
 action ID, it fails with `FAILED: the action ID of this step already holds a
 different action, so this step's action was not sent to the node`.
-When
-automation or the node is paused, the installation was switched to dry-run, or
-the policy is dry-run, an action no agent holds is withdrawn and the step is
-evaluated again, but an action that an agent has answered or holds under an
-unexpired lease is waited for, and the step is recorded with its real result.
-Steps the controller carries out itself, such as a cordon, a drain or a node
-replacement, are evaluated again after a restart, and a step that needs
-approval asks for it again. During a rolling upgrade, a controller of an
-earlier release still gives out an action no agent has taken yet by the earlier
-rule until it is replaced. After a restart, check the audit trail of the
-incident for a withdrawn action or a late result before you act on the node.
+When automation
+or the node is paused, the installation was switched to dry-run, or the policy
+is dry-run, an action that no agent has taken is withdrawn and the step is
+evaluated again, and an action that an agent has answered or holds under an
+unexpired lease is waited for, and the step is recorded with its real result. An
+action that an agent took and did not answer before its lease ended is
+withdrawn, and the step fails once with `FAILED: the controller restarted while
+this step was held, and the agent that took its action did not answer before its
+lease ended; the action may have run on the node`: it is not recorded as
+simulated, and no approval is asked for it again. After the withdrawal no agent
+is given the action again. The incident then goes on as after any failed step,
+to the next playbook or to `NEEDS_HUMAN`, with the same rule for `GPUReset` and
+`Reboot` steps as under a per-node pause. One limit: under a policy switched to
+`DryRun` after the incident opened, an agent that asks for work after the
+controller restarts and before its first pass (within about 10 seconds) can be
+given again an action whose lease had ended, and the action may run on the node
+a second time. The step then continues and is recorded with that action's
+result; nothing is withdrawn. Under an automation pause, a node pause or
+installation dry-run this cannot happen: the agent is given only
+`restore_accelerator_host`. Under a policy switched to `DryRun` the incident
+stays live, and its later steps are not simulated
+([recovery modes](playbook-authoring.md#recovery-modes)). Steps the controller
+carries out itself, such as a cordon, a drain or a node replacement, are
+evaluated again after a restart, and a step that needs approval asks for it
+again. During a rolling upgrade, a controller of an earlier release still gives
+out an action no agent has taken yet by the earlier rule until it is replaced.
+After a restart, check the audit trail of the incident for a withdrawn action, a
+failed step or a late result before you act on the node.
 
 ## When a configuration change takes effect
 

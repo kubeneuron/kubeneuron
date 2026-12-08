@@ -343,6 +343,22 @@ Before you upgrade:
   (see Fixed in the changelog). Before, the step was recorded as simulated.
   Steps whose action is withdrawn, and the steps that follow, are simulated as
   before. Read from the code.
+- **Per-node pause.** The agent of a node paused by a `GPUNodeConfig` is now
+  given only `restore_accelerator_host`: a queued step action that no agent
+  holds is withdrawn, and a queued Quick or Extended health check that the agent
+  has not received is cancelled (see Fixed and Changed in the changelog).
+  Before, the agent was still given what was already queued. An action or check
+  an agent holds under an unexpired lease is not stopped. A step whose action
+  was withdrawn before any agent took it is evaluated again when the pause is
+  lifted, and asks for approval again if it needs approval. A step whose action
+  an agent took and did not answer before its lease ended fails at the pause and
+  is not asked for approval again; the incident goes to the next playbook, which
+  waits for the pause to be lifted, or to `NEEDS_HUMAN`. A Quick or Extended
+  health check on a paused node is blocked with the new reason
+  `HealthCheckNodePaused` instead of `MaintenanceWindowClosed`; if you match on
+  the reason, add the new one. During a rolling upgrade, a controller of the
+  earlier release still gives out queued actions by the earlier rule until it is
+  replaced. Read from the code.
 
 During and after the upgrade:
 
