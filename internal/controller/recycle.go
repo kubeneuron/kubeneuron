@@ -83,6 +83,9 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 		}
 		var named string
 		var err error
+		// gone is a machine the cloud already had removed: KubeNeuron sent
+		// no delete, or one the cloud refused for that reason.
+		var gone bool
 		if target, ok := guard.(interface {
 			SupportsDeleteIntent() bool
 			ReplacePinnedNodeWithIntent(context.Context, cloud.NodeIdentity, func(string, string, string) error) (string, error)
@@ -94,6 +97,7 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 					return grows.ReplacePinnedNodeWithIntents(ctx, pin, removefirst.Intents{
 						Grow:   func(g removefirst.Grow) error { return c.claimGrowIntent(ctx, inc, pin, g) },
 						Delete: record,
+						Gone:   func() { gone = true },
 					})
 				}
 				return target.ReplacePinnedNodeWithIntent(ctx, pin, record)
@@ -154,6 +158,9 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 			}
 		}
 		// Termination is not proof of replacement or accelerator recovery.
+		if gone {
+			return okResult(inc, "the instance behind "+node+" is already gone and KubeNeuron did not delete it; KubeNeuron now waits for the replacement node and checks it"), nil
+		}
 		return okResult(inc, "terminated the instance behind "+node+"; KubeNeuron now waits for the replacement node and checks it"), nil
 	}
 

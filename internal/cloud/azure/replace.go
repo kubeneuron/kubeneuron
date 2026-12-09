@@ -89,10 +89,17 @@ func (p *Provider) ReplaceNamedWithIntent(ctx context.Context, instanceID string
 }
 
 // ReplaceWithIntents is ReplaceNamed with a callback before each change: the
-// grow of a fixed-size pool and the delete.
+// grow of a fixed-size pool and the delete. Gone runs for a machine already
+// gone from a pool that is not grown for it.
 func (p *Provider) ReplaceWithIntents(ctx context.Context, instanceID string, intents removefirst.Intents) (string, error) {
 	record := intents.Delete
 	r, err := p.replacement(ctx, instanceID)
+	if errors.Is(err, errAlreadyGone) {
+		if intents.Gone != nil {
+			intents.Gone()
+		}
+		return "", nil
+	}
 	if err != nil || r == nil {
 		return "", err
 	}
@@ -136,8 +143,13 @@ func names(machines []machine) []string {
 	return out
 }
 
+// errAlreadyGone is a target machine its pool no longer lists, in a pool not
+// grown for it: a finished replacement in which nothing was deleted.
+var errAlreadyGone = errors.New("azure: the machine is already gone")
+
 // replacement reads the target, its pool and any replacement under way. A nil
-// replacement with no error is a machine already replaced.
+// replacement with no error is a machine already replaced after the pool was
+// grown for it; errAlreadyGone one gone without that.
 func (p *Provider) replacement(ctx context.Context, instanceID string) (*replacement, error) {
 	t, machines, err := p.resolve(ctx, instanceID)
 	if err != nil {
@@ -162,7 +174,7 @@ func (p *Provider) replacement(ctx context.Context, instanceID string) (*replace
 		// Gone: finished, unless this provider grew the pool for it and the
 		// pool is not back to its size.
 		if marked == "" || slices.ContainsFunc(machines, func(m machine) bool { return strings.EqualFold(m.Name, marked) }) {
-			return nil, nil
+			return nil, errAlreadyGone
 		}
 		return nil, p.finish(ctx, t.pool, pl, marked, before)
 	}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/resizediff"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
@@ -347,6 +348,41 @@ func TestReplaceRefusesAWrongNode(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Only a machine its pool no longer lists, in a pool not grown for it, is
+// reported gone: never one this call deletes, nor one whose pool is set back
+// to its size after the grow for it.
+func TestReplaceReportsAMachineAlreadyGone(t *testing.T) {
+	replace := func(t *testing.T, f *fakeAKS, instance string) int {
+		t.Helper()
+		gone := 0
+		if _, err := testProvider(f).ReplaceWithIntents(t.Context(), instance, removefirst.Intents{Gone: func() { gone++ }}); err != nil {
+			t.Fatal(err)
+		}
+		return gone
+	}
+	inModes(t, func(t *testing.T, newFake func(int) *fakeAKS) {
+		f := newFake(2)
+		if gone := replace(t, f, testInstance(7)); gone != 1 || len(f.calls) != 0 {
+			t.Fatalf("not listed: gone %d, calls %q", gone, f.calls)
+		}
+		if gone := replace(t, f, testInstance(0)); gone != 0 {
+			t.Fatalf("deleted by this call: gone %d, calls %q", gone, f.calls)
+		}
+		f = newFake(2)
+		if err := f.WritePool(t.Context(), testPool, mustPool(t, f), 3, map[string]string{"team": "ml", replacingTag: testMachine(0).Name + ":2"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.DeleteMachines(t.Context(), testPool, []string{testMachine(0).Name}); err != nil {
+			t.Fatal(err)
+		}
+		f.finishDeletes()
+		f.calls = nil
+		if gone := replace(t, f, testInstance(0)); gone != 0 || len(f.calls) == 0 {
+			t.Fatalf("set back after its grow: gone %d, calls %q", gone, f.calls)
+		}
+	})
 }
 
 func mustPool(t *testing.T, f *fakeAKS) pool {

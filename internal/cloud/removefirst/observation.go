@@ -82,6 +82,12 @@ type Intents struct {
 	Grow func(Grow) error
 	// Delete runs before the machine's delete is sent.
 	Delete func(pool, machine, successor string) error
+	// Gone runs when the machine is found already gone and the replacement
+	// returns finished without a delete of this call's: none was sent, or
+	// the cloud refused it because the machine no longer existed. A machine
+	// an earlier call deleted reads the same here; the caller, which records
+	// each delete before it is sent, tells the two apart.
+	Gone func()
 }
 
 // GrowState is what a provider reads back about a recorded grow.

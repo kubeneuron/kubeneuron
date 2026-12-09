@@ -90,13 +90,17 @@ func TestCheckRemoveFirst(t *testing.T) {
 // delete.
 func TestReplaceRecordsTheInstanceBeforeTheDelete(t *testing.T) {
 	f := autoscaled(3)
-	named, err := testProvider(f).ReplaceNamedWithIntent(t.Context(), testInstance(1), func(pool, machine, successor string) error {
-		f.calls = append(f.calls, "record "+pool+" "+machine+" "+successor)
-		return nil
+	gone := 0
+	named, err := testProvider(f).ReplaceWithIntents(t.Context(), testInstance(1), removefirst.Intents{
+		Delete: func(pool, machine, successor string) error {
+			f.calls = append(f.calls, "record "+pool+" "+machine+" "+successor)
+			return nil
+		},
+		Gone: func() { gone++ },
 	})
 	want := []string{"record " + testPool + " " + testName(testZone, 1) + " ", "delete " + testZone + " " + testName(testZone, 1)}
-	if err != nil || named != "" || !slices.Equal(f.calls, want) {
-		t.Fatalf("named %q, %v, calls %q", named, err, f.calls)
+	if err != nil || named != "" || !slices.Equal(f.calls, want) || gone != 0 {
+		t.Fatalf("named %q, %v, calls %q, gone %d", named, err, f.calls, gone)
 	}
 	f = autoscaled(3)
 	unkept := errors.New("the store is unavailable")
@@ -130,10 +134,16 @@ func TestReplaceRecordsNothingWithoutADelete(t *testing.T) {
 	} {
 		f := autoscaled(2, testZone, "us-central1-b")
 		tc.setup(f)
-		recorded := 0
-		_, err := testProvider(f).ReplaceNamedWithIntent(t.Context(), testInstance(0), func(string, string, string) error { recorded++; return nil })
+		recorded, gone := 0, 0
+		_, err := testProvider(f).ReplaceWithIntents(t.Context(), testInstance(0), removefirst.Intents{
+			Delete: func(string, string, string) error { recorded++; return nil },
+			Gone:   func() { gone++ },
+		})
 		if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) || recorded != 0 || len(f.calls) != 0 {
 			t.Fatalf("%s: %v, recorded %d, calls %q; want %q", tc.name, err, recorded, f.calls, tc.err)
+		}
+		if (gone == 1) != (tc.err == "") || gone > 1 {
+			t.Fatalf("%s: gone %d times", tc.name, gone)
 		}
 	}
 }
@@ -186,16 +196,24 @@ func TestReplaceAfterTheRecord(t *testing.T) {
 			f := autoscaled(3)
 			tc.setup(f)
 			p := testProvider(f)
-			recorded := 0
-			_, err := p.ReplaceNamedWithIntent(t.Context(), testInstance(1), func(string, string, string) error {
-				recorded++
-				if tc.meanwhile != nil {
-					tc.meanwhile(f)
-				}
-				return nil
+			recorded, gone := 0, 0
+			_, err := p.ReplaceWithIntents(t.Context(), testInstance(1), removefirst.Intents{
+				Delete: func(string, string, string) error {
+					recorded++
+					if tc.meanwhile != nil {
+						tc.meanwhile(f)
+					}
+					return nil
+				},
+				Gone: func() { gone++ },
 			})
 			if recorded != 1 || (err == nil) != tc.done || errors.Is(err, removefirst.ErrRefused) != tc.refused {
 				t.Fatalf("recorded %d, %v; want refused %t, done %t", recorded, err, tc.refused, tc.done)
+			}
+			// Only a delete refused for a machine already gone is one
+			// KubeNeuron did not delete.
+			if (gone == 1) != tc.done || gone > 1 {
+				t.Fatalf("gone %d times", gone)
 			}
 			if got, err := p.ObserveRemoveFirstDelete(t.Context(), testInstance(1), testPool, testName(testZone, 1)); err != nil || got != tc.read {
 				t.Fatalf("read %q, %v; want %q", got, err, tc.read)

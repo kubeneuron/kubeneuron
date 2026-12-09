@@ -34,6 +34,12 @@ var errFixedPoolRemoveFirst = errors.New("a fixed-size GKE node pool is replaced
 
 var _ cloud.RemoveFirstChecker = (*Provider)(nil)
 
+// The platform passes the controller's intents, Gone among them, to a
+// provider with this method.
+var _ interface {
+	ReplaceWithIntents(context.Context, string, removefirst.Intents) (string, error)
+} = (*Provider)(nil)
+
 // CheckRemoveFirst refuses, before the node is cordoned, the pools no
 // remove-first replacement can serve: Autopilot, and a fixed-size pool whose
 // zones differ in size. A fixed-size pool is served by PlanRemoveFirst, an
@@ -73,8 +79,19 @@ func (p *Provider) Replace(ctx context.Context, instanceID string) error {
 // controller keeps which machine it removes. Where Replace changes nothing,
 // nothing is recorded. It names no successor: that is the autoscaler's.
 func (p *Provider) ReplaceNamedWithIntent(ctx context.Context, instanceID string, record func(pool, machine, successor string) error) (string, error) {
+	return p.ReplaceWithIntents(ctx, instanceID, removefirst.Intents{Delete: record})
+}
+
+// ReplaceWithIntents is ReplaceNamedWithIntent with the intents' Gone run
+// where the instance is found already gone. A GKE pool is never grown here,
+// so Grow does not run.
+func (p *Provider) ReplaceWithIntents(ctx context.Context, instanceID string, intents removefirst.Intents) (string, error) {
+	record := intents.Delete
 	t, c, err := p.resolve(ctx, instanceID)
 	if errors.Is(err, errGone) {
+		if intents.Gone != nil {
+			intents.Gone()
+		}
 		return "", nil
 	}
 	if err != nil {
@@ -113,6 +130,9 @@ func (p *Provider) ReplaceNamedWithIntent(ctx context.Context, instanceID string
 		// accepted and still run: the record stays for the sweep.
 		if errors.Is(err, removefirst.ErrRefused) {
 			if state, _ := p.ObserveRemoveFirstDelete(ctx, instanceID, t.pool.Name, t.name); state == removefirst.Deleted {
+				if intents.Gone != nil {
+					intents.Gone()
+				}
 				return "", nil
 			}
 		}

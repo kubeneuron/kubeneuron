@@ -9,6 +9,10 @@ API is `v1alpha1`.
 
 ## [Unreleased]
 
+### Fixed
+
+- The result of a replacement step that removes the node first said `terminated the instance behind <node>` also when the instance had gone before KubeNeuron's delete, on Google Cloud and Azure, and KubeNeuron had deleted nothing. The result now says `the instance behind <node> is already gone and KubeNeuron did not delete it`. Read from the code and checked in unit tests; it has not run on a cluster.
+
 ## [v1.0.0-rc.3] - 2026-12-21
 
 ### Read before upgrading

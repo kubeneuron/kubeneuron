@@ -429,3 +429,62 @@ func TestUnsentDeleteIsLoggedOncePerReason(t *testing.T) {
 		t.Fatalf("retries=%d log:\n%s", p.retries, log)
 	}
 }
+
+// gonePlatform is a pool whose machine the cloud already removed: the
+// provider sends no delete, or sends one the cloud refuses for that reason.
+type gonePlatform struct {
+	*growPlatform
+	deleteSent, gone bool
+}
+
+func (p *gonePlatform) PlanRemoveFirst(context.Context, cloud.NodeIdentity, string) (cloud.RemoveFirstPlan, error) {
+	return cloud.RemoveFirstPlan{}, cloud.ErrRemoveFirstUnplanned
+}
+
+func (p *gonePlatform) SupportsDeleteIntent() bool { return true }
+
+func (p *gonePlatform) ReplacePinnedNodeWithIntent(context.Context, cloud.NodeIdentity, func(string, string, string) error) (string, error) {
+	return "", errors.New("deletes go through the intents")
+}
+
+func (p *gonePlatform) ReplacePinnedNodeWithIntents(_ context.Context, _ cloud.NodeIdentity, intents removefirst.Intents) (string, error) {
+	if p.deleteSent {
+		if err := intents.Delete("gpu", "machine-old", ""); err != nil {
+			return "", err
+		}
+	}
+	if p.gone {
+		intents.Gone()
+	}
+	return "", nil
+}
+
+// A replacement that removes the node first says the instance was already
+// gone, and not that KubeNeuron terminated it, when the cloud had removed
+// the machine before KubeNeuron's delete; one whose delete the cloud took
+// still says terminated.
+func TestRemoveFirstOfAMachineAlreadyGone(t *testing.T) {
+	const gone = "the instance behind n1 is already gone and KubeNeuron did not delete it; KubeNeuron now waits for the replacement node and checks it"
+	const terminated = "terminated the instance behind n1; KubeNeuron now waits for the replacement node and checks it"
+	for _, tc := range []struct {
+		name             string
+		deleteSent, gone bool
+		want             string
+	}{
+		{"gone before the delete", false, true, gone},
+		{"delete refused, the machine gone", true, true, gone},
+		{"delete taken", true, false, terminated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &gonePlatform{growPlatform: &growPlatform{plannedPlatform: newPlannedPlatform(), deleteState: removefirst.Deleted},
+				deleteSent: tc.deleteSent, gone: tc.gone}
+			c, st := plannedFixture(t, p.plannedPlatform)
+			c.platform = p
+			id := openOn(t, c, "n1")
+			res, err := c.recycleNodeStep(t.Context(), mustIncident(t, st, id), true)
+			if err != nil || !res.OK || res.Output != tc.want {
+				t.Fatalf("result %+v, %v; want %q", res, err, tc.want)
+			}
+		})
+	}
+}
