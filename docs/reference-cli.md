@@ -49,6 +49,8 @@ With nothing to list, `kubeneuronctl nodes`, `pools`, `readiness` and `runtime-c
 
 A command that reads one object from the controller refuses an answer that is empty, is `null` or lacks that object: it prints `<METHOD> <path>: the answer holds no <object>` as an error and nothing else. `<path>` is the path of the request without its query string. We know of no case where a KubeNeuron controller answers these commands that way; a proxy or another server at the controller's address can. `status` does not refuse a version answer that is empty, `null` or `{}`: it prints `controller: version not reported`.
 
+The errors of `kubeneuronctl` that name a request — an error answer of the controller, the `cause:` line and a transport error — name its path or URL without the query string, which can carry the actor's name and the values of other flags, and without a user name given in `--server`.
+
 | Command | Purpose |
 |---|---|
 | `kubeneuronctl status` | fleet health summary: controller version, pause state, holds, lost notifications, incident counts, store retention, GPU inventory; see [Status output](#status-output) |
