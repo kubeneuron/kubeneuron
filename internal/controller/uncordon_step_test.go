@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -73,6 +74,51 @@ func TestUncordonStepFailsWhenTheReleaseFails(t *testing.T) {
 			}
 			if err != nil || res == nil || !res.OK || res.Output != tc.wantOutput {
 				t.Fatalf("result=%+v err=%v, want ok %q", res, err, tc.wantOutput)
+			}
+		})
+	}
+}
+
+// ownerSetPlatform answers ReleaseCordonOwners as the Kubernetes platform
+// does for a node that stays cordoned: it takes the given owners off the
+// node's owner set and reports the owners left. Owners it was given that are
+// not in the set change nothing, and the answer is the same.
+type ownerSetPlatform struct {
+	basePlatform
+	owners []string
+}
+
+func (p *ownerSetPlatform) ReleaseCordonOwners(_ context.Context, _ string, owners []string) (bool, int, error) {
+	p.owners = slices.DeleteFunc(p.owners, func(o string) bool { return slices.Contains(owners, o) })
+	return len(p.owners) == 0, len(p.owners), nil
+}
+
+// An uncordon step on a node other remediations still hold succeeds and says
+// that the incident holds no cordon on the node, whether the incident was one
+// of the node's owners or not: the platform gives the same answer for both,
+// so the step and the log say only what is true in both.
+func TestUncordonStepOnANodeOthersStillHold(t *testing.T) {
+	const want = "this incident holds no cordon on gpu-1 now; 2 other remediation(s) still hold it, so it stays cordoned"
+	for name, owners := range map[string][]string{
+		"incident was an owner":     {"inc-a", "inc-1", "inc-b"},
+		"incident was not an owner": {"inc-a", "inc-b"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &ownerSetPlatform{owners: slices.Clone(owners)}
+			var logs bytes.Buffer
+			c := &Controller{platform: p, log: slog.New(slog.NewTextHandler(&logs, nil))}
+			inc := &types.Incident{ID: "inc-1"}
+			res, err := c.uncordonForIncident(context.Background(), inc, "gpu-1", "kubeneuron: ecc-dbe (inc-1)")
+			if err != nil || res == nil || !res.OK || res.Output != want {
+				t.Fatalf("result=%+v err=%v, want ok %q", res, err, want)
+			}
+			if !slices.Equal(p.owners, []string{"inc-a", "inc-b"}) {
+				t.Fatalf("owners left %v, want [inc-a inc-b]", p.owners)
+			}
+			line := logs.String()
+			if !strings.Contains(line, `msg="this incident holds no cordon on a node other remediations still hold"`) ||
+				!strings.Contains(line, "remaining_holders=2") || strings.Contains(line, "released") {
+				t.Fatalf("log line %q", line)
 			}
 		})
 	}

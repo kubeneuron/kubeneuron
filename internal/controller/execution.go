@@ -1174,10 +1174,14 @@ func (c *Controller) uncordonForIncident(ctx context.Context, inc *types.Inciden
 		// taken off. There is nothing to do and nothing to fail.
 		return okResult(inc, "no cordon of this incident's left to release on "+node), nil
 	}
-	c.log.Info("released this incident's hold on a node other remediations still hold",
+	// Other remediations hold the node. The platform gives this answer both
+	// when it took this incident's hold off and when the incident held none
+	// (the janitor or a replayed step took it off), so the text says only
+	// what is true in both cases.
+	c.log.Info("this incident holds no cordon on a node other remediations still hold",
 		"incident", inc.ID, "node", node, "remaining_holders", remaining)
 	return okResult(inc, fmt.Sprintf(
-		"released this incident's hold on %s; %d other remediation(s) still hold it, so it stays cordoned",
+		"this incident holds no cordon on %s now; %d other remediation(s) still hold it, so it stays cordoned",
 		node, remaining)), nil
 }
 
