@@ -83,6 +83,17 @@ Before you upgrade:
   upgrade run `kubeneuronctl status`; for each pool it lists as waiting for an
   operator, check the pool's size, set it back if it is short, and run
   `kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what you found>"`.
+- **Two more node labels keep KubeNeuron's Pods away.** The operator, the
+  controller and the managed observability Pods no longer run on nodes with
+  the label `nvidia.com/gpu=true` or `neuron.amazonaws.com/present=true`. A
+  Pod on such a node moves during the upgrade. If every node that takes these
+  Pods today has one of the two, the new Pods stay `Pending`, and the
+  controller and the metrics store are not running until a node takes them.
+  Before you upgrade such a cluster, add a node without these labels, or set
+  `spec.controller.allowGPUNodes: true` and, for the operator, install the
+  chart with `--set affinity=null` or remove the `affinity` from the install
+  manifest's Deployment. A backup CronJob that you applied from the sample is
+  your copy and does not change.
 
 ## Upgrading from v1.0.0-rc.2
 

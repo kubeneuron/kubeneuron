@@ -72,7 +72,7 @@ GPU label. With the chart or the manifest, set
 `--set affinity=null`, or remove the `affinity` from the operator Deployment
 of the install manifest. Otherwise the operator, the controller and the
 managed observability Pods stay `Pending`: they do not run on GPU nodes,
-labelled `nvidia.com/gpu.present=true`, `cloud.google.com/gke-accelerator`, `eks.amazonaws.com/instance-gpu-count` or `karpenter.azure.com/sku-gpu-manufacturer`, only the agent does. The installation is not
+labelled `nvidia.com/gpu.present=true`, `nvidia.com/gpu=true`, `cloud.google.com/gke-accelerator`, `eks.amazonaws.com/instance-gpu-count`, `neuron.amazonaws.com/present=true` or `karpenter.azure.com/sku-gpu-manufacturer`, only the agent does. The installation is not
 `Ready` while the controller Pod is `Pending`, and an observability
 condition such as `ObservabilityStoreReady` is `False` with reason
 `Unschedulable` and says what to set.
@@ -145,7 +145,9 @@ journal mount. It runs no recovery action. Set
 mount.
 
 For an image the table does not know, set the directory by node selector;
-the first matching override wins, and `none` mounts nothing:
+the first matching override wins, and `none` mounts nothing. Choose `var`
+when `/var/log/journal` exists on the node, and `run` when the node keeps its
+journal only under `/run/log/journal`:
 
 ```yaml
 spec:
