@@ -34,7 +34,10 @@ const (
 	stateMembers = "members"
 )
 
-var _ cloud.SuccessorProvider = (*Provider)(nil)
+var (
+	_ cloud.SuccessorProvider  = (*Provider)(nil)
+	_ addfirst.IntentsReplacer = (*Provider)(nil)
+)
 
 // CheckAddFirst refuses a pool under the cluster autoscaler: its size is the
 // autoscaler's, so a successor cannot be added and later taken back.
@@ -277,6 +280,14 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 // request. A delete whose result is unknown needs an operator: retrying it
 // blindly, or releasing the successor, could leave the pool with neither.
 func (p *Provider) ReplaceWithSuccessor(ctx context.Context, s cloud.Successor) error {
+	return p.ReplaceWithSuccessorIntents(ctx, s, addfirst.Intents{})
+}
+
+// ReplaceWithSuccessorIntents is ReplaceWithSuccessor that tells
+// intents.Found NoPoolMachine when the pool, still tagged for the operation,
+// lists no machine for the pinned instance, no delete is sent, and the pool
+// is then closed at its size before the request.
+func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Successor, intents addfirst.Intents) error {
 	t, machines, pl, err := p.successorPool(ctx, s.Instance)
 	if err != nil {
 		return err
@@ -301,8 +312,15 @@ func (p *Provider) ReplaceWithSuccessor(ctx context.Context, s cloud.Successor) 
 		if err := p.api.DeleteMachines(ctx, t.pool, []string{t.machine}); err != nil {
 			return &mutation.Failure{Reason: fmt.Sprintf("azure: deleting machine %s from agent pool %s: the result is unknown", t.machine, t.pool), Cause: errors.Join(cloud.ErrNeedsOperator, err)}
 		}
+		return p.closeSuccessor(ctx, t.pool, s.Operation, before)
 	}
-	return p.closeSuccessor(ctx, t.pool, s.Operation, before)
+	if err := p.closeSuccessor(ctx, t.pool, s.Operation, before); err != nil {
+		return err
+	}
+	if intents.Found != nil {
+		intents.Found(addfirst.NoPoolMachine)
+	}
+	return nil
 }
 
 // closeSuccessor drops the operation's tag once the pool is back to its size.

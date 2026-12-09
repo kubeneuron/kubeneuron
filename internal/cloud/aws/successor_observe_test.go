@@ -13,6 +13,7 @@ import (
 	at "github.com/aws/aws-sdk-go-v2/service/autoscaling/types"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 	et "github.com/aws/aws-sdk-go-v2/service/eks/types"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
@@ -103,8 +104,15 @@ func TestObserveSuccessor(t *testing.T) {
 	if err := p.ReplaceWithSuccessor(t.Context(), foreign); !errors.Is(err, cloud.ErrNeedsOperator) || terminator.calls != 0 {
 		t.Fatalf("foreign successor: err=%v calls=%d", err, terminator.calls)
 	}
-	if err := p.ReplaceWithSuccessor(t.Context(), got); err != nil || terminator.calls != 1 {
-		t.Fatalf("confirmed successor: err=%v calls=%d", err, terminator.calls)
+	unlisted := false
+	intents := addfirst.Intents{Found: func(f addfirst.Finding) {
+		if f != addfirst.GroupUnlisted {
+			t.Fatalf("found %d", f)
+		}
+		unlisted = true
+	}}
+	if err := p.ReplaceWithSuccessorIntents(t.Context(), got, intents); err != nil || terminator.calls != 1 || unlisted {
+		t.Fatalf("confirmed successor: err=%v calls=%d unlisted=%v", err, terminator.calls, unlisted)
 	}
 
 	terminator.calls = 0
@@ -148,10 +156,13 @@ func TestObserveSuccessor(t *testing.T) {
 	g.Instances = g.Instances[1:]
 	p.scaling = observedASG{membershipFixture{t, &autoscaling.DescribeAutoScalingGroupsOutput{AutoScalingGroups: []at.AutoScalingGroup{g}}}, pages}
 	terminator.calls = 0
-	if err := p.ReplaceWithSuccessor(t.Context(), got); err != nil || terminator.calls != 0 {
-		t.Fatalf("completed replacement replay: err=%v calls=%d", err, terminator.calls)
+	// The group lists the successor in the old instance's place: nothing is
+	// terminated, and an instance that left its group may still run.
+	if err := p.ReplaceWithSuccessorIntents(t.Context(), got, intents); err != nil || terminator.calls != 0 || !unlisted {
+		t.Fatalf("completed replacement replay: err=%v calls=%d unlisted=%v", err, terminator.calls, unlisted)
 	}
-	if err := p.ReplaceWithSuccessor(t.Context(), foreign); !errors.Is(err, cloud.ErrNeedsOperator) || terminator.calls != 0 {
-		t.Fatalf("unexpected final membership: err=%v calls=%d", err, terminator.calls)
+	unlisted = false
+	if err := p.ReplaceWithSuccessorIntents(t.Context(), foreign, intents); !errors.Is(err, cloud.ErrNeedsOperator) || terminator.calls != 0 || unlisted {
+		t.Fatalf("unexpected final membership: err=%v calls=%d unlisted=%v", err, terminator.calls, unlisted)
 	}
 }

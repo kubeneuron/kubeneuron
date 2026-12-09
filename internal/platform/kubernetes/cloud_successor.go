@@ -22,6 +22,7 @@ import (
 var (
 	_ platform.SuccessorNodeRecycler   = (*Platform)(nil)
 	_ platform.SuccessorDeleteRecorder = (*Platform)(nil)
+	_ platform.SuccessorDeleteIntents  = (*Platform)(nil)
 	_ platform.PoolNodeLister          = (*Platform)(nil)
 )
 
@@ -278,6 +279,13 @@ func (p *Platform) ReplacePinnedNodeWithSuccessor(ctx context.Context, pin cloud
 // passed the identity and eligibility checks, right before the provider is
 // asked to delete its instance.
 func (p *Platform) ReplacePinnedNodeWithSuccessorIntent(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor, record func() error) error {
+	return p.ReplacePinnedNodeWithSuccessorIntents(ctx, pin, s, record, addfirst.Intents{})
+}
+
+// ReplacePinnedNodeWithSuccessorIntents is
+// ReplacePinnedNodeWithSuccessorIntent with the intents passed to a provider
+// that runs them.
+func (p *Platform) ReplacePinnedNodeWithSuccessorIntents(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor, record func() error, intents addfirst.Intents) error {
 	if p.recycler == nil {
 		return fmt.Errorf("no cloud provider is configured")
 	}
@@ -299,6 +307,9 @@ func (p *Platform) ReplacePinnedNodeWithSuccessorIntent(ctx context.Context, pin
 		if err := record(); err != nil {
 			return err
 		}
+	}
+	if replacer, ok := provider.(addfirst.IntentsReplacer); ok {
+		return replacer.ReplaceWithSuccessorIntents(ctx, s, intents)
 	}
 	return provider.ReplaceWithSuccessor(ctx, s)
 }

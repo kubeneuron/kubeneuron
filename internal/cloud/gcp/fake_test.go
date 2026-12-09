@@ -75,8 +75,10 @@ type fakeGKE struct {
 	// member listed as it was, and fails the answer; a resend of the same
 	// request ID finishes it. requestIDs are the deletes Compute Engine ran.
 	loseDelete, slowDelete, acceptDelete bool
-	requestIDs                           map[string]bool
-	requests                             int
+	// beforeDelete runs as a delete arrives, before deleteErr answers it.
+	beforeDelete func()
+	requestIDs   map[string]bool
+	requests     int
 	// recorded is the node count of the pool's own GKE record. Only a resize
 	// through GKE sets it: a delete from the group leaves it as it was, as
 	// the live pool's record kept the requested size after a refused grow.
@@ -232,6 +234,9 @@ func (f *fakeGKE) Deliver() {
 
 func (f *fakeGKE) DeleteInstances(_ context.Context, ref groupRef, names []string, requestID string) error {
 	f.calls = append(f.calls, "delete "+ref.zone+" "+strings.Join(names, ","))
+	if f.beforeDelete != nil {
+		f.beforeDelete()
+	}
 	if requestID == "" {
 		return errors.New("no request ID")
 	}

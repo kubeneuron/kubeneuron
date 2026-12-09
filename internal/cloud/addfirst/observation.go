@@ -45,3 +45,39 @@ const (
 type Observer interface {
 	ObserveSuccessorReplacement(ctx context.Context, s cloud.Successor) (Observation, error)
 }
+
+// Finding is what an add-first delete found of the pinned instance when it
+// removed nothing of its own.
+type Finding int
+
+const (
+	// GroupUnlisted: the Auto Scaling group no longer lists the instance,
+	// and no terminate was sent. A detached instance can still run.
+	GroupUnlisted Finding = iota + 1
+	// InstanceGroupUnlisted: the instance group no longer lists the
+	// instance, and no delete was sent.
+	InstanceGroupUnlisted
+	// DeleteRefused: Compute Engine refused the delete. The call still
+	// fails; it is a finding only once the group shows the replacement done.
+	DeleteRefused
+	// NoPoolMachine: the node pool lists no machine for the instance, no
+	// delete was sent, and the pool is back to its size before the request.
+	NoPoolMachine
+)
+
+// Intents tell the caller of an add-first delete what the call found when it
+// removed nothing of its own. The provider keeps no record of an earlier
+// call: only a caller that calls once for an operation may take a finding as
+// the state before it.
+type Intents struct {
+	// Found runs, when set, with what the call found. A call that returns
+	// nil after it removed nothing tells it; DeleteRefused is told with the
+	// call's error.
+	Found func(Finding)
+}
+
+// IntentsReplacer is implemented by a cloud.SuccessorProvider that tells the
+// caller of ReplaceWithSuccessor when it removed nothing of its own.
+type IntentsReplacer interface {
+	ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Successor, intents Intents) error
+}

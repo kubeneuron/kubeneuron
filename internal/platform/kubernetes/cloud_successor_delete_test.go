@@ -12,6 +12,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
@@ -128,6 +129,51 @@ func TestSuccessorDeleteIsReadAndClosedFromThePool(t *testing.T) {
 		}
 		if (err == nil) != (want == 1) || rec.replaced != want {
 			t.Fatalf("pool %q: closing err=%v, provider asked %d times, want %d", observed, err, rec.replaced, want)
+		}
+	}
+}
+
+// goneRecycler is successorRecycler that finds the pinned instance gone.
+type goneRecycler struct{ successorRecycler }
+
+func (r *goneRecycler) ReplaceWithSuccessorIntents(_ context.Context, _ cloud.Successor, intents addfirst.Intents) error {
+	if intents.Found != nil {
+		intents.Found(addfirst.InstanceGroupUnlisted)
+	}
+	return nil
+}
+
+var _ addfirst.IntentsReplacer = (*goneRecycler)(nil)
+
+// The intents reach a provider that runs them, after the record; a provider
+// without them is asked as before, and none runs.
+func TestSuccessorDeleteIntentsReachTheProvider(t *testing.T) {
+	ctx := context.Background()
+	for _, withIntents := range []bool{true, false} {
+		gone := &goneRecycler{}
+		base := &gone.successorRecycler
+		var rec platform.InstanceRecycler = base
+		if withIntents {
+			rec = gone
+		}
+		base.mode, base.repair = cloud.RepairOff, cloud.RepairObservation{Known: true}
+		n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "uid-old"}, Spec: corev1.NodeSpec{ProviderID: "cloud:///zone/i-old"},
+			Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{BootID: "boot-old"}}}
+		p := &Platform{client: fake.NewSimpleClientset(n), recycler: rec}
+		ref, err := p.CloudNode(ctx, n.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorded, told, toldBeforeRecord := false, false, false
+		err = p.ReplacePinnedNodeWithSuccessorIntents(ctx, ref.Identity, createdSuccessor(), func() error {
+			recorded = true
+			toldBeforeRecord = told
+			return nil
+		}, addfirst.Intents{Found: func(addfirst.Finding) { told = true }})
+		// The provider with intents finds the instance gone and deletes
+		// nothing; the one without deletes it.
+		if err != nil || !recorded || toldBeforeRecord || told != withIntents || (base.replaced == 0) != withIntents {
+			t.Fatalf("intents %v: err=%v recorded=%v told=%v (before the record %v) deletes=%d", withIntents, err, recorded, told, toldBeforeRecord, base.replaced)
 		}
 	}
 }

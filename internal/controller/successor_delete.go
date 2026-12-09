@@ -40,6 +40,16 @@ type untouchedDelete struct {
 	repeats int       // the repeats this controller sent
 }
 
+// foundTexts are the step results of an add-first delete that removed
+// nothing of its own, by what the provider found: the pinned node, the
+// successor and the operation.
+var foundTexts = map[addfirst.Finding]string{
+	addfirst.GroupUnlisted:         "the Auto Scaling group no longer lists the instance behind %s, and KubeNeuron did not terminate it; successor %s took over (operation %s)",
+	addfirst.InstanceGroupUnlisted: "the instance group no longer lists the instance behind %s, and KubeNeuron did not delete it; successor %s took over (operation %s)",
+	addfirst.DeleteRefused:         "Compute Engine refused the delete of the instance behind %s, and the instance group no longer lists it; successor %s took over (operation %s)",
+	addfirst.NoPoolMachine:         "the node pool lists no machine for the instance behind %s, and KubeNeuron did not delete one; successor %s took over (operation %s)",
+}
+
 // errSuccessorDeletePending is a step whose recorded delete did not answer
 // with its end: the incident waits while the reconcile pass confirms it.
 var errSuccessorDeletePending = errors.New("the removal of the original machine is not confirmed yet")
@@ -49,14 +59,24 @@ var errSuccessorDeletePending = errors.New("the removal of the original machine 
 // what the pool confirms.
 func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Incident, plat platform.SuccessorDeleteRecorder, pin cloud.NodeIdentity) (*types.ActionResult, error) {
 	rec := inc.Successor
-	recorded := false
-	err := plat.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, rec.Successor, func() error {
+	recorded, found := false, addfirst.Finding(0)
+	// A delete recorded before this call may have been sent: what the
+	// provider finds now does not show that KubeNeuron deleted nothing.
+	earlier := rec.DeleteIntentAt != nil
+	record := func() error {
 		if err := c.claimSuccessorDelete(ctx, inc, pin); err != nil {
 			return err
 		}
 		recorded = true
 		return nil
-	})
+	}
+	var err error
+	if withIntents, ok := plat.(platform.SuccessorDeleteIntents); ok {
+		err = withIntents.ReplacePinnedNodeWithSuccessorIntents(ctx, pin, rec.Successor, record,
+			addfirst.Intents{Found: func(f addfirst.Finding) { found = f }})
+	} else {
+		err = plat.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, rec.Successor, record)
+	}
 	if err != nil && !recorded {
 		return nil, c.unsentSuccessorDelete(ctx, inc, err)
 	}
@@ -73,6 +93,11 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 		if err := c.endSuccessor(ctx, inc, types.SuccessorReplaced, ""); err != nil {
 			return nil, fmt.Errorf("recording the replacement of %s: %w: %w", pin.Node, errSuccessorDeletePending, err)
 		}
+		// The provider deleted nothing of its own: the result says what it
+		// found instead.
+		if text, ok := foundTexts[found]; ok && found != addfirst.DeleteRefused && !earlier {
+			return okResult(inc, fmt.Sprintf(text, pin.Node, rec.Node, rec.Operation)), nil
+		}
 		return done, nil
 	}
 	observed, oerr := c.observeSuccessorDelete(ctx, inc)
@@ -80,6 +105,10 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 	case oerr == nil && observed == addfirst.Settled:
 		if ferr := c.finishSuccessorDelete(ctx, inc); ferr != nil {
 			return nil, fmt.Errorf("platform.replace_node: %w: %w", errSuccessorDeletePending, errors.Join(err, ferr))
+		}
+		// The group shows the replacement done after a refused delete.
+		if text, ok := foundTexts[found]; ok && found == addfirst.DeleteRefused {
+			return okResult(inc, fmt.Sprintf(text, pin.Node, rec.Node, rec.Operation)), nil
 		}
 		return done, nil
 	case oerr == nil && observed == addfirst.Unknown && errors.Is(err, cloud.ErrNeedsOperator):

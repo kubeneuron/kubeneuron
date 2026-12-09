@@ -1070,6 +1070,16 @@ type SuccessorDeleteRecorder interface {
 	FinishSuccessorReplacement(ctx context.Context, s cloud.Successor) error
 }
 
+// SuccessorDeleteIntents is a SuccessorDeleteRecorder that also tells the
+// caller what the provider found of the pinned instance when it deleted
+// nothing of its own (see addfirst.Intents).
+type SuccessorDeleteIntents interface {
+	// ReplacePinnedNodeWithSuccessorIntents is
+	// ReplacePinnedNodeWithSuccessorIntent with the intents passed to a
+	// provider that runs them; with any other, none runs.
+	ReplacePinnedNodeWithSuccessorIntents(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor, record func() error, intents addfirst.Intents) error
+}
+
 // PoolNodeLister lists the Kubernetes nodes of a node pool: after a
 // remove-first replacement the provider names no new instance, so the node
 // that took the old one's place is looked for among the pool's members.

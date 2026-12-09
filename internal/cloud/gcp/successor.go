@@ -16,6 +16,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
@@ -32,7 +33,10 @@ const (
 	stateOperation = "operation"
 )
 
-var _ cloud.SuccessorProvider = (*Provider)(nil)
+var (
+	_ cloud.SuccessorProvider  = (*Provider)(nil)
+	_ addfirst.IntentsReplacer = (*Provider)(nil)
+)
 
 // CheckAddFirst allows a fixed-size node pool in one zone of GKE Standard: a
 // size set through GKE applies to every zone, and an autoscaled pool's size
@@ -293,6 +297,15 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 // retrying it blindly, or releasing the successor, could leave the pool with
 // neither.
 func (p *Provider) ReplaceWithSuccessor(ctx context.Context, s cloud.Successor) error {
+	return p.ReplaceWithSuccessorIntents(ctx, s, addfirst.Intents{})
+}
+
+// ReplaceWithSuccessorIntents is ReplaceWithSuccessor that tells
+// intents.Found when it deleted nothing: InstanceGroupUnlisted when the group
+// no longer lists the pinned instance and no delete is sent, and
+// DeleteRefused, with the error returned as before, when Compute Engine
+// refused the delete.
+func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Successor, intents addfirst.Intents) error {
 	pl, g, members, err := p.successorPool(ctx, s)
 	if err != nil {
 		return err
@@ -309,9 +322,18 @@ func (p *Provider) ReplaceWithSuccessor(ctx context.Context, s cloud.Successor) 
 		return err
 	}
 	if _, ok := memberNamed(members, old.name); !ok {
-		return nil // replaced on an earlier call
+		// Replaced on an earlier call, or gone from the group otherwise.
+		if intents.Found != nil {
+			intents.Found(addfirst.InstanceGroupUnlisted)
+		}
+		return nil
 	}
 	if err := p.api.DeleteInstances(ctx, g, []string{old.name}, requestID("replace", s.Operation, old.name)); err != nil {
+		// The caller reads from the group whether the replacement is done
+		// all the same: a refused delete is told so it is not called removed.
+		if errors.Is(err, removefirst.ErrRefused) && intents.Found != nil {
+			intents.Found(addfirst.DeleteRefused)
+		}
 		return &mutation.Failure{Reason: fmt.Sprintf("gcp: deleting instance %s from node pool %s: the result is unknown", old.name, pl.Name), Cause: errors.Join(cloud.ErrNeedsOperator, err)}
 	}
 	return nil

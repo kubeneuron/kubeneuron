@@ -15,8 +15,10 @@ import (
 
 // The provider with an interruption queue reads the pool as the one without.
 var (
-	_ addfirst.Observer = (*managedProvider)(nil)
-	_ addfirst.Observer = (*queueProvider)(nil)
+	_ addfirst.Observer        = (*managedProvider)(nil)
+	_ addfirst.Observer        = (*queueProvider)(nil)
+	_ addfirst.IntentsReplacer = (*managedProvider)(nil)
+	_ addfirst.IntentsReplacer = (*queueProvider)(nil)
 )
 
 // ObserveSuccessorReplacement reads from the ASG how far the termination of

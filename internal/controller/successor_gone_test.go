@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
+	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+// foundGonePlatform is a pool whose provider, asked to delete the pinned
+// instance, finds what found says, and sends no delete.
+type foundGonePlatform struct {
+	*successorPlatform
+	found addfirst.Finding
+}
+
+var _ platform.SuccessorDeleteIntents = (*foundGonePlatform)(nil)
+
+func (p *foundGonePlatform) ReplacePinnedNodeWithSuccessorIntents(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor, record func() error, intents addfirst.Intents) error {
+	if p.found == 0 {
+		return p.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, s, record)
+	}
+	if err := record(); err != nil {
+		return err
+	}
+	intents.Found(p.found)
+	if p.found == addfirst.DeleteRefused {
+		// The delete fails, and the group then shows the replacement done.
+		p.mu.Lock()
+		p.observe = func() (addfirst.Observation, error) { return addfirst.Settled, nil }
+		p.mu.Unlock()
+		return fmt.Errorf("the delete was refused: %w", cloud.ErrNeedsOperator)
+	}
+	return nil
+}
+
+// An add-first replacement says what the provider found, and not that
+// KubeNeuron removed the instance, when the provider sent no delete or its
+// delete was refused and the pool then shows the replacement done; one whose
+// delete the provider sent still says removed.
+func TestAddFirstOfAnInstanceAlreadyGone(t *testing.T) {
+	const took = "; successor " + successorNodeName + " took over (operation "
+	texts := map[addfirst.Finding]string{
+		0:                              "removed the instance behind n1" + took,
+		addfirst.GroupUnlisted:         "the Auto Scaling group no longer lists the instance behind n1, and KubeNeuron did not terminate it" + took,
+		addfirst.InstanceGroupUnlisted: "the instance group no longer lists the instance behind n1, and KubeNeuron did not delete it" + took,
+		addfirst.DeleteRefused:         "Compute Engine refused the delete of the instance behind n1, and the instance group no longer lists it" + took,
+		addfirst.NoPoolMachine:         "the node pool lists no machine for the instance behind n1, and KubeNeuron did not delete one" + took,
+	}
+	for _, found := range []addfirst.Finding{0, addfirst.GroupUnlisted, addfirst.InstanceGroupUnlisted, addfirst.DeleteRefused, addfirst.NoPoolMachine} {
+		t.Run(fmt.Sprint(found), func(t *testing.T) {
+			sp := newSuccessorPlatform()
+			c, st, _ := successorFixture(t, recoverymode.Automatic, sp, "")
+			c.platform = &foundGonePlatform{successorPlatform: sp, found: found}
+			registerSuccessorAgent(t, st, 8)
+			id := openOn(t, c, "n1")
+			inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.State.Halted() || inc.State == types.StateVerifying })
+			entries := trail(t, st, id)
+			if s := inc.Successor; s == nil || s.Outcome != types.SuccessorReplaced || s.DeleteIntentAt == nil {
+				t.Fatalf("successor = %+v%s", s, dump(entries))
+			}
+			for f, text := range texts {
+				if auditHas(entries, "replace", text) != (f == found) {
+					t.Fatalf("replace result %q present=%v%s", text, f != found, dump(entries))
+				}
+			}
+		})
+	}
+}
+
+// A delete recorded before the call may have been sent: a later call that
+// finds the instance unlisted still says removed, not that KubeNeuron
+// deleted nothing.
+func TestAddFirstAfterAnEarlierRecordedDeleteSaysRemoved(t *testing.T) {
+	sp := newSuccessorPlatform()
+	sp.replaceErr = errors.New("no answer")
+	sp.observe = func() (addfirst.Observation, error) { return addfirst.Unknown, nil }
+	c, st, _ := successorFixture(t, recoverymode.Automatic, sp, "")
+	registerSuccessorAgent(t, st, 8)
+	id := openOn(t, c, "n1")
+	inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool {
+		return inc.Successor != nil && inc.Successor.DeleteIntentAt != nil
+	})
+	inc.Attempt++
+	pin := cloud.NodeIdentity{Node: "n1", InstanceID: inc.Successor.Instance}
+	for _, found := range []addfirst.Finding{addfirst.GroupUnlisted, addfirst.InstanceGroupUnlisted, addfirst.NoPoolMachine} {
+		run := inc.Clone()
+		res, err := c.replaceRecordingDelete(t.Context(), run, &foundGonePlatform{successorPlatform: sp, found: found}, pin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "removed the instance behind n1; successor " + successorNodeName + " took over"; !strings.HasPrefix(res.Output, want) {
+			t.Fatalf("%v: result %q, want %q", found, res.Output, want)
+		}
+		// Ended replaced: the next finding starts again from the open record.
+		fresh := mustIncident(t, st, id)
+		fresh.Successor = inc.Successor.Clone()
+		if err := st.UpdateIncident(t.Context(), fresh); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
