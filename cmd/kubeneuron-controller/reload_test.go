@@ -995,3 +995,137 @@ func TestLeaderPauseSetWriteFailureIsToldOnceAndRetried(t *testing.T) {
 		t.Fatal("failed write still reported after the leadership ended")
 	}
 }
+
+// Without leader election a reload whose node pause set was not written is
+// applied again while that failure lasts, also when the files went back to
+// the ones in force: a pause added and removed again while the store failed
+// stops holding once the store takes the write. A healthy poll over unchanged
+// files applies nothing, and files that failed to load and went back are not
+// applied again.
+func TestReloadAfterAFailedPauseSetWriteIsAppliedAgain(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	playbooks := filepath.Join(dir, "playbooks")
+	if err := os.MkdirAll(playbooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(playbooks, "observe.yaml"),
+		[]byte("name: observe\ntarget: gpu\nsteps:\n  - name: observe\n    action: notify.observe\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	policies := filepath.Join(dir, "policies.yaml")
+	if err := os.WriteFile(policies, []byte("policies:\n  - match: {class: gsp-error}\n    playbook: observe\nsafety:\n  dry_run: false\n  destructive_execution_all_nodes: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	windows := filepath.Join(dir, "windows.yaml")
+	const goodWindows = "windows: []\n"
+	const badWindows = "windows:\n  - {name: w, starts_at: 2026-01-02T00:00:00Z, ends_at: 2026-01-01T00:00:00Z}\n"
+	write(windows, goodWindows)
+	nodeConfigs := filepath.Join(dir, "nodes.yaml")
+	const one = "nodes:\n  - node_name: n-a\n    paused: true\n"
+	const two = one + "  - node_name: n-b\n    paused: true\n"
+	write(nodeConfigs, one)
+
+	st, err := storesqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	var storeErr error
+	writes := 0
+	logSink := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctrl := controller.New(countingNodeConfigStore{switchableNodeConfigStore{Store: st, err: &storeErr}, &writes},
+		nil, nil, safety.NewGate(safety.Limits{MaxConcurrentRemediations: 1}), nil, nil, nil, nil, logSink)
+	api := httpapi.New(ctrl)
+	paths := runtimeConfigPaths{policies: policies, playbooks: playbooks, windows: windows, nodeConfigs: nodeConfigs}
+	if err := applyRuntimeConfigWithNodePauses(ctx, ctrl, api, paths, logSink, true); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := runtimeConfigDigest(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range []string{"n-a", "n-b"} {
+		if err := st.UpsertNode(ctx, &types.Node{Name: node, UID: node + "-uid", AgentLastSeen: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	holds := func(node string) bool {
+		t.Helper()
+		s, err := ctrl.BuildDecisionSnapshot(ctx, node, decision.Request{Class: decision.ActionDiagnostic})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.HealthCheckStopReason == decision.HealthCheckNodePaused
+	}
+	poll := func() {
+		t.Helper()
+		if got := reloadRuntimeConfig(ctx, ctrl, api, paths, logSink, true, true, loaded); got != loaded {
+			t.Fatalf("poll moved the digest in force to %q", got)
+		}
+	}
+	state := func() (failing, pauseSet bool) {
+		_, failing = ctrl.ConfigReloadFailedAt()
+		return failing, ctrl.ConfigReloadPauseSetNotWritten()
+	}
+
+	before := writes
+	poll()
+	if writes != before {
+		t.Fatalf("healthy poll, files unchanged: %d writes, want none", writes-before)
+	}
+
+	storeErr = errors.New("database unavailable")
+	write(nodeConfigs, two)
+	poll()
+	if !holds("n-b") {
+		t.Fatal("pause added, store down: n-b does not hold")
+	}
+
+	// The files go back to the ones in force after one failed write, while
+	// the store is still down: the write is tried again.
+	write(nodeConfigs, one)
+	before = writes
+	poll()
+	if writes != before+1 || !holds("n-b") {
+		t.Fatalf("files back, store down: %d writes, n-b holds %v; want a write tried and n-b held", writes-before, holds("n-b"))
+	}
+	if failing, pauseSet := state(); !failing || !pauseSet {
+		t.Fatalf("files back, store down: failing %v, pause set not written %v; want both told", failing, pauseSet)
+	}
+
+	storeErr = nil
+	before = writes
+	poll()
+	if failing, pauseSet := state(); writes != before+1 || failing || pauseSet {
+		t.Fatalf("store back: %d writes, failing %v, pause set not written %v; want one write and nothing told", writes-before, failing, pauseSet)
+	}
+	if holds("n-b") || !holds("n-a") {
+		t.Fatalf("store back: n-b holds %v, n-a holds %v; want only n-a held", holds("n-b"), holds("n-a"))
+	}
+	before = writes
+	poll()
+	if writes != before {
+		t.Fatalf("poll after the good write: %d writes, want none", writes-before)
+	}
+
+	// Files that fail to load and go back are not applied again.
+	write(windows, badWindows)
+	poll()
+	poll()
+	if failing, pauseSet := state(); !failing || pauseSet {
+		t.Fatalf("files bad: failing %v, pause set not written %v; want failing files", failing, pauseSet)
+	}
+	write(windows, goodWindows)
+	before = writes
+	poll()
+	if failing, _ := state(); writes != before || failing {
+		t.Fatalf("files back after a failed load: %d writes, failing %v; want none and nothing told", writes-before, failing)
+	}
+}

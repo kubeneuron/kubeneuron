@@ -345,7 +345,10 @@ func watchRuntimeConfig(
 // holds steps until a reload succeeds: the files declare a configuration,
 // a maintenance window for one, that is not in force. The digest is not
 // advanced, so a transient read during the kubelet's atomic symlink swap is
-// retried on the next poll rather than skipped.
+// retried on the next poll rather than skipped. After a failed write of the
+// node pause set, the set in memory may hold a pause the files no longer
+// name, so the files are applied again also when they went back to the ones
+// in force.
 func reloadRuntimeConfig(
 	ctx context.Context,
 	ctrl *controller.Controller,
@@ -361,8 +364,8 @@ func reloadRuntimeConfig(
 		ctrl.ConfigReloadFailed(ctx, "unreadable", false, time.Now(), leader)
 		return last
 	}
-	if digest == last {
-		// The files are the ones in force, also after a failure.
+	if digest == last && !ctrl.ConfigReloadPauseSetWriteFailing() {
+		// The files are the ones in force, also after a failure to load them.
 		ctrl.ConfigReloaded()
 		return last
 	}

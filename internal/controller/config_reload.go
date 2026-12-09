@@ -97,6 +97,14 @@ func (c *Controller) ConfigReloadPauseSetNotWritten() bool {
 	return failing && confirmed && pauseSet
 }
 
+// ConfigReloadPauseSetWriteFailing is true while the last try of the reload
+// read the files but could not write the node pause set to the store,
+// confirmed or not.
+func (c *Controller) ConfigReloadPauseSetWriteFailing() bool {
+	failing, _, _, pauseSet := c.configReloadState()
+	return failing && pauseSet
+}
+
 func (c *Controller) configReloadState() (failing, confirmed bool, since time.Time, pauseSetNotWritten bool) {
 	r := &c.configReload
 	r.mu.Lock()
