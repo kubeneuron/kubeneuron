@@ -103,3 +103,68 @@ func (c *Controller) configReloadState() (failing, confirmed bool, since time.Ti
 	defer r.mu.Unlock()
 	return r.failures > 0, r.failures >= configReloadConfirmAfter, r.since, r.pauseSetNotWritten
 }
+
+// pauseSetWrite is the state of the leader's last writes of the node pause
+// set to the store with leader election. The leader writes the set apart from
+// the reload of the files, so a failed write does not fail that reload.
+type pauseSetWrite struct {
+	mu       sync.Mutex
+	failures int
+	since    time.Time
+	notified bool
+}
+
+// PauseSetWriteFailed records that the leader failed to write the node pause
+// set to the store while it was not reloading the files. Steps are not held:
+// a pause added in the files is in force, and a pause removed from them still
+// holds its node until the write succeeds. From the second failed try in a
+// row, while the files load, one notice is sent per failure.
+func (c *Controller) PauseSetWriteFailed(ctx context.Context, now time.Time) {
+	w := &c.pauseSetWrite
+	w.mu.Lock()
+	if w.failures == 0 {
+		w.since = now
+	}
+	w.failures++
+	failures, since := w.failures, w.since
+	w.mu.Unlock()
+	if failures < configReloadConfirmAfter {
+		return
+	}
+	if failing, _, _, _ := c.configReloadState(); failing {
+		return
+	}
+	w.mu.Lock()
+	send := !w.notified
+	w.notified = true
+	w.mu.Unlock()
+	if !send {
+		return
+	}
+	if err := c.notify(ctx, notify.NotifyEvent{Kind: notify.EventConfigNotLoaded, Message: fmt.Sprintf(notify.PauseSetNotWrittenFilesLoadedMessage, since.UTC().Format(time.RFC3339))}); err != nil {
+		c.log.Error("configuration-not-loaded notification failed", "err", err)
+	}
+}
+
+// PauseSetWriteEnded clears that state: the write succeeded, or this process
+// is no longer the leader and so no longer writes the set.
+func (c *Controller) PauseSetWriteEnded() {
+	w := &c.pauseSetWrite
+	w.mu.Lock()
+	w.failures, w.since, w.notified = 0, time.Time{}, false
+	w.mu.Unlock()
+}
+
+// PauseSetNotWrittenSince is the first failed try to write the node pause set
+// since the last good write, once two tries in a row failed; ok is false
+// otherwise, and while the reload of the files fails, which is reported on its
+// own.
+func (c *Controller) PauseSetNotWrittenSince() (since time.Time, ok bool) {
+	if failing, _, _, _ := c.configReloadState(); failing {
+		return time.Time{}, false
+	}
+	w := &c.pauseSetWrite
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.since, w.failures >= configReloadConfirmAfter
+}

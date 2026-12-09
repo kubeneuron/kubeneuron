@@ -349,6 +349,11 @@ type RuntimeConfigInfo struct {
 	// try, the files were read but the node pause set could not be written
 	// to the store; empty when the files failed to load or nothing fails.
 	ReloadFailure string `json:"reload_failure,omitempty"`
+	// PauseSetNotWrittenSince is, with leader election, the first failed
+	// try to write the node pause set to the store since the last good write,
+	// once the leader failed twice in a row while the files load; absent
+	// while ReloadFailedAt is present. Steps are not held for it.
+	PauseSetNotWrittenSince *time.Time `json:"pause_set_not_written_since,omitempty"`
 	// Published is the configuration the operator published, read when the
 	// endpoint is asked; absent without an operator. Automatic and approved
 	// steps wait while its digest differs from SourceDigest.

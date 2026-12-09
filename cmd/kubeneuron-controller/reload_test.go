@@ -18,7 +18,9 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/controller"
+	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/httpapi"
+	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/safety"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	storesqlite "github.com/kubeneuron/kubeneuron/internal/store/sqlite"
@@ -817,5 +819,179 @@ func TestReloadThatCannotWriteThePauseSetSaysSo(t *testing.T) {
 	}
 	if failing, pauseSet := state(); failing || pauseSet {
 		t.Fatalf("store back: failing %v, pause set not written %v; want neither", failing, pauseSet)
+	}
+}
+
+type countingNodeConfigStore struct {
+	switchableNodeConfigStore
+	writes *int
+}
+
+func (s countingNodeConfigStore) ApplyNodeConfigPauses(ctx context.Context, paused []string) error {
+	*s.writes++
+	return s.switchableNodeConfigStore.ApplyNodeConfigPauses(ctx, paused)
+}
+
+// With leader election the leader writes the node pause set apart from the
+// reload of the files. When that write fails, a standby tells nothing; the
+// leader tells it from the second failed try in a row, once, tries the write
+// again also when the files go back to the set written last, so a pause added
+// and removed meanwhile stops holding once the store takes the write, and
+// clears it after a good write or when its leadership ends. A healthy pass over
+// unchanged files writes nothing.
+func TestLeaderPauseSetWriteFailureIsToldOnceAndRetried(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	playbooks := filepath.Join(dir, "playbooks")
+	if err := os.MkdirAll(playbooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(playbooks, "observe.yaml"),
+		[]byte("name: observe\ntarget: gpu\nsteps:\n  - name: observe\n    action: notify.observe\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	policies := filepath.Join(dir, "policies.yaml")
+	if err := os.WriteFile(policies, []byte("policies:\n  - match: {class: gsp-error}\n    playbook: observe\nsafety:\n  dry_run: false\n  destructive_execution_all_nodes: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nodeConfigs := filepath.Join(dir, "nodes.yaml")
+	writeNodes := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(nodeConfigs, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const one = "nodes:\n  - node_name: n-a\n    paused: true\n"
+	const two = one + "  - node_name: n-b\n    paused: true\n"
+	writeNodes(one)
+
+	st, err := storesqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	var storeErr error
+	writes := 0
+	shared := countingNodeConfigStore{switchableNodeConfigStore{Store: st, err: &storeErr}, &writes}
+	logSink := slog.New(slog.NewTextHandler(io.Discard, nil))
+	leaderNotices, standbyNotices := &countingNotifier{}, &countingNotifier{}
+	leader := controller.New(shared, nil, nil, safety.NewGate(safety.Limits{MaxConcurrentRemediations: 1}), nil, nil, nil, leaderNotices, logSink)
+	standby := controller.New(shared, nil, nil, nil, nil, nil, nil, standbyNotices, logSink)
+	paths := runtimeConfigPaths{policies: policies, playbooks: playbooks, nodeConfigs: nodeConfigs}
+	if err := applyRuntimeConfigWithNodePauses(ctx, leader, httpapi.New(leader), paths, logSink, true); err != nil {
+		t.Fatal(err)
+	}
+	standbyAPI := httpapi.New(standby)
+	if err := applyRuntimeConfigWithNodePauses(ctx, standby, standbyAPI, paths, logSink, false); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := runtimeConfigDigest(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, err := nodeConfigDigest(nodeConfigs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notices := func(n *countingNotifier) int {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		return len(n.events)
+	}
+	for _, node := range []string{"n-a", "n-b"} {
+		if err := st.UpsertNode(ctx, &types.Node{Name: node, UID: node + "-uid", AgentLastSeen: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	holds := func(node string) bool {
+		t.Helper()
+		s, err := leader.BuildDecisionSnapshot(ctx, node, decision.Request{Class: decision.ActionDiagnostic})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.HealthCheckStopReason == decision.HealthCheckNodePaused
+	}
+	paused := func(node string) bool {
+		t.Helper()
+		got, err := st.GetNode(ctx, node)
+		if errors.Is(err, store.ErrNotFound) {
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Paused
+	}
+
+	before := writes
+	if last, failed := reloadNodeConfigPauses(ctx, leader, nodeConfigs, logSink, written, false); last != written || failed || writes != before {
+		t.Fatalf("healthy pass, files unchanged: digest moved %v, failed %v, %d writes; want none", last != written, failed, writes-before)
+	}
+
+	storeErr = errors.New("database unavailable")
+	writeNodes(two)
+	for i := 0; i < 3; i++ {
+		loaded = reloadRuntimeConfig(ctx, standby, standbyAPI, paths, logSink, false, false, loaded)
+	}
+	if _, ok := standby.PauseSetNotWrittenSince(); ok || notices(standbyNotices) != 0 {
+		t.Fatalf("standby: not written reported %v, %d notices; want neither", ok, notices(standbyNotices))
+	}
+	if _, failing := standby.ConfigReloadFailedAt(); failing {
+		t.Fatal("standby reports a failed reload of the files")
+	}
+
+	last, failed := reloadNodeConfigPauses(ctx, leader, nodeConfigs, logSink, written, false)
+	if _, ok := leader.PauseSetNotWrittenSince(); last != written || !failed || ok {
+		t.Fatalf("one failed write: digest moved %v, failed %v, reported %v; want failed, not reported", last != written, failed, ok)
+	}
+	for i := 0; i < 2; i++ {
+		last, failed = reloadNodeConfigPauses(ctx, leader, nodeConfigs, logSink, last, failed)
+	}
+	if _, ok := leader.PauseSetNotWrittenSince(); !ok || notices(leaderNotices) != 1 {
+		t.Fatalf("three failed writes: reported %v, %d notices; want reported and one notice", ok, notices(leaderNotices))
+	}
+	if ev := leaderNotices.events[0]; ev.Kind != notify.EventConfigNotLoaded || !strings.Contains(ev.Message, "has failed to write the node pause set to its store since") {
+		t.Fatalf("notice %+v, want the failed write told", ev)
+	}
+	if !holds("n-a") || !holds("n-b") {
+		t.Fatalf("store down: n-a holds %v, n-b holds %v; want the added pause in force", holds("n-a"), holds("n-b"))
+	}
+
+	// The files go back to the set written last: the write is still tried.
+	writeNodes(one)
+	last, failed = reloadNodeConfigPauses(ctx, leader, nodeConfigs, logSink, last, failed)
+	if _, ok := leader.PauseSetNotWrittenSince(); !failed || !ok || !holds("n-b") {
+		t.Fatalf("files back, store down: failed %v, reported %v, n-b holds %v; want all", failed, ok, holds("n-b"))
+	}
+	storeErr = nil
+	before = writes
+	last, failed = reloadNodeConfigPauses(ctx, leader, nodeConfigs, logSink, last, failed)
+	if writes != before+1 || holds("n-b") || !holds("n-a") {
+		t.Fatalf("store back: %d writes, n-b holds %v, n-a holds %v; want one write and only n-a held", writes-before, holds("n-b"), holds("n-a"))
+	}
+	if _, ok := leader.PauseSetNotWrittenSince(); last != written || failed || ok {
+		t.Fatalf("store back: digest written %v, failed %v, reported %v; want written and nothing reported", last == written, failed, ok)
+	}
+	if !paused("n-a") || paused("n-b") {
+		t.Fatalf("store pause set n-a %v, n-b %v; want only n-a", paused("n-a"), paused("n-b"))
+	}
+	if notices(leaderNotices) != 1 {
+		t.Fatalf("%d notices, want still one", notices(leaderNotices))
+	}
+
+	// A failure told, then the leadership ends: the state goes with it.
+	storeErr = errors.New("database unavailable")
+	writeNodes(two)
+	for i := 0; i < 2; i++ {
+		last, failed = reloadNodeConfigPauses(ctx, leader, nodeConfigs, logSink, last, failed)
+	}
+	if _, ok := leader.PauseSetNotWrittenSince(); !ok || notices(leaderNotices) != 2 {
+		t.Fatalf("new failure: reported %v, %d notices; want reported and a second notice", ok, notices(leaderNotices))
+	}
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	watchNodeConfigPauses(ended, leader, nodeConfigs, logSink)
+	if _, ok := leader.PauseSetNotWrittenSince(); ok {
+		t.Fatal("failed write still reported after the leadership ended")
 	}
 }

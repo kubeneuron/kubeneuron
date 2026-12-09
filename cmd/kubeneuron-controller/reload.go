@@ -385,32 +385,46 @@ func watchNodeConfigPauses(ctx context.Context, ctrl *controller.Controller, pat
 	last, _ := nodeConfigDigest(path)
 	tick := time.NewTicker(runtimeConfigReloadInterval)
 	defer tick.Stop()
+	// Another leader writes the set from here on.
+	defer ctrl.PauseSetWriteEnded()
+	failed := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
 		}
-		digest, err := nodeConfigDigest(path)
-		if err != nil || digest == last {
-			continue
-		}
-		configs, err := config.LoadNodeConfigs(path)
-		if err != nil {
-			log.Warn("node configuration reload failed; keeping previous pause set", "err", err)
-			continue
-		}
-		if err := ctrl.ApplyNodeConfigs(ctx, configs); err != nil {
-			// Do not advance the digest: a lost/cancelled leadership context exits
-			// this loop, while a transient store failure is retried by this leader.
-			if ctx.Err() == nil {
-				log.Warn("applying node configuration reload failed; keeping previous pause set", "err", err)
-			}
-			continue
-		}
-		last = digest
-		log.Info("leader node configuration reloaded in place", "digest", digest[:12])
+		last, failed = reloadNodeConfigPauses(ctx, ctrl, path, log, last, failed)
 	}
+}
+
+// reloadNodeConfigPauses is one poll of watchNodeConfigPauses: it writes the
+// pause set of changed node configuration files and returns the digest of the
+// files written last and whether this write failed. After a failed write the
+// set in memory may hold a pause the files no longer name, so the write is
+// tried again also when the files went back to the set written last.
+func reloadNodeConfigPauses(ctx context.Context, ctrl *controller.Controller, path string, log *slog.Logger, last string, failed bool) (string, bool) {
+	digest, err := nodeConfigDigest(path)
+	if err != nil || (digest == last && !failed) {
+		return last, failed
+	}
+	configs, err := config.LoadNodeConfigs(path)
+	if err != nil {
+		log.Warn("node configuration reload failed; keeping previous pause set", "err", err)
+		return last, failed
+	}
+	if err := ctrl.ApplyNodeConfigs(ctx, configs); err != nil {
+		// Do not advance the digest: a lost/cancelled leadership context exits
+		// the loop, while a transient store failure is retried by this leader.
+		if ctx.Err() == nil {
+			log.Warn("applying node configuration reload failed; keeping previous pause set", "err", err)
+			ctrl.PauseSetWriteFailed(ctx, time.Now())
+		}
+		return last, true
+	}
+	ctrl.PauseSetWriteEnded()
+	log.Info("leader node configuration reloaded in place", "digest", digest[:12])
+	return digest, false
 }
 
 func nodeConfigDigest(path string) (string, error) {

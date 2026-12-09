@@ -234,6 +234,7 @@ type Controller struct {
 	firstAlert             firstAlertRecord
 	published              publishedConfig
 	configReload           configReload
+	pauseSetWrite          pauseSetWrite
 	retention              configuredRetention
 
 	// agentGPUAccess reads agentGPUAccessDiagnostic of the agent DaemonSet;

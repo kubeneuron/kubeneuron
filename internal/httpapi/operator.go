@@ -1885,6 +1885,13 @@ func (s *Server) handleRuntimeConfig(w http.ResponseWriter, r *http.Request) {
 	}); ok && info.ReloadFailedAt != nil && reload.ConfigReloadPauseSetNotWritten() {
 		info.ReloadFailure = ReloadFailurePauseSetNotWritten
 	}
+	if write, ok := s.operator.(interface {
+		PauseSetNotWrittenSince() (time.Time, bool)
+	}); ok {
+		if since, failing := write.PauseSetNotWrittenSince(); failing {
+			info.PauseSetNotWrittenSince = &since
+		}
+	}
 	if reader, ok := s.operator.(interface {
 		PublishedConfig(context.Context) (string, time.Time, bool, error)
 	}); ok {

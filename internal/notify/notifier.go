@@ -55,6 +55,11 @@ const ConfigNotLoadedMessage = "The KubeNeuron controller has failed to load its
 // be written to the store; %s is when the reload first failed.
 const PauseSetNotWrittenMessage = "The KubeNeuron controller has not put its configuration files in force since %s: at the last try it read the files but could not write the node pause set to its store. It still runs the configuration it loaded before: no change made to the files after that load is in force, including a new maintenance window. Every step except notifications is held until the write succeeds; a step that is already running goes on. Find `runtime configuration reload failed` in the controller log and check that the store can be reached."
 
+// PauseSetNotWrittenFilesLoadedMessage is the text of an EventConfigNotLoaded
+// notice with leader election when the leader failed to write the node pause
+// set to the store while the files load; %s is when the write first failed.
+const PauseSetNotWrittenFilesLoadedMessage = "The KubeNeuron controller has failed to write the node pause set to its store since %s. Its configuration files are loaded and steps are not held for this. A pause removed from the files still holds its node until the write succeeds. Find `applying node configuration reload failed` in the controller log and check that the store can be reached."
+
 // NotifyEvent is a notification about an incident.
 type NotifyEvent struct {
 	Kind     EventKind

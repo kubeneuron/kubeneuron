@@ -361,3 +361,111 @@ func TestStepIsHeldWhileThePauseSetIsNotWritten(t *testing.T) {
 		t.Fatal("failed write still reported after the files loaded")
 	}
 }
+
+func lastConfigNotice(n *recordingNotifier) notify.NotifyEvent {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.events[len(n.events)-1]
+}
+
+// With leader election the leader writes the node pause set apart from
+// loading the files. A failed write is told from the second failed try in a
+// row, once per failure, without holding a step, and is cleared by a good
+// write or by the end of the leadership; a later failure is told again.
+func TestLeaderPauseSetWriteFailureIsToldOnceWithoutAHold(t *testing.T) {
+	c, st, notifier := autoFixture(t, recoverymode.Automatic, autoSettings(), 4)
+	ctx := context.Background()
+	start := time.Now()
+
+	c.PauseSetWriteFailed(ctx, start)
+	if _, ok := c.PauseSetNotWrittenSince(); ok {
+		t.Fatal("one failed write reported, want nothing until it repeats")
+	}
+	if n := configNotices(notifier); n != 0 {
+		t.Fatalf("%d notices after one failed write, want none", n)
+	}
+	c.PauseSetWriteFailed(ctx, start.Add(15*time.Second))
+	c.PauseSetWriteFailed(ctx, start.Add(30*time.Second))
+	if since, ok := c.PauseSetNotWrittenSince(); !ok || !since.Equal(start) {
+		t.Fatalf("not written since %v (%v), want %v, the first failed try", since, ok, start)
+	}
+	if n := configNotices(notifier); n != 1 {
+		t.Fatalf("%d notices, want one for the failure", n)
+	}
+	if got, want := lastConfigNotice(notifier).Message, fmt.Sprintf(notify.PauseSetNotWrittenFilesLoadedMessage, start.UTC().Format(time.RFC3339)); got != want {
+		t.Fatalf("notice %q, want %q", got, want)
+	}
+	if _, failing := c.ConfigReloadFailedAt(); failing || c.ConfigReloadPauseSetNotWritten() {
+		t.Fatal("the failed write is reported as a failed reload of the files")
+	}
+
+	id := openOn(t, c, "n1")
+	if inc := step(t, c, st, id, 200); inc.State != types.StateResolved {
+		t.Fatalf("state=%s, want the step not held for the failed write", inc.State)
+	}
+	if held := heldRows(t, c, id); len(held) != 0 {
+		t.Fatalf("held rows %v, want none", held)
+	}
+
+	c.PauseSetWriteEnded()
+	if _, ok := c.PauseSetNotWrittenSince(); ok {
+		t.Fatal("failed write still reported after a good write")
+	}
+	later := start.Add(time.Hour)
+	c.PauseSetWriteFailed(ctx, later)
+	if _, ok := c.PauseSetNotWrittenSince(); ok {
+		t.Fatal("one failed write after a good one reported, want nothing until it repeats")
+	}
+	c.PauseSetWriteFailed(ctx, later.Add(15*time.Second))
+	if n := configNotices(notifier); n != 2 {
+		t.Fatalf("%d notices, want a second one for a new failure", n)
+	}
+	if got, want := lastConfigNotice(notifier).Message, fmt.Sprintf(notify.PauseSetNotWrittenFilesLoadedMessage, later.UTC().Format(time.RFC3339)); got != want {
+		t.Fatalf("notice %q, want %q", got, want)
+	}
+}
+
+// When the files fail to load while the pause set is not written, only the
+// failure of the files is told; the failed write is told once the files load
+// again, from when it first failed.
+func TestLeaderPauseSetWriteFailureIsNotToldWhileTheFilesFail(t *testing.T) {
+	c, _, notifier := autoFixture(t, recoverymode.Automatic, autoSettings(), 4)
+	ctx := context.Background()
+	start := time.Now()
+
+	c.ConfigReloadFailed(ctx, "digest-bad", false, start, true)
+	c.PauseSetWriteFailed(ctx, start.Add(5*time.Second))
+	c.ConfigReloadFailed(ctx, "digest-bad", false, start.Add(15*time.Second), true)
+	c.PauseSetWriteFailed(ctx, start.Add(20*time.Second))
+	if _, ok := c.PauseSetNotWrittenSince(); ok {
+		t.Fatal("failed write reported while the files fail to load")
+	}
+	if n := configNotices(notifier); n != 1 || lastConfigNotice(notifier).Message != fmt.Sprintf(notify.ConfigNotLoadedMessage, start.UTC().Format(time.RFC3339)) {
+		t.Fatalf("%d notices, want only the one for the files", n)
+	}
+
+	c.ConfigReloaded()
+	if _, ok := c.PauseSetNotWrittenSince(); !ok {
+		t.Fatal("failed write not reported once the files load")
+	}
+	if n := configNotices(notifier); n != 1 {
+		t.Fatalf("%d notices before the next failed write, want one", n)
+	}
+	c.PauseSetWriteFailed(ctx, start.Add(35*time.Second))
+	if n := configNotices(notifier); n != 2 {
+		t.Fatalf("%d notices, want the failed write told", n)
+	}
+	if got, want := lastConfigNotice(notifier).Message, fmt.Sprintf(notify.PauseSetNotWrittenFilesLoadedMessage, start.Add(5*time.Second).UTC().Format(time.RFC3339)); got != want {
+		t.Fatalf("notice %q, want %q", got, want)
+	}
+
+	// A failed write already told, then files that fail: the field goes.
+	c.ConfigReloadFailed(ctx, "digest-bad", false, start.Add(45*time.Second), true)
+	if _, ok := c.PauseSetNotWrittenSince(); ok {
+		t.Fatal("failed write reported next to a failed reload of the files")
+	}
+	c.PauseSetWriteFailed(ctx, start.Add(50*time.Second))
+	if n := configNotices(notifier); n != 2 {
+		t.Fatalf("%d notices, want no other", n)
+	}
+}

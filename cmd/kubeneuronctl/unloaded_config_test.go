@@ -67,28 +67,36 @@ func TestStatusNamesAConfigurationLeftUnloaded(t *testing.T) {
 
 // While the changed configuration files do not load, status says so from the
 // first report, with no wait, next to any published configuration left
-// unloaded.
+// unloaded. With leader election, a node pause set the leader could not write
+// while the files load has its own line; when the files fail to load at the
+// same time, only their line is printed.
 func TestStatusNamesConfigurationFilesThatDoNotLoad(t *testing.T) {
 	line := "the controller has failed to load its configuration files since 2026-12-08T09:30:00Z: it runs the configuration it loaded before and holds every step except notifications; see `runtime configuration reload failed` in the controller log"
 	pauseSetLine := "the controller has not put its configuration files in force since 2026-12-08T09:30:00Z: at the last try it read them but could not write the node pause set to its store; it runs the configuration it loaded before and holds every step except notifications; see `runtime configuration reload failed` in the controller log"
+	writtenLine := "the controller has not written the node pause set to its store since 2026-12-08T10:15:00Z: its configuration files are loaded, but a pause removed from them still holds its node until the write succeeds; see `applying node configuration reload failed` in the controller log"
 	at := time.Now().Add(-7 * time.Minute).UTC().Format(time.RFC3339)
 	for name, tc := range map[string]struct {
-		body                         string
-		files, pauseSet, unpublished bool
+		body                                  string
+		files, pauseSet, written, unpublished bool
 	}{
-		"failing":   {`{"source_digest":"loaded","reload_failed_at":"2026-12-08T09:30:00Z"}`, true, false, false},
-		"pause set": {`{"source_digest":"loaded","reload_failed_at":"2026-12-08T09:30:00Z","reload_failure":"pause_set_not_written"}`, false, true, false},
-		"unknown":   {`{"source_digest":"loaded","reload_failed_at":"2026-12-08T09:30:00Z","reload_failure":"later"}`, true, false, false},
-		"both":      {`{"source_digest":"loaded","reload_failed_at":"2026-12-08T09:30:00Z","published":{"config_digest":"newer","published_at":"` + at + `"}}`, true, false, true},
-		"loaded":    {`{"source_digest":"loaded"}`, false, false, false},
+		"failing":            {`{"source_digest":"loaded","reload_failed_at":"2026-12-08T09:30:00Z"}`, true, false, false, false},
+		"pause set":          {`{"source_digest":"loaded","reload_failed_at":"2026-12-08T09:30:00Z","reload_failure":"pause_set_not_written"}`, false, true, false, false},
+		"unknown":            {`{"source_digest":"loaded","reload_failed_at":"2026-12-08T09:30:00Z","reload_failure":"later"}`, true, false, false, false},
+		"both":               {`{"source_digest":"loaded","reload_failed_at":"2026-12-08T09:30:00Z","published":{"config_digest":"newer","published_at":"` + at + `"}}`, true, false, false, true},
+		"loaded":             {`{"source_digest":"loaded"}`, false, false, false, false},
+		"leader write":       {`{"source_digest":"loaded","pause_set_not_written_since":"2026-12-08T10:15:00Z"}`, false, false, true, false},
+		"leader write, both": {`{"source_digest":"loaded","reload_failed_at":"2026-12-08T09:30:00Z","pause_set_not_written_since":"2026-12-08T10:15:00Z"}`, true, false, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := runCommand(t, statusServer(t, tc.body).URL, "status")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(out, line) != tc.files || strings.Contains(out, pauseSetLine) != tc.pauseSet || strings.Contains(out, "is not loaded by the controller") != tc.unpublished {
-				t.Fatalf("status output %q, want the files line %v, the pause set line %v and the published line %v", out, tc.files, tc.pauseSet, tc.unpublished)
+			if strings.Contains(out, line) != tc.files || strings.Contains(out, pauseSetLine) != tc.pauseSet || strings.Contains(out, writtenLine) != tc.written || strings.Contains(out, "is not loaded by the controller") != tc.unpublished {
+				t.Fatalf("status output %q, want the files line %v, the pause set line %v, the leader write line %v and the published line %v", out, tc.files, tc.pauseSet, tc.written, tc.unpublished)
+			}
+			if !tc.written && strings.Contains(out, "has not written the node pause set") {
+				t.Fatalf("status output %q, want no leader write line", out)
 			}
 		})
 	}

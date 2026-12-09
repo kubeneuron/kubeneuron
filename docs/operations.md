@@ -290,8 +290,12 @@ when the controller paused automation because the workflow store is older
 than the one it last used; it is not resolved automatically either.
 `config_not_loaded` triggers at `warning` with `dedup_key`
 `config-not-loaded` when the controller has failed to load its configuration
-files (see [When a configuration change takes effect](#when-a-configuration-change-takes-effect));
-it is not resolved automatically.
+files or, with leader election, when the leader has failed to write the node
+pause set to its store while the files load (see
+[When a configuration change takes effect](#when-a-configuration-change-takes-effect)).
+Both use the same `dedup_key`, so PagerDuty keeps one alert for them; a webhook
+or Slack reader tells them apart by the message. It is not resolved
+automatically.
 `successor_kept` triggers at `warning` with `dedup_key`
 `successor-kept/<incident>/<operation>`: KubeNeuron kept a replacement
 machine that an incident which has ended or gone on to another attempt no
@@ -511,6 +515,19 @@ load its configuration files`, and `GET /api/v1/runtime-config` returns
 `reload_failed_at` field and the metric's `reason="config_not_loaded"` are the
 same, and so is the pool's `waiting for the configuration files to be loaded`
 status.
+
+With leader election, the leader writes the node pause set to its store apart
+from loading the files. When that write fails twice in a row while the files
+load, steps are not held for it: a pause added in the files is in force, and a
+pause removed from them still holds its node until the write succeeds. The
+leader tries the write again at each pass. `kubeneuronctl status` prints a line
+that begins with `the controller has not written the node pause set to its
+store since <t>`, `GET /api/v1/runtime-config` returns
+`pause_set_not_written_since`, and the leader sends a `config_not_loaded` notice
+once per failure; after a controller restart or a change of leader it is sent
+again once the leader has itself failed twice in a row. A good write clears the
+line and the field, and nothing is sent then. When the files fail to load at the
+same time, only the texts for that failure are shown.
 
 The next good load clears all of it; nothing is sent then, and a PagerDuty
 alert for the notice is closed by a person. An approval given while the files

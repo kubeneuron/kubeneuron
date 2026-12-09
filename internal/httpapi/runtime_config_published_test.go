@@ -105,3 +105,55 @@ func TestRuntimeConfigSaysWhenTheFilesFailedToLoad(t *testing.T) {
 		})
 	}
 }
+
+type pauseSetWriteOperator struct {
+	reloadFailingOperator
+	pauseSetSince time.Time
+	pauseSetOK    bool
+}
+
+func (p pauseSetWriteOperator) PauseSetNotWrittenSince() (time.Time, bool) {
+	return p.pauseSetSince, p.pauseSetOK
+}
+
+// /api/v1/runtime-config says since when the leader has not written the node
+// pause set, as the controller tells it, and leaves reload_failed_at and
+// reload_failure to the reload of the files.
+func TestRuntimeConfigSaysWhenThePauseSetIsNotWritten(t *testing.T) {
+	since := time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC)
+	written := time.Date(2026, 12, 8, 10, 15, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		op           OperatorBackend
+		want, absent []string
+	}{
+		"not written": {pauseSetWriteOperator{reloadFailingOperator{&fakeOperator{}, time.Time{}, false, false}, written, true},
+			[]string{`"pause_set_not_written_since":"2026-12-08T10:15:00Z"`}, []string{"reload_failed_at", "reload_failure"}},
+		"written": {pauseSetWriteOperator{reloadFailingOperator{&fakeOperator{}, time.Time{}, false, false}, time.Time{}, false},
+			nil, []string{"pause_set_not_written_since", "reload_failed_at", "reload_failure"}},
+		"files failing": {pauseSetWriteOperator{reloadFailingOperator{&fakeOperator{}, since, true, false}, time.Time{}, false},
+			[]string{`"reload_failed_at":"2026-12-08T09:30:00Z"`}, []string{"pause_set_not_written_since", "reload_failure"}},
+		"no reader": {&fakeOperator{}, nil, []string{"pause_set_not_written_since"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := New(&registrationBackend{})
+			s.EnableOperatorAPI(tc.op, "secret")
+			s.SetRuntimeConfigInfo(RuntimeConfigInfo{SourceDigest: "loaded", ExecutionMode: "enabled"})
+			rec := httptest.NewRecorder()
+			s.Routes().ServeHTTP(rec, operatorRequest(http.MethodGet, "/api/v1/runtime-config", "secret", ""))
+			body := rec.Body.String()
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET = %d %q", rec.Code, body)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(body, w) {
+					t.Fatalf("body %s, want %s", body, w)
+				}
+			}
+			for _, a := range tc.absent {
+				if strings.Contains(body, a) {
+					t.Fatalf("body %s, want no %s", body, a)
+				}
+			}
+		})
+	}
+}
