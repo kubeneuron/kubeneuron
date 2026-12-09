@@ -232,6 +232,10 @@ func (e *Executor) Execute(ctx context.Context, a types.Action) (*types.ActionRe
 			// The diagnostic never started, so it says nothing about the GPU.
 			res.Refusal = types.RefusalNoDCGMClient
 		}
+		if errors.Is(err, errNoBundleScript) {
+			// Nothing ran, and no bundle exists.
+			res.Refusal = types.RefusalNoBundleScript
+		}
 		if res.Refusal == "" && errors.As(err, new(notStartedError)) {
 			res.Refusal = types.RefusalNotStarted
 		}
@@ -724,10 +728,20 @@ func (e *Executor) diagSupportsJSON(ctx context.Context, client string) bool {
 	return false
 }
 
+// errNoBundleScript is collect_bundle's refusal when the agent finds no
+// nvidia-bug-report.sh to run. Its text is fixed: it carries neither a path
+// nor the lookup's error.
+var errNoBundleScript = errors.New(types.NoBundleScriptMessage)
+
 // collectBundle runs nvidia-bug-report.sh into the bundle directory. The
 // resulting path is the action output; shipping the bundle off-node is a
 // separate concern (operators fetch it or a future step uploads it).
 func (e *Executor) collectBundle(ctx context.Context, a types.Action, res *types.ActionResult) error {
+	// A script that is not there is a refusal before anything runs, not a
+	// failed collection; a script that is found and fails still fails.
+	if _, err := e.lookPath("nvidia-bug-report.sh"); err != nil {
+		return errNoBundleScript
+	}
 	if err := os.MkdirAll(e.BundleDir, 0o700); err != nil {
 		return fmt.Errorf("collect_bundle: %w", err)
 	}

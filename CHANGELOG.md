@@ -9,6 +9,10 @@ API is `v1alpha1`.
 
 ## [Unreleased]
 
+### Changed
+
+- On a node where the agent finds no `nvidia-bug-report.sh`, the `CollectBundle` step is now refused before anything runs, the audit shows the refusal, and the ladder goes on to its next step: the ticket in `<name>-rma`, the reboot, still with its approval, in `<name>-reboot`. Before, the step failed and the incident went to a person before the ticket was opened. A script that is found and fails still fails the step. The step is in the `<name>-rma` and `<name>-reboot` ladders of the `bare-metal-alpha` policy pack and in the sample playbooks `rma`, `reboot` and `fell-off-bus` under `configs/playbooks`; the cloud policy pack has none. Checked in unit tests; it has not run on a node.
+
 ### Fixed
 
 - The result of a replacement step that removes the node first said `terminated the instance behind <node>` also when the instance had gone before KubeNeuron's delete, on Google Cloud and Azure, and KubeNeuron had deleted nothing. The result now says `the instance behind <node> is already gone and KubeNeuron did not delete it`. Read from the code and checked in unit tests; it has not run on a cluster.

@@ -49,7 +49,7 @@ exposed no PCI reset. On the AKS VM in our run the agent reported that a GPU res
 | `GPUReset` | `nvidia-smi --gpu-reset` on the node | refuses while any process holds the device node, naming the holders; pair with `QuiesceAcceleratorStack` |
 | `QuiesceAcceleratorStack` / `RestoreAcceleratorStack` | stops/restarts the GPU vendor's own monitoring on the node | required before `GPUReset` on a GPU Operator cluster (see below) |
 | `RunDiag` | `dcgmi diag -r <params.diag_level> -j`, without `-j` when the client's `diag` help does not list `--json` | levels 1–3; runs the node's dcgmi client named in `spec.agent.hostTooling.dcgmiPath`. A diagnostic that cannot start hands the incident to an operator (`NEEDS_HUMAN`) instead of escalating |
-| `CollectBundle` | `nvidia-bug-report.sh` | the agent runs it host-side into a bundle |
+| `CollectBundle` | `nvidia-bug-report.sh` | the agent runs it host-side into a bundle. When the agent finds no `nvidia-bug-report.sh`, it refuses the step before anything runs: the audit shows the refusal and `step-outcome: not started`, and the ladder goes on to its next step. A script that is found and fails fails the step. |
 | `Reboot` | asks the host's init to reboot, from PID 1's namespaces | **must** set `approval: Required`; idempotent on `boot_id` so a retry cannot bounce the node twice |
 | `RecycleNode` | cloud stop/start of the instance | approval-forced; no provider shipped with KubeNeuron runs it: disabled on AWS for every node, and the operator rejects it on GKE and AKS |
 | `ReplaceNode` | terminates the instance for the autoscaler to replace | approval-forced; AWS via scoped IRSA |

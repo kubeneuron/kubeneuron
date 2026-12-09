@@ -67,6 +67,14 @@ func diagnosticNeverStarted(step *playbook.Step, result *types.ActionResult) boo
 	return runsDCGMDiagnostic(step) && result != nil && result.Refusal == types.RefusalNoDCGMClient
 }
 
+// bundleScriptMissing reports whether a CollectBundle step was refused by an
+// agent that found no nvidia-bug-report.sh to run. Only the refusal code says
+// so: a script that is found and fails, or an agent too old to send the code,
+// fails the step as before.
+func bundleScriptMissing(step *playbook.Step, result *types.ActionResult) bool {
+	return step.Action == "agent.collect_bundle" && result != nil && result.Refusal == types.RefusalNoBundleScript
+}
+
 // dcgmDiagnosticHandover hands over an incident whose DCGM diagnostic cannot
 // start. what says what happened; cause goes to the audit record.
 func dcgmDiagnosticHandover(inc *types.Incident, what, cause string) handover {

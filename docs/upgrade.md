@@ -51,6 +51,28 @@ kubectl get clusterrole,clusterrolebinding,validatingwebhookconfiguration,mutati
 
 The remaining instructions apply to installations running v1.0.0-rc.1 or later.
 
+## Upgrading from v1.0.0-rc.3
+
+This section covers what changed after v1.0.0-rc.3. From v1.0.0-rc.1 or
+v1.0.0-rc.2, also read the section for your release below.
+
+The workflow store needs no migration: this release keeps the schema of
+v1.0.0-rc.3, SQLite 0044 and PostgreSQL 0035, so a return to v1.0.0-rc.3
+needs no restore. Agents of v1.0.0-rc.3 have the same registration protocols
+and register with the new controller during the rolling upgrade. Back up the
+store all the same, as in [Before any upgrade](#before-any-upgrade). Read from
+the code.
+
+Before you upgrade:
+
+- **A node without `nvidia-bug-report.sh` no longer stops a ladder at
+  `CollectBundle`.** The step is refused, the audit says so, and the ladder
+  goes on: `<name>-rma` opens its ticket without a bundle and `<name>-reboot`
+  asks for its reboot approval without one. This applies once the controller
+  and the node's agent both run this release. Until then the step fails and
+  the incident goes to a person as before; with a new agent the failed
+  step's detail is the refusal sentence.
+
 ## Upgrading from v1.0.0-rc.2
 
 The operator and the managed observability Pods no longer run on GPU nodes,

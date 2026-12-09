@@ -182,6 +182,7 @@ func TestActionResultAcceptsOnlyKnownRefusals(t *testing.T) {
 		{types.RefusalNotIdle, types.RefusalNotIdle},
 		{types.RefusalNoDCGMClient, types.RefusalNoDCGMClient},
 		{types.RefusalNotStarted, types.RefusalNotStarted},
+		{types.RefusalNoBundleScript, types.RefusalNoBundleScript},
 		{"", ""},
 		{"no_such_code", ""},
 	} {

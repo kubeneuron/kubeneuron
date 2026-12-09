@@ -278,6 +278,49 @@ func TestCollectBundleReturnsPath(t *testing.T) {
 	}
 }
 
+// TestCollectBundleRefusesWithoutTheScript: a node with no
+// nvidia-bug-report.sh is refused before anything runs, with the fixed text.
+func TestCollectBundleRefusesWithoutTheScript(t *testing.T) {
+	run := &scripted{}
+	e := newTestExecutor(t, "boot-1", run)
+	e.BundleDir = filepath.Join(t.TempDir(), "bundles")
+	e.lookPath = func(name string) (string, error) {
+		return "", &exec.Error{Name: "/host/nvidia/bin/" + name, Err: exec.ErrNotFound}
+	}
+	res, err := e.Execute(context.Background(), types.Action{ID: "b1", Type: types.ActionCollectBundle})
+	if err == nil || res == nil || res.OK {
+		t.Fatalf("bundle = %+v, %v; want a refusal", res, err)
+	}
+	if res.Refusal != types.RefusalNoBundleScript || res.Error != types.NoBundleScriptMessage {
+		t.Fatalf("bundle = %+v; want refusal %q with the fixed text", res, types.RefusalNoBundleScript)
+	}
+	if len(run.calls) != 0 || res.Output != "" {
+		t.Fatalf("ran %q (output %q) before refusing", run.calls, res.Output)
+	}
+	if _, statErr := os.Stat(e.BundleDir); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("bundle directory made before refusing: %v", statErr)
+	}
+	for _, leak := range []string{"/host", "executable file not found"} {
+		if strings.Contains(res.Error, leak) {
+			t.Fatalf("error %q names %q", res.Error, leak)
+		}
+	}
+}
+
+// TestCollectBundleFailureIsNotARefusal: a script that is found and fails
+// fails the step, as before.
+func TestCollectBundleFailureIsNotARefusal(t *testing.T) {
+	run := &scripted{output: "bug report failed", err: errors.New("exit status 1")}
+	e := newTestExecutor(t, "boot-1", run)
+	res, err := e.Execute(context.Background(), types.Action{ID: "b1", Type: types.ActionCollectBundle})
+	if err == nil || res.OK {
+		t.Fatalf("bundle = %+v, %v; want a failure", res, err)
+	}
+	if res.Refusal != "" || len(run.calls) != 1 || !strings.Contains(res.Output, "bug report failed") {
+		t.Fatalf("bundle = %+v, calls %q; want a plain failure with its output", res, run.calls)
+	}
+}
+
 func TestDestructiveActionsRequireExplicitEnablement(t *testing.T) {
 	run := &scripted{}
 	e := newTestExecutor(t, "boot-1", run)

@@ -440,6 +440,22 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		}
 		return
 	}
+	if err != nil && bundleScriptMissing(step, result) {
+		// Not a failed repair: nothing ran on the node, and a node without
+		// the script has no bundle to give. The step's end says so, in
+		// KubeNeuron's own text, and the ladder goes on to its next step.
+		metrics.StepsExecuted.WithLabelValues("failed").Inc()
+		c.log.Warn("step refused; the ladder goes on without a bundle", "incident", inc.ID, "step", step.Name)
+		inc.StepIndex++
+		next := types.StateEvaluating
+		if _, done, nextErr := engine.NextStep(inc); nextErr == nil && done {
+			next = types.StateVerifying
+		}
+		if tErr := c.transitionWithRepairStep(ctx, inc, next, "system", step.Name, types.NoBundleScriptMessage, withDetail(step.Params, ""), "", true); tErr != nil {
+			c.log.Error("transition after a refused bundle failed", "incident", inc.ID, "err", tErr)
+		}
+		return
+	}
 	if err != nil {
 		metrics.StepsExecuted.WithLabelValues("failed").Inc()
 		// An idle guard that refuses is the device saying "I am still working".
@@ -634,6 +650,9 @@ func (c *Controller) stepWasSimulated(ctx context.Context, inc *types.Incident, 
 func (c *Controller) stepOutcome(ctx context.Context, inc *types.Incident, step *playbook.Step, result *types.ActionResult, err error) string {
 	var notStarted stepNotStarted
 	if result == nil && errors.As(err, &notStarted) {
+		return auditStepNotStartedResult(step.Action)
+	}
+	if bundleScriptMissing(step, result) {
 		return auditStepNotStartedResult(step.Action)
 	}
 	if result == nil || !result.OK {

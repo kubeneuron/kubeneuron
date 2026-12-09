@@ -822,6 +822,10 @@ const (
 	// is held, the lease or deadline ran out), so the device is as it was.
 	// A failure of the side effect itself never carries it.
 	RefusalNotStarted = "not_started"
+	// RefusalNoBundleScript: collect_bundle found no nvidia-bug-report.sh to
+	// run, so nothing ran and no bundle exists. A script that is found and
+	// fails never carries it.
+	RefusalNoBundleScript = "no_bundle_script"
 )
 
 // NoDCGMClientMessage is what the agent and a health check say when run_diag
@@ -831,11 +835,21 @@ const NoDCGMClientMessage = "the DCGM diagnostic did not start: the agent has no
 	"check that DCGM is installed on the node with its dcgmi client directly in binDir, " +
 	"then name that client in spec.agent.hostTooling.dcgmiPath"
 
+// NoBundleScriptMessage is what the agent and the audit say when
+// collect_bundle refuses with RefusalNoBundleScript.
+const NoBundleScriptMessage = "the diagnostic bundle was not collected: the agent found no nvidia-bug-report.sh to run. " +
+	"The script is installed with NVIDIA's driver on the host; a node with another vendor's accelerator has none. " +
+	"On an NVIDIA node, check that the script is in the directory named by spec.agent.hostTooling.binDir"
+
 // KnownRefusal reports whether code is a refusal this build understands. A
 // code from a newer agent must read as "no refusal", not as an unknown one:
 // every consumer treats a known code as a positive claim.
 func KnownRefusal(code string) bool {
-	return code == RefusalNotIdle || code == RefusalNoDCGMClient || code == RefusalNotStarted
+	switch code {
+	case RefusalNotIdle, RefusalNoDCGMClient, RefusalNotStarted, RefusalNoBundleScript:
+		return true
+	}
+	return false
 }
 
 // GPUInfo describes a single GPU on a node.
