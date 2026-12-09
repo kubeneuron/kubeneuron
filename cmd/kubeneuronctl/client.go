@@ -228,6 +228,22 @@ func holdsShape(err error, method, path, what string) error {
 	return err
 }
 
+// withoutNull is a list answer without its null entries, each of which would
+// read as an entry of zero values. A controller sends none; a proxy or another
+// server at the address may. A null list stays null.
+func withoutNull[T any](list []*T) []T {
+	if list == nil {
+		return nil
+	}
+	entries := make([]T, 0, len(list))
+	for _, entry := range list {
+		if entry != nil {
+			entries = append(entries, *entry)
+		}
+	}
+	return entries
+}
+
 // withoutQuery is a request path or URL without its query string, which can
 // carry the actor's name. Error texts name a request this way; the request
 // itself is sent with its query.

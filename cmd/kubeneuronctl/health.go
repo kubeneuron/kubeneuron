@@ -38,10 +38,15 @@ func cmdHealth() *cobra.Command {
 			if node != "" {
 				path += "?node=" + url.QueryEscape(node)
 			}
-			var view types.AcceleratorHealthView
-			if err := holdsObject(holdsShape(c.do("GET", path, nil, &view), "GET", path, "accelerator health"), "GET", path, "accelerator health", func() bool { return view.ProfileVersion != "" }); err != nil {
+			var answer struct {
+				types.AcceleratorHealthView
+				Rows []*types.AcceleratorHealthRow `json:"rows"`
+			}
+			if err := holdsObject(holdsShape(c.do("GET", path, nil, &answer), "GET", path, "accelerator health"), "GET", path, "accelerator health", func() bool { return answer.ProfileVersion != "" }); err != nil {
 				return err
 			}
+			view := answer.AcceleratorHealthView
+			view.Rows = withoutNull(answer.Rows)
 			if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 				return printOperationJSON(cmd, view)
 			}

@@ -52,12 +52,13 @@ func cmdReadiness() *cobra.Command {
 			if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 				return printOperationJSON(cmd, fleet)
 			}
-			items := make([]readinessItem, len(fleet.Items))
+			answer := make([]*readinessItem, len(fleet.Items))
 			for i, raw := range fleet.Items {
-				if err := json.Unmarshal(raw, &items[i]); err != nil {
+				if err := json.Unmarshal(raw, &answer[i]); err != nil {
 					return fmt.Errorf("readiness of the fleet: %w", err)
 				}
 			}
+			items := withoutNull(answer)
 			// A node with no GPUs detected has nothing to assess: it is named
 			// at the bottom, not in the table, and counted there if no agent
 			// reports from it.
@@ -256,22 +257,24 @@ func cmdRuntimeContracts() *cobra.Command {
 			if err := setPageLimit(cmd, query); err != nil {
 				return err
 			}
+			type coverageItem struct {
+				Node              string   `json:"node_name"`
+				Selection         string   `json:"selection"`
+				Attestation       string   `json:"attestation"`
+				VerificationDepth string   `json:"verification_depth"`
+				ProfileName       string   `json:"profile_name"`
+				Reasons           []string `json:"reasons"`
+			}
 			var response struct {
-				Items []struct {
-					Node              string   `json:"node_name"`
-					Selection         string   `json:"selection"`
-					Attestation       string   `json:"attestation"`
-					VerificationDepth string   `json:"verification_depth"`
-					ProfileName       string   `json:"profile_name"`
-					Reasons           []string `json:"reasons"`
-				} `json:"items"`
-				NextCursor string `json:"next_cursor"`
+				Items      []*coverageItem `json:"items"`
+				NextCursor string          `json:"next_cursor"`
 			}
 			path := "/api/v1/runtime-contracts/coverage?" + query.Encode()
 			if err := holdsShape(client.do("GET", path, nil, &response), "GET", path, "runtime contract coverage"); err != nil {
 				return err
 			}
-			if len(response.Items) == 0 {
+			items := withoutNull(response.Items)
+			if len(items) == 0 {
 				// Say what was asked for, as incidents does; after a cursor
 				// the empty page is the end of the list, not an empty fleet.
 				none := "No nodes for vendor " + vendor
@@ -289,7 +292,7 @@ func cmdRuntimeContracts() *cobra.Command {
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
 			_, _ = fmt.Fprintln(w, "NODE\tSELECTION\tATTESTATION\tVERIFICATION\tPROFILE\tREASONS")
-			for _, item := range response.Items {
+			for _, item := range items {
 				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", item.Node, item.Selection, item.Attestation, item.VerificationDepth, item.ProfileName, strings.Join(item.Reasons, ","))
 			}
 			if err := w.Flush(); err != nil {

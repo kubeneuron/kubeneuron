@@ -235,3 +235,70 @@ func TestListAnswerWithAWrongEntryKeepsTheDecoderText(t *testing.T) {
 		}
 	}
 }
+
+// A null entry in a list answer is skipped: the command prints what it prints
+// for the same answer without it, where incidents and status ended in a panic
+// and the other lists printed a row of zero values.
+func TestListCommandsSkipANullEntry(t *testing.T) {
+	const incident = `{"id":"inc-1","target":{"node":"n1"},"class":"xid-app","state":"OPEN"}`
+	others := map[string]string{
+		"/api/v1/version": `{"version":"v1"}`,
+		"/api/v1/pause":   `{"paused":false}`,
+	}
+	for _, tc := range []struct{ args, path, answer string }{
+		{"incidents", "/api/v1/incidents", `[null,` + incident + `,null]`},
+		{"incidents --class xid-app", "/api/v1/incidents", `[null,` + incident + `,null]`},
+		{"status", "/api/v1/incidents", `[null,` + incident + `,null]`},
+		{"incidents --kept-machines", "/api/v1/incidents", `[null,{"incident":"inc-1","state":"OPEN","kept_machine":{"node":"n2"}},null]`},
+		{"nodes", "/api/v1/nodes", `[null,{"name":"n1"},null]`},
+		{"pools", "/api/v1/pools", `{"pools":[null,{"pool":"p1","cloud":"aws"},null]}`},
+		{"pools --json", "/api/v1/pools", `{"pools":[null,{"pool":"p1","cloud":"aws"},null]}`},
+		{"health", "/api/v1/accelerator-health", `{"profile_version":"v1","rows":[null,{"node":"n1","source":"agent","state":"healthy"},null]}`},
+		{"health --json", "/api/v1/accelerator-health", `{"profile_version":"v1","rows":[null,{"node":"n1","source":"agent","state":"healthy"},null]}`},
+		{"readiness", "/api/v1/readiness", `{"items":[null,{"node":"n1","decision":{"state":"Ready"}},null]}`},
+		{"runtime-contracts coverage --vendor nvidia", "/api/v1/runtime-contracts/coverage", `{"items":[null,{"node_name":"n1","selection":"selected"},null],"coverage_version":"v1"}`},
+	} {
+		run := func(answer string) (stdout string) {
+			t.Helper()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == tc.path:
+					_, _ = w.Write([]byte(answer))
+				case others[r.URL.Path] != "":
+					_, _ = w.Write([]byte(others[r.URL.Path]))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("kubeneuronctl %s, answer %s: panic: %v", tc.args, answer, r)
+				}
+			}()
+			stdout, stderr, err := runCLI(server.URL, strings.Fields(tc.args)...)
+			if err != nil || stderr != "" {
+				t.Errorf("kubeneuronctl %s, answer %s: %v, stderr %q", tc.args, answer, err, stderr)
+			}
+			return stdout
+		}
+		without := strings.ReplaceAll(strings.ReplaceAll(tc.answer, "null,", ""), ",null", "")
+		got, want := run(tc.answer), run(without)
+		if got != want || strings.HasPrefix(want, "No ") {
+			t.Errorf("kubeneuronctl %s: printed\n%s\nwant what it prints without the null entries:\n%s", tc.args, got, want)
+		}
+	}
+}
+
+// Skipping null entries leaves a null list null: health --json prints an
+// answer without rows as it printed it before, not as an empty list.
+func TestNullEntrySkipKeepsANullList(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"profile_version":"v1","rows":null}`))
+	}))
+	defer server.Close()
+	stdout, stderr, err := runCLI(server.URL, "health", "--json")
+	if want := "{\n  \"profile_version\": \"v1\",\n  \"rows\": null\n}\n"; err != nil || stderr != "" || stdout != want {
+		t.Errorf("kubeneuronctl health --json: %v, stderr %q, printed\n%s\nwant\n%s", err, stderr, stdout, want)
+	}
+}

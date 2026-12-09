@@ -195,6 +195,7 @@ func cmdStatus() *cobra.Command {
 		if err := holdsShape(c.do("GET", "/api/v1/incidents", nil, &incidents), "GET", "/api/v1/incidents", "list of incidents"); err != nil {
 			return err
 		}
+		incidents = slices.DeleteFunc(incidents, func(inc *types.Incident) bool { return inc == nil })
 		// Every controller release answers with "paused"; an answer without
 		// it would print the automation as running.
 		var pauseAnswer json.RawMessage
@@ -422,11 +423,11 @@ func cmdNodes() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		var nodes []nodeRow
+		var nodes []*nodeRow
 		if err := holdsShape(c.do("GET", "/api/v1/nodes", nil, &nodes), "GET", "/api/v1/nodes", "list of nodes"); err != nil {
 			return err
 		}
-		return printNodes(cmd.OutOrStdout(), nodes, time.Now())
+		return printNodes(cmd.OutOrStdout(), withoutNull(nodes), time.Now())
 	}}
 	nodes.AddCommand(cmdNodeTopology(), cmdNodeGPUs())
 	return nodes
@@ -611,6 +612,7 @@ func cmdIncidents() *cobra.Command {
 		if err := holdsShape(cl.do("GET", path, nil, &incidents), "GET", path, "list of incidents"); err != nil {
 			return err
 		}
+		incidents = slices.DeleteFunc(incidents, func(inc *types.Incident) bool { return inc == nil })
 		// The API has no class filter: the list is read whole and filtered here.
 		if class != "" {
 			kept := incidents[:0]
@@ -1547,11 +1549,12 @@ func checkKeptMachineSupport(cl *client, kept []types.KeptIncident) error {
 // listKeptMachines prints one line per machine that KubeNeuron left running
 // for an operator and that is not settled yet.
 func listKeptMachines(cmd *cobra.Command, cl *client) error {
-	var kept []types.KeptIncident
+	var answer []*types.KeptIncident
 	path := "/api/v1/incidents?kept_machines=true"
-	if err := holdsShape(cl.do("GET", path, nil, &kept), "GET", path, "list of kept machines"); err != nil {
+	if err := holdsShape(cl.do("GET", path, nil, &answer), "GET", path, "list of kept machines"); err != nil {
 		return err
 	}
+	kept := withoutNull(answer)
 	if err := checkKeptMachineSupport(cl, kept); err != nil {
 		return err
 	}
