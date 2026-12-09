@@ -1,0 +1,7 @@
+controller: version not reported (this controller is from a release that does not report it)
+automation paused: false
+node pool gpu: waits for an operator after incident inc-1 (operation inc-1-a1); a remove-first replacement in this pool is refused until kubeneuronctl resolve inc-1 --cloud-operation-settled --reason "<what you found>"
+incidents: 1 total
+  RESOLVED           1
+store retention: not reported (this controller is from a release that does not report it)
+GPU inventory unknown: controller summary unavailable

@@ -687,6 +687,55 @@ func TestStatusHeldResize(t *testing.T) {
 	checkGolden(t, "status-held-resize.golden", []byte(out))
 }
 
+// A closed incident whose plan waits for an operator is a line of its own:
+// it still refuses a new replacement in its pool.
+func TestStatusUnsettledRemoveFirst(t *testing.T) {
+	inc := types.Incident{ID: "inc-1", State: types.StateResolved, Target: types.Target{Node: "n1", GPUIndex: -1},
+		RemoveFirst: &types.RemoveFirstRecord{RemoveFirstPlan: cloud.RemoveFirstPlan{Operation: "inc-1-a1", Pool: "gpu", Phase: cloud.RemoveFirstResizing},
+			Outcome: types.RemoveFirstNeedsOperator}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/incidents":
+			_ = json.NewEncoder(w).Encode([]types.Incident{inc})
+		case "/api/v1/pause":
+			_ = json.NewEncoder(w).Encode(map[string]bool{"paused": false})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	out, err := runCommand(t, server.URL, "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkGolden(t, "status-unsettled-remove-first.golden", []byte(out))
+}
+
+// An incident handed to an operator with its pool short prints the held line
+// and, after it, the line with the settlement command.
+func TestStatusUnsettledRemoveFirstNeedsHuman(t *testing.T) {
+	inc := types.Incident{ID: "inc-1", State: types.StateNeedsHuman, Target: types.Target{Node: "n1", GPUIndex: -1},
+		RemoveFirst: &types.RemoveFirstRecord{RemoveFirstPlan: cloud.RemoveFirstPlan{Operation: "inc-1-a1", Pool: "gpu", Phase: cloud.RemoveFirstResizing, State: map[string]string{
+			types.RemoveFirstHeldFor: types.RemoveFirstHeldForOperator, types.RemoveFirstHeldCurrent: "3", types.RemoveFirstHeldPlanned: "4"}},
+			Outcome: types.RemoveFirstNeedsOperator}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/incidents":
+			_ = json.NewEncoder(w).Encode([]types.Incident{inc})
+		case "/api/v1/pause":
+			_ = json.NewEncoder(w).Encode(map[string]bool{"paused": false})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	out, err := runCommand(t, server.URL, "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkGolden(t, "status-unsettled-remove-first-needs-human.golden", []byte(out))
+}
+
 // status leaves an observed incident that only records a GPU's lifetime count
 // out of the incident counts and says on one line how many GPUs have one. In
 // another state such an incident counts as any other.

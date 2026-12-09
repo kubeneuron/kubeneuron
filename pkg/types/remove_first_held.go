@@ -39,3 +39,16 @@ func RemoveFirstHeld(inc *Incident) string {
 	}
 	return ""
 }
+
+// RemoveFirstUnsettledLine is the status line of a plan left for an operator
+// and not settled, which refuses a new plan on its pool, also once its
+// incident is closed; "" otherwise. It is printed also when RemoveFirstHeld
+// shows the same plan, since only this line names the settlement command.
+func RemoveFirstUnsettledLine(inc *Incident) string {
+	r := inc.RemoveFirst
+	if !r.HoldsPool() {
+		return ""
+	}
+	return fmt.Sprintf("node pool %s: waits for an operator after incident %s (operation %s); a remove-first replacement in this pool is refused until %s",
+		r.Pool, inc.ID, r.Operation, SettlementCommand(inc.ID))
+}

@@ -30,6 +30,7 @@ func TestKeptSuccessorMigrationMarksExistingRows(t *testing.T) {
 		}
 	}
 	for _, stmt := range []string{
+		`ALTER TABLE incidents DROP COLUMN remove_first_unsettled`,
 		`ALTER TABLE incidents DROP COLUMN successor_kept`,
 		`DELETE FROM schema_version WHERE version >= 35`,
 	} {

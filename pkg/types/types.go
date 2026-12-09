@@ -476,6 +476,12 @@ type RemoveFirstRecord struct {
 // Open reports whether the plan has not ended yet.
 func (r *RemoveFirstRecord) Open() bool { return r != nil && r.Outcome == "" }
 
+// HoldsPool reports whether the plan was left for an operator, is not
+// settled yet and names its pool. A plan with no pool name holds no pool.
+func (r *RemoveFirstRecord) HoldsPool() bool {
+	return r != nil && r.Outcome == RemoveFirstNeedsOperator && r.Pool != ""
+}
+
 // Clone returns a deep copy.
 func (r *RemoveFirstRecord) Clone() *RemoveFirstRecord {
 	if r == nil {

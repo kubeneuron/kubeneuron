@@ -249,6 +249,9 @@ func cmdStatus() *cobra.Command {
 			if line := types.RemoveFirstHeld(inc); line != "" {
 				_, _ = fmt.Fprintln(out, line)
 			}
+			if line := types.RemoveFirstUnsettledLine(inc); line != "" {
+				_, _ = fmt.Fprintln(out, line)
+			}
 		}
 		_, _ = fmt.Fprint(out, providerHoldLines(c))
 		_, _ = fmt.Fprint(out, notificationDropLines(c))

@@ -36,6 +36,17 @@ var removeFirstDeadline = time.Hour
 // errPoolPlanOpen is another incident's plan still open on the same pool.
 var errPoolPlanOpen = errors.New("another remove-first replacement is open on the node pool")
 
+// errPoolHeldForOperator is another incident's plan on the same pool left
+// for an operator and not settled: the pool may still be short, so a new
+// plan would take its size now as the size to set it back to.
+var errPoolHeldForOperator = errors.New("node pool waits for an operator after another remove-first replacement")
+
+// poolHeldError is errPoolHeldForOperator with the text an operator reads.
+type poolHeldError struct{ msg string }
+
+func (e *poolHeldError) Error() string        { return e.msg }
+func (e *poolHeldError) Is(target error) bool { return target == errPoolHeldForOperator }
+
 // replaceRemoveFirst replaces the pinned node through a plan when the
 // provider needs one. handled is false when it does not: the caller replaces
 // by deleting only.
@@ -159,7 +170,8 @@ func (c *Controller) claimDeleteIntent(ctx context.Context, inc *types.Incident,
 	return c.saveRemoveFirst(ctx, inc, rec, deleteIntentAction, "recorded the removal target before sending the delete")
 }
 
-// poolPlanOpen is another incident's open plan on the pool of rec, read in tx.
+// poolPlanOpen is another incident's open plan on the pool of rec, or one
+// left for an operator and not settled, read in tx.
 func poolPlanOpen(ctx context.Context, tx store.Tx, inc *types.Incident, rec *types.RemoveFirstRecord) error {
 	open, err := tx.ListIncidents(ctx, store.IncidentFilter{OpenRemoveFirst: true})
 	if err != nil {
@@ -168,6 +180,18 @@ func poolPlanOpen(ctx context.Context, tx store.Tx, inc *types.Incident, rec *ty
 	for _, other := range open {
 		if other.ID != inc.ID && other.RemoveFirst.Pool == rec.Pool && providerOf(other) == providerOf(inc) {
 			return fmt.Errorf("%w: incident %s is still setting node pool %s back to its size (operation %s); waiting", errPoolPlanOpen, other.ID, rec.Pool, other.RemoveFirst.Operation)
+		}
+	}
+	held, err := tx.ListIncidents(ctx, store.IncidentFilter{UnsettledRemoveFirst: true})
+	if err != nil {
+		return err
+	}
+	// A record with no pool name holds no pool: it cannot be told apart from
+	// another one without a name.
+	for _, other := range held {
+		if other.ID != inc.ID && rec.Pool != "" && other.RemoveFirst.Pool == rec.Pool && providerOf(other) == providerOf(inc) {
+			return &poolHeldError{fmt.Sprintf("node pool %s waits for an operator after incident %s (operation %s): check the pool's size, set it back if it is short, and run %s; this repair is refused until then",
+				rec.Pool, other.ID, other.RemoveFirst.Operation, settlementCommand(other.ID))}
 		}
 	}
 	return nil

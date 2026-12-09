@@ -75,6 +75,10 @@ type IncidentFilter struct {
 	// OpenRemoveFirst keeps only incidents whose planned remove-first
 	// replacement has not ended.
 	OpenRemoveFirst bool
+	// UnsettledRemoveFirst keeps only incidents whose remove-first
+	// replacement was left for an operator, is not settled yet and names
+	// its pool.
+	UnsettledRemoveFirst bool
 	// ActiveSince keeps incidents whose lifetime reaches into [ActiveSince,
 	// now): everything not lifecycle-terminal is kept regardless of when it
 	// opened, and a terminal incident is kept when it ended at or after the
