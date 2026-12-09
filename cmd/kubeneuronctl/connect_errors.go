@@ -31,7 +31,8 @@ func (e *connectError) Error() string {
 const tokenCommand = `export KUBENEURONCTL_TOKEN=$(kubectl -n kube-neuron get secret kubeneuron-operator-api-token -o jsonpath='{.data.token}' | base64 -d)`
 
 // explainTransport explains a request that got no HTTP response. Errors it
-// does not recognise are returned unchanged.
+// does not recognise are returned as they are, except that the request's URL
+// is named without credentials or query.
 func explainTransport(base, command string, err error) error {
 	cause := redactedCause(err)
 	var expired x509.CertificateInvalidError
@@ -56,6 +57,9 @@ func explainTransport(base, command string, err error) error {
 		return &connectError{"The controller answered over plain HTTP. Use an http:// address in --server only through a port-forward or another trusted connection: over plain HTTP the API token is sent unencrypted", cause}
 	case errors.As(err, &dns), errors.As(err, &op) && op.Op == "dial":
 		return &connectError{fmt.Sprintf("Cannot reach the controller at %s. If it runs in a cluster, start a port-forward in another terminal first; for a default install: kubectl -n kube-neuron port-forward service/kubeneuron-controller 8080:8080", redactURL(base)), cause}
+	}
+	if urlErr, ok := err.(*url.Error); ok {
+		return redactedURLError(urlErr)
 	}
 	return err
 }
@@ -119,15 +123,21 @@ func firstLine(body string) string {
 	return line
 }
 
-// redactedCause is err's text with any URL credentials removed.
+// redactedCause is err's text with any URL credentials and query removed.
 func redactedCause(err error) string {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
-		copied := *urlErr
-		copied.URL = redactURL(urlErr.URL)
-		return copied.Error()
+		return redactedURLError(urlErr).Error()
 	}
 	return err.Error()
+}
+
+// redactedURLError is a copy of err that names the request's URL without
+// credentials or query; it wraps the same cause.
+func redactedURLError(err *url.Error) *url.Error {
+	copied := *err
+	copied.URL = withoutQuery(redactURL(err.URL))
+	return &copied
 }
 
 func redactURL(raw string) string {

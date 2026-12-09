@@ -140,18 +140,19 @@ func (c *client) doHeaders(method, path string, in, out any, headers map[string]
 }
 
 // responseFailure reads an error response. A status the person can act on is
-// explained; any other keeps the method, path, status and body.
+// explained; any other keeps the method, path without its query, status and
+// body.
 func (c *client) responseFailure(method, path string, resp *http.Response) error {
 	detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	body := string(detail)
 	state := types.IncidentState(resp.Header.Get("X-Incident-Terminal-State"))
 	if state.Terminal() && (resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusBadRequest) {
-		return &types.TerminalIncidentError{State: state, Err: fmt.Errorf("%s %s: %s", method, path, resp.Status)}
+		return &types.TerminalIncidentError{State: state, Err: fmt.Errorf("%s %s: %s", method, withoutQuery(path), resp.Status)}
 	}
 	if explained := explainResponse(resp, body, c.command, c.token != ""); explained != nil {
 		return &responseError{resp.StatusCode, explained}
 	}
-	return &responseError{resp.StatusCode, fmt.Errorf("%s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(body))}
+	return &responseError{resp.StatusCode, fmt.Errorf("%s %s: %s: %s", method, withoutQuery(path), resp.Status, strings.TrimSpace(body))}
 }
 
 func (c *client) doBytes(method, path string, payload []byte, contentType string, out any, headers map[string]string) error {
@@ -207,10 +208,17 @@ func decodeAnswer(body io.Reader, out any) error {
 // names the path without its query, which can carry the actor's name.
 func holdsObject(err error, method, path, what string, holds func() bool) error {
 	if errors.As(err, new(emptyAnswer)) || (err == nil && !holds()) {
-		path, _, _ = strings.Cut(path, "?")
-		return fmt.Errorf("%s %s: the answer holds no %s", method, path, what)
+		return fmt.Errorf("%s %s: the answer holds no %s", method, withoutQuery(path), what)
 	}
 	return err
+}
+
+// withoutQuery is a request path or URL without its query string, which can
+// carry the actor's name. Error texts name a request this way; the request
+// itself is sent with its query.
+func withoutQuery(path string) string {
+	path, _, _ = strings.Cut(path, "?")
+	return path
 }
 
 // holdsString reports whether v, a decoded JSON answer, is an object whose
