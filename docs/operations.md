@@ -654,11 +654,17 @@ again, which can leave an extra billed node.
 When an add-first replacement is abandoned after its incident ended or went on
 to another attempt, KubeNeuron may keep the new machine: the node it was to
 replace is gone, the new node runs workloads, the pool no longer confirms
-which machine is the new one, or the cloud did not confirm a removal. The machine keeps running and is billed. KubeNeuron then sends one
-`successor_kept` notice with the machine's short name and pool, what to check,
-and the settlement command above for that incident. The notice is sent again,
-with pauses from 1 to 15 minutes, until a notification channel accepts it,
-also while automation is paused. `kubeneuronctl incidents show <id>` shows
+which machine is the new one, or the cloud did not confirm a removal. The
+machine keeps running and is billed. KubeNeuron then sends a `successor_kept`
+notice with the machine's short name and pool, what to check, and the settlement
+command above for that incident. While no notification channel has accepted the
+notice, KubeNeuron sends it again, also while automation is paused: it waits
+about 2 minutes before the second send, about 5 before the third, about 15
+before the fourth, and then about 15 minutes between sends. A channel can get
+the notice more than once: when it took the notice but did not answer in time,
+when the first send was still waiting in its queue behind earlier notices at the
+time of the resend, or when KubeNeuron could not record that a channel had
+accepted it. `kubeneuronctl incidents show <id>` shows
 `notice: sent <time>`, `pending`, `not sent (no notification channel)`, or
 `not sent (the operation was settled first)` where the settlement command ran
 before a channel accepted the notice.
