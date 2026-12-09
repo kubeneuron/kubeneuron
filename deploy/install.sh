@@ -831,7 +831,7 @@ previous_permission=$(operator_permission <<<"$previous_args")
 # re-run remembers it. off_gpu_labels selects the nodes without these labels,
 # as the operator's affinity does, for every check of GPU nodes below.
 off_gpu_labels='nvidia.com/gpu.present!=true,!cloud.google.com/gke-accelerator,!eks.amazonaws.com/instance-gpu-count,!karpenter.azure.com/sku-gpu-manufacturer,nvidia.com/gpu!=true,neuron.amazonaws.com/present!=true'
-# The same without the two Neuron labels, for the NVIDIA host tooling line:
+# The same without the Neuron label, for the NVIDIA host tooling line:
 # a Neuron node is not a GPU node there.
 off_nvidia_gpu_labels='nvidia.com/gpu.present!=true,!cloud.google.com/gke-accelerator,!eks.amazonaws.com/instance-gpu-count,!karpenter.azure.com/sku-gpu-manufacturer,nvidia.com/gpu!=true'
 # gpu_node_count prints how many nodes have a GPU: one of these labels or, on
