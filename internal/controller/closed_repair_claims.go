@@ -75,10 +75,11 @@ func releasedAfterClose(inc *types.Incident, trail func() ([]*types.AuditEntry, 
 // closed incident still holds although its close would have released it, as
 // when a pass took the claim for an incident it had read before an operator
 // resolved it, or as when a cloud operation that kept the claim at the close
-// ended after it. Until then every later incident on the node waits for the
-// closed one. It also lets go the incidents that still wait for a closed
-// incident whose claim went with its vanished node. The incidents that
-// waited take the repair on their next pass.
+// ended after it. Its claim on a node-wide step goes with it, as at the
+// close. Until then every later incident on the node, and every repair step
+// on it, waits for the closed one. It also lets go the incidents that still
+// wait for a closed incident whose claim went with its vanished node. The
+// incidents that waited take the repair on their next pass.
 func (c *Controller) releaseRepairsOfClosedIncidents(ctx context.Context) {
 	claims, err := c.store.ListRepairClaims(ctx)
 	if err != nil {
@@ -126,8 +127,14 @@ func (c *Controller) releaseRepairsOfClosedIncidents(ctx context.Context) {
 			if gone {
 				node = inc.Target.Node
 				result = fmt.Sprintf("Released the incidents that waited for this incident's repair of node %s after it closed.", node)
-			} else if err := tx.ReleaseNodeRemediation(ctx, owner); err != nil {
-				return err
+			} else {
+				if err := tx.ReleaseNodeRemediation(ctx, owner); err != nil {
+					return err
+				}
+				// The claim on its node-wide step goes too, as at the close.
+				if err := tx.ReleaseHeldRepairStep(ctx, owner); err != nil {
+					return err
+				}
 			}
 			released = true
 			return tx.AppendAudit(ctx, &types.AuditEntry{

@@ -3,10 +3,10 @@
 package controller
 
 // An incident closed while one of its cloud operations was open keeps the
-// repair of its node until the operation ends. The settlement command takes
-// only an operation that has not ended, so once the operation ends after the
-// close the janitors release the claim, and the incidents that waited go on
-// as when it ended before the close. That holds as well when the node
+// repair of its node, and its claim on a node-wide step, until the operation
+// ends. The settlement command takes only an operation that has not ended, so
+// once the operation ends after the close the janitors release both, and the
+// incidents that waited go on as when it ended before the close. That holds as well when the node
 // vanished and the inventory sync dropped the claim, but the incidents that
 // waited were still linked to the closed one. An operation left for an
 // operator keeps the claim until the operator settles it.
@@ -79,6 +79,39 @@ var operationEndings = []operationEnding{
 	{true, types.SuccessorHandedOver, true},
 }
 
+// takeNodeStep claims a node-wide step on the test's node for id, as a
+// replacement step does, or a reboot when actionID names its action.
+func takeNodeStep(t *testing.T, st *storesqlite.Store, id, actionID string) {
+	t.Helper()
+	if err := st.WithTx(t.Context(), func(tx store.Tx) error {
+		ok, err := tx.ClaimRepairStep(t.Context(), claimNode, claimNodeUID, id, actionID, false, time.Now())
+		if err == nil && !ok {
+			t.Fatalf("%s could not claim a step on %s", id, claimNode)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// stepAdmitted says whether a step of id on the test's node, node-wide or on
+// a device, may start now. The claim it takes is let go again.
+func stepAdmitted(t *testing.T, st *storesqlite.Store, id string, device bool) bool {
+	t.Helper()
+	var admitted bool
+	if err := st.WithTx(t.Context(), func(tx store.Tx) error {
+		ok, err := tx.ClaimRepairStep(t.Context(), claimNode, claimNodeUID, id, "probe", device, time.Now())
+		if err != nil || !ok {
+			return err
+		}
+		admitted = true
+		return tx.ReleaseRepairStep(t.Context(), id)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return admitted
+}
+
 func (e operationEnding) String() string {
 	if e.successor {
 		return "successor " + e.outcome
@@ -115,6 +148,7 @@ func TestTheRepairIsReleasedOnceTheCloudOperationEnds(t *testing.T) {
 							!auditHas(trail(t, st, next.ID), "wait-for-node-repair", "node repair is owned by incident "+first.ID) {
 							t.Fatalf("next incident %s, want EVALUATING, waiting for %s%s", got.State, first.ID, dump(trail(t, st, next.ID)))
 						}
+						takeNodeStep(t, st, first.ID, "")
 						ending.open(ctx, t, st, first.ID)
 
 						events := []func(*Controller){
@@ -147,6 +181,12 @@ func TestTheRepairIsReleasedOnceTheCloudOperationEnds(t *testing.T) {
 						c.releaseRepairsOfClosedIncidents(ctx)
 
 						released := countAudit(trail(t, st, next.ID), "node-repair-released")
+						// The node's incarnation that vanished took the step's claim with it.
+						for _, device := range []bool{false, true} {
+							if got, want := stepAdmitted(t, st, next.ID, device), !ending.held || vanish; got != want {
+								t.Fatalf("a step of the next incident (on a device: %v) admitted %v, want %v%s", device, got, want, dump(trail(t, st, next.ID)))
+							}
+						}
 						if ending.held {
 							want := first.ID
 							if vanish {
