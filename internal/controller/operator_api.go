@@ -212,14 +212,15 @@ func (c *Controller) ResolveIncident(ctx context.Context, id, actor, reason stri
 	if err != nil {
 		return err
 	}
-	if err := c.transition(ctx, inc, types.StateResolved, actor, "manual-resolve",
-		firstNonBlank(reason, "manually resolved"), nil); err != nil {
-		return err
-	}
-	return c.notify(ctx, notify.NotifyEvent{
+	nctx, notice := withNotice(ctx, inc, types.StateResolved, notify.NotifyEvent{
 		Kind: notify.EventResolved, Incident: inc,
 		Message: fmt.Sprintf("manually resolved by %s: %s", actor, firstNonBlank(reason, "no reason given")),
 	})
+	if err := c.transition(nctx, inc, types.StateResolved, actor, "manual-resolve",
+		firstNonBlank(reason, "manually resolved"), nil); err != nil {
+		return err
+	}
+	return c.sendNotice(ctx, notice)
 }
 
 // ResolveIncidentRequest is the idempotent/optimistic-concurrency form
@@ -283,13 +284,14 @@ func (c *Controller) ResolveIncidentRequest(ctx context.Context, id, actor, reas
 		}
 		return incident, true, getErr
 	}
-	if err := c.transition(ctx, current, types.StateResolved, actor, "manual-resolve", firstNonBlank(reason, "manually resolved"), nil); err != nil {
-		return nil, false, err
-	}
-	if err := c.notify(ctx, notify.NotifyEvent{
+	nctx, notice := withNotice(ctx, current, types.StateResolved, notify.NotifyEvent{
 		Kind: notify.EventResolved, Incident: current,
 		Message: fmt.Sprintf("manually resolved by %s: %s", actor, firstNonBlank(reason, "no reason given")),
-	}); err != nil {
+	})
+	if err := c.transition(nctx, current, types.StateResolved, actor, "manual-resolve", firstNonBlank(reason, "manually resolved"), nil); err != nil {
+		return nil, false, err
+	}
+	if err := c.sendNotice(ctx, notice); err != nil {
 		// The transactional state transition/audit is the operation's durable
 		// result. Do not turn a notifier outage into a retry that appears
 		// successful yet cannot re-deliver from this request key.

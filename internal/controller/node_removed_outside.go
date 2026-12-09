@@ -159,12 +159,13 @@ func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Inc
 		params = map[string]string{"pool": pool}
 	}
 	c.log.Info("closing an incident whose node was removed outside KubeNeuron", "incident", inc.ID, "node", inc.Target.Node)
-	if err := c.transition(ctx, inc, types.StateSuperseded, "system", nodeRemovedOutsideAction, message, params); err != nil {
+	nctx, notice := withNotice(ctx, inc, types.StateSuperseded, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: message})
+	if err := c.transition(nctx, inc, types.StateSuperseded, "system", nodeRemovedOutsideAction, message, params); err != nil {
 		c.log.Warn("closing an incident whose node was removed outside KubeNeuron failed", "incident", inc.ID, "err", err)
 		return
 	}
 	c.nodeMarks.Delete(inc.ID)
-	if err := c.notify(ctx, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: message}); err != nil {
+	if err := c.sendNotice(ctx, notice); err != nil {
 		c.log.Warn("notifying the end of an incident whose node was removed outside KubeNeuron failed", "incident", inc.ID, "err", err)
 	}
 }
@@ -232,10 +233,11 @@ func (c *Controller) endIfNodeRecreated(ctx context.Context, inc *types.Incident
 	}
 	message := nodeRecreatedMessage(inc)
 	c.log.Info("closing an incident whose node was registered again as another object", "incident", inc.ID, "node", inc.Target.Node)
-	if err := c.transition(ctx, inc, types.StateSuperseded, "system", nodeRecreatedOutsideAction, message, nil); err != nil {
+	nctx, notice := withNotice(ctx, inc, types.StateSuperseded, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: message})
+	if err := c.transition(nctx, inc, types.StateSuperseded, "system", nodeRecreatedOutsideAction, message, nil); err != nil {
 		return true, err
 	}
-	if err := c.notify(ctx, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: message}); err != nil {
+	if err := c.sendNotice(ctx, notice); err != nil {
 		c.log.Warn("notifying the end of an incident whose node was registered again failed", "incident", inc.ID, "err", err)
 	}
 	return true, nil
@@ -382,12 +384,13 @@ func (c *Controller) followKeptSuccessor(ctx context.Context, inc *types.Inciden
 func (c *Controller) endWithKeptSuccessor(ctx context.Context, inc *types.Incident) {
 	message := keptSuccessorMessage(inc)
 	c.log.Info("closing an incident whose node was removed outside KubeNeuron after its successor was added", "incident", inc.ID, "node", inc.Target.Node, "successor", inc.Successor.Node)
-	if err := c.transition(ctx, inc, types.StateSuperseded, "system", nodeRemovedOutsideAction, message, map[string]string{"pool": inc.Successor.Pool}); err != nil {
+	nctx, notice := withNotice(ctx, inc, types.StateSuperseded, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: message})
+	if err := c.transition(nctx, inc, types.StateSuperseded, "system", nodeRemovedOutsideAction, message, map[string]string{"pool": inc.Successor.Pool}); err != nil {
 		c.log.Warn("closing an incident whose node was removed outside KubeNeuron failed", "incident", inc.ID, "err", err)
 		return
 	}
 	c.nodeMarks.Delete(inc.ID)
-	if err := c.notify(ctx, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: message}); err != nil {
+	if err := c.sendNotice(ctx, notice); err != nil {
 		c.log.Warn("notifying the end of an incident whose node was removed outside KubeNeuron failed", "incident", inc.ID, "err", err)
 	}
 }

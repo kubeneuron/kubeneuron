@@ -142,8 +142,12 @@ func withdrawalAnnouncement(trail []*types.AuditEntry, inc *types.Incident, step
 	}, notice
 }
 
+// sendWithdrawalNotice stores the notice right after the withdrawal's audit
+// entry and sends it; a stored notice is sent again until a channel accepts
+// it.
 func (c *Controller) sendWithdrawalNotice(ctx context.Context, inc *types.Incident, notice string) {
-	if err := c.notifier.Notify(ctx, notify.NotifyEvent{Kind: notify.EventActionTaken, Incident: inc, Message: notice}); err != nil {
+	n := c.addNoticeAlone(ctx, inc, "withdrawal", notify.NotifyEvent{Kind: notify.EventActionTaken, Incident: inc, Message: notice})
+	if err := c.sendNotice(ctx, n); err != nil {
 		c.log.Warn("withdrawal notice failed", "incident", inc.ID, "round", inc.ApprovalEpoch, "err", err)
 	}
 }

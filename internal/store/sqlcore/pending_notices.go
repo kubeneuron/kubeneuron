@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package sqlcore
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+// AddPendingNotice stores n in the transaction or statement of q. The dedup
+// key is unique among the waiting notices, so a writer that repeats a write
+// it already made does not queue the notice twice.
+func (q *Queries) AddPendingNotice(ctx context.Context, n *store.PendingNotice) (bool, error) {
+	if n.IncidentID == "" || n.Kind == "" || n.DedupKey == "" {
+		return false, fmt.Errorf("pending notice: incident, kind and dedup key are required")
+	}
+	if n.CreatedAt.IsZero() {
+		n.CreatedAt = time.Now()
+	}
+	var id int64
+	err := q.db.QueryRowContext(ctx, `
+		INSERT INTO pending_notices (kind, incident_id, node, state, dedup_key, message, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT DO NOTHING
+		RETURNING id`,
+		n.Kind, n.IncidentID, n.Node, string(n.State), n.DedupKey, n.Message, ts(n.CreatedAt)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store pending notice: %w", err)
+	}
+	n.ID = id
+	return true, nil
+}
+
+func (q *Queries) ListPendingNotices(ctx context.Context) ([]*store.PendingNotice, error) {
+	rows, err := q.db.QueryContext(ctx, `
+		SELECT id, kind, incident_id, node, state, dedup_key, message, created_at
+		FROM pending_notices ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []*store.PendingNotice
+	for rows.Next() {
+		var n store.PendingNotice
+		var state, created string
+		if err := rows.Scan(&n.ID, &n.Kind, &n.IncidentID, &n.Node, &state, &n.DedupKey, &n.Message, &created); err != nil {
+			return nil, err
+		}
+		n.State, n.CreatedAt = types.IncidentState(state), parseTS(created)
+		out = append(out, &n)
+	}
+	return out, rows.Err()
+}
+
+func (q *Queries) OlderPendingNotice(ctx context.Context, incidentID string, id int64) (bool, error) {
+	var one int
+	err := q.db.QueryRowContext(ctx, `
+		SELECT 1 FROM pending_notices WHERE incident_id=? AND id<? LIMIT 1`, incidentID, id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (q *Queries) DeletePendingNotice(ctx context.Context, id int64) error {
+	_, err := q.db.ExecContext(ctx, `DELETE FROM pending_notices WHERE id=?`, id)
+	return err
+}
+
+func (q *Queries) SetPendingNoticeMessage(ctx context.Context, id int64, message string) error {
+	_, err := q.db.ExecContext(ctx, `UPDATE pending_notices SET message=? WHERE id=?`, message, id)
+	return err
+}

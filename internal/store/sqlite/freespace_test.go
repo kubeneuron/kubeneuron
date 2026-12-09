@@ -174,4 +174,4 @@ func TestOpenRefusesAnIndexBuildWithoutTheSpaceForIt(t *testing.T) {
 }
 
 // latestSchema is the version of the last migration.
-const latestSchema = 44
+const latestSchema = 45

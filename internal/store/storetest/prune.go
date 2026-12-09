@@ -439,4 +439,5 @@ var PruneIndexes = map[string]string{
 	"incident batch":  "idx_incidents_ended",
 	"incident rows 0": "idx_approvals_incident",
 	"incident rows 3": "idx_actions_incident",
+	"incident rows 4": "idx_pending_notices_incident",
 }

@@ -93,7 +93,8 @@ func (c *Controller) resolveAgentDownOnReportingNodes(ctx context.Context) {
 		}
 		c.log.Info("closing an agent-down incident: the node's agent reports again",
 			"incident", inc.ID, "node", inc.Target.Node, "agent_last_seen", seen.UTC().Format(time.RFC3339))
-		if err := c.transition(ctx, inc, types.StateResolved, "system", "agent-reports-again", agentReportsAgainMessage, nil); err != nil {
+		nctx, notice := withNotice(ctx, inc, types.StateResolved, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: agentReportsAgainMessage})
+		if err := c.transition(nctx, inc, types.StateResolved, "system", "agent-reports-again", agentReportsAgainMessage, nil); err != nil {
 			if !errors.Is(err, store.ErrConflict) {
 				c.log.Warn("closing an agent-down incident whose agent reports again failed", "incident", inc.ID, "err", err)
 			}
@@ -106,7 +107,7 @@ func (c *Controller) resolveAgentDownOnReportingNodes(ctx context.Context) {
 		if c.flap != nil {
 			c.flap.RecordResolved(inc.Target, inc.Class)
 		}
-		_ = c.notify(ctx, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: agentReportsAgainMessage})
+		_ = c.sendNotice(ctx, notice)
 	}
 }
 

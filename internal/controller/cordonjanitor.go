@@ -759,18 +759,17 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 				continue
 			}
 		}
-		if err := c.transition(ctx, inc, types.StateResolved, "system", action, message, nil); err != nil {
+		nctx, notice := withNotice(ctx, inc, types.StateResolved, notify.NotifyEvent{
+			Kind: notify.EventResolved, Incident: inc, Message: message,
+		})
+		if err := c.transition(nctx, inc, types.StateResolved, "system", action, message, nil); err != nil {
 			closeFailed(err)
 			continue
 		}
 		if c.flap != nil {
 			c.flap.RecordResolved(inc.Target, inc.Class)
 		}
-		if c.notifier != nil {
-			_ = c.notifier.Notify(ctx, notify.NotifyEvent{
-				Kind: notify.EventResolved, Incident: inc, Message: message,
-			})
-		}
+		_ = c.sendNotice(ctx, notice)
 	}
 }
 

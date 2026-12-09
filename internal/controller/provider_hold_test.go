@@ -335,8 +335,9 @@ func TestProviderHoldIsNotToldAgainAfterARestart(t *testing.T) {
 	}
 }
 
-// A notification the channels did not take is sent again on the next check,
-// and is not sent once they took it.
+// A notification the channels did not take is stored, so it counts as told
+// and the checks do not send it again: the sweep sends it again until the
+// channels take it, and not after.
 func TestProviderHoldNotificationSentAgainUntilTaken(t *testing.T) {
 	p := &changingEligibilityPlatform{}
 	c, st := stackTestController(t, p)
@@ -349,11 +350,8 @@ func TestProviderHoldNotificationSentAgainUntilTaken(t *testing.T) {
 	}
 	step := &playbook.Step{Action: "platform.replace_node"}
 	holdingEligibility(p, unconfirmedHold)
-	for i, want := range []string{
-		providerRecoveryUnavailable,
-		providerRecoveryUnavailable + "," + providerRecoveryNotified,
-		providerRecoveryUnavailable + "," + providerRecoveryNotified,
-	} {
+	want := providerRecoveryUnavailable + "," + providerRecoveryNotified
+	for i := range 3 {
 		if !recheck(t, c, inc, step) {
 			t.Fatalf("check %d: not held", i)
 		}
@@ -361,8 +359,18 @@ func TestProviderHoldNotificationSentAgainUntilTaken(t *testing.T) {
 			t.Fatalf("check %d: audit=%s", i, got)
 		}
 	}
+	if events, _ := notifier.counts(); events != 0 {
+		t.Fatalf("notifications before the sweep=%d, want 0", events)
+	}
+	for range 2 {
+		makeDue(c)
+		c.sweepPendingNotices(ctx)
+	}
 	if events, _ := notifier.counts(); events != 1 {
 		t.Fatalf("notifications=%d, want 1", events)
+	}
+	if waiting, err := st.ListPendingNotices(ctx); err != nil || len(waiting) != 0 {
+		t.Fatalf("waiting after the channels took it = %d, %v", len(waiting), err)
 	}
 }
 

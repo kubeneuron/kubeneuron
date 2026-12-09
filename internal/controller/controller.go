@@ -40,6 +40,7 @@ type Controller struct {
 	trainingRoutes   trainingRouteCache
 	approvalRetry    approvalRedelivery
 	successorNotices successorNotices
+	pendingNotices   pendingNoticeSchedule
 	store            store.Store
 	sink             store.EventSink
 	gate             *safety.Gate
@@ -1054,8 +1055,8 @@ func (c *Controller) ingestTx(ctx context.Context, tx store.Tx, sig types.Signal
 		if owner != nil {
 			return ingestOutcome{}, recordReplacedNodeSignal(ctx, tx, owner, sig, node, false)
 		}
-		opened, err := c.openIncidentTx(ctx, tx, sig, node.identity)
-		return ingestOutcome{opened: opened}, err
+		opened, notice, err := c.openIncidentTx(ctx, tx, sig, node.identity)
+		return ingestOutcome{opened: opened, notice: notice}, err
 	case err != nil:
 		return ingestOutcome{}, err
 	}
@@ -1188,9 +1189,11 @@ func recordAgentDeviceJoin(ctx context.Context, tx store.Tx, inc *types.Incident
 // incident or notify about one that never became durable.
 type ingestOutcome struct {
 	opened *types.Incident
+	// notice is the stored row of opened's notice; 0 when none was stored.
+	notice int64
 }
 
-func (c *Controller) openIncidentTx(ctx context.Context, tx store.Tx, sig types.Signal, identity *cloud.NodeIdentity) (*types.Incident, error) {
+func (c *Controller) openIncidentTx(ctx context.Context, tx store.Tx, sig types.Signal, identity *cloud.NodeIdentity) (*types.Incident, int64, error) {
 	now := time.Now()
 	dryRun := true
 	if limits := c.runtimeConfig(ctx).SafetyLimits; limits != nil {
@@ -1229,14 +1232,14 @@ func (c *Controller) openIncidentTx(ctx context.Context, tx store.Tx, sig types.
 	// report counts them later, when the inventory may have changed.
 	node, err := tx.GetNode(ctx, inc.Target.Node)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, err
+		return nil, 0, err
 	}
 	if node != nil {
 		inc.RepairNodeUID = node.UID
 	}
 	inc.Accelerators = incidentAccelerators(node, inc)
 	if err := tx.CreateIncident(ctx, inc); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	// A manual trigger is opened by the person who sent it.
 	opener := "system"
@@ -1249,9 +1252,18 @@ func (c *Controller) openIncidentTx(ctx context.Context, tx store.Tx, sig types.
 		Actor: opener, Action: "open",
 		Params: sig.Evidence, DryRun: inc.DryRun,
 	}); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return inc, nil
+	// The notice is stored with the incident. Why an agent-down incident's
+	// agent does not start is read after the commit and added to it then.
+	notice, err := c.addNotice(ctx, tx, &store.PendingNotice{
+		Kind: string(notify.EventOpened), IncidentID: inc.ID, Node: inc.Target.Node, State: inc.State,
+		DedupKey: inc.ID + "/" + string(notify.EventOpened), Message: openedMessage(inc, ""),
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return inc, notice, nil
 }
 
 func (c *Controller) afterSignalCommitted(ctx context.Context, sig types.Signal, outcome ingestOutcome) error {
@@ -1273,10 +1285,17 @@ func (c *Controller) afterSignalCommitted(ctx context.Context, sig types.Signal,
 	refusal := c.agentDownRefusal(ctx, opened)
 	c.recordEvidence(ctx, opened, sig.Source, refusal)
 	metrics.IncidentsOpened.WithLabelValues(string(opened.Class)).Inc()
-	return c.notify(ctx, notify.NotifyEvent{
-		Kind: notify.EventOpened, Incident: opened,
-		Message: openedMessage(opened, refusal),
-	})
+	notice := &storedNotice{
+		ev:         notify.NotifyEvent{Kind: notify.EventOpened, Incident: opened, Message: openedMessage(opened, refusal)},
+		incidentID: opened.ID, to: opened.State, id: outcome.notice,
+	}
+	if ps, ok := c.store.(store.PendingNoticeStore); ok && notice.id != 0 && notice.ev.Message != openedMessage(opened, "") {
+		if err := ps.SetPendingNoticeMessage(ctx, notice.id, notice.ev.Message); err != nil {
+			// Sent now with it; sent again, if it must be, without it.
+			c.log.Warn("could not add to the stored notice of an opened incident", "incident", opened.ID, "err", err)
+		}
+	}
+	return c.sendNotice(ctx, notice)
 }
 
 // openedMessage is the notification of a new incident. For an observe-only

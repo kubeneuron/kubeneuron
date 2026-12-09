@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -29,6 +30,7 @@ func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident
 	c.policyAssessedMu.Lock()
 	newHold := false
 	send := false
+	var noticeID int64
 	err := c.store.WithTx(ctx, func(tx store.Tx) error {
 		trail, err := tx.AuditTrail(ctx, inc.ID)
 		if err != nil {
@@ -74,7 +76,15 @@ func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident
 			return nil
 		}
 		send = true
-		return appendRow("notify-pending", msg)
+		if err := appendRow("notify-pending", msg); err != nil {
+			return err
+		}
+		noticeID, err = c.addNotice(ctx, tx, &store.PendingNotice{
+			Kind: string(notify.EventNeedsHuman), IncidentID: inc.ID, Node: inc.Target.Node, State: inc.State,
+			DedupKey: fmt.Sprintf("%s/%s/recovery-hold/%d", inc.ID, notify.EventNeedsHuman, time.Now().UnixNano()),
+			Message:  msg,
+		})
+		return err
 	})
 	if err == nil {
 		delete(c.policyAssessed, inc.ID)
@@ -89,7 +99,10 @@ func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident
 	if !send {
 		return nil
 	}
-	if err := c.notify(ctx, notify.NotifyEvent{Incident: inc, Kind: notify.EventNeedsHuman, Message: msg}); err != nil {
+	// A stored notice is sent again until a channel accepts it, so it
+	// counts as told once stored.
+	notice := &storedNotice{ev: notify.NotifyEvent{Incident: inc, Kind: notify.EventNeedsHuman, Message: msg}, incidentID: inc.ID, to: inc.State, id: noticeID}
+	if err := c.sendNotice(ctx, notice); err != nil && noticeID == 0 {
 		return err
 	}
 	return c.appendAudit(ctx, inc, "system", "notified", msg)

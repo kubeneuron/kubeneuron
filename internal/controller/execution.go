@@ -577,16 +577,17 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		// A simulated step's output is the controller's own sentence.
 		note, detail = output, ""
 	}
-	if err := c.transitionWithRepairStep(ctx, inc, next, "system", step.Name, note, withDetail(step.Params, detail), "", true); err != nil {
+	// What the step reported comes from the node's agent or the cloud: it
+	// stays in the audit's detail with the transition below.
+	nctx, notice := withNotice(ctx, inc, next, notify.NotifyEvent{
+		Kind: notify.EventActionTaken, Incident: inc,
+		Message: stepDoneMessage(step.Name, output != "", inc.ID),
+	})
+	if err := c.transitionWithRepairStep(nctx, inc, next, "system", step.Name, note, withDetail(step.Params, detail), "", true); err != nil {
 		c.log.Error("post-step transition failed", "incident", inc.ID, "err", err)
 		return
 	}
-	// What the step reported comes from the node's agent or the cloud: it
-	// stays in the audit's detail with the transition above.
-	if notifyErr := c.notify(ctx, notify.NotifyEvent{
-		Kind: notify.EventActionTaken, Incident: inc,
-		Message: stepDoneMessage(step.Name, output != "", inc.ID),
-	}); notifyErr != nil {
+	if notifyErr := c.sendNotice(ctx, notice); notifyErr != nil {
 		c.log.Warn("notification failed", "incident", inc.ID, "err", notifyErr)
 	}
 }
@@ -824,11 +825,12 @@ func (c *Controller) executeStep(ctx context.Context, inc *types.Incident, step 
 		if note == "" {
 			return okResult(inc, ""), nil
 		}
-		err := c.notify(ctx, notify.NotifyEvent{
+		// A stored note is sent again until a channel accepts it.
+		notice := c.addNoticeAlone(ctx, inc, "step-note", notify.NotifyEvent{
 			Kind: notify.EventActionTaken, Incident: inc,
 			Message: note,
 		})
-		if err != nil {
+		if err := c.sendNotice(ctx, notice); err != nil && notice.id == 0 {
 			return nil, err
 		}
 		return okResult(inc, step.Action+" delivered"), nil
@@ -1448,17 +1450,18 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 	inc.Playbook = next.Name
 	inc.StepIndex = 0
 	inc.Attempt++
-	if err := c.transitionWithRepairStep(ctx, inc, types.StateEvaluating, "system", "escalate",
+	nctx, notice := withNotice(ctx, inc, types.StateEvaluating, notify.NotifyEvent{
+		Kind: notify.EventActionTaken, Incident: inc,
+		Message: fmt.Sprintf("escalated to playbook %s: %s", next.Name, reason.withDetails(inc.ID)),
+	})
+	if err := c.transitionWithRepairStep(nctx, inc, types.StateEvaluating, "system", "escalate",
 		fmt.Sprintf("%s; escalating %s -> %s (attempt %d)", reason.said, previous, next.Name, inc.Attempt), withDetail(nil, reason.detail()), "", completed); err != nil {
 		return err
 	}
 	// Counted once written: a refused write, as when the incident changed
 	// after this pass read it, escalated nothing.
 	metrics.EscalationsTotal.Inc()
-	return c.notify(ctx, notify.NotifyEvent{
-		Kind: notify.EventActionTaken, Incident: inc,
-		Message: fmt.Sprintf("escalated to playbook %s: %s", next.Name, reason.withDetails(inc.ID)),
-	})
+	return c.sendNotice(ctx, notice)
 }
 
 // ladderEnd is h, the handover where the ladder ends, unless the cloud
@@ -1556,13 +1559,14 @@ func (c *Controller) quarantine(ctx context.Context, inc *types.Incident, reason
 
 func (c *Controller) quarantineAfterStep(ctx context.Context, inc *types.Incident, reason handover, completed bool) error {
 	reason = c.withRemovingSignals(ctx, inc, reason)
-	if err := c.handOver(ctx, inc, "system", "quarantine", reason, completed); err != nil {
-		return err
-	}
-	return c.notify(ctx, notify.NotifyEvent{
+	nctx, notice := withNotice(ctx, inc, types.StateNeedsHuman, notify.NotifyEvent{
 		Kind: notify.EventNeedsHuman, Incident: inc,
 		Message: reason.message(),
 	})
+	if err := c.handOver(nctx, inc, "system", "quarantine", reason, completed); err != nil {
+		return err
+	}
+	return c.sendNotice(ctx, notice)
 }
 
 // holdOnPausedNode moves a step held on a paused node to EVALUATING, where it

@@ -322,7 +322,10 @@ func (c *Controller) holdForProvider(ctx context.Context, inc *types.Incident, r
 	// Notify only queues the event, or drops it when the queue is full, and
 	// the log channel writes one line. A slow channel holds up neither the
 	// status lines nor the checks of other incidents.
-	if err := c.notify(ctx, notify.NotifyEvent{Incident: inc, Kind: kind, Message: msg}); err != nil {
+	// A stored notice is sent again until a channel accepts it, so it
+	// counts as told once stored.
+	notice := c.addNoticeAlone(ctx, inc, "provider-hold", notify.NotifyEvent{Incident: inc, Kind: kind, Message: msg})
+	if err := c.sendNotice(ctx, notice); err != nil && notice.id == 0 {
 		// Not recorded as told: the next check sends it again.
 		if c.log != nil {
 			c.log.Warn("provider hold notification failed", "incident", inc.ID, "err", err)

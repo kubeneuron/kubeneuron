@@ -88,6 +88,9 @@ func checkMigrated(t *testing.T, stores []*Store) {
 			t.Fatalf("schema_version holds %d rows, %d versions, newest %d; want %d, %d, %d", rows, versions, top, files, files, newest)
 		}
 		if _, err := s.SQL.Exec(`SELECT successor_kept FROM incidents LIMIT 0`); err != nil {
+			t.Fatalf("a store opened at the same time does not see migration 35: %v", err)
+		}
+		if _, err := s.SQL.Exec(`SELECT dedup_key FROM pending_notices LIMIT 0`); err != nil {
 			t.Fatalf("a store opened at the same time does not see the newest migration: %v", err)
 		}
 	}
@@ -105,9 +108,10 @@ func TestConcurrentOpensMigrateAnEmptySchemaOnce(t *testing.T) {
 	checkMigrated(t, stores)
 }
 
-// oneMigrationBehind leaves the store at dsn as the release before the
-// newest migration left it, holding one incident whose successor the newest
-// migration marks as kept.
+// oneMigrationBehind leaves the store at dsn as the release before migration
+// 35 left it, holding one incident whose successor migration 35 marks as
+// kept. The newer migrations are undone with it, so the newest the opens
+// apply is the one that changes rows.
 func oneMigrationBehind(t *testing.T, s *Store) {
 	t.Helper()
 	inc := testIncident("inc-kept")
@@ -116,10 +120,12 @@ func oneMigrationBehind(t *testing.T, s *Store) {
 		t.Fatal(err)
 	}
 	newest, _ := newestMigration(t)
-	if newest != 35 {
-		t.Fatalf("this test undoes migration 35 by hand, but the newest is %d: undo that one instead", newest)
+	if newest != 36 {
+		t.Fatalf("this test undoes migrations 35 and 36 by hand, but the newest is %d: undo that one too", newest)
 	}
 	for _, stmt := range []string{
+		`DROP TABLE pending_notices`,
+		`DELETE FROM schema_version WHERE version = 36`,
 		`ALTER TABLE incidents DROP COLUMN successor_kept`,
 		`DELETE FROM schema_version WHERE version = 35`,
 	} {

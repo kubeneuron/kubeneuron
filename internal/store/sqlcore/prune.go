@@ -22,6 +22,7 @@ type PruneStats struct {
 	Audit                  int64
 	Approvals              int64
 	ImpactPreviews         int64
+	PendingNotices         int64
 	OperationalResources   int64
 	OperationalIdempotency int64
 	OperationalAudit       int64
@@ -174,6 +175,7 @@ func pruneIncidentRows(n int) []string {
 		`DELETE FROM impact_previews WHERE incident_id IN ` + in,
 		`DELETE FROM audit_log WHERE incident_id IN ` + in,
 		`DELETE FROM actions WHERE incident_id IN ` + in,
+		`DELETE FROM pending_notices WHERE incident_id IN ` + in,
 		`DELETE FROM incidents WHERE id IN ` + in,
 	}
 }
@@ -355,7 +357,7 @@ func (c *Core) pruneIncidents(ctx context.Context, cutoff string, stats *PruneSt
 				return err
 			}
 			picked = len(ids)
-			counts := []*int64{&batch.Approvals, &batch.ImpactPreviews, &batch.Audit, &batch.Actions, &batch.Incidents}
+			counts := []*int64{&batch.Approvals, &batch.ImpactPreviews, &batch.Audit, &batch.Actions, &batch.PendingNotices, &batch.Incidents}
 			for i, query := range pruneIncidentRows(len(ids)) {
 				if *counts[i], err = q.execCount(ctx, query, ids...); err != nil {
 					return err
@@ -368,6 +370,7 @@ func (c *Core) pruneIncidents(ctx context.Context, cutoff string, stats *PruneSt
 		}
 		stats.Approvals += batch.Approvals
 		stats.ImpactPreviews += batch.ImpactPreviews
+		stats.PendingNotices += batch.PendingNotices
 		stats.Audit += batch.Audit
 		stats.Actions += batch.Actions
 		stats.Incidents += batch.Incidents

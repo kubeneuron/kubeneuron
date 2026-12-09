@@ -169,8 +169,9 @@ func (c *Controller) supersedeByOwner(ctx context.Context, inc *types.Incident, 
 		message += " Replacement node: " + replacement
 		params["replacement_node"] = replacement
 	}
-	if err := c.transition(ctx, inc, types.StateSuperseded, "system", machineReplacedAction, message, params); err != nil {
+	nctx, notice := withNotice(ctx, inc, types.StateSuperseded, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: message})
+	if err := c.transition(nctx, inc, types.StateSuperseded, "system", machineReplacedAction, message, params); err != nil {
 		return err
 	}
-	return c.notify(ctx, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: message})
+	return c.sendNotice(ctx, notice)
 }

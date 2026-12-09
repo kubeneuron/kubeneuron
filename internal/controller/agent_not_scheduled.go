@@ -97,7 +97,8 @@ func (c *Controller) resolveAgentDownOffAgentNodes(ctx context.Context) {
 		}
 		c.log.Info("closing an agent-down incident: spec.agent.nodeSelector no longer selects its node",
 			"incident", inc.ID, "node", inc.Target.Node, "selector", labels.Set(selector).String())
-		if err := c.transition(ctx, inc, types.StateResolved, "system", "agent-not-scheduled", agentNotScheduledMessage, nil); err != nil {
+		nctx, notice := withNotice(ctx, inc, types.StateResolved, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: agentNotScheduledMessage})
+		if err := c.transition(nctx, inc, types.StateResolved, "system", "agent-not-scheduled", agentNotScheduledMessage, nil); err != nil {
 			if !errors.Is(err, store.ErrConflict) {
 				c.log.Warn("closing an agent-down incident on a node the agent selector no longer selects failed", "incident", inc.ID, "err", err)
 			}
@@ -108,6 +109,6 @@ func (c *Controller) resolveAgentDownOffAgentNodes(ctx context.Context) {
 		// Not a recovery, so the flap detector does not count it: an agent
 		// that stops later on the node, selected again, opens an incident
 		// that is not taken for this one coming back.
-		_ = c.notify(ctx, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: agentNotScheduledMessage})
+		_ = c.sendNotice(ctx, notice)
 	}
 }

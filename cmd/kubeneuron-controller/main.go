@@ -1138,7 +1138,7 @@ func (p *retentionPass) run(ctx context.Context) {
 	deleted := []any{
 		"events", stats.Events, "outbox", stats.Outbox, "actions", stats.Actions,
 		"incidents", stats.Incidents, "audit", stats.Audit, "approvals", stats.Approvals,
-		"impact_previews", stats.ImpactPreviews, "operational_resources", stats.OperationalResources,
+		"impact_previews", stats.ImpactPreviews, "pending_notices", stats.PendingNotices, "operational_resources", stats.OperationalResources,
 		"idempotency_keys", stats.OperationalIdempotency, "operational_audit", stats.OperationalAudit,
 		"took", time.Since(pass.At).Round(time.Millisecond).String(),
 	}

@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/notify"
+	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+// An incident notice is stored with the change it reports, in the same
+// transaction, and stays stored until a notification channel accepts it: a
+// full delivery queue, a channel that refuses past its retries, or a
+// controller that stops before it hands the notice over does not lose it.
+// The leader sends a waiting notice again with the pauses of the
+// configuration notice. Only when to send next lives in memory, so after a
+// restart a waiting notice is sent on the first pass. A notice is sent only
+// when no older notice of its incident waits, so a channel gets an
+// incident's notices in the order they were written; a channel that accepted
+// a notice without the controller learning of it gets that notice again.
+var pendingNoticePauses = []time.Duration{2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
+
+// pendingNoticeKey carries, from the caller that will send a notice to the
+// transition that reports its change, the notice to store in that
+// transition's transaction.
+type pendingNoticeKey struct{}
+
+type storedNotice struct {
+	ev         notify.NotifyEvent
+	incidentID string
+	to         types.IncidentState
+	// id is the stored row, set once the transition commits; 0 when the
+	// store keeps no notices.
+	id int64
+}
+
+// withNotice returns ctx carrying ev, to be stored by the transition of
+// inc to to. The caller sends it with sendNotice once that transition
+// commits.
+func withNotice(ctx context.Context, inc *types.Incident, to types.IncidentState, ev notify.NotifyEvent) (context.Context, *storedNotice) {
+	n := &storedNotice{ev: ev, incidentID: inc.ID, to: to}
+	return context.WithValue(ctx, pendingNoticeKey{}, n), n
+}
+
+// takeNotice returns the notice the transition of inc to to stores, if the
+// caller attached one for that transition.
+func takeNotice(ctx context.Context, inc *types.Incident, to types.IncidentState) *storedNotice {
+	n, ok := ctx.Value(pendingNoticeKey{}).(*storedNotice)
+	if !ok || n.id != 0 || n.incidentID != inc.ID || n.to != to {
+		return nil
+	}
+	return n
+}
+
+// row is the stored form of n for inc, which the transaction has just
+// written at its new version.
+func (n *storedNotice) row(inc *types.Incident) *store.PendingNotice {
+	return &store.PendingNotice{
+		Kind: string(n.ev.Kind), IncidentID: inc.ID, Node: inc.Target.Node, State: n.to,
+		DedupKey: fmt.Sprintf("%s/%s/%d", inc.ID, n.ev.Kind, inc.Version),
+		Message:  n.ev.Message,
+	}
+}
+
+// addNotice stores n, if the store keeps notices, in tx. It returns the
+// row's ID, or 0 when a row with its key is already waiting.
+func (c *Controller) addNotice(ctx context.Context, tx store.Tx, p *store.PendingNotice) (int64, error) {
+	if _, ok := c.store.(store.PendingNoticeStore); !ok {
+		return 0, nil
+	}
+	if _, err := tx.AddPendingNotice(ctx, p); err != nil {
+		return 0, err
+	}
+	return p.ID, nil
+}
+
+// addNoticeAlone stores ev on its own, for a notice that no transaction of
+// its incident writes, and returns the ID to send it by.
+func (c *Controller) addNoticeAlone(ctx context.Context, inc *types.Incident, label string, ev notify.NotifyEvent) *storedNotice {
+	n := &storedNotice{ev: ev, incidentID: inc.ID, to: inc.State}
+	ps, ok := c.store.(store.PendingNoticeStore)
+	if !ok {
+		return n
+	}
+	p := &store.PendingNotice{
+		Kind: string(ev.Kind), IncidentID: inc.ID, Node: inc.Target.Node, State: inc.State,
+		DedupKey: fmt.Sprintf("%s/%s/%s/%d", inc.ID, ev.Kind, label, time.Now().UnixNano()),
+		Message:  ev.Message,
+	}
+	if _, err := ps.AddPendingNotice(ctx, p); err != nil {
+		// Sent once, as before notices were stored.
+		c.log.Warn("could not store an incident notice; sending it once", "incident", inc.ID, "kind", ev.Kind, "err", err)
+		return n
+	}
+	n.id = p.ID
+	return n
+}
+
+// sendNotice sends n, stored or not. A stored notice waits for the sweep
+// while an older notice of its incident waits.
+func (c *Controller) sendNotice(ctx context.Context, n *storedNotice) error {
+	ps, ok := c.store.(store.PendingNoticeStore)
+	if n.id == 0 || !ok {
+		return c.notify(ctx, n.ev)
+	}
+	older, err := ps.OlderPendingNotice(ctx, n.incidentID, n.id)
+	if err != nil {
+		c.log.Warn("could not read the incident's waiting notices; the next pass sends this one", "incident", n.incidentID, "kind", n.ev.Kind, "err", err)
+		return nil
+	}
+	if older {
+		return nil
+	}
+	return c.deliverNotice(ctx, ps, n.id, n.incidentID, func() notify.NotifyEvent { return n.ev })
+}
+
+// pendingNoticeSchedule is when each waiting notice is to be sent next, by
+// row.
+type pendingNoticeSchedule struct {
+	mu    sync.Mutex
+	slots map[int64]*noticeSlot
+}
+
+// due reports whether row id is to be sent now, and if so records the send
+// and how many sends came before it in this process.
+func (r *pendingNoticeSchedule) due(id int64, now time.Time) (bool, int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.slots == nil {
+		r.slots = map[int64]*noticeSlot{}
+	}
+	s := r.slots[id]
+	if s == nil {
+		s = &noticeSlot{}
+		r.slots[id] = s
+	} else if now.Before(s.at) {
+		return false, 0
+	}
+	s.at = now.Add(jitter(pendingNoticePauses[min(s.attempt, len(pendingNoticePauses)-1)]))
+	s.attempt++
+	return true, s.attempt - 1
+}
+
+func (r *pendingNoticeSchedule) forget(id int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.slots, id)
+}
+
+// keep forgets every row but those in waiting.
+func (r *pendingNoticeSchedule) keep(waiting map[int64]bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id := range r.slots {
+		if !waiting[id] {
+			delete(r.slots, id)
+		}
+	}
+}
+
+// deliverNotice sends row id, if due, and deletes it when a channel accepts
+// it. With no channel but the log, the row is deleted once the log has it.
+// event builds the notice only when it is sent, so a pass with nothing due
+// reads no incident.
+func (c *Controller) deliverNotice(ctx context.Context, ps store.PendingNoticeStore, id int64, incident string, event func() notify.NotifyEvent) error {
+	if len(notify.Channels(c.notifier)) == 0 {
+		ev := event()
+		err := c.notify(ctx, ev)
+		c.dropNotice(ps, id, incident, ev.Kind, "")
+		return err
+	}
+	due, before := c.pendingNotices.due(id, time.Now())
+	if !due {
+		return nil
+	}
+	ev := event()
+	if before == 1 {
+		// Once per notice.
+		c.log.Warn("incident notice not accepted by a notification channel yet; sending it again until one does",
+			"incident", incident, "kind", ev.Kind)
+	}
+	// The incident's next notice waited for this one. A channel that
+	// accepts it while the send is still running gets the next one after
+	// the send returns, so a channel later in the list does not get the
+	// next notice before this one.
+	var (
+		once     sync.Once
+		mu       sync.Mutex
+		returned bool
+		next     bool
+	)
+	ev.Delivered = func(channel string) {
+		once.Do(func() {
+			c.dropNotice(ps, id, incident, ev.Kind, channel)
+			mu.Lock()
+			if !returned {
+				next = true
+				mu.Unlock()
+				return
+			}
+			mu.Unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			c.sendIncidentNotices(ctx, ps, incident)
+		})
+	}
+	err := notify.NotifyReported(ctx, c.notifier, ev)
+	mu.Lock()
+	returned = true
+	sendNext := next
+	mu.Unlock()
+	if sendNext {
+		c.sendIncidentNotices(ctx, ps, incident)
+	}
+	return err
+}
+
+// dropNotice deletes row id. When the delete fails the notice is sent again:
+// a duplicate is the cost, not a lost notice.
+func (c *Controller) dropNotice(ps store.PendingNoticeStore, id int64, incident string, kind notify.EventKind, channel string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := ps.DeletePendingNotice(ctx, id); err != nil {
+		c.log.Warn("could not record that an incident notice was sent", "incident", incident, "kind", kind, "channel", channel, "err", err)
+		return
+	}
+	c.pendingNotices.forget(id)
+}
+
+// sweepPendingNotices sends the waiting notices that are due, each after the
+// older ones of its incident, and drops those older than the events
+// retention window. It runs while automation is paused too: it changes
+// nothing in the cluster.
+func (c *Controller) sweepPendingNotices(ctx context.Context) {
+	ps, ok := c.store.(store.PendingNoticeStore)
+	if !ok {
+		return
+	}
+	c.sendWaitingNotices(ctx, ps, "", true)
+}
+
+// sendIncidentNotices sends the oldest waiting notice of incident, if due.
+func (c *Controller) sendIncidentNotices(ctx context.Context, ps store.PendingNoticeStore, incident string) {
+	c.sendWaitingNotices(ctx, ps, incident, false)
+}
+
+func (c *Controller) sendWaitingNotices(ctx context.Context, ps store.PendingNoticeStore, only string, sweep bool) {
+	waiting, err := ps.ListPendingNotices(ctx)
+	if err != nil {
+		c.log.Error("listing waiting incident notices failed", "err", err)
+		return
+	}
+	window := c.StoreRetention(ctx).Events
+	ids := make(map[int64]bool, len(waiting))
+	first := map[string]bool{}
+	for _, p := range waiting {
+		ids[p.ID] = true
+		if only != "" && p.IncidentID != only {
+			continue
+		}
+		if sweep && window > 0 && time.Since(p.CreatedAt) > window {
+			if err := ps.DeletePendingNotice(ctx, p.ID); err != nil {
+				c.log.Error("dropping an old incident notice failed", "incident", p.IncidentID, "err", err)
+				continue
+			}
+			c.pendingNotices.forget(p.ID)
+			c.log.Warn("dropped an incident notice that no notification channel accepted within the events retention window",
+				"incident", p.IncidentID, "kind", p.Kind, "created", p.CreatedAt.UTC().Format(time.RFC3339))
+			continue
+		}
+		if first[p.IncidentID] {
+			continue
+		}
+		first[p.IncidentID] = true
+		if err := c.deliverNotice(ctx, ps, p.ID, p.IncidentID, func() notify.NotifyEvent { return c.waitingEvent(ctx, p) }); err != nil {
+			c.log.Warn("sending a waiting incident notice failed; retrying", "incident", p.IncidentID, "kind", p.Kind, "err", err)
+		}
+	}
+	if sweep {
+		c.pendingNotices.keep(ids)
+	}
+}
+
+// waitingEvent is the notice of row p, about its incident as it now stands
+// but in the state the notice was written in.
+func (c *Controller) waitingEvent(ctx context.Context, p *store.PendingNotice) notify.NotifyEvent {
+	inc, err := c.store.GetIncident(ctx, p.IncidentID)
+	if err != nil {
+		inc = &types.Incident{ID: p.IncidentID, Target: types.Target{Node: p.Node}}
+	}
+	if p.State != "" {
+		inc.State = p.State
+	}
+	return notify.NotifyEvent{Kind: notify.EventKind(p.Kind), Incident: inc, Message: p.Message}
+}

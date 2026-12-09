@@ -39,7 +39,8 @@ func shortReplaceEngine(t *testing.T, c *Controller) {
 func untilHalted(t *testing.T, c *Controller, st *sqlite.Store, id string) *types.Incident {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
-	for !mustIncident(t, st, id).State.Halted() {
+	// The step that halted it is done once it has sent its notice.
+	for !mustIncident(t, st, id).State.Halted() || c.isInFlight(id) {
 		if time.Now().After(deadline) {
 			t.Fatalf("incident %s did not halt: %+v", id, mustIncident(t, st, id))
 		}

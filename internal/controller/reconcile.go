@@ -86,6 +86,7 @@ func (c *Controller) reconcile(ctx context.Context) {
 	c.recountGate(ctx)
 	c.sweepSuccessors(ctx)
 	c.sweepSuccessorNotices(ctx)
+	c.sweepPendingNotices(ctx)
 	c.sweepRemoveFirst(ctx)
 	incidents, err := c.store.ListIncidents(ctx, store.IncidentFilter{
 		States: []types.IncidentState{
@@ -205,10 +206,14 @@ func (c *Controller) advanceOpen(ctx context.Context, inc *types.Incident) (err 
 		if hasBook {
 			note = strings.TrimSpace(book.Steps[0].Params["note"])
 		}
-		if err := c.transition(ctx, inc, types.StateObserving, "system", "observe", note, nil); err != nil || note == "" {
+		if note == "" {
+			return c.transition(ctx, inc, types.StateObserving, "system", "observe", note, nil)
+		}
+		nctx, notice := withNotice(ctx, inc, types.StateObserving, notify.NotifyEvent{Kind: notify.EventActionTaken, Incident: inc, Message: note})
+		if err := c.transition(nctx, inc, types.StateObserving, "system", "observe", note, nil); err != nil {
 			return err
 		}
-		return c.notify(ctx, notify.NotifyEvent{Kind: notify.EventActionTaken, Incident: inc, Message: note})
+		return c.sendNotice(ctx, notice)
 	}
 	return c.transition(ctx, inc, types.StateEvaluating, "system", "evaluate", "", nil)
 }
@@ -280,17 +285,18 @@ func (c *Controller) advanceObserving(ctx context.Context, inc *types.Incident) 
 		}
 	}
 	if time.Since(inc.UpdatedAt) >= window {
-		if err := c.transition(ctx, inc, types.StateResolved, "system", "observe-quiet",
+		nctx, notice := withNotice(ctx, inc, types.StateResolved, notify.NotifyEvent{
+			Kind: notify.EventResolved, Incident: inc,
+			Message: "observed incident resolved: quiet for " + spoken.Duration(window),
+		})
+		if err := c.transition(nctx, inc, types.StateResolved, "system", "observe-quiet",
 			fmt.Sprintf("no recurrence within %s", window), nil); err != nil {
 			return err
 		}
 		if c.flap != nil {
 			c.flap.RecordResolved(inc.Target, inc.Class)
 		}
-		return c.notifier.Notify(ctx, notify.NotifyEvent{
-			Kind: notify.EventResolved, Incident: inc,
-			Message: "observed incident resolved: quiet for " + spoken.Duration(window),
-		})
+		return c.sendNotice(ctx, notice)
 	}
 	return nil
 }
@@ -960,13 +966,14 @@ func (c *Controller) resumeAwaitingApproval(ctx context.Context, inc *types.Inci
 			if started != "" {
 				h.What = fmt.Sprintf("The operator rejected step %s. KubeNeuron did not run it again, but %s.", rejected, started)
 			}
-			if err := c.handOver(ctx, inc, decision.Actor, rejected, h, false); err != nil {
-				return err
-			}
-			return c.notifier.Notify(ctx, notify.NotifyEvent{
+			nctx, notice := withNotice(ctx, inc, types.StateNeedsHuman, notify.NotifyEvent{
 				Kind: notify.EventNeedsHuman, Incident: inc,
 				Message: h.message(),
 			})
+			if err := c.handOver(nctx, inc, decision.Actor, rejected, h, false); err != nil {
+				return err
+			}
+			return c.sendNotice(ctx, notice)
 		}
 	}
 	if time.Since(inc.StateChangedAt) > ttl {
@@ -1017,16 +1024,18 @@ func (c *Controller) expireApproval(ctx context.Context, inc *types.Incident) er
 			h.What = what + ". KubeNeuron did not run the step again, but " + started + "."
 			h.Check = "Check what the step did on the node before the restart and decide whether the node still needs repair. Then run"
 		}
-		if err := c.handOver(ctx, inc, "system", "approval-expired", h, false); err != nil {
+		nctx, notice := withNotice(ctx, inc, types.StateNeedsHuman, notify.NotifyEvent{Kind: notify.EventNeedsHuman, Incident: inc, Message: h.message()})
+		if err := c.handOver(nctx, inc, "system", "approval-expired", h, false); err != nil {
 			return err
 		}
-		return c.notifier.Notify(ctx, notify.NotifyEvent{Kind: notify.EventNeedsHuman, Incident: inc, Message: h.message()})
+		return c.sendNotice(ctx, notice)
 	}
 	msg := what + ". The step was not run and incident " + inc.ID + " is closed as expired. This incident did not change the node. A new signal for this node opens a new incident."
-	if err := c.transition(ctx, inc, types.StateExpired, "system", "approval-ttl", msg, nil); err != nil {
+	nctx, notice := withNotice(ctx, inc, types.StateExpired, notify.NotifyEvent{Kind: notify.EventExpired, Incident: inc, Message: msg})
+	if err := c.transition(nctx, inc, types.StateExpired, "system", "approval-ttl", msg, nil); err != nil {
 		return err
 	}
-	return c.notifier.Notify(ctx, notify.NotifyEvent{Kind: notify.EventExpired, Incident: inc, Message: msg})
+	return c.sendNotice(ctx, notice)
 }
 
 type approvalAuditKind int
@@ -1203,13 +1212,14 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 				return c.noteVerifyWait(ctx, inc, reason)
 			}
 			h := verifyDeadlineHandover(inc, reason, c.nodeAgentRefusal(ctx, inc.Target.Node))
-			if err := c.handOver(ctx, inc, "system", "verify-evidence", h, false); err != nil {
-				return err
-			}
-			return c.notifier.Notify(ctx, notify.NotifyEvent{
+			nctx, notice := withNotice(ctx, inc, types.StateNeedsHuman, notify.NotifyEvent{
 				Kind: notify.EventNeedsHuman, Incident: inc,
 				Message: h.message(),
 			})
+			if err := c.handOver(nctx, inc, "system", "verify-evidence", h, false); err != nil {
+				return err
+			}
+			return c.sendNotice(ctx, notice)
 		}
 		depth, evidence = reason, proof
 	}
@@ -1217,7 +1227,16 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 	if depth != "" {
 		result += "; " + depth
 	}
-	if err := c.transition(ctx, inc, types.StateResolved, "system", "resolve", result, evidence); err != nil {
+	message := fmt.Sprintf("incident resolved after %s quiet window", c.runtimeConfig(ctx).VerifyQuiet)
+	if evidence["replacement_node"] != "" {
+		// The operator sees what replaced the node and what was confirmed.
+		message += ". " + depth
+	}
+	nctx, notice := withNotice(ctx, inc, types.StateResolved, notify.NotifyEvent{
+		Kind: notify.EventResolved, Incident: inc,
+		Message: message,
+	})
+	if err := c.transition(nctx, inc, types.StateResolved, "system", "resolve", result, evidence); err != nil {
 		return err
 	}
 	// Only a committed live recovery starts the playbook cooldown. A
@@ -1230,15 +1249,7 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 	if c.flap != nil {
 		c.flap.RecordResolved(inc.Target, inc.Class)
 	}
-	message := fmt.Sprintf("incident resolved after %s quiet window", c.runtimeConfig(ctx).VerifyQuiet)
-	if evidence["replacement_node"] != "" {
-		// The operator sees what replaced the node and what was confirmed.
-		message += ". " + depth
-	}
-	return c.notifier.Notify(ctx, notify.NotifyEvent{
-		Kind: notify.EventResolved, Incident: inc,
-		Message: message,
-	})
+	return c.sendNotice(ctx, notice)
 }
 
 // verifyEvidenceMaxAge bounds how old runtime evidence may be to support a
@@ -1670,6 +1681,8 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 	}
 	params = markStepEnd(from, to, actor, c.decisionNodeContext(ctx, inc.Target.Node, params))
 	ending := takePendingStepAudit(ctx, inc, from)
+	notice := takeNotice(ctx, inc, to)
+	var noticeID int64
 	stepBusy := false
 	if err := c.store.WithTx(ctx, func(tx store.Tx) error {
 		// Re-read the row inside the transaction and apply the change to the
@@ -1797,6 +1810,13 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 				return err
 			}
 		}
+		if notice != nil {
+			// The notice of the change is stored with it.
+			noticeID, err = c.addNotice(ctx, tx, notice.row(inc))
+			if err != nil {
+				return err
+			}
+		}
 		return nil
 	}); err != nil {
 		if to.Halted() {
@@ -1811,6 +1831,9 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 		return errRepairStepBusy
 	}
 	committed = true
+	if notice != nil {
+		notice.id = noticeID
+	}
 	if from == types.StateExecuting {
 		// The incident just left EXECUTING. If a per-step slot was seeded for it
 		// on leadership acquisition, hand it back now: recovery either re-admits

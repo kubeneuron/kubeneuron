@@ -154,6 +154,42 @@ type Tx interface {
 	// that no agent holds: pending ones, and leased ones whose lease has
 	// ended. It returns each action it cancelled.
 	CancelUnclaimedActionsForIncident(ctx context.Context, incidentID string) ([]CancelledAction, error)
+	// AddPendingNotice stores n as a notice that waits for a notification
+	// channel and sets n.ID. A notice with the dedup key of one still
+	// waiting is not stored again: it reports false and leaves n.ID zero.
+	AddPendingNotice(ctx context.Context, n *PendingNotice) (bool, error)
+}
+
+// PendingNotice is an incident notice that no notification channel has
+// accepted yet. Message is KubeNeuron's text of the notice; State is the
+// incident's state when the notice was written, which a notice sent later
+// shows rather than the state the incident has by then.
+type PendingNotice struct {
+	ID         int64
+	Kind       string
+	IncidentID string
+	Node       string
+	State      types.IncidentState
+	DedupKey   string
+	Message    string
+	CreatedAt  time.Time
+}
+
+// PendingNoticeStore keeps the incident notices that wait for a notification
+// channel, so a notice the controller could not hand over before it stopped,
+// or that no channel accepted, is sent again. A store without it sends each
+// notice once.
+type PendingNoticeStore interface {
+	AddPendingNotice(ctx context.Context, n *PendingNotice) (bool, error)
+	// ListPendingNotices returns the waiting notices, oldest first.
+	ListPendingNotices(ctx context.Context) ([]*PendingNotice, error)
+	// OlderPendingNotice reports whether a notice of the same incident
+	// written before notice id still waits.
+	OlderPendingNotice(ctx context.Context, incidentID string, id int64) (bool, error)
+	// DeletePendingNotice removes a notice; one already removed is no error.
+	DeletePendingNotice(ctx context.Context, id int64) error
+	// SetPendingNoticeMessage replaces the text of a notice that still waits.
+	SetPendingNoticeMessage(ctx context.Context, id int64, message string) error
 }
 
 // CancelledAction is a queued action that CancelUnclaimedActionsForIncident

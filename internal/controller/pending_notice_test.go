@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/notify"
+	"github.com/kubeneuron/kubeneuron/internal/store"
+	storesqlite "github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+// noticeChannel is a channel that refuses every notice while refusing is set,
+// and otherwise records the kind, incident and incident state of each notice
+// it accepts, in order. While hold is open
+// each send waits for it to close.
+type noticeChannel struct {
+	mu       sync.Mutex
+	refusing bool
+	hold     chan struct{}
+	calls    int
+	accepted []string
+}
+
+func (r *noticeChannel) Notify(_ context.Context, ev notify.NotifyEvent) error {
+	r.mu.Lock()
+	r.calls++
+	hold := r.hold
+	r.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.refusing {
+		return errors.New("slack is down")
+	}
+	r.accepted = append(r.accepted, string(ev.Kind)+" "+ev.Incident.ID+" "+string(ev.Incident.State))
+	return nil
+}
+
+func (r *noticeChannel) RequestApproval(context.Context, *types.Incident, string) error {
+	return errors.New("not used")
+}
+
+func (r *noticeChannel) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+func (r *noticeChannel) got() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.accepted...)
+}
+
+// shippedNoticeNotifier builds the notifier as cmd/kubeneuron-controller
+// does: the log sink and one channel behind its own delivery queue.
+func shippedNoticeNotifier(t *testing.T, channel *noticeChannel) (notify.Notifier, *notify.Drops) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	drops := notify.NewDrops()
+	async := notify.NewAsync(channel, quiet)
+	async.Channel = "slack"
+	async.Drops = drops
+	async.Start(ctx)
+	return notify.Multi{&notify.Log{Logger: quiet}, async}, drops
+}
+
+// waitFor polls cond for up to 40 s: the queue gives up on a notice after
+// four tries with 1, 4 and 16 s between them.
+func waitNotice(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(40 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func noticeStore(t *testing.T) *storesqlite.Store {
+	t.Helper()
+	st, err := storesqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+func noticeController(st store.Store, n notify.Notifier, log *slog.Logger) *Controller {
+	if log == nil {
+		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	return New(st, nil, nil, nil, nil, nil, nil, n, log)
+}
+
+// openedWaiting stores an incident that needs a person and the notice of its
+// opening, as ingest leaves them when no channel has accepted that notice.
+func openedWaiting(t *testing.T, st *storesqlite.Store, id string) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	inc := &types.Incident{
+		ID: id, Target: types.Target{Node: "node-a"}, Class: types.ClassECCDBE,
+		State: types.StateNeedsHuman, OpenedAt: now, UpdatedAt: now, StateChangedAt: now,
+	}
+	if err := st.WithTx(ctx, func(tx store.Tx) error {
+		if err := tx.CreateIncident(ctx, inc); err != nil {
+			return err
+		}
+		_, err := tx.AddPendingNotice(ctx, &store.PendingNotice{
+			Kind: string(notify.EventOpened), IncidentID: id, Node: "node-a", State: types.StateOpen,
+			DedupKey: id + "/opened", Message: "incident opened",
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitingNotices(t *testing.T, st *storesqlite.Store) []*store.PendingNotice {
+	t.Helper()
+	got, err := st.ListPendingNotices(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// makeDue lets the next pass send every waiting notice again, as if its
+// pause had passed.
+func makeDue(c *Controller) {
+	c.pendingNotices.mu.Lock()
+	defer c.pendingNotices.mu.Unlock()
+	for _, s := range c.pendingNotices.slots {
+		s.at = time.Time{}
+	}
+}
+
+// A notice the delivery queue gave up on stays stored. The leader sends it
+// again once its pause has passed, and a controller that starts on the same
+// store sends it on its first pass. An incident's later notice waits behind
+// it, so a channel gets opened before resolved.
+func TestStoredNoticeIsSentAgainAfterTheQueueGivesUp(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the delivery queue's retries")
+	}
+	ctx := context.Background()
+	st := noticeStore(t)
+	refusing := &noticeChannel{refusing: true}
+	notifier, drops := shippedNoticeNotifier(t, refusing)
+	c := noticeController(st, notifier, nil)
+
+	openedWaiting(t, st, "inc-1")
+	if err := c.ResolveIncident(ctx, "inc-1", "alice", "card reseated"); err != nil {
+		t.Fatal(err)
+	}
+	if refusing.count() != 0 {
+		t.Fatalf("the resolved notice was sent while the opened one waits: %d sends", refusing.count())
+	}
+	if got := waitingNotices(t, st); len(got) != 2 || got[0].Kind != "opened" || got[1].Kind != "resolved" {
+		t.Fatalf("waiting = %+v, want opened then resolved", got)
+	}
+
+	c.sweepPendingNotices(ctx)
+	waitNotice(t, "the dead letter", func() bool { return drops.Summary().DeadLetter.Count == 1 })
+	if got := waitingNotices(t, st); len(got) != 2 {
+		t.Fatalf("waiting after the dead letter = %d, want both", len(got))
+	}
+	sent := refusing.count()
+	c.sweepPendingNotices(ctx)
+	time.Sleep(200 * time.Millisecond)
+	if refusing.count() != sent {
+		t.Fatal("a notice was sent again before its pause passed")
+	}
+	makeDue(c)
+	c.sweepPendingNotices(ctx)
+	waitNotice(t, "the notice sent again", func() bool { return refusing.count() > sent })
+
+	// A controller that starts on the same store, with the channel back.
+	accepting := &noticeChannel{}
+	again, _ := shippedNoticeNotifier(t, accepting)
+	restarted := noticeController(st, again, nil)
+	restarted.sweepPendingNotices(ctx)
+	waitNotice(t, "both notices sent", func() bool { return len(waitingNotices(t, st)) == 0 })
+	// The opened notice shows the state it was written in, not RESOLVED.
+	if got := accepting.got(); len(got) != 2 || got[0] != "opened inc-1 OPEN" || got[1] != "resolved inc-1 RESOLVED" {
+		t.Fatalf("channel got %q, want opened (OPEN) then resolved", got)
+	}
+}
+
+// A channel that accepts a notice after the controller sent it again gets it
+// twice: the notice can be sent more than once, and the row goes with the
+// first acceptance.
+func TestStoredNoticeAcceptedLateIsSentTwice(t *testing.T) {
+	ctx := context.Background()
+	st := noticeStore(t)
+	slow := &noticeChannel{hold: make(chan struct{})}
+	notifier, _ := shippedNoticeNotifier(t, slow)
+	c := noticeController(st, notifier, nil)
+
+	openedWaiting(t, st, "inc-2")
+	c.sweepPendingNotices(ctx)
+	waitNotice(t, "the first send", func() bool { return slow.count() == 1 })
+	makeDue(c)
+	c.sweepPendingNotices(ctx)
+	close(slow.hold)
+	waitNotice(t, "both sends accepted", func() bool { return len(slow.got()) == 2 })
+	waitNotice(t, "the row deleted", func() bool { return len(waitingNotices(t, st)) == 0 })
+	if got := slow.got(); got[0] != "opened inc-2 OPEN" || got[1] != "opened inc-2 OPEN" {
+		t.Fatalf("channel got %q, want the opened notice twice", got)
+	}
+}
+
+// With the log as the only channel there is nothing to wait for: the notice
+// is deleted once logged.
+func TestStoredNoticeWithOnlyTheLogIsDeletedAtOnce(t *testing.T) {
+	ctx := context.Background()
+	st := noticeStore(t)
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	c := noticeController(st, &notify.Log{Logger: log}, log)
+
+	openedWaiting(t, st, "inc-3")
+	c.sweepPendingNotices(ctx)
+	if err := c.ResolveIncident(ctx, "inc-3", "alice", "card reseated"); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitingNotices(t, st); len(got) != 0 {
+		t.Fatalf("waiting = %+v, want none", got)
+	}
+	if out := buf.String(); strings.Index(out, "incident opened") > strings.Index(out, "manually resolved") ||
+		!strings.Contains(out, "incident opened") {
+		t.Fatalf("log does not have opened before resolved:\n%s", out)
+	}
+}
+
+// A notice no channel accepted within the events retention window is
+// dropped with one warning that names it.
+func TestStoredNoticeOlderThanTheEventsWindowIsDropped(t *testing.T) {
+	ctx := context.Background()
+	st := noticeStore(t)
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	refusing := &noticeChannel{refusing: true}
+	notifier, _ := shippedNoticeNotifier(t, refusing)
+	c := noticeController(st, notifier, log)
+	c.ConfigureStoreRetention(time.Hour, 0)
+
+	if _, err := st.AddPendingNotice(ctx, &store.PendingNotice{
+		Kind: "opened", IncidentID: "inc-4", Node: "node-a", State: types.StateOpen,
+		DedupKey: "inc-4/opened", Message: "incident opened", CreatedAt: time.Now().Add(-c.StoreRetention(ctx).Events - time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c.sweepPendingNotices(ctx)
+	if got := waitingNotices(t, st); len(got) != 0 {
+		t.Fatalf("waiting = %+v, want the old notice dropped", got)
+	}
+	if n := strings.Count(buf.String(), "dropped an incident notice"); n != 1 || !strings.Contains(buf.String(), "incident=inc-4") {
+		t.Fatalf("warnings = %d, want one naming the incident:\n%s", n, buf.String())
+	}
+	if refusing.count() != 0 {
+		t.Fatal("a dropped notice was sent")
+	}
+}
+
+// A notice sent at once after its transition commits is in flight: a sweep
+// that runs before the channel accepts it does not queue it a second time.
+func TestStoredNoticeInFlightIsNotSweptAgain(t *testing.T) {
+	ctx := context.Background()
+	st := noticeStore(t)
+	slow := &noticeChannel{hold: make(chan struct{})}
+	notifier, _ := shippedNoticeNotifier(t, slow)
+	c := noticeController(st, notifier, nil)
+
+	now := time.Now().UTC()
+	if err := st.CreateIncident(ctx, &types.Incident{
+		ID: "inc-5", Target: types.Target{Node: "node-a"}, Class: types.ClassECCDBE,
+		State: types.StateNeedsHuman, OpenedAt: now, UpdatedAt: now, StateChangedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ResolveIncident(ctx, "inc-5", "alice", "card reseated"); err != nil {
+		t.Fatal(err)
+	}
+	waitNotice(t, "the send at once", func() bool { return slow.count() == 1 })
+	if got := waitingNotices(t, st); len(got) != 1 {
+		t.Fatalf("waiting while in flight = %d, want 1", len(got))
+	}
+	for range 3 {
+		c.sweepPendingNotices(ctx)
+	}
+	close(slow.hold)
+	waitNotice(t, "the row deleted", func() bool { return len(waitingNotices(t, st)) == 0 })
+	time.Sleep(200 * time.Millisecond)
+	if got := slow.got(); len(got) != 1 || got[0] != "resolved inc-5 RESOLVED" {
+		t.Fatalf("channel got %q, want the resolved notice once", got)
+	}
+}
