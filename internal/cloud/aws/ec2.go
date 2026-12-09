@@ -166,12 +166,20 @@ func (r *Recycler) Recycle(ctx context.Context, instanceID string) error {
 // the replacement: the terminated node's incident is closed as replaced once
 // the node object disappears, which the controller already handles.
 func (r *Recycler) Replace(ctx context.Context, instanceID string) error {
+	_, err := r.terminate(ctx, instanceID)
+	return err
+}
+
+// terminate terminates the instance and returns the state EC2 answered it
+// was in before the call, "" when the answer does not say.
+func (r *Recycler) terminate(ctx context.Context, instanceID string) (ec2types.InstanceStateName, error) {
 	if instanceID == "" {
-		return errors.New("aws: instance ID is required")
+		return "", errors.New("aws: instance ID is required")
 	}
-	if _, err := r.api.TerminateInstances(ctx, &ec2.TerminateInstancesInput{
+	out, err := r.api.TerminateInstances(ctx, &ec2.TerminateInstancesInput{
 		InstanceIds: []string{instanceID},
-	}); err != nil {
+	})
+	if err != nil {
 		var api smithy.APIError
 		if errors.As(err, &api) {
 			switch api.ErrorCode() {
@@ -179,9 +187,16 @@ func (r *Recycler) Replace(ctx context.Context, instanceID string) error {
 				err = fmt.Errorf("%w: %w", removefirst.ErrRefused, err)
 			}
 		}
-		return fmt.Errorf("aws: terminating %s: %w", instanceID, err)
+		return "", fmt.Errorf("aws: terminating %s: %w", instanceID, err)
 	}
-	return nil
+	if out != nil {
+		for _, change := range out.TerminatingInstances {
+			if awssdk.ToString(change.InstanceId) == instanceID && change.PreviousState != nil {
+				return change.PreviousState.Name, nil
+			}
+		}
+	}
+	return "", nil
 }
 
 // recoveryStartTimeout bounds the start issued after a failed stop-wait. It is

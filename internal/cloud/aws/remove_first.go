@@ -33,11 +33,28 @@ func (r *Recycler) ObserveRemoveFirstDelete(ctx context.Context, instanceID stri
 // ReplaceNamedWithIntent records the EC2 instance immediately before
 // termination. The controller already recorded the replacement pool.
 func (r *Recycler) ReplaceNamedWithIntent(ctx context.Context, instanceID string, record func(pool, machine, successor string) error) (string, error) {
+	return r.ReplaceWithIntents(ctx, instanceID, removefirst.Intents{Delete: record})
+}
+
+// ReplaceWithIntents is ReplaceNamedWithIntent with the intents' Ending run
+// when EC2 answers that the instance was already shutting down or terminated
+// before this call. EC2 has no pool to grow here, so Grow is never run.
+func (r *Recycler) ReplaceWithIntents(ctx context.Context, instanceID string, intents removefirst.Intents) (string, error) {
 	if instanceID == "" {
 		return "", errors.New("aws: instance ID is required")
 	}
-	if err := record("", instanceID, ""); err != nil {
+	if err := intents.Delete("", instanceID, ""); err != nil {
 		return "", err
 	}
-	return "", r.Replace(ctx, instanceID)
+	previous, err := r.terminate(ctx, instanceID)
+	if err != nil {
+		return "", err
+	}
+	switch previous {
+	case ec2types.InstanceStateNameShuttingDown, ec2types.InstanceStateNameTerminated:
+		if intents.Ending != nil {
+			intents.Ending()
+		}
+	}
+	return "", nil
 }

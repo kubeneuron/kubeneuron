@@ -434,7 +434,7 @@ func TestUnsentDeleteIsLoggedOncePerReason(t *testing.T) {
 // provider sends no delete, or sends one the cloud refuses for that reason.
 type gonePlatform struct {
 	*growPlatform
-	deleteSent, gone bool
+	deleteSent, gone, ending bool
 }
 
 func (p *gonePlatform) PlanRemoveFirst(context.Context, cloud.NodeIdentity, string) (cloud.RemoveFirstPlan, error) {
@@ -456,6 +456,9 @@ func (p *gonePlatform) ReplacePinnedNodeWithIntents(_ context.Context, _ cloud.N
 	if p.gone {
 		intents.Gone()
 	}
+	if p.ending {
+		intents.Ending()
+	}
 	return "", nil
 }
 
@@ -466,18 +469,20 @@ func (p *gonePlatform) ReplacePinnedNodeWithIntents(_ context.Context, _ cloud.N
 func TestRemoveFirstOfAMachineAlreadyGone(t *testing.T) {
 	const gone = "the instance behind n1 is already gone and KubeNeuron did not delete it; KubeNeuron now waits for the replacement node and checks it"
 	const terminated = "terminated the instance behind n1; KubeNeuron now waits for the replacement node and checks it"
+	const ending = "EC2 answered that the instance behind n1 was already shutting down or terminated before KubeNeuron's terminate call; KubeNeuron now waits for the replacement node and checks it"
 	for _, tc := range []struct {
-		name             string
-		deleteSent, gone bool
-		want             string
+		name                     string
+		deleteSent, gone, ending bool
+		want                     string
 	}{
-		{"gone before the delete", false, true, gone},
-		{"delete refused, the machine gone", true, true, gone},
-		{"delete taken", true, false, terminated},
+		{"gone before the delete", false, true, false, gone},
+		{"delete refused, the machine gone", true, true, false, gone},
+		{"delete taken", true, false, false, terminated},
+		{"delete taken, the machine already ending", true, false, true, ending},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &gonePlatform{growPlatform: &growPlatform{plannedPlatform: newPlannedPlatform(), deleteState: removefirst.Deleted},
-				deleteSent: tc.deleteSent, gone: tc.gone}
+				deleteSent: tc.deleteSent, gone: tc.gone, ending: tc.ending}
 			c, st := plannedFixture(t, p.plannedPlatform)
 			c.platform = p
 			id := openOn(t, c, "n1")

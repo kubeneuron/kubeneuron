@@ -17,6 +17,7 @@ API is `v1alpha1`.
 
 - The result of a replacement step that removes the node first said `terminated the instance behind <node>` also when the instance had gone before KubeNeuron's delete, on Google Cloud and Azure, and KubeNeuron had deleted nothing. The result now says `the instance behind <node> is already gone and KubeNeuron did not delete it`. Read from the code and checked in unit tests; it has not run on a cluster.
 - Without leader election, a failed write of the node pause set to the store was reported as `failed to load its configuration files`, although the files had been read. The audit row, the `kubeneuronctl status` line and the `config_not_loaded` notice now say that the write to the store failed. `GET /api/v1/runtime-config` returns the new field `reload_failure` in this case. Checked in unit tests; it has not run on a cluster.
+- On AWS, the result of a replacement step that removes the node first said `terminated the instance behind <node>` also when EC2 answered that the instance was already shutting down or terminated before KubeNeuron's call. The result now says so. Taken from the EC2 documentation and checked in unit tests with a stand-in for EC2; it has not run on AWS.
 
 ## [v1.0.0-rc.3] - 2026-12-21
 

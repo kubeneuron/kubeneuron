@@ -88,6 +88,9 @@ type Intents struct {
 	// an earlier call deleted reads the same here; the caller, which records
 	// each delete before it is sent, tells the two apart.
 	Gone func()
+	// Ending runs when the cloud took this call's delete but answered that
+	// the machine was already being deleted, or deleted, before it.
+	Ending func()
 }
 
 // GrowState is what a provider reads back about a recorded grow.
