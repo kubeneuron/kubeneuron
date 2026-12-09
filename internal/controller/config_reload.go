@@ -41,16 +41,17 @@ type configReload struct {
 	pauseSetNotWritten bool
 }
 
-// configNoticePauses are the pauses between the sends of a config_not_loaded
-// notice that no channel accepted, the last one repeated. The first is longer
-// than a delivery queue can hold one send (four tries of up to 10 s with
-// their pauses, about a minute), so a send is not queued again while the one
-// before it is still being tried, unless that one waited behind other items
-// in its queue first.
-var configNoticePauses = []time.Duration{2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
+// noticePauses are the pauses between the sends of a config_not_loaded or
+// successor_kept notice that no channel accepted, the last one repeated. A
+// channel's queue holds such a notice twice if it is sent twice, unlike an
+// approval round. So the first pause is longer than a delivery queue can hold
+// one send (four tries of up to 10 s with their pauses, about a minute), and a
+// send is not queued again while the one before it is still being tried,
+// unless that one waited behind other items in its queue first.
+var noticePauses = []time.Duration{2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
 
 // configNotice is the config_not_loaded notice of one failure. It is sent
-// until a notification channel accepts it, with configNoticePauses between
+// until a notification channel accepts it, with noticePauses between
 // the sends, and then not again for that failure. Only the log is no channel:
 // with nothing else, its line is the notice. The state lives in memory, so
 // after a restart or a change of leader the notice is sent again.
@@ -76,7 +77,7 @@ func (n *configNotice) due(failure string, now time.Time) (send bool, epoch, bef
 	if n.accepted || now.Before(n.next) {
 		return false, 0, 0
 	}
-	n.next = now.Add(jitter(configNoticePauses[min(n.sends, len(configNoticePauses)-1)]))
+	n.next = now.Add(jitter(noticePauses[min(n.sends, len(noticePauses)-1)]))
 	n.sends++
 	return true, n.epoch, n.sends - 1
 }

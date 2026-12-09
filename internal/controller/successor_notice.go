@@ -17,7 +17,7 @@ import (
 // A successor that an ended operation leaves running is billed, and when the
 // incident has ended or gone on to another attempt no handover tells anyone
 // about it. Such an operation ends with a notice, which is sent until a
-// notification channel accepts it, with the pauses of an approval request.
+// notification channel accepts it, with noticePauses between the sends.
 // Whether it waits is durable (the store's successor_notice_pending); only
 // when to send next lives in memory, so after a restart a waiting notice is
 // sent on the first pass.
@@ -47,7 +47,7 @@ func (r *successorNotices) due(id, operation string, now time.Time) (bool, int) 
 	} else if now.Before(s.at) {
 		return false, 0
 	}
-	s.at = now.Add(jitter(approvalRedeliveryPauses[min(s.attempt, len(approvalRedeliveryPauses)-1)]))
+	s.at = now.Add(jitter(noticePauses[min(s.attempt, len(noticePauses)-1)]))
 	s.attempt++
 	return true, s.attempt - 1
 }

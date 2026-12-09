@@ -18,9 +18,10 @@ import (
 
 // An approval request that a configured channel has not accepted is sent to
 // that channel again while its round waits for a decision. The pauses grow to
-// a ceiling; the first is longer than the delivery queue's own retry budget
-// (about 21 s). A channel that still holds the round in its queue does not
-// queue it twice.
+// a ceiling. The first is shorter than one item can take in a delivery queue
+// (four tries of up to 10 s with their pauses, about 61 s), so a resend can
+// come while the queue still tries the round; a channel that still holds the
+// round in its queue does not queue it twice.
 var approvalRedeliveryPauses = []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
 
 // approvalRedelivery is the in-memory schedule of those sends, by incident.

@@ -215,6 +215,27 @@ func TestKeptSuccessorNoticeIsSentUntilAChannelAcceptsIt(t *testing.T) {
 	}
 }
 
+// The notice is sent again only after the first pause is over, which is
+// longer than one send can take in a channel's queue (about 61 s), and then
+// at the longer pauses, the last one repeated.
+func TestKeptSuccessorNoticeWaitsLongerThanTheQueueBeforeItIsSentAgain(t *testing.T) {
+	var r successorNotices
+	at := time.Now()
+	if due, before := r.due("i1", "op1", at); !due || before != 0 {
+		t.Fatalf("first send: due %v, %d before; want due, none before", due, before)
+	}
+	// Each pause can be a tenth shorter or longer than its nominal value.
+	for i, pause := range []time.Duration{2 * time.Minute, 5 * time.Minute, 15 * time.Minute, 15 * time.Minute} {
+		if due, _ := r.due("i1", "op1", at.Add(pause*9/10-time.Second)); due {
+			t.Fatalf("send %d was due before %v", i+2, pause*9/10)
+		}
+		at = at.Add(pause * 11 / 10)
+		if due, before := r.due("i1", "op1", at); !due || before != i+1 {
+			t.Fatalf("send %d: due %v, %d before; want due after %v, %d before", i+2, due, before, pause*11/10, i+1)
+		}
+	}
+}
+
 // asyncChannel delivers through a notify.Async, as a configured channel
 // does, so that "sent" means accepted and not queued.
 func TestKeptSuccessorNoticeIsSentOnlyOnceAChannelAccepts(t *testing.T) {
@@ -234,8 +255,8 @@ func TestKeptSuccessorNoticeIsSentOnlyOnceAChannelAccepts(t *testing.T) {
 	}
 	c.sweepSuccessors(ctx)
 	c.sweepSuccessorNotices(ctx)
-	// The queue retries for about 21 s before it gives up; the notice must
-	// not be recorded as sent meanwhile.
+	// The queue retries for up to about 61 s before it gives up; the notice
+	// must not be recorded as sent meanwhile.
 	waitFor(t, func() bool { return len(successorKept(&inner.recordingNotifier, inc.ID)) > 0 })
 	if mustIncident(t, st, inc.ID).Successor.NoticeState != types.SuccessorNoticePending {
 		t.Fatal("the notice was recorded as sent while the channel refused it")

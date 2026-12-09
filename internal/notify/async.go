@@ -16,7 +16,8 @@ import (
 const (
 	asyncQueueSize   = 256
 	asyncSendTimeout = 10 * time.Second
-	// Delivery retries: 4 attempts spanning ~21s (1s, 4s, 16s backoff). A
+	// Delivery retries: 4 attempts of up to asyncSendTimeout each, with 1s,
+	// 4s and 16s backoff between them, so one item can take ~61s. A
 	// transient notifier blip is absorbed; a real outage dead-letters the
 	// item to the log with a metric and moves on — the audit trail, not the
 	// notification channel, is the system of record.
