@@ -106,3 +106,46 @@ func TestNoCommandPanicsOnAnEmptyAnswer(t *testing.T) {
 		server.Close()
 	}
 }
+
+// With nothing to list, a command that prints a table prints one line that
+// says so instead of a bare header.
+func TestEmptyListSaysSo(t *testing.T) {
+	noGPUsOnly := `{"items":[` +
+		`{"node":"cpu-01","decision":{"state":"NotApplicable","reason_codes":["NoAccelerators"]}},` +
+		`{"node":"cpu-02","decision":{"state":"NotApplicable","reason_codes":["NoAccelerators"]}}]}`
+	for _, tc := range []struct {
+		name, answer, args, want string
+	}{
+		{"nodes", `[]`, "nodes", "No nodes.\n"},
+		{"pools", `{"pools":[]}`, "pools", "No accelerator pools.\n"},
+		{"readiness", `{"items":[]}`, "readiness", "No nodes.\n"},
+		{"readiness, no node has GPUs", noGPUsOnly, "readiness", "2 nodes with no GPUs detected — nothing to assess: cpu-01, cpu-02\n"},
+		{"coverage", `{"items":[],"coverage_version":"v1"}`, "runtime-contracts coverage --vendor nvidia", "No nodes for vendor nvidia.\n"},
+		{"coverage, filters", `{"items":[],"coverage_version":"v1"}`, "runtime-contracts coverage --vendor nvidia --tenant team-a --cluster east",
+			"No nodes for vendor nvidia in tenant team-a in cluster east.\n"},
+		{"coverage, after a cursor", `{"items":[],"coverage_version":"v1"}`, "runtime-contracts coverage --vendor nvidia --cursor c1",
+			"No more nodes for vendor nvidia.\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.answer))
+			}))
+			defer server.Close()
+			out, err := executeCLI(server.URL, append([]string{"--token", "t"}, strings.Fields(tc.args)...)...)
+			if err != nil || out != tc.want {
+				t.Fatalf("kubeneuronctl %s: %v, printed %q, want %q", tc.args, err, out, tc.want)
+			}
+		})
+	}
+}
+
+// An empty fleet from the controller's own API prints the line too.
+func TestEmptyFleetFromTheAPISaysSo(t *testing.T) {
+	server := fleetServer(t, 0)
+	for _, args := range []string{"nodes", "readiness", "runtime-contracts coverage --vendor nvidia"} {
+		out, err := executeCLI(server.URL, append([]string{"--token", "test-token"}, strings.Fields(args)...)...)
+		if err != nil || !strings.HasPrefix(out, "No ") || strings.Count(out, "\n") != 1 {
+			t.Fatalf("kubeneuronctl %s: %v, printed %q", args, err, out)
+		}
+	}
+}

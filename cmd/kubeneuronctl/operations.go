@@ -73,20 +73,28 @@ func cmdReadiness() *cobra.Command {
 					assessed = append(assessed, item)
 				}
 			}
-			// PROFILE is the runtime profile that selects the node, as its
-			// snapshot names it, or "-" where the snapshot names none: for
-			// example where no profile selects the node or more than one
-			// does, which the explanation under the table tells apart.
-			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-			_, _ = fmt.Fprintln(w, "NODE\tSTATE\tPROFILE\tREASONS")
-			for _, item := range assessed {
-				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", item.Node, item.Decision.State, dash(item.Snapshot.Profile.Name), readinessReasons(item))
+			if len(items) == 0 {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No nodes.")
+				return nil
 			}
-			if err := w.Flush(); err != nil {
-				return err
+			// With no node to assess there is no table: only the line about
+			// the nodes with no GPUs.
+			if len(assessed) > 0 {
+				// PROFILE is the runtime profile that selects the node, as its
+				// snapshot names it, or "-" where the snapshot names none: for
+				// example where no profile selects the node or more than one
+				// does, which the explanation under the table tells apart.
+				w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
+				_, _ = fmt.Fprintln(w, "NODE\tSTATE\tPROFILE\tREASONS")
+				for _, item := range assessed {
+					_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", item.Node, item.Decision.State, dash(item.Snapshot.Profile.Name), readinessReasons(item))
+				}
+				if err := w.Flush(); err != nil {
+					return err
+				}
+				printReadinessExplanations(cmd, assessed)
 			}
-			printReadinessExplanations(cmd, assessed)
-			printNodesWithNoGPUs(cmd, noGPUs, silent)
+			printNodesWithNoGPUs(cmd, noGPUs, silent, len(assessed) > 0)
 			return nil
 		},
 	}
@@ -100,8 +108,9 @@ const noGPUsNamed = 10
 
 // printNodesWithNoGPUs prints, at the bottom, one line for the nodes on which
 // no GPU was detected: how many there are, the first noGPUsNamed of them,
-// and how many of them have no agent that reports.
-func printNodesWithNoGPUs(cmd *cobra.Command, nodes []string, silent int) {
+// and how many of them have no agent that reports. Under a table, a blank
+// line sets it apart.
+func printNodesWithNoGPUs(cmd *cobra.Command, nodes []string, silent int, underTable bool) {
 	if len(nodes) == 0 {
 		return
 	}
@@ -112,7 +121,10 @@ func printNodesWithNoGPUs(cmd *cobra.Command, nodes []string, silent int) {
 	if silent > 0 {
 		names += fmt.Sprintf(" (%d without a reporting agent)", silent)
 	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n%d %s with no GPUs detected — nothing to assess: %s\n", len(nodes), inventory.Plural(len(nodes), "node", "nodes"), names)
+	if underTable {
+		_, _ = fmt.Fprintln(cmd.OutOrStdout())
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d %s with no GPUs detected — nothing to assess: %s\n", len(nodes), inventory.Plural(len(nodes), "node", "nodes"), names)
 }
 
 type readinessItem struct {
@@ -256,6 +268,22 @@ func cmdRuntimeContracts() *cobra.Command {
 			}
 			if err := client.do("GET", "/api/v1/runtime-contracts/coverage?"+query.Encode(), nil, &response); err != nil {
 				return err
+			}
+			if len(response.Items) == 0 {
+				// Say what was asked for, as incidents does; after a cursor
+				// the empty page is the end of the list, not an empty fleet.
+				none := "No nodes for vendor " + vendor
+				if query.Has("cursor") {
+					none = "No more nodes for vendor " + vendor
+				}
+				if tenant := query.Get("tenant"); tenant != "" {
+					none += " in tenant " + tenant
+				}
+				if cluster := query.Get("cluster"); cluster != "" {
+					none += " in cluster " + cluster
+				}
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), none+".")
+				return nil
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
 			_, _ = fmt.Fprintln(w, "NODE\tSELECTION\tATTESTATION\tVERIFICATION\tPROFILE\tREASONS")

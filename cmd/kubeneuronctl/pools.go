@@ -28,6 +28,10 @@ func cmdPools() *cobra.Command {
 			if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 				return printOperationJSON(cmd, view)
 			}
+			if len(view.Pools) == 0 {
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), "No accelerator pools.")
+				return err
+			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
 			if _, err := fmt.Fprintln(w, "POOL\tCLOUD\tACCELERATOR NODES\tREPLACEMENT POLICY\tCHECKED (UTC)\tREPLACEMENT\tADD-FIRST"); err != nil {
 				return err

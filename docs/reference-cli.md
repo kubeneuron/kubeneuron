@@ -45,6 +45,8 @@ retention section to `status`. To see the retention periods and the pause
 actor and time, use a controller that reports them. The rc.2 controller
 omitted them.
 
+With nothing to list, `kubeneuronctl nodes`, `pools`, `readiness` and `runtime-contracts coverage` print one line that says so instead of a bare header. When no node has GPUs, `readiness` prints only its line about nodes with no GPUs.
+
 | Command | Purpose |
 |---|---|
 | `kubeneuronctl status` | fleet health summary: controller version, pause state, holds, lost notifications, incident counts, store retention, GPU inventory; see [Status output](#status-output) |

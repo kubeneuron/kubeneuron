@@ -472,6 +472,10 @@ type nodeRow struct {
 // printNodes prints the node table at now. AGENT LAST SEEN says when the
 // node's agent last reported and, where the agent does not start, why.
 func printNodes(out io.Writer, nodes []nodeRow, now time.Time) error {
+	if len(nodes) == 0 {
+		_, err := fmt.Fprintln(out, "No nodes.")
+		return err
+	}
 	w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "NAME\tPLATFORM\tGPUS\tPAUSED\tAGENT LAST SEEN")
 	for _, n := range nodes {
