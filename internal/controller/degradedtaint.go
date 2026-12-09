@@ -4,10 +4,12 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
 	"github.com/kubeneuron/kubeneuron/internal/detect"
+	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -421,7 +423,55 @@ func (c *Controller) logDryRunTaintOnce(inc *types.Incident) {
 func (c *Controller) removeDegradedTaint(ctx context.Context, tainter platform.NodeTainter, node, why string) {
 	if err := tainter.RemoveDegradedTaint(ctx, node); err != nil {
 		c.degradedTaintChangeFailed("removing a degraded taint failed, will retry", node, err)
+		if errors.Is(err, platform.ErrNodeChangeRefused) {
+			c.degradedTaintRemovalRefused(ctx, node, err)
+		}
 		return
 	}
 	c.log.Info("removed a degraded taint", "node", node, "reason", why)
+	c.failedReleases.reset(node, degradedTaintRemovalKey)
+	c.forgetCordonReported(degradedTaintKeptAction+"/"+node, "")
+}
+
+// degradedTaintKeptAction keys the in-memory record of the notice about a node
+// whose degraded taint KubeNeuron could not remove; degradedTaintRemovalKey
+// counts those refusals in failedReleases.
+const (
+	degradedTaintKeptAction = "degraded-taint-kept"
+	degradedTaintRemovalKey = "degraded-taint-removal"
+)
+
+// degradedTaintRemovalRefused handles a pass in which the Kubernetes API
+// refused the removal of a degraded taint whose incidents have all closed: the
+// taint stays and the next pass tries again.
+//
+// As for the records of a taint removed by hand: after
+// abandonedReleaseNoticeAfter refused passes in a row an operator is told,
+// once per controller start or change of leader, and again after a removal
+// that went through is followed by as many refused passes.
+func (c *Controller) degradedTaintRemovalRefused(ctx context.Context, node string, err error) {
+	if c.failedReleases.add(node, degradedTaintRemovalKey) < abandonedReleaseNoticeAfter {
+		return
+	}
+	key := degradedTaintKeptAction + "/" + node
+	if c.notifier == nil || !c.markCordonReported(key, "") {
+		return
+	}
+	c.log.Warn("a degraded taint stays on a node because its removal is refused", "node", node, "err", err)
+	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+		Kind: notify.EventNodeKept, Node: node, Message: degradedTaintKeptMessage(node),
+	}); err != nil {
+		c.log.Warn("reporting a degraded taint that stays on a node failed, will retry", "node", node, "err", err)
+		c.forgetCordonReported(key, "")
+	}
+}
+
+// degradedTaintKeptMessage is the notice for a node whose degraded taint
+// KubeNeuron could not remove.
+func degradedTaintKeptMessage(node string) string {
+	return "KubeNeuron could not remove the taint kubeneuron.io/degraded from node " + node + ", and the node " +
+		"stays tainted. KubeNeuron tries again on every pass. Find out why KubeNeuron's change to the Node does " +
+		"not go through (the controller log has the last answer of the API server) and remove the cause; " +
+		"KubeNeuron then removes the taint on a later pass, unless it has to keep it by then. Do not remove the " +
+		"taint or edit the annotations by hand."
 }

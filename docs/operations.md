@@ -281,10 +281,14 @@ mark is written later, the notice for the kept taint is sent as well, once.
 When the taint `kubeneuron.io/degraded` was removed from a node outside
 KubeNeuron and KubeNeuron could not remove its records of that taint from
 the node, the notice is sent with no incident, under the same rule of three
-refused passes in a row. Notices with no incident for the same node have the
-same `dedup_key`, so PagerDuty keeps them in one alert while it is open. The
-alert is not resolved automatically. Resolve it in PagerDuty after you have
-checked the node.
+refused passes in a row. The same rule holds when the API server refuses
+KubeNeuron's removal of the taint `kubeneuron.io/degraded` from a node: the
+notice is sent with no incident, and the node stays tainted until the
+removal goes through. Do not remove the taint by hand: that can leave
+KubeNeuron's records of the taint on the node. Notices with no incident for
+the same node have the same `dedup_key`, so PagerDuty keeps them in one
+alert while it is open. The alert is not resolved automatically. Resolve it
+in PagerDuty after you have checked the node.
 `store_older` pages at `critical` with `dedup_key` `store-older`
 when the controller paused automation because the workflow store is older
 than the one it last used; it is not resolved automatically either.

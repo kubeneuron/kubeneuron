@@ -15,6 +15,8 @@ API is `v1alpha1`.
 
 - The operator logs `reconcile passes keep ending in a write conflict`, with the installation's name and the text of the last conflict error from Kubernetes, when 20 reconcile passes in a row for one installation end in a write conflict. It logs the line once for such a run of passes, at Info level, and sets no Event and no condition. The count is kept in memory: a restarted operator counts from the start. Before, the operator retried without a log line. Checked in unit tests; it has not run on a cluster.
 
+- A `node_kept` notice when the API server refuses KubeNeuron's removal of the taint `kubeneuron.io/degraded` from a node: it is sent with no incident after three refused passes in a row, once per controller start or change of leader, and again in the same run after a removal went through and three more passes were refused. Before, only the controller log said so. Checked in unit tests; it has not run on a cluster.
+
 ### Changed
 
 - On a node where the agent finds no `nvidia-bug-report.sh`, the `CollectBundle` step is now refused before anything runs, the audit shows the refusal, and the ladder goes on to its next step: the ticket in `<name>-rma`, the reboot, still with its approval, in `<name>-reboot`. Before, the step failed and the incident went to a person before the ticket was opened. A script that is found and fails still fails the step. The step is in the `<name>-rma` and `<name>-reboot` ladders of the `bare-metal-alpha` policy pack and in the sample playbooks `rma`, `reboot` and `fell-off-bus` under `configs/playbooks`; the cloud policy pack has none. Checked in unit tests; it has not run on a node.
