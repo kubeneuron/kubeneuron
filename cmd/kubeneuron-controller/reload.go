@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -147,7 +148,7 @@ func applyRuntimeConfigWithNodePauses(
 	}
 	if persistNodePauses {
 		if err := ctrl.ApplyNodeConfigs(ctx, nodeConfigs); err != nil {
-			return fmt.Errorf("applying node configs: %w", err)
+			return pauseSetNotWrittenError{err}
 		}
 	}
 	// ONE atomic install: a reconcile pass observes either the whole previous
@@ -299,6 +300,14 @@ func topologyPolicy(compiled *config.TopologyClassifier) controller.TopologyPoli
 	return controller.TopologyPolicy{DRADiscovery: compiled.DRA.Enabled}
 }
 
+// pauseSetNotWrittenError is a reload that read and checked the files but
+// could not write the node pause set to the store, so the files are not in
+// force; the controller says so instead of that the files did not load.
+type pauseSetNotWrittenError struct{ err error }
+
+func (e pauseSetNotWrittenError) Error() string { return "applying node configs: " + e.err.Error() }
+func (e pauseSetNotWrittenError) Unwrap() error { return e.err }
+
 // watchRuntimeConfig re-applies the configuration whenever the mounted files
 // change, until ctx is done. It runs on every replica, leader or not, so a
 // standby that later wins the lease already holds current local configuration.
@@ -349,7 +358,7 @@ func reloadRuntimeConfig(
 	digest, err := runtimeConfigDigest(paths)
 	if err != nil {
 		log.Warn("runtime configuration reload failed; keeping previous configuration", "err", err)
-		ctrl.ConfigReloadFailed(ctx, "unreadable", time.Now(), leader)
+		ctrl.ConfigReloadFailed(ctx, "unreadable", false, time.Now(), leader)
 		return last
 	}
 	if digest == last {
@@ -359,7 +368,7 @@ func reloadRuntimeConfig(
 	}
 	if err := applyRuntimeConfigWithNodePauses(ctx, ctrl, api, paths, log, persistNodePauses); err != nil {
 		log.Warn("runtime configuration reload failed; keeping previous configuration", "err", err)
-		ctrl.ConfigReloadFailed(ctx, digest, time.Now(), leader)
+		ctrl.ConfigReloadFailed(ctx, digest, errors.As(err, new(pauseSetNotWrittenError)), time.Now(), leader)
 		return last
 	}
 	log.Info("runtime configuration reloaded in place", "digest", digest[:12])

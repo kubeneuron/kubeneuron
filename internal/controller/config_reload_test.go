@@ -18,11 +18,13 @@ import (
 
 const filesHeldReason = "the controller has failed to load its configuration files and still runs the configuration it loaded before; the step is retried when the files load. To check, find `runtime configuration reload failed` in the controller log and correct what it reports"
 
+const pauseSetHeldReason = "the controller read its configuration files but, at the last try, could not write the node pause set to its store, and still runs the configuration it loaded before; the step is retried when the write succeeds. To check, find `runtime configuration reload failed` in the controller log and check that the store can be reached"
+
 // failReloads records n failed reloads of the same files, as the watcher
 // does on n polls.
 func failReloads(c *Controller, n int, leader bool) {
 	for i := 0; i < n; i++ {
-		c.ConfigReloadFailed(context.Background(), "digest-bad", time.Now(), leader)
+		c.ConfigReloadFailed(context.Background(), "digest-bad", false, time.Now(), leader)
 	}
 }
 
@@ -230,19 +232,19 @@ func TestConfigurationFilesFailureIsNoticedOncePerFailure(t *testing.T) {
 	c.ConfigReloaded()
 
 	start := time.Now()
-	c.ConfigReloadFailed(ctx, "digest-bad", start, true)
+	c.ConfigReloadFailed(ctx, "digest-bad", false, start, true)
 	if n := configNotices(notifier); n != 0 {
 		t.Fatalf("%d notices after one failed poll, want none", n)
 	}
-	c.ConfigReloadFailed(ctx, "digest-bad", start.Add(15*time.Second), true)
-	c.ConfigReloadFailed(ctx, "digest-bad", start.Add(30*time.Second), true)
+	c.ConfigReloadFailed(ctx, "digest-bad", false, start.Add(15*time.Second), true)
+	c.ConfigReloadFailed(ctx, "digest-bad", false, start.Add(30*time.Second), true)
 	if n := configNotices(notifier); n != 1 {
 		t.Fatalf("%d notices, want one for the repeated failure", n)
 	}
 	if since, failing := c.ConfigReloadFailedAt(); !failing || !since.Equal(start) {
 		t.Fatalf("failed at %v (%v), want %v, the first failed poll", since, failing, start)
 	}
-	c.ConfigReloadFailed(ctx, "unreadable", start.Add(45*time.Second), true)
+	c.ConfigReloadFailed(ctx, "unreadable", false, start.Add(45*time.Second), true)
 	if n := configNotices(notifier); n != 2 {
 		t.Fatalf("%d notices, want a second one for files failing another way", n)
 	}
@@ -290,5 +292,72 @@ func TestRepeatIsHeldForTheConfigurationFiles(t *testing.T) {
 	}
 	if waiting, text := hold.heldFor(inc); hold.kind != holdConfig || waiting != "the configuration files to be loaded" || text != "held: "+filesHeldReason {
 		t.Fatalf("hold %+v says %q / %q, want it held for the configuration files", hold, waiting, text)
+	}
+}
+
+// Files that were read but whose node pause set could not be written to the
+// store hold a step as files that fail to load do, and the audit row and the
+// notice say the write failed. The words follow the last try: files that then
+// fail to load are told as such.
+func TestStepIsHeldWhileThePauseSetIsNotWritten(t *testing.T) {
+	c, st, notifier := autoFixture(t, recoverymode.Automatic, autoSettings(), 4)
+	ctx := context.Background()
+	start := time.Now()
+	lastNotice := func() notify.NotifyEvent {
+		notifier.mu.Lock()
+		defer notifier.mu.Unlock()
+		return notifier.events[len(notifier.events)-1]
+	}
+
+	c.ConfigReloadFailed(ctx, "digest-new", true, start, true)
+	if c.ConfigReloadPauseSetNotWritten() {
+		t.Fatal("one failed poll reported, want nothing until it repeats")
+	}
+	c.ConfigReloadFailed(ctx, "digest-new", true, start.Add(15*time.Second), true)
+	if !c.ConfigReloadPauseSetNotWritten() {
+		t.Fatal("repeated failed write not reported")
+	}
+	if n := configNotices(notifier); n != 1 {
+		t.Fatalf("%d notices, want one", n)
+	}
+	if got, want := lastNotice().Message, fmt.Sprintf(notify.PauseSetNotWrittenMessage, start.UTC().Format(time.RFC3339)); got != want {
+		t.Fatalf("notice %q, want %q", got, want)
+	}
+
+	id := openOn(t, c, "n1")
+	if inc := step(t, c, st, id, 20); inc.State != types.StateEvaluating {
+		t.Fatalf("state=%s, want the step held at EVALUATING while the pause set is not written", inc.State)
+	}
+	held := heldRows(t, c, id)
+	want := "cordon held by policy " + autoPolicy + ": " + pauseSetHeldReason
+	if len(held) != 1 || held[0].Result != want || held[0].Params["config_reload_failed_since"] == "" {
+		t.Fatalf("held rows %v, want one %q with when the reload failed", held, want)
+	}
+	inc := &types.Incident{ID: "i1", Target: types.Target{Node: "n1"}, State: types.StateExecuting}
+	hold, err := c.mutationRepeatHold(ctx, inc, true, "", recoverymode.RemoveFirst, types.StateExecuting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if waiting, text := hold.heldFor(inc); waiting != "the configuration files to be loaded" || text != "held: "+pauseSetHeldReason {
+		t.Fatalf("repeat hold says %q / %q, want it held for the configuration files with the write named", waiting, text)
+	}
+
+	c.ConfigReloadFailed(ctx, "digest-bad", false, start.Add(30*time.Second), true)
+	if c.ConfigReloadPauseSetNotWritten() {
+		t.Fatal("files that failed to load at the last try reported as a failed write")
+	}
+	if got, want := lastNotice().Message, fmt.Sprintf(notify.ConfigNotLoadedMessage, start.UTC().Format(time.RFC3339)); got != want {
+		t.Fatalf("notice %q, want %q", got, want)
+	}
+	step(t, c, st, id, 20)
+	held = heldRows(t, c, id)
+	if want := "cordon held by policy " + autoPolicy + ": " + filesHeldReason; len(held) != 2 || held[1].Result != want {
+		t.Fatalf("held rows %v, want a second one %q", held, want)
+	}
+
+	c.ConfigReloadFailed(ctx, "digest-new", true, start.Add(45*time.Second), true)
+	c.ConfigReloaded()
+	if c.ConfigReloadPauseSetNotWritten() {
+		t.Fatal("failed write still reported after the files loaded")
 	}
 }

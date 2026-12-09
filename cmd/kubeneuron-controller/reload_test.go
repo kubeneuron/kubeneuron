@@ -713,3 +713,109 @@ func TestReloadThatFailsHoldsStepsUntilTheFilesLoad(t *testing.T) {
 		t.Fatalf("files readable again: digest %q, failure told %v; want the loaded digest and nothing told", got, failing())
 	}
 }
+
+type switchableNodeConfigStore struct {
+	store.Store
+	err *error
+}
+
+func (s switchableNodeConfigStore) ApplyNodeConfigPauses(ctx context.Context, paused []string) error {
+	if *s.err != nil {
+		return *s.err
+	}
+	return s.Store.ApplyNodeConfigPauses(ctx, paused)
+}
+
+// Without leader election a reload writes the node pause set before the new
+// files are in force; when that write fails, the controller says the files
+// were read but the pause set was not written, and goes back to saying the
+// files failed to load when, at the last try, they did not load.
+func TestReloadThatCannotWriteThePauseSetSaysSo(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	playbooks := filepath.Join(dir, "playbooks")
+	if err := os.MkdirAll(playbooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	policies := filepath.Join(dir, "runtime.yaml")
+	if err := os.WriteFile(policies,
+		[]byte("policies:\n  - match: {class: gsp-error}\n    playbook: observe\nsafety: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(playbooks, "observe.yaml"),
+		[]byte("name: observe\ntarget: gpu\nsteps:\n  - name: observe\n    action: notify.observe\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	windows := filepath.Join(dir, "windows.yaml")
+	if err := os.WriteFile(windows, []byte("windows: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := storesqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	var storeErr error
+	ctrl := controller.New(switchableNodeConfigStore{Store: st, err: &storeErr}, nil, nil, nil, nil, nil, nil, nil,
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	api := httpapi.New(ctrl)
+	paths := runtimeConfigPaths{policies: policies, playbooks: playbooks, windows: windows}
+	logSink := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := applyRuntimeConfig(ctx, ctrl, api, paths, logSink); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := runtimeConfigDigest(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poll := func() string {
+		return reloadRuntimeConfig(ctx, ctrl, api, paths, logSink, true, true, loaded)
+	}
+	state := func() (failing, pauseSet bool) {
+		_, failing = ctrl.ConfigReloadFailedAt()
+		return failing, ctrl.ConfigReloadPauseSetNotWritten()
+	}
+	writeWindows := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(windows, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const good = "windows:\n  - {name: w, starts_at: 2026-01-01T00:00:00Z, ends_at: 2026-01-02T00:00:00Z}\n"
+	const bad = "windows:\n  - {name: w, starts_at: 2026-01-02T00:00:00Z, ends_at: 2026-01-01T00:00:00Z}\n"
+
+	storeErr = errors.New("database unavailable")
+	err = applyRuntimeConfigWithNodePauses(ctx, ctrl, api, paths, logSink, true)
+	if !errors.Is(err, storeErr) || !errors.As(err, new(pauseSetNotWrittenError)) {
+		t.Fatalf("apply with the store down = %v, want the store error as a pause set not written", err)
+	}
+
+	writeWindows(good)
+	poll()
+	if got := poll(); got != loaded {
+		t.Fatalf("store down: digest %q, want the loaded one", got)
+	}
+	if failing, pauseSet := state(); !failing || !pauseSet {
+		t.Fatalf("store down: failing %v, pause set not written %v; want both", failing, pauseSet)
+	}
+
+	writeWindows(bad)
+	poll()
+	if failing, pauseSet := state(); !failing || pauseSet {
+		t.Fatalf("files bad, store down: failing %v, pause set not written %v; want failing files", failing, pauseSet)
+	}
+
+	writeWindows(good)
+	poll()
+	if failing, pauseSet := state(); !failing || !pauseSet {
+		t.Fatalf("files good again, store down: failing %v, pause set not written %v; want both", failing, pauseSet)
+	}
+
+	storeErr = nil
+	if got := poll(); got == loaded {
+		t.Fatal("store back: the new files were not loaded")
+	}
+	if failing, pauseSet := state(); failing || pauseSet {
+		t.Fatalf("store back: failing %v, pause set not written %v; want neither", failing, pauseSet)
+	}
+}

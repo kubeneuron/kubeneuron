@@ -502,6 +502,16 @@ beyond the log line. When the next poll fails too, KubeNeuron shows it:
   notice again after a controller restart or a change of leader while the
   files still fail.
 
+Without leader election, the controller also writes the node pause set to its
+store before it puts new files in force. When that write fails, the files were
+read but are not in force: the audit row, the status line and the notice then
+say `could not write the node pause set to its store` in place of `failed to
+load its configuration files`, and `GET /api/v1/runtime-config` returns
+`reload_failure` with `pause_set_not_written`. The holds, the
+`reload_failed_at` field and the metric's `reason="config_not_loaded"` are the
+same, and so is the pool's `waiting for the configuration files to be loaded`
+status.
+
 The next good load clears all of it; nothing is sent then, and a PagerDuty
 alert for the notice is closed by a person. An approval given while the files
 fail stays recorded, and the step runs after the good load without a new

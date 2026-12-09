@@ -345,11 +345,19 @@ type RuntimeConfigInfo struct {
 	// to load, while they still do; steps are held meanwhile. The error
 	// itself is in the controller log only.
 	ReloadFailedAt *time.Time `json:"reload_failed_at,omitempty"`
+	// ReloadFailure is ReloadFailurePauseSetNotWritten when, at the last
+	// try, the files were read but the node pause set could not be written
+	// to the store; empty when the files failed to load or nothing fails.
+	ReloadFailure string `json:"reload_failure,omitempty"`
 	// Published is the configuration the operator published, read when the
 	// endpoint is asked; absent without an operator. Automatic and approved
 	// steps wait while its digest differs from SourceDigest.
 	Published *PublishedConfigInfo `json:"published,omitempty"`
 }
+
+// ReloadFailurePauseSetNotWritten is RuntimeConfigInfo.ReloadFailure when
+// the files were read but the node pause set could not be written.
+const ReloadFailurePauseSetNotWritten = "pause_set_not_written"
 
 // PublishedConfigInfo describes the operator's runtime ConfigMap.
 type PublishedConfigInfo struct {

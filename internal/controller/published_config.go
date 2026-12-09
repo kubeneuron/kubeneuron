@@ -72,8 +72,12 @@ func (c *Controller) unloadedConfig(ctx context.Context) (reason string, params 
 	if reason, params := c.unpublishedConfig(ctx); reason != "" {
 		return reason, params, false
 	}
-	if failing, confirmed, since := c.configReloadState(); failing {
-		return configFilesNotLoadedReason, map[string]string{"config_reload_failed_since": since.UTC().Format(time.RFC3339)}, !confirmed
+	if failing, confirmed, since, pauseSet := c.configReloadState(); failing {
+		reason := configFilesNotLoadedReason
+		if pauseSet {
+			reason = pauseSetNotWrittenReason
+		}
+		return reason, map[string]string{"config_reload_failed_since": since.UTC().Format(time.RFC3339)}, !confirmed
 	}
 	return "", nil, false
 }

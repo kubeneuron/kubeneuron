@@ -351,6 +351,7 @@ func unloadedConfigLine(c *client, now time.Time) string {
 	var info struct {
 		SourceDigest   string     `json:"source_digest"`
 		ReloadFailedAt *time.Time `json:"reload_failed_at"`
+		ReloadFailure  string     `json:"reload_failure"`
 		Published      *struct {
 			Digest string    `json:"config_digest"`
 			At     time.Time `json:"published_at"`
@@ -362,7 +363,11 @@ func unloadedConfigLine(c *client, now time.Time) string {
 	}
 	var lines []string
 	if info.ReloadFailedAt != nil {
-		lines = append(lines, fmt.Sprintf(configFilesNotLoadedStatus, info.ReloadFailedAt.UTC().Format(time.RFC3339)))
+		format := configFilesNotLoadedStatus
+		if info.ReloadFailure == httpapi.ReloadFailurePauseSetNotWritten {
+			format = pauseSetNotWrittenStatus
+		}
+		lines = append(lines, fmt.Sprintf(format, info.ReloadFailedAt.UTC().Format(time.RFC3339)))
 	}
 	p := info.Published
 	if p != nil && p.Error == "" && p.Digest != "" && !p.At.IsZero() && p.Digest != info.SourceDigest {
@@ -376,6 +381,10 @@ func unloadedConfigLine(c *client, now time.Time) string {
 // configFilesNotLoadedStatus is the status line while the configuration
 // files cannot be loaded; %s is when they first failed.
 const configFilesNotLoadedStatus = "the controller has failed to load its configuration files since %s: it runs the configuration it loaded before and holds every step except notifications; see `runtime configuration reload failed` in the controller log"
+
+// pauseSetNotWrittenStatus is the status line for that failure; %s is when
+// the reload first failed.
+const pauseSetNotWrittenStatus = "the controller has not put its configuration files in force since %s: at the last try it read them but could not write the node pause set to its store; it runs the configuration it loaded before and holds every step except notifications; see `runtime configuration reload failed` in the controller log"
 
 func cmdNodes() *cobra.Command {
 	nodes := &cobra.Command{Use: "nodes", Short: "List nodes and their GPU state", RunE: func(cmd *cobra.Command, _ []string) error {

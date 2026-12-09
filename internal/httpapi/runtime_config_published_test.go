@@ -63,22 +63,28 @@ func TestRuntimeConfigNamesThePublishedConfiguration(t *testing.T) {
 
 type reloadFailingOperator struct {
 	*fakeOperator
-	since   time.Time
-	failing bool
+	since    time.Time
+	failing  bool
+	pauseSet bool
 }
 
 func (p reloadFailingOperator) ConfigReloadFailedAt() (time.Time, bool) { return p.since, p.failing }
 
+func (p reloadFailingOperator) ConfigReloadPauseSetNotWritten() bool { return p.pauseSet }
+
 // /api/v1/runtime-config says since when the changed configuration files do
-// not load, and nothing of the error.
+// not load, and nothing of the error; reload_failure says when the files were
+// read but the node pause set could not be written.
 func TestRuntimeConfigSaysWhenTheFilesFailedToLoad(t *testing.T) {
 	since := time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC)
 	for name, tc := range map[string]struct {
-		op   OperatorBackend
-		want string
+		op       OperatorBackend
+		want     string
+		pauseSet bool
 	}{
-		"failing": {reloadFailingOperator{&fakeOperator{}, since, true}, `"reload_failed_at":"2026-12-08T09:30:00Z"`},
-		"loaded":  {reloadFailingOperator{&fakeOperator{}, time.Time{}, false}, ""},
+		"failing":   {reloadFailingOperator{&fakeOperator{}, since, true, false}, `"reload_failed_at":"2026-12-08T09:30:00Z"`, false},
+		"pause set": {reloadFailingOperator{&fakeOperator{}, since, true, true}, `"reload_failed_at":"2026-12-08T09:30:00Z"`, true},
+		"loaded":    {reloadFailingOperator{&fakeOperator{}, time.Time{}, false, true}, "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := New(&registrationBackend{})
@@ -92,6 +98,9 @@ func TestRuntimeConfigSaysWhenTheFilesFailedToLoad(t *testing.T) {
 			}
 			if tc.want == "" && strings.Contains(body, "reload_failed_at") || tc.want != "" && !strings.Contains(body, tc.want) {
 				t.Fatalf("body %s, want %q", body, tc.want)
+			}
+			if got := strings.Contains(body, `"reload_failure":"pause_set_not_written"`); got != tc.pauseSet || !tc.pauseSet && strings.Contains(body, "reload_failure") {
+				t.Fatalf("body %s, want reload_failure %v", body, tc.pauseSet)
 			}
 		})
 	}

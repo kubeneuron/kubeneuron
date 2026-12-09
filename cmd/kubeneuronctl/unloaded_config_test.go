@@ -70,22 +70,25 @@ func TestStatusNamesAConfigurationLeftUnloaded(t *testing.T) {
 // unloaded.
 func TestStatusNamesConfigurationFilesThatDoNotLoad(t *testing.T) {
 	line := "the controller has failed to load its configuration files since 2026-12-08T09:30:00Z: it runs the configuration it loaded before and holds every step except notifications; see `runtime configuration reload failed` in the controller log"
+	pauseSetLine := "the controller has not put its configuration files in force since 2026-12-08T09:30:00Z: at the last try it read them but could not write the node pause set to its store; it runs the configuration it loaded before and holds every step except notifications; see `runtime configuration reload failed` in the controller log"
 	at := time.Now().Add(-7 * time.Minute).UTC().Format(time.RFC3339)
 	for name, tc := range map[string]struct {
-		body               string
-		files, unpublished bool
+		body                         string
+		files, pauseSet, unpublished bool
 	}{
-		"failing": {`{"source_digest":"loaded","reload_failed_at":"2026-12-08T09:30:00Z"}`, true, false},
-		"both":    {`{"source_digest":"loaded","reload_failed_at":"2026-12-08T09:30:00Z","published":{"config_digest":"newer","published_at":"` + at + `"}}`, true, true},
-		"loaded":  {`{"source_digest":"loaded"}`, false, false},
+		"failing":   {`{"source_digest":"loaded","reload_failed_at":"2026-12-08T09:30:00Z"}`, true, false, false},
+		"pause set": {`{"source_digest":"loaded","reload_failed_at":"2026-12-08T09:30:00Z","reload_failure":"pause_set_not_written"}`, false, true, false},
+		"unknown":   {`{"source_digest":"loaded","reload_failed_at":"2026-12-08T09:30:00Z","reload_failure":"later"}`, true, false, false},
+		"both":      {`{"source_digest":"loaded","reload_failed_at":"2026-12-08T09:30:00Z","published":{"config_digest":"newer","published_at":"` + at + `"}}`, true, false, true},
+		"loaded":    {`{"source_digest":"loaded"}`, false, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := runCommand(t, statusServer(t, tc.body).URL, "status")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(out, line) != tc.files || strings.Contains(out, "is not loaded by the controller") != tc.unpublished {
-				t.Fatalf("status output %q, want the files line %v and the published line %v", out, tc.files, tc.unpublished)
+			if strings.Contains(out, line) != tc.files || strings.Contains(out, pauseSetLine) != tc.pauseSet || strings.Contains(out, "is not loaded by the controller") != tc.unpublished {
+				t.Fatalf("status output %q, want the files line %v, the pause set line %v and the published line %v", out, tc.files, tc.pauseSet, tc.unpublished)
 			}
 		})
 	}

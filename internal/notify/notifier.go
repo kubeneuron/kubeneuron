@@ -50,6 +50,11 @@ const StoreOlderMessage = "KubeNeuron paused automation: the workflow store is o
 // is when the files first failed to load.
 const ConfigNotLoadedMessage = "The KubeNeuron controller has failed to load its configuration files since %s and still runs the configuration it loaded before: no change made to the files after that load is in force, including a new maintenance window. Every step except notifications is held until the files load; a step that is already running goes on. Find `runtime configuration reload failed` in the controller log and correct what it reports."
 
+// PauseSetNotWrittenMessage is the text of an EventConfigNotLoaded notice
+// when the files were read but, at the last try, the node pause set could not
+// be written to the store; %s is when the reload first failed.
+const PauseSetNotWrittenMessage = "The KubeNeuron controller has not put its configuration files in force since %s: at the last try it read the files but could not write the node pause set to its store. It still runs the configuration it loaded before: no change made to the files after that load is in force, including a new maintenance window. Every step except notifications is held until the write succeeds; a step that is already running goes on. Find `runtime configuration reload failed` in the controller log and check that the store can be reached."
+
 // NotifyEvent is a notification about an incident.
 type NotifyEvent struct {
 	Kind     EventKind
