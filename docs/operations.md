@@ -529,6 +529,18 @@ again once the leader has itself failed twice in a row. A good write clears the
 line and the field, and nothing is sent then. When the files fail to load at the
 same time, only the texts for that failure are shown.
 
+A `config_not_loaded` notice counts as sent once one configured channel has
+accepted it. While the failure lasts and no channel has accepted the notice, the
+leader sends it again: it waits about 2 minutes before the second send, about 5
+before the third, about 15 before the fourth, and then about 15 minutes between
+sends. A channel that did not accept the notice does not get it once another
+channel has accepted it. A channel can get the notice more than once: when it
+took the notice but did not answer in time, or when the first send was still
+waiting in its queue behind earlier notices at the time of the resend. With no
+channel configured, the notice is the line in the controller log and is not
+repeated. A notice that was already waiting in a channel's queue when the
+failure ended can still arrive after it.
+
 The next good load clears all of it; nothing is sent then, and a PagerDuty
 alert for the notice is closed by a person. An approval given while the files
 fail stays recorded, and the step runs after the good load without a new
