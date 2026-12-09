@@ -179,6 +179,7 @@ lint: verify-licenses verify-sqlite-libc
 	$(GO) vet ./...
 	python3 -I hack/verify-spdx.py
 	$(MAKE) verify-adapter-modules
+	$(GO) mod tidy -diff
 	@for m in $(NESTED_MODULES); do (cd $$m && $(GO) vet ./... && $(GO) mod tidy -diff) || exit 1; done
 # An explicit if/else, not `command -v X && X || echo skipped`. The && chain
 # returns X's exit status into `|| echo`, so a real lint FAILURE printed
