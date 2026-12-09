@@ -97,6 +97,8 @@ Add-first runs one more instance of the group's instance type until the old
 one is terminated. The account's EC2 quota for that instance type must cover
 it.
 
+When the Auto Scaling group no longer lists the old instance and KubeNeuron has sent no terminate call for it, the step result says so and says that KubeNeuron did not terminate it. On AWS an instance that was detached from the Auto Scaling group can still run and be billed; KubeNeuron does not terminate it. Look for it in EC2. After a terminate call whose outcome EC2 did not confirm, the result says `removed the instance behind <node>` when the group has the planned members right after the call.
+
 ## Give the controller an AWS role
 
 The controller calls AWS with an IAM role for service accounts. Its
