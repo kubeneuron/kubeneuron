@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
@@ -178,7 +179,8 @@ func cmdStatus() *cobra.Command {
 			Version string `json:"version"`
 		}
 		reported := true
-		if err := c.do("GET", "/api/v1/version", nil, &build); err != nil {
+		// An empty answer says no more than null: the version is not reported.
+		if err := c.do("GET", "/api/v1/version", nil, &build); err != nil && !errors.As(err, new(emptyAnswer)) {
 			var response *responseError
 			if !errors.As(err, &response) || response.code != http.StatusNotFound {
 				return err
@@ -193,8 +195,18 @@ func cmdStatus() *cobra.Command {
 		if err := c.do("GET", "/api/v1/incidents", nil, &incidents); err != nil {
 			return err
 		}
+		// Every controller release answers with "paused"; an answer without
+		// it would print the automation as running.
+		var pauseAnswer json.RawMessage
+		err = holdsObject(c.do("GET", "/api/v1/pause", nil, &pauseAnswer), "GET", "/api/v1/pause", "pause state", func() bool {
+			var fields map[string]json.RawMessage
+			return json.Unmarshal(pauseAnswer, &fields) == nil && (string(fields["paused"]) == "true" || string(fields["paused"]) == "false")
+		})
+		if err != nil {
+			return err
+		}
 		var pause httpapi.PauseInfo
-		if err := c.do("GET", "/api/v1/pause", nil, &pause); err != nil {
+		if err := json.Unmarshal(pauseAnswer, &pause); err != nil {
 			return err
 		}
 		// An incident that only records a GPU's lifetime count of errors can
@@ -206,6 +218,16 @@ func cmdStatus() *cobra.Command {
 				continue
 			}
 			byState[inc.State]++
+		}
+		// The summary is read before the first line is printed, so that an
+		// answer without one is refused with nothing printed. A summary that
+		// cannot be read is said in its line below, as before.
+		var data map[string]string
+		summaryErr := c.do("GET", "/api/v1/inventory-summary", nil, &data)
+		if summaryErr == nil || errors.As(summaryErr, new(emptyAnswer)) {
+			if err := holdsObject(summaryErr, "GET", "/api/v1/inventory-summary", "inventory summary", func() bool { return data["schemaVersion"] != "" }); err != nil {
+				return err
+			}
 		}
 		out := cmd.OutOrStdout()
 		_, _ = fmt.Fprintln(out, "controller:", build.Version)
@@ -243,8 +265,7 @@ func cmdStatus() *cobra.Command {
 			_, _ = fmt.Fprintln(out, detect.LifetimeCountLine(lifetimeCounts))
 		}
 		_, _ = fmt.Fprint(out, storeRetentionLines(c))
-		var data map[string]string
-		if err := c.do("GET", "/api/v1/inventory-summary", nil, &data); err != nil {
+		if summaryErr != nil {
 			_, _ = fmt.Fprintln(out, "GPU inventory unknown: controller summary unavailable")
 			return nil
 		}
@@ -425,7 +446,8 @@ func cmdNodeGPUs() *cobra.Command {
 				return err
 			}
 			var node types.Node
-			if err := cl.do("GET", "/api/v1/nodes/"+url.PathEscape(args[0]), nil, &node); err != nil {
+			path := "/api/v1/nodes/" + url.PathEscape(args[0])
+			if err := holdsObject(cl.do("GET", path, nil, &node), "GET", path, "node", func() bool { return node.Name != "" }); err != nil {
 				return err
 			}
 			gpus := append([]types.GPUInfo{}, node.GPUs...)
@@ -519,7 +541,8 @@ func cmdNodeTopology() *cobra.Command {
 				return err
 			}
 			var item map[string]any
-			if err := c.do("GET", "/api/v1/nodes/"+url.PathEscape(args[0])+"/topology", nil, &item); err != nil {
+			path := "/api/v1/nodes/" + url.PathEscape(args[0]) + "/topology"
+			if err := holdsObject(c.do("GET", path, nil, &item), "GET", path, "topology", func() bool { return holdsString(item, "version") }); err != nil {
 				return err
 			}
 			if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
@@ -657,13 +680,8 @@ func cmdIncidents() *cobra.Command {
 		if details {
 			path += "/diagnostics"
 		}
-		if err := cl.do("GET", path, nil, &detail); err != nil {
+		if err := holdsObject(cl.do("GET", path, nil, &detail), "GET", path, "incident", func() bool { return detail.Incident != nil }); err != nil {
 			return incidentNotFound(cmd, args[0], err)
-		}
-		// A controller always sends the incident; anything else at this
-		// address, such as a proxy that answers {} or null, does not.
-		if detail.Incident == nil {
-			return fmt.Errorf("GET %s: the answer holds no incident", path)
 		}
 		detail.Audit = slices.DeleteFunc(detail.Audit, func(e *types.AuditEntry) bool { return e == nil })
 		out := cmd.OutOrStdout()
@@ -827,7 +845,11 @@ func cmdIncidentImpact() *cobra.Command {
 			return fmt.Errorf("--round must be the round number shown by \"incidents show\", not %d", round)
 		}
 		var preview map[string]any
-		if err := cl.do("GET", impactPreviewPath(args[0], round), nil, &preview); err != nil {
+		path := impactPreviewPath(args[0], round)
+		// A stored preview is sent as its document, which names the incident;
+		// one without a document is sent as its record, which has incident_id.
+		holds := func() bool { return holdsString(preview, "incident") || holdsString(preview, "incident_id") }
+		if err := holdsObject(cl.do("GET", path, nil, &preview), "GET", path, "impact preview", holds); err != nil {
 			if handlerNotFound(err) {
 				return noImpactPreview(cmd, cl, args[0], round, err)
 			}
@@ -1275,7 +1297,9 @@ func cmdAcknowledge() *cobra.Command {
 			version, _ := cmd.Flags().GetInt("resource-version")
 			body := map[string]any{"actor": actorOrLocalUser(cmd), "reason": reason, "resource_version": version}
 			var incident types.Incident
-			if err := client.doHeaders("POST", "/api/v1/incidents/"+url.PathEscape(args[0])+"/acknowledge", body, &incident, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
+			path := "/api/v1/incidents/" + url.PathEscape(args[0]) + "/acknowledge"
+			err = client.doHeaders("POST", path, body, &incident, map[string]string{"Idempotency-Key": operationKey()})
+			if err := holdsObject(err, "POST", path, "incident", func() bool { return incident.ID != "" }); err != nil {
 				return incidentNotFound(cmd, args[0], err)
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "acknowledged: %s (resource version %d)\n", incident.ID, incident.Version)
@@ -1312,7 +1336,9 @@ func cmdResolve() *cobra.Command {
 				types.Incident
 				EarlierSuccessorSettled bool `json:"earlier_successor_settled"`
 			}
-			if err := client.doHeaders("POST", "/api/v1/incidents/"+url.PathEscape(args[0])+"/resolve", body, &incident, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
+			path := "/api/v1/incidents/" + url.PathEscape(args[0]) + "/resolve"
+			err = client.doHeaders("POST", path, body, &incident, map[string]string{"Idempotency-Key": operationKey()})
+			if err := holdsObject(err, "POST", path, "incident", func() bool { return incident.ID != "" }); err != nil {
 				plain := !settled && reason == "" && version == 0 && !cmd.Flags().Changed("actor")
 				return closedIncidentResult(cmd, args[0], incidentNotFound(cmd, args[0], err), plain)
 			}

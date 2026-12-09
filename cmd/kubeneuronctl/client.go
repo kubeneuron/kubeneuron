@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -135,7 +136,7 @@ func (c *client) doHeaders(method, path string, in, out any, headers map[string]
 	if out == nil {
 		return nil
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out)
+	return decodeAnswer(resp.Body, out)
 }
 
 // responseFailure reads an error response. A status the person can act on is
@@ -178,7 +179,52 @@ func (c *client) doBytes(method, path string, payload []byte, contentType string
 	if out == nil {
 		return nil
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out)
+	return decodeAnswer(resp.Body, out)
+}
+
+// emptyAnswer is a successful answer without a body where one was to be
+// decoded. It still reads "EOF", as before, for commands that do not expect
+// one object.
+type emptyAnswer struct{}
+
+func (emptyAnswer) Error() string { return io.EOF.Error() }
+
+func (emptyAnswer) Unwrap() error { return io.EOF }
+
+func decodeAnswer(body io.Reader, out any) error {
+	if err := json.NewDecoder(io.LimitReader(body, 16<<20)).Decode(out); !errors.Is(err, io.EOF) {
+		return err
+	}
+	return emptyAnswer{}
+}
+
+// holdsObject checks the outcome of a request whose answer must be one
+// object. A controller always sends that object; a proxy or another server at
+// the address may answer with no body, null or {} instead. Such an answer is
+// refused, so that no zero value is printed as if the controller had sent it.
+// holds reports whether the decoded answer has the field that every such
+// object carries; it is called only after the answer was decoded. The error
+// names the path without its query, which can carry the actor's name.
+func holdsObject(err error, method, path, what string, holds func() bool) error {
+	if errors.As(err, new(emptyAnswer)) || (err == nil && !holds()) {
+		path, _, _ = strings.Cut(path, "?")
+		return fmt.Errorf("%s %s: the answer holds no %s", method, path, what)
+	}
+	return err
+}
+
+// holdsString reports whether v, a decoded JSON answer, is an object whose
+// key is a non-empty string.
+func holdsString(v any, key string) bool {
+	object, _ := v.(map[string]any)
+	value, _ := object[key].(string)
+	return value != ""
+}
+
+// rawHoldsString is holdsString for an answer kept as it was sent.
+func rawHoldsString(raw json.RawMessage, key string) bool {
+	var v any
+	return json.Unmarshal(raw, &v) == nil && holdsString(v, key)
 }
 
 func actorOrLocalUser(cmd *cobra.Command) string {

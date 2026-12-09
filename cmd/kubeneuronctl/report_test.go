@@ -95,9 +95,12 @@ func TestReportTextOutputStatesWhatItCounts(t *testing.T) {
 	}
 }
 
+// reportWindow is the window every answer of the controller names.
+var reportWindow = time.Date(2026, 8, 5, 12, 0, 0, 0, time.UTC)
+
 func TestReportEmptyWindow(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(types.RecoveryReport{})
+		_ = json.NewEncoder(w).Encode(types.RecoveryReport{From: reportWindow.Add(-7 * 24 * time.Hour), To: reportWindow})
 	}))
 	defer server.Close()
 	out, err := runReport(t, server.URL, "report")
@@ -112,11 +115,11 @@ func TestReportInterruptionOnlyWindow(t *testing.T) {
 		want   string
 	}{
 		"live": {
-			report: types.RecoveryReport{AnnouncedInterruptions: 2},
+			report: types.RecoveryReport{From: reportWindow.Add(-7 * 24 * time.Hour), To: reportWindow, AnnouncedInterruptions: 2},
 			want:   "No incidents in this window.\n\nnote: 2 interruption(s) announced by the cloud are left out",
 		},
 		"dry-run": {
-			report: types.RecoveryReport{DryRunExcluded: 1, Simulated: &types.SimulatedRecovery{AnnouncedInterruptions: 1}},
+			report: types.RecoveryReport{From: reportWindow.Add(-7 * 24 * time.Hour), To: reportWindow, DryRunExcluded: 1, Simulated: &types.SimulatedRecovery{AnnouncedInterruptions: 1}},
 			want:   "1 dry-run interruption(s) announced by the cloud are left out",
 		},
 	} {
@@ -137,7 +140,7 @@ func TestReportInterruptionOnlyWindow(t *testing.T) {
 // the row it lands in must not say that no policy was bound.
 func TestSimulatedUnverifiedRowDoesNotClaimNoPolicy(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(types.RecoveryReport{DryRunExcluded: 1,
+		_ = json.NewEncoder(w).Encode(types.RecoveryReport{From: reportWindow.Add(-7 * 24 * time.Hour), To: reportWindow, DryRunExcluded: 1,
 			Simulated: &types.SimulatedRecovery{Incidents: 1, ObservedOnly: 1}})
 	}))
 	defer server.Close()

@@ -39,7 +39,8 @@ func cmdReadiness() *cobra.Command {
 			}
 			if len(args) == 1 {
 				var item any
-				if err := client.do("GET", "/api/v1/nodes/"+url.PathEscape(args[0])+"/readiness", nil, &item); err != nil {
+				path := "/api/v1/nodes/" + url.PathEscape(args[0]) + "/readiness"
+				if err := holdsObject(client.do("GET", path, nil, &item), "GET", path, "readiness", func() bool { return holdsString(item, "node") }); err != nil {
 					return err
 				}
 				return printOperationJSON(cmd, item)
@@ -242,7 +243,7 @@ func cmdRuntimeContracts() *cobra.Command {
 				}
 				var item any
 				path := "/api/v1/nodes/" + url.PathEscape(args[0]) + "/runtime-contract?" + query.Encode()
-				if err := client.do("GET", path, nil, &item); err != nil {
+				if err := holdsObject(client.do("GET", path, nil, &item), "GET", path, "runtime contract coverage", func() bool { return holdsString(item, "version") }); err != nil {
 					return err
 				}
 				return printOperationJSON(cmd, item)
@@ -340,7 +341,8 @@ func cmdCandidates() *cobra.Command {
 			}
 			path := "/api/v1/candidates?" + query.Encode()
 			var candidate json.RawMessage
-			if err := client.doBytes("POST", path, data, contentType, &candidate, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
+			err = client.doBytes("POST", path, data, contentType, &candidate, map[string]string{"Idempotency-Key": operationKey()})
+			if err := holdsObject(err, "POST", path, "candidate", func() bool { return rawHoldsString(candidate, "id") }); err != nil {
 				return err
 			}
 			return printOperationJSON(cmd, candidate)
@@ -367,7 +369,8 @@ func cmdCandidates() *cobra.Command {
 			return err
 		}
 		var candidate json.RawMessage
-		if err := client.do("GET", "/api/v1/candidates/"+url.PathEscape(args[0]), nil, &candidate); err != nil {
+		path := "/api/v1/candidates/" + url.PathEscape(args[0])
+		if err := holdsObject(client.do("GET", path, nil, &candidate), "GET", path, "candidate", func() bool { return rawHoldsString(candidate, "id") }); err != nil {
 			return err
 		}
 		return printOperationJSON(cmd, candidate)
@@ -384,7 +387,9 @@ func cmdCandidates() *cobra.Command {
 		actor, _ := cmd.Flags().GetString("actor")
 		version, _ := cmd.Flags().GetInt("resource-version")
 		var candidate json.RawMessage
-		if err := client.doHeaders("DELETE", "/api/v1/candidates/"+url.PathEscape(args[0]), map[string]any{"actor": actorOrLocalUserValue(actor), "reason": reason, "resource_version": version}, &candidate, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
+		path := "/api/v1/candidates/" + url.PathEscape(args[0])
+		err = client.doHeaders("DELETE", path, map[string]any{"actor": actorOrLocalUserValue(actor), "reason": reason, "resource_version": version}, &candidate, map[string]string{"Idempotency-Key": operationKey()})
+		if err := holdsObject(err, "DELETE", path, "candidate", func() bool { return rawHoldsString(candidate, "id") }); err != nil {
 			return err
 		}
 		return printOperationJSON(cmd, candidate)
@@ -408,7 +413,9 @@ func cmdPreview() *cobra.Command {
 			}
 			actor, _ := cmd.Flags().GetString("actor")
 			var preview operations.PolicyImpactPreview
-			if err := client.doHeaders("POST", "/api/v1/candidates/"+url.PathEscape(args[0])+"/preview", map[string]string{"actor": actorOrLocalUserValue(actor)}, &preview, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
+			path := "/api/v1/candidates/" + url.PathEscape(args[0]) + "/preview"
+			err = client.doHeaders("POST", path, map[string]string{"actor": actorOrLocalUserValue(actor)}, &preview, map[string]string{"Idempotency-Key": operationKey()})
+			if err := holdsObject(err, "POST", path, "preview", func() bool { return preview.ID != "" }); err != nil {
 				return err
 			}
 			return printOperationJSON(cmd, preview)
@@ -437,7 +444,8 @@ func cmdHealthCheck() *cobra.Command {
 			deviceID, _ := cmd.Flags().GetString("device-id")
 			body := map[string]any{"actor": actorOrLocalUserValue(actor), "node": args[0], "device_id": deviceID, "profile": profile, "reason": reason}
 			var run operations.HealthCheckRun
-			if err := client.doHeaders("POST", "/api/v1/health-checks", body, &run, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
+			err = client.doHeaders("POST", "/api/v1/health-checks", body, &run, map[string]string{"Idempotency-Key": operationKey()})
+			if err := holdsObject(err, "POST", "/api/v1/health-checks", "health check", func() bool { return run.ID != "" }); err != nil {
 				return err
 			}
 			if strings.TrimSpace(deviceID) != "" {
@@ -468,7 +476,8 @@ func cmdHealthCheck() *cobra.Command {
 				return err
 			}
 			var run operations.HealthCheckRun
-			if err := client.do("GET", "/api/v1/health-checks/"+url.PathEscape(args[0]), nil, &run); err != nil {
+			path := "/api/v1/health-checks/" + url.PathEscape(args[0])
+			if err := holdsObject(client.do("GET", path, nil, &run), "GET", path, "health check", func() bool { return run.ID != "" }); err != nil {
 				return err
 			}
 			return printOperationJSON(cmd, run)
@@ -487,7 +496,9 @@ func healthCancelCommand() *cobra.Command {
 		actor, _ := cmd.Flags().GetString("actor")
 		version, _ := cmd.Flags().GetInt("resource-version")
 		var run operations.HealthCheckRun
-		if err := client.doHeaders("POST", "/api/v1/health-checks/"+url.PathEscape(args[0])+"/cancel", map[string]any{"actor": actorOrLocalUserValue(actor), "resource_version": version}, &run, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
+		path := "/api/v1/health-checks/" + url.PathEscape(args[0]) + "/cancel"
+		err = client.doHeaders("POST", path, map[string]any{"actor": actorOrLocalUserValue(actor), "resource_version": version}, &run, map[string]string{"Idempotency-Key": operationKey()})
+		if err := holdsObject(err, "POST", path, "health check", func() bool { return run.ID != "" }); err != nil {
 			return err
 		}
 		return printOperationJSON(cmd, run)
@@ -519,7 +530,8 @@ func cmdSimulate() *cobra.Command {
 			body := map[string]any{"actor": actorOrLocalUserValue(actor), "node": args[0], "class": class, "rationale": rationale,
 				"action": action, "scope": scope, "device_id": deviceID}
 			var simulation operations.RemediationSimulation
-			if err := client.doHeaders("POST", "/api/v1/simulations", body, &simulation, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
+			err = client.doHeaders("POST", "/api/v1/simulations", body, &simulation, map[string]string{"Idempotency-Key": operationKey()})
+			if err := holdsObject(err, "POST", "/api/v1/simulations", "simulation", func() bool { return simulation.ID != "" }); err != nil {
 				return err
 			}
 			return printOperationJSON(cmd, simulation)
@@ -549,7 +561,8 @@ func cmdSimulate() *cobra.Command {
 				return err
 			}
 			var simulation operations.RemediationSimulation
-			if err := client.do("GET", "/api/v1/simulations/"+url.PathEscape(args[0]), nil, &simulation); err != nil {
+			path := "/api/v1/simulations/" + url.PathEscape(args[0])
+			if err := holdsObject(client.do("GET", path, nil, &simulation), "GET", path, "simulation", func() bool { return simulation.ID != "" }); err != nil {
 				return err
 			}
 			return printOperationJSON(cmd, simulation)
@@ -572,7 +585,8 @@ func simulationIncidentCommand() *cobra.Command {
 		actor, _ := cmd.Flags().GetString("actor")
 		version, _ := cmd.Flags().GetInt("resource-version")
 		var incident any
-		if err := client.doHeaders("POST", "/api/v1/incidents/from-simulation", map[string]any{"actor": actorOrLocalUserValue(actor), "simulation_id": args[0], "rationale": rationale, "resource_version": version}, &incident, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
+		err = client.doHeaders("POST", "/api/v1/incidents/from-simulation", map[string]any{"actor": actorOrLocalUserValue(actor), "simulation_id": args[0], "rationale": rationale, "resource_version": version}, &incident, map[string]string{"Idempotency-Key": operationKey()})
+		if err := holdsObject(err, "POST", "/api/v1/incidents/from-simulation", "incident", func() bool { return holdsString(incident, "id") }); err != nil {
 			return err
 		}
 		return printOperationJSON(cmd, incident)
@@ -615,7 +629,9 @@ func autonomyAttachSimulationCommand() *cobra.Command {
 		actor, _ := cmd.Flags().GetString("actor")
 		version, _ := cmd.Flags().GetInt("resource-version")
 		var plan operations.GPUAutonomyPlan
-		if err := client.doHeaders("POST", "/api/v1/autonomy/plans/"+url.PathEscape(args[0])+"/simulation", map[string]any{"actor": actorOrLocalUserValue(actor), "simulation_id": args[1], "resource_version": version}, &plan, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
+		path := "/api/v1/autonomy/plans/" + url.PathEscape(args[0]) + "/simulation"
+		err = client.doHeaders("POST", path, map[string]any{"actor": actorOrLocalUserValue(actor), "simulation_id": args[1], "resource_version": version}, &plan, map[string]string{"Idempotency-Key": operationKey()})
+		if err := holdsObject(err, "POST", path, "plan", func() bool { return plan.ID != "" }); err != nil {
 			return err
 		}
 		return printOperationJSON(cmd, plan)
@@ -632,7 +648,8 @@ func autonomyRolloutCommand() *cobra.Command {
 			return err
 		}
 		var rollout operations.AutonomyRollout
-		if err := client.do("GET", "/api/v1/autonomy/plans/"+url.PathEscape(args[0])+"/rollout", nil, &rollout); err != nil {
+		path := "/api/v1/autonomy/plans/" + url.PathEscape(args[0]) + "/rollout"
+		if err := holdsObject(client.do("GET", path, nil, &rollout), "GET", path, "rollout", func() bool { return rollout.ID != "" }); err != nil {
 			return err
 		}
 		return printOperationJSON(cmd, rollout)
@@ -646,7 +663,8 @@ func autonomyShowCommand() *cobra.Command {
 			return err
 		}
 		var plan operations.GPUAutonomyPlan
-		if err := client.do("GET", "/api/v1/autonomy/plans/"+url.PathEscape(args[0]), nil, &plan); err != nil {
+		path := "/api/v1/autonomy/plans/" + url.PathEscape(args[0])
+		if err := holdsObject(client.do("GET", path, nil, &plan), "GET", path, "plan", func() bool { return plan.ID != "" }); err != nil {
 			return err
 		}
 		return printOperationJSON(cmd, plan)
@@ -674,7 +692,8 @@ func autonomyCreateCommand() *cobra.Command {
 			return fmt.Errorf("--actor %q and the plan's actor %q differ: remove one of them", actor, fmt.Sprint(planActor))
 		}
 		var plan operations.GPUAutonomyPlan
-		if err := client.doHeaders("POST", "/api/v1/autonomy/plans", raw, &plan, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
+		err = client.doHeaders("POST", "/api/v1/autonomy/plans", raw, &plan, map[string]string{"Idempotency-Key": operationKey()})
+		if err := holdsObject(err, "POST", "/api/v1/autonomy/plans", "plan", func() bool { return plan.ID != "" }); err != nil {
 			return err
 		}
 		return printOperationJSON(cmd, plan)
@@ -707,7 +726,9 @@ func autonomyMutationCommand(use, short, operation string, needsRole bool) *cobr
 			body["reason"] = reason
 		}
 		var plan operations.GPUAutonomyPlan
-		if err := client.doHeaders("POST", "/api/v1/autonomy/plans/"+url.PathEscape(args[0])+"/"+operation, body, &plan, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
+		path := "/api/v1/autonomy/plans/" + url.PathEscape(args[0]) + "/" + operation
+		err = client.doHeaders("POST", path, body, &plan, map[string]string{"Idempotency-Key": operationKey()})
+		if err := holdsObject(err, "POST", path, "plan", func() bool { return plan.ID != "" }); err != nil {
 			return err
 		}
 		return printOperationJSON(cmd, plan)

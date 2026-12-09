@@ -92,7 +92,8 @@ func runtimeQualificationCreateCommand() *cobra.Command {
 				}
 			}
 			var qualification any
-			if err := client.doHeaders("POST", "/api/v1/runtime-contract-qualifications", body, &qualification, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
+			err = client.doHeaders("POST", "/api/v1/runtime-contract-qualifications", body, &qualification, map[string]string{"Idempotency-Key": operationKey()})
+			if err := holdsObject(err, "POST", "/api/v1/runtime-contract-qualifications", "qualification", func() bool { return holdsString(qualification, "id") }); err != nil {
 				return err
 			}
 			return printOperationJSON(cmd, qualification)
@@ -165,7 +166,8 @@ func runtimeQualificationShowCommand() *cobra.Command {
 				return err
 			}
 			var qualification any
-			if err := client.do("GET", "/api/v1/runtime-contract-qualifications/"+url.PathEscape(args[0]), nil, &qualification); err != nil {
+			path := "/api/v1/runtime-contract-qualifications/" + url.PathEscape(args[0])
+			if err := holdsObject(client.do("GET", path, nil, &qualification), "GET", path, "qualification", func() bool { return holdsString(qualification, "id") }); err != nil {
 				return err
 			}
 			return printOperationJSON(cmd, qualification)
@@ -190,7 +192,9 @@ func runtimeQualificationObserveCommand() *cobra.Command {
 			}
 			body := map[string]any{"actor": actorOrLocalUserValue(actor), "resource_version": version}
 			var qualification any
-			if err := client.doHeaders("POST", "/api/v1/runtime-contract-qualifications/"+url.PathEscape(args[0])+"/observe", body, &qualification, map[string]string{"Idempotency-Key": operationKey()}); err != nil {
+			path := "/api/v1/runtime-contract-qualifications/" + url.PathEscape(args[0]) + "/observe"
+			err = client.doHeaders("POST", path, body, &qualification, map[string]string{"Idempotency-Key": operationKey()})
+			if err := holdsObject(err, "POST", path, "qualification", func() bool { return holdsString(qualification, "id") }); err != nil {
 				return err
 			}
 			return printOperationJSON(cmd, qualification)

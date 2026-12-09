@@ -59,6 +59,8 @@ func TestFlagsThatAgreeAreSent(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/incidents":
 			w.WriteHeader(http.StatusAccepted)
+		case "/api/v1/autonomy/plans":
+			_, _ = w.Write([]byte(`{"id":"plan-1"}`))
 		default:
 			_, _ = w.Write([]byte(`{}`))
 		}

@@ -48,7 +48,8 @@ func cmdReport() *cobra.Command {
 			// stamped the incident rows — so a skewed workstation clock
 			// cannot shift the boundary. It echoes the resolved bounds back.
 			var report types.RecoveryReport
-			if err := cl.do("GET", "/api/v1/report/recovery?window="+window.String(), nil, &report); err != nil {
+			path := "/api/v1/report/recovery?window=" + window.String()
+			if err := holdsObject(cl.do("GET", path, nil, &report), "GET", path, "report", func() bool { return !report.From.IsZero() }); err != nil {
 				return err
 			}
 			if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
