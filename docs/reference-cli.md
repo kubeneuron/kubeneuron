@@ -47,6 +47,8 @@ omitted them.
 
 With nothing to list, `kubeneuronctl nodes`, `pools`, `readiness` and `runtime-contracts coverage` print one line that says so instead of a bare header. When no node has GPUs, `readiness` prints only its line about nodes with no GPUs.
 
+A command that reads one object from the controller refuses an answer that is empty, is `null` or lacks that object: it prints `<METHOD> <path>: the answer holds no <object>` as an error and nothing else. `<path>` is the path of the request without its query string. We know of no case where a KubeNeuron controller answers these commands that way; a proxy or another server at the controller's address can. `status` does not refuse a version answer that is empty, `null` or `{}`: it prints `controller: version not reported`.
+
 | Command | Purpose |
 |---|---|
 | `kubeneuronctl status` | fleet health summary: controller version, pause state, holds, lost notifications, incident counts, store retention, GPU inventory; see [Status output](#status-output) |
