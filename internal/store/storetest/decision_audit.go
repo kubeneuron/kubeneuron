@@ -108,6 +108,66 @@ func DecisionAudit(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 		}
 	})
 
+	t.Run("a round whose incident moved on takes no decision", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			state types.IncidentState
+			epoch int
+		}{
+			{"resolved", types.StateResolved, 1},
+			{"expired", types.StateExpired, 1},
+			{"handed to a person", types.StateNeedsHuman, 1},
+			{"asked again", types.StateAwaitingApproval, 2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c := open(t)
+				inc := parked(t, c)
+				moved, err := c.GetIncident(ctx, inc.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				moved.State, moved.ApprovalEpoch, moved.StateChangedAt = tc.state, tc.epoch, time.Now()
+				if err := c.UpdateIncident(ctx, moved); err != nil {
+					t.Fatal(err)
+				}
+				first, recorded, err := c.DecideApprovalRound(ctx, decision(inc, types.ApprovalApproved, "alice"), entry(inc.ID, "approval-approved", "alice"))
+				var ended store.RoundEnded
+				if !errors.As(err, &ended) || !errors.Is(err, store.ErrConflict) || recorded || first != nil {
+					t.Fatalf("first=%+v recorded=%v err=%v, want RoundEnded", first, recorded, err)
+				}
+				if ended.State != tc.state || ended.Epoch != tc.epoch {
+					t.Fatalf("ended = %+v, want state %s at round %d", ended, tc.state, tc.epoch)
+				}
+				if d, err := c.FirstApprovalDecision(ctx, inc.ID, 1); !errors.Is(err, store.ErrNotFound) {
+					t.Fatalf("round 1 decided by %+v (err %v) after it ended", d, err)
+				}
+				if got := rows(t, c, inc, "approval-approved"); len(got) != 0 {
+					t.Fatalf("the refused decision was audited: %v", got)
+				}
+			})
+		}
+	})
+
+	t.Run("a decided round answers with its decision after it ended", func(t *testing.T) {
+		c := open(t)
+		inc := parked(t, c)
+		if _, recorded, err := c.DecideApprovalRound(ctx, decision(inc, types.ApprovalRejected, "bob"), entry(inc.ID, "approval-rejected", "bob")); err != nil || !recorded {
+			t.Fatalf("recorded=%v err=%v", recorded, err)
+		}
+		moved, err := c.GetIncident(ctx, inc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		moved.State, moved.StateChangedAt = types.StateResolved, time.Now()
+		if err := c.UpdateIncident(ctx, moved); err != nil {
+			t.Fatal(err)
+		}
+		first, recorded, err := c.DecideApprovalRound(ctx, decision(inc, types.ApprovalApproved, "alice"), entry(inc.ID, "approval-approved", "alice"))
+		if err != nil || recorded || first.Actor != "bob" {
+			t.Fatalf("first=%+v recorded=%v err=%v, want bob's reject", first, recorded, err)
+		}
+	})
+
 	t.Run("an impact preview is stored with its entry", func(t *testing.T) {
 		c := open(t)
 		inc := parked(t, c)

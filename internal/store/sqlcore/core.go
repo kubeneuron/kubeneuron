@@ -83,6 +83,12 @@ type Core struct {
 	// claim) both saw no lease and both won. Serializing claims per node makes
 	// the second one see the first one's committed lease.
 	NodeLock string
+	// RowLock is the dialect's clause that locks a selected row for the
+	// transaction: " FOR UPDATE" on PostgreSQL, empty on SQLite (whose single
+	// writer connection already serializes writers). A decision locks its
+	// incident's row, so a state change either commits before the decision
+	// reads the state or waits for the decision to commit.
+	RowLock string
 	// PruneBatches sizes the batches of a retention pass.
 	PruneBatches PruneBatches
 }
@@ -992,6 +998,17 @@ func (c *Core) DecideApprovalRound(ctx context.Context, a *types.Approval, audit
 		return first, false, nil
 	case !errors.Is(err, store.ErrNotFound):
 		return nil, false, err
+	}
+	var state string
+	var epoch int
+	if err := w.QueryRowContext(ctx, `SELECT state, approval_epoch FROM incidents WHERE id=?`+c.RowLock, a.IncidentID).Scan(&state, &epoch); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, store.ErrNotFound
+		}
+		return nil, false, fmt.Errorf("decide approval round: incident: %w", err)
+	}
+	if types.IncidentState(state) != types.StateAwaitingApproval || epoch != a.ParkEpoch {
+		return nil, false, store.RoundEnded{State: types.IncidentState(state), Epoch: epoch}
 	}
 	if err := q.RecordApproval(ctx, a); err != nil {
 		return nil, false, err

@@ -173,10 +173,25 @@ func (m *Manager) Decide(ctx context.Context, incidentID string, step StepIdenti
 		ImpactDigest: step.ImpactDigest,
 	}, audit)
 	var decided AlreadyDecided
-	if err != nil && !errors.As(err, &decided) {
+	var ended store.RoundEnded
+	switch {
+	case errors.As(err, &ended):
+		return roundEnded(incidentID, step.ParkEpoch, ended)
+	case err != nil && !errors.As(err, &decided):
 		return NotRecorded{incidentID, step.ParkEpoch, err}
 	}
 	return err
+}
+
+// roundEnded is the refusal of a decision whose round ended after Decide
+// read the incident: the same answer the decision gets when the round has
+// ended before.
+func roundEnded(incidentID string, round int, ended store.RoundEnded) error {
+	if ended.State != types.StateAwaitingApproval {
+		return ended.State.WithTerminalState(owntext.Errorf("incident %s is in state %s, not awaiting approval", incidentID, ended.State))
+	}
+	return RequestChanged(owntext.Errorf("the approval request for %s changed since it was displayed (you decided round %d; round %d is current) — re-read the incident and decide again",
+		incidentID, round, ended.Epoch))
 }
 
 // Record writes a decision for its round, with its audit entry in the same

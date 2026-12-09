@@ -82,6 +82,8 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	s.SkipLocked = " FOR UPDATE SKIP LOCKED"
 	// One action claim per node at a time (A8): see sqlcore.Core.NodeLock.
 	s.NodeLock = "SELECT pg_advisory_xact_lock(hashtext(?))"
+	// A decision locks its incident's row: see sqlcore.Core.RowLock.
+	s.RowLock = " FOR UPDATE"
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err

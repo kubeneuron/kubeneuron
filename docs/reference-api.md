@@ -272,6 +272,9 @@ headers added next to it, `X-Approval-Actor` (the operator identifier recorded
 in the incident's audit trail), `X-Approval-Channel` (both percent-encoded)
 and, when recorded, `X-Approval-Decided-At` (RFC 3339, UTC). Only an
 authenticated caller receives them.
+A decision on an incident that is not awaiting approval also answers `409`,
+with the incident's state in the body and, for a closed incident, the header
+`X-Incident-Terminal-State`.
 A decision is written with its audit record in one transaction. When that
 write fails, the decision is not recorded: the answer is `503` with the
 header `KubeNeuron-Unavailable: decision-not-recorded` and a body that says

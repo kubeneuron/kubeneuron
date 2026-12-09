@@ -100,6 +100,13 @@ Before you upgrade:
   on its first pass, also for a rejection recorded before the upgrade: the
   incident goes to `EXPIRED` or `NEEDS_HUMAN`, with the usual notice for that
   state.
+- **Scripts that approve or reject through the API.** A decision that reaches
+  the controller just as its approval round ends is now answered 409 and is
+  not recorded; before, it was answered 204 and recorded, and no step ran
+  because of it. The answer is the one a decision on an ended round already
+  got: the header `X-Incident-Terminal-State` for a closed incident,
+  `X-Approval-Conflict: request-changed` for a new round, the incident's state
+  in the body otherwise. Treat it as not recorded and read the incident again.
 
 ## Upgrading from v1.0.0-rc.2
 

@@ -9,6 +9,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/owntext"
@@ -55,6 +56,22 @@ var (
 	// overwriting the current decision/audit state.
 	ErrOperationalConflict = owntext.New("store: operational resource conflict")
 )
+
+// RoundEnded is returned by DecideApprovalRound when the decision's round is
+// no longer the incident's open round: the incident has left
+// AWAITING_APPROVAL, or a new round has replaced it. State and Epoch are the
+// incident's, read in the decision's transaction. It is an ErrConflict: the
+// incident changed after the caller read it.
+type RoundEnded struct {
+	State types.IncidentState
+	Epoch int
+}
+
+func (e RoundEnded) Error() string {
+	return fmt.Sprintf("store: approval round ended: incident in state %s at round %d", e.State, e.Epoch)
+}
+
+func (e RoundEnded) Is(target error) bool { return target == ErrConflict }
 
 // IncidentFilter narrows ListIncidents.
 type IncidentFilter struct {
@@ -289,7 +306,9 @@ type Store interface {
 	// the round's decision and whether that is a: recorded is false when
 	// another decision was recorded first. The check and the write are one
 	// step on every store, so of concurrent decisions exactly one is
-	// recorded. audit, when set, is the decision's audit entry: it is
+	// recorded. An undecided round whose incident is no longer awaiting
+	// approval at that round takes no decision: RoundEnded, read in the
+	// same step, so a state change committed before the decision refuses it. audit, when set, is the decision's audit entry: it is
 	// appended in the same transaction, so a decision is recorded with its
 	// entry or not at all, and a decision not recorded appends none.
 	DecideApprovalRound(ctx context.Context, a *types.Approval, audit *types.AuditEntry) (first *types.Approval, recorded bool, err error)
