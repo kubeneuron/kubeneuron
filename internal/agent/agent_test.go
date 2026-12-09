@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -126,7 +127,11 @@ func TestSecondAgentDoesNotRepairSpoolBeforeAcquiringLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first New() error = %v", err)
 	}
-	_ = first // keep it alive so it holds the singleton lock
+	// The cleanup keeps the first agent reachable until the test ends. Without
+	// it, a garbage collection could finalize its lock file and release the
+	// lock, and the second agent would then start.
+	t.Cleanup(func() { _ = releaseActionJournalLock(first.journalLock) })
+	runtime.GC()
 
 	// Simulate the running agent mid-Append: a torn (newline-less) tail on disk.
 	torn := []byte(`{"event_id":"torn","node":"n","xi`)
