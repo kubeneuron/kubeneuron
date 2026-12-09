@@ -240,6 +240,24 @@ func (q *Queries) ListRepairClaims(ctx context.Context) ([]store.RepairClaim, er
 	if err != nil {
 		return nil, err
 	}
+	return scanRepairClaims(rows)
+}
+
+// ListHeldRepairSteps lists each claim on a node-wide repair step whose
+// incident holds no claim on the repair of the node, with the incident's
+// state.
+func (q *Queries) ListHeldRepairSteps(ctx context.Context) ([]store.RepairClaim, error) {
+	rows, err := q.db.QueryContext(ctx, `SELECT r.node,r.node_uid,r.incident_id,i.state FROM repair_step_claims AS r
+ JOIN incidents AS i ON i.id=r.incident_id
+ WHERE r.device_step=0 AND NOT EXISTS (SELECT 1 FROM node_remediation_owners AS o WHERE o.incident_id=r.incident_id)
+ ORDER BY r.incident_id`)
+	if err != nil {
+		return nil, err
+	}
+	return scanRepairClaims(rows)
+}
+
+func scanRepairClaims(rows *sql.Rows) ([]store.RepairClaim, error) {
 	defer func() { _ = rows.Close() }()
 	var claims []store.RepairClaim
 	for rows.Next() {

@@ -181,6 +181,9 @@ type Store interface {
 	// ListRepairClaims lists every incident's claim on the repair of a node,
 	// and every incident that others wait for although its claim is gone.
 	ListRepairClaims(context.Context) ([]RepairClaim, error)
+	// ListHeldRepairSteps lists every incident's claim on a node-wide repair
+	// step while the incident holds no claim on the repair of the node.
+	ListHeldRepairSteps(context.Context) ([]RepairClaim, error)
 	// WithTx runs fn inside one transaction: either every mutation made
 	// through the Tx commits, or none do. fn must not retain the Tx.
 	WithTx(ctx context.Context, fn func(Tx) error) error

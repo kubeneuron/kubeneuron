@@ -224,3 +224,66 @@ func TestTheRepairIsReleasedOnceTheCloudOperationEnds(t *testing.T) {
 		}
 	}
 }
+
+// An earlier version released only the claim on the node when the operation
+// ended after the close, and left the claim on the node-wide step. The first
+// pass of the janitors after the upgrade releases it, unless the operation is
+// left for an operator.
+func TestAStepClaimLeftWithoutTheNodeClaimIsReleased(t *testing.T) {
+	for _, ending := range operationEndings {
+		for _, restart := range []bool{false, true} {
+			name := ending.String()
+			if restart {
+				name += "/restart"
+			}
+			t.Run(name, func(t *testing.T) {
+				ctx := context.Background()
+				c, st, _ := claimFixture(t)
+				first := openOnClaimNode(t, c, st, claimClasses[0])
+				if got := step(t, c, st, first.ID, 3); got.State != types.StateAwaitingApproval || claimOwner(t, st) != first.ID {
+					t.Fatalf("first incident %s, owner %q; want AWAITING_APPROVAL, owning the repair", got.State, claimOwner(t, st))
+				}
+				next := openOnClaimNode(t, c, st, claimClasses[1])
+				step(t, c, st, next.ID, 3)
+				takeNodeStep(t, st, first.ID, "")
+				ending.open(ctx, t, st, first.ID)
+				resolveByHand(ctx, t, c, first.ID)
+				ending.end(ctx, t, c, st, first.ID)
+				// What the earlier version's janitors left: the claim on the
+				// node and the incidents that waited are released, the claim
+				// on the step is not.
+				if err := st.WithTx(ctx, func(tx store.Tx) error {
+					if _, err := tx.ReleaseRepairFollowers(ctx, first.ID, time.Now(), "it was closed and still held the repair"); err != nil {
+						return err
+					}
+					return tx.ReleaseNodeRemediation(ctx, first.ID)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if owner := claimOwner(t, st); owner != "" || stepAdmitted(t, st, next.ID, false) || stepAdmitted(t, st, next.ID, true) {
+					t.Fatalf("before the pass: %q owns the repair, or a step of the next incident is admitted; want nobody, no step", owner)
+				}
+				if restart {
+					c = restartOn(t, c, st)
+				}
+				c.releaseRepairsOfClosedIncidents(ctx)
+				for _, device := range []bool{false, true} {
+					if got, want := stepAdmitted(t, st, next.ID, device), !ending.held; got != want {
+						t.Fatalf("after the first pass, a step of the next incident (on a device: %v) admitted %v, want %v%s", device, got, want, dump(trail(t, st, first.ID)))
+					}
+				}
+				c.releaseRepairsOfClosedIncidents(ctx)
+				want := 1
+				if ending.held {
+					want = 0
+				}
+				if n := countAudit(trail(t, st, first.ID), releaseRepairStepAction); n != want {
+					t.Fatalf("%d step releases recorded, want %d%s", n, want, dump(trail(t, st, first.ID)))
+				}
+				if want == 1 && !auditHas(trail(t, st, first.ID), releaseRepairStepAction, "Released the repair step on node "+claimNode+", which this incident still held after it closed.") {
+					t.Fatalf("no step release text%s", dump(trail(t, st, first.ID)))
+				}
+			})
+		}
+	}
+}

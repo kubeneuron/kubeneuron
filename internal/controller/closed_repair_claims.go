@@ -15,6 +15,11 @@ import (
 // claim on the repair of its node the janitors released.
 const releaseNodeRepairAction = "release-node-repair"
 
+// releaseRepairStepAction is the audit action on a closed incident whose
+// claim on a node-wide repair step the janitors released after its claim on
+// the repair of the node had gone.
+const releaseRepairStepAction = "release-repair-step"
+
 // releasedByClose says what an incident's move from one state to the other
 // releases of the repair of its node: its claim, when the move ends the
 // incident and none of its cloud operations is unsettled, and with it the
@@ -149,6 +154,56 @@ func (c *Controller) releaseRepairsOfClosedIncidents(ctx context.Context) {
 		}
 		if released {
 			c.log.Info("released the repair of a node that a closed incident still held", "incident", claim.IncidentID, "node", node)
+		}
+	}
+	c.releaseRepairStepsOfClosedIncidents(ctx)
+}
+
+// releaseRepairStepsOfClosedIncidents releases a closed incident's claim on a
+// node-wide repair step that outlived its claim on the repair of the node, as
+// an earlier version left it when a cloud operation ended after the close:
+// it released only the claim on the node. Every repair step on the node
+// waits for the claim. It goes when the close would have released it with
+// the incident's cloud operations as they are now; an operation still open,
+// or left for an operator, keeps it.
+func (c *Controller) releaseRepairStepsOfClosedIncidents(ctx context.Context) {
+	claims, err := c.store.ListHeldRepairSteps(ctx)
+	if err != nil {
+		c.log.Warn("could not list repair step claims", "err", err)
+		return
+	}
+	for _, claim := range claims {
+		if !claim.State.Terminal() {
+			continue
+		}
+		var released bool
+		err := c.store.WithTx(ctx, func(tx store.Tx) error {
+			inc, err := tx.GetIncident(ctx, claim.IncidentID)
+			if err != nil {
+				return err
+			}
+			release, _, err := releasedAfterClose(inc, func() ([]*types.AuditEntry, error) {
+				return tx.AuditTrail(ctx, inc.ID)
+			})
+			if err != nil || !release {
+				return err
+			}
+			if err := tx.ReleaseHeldRepairStep(ctx, inc.ID); err != nil {
+				return err
+			}
+			released = true
+			return tx.AppendAudit(ctx, &types.AuditEntry{
+				IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
+				Actor: "system", Action: releaseRepairStepAction, Params: map[string]string{"node": claim.Node},
+				Result: fmt.Sprintf("Released the repair step on node %s, which this incident still held after it closed.", claim.Node),
+			})
+		})
+		if err != nil {
+			c.log.Warn("could not release a repair step that a closed incident holds", "incident", claim.IncidentID, "node", claim.Node, "err", err)
+			continue
+		}
+		if released {
+			c.log.Info("released a repair step that a closed incident still held", "incident", claim.IncidentID, "node", claim.Node)
 		}
 	}
 }

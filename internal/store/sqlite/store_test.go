@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 
 	"io/fs"
 	"path/filepath"
@@ -1352,6 +1353,55 @@ func TestListRepairClaimsGivesEachOwnerWithItsState(t *testing.T) {
 		{Node: "n1", NodeUID: "u1", IncidentID: "closed", State: types.StateResolved},
 		{Node: "n2", NodeUID: "u2", IncidentID: "open", State: types.StateEvaluating},
 		{IncidentID: "vanished", State: types.StateResolved},
+	}
+	if !slices.Equal(claims, want) {
+		t.Fatalf("claims = %+v, want %+v", claims, want)
+	}
+}
+
+// ListHeldRepairSteps gives each claim on a node-wide repair step whose
+// incident holds no claim on the node, closed or not, and leaves out a step
+// whose incident still holds the node and a claim on a device step.
+func TestListHeldRepairStepsGivesNodeStepsWithoutANodeClaim(t *testing.T) {
+	s, openErr := Open(":memory:")
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	ctx := t.Context()
+	for id, state := range map[string]types.IncidentState{"step-only": types.StateResolved, "both": types.StateResolved,
+		"device": types.StateResolved, "open": types.StateEvaluating} {
+		inc := testIncident(id, time.Now())
+		inc.Target.GPUUUID = id
+		inc.State = state
+		if err := s.CreateIncident(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := s.WithTx(ctx, func(tx store.Tx) error {
+		if _, err := tx.ClaimNodeRemediation(ctx, "n2", "u2", "both", time.Now()); err != nil {
+			return err
+		}
+		for _, claim := range []struct {
+			node, uid, id string
+			device        bool
+		}{{"n1", "u1", "step-only", false}, {"n2", "u2", "both", false}, {"n3", "u3", "device", true}, {"n4", "u4", "open", false}} {
+			if ok, err := tx.ClaimRepairStep(ctx, claim.node, claim.uid, claim.id, "", claim.device, time.Now()); err != nil || !ok {
+				return fmt.Errorf("claim of %s admitted %v: %v", claim.id, ok, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := s.ListHeldRepairSteps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []store.RepairClaim{
+		{Node: "n4", NodeUID: "u4", IncidentID: "open", State: types.StateEvaluating},
+		{Node: "n1", NodeUID: "u1", IncidentID: "step-only", State: types.StateResolved},
 	}
 	if !slices.Equal(claims, want) {
 		t.Fatalf("claims = %+v, want %+v", claims, want)

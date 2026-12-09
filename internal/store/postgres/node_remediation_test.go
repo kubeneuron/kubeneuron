@@ -182,3 +182,46 @@ func TestListRepairClaimsGivesEachOwnerWithItsStatePG(t *testing.T) {
 		t.Fatalf("claims = %+v, want %+v", claims, want)
 	}
 }
+
+// The postgres half of the sqlite listing test.
+func TestListHeldRepairStepsGivesNodeStepsWithoutANodeClaimPG(t *testing.T) {
+	s := openTestStore(t)
+	ctx := t.Context()
+	for id, state := range map[string]types.IncidentState{"step-only": types.StateResolved, "both": types.StateResolved,
+		"device": types.StateResolved, "open": types.StateEvaluating} {
+		inc := testIncident(id)
+		inc.Target.GPUUUID = id
+		inc.State = state
+		if err := s.CreateIncident(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := s.WithTx(ctx, func(tx store.Tx) error {
+		if _, err := tx.ClaimNodeRemediation(ctx, "n2", "u2", "both", time.Now()); err != nil {
+			return err
+		}
+		for _, claim := range []struct {
+			node, uid, id string
+			device        bool
+		}{{"n1", "u1", "step-only", false}, {"n2", "u2", "both", false}, {"n3", "u3", "device", true}, {"n4", "u4", "open", false}} {
+			if ok, err := tx.ClaimRepairStep(ctx, claim.node, claim.uid, claim.id, "", claim.device, time.Now()); err != nil || !ok {
+				return fmt.Errorf("claim of %s admitted %v: %v", claim.id, ok, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := s.ListHeldRepairSteps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []store.RepairClaim{
+		{Node: "n4", NodeUID: "u4", IncidentID: "open", State: types.StateEvaluating},
+		{Node: "n1", NodeUID: "u1", IncidentID: "step-only", State: types.StateResolved},
+	}
+	if !slices.Equal(claims, want) {
+		t.Fatalf("claims = %+v, want %+v", claims, want)
+	}
+}
