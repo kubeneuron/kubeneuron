@@ -39,7 +39,7 @@ func cmdHealth() *cobra.Command {
 				path += "?node=" + url.QueryEscape(node)
 			}
 			var view types.AcceleratorHealthView
-			if err := holdsObject(c.do("GET", path, nil, &view), "GET", path, "accelerator health", func() bool { return view.ProfileVersion != "" }); err != nil {
+			if err := holdsObject(holdsShape(c.do("GET", path, nil, &view), "GET", path, "accelerator health"), "GET", path, "accelerator health", func() bool { return view.ProfileVersion != "" }); err != nil {
 				return err
 			}
 			if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {

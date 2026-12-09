@@ -78,7 +78,7 @@ func readAllPages(cmd *cobra.Command, client *client, path string, query url.Val
 			q.Set("cursor", cursor)
 		}
 		var page map[string]json.RawMessage
-		if err := client.do("GET", path+"?"+q.Encode(), nil, &page); err != nil {
+		if err := holdsShape(client.do("GET", path+"?"+q.Encode(), nil, &page), "GET", path, "page of "+what); err != nil {
 			return allPages{}, err
 		}
 		var items []json.RawMessage

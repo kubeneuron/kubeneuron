@@ -22,10 +22,14 @@ func cmdPools() *cobra.Command {
 				return err
 			}
 			var view types.PoolAvailabilityView
-			if err := client.do("GET", types.PoolAvailabilityPath, nil, &view); err != nil {
+			if err := holdsShape(client.do("GET", types.PoolAvailabilityPath, nil, &view), "GET", types.PoolAvailabilityPath, "pool availability"); err != nil {
 				return err
 			}
 			if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+				// An empty list is printed as [], as the other lists print it.
+				if view.Pools == nil {
+					view.Pools = []types.PoolAvailability{}
+				}
 				return printOperationJSON(cmd, view)
 			}
 			if len(view.Pools) == 0 {

@@ -213,6 +213,21 @@ func holdsObject(err error, method, path, what string, holds func() bool) error 
 	return err
 }
 
+// holdsShape checks the outcome of a request whose answer has a set shape,
+// such as a list. A controller always sends that shape, or null for an empty
+// list; a proxy or another server at the address may answer with no body, an
+// object where a list belongs, or another value. The decoder's text for such an
+// answer names Go types, so the answer is refused with the request and what it
+// was to hold instead. An entry or field of the wrong type keeps the decoder's
+// text.
+func holdsShape(err error, method, path, what string) error {
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, new(emptyAnswer)) || (errors.As(err, &typeErr) && typeErr.Field == "") {
+		return fmt.Errorf("%s %s: the answer holds no %s", method, withoutQuery(path), what)
+	}
+	return err
+}
+
 // withoutQuery is a request path or URL without its query string, which can
 // carry the actor's name. Error texts name a request this way; the request
 // itself is sent with its query.

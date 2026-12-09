@@ -192,7 +192,7 @@ func cmdStatus() *cobra.Command {
 			reported = false
 		}
 		var incidents []*types.Incident
-		if err := c.do("GET", "/api/v1/incidents", nil, &incidents); err != nil {
+		if err := holdsShape(c.do("GET", "/api/v1/incidents", nil, &incidents), "GET", "/api/v1/incidents", "list of incidents"); err != nil {
 			return err
 		}
 		// Every controller release answers with "paused"; an answer without
@@ -423,7 +423,7 @@ func cmdNodes() *cobra.Command {
 			return err
 		}
 		var nodes []nodeRow
-		if err := c.do("GET", "/api/v1/nodes", nil, &nodes); err != nil {
+		if err := holdsShape(c.do("GET", "/api/v1/nodes", nil, &nodes), "GET", "/api/v1/nodes", "list of nodes"); err != nil {
 			return err
 		}
 		return printNodes(cmd.OutOrStdout(), nodes, time.Now())
@@ -608,7 +608,7 @@ func cmdIncidents() *cobra.Command {
 			path += "?" + query.Encode()
 		}
 		var incidents []*types.Incident
-		if err := cl.do("GET", path, nil, &incidents); err != nil {
+		if err := holdsShape(cl.do("GET", path, nil, &incidents), "GET", path, "list of incidents"); err != nil {
 			return err
 		}
 		// The API has no class filter: the list is read whole and filtered here.
@@ -1548,7 +1548,8 @@ func checkKeptMachineSupport(cl *client, kept []types.KeptIncident) error {
 // for an operator and that is not settled yet.
 func listKeptMachines(cmd *cobra.Command, cl *client) error {
 	var kept []types.KeptIncident
-	if err := cl.do("GET", "/api/v1/incidents?kept_machines=true", nil, &kept); err != nil {
+	path := "/api/v1/incidents?kept_machines=true"
+	if err := holdsShape(cl.do("GET", path, nil, &kept), "GET", path, "list of kept machines"); err != nil {
 		return err
 	}
 	if err := checkKeptMachineSupport(cl, kept); err != nil {

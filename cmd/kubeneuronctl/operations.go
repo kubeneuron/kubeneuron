@@ -267,7 +267,8 @@ func cmdRuntimeContracts() *cobra.Command {
 				} `json:"items"`
 				NextCursor string `json:"next_cursor"`
 			}
-			if err := client.do("GET", "/api/v1/runtime-contracts/coverage?"+query.Encode(), nil, &response); err != nil {
+			path := "/api/v1/runtime-contracts/coverage?" + query.Encode()
+			if err := holdsShape(client.do("GET", path, nil, &response), "GET", path, "runtime contract coverage"); err != nil {
 				return err
 			}
 			if len(response.Items) == 0 {
