@@ -133,6 +133,13 @@ func (c *Controller) claimRemoveFirst(ctx context.Context, inc *types.Incident, 
 		fmt.Sprintf("planned operation %s: delete the instance, then set node pool %s back to its size", plan.Operation, plan.Pool))
 }
 
+// plannedAgain reports whether action plans again an operation that ended
+// before its delete, as a step restarted after the sweep closed its plan
+// does: the one write over an ended plan of the same operation.
+func plannedAgain(ended *types.RemoveFirstRecord, action string) bool {
+	return action == "remove-first-planned" && ended.Outcome == types.RemoveFirstNotStarted
+}
+
 const deleteIntentAction = "remove-first-delete-intent"
 
 // deleteRepeatAction records a recorded delete sent again, before it is sent.
@@ -303,6 +310,10 @@ func (c *Controller) saveRemoveFirstDetail(ctx context.Context, inc *types.Incid
 				return store.ErrConflict
 			}
 		} else if rec.Version == 1 && (!fresh.RemoveFirst.Open() || fresh.RemoveFirst.Version != 1) {
+			return store.ErrConflict
+		} else if ended := fresh.RemoveFirst; ended != nil && ended.Operation == rec.Operation && !ended.Open() && !plannedAgain(ended, action) {
+			// Ended meanwhile, as by an operator's settlement: a pass that
+			// read the plan before must not open it again.
 			return store.ErrConflict
 		}
 		if fresh.RemoveFirst.Open() && fresh.RemoveFirst.Operation != rec.Operation {

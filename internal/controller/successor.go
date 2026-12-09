@@ -479,6 +479,11 @@ func (c *Controller) saveSuccessorDetail(ctx context.Context, inc *types.Inciden
 			// Ended meanwhile, the successor may be gone: no delete.
 			return store.ErrConflict
 		}
+		if ended := fresh.Successor; ended != nil && ended.Operation == rec.Operation && !ended.Open() && !capacityDeniedAfter(ended, rec, action) {
+			// Ended meanwhile, as by an operator's settlement: a pass that
+			// read the record before must not write over its outcome.
+			return store.ErrConflict
+		}
 		fresh.Successor = rec.Clone()
 		fresh.UpdatedAt = now
 		if err := tx.UpdateIncident(ctx, fresh); err != nil {
@@ -502,6 +507,14 @@ func (c *Controller) saveSuccessorDetail(ctx context.Context, inc *types.Inciden
 	inc.Version = saved.Version
 	inc.UpdatedAt = saved.UpdatedAt
 	return nil
+}
+
+// capacityDeniedAfter reports whether rec only names the cause of an
+// operation that ended not-created or released because the pool had no
+// capacity: the one write over an ended record of the same operation.
+func capacityDeniedAfter(ended, rec *types.SuccessorRecord, action string) bool {
+	return action == "successor-capacity-denied" && rec.Outcome == types.SuccessorCapacityDenied &&
+		(ended.Outcome == types.SuccessorNotCreated || ended.Outcome == types.SuccessorReleased)
 }
 
 // awaitSuccessor runs the operation until its successor is accepted. It

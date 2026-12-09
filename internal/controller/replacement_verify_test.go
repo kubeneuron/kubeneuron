@@ -638,6 +638,22 @@ func TestVerifyingWritesThatAreNotSignals(t *testing.T) {
 			}
 		}, false},
 		{"successor record written", "", func(t *testing.T, c *Controller, inc *types.Incident) {
+			if s := inc.Successor; s != nil && !s.Open() {
+				// An ended record is written only by its notice's delivery.
+				ctx := context.Background()
+				fresh, err := c.store.GetIncident(ctx, inc.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fresh.Successor.Notice, fresh.Successor.NoticeState = "kept", types.SuccessorNoticePending
+				if err := c.store.UpdateIncident(ctx, fresh); err != nil {
+					t.Fatal(err)
+				}
+				if err := c.endSuccessorNotice(ctx, inc.ID, s.Operation, types.SuccessorNoticeSent, "successor-notice-sent", "webhook"); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
 			if err := c.saveSuccessor(context.Background(), inc, successorOrNew(inc), "successor-noted", "noted while verifying"); err != nil {
 				t.Fatal(err)
 			}
