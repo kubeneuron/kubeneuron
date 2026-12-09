@@ -56,12 +56,15 @@ The remaining instructions apply to installations running v1.0.0-rc.1 or later.
 This section covers what changed after v1.0.0-rc.3. From v1.0.0-rc.1 or
 v1.0.0-rc.2, also read the section for your release below.
 
-The workflow store needs no migration: this release keeps the schema of
-v1.0.0-rc.3, SQLite 0044 and PostgreSQL 0035, so a return to v1.0.0-rc.3
-needs no restore. Agents of v1.0.0-rc.3 have the same registration protocols
-and register with the new controller during the rolling upgrade. Back up the
-store all the same, as in [Before any upgrade](#before-any-upgrade). Read from
-the code.
+One store migration (SQLite 0045, PostgreSQL 0036) adds an empty table for
+incident notices that wait for a channel; it changes no existing table. As
+after every schema migration, an earlier controller refuses the migrated
+store, and the rollback is the restore of the snapshot taken before the
+upgrade. Incident notices that were waiting at the rollback are lost with the
+other rows written after that snapshot. Agents of v1.0.0-rc.3 have the same
+registration protocols and register with the new controller during the rolling
+upgrade. Back up the store first, as in [Before any
+upgrade](#before-any-upgrade). Read from the code.
 
 Before you upgrade:
 

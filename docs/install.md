@@ -799,7 +799,7 @@ and [open the DryRun demo incident](quickstart.md#open-a-first-dry-run-incident)
 Compare the incident ID from the CLI with the `incident.id` in your receiver's
 JSON requests. On a kind cluster with v1.0.0-rc.2, a local receiver without
 authentication received an `opened` POST and a `resolved` POST with that ID.
-See [Notification delivery guarantees](operations.md#notification-delivery-guarantees)
+See [Notification delivery](operations.md#notification-delivery)
 for the payload fields and how the controller handles delivery failures.
 
 ### Change a panel password

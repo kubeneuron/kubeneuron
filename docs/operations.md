@@ -196,7 +196,7 @@ a key that you leave out, such as the `token` key of the
 `spec.notifications.webhook` Secret; `kubectl replace` leaves exactly the
 keys you give.
 
-## Notification delivery guarantees
+## Notification delivery
 
 Every external channel (Slack, generic webhook, PagerDuty) runs behind its
 own asynchronous queue so an outage can never stall ingestion or the
@@ -207,11 +207,54 @@ backoff (~21 s total); after the final failure the payload is
 the `KubeNeuronNotificationsDropped` alert covers both queue overflow and
 dead-letters. Each line names the channel (`channel`). For an event the log
 line (`notification dead-lettered after retries`) includes the message, for
-manual replay. For an approval request the line (`approval request
+manual replay. For an incident notice that is stored (see below) the controller
+sends it again itself, so a replay by hand sends it twice. For an approval request the line (`approval request
 dead-lettered after retries`) names only the channel, the incident and the
 step; the approve and reject commands are in
 `kubeneuronctl incidents show`. The audit trail, not any notification
 channel, remains the system of record.
+
+An incident notice is also stored in the workflow store until a channel
+accepts it: the `opened`, `action_taken`, `expired` and `resolved` notices of
+an incident (a superseded incident is sent as `resolved` with the state
+`SUPERSEDED`; the note of a playbook `notify` step and the withdrawal of an
+unconfirmed round are sent as `action_taken`), and the `needs_human` notices
+of an incident, of a provider hold and of a recovery hold. The controller
+sends the notice at once. While no channel has accepted it, the leader sends
+it again at growing pauses, and on the first pass of a restarted controller or
+a new leader; the first time it logs
+`incident notice not accepted by a notification channel yet; sending it again until one does`.
+The acceptance of one channel ends this: with several channels, a channel that
+did not accept the notice does not get it again. The notices of one incident
+are sent oldest first: a later one waits until the earlier one is accepted. A
+notice sent again carries the text and the incident state of the time it was
+written, not the present ones, and it can arrive long after the event, up to
+the events retention period later. With no channel but the controller log, the
+notice is written to the log and not kept. A notice can be sent more than
+once: when a channel accepts it after the delivery queue gave up on it and the
+controller has sent it again, when the controller could not delete the stored
+notice or stopped before it did, or after a backup of the workflow store was
+restored. When the delivery queue gives up on a stored notice, it is counted
+as a dead letter in
+`kubeneuron_notifications_dropped_total{kind="dead_letter"}` and among the
+lost notifications of `kubeneuronctl status`, and the count stays when a
+channel accepts the notice later. An `opened` notice stored just before the
+controller stopped can lack the sentence that says the node's agent does not
+start and what to do about it. A notice can still be lost. The note of a
+`notify` step, a provider hold and a withdrawal are stored right after the
+change they report, so a controller that stops in between does not send them.
+A stored notice that no channel accepted is dropped once it is older than the
+events retention period (`spec.workflowStore.retention.events`, 90 days when
+not set), with the log line
+`dropped an incident notice that no notification channel accepted within the events retention window`,
+or when retention deletes its incident; only a controller started by hand with
+`--store-retention=0` has no such period, and there the notice waits, and is
+sent again, until a channel accepts it or its incident is deleted. Approval
+requests and kept-successor notices have their own resend, described below.
+`node_kept` notices (a node kept cordoned or tainted, including after a cloud
+interruption), the `needs_human` notices about a stalled GPU stack, a node
+left cordoned and a replacement's Node still present after its machine was
+removed, `config_not_loaded` and `store_older` are not stored.
 
 `kubeneuronctl status` and the Overview of the control panel list the
 notifications the controller lost since the controller started, when it lost
@@ -1225,7 +1268,9 @@ Once a controller Pod is Ready, restart the
 [Quickstart port-forward](quickstart.md#install-in-dryrun-mode) if you used it
 to reach the controller. It ended when the previous Pod stopped. Then run
 `kubeneuronctl status`. The automation pause and cooldowns return to their
-state at backup time. If the controller finds the restored store older than
+state at backup time. A restored workflow store sends again the incident
+notices that were waiting when the backup was taken, to the channels
+configured now. If the controller finds the restored store older than
 the one it last used, it then pauses automation by itself, sends one
 `store_older` notice, and `kubeneuronctl status` says why automation is
 paused. Seen after restores from `pg_dump` in upgrade rehearsals on a kind

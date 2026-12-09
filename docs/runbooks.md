@@ -441,7 +441,9 @@ among the lost messages.** `kubeneuronctl status` lists the notifications
 the controller lost since it started, by cause, with the time and channel of
 the last loss. Check Slack/webhook/PagerDuty reachability. An
 approval request that a channel did not accept is sent again while the round
-waits for a decision; lifecycle notifications are not sent again. Pending
+waits for a decision; an incident notice that no channel accepted is stored
+and sent again until one channel accepts it, see
+[Notification delivery](operations.md#notification-delivery). Pending
 approvals are visible via `kubeneuronctl incidents --state AWAITING_APPROVAL`.
 
 ### KubeNeuronAgentSpoolBacklog
