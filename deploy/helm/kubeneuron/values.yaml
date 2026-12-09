@@ -111,6 +111,12 @@ affinity:
               operator: DoesNotExist
             - key: karpenter.azure.com/sku-gpu-manufacturer
               operator: DoesNotExist
+            - key: nvidia.com/gpu
+              operator: NotIn
+              values: ["true"]
+            - key: neuron.amazonaws.com/present
+              operator: NotIn
+              values: ["true"]
 
 # Extra labels merged into every object the chart templates; the CRDs in
 # crds/ are not templated and carry none.

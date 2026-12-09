@@ -41,7 +41,14 @@ case " $* " in
 *" get kubeneuron kubeneuron -o jsonpath={.spec.notifications.operatorAPIToken.name}|{.spec.notifications.operatorAPIToken.key}|{.spec.tls.publicServerSecretRef.name} "*)
 	printf '%s' "${API_SPEC:-}" ;;
 *" get kubeneuron kubeneuron -o jsonpath={.spec.safety.executionMode} "*) printf '%s' "${MODE:-}" ;;
-*" get nodes -o jsonpath={.items[*].spec.providerID} "*) printf '%s' "${PROVIDER_IDS:-}" ;;
+# PROVIDER_IDS_RC fails the read of the nodes' provider IDs; CLOUD_PROVIDER is
+# the installation's spec.cloud.provider, CLOUD_PROVIDER_RC fails its read.
+*" get nodes -o jsonpath={.items[*].spec.providerID} "*)
+	[[ ${PROVIDER_IDS_RC:-0} == 0 ]] || exit "$PROVIDER_IDS_RC"
+	printf '%s' "${PROVIDER_IDS:-}" ;;
+*" get kubeneuron kubeneuron --ignore-not-found -o jsonpath={.spec.cloud.provider} "*)
+	[[ ${CLOUD_PROVIDER_RC:-0} == 0 ]] || exit "$CLOUD_PROVIDER_RC"
+	printf '%s' "${CLOUD_PROVIDER:-}" ;;
 *" get nodes -o name "*) for node in ${NODES:-}; do echo "node/${node%%:*}"; done ;;
 *" get nodes -l "*)
 	# The nodes of NODES, name:key=value,..., that the selector matches, with
@@ -161,7 +168,8 @@ operator() { yq 'select(.kind == "Deployment" and .metadata.name == "kubeneuron-
 advice="Add a node without a GPU, or allow GPU nodes: run install.sh again with --allow-gpu-nodes"
 # A node with any one of these labels has a GPU.
 gpu_labels=(nvidia.com/gpu.present=true cloud.google.com/gke-accelerator=nvidia-tesla-t4
-	eks.amazonaws.com/instance-gpu-count=1 karpenter.azure.com/sku-gpu-manufacturer=nvidia)
+	eks.amazonaws.com/instance-gpu-count=1 karpenter.azure.com/sku-gpu-manufacturer=nvidia
+	nvidia.com/gpu=true neuron.amazonaws.com/present=true)
 gpu_cluster="a:nvidia.com/gpu.present=true b:eks.amazonaws.com/instance-gpu-count=1"
 mixed_cluster="a:nvidia.com/gpu.present=true b:nvidia.com/gpu.present=false,kubernetes.io/os=linux"
 
@@ -216,7 +224,7 @@ plain() { sed $'s/\e\\[[0-9;]*m//g' "$tmp/out"; }
 # warning_text ON IN: the text after the list, for a taint on ON and a
 # toleration IN.
 warning_text() {
-	echo "The operator, the controller and the observability Pods can be scheduled on these nodes: KubeNeuron keeps them only off nodes labelled nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator, eks.amazonaws.com/instance-gpu-count or karpenter.azure.com/sku-gpu-manufacturer, and these nodes have none of those labels. Taints that Kubernetes or Karpenter set themselves, as on a cordoned node, and node.cilium.io/agent-not-ready, which a node has until Cilium runs on it, do not count. The kubelet of a node can read the Secrets of the Pods on it. To keep these Pods off, put a taint on $1 above. GPU workloads $2 then need a toleration for it; the agents installed by install.sh already tolerate every taint. install.sh sees only the nodes that exist now. A GPU pool that has no nodes at the moment needs the taint too, and a pool you add later needs it when you create it. Look at the taints the pool already has before you change them."
+	echo "The operator, the controller and the observability Pods can be scheduled on these nodes: KubeNeuron keeps them only off nodes labelled nvidia.com/gpu.present=true, nvidia.com/gpu=true, cloud.google.com/gke-accelerator, eks.amazonaws.com/instance-gpu-count, neuron.amazonaws.com/present=true or karpenter.azure.com/sku-gpu-manufacturer, and these nodes have none of those labels. Taints that Kubernetes or Karpenter set themselves, as on a cordoned node, and node.cilium.io/agent-not-ready, which a node has until Cilium runs on it, do not count. The kubelet of a node can read the Secrets of the Pods on it. To keep these Pods off, put a taint on $1 above. GPU workloads $2 then need a toleration for it; the agents installed by install.sh already tolerate every taint. install.sh sees only the nodes that exist now. A GPU pool that has no nodes at the moment needs the taint too, and a pool you add later needs it when you create it. Look at the taints the pool already has before you change them."
 }
 header="WARNING: AKS GPU nodes (label kubernetes.azure.com/accelerator) without a NoSchedule or NoExecute taint:"
 nap_header="WARNING: AKS GPU nodes without a NoSchedule or NoExecute taint (label kubernetes.azure.com/accelerator, or karpenter.azure.com/sku-gpu-name on nodes of node auto-provisioning):"
@@ -330,7 +338,7 @@ if grep -q 'GPU nodes stay allowed' "$tmp/out"; then fail "a re-run said GPU nod
 # The operator cannot be scheduled, as on a cluster whose nodes without a GPU have taints.
 message="0/2 nodes are available: 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint {dedicated: system}."
 if ROLLOUT_RC=1 SCHEDULING=$message NODES=$mixed_cluster install; then fail "the installer went on without the operator"; fi
-grep -Fq "The operator Pod cannot be scheduled: $message By default the operator runs only on nodes without a GPU label (nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator, eks.amazonaws.com/instance-gpu-count or karpenter.azure.com/sku-gpu-manufacturer), and no such node accepts it, for example because of taints. Add a node without a GPU that accepts the Pod, or allow GPU nodes: run install.sh again with --allow-gpu-nodes" "$tmp/out" ||
+grep -Fq "The operator Pod cannot be scheduled: $message By default the operator runs only on nodes without a GPU label (nvidia.com/gpu.present=true, nvidia.com/gpu=true, cloud.google.com/gke-accelerator, eks.amazonaws.com/instance-gpu-count, neuron.amazonaws.com/present=true or karpenter.azure.com/sku-gpu-manufacturer), and no such node accepts it, for example because of taints. Add a node without a GPU that accepts the Pod, or allow GPU nodes: run install.sh again with --allow-gpu-nodes" "$tmp/out" ||
 	fail "no explanation of the operator that cannot be scheduled"
 # A message of several lines with an escape sequence is one line of plain text.
 if ROLLOUT_RC=1 SCHEDULING=$'0/2 nodes are available:\e[2J 1 node(s) didn\'t match Pod\'s node affinity/selector,\n  1 node(s) had untolerated taint {dedicated: system}.\n' NODES=$mixed_cluster install; then
@@ -344,9 +352,11 @@ grep -Fq "the operator did not become ready within 180s" "$tmp/out" || fail "no 
 # Host tooling left unset is explained by its reason; an explicit --profile
 # none keeps the plain line. Host tooling is not needed only where no node has
 # a GPU: none with a GPU label, nvidia.com/gpu.present=true among them, or
-# that advertises nvidia.com/gpu.
+# that advertises nvidia.com/gpu. A Neuron node, which the operator's affinity
+# also excludes, is not a GPU node here.
 no_gpu="==> NVIDIA host tooling: not needed, no node has a GPU label or advertises nvidia.com/gpu. This is not an error: KubeNeuron runs without GPU nodes."
-for nodes in "a:kubernetes.io/os=linux" "a:nvidia.com/gpu.present=false b:kubernetes.io/os=linux"; do
+for nodes in "a:kubernetes.io/os=linux" "a:nvidia.com/gpu.present=false b:kubernetes.io/os=linux" \
+	"a:neuron.amazonaws.com/present=true b:kubernetes.io/os=linux"; do
 	NODES=$nodes install || fail "install on a cluster without GPU nodes failed ($nodes)"
 	grep -Fxq "$no_gpu" <(plain) || fail "no explanation of host tooling on a cluster without GPU nodes ($nodes)"
 done
@@ -367,7 +377,8 @@ for nodes in "a:eks.amazonaws.com/instance-gpu-count=1 b:kubernetes.io/os=linux"
 	"a:kubernetes.azure.com/accelerator=nvidia b:kubernetes.io/os=linux" \
 	"a:karpenter.azure.com/sku-gpu-name=T4 b:kubernetes.io/os=linux" \
 	"a:allocatable/nvidia.com/gpu=1 b:kubernetes.io/os=linux" \
-	"a:allocatable/nvidia.com/gpu=0 b:kubernetes.io/os=linux"; do
+	"a:allocatable/nvidia.com/gpu=0 b:kubernetes.io/os=linux" \
+	"a:nvidia.com/gpu=true b:kubernetes.io/os=linux"; do
 	NODES=$nodes install || fail "install on a cluster with GPU nodes without the label failed ($nodes)"
 	grep -Fxq "$unlabelled $runtime" <(plain) || fail "no explanation of host tooling on a cluster with GPU nodes without the label ($nodes)"
 done
@@ -487,10 +498,30 @@ for cloud in "aws:EKS, follow docs/cloud-aws.md, section Give the controller an 
 	PROVIDER_IDS="${cloud%%:*}:///one ${cloud%%:*}:///two" NODES="a:kubernetes.io/os=linux" install || fail "install on ${cloud%%:*} failed"
 	grep -Fxq "==> To configure it on ${cloud#*:}." <(plain) || fail "no setup page for ${cloud%%:*}"
 done
-for ids in "" "kind://docker/x/y" "aws:///one azure:///two"; do
+# Nodes that name more than one, or that cannot be read, get all three pages.
+pages="==> To configure a provider, see docs/cloud-aws.md, docs/cloud-azure.md or docs/cloud-gcp.md."
+none="==> No node of this cluster names AWS, Azure or Google Cloud in its provider ID; KubeNeuron has a cloud provider only for these three."
+unset_note="==> This installation has no cloud provider set: KubeNeuron detects faults and opens incidents, and an incident whose recovery replaces or restarts the node waits with the reason \`provider-not-configured\`."
+PROVIDER_IDS="aws:///one azure:///two" NODES="a:kubernetes.io/os=linux" install || fail "install with two clouds failed"
+grep -Fxq "$pages" <(plain) || fail "no list of setup pages for nodes of two clouds"
+if grep -Fq -e "$none" -e "$unset_note" <(plain); then fail "nodes of two clouds get the note for no cloud"; fi
+PROVIDER_IDS_RC=1 PROVIDER_IDS="aws:///one" NODES="a:kubernetes.io/os=linux" install || fail "install that cannot read the provider IDs failed"
+grep -Fxq "$pages" <(plain) || fail "no list of setup pages for nodes that cannot be read"
+if grep -Fq -e "$none" -e "$unset_note" <(plain); then fail "nodes that cannot be read get the note for no cloud"; fi
+# Nodes that name none of the three: the note says so and, only where the
+# installation has no provider set, or it cannot be read, what KubeNeuron does
+# without one.
+for ids in "" "kind://docker/x/y" "/no-scheme"; do
 	PROVIDER_IDS=$ids NODES="a:kubernetes.io/os=linux" install || fail "install with provider IDs '$ids' failed"
-	grep -Fxq "==> To configure a provider, see docs/cloud-aws.md, docs/cloud-azure.md or docs/cloud-gcp.md." <(plain) ||
-		fail "no list of setup pages for provider IDs '$ids'"
+	diff <(grep -F -e "$none" -e "$unset_note" -e "$pages" <(plain)) <(printf '%s\n' "$none" "$unset_note") >/dev/null ||
+		fail "no note for no cloud with provider IDs '$ids'"
+done
+for knob in CLOUD_PROVIDER=aws CLOUD_PROVIDER_RC=1; do
+	declare -x "${knob?}"
+	PROVIDER_IDS="kind://docker/x/y" NODES="a:kubernetes.io/os=linux" install || fail "install with $knob failed"
+	unset "${knob%%=*}"
+	diff <(grep -F -e "$none" -e "$unset_note" -e "$pages" <(plain)) <(printf '%s\n' "$none") >/dev/null ||
+		fail "the note for no cloud says no provider is set ($knob)"
 done
 # Every page and section the installer names exists.
 grep -o 'docs/cloud-[a-z]*\.md, section [A-Z][A-Za-z ]*[a-z]' deploy/install.sh | sort -u | while IFS= read -r ref; do

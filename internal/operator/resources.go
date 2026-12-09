@@ -455,11 +455,19 @@ func controllerAffinity(installation *kubeneuronv1alpha1.KubeNeuron) *corev1.Aff
 					// is in, as the NodeClaim of AKS does not restrict its domain, and
 					// in our checks AKS and GKE node auto-provisioning and EKS Auto
 					// Mode made a node for a Pod that requires its absence.
+					// karpenter.k8s.aws/instance-accelerator-count is left out for
+					// the same reason as the GPU count of that domain, and
+					// eks.amazonaws.com/instance-accelerator-count as it was not
+					// checked on a node of EKS Auto Mode. Every term
+					// matches a node without its label, so a cluster whose nodes
+					// have none of them keeps every node.
 					MatchExpressions: []corev1.NodeSelectorRequirement{
 						{Key: gpuPresentLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"true"}},
 						{Key: gkeAcceleratorLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
 						{Key: eksAutoGPUCountLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
 						{Key: aksNAPGPUManufacturerLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
+						{Key: gpuLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"true"}},
+						{Key: neuronPresentLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"true"}},
 					},
 				}},
 			},
@@ -482,8 +490,19 @@ const (
 	aksNAPGPUManufacturerLabel = "karpenter.azure.com/sku-gpu-manufacturer"
 )
 
+// These two come from vendor documentation and were not seen on a node.
+// NVIDIA's guide for OKE says OKE labels its GPU nodes nvidia.com/gpu=true.
+// The Neuron Helm chart says its device plugin or DRA driver labels a node
+// neuron.amazonaws.com/present=true; a Neuron node without it, as before the
+// plugin runs, is not excluded.
+const (
+	gpuLabel           = "nvidia.com/gpu"
+	neuronPresentLabel = "neuron.amazonaws.com/present"
+)
+
 // gpuLabelsText names the labels of a GPU node in a condition's message.
-const gpuLabelsText = gpuPresentLabel + "=true, " + gkeAcceleratorLabel + ", " + eksAutoGPUCountLabel + " or " + aksNAPGPUManufacturerLabel
+const gpuLabelsText = gpuPresentLabel + "=true, " + gpuLabel + "=true, " + gkeAcceleratorLabel + ", " + eksAutoGPUCountLabel + ", " +
+	neuronPresentLabel + "=true or " + aksNAPGPUManufacturerLabel
 
 func controllerDeployment(installation *kubeneuronv1alpha1.KubeNeuron, snapshot *Snapshot, tlsRevision ...string) (*appsv1.Deployment, error) {
 	if err := validateRuntimeSupport(installation); err != nil {

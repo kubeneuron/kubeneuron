@@ -67,6 +67,12 @@ spec:
                         operator: DoesNotExist
                       - key: karpenter.azure.com/sku-gpu-manufacturer
                         operator: DoesNotExist
+                      - key: nvidia.com/gpu
+                        operator: NotIn
+                        values: ["true"]
+                      - key: neuron.amazonaws.com/present
+                        operator: NotIn
+                        values: ["true"]
           # Fits the Pod Security "restricted" profile. The user is the curl
           # image's own (curl_user), so copies an earlier version of this
           # template wrote stay readable and removable by the retention below.

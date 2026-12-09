@@ -71,7 +71,8 @@ Flags:
                          The action journal exists only on the node; copy it first if you need the record.
   --allow-gpu-nodes      for a cluster where every node has a GPU: let the operator and
                          the controller run on GPU nodes, labelled nvidia.com/gpu.present=true,
-                         cloud.google.com/gke-accelerator, eks.amazonaws.com/instance-gpu-count
+                         nvidia.com/gpu=true, cloud.google.com/gke-accelerator,
+                         eks.amazonaws.com/instance-gpu-count, neuron.amazonaws.com/present=true
                          or karpenter.azure.com/sku-gpu-manufacturer
                          (spec.controller.allowGPUNodes). A re-run keeps it
   --allow-node-level-actions   allow node-level actions on the operator, for every
@@ -821,14 +822,18 @@ previous_args=$(operator_args)
 previous_permission=$(operator_permission <<<"$previous_args")
 
 # The operator and the controller stay off GPU nodes, labelled
-# nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator,
-# eks.amazonaws.com/instance-gpu-count or
+# nvidia.com/gpu.present=true, nvidia.com/gpu=true (OKE),
+# cloud.google.com/gke-accelerator, eks.amazonaws.com/instance-gpu-count,
+# neuron.amazonaws.com/present=true (the Neuron device plugin) or
 # karpenter.azure.com/sku-gpu-manufacturer: the kubelet of a node can get the
 # token of the Pods on it. --allow-gpu-nodes is for a cluster where every
 # node has a GPU; a KubeNeuron with spec.controller.allowGPUNodes is how a
 # re-run remembers it. off_gpu_labels selects the nodes without these labels,
 # as the operator's affinity does, for every check of GPU nodes below.
-off_gpu_labels='nvidia.com/gpu.present!=true,!cloud.google.com/gke-accelerator,!eks.amazonaws.com/instance-gpu-count,!karpenter.azure.com/sku-gpu-manufacturer'
+off_gpu_labels='nvidia.com/gpu.present!=true,!cloud.google.com/gke-accelerator,!eks.amazonaws.com/instance-gpu-count,!karpenter.azure.com/sku-gpu-manufacturer,nvidia.com/gpu!=true,neuron.amazonaws.com/present!=true'
+# The same without the two Neuron labels, for the NVIDIA host tooling line:
+# a Neuron node is not a GPU node there.
+off_nvidia_gpu_labels='nvidia.com/gpu.present!=true,!cloud.google.com/gke-accelerator,!eks.amazonaws.com/instance-gpu-count,!karpenter.azure.com/sku-gpu-manufacturer,nvidia.com/gpu!=true'
 # gpu_node_count prints how many nodes have a GPU: one of these labels or, on
 # a node without them, a label of AKS GPU nodes (kubernetes.azure.com/accelerator,
 # or karpenter.azure.com/sku-gpu-name with node auto-provisioning) or the
@@ -838,7 +843,7 @@ off_gpu_labels='nvidia.com/gpu.present!=true,!cloud.google.com/gke-accelerator,!
 gpu_node_count() {
 	local all others
 	all=$(kubectl get nodes -o name | wc -l) &&
-		others=$(kubectl get nodes -l "$off_gpu_labels" \
+		others=$(kubectl get nodes -l "$off_nvidia_gpu_labels" \
 			-o jsonpath='{range .items[*]}{.metadata.labels.kubernetes\.azure\.com/accelerator}{.metadata.labels.karpenter\.azure\.com/sku-gpu-name}{.status.allocatable.nvidia\.com/gpu}{"\n"}{end}' |
 			awk '$0 == "" { n++ } END { print n + 0 }') ||
 		return 1
@@ -913,7 +918,7 @@ if ((ALLOW_GPU_NODES == 0)); then
 		warn "$(printf '%s\n' \
 			"$header" \
 			"$untainted_aks_gpu_nodes" \
-			"The operator, the controller and the observability Pods can be scheduled on these nodes: KubeNeuron keeps them only off nodes labelled nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator, eks.amazonaws.com/instance-gpu-count or karpenter.azure.com/sku-gpu-manufacturer, and these nodes have none of those labels. Taints that Kubernetes or Karpenter set themselves, as on a cordoned node, and node.cilium.io/agent-not-ready, which a node has until Cilium runs on it, do not count. The kubelet of a node can read the Secrets of the Pods on it. To keep these Pods off, put a taint on $taint_on above. GPU workloads $toleration_in then need a toleration for it; the agents installed by install.sh already tolerate every taint. install.sh sees only the nodes that exist now. A GPU pool that has no nodes at the moment needs the taint too, and a pool you add later needs it when you create it. Look at the taints the pool already has before you change them. $advice")"
+			"The operator, the controller and the observability Pods can be scheduled on these nodes: KubeNeuron keeps them only off nodes labelled nvidia.com/gpu.present=true, nvidia.com/gpu=true, cloud.google.com/gke-accelerator, eks.amazonaws.com/instance-gpu-count, neuron.amazonaws.com/present=true or karpenter.azure.com/sku-gpu-manufacturer, and these nodes have none of those labels. Taints that Kubernetes or Karpenter set themselves, as on a cordoned node, and node.cilium.io/agent-not-ready, which a node has until Cilium runs on it, do not count. The kubelet of a node can read the Secrets of the Pods on it. To keep these Pods off, put a taint on $taint_on above. GPU workloads $toleration_in then need a toleration for it; the agents installed by install.sh already tolerate every taint. install.sh sees only the nodes that exist now. A GPU pool that has no nodes at the moment needs the taint too, and a pool you add later needs it when you create it. Look at the taints the pool already has before you change them. $advice")"
 	fi
 fi
 # Applies a manifest file: with --allow-gpu-nodes, the operator Deployment
@@ -1121,7 +1126,7 @@ if ! kubectl -n kube-neuron rollout status deployment/kubeneuron-operator --time
 		unschedulable=""
 	if [[ -n $unschedulable ]]; then
 		unschedulable=$(plain_message "${unschedulable%%$'\n'*}")
-		die "The operator Pod cannot be scheduled: ${unschedulable%.}. By default the operator runs only on nodes without a GPU label (nvidia.com/gpu.present=true, cloud.google.com/gke-accelerator, eks.amazonaws.com/instance-gpu-count or karpenter.azure.com/sku-gpu-manufacturer), and no such node accepts it, for example because of taints. Add a node without a GPU that accepts the Pod, or allow GPU nodes: run install.sh again with --allow-gpu-nodes"
+		die "The operator Pod cannot be scheduled: ${unschedulable%.}. By default the operator runs only on nodes without a GPU label (nvidia.com/gpu.present=true, nvidia.com/gpu=true, cloud.google.com/gke-accelerator, eks.amazonaws.com/instance-gpu-count, neuron.amazonaws.com/present=true or karpenter.azure.com/sku-gpu-manufacturer), and no such node accepts it, for example because of taints. Add a node without a GPU that accepts the Pod, or allow GPU nodes: run install.sh again with --allow-gpu-nodes"
 	fi
 	die "the operator did not become ready within 180s; see kubectl -n kube-neuron describe deployment kubeneuron-operator"
 fi
@@ -1328,15 +1333,28 @@ if [[ $PROFILE != none ]]; then
 fi
 say "$profile_note"
 # cloud_setup_note names the page that sets up the provider of this cluster's
-# nodes, by the scheme of their provider IDs; on any other cluster, all three.
+# nodes, by the scheme of their provider IDs, one line each. Where no node
+# names one of the three, it says so and, when the installation has no
+# provider set, what KubeNeuron does without one. Nodes that name more than
+# one, or that cannot be read, get all three pages.
 cloud_setup_note() {
-  local clouds
-  clouds=$(kubectl get nodes -o jsonpath='{.items[*].spec.providerID}' 2>/dev/null | tr ' ' '\n' | awk -F:// 'NF > 1 {print $1}' | sort -u) || clouds=
+  local ids clouds provider
+  if ! ids=$(kubectl get nodes -o jsonpath='{.items[*].spec.providerID}' 2>/dev/null); then
+    echo "To configure a provider, see docs/cloud-aws.md, docs/cloud-azure.md or docs/cloud-gcp.md."
+    return
+  fi
+  clouds=$(tr ' ' '\n' <<<"$ids" | awk -F:// 'NF > 1 {print $1}' | sort -u)
   case $clouds in
   aws) echo "To configure it on EKS, follow docs/cloud-aws.md, section Give the controller an AWS role." ;;
   azure) echo "To configure it on AKS, follow docs/cloud-azure.md, section Setup." ;;
   gce) echo "To configure it on GKE, follow docs/cloud-gcp.md, section Setup." ;;
-  *) echo "To configure a provider, see docs/cloud-aws.md, docs/cloud-azure.md or docs/cloud-gcp.md." ;;
+  *$'\n'*) echo "To configure a provider, see docs/cloud-aws.md, docs/cloud-azure.md or docs/cloud-gcp.md." ;;
+  *)
+    echo "No node of this cluster names AWS, Azure or Google Cloud in its provider ID; KubeNeuron has a cloud provider only for these three."
+    if provider=$(kubectl get kubeneuron "$NAME" --ignore-not-found -o jsonpath='{.spec.cloud.provider}' 2>/dev/null) && [[ -z $provider ]]; then
+      echo "This installation has no cloud provider set: KubeNeuron detects faults and opens incidents, and an incident whose recovery replaces or restarts the node waits with the reason \`provider-not-configured\`."
+    fi
+    ;;
   esac
 }
 # Render the standalone installer copy of config/cloud-policies for this installation.
@@ -1986,7 +2004,7 @@ else
     render_cloud_pack > "$work/cloud-pack.yaml"
     create_pack "$work/cloud-pack.yaml" cloud
     say "Cloud recovery supports observation and dry-run. Live replacement requires a configured provider with add-first support."
-    say "$(cloud_setup_note)"
+    while IFS= read -r line; do say "$line"; done < <(cloud_setup_note)
   else
     node_level_actions=true
     pack_label="  labels: {kubeneuron.io/policy-pack: bare-metal-alpha}"

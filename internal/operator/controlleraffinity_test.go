@@ -32,12 +32,15 @@ func TestControllerIsKeptOffGPUNodesByDefault(t *testing.T) {
 	// NVIDIA's node-feature-discovery, the one GKE puts on its GPU nodes, as
 	// it did in our runs where the other was absent, the GPU count of EKS
 	// Auto Mode, and the GPU maker that the GPU nodes of AKS node
-	// auto-provisioning had in our run.
+	// auto-provisioning had in our run; then, from vendor documentation, the
+	// label OKE puts on its GPU nodes and the one of the Neuron device plugin.
 	want := []corev1.NodeSelectorRequirement{
 		{Key: "nvidia.com/gpu.present", Operator: corev1.NodeSelectorOpNotIn, Values: []string{"true"}},
 		{Key: "cloud.google.com/gke-accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
 		{Key: "eks.amazonaws.com/instance-gpu-count", Operator: corev1.NodeSelectorOpDoesNotExist},
 		{Key: "karpenter.azure.com/sku-gpu-manufacturer", Operator: corev1.NodeSelectorOpDoesNotExist},
+		{Key: "nvidia.com/gpu", Operator: corev1.NodeSelectorOpNotIn, Values: []string{"true"}},
+		{Key: "neuron.amazonaws.com/present", Operator: corev1.NodeSelectorOpNotIn, Values: []string{"true"}},
 	}
 	if got := required.NodeSelectorTerms[0].MatchExpressions; !reflect.DeepEqual(got, want) {
 		t.Fatalf("expressions = %+v, want %+v", got, want)
@@ -86,10 +89,36 @@ func TestControllerAffinityExcludesANodeWithAnyGPULabel(t *testing.T) {
 		{labels.Set{"karpenter.azure.com/sku-gpu-count": "0"}, false},
 		// Not excluded by the term: a taint keeps the Pods off such a node.
 		{labels.Set{"kubernetes.azure.com/accelerator": "nvidia"}, false},
+		// A GPU node of OKE and a node where the Neuron device plugin runs, as
+		// their vendors document them.
+		{labels.Set{"nvidia.com/gpu": "true"}, true},
+		{labels.Set{"neuron.amazonaws.com/present": "true"}, true},
+		{labels.Set{"nvidia.com/gpu": "false", "neuron.amazonaws.com/present": "false"}, false},
+		// A Neuron node before the plugin labels it, and one of Karpenter or
+		// EKS Auto Mode, whose accelerator counts are not in the term: a taint
+		// keeps the Pods off.
+		{labels.Set{"node.kubernetes.io/instance-type": "trn1.2xlarge"}, false},
+		{labels.Set{"karpenter.k8s.aws/instance-accelerator-count": "1"}, false},
+		{labels.Set{"eks.amazonaws.com/instance-accelerator-count": "1", "eks.amazonaws.com/instance-accelerator-name": "trainium"}, false},
 	} {
 		if got := !selector.Matches(tc.node); got != tc.excluded {
 			t.Errorf("node %v: excluded = %v, want %v", tc.node, got, tc.excluded)
 		}
+	}
+}
+
+// No term needs its label: a node with none of the labels, as every node of
+// a cluster without GPUs, or of a cloud that sets none of them, is matched by
+// each expression on its own, so the Pods stay schedulable there.
+func TestControllerAffinityNeedsNoLabel(t *testing.T) {
+	term := controllerAffinity(&kubeneuronv1alpha1.KubeNeuron{}).NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0]
+	for _, e := range term.MatchExpressions {
+		if e.Operator != corev1.NodeSelectorOpNotIn && e.Operator != corev1.NodeSelectorOpDoesNotExist {
+			t.Errorf("%s: operator %s needs the label on the node", e.Key, e.Operator)
+		}
+	}
+	if len(term.MatchFields) != 0 {
+		t.Errorf("match fields = %+v, want none", term.MatchFields)
 	}
 }
 
