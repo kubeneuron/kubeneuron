@@ -14,6 +14,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
@@ -286,7 +287,8 @@ func (p *Provider) ReplaceWithSuccessor(ctx context.Context, s cloud.Successor) 
 // ReplaceWithSuccessorIntents is ReplaceWithSuccessor that tells
 // intents.Found NoPoolMachine when the pool, still tagged for the operation,
 // lists no machine for the pinned instance, no delete is sent, and the pool
-// is then closed at its size before the request.
+// is then closed at its size before the request; and MachineDeleteRefused,
+// with the error returned as before, when Azure refused the delete.
 func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Successor, intents addfirst.Intents) error {
 	t, machines, pl, err := p.successorPool(ctx, s.Instance)
 	if err != nil {
@@ -310,6 +312,11 @@ func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Succ
 			return fmt.Errorf("azure: instance %s is machine %s, not the planned %s: %w", s.Instance, t.machine, s.State[stateMachine], cloud.ErrNeedsOperator)
 		}
 		if err := p.api.DeleteMachines(ctx, t.pool, []string{t.machine}); err != nil {
+			// The caller reads from the pool whether the replacement is done
+			// all the same: a refused delete is told so it is not called removed.
+			if errors.Is(err, removefirst.ErrRefused) && intents.Found != nil {
+				intents.Found(addfirst.MachineDeleteRefused)
+			}
 			return &mutation.Failure{Reason: fmt.Sprintf("azure: deleting machine %s from agent pool %s: the result is unknown", t.machine, t.pool), Cause: errors.Join(cloud.ErrNeedsOperator, err)}
 		}
 		return p.closeSuccessor(ctx, t.pool, s.Operation, before)

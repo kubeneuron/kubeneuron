@@ -13,6 +13,7 @@ import (
 	at "github.com/aws/aws-sdk-go-v2/service/autoscaling/types"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 	et "github.com/aws/aws-sdk-go-v2/service/eks/types"
+	"github.com/aws/smithy-go"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
@@ -114,6 +115,25 @@ func TestObserveSuccessor(t *testing.T) {
 	if err := p.ReplaceWithSuccessorIntents(t.Context(), got, intents); err != nil || terminator.calls != 1 || unlisted {
 		t.Fatalf("confirmed successor: err=%v calls=%d unlisted=%v", err, terminator.calls, unlisted)
 	}
+	// A terminate answered with access denied is told with the call's
+	// error; one that fails otherwise tells nothing.
+	for _, tc := range []struct {
+		err   error
+		found addfirst.Finding
+	}{
+		{&smithy.GenericAPIError{Code: "AccessDenied"}, addfirst.TerminateDenied},
+		{&smithy.GenericAPIError{Code: "AccessDeniedException"}, addfirst.TerminateDenied},
+		{&smithy.GenericAPIError{Code: "ValidationError"}, 0},
+		{errors.New("connection closed"), 0},
+	} {
+		terminator.calls, terminator.err = 0, tc.err
+		var found addfirst.Finding
+		err := p.ReplaceWithSuccessorIntents(t.Context(), got, addfirst.Intents{Found: func(f addfirst.Finding) { found = f }})
+		if !errors.Is(err, cloud.ErrNeedsOperator) || terminator.calls != 1 || found != tc.found {
+			t.Fatalf("%v: err=%v calls=%d found=%d, want %d", tc.err, err, terminator.calls, found, tc.found)
+		}
+	}
+	terminator.err = nil
 
 	terminator.calls = 0
 	terminator.expectedID = "i-abcd"

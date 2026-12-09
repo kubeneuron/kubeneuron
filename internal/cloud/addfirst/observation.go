@@ -63,7 +63,18 @@ const (
 	// NoPoolMachine: the node pool lists no machine for the instance, no
 	// delete was sent, and the pool is back to its size before the request.
 	NoPoolMachine
+	// TerminateDenied: Amazon EC2 Auto Scaling answered the terminate with
+	// access denied. Told as DeleteRefused is.
+	TerminateDenied
+	// MachineDeleteRefused: Azure refused the delete of the machine at the
+	// start of the operation. Told as DeleteRefused is.
+	MachineDeleteRefused
 )
+
+// Refused reports whether f is a refused delete, told with the call's error.
+func (f Finding) Refused() bool {
+	return f == DeleteRefused || f == TerminateDenied || f == MachineDeleteRefused
+}
 
 // Intents tell the caller of an add-first delete what the call found when it
 // removed nothing of its own. The provider keeps no record of an earlier
@@ -71,8 +82,8 @@ const (
 // the state before it.
 type Intents struct {
 	// Found runs, when set, with what the call found. A call that returns
-	// nil after it removed nothing tells it; DeleteRefused is told with the
-	// call's error.
+	// nil after it removed nothing tells it; a refused delete is told with
+	// the call's error.
 	Found func(Finding)
 }
 

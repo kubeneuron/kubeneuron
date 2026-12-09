@@ -4,6 +4,7 @@ package azure
 
 import (
 	"errors"
+	"net/http"
 	"slices"
 	"testing"
 
@@ -13,8 +14,10 @@ import (
 
 // The replacement tells its caller that the pool lists no machine for the
 // pinned instance when the pool, still tagged for the operation, closes at its size
-// before the request with no delete sent. A delete that runs, a pool still a
-// node larger, or a pool whose tag is already cleared tells nothing.
+// before the request with no delete sent, and that Azure refused the delete,
+// which still fails the call as before. A delete that runs or fails
+// otherwise, a pool still a node larger, or a pool whose tag is already
+// cleared tells nothing.
 func TestAddFirstReplaceTellsAMachineGoneBeforeItsDelete(t *testing.T) {
 	drop := func(f *fakeAKS, shrink bool) {
 		f.machines = slices.DeleteFunc(f.machines, func(m machine) bool { return m.Name == testMachine(1).Name })
@@ -27,10 +30,16 @@ func TestAddFirstReplaceTellsAMachineGoneBeforeItsDelete(t *testing.T) {
 		before   func(*fakeAKS)
 		deletes  bool
 		operator bool
-		gone     bool
+		found    addfirst.Finding
 	}{
 		{name: "deleted by this call", deletes: true},
-		{name: "gone before the call", before: func(f *fakeAKS) { drop(f, true) }, gone: true},
+		{name: "gone before the call", before: func(f *fakeAKS) { drop(f, true) }, found: addfirst.NoPoolMachine},
+		{name: "refused", before: func(f *fakeAKS) {
+			f.deleteErr = refused(armAnswer(http.StatusForbidden, "AuthorizationFailed"))
+		}, deletes: true, operator: true, found: addfirst.MachineDeleteRefused},
+		{name: "unanswered", before: func(f *fakeAKS) {
+			f.deleteErr = errors.New("context deadline exceeded")
+		}, deletes: true, operator: true},
 		{name: "gone, pool still a node larger", before: func(f *fakeAKS) { drop(f, false) }, operator: true},
 		{name: "gone, tag already cleared", before: func(f *fakeAKS) {
 			drop(f, true)
@@ -48,19 +57,14 @@ func TestAddFirstReplaceTellsAMachineGoneBeforeItsDelete(t *testing.T) {
 				if tc.before != nil {
 					tc.before(f)
 				}
-				gone := false
-				err := p.ReplaceWithSuccessorIntents(t.Context(), s, addfirst.Intents{Found: func(f addfirst.Finding) {
-					if f != addfirst.NoPoolMachine {
-						t.Fatalf("found %d", f)
-					}
-					gone = true
-				}})
+				var found addfirst.Finding
+				err := p.ReplaceWithSuccessorIntents(t.Context(), s, addfirst.Intents{Found: func(f addfirst.Finding) { found = f }})
 				if errors.Is(err, cloud.ErrNeedsOperator) != tc.operator || (!tc.operator && err != nil) {
 					t.Fatalf("replace = %v, want needs-operator %v", err, tc.operator)
 				}
 				deleted := slices.Contains(f.calls, "delete "+testMachine(1).Name)
-				if deleted != tc.deletes || gone != tc.gone {
-					t.Fatalf("calls=%q gone=%v, want delete %v gone %v", f.calls, gone, tc.deletes, tc.gone)
+				if deleted != tc.deletes || found != tc.found {
+					t.Fatalf("calls=%q found=%d, want delete %v found %d", f.calls, found, tc.deletes, tc.found)
 				}
 			})
 		})

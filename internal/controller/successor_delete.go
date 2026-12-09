@@ -48,6 +48,8 @@ var foundTexts = map[addfirst.Finding]string{
 	addfirst.InstanceGroupUnlisted: "the instance group no longer lists the instance behind %s, and KubeNeuron did not delete it; successor %s took over (operation %s)",
 	addfirst.DeleteRefused:         "Compute Engine refused the delete of the instance behind %s, and the instance group no longer lists it; successor %s took over (operation %s)",
 	addfirst.NoPoolMachine:         "the node pool lists no machine for the instance behind %s, and KubeNeuron did not delete one; successor %s took over (operation %s)",
+	addfirst.TerminateDenied:       "Amazon EC2 Auto Scaling denied the terminate call for the instance behind %s, and the Auto Scaling group no longer lists it; successor %s took over (operation %s)",
+	addfirst.MachineDeleteRefused:  "Azure refused the delete of the machine for the instance behind %s, and the node pool lists no machine for it; successor %s took over (operation %s)",
 }
 
 // errSuccessorDeletePending is a step whose recorded delete did not answer
@@ -95,7 +97,7 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 		}
 		// The provider deleted nothing of its own: the result says what it
 		// found instead.
-		if text, ok := foundTexts[found]; ok && found != addfirst.DeleteRefused && !earlier {
+		if text, ok := foundTexts[found]; ok && !found.Refused() && !earlier {
 			return okResult(inc, fmt.Sprintf(text, pin.Node, rec.Node, rec.Operation)), nil
 		}
 		return done, nil
@@ -106,8 +108,9 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 		if ferr := c.finishSuccessorDelete(ctx, inc); ferr != nil {
 			return nil, fmt.Errorf("platform.replace_node: %w: %w", errSuccessorDeletePending, errors.Join(err, ferr))
 		}
-		// The group shows the replacement done after a refused delete.
-		if text, ok := foundTexts[found]; ok && found == addfirst.DeleteRefused {
+		// The group shows the replacement done after a refused delete, and
+		// no earlier delete of the machine was recorded that may have done it.
+		if text, ok := foundTexts[found]; ok && found.Refused() && !earlier {
 			return okResult(inc, fmt.Sprintf(text, pin.Node, rec.Node, rec.Operation)), nil
 		}
 		return done, nil

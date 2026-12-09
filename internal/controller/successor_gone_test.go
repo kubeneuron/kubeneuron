@@ -33,7 +33,8 @@ func (p *foundGonePlatform) ReplacePinnedNodeWithSuccessorIntents(ctx context.Co
 		return err
 	}
 	intents.Found(p.found)
-	if p.found == addfirst.DeleteRefused {
+	switch p.found {
+	case addfirst.DeleteRefused, addfirst.TerminateDenied, addfirst.MachineDeleteRefused:
 		// The delete fails, and the group then shows the replacement done.
 		p.mu.Lock()
 		p.observe = func() (addfirst.Observation, error) { return addfirst.Settled, nil }
@@ -42,6 +43,9 @@ func (p *foundGonePlatform) ReplacePinnedNodeWithSuccessorIntents(ctx context.Co
 	}
 	return nil
 }
+
+// allFindings are the findings of the three providers, and none.
+var allFindings = []addfirst.Finding{0, addfirst.GroupUnlisted, addfirst.InstanceGroupUnlisted, addfirst.DeleteRefused, addfirst.NoPoolMachine, addfirst.TerminateDenied, addfirst.MachineDeleteRefused}
 
 // An add-first replacement says what the provider found, and not that
 // KubeNeuron removed the instance, when the provider sent no delete or its
@@ -55,8 +59,10 @@ func TestAddFirstOfAnInstanceAlreadyGone(t *testing.T) {
 		addfirst.InstanceGroupUnlisted: "the instance group no longer lists the instance behind n1, and KubeNeuron did not delete it" + took,
 		addfirst.DeleteRefused:         "Compute Engine refused the delete of the instance behind n1, and the instance group no longer lists it" + took,
 		addfirst.NoPoolMachine:         "the node pool lists no machine for the instance behind n1, and KubeNeuron did not delete one" + took,
+		addfirst.TerminateDenied:       "Amazon EC2 Auto Scaling denied the terminate call for the instance behind n1, and the Auto Scaling group no longer lists it" + took,
+		addfirst.MachineDeleteRefused:  "Azure refused the delete of the machine for the instance behind n1, and the node pool lists no machine for it" + took,
 	}
-	for _, found := range []addfirst.Finding{0, addfirst.GroupUnlisted, addfirst.InstanceGroupUnlisted, addfirst.DeleteRefused, addfirst.NoPoolMachine} {
+	for _, found := range allFindings {
 		t.Run(fmt.Sprint(found), func(t *testing.T) {
 			sp := newSuccessorPlatform()
 			c, st, _ := successorFixture(t, recoverymode.Automatic, sp, "")
@@ -78,7 +84,8 @@ func TestAddFirstOfAnInstanceAlreadyGone(t *testing.T) {
 }
 
 // A delete recorded before the call may have been sent: a later call that
-// finds the instance unlisted still says removed, not that KubeNeuron
+// finds the instance unlisted, or whose delete is refused while the group
+// shows the replacement done, still says removed, not that KubeNeuron
 // deleted nothing.
 func TestAddFirstAfterAnEarlierRecordedDeleteSaysRemoved(t *testing.T) {
 	sp := newSuccessorPlatform()
@@ -92,7 +99,7 @@ func TestAddFirstAfterAnEarlierRecordedDeleteSaysRemoved(t *testing.T) {
 	})
 	inc.Attempt++
 	pin := cloud.NodeIdentity{Node: "n1", InstanceID: inc.Successor.Instance}
-	for _, found := range []addfirst.Finding{addfirst.GroupUnlisted, addfirst.InstanceGroupUnlisted, addfirst.NoPoolMachine} {
+	for _, found := range allFindings[1:] {
 		run := inc.Clone()
 		res, err := c.replaceRecordingDelete(t.Context(), run, &foundGonePlatform{successorPlatform: sp, found: found}, pin)
 		if err != nil {

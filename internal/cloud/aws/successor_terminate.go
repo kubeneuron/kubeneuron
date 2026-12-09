@@ -32,8 +32,7 @@ func terminatePinned(ctx context.Context, client instanceTerminator, instance st
 	}
 	out, err := client.TerminateInstanceInAutoScalingGroup(ctx, &autoscaling.TerminateInstanceInAutoScalingGroupInput{InstanceId: &instance, ShouldDecrementDesiredCapacity: sdk.Bool(true)}, func(o *autoscaling.Options) { o.Retryer = sdk.NopRetryer{} })
 	if err != nil {
-		var api smithy.APIError
-		if errors.As(err, &api) && (api.ErrorCode() == "AccessDenied" || api.ErrorCode() == "AccessDeniedException") {
+		if accessDenied(err) {
 			return &mutation.Failure{Reason: "autoscaling:TerminateInstanceInAutoScalingGroup denied; group may retain one extra instance", Cause: errors.Join(cloud.ErrNeedsOperator, err)}
 		}
 		return &mutation.Failure{Reason: "termination of the pinned instance has an unconfirmed outcome", Cause: errors.Join(cloud.ErrNeedsOperator, err)}
@@ -42,6 +41,13 @@ func terminatePinned(ctx context.Context, client instanceTerminator, instance st
 		return fmt.Errorf("%w: missing activity ID for termination of %s", cloud.ErrNeedsOperator, instance)
 	}
 	return nil
+}
+
+// accessDenied reports whether the Auto Scaling API answered with access
+// denied.
+func accessDenied(err error) bool {
+	var api smithy.APIError
+	return errors.As(err, &api) && (api.ErrorCode() == "AccessDenied" || api.ErrorCode() == "AccessDeniedException")
 }
 
 // ReplaceWithSuccessor revalidates the persisted successor before removing the
@@ -53,7 +59,9 @@ func (p *managedProvider) ReplaceWithSuccessor(ctx context.Context, s cloud.Succ
 // ReplaceWithSuccessorIntents is ReplaceWithSuccessor that tells
 // intents.Found GroupUnlisted when the group already lists the successor in
 // place of the pinned instance and no terminate is sent: an instance can
-// leave its group and still run, so that is not taken as gone.
+// leave its group and still run, so that is not taken as gone. A terminate
+// answered with access denied is told TerminateDenied, with the error
+// returned as before.
 func (p *managedProvider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Successor, intents addfirst.Intents) error {
 	if s.Phase == cloud.SuccessorCreated {
 		group, err := p.successorGroup(ctx, s)
@@ -70,7 +78,13 @@ func (p *managedProvider) ReplaceWithSuccessorIntents(ctx context.Context, s clo
 	if err := p.confirmCreatedSuccessor(ctx, s); err != nil {
 		return err
 	}
-	return terminatePinned(ctx, p.terminator, s.Instance)
+	err := terminatePinned(ctx, p.terminator, s.Instance)
+	if accessDenied(err) && intents.Found != nil {
+		// The caller reads from the group whether the replacement is done
+		// all the same: a denied terminate is told so it is not called removed.
+		intents.Found(addfirst.TerminateDenied)
+	}
+	return err
 }
 
 // ReleaseSuccessor reconciles an abandoned replacement from its persisted phase.
