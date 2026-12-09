@@ -334,17 +334,27 @@ that would act on it, and nothing is held, cordoned or replaced for it.
 
 This read is experimental, not validated against a live AWS Trainium or
 Inferentia node. The file paths and their meanings are taken from AWS
-documentation, reviewed 2026-11-18: the
-[Neuron sysfs user guide](https://awsdocs-neuron.readthedocs-hosted.com/en/v2.25.0/tools/neuron-sys-tools/neuron-sysfs-user-guide.html)
-and the
-[Neuron runtime and driver release notes](https://awsdocs-neuron.readthedocs-hosted.com/en/v2.32.0/release-notes/components/runtime.html).
-The driver version that adds the component list (2.30.2) is AWS's statement,
-not something KubeNeuron checked. Every test tree is synthetic.
+documentation, reviewed 2026-12-08: the
+[Neuron sysfs user guide](https://awsdocs-neuron.readthedocs-hosted.com/en/v2.34.0/tools/neuron-sys-tools/neuron-sysfs-user-guide.html)
+(v2.34.0, with its table of paths moved by driver 2.31),
+[its v2.25.0 version](https://awsdocs-neuron.readthedocs-hosted.com/en/v2.25.0/tools/neuron-sys-tools/neuron-sysfs-user-guide.html)
+for the older counter paths, and the
+[Neuron runtime and driver release notes](https://awsdocs-neuron.readthedocs-hosted.com/en/v2.34.0/release-notes/components/runtime.html).
+The driver versions that add the component list (2.30.2) and move the health
+files (2.31) are AWS's statements, not something KubeNeuron checked. Every
+test tree is synthetic.
 
 - **What is read.** For each `neuron<N>` directory, at most 64 of them (a tree
   with more is not read at all: `too-many-devices`):
-  the HBM and SRAM ECC counters under `stats/hardware` and
-  `stats/hardware/health_status/unhealthy_components`. Only numbers and
+  the HBM and SRAM ECC counters and the list of failing components. Each
+  file is read first at the path of driver 2.31 and later,
+  `health_status/ecc_counters/<counter>` and
+  `health_status/unhealthy_components`, and at the older path,
+  `stats/hardware/<counter>` and
+  `stats/hardware/health_status/unhealthy_components`, only when the first
+  file does not exist. A file at the first path that cannot be read, or that
+  holds a value the agent does not understand, makes the device unreadable
+  with its reason; the older path is not read in its place. Only numbers and
   component names are read, each file at most 4 KiB. The agent runs no AWS
   tool, never writes to the tree (writing clears the counters, which another
   tool on the node may also read) and does not read serial numbers. A device
@@ -371,8 +381,8 @@ not something KubeNeuron checked. Every test tree is synthetic.
   `link_intraserver`, `link_host`, `link_efa`, `link_interserver`,
   `link_switch`, `axi_fabric`) is recorded as `unknown-component`; text read
   from the node is never kept.
-- **No file is no signal.** A driver without `health_status` says nothing
-  about components; it is not healthy. A node without the `neuron_device`
+- **No file is no signal.** A driver with the component list at neither path
+  says nothing about components; it is not healthy. A node without the `neuron_device`
   directory does not report this source at all. A device that cannot be read
   is unknown and holds its own state while the other devices are read; a
   device that was read before and is gone from the tree is an observation. A
