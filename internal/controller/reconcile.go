@@ -779,6 +779,8 @@ func (c *Controller) parkRound(ctx context.Context, inc *types.Incident, step *p
 		// Only saveSuccessor writes the successor, and it writes through.
 		inc.Successor = fresh.Successor
 		inc.RemoveFirst = fresh.RemoveFirst
+		// A late cloud match writes the identity without moving the fence.
+		inc.CloudIdentity = fresh.CloudIdentity
 		inc.Version = fresh.Version
 		inc.ApprovalEpoch = fresh.ApprovalEpoch + 1
 		if err := tx.UpdateIncident(ctx, inc); err != nil {
@@ -1752,6 +1754,8 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 		// Only saveSuccessor writes the successor, and it writes through.
 		inc.Successor = fresh.Successor
 		inc.RemoveFirst = fresh.RemoveFirst
+		// A late cloud match writes the identity without moving the fence.
+		inc.CloudIdentity = fresh.CloudIdentity
 		inc.Vendor = fresh.Vendor
 		inc.Version = fresh.Version
 		if err := tx.UpdateIncident(ctx, inc); err != nil {
