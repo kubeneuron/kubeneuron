@@ -56,12 +56,14 @@ The remaining instructions apply to installations running v1.0.0-rc.1 or later.
 This section covers what changed after v1.0.0-rc.3. From v1.0.0-rc.1 or
 v1.0.0-rc.2, also read the section for your release below.
 
-One store migration (SQLite 0045, PostgreSQL 0036) adds an empty table for
-incident notices that wait for a channel; it changes no existing table. As
-after every schema migration, an earlier controller refuses the migrated
-store, and the rollback is the restore of the snapshot taken before the
-upgrade. Incident notices that were waiting at the rollback are lost with the
-other rows written after that snapshot. Agents of v1.0.0-rc.3 have the same
+Two store migrations (up to SQLite 0046 and PostgreSQL 0037): one adds an
+empty table for incident notices that wait for a channel, the other adds a
+column that marks an incident whose remove-first replacement is left for an
+operator and whose record names the node pool. No other table or column
+changes. As after every schema migration, an earlier controller refuses the
+migrated store, and the rollback is the restore of the snapshot taken before
+the upgrade. Incident notices that were waiting at the rollback are lost with
+the other rows written after that snapshot. Agents of v1.0.0-rc.3 have the same
 registration protocols and register with the new controller during the rolling
 upgrade. Back up the store first, as in [Before any
 upgrade](#before-any-upgrade). Read from the code.
@@ -75,6 +77,12 @@ Before you upgrade:
   and the node's agent both run this release. Until then the step fails and
   the incident goes to a person as before; with a new agent the failed
   step's detail is the refusal sentence.
+- A node pool where a remove-first cloud replacement was left for an operator
+  now refuses a new remove-first replacement until the outcome is recorded,
+  also for records written before the upgrade that name a pool. After the
+  upgrade run `kubeneuronctl status`; for each pool it lists as waiting for an
+  operator, check the pool's size, set it back if it is short, and run
+  `kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what you found>"`.
 
 ## Upgrading from v1.0.0-rc.2
 

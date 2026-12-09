@@ -340,6 +340,11 @@ the next replacement grow the pool again. If the step stopped because AKS did
 not list the new machine in time, the pool is one node larger than before and
 the old machine is still there: list the pool's machines with
 `az aks machine list`, set the pool to the size you want, then remove the tag.
+When the replacement was left for an operator, removing the tag is not enough:
+KubeNeuron refuses a new remove-first replacement in the pool until you record
+the outcome with `kubeneuronctl resolve <id> --cloud-operation-settled
+--reason "<what you found>"`, and `kubeneuronctl status` lists the pool until
+then.
 
 While either tag is there and no open replacement owns it,
 `kubeneuronctl pools` shows the pool as unavailable and names the operation
