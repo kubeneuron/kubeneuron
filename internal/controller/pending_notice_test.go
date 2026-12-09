@@ -313,3 +313,45 @@ func TestStoredNoticeInFlightIsNotSweptAgain(t *testing.T) {
 		t.Fatalf("channel got %q, want the resolved notice once", got)
 	}
 }
+
+// With a channel that answers at once, an incident's later notice is not
+// sent while an earlier one waits, neither at once nor by the sweep; once
+// the channel accepts the earlier one, the later one follows. The sweep
+// warns once, on the first send again.
+func TestStoredNoticesOfAnIncidentGoOldestFirst(t *testing.T) {
+	ctx := context.Background()
+	st := noticeStore(t)
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	channel := &noticeChannel{refusing: true}
+	c := noticeController(st, channel, log)
+
+	openedWaiting(t, st, "inc-6")
+	if err := c.ResolveIncident(ctx, "inc-6", "alice", "card reseated"); err != nil {
+		t.Fatal(err)
+	}
+	if n := channel.count(); n != 0 {
+		t.Fatalf("the resolved notice was sent while the opened one waits: %d sends", n)
+	}
+	for range 3 {
+		c.sweepPendingNotices(ctx)
+		makeDue(c)
+	}
+	if n := channel.count(); n != 3 {
+		t.Fatalf("sends = %d, want the opened notice alone, three times", n)
+	}
+	if n := strings.Count(buf.String(), "incident notice not accepted by a notification channel yet"); n != 1 {
+		t.Fatalf("resend warnings = %d, want 1:\n%s", n, buf.String())
+	}
+
+	channel.mu.Lock()
+	channel.refusing = false
+	channel.mu.Unlock()
+	c.sweepPendingNotices(ctx)
+	if got := channel.got(); len(got) != 2 || got[0] != "opened inc-6 OPEN" || got[1] != "resolved inc-6 RESOLVED" {
+		t.Fatalf("channel got %q, want opened (OPEN) then resolved", got)
+	}
+	if got := waitingNotices(t, st); len(got) != 0 {
+		t.Fatalf("waiting = %+v, want none", got)
+	}
+}
