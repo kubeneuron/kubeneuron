@@ -2331,7 +2331,7 @@
     ]
   },
   {
-    "module": "modernc.org/sqlite@v1.63.0",
+    "module": "modernc.org/sqlite@v1.64.0",
     "files": [
       "LICENSE",
       "LICENSE-3RD-PARTY.md",
