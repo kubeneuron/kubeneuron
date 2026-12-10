@@ -39,6 +39,45 @@ type holdCause struct {
 	// undecided marks a check that cannot answer yet, where the same label
 	// also counts the check's refusal: the step waits for an answer.
 	undecided bool
+	// interruption is a cloud-interruption step that waits; it has no
+	// deferral label.
+	interruption *interruptionHold
+}
+
+// interruptionHoldKind is why a cloud-interruption step waits.
+type interruptionHoldKind int
+
+const (
+	interruptionRebalanceOnly interruptionHoldKind = iota + 1
+	interruptionLeadNotReached
+	interruptionCordonLeft
+)
+
+// interruptionHold is what holds a cloud-interruption step.
+type interruptionHold struct {
+	kind interruptionHoldKind
+	// due is the interruption's deadline, assumed when the notice gave none,
+	// and start is when the step may start.
+	due, start time.Time
+	assumed    bool
+	// other is the open incident the node's cordon is left to.
+	other string
+}
+
+func (h *interruptionHold) text() string {
+	switch h.kind {
+	case interruptionRebalanceOnly:
+		return "KubeNeuron has read only a rebalance hint for this node and no interruption notice; no job is asked and KubeNeuron does not cordon the node. The node's notices are read again on every pass."
+	case interruptionLeadNotReached:
+		deadline := "the interruption deadline " + h.due.UTC().Format(time.RFC3339)
+		if h.assumed {
+			deadline = "the interruption deadline assumed for this notice, " + h.due.UTC().Format(time.RFC3339) + ","
+		}
+		return deadline + " is further away than the lead this installation sets (spec.interruption.lead). The step is not started before " + h.start.UTC().Format(time.RFC3339) + " while this deadline and lead stand."
+	case interruptionCordonLeft:
+		return "incident " + h.other + " of this node is open, and the cordon is left to it. This step does not start while that incident is open."
+	}
+	return ""
 }
 
 // heldRow is the last hold row written for an incident.
@@ -189,6 +228,12 @@ func (c *Controller) holdText(ctx context.Context, inc *types.Incident, n heldNo
 		}
 	}
 	held := subject + " held: "
+	if h := n.cause.interruption; h != nil {
+		if text := h.text(); text != "" {
+			return held + text
+		}
+		return ""
+	}
 	switch n.label {
 	case metrics.DeferNodePaused:
 		if n.cause.pauseUnreadable {

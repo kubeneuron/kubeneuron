@@ -561,21 +561,24 @@ func (c *Controller) holdInterruptionStep(ctx context.Context, inc *types.Incide
 	if err != nil {
 		return true, err
 	}
-	hold := func(reason string) (bool, error) {
+	hold := func(reason string, cause interruptionHold) (bool, error) {
 		key := fmt.Sprintf("interruption-hold/%s/%s/%s", inc.ID, step.Name, reason)
 		if c.logOnce.first(key) {
 			c.log.Info("cloud-interruption step waits", "incident", inc.ID, "step", step.Name, "reason", reason)
 		}
+		c.holds.note(inc.ID, heldNote{step: step.Name, action: step.Action, cause: holdCause{interruption: &cause}})
 		return true, nil
 	}
 	notice, ok := urgentNotice(notices)
 	if !ok {
-		return hold("only a rebalance hint is announced; nothing is asked of the workloads and the node is not cordoned")
+		return hold("only a rebalance hint is announced; nothing is asked of the workloads and the node is not cordoned",
+			interruptionHold{kind: interruptionRebalanceOnly})
 	}
 	lead := interruption.EffectiveLead(c.incidentPolicy(ctx, inc).InterruptionLead)
 	if start := notice.due().Add(-lead); time.Now().Before(start) {
 		return hold(fmt.Sprintf("the deadline %s is more than %s away; the step starts at %s",
-			notice.due().UTC().Format(time.RFC3339), lead, start.UTC().Format(time.RFC3339)))
+			notice.due().UTC().Format(time.RFC3339), lead, start.UTC().Format(time.RFC3339)),
+			interruptionHold{kind: interruptionLeadNotReached, due: notice.due(), start: start, assumed: notice.Deadline.IsZero()})
 	}
 	if step.Action == "platform.cordon" {
 		others, err := c.otherOpenIncidents(ctx, inc)
@@ -583,7 +586,8 @@ func (c *Controller) holdInterruptionStep(ctx context.Context, inc *types.Incide
 			return true, err
 		}
 		if len(others) > 0 {
-			return hold("incident " + others[0].ID + " of the node is open and owns its cordon")
+			return hold("incident "+others[0].ID+" of the node is open and owns its cordon",
+				interruptionHold{kind: interruptionCordonLeft, other: others[0].ID})
 		}
 	}
 	return false, nil
