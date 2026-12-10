@@ -464,15 +464,20 @@ func TestRigObserveStepMessages(t *testing.T) {
 			waitForIncident(t, st, inc.ID, func(i *types.Incident) bool {
 				return i.State == types.StateVerifying
 			})
-			notifier.mu.Lock()
-			defer notifier.mu.Unlock()
-			var got []string
-			for _, ev := range notifier.events {
-				if ev.Kind == notify.EventActionTaken {
-					got = append(got, ev.Message)
+			// The step's end is sent after VERIFYING is written: wait for it.
+			actionTaken := func() []string {
+				notifier.mu.Lock()
+				defer notifier.mu.Unlock()
+				var got []string
+				for _, ev := range notifier.events {
+					if ev.Kind == notify.EventActionTaken {
+						got = append(got, ev.Message)
+					}
 				}
+				return got
 			}
-			if !slices.Equal(got, tc.want) {
+			waitFor(t, func() bool { return len(actionTaken()) >= len(tc.want) })
+			if got := actionTaken(); !slices.Equal(got, tc.want) {
 				t.Fatalf("action_taken messages = %q, want %q", got, tc.want)
 			}
 		})
