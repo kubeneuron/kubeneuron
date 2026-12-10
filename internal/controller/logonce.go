@@ -2,7 +2,10 @@
 
 package controller
 
-import "sync"
+import (
+	"strings"
+	"sync"
+)
 
 // lru suppresses repeated log lines for conditions that persist, without
 // growing without bound.
@@ -51,4 +54,18 @@ func (l *lru) first(key string) bool {
 	}
 	l.seen[key] = struct{}{}
 	return true
+}
+
+// forget drops every key with the prefix, so the condition each names is
+// logged again the next time it is seen.
+func (l *lru) forget(prefix string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, set := range []map[string]struct{}{l.seen, l.prior} {
+		for key := range set {
+			if strings.HasPrefix(key, prefix) {
+				delete(set, key)
+			}
+		}
+	}
 }
