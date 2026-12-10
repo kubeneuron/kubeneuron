@@ -9,11 +9,15 @@
   approval: "^step requires human approval$"
 }[$revision] as $park
 | (.audit | sort_by(.id)) as $audit
-| [$audit[] | select(.action == "recovery-held")] as $holds
+# The holds this run checks are those on the configuration in force. Other
+# holds (a cap, a cooldown, the node's health) write rows of their own, which
+# never name the configuration; they can be true here and are left out.
+| [$audit[] | select(.action == "recovery-held" and (.result // "" | contains("configuration")))] as $holds
 | [$audit[] | select(.result // "" | startswith("step-start: "))] as $starts
 | [$audit[] | select(.to_state == "AWAITING_APPROVAL")] as $parks
 | ($holds | length) > 0
-# Only the first step is held, and every hold names the two revisions.
+# Only the first step is held, only until the reload, and every hold names
+# the two revisions.
 and all($holds[]; (.result | test("^cordon held( by policy [^:]+)?: the controller has not yet loaded the published configuration;"))
   and .params.loaded_config_digest == $before and .params.published_config_digest == $after)
 # Nothing starts before the last hold: until the reload, no step runs under
