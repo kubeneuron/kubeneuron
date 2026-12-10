@@ -3,10 +3,12 @@
 package controller
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
@@ -59,6 +61,17 @@ func TestHeldResizeNotesThePool(t *testing.T) {
 	}{
 		{"paused", "remediation to be resumed", "Setting it back is waiting for remediation to be resumed. To restore capacity: run kubeneuronctl resume.",
 			func(_ *testing.T, r *Controller) { r.gate.Pause() }},
+		{"node paused", "the pause on node n1 to be lifted", "Setting it back is waiting for the pause on node n1 to be lifted. To restore capacity: set spec.paused to false in the GPUNodeConfig whose spec.nodeName is n1, or delete that GPUNodeConfig.",
+			func(t *testing.T, r *Controller) {
+				n, err := r.store.GetNode(t.Context(), "n1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				n.Paused = true
+				if err := r.store.UpsertNode(t.Context(), n); err != nil {
+					t.Fatal(err)
+				}
+			}},
 		{"dry-run", "policy " + autoPolicy + " to leave DryRun", "Setting it back is waiting for policy " + autoPolicy + " to leave DryRun. To restore capacity: set the mode of policy " + autoPolicy + " to Approval or Automatic.",
 			func(t *testing.T, r *Controller) { r.SetEngine(modeEngine(t, recoverymode.DryRun, nil)) }},
 		{"digest", "the published configuration to be loaded", "held: the controller has not yet loaded the published configuration",
@@ -70,6 +83,8 @@ func TestHeldResizeNotesThePool(t *testing.T) {
 			}},
 		{"files", "the configuration files to be loaded", "held: " + filesHeldReason,
 			func(_ *testing.T, r *Controller) { failReloads(r, 2, true) }},
+		{"other", "KubeNeuron's checks to allow the replacement", otherHeldText,
+			func(t *testing.T, r *Controller) { r.SetEngine(addFirstEngine(t)) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, r, st, id := resizeNext(t)
@@ -221,3 +236,105 @@ func TestHeldResizeNeedsAnOperatorAfterAnHour(t *testing.T) {
 		t.Fatalf("resizes=%d state %s plan %+v", resizes, inc.State, inc.RemoveFirst)
 	}
 }
+
+// addFirstEngine is the fixture's policy with the add-first strategy: no
+// automatic remove-first policy applies to the incident any more.
+func addFirstEngine(t *testing.T) *playbook.Engine {
+	t.Helper()
+	book := &playbook.Playbook{Name: "cloud-replace", Target: "node", Steps: []playbook.Step{
+		{Name: "cordon", Action: "platform.cordon"},
+		{Name: "drain", Action: "platform.drain", Approval: "required"},
+		{Name: "replace", Action: "platform.replace_node", Approval: "required"},
+	}}
+	engine, err := playbook.NewEngine(map[string]*playbook.Playbook{"cloud-replace": book}, []playbook.Policy{{
+		Name: autoPolicy, Class: types.ClassFellOffBus, Playbook: "cloud-replace", Mode: recoverymode.Automatic,
+		ReplacementStrategy: recoverymode.AddFirst,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return engine
+}
+
+// A hold that changes after the note was written replaces the note: the
+// line names the hold that stands now, or goes when that hold is not
+// recorded for a person yet. Nothing is sent.
+func TestChangedHoldReplacesTheNote(t *testing.T) {
+	for _, tc := range []struct {
+		name, line, action, result string
+		hold                       func(*testing.T, *Controller)
+	}{
+		{"other", "pool gpu: 3 of 4 nodes — replacement of n1 is waiting for KubeNeuron's checks to allow the replacement (incident <id>)", "remove-first-held",
+			"Pool gpu has 3 of 4 nodes: node n1 was removed and the pool size has not been set back yet. " + otherHeldText,
+			func(t *testing.T, r *Controller) { r.SetEngine(addFirstEngine(t)) }},
+		{"unconfirmed reload failure", "", "remove-first-held-cleared",
+			"The status line for the held resize of node pool gpu was removed: a failed reload of the configuration files is not confirmed yet. The resize is still held.",
+			func(_ *testing.T, r *Controller) { failReloads(r, 1, true) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, r, st, id := resizeNext(t)
+			r.gate.Pause()
+			r.sweepRemoveFirst(t.Context())
+			if inc := mustIncident(t, st, id); inc.RemoveFirst.State[types.RemoveFirstHeldFor] != "remediation to be resumed" {
+				t.Fatalf("plan %+v", inc.RemoveFirst)
+			}
+			r.gate.Resume()
+			tc.hold(t, r)
+			r.sweepRemoveFirst(t.Context())
+			r.sweepRemoveFirst(t.Context())
+			inc := mustIncident(t, st, id)
+			if _, resizes := p.calls(inc.RemoveFirst.Operation); resizes != 0 || !inc.RemoveFirst.Open() {
+				t.Fatalf("resizes=%d plan %+v", resizes, inc.RemoveFirst)
+			}
+			want := strings.ReplaceAll(tc.line, "<id>", id)
+			if got := types.RemoveFirstHeld(inc); got != want {
+				t.Fatalf("held line %q, want %q", got, want)
+			}
+			if got := r.heldResizes()["gpu"]; want == "" && len(got) != 0 || want != "" && (len(got) != 1 || "pool gpu: "+got[0] != want) {
+				t.Fatalf("pool notes %q", got)
+			}
+			if !auditHas(trail(t, st, id), tc.action, tc.result) || strings.Count(dump(trail(t, st, id)), tc.result) != 1 {
+				t.Fatalf("want %q once%s", tc.result, dump(trail(t, st, id)))
+			}
+		})
+	}
+}
+
+// A pool whose size cannot be read keeps the hold's reason on the line,
+// without the counts; they are back after the next read.
+func TestUnreadPoolKeepsTheReason(t *testing.T) {
+	for _, paused := range []bool{false, true} {
+		t.Run(map[bool]string{false: "first", true: "after a read"}[paused], func(t *testing.T) {
+			p, r, st, id := resizeNext(t)
+			r.gate.Pause()
+			if paused {
+				r.sweepRemoveFirst(t.Context())
+			}
+			p.set(func(p *plannedPlatform) { p.sizeErr = errors.New("read failed") })
+			r.sweepRemoveFirst(t.Context())
+			r.sweepRemoveFirst(t.Context())
+			inc := mustIncident(t, st, id)
+			want := "pool gpu: replacement of n1 is waiting for remediation to be resumed (incident " + id + "); the pool's size could not be read"
+			if got := types.RemoveFirstHeld(inc); got != want {
+				t.Fatalf("held line %q, want %q", got, want)
+			}
+			if got := r.heldResizes()["gpu"]; len(got) != 1 || "pool gpu: "+got[0] != want {
+				t.Fatalf("pool notes %q", got)
+			}
+			text := "The size of node pool gpu could not be read; node n1 was removed and the pool size has not been set back yet. Setting it back is waiting for remediation to be resumed. To restore capacity: run kubeneuronctl resume."
+			if n := strings.Count(dump(trail(t, st, id)), text); n != 1 {
+				t.Fatalf("held %d times, want once with %q%s", n, text, dump(trail(t, st, id)))
+			}
+			p.set(func(p *plannedPlatform) { p.sizeErr = nil })
+			r.sweepRemoveFirst(t.Context())
+			inc = mustIncident(t, st, id)
+			if _, resizes := p.calls(inc.RemoveFirst.Operation); resizes != 0 ||
+				types.RemoveFirstHeld(inc) != "pool gpu: 3 of 4 nodes — replacement of n1 is waiting for remediation to be resumed (incident "+id+")" {
+				t.Fatalf("resizes=%d held line %q", resizes, types.RemoveFirstHeld(inc))
+			}
+		})
+	}
+}
+
+const otherHeldText = "Setting it back is waiting for KubeNeuron's checks to allow the replacement; the controller log names the check. " +
+	"If they do not allow it within an hour of the start of the replacement, the pool is handed to an operator: the incident goes to NEEDS_HUMAN, or keeps its state if it has already ended."

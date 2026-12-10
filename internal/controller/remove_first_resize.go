@@ -124,8 +124,8 @@ func (c *Controller) logHeld(inc *types.Incident, what string, hold repeatHold) 
 }
 
 // heldFor is what a held resize waits for, as status and pools print it,
-// and the incident's sentences after the size; "" for a hold with nothing
-// the operator is asked to do.
+// and the incident's sentences after the size; "" for a hold that is not
+// recorded for a person yet.
 func (h repeatHold) heldFor(inc *types.Incident) (waitingFor, text string) {
 	node := inc.Target.Node
 	switch h.kind {
@@ -145,6 +145,9 @@ func (h repeatHold) heldFor(inc *types.Incident) (waitingFor, text string) {
 	case holdDryRun:
 		return fmt.Sprintf("policy %s to leave DryRun", h.policy),
 			fmt.Sprintf("Setting it back is waiting for policy %s to leave DryRun. To restore capacity: set the mode of policy %s to Approval or Automatic.", h.policy, h.policy)
+	case holdOther:
+		return "KubeNeuron's checks to allow the replacement", "Setting it back is waiting for KubeNeuron's checks to allow the replacement; the controller log names the check. " +
+			"If they do not allow it within an hour of the start of the replacement, the pool is handed to an operator: the incident goes to NEEDS_HUMAN, or keeps its state if it has already ended."
 	}
 	return "", ""
 }
@@ -185,15 +188,9 @@ func (c *Controller) sweepResize(ctx context.Context, inc *types.Incident, plat 
 		c.logHeld(inc, "resize", hold)
 	}
 	if hold.kind == "" {
-		if rec.State[types.RemoveFirstHeldFor] != "" {
-			next := rec.Clone()
-			for _, k := range []string{types.RemoveFirstHeldFor, types.RemoveFirstHeldCurrent, types.RemoveFirstHeldPlanned} {
-				delete(next.State, k)
-			}
-			if err := c.saveRemoveFirst(ctx, inc, next, "remove-first-hold-lifted",
-				fmt.Sprintf("operation %s: setting node pool %s back to its size", rec.Operation, rec.Pool)); err != nil {
-				return err
-			}
+		if err := c.dropHeldNote(ctx, inc, "remove-first-hold-lifted",
+			fmt.Sprintf("operation %s: setting node pool %s back to its size", rec.Operation, rec.Pool)); err != nil {
+			return err
 		}
 		return c.continueRemoveFirst(ctx, inc, plat, *inc.CloudIdentity)
 	}
@@ -215,19 +212,44 @@ func (c *Controller) sweepResize(ctx context.Context, inc *types.Incident, plat 
 			rec.Pool, size.Current, size.Planned, inc.Target.Node))
 	}
 	waitingFor, text := hold.heldFor(inc)
-	if !read || waitingFor == "" {
-		return nil
+	if waitingFor == "" {
+		// This hold is not shown yet: the note of an earlier one goes.
+		return c.dropHeldNote(ctx, inc, "remove-first-held-cleared",
+			fmt.Sprintf("The status line for the held resize of node pool %s was removed: a failed reload of the configuration files is not confirmed yet. The resize is still held.", rec.Pool))
 	}
-	current, planned := strconv.Itoa(int(size.Current)), strconv.Itoa(int(size.Planned))
+	// A failed read keeps the reason and drops the counts it cannot show.
+	current, planned := "", ""
+	result := fmt.Sprintf("The size of node pool %s could not be read; node %s was removed and the pool size has not been set back yet. %s", rec.Pool, inc.Target.Node, text)
+	if read {
+		current, planned = strconv.Itoa(int(size.Current)), strconv.Itoa(int(size.Planned))
+		result = fmt.Sprintf("Pool %s has %d of %d nodes: node %s was removed and the pool size has not been set back yet. %s", rec.Pool, size.Current, size.Planned, inc.Target.Node, text)
+	}
 	if rec.State[types.RemoveFirstHeldFor] == waitingFor && rec.State[types.RemoveFirstHeldCurrent] == current && rec.State[types.RemoveFirstHeldPlanned] == planned {
 		return nil
 	}
 	next := rec.Clone()
 	next.State[types.RemoveFirstHeldFor] = waitingFor
-	next.State[types.RemoveFirstHeldCurrent] = current
-	next.State[types.RemoveFirstHeldPlanned] = planned
-	return c.saveRemoveFirst(ctx, inc, next, "remove-first-held",
-		fmt.Sprintf("Pool %s has %d of %d nodes: node %s was removed and the pool size has not been set back yet. %s", rec.Pool, size.Current, size.Planned, inc.Target.Node, text))
+	delete(next.State, types.RemoveFirstHeldCurrent)
+	delete(next.State, types.RemoveFirstHeldPlanned)
+	if read {
+		next.State[types.RemoveFirstHeldCurrent] = current
+		next.State[types.RemoveFirstHeldPlanned] = planned
+	}
+	return c.saveRemoveFirst(ctx, inc, next, "remove-first-held", result)
+}
+
+// dropHeldNote removes what a held resize was noted to wait for, with
+// action and result, when there is a note.
+func (c *Controller) dropHeldNote(ctx context.Context, inc *types.Incident, action, result string) error {
+	rec := inc.RemoveFirst
+	if rec.State[types.RemoveFirstHeldFor] == "" {
+		return nil
+	}
+	next := rec.Clone()
+	for _, k := range []string{types.RemoveFirstHeldFor, types.RemoveFirstHeldCurrent, types.RemoveFirstHeldPlanned} {
+		delete(next.State, k)
+	}
+	return c.saveRemoveFirst(ctx, inc, next, action, result)
 }
 
 // parkUnapprovableResize hands a pool to an operator at once when its resize

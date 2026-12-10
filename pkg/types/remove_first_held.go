@@ -28,6 +28,10 @@ func RemoveFirstHeldNote(inc *Incident) string {
 	if !r.Open() || r.State[RemoveFirstHeldFor] == "" || r.State[RemoveFirstHeldFor] == RemoveFirstHeldForOperator {
 		return ""
 	}
+	if r.State[RemoveFirstHeldCurrent] == "" {
+		return fmt.Sprintf("replacement of %s is waiting for %s (incident %s); the pool's size could not be read",
+			inc.Target.Node, r.State[RemoveFirstHeldFor], inc.ID)
+	}
 	return fmt.Sprintf("%s of %s nodes — replacement of %s is waiting for %s (incident %s)",
 		r.State[RemoveFirstHeldCurrent], r.State[RemoveFirstHeldPlanned], inc.Target.Node, r.State[RemoveFirstHeldFor], inc.ID)
 }

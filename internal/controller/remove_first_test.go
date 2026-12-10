@@ -39,7 +39,7 @@ type plannedPlatform struct {
 	// loseDelete / loseResize fail the answer of the next call, which is
 	// made; needsOperator fails the next resize for good.
 	loseDelete, loseResize, needsOperator, poolGone bool
-	planErr, recheckErr, resizeErr                  error
+	planErr, recheckErr, resizeErr, sizeErr         error
 	deletes, resizes                                map[string]int
 	// plans counts the plans asked for, by operation.
 	plans map[string]int
@@ -139,6 +139,9 @@ func (p *plannedPlatform) ContinueRemoveFirst(_ context.Context, _ cloud.NodeIde
 func (p *plannedPlatform) ObservePinnedPoolSize(context.Context, cloud.RemoveFirstPlan) (removefirst.PoolSize, error) {
 	p.pmu.Lock()
 	defer p.pmu.Unlock()
+	if p.sizeErr != nil {
+		return removefirst.PoolSize{}, p.sizeErr
+	}
 	return removefirst.PoolSize{Current: int32(p.size), Planned: int32(p.before)}, nil
 }
 
