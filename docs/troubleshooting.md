@@ -173,14 +173,19 @@ Checked in unit tests; it has not run on a live cluster.
 ## An incident is stuck
 
 `kubeneuronctl incidents show <id>` — the audit trail states the reason in
-plain text. Common holds (all deliberate; each tick retries all of them
+plain text. For a step that is held, a `waits:` line shows the latest hold
+recorded and when it was recorded; it can be printed only while the incident
+is in `EVALUATING` or waits with an approved or withdrawn round. The line can
+stay for a time after its hold has ended; the recorded time shows how old the
+entry is. Common holds (all deliberate; each tick retries all of them
 except the two `NEEDS_HUMAN` holds, which wait for `kubeneuronctl resolve`):
 
 | Stuck in | Likely hold |
 |---|---|
-| `EVALUATING`, step 0 | global pause, per-node pause (`GPUNodeConfig`), an active maintenance window, playbook cooldown, or a gate concurrency cap |
+| `EVALUATING` with a `waits:` line | the line names the hold, such as the global pause, a per-node pause (`GPUNodeConfig`), an open maintenance window, a cooldown, a concurrency limit, accelerator health that is not read yet or another repairer's taint, a check on the node that cannot answer yet, or a wait of a cloud-interruption step |
 | `EVALUATING` or `AWAITING_APPROVAL` with `agent-start-held` | the node's agent does not start for missing nvidia-smi (exit code 78); see [An agent Pod restarts with exit code 78 or 79](#an-agent-pod-restarts-with-exit-code-78-or-79) |
 | `AWAITING_APPROVAL` | nobody decided; check Slack/panel; after the deadline check `NEEDS_HUMAN` for a node already changed, or `EXPIRED` for an untouched node |
+| `AWAITING_APPROVAL` with an approved round | the step was approved and is held: the `approval:` line says that the round was approved and when, and by whom when the audit entry is found, says that the step has not started yet and names `kubeneuronctl resolve <id>`; the `waits:` line names the hold |
 | `OBSERVING` | below the policy threshold — that's the design |
 | `NEEDS_HUMAN` | ladder exhausted, flap quarantine, or a rejected approval; fix the node, then `kubeneuronctl resolve <id>` |
 | `NEEDS_HUMAN` with `verify-evidence` | a real incident could not be verified: no fresh agent heartbeat arrived after the last step ended, or — on a node an `AcceleratorRuntimeProfile` selects — the agent never posted a fresh accelerator report stamped by the agent more than a minute after it (check its logs). A node **no** profile selects verifies on the heartbeat instead and does not park here. Fix the agent, then `kubeneuronctl resolve <id>` |

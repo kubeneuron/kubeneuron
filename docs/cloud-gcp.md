@@ -212,6 +212,13 @@ count, read from GKE, and what the resize waits for, for example:
 pool gpu: 3 of 4 nodes — replacement of gke-training-gpu-a-0001 is waiting for remediation to be resumed (incident inc-1)
 ```
 
+A hold that has no line of its own prints `waiting for KubeNeuron's checks to
+allow the replacement`. When the pool's size could not be read, the line gives
+no counts and ends with `the pool's size could not be read`. While a failed
+reload of the configuration files is not confirmed yet, no line is printed: an
+earlier line is removed, and the resize is still held. A confirmed failure
+prints its own reason.
+
 If the step is interrupted after the node is removed (for example by a
 controller restart), the replace step is not started again and no approval
 can be requested for it. Under a policy in Approval mode, the incident needs

@@ -462,6 +462,11 @@ Three independent mechanisms, all fail toward not acting:
       with labels that select the intended nodes.
     - To stop automation meanwhile, use `kubeneuronctl pause`.
 
+A step held by one of these, by a cooldown or by a concurrency limit gets a
+`recovery-held` entry in the incident's audit trail that names the hold;
+`kubeneuronctl incidents show` prints the latest one as a `waits:` line and the
+panel's incident drawer shows it in a Waits row.
+
 When the controller restarts or another controller takes over while a step runs
 through a node's agent, the step continues under the approval already given and
 keeps its original time limit. A maintenance window that opened in the meantime
@@ -611,6 +616,11 @@ Run `kubeneuronctl incidents show <waiting-incident-id>`. The recovery
 assessment shows `unavailable [node-repair]` and names the owner. Use that
 ID with the same command to inspect the active step and its approvals.
 The incident detail panel also shows the owner in **Recovery eligibility**.
+When the owner waits for a person (`NEEDS_HUMAN`), the reason says so. For a
+wait for the node's repair it names `kubeneuronctl resolve <owner-id>` as a way
+to end the wait, or, when the owner has a cloud operation that is not settled,
+the settlement command, and says that this command also closes the owner. For a
+wait for one repair step it points to `kubeneuronctl incidents show <owner-id>`.
 
 The owner resolves by itself once its replacement is verified on the new
 node. That replacement removed the machine the waiting incident opened on,

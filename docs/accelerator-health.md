@@ -408,7 +408,8 @@ test tree is synthetic.
   AMD GPU Operator's [remediation](https://instinct.docs.amd.com/projects/gpu-operator/en/latest/autoremediation/auto-remediation.html))
   or `karpenter.sh/disrupted` (set by [Karpenter](https://karpenter.sh/docs/concepts/disruption/))
   is being repaired or replaced by that component. KubeNeuron holds every step that would cordon,
-  drain, evict, recycle or replace the node, and records why. Other repairers
+  drain, evict, recycle or replace the node, and records why in a
+  `recovery-held` entry of the incident's audit trail. Other repairers
   (the Neuron detector's recovery mode, a cloud's own node repair outside the
   provider check) are not visible on the Node; the incident records
   `other_repairer: unknown`. Automatic mode acts only on the runtime profiles
@@ -422,12 +423,17 @@ test tree is synthetic.
   Cloud Monitoring and the DRA device taints when they are turned on) has been read once since this
   controller became leader, KubeNeuron cannot tell whether another repairer
   is acting on a node, so it holds every such step on every node and records
-  why. A failed read of the Nodes does not count. A new leader asks Cloud
+  why in a `recovery-held` entry of the incident's audit trail. A failed read
+  of the Nodes does not count. A new leader asks Cloud
   Monitoring again rather than use what an earlier term read.
 - **Multi-host TPU slices.** A node whose `cloud.google.com/gke-tpu-topology`
   holds more chips than the node is one host of a slice. Its incident names the
   slice's node pool, and KubeNeuron never recycles or replaces one host alone:
-  that is not a recovery of the slice.
+  that is not a recovery of the slice. The held step gets a `recovery-held`
+  entry that says the step does not start and names `kubeneuronctl resolve`.
+
+This check is skipped for dry-run incidents and while the installation runs in
+DryRun, so the step is not held here and no such entry is written then.
 
 ## Seeing what was read
 

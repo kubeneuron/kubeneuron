@@ -202,17 +202,22 @@ spec:
 ```
 
 A spot notice has no time and starts at once. A maintenance window announced
-for next week waits until ten minutes before it.
+for next week waits until ten minutes before it. A step that waits for the lead
+gets a `recovery-held` entry with the deadline, or the deadline assumed for a
+notice that gave none, and the time before which the step is not started.
 
 A `rebalance` hint is only recorded: no job is asked and the node is not
-cordoned, unless a notice that takes the node follows.
+cordoned, unless a notice that takes the node follows. The incident's step gets
+a `recovery-held` entry that says so. While an approval round is undecided,
+these entries are in the incident's history and no `waits:` line is shown.
 
 ### Other incidents on the node
 
 When the node already has an open incident, the notice is added to that
 incident's audit trail. The checkpoint warning is still sent, but the
 interruption does not cordon the node while that incident is open, and does
-not touch a replacement that incident is running. If the notice is still
+not touch a replacement that incident is running. The cordon step gets a
+`recovery-held` entry that names that incident. If the notice is still
 there when that incident closes, the interruption cordons the node.
 
 ### Closing
