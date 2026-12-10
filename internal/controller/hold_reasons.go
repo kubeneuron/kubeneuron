@@ -29,6 +29,10 @@ type heldNote struct {
 	action string
 	label  string
 	cause  holdCause
+	// text and params are a hold worded by its own writer: a policy's limit
+	// or a configuration not loaded yet. holdText words every other one.
+	text   string
+	params map[string]string
 }
 
 // holdCause is what a deferral knows beyond its metric label.
@@ -85,7 +89,10 @@ func (h *interruptionHold) text() string {
 type heldRow struct {
 	key  string
 	text string
-	at   time.Time
+	// since is when the files failed, for a hold on a configuration not
+	// loaded: a later failure is a new hold with its own time.
+	since string
+	at    time.Time
 }
 
 // holdTrail turns the holds the walk meets into recovery-held audit rows, one
@@ -204,10 +211,14 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 	if inc.State != state {
 		return
 	}
-	text := c.holdText(ctx, inc, n)
+	text := n.text
+	if text == "" {
+		text = c.holdText(ctx, inc, n)
+	}
 	if text == "" {
 		return
 	}
+	since := n.params["config_reload_failed_since"]
 	key := fmt.Sprintf("%s|%d|%s|%d|%d", inc.State, inc.ApprovalEpoch, inc.Playbook, inc.StepIndex, inc.Attempt)
 	now := time.Now()
 	row, ok := c.holds.last(inc.ID)
@@ -218,7 +229,7 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 		// row.
 		if trail, err := c.store.AuditTrail(ctx, inc.ID); err == nil {
 			if cur := types.CurrentHold(trail); cur != nil {
-				row, ok = heldRow{key: key, text: cur.Result, at: cur.Time}, true
+				row, ok = heldRow{key: key, text: cur.Result, since: cur.Params["config_reload_failed_since"], at: cur.Time}, true
 			} else if ended := types.CurrentHold(withoutHoldEnds(trail)); ended != nil {
 				// A wait or a step result ended the last hold, so no hold
 				// is shown and any hold is written, but not within the
@@ -230,14 +241,17 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 			}
 		}
 	}
-	if ok && row.key == key && (row.text == text || now.Sub(row.at) < holdRowInterval) {
+	if ok && row.key == key && (row.text == text && row.since == since || now.Sub(row.at) < holdRowInterval) {
 		return
 	}
-	if err := c.appendAudit(ctx, inc, "system", "recovery-held", text); err != nil {
+	if err := c.store.AppendAudit(ctx, &types.AuditEntry{
+		IncidentID: inc.ID, Time: now, FromState: inc.State, ToState: inc.State,
+		Actor: "system", Action: "recovery-held", Params: n.params, Result: text, DryRun: inc.DryRun,
+	}); err != nil {
 		c.log.Error("recovery-held audit append failed", "incident", inc.ID, "err", err)
 		return
 	}
-	c.holds.remember(inc.ID, heldRow{key: key, text: text, at: now})
+	c.holds.remember(inc.ID, heldRow{key: key, text: text, since: since, at: now})
 }
 
 // withoutHoldEnds is the trail without the rows that end a hold and change

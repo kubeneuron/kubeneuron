@@ -349,6 +349,13 @@ func TestStepIsHeldWhileThePauseSetIsNotWritten(t *testing.T) {
 	if got, want := lastNotice().Message, fmt.Sprintf(notify.ConfigNotLoadedMessage, start.UTC().Format(time.RFC3339)); got != want {
 		t.Fatalf("notice %q, want %q", got, want)
 	}
+	// Another reason is another hold: written once holdRowInterval has
+	// passed since the first row.
+	step(t, c, st, id, 20)
+	if held = heldRows(t, c, id); len(held) != 1 {
+		t.Fatalf("held rows %v, want no second one within a minute of the first", held)
+	}
+	ageHoldRow(c, id, holdRowInterval)
 	step(t, c, st, id, 20)
 	held = heldRows(t, c, id)
 	if want := "cordon held by policy " + autoPolicy + ": " + filesHeldReason; len(held) != 2 || held[1].Result != want {

@@ -134,16 +134,11 @@ func (c *Controller) holdUnloadedConfig(ctx context.Context, inc *types.Incident
 	if pol, ok := c.automaticPolicyFor(ctx, inc); ok {
 		held = step.Name + " held by policy " + pol.Name + ": " + reason
 	}
-	// A later failure of the files is a new hold to record, with its own time.
-	if !c.logOnce.first("config-held/" + inc.ID + "/" + step.Name + "/" + held + params["config_reload_failed_since"]) {
-		return true
+	// A later failure of the files is a new hold to record, with its own time
+	// (heldRow.since).
+	if c.logOnce.first("config-held/" + inc.ID + "/" + step.Name + "/" + held + params["config_reload_failed_since"]) {
+		c.log.Info("holding the step until the configuration in force is loaded", "incident", inc.ID, "step", step.Name, "reason", reason)
 	}
-	c.log.Info("holding the step until the configuration in force is loaded", "incident", inc.ID, "step", step.Name, "reason", reason)
-	if err := c.store.AppendAudit(ctx, &types.AuditEntry{
-		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
-		Actor: "system", Action: "recovery-held", Params: params, Result: held, DryRun: inc.DryRun,
-	}); err != nil {
-		c.log.Error("recovery-held audit append failed", "incident", inc.ID, "err", err)
-	}
+	c.holds.note(inc.ID, heldNote{step: step.Name, action: step.Action, text: held, params: params})
 	return true
 }

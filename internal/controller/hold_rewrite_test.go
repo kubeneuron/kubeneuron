@@ -6,6 +6,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -87,4 +88,97 @@ func holdWaitHold(t *testing.T, restart bool) {
 	ageHoldRow(c, id, holdRowInterval)
 	step(t, c, st, id, 5)
 	requireHolds(t, c, id, pausedHold, pausedHold)
+}
+
+// A policy's hold that comes back after another hold is written again, as
+// every other hold is: at most once a minute, with the same text, and not
+// twice in a row.
+func TestAPolicyHoldIsWrittenAgainAfterAnotherHold(t *testing.T) {
+	c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 8)
+	first := openOn(t, c, "n1")
+	if inc := step(t, c, st, first, 200); inc.State != types.StateResolved {
+		t.Fatalf("first recovery: state=%s", inc.State)
+	}
+	id := openOn(t, c, "n1")
+	step(t, c, st, id, 5)
+	cooldown := "drain held by policy " + autoPolicy + ": this policy started a recovery of the node less than 1h0m0s ago"
+	requireHolds(t, c, id, cooldown)
+
+	setNodePaused(t, st, "n1", true)
+	step(t, c, st, id, 5)
+	requireHolds(t, c, id, cooldown)
+	ageHoldRow(c, id, holdRowInterval)
+	step(t, c, st, id, 5)
+	requireHolds(t, c, id, cooldown, pausedHold)
+
+	setNodePaused(t, st, "n1", false)
+	step(t, c, st, id, 5)
+	requireHolds(t, c, id, cooldown, pausedHold)
+	ageHoldRow(c, id, holdRowInterval)
+	step(t, c, st, id, 5)
+	requireHolds(t, c, id, cooldown, pausedHold, cooldown)
+
+	// The same hold as the last row is not written again, by this controller
+	// or by the next one.
+	ageHoldRow(c, id, holdRowInterval)
+	step(t, c, st, id, 5)
+	requireHolds(t, c, id, cooldown, pausedHold, cooldown)
+	c.holds.reset()
+	step(t, c, st, id, 5)
+	ageHoldRow(c, id, holdRowInterval)
+	step(t, c, st, id, 5)
+	requireHolds(t, c, id, cooldown, pausedHold, cooldown)
+}
+
+// A hold for a configuration not loaded yet that comes back after another
+// hold is written again with its text and the time the files failed; a later
+// failure of the files is a new hold.
+func TestAConfigurationHoldIsWrittenAgainAfterAnotherHold(t *testing.T) {
+	c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 4)
+	failReloads(c, 2, true)
+	id := openOn(t, c, "n1")
+	step(t, c, st, id, 5)
+	files := "cordon held by policy " + autoPolicy + ": " + filesHeldReason
+	requireHolds(t, c, id, files)
+	since := heldRows(t, c, id)[0].Params["config_reload_failed_since"]
+	if since == "" {
+		t.Fatal("the hold row does not say when the files failed")
+	}
+
+	setNodePaused(t, st, "n1", true)
+	ageHoldRow(c, id, holdRowInterval)
+	step(t, c, st, id, 5)
+	requireHolds(t, c, id, files, pausedHold)
+
+	setNodePaused(t, st, "n1", false)
+	step(t, c, st, id, 5)
+	requireHolds(t, c, id, files, pausedHold)
+	ageHoldRow(c, id, holdRowInterval)
+	step(t, c, st, id, 5)
+	requireHolds(t, c, id, files, pausedHold, files)
+	if rows := heldRows(t, c, id); rows[2].Params["config_reload_failed_since"] != since {
+		t.Fatalf("params %v, want the same failure time %s", rows[2].Params, since)
+	}
+
+	// The files load, then fail again later: the same text, a new time.
+	loadWindows(t, c)
+	later := time.Now().Add(2 * time.Second)
+	for range 2 {
+		c.ConfigReloadFailed(context.Background(), "digest-bad", false, later, true)
+	}
+	ageHoldRow(c, id, holdRowInterval)
+	step(t, c, st, id, 5)
+	requireHolds(t, c, id, files, pausedHold, files, files)
+	if rows := heldRows(t, c, id); rows[3].Params["config_reload_failed_since"] == since {
+		t.Fatalf("params %v, want the later failure's time", rows[3].Params)
+	}
+	ageHoldRow(c, id, holdRowInterval)
+	step(t, c, st, id, 5)
+	requireHolds(t, c, id, files, pausedHold, files, files)
+	// Nor by the next controller, which reads the time from the row.
+	c.holds.reset()
+	step(t, c, st, id, 5)
+	ageHoldRow(c, id, holdRowInterval)
+	step(t, c, st, id, 5)
+	requireHolds(t, c, id, files, pausedHold, files, files)
 }

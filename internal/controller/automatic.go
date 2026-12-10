@@ -488,18 +488,14 @@ func nodeLevelAction(step *playbook.Step) bool {
 }
 
 // logOnceStepHeld records why an automatic policy holds a step (a limit, the
-// cool-down, a pool that cannot be read): one log line and one audit row per
-// incident, step and reason, not one per tick. The withdrawal of a round
-// forgets the holds of its step, so a step held again after it says once
-// more why it waits.
+// cool-down, a pool that cannot be read): one log line per incident, step and
+// reason, and a hold row when the pass ends, written as recordHold writes
+// every hold: again once another hold was recorded after it.
 func (c *Controller) logOnceStepHeld(inc *types.Incident, step *playbook.Step, pol playbook.Policy, reason string) {
-	if !c.logOnce.first(stepHeldKey(inc.ID, step.Name) + reason) {
-		return
+	if c.logOnce.first(stepHeldKey(inc.ID, step.Name) + reason) {
+		c.log.Info("automatic policy holds the step", "incident", inc.ID, "policy", pol.Name, "step", step.Name, "reason", reason)
 	}
-	c.log.Info("automatic policy holds the step", "incident", inc.ID, "policy", pol.Name, "step", step.Name, "reason", reason)
-	if err := c.appendAudit(context.Background(), inc, "system", "recovery-held", step.Name+" held by policy "+pol.Name+": "+reason); err != nil {
-		c.log.Error("recovery-held audit append failed", "incident", inc.ID, "err", err)
-	}
+	c.holds.note(inc.ID, heldNote{step: step.Name, action: step.Action, text: step.Name + " held by policy " + pol.Name + ": " + reason})
 }
 
 // stepHeldKey is the logOnce prefix of the holds of an incident's step.

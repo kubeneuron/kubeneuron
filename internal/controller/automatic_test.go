@@ -742,6 +742,11 @@ func TestConcurrencyLimitHoldsWithinOneReconcilePass(t *testing.T) {
 		setNodePaused(t, st, "n2", true)
 		c.reconcile(ctx)
 	}
+	// The limit is another hold after the pause's row: it is written once
+	// holdRowInterval has passed since that row.
+	for _, inc := range opened {
+		ageHoldRow(c, inc.ID, holdRowInterval)
+	}
 	setNodePaused(t, st, "n1", false)
 	setNodePaused(t, st, "n2", false)
 	c.reconcile(ctx)
