@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +35,7 @@ type holdCause struct {
 	pauseUnreadable bool
 	window          string
 	denial          *safety.Denial
+	health          *healthRefusal
 }
 
 // heldRow is the last hold row written for an incident.
@@ -109,12 +111,18 @@ func (h *holdTrail) reset() {
 }
 
 // noteHold remembers a hold that says why an incident waits: the node
-// pause, a maintenance window, a cooldown, the global pause and the
-// concurrency caps. Every other deferral label is left to its own record.
+// pause, a maintenance window, a cooldown, the global pause, the concurrency
+// caps and the node's accelerator health at step admission. Every other
+// deferral label, and a refusal by the cloud provider, is left to its own
+// record.
 func (c *Controller) noteHold(inc *types.Incident, step *playbook.Step, label string, cause holdCause) {
 	switch label {
 	case metrics.DeferNodePaused, metrics.DeferMaintenanceWindow, metrics.DeferPlaybookCooldown,
 		metrics.DeferGlobalPause, metrics.DeferConcurrencyCap:
+	case metrics.DeferRecoveryUnavailable:
+		if cause.health == nil {
+			return
+		}
 	default:
 		return
 	}
@@ -206,6 +214,17 @@ func (c *Controller) holdText(ctx context.Context, inc *types.Incident, n heldNo
 		case safety.CapUncounted:
 			return held + "the repairs already in progress are not counted yet, because this controller could not read them from the workflow store when it took the lead. They are read again on every pass."
 		}
+	case metrics.DeferRecoveryUnavailable:
+		h := n.cause.health
+		switch {
+		case h == nil:
+			return ""
+		case h.unread != "":
+			return held + "accelerator health from " + h.unread + " has not been read since this controller took the lead, so it is not known yet whether the node carries another repairer's taint. This hold ends when " + h.unread + " has been read."
+		case len(h.repairers) > 0:
+			return held + "the node carries the taint of another repairer (" + strings.Join(h.repairers, ", ") + "), and KubeNeuron only observes such a node. This hold ends when the node no longer carries that taint."
+		}
+		return held + "the node is one host of the multi-host TPU slice in node pool " + h.slice + ". KubeNeuron does not recycle or replace one host of a slice alone and has no repair for a whole slice; the step does not start. To end the repair, run kubeneuronctl resolve " + inc.ID + "."
 	}
 	return ""
 }

@@ -133,8 +133,8 @@ func (c *Controller) requireCloudRecovery(ctx context.Context, inc *types.Incide
 	if !takesNodeOutOfService(step.Action) {
 		return nil // Observation and compensating cleanup must remain possible.
 	}
-	if reason := c.healthRecoveryRefusal(inc.Target.Node, step.Action); reason != "" {
-		return fmt.Errorf("%w: %s", errCloudRecoveryUnavailable, reason)
+	if refusal := c.healthRecoveryHold(inc.Target.Node, step.Action); refusal != nil {
+		return refusal
 	}
 	direct := step.Action == "platform.recycle_node" || step.Action == "platform.replace_node"
 	if !direct && inc.CloudIdentity == nil && !c.cloudRecoveryLadder(ctx, inc.Playbook) {

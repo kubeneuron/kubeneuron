@@ -11,6 +11,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
+	"github.com/kubeneuron/kubeneuron/internal/nodehealth"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/safety"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
@@ -324,5 +325,118 @@ func TestOtherDeferralsWriteNoHoldRow(t *testing.T) {
 	assertDeferred(t, before, metrics.DeferConfinement)
 	if rows := holdRows(t, st, inc.ID); len(rows) != 0 {
 		t.Fatalf("rows = %+v, want none for a confinement hold", rows)
+	}
+}
+
+// healthHoldFixture is protectionFixture with one accelerator health source,
+// read or not, and what it last said about node n1.
+func healthHoldFixture(t *testing.T, book *playbook.Playbook, read bool, h nodehealth.NodeHealth) (*Controller, *sqlite.Store, *types.Incident, string) {
+	t.Helper()
+	plat := &healthPlatform{clock: &fakeClock{now: time.Now()}}
+	c, st, inc := protectionFixture(t, book, nil, plat, nil)
+	name := c.healthSources()[0].name()
+	c.health.mu.Lock()
+	c.health.read = map[string]bool{name: read}
+	h.Node = "n1"
+	c.health.latest = map[string]nodehealth.NodeHealth{name + "/n1": h}
+	c.health.mu.Unlock()
+	return c, st, inc, name
+}
+
+// A step the node's accelerator health holds at admission says why, once.
+func TestEachHealthHoldWritesOneRowThatSaysWhatEndsIt(t *testing.T) {
+	t.Run("unread source", func(t *testing.T) {
+		c, st, inc, name := healthHoldFixture(t, disruptivePlaybook(), false, nodehealth.NodeHealth{})
+		before := snapshotDeferrals()
+		tickHolds(t, c, st, inc.ID, 5)
+		assertDeferred(t, before, metrics.DeferRecoveryUnavailable)
+		requireOneHoldRow(t, st, inc.ID, "cordon held: accelerator health from "+name+" has not been read since this controller took the lead, so it is not known yet whether the node carries another repairer's taint. This hold ends when "+name+" has been read.")
+	})
+	t.Run("other repairers", func(t *testing.T) {
+		c, st, inc, _ := healthHoldFixture(t, disruptivePlaybook(), true, nodehealth.NodeHealth{OtherRepairers: []string{"karpenter", "amd-gpu-operator"}})
+		tickHolds(t, c, st, inc.ID, 5)
+		requireOneHoldRow(t, st, inc.ID, "cordon held: the node carries the taint of another repairer (amd-gpu-operator, karpenter), and KubeNeuron only observes such a node. This hold ends when the node no longer carries that taint.")
+	})
+}
+
+// The host of a multi-host slice is held from a recycle a person approved,
+// and the row says so in the approved round.
+func TestARecycleOfASliceHostIsHeldAndSaysSo(t *testing.T) {
+	book := &playbook.Playbook{Name: "prot", Target: "node", Steps: []playbook.Step{
+		{Name: "recycle", Action: "platform.recycle_node"},
+	}}
+	plat := &sliceHealthPlatform{recyclePlatform{configured: true, nodeReady: true}}
+	c, st, inc := protectionFixture(t, book, nil, plat, nil)
+	ctx := context.Background()
+	engine, err := playbook.NewEngine(map[string]*playbook.Playbook{book.Name: book},
+		[]playbook.Policy{{Class: inc.Class, Playbook: book.Name, RecycleEnabled: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetEngine(engine)
+	inc.CloudIdentity = recycleTestPin()
+	inc.CloudIdentity.Node = inc.Target.Node
+	if err := st.UpdateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	name := c.healthSources()[0].name()
+	c.health.mu.Lock()
+	c.health.read = map[string]bool{name: true}
+	c.health.latest = map[string]nodehealth.NodeHealth{name + "/n1": {Node: "n1", Slice: "tpu-pool"}}
+	c.health.mu.Unlock()
+	tickHolds(t, c, st, inc.ID, 1)
+	if err := c.DecideApproval(ctx, inc.ID, "human", "cli", types.ApprovalApproved, 0, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	tickHolds(t, c, st, inc.ID, 5)
+	const want = "recycle held: the node is one host of the multi-host TPU slice in node pool tpu-pool. KubeNeuron does not recycle or replace one host of a slice alone and has no repair for a whole slice; the step does not start. To end the repair, run kubeneuronctl resolve inc-prot."
+	if rows := holdRows(t, st, inc.ID); len(rows) != 1 || rows[0].Result != want {
+		t.Fatalf("rows = %+v, want one %q", rows, want)
+	}
+	if got := incidentState(t, st, inc.ID).State; got != types.StateAwaitingApproval || plat.recycled != "" {
+		t.Fatalf("state = %s, recycled %q, want the approved round held", got, plat.recycled)
+	}
+}
+
+// sliceHealthPlatform is a cloud platform with an accelerator health source.
+type sliceHealthPlatform struct{ recyclePlatform }
+
+func (p *sliceHealthPlatform) NodeHealth(context.Context) ([]types.NodeHealthSnapshot, error) {
+	return nil, nil
+}
+
+// A slice host is held only from replacing or recycling it: its cordon starts.
+func TestASliceHostIsNotHeldFromACordon(t *testing.T) {
+	c, st, inc, _ := healthHoldFixture(t, disruptivePlaybook(), true, nodehealth.NodeHealth{Slice: "tpu-pool"})
+	// The cordon is not held, so this pass starts it; the next pass would race
+	// the step's own write, so the test waits for the step instead.
+	tickHolds(t, c, st, inc.ID, 1)
+	waitStepDone(t, c, inc.ID)
+	if rows := holdRows(t, st, inc.ID); len(rows) != 0 {
+		t.Fatalf("rows = %+v, want no hold for a cordon on a slice host", rows)
+	}
+	if got := incidentState(t, st, inc.ID); got.State == types.StateEvaluating && got.StepIndex == 0 {
+		t.Fatalf("incident still at its first step in EVALUATING, want the cordon started")
+	}
+}
+
+// A dry-run incident is not held by the node's health, so it gets no health
+// hold row.
+func TestADryRunIsNotHeldByHealth(t *testing.T) {
+	c, st, inc, _ := healthHoldFixture(t, disruptivePlaybook(), false, nodehealth.NodeHealth{})
+	cur := incidentState(t, st, inc.ID)
+	cur.DryRun = true
+	if err := st.UpdateIncident(context.Background(), cur); err != nil {
+		t.Fatal(err)
+	}
+	// The step is not held, so this pass starts it; the next pass would race
+	// the step's own write, so the test waits for the step instead.
+	tickHolds(t, c, st, inc.ID, 1)
+	waitStepDone(t, c, inc.ID)
+	if rows := holdRows(t, st, inc.ID); len(rows) != 0 {
+		t.Fatalf("rows = %+v, want none for a dry-run incident", rows)
+	}
+	if got := incidentState(t, st, inc.ID); got.State == types.StateEvaluating && got.StepIndex == 0 {
+		t.Fatalf("incident still at its first step in EVALUATING, want the simulated step run")
 	}
 }

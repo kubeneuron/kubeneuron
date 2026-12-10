@@ -127,7 +127,9 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 				return c.supersedeCloudTarget(ctx, inc, err)
 			}
 
-			c.deferStep(inc, step, metrics.DeferRecoveryUnavailable)
+			var health *healthRefusal
+			errors.As(err, &health)
+			c.deferStepFor(inc, step, metrics.DeferRecoveryUnavailable, holdCause{health: health})
 			key := fmt.Sprintf("cloud-admission-hold/%s/%s/%d/%s", inc.ID, step.Name, inc.StepIndex, err.Error())
 			if c.logOnce.first(key) {
 				c.log.Info("cloud recovery held before step admission", "incident", inc.ID, "step", step.Name, "reason", err.Error())

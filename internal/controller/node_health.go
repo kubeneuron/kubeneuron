@@ -470,19 +470,52 @@ func profileState(n nodehealth.NodeHealth, profile string) nodehealth.State {
 	return state
 }
 
-// healthRecoveryRefusal is why no step that takes the node out of service
-// may run on it, from the last health read: another component is already
-// repairing the node, or the node is one host of a multi-host TPU slice,
-// which is recovered as a whole or not at all. Until every health source has
-// been read once in this leadership term, neither is known, and that is a
-// refusal too.
+// healthRefusal is why no step that takes the node out of service may run
+// on it, from the last health read: another component is already repairing
+// the node, or the node is one host of a multi-host TPU slice, which is
+// recovered as a whole or not at all. Until every health source has been read
+// once in this leadership term, neither is known, and that is a refusal too.
+// One field is set.
+type healthRefusal struct {
+	unread    string   // the health source not read yet
+	repairers []string // the other repairers whose taint the node carries
+	slice     string   // the node pool of the node's multi-host TPU slice
+}
+
+func (r *healthRefusal) reason() string {
+	switch {
+	case r.unread != "":
+		return "accelerator health from " + r.unread + " has not been read since this controller became leader: whether another repairer is acting on the node is not known yet"
+	case len(r.repairers) > 0:
+		return "another repairer is acting on the node (" + strings.Join(r.repairers, ", ") + "): KubeNeuron only observes it"
+	}
+	return "the node is one host of the multi-host TPU slice in node pool " + r.slice + ": replacing one host is not a recovery of the slice, and slice recovery is not available"
+}
+
+func (r *healthRefusal) Error() string {
+	return errCloudRecoveryUnavailable.Error() + ": " + r.reason()
+}
+
+func (r *healthRefusal) Unwrap() error { return errCloudRecoveryUnavailable }
+
+// healthRecoveryRefusal is healthRecoveryHold's reason, or "" when the step
+// may run.
 func (c *Controller) healthRecoveryRefusal(node, action string) string {
+	if r := c.healthRecoveryHold(node, action); r != nil {
+		return r.reason()
+	}
+	return ""
+}
+
+// healthRecoveryHold is why the action may not run on the node for its
+// health, or nil when it may.
+func (c *Controller) healthRecoveryHold(node, action string) *healthRefusal {
 	sources := c.healthSources()
 	c.health.mu.Lock()
 	defer c.health.mu.Unlock()
 	for _, src := range sources {
 		if !c.health.read[src.name()] {
-			return "accelerator health from " + src.name() + " has not been read since this controller became leader: whether another repairer is acting on the node is not known yet"
+			return &healthRefusal{unread: src.name()}
 		}
 	}
 	var repairers []string
@@ -498,10 +531,10 @@ func (c *Controller) healthRecoveryRefusal(node, action string) string {
 	}
 	if len(repairers) > 0 {
 		slices.Sort(repairers)
-		return "another repairer is acting on the node (" + strings.Join(slices.Compact(repairers), ", ") + "): KubeNeuron only observes it"
+		return &healthRefusal{repairers: slices.Compact(repairers)}
 	}
 	if slice != "" && (action == "platform.recycle_node" || action == "platform.replace_node") {
-		return "the node is one host of the multi-host TPU slice in node pool " + slice + ": replacing one host is not a recovery of the slice, and slice recovery is not available"
+		return &healthRefusal{slice: slice}
 	}
-	return ""
+	return nil
 }
