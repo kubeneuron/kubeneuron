@@ -8,7 +8,7 @@ dry-run:   false
 signals:   2
 opened:    2026-11-26T03:00:00Z
 approval:  round 1 withdrawn: the fault was confirmed on the node, so the Automatic policy decides the step again; no decision is needed
-waits:     drain held by policy auto: the policy is already recovering 1 node(s), its limit
+waits:     drain held by policy auto: the policy is already recovering 1 node(s), its limit (recorded 2026-11-26T03:01:00Z)
 fault:     unknown (no evidence recorded)
 Affected training jobs: unknown
 

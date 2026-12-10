@@ -109,8 +109,8 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 	// the evaluating walk checks it too, but an approved step resumed from
 	// AWAITING_APPROVAL did not. Holding keeps the approval recorded; the
 	// step starts on the first tick after the pause is lifted.
-	if c.pauseHolds(ctx, inc) {
-		c.deferStep(inc, step, metrics.DeferNodePaused)
+	if held, unreadable := c.pauseHold(ctx, inc); held {
+		c.deferStepFor(inc, step, metrics.DeferNodePaused, holdCause{pauseUnreadable: unreadable})
 		return nil
 	}
 	// So does an approved agent step whose agent does not start for missing

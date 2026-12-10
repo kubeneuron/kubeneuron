@@ -184,16 +184,23 @@ func (c *Controller) nodePaused(ctx context.Context, name string) (bool, error) 
 // walk holds and retries on the next tick (fail closed). A node that is not
 // in the inventory at all has no pause to honor.
 func (c *Controller) pauseHolds(ctx context.Context, inc *types.Incident) bool {
+	held, _ := c.pauseHold(ctx, inc)
+	return held
+}
+
+// pauseHold is pauseHolds, and whether it holds because the pause could not
+// be read.
+func (c *Controller) pauseHold(ctx context.Context, inc *types.Incident) (held, unreadable bool) {
 	paused, err := c.nodePaused(ctx, inc.Target.Node)
 	if errors.Is(err, store.ErrNotFound) {
-		return false
+		return false, false
 	}
 	if err != nil {
 		c.log.Warn("cannot read the node's pause state; holding the incident",
 			"incident", inc.ID, "node", inc.Target.Node, "err", err)
-		return true
+		return true, true
 	}
-	return paused
+	return paused, false
 }
 
 // nodePauseHolds reports whether an action for the node must not run now:

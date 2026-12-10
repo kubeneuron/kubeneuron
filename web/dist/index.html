@@ -1435,12 +1435,7 @@ function decisionBinding(d){
     return `<span class="pill OBSERVING">withdrawn</span> <span class="small">the step cannot run while the incident waits for its cloud provider (see Recovery eligibility); no decision is needed, and a new request follows when the step can run if it still needs approval</span>`;
   }
   if(d.decision === "withdrawn"){
-    let held = "";
-    for(const e of (d.audit || [])){
-      if(e.action === "approval-withdrawn") held = "";
-      else if(e.action === "recovery-held") held = e.result || "";
-    }
-    return `<span class="pill OBSERVING">withdrawn</span> <span class="small">the fault was confirmed on the node, so the Automatic policy decides the step again; no decision is needed</span>${held ? `<br><span class="small">Waits: ${esc(held)}</span>` : ""}`;
+    return `<span class="pill OBSERVING">withdrawn</span> <span class="small">the fault was confirmed on the node, so the Automatic policy decides the step again; no decision is needed</span>`;
   }
   const verdict = `<span class="pill ${d.decision === "approved" ? "RESOLVED" : "NEEDS_HUMAN"}">${esc(d.decision)}</span>`;
   const waits = decidedRound(d);
@@ -1466,6 +1461,23 @@ function decidedRound(d){
   line += d.decision === "approved" ? "; the step has not started yet" : "; the controller has not acted on the rejection yet";
   line += `. Another approve or reject is refused. To end the repair instead of waiting, run kubeneuronctl resolve ${d.incident.id}.`;
   return `<br><span class="small">${esc(line)}</span>`;
+}
+/* currentHold is the hold recorded for the step the incident waits at: in
+   EVALUATING, or in AWAITING_APPROVAL once the round is approved or
+   withdrawn, the last recovery-held row since the incident last changed
+   state or had a decision recorded; null otherwise. A hold that has ended
+   writes no row, so the row is shown with the time it was recorded. */
+function currentHold(d){
+  const inc = d.incident;
+  if(inc.state !== "EVALUATING" && !(inc.state === "AWAITING_APPROVAL" && Number(inc.approval_epoch) > 0 &&
+      (d.decision === "approved" || d.decision === "withdrawn"))) return null;
+  let held = null;
+  for(const e of (d.audit || [])){
+    if(!e) continue;
+    if(e.from_state !== e.to_state || e.action === "approval-approved" || e.action === "approval-rejected" || e.action === "approval-withdrawn") held = null;
+    else if(e.action === "recovery-held") held = e;
+  }
+  return held;
 }
 function nodeConditionsSummary(detail){
   const snapshot = detail.node_conditions;
@@ -1611,6 +1623,7 @@ async function renderDrawer(){
   ]).concat(inc.state === "AWAITING_APPROVAL" && !d.decision && d.approval_step && d.approval_deadline
     ? [["Approval request", `Step ${esc(d.approval_step)} does not run until someone approves it. Without a decision by ${esc(utcTime(d.approval_deadline))}, the step will not run.`]] : [])
    .concat(d.decision ? [["Decision", decisionBinding(d)]] : [])
+   .concat((h => h ? [["Waits", `${esc(h.result || "")} <span class="dimmer">(recorded ${esc(utcTime(h.time))})</span>`]] : [])(currentHold(d)))
    .map(([k,v]) => `<div class="k">${k}</div><div>${v}</div>`).join("");
 
   // A 409 from approve/reject left a notice for this incident: shown above

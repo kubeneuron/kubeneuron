@@ -51,7 +51,23 @@ type Denial struct {
 	// Kind is the machine-readable lever; Reason is what a human reads.
 	Kind   DenialKind
 	Reason string
+	// Cap names which concurrency cap refused, for a DenialConcurrency, and
+	// Limit is that cap's configured value when it refused.
+	Cap   DenialCap
+	Limit int
 }
+
+// DenialCap tells the concurrency refusals apart.
+type DenialCap string
+
+const (
+	// CapRemediations: MaxConcurrentRemediations targets are in remediation.
+	CapRemediations DenialCap = "remediations"
+	// CapReboots: MaxConcurrentReboots reboot-class steps are in progress.
+	CapReboots DenialCap = "reboots"
+	// CapUncounted: the remediations in progress are not counted yet.
+	CapUncounted DenialCap = "uncounted"
+)
 
 func (d *Denial) Error() string { return "safety: " + d.Reason }
 
@@ -273,15 +289,16 @@ func (g *Gate) Allow(target types.Target, action types.ActionType) error {
 	defer g.mu.Unlock()
 
 	key := targetKey(target)
-	if kind, reason := g.stepDenialLocked(key, action); reason != "" {
-		return &Denial{Kind: kind, Reason: reason}
+	if denial := g.stepDenialLocked(key, action); denial != nil {
+		return denial
 	}
 	if g.uncounted {
-		return &Denial{Kind: DenialConcurrency, Reason: uncountedReason}
+		return &Denial{Kind: DenialConcurrency, Reason: uncountedReason, Cap: CapUncounted}
 	}
 	if g.active[key] == 0 && len(g.active) >= g.limits.MaxConcurrentRemediations {
 		return &Denial{Kind: DenialConcurrency,
-			Reason: fmt.Sprintf("concurrency limit reached (%d targets in remediation)", len(g.active))}
+			Reason: fmt.Sprintf("concurrency limit reached (%d targets in remediation)", len(g.active)),
+			Cap:    CapRemediations, Limit: g.limits.MaxConcurrentRemediations}
 	}
 
 	g.active[key]++
@@ -301,12 +318,12 @@ func (g *Gate) AllowHeld(target types.Target, action types.ActionType) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if kind, reason := g.stepDenialLocked(targetKey(target), action); reason != "" {
-		return &Denial{Kind: kind, Reason: reason}
+	if denial := g.stepDenialLocked(targetKey(target), action); denial != nil {
+		return denial
 	}
 	if isRebootClass(action) {
 		if g.uncounted {
-			return &Denial{Kind: DenialConcurrency, Reason: uncountedReason}
+			return &Denial{Kind: DenialConcurrency, Reason: uncountedReason, Cap: CapUncounted}
 		}
 		g.reboots[targetKey(target)]++
 	}
@@ -335,19 +352,20 @@ func (g *Gate) Uncounted() bool {
 }
 
 // stepDenialLocked evaluates the per-step admission checks shared by Allow and
-// AllowHeld. Called with g.mu held; returns the classified lever and a denial
-// reason, or an empty reason when the step is admitted.
-func (g *Gate) stepDenialLocked(key string, action types.ActionType) (DenialKind, string) {
+// AllowHeld. Called with g.mu held; returns the denial, or nil when the step
+// is admitted.
+func (g *Gate) stepDenialLocked(key string, action types.ActionType) *Denial {
 	if g.paused {
-		return DenialGlobalPause, "system is paused"
+		return &Denial{Kind: DenialGlobalPause, Reason: "system is paused"}
 	}
 	if until, ok := g.cooldownUntil[key+"|"+string(action)]; ok && g.now().Before(until) {
-		return DenialCooldown, fmt.Sprintf("cooldown until %s for %s on %s", until.Format(time.RFC3339), action, key)
+		return &Denial{Kind: DenialCooldown, Reason: fmt.Sprintf("cooldown until %s for %s on %s", until.Format(time.RFC3339), action, key)}
 	}
 	if isRebootClass(action) && g.reboots[key] == 0 && len(g.reboots) >= g.limits.MaxConcurrentReboots {
-		return DenialConcurrency, fmt.Sprintf("reboot concurrency limit reached (%d in progress)", len(g.reboots))
+		return &Denial{Kind: DenialConcurrency, Reason: fmt.Sprintf("reboot concurrency limit reached (%d in progress)", len(g.reboots)),
+			Cap: CapReboots, Limit: g.limits.MaxConcurrentReboots}
 	}
-	return "", ""
+	return nil
 }
 
 // OccupyRemediation unconditionally reserves a target's remediation slot,

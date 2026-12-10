@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 
 	"github.com/kubeneuron/kubeneuron/internal/action"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
@@ -26,7 +27,16 @@ import (
 // threat to a workload; counting a paused node "protecting" a Slack message
 // would turn the protection story into noise. Both exclusions are deliberate
 // and are why the metric can be read as capacity actually spared.
+//
+// The hold itself is recorded before either filter, so a dry-run incident and
+// a step that disrupts nothing still say why they wait (see noteHold).
 func (c *Controller) deferStep(inc *types.Incident, step *playbook.Step, reason string) {
+	c.deferStepFor(inc, step, reason, holdCause{})
+}
+
+// deferStepFor is deferStep with what the deferral knows beyond its label.
+func (c *Controller) deferStepFor(inc *types.Incident, step *playbook.Step, reason string, cause holdCause) {
+	c.noteHold(inc, step, reason, cause)
 	if inc.DryRun || !stepDisrupts(step) {
 		return
 	}
@@ -38,6 +48,13 @@ func (c *Controller) deferStep(inc *types.Incident, step *playbook.Step, reason 
 // disruption question is then asked of the whole bound playbook: if no rung of
 // it can touch a workload, holding it protected nothing.
 func (c *Controller) deferPlaybook(ctx context.Context, inc *types.Incident, reason string) {
+	c.deferPlaybookFor(ctx, inc, reason, holdCause{})
+}
+
+// deferPlaybookFor is deferPlaybook with what the deferral knows beyond its
+// label.
+func (c *Controller) deferPlaybookFor(ctx context.Context, inc *types.Incident, reason string, cause holdCause) {
+	c.noteHold(inc, nil, reason, cause)
 	if inc.DryRun {
 		return
 	}
@@ -54,20 +71,21 @@ func (c *Controller) deferPlaybook(ctx context.Context, inc *types.Incident, rea
 // cannot happen through Allow/AllowHeld, but if one ever did it must not be
 // silently miscounted as a concurrency cap — it counts as nothing.
 func (c *Controller) deferForGateDenial(inc *types.Incident, step *playbook.Step, err error) {
-	kind, ok := safety.DenialKindOf(err)
-	if !ok {
+	var denial *safety.Denial
+	if !errors.As(err, &denial) {
 		return
 	}
-	switch kind {
+	cause := holdCause{denial: denial}
+	switch denial.Kind {
 	case safety.DenialGlobalPause:
-		c.deferStep(inc, step, metrics.DeferGlobalPause)
+		c.deferStepFor(inc, step, metrics.DeferGlobalPause, cause)
 	case safety.DenialCooldown:
 		// The gate's cooldown map is keyed by (target, action) and is the same
 		// map a completed playbook's cooldown lands in, so both wear the
 		// playbook_cooldown label rather than inventing a near-duplicate.
-		c.deferStep(inc, step, metrics.DeferPlaybookCooldown)
+		c.deferStepFor(inc, step, metrics.DeferPlaybookCooldown, cause)
 	case safety.DenialConcurrency:
-		c.deferStep(inc, step, metrics.DeferConcurrencyCap)
+		c.deferStepFor(inc, step, metrics.DeferConcurrencyCap, cause)
 	}
 }
 

@@ -731,9 +731,6 @@ func cmdIncidents() *cobra.Command {
 			_, _ = fmt.Fprintf(out, "approval:  round %d withdrawn: the step cannot run while the incident waits for its cloud provider (the reason is below); no decision is needed, and a new request follows when the step can run if it still needs approval\n", inc.ApprovalEpoch)
 		} else if inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 && detail.Decision == string(types.ApprovalWithdrawn) {
 			_, _ = fmt.Fprintf(out, "approval:  round %d withdrawn: the fault was confirmed on the node, so the Automatic policy decides the step again; no decision is needed\n", inc.ApprovalEpoch)
-			if held := heldSinceWithdrawal(detail.Audit); held != "" {
-				_, _ = fmt.Fprintf(out, "waits:     %s\n", held)
-			}
 		} else if inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 &&
 			(detail.Decision == string(types.ApprovalApproved) || detail.Decision == string(types.ApprovalRejected)) {
 			// A decided round asks no one: the incident waits for the
@@ -768,6 +765,9 @@ func cmdIncidents() *cobra.Command {
 			if _, err := fmt.Fprintln(out, printedCommand(cmd, reject)); err != nil {
 				return err
 			}
+		}
+		if held := currentHold(inc, detail.Decision, detail.Audit); held != nil {
+			_, _ = fmt.Fprintf(out, "waits:     %s (recorded %s)\n", held.Result, humanTime(held.Time))
 		}
 		// The current reason recovery is held comes first, before the evidence.
 		recovery := detail.RecoveryAvailability
@@ -1519,19 +1519,20 @@ func decidedRound(round int, decision, channel string, audit []*types.AuditEntry
 	return line + ". Another approve or reject is refused. To end the repair instead of waiting, run " + resolve
 }
 
-// heldSinceWithdrawal is why the policy holds the step of a withdrawn round,
-// from the last hold recorded after the withdrawal; "" when none is.
-func heldSinceWithdrawal(trail []*types.AuditEntry) string {
-	held := ""
-	for _, e := range trail {
-		switch e.Action {
-		case "approval-withdrawn":
-			held = ""
-		case "recovery-held":
-			held = e.Result
-		}
+// currentHold is the hold recorded for the step the incident waits at: in
+// EVALUATING, or in AWAITING_APPROVAL once the round is approved or
+// withdrawn, the last hold recorded since the incident last changed state or
+// had a decision recorded; nil otherwise. An older controller records fewer
+// holds, so it shows fewer.
+func currentHold(inc *types.Incident, decision string, trail []*types.AuditEntry) *types.AuditEntry {
+	switch {
+	case inc.State == types.StateEvaluating:
+	case inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 &&
+		(decision == string(types.ApprovalApproved) || decision == string(types.ApprovalWithdrawn)):
+	default:
+		return nil
 	}
-	return held
+	return types.CurrentHold(trail)
 }
 
 // authorisations says who let each executed step run: a person's approval or

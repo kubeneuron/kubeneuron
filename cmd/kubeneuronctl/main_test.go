@@ -1145,6 +1145,77 @@ func TestShowDecidedRound(t *testing.T) {
 	}
 }
 
+// show names the hold recorded for the step the incident waits at, once, with
+// the time it was recorded: in EVALUATING and in an approved or withdrawn
+// round, from rows written since the last state change or decision only.
+func TestShowNamesTheCurrentHold(t *testing.T) {
+	at := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	const (
+		old    = "cordon held: KubeNeuron is paused for all nodes. This hold ends when the pause is lifted, for example with kubeneuronctl resume."
+		window = "cordon held: maintenance window weekly is open for this node. This hold ends when the window closes or no longer covers this node."
+	)
+	row := func(minute int, from, to types.IncidentState, action, result string) types.AuditEntry {
+		return types.AuditEntry{Time: at.Add(time.Duration(minute) * time.Minute), FromState: from, ToState: to, Actor: "system", Action: action, Result: result}
+	}
+	evaluating := []types.AuditEntry{
+		row(0, types.StateObserving, types.StateEvaluating, "evaluate", "playbook prot"),
+		row(1, types.StateEvaluating, types.StateEvaluating, "recovery-held", old),
+		row(2, types.StateEvaluating, types.StateEvaluating, "recovery-held", window),
+	}
+	round := func(decision string) []types.AuditEntry {
+		return []types.AuditEntry{
+			row(0, types.StateEvaluating, types.StateEvaluating, "recovery-held", old),
+			row(1, types.StateEvaluating, types.StateAwaitingApproval, "reboot", "approval required"),
+			row(2, types.StateAwaitingApproval, types.StateAwaitingApproval, "recovery-held", window),
+			row(3, types.StateAwaitingApproval, types.StateAwaitingApproval, "approval-"+decision, "round 2 "+decision+" via cli"),
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		state    types.IncidentState
+		decision string
+		audit    []types.AuditEntry
+		want     string
+	}{
+		{"evaluating", types.StateEvaluating, "", evaluating, "waits:     " + window + " (recorded 2026-12-09T10:02:00Z)\n"},
+		{"evaluating after a state change", types.StateEvaluating, "", append(append([]types.AuditEntry{}, evaluating...),
+			row(3, types.StateEvaluating, types.StateExecuting, "cordon", "started"),
+			row(4, types.StateVerifying, types.StateEvaluating, "verify", "next step")), ""},
+		{"approved round", types.StateAwaitingApproval, "approved", append(round("approved"),
+			row(4, types.StateAwaitingApproval, types.StateAwaitingApproval, "recovery-held", old)), "waits:     " + old + " (recorded 2026-12-09T10:04:00Z)\n"},
+		{"approved round, no hold since the decision", types.StateAwaitingApproval, "approved", round("approved"), ""},
+		{"withdrawn round", types.StateAwaitingApproval, "withdrawn", append(round("withdrawn"),
+			row(4, types.StateAwaitingApproval, types.StateAwaitingApproval, "recovery-held", window)), "waits:     " + window + " (recorded 2026-12-09T10:04:00Z)\n"},
+		{"undecided round", types.StateAwaitingApproval, "", round("approved")[:3], ""},
+		{"rejected round", types.StateAwaitingApproval, "rejected", append(round("rejected"),
+			row(4, types.StateAwaitingApproval, types.StateAwaitingApproval, "recovery-held", window)), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"incident": types.Incident{ID: "held", State: tc.state, ApprovalEpoch: 2, Playbook: "prot"},
+					"audit":    tc.audit,
+					"decision": tc.decision, "decision_channel": "cli",
+				})
+			}))
+			defer server.Close()
+			out, err := runCommand(t, server.URL, "incidents", "show", "held")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			for _, line := range strings.SplitAfter(out, "\n") {
+				if strings.HasPrefix(line, "waits:") {
+					got += line
+				}
+			}
+			if got != tc.want {
+				t.Fatalf("waits %q, want %q:\n%s", got, tc.want, out)
+			}
+		})
+	}
+}
+
 func TestClosedIncidentCommands(t *testing.T) {
 	for _, tc := range []struct {
 		args    []string

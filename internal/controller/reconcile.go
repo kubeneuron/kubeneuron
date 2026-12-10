@@ -98,6 +98,13 @@ func (c *Controller) reconcile(ctx context.Context) {
 		c.log.Error("reconcile: listing incidents failed", "err", err)
 		return
 	}
+	held := map[string]bool{}
+	for _, inc := range incidents {
+		if inc.State == types.StateEvaluating || inc.State == types.StateAwaitingApproval {
+			held[inc.ID] = true
+		}
+	}
+	c.holds.keep(held)
 	for _, inc := range incidents {
 		if c.isInFlight(inc.ID) {
 			continue
@@ -147,6 +154,10 @@ func (c *Controller) advance(ctx context.Context, inc *types.Incident) error {
 	// this pass is dry-run; otherwise an emergency stop can still strand a node
 	// behind a live-only precondition.
 	ctx, _ = c.pinSimulate(ctx, inc)
+	// A hold this pass meets is recorded once the pass is over, when the
+	// incident is still where the pass found it.
+	c.holds.take(inc.ID)
+	defer c.recordHold(ctx, inc, inc.State)
 	switch inc.State {
 	case types.StateOpen:
 		return c.advanceOpen(ctx, inc)
@@ -304,12 +315,12 @@ func (c *Controller) advanceObserving(ctx context.Context, inc *types.Incident) 
 // advanceEvaluating picks the next step and either parks the incident for
 // approval or reserves a safety slot and starts execution.
 func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident) error {
-	if c.pauseHolds(ctx, inc) {
-		c.deferPlaybook(ctx, inc, metrics.DeferNodePaused)
+	if held, unreadable := c.pauseHold(ctx, inc); held {
+		c.deferPlaybookFor(ctx, inc, metrics.DeferNodePaused, holdCause{pauseUnreadable: unreadable})
 		return nil // per-node pause: hold position, retry next tick
 	}
 	if window, active := c.activeMaintenanceWindow(ctx, inc.Target.Node); active {
-		c.deferPlaybook(ctx, inc, metrics.DeferMaintenanceWindow)
+		c.deferPlaybookFor(ctx, inc, metrics.DeferMaintenanceWindow, holdCause{window: window})
 		c.log.Debug("maintenance window active, holding incident",
 			"incident", inc.ID, "node", inc.Target.Node, "window", window)
 		return nil

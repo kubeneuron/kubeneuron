@@ -110,6 +110,8 @@ type Controller struct {
 	// kubeneuron_workloads_evicted_total. Losing a suppression entry costs one
 	// repeated log line; the alternative costs memory forever.
 	logOnce *lru
+	// holds records why an incident waits at a hold, one row per hold.
+	holds holdTrail
 	// inventory is what the Kubernetes inventory sync last wrote.
 	inventory inventorySync
 	// health is the confirmation state of the accelerator health signals.
@@ -518,6 +520,7 @@ func (c *Controller) Run(ctx context.Context) error {
 	// node inventory afresh.
 	c.inventory.reset()
 	c.health.reset()
+	c.holds.reset()
 	// Janitors run on their own goroutine, NOT the walk thread. They are
 	// idempotent reconcilers that talk only to the store and the platform, and
 	// they can legitimately block on slow externals (an unresponsive agent's

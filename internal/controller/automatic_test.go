@@ -761,9 +761,10 @@ func TestConcurrencyLimitHoldsWithinOneReconcilePass(t *testing.T) {
 	// The held one says why, once.
 	for _, inc := range incidents {
 		trail, _ := st.AuditTrail(ctx, inc.ID)
+		// The pause held both first, with a row of its own.
 		held := 0
 		for _, e := range trail {
-			if e.Action == "recovery-held" {
+			if e.Action == "recovery-held" && strings.Contains(e.Result, " held by policy ") {
 				held++
 			}
 		}
@@ -772,7 +773,7 @@ func TestConcurrencyLimitHoldsWithinOneReconcilePass(t *testing.T) {
 			trail, _ = st.AuditTrail(ctx, inc.ID)
 			again := 0
 			for _, e := range trail {
-				if e.Action == "recovery-held" {
+				if e.Action == "recovery-held" && strings.Contains(e.Result, " held by policy ") {
 					again++
 				}
 			}

@@ -1882,3 +1882,55 @@ func TestPanelReadinessShowsTheHintsUnderTheReasons(t *testing.T) {
 		t.Errorf("a node without a hint: %s", rows[1])
 	}
 }
+
+// The drawer names the hold recorded for the step the incident waits at, as
+// incidents show does: in EVALUATING and in an approved or withdrawn round,
+// from rows written since the last state change or decision, once, escaped,
+// with the time it was recorded.
+func TestPanelNamesTheCurrentHold(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	if !strings.Contains(page, ".concat((h => h ? [[\"Waits\", `${esc(h.result || \"\")} <span class=\"dimmer\">(recorded ${esc(utcTime(h.time))})</span>`]] : [])(currentHold(d)))") {
+		t.Fatal("renderDrawer does not add the Waits row from currentHold, escaped")
+	}
+	node := lookNode(t, "the hold is not computed")
+	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
+	script := escLine + "\n" + panelFunction(t, page, "decisionBinding") + panelFunction(t, page, "currentHold") + `
+const row = (m, from, to, action, result) => ({time: "2026-12-09T10:0" + m + ":00Z", from_state: from, to_state: to, action, result});
+const E = "EVALUATING", A = "AWAITING_APPROVAL";
+const round = decision => [row(0, E, E, "recovery-held", "old"), row(1, E, A, "reboot", ""), row(2, A, A, "recovery-held", "before"),
+  row(3, A, A, "approval-" + decision, "")];
+const hold = (state, decision, audit) => { const h = currentHold({incident: {state, approval_epoch: 2}, decision, audit}); return h ? h.result : null; };
+process.stdout.write(JSON.stringify({
+  evaluating: hold(E, "", [row(0, "OBSERVING", E, "evaluate", ""), row(1, E, E, "recovery-held", "a"), null, row(2, E, E, "recovery-held", "b")]),
+  moved: hold(E, "", [row(1, E, E, "recovery-held", "a"), row(2, E, "EXECUTING", "cordon", ""), row(3, "VERIFYING", E, "verify", "")]),
+  approved: hold(A, "approved", round("approved").concat([row(4, A, A, "recovery-held", "after")])),
+  approvedNone: hold(A, "approved", round("approved")),
+  withdrawn: hold(A, "withdrawn", round("withdrawn").concat([row(4, A, A, "recovery-held", "after")])),
+  undecided: hold(A, "", round("approved").slice(0, 3)),
+  rejected: hold(A, "rejected", round("rejected").concat([row(4, A, A, "recovery-held", "after")])),
+  binding: decisionBinding({decision: "withdrawn", decision_channel: "system", audit: [row(4, A, A, "recovery-held", "after")]}),
+}));
+`
+	out, err := exec.Command(node, "-e", script).Output()
+	if err != nil {
+		t.Fatalf("node: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	want := map[string]any{"evaluating": "b", "moved": nil, "approved": "after", "approvedNone": nil,
+		"withdrawn": "after", "undecided": nil, "rejected": nil}
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("%s: hold %v, want %v", k, got[k], v)
+		}
+	}
+	if b, _ := got["binding"].(string); strings.Contains(b, "Waits") || strings.Contains(b, "after") {
+		t.Fatalf("the withdrawn decision repeats the hold: %s", b)
+	}
+}
