@@ -990,7 +990,7 @@ func (s *Server) serveIncidentDetail(w http.ResponseWriter, r *http.Request, wit
 	if recovery := detail.RecoveryAvailability; recovery != nil && recovery.OwnerID != "" {
 		owner, _, err := s.operator.IncidentDetail(r.Context(), recovery.OwnerID)
 		if err == nil && owner != nil {
-			if hint := owner.CloudSettlementHint(); hint != "" {
+			if hint := owner.RepairWaitHint(recovery.Source); hint != "" {
 				recovery.Reason += "\n" + hint
 			}
 		}

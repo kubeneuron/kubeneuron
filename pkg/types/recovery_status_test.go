@@ -50,3 +50,10 @@ func TestNodeRepairWaitIsVisibleUntilVerification(t *testing.T) {
 		}
 	}
 }
+
+func TestRepairStepWaitNamesItsHolder(t *testing.T) {
+	trail := []*AuditEntry{{Action: "wait-for-repair-step", Params: map[string]string{"owner_id": "inc-2"}, Result: "waiting for the repair step held by incident inc-2"}}
+	if got := RecoveryAvailabilityFromAudit(trail); got == nil || got.Source != "repair-step" || got.OwnerID != "inc-2" {
+		t.Fatalf("wait assessment = %+v", got)
+	}
+}

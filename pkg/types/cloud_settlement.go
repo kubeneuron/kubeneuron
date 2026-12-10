@@ -85,9 +85,44 @@ func (inc *Incident) CloudSettlementHint() string {
 	if inc == nil || inc.State != StateResolved {
 		return ""
 	}
-	s := inc.PendingCloudSettlement()
+	return inc.PendingCloudSettlement().hint()
+}
+
+// hint is the settlement as the lines a person reads, or "" for none.
+func (s *CloudSettlement) hint() string {
 	if s == nil {
 		return ""
 	}
 	return s.Blocked + "\n" + s.Check + "\n  " + s.Command
+}
+
+// RepairWaitHint says what ends a wait for the incident it names, from that
+// incident as it is now: the settlement of a cloud operation that keeps the
+// node, which also closes an incident with a person, or else closing an
+// incident with a person. source is the wait's recovery_availability source.
+// A reset or reboot that incident left with an unknown outcome can keep a
+// repair step held after it is closed, so a repair-step wait names no
+// command that only closes the incident.
+func (inc *Incident) RepairWaitHint(source string) string {
+	if inc == nil {
+		return ""
+	}
+	settlement := inc.PendingCloudSettlement().hint()
+	if inc.State.Terminal() {
+		return settlement
+	}
+	if inc.State != StateNeedsHuman {
+		return ""
+	}
+	id := shell.Quote(inc.ID)
+	if source == "node-repair" {
+		if settlement != "" {
+			return fmt.Sprintf("Incident %s waits for a person (NEEDS_HUMAN) and keeps the repair of this node.\n%s\nThis also closes incident %s.", inc.ID, settlement, inc.ID)
+		}
+		return fmt.Sprintf("Incident %s waits for a person (NEEDS_HUMAN) and keeps the repair of this node. This wait ends when %s is closed, for example with kubeneuronctl resolve %s.", inc.ID, inc.ID, id)
+	}
+	if settlement != "" {
+		return fmt.Sprintf("Incident %s waits for a person (NEEDS_HUMAN) and holds this repair step.\n%s\nThis also closes incident %s.", inc.ID, settlement, inc.ID)
+	}
+	return fmt.Sprintf("Incident %s waits for a person (NEEDS_HUMAN) and holds this repair step. See kubeneuronctl incidents show %s.", inc.ID, id)
 }

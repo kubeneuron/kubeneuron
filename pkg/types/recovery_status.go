@@ -52,7 +52,7 @@ func RecoveryAvailabilityFromAudit(trail []*AuditEntry) *RecoveryAvailability {
 		}
 		seen[source] = true
 		assessment := &RecoveryAvailability{Source: source, Status: status, Reason: e.Result, ObservedAt: e.Time}
-		if source == "node-repair" {
+		if source == "node-repair" || source == "repair-step" {
 			assessment.OwnerID = e.Params["owner_id"]
 		}
 		// A satisfied condition cannot clear another condition's denial.
