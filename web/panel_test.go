@@ -1886,7 +1886,9 @@ func TestPanelReadinessShowsTheHintsUnderTheReasons(t *testing.T) {
 // The drawer names the hold recorded for the step the incident waits at, as
 // incidents show does: in EVALUATING and in an approved or withdrawn round,
 // from rows written since the last state change or decision, once, escaped,
-// with the time it was recorded.
+// with the time it was recorded. A same-state row that says the incident
+// waits for something else, or moved to another step, ends the hold before
+// it, with the same list of actions as incidents show.
 func TestPanelNamesTheCurrentHold(t *testing.T) {
 	raw, err := os.ReadFile("dist/index.html")
 	if err != nil {
@@ -1898,7 +1900,11 @@ func TestPanelNamesTheCurrentHold(t *testing.T) {
 	}
 	node := lookNode(t, "the hold is not computed")
 	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
-	script := escLine + "\n" + panelFunction(t, page, "decisionBinding") + panelFunction(t, page, "currentHold") + `
+	listed := regexp.MustCompile(`(?s)\nconst HOLD_SUPERSEDING_ACTIONS = .*?\]\);\n`).FindString(page)
+	if listed == "" {
+		t.Fatal("panel has no HOLD_SUPERSEDING_ACTIONS")
+	}
+	script := escLine + listed + panelFunction(t, page, "decisionBinding") + panelFunction(t, page, "currentHold") + `
 const row = (m, from, to, action, result) => ({time: "2026-12-09T10:0" + m + ":00Z", from_state: from, to_state: to, action, result});
 const E = "EVALUATING", A = "AWAITING_APPROVAL";
 const round = decision => [row(0, E, E, "recovery-held", "old"), row(1, E, A, "reboot", ""), row(2, A, A, "recovery-held", "before"),
@@ -1912,6 +1918,15 @@ process.stdout.write(JSON.stringify({
   withdrawn: hold(A, "withdrawn", round("withdrawn").concat([row(4, A, A, "recovery-held", "after")])),
   undecided: hold(A, "", round("approved").slice(0, 3)),
   rejected: hold(A, "rejected", round("rejected").concat([row(4, A, A, "recovery-held", "after")])),
+  listed: [...HOLD_SUPERSEDING_ACTIONS].sort(),
+  superseded: [...HOLD_SUPERSEDING_ACTIONS].map(a => hold(E, "", [row(1, E, E, "recovery-held", "a"), row(2, E, E, a, "")])),
+  heldAgain: [...HOLD_SUPERSEDING_ACTIONS].map(a => hold(E, "", [row(1, E, E, "recovery-held", "a"), row(2, E, E, a, ""), row(3, E, E, "recovery-held", "b")])),
+  kept: ["node-confirmed", "provider-recovery-available", "recovery-available-again", "remove-first-deleting"].map(a =>
+    hold(E, "", [row(1, E, E, "recovery-held", "a"), row(2, E, E, a, "")])),
+  // A trail written by an earlier release: a policy hold, then a wait for
+  // the repair of another incident on the same node.
+  rc: hold(E, "", [row(0, "OBSERVING", E, "evaluate", ""), row(1, E, E, "recovery-held", "cordon held by policy p: limit"),
+    row(2, E, E, "wait-for-node-repair", "")]),
   binding: decisionBinding({decision: "withdrawn", decision_channel: "system", audit: [row(4, A, A, "recovery-held", "after")]}),
 }));
 `
@@ -1924,10 +1939,25 @@ process.stdout.write(JSON.stringify({
 		t.Fatalf("%v: %s", err, out)
 	}
 	want := map[string]any{"evaluating": "b", "moved": nil, "approved": "after", "approvedNone": nil,
-		"withdrawn": "after", "undecided": nil, "rejected": nil}
+		"withdrawn": "after", "undecided": nil, "rejected": nil, "rc": nil}
 	for k, v := range want {
 		if got[k] != v {
 			t.Fatalf("%s: hold %v, want %v", k, got[k], v)
+		}
+	}
+	actions := types.HoldSupersedingActions()
+	if fmt.Sprint(got["listed"]) != fmt.Sprint(actions) {
+		t.Fatalf("panel HOLD_SUPERSEDING_ACTIONS = %v, want types.HoldSupersedingActions %v", got["listed"], actions)
+	}
+	for k, v := range map[string]any{"superseded": nil, "heldAgain": "b", "kept": "a"} {
+		list, _ := got[k].([]any)
+		if k != "kept" && len(list) != len(actions) || k == "kept" && len(list) != 4 {
+			t.Fatalf("%s: %d results: %v", k, len(list), got[k])
+		}
+		for i, h := range list {
+			if h != v {
+				t.Fatalf("%s: case %d: hold %v, want %v", k, i, h, v)
+			}
 		}
 	}
 	if b, _ := got["binding"].(string); strings.Contains(b, "Waits") || strings.Contains(b, "after") {

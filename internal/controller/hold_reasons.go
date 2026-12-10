@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -130,6 +131,12 @@ func (h *holdTrail) remember(id string, row heldRow) {
 	h.written[id] = row
 }
 
+func (h *holdTrail) forget(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.written, id)
+}
+
 // keep forgets every incident not in held.
 func (h *holdTrail) keep(held map[string]bool) {
 	h.mu.Lock()
@@ -182,11 +189,19 @@ func (c *Controller) noteHold(inc *types.Incident, step *playbook.Step, label st
 }
 
 // recordHold writes the hold the pass met as a recovery-held row, when the
-// incident is still in the state the pass read and that hold is not already
-// the incident's last recorded one.
+// incident is still in the state the pass read and its readers do not
+// already show that hold (types.CurrentHold).
 func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state types.IncidentState) {
 	n, ok := c.holds.take(inc.ID)
-	if !ok || inc.State != state {
+	if !ok {
+		// A pass without a hold may have written a row that ends the last
+		// one, as a wait for another repair does: the next hold reads the
+		// trail again rather than taking itself as written. The incident is
+		// not read here: a step this pass started may be changing it.
+		c.holds.forget(inc.ID)
+		return
+	}
+	if inc.State != state {
 		return
 	}
 	text := c.holdText(ctx, inc, n)
@@ -197,12 +212,20 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 	now := time.Now()
 	row, ok := c.holds.last(inc.ID)
 	if !ok {
-		// After a restart or a change of leader the trail says which hold
-		// was written last and when: the same hold is not written again,
-		// and another waits out the interval from that row.
+		// After a restart, a change of leader or a pass without a hold, the
+		// trail says which hold was written last and when: the same hold is
+		// not written again, and another waits out the interval from that
+		// row.
 		if trail, err := c.store.AuditTrail(ctx, inc.ID); err == nil {
 			if cur := types.CurrentHold(trail); cur != nil {
 				row, ok = heldRow{key: key, text: cur.Result, at: cur.Time}, true
+			} else if ended := types.CurrentHold(withoutHoldEnds(trail)); ended != nil {
+				// A wait or a step result ended the last hold, so no hold
+				// is shown and any hold is written, but not within the
+				// interval of the row that ended.
+				row, ok = heldRow{key: key, at: ended.Time}, true
+			}
+			if ok {
 				c.holds.remember(inc.ID, row)
 			}
 		}
@@ -215,6 +238,15 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 		return
 	}
 	c.holds.remember(inc.ID, heldRow{key: key, text: text, at: now})
+}
+
+// withoutHoldEnds is the trail without the rows that end a hold and change
+// neither the state nor the approval round.
+func withoutHoldEnds(trail []*types.AuditEntry) []*types.AuditEntry {
+	ends := types.HoldSupersedingActions()
+	return slices.DeleteFunc(slices.Clone(trail), func(e *types.AuditEntry) bool {
+		return e != nil && slices.Contains(ends, e.Action)
+	})
 }
 
 // holdText says what holds the step and what ends that hold, in names and

@@ -1462,11 +1462,19 @@ function decidedRound(d){
   line += `. Another approve or reject is refused. To end the repair instead of waiting, run kubeneuronctl resolve ${d.incident.id}.`;
   return `<br><span class="small">${esc(line)}</span>`;
 }
+/* HOLD_SUPERSEDING_ACTIONS are the rows written without a change of state
+   that say the incident now waits for something other than a hold, or has
+   moved to another step: types.HoldSupersedingActions, kept in step by a
+   test. */
+const HOLD_SUPERSEDING_ACTIONS = new Set(["agent-start-held", "escalate", "provider-recovery-unavailable",
+  "recover-confirmed-delete", "recover-confirmed-recycle", "recover-confirmed-replace", "recover-confirmed-replacement",
+  "recover-restored-plan", "recovery-unavailable", "recycle-skipped", "wait-for-node-repair", "wait-for-repair-step"]);
 /* currentHold is the hold recorded for the step the incident waits at: in
    EVALUATING, or in AWAITING_APPROVAL once the round is approved or
    withdrawn, the last recovery-held row since the incident last changed
-   state or had a decision recorded; null otherwise. A hold that has ended
-   writes no row, so the row is shown with the time it was recorded. */
+   state, had a decision recorded or wrote a row of
+   HOLD_SUPERSEDING_ACTIONS; null otherwise. A hold that has ended writes no
+   row, so the row is shown with the time it was recorded. */
 function currentHold(d){
   const inc = d.incident;
   if(inc.state !== "EVALUATING" && !(inc.state === "AWAITING_APPROVAL" && Number(inc.approval_epoch) > 0 &&
@@ -1474,7 +1482,8 @@ function currentHold(d){
   let held = null;
   for(const e of (d.audit || [])){
     if(!e) continue;
-    if(e.from_state !== e.to_state || e.action === "approval-approved" || e.action === "approval-rejected" || e.action === "approval-withdrawn") held = null;
+    if(e.from_state !== e.to_state || e.action === "approval-approved" || e.action === "approval-rejected" || e.action === "approval-withdrawn" ||
+        HOLD_SUPERSEDING_ACTIONS.has(e.action)) held = null;
     else if(e.action === "recovery-held") held = e;
   }
   return held;

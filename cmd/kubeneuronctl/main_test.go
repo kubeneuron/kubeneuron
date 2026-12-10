@@ -1187,6 +1187,8 @@ func TestShowNamesTheCurrentHold(t *testing.T) {
 		{"withdrawn round", types.StateAwaitingApproval, "withdrawn", append(round("withdrawn"),
 			row(4, types.StateAwaitingApproval, types.StateAwaitingApproval, "recovery-held", window)), "waits:     " + window + " (recorded 2026-12-09T10:04:00Z)\n"},
 		{"undecided round", types.StateAwaitingApproval, "", round("approved")[:3], ""},
+		{"evaluating, waiting for the repair of another incident", types.StateEvaluating, "", append(append([]types.AuditEntry{}, evaluating...),
+			row(3, types.StateEvaluating, types.StateEvaluating, "wait-for-node-repair", "waiting for the repair of the node by another incident")), ""},
 		{"rejected round", types.StateAwaitingApproval, "rejected", append(round("rejected"),
 			row(4, types.StateAwaitingApproval, types.StateAwaitingApproval, "recovery-held", window)), ""},
 	} {

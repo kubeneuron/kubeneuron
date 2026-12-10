@@ -2,7 +2,10 @@
 
 package types
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // The current hold is the last hold row since the last state change or
 // approval decision; a hold before either no longer describes the step.
@@ -35,5 +38,51 @@ func TestCurrentHold(t *testing.T) {
 				t.Fatalf("current hold = %+v, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A same-state row that says the incident waits for something else, or has
+// moved to another step, ends the hold before it; a hold recorded after it is
+// current again.
+func TestCurrentHoldEndsAtASupersedingRow(t *testing.T) {
+	held := func(result string) *AuditEntry {
+		return &AuditEntry{FromState: StateEvaluating, ToState: StateEvaluating, Action: "recovery-held", Result: result}
+	}
+	row := func(action string) *AuditEntry {
+		return &AuditEntry{FromState: StateEvaluating, ToState: StateEvaluating, Action: action}
+	}
+	listed := []string{
+		"wait-for-node-repair", "wait-for-repair-step", "agent-start-held", "provider-recovery-unavailable",
+		"recovery-unavailable", "escalate", "recycle-skipped", "recover-confirmed-delete",
+		"recover-confirmed-replacement", "recover-restored-plan", "recover-confirmed-recycle", "recover-confirmed-replace",
+	}
+	if got := HoldSupersedingActions(); !slices.Equal(got, slices.Sorted(slices.Values(listed))) {
+		t.Fatalf("superseding actions = %v, want a case for each: %v", got, listed)
+	}
+	for _, action := range listed {
+		t.Run(action, func(t *testing.T) {
+			if got := CurrentHold([]*AuditEntry{held("a"), row(action)}); got != nil {
+				t.Fatalf("current hold after %s = %q, want none", action, got.Result)
+			}
+			if got := CurrentHold([]*AuditEntry{held("a"), row(action), held("b")}); got == nil || got.Result != "b" {
+				t.Fatalf("current hold after %s and a new hold = %+v, want b", action, got)
+			}
+		})
+	}
+	// A trail written by an earlier release: a policy hold, then a wait for
+	// the repair of another incident on the same node.
+	rc := []*AuditEntry{
+		{FromState: StateObserving, ToState: StateEvaluating, Action: "evaluate"},
+		held("cordon held by policy p: this policy started a recovery of the node less than 6h0m0s ago"),
+		{FromState: StateEvaluating, ToState: StateEvaluating, Action: "wait-for-node-repair", Params: map[string]string{"owner_id": "inc-1"}},
+	}
+	if got := CurrentHold(rc); got != nil {
+		t.Fatalf("current hold after a wait for another repair = %q, want none", got.Result)
+	}
+	// Rows that say nothing about the wait keep the hold.
+	for _, action := range []string{"node-confirmed", "provider-recovery-available", "recovery-available-again", "remove-first-deleting"} {
+		if got := CurrentHold([]*AuditEntry{held("a"), row(action)}); got == nil || got.Result != "a" {
+			t.Fatalf("current hold after %s = %+v, want a", action, got)
+		}
 	}
 }
