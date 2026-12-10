@@ -51,205 +51,6 @@ kubectl get clusterrole,clusterrolebinding,validatingwebhookconfiguration,mutati
 
 The remaining instructions apply to installations running v1.0.0-rc.1 or later.
 
-## Upgrading from v1.0.0-rc.3
-
-Before you upgrade:
-
-- **Idle checks where nvidia-smi gives no process ID.** The agent's idle check
-  now fails when the GPU's process list from `nvidia-smi
-  --query-compute-apps=pid` has a line that is not a process ID, such as
-  `[N/A]`. Before, a list of only one `[N/A]` line counted as idle; any other
-  list with a line that is not a process ID was a `not_idle` refusal. On a
-  node where nvidia-smi prints one `[N/A]` line for a GPU, an idle check step
-  that passed before now fails, a wait for an idle GPU that passed before runs
-  to its timeout and fails, and a GPU reset is refused, each with `cannot tell
-  whether GPU <n> is idle: the process list had a line that is not a process
-  ID`; the playbook stops there and the incident goes to a person. To see
-  whether a node answers this way, run `nvidia-smi --query-compute-apps=pid
-  --format=csv,noheader` on it while a workload uses its GPUs: every line is a
-  process ID; any other line makes the check fail. If there is one, run GPU
-  steps on that node by hand, after you have checked yourself that no workload
-  uses the GPU, until nvidia-smi there gives process IDs. No such node was
-  looked for or tested. Read from the code.
-- **Playbooks with an `EvictGPUWorkload` step, and the impact preview.** The
-  step now evicts more pods and takes longer. It also evicts a pod that mounts
-  `/dev` or a GPU device file from the host, and a pod whose ResourceClaim
-  holds a GPU; DaemonSet and mirror pods are not counted through a volume or a
-  claim ([the rule](playbook-authoring.md)). A pod that mounts `/dev` or a
-  path under `/dev/dri` for another purpose is evicted too. The impact
-  preview, the checkpoint advisory and the dry-run count use the same rule.
-  After the evictions the step waits until the evicted pods are gone from the
-  node. The built-in `kubeneuron-workload-restart` playbook gives its evict
-  step 10 minutes; a step with no timeout of its own has 30 minutes;
-  checkpoint coordination uses the same time. Then the step fails with
-  `evicted pods still on <node>: …` and the playbook's failure path runs.
-  Before, the step ended at once and the next step started. To tell GPU pods
-  from others the controller now needs `get` on `resourceclaims` in
-  `resource.k8s.io`. The install manifest and the Helm chart add this rule to
-  the ClusterRole `kubeneuron-controller-base`. If you edited the controller's
-  ClusterRoles by hand, add the rule before you upgrade (`apiGroups:
-  ["resource.k8s.io"]`, `resources: ["resourceclaims"]`, `verbs: ["get"]`).
-  Without it the step fails on the first pod that references a claim and is
-  not counted in another way, with `… could not be read (forbidden); nothing
-  was evicted`, and evicts nothing; the impact preview shows each such pod as
-  using a GPU, with `claim_unreadable: forbidden` and the warning
-  `ResourceClaimUnreadable`. On a cluster that does not serve
-  `resource.k8s.io/v1` the same happens with `not-found`, at every approval.
-  Pods that reference no ResourceClaim are not affected.
-- **Installations with `spec.safety.verifyQuietWindow` of 6 minutes or less.**
-  An incident in `VERIFYING` now resolves only on a heartbeat that the
-  controller received after the incident entered `VERIFYING`, and on an
-  accelerator report stamped by the agent more than a minute after that (see
-  Fixed in the changelog). Before, a heartbeat or a report from before the
-  last step ended could count. With such a window an incident can now stay in
-  `VERIFYING` after the window has passed, until that evidence comes; a
-  `verify-waiting` entry of its audit trail then says `no agent heartbeat
-  since the last step ended` or, for example, `no nvidia accelerator report
-  since the last step ended`. If none comes by the evidence deadline (three
-  quiet windows, at least 10 minutes), the incident goes to a person. On a
-  node whose clock is behind the controller's, a report counts that much
-  later; if that is past the evidence deadline, the incident goes to a person.
-  With a window of more than 6 minutes nothing changes. Read from the code.
-- **After a controller start or a change of leader.** New remediations, and
-  reboot and driver reinstall steps, now wait until the controller has counted
-  the remediations in progress from its workflow store (see Fixed in the
-  changelog). Before, they were admitted also when that count had failed.
-  While the store cannot be read they stay held, and the controller log gives
-  the reason `the remediations already in progress are not counted yet: this
-  controller could not read them from the workflow store when it took the
-  lead`; check why the controller cannot read its store. A step that was
-  running at the start and whose playbook is no longer in the configuration
-  now counts against `spec.safety.maxConcurrentReboots` until it ends. No
-  setting changes. Read from the code.
-- **Playbooks with a Drain step.** Without `params.force`, Drain now waits for
-  a pod with no controller whose deletion was already requested, until the pod
-  is gone (see Fixed in the changelog). Before, the step ended without waiting
-  for it. On a node with such a pod the step now takes as long as the pod
-  takes to go. A pod that does not go, for example one with a finalizer that
-  nothing removes, fails every Drain of that node at the step's `timeout`,
-  with `params.force` too, until the pod or what keeps it is removed; what
-  follows is the same as for any Drain that times out. The error names the
-  pods left: find the named pod and remove what keeps it. Read from the code.
-- **Dry-run and a controller restart.** After a restart with the installation
-  switched to dry-run, the controller now waits for the result of an action
-  that the node's agent has answered or still holds under an unexpired lease,
-  within the step's `timeout`, and records the step with its real result; when
-  the action succeeded, the recovery report counts the step as a remediation
-  (see Fixed in the changelog). Before, the step was recorded as simulated.
-  Steps whose action is withdrawn, and the steps that follow, are simulated as
-  before. Read from the code.
-- **Per-node pause.** The agent of a node paused by a `GPUNodeConfig` is now
-  given only `restore_accelerator_host`: a queued step action that no agent
-  holds is withdrawn, and a queued Quick or Extended health check that the agent
-  has not received is cancelled (see Fixed and Changed in the changelog).
-  Before, the agent was still given what was already queued. An action or check
-  an agent holds under an unexpired lease is not stopped. A step whose action
-  was withdrawn before any agent took it is evaluated again when the pause is
-  lifted, and asks for approval again if it needs approval. A step whose action
-  an agent took and did not answer before its lease ended fails at the pause and
-  is not asked for approval again; the incident goes to the next playbook, which
-  waits for the pause to be lifted, or to `NEEDS_HUMAN`. A Quick or Extended
-  health check on a paused node is blocked with the new reason
-  `HealthCheckNodePaused` instead of `MaintenanceWindowClosed`; if you match on
-  the reason, add the new one. During a rolling upgrade, a controller of the
-  earlier release still gives out queued actions by the earlier rule until it is
-  replaced. Read from the code.
-- **Store retention.** If `spec.workflowStore.retention` is shorter than
-  `spec.safety.flapWindow` (24h when not set) or than the longest `cooldown`
-  of your playbooks, the longer value now applies, and incidents and events
-  are kept that long. `kubeneuronctl status` shows the period that applies and
-  what raised it. Read from the code.
-- **Remove-first replacement.** A `ReplaceNode` step that removes the node
-  first now ends only when the cloud reports the machine as deleted (see Fixed
-  in the changelog). Before, it ended when the terminate request was accepted
-  (AWS) or when the cloud's delete operation finished (GCP in a node pool with
-  the autoscaler, Azure); a GKE node pool of fixed size already waited. On AWS
-  the step now waits until the instance is `terminated`; on GCP and Azure it
-  then reads until the machine is gone. A step with a short `timeout` can fail
-  where it passed before. The installer's cloud pack gives the step `timeout:
-  20m`; if your own playbook gives it less, check the value. The timeout does
-  not send the delete again, and the removal stays watched until the machine
-  is read as deleted or, after an hour, is handed to a person. If the step
-  fails this way, check in the cloud whether the machine is gone before you
-  act on the node; a next playbook named in your configuration still runs its
-  cordon and drain. The hand-over then names `kubeneuronctl resolve <id>
-  --cloud-operation-settled --reason "<what you found>"`; use it, not a plain
-  `resolve`, which closes the incident and leaves the removal open. Read from
-  the code.
-- **Configuration files that fail to load.** While the controller cannot load
-  its configuration files, it now starts no step other than a `notify.*` step;
-  before, it went on under the configuration it had loaded (see Fixed in the
-  changelog). A change with a mistake in one file, or a file the controller
-  cannot read, therefore holds every new recovery step on every node until the
-  files load (running steps go on, notifications are sent). After a change,
-  check `kubeneuronctl status`: when two polls in a row have failed, it prints
-  a line that begins `the controller has failed to load its configuration
-  files since <time>`. A webhook receiver gets the new `kind` value
-  `config_not_loaded`; in PagerDuty the alert is closed by a person. Read from
-  the code.
-
-During and after the upgrade:
-
-- **Playbooks changed while an incident is in progress.** When a controller
-  restarts in the middle of an agent step whose action or parameters were
-  changed in the configuration since the action was queued, the outcome
-  depends on whether an agent had taken the earlier action. When no agent had,
-  the earlier action is withdrawn and the step's own action is queued under the
-  same ID, under an `Approval` policy after a new approval. When an agent had,
-  the step fails with `FAILED: the action ID of this step already holds a
-  different action, so this step's action was not sent to the node`, and the
-  playbook named in its `spec.onFailure.playbookRef` (`on_failure.escalate_to`
-  in a playbook file) runs or the incident goes to a person (see Fixed in the
-  changelog). Before, the step was recorded as done with the earlier action's
-  result. Change the steps of a playbook when no incident is in the middle of
-  it, or expect one of these two outcomes for such an incident. An upgrade does not change your
-  playbooks by itself: the installer keeps the GPUPlaybook resources that
-  exist. If you replace the playbooks of v1.0.0-rc.1 or v1.0.0-rc.2 with the
-  current ones, two steps differ in their parameters: the `collect-bundle`
-  step of `kubeneuron-rma` (`rma` in the playbook files) no longer sets
-  `diag_level`, and the `reinstall` step of `driver-reinstall` (playbook files
-  only) no longer sets `script`. Replace them when no incident is in the
-  middle of one of these steps. Read from the code.
-- **A failed `Uncordon` step.** The audit entry and the escalation notice of a
-  failed `Uncordon` step no longer carry the API server's answer. They carry
-  one of two fixed sentences (see Changed in the changelog), and the answer is
-  in the controller log. If you match on the old text, or read the cause in
-  the notice, change that. If you alert on the repeated log line
-  `releasing an abandoned remediation's hold on a node failed, will retry`,
-  use the `node_kept` notice or the `uncordon-failed` audit entry instead; the
-  line is now written once. A `node_kept` notice is now also sent when the
-  node of a closed incident cannot be uncordoned (see Fixed in the changelog).
-  The PagerDuty alert of that notice is closed by a person. Read from the
-  code.
-- **Cordon janitor log lines.** After a refusal by the API server (HTTP 403,
-  or a conflict or an invalid object that remains after four attempts), the
-  WARN lines `recording a held cordon failed, will retry` and
-  `recording a cordon kept for an unknown incident failed, will retry` are now
-  written once per controller start or change of leader for each node and
-  hold, not on every pass, and
-  `clearing the cordon bookkeeping of uncordoned nodes failed, will retry` is
-  replaced by
-  `clearing the cordon bookkeeping of a node a human uncordoned failed, will retry`,
-  written once per node (see Changed in the changelog). If you alert on these
-  lines, alert on a single line and on the new text.
-- **Replacement and interruption clean-up log lines.** After a refusal by the
-  API server (HTTP 403, or a conflict or an invalid object that remains after
-  four attempts), the WARN lines
-  `removing an abandoned successor failed; retrying` and
-  `could not release an ended interruption's cordon` are now written once per
-  node and incident per controller start or change of leader, not on every
-  pass (see Changed in the changelog). If you alert on these lines, alert on a
-  single line.
-- **Degraded-taint log lines.** After a refusal by the API server (HTTP 403,
-  or a conflict or an invalid object that remains after four attempts), the
-  WARN lines about the degraded taint that are listed under Changed in the
-  changelog are now written once per node per controller start or change of
-  leader, and
-  `clearing the records of degraded taints removed by hand failed, will retry`
-  is replaced by
-  `clearing the records of a degraded taint removed by hand failed, will retry`.
-  If you alert on these lines, alert on a single line and on the new text.
-
 ## Upgrading from v1.0.0-rc.2
 
 The operator and the managed observability Pods no longer run on GPU nodes,
@@ -710,6 +511,138 @@ Before you upgrade:
   Without a report from after the step before, the step now fails. A verify
   step after a `Reboot` fails at once, with `FAILED: the step returned an
   error`, when the node's agent had sent no boot ID before the reboot.
+- **Idle checks where nvidia-smi gives no process ID.** The agent's idle check
+  now fails when the GPU's process list from `nvidia-smi
+  --query-compute-apps=pid` has a line that is not a process ID, such as
+  `[N/A]`. Before, a list of only one `[N/A]` line counted as idle; any other
+  list with a line that is not a process ID was a `not_idle` refusal. On a
+  node where nvidia-smi prints one `[N/A]` line for a GPU, an idle check step
+  that passed before now fails, a wait for an idle GPU that passed before runs
+  to its timeout and fails, and a GPU reset is refused, each with `cannot tell
+  whether GPU <n> is idle: the process list had a line that is not a process
+  ID`; the playbook stops there and the incident goes to a person. To see
+  whether a node answers this way, run `nvidia-smi --query-compute-apps=pid
+  --format=csv,noheader` on it while a workload uses its GPUs: every line is a
+  process ID; any other line makes the check fail. If there is one, run GPU
+  steps on that node by hand, after you have checked yourself that no workload
+  uses the GPU, until nvidia-smi there gives process IDs. No such node was
+  looked for or tested. Read from the code.
+- **Playbooks with an `EvictGPUWorkload` step, and the impact preview.** The
+  step now evicts more pods and takes longer. It also evicts a pod that mounts
+  `/dev` or a GPU device file from the host, and a pod whose ResourceClaim
+  holds a GPU; DaemonSet and mirror pods are not counted through a volume or a
+  claim ([the rule](playbook-authoring.md)). A pod that mounts `/dev` or a
+  path under `/dev/dri` for another purpose is evicted too. The impact
+  preview, the checkpoint advisory and the dry-run count use the same rule.
+  After the evictions the step waits until the evicted pods are gone from the
+  node. The built-in `kubeneuron-workload-restart` playbook gives its evict
+  step 10 minutes; a step with no timeout of its own has 30 minutes;
+  checkpoint coordination uses the same time. Then the step fails with
+  `evicted pods still on <node>: …` and the playbook's failure path runs.
+  Before, the step ended at once and the next step started. To tell GPU pods
+  from others the controller now needs `get` on `resourceclaims` in
+  `resource.k8s.io`. The install manifest and the Helm chart add this rule to
+  the ClusterRole `kubeneuron-controller-base`. If you edited the controller's
+  ClusterRoles by hand, add the rule before you upgrade (`apiGroups:
+  ["resource.k8s.io"]`, `resources: ["resourceclaims"]`, `verbs: ["get"]`).
+  Without it the step fails on the first pod that references a claim and is
+  not counted in another way, with `… could not be read (forbidden); nothing
+  was evicted`, and evicts nothing; the impact preview shows each such pod as
+  using a GPU, with `claim_unreadable: forbidden` and the warning
+  `ResourceClaimUnreadable`. On a cluster that does not serve
+  `resource.k8s.io/v1` the same happens with `not-found`, at every approval.
+  Pods that reference no ResourceClaim are not affected.
+- **Installations with `spec.safety.verifyQuietWindow` of 6 minutes or less.**
+  An incident in `VERIFYING` now resolves only on a heartbeat that the
+  controller received after the incident entered `VERIFYING`, and on an
+  accelerator report stamped by the agent more than a minute after that (see
+  Fixed in the changelog). Before, a heartbeat or a report from before the
+  last step ended could count. With such a window an incident can now stay in
+  `VERIFYING` after the window has passed, until that evidence comes; a
+  `verify-waiting` entry of its audit trail then says `no agent heartbeat
+  since the last step ended` or, for example, `no nvidia accelerator report
+  since the last step ended`. If none comes by the evidence deadline (three
+  quiet windows, at least 10 minutes), the incident goes to a person. On a
+  node whose clock is behind the controller's, a report counts that much
+  later; if that is past the evidence deadline, the incident goes to a person.
+  With a window of more than 6 minutes nothing changes. Read from the code.
+- **After a controller start or a change of leader.** New remediations, and
+  reboot and driver reinstall steps, now wait until the controller has counted
+  the remediations in progress from its workflow store (see Fixed in the
+  changelog). Before, they were admitted also when that count had failed.
+  While the store cannot be read they stay held, and the controller log gives
+  the reason `the remediations already in progress are not counted yet: this
+  controller could not read them from the workflow store when it took the
+  lead`; check why the controller cannot read its store. A step that was
+  running at the start and whose playbook is no longer in the configuration
+  now counts against `spec.safety.maxConcurrentReboots` until it ends. No
+  setting changes. Read from the code.
+- **Playbooks with a Drain step.** Without `params.force`, Drain now waits for
+  a pod with no controller whose deletion was already requested, until the pod
+  is gone (see Fixed in the changelog). Before, the step ended without waiting
+  for it. On a node with such a pod the step now takes as long as the pod
+  takes to go. A pod that does not go, for example one with a finalizer that
+  nothing removes, fails every Drain of that node at the step's `timeout`,
+  with `params.force` too, until the pod or what keeps it is removed; what
+  follows is the same as for any Drain that times out. The error names the
+  pods left: find the named pod and remove what keeps it. Read from the code.
+- **Dry-run and a controller restart.** After a restart with the installation
+  switched to dry-run, the controller now waits for the result of an action
+  that the node's agent has answered or still holds under an unexpired lease,
+  within the step's `timeout`, and records the step with its real result; when
+  the action succeeded, the recovery report counts the step as a remediation
+  (see Fixed in the changelog). Before, the step was recorded as simulated.
+  Steps whose action is withdrawn, and the steps that follow, are simulated as
+  before. Read from the code.
+- **Per-node pause.** The agent of a node paused by a `GPUNodeConfig` is now
+  given only `restore_accelerator_host`: a queued step action that no agent
+  holds is withdrawn, and a queued Quick or Extended health check that the agent
+  has not received is cancelled (see Fixed and Changed in the changelog).
+  Before, the agent was still given what was already queued. An action or check
+  an agent holds under an unexpired lease is not stopped. A step whose action
+  was withdrawn before any agent took it is evaluated again when the pause is
+  lifted, and asks for approval again if it needs approval. A step whose action
+  an agent took and did not answer before its lease ended fails at the pause and
+  is not asked for approval again; the incident goes to the next playbook, which
+  waits for the pause to be lifted, or to `NEEDS_HUMAN`. A Quick or Extended
+  health check on a paused node is blocked with the new reason
+  `HealthCheckNodePaused` instead of `MaintenanceWindowClosed`; if you match on
+  the reason, add the new one. During a rolling upgrade, a controller of the
+  earlier release still gives out queued actions by the earlier rule until it is
+  replaced. Read from the code.
+- **Store retention.** If `spec.workflowStore.retention` is shorter than
+  `spec.safety.flapWindow` (24h when not set) or than the longest `cooldown`
+  of your playbooks, the longer value now applies, and incidents and events
+  are kept that long. `kubeneuronctl status` shows the period that applies and
+  what raised it. Read from the code.
+- **Remove-first replacement.** A `ReplaceNode` step that removes the node
+  first now ends only when the cloud reports the machine as deleted (see Fixed
+  in the changelog). Before, it ended when the terminate request was accepted
+  (AWS) or when the cloud's delete operation finished (GCP in a node pool with
+  the autoscaler, Azure); a GKE node pool of fixed size already waited. On AWS
+  the step now waits until the instance is `terminated`; on GCP and Azure it
+  then reads until the machine is gone. A step with a short `timeout` can fail
+  where it passed before. The installer's cloud pack gives the step `timeout:
+  20m`; if your own playbook gives it less, check the value. The timeout does
+  not send the delete again, and the removal stays watched until the machine
+  is read as deleted or, after an hour, is handed to a person. If the step
+  fails this way, check in the cloud whether the machine is gone before you
+  act on the node; a next playbook named in your configuration still runs its
+  cordon and drain. The hand-over then names `kubeneuronctl resolve <id>
+  --cloud-operation-settled --reason "<what you found>"`; use it, not a plain
+  `resolve`, which closes the incident and leaves the removal open. Read from
+  the code.
+- **Configuration files that fail to load.** While the controller cannot load
+  its configuration files, it now starts no step other than a `notify.*` step;
+  before, it went on under the configuration it had loaded (see Fixed in the
+  changelog). A change with a mistake in one file, or a file the controller
+  cannot read, therefore holds every new recovery step on every node until the
+  files load (running steps go on, notifications are sent). After a change,
+  check `kubeneuronctl status`: when two polls in a row have failed, it prints
+  a line that begins `the controller has failed to load its configuration
+  files since <time>`. A webhook receiver gets the new `kind` value
+  `config_not_loaded`; in PagerDuty the alert is closed by a person. Read from
+  the code.
 
 During and after the upgrade:
 
@@ -734,6 +667,65 @@ During and after the upgrade:
   drain. An incident with an agent step on a node whose agent exits with code
   78 waits before that step and needs an operator after 15 minutes. Read from
   the code.
+- **Playbooks changed while an incident is in progress.** When a controller
+  restarts in the middle of an agent step whose action or parameters were
+  changed in the configuration since the action was queued, the outcome
+  depends on whether an agent had taken the earlier action. When no agent had,
+  the earlier action is withdrawn and the step's own action is queued under the
+  same ID, under an `Approval` policy after a new approval. When an agent had,
+  the step fails with `FAILED: the action ID of this step already holds a
+  different action, so this step's action was not sent to the node`, and the
+  playbook named in its `spec.onFailure.playbookRef` (`on_failure.escalate_to`
+  in a playbook file) runs or the incident goes to a person (see Fixed in the
+  changelog). Before, the step was recorded as done with the earlier action's
+  result. Change the steps of a playbook when no incident is in the middle of
+  it, or expect one of these two outcomes for such an incident. An upgrade does not change your
+  playbooks by itself: the installer keeps the GPUPlaybook resources that
+  exist. If you replace the playbooks of v1.0.0-rc.1 or v1.0.0-rc.2 with the
+  current ones, two steps differ in their parameters: the `collect-bundle`
+  step of `kubeneuron-rma` (`rma` in the playbook files) no longer sets
+  `diag_level`, and the `reinstall` step of `driver-reinstall` (playbook files
+  only) no longer sets `script`. Replace them when no incident is in the
+  middle of one of these steps. Read from the code.
+- **A failed `Uncordon` step.** The audit entry and the escalation notice of a
+  failed `Uncordon` step no longer carry the API server's answer. They carry
+  one of two fixed sentences (see Changed in the changelog), and the answer is
+  in the controller log. If you match on the old text, or read the cause in
+  the notice, change that. If you alert on the repeated log line
+  `releasing an abandoned remediation's hold on a node failed, will retry`,
+  use the `node_kept` notice or the `uncordon-failed` audit entry instead; the
+  line is now written once. A `node_kept` notice is now also sent when the
+  node of a closed incident cannot be uncordoned (see Fixed in the changelog).
+  The PagerDuty alert of that notice is closed by a person. Read from the
+  code.
+- **Cordon janitor log lines.** After a refusal by the API server (HTTP 403,
+  or a conflict or an invalid object that remains after four attempts), the
+  WARN lines `recording a held cordon failed, will retry` and
+  `recording a cordon kept for an unknown incident failed, will retry` are now
+  written once per controller start or change of leader for each node and
+  hold, not on every pass, and
+  `clearing the cordon bookkeeping of uncordoned nodes failed, will retry` is
+  replaced by
+  `clearing the cordon bookkeeping of a node a human uncordoned failed, will retry`,
+  written once per node (see Changed in the changelog). If you alert on these
+  lines, alert on a single line and on the new text.
+- **Replacement and interruption clean-up log lines.** After a refusal by the
+  API server (HTTP 403, or a conflict or an invalid object that remains after
+  four attempts), the WARN lines
+  `removing an abandoned successor failed; retrying` and
+  `could not release an ended interruption's cordon` are now written once per
+  node and incident per controller start or change of leader, not on every
+  pass (see Changed in the changelog). If you alert on these lines, alert on a
+  single line.
+- **Degraded-taint log lines.** After a refusal by the API server (HTTP 403,
+  or a conflict or an invalid object that remains after four attempts), the
+  WARN lines about the degraded taint that are listed under Changed in the
+  changelog are now written once per node per controller start or change of
+  leader, and
+  `clearing the records of degraded taints removed by hand failed, will retry`
+  is replaced by
+  `clearing the records of a degraded taint removed by hand failed, will retry`.
+  If you alert on these lines, alert on a single line and on the new text.
 
 Under issuer Operator, start a return to v1.0.0-rc.2 by putting the signing
 key of each CA back into its CA Secret (described below for the v1.0.0-rc.2
