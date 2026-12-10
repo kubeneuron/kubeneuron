@@ -846,15 +846,78 @@ func (c *Controller) parkRound(ctx context.Context, inc *types.Incident, step *p
 // ApprovalEpoch: decisions of earlier epochs are invisible by construction,
 // so no timestamp ordering against StateChangedAt is needed to ignore them.
 func (c *Controller) advanceAwaitingApproval(ctx context.Context, inc *types.Incident) error {
-	step, done, err := c.runtimeConfig(ctx).Engine.NextStep(inc)
-	if err != nil || done {
-		return c.resumeAwaitingApproval(ctx, inc)
+	round, err := c.readApprovalRound(ctx, inc)
+	if err != nil {
+		return err
 	}
-	return c.authorizeAndStartStep(ctx, inc, step)
+	step, done, err := c.runtimeConfig(ctx).Engine.NextStep(inc)
+	// A rejection, or a deadline that passed with no decision, ends the
+	// round whatever holds the step: a hold keeps a step from starting, not
+	// a round from ending.
+	if err != nil || done || round.ended(inc, c.runtimeConfig(ctx).ApprovalTTL) {
+		return c.resumeApprovalRound(ctx, inc, round)
+	}
+	return c.authorizeAndStartStep(withApprovalRound(ctx, round), inc, step)
 }
 
-// resumeAwaitingApproval validates the durable decision before calling startStep.
+// approvalRound is the decision of an incident's current approval round as
+// one pass read it, so every check of that pass sees the same decision.
+type approvalRound struct {
+	decision *types.Approval
+}
+
+type approvalRoundKey struct{}
+
+func withApprovalRound(ctx context.Context, round *approvalRound) context.Context {
+	return context.WithValue(ctx, approvalRoundKey{}, round)
+}
+
+// readApprovalRound reads the first decision of the incident's current
+// round. A decision recorded after the request had expired (a click racing
+// the walk) is not honoured: the round is read as undecided. Epoch 0 is not
+// a round and reads as undecided.
+func (c *Controller) readApprovalRound(ctx context.Context, inc *types.Incident) (*approvalRound, error) {
+	if inc.ApprovalEpoch == 0 {
+		return &approvalRound{}, nil
+	}
+	decision, err := c.store.FirstApprovalDecision(ctx, inc.ID, inc.ApprovalEpoch)
+	if err != nil && err != store.ErrNotFound {
+		return nil, err
+	}
+	if decision != nil && !approval.DecidedInTime(inc, decision, c.runtimeConfig(ctx).ApprovalTTL) {
+		c.log.Warn("ignoring an approval decision made after the request expired",
+			"incident", inc.ID, "round", inc.ApprovalEpoch, "actor", decision.Actor, "decided_at", decision.At)
+		decision = nil
+	}
+	return &approvalRound{decision: decision}, nil
+}
+
+// ended reports whether the round is over without a step to start: it was
+// rejected, or its deadline passed with no decision.
+func (r *approvalRound) ended(inc *types.Incident, ttl time.Duration) bool {
+	if inc.ApprovalEpoch == 0 {
+		return false
+	}
+	if r.decision != nil {
+		return r.decision.Decision == types.ApprovalRejected
+	}
+	return ttl > 0 && time.Since(inc.StateChangedAt) > ttl
+}
+
+// resumeAwaitingApproval validates the durable decision before calling
+// startStep. It uses the round this pass has read, if any.
 func (c *Controller) resumeAwaitingApproval(ctx context.Context, inc *types.Incident) error {
+	round, _ := ctx.Value(approvalRoundKey{}).(*approvalRound)
+	if round == nil {
+		var err error
+		if round, err = c.readApprovalRound(ctx, inc); err != nil {
+			return err
+		}
+	}
+	return c.resumeApprovalRound(ctx, inc, round)
+}
+
+func (c *Controller) resumeApprovalRound(ctx context.Context, inc *types.Incident, round *approvalRound) error {
 	if inc.ApprovalEpoch == 0 {
 		// Epoch 0 is the pre-upgrade population, not a round: every legacy
 		// row — requests AND orphaned decisions from any number of old parks
@@ -873,18 +936,9 @@ func (c *Controller) resumeAwaitingApproval(ctx context.Context, inc *types.Inci
 		return c.parkForApproval(ctx, inc, step,
 			"re-parking: this park predates approval rounds; a fresh approval is required")
 	}
-	decision, err := c.store.FirstApprovalDecision(ctx, inc.ID, inc.ApprovalEpoch)
-	if err != nil && err != store.ErrNotFound {
-		return err
-	}
+	decision := round.decision
 	ttl := c.runtimeConfig(ctx).ApprovalTTL
-	if decision != nil && !approval.DecidedInTime(inc, decision, ttl) {
-		// Recorded after the request had expired (a click racing the walk):
-		// not honored. The round expires below as if undecided.
-		c.log.Warn("ignoring an approval decision made after the request expired",
-			"incident", inc.ID, "round", inc.ApprovalEpoch, "actor", decision.Actor, "decided_at", decision.At)
-		decision = nil
-	}
+	var err error
 	if decision == nil && (ttl <= 0 || time.Since(inc.StateChangedAt) <= ttl) {
 		if decision, err = c.withdrawUnconfirmedRound(ctx, inc); err != nil {
 			return err

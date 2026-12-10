@@ -94,6 +94,12 @@ Before you upgrade:
   chart with `--set affinity=null` or remove the `affinity` from the install
   manifest's Deployment. A backup CronJob that you applied from the sample is
   your copy and does not change.
+- **Incidents that wait for approval under a hold.** An incident whose
+  approval request was rejected, or passed its deadline, while its step was
+  held stayed in `AWAITING_APPROVAL`. The new controller ends such a request
+  on its first pass, also for a rejection recorded before the upgrade: the
+  incident goes to `EXPIRED` or `NEEDS_HUMAN`, with the usual notice for that
+  state.
 
 ## Upgrading from v1.0.0-rc.2
 

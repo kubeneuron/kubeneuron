@@ -190,9 +190,10 @@ func replaceAfter(book *playbook.Playbook, index int) bool {
 // escalation like any failed step. A skip alone never leads to VERIFYING.
 func (c *Controller) skipRecycle(ctx context.Context, inc *types.Incident, step *playbook.Step, reason string) error {
 	if inc.State != types.StateEvaluating {
-		// A parked step keeps its approval round; it is held until the round
-		// ends. Moving past it from AWAITING_APPROVAL is not a legal edge.
-		return c.holdRecycle(inc, step, reason)
+		// A parked step keeps its approval round. Moving past it from
+		// AWAITING_APPROVAL is not a legal edge. A rejection or the deadline
+		// ends an undecided round; an approved one ends only by a resolve.
+		return c.holdRecycle(inc, step, reason+parkedRecycleWayOut(inc))
 	}
 	engine := c.runtimeConfig(ctx).Engine
 	book, ok := engine.Playbook(inc.Playbook)
@@ -277,6 +278,12 @@ func (c *Controller) holdRecycle(inc *types.Incident, step *playbook.Step, reaso
 	c.deferStep(inc, step, metrics.DeferRecoveryUnavailable)
 	c.logOnceStepUnavailable(inc, step, "recovery unavailable: "+reason)
 	return nil
+}
+
+// parkedRecycleWayOut is the way out of a parked restart the provider does
+// not allow: a resolve ends the incident whatever the round's decision.
+func parkedRecycleWayOut(inc *types.Incident) string {
+	return "; the step does not start. To end the repair, run " + resolveCommand(inc.ID)
 }
 
 // rungRecycle returns the recycle step to assess before a recycle-only rung
