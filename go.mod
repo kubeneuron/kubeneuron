@@ -130,7 +130,7 @@ require (
 	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/kubeneuron/kubeneuron/pkg/accelerator v0.1.0
-	github.com/kubeneuron/kubeneuron/pkg/cloud v0.1.0
+	github.com/kubeneuron/kubeneuron/pkg/cloud v0.1.1
 	github.com/kylelemons/godebug v1.1.0 // indirect
 	github.com/mattn/go-colorable v0.1.14 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
