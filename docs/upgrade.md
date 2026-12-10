@@ -574,9 +574,10 @@ Before you upgrade:
   the reason `the remediations already in progress are not counted yet: this
   controller could not read them from the workflow store when it took the
   lead`; check why the controller cannot read its store. A step that was
-  running at the start and whose playbook is no longer in the configuration
-  now counts against `spec.safety.maxConcurrentReboots` until it ends. No
-  setting changes. Read from the code.
+  running at the start and that the controller cannot resolve, for example
+  because its playbook is no longer in the configuration, now counts against
+  `spec.safety.maxConcurrentReboots` until it ends. No setting changes. Read
+  from the code.
 - **Playbooks with a Drain step.** Without `params.force`, Drain now waits for
   a pod with no controller whose deletion was already requested, until the pod
   is gone (see Fixed in the changelog). Before, the step ended without waiting
