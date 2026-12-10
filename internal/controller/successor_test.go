@@ -545,16 +545,39 @@ func successorFixtureTimeout(t *testing.T, mode recoverymode.Mode, p *successorP
 	return c, st, notifier
 }
 
-// registerSuccessorAgent has the successor's agent report its accelerators.
+// registerSuccessorAgent keeps the simulated agent reporting while the test runs.
+// Replacement verification needs a heartbeat after the successor becomes ready.
 func registerSuccessorAgent(t *testing.T, st *sqlite.Store, gpus int) {
 	t.Helper()
-	node := &types.Node{Name: successorNodeName, UID: "uid-" + successorNodeName, AgentLastSeen: time.Now().Add(time.Second)}
+	node := &types.Node{Name: successorNodeName, UID: "uid-" + successorNodeName}
 	for i := 0; i < gpus; i++ {
 		node.GPUs = append(node.GPUs, types.GPUInfo{UUID: fmt.Sprintf("GPU-new-%d", i), Index: i})
 	}
-	if err := st.UpsertAgentRegistration(context.Background(), node); err != nil {
+	heartbeat := func() error {
+		node.AgentLastSeen = time.Now()
+		return st.UpsertAgentRegistration(context.Background(), node)
+	}
+	if err := heartbeat(); err != nil {
 		t.Fatal(err)
 	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(25 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-t.Context().Done():
+				return
+			case <-ticker.C:
+				if err := heartbeat(); err != nil {
+					t.Errorf("successor agent heartbeat: %v", err)
+					return
+				}
+			}
+		}
+	}()
+	t.Cleanup(func() { <-done })
 }
 
 // registerOldAgent has the agent of n1, the node being replaced, report its accelerators.

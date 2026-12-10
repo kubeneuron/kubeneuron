@@ -277,8 +277,7 @@ func TestReplacementResolvesOnTheNewNode(t *testing.T) {
 			node: poolNodeName, how: replacementByPool, sentence: poolSentence, depth: driverDepth},
 		{name: "remove-first aws", mode: recoverymode.Automatic, strategy: recoverymode.RemoveFirst, vendor: types.AcceleratorVendorAWS,
 			node: poolNodeName, how: replacementByPool, sentence: poolSentence, depth: observedDepth},
-		// No report comes for AMD; the successor's agent, heard before the old
-		// node is removed, is all the evidence there is.
+		// The AMD agent sends heartbeats without an accelerator report.
 		{name: "add-first amd approval", mode: recoverymode.Approval, vendor: types.AcceleratorVendorAMD,
 			setup: func(_ *testing.T, _ *sqlite.Store, p *poolPlatform) { p.resource = "amd.com/gpu" },
 			node:  successorNodeName, how: replacementBySuccessor, sentence: successorSentence, depth: capacityDepth, heard: true},
