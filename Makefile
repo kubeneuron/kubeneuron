@@ -6,7 +6,7 @@ GO        ?= go
 GOTOOLCHAIN ?= $(shell sed -n 's/^toolchain //p' go.mod)
 export GOTOOLCHAIN
 BIN_DIR   := bin
-VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+VERSION   ?= $(shell git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)
 LDFLAGS   := -s -w -X main.version=$(VERSION)
 KIND      ?= kind
 KUBECTL   ?= kubectl
@@ -30,6 +30,10 @@ GENERATE_LOCK := .make-generate.lock
 .PHONY: all build test test-integration-kind test-journal-kind test-dcgm-wiring-kind test-agent-without-gpu-kind test-upgrade-rollback-kind kind-clean lint clean tidy generate verify-generate verify-generate-locked generate-gpucatalog verify-gpucatalog proto web docs docs-serve docker gates gates-full verify-docs verify-image verify-hw-e2e-sweep verify-hw-e2e-observability verify-tls-scripts mirror test-gpu-observability-kind verify-gpu-observability-fixture kind-gpu-observability-clean test-workload-safe-kind verify-workload-safe-examples test-alert-rules check-rules
 
 all: build
+
+.PHONY: print-version
+print-version:
+	@printf '%s\n' '$(VERSION)'
 
 build: $(BINARIES)
 	cp NOTICE THIRD_PARTY_LICENSES LICENSE $(BIN_DIR)/
