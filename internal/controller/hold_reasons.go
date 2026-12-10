@@ -36,6 +36,9 @@ type holdCause struct {
 	window          string
 	denial          *safety.Denial
 	health          *healthRefusal
+	// undecided marks a check that cannot answer yet, where the same label
+	// also counts the check's refusal: the step waits for an answer.
+	undecided bool
 }
 
 // heldRow is the last hold row written for an incident.
@@ -112,7 +115,8 @@ func (h *holdTrail) reset() {
 
 // noteHold remembers a hold that says why an incident waits: the node
 // pause, a maintenance window, a cooldown, the global pause, the concurrency
-// caps and the node's accelerator health at step admission. Every other
+// caps, the node's accelerator health at step admission, and the checks that
+// cannot answer yet whether the step may run on the node. Every other
 // deferral label, and a refusal by the cloud provider, is left to its own
 // record.
 func (c *Controller) noteHold(inc *types.Incident, step *playbook.Step, label string, cause holdCause) {
@@ -121,6 +125,11 @@ func (c *Controller) noteHold(inc *types.Incident, step *playbook.Step, label st
 		metrics.DeferGlobalPause, metrics.DeferConcurrencyCap:
 	case metrics.DeferRecoveryUnavailable:
 		if cause.health == nil {
+			return
+		}
+	case metrics.DeferAcceleratorEvidence, metrics.DeferConfinement, metrics.DeferProfileAction,
+		metrics.DeferUnarmedAgent:
+		if !cause.undecided {
 			return
 		}
 	default:
@@ -225,6 +234,14 @@ func (c *Controller) holdText(ctx context.Context, inc *types.Incident, n heldNo
 			return held + "the node carries the taint of another repairer (" + strings.Join(h.repairers, ", ") + "), and KubeNeuron only observes such a node. This hold ends when the node no longer carries that taint."
 		}
 		return held + "the node is one host of the multi-host TPU slice in node pool " + h.slice + ". KubeNeuron does not recycle or replace one host of a slice alone and has no repair for a whole slice; the step does not start. To end the repair, run kubeneuronctl resolve " + inc.ID + "."
+	case metrics.DeferAcceleratorEvidence:
+		return held + "the node has no fresh accelerator report yet that matches its runtime profile and shows that the GPU reset can run. The report and the profile are read again on every pass; if the step is still held once the evidence deadline has passed since the incident entered its current state, the incident goes to NEEDS_HUMAN."
+	case metrics.DeferConfinement:
+		return held + "the node's labels could not be read, so it is not known whether the node is among those where this installation allows disruptive actions (spec.safety.destructiveExecution.nodeSelector). They are read again on every pass; if they still cannot be read once the evidence deadline has passed since the incident entered its current state, the incident goes to NEEDS_HUMAN."
+	case metrics.DeferProfileAction:
+		return held + "it cannot be told yet whether the runtime profiles that select the node allow this step's action. This is checked again on every pass; if it still cannot be told once the evidence deadline has passed since the incident entered its current state, the incident goes to NEEDS_HUMAN."
+	case metrics.DeferUnarmedAgent:
+		return held + "the node's agent still registers as not armed for disruptive actions, although the node is among those where this installation allows them (spec.safety.destructiveExecution.nodeSelector). The agent's registration is read again on every pass; if it still registers as not armed after a grace period, the step is refused, and the incident moves on to the next playbook or goes to NEEDS_HUMAN."
 	}
 	return ""
 }

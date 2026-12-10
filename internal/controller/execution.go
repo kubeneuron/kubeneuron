@@ -171,7 +171,6 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 			auditParams: map[string]string{"cause": reason},
 		})
 	case confinementUnresolved:
-		c.deferStep(inc, step, metrics.DeferConfinement)
 		// The node's labels could not be resolved right now (a transient
 		// platform/apiserver blip). This is missing evidence, not a confirmed
 		// scope violation, so hold in EVALUATING and retry — matching the
@@ -179,10 +178,12 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		// into a terminal quarantine. Fail closed only if resolution stays
 		// impossible past the bounded deadline.
 		if time.Since(inc.StateChangedAt) < c.verifyEvidenceDeadline(ctx) {
+			c.deferStepFor(inc, step, metrics.DeferConfinement, holdCause{undecided: true})
 			c.log.Info("destructive-step confinement: node labels unavailable, holding",
 				"incident", inc.ID, "node", inc.Target.Node, "step", step.Name, "reason", reason)
 			return nil
 		}
+		c.deferStep(inc, step, metrics.DeferConfinement)
 		return c.quarantine(ctx, inc, handover{
 			What:        fmt.Sprintf("KubeNeuron did not run step %s on node %s: it could not read the node's labels before the deadline, so it cannot confirm that the node is among those where this installation allows disruptive actions (spec.safety.destructiveExecution.nodeSelector).", step.Name, inc.Target.Node),
 			Check:       "Check that the node exists and that its labels match the selector, and whether earlier steps of this incident left the node cordoned or drained. After you handle the node by hand, run",
@@ -199,12 +200,13 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		want, _ := profileAction(step)
 		return c.handOverNotAllowedStep(ctx, inc, stepNotAllowedError{playbook: inc.Playbook, node: inc.Target.Node, profile: profile, step: step.Name, action: want}, step)
 	case stepUnresolved:
-		c.deferStep(inc, step, metrics.DeferProfileAction)
 		if time.Since(inc.StateChangedAt) < c.verifyEvidenceDeadline(ctx) {
+			c.deferStepFor(inc, step, metrics.DeferProfileAction, holdCause{undecided: true})
 			c.log.Info("runtime profile check: cannot tell yet whether the profile allows the step, holding",
 				"incident", inc.ID, "node", inc.Target.Node, "step", step.Name, "reason", reason)
 			return nil
 		}
+		c.deferStep(inc, step, metrics.DeferProfileAction)
 		return c.quarantine(ctx, inc, handover{
 			What:        fmt.Sprintf("KubeNeuron did not run step %s on node %s: it could not tell before the deadline whether the runtime profiles that select the node allow the step's action.", step.Name, inc.Target.Node),
 			Check:       "Check that the controller can list the cluster's nodes, that the node's labels select at most one AcceleratorRuntimeProfile of each vendor, and whether earlier steps of this incident left the node cordoned or drained. After you handle the node by hand, run",
@@ -248,7 +250,6 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		// HELD, so the device keeps running whatever it is running. That is a
 		// deferral, not a failure, and it is the most common reason a reset does
 		// not happen.
-		c.deferStep(inc, step, metrics.DeferAcceleratorEvidence)
 		metrics.GateDenials.Inc()
 		// But the hold has to END somewhere, and it did not.
 		//
@@ -270,10 +271,12 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		// deadline the hold is unchanged — refusing to escalate to a bigger
 		// hammer on absent evidence is right, and stays.
 		if time.Since(inc.StateChangedAt) < c.verifyEvidenceDeadline(ctx) {
+			c.deferStepFor(inc, step, metrics.DeferAcceleratorEvidence, holdCause{undecided: true})
 			c.log.Info("accelerator capability gate denied step, will hold",
 				"incident", inc.ID, "step", step.Name, "reason", err.Error())
 			return nil
 		}
+		c.deferStep(inc, step, metrics.DeferAcceleratorEvidence)
 		return c.quarantine(ctx, inc, resetEvidenceHandover(inc, step, err, c.nodeAgentRefusal(ctx, inc.Target.Node)))
 	}
 	// Not sent at all: a diagnostic that cannot start would fail and count as

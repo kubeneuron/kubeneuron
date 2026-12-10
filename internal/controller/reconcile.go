@@ -396,7 +396,7 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 			for i := range book.Steps {
 				reason, verdict := c.refuseUnarmedAgent(ctx, inc, &book.Steps[i])
 				if verdict == armingHold {
-					c.deferStep(inc, &book.Steps[i], metrics.DeferUnarmedAgent)
+					c.deferStepFor(inc, &book.Steps[i], metrics.DeferUnarmedAgent, holdCause{undecided: true})
 					c.log.Info("holding: destructive-execution arming is still propagating to the node's agent",
 						"incident", inc.ID, "node", inc.Target.Node)
 					return nil
@@ -566,7 +566,7 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 		}
 	}
 	if reason, verdict := c.refuseUnarmedAgent(ctx, inc, step); verdict == armingHold {
-		c.deferStep(inc, step, metrics.DeferUnarmedAgent)
+		c.deferStepFor(inc, step, metrics.DeferUnarmedAgent, holdCause{undecided: true})
 		c.log.Info("holding before approval: destructive-execution arming is still propagating to the node's agent",
 			"incident", inc.ID, "node", inc.Target.Node)
 		return nil

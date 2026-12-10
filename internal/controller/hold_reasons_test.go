@@ -316,16 +316,57 @@ func TestADryRunHoldIsRecordedAndNotCounted(t *testing.T) {
 	}
 }
 
-// Deferrals that already have their own record write no hold row.
+// Refusals counted under the labels of the checks that hold write no hold
+// row: each has its own record.
 func TestOtherDeferralsWriteNoHoldRow(t *testing.T) {
-	c, st, inc := protectionFixture(t, disruptivePlaybook(), nil, nil, nil)
-	c.SetDestructiveNodeSelector(map[string]string{"pool": "canary"})
-	before := snapshotDeferrals()
-	tickHolds(t, c, st, inc.ID, 3)
-	assertDeferred(t, before, metrics.DeferConfinement)
-	if rows := holdRows(t, st, inc.ID); len(rows) != 0 {
-		t.Fatalf("rows = %+v, want none for a confinement hold", rows)
-	}
+	t.Run("node outside the selector", func(t *testing.T) {
+		c, st, inc := protectionFixture(t, disruptivePlaybook(), nil, nil, nil)
+		c.SetDestructiveNodeSelector(map[string]string{"pool": "canary"})
+		before := snapshotDeferrals()
+		tickHolds(t, c, st, inc.ID, 3)
+		assertDeferred(t, before, metrics.DeferConfinement)
+		if rows := holdRows(t, st, inc.ID); len(rows) != 0 {
+			t.Fatalf("rows = %+v, want none for a confinement refusal", rows)
+		}
+	})
+	t.Run("profile refuses the step", func(t *testing.T) {
+		book := &playbook.Playbook{Name: "prot", Target: "node", Steps: []playbook.Step{
+			{Name: "reboot", Action: "agent.reboot", Approval: "required"},
+		}}
+		plat := &listedNodePlatform{nodes: []types.Node{{Name: "n1", UID: "n1-uid", Labels: map[string]string{"accelerator": "nvidia-h100"}}}}
+		c, st, inc := protectionFixture(t, book, nil, plat, nil)
+		if err := c.SetAcceleratorRuntimeProfiles([]config.AcceleratorRuntimeProfile{observeOnlyProfile()}); err != nil {
+			t.Fatal(err)
+		}
+		tickHolds(t, c, st, inc.ID, 3)
+		if rows := holdRows(t, st, inc.ID); len(rows) != 0 {
+			t.Fatalf("rows = %+v, want none for a profile refusal", rows)
+		}
+		if got := incidentState(t, st, inc.ID).State; got == types.StateEvaluating {
+			t.Fatalf("state = %s, want the refused step handed on", got)
+		}
+	})
+	t.Run("agent not armed past the grace", func(t *testing.T) {
+		c, st, inc := protectionFixture(t, rebootPlaybook(), nil, nil, nil)
+		c.SetDestructiveNodeSelector(map[string]string{"pool": "prod"})
+		if err := st.UpsertAgentRegistration(context.Background(), &types.Node{
+			Name: "n1", AgentLastSeen: time.Now(), AgentArming: types.AgentArmingUnarmed,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		c.armingHoldMu.Lock()
+		c.armingHoldSince[inc.ID] = time.Now().Add(-armingPropagationGrace - time.Minute)
+		c.armingHoldMu.Unlock()
+		before := snapshotDeferrals()
+		tickHolds(t, c, st, inc.ID, 1)
+		assertDeferred(t, before, metrics.DeferUnarmedAgent)
+		if rows := holdRows(t, st, inc.ID); len(rows) != 0 {
+			t.Fatalf("rows = %+v, want none for an arming refusal", rows)
+		}
+		if got := incidentState(t, st, inc.ID).State; got == types.StateEvaluating {
+			t.Fatalf("state = %s, want the refusal escalated", got)
+		}
+	})
 }
 
 // healthHoldFixture is protectionFixture with one accelerator health source,
