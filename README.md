@@ -97,9 +97,9 @@ The API is `v1alpha1` and may change without compatibility guarantees.
 
 ## Build and local checks
 
-CI and the release images build with Go 1.27.4 (the `toolchain` line in
-`go.mod`). With the default `GOTOOLCHAIN=auto`, a Go from 1.21 up to 1.27.3
-downloads Go 1.27.4 and builds with it. With `GOTOOLCHAIN=local`, the module
+CI and the release images build with Go 1.27.5 (the `toolchain` line in
+`go.mod`). With the default `GOTOOLCHAIN=auto`, a Go from 1.21 up to 1.27.4
+downloads Go 1.27.5 and builds with it. With `GOTOOLCHAIN=local`, the module
 builds with Go 1.26.0 or newer (the `go` line in `go.mod`).
 
 ```sh
