@@ -734,6 +734,13 @@ func cmdIncidents() *cobra.Command {
 			if held := heldSinceWithdrawal(detail.Audit); held != "" {
 				_, _ = fmt.Fprintf(out, "waits:     %s\n", held)
 			}
+		} else if inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 &&
+			(detail.Decision == string(types.ApprovalApproved) || detail.Decision == string(types.ApprovalRejected)) {
+			// A decided round asks no one: the incident waits for the
+			// controller to act on the decision, which a hold on the step can
+			// delay past the request's deadline.
+			_, _ = fmt.Fprintf(out, "approval:  %s\n", decidedRound(inc.ApprovalEpoch, detail.Decision, detail.DecisionChannel, detail.Audit,
+				printedCommand(cmd, "kubeneuronctl resolve "+shellWord(inc.ID))))
 		} else if inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 {
 			hint := "approve, reject and incidents impact"
 			switch {
@@ -1480,6 +1487,36 @@ func openedByAlert(trail []*types.AuditEntry) string {
 		}
 	}
 	return ""
+}
+
+// decidedRound is the approval line of a round a person approved or rejected
+// while the incident still waits: who decided, how and when, as the
+// decision's audit entry has them, that the controller has not acted on it
+// yet, and resolve as the way out that needs no hold to end. An older
+// controller sends no channel, so none is named.
+func decidedRound(round int, decision, channel string, audit []*types.AuditEntry, resolve string) string {
+	var entry *types.AuditEntry
+	for i := len(audit) - 1; i >= 0 && entry == nil; i-- {
+		if audit[i].Action == "approval-"+decision {
+			entry = audit[i]
+		}
+	}
+	line := fmt.Sprintf("round %d %s", round, decision)
+	if entry != nil {
+		line += " by " + entry.Actor
+	}
+	if channel != "" {
+		line += " via " + channel
+	}
+	if entry != nil {
+		line += " at " + humanTime(entry.Time)
+	}
+	if decision == string(types.ApprovalApproved) {
+		line += "; the step has not started yet"
+	} else {
+		line += "; the controller has not acted on the rejection yet"
+	}
+	return line + ". Another approve or reject is refused. To end the repair instead of waiting, run " + resolve
 }
 
 // heldSinceWithdrawal is why the policy holds the step of a withdrawn round,

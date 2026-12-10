@@ -544,7 +544,7 @@ func TestPanelApprovalHelpIsInTheDrawerAndOnceAboveTheTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := string(raw)
-	if !strings.Contains(page, `$("dActions").innerHTML = rowActions(inc, true);`) {
+	if !strings.Contains(page, `$("dActions").innerHTML = rowActions(inc, true, d.decision);`) {
 		t.Error("the drawer does not ask rowActions for the help")
 	}
 	if !strings.Contains(page, `<td class="ta-r ws-nw">${rowActions(inc)}</td>`) {
@@ -567,6 +567,56 @@ process.stdout.write(JSON.stringify({drawer: rowActions(inc, true), row: rowActi
 	}
 	if strings.Contains(got["executing"], "Clicking records") {
 		t.Errorf("drawer of an executing incident = %s", got["executing"])
+	}
+}
+
+// A decided round asks no one: the drawer names the decision, who made it and
+// how, and has neither the request with its deadline nor Approve and Reject,
+// which stay for a round no one has decided.
+func TestPanelDrawerOfADecidedRound(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `.concat(inc.state === "AWAITING_APPROVAL" && !d.decision && d.approval_step && d.approval_deadline`) {
+		t.Error("the drawer shows the approval request of a decided round")
+	}
+	var got map[string]map[string]string
+	panelScript(t, []string{"utcTime", "rowActions", "decisionBinding", "decidedRound"}, `
+const inc = {id: "i-1", state: "AWAITING_APPROVAL", approval_epoch: 2, resource_version: 7};
+const audit = decision => [{time: "2026-12-09T10:00:00Z", actor: "system", action: "reboot"},
+  {time: "2026-12-09T10:01:00.5Z", actor: "human", action: "approval-" + decision}];
+const cases = {
+  approved: {incident: inc, decision: "approved", decision_channel: "web", audit: audit("approved")},
+  rejected: {incident: inc, decision: "rejected", audit: audit("rejected")},
+  withdrawn: {incident: inc, decision: "withdrawn", decision_channel: "provider-unavailable", audit: []},
+  undecided: {incident: inc, audit: []},
+  executing: {incident: {...inc, state: "EXECUTING"}, decision: "approved", decision_channel: "cli", audit: audit("approved")},
+};
+const out = {};
+for(const [name, d] of Object.entries(cases))
+  out[name] = {actions: rowActions(d.incident, true, d.decision), decision: d.decision ? decisionBinding(d) : ""};
+process.stdout.write(JSON.stringify(out));
+`, nil, &got)
+	for name, want := range map[string]string{
+		"approved": "Round 2 approved by human via web at 2026-12-09T10:01:00Z; the step has not started yet. Another approve or reject is refused. To end the repair instead of waiting, run kubeneuronctl resolve i-1.",
+		"rejected": "Round 2 rejected by human at 2026-12-09T10:01:00Z; the controller has not acted on the rejection yet. Another approve or reject is refused. To end the repair instead of waiting, run kubeneuronctl resolve i-1.",
+	} {
+		if !strings.Contains(got[name]["decision"], want) {
+			t.Errorf("%s: decision = %s", name, got[name]["decision"])
+		}
+	}
+	for name, c := range got {
+		buttons := strings.Contains(c["actions"], ">Approve</button>") || strings.Contains(c["actions"], ">Reject</button>")
+		if buttons != (name == "undecided") {
+			t.Errorf("%s: actions = %s", name, c["actions"])
+		}
+		if !strings.Contains(c["actions"], ">Resolve</button>") {
+			t.Errorf("%s: no Resolve in %s", name, c["actions"])
+		}
+		if name != "approved" && name != "rejected" && strings.Contains(c["decision"], "Another approve or reject is refused.") {
+			t.Errorf("%s: decision = %s", name, c["decision"])
+		}
 	}
 }
 

@@ -691,9 +691,12 @@ const FILTERS = [
 function statCard(n, label, cls){
   return `<div class="stat card ${cls||""}"><div class="n">${n}</div><div class="l">${label}</div></div>`;
 }
-function rowActions(inc, help){
+/* decided is the drawer's decision on the current round: a decided round
+   asks no one, so it has no Approve or Reject. The table does not read the
+   decision, so its rows keep them. */
+function rowActions(inc, help, decided){
   let out = "";
-  if(inc.state === "AWAITING_APPROVAL"){
+  if(inc.state === "AWAITING_APPROVAL" && !decided){
     const round = inc.approval_epoch || 0;
     out += `<button class="btn good" data-action="decide" data-id="${esc(inc.id)}" data-decision="approve" data-round="${Number(round)||0}">Approve</button>
       <button class="btn danger" data-action="decide" data-id="${esc(inc.id)}" data-decision="reject" data-round="${Number(round)||0}">Reject</button> `;
@@ -1440,9 +1443,29 @@ function decisionBinding(d){
     return `<span class="pill OBSERVING">withdrawn</span> <span class="small">the fault was confirmed on the node, so the Automatic policy decides the step again; no decision is needed</span>${held ? `<br><span class="small">Waits: ${esc(held)}</span>` : ""}`;
   }
   const verdict = `<span class="pill ${d.decision === "approved" ? "RESOLVED" : "NEEDS_HUMAN"}">${esc(d.decision)}</span>`;
-  if(!d.decision_impact_digest) return `${verdict} <span class="dimmer small">not bound to a preview</span>`;
-  if(d.impact_preview_digest && d.decision_impact_digest === d.impact_preview_digest) return `${verdict} <span class="c-ok small">bound to the current preview</span>`;
-  return `${verdict} <span class="c-warn small">bound to an earlier preview</span> <span class="wb-all mono small dimmer">${esc(d.decision_impact_digest)}</span>`;
+  const waits = decidedRound(d);
+  if(!d.decision_impact_digest) return `${verdict} <span class="dimmer small">not bound to a preview</span>${waits}`;
+  if(d.impact_preview_digest && d.decision_impact_digest === d.impact_preview_digest) return `${verdict} <span class="c-ok small">bound to the current preview</span>${waits}`;
+  return `${verdict} <span class="c-warn small">bound to an earlier preview</span> <span class="wb-all mono small dimmer">${esc(d.decision_impact_digest)}</span>${waits}`;
+}
+/* decidedRound says, for a round a person approved or rejected while the
+   incident still waits, who decided, how and when, as the decision's audit
+   entry has them, that the controller has not acted on it yet, and resolve
+   as the way out that needs no hold to end. An older controller sends no
+   channel, so none is named. */
+function decidedRound(d){
+  if(d.incident.state !== "AWAITING_APPROVAL" || (d.decision !== "approved" && d.decision !== "rejected")) return "";
+  let entry = null;
+  for(const e of (d.audit || [])){
+    if(e && e.action === "approval-" + d.decision) entry = e;
+  }
+  let line = `Round ${Number(d.incident.approval_epoch)||0} ${d.decision}`;
+  if(entry) line += ` by ${entry.actor}`;
+  if(d.decision_channel) line += ` via ${d.decision_channel}`;
+  if(entry) line += ` at ${utcTime(entry.time)}`;
+  line += d.decision === "approved" ? "; the step has not started yet" : "; the controller has not acted on the rejection yet";
+  line += `. Another approve or reject is refused. To end the repair instead of waiting, run kubeneuronctl resolve ${d.incident.id}.`;
+  return `<br><span class="small">${esc(line)}</span>`;
 }
 function nodeConditionsSummary(detail){
   const snapshot = detail.node_conditions;
@@ -1571,7 +1594,7 @@ async function renderDrawer(){
   $("dState").className = "pill " + esc(inc.state);
   $("dState").textContent = inc.state.replace("_"," ");
   $("dId").textContent = inc.id;
-  $("dActions").innerHTML = rowActions(inc, true);
+  $("dActions").innerHTML = rowActions(inc, true, d.decision);
   $("dMeta").innerHTML = [
     ["Class", `<span class="mono">${esc(inc.class)}</span>`],
     ["Node", `<span class="mono">${esc(inc.target.node)}</span>`],
@@ -1585,7 +1608,7 @@ async function renderDrawer(){
       : '<span class="dimmer">unknown — no recorded assessment</span>'],
     ["Signals", String(inc.signals_seen)],
     ["Opened", `<span class="mono">${esc(utcTime(inc.opened_at))}</span>`],
-  ]).concat(inc.state === "AWAITING_APPROVAL" && d.approval_step && d.approval_deadline
+  ]).concat(inc.state === "AWAITING_APPROVAL" && !d.decision && d.approval_step && d.approval_deadline
     ? [["Approval request", `Step ${esc(d.approval_step)} does not run until someone approves it. Without a decision by ${esc(utcTime(d.approval_deadline))}, the step will not run.`]] : [])
    .concat(d.decision ? [["Decision", decisionBinding(d)]] : [])
    .map(([k,v]) => `<div class="k">${k}</div><div>${v}</div>`).join("");

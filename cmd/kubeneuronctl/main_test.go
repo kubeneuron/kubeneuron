@@ -1088,6 +1088,63 @@ func TestShowWithdrawnRound(t *testing.T) {
 	checkGolden(t, "incident-withdrawn-round.golden", []byte(out))
 }
 
+// A decided round asks no one: show names the decision, who made it and how,
+// and leaves out the request's deadline and the approve and reject commands,
+// which still apply only to a round no one has decided.
+func TestShowDecidedRound(t *testing.T) {
+	at := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	request := []string{"Step reboot does not run until someone approves it.", "kubeneuronctl approve held --round 2", "kubeneuronctl reject held --round 2"}
+	for _, tc := range []struct {
+		name, decision, channel, want string
+		request                       bool
+	}{
+		{"approved", "approved", "cli", "approval:  round 2 approved by human via cli at 2026-12-09T10:01:00Z; the step has not started yet. Another approve or reject is refused. To end the repair instead of waiting, run kubeneuronctl resolve held\n", false},
+		{"rejected by an older controller", "rejected", "", "approval:  round 2 rejected by human at 2026-12-09T10:01:00Z; the controller has not acted on the rejection yet. Another approve or reject is refused. To end the repair instead of waiting, run kubeneuronctl resolve held\n", false},
+		{"undecided", "", "", "approval:  round 2 (use --round 2 with approve and reject; impact preview is off — set spec.safety.impactPreview.enabled to see what this step affects)\n", true},
+		{"withdrawn", "withdrawn", types.ApprovalChannelProviderUnavailable, "approval:  round 2 withdrawn: the step cannot run while the incident waits for its cloud provider (the reason is below); no decision is needed, and a new request follows when the step can run if it still needs approval\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			audit := []types.AuditEntry{{Time: at, FromState: types.StateEvaluating, ToState: types.StateAwaitingApproval, Actor: "system", Action: "reboot", Result: "approval required"}}
+			if tc.decision != "" {
+				audit = append(audit, types.AuditEntry{Time: at.Add(time.Minute), FromState: types.StateAwaitingApproval, ToState: types.StateAwaitingApproval, Actor: "human",
+					Action: "approval-" + tc.decision, Result: "round 2 " + tc.decision + " via cli"})
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				body := map[string]any{
+					"incident": types.Incident{ID: "held", State: types.StateAwaitingApproval, ApprovalEpoch: 2, Playbook: "pb"},
+					"audit":    audit,
+					"decision": tc.decision, "decision_channel": tc.channel,
+				}
+				// The controller reads a pending request for an approved or
+				// rejected round as well; only a withdrawn round has none.
+				if tc.decision != "withdrawn" {
+					body["approval_step"], body["approval_deadline"] = "reboot", at.Add(-time.Hour)
+				}
+				_ = json.NewEncoder(w).Encode(body)
+			}))
+			defer server.Close()
+			out, err := runCommand(t, server.URL, "incidents", "show", "held")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			for _, line := range strings.SplitAfter(out, "\n") {
+				if strings.HasPrefix(line, "approval:") {
+					got = line
+				}
+			}
+			if got != tc.want {
+				t.Fatalf("approval line %q, want %q:\n%s", got, tc.want, out)
+			}
+			for _, phrase := range append(request, "Without a decision by") {
+				if strings.Contains(out, phrase) != tc.request {
+					t.Fatalf("unexpected presence of %q:\n%s", phrase, out)
+				}
+			}
+		})
+	}
+}
+
 func TestClosedIncidentCommands(t *testing.T) {
 	for _, tc := range []struct {
 		args    []string
