@@ -74,12 +74,12 @@ gates:
 	$(MAKE) verify-generate
 	$(GO) build ./...
 	$(MAKE) lint
-# -timeout 30m, not the default 10m. internal/controller under -race takes
-# ~185s on an idle box; this one also runs kind clusters, docker builds and
-# hardware E2E, and a package that crosses 600s dies with "test timed out" and
-# passes on a quiet re-run. That is the signature of the two unreproducible
-# gate failures nobody could explain — 3.2x headroom is not headroom here.
-	$(GO) test -race -timeout 30m ./...
+# -timeout 60m, not the default 10m. internal/controller under -race takes
+# 22 to 27 minutes on a hosted CI runner; a box that also runs kind clusters,
+# docker builds and hardware E2E is slower, and a package that crosses the
+# limit dies with "test timed out" and passes on a quiet re-run. CI uses the
+# same 60m (.github/workflows/ci.yaml).
+	$(GO) test -race -timeout 60m ./...
 	@for m in $(NESTED_MODULES); do (cd $$m && $(GO) test -race ./...) || exit 1; done
 	$(MAKE) verify-docs
 	$(MAKE) verify-hw-e2e-sweep
