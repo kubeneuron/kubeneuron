@@ -644,6 +644,34 @@ Before you upgrade:
   files since <time>`. A webhook receiver gets the new `kind` value
   `config_not_loaded`; in PagerDuty the alert is closed by a person. Read from
   the code.
+- **Cordon janitor log lines.** After a refusal by the API server (HTTP 403,
+  or a conflict or an invalid object that remains after four attempts), the
+  WARN lines `recording a held cordon failed, will retry` and
+  `recording a cordon kept for an unknown incident failed, will retry` are now
+  written once per controller start or change of leader for each node and
+  hold, not on every pass, and
+  `clearing the cordon bookkeeping of uncordoned nodes failed, will retry` is
+  replaced by
+  `clearing the cordon bookkeeping of a node a human uncordoned failed, will retry`,
+  written once per node (see Changed in the changelog). If you alert on these
+  lines, alert on a single line and on the new text.
+- **Replacement and interruption clean-up log lines.** After a refusal by the
+  API server (HTTP 403, or a conflict or an invalid object that remains after
+  four attempts), the WARN lines
+  `removing an abandoned successor failed; retrying` and
+  `could not release an ended interruption's cordon` are now written once per
+  node and incident per controller start or change of leader, not on every
+  pass (see Changed in the changelog). If you alert on these lines, alert on a
+  single line.
+- **Degraded-taint log lines.** After a refusal by the API server (HTTP 403,
+  or a conflict or an invalid object that remains after four attempts), the
+  WARN lines about the degraded taint that are listed under Changed in the
+  changelog are now written once per node per controller start or change of
+  leader, and
+  `clearing the records of degraded taints removed by hand failed, will retry`
+  is replaced by
+  `clearing the records of a degraded taint removed by hand failed, will retry`.
+  If you alert on these lines, alert on a single line and on the new text.
 
 During and after the upgrade:
 
@@ -699,34 +727,6 @@ During and after the upgrade:
   node of a closed incident cannot be uncordoned (see Fixed in the changelog).
   The PagerDuty alert of that notice is closed by a person. Read from the
   code.
-- **Cordon janitor log lines.** After a refusal by the API server (HTTP 403,
-  or a conflict or an invalid object that remains after four attempts), the
-  WARN lines `recording a held cordon failed, will retry` and
-  `recording a cordon kept for an unknown incident failed, will retry` are now
-  written once per controller start or change of leader for each node and
-  hold, not on every pass, and
-  `clearing the cordon bookkeeping of uncordoned nodes failed, will retry` is
-  replaced by
-  `clearing the cordon bookkeeping of a node a human uncordoned failed, will retry`,
-  written once per node (see Changed in the changelog). If you alert on these
-  lines, alert on a single line and on the new text.
-- **Replacement and interruption clean-up log lines.** After a refusal by the
-  API server (HTTP 403, or a conflict or an invalid object that remains after
-  four attempts), the WARN lines
-  `removing an abandoned successor failed; retrying` and
-  `could not release an ended interruption's cordon` are now written once per
-  node and incident per controller start or change of leader, not on every
-  pass (see Changed in the changelog). If you alert on these lines, alert on a
-  single line.
-- **Degraded-taint log lines.** After a refusal by the API server (HTTP 403,
-  or a conflict or an invalid object that remains after four attempts), the
-  WARN lines about the degraded taint that are listed under Changed in the
-  changelog are now written once per node per controller start or change of
-  leader, and
-  `clearing the records of degraded taints removed by hand failed, will retry`
-  is replaced by
-  `clearing the records of a degraded taint removed by hand failed, will retry`.
-  If you alert on these lines, alert on a single line and on the new text.
 
 Under issuer Operator, start a return to v1.0.0-rc.2 by putting the signing
 key of each CA back into its CA Secret (described below for the v1.0.0-rc.2
