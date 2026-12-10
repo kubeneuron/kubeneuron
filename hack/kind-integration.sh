@@ -2526,6 +2526,18 @@ EOF
 					| [.[1].items[] | select(.metadata.name as $role | any($bound[]; . == $role)) | .rules[]? | select((.apiGroups // []) | index("resource.k8s.io"))]'
 		}
 
+		# controller_dra_rules_are succeeds when the rules of
+		# controller_dra_rules ($1) are exactly the standing rule of the base
+		# role, get on resourceclaims (read only to decide whether a pod holds
+		# a GPU), and, with $2 = dra, the one rule of the DRA opt-in, list on
+		# resourceslices: no other rule, verb or resource name in the group.
+		controller_dra_rules_are() {
+			"$JQ_BIN" -e --arg with "$2" '
+				def rule($resource; $verb): length == 1 and any(.[]; .apiGroups == ["resource.k8s.io"] and .resources == [$resource] and .verbs == [$verb] and ((.resourceNames // []) | length) == 0);
+				(map(select(.resources == ["resourceclaims"])) | rule("resourceclaims"; "get"))
+				and (map(select(.resources != ["resourceclaims"])) | if $with == "dra" then rule("resourceslices"; "list") else length == 0 end)' <<<"$1" >/dev/null 2>&1
+		}
+
 		# controller_can_i asks the apiserver's authorizer directly, through
 		# an authorization.k8s.io/v1 SubjectAccessReview, whether the managed
 		# controller ServiceAccount may <verb> the bare <resource> in group
@@ -2732,15 +2744,19 @@ EOF
 		# false, and api_version and drivers are absent, not merely empty,
 		# because nothing the unserved API did not answer may be echoed back
 		# as if it had been observed. Removing the block must take all three
-		# back. No DRA object is ever written and no ResourceClaim permission
-		# ever exists. (2) is proven twice:
+		# back. No DRA object is ever written; the only ResourceClaim
+		# permission is the standing get of the base role, which the opt-in
+		# neither widens nor removes. (2) is proven twice:
 		# structurally on the cluster roles bound to the controller
 		# (controller_dra_rules) and live against the authorizer
 		# (controller_can_i SubjectAccessReviews),
 		# the latter because the group is unserved here and kubectl's own
 		# can-i cannot ask about it.
-		[[ $(controller_dra_rules) == '[]' ]] || die "the managed controller is already bound to a resource.k8s.io rule before DRA discovery was enabled: $(controller_dra_rules)"
+		dra_rules=$(controller_dra_rules)
+		controller_dra_rules_are "$dra_rules" "" || die "the resource.k8s.io rules bound to the managed controller before DRA discovery was enabled are $dra_rules, want exactly the base role's get resourceclaims rule"
 		controller_can_i no list resourceslices
+		controller_can_i yes get resourceclaims
+		controller_can_i no list resourceclaims
 		digest_before=$("$KUBECTL_BIN" get kubeneuron "$ROOT_NAME" -o jsonpath='{.status.configDigest}')
 		[[ -n $digest_before ]] || die "root $ROOT_NAME reports no status.configDigest before the DRA opt-in"
 		generation_before=$("$KUBECTL_BIN" get kubeneuron "$ROOT_NAME" -o jsonpath='{.metadata.generation}')
@@ -2758,20 +2774,24 @@ EOF
 		dra_rules="[]"
 		while ((SECONDS < deadline)); do
 			dra_rules=$(controller_dra_rules)
-			"$JQ_BIN" -e 'length == 1 and .[0].apiGroups == ["resource.k8s.io"] and .[0].resources == ["resourceslices"] and .[0].verbs == ["list"] and ((.[0].resourceNames // []) | length) == 0' <<<"$dra_rules" >/dev/null 2>&1 && break
+			controller_dra_rules_are "$dra_rules" dra && break
 			sleep 2
 		done
-		"$JQ_BIN" -e 'length == 1 and .[0].apiGroups == ["resource.k8s.io"] and .[0].resources == ["resourceslices"] and .[0].verbs == ["list"] and ((.[0].resourceNames // []) | length) == 0' <<<"$dra_rules" >/dev/null 2>&1 ||
-			die "the resource.k8s.io rules bound to the managed controller after enabling DRA discovery are $dra_rules, want exactly one list resourceslices rule"
+		controller_dra_rules_are "$dra_rules" dra ||
+			die "the resource.k8s.io rules bound to the managed controller after enabling DRA discovery are $dra_rules, want exactly list resourceslices and the base role's get resourceclaims"
 		controller_can_i yes list resourceslices
 		for verb in get watch create update patch delete deletecollection; do
 			controller_can_i no "$verb" resourceslices
 		done
-		for resource in resourceclaims resourceclaimtemplates deviceclasses; do
+		controller_can_i yes get resourceclaims
+		for verb in list watch create update patch delete deletecollection; do
+			controller_can_i no "$verb" resourceclaims
+		done
+		for resource in resourceclaimtemplates deviceclasses; do
 			controller_can_i no get "$resource"
 			controller_can_i no list "$resource"
 		done
-		note "topology: DRA opt-in compiled (digest $digest_before -> $digest_enabled) and the managed controller holds exactly list on resourceslices.resource.k8s.io, nothing else in the group"
+		note "topology: DRA opt-in compiled (digest $digest_before -> $digest_enabled) and the managed controller holds exactly list on resourceslices.resource.k8s.io and the base role's get on resourceclaims, nothing else in the group"
 
 		dra_file="$work_dir/topology-dra-enabled.json"
 		wait_topology "$dra_file" '.dra.state == "not-observed"' "dra.state=not-observed after the controller reloaded the DRA opt-in"
@@ -2812,12 +2832,13 @@ EOF
 		deadline=$((SECONDS + TIMEOUT_SECONDS))
 		while ((SECONDS < deadline)); do
 			dra_rules=$(controller_dra_rules)
-			[[ $dra_rules == '[]' ]] && break
+			controller_dra_rules_are "$dra_rules" "" && break
 			sleep 2
 		done
-		[[ $dra_rules == '[]' ]] || die "the managed controller is still bound to a resource.k8s.io rule after the DRA opt-in was removed: $dra_rules"
+		controller_dra_rules_are "$dra_rules" "" || die "the resource.k8s.io rules bound to the managed controller after the DRA opt-in was removed are $dra_rules, want exactly the base role's get resourceclaims rule"
 		controller_can_i no list resourceslices
 		controller_can_i no get resourceslices
+		controller_can_i yes get resourceclaims
 		topology_fixture_dra=0
 		repost_managed_agent_report dra-disable
 		wait_topology "$dra_file" '.dra.state == "disabled" and .topology == "whole-device"' "whole-device with DRA disabled after the opt-in was removed"
