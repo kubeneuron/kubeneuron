@@ -77,115 +77,92 @@ jobs:
           fi
           echo "docs_only=$docs_only" | tee -a "$GITHUB_OUTPUT"
 
-  build-and-test:
-    name: ${{ matrix.name }}
-    # Go tests read pages of docs/, so amd64 runs every step for a
-    # documentation-only change too.
+  # Each required check sees the individual result of every job on its architecture.
+  go-amd64-other:
     needs: changes
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: build-and-test
-            runner: ubuntu-latest
-            arch: amd64
-          - name: build-and-test-arm64
-            runner: ubuntu-24.04-arm
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
-    services:
-      postgres:
-        image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
-        env:
-          POSTGRES_PASSWORD: test
-          POSTGRES_DB: kubeneuron
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+    uses: ./.github/workflows/go-tests.yaml
+    with:
+      arch: amd64
+      group: "other"
+      docs_only: ${{ needs.changes.outputs.docs_only == 'true' }}
+
+  go-amd64-0:
+    needs: changes
+    uses: ./.github/workflows/go-tests.yaml
+    with:
+      arch: amd64
+      group: "0"
+      docs_only: ${{ needs.changes.outputs.docs_only == 'true' }}
+
+  go-amd64-1:
+    needs: changes
+    uses: ./.github/workflows/go-tests.yaml
+    with:
+      arch: amd64
+      group: "1"
+      docs_only: ${{ needs.changes.outputs.docs_only == 'true' }}
+
+  go-amd64-2:
+    needs: changes
+    uses: ./.github/workflows/go-tests.yaml
+    with:
+      arch: amd64
+      group: "2"
+      docs_only: ${{ needs.changes.outputs.docs_only == 'true' }}
+
+  build-and-test:
+    needs: [go-amd64-other, go-amd64-0, go-amd64-1, go-amd64-2]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: ${{ matrix.arch == 'amd64' && '0' || '1' }}
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
-        with:
-          go-version: "1.27.5"
-          cache: true
-
-      - name: Test the nested module tag check
-        if: matrix.arch == 'amd64'
-        run: make test-verify-module-tags
-
-      - name: Compare nested module sources with their required tags
-        if: matrix.arch == 'amd64'
-        run: |
-          if ! make verify-module-tags; then
-            echo "::warning::Nested module tag check failed. See the check output above. Release preflight requires a passing check."
-          fi
-
-      - name: Verify generated code
-        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
-        run: make verify-generate
-
-      - name: Third-party licenses are current
-        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
-        run: make verify-licenses
-
-      - name: SQLite driver with the modernc.org/libc version it requires
-        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
-        run: make verify-sqlite-libc
-
-      - name: Build
-        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
-        run: make build
-
-      - name: Vet
-        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
-        run: go vet ./...
-
-      - name: Root module tidy
-        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
-        # A dependency the root module imports must be required directly,
-        # not marked indirect, and go.sum must hold what the build needs.
-        run: go mod tidy -diff
-
-      - name: Adapter contract modules (pkg/accelerator, pkg/cloud)
-        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
-        # Each has its own go.mod, so the root ./... does not reach them. They
-        # must stay standard-library only and tidy.
-        run: |
-          make verify-adapter-modules
-          for m in pkg/accelerator pkg/cloud; do
-            (
-              cd "$m"
-              go vet ./...
-              go mod tidy -diff
-              go test -race -count=1 ./...
-            )
-          done
-
-      - name: Test (both store backends)
-        if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
+      - name: Require build and every controller shard
         env:
-          KUBENEURON_TEST_POSTGRES_DSN: postgres://postgres:test@127.0.0.1:5432/kubeneuron?sslmode=disable
-          # The panel tests under web/ run the panel in the Node.js of the
-          # runner image. Without node they fail here instead of skipping,
-          # which go test without -v would not show.
-          KUBENEURON_TEST_REQUIRE_NODE: "1"
-        # -timeout 60m, not the default 10m per package. internal/controller
-        # under -race takes 22 to 27 minutes on a hosted amd64 runner, and a
-        # runner under load crossed the earlier 30m and died with "test timed
-        # out" — an unexplained red that passes on re-run, which is the most
-        # expensive kind of CI failure there is. The job sets no
-        # timeout-minutes, so GitHub's 360 leaves room for the rest of it.
-        run: |
-          node --version
-          go test -race -count=1 -timeout 60m ./...
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: test "$RESULTS" = 'success success success success'
+
+  go-arm64-other:
+    needs: changes
+    uses: ./.github/workflows/go-tests.yaml
+    with:
+      arch: arm64
+      group: "other"
+      docs_only: ${{ needs.changes.outputs.docs_only == 'true' }}
+
+  go-arm64-0:
+    needs: changes
+    uses: ./.github/workflows/go-tests.yaml
+    with:
+      arch: arm64
+      group: "0"
+      docs_only: ${{ needs.changes.outputs.docs_only == 'true' }}
+
+  go-arm64-1:
+    needs: changes
+    uses: ./.github/workflows/go-tests.yaml
+    with:
+      arch: arm64
+      group: "1"
+      docs_only: ${{ needs.changes.outputs.docs_only == 'true' }}
+
+  go-arm64-2:
+    needs: changes
+    uses: ./.github/workflows/go-tests.yaml
+    with:
+      arch: arm64
+      group: "2"
+      docs_only: ${{ needs.changes.outputs.docs_only == 'true' }}
+
+  build-and-test-arm64:
+    needs: [go-arm64-other, go-arm64-0, go-arm64-1, go-arm64-2]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require build and every controller shard
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: test "$RESULTS" = 'success success success success'
 
   # This commit's images for the kind jobs of one architecture, built once
   # per run rather than in each of them, the way the kind scripts build them

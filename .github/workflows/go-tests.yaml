@@ -1,0 +1,132 @@
+name: Go build and race tests
+
+on:
+  workflow_call:
+    inputs:
+      arch:
+        required: true
+        type: string
+      group:
+        required: true
+        type: string
+      docs_only:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ inputs.arch == 'amd64' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}
+    env:
+      # Go tests read pages of docs/, so amd64 runs every step for a
+      # documentation-only change too; arm64 skips its test steps then.
+      BUILD_AND_TEST: ${{ inputs.group == 'other' && (!inputs.docs_only || inputs.arch == 'amd64') }}
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: kubeneuron
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ inputs.arch == 'amd64' && inputs.group == 'other' && '0' || '1' }}
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: ${{ !inputs.docs_only || inputs.arch == 'amd64' }}
+        with:
+          go-version: "1.27.5"
+          cache: true
+
+      - name: Test the nested module tag check
+        if: inputs.arch == 'amd64' && inputs.group == 'other'
+        run: make test-verify-module-tags
+
+      - name: Compare nested module sources with their required tags
+        if: inputs.arch == 'amd64' && inputs.group == 'other'
+        run: |
+          if ! make verify-module-tags; then
+            echo "::warning::Nested module tag check failed. See the check output above. Release preflight requires a passing check."
+          fi
+
+      - name: Verify generated code
+        if: env.BUILD_AND_TEST == 'true'
+        run: make verify-generate
+
+      - name: Third-party licenses are current
+        if: env.BUILD_AND_TEST == 'true'
+        run: make verify-licenses
+
+      - name: SQLite driver with the modernc.org/libc version it requires
+        if: env.BUILD_AND_TEST == 'true'
+        run: make verify-sqlite-libc
+
+      - name: Build
+        if: env.BUILD_AND_TEST == 'true'
+        run: make build
+
+      - name: Vet
+        if: env.BUILD_AND_TEST == 'true'
+        run: go vet ./...
+
+      - name: Root module tidy
+        if: env.BUILD_AND_TEST == 'true'
+        # A dependency the root module imports must be required directly,
+        # not marked indirect, and go.sum must hold what the build needs.
+        run: go mod tidy -diff
+
+      - name: Adapter contract modules (pkg/accelerator, pkg/cloud)
+        if: env.BUILD_AND_TEST == 'true'
+        # Each has its own go.mod, so the root ./... does not reach them. They
+        # must stay standard-library only and tidy.
+        run: |
+          make verify-adapter-modules
+          for m in pkg/accelerator pkg/cloud; do
+            (
+              cd "$m"
+              go vet ./...
+              go mod tidy -diff
+              go test -race -count=1 ./...
+            )
+          done
+
+      - name: Test other packages (both store backends)
+        if: env.BUILD_AND_TEST == 'true'
+        env:
+          KUBENEURON_TEST_POSTGRES_DSN: postgres://postgres:test@127.0.0.1:5432/kubeneuron?sslmode=disable
+          # The panel tests under web/ run the panel in the Node.js of the
+          # runner image. Without node they fail here instead of skipping,
+          # which go test without -v would not show.
+          KUBENEURON_TEST_REQUIRE_NODE: "1"
+        shell: bash
+        run: |
+          node --version
+          controller=$(go list ./internal/controller)
+          go list -race ./... | grep -Fxv "$controller" > "$RUNNER_TEMP/other-packages"
+          mapfile -t packages < "$RUNNER_TEMP/other-packages"
+          go test -race -count=1 -timeout 60m "${packages[@]}"
+
+      # Both test steps use -timeout 60m, not the default 10m per package.
+      # Before the split, internal/controller under -race took 22 to 27
+      # minutes on a hosted amd64 runner, and a runner under load crossed
+      # an earlier 30m limit with "test timed out". A shard's hosted time
+      # is not measured yet, so the limit stays. The job sets no
+      # timeout-minutes, so GitHub's 360 applies.
+      - name: Test controller shard (both store backends)
+        if: inputs.group != 'other' && (!inputs.docs_only || inputs.arch == 'amd64')
+        env:
+          SHARD: ${{ inputs.group }}
+          KUBENEURON_TEST_POSTGRES_DSN: postgres://postgres:test@127.0.0.1:5432/kubeneuron?sslmode=disable
+          KUBENEURON_TEST_REQUIRE_NODE: "1"
+        run: |
+          pattern=$(python3 hack/controller-race-shard.py "$SHARD")
+          go test -race -count=1 -timeout 60m -run "$pattern" ./internal/controller
