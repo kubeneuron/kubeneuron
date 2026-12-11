@@ -130,7 +130,13 @@ panel's Readiness page). `kubeneuronctl nodes` shows, under
 
 While KubeNeuron replaces a node, the alert fires for the machine the
 replacement removed, a few minutes after its agent stopped, and can keep
-firing for about an hour. That alert opens no incident.
+firing for about an hour. The controller ignores the alert if it finds the
+original Node gone. In a remove-first replacement, an alert that arrives
+after the delete request and before the deletion is confirmed can open a
+separate `agent-down` incident; once the original Node is gone and the
+replacement's cloud operation has settled, it is marked `SUPERSEDED` if the
+replacement ended with a verified new node, and handed to a person if it
+ended without one.
 While the cluster still has the old Node with the same UID,
 the alert can appear as `replaced-node-signal` in the audit trail of the
 replacement incident. If the Node is gone when the alert arrives, or its

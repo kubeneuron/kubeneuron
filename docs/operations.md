@@ -2307,7 +2307,7 @@ notification that the restore keeps failing.
     A Quick or Extended health check is not refused on such a node: a
     diagnostic needs an unpartitioned GPU, a DCGM that answers the agent, and
     the driver and DCGM versions that the profile names, not a reset. This is
-    checked in unit tests. On an EKS cluster with one NVIDIA T4, the Profile column showed the selected runtime profile with its DCGM runtime. The agent reported degraded readiness because physical-device reset was unavailable, and the readiness decision was `ObservedOnly` with `ResetUnavailable`. With that profile, KubeNeuron admitted a Quick health check and it completed. Seen once. The node's
+    checked in unit tests. On an EKS cluster with one NVIDIA T4, the Profile column named the selected runtime profile. The agent reported degraded readiness because physical-device reset was unavailable, and the readiness decision was `ObservedOnly` with `ResetUnavailable`. With that profile, KubeNeuron admitted a Quick health check and it completed. Seen once. The node's
     readiness decision is `ObservedOnly` with reason `ResetUnavailable` and
     required action `replace_node_to_repair`; a request for an accelerator
     action on it is `Blocked` with the same reason. Where the agent has no
@@ -2665,8 +2665,8 @@ During an update with no agent in trouble, the condition can also say
 Seen on a kind cluster.
 
 The condition can also say this while the agent Pod starts on a node that has
-just joined the cluster, including a replacement node. Seen once on a GKE
-cluster with NVIDIA T4 nodes. If the message stays, run the command it gives.
+just joined the cluster, including a replacement node.
+If the message stays, run the command it gives.
 
 Fix the setting that prevented the agent from starting, or use
 `spec.agent.nodeSelector` to exclude the affected node if it should run
