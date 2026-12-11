@@ -1340,14 +1340,14 @@ func orNone(s string) string {
 // the open incident needs.
 func (c *Controller) captureCloudIdentity(ctx context.Context, sig types.Signal, force bool) signalNode {
 	// Only a new incident needs a snapshot, and a signal of an incident that
-	// removed its machine: the snapshot says whether that machine sent it. The
-	// transaction checks again: a concurrent opener makes this read redundant,
-	// while an incident that ends or removes its machine before the
-	// transaction stops it, and the transaction runs again after a forced
-	// read (never silent re-pinning).
+	// removed its machine or is removing it: the snapshot says whether that
+	// machine sent it. The transaction checks again: a concurrent opener makes
+	// this read redundant, while an incident that ends or removes its
+	// machine before the transaction stops it, and the transaction runs again
+	// after a forced read (never silent re-pinning).
 	if !force {
 		if open, err := c.store.GetOpenIncident(ctx, sig.Target, sig.Class); err == nil {
-			if removedMachine(open) == nil {
+			if signalMachine(open) == nil {
 				return signalNode{}
 			}
 		} else if !errors.Is(err, store.ErrNotFound) {

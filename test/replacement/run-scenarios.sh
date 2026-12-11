@@ -83,16 +83,25 @@ resolved() {
 # removed the machine. On AKS the Node is gone before the delete answers; the
 # managed rule, an agent seen in the last hour and not since, still fires for
 # it, and the controller ignores an alert for a node that no longer exists.
-# The rule fires minutes after the agent's last registration, and the
-# controller also ignores an agent-down alert for a node whose agent
-# registered after the alert started. So a machine that is still there is
-# paused first, and the alert starts more than a second later, after any
-# registration sent before the pause. The caller removes the machine after
-# the alert: a pause takes no time, and the alert has to reach the incident
-# before its quiet window ends.
 removed_machine_alert() {
-  local paused
-  if ! aks_order; then
+  if aks_order; then agent_down_alert "$1"; else agent_down_alert "$1" pause; fi
+  if aks_order; then
+    wait_until agent_down_ignored "$1"
+    audit_matches 'all(.audit[]; .params.signal_class != "agent-down" or .params.removal == "unconfirmed")'
+  else
+    wait_until audit_matches 'any(.audit[]; .action=="replaced-node-signal" and .params.signal_class=="agent-down" and .params.alertname=="KubeNeuronAgentDown")'
+  fi
+}
+# vmalert reports the agent on node $1 down. The rule fires minutes after the
+# agent's last registration, and the controller ignores an agent-down alert
+# for a node whose agent registered after the alert started. So with $2 set to
+# pause, a machine that is still there is paused first, and the alert starts
+# more than a second later, after any registration sent before the pause. The
+# caller removes the machine after the alert: a pause takes no time, and the
+# alert has to reach the incident before its quiet window ends.
+agent_down_alert() {
+  if [[ ${2:-} == pause ]]; then
+    local paused
     docker pause "$1" >/dev/null
     paused=$(date +%s)
     until (( $(date +%s) >= paused + 2 )); do sleep 0.2; done
@@ -100,12 +109,16 @@ removed_machine_alert() {
   jq -nc --arg node "$1" '[{labels: {alertname: "KubeNeuronAgentDown", severity: "warning", job: "kubeneuron-agent", node: $node},
     annotations: {summary: ("kubeneuron-agent down on " + $node)}, startsAt: (now | todate)}]' |
     curl -fsS --max-time 5 -H "@$WEBHOOK_HEADER" -H 'Content-Type: application/json' -d @- "$API_URL/webhooks/vmalert/api/v2/alerts" >/dev/null
-  if aks_order; then
-    wait_until agent_down_ignored "$1"
-    audit_matches 'all(.audit[]; .params.signal_class != "agent-down")'
-  else
-    wait_until audit_matches 'any(.audit[]; .action=="replaced-node-signal" and .params.signal_class=="agent-down" and .params.alertname=="KubeNeuronAgentDown")'
-  fi
+}
+# The delete of the machine behind node $1 is sent and the cloud has not
+# confirmed it: the machine still runs, and its agent is reported down as it
+# goes. The incident removing it records the alert, marked as recorded before
+# the confirmation, and no incident opens for it.
+unconfirmed_delete_alert() {
+  agent_down_alert "$1" pause
+  wait_until audit_matches 'any(.audit[]; .action=="replaced-node-signal" and .params.signal_class=="agent-down" and .params.removal=="unconfirmed")'
+  audit_matches '.incident.remove_first.phase=="deleting" and (.incident.remove_first.outcome // "")==""'
+  api incidents | jq -e --arg node "$1" 'all(.[]; .target.node != $node or .class != "agent-down")' >/dev/null
 }
 agent_down_ignored() {
   "${k[@]}" -n rehearsal logs deploy/rehearsal-controller >"$EVIDENCE_DIR/agent-down-controller.log" &&
@@ -187,8 +200,10 @@ join_created() {
 # The machine behind Node $1, provider ID $2, goes and then its Node, while the
 # delete runs: the incident, as the diagnostics route shows it, must not
 # record the jq condition $3, the delete's answer, before the Node is gone.
+# With $4 set to alert, its agent is reported down first.
 delete_gone() {
   wait_until gate_seen "deleted-$1"
+  if [[ ${4:-} == alert ]]; then unconfirmed_delete_alert "$1"; fi
   remove_worker "$1" "$2"
   local diagnostics=${audit%.json}-diagnostics.json
   api "incidents/$id/diagnostics" >"$diagnostics"
@@ -381,7 +396,7 @@ if aks_order; then
   # The pool grows first: the final Node joins before the delete is sent,
   # and the successor's Node goes before the delete answers.
   join_created aks-gpu-12345678-vmss000002
-  delete_gone "$successor" "$successor_id" "$replace_answered"
+  delete_gone "$successor" "$successor_id" "$replace_answered" alert
 fi
 if [[ ${REPLACEMENT_PROVIDER:-aws} == gke ]]; then
   wait_until audit_matches '.incident.remove_first.phase=="done" and .incident.remove_first.state.size=="1" and (.incident.remove_first.state.resize_diff|strings|length)>0 and any(.audit[];.action=="remove-first-planned")'

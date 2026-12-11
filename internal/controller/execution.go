@@ -1532,6 +1532,7 @@ func (c *Controller) quarantine(ctx context.Context, inc *types.Incident, reason
 }
 
 func (c *Controller) quarantineAfterStep(ctx context.Context, inc *types.Incident, reason handover, completed bool) error {
+	reason = c.withRemovingSignals(ctx, inc, reason)
 	if err := c.handOver(ctx, inc, "system", "quarantine", reason, completed); err != nil {
 		return err
 	}

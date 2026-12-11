@@ -57,6 +57,8 @@ type gkePool struct {
 	// after the checks, before the provider looks for it; goneMeanwhile,
 	// after the record, before the delete, which refuse then answers.
 	takenFirst, goneMeanwhile bool
+	// beforeDelete runs after the record, before the delete is sent.
+	beforeDelete func()
 }
 
 type gkeHold int
@@ -191,6 +193,12 @@ func (g *gkePool) ReplacePinnedNodeWithIntent(ctx context.Context, pin cloud.Nod
 	}
 	if err := g.hold(ctx, holdBeforeDelete); err != nil {
 		return "", err
+	}
+	g.gmu.Lock()
+	before := g.beforeDelete
+	g.gmu.Unlock()
+	if before != nil {
+		before()
 	}
 	g.gmu.Lock()
 	g.deletes++
