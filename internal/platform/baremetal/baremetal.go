@@ -340,6 +340,16 @@ func (p *Platform) EvictWorkload(ctx context.Context, w platform.Workload) error
 	return fmt.Errorf("baremetal: targeted workload eviction is not supported without an orchestrator")
 }
 
+// ClaimsHoldGPU is not supported on plain bare metal: there are no claims.
+func (p *Platform) ClaimsHoldGPU(ctx context.Context, w platform.Workload) (bool, error) {
+	return false, fmt.Errorf("baremetal: targeted workload eviction is not supported without an orchestrator")
+}
+
+// WaitWorkloadsGone is not supported on plain bare metal: nothing is evicted.
+func (p *Platform) WaitWorkloadsGone(ctx context.Context, node string, ws []platform.Workload) error {
+	return fmt.Errorf("baremetal: targeted workload eviction is not supported without an orchestrator")
+}
+
 func (p *Platform) runHook(ctx context.Context, script, verb, node string) error {
 	if script == "" {
 		return nil // noop by configuration

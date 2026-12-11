@@ -113,12 +113,28 @@ func checkpointBudget(ctx context.Context, step *playbook.Step) time.Duration {
 // will skip — finished, a mirror or DaemonSet pod, or an unmanaged pod on a
 // non-forced drain — is neither asked nor waited for. For evict_gpu_workload
 // it is the GPU holders, which that step evicts whatever their drain
-// exclusion. The count of what was listed comes back too, for the audit row.
-func (c *Controller) checkpointCandidates(ctx context.Context, policy checkpoint.Policy, inc *types.Incident, op string, force bool) (candidates []platform.Workload, listed int, err error) {
+// exclusion, decided by resolveGPUClaims as the step decides it; reader
+// names the caller in the log. A claim that cannot be read fails nothing
+// here: the pod counts as a GPU holder and unreadable names it with the
+// reason word, for the caller's audit row (claimNote). The count of what was
+// listed comes back too.
+func (c *Controller) checkpointCandidates(ctx context.Context, policy checkpoint.Policy, inc *types.Incident, op string, force bool, reader string) (candidates []platform.Workload, listed int, unreadable map[string]string, err error) {
 	workloads, err := c.platform.NodeWorkloads(ctx, inc.Target.Node)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
+	if op == "evict_gpu_workload" {
+		unreadable, _ = c.resolveGPUClaims(ctx, inc, inc.Target.Node, reader, workloads, false)
+	}
+	candidates = checkpointCandidatesOf(workloads, policy, inc, op, force)
+	return candidates, len(workloads), unreadable, nil
+}
+
+// checkpointCandidatesOf is checkpointCandidates over workloads already
+// listed. The evict step hands it the workloads whose GPU use it has already
+// resolved, claims included, so the pods it asks are drawn from the very set
+// it then evicts.
+func checkpointCandidatesOf(workloads []platform.Workload, policy checkpoint.Policy, inc *types.Incident, op string, force bool) (candidates []platform.Workload) {
 	for _, w := range workloads {
 		// The one eligibility function ("One eligibility function" in
 		// docs/workload-safe-recovery-design.md): the request, the advisory
@@ -132,7 +148,7 @@ func (c *Controller) checkpointCandidates(ctx context.Context, policy checkpoint
 		}
 		candidates = append(candidates, w)
 	}
-	return candidates, len(workloads), nil
+	return candidates
 }
 
 // checkpointDryRunProjection is the read-only half of the pre-phase for a
@@ -157,13 +173,13 @@ func (c *Controller) checkpointDryRunProjection(ctx context.Context, inc *types.
 	if _, ok := c.platform.(platform.WorkloadCheckpointer); !ok {
 		return "; checkpoint coordination would be skipped (platform does not support it)"
 	}
-	candidates, listed, err := c.checkpointCandidates(ctx, policy, inc, op, drainForce(step))
+	candidates, listed, unreadable, err := c.checkpointCandidates(ctx, policy, inc, op, drainForce(step), "checkpoint dry-run projection")
 	if err != nil {
 		c.log.Warn("checkpoint dry-run projection unavailable", "incident", inc.ID, "node", inc.Target.Node, "err", err)
 		return "; checkpoint projection unavailable (workload listing failed)"
 	}
 	return fmt.Sprintf("; checkpoint coordination would request %d candidate workload(s) of %d listed",
-		len(candidates), listed)
+		len(candidates), listed) + claimNote(unreadable)
 }
 
 // checkpointTracked is one workload a request went out to, or one carrying a
@@ -230,6 +246,10 @@ type checkpointSummary struct {
 // budget is spent. It never returns an error: the step's own disruption
 // follows whatever happened here.
 //
+// For evict_gpu_workload the candidates come from evictSet, the node's
+// workloads as the step resolved them before this phase; drain lists the node
+// itself.
+//
 // A disabled policy returns before touching the platform, the store, or a
 // metric, so an installation that never asked for the feature runs exactly the
 // code it ran before.
@@ -247,7 +267,7 @@ type checkpointSummary struct {
 // either, and the one row that says so is attempted under an already
 // cancelled child of the step's ctx for the same reason. The audit trail of
 // the pre-phase is best effort in exactly those cases; the reserve is not.
-func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incident, step *playbook.Step, op string) checkpointSummary {
+func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incident, step *playbook.Step, op string, evictSet []platform.Workload) checkpointSummary {
 	summary := checkpointSummary{counts: map[checkpoint.Outcome]int{}}
 	if !checkpointOpCoordinates(op) {
 		return summary
@@ -307,7 +327,17 @@ func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incide
 		return skip(coordCtx, "platform "+c.platform.Name()+" does not support checkpoint coordination")
 	}
 
-	candidates, listed, err := c.checkpointCandidates(coordCtx, policy, inc, op, drainForce(step))
+	var candidates []platform.Workload
+	var listed int
+	var err error
+	if op == "evict_gpu_workload" {
+		// The evict step has listed the node and resolved each pod's GPU use
+		// already; asking from a second listing could ask a pod it will not
+		// evict, or miss one it will.
+		candidates, listed = checkpointCandidatesOf(evictSet, policy, inc, op, drainForce(step)), len(evictSet)
+	} else {
+		candidates, listed, _, err = c.checkpointCandidates(coordCtx, policy, inc, op, drainForce(step), "checkpoint "+op)
+	}
 	if err != nil {
 		// Coordination could not even see the node. That is one unreachable
 		// answer for the step, with an audit row attempted under the budget,

@@ -620,3 +620,96 @@ func TestStandbyRuntimeReloadDoesNotWriteLeaderOwnedNodePauses(t *testing.T) {
 		t.Fatalf("leader pause set = %+v, %v; want leader-intent paused", current, err)
 	}
 }
+
+// A poll whose files fail to load, by content or by read, keeps the digest in
+// force and has the controller hold steps; the failure is told once it
+// repeats, and cleared by the next good load or by the files going back.
+func TestReloadThatFailsHoldsStepsUntilTheFilesLoad(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	playbooks := filepath.Join(dir, "playbooks")
+	if err := os.MkdirAll(playbooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	policies := filepath.Join(dir, "runtime.yaml")
+	if err := os.WriteFile(policies,
+		[]byte("policies:\n  - match: {class: gsp-error}\n    playbook: observe\nsafety: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(playbooks, "observe.yaml"),
+		[]byte("name: observe\ntarget: gpu\nsteps:\n  - name: observe\n    action: notify.observe\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	windows := filepath.Join(dir, "windows.yaml")
+	if err := os.WriteFile(windows, []byte("windows: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := storesqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ctrl := controller.New(st, nil, nil, nil, nil, nil, nil, nil,
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	api := httpapi.New(ctrl)
+	paths := runtimeConfigPaths{policies: policies, playbooks: playbooks, windows: windows}
+	var logged strings.Builder
+	logSink := slog.New(slog.NewTextHandler(&logged, nil))
+	if err := applyRuntimeConfig(ctx, ctrl, api, paths, logSink); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := runtimeConfigDigest(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poll := func() string {
+		return reloadRuntimeConfig(ctx, ctrl, api, paths, logSink, false, true, loaded)
+	}
+	failing := func() bool {
+		_, failing := ctrl.ConfigReloadFailedAt()
+		return failing
+	}
+
+	if err := os.WriteFile(windows, []byte("windows:\n  - {name: w, starts_at: 2026-01-02T00:00:00Z, ends_at: 2026-01-01T00:00:00Z}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := poll(); got != loaded || failing() {
+		t.Fatalf("one failed poll: digest %q, failure told %v; want the loaded digest and nothing told yet", got, failing())
+	}
+	if got := poll(); got != loaded || !failing() {
+		t.Fatalf("repeated failed poll: digest %q, failure told %v; want the loaded digest and the failure told", got, failing())
+	}
+	if !strings.Contains(logged.String(), "runtime configuration reload failed") {
+		t.Fatalf("log %q, want the failure named", logged.String())
+	}
+
+	if err := os.WriteFile(windows, []byte("windows:\n  - {name: w, starts_at: 2026-01-01T00:00:00Z, ends_at: 2026-01-02T00:00:00Z}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if loaded = poll(); failing() {
+		t.Fatal("failure still told after the corrected files loaded")
+	}
+
+	// Unreadable files: the digest cannot be taken, which holds steps too.
+	if err := os.Chmod(windows, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(windows, 0o644) })
+	if _, err := os.ReadFile(windows); err == nil {
+		t.Skip("the file stays readable, as for root")
+	}
+	logged.Reset()
+	poll()
+	if got := poll(); got != loaded || !failing() {
+		t.Fatalf("unreadable files: digest %q, failure told %v; want the loaded digest and the failure told", got, failing())
+	}
+	if !strings.Contains(logged.String(), "runtime configuration reload failed") {
+		t.Fatalf("log %q, want the unreadable files named", logged.String())
+	}
+	if err := os.Chmod(windows, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := poll(); got != loaded || failing() {
+		t.Fatalf("files readable again: digest %q, failure told %v; want the loaded digest and nothing told", got, failing())
+	}
+}

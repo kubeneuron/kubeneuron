@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -49,6 +50,28 @@ var ErrNodeNotFound = errors.New("no node of that name exists")
 // the operation was refused before the provider was called: nothing was done
 // to the machine.
 var ErrCloudNotAsked = errors.New("the cloud provider was not asked")
+
+// ErrNodeChangeRefused is in the chain of the error of a change to a Node's
+// cordon or its bookkeeping (CordonForOwner, ReleaseCordonOwners, the cordon
+// janitor's marks and clean-ups), or to its degraded taint or that taint's
+// bookkeeping (ApplyDegradedTaint, RemoveDegradedTaint,
+// UpdateDegradedTaintOwners, MarkDegradedTaintUnknown,
+// ForgetDegradedTaintUnknown, ClearDegradedTaintRecords), when the Kubernetes
+// API answered the write itself and did not take it: it refused it (an
+// admission policy, a webhook, missing rights), or the Node changed under every
+// attempt. A failed read, a timeout or a server error is not one: they say
+// nothing about whether the write would be taken.
+var ErrNodeChangeRefused = errors.New("the Kubernetes API did not take the change to the node")
+
+// NodeChangeRefused names the node of a refused change when one call changes
+// several nodes. Err has ErrNodeChangeRefused in its chain.
+type NodeChangeRefused struct {
+	Node string
+	Err  error
+}
+
+func (e NodeChangeRefused) Error() string { return "node " + e.Node + ": " + e.Err.Error() }
+func (e NodeChangeRefused) Unwrap() error { return e.Err }
 
 // CloudNotAsked marks err as a refusal before the provider was called. Its
 // message stays err's.
@@ -148,7 +171,29 @@ type Workload struct {
 	// platforms without node identity; NodeWorkloads callers may assume the
 	// node they asked for.
 	Node string
+	// ResourceClaims names the Dynamic Resource Allocation claims, in the
+	// workload's namespace, that its pod uses. Left empty for node
+	// infrastructure (see UsesGPU) and on platforms without DRA.
+	ResourceClaims []string
+	// UnrecordedClaims names the pod's claim entries (spec.resourceClaims[].name)
+	// made from a claim template whose claim is not recorded yet, so the step
+	// that reads the claims cannot take them as no claim and can name them.
+	UnrecordedClaims []string
 }
+
+// ClaimReadError says why a workload's resource claim could not be read. Its
+// text is KubeNeuron's own; the API's error is in Err, for the log only.
+type ClaimReadError struct {
+	Claim  string
+	Reason string
+	Err    error
+}
+
+func (e *ClaimReadError) Error() string {
+	return fmt.Sprintf("resource claim %q could not be read (%s)", e.Claim, e.Reason)
+}
+
+func (e *ClaimReadError) Unwrap() error { return e.Err }
 
 // DrainExclusion is the reason a Drain skips a workload. It is the
 // platform-neutral spelling of what `kubectl drain` decides per pod, carried
@@ -259,6 +304,13 @@ type Platform interface {
 	// EvictWorkload removes a single workload (targeted restart for
 	// contained errors like XID 94).
 	EvictWorkload(ctx context.Context, w Workload) error
+	// WaitWorkloadsGone returns once none of ws is left on the node, and
+	// fails when ctx ends first.
+	WaitWorkloadsGone(ctx context.Context, node string, ws []Workload) error
+	// ClaimsHoldGPU reports whether one of w's resource claims is allocated
+	// a device of an accelerator driver. It fails with a *ClaimReadError
+	// when a claim cannot be read.
+	ClaimsHoldGPU(ctx context.Context, w Workload) (bool, error)
 }
 
 // CordonedNode is a node this product cordoned, with the reason it recorded.
@@ -461,7 +513,9 @@ type UnknownCordonKeeper interface {
 	// nodes a human has uncordoned after MarkCordonUnknownIfOwner kept them, so
 	// one `kubectl uncordon` returns the node to service. It removes
 	// karpenter.sh/do-not-disrupt only when KubeNeuron set it and the node
-	// carries no takeover. It reports the nodes it cleaned.
+	// carries no takeover. It reports the nodes it cleaned. A node whose
+	// change the Kubernetes API refused does not stop the others; its refusal
+	// is in the returned error as a NodeChangeRefused.
 	ClearUnknownCordonsReleasedByHand(ctx context.Context) ([]string, error)
 	// ForgetUnknownCordon undoes MarkCordonUnknownIfOwner for one hold when
 	// the notice could not be sent, so the next pass marks and notifies
@@ -785,7 +839,8 @@ type WorkloadContextResolver interface {
 // resource.k8s.io/v1 AND of the node's Pods is reported as
 // topology.DRANotObserved with a reason, which the classifier refuses; an
 // observed result must set PodsInspected or the classifier treats it as
-// invalid. ResourceClaim objects themselves are never read. An
+// invalid. The observation reads no ResourceClaim object (only
+// Platform.ClaimsHoldGPU, for the evict_gpu_workload step, does). An
 // implementation must bound its own time and must never block reconciliation
 // on an unavailable API.
 type DRAObserver interface {

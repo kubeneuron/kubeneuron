@@ -179,6 +179,35 @@ func TestCandidatesListReadsEveryPage(t *testing.T) {
 	}
 }
 
+// An empty list prints "items": [], as the API sends it, not null.
+func TestEmptyListPrintsAnEmptyItemsList(t *testing.T) {
+	empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, `{"items":[]}`)
+	}))
+	t.Cleanup(empty.Close)
+	for _, tc := range []struct{ args, server string }{
+		{"readiness --json", fleetServer(t, 0).URL},
+		{"candidates list", empty.URL},
+		{"health-check list", empty.URL},
+		{"simulate list", empty.URL},
+		{"autonomy list", empty.URL},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			out, err := executeCLI(tc.server, append([]string{"--token", "test-token"}, strings.Fields(tc.args)...)...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var list map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(out), &list); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			if string(list["items"]) != "[]" {
+				t.Fatalf("items %s, want []: %s", list["items"], out)
+			}
+		})
+	}
+}
+
 func TestExplicitPageLimit(t *testing.T) {
 	for _, path := range []string{"audit-events", "runtime-contracts coverage --vendor nvidia", "runtime-qualifications list"} {
 		for _, limit := range []string{"", "1", "500", "0", "-1", "501"} {

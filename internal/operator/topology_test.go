@@ -84,9 +84,18 @@ func TestCompileSnapshotOmitsTopologyClassifierUnlessDRAEnabled(t *testing.T) {
 
 var draReadOnlyRule = rbacv1.PolicyRule{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceslices"}, Verbs: []string{"list"}}
 
+// claimReadRule is the base role's one rule of the group: the
+// evict_gpu_workload step gets, one by one, the claims the Pods on its node
+// reference. Every installation holds it (TestControllerPermissionsAreTheListedOnes).
+var claimReadRule = rbacv1.PolicyRule{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceclaims"}, Verbs: []string{"get"}}
+
+// draRules returns the rules of the group other than the base claim read.
 func draRules(rules []rbacv1.PolicyRule) []rbacv1.PolicyRule {
 	var out []rbacv1.PolicyRule
 	for _, rule := range rules {
+		if reflect.DeepEqual(rule, claimReadRule) {
+			continue
+		}
 		if containsString(rule.APIGroups, "resource.k8s.io") || containsString(rule.APIGroups, "*") {
 			out = append(out, rule)
 		}
@@ -98,12 +107,15 @@ func draRules(rules []rbacv1.PolicyRule) []rbacv1.PolicyRule {
 // privilege DRA discovery costs: the read-only resourceslices rule of the DRA
 // role, which the controller is bound to ONLY while the installation
 // explicitly enabled spec.safety.topologyClassifier.dra. Every other shape
-// holds no rule on the group at all, and nothing else the controller holds
-// changes.
+// holds no rule on the group but the base claim read, and nothing else the
+// controller holds changes.
 func TestControllerRBACDRARuleFollowsTopologyClassifierPolicy(t *testing.T) {
 	baseline := controllerClusterRules(testKubeNeuron())
 	if rules := draRules(baseline); len(rules) != 0 {
 		t.Fatalf("the default controller's cluster roles hold a resource.k8s.io rule: %#v", rules)
+	}
+	if n := countRule(baseline, claimReadRule); n != 1 {
+		t.Fatalf("the default controller's cluster roles hold the claim read %d times, want once", n)
 	}
 	for name, spec := range map[string]*kubeneuronv1alpha1.TopologyClassifierSpec{
 		"omitted":      nil,
@@ -146,8 +158,9 @@ func TestControllerRBACDRARuleFollowsTopologyClassifierPolicy(t *testing.T) {
 // TestDRAGrantsAreReadOnlyEverywhere is the least-privilege pin for Dynamic
 // Resource Allocation across the whole deliverable: the operator holds no
 // rule of the group, as it binds the controller's DRA role, whose one rule is
-// read-only; no role, chart or generated rule anywhere grants a write verb, a
-// wildcard, or any other resource.k8s.io resource.
+// read-only; besides the base role's get on resourceclaims, no role, chart or
+// generated rule anywhere grants a write verb, a wildcard, or any other
+// resource.k8s.io resource.
 func TestDRAGrantsAreReadOnlyEverywhere(t *testing.T) {
 	readOnly := map[string]bool{"get": true, "list": true, "watch": true}
 	assertReadOnly := func(t *testing.T, where string, rules []rbacv1.PolicyRule) {
@@ -156,7 +169,7 @@ func TestDRAGrantsAreReadOnlyEverywhere(t *testing.T) {
 			if containsString(rule.APIGroups, "*") {
 				t.Errorf("%s: wildcard apiGroup rule %#v", where, rule)
 			}
-			if !containsString(rule.APIGroups, "resource.k8s.io") {
+			if !containsString(rule.APIGroups, "resource.k8s.io") || reflect.DeepEqual(rule, claimReadRule) {
 				continue
 			}
 			if !reflect.DeepEqual(rule.APIGroups, []string{"resource.k8s.io"}) || !reflect.DeepEqual(rule.Resources, []string{"resourceslices"}) {
@@ -259,7 +272,7 @@ func TestDRAGrantsAreReadOnlyEverywhere(t *testing.T) {
 		}
 		lines := strings.Split(string(data), "\n")
 		for i, line := range lines {
-			if !strings.Contains(line, "resource.k8s.io") {
+			if !strings.Contains(line, "resource.k8s.io") || isClaimReadRule(lines, i) {
 				continue
 			}
 			lo, hi := max(0, i-3), min(len(lines), i+4)
@@ -273,12 +286,46 @@ func TestDRAGrantsAreReadOnlyEverywhere(t *testing.T) {
 	}
 }
 
+// isClaimReadRule reports whether line i of a source spells the base claim
+// read and nothing else: the Go literal on one line, or the YAML rule whose
+// group, resource and verb lists each hold one item. The parsed roles above
+// pin its content.
+func isClaimReadRule(lines []string, i int) bool {
+	if strings.TrimSpace(lines[i]) == `{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceclaims"}, Verbs: []string{"get"}},` {
+		return true
+	}
+	want := []string{"- resource.k8s.io", "resources:", "- resourceclaims", "verbs:", "- get"}
+	if i == 0 || i+len(want) >= len(lines) || strings.TrimSpace(lines[i-1]) != "- apiGroups:" {
+		return false
+	}
+	for k, w := range want {
+		if strings.TrimSpace(lines[i+k]) != w {
+			return false
+		}
+	}
+	// No further verb follows the one get.
+	next := strings.TrimSpace(lines[i+len(want)])
+	return next == "- apiGroups:" || !strings.HasPrefix(next, "- ")
+}
+
+func countRule(rules []rbacv1.PolicyRule, want rbacv1.PolicyRule) int {
+	n := 0
+	for _, rule := range rules {
+		if reflect.DeepEqual(rule, want) {
+			n++
+		}
+	}
+	return n
+}
+
 // TestDRADiscoveryDetectsClaimsThroughTheExistingPodRead pins the other half
 // of the least-privilege design: ResourceClaim use is detected from the
 // spec.resourceClaims of the Pods on a node, which the core pods
 // get/list/watch rule already covers, so enabling discovery adds no rule
 // naming resourceclaims, resourceclaimtemplates or deviceclasses in any
-// group, and does not change the pod verbs at all.
+// group, and does not change the pod verbs at all. The base role's get on
+// resourceclaims, for the evict_gpu_workload step, is the same with and
+// without discovery.
 func TestDRADiscoveryDetectsClaimsThroughTheExistingPodRead(t *testing.T) {
 	claimResources := map[string]bool{"resourceclaims": true, "resourceclaimtemplates": true, "deviceclasses": true, "resourceclaims/status": true}
 	podsRule := func(rules []rbacv1.PolicyRule) *rbacv1.PolicyRule {
@@ -293,7 +340,13 @@ func TestDRADiscoveryDetectsClaimsThroughTheExistingPodRead(t *testing.T) {
 	enabled.Spec.Safety.TopologyClassifier = draEnabled()
 	for name, installation := range map[string]*kubeneuronv1alpha1.KubeNeuron{"default": testKubeNeuron(), "dra enabled": enabled} {
 		role := controllerClusterRules(installation)
+		if n := countRule(role, claimReadRule); n != 1 {
+			t.Errorf("%s: the controller's cluster roles hold the claim read %d times, want once", name, n)
+		}
 		for _, rule := range role {
+			if reflect.DeepEqual(rule, claimReadRule) {
+				continue
+			}
 			for _, resource := range rule.Resources {
 				if claimResources[strings.ToLower(resource)] || resource == "*" {
 					t.Errorf("%s: the controller's cluster roles grant %q: %#v", name, resource, rule)

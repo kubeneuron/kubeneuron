@@ -83,7 +83,7 @@ func running(started time.Time, restarts, code int32) corev1.ContainerStatus {
 // Each node whose agent Pod last exited with 78 or 79 is named with its
 // cause, whichever agent DaemonSet of the installation runs it, journal
 // variants included, and whatever the agent wrote as its termination
-// message: the agents of rc.1 to rc.3 write none. So is one whose restarted
+// message: the agents of rc.1 and rc.2 write none. So is one whose restarted
 // agent runs, not ready yet, for less than a minute: it may be about to exit
 // again. A node whose agent is ready, has run longer, or exited otherwise,
 // is not named, nor one of Pods that are going away or that the installation
@@ -109,7 +109,7 @@ func TestAgentStartRefusalsPerNode(t *testing.T) {
 		refusalDaemonSet("fleet-agent-detect-journal-var", "uid-journal", "uid-a"),
 		// A DaemonSet by a listed name that another installation owns.
 		refusalDaemonSet("fleet-agent-detect", "uid-other", "uid-b"),
-		// An agent of rc.1 to rc.3: no termination message.
+		// An agent of rc.1 or rc.2: no termination message.
 		refusalPod("a1", "n1", "fleet-agent", "uid-ds", exited(78, "")),
 		refusalPod("a2", "n2", "fleet-agent", "uid-ds", restarting(79, "")),
 		// An agent that writes a termination message, of the journal variant.

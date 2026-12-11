@@ -114,7 +114,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: needs.changes.outputs.docs_only != 'true' || matrix.arch == 'amd64'
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
 
       - name: Test the nested module tag check
@@ -171,13 +171,15 @@ jobs:
           # runner image. Without node they fail here instead of skipping,
           # which go test without -v would not show.
           KUBENEURON_TEST_REQUIRE_NODE: "1"
-        # -timeout 30m, not the default 10m per package. internal/controller
-        # under -race takes minutes, and a hosted runner under load can cross
-        # 600s and die with "test timed out" — an unexplained red that passes
-        # on re-run, which is the most expensive kind of CI failure there is.
+        # -timeout 60m, not the default 10m per package. internal/controller
+        # under -race takes 22 to 27 minutes on a hosted amd64 runner, and a
+        # runner under load crossed the earlier 30m and died with "test timed
+        # out" — an unexplained red that passes on re-run, which is the most
+        # expensive kind of CI failure there is. The job sets no
+        # timeout-minutes, so GitHub's 360 leaves room for the rest of it.
         run: |
           node --version
-          go test -race -count=1 -timeout 30m ./...
+          go test -race -count=1 -timeout 60m ./...
 
   # This commit's images for the kind jobs of one architecture, built once
   # per run rather than in each of them, the way the kind scripts build them
@@ -556,7 +558,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
 
       - name: Install pinned Kubernetes clients
@@ -655,7 +657,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
 
       - name: golangci-lint
@@ -767,7 +769,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
 
       - name: govulncheck

@@ -40,10 +40,14 @@ type resumeFixture struct {
 	db   *sql.DB
 	pg   bool
 	book *playbook.Playbook
+	// next are the other playbooks of the next controller's configuration.
+	next []*playbook.Playbook
 	mode recoverymode.Mode
 	plat platform.Platform
 	// dryRun is the install's dry-run setting of the next controller.
 	dryRun bool
+	// paused is whether automation is paused for the next controller.
+	paused bool
 }
 
 // onEachStore runs fn on SQLite and, with a DSN set, on PostgreSQL.
@@ -87,14 +91,22 @@ func (f *resumeFixture) seed() {
 // controller is a controller process started over the fixture's store.
 func (f *resumeFixture) controller() (*Controller, *recordingNotifier) {
 	f.t.Helper()
-	engine, err := playbook.NewEngine(map[string]*playbook.Playbook{f.book.Name: f.book}, []playbook.Policy{
+	books := map[string]*playbook.Playbook{f.book.Name: f.book}
+	for _, b := range f.next {
+		books[b.Name] = b
+	}
+	engine, err := playbook.NewEngine(books, []playbook.Policy{
 		{Name: "rig", Class: types.ClassFellOffBus, Playbook: f.book.Name, Mode: f.mode},
 	})
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	notifier := &recordingNotifier{}
-	c := New(f.st, f.sink, engine, safety.NewGate(safety.Limits{MaxConcurrentRemediations: 4, MaxConcurrentReboots: 1, DryRun: f.dryRun}),
+	gate := safety.NewGate(safety.Limits{MaxConcurrentRemediations: 4, MaxConcurrentReboots: 1, DryRun: f.dryRun})
+	if f.paused {
+		gate.Pause()
+	}
+	c := New(f.st, f.sink, engine, gate,
 		nil, f.plat, agentrpc.New(f.st, 0), notifier, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err := c.RebuildGateOccupancy(context.Background()); err != nil {
 		f.t.Fatal(err)
@@ -440,6 +452,7 @@ func TestARestartWithdrawsAnUntakenActionTheStepWouldNotQueueNow(t *testing.T) {
 		change func(f *resumeFixture)
 	}{
 		{"node paused", func(f *resumeFixture) { f.pauseNode() }},
+		{"automation paused", func(f *resumeFixture) { f.paused = true }},
 		{"install dry-run", func(f *resumeFixture) { f.dryRun = true }},
 		{"policy dry-run", func(f *resumeFixture) { f.mode = recoverymode.DryRun }},
 		{"step changed", func(f *resumeFixture) {
@@ -476,42 +489,233 @@ func TestARestartWithdrawsAnUntakenActionTheStepWouldNotQueueNow(t *testing.T) {
 	}
 }
 
-// An action an agent has already taken is waited for though the node was
-// paused during the restart: withdrawing it would not stop the agent, and
-// its result ends the step.
-func TestARestartWaitsForATakenActionOnAPausedNode(t *testing.T) {
-	onEachStore(t, diagBook, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
-		c1, _ := f.controller()
-		var taken *types.QueuedAction
-		f.startThenDie(c1, true, func(inc *types.Incident) {
-			f.queued(inc)
-			if taken = claim(t, c1, "boot-1"); taken == nil {
-				t.Fatal("the agent was not given the action")
-			}
-		})
-		f.pauseNode()
+// An action an agent has already taken is waited for though the node or
+// automation was paused during the restart: withdrawing it would not stop
+// the agent, and its result ends the step.
+func TestARestartWaitsForATakenActionUnderAPause(t *testing.T) {
+	for name, pause := range map[string]func(f *resumeFixture){
+		"node paused":       func(f *resumeFixture) { f.pauseNode() },
+		"automation paused": func(f *resumeFixture) { f.paused = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			onEachStore(t, diagBook, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
+				c1, _ := f.controller()
+				var taken *types.QueuedAction
+				f.startThenDie(c1, true, func(inc *types.Incident) {
+					f.queued(inc)
+					if taken = claim(t, c1, "boot-1"); taken == nil {
+						t.Fatal("the agent was not given the action")
+					}
+				})
+				pause(f)
 
-		c2, _ := f.controller()
-		c2.reconcile(context.Background())
-		if len(f.entries("resume")) != 1 {
-			t.Fatal("the step with a taken action was not resumed")
+				c2, _ := f.controller()
+				c2.reconcile(context.Background())
+				if len(f.entries("resume")) != 1 {
+					t.Fatal("the step with a taken action was not resumed")
+				}
+				answer(t, c2, "boot-1", taken, true)
+				f.wait(func(i *types.Incident) bool { return i.State == types.StateVerifying })
+				if len(f.entries("withdraw-action")) != 0 || len(f.entries("late-result")) != 0 {
+					t.Fatal("the taken action was withdrawn or its result recorded as late")
+				}
+			})
+		})
+	}
+}
+
+// An action an agent has taken is not simulated after a restart that set
+// the install to dry-run: the agent ran it or may have, so the step waits for
+// its result and records it as run, whether the result came before the
+// restart or after. A policy set to dry-run then reaches no open incident;
+// its case guards that the step still records the action as run.
+func TestARestartUnderDryRunRecordsATakenActionAsRun(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(f *resumeFixture)
+	}{
+		{"install dry-run", func(f *resumeFixture) { f.dryRun = true }},
+		{"policy dry-run", func(f *resumeFixture) { f.mode = recoverymode.DryRun }},
+	} {
+		for _, answered := range []bool{true, false} {
+			name := tc.name + "/answered after the restart"
+			if answered {
+				name = tc.name + "/answered before the restart"
+			}
+			t.Run(name, func(t *testing.T) {
+				onEachStore(t, diagBook, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
+					c1, _ := f.controller()
+					var taken *types.QueuedAction
+					f.startThenDie(c1, true, func(inc *types.Incident) {
+						f.queued(inc)
+						if taken = claim(t, c1, "boot-1"); taken == nil {
+							t.Fatal("the agent was not given the action")
+						}
+					})
+					if answered {
+						answer(t, c1, "boot-1", taken, true)
+					}
+					tc.change(f)
+
+					c2, _ := f.controller()
+					c2.reconcile(context.Background())
+					if len(f.entries("resume")) != 1 {
+						t.Fatal("the step with a taken action was not resumed")
+					}
+					if !answered {
+						answer(t, c2, "boot-1", taken, true)
+					}
+					f.wait(func(i *types.Incident) bool { return i.State == types.StateVerifying })
+					f.dead(c2)
+					want := auditStepOutcomeResult("agent.run_diag", false, true)
+					var outcome *types.AuditEntry
+					for _, e := range f.entries("diag") {
+						if strings.HasPrefix(e.Result, auditSimulatingPrefix) || strings.HasPrefix(e.Result, types.DryRunPrefix) {
+							t.Fatalf("step entry %q says the action was simulated", e.Result)
+						}
+						if e.Result == want {
+							outcome = e
+						}
+					}
+					if outcome == nil || outcome.DryRun {
+						t.Fatalf("outcome entry = %+v, want %q not dry-run", outcome, want)
+					}
+					if len(f.entries("withdraw-action")) != 0 || len(f.entries("recover")) != 0 {
+						t.Fatal("the taken action was withdrawn or its step walked back")
+					}
+				})
+			})
 		}
-		answer(t, c2, "boot-1", taken, true)
-		f.wait(func(i *types.Incident) bool { return i.State == types.StateVerifying })
-		if len(f.entries("withdraw-action")) != 0 || len(f.entries("late-result")) != 0 {
-			t.Fatal("the taken action was withdrawn or its result recorded as late")
+	}
+}
+
+// heldAtRestart are the holds under which a restarted controller would not
+// start a step, each set or lifted for the next controller.
+var heldAtRestart = []struct {
+	name string
+	set  func(f *resumeFixture, on bool)
+}{
+	{"install dry-run", func(f *resumeFixture, on bool) { f.dryRun = on }},
+	{"node paused", func(f *resumeFixture, on bool) { f.setNodePaused(on) }},
+	{"automation paused", func(f *resumeFixture, on bool) { f.paused = on }},
+	{"policy dry-run", func(f *resumeFixture, on bool) {
+		f.mode = recoverymode.Approval
+		if on {
+			f.mode = recoverymode.DryRun
+		}
+	}},
+}
+
+// restartHeldAfterLeaseEnded starts the incident's step, lets the agent
+// take its action, and ends the controller and then the action's lease; the
+// next controller, under the hold, recovers the incident until it leaves
+// EXECUTING. It returns the action's ID and the incident.
+func (f *resumeFixture) restartHeldAfterLeaseEnded(set func(f *resumeFixture, on bool)) (string, *types.Incident, *recordingNotifier) {
+	f.t.Helper()
+	c1, _ := f.controller()
+	started := f.startThenDie(c1, true, func(inc *types.Incident) {
+		f.queued(inc)
+		if claim(f.t, c1, "boot-1") == nil {
+			f.t.Fatal("the agent was not given the action")
 		}
 	})
+	id := actionID(started)
+	f.endLease(id)
+	set(f, true)
+
+	c2, n2 := f.controller()
+	c2.reconcile(context.Background())
+	inc := f.wait(func(i *types.Incident) bool { return i.State != types.StateExecuting })
+	f.dead(c2)
+	if len(f.entries("resume")) != 0 || len(f.entries("recover")) != 0 {
+		f.t.Fatalf("resume entries %d, recover entries %d; want none", len(f.entries("resume")), len(f.entries("recover")))
+	}
+	if a := f.action(id); !a.Cancelled || a.Attempts != 1 {
+		f.t.Fatalf("action = %+v, want withdrawn after one hand-out", a)
+	}
+	if q := claim(f.t, c2, "boot-1"); q != nil {
+		f.t.Fatalf("an agent was given %s under the hold", q.Action.ID)
+	}
+	return id, inc, n2
+}
+
+// Where the step would not start after a restart, a step whose action an
+// agent took and did not answer before its lease ended fails, once, with a
+// sentence true of every hold: its action may have run, so it is withdrawn,
+// not given out again and not recorded as simulated, and no approval is
+// asked for the step, under the hold or once it is lifted.
+func TestARestartFailsATakenStepWhoseLeaseEndedWhereTheStepWouldNotStart(t *testing.T) {
+	for _, tc := range heldAtRestart {
+		t.Run(tc.name, func(t *testing.T) {
+			onEachStore(t, diagBook, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
+				_, inc, n2 := f.restartHeldAfterLeaseEnded(tc.set)
+				if inc.State != types.StateNeedsHuman {
+					t.Fatalf("state = %s, want NEEDS_HUMAN", inc.State)
+				}
+				f.failedOnce("diag", "agent.run_diag", errRestartHeldLeaseEnded)
+				for _, e := range f.entries("diag") {
+					if strings.HasPrefix(e.Result, auditSimulatingPrefix) || strings.HasPrefix(e.Result, types.DryRunPrefix) || e.DryRun {
+						t.Fatalf("step entry %+v says the action was simulated", e)
+					}
+				}
+
+				tc.set(f, false)
+				c3, n3 := f.controller()
+				ctx := context.Background()
+				c3.reconcile(ctx)
+				c3.reconcile(ctx)
+				f.dead(c3)
+				if s := f.get().State; s != types.StateNeedsHuman {
+					t.Fatalf("state after the hold was lifted = %s, want NEEDS_HUMAN", s)
+				}
+				if got := approvalsAsked(n2) + approvalsAsked(n3); got != 0 {
+					t.Fatalf("approvals asked after the restart = %d, want none", got)
+				}
+				if q := claim(t, c3, "boot-1"); q != nil {
+					t.Fatalf("an agent was given %s after the hold was lifted", q.Action.ID)
+				}
+			})
+		})
+	}
+}
+
+// Such a step that reboots the node goes to a person as any reboot whose
+// outcome is unknown, without escalating to a playbook its agent runs.
+func TestARestartSendsAHeldRebootWhoseLeaseEndedToAPerson(t *testing.T) {
+	book := &playbook.Playbook{Name: "rig", Target: "node", Steps: []playbook.Step{
+		{Name: "reboot", Action: "agent.reboot"},
+	}, OnFailure: playbook.OnFailure{EscalateTo: "rig-next"}}
+	for _, tc := range heldAtRestart {
+		t.Run(tc.name, func(t *testing.T) {
+			onEachStore(t, book, recoverymode.Approval, func(t *testing.T, f *resumeFixture) {
+				f.next = []*playbook.Playbook{{Name: "rig-next", Target: "node", Steps: diagBook.Steps}}
+				_, inc, _ := f.restartHeldAfterLeaseEnded(tc.set)
+				if inc.State != types.StateNeedsHuman || inc.Playbook != "rig" || len(f.entries("escalate")) != 0 {
+					t.Fatalf("state %s, playbook %s, escalate entries %d; want NEEDS_HUMAN without escalation", inc.State, inc.Playbook, len(f.entries("escalate")))
+				}
+				f.failedOnce("reboot", "agent.reboot", errRestartHeldLeaseEnded)
+				q := f.entries("quarantine")
+				if len(q) != 1 || !strings.Contains(q[0].Result, "cannot confirm whether the reboot ran") {
+					t.Fatalf("quarantine entries = %+v, want the unknown-outcome hand-over", q)
+				}
+			})
+		})
+	}
 }
 
 func (f *resumeFixture) pauseNode() {
+	f.t.Helper()
+	f.setNodePaused(true)
+}
+
+func (f *resumeFixture) setNodePaused(on bool) {
 	f.t.Helper()
 	ctx := context.Background()
 	n, err := f.st.GetNode(ctx, "n1")
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	n.Paused = true
+	n.Paused = on
 	if err := f.st.UpsertNode(ctx, n); err != nil {
 		f.t.Fatal(err)
 	}

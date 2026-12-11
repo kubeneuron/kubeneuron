@@ -216,12 +216,11 @@ other node images see
 [NVIDIA host tooling](operations.md#nvidia-host-tooling-in-the-agent-daemonset).
 
 On the GKE cluster in our run, the GPU node lacked the `nvidia.com/gpu.present`
-label, and the installer of v1.0.0-rc.3 printed “KubeNeuron runs without GPU
-nodes” although a GPU node was present. Seen once on a GKE cluster with one
-NVIDIA T4. The installer now says that host tooling is not set because the GPU
-nodes lack that label; where it cannot read the nodes, it names the label it
-looks for. Checked with installer tests against a stand-in for kubectl; it has
-not run on a live cluster. Set `spec.agent.hostTooling` for the node image
+label. On a fresh install the installer said that host tooling is not set and
+named that label. Seen once on a GKE cluster with one NVIDIA T4. Where the
+installer cannot read the nodes, it names the label it looks for; that case
+was checked with installer tests against a stand-in for kubectl and has not
+run on a live cluster. Set `spec.agent.hostTooling` for the node image
 when enabling node-level actions.
 
 The `nodeSelector` is not needed with these paths, which exist on every

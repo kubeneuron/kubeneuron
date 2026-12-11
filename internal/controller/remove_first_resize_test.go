@@ -68,6 +68,8 @@ func TestHeldResizeNotesThePool(t *testing.T) {
 				loadDigest(t, r, "before")
 				publishDigest(t, kube, "after")
 			}},
+		{"files", "the configuration files to be loaded", "held: " + filesHeldReason,
+			func(_ *testing.T, r *Controller) { failReloads(r, 2, true) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, r, st, id := resizeNext(t)
@@ -90,6 +92,28 @@ func TestHeldResizeNotesThePool(t *testing.T) {
 				t.Fatalf("held %d times, want once with %q%s", n, text, dump(trail(t, st, id)))
 			}
 		})
+	}
+}
+
+// A single failed reload of the files holds the resize but records nothing:
+// the failure is not confirmed yet. The next failed reload records it.
+func TestUnconfirmedReloadFailureHoldsTheResizeQuietly(t *testing.T) {
+	p, r, st, id := resizeNext(t)
+	failReloads(r, 1, true)
+	r.sweepRemoveFirst(t.Context())
+	r.sweepRemoveFirst(t.Context())
+	inc := mustIncident(t, st, id)
+	if _, resizes := p.calls(inc.RemoveFirst.Operation); resizes != 0 || !inc.RemoveFirst.Open() {
+		t.Fatalf("resizes=%d plan %+v", resizes, inc.RemoveFirst)
+	}
+	if got := types.RemoveFirstHeld(inc); got != "" || strings.Contains(dump(trail(t, st, id)), "remove-first-held") {
+		t.Fatalf("held line %q, want nothing recorded%s", got, dump(trail(t, st, id)))
+	}
+	failReloads(r, 1, true)
+	r.sweepRemoveFirst(t.Context())
+	inc = mustIncident(t, st, id)
+	if _, resizes := p.calls(inc.RemoveFirst.Operation); resizes != 0 || !auditHas(trail(t, st, id), "remove-first-held", "held: "+filesHeldReason) {
+		t.Fatalf("resizes=%d, want the confirmed failure recorded%s", resizes, dump(trail(t, st, id)))
 	}
 }
 

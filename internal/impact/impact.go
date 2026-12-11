@@ -67,6 +67,10 @@ const (
 	// WarningCheckpointReceiptsUnavailable: the checkpoint receipts could
 	// not be read, so no affected job shows its last checkpoint.
 	WarningCheckpointReceiptsUnavailable = "CheckpointReceiptsUnavailable"
+	// WarningResourceClaimUnreadable: a resource claim of a workload could
+	// not be read; the workload is counted as using a GPU and its item says
+	// why (Item.ClaimUnreadable).
+	WarningResourceClaimUnreadable = "ResourceClaimUnreadable"
 )
 
 // Policy is the compiled spec.safety.impactPreview the renderer needs.
@@ -97,6 +101,10 @@ type Input struct {
 	// warns TopologyUnavailable and still shows the workloads.
 	Topology           *topology.Classification
 	TopologyUnreadable bool
+	// ClaimUnreadable names, by "namespace/name", the workloads whose
+	// resource claim could not be read, with the reason word. The caller
+	// has already counted them as using a GPU (Workload.UsesGPU).
+	ClaimUnreadable map[string]string
 	// PendingStep is the step waiting for approval; Downstream the
 	// coordinating platform ops at or after it ("platform.drain", ...).
 	PendingStep string
@@ -239,14 +247,19 @@ type GroupView struct {
 
 // Item is one workload on the node.
 type Item struct {
-	Namespace  string          `json:"namespace"`
-	Name       string          `json:"name"`
-	Kind       string          `json:"kind"`
-	UID        string          `json:"uid"`
-	UsesGPU    bool            `json:"uses_gpu"`
-	OwnerChain []string        `json:"owner_chain,omitempty"`
-	Context    json.RawMessage `json:"context,omitempty"`
-	Checkpoint CheckpointItem  `json:"checkpoint"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	UID       string `json:"uid"`
+	UsesGPU   bool   `json:"uses_gpu"`
+	// ClaimUnreadable is set when a resource claim of the workload could not
+	// be read: the reason word (forbidden, not-found, timeout, read-failed,
+	// not-created, dynamic-client-unavailable). UsesGPU is then true because
+	// the workload may hold a GPU through that claim.
+	ClaimUnreadable string          `json:"claim_unreadable,omitempty"`
+	OwnerChain      []string        `json:"owner_chain,omitempty"`
+	Context         json.RawMessage `json:"context,omitempty"`
+	Checkpoint      CheckpointItem  `json:"checkpoint"`
 }
 
 // CheckpointItem is the coordination verdict for one workload.
@@ -359,7 +372,8 @@ func Compute(in Input) Preview {
 		}, in.Checkpoint, in.Class, in.Op)
 		item := Item{
 			Namespace: w.Namespace, Name: w.Name, Kind: w.Kind, UID: w.UID, UsesGPU: w.UsesGPU,
-			Checkpoint: CheckpointItem{OptedIn: cw.OptedIn(), Eligible: code == "", Ineligibility: string(code)},
+			ClaimUnreadable: in.ClaimUnreadable[w.Namespace+"/"+w.Name],
+			Checkpoint:      CheckpointItem{OptedIn: cw.OptedIn(), Eligible: code == "", Ineligibility: string(code)},
 		}
 		if code == "" {
 			p.Workloads.EligibleForCheckpoint++
@@ -431,6 +445,9 @@ func Compute(in Input) Preview {
 			}
 		}
 		p.Workloads.Groups = append(p.Workloads.Groups, *g)
+	}
+	if len(in.ClaimUnreadable) > 0 {
+		p.Warnings = append(p.Warnings, WarningResourceClaimUnreadable)
 	}
 	if len(in.ContextNotObserved) > 0 && !contains(p.Warnings, WarningContextNotResolved) {
 		p.Warnings = append(p.Warnings, WarningContextNotResolved)

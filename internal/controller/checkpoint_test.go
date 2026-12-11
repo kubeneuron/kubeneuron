@@ -14,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +46,8 @@ type basePlatform struct {
 	// their context is done and then fail with its error: a platform that
 	// hangs, which is what the coordination budget has to survive.
 	blockOn map[string]bool
+	// claims answers ClaimsHoldGPU; nil holds no GPU.
+	claims func(platform.Workload) (bool, error)
 }
 
 func (p *basePlatform) record(ctx context.Context, call string) {
@@ -102,6 +106,25 @@ func (p *basePlatform) NodeWorkloads(ctx context.Context, node string) ([]platfo
 func (p *basePlatform) EvictWorkload(ctx context.Context, w platform.Workload) error {
 	p.record(ctx, "evict "+w.Namespace+"/"+w.Name)
 	return nil
+}
+func (p *basePlatform) WaitWorkloadsGone(ctx context.Context, _ string, ws []platform.Workload) error {
+	names := make([]string, 0, len(ws))
+	for _, w := range ws {
+		names = append(names, w.Namespace+"/"+w.Name)
+	}
+	p.record(ctx, "wait gone "+strings.Join(names, ","))
+	if p.blocked(ctx, "wait") {
+		return ctx.Err()
+	}
+	return nil
+}
+
+func (p *basePlatform) ClaimsHoldGPU(ctx context.Context, w platform.Workload) (bool, error) {
+	p.record(ctx, "claims "+w.Namespace+"/"+w.Name)
+	if p.claims == nil {
+		return false, nil
+	}
+	return p.claims(w)
 }
 
 // checkpointPlatform adds the optional capability. request and observe are
@@ -525,6 +548,8 @@ func TestCheckpointEvictOnlyRequestsGPUWorkloads(t *testing.T) {
 		// The eviction itself re-lists, as it always did, and evicts only the
 		// GPU holder — after the acknowledgement, never before.
 		"list n1", "evict training/trainer",
+		// It then waits for the evicted pod to leave the node.
+		"wait gone training/trainer",
 	})
 	assertCheckpointMetrics(t, before, map[checkpoint.Outcome]float64{checkpoint.OutcomeAcknowledged: 1}, 1, true)
 }
@@ -546,7 +571,7 @@ func TestCheckpointExitedWorkloadSettlesWithoutWaiting(t *testing.T) {
 	}
 	assertCalls(t, plat.Calls(), []string{
 		"list n1", "request training/trainer@n1", "observe training/trainer",
-		"list n1", "evict training/trainer",
+		"list n1", "evict training/trainer", "wait gone training/trainer",
 	})
 	assertCheckpointMetrics(t, before, map[checkpoint.Outcome]float64{checkpoint.OutcomeExited: 1}, 1, false)
 }
@@ -1616,8 +1641,11 @@ func TestCheckpointBudgetExpiryEndsTheWaitAsUnreachable(t *testing.T) {
 	before := snapshotCheckpointMetrics(t)
 	step := drainStep()
 	step.Timeout = playbook.Duration(checkpointBudgetReserve + budget)
-	ctx := stepContext(t, checkpointBudgetReserve+budget)
+	// The budget is measured from the step context's deadline, so the clock
+	// starts before that context is made: started later, a step that ends
+	// with the budget reads as just under it.
 	started := time.Now()
+	ctx := stepContext(t, checkpointBudgetReserve+budget)
 	if _, err := c.executePlatformStep(ctx, inc, "drain", step); err != nil {
 		t.Fatal(err)
 	}
@@ -2190,4 +2218,199 @@ func TestCheckpointMixedForeignAndOwnRequestsAuditGenerically(t *testing.T) {
 			}
 		}
 	}
+}
+
+// An evicted pod that never leaves the node holds the step until its own
+// timeout, and the step then fails, so the playbook takes its failure path
+// instead of moving on to a reset while the device is still held.
+func TestEvictFailsWhenTheEvictedPodStays(t *testing.T) {
+	plat := &checkpointPlatform{}
+	plat.workloads = []platform.Workload{optedIn("trainer", true)}
+	plat.blockOn = map[string]bool{"wait": true}
+	c, inc, _ := checkpointFixture(t, plat, checkpoint.Policy{})
+	step := evictStep()
+	step.Timeout = playbook.Duration(200 * time.Millisecond)
+
+	_, err := c.executePlatformStep(stepContext(t, 200*time.Millisecond), inc, "evict_gpu_workload", step)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the step to fail at its deadline", err)
+	}
+	assertCalls(t, plat.Calls(), []string{"list n1", "list n1", "evict training/trainer", "wait gone training/trainer"})
+}
+
+// With no accelerator pod on the node nothing is evicted, so there is nothing
+// to wait for.
+func TestEvictWithoutAcceleratorPodsDoesNotWait(t *testing.T) {
+	plat := &checkpointPlatform{}
+	plat.workloads = []platform.Workload{optedIn("logger", false)}
+	c, inc, _ := checkpointFixture(t, plat, checkpoint.Policy{})
+
+	res, err := c.executePlatformStep(context.Background(), inc, "evict_gpu_workload", evictStep())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Output, "no accelerator workloads to evict from n1") {
+		t.Fatalf("output = %q", res.Output)
+	}
+	assertCalls(t, plat.Calls(), []string{"list n1"})
+}
+
+// A pod that holds its GPU through a resource claim is found by reading the
+// claim, and is evicted and waited for like any other.
+func TestEvictFindsAPodThatHoldsItsGPUThroughAClaim(t *testing.T) {
+	plat := &checkpointPlatform{}
+	dra := optedIn("dra-trainer", false)
+	dra.ResourceClaims = []string{"gpu-claim"}
+	nic := optedIn("nic-user", false)
+	nic.ResourceClaims = []string{"nic-claim"}
+	plat.workloads = []platform.Workload{dra, nic}
+	plat.claims = func(w platform.Workload) (bool, error) { return w.Name == "dra-trainer", nil }
+	c, inc, _ := checkpointFixture(t, plat, checkpoint.Policy{})
+
+	res, err := c.executePlatformStep(context.Background(), inc, "evict_gpu_workload", evictStep())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Output, "evicted 1 GPU workloads from n1") {
+		t.Fatalf("output = %q", res.Output)
+	}
+	assertCalls(t, plat.Calls(), []string{
+		"list n1", "claims training/dra-trainer", "claims training/nic-user",
+		"list n1", "evict training/dra-trainer", "wait gone training/dra-trainer",
+	})
+}
+
+// A claim that cannot be read fails the step before anything is evicted, with
+// KubeNeuron's own words naming the pod: the step must not report "no
+// accelerator workloads" of a pod that may hold the GPU.
+func TestEvictFailsClosedOnAnUnreadableClaim(t *testing.T) {
+	plat := &checkpointPlatform{}
+	gpu := optedIn("trainer", true)
+	dra := optedIn("dra-trainer", false)
+	dra.ResourceClaims = []string{"gpu-claim"}
+	plat.workloads = []platform.Workload{gpu, dra}
+	plat.claims = func(platform.Workload) (bool, error) {
+		return false, &platform.ClaimReadError{Claim: "gpu-claim", Reason: "forbidden", Err: errors.New("apiserver: secret-api-text")}
+	}
+	c, inc, _ := checkpointFixture(t, plat, checkpoint.Policy{})
+
+	_, err := c.executePlatformStep(context.Background(), inc, "evict_gpu_workload", evictStep())
+	if err == nil {
+		t.Fatal("an unreadable claim must fail the step")
+	}
+	want := `cannot tell whether pod training/dra-trainer holds a GPU: its resource claim "gpu-claim" could not be read (forbidden); nothing was evicted`
+	if err.Error() != want {
+		t.Fatalf("err = %q, want %q", err, want)
+	}
+	assertCalls(t, plat.Calls(), []string{"list n1", "claims training/dra-trainer"})
+}
+
+// An error that is not a ClaimReadError fails the step with KubeNeuron's own
+// text and reason read-failed; the error itself goes to the log only.
+func TestEvictFailsClosedOnAPlainClaimError(t *testing.T) {
+	plat := &checkpointPlatform{}
+	dra := optedIn("dra-trainer", false)
+	dra.ResourceClaims = []string{"gpu-claim"}
+	plat.workloads = []platform.Workload{dra}
+	plat.claims = func(platform.Workload) (bool, error) {
+		return false, errors.New("apiserver: secret-api-text")
+	}
+	c, inc, _ := checkpointFixture(t, plat, checkpoint.Policy{})
+
+	_, err := c.executePlatformStep(context.Background(), inc, "evict_gpu_workload", evictStep())
+	want := `cannot tell whether pod training/dra-trainer holds a GPU: its resource claims could not be read (read-failed); nothing was evicted`
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+	assertCalls(t, plat.Calls(), []string{"list n1", "claims training/dra-trainer"})
+}
+
+// A claim from a template that is not created yet has no object name: the
+// refusal names the pod's claim entry, as the documented text does for any
+// claim that cannot be read.
+func TestEvictFailsClosedOnAClaimNotCreated(t *testing.T) {
+	plat := &checkpointPlatform{}
+	dra := optedIn("dra-trainer", false)
+	dra.UnrecordedClaims = []string{"gpu"}
+	plat.workloads = []platform.Workload{dra}
+	plat.claims = func(w platform.Workload) (bool, error) {
+		return false, &platform.ClaimReadError{Claim: w.UnrecordedClaims[0], Reason: "not-created", Err: errors.New("not recorded")}
+	}
+	c, inc, _ := checkpointFixture(t, plat, checkpoint.Policy{})
+
+	_, err := c.executePlatformStep(context.Background(), inc, "evict_gpu_workload", evictStep())
+	want := `cannot tell whether pod training/dra-trainer holds a GPU: its resource claim "gpu" could not be read (not-created); nothing was evicted`
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+	assertCalls(t, plat.Calls(), []string{"list n1", "claims training/dra-trainer"})
+}
+
+// The pods asked to checkpoint and the pods evicted come from one set, worked
+// out once before the pre-phase: a pod that holds its GPU only through a claim
+// is asked and then evicted, its claim is read once, and a pod that is
+// replaced or arrives during the checkpoint wait is neither asked nor evicted.
+func TestEvictAsksAndEvictsTheSameSet(t *testing.T) {
+	plat := &checkpointPlatform{}
+	dra := optedIn("dra-trainer", false)
+	dra.ResourceClaims = []string{"gpu-claim"}
+	gpu := optedIn("trainer", true)
+	plat.workloads = []platform.Workload{dra, gpu}
+	plat.claims = func(w platform.Workload) (bool, error) { return w.Name == "dra-trainer", nil }
+	c, inc, clock := checkpointFixture(t, plat, enabledPolicy())
+	plat.observe = func(w platform.Workload, pass int) checkpoint.Observation {
+		if pass == 1 && w.Name == "trainer" {
+			// While the step waits, the trainer is replaced by a pod of the
+			// same name and a new GPU pod lands on the node.
+			replaced := optedIn("trainer", true)
+			replaced.UID = "uid-trainer-2"
+			plat.mu.Lock()
+			plat.workloads = []platform.Workload{dra, replaced, optedIn("late", true)}
+			plat.mu.Unlock()
+		}
+		return stampedAck(w, fixtureIncidentID, clock.Now().Add(5*time.Minute))
+	}
+
+	if _, err := c.executePlatformStep(context.Background(), inc, "evict_gpu_workload", evictStep()); err != nil {
+		t.Fatal(err)
+	}
+	var claims, asked, evicted []string
+	for _, call := range plat.Calls() {
+		switch {
+		case strings.HasPrefix(call, "claims "):
+			claims = append(claims, strings.TrimPrefix(call, "claims "))
+		case strings.HasPrefix(call, "request "):
+			asked = append(asked, strings.TrimSuffix(strings.TrimPrefix(call, "request "), "@n1"))
+		case strings.HasPrefix(call, "evict "):
+			evicted = append(evicted, strings.TrimPrefix(call, "evict "))
+		}
+	}
+	sort.Strings(asked)
+	if want := []string{"training/dra-trainer"}; !reflect.DeepEqual(claims, want) {
+		t.Fatalf("claims read = %v, want %v", claims, want)
+	}
+	if want := []string{"training/dra-trainer", "training/trainer"}; !reflect.DeepEqual(asked, want) {
+		t.Fatalf("asked = %v, want %v", asked, want)
+	}
+	if want := []string{"training/dra-trainer"}; !reflect.DeepEqual(evicted, want) {
+		t.Fatalf("evicted = %v, want %v (the replaced trainer and the late pod were not in the set)", evicted, want)
+	}
+}
+
+// With checkpoint coordination on, a claim that cannot be read still fails the
+// step before any pod is asked.
+func TestEvictUnreadableClaimFailsBeforeAnyRequest(t *testing.T) {
+	plat := &checkpointPlatform{}
+	dra := optedIn("dra-trainer", false)
+	dra.ResourceClaims = []string{"gpu-claim"}
+	plat.workloads = []platform.Workload{optedIn("trainer", true), dra}
+	plat.claims = func(platform.Workload) (bool, error) {
+		return false, &platform.ClaimReadError{Claim: "gpu-claim", Reason: "forbidden", Err: errors.New("denied")}
+	}
+	c, inc, _ := checkpointFixture(t, plat, enabledPolicy())
+
+	if _, err := c.executePlatformStep(context.Background(), inc, "evict_gpu_workload", evictStep()); err == nil {
+		t.Fatal("an unreadable claim must fail the step")
+	}
+	assertCalls(t, plat.Calls(), []string{"list n1", "claims training/dra-trainer"})
 }

@@ -12,8 +12,14 @@ the controller [loads the updated configuration](operations.md#when-a-configurat
 An add-first successor already requested stays in the pool and continues to incur
 charges in this mode. Switching an individual policy to `DryRun` simulates only
 incidents opened after the change. A replacement already running continues. Its
-next step that stops work requires a person's approval, while verification and
-notification can proceed. See
+next step that needs approval (a step with `approval: required`, a
+[node-level action](playbook-authoring.md#the-mental-model), recycling or
+replacing the node, or, where the policy adds the replacement node first, the
+first cordon, drain or GPU workload eviction before the replacement, unless the
+playbook recycles the node in between) waits for a person, also where the policy
+was `Automatic`. Any other step, such as a cordon, a drain or a GPU workload
+eviction without `approval: required`, runs as before the switch, and
+verification and notification proceed. See
 [Pausing automation](operations.md#pausing-automation).
 
 ## Remove an installation and keep its data

@@ -83,6 +83,10 @@ func (a *Actuator) rebootedSince(ctx context.Context, node types.Node, act types
 // Enqueue is idempotent on the deterministic action ID: a replay after a
 // controller restart re-attaches to the same queued action, and an
 // already-completed one returns its stored result immediately.
+// A queued action of another type or with other params is not this
+// action's: Execute fails with actuator.ErrStoredActionDiffers and leaves it
+// as it is, so a changed step is never recorded with an earlier action's
+// result.
 func (a *Actuator) Execute(ctx context.Context, node types.Node, act types.Action) (*types.ActionResult, error) {
 	if node.Name == "" {
 		return nil, fmt.Errorf("agentrpc: node name is required")
@@ -107,6 +111,10 @@ func (a *Actuator) Execute(ctx context.Context, node types.Node, act types.Actio
 				return failedReboot()
 			}
 			return nil, fmt.Errorf("agentrpc: reading action state: %w", err)
+		}
+		if !actuator.SameIntent(queued.Action, act) {
+			return nil, fmt.Errorf("agentrpc: %s on %s: %w (it holds %s)",
+				act.Type, node.Name, actuator.ErrStoredActionDiffers, queued.Action.Type)
 		}
 		if queued.Cancelled {
 			// The incident moved on (escalation or quarantine) before any
@@ -153,6 +161,15 @@ func (a *Actuator) Execute(ctx context.Context, node types.Node, act types.Actio
 			} else {
 				return queued.Result, nil
 			}
+		}
+		// An action no agent holds under an unexpired lease is not waited
+		// for once the hold says it must not run now, as on a paused node.
+		if hold := actuator.HoldFrom(ctx); hold != nil && failed == nil && !queued.Done &&
+			!queued.LeaseExpiresAt.After(a.now()) && hold(node.Name) {
+			if queued.Attempts > 0 {
+				return nil, fmt.Errorf("agentrpc: %s on %s: %w: %w", act.Type, node.Name, actuator.ErrHeld, actuator.ErrLeaseEnded)
+			}
+			return nil, fmt.Errorf("agentrpc: %s on %s: %w", act.Type, node.Name, actuator.ErrHeld)
 		}
 		select {
 		case <-ctx.Done():

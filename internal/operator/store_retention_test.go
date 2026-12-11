@@ -121,7 +121,7 @@ func TestReconcileAnnouncesIncidentRetention(t *testing.T) {
 	request := ctrl.Request{NamespacedName: types.NamespacedName{Name: installation.Name}}
 
 	const (
-		longer  = ". A longer period can apply (nodeCooldown of an Automatic policy)"
+		longer  = ". A longer period can apply (nodeCooldown of an Automatic policy, flapWindow or a playbook's cooldown)"
 		run     = ". To see the period that applies, run: kubeneuronctl status"
 		deletes = ": the controller deletes terminal incidents (RESOLVED, EXPIRED, SUPERSEDED) with their audit trail, approvals and actions once their last change is older than "
 		pass    = ", from its next retention pass. Deletion cannot be undone" + run

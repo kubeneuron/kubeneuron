@@ -89,9 +89,18 @@ func runEndedStepAction(t *testing.T, st failoverStore, core *sqlcore.Core) {
 	}
 
 	// The step times out, and the incident escalates to the next playbook
-	// and runs its step.
-	awaitWithin(t, st, inc.ID, 30*time.Second, func(i *types.Incident) bool { return i.Attempt == 1 && i.State != types.StateExecuting })
-	c.reconcile(ctx)
+	// and runs its step. The step's goroutine writes the escalation before it
+	// ends, and a reconcile pass skips the incident until then: the passes go
+	// on until one parked the next playbook's step for its approval.
+	awaitWithin(t, st, inc.ID, 30*time.Second, func(i *types.Incident) bool {
+		if i.Attempt == 1 && i.State == types.StateAwaitingApproval {
+			return true
+		}
+		if i.Attempt == 1 {
+			c.reconcile(ctx)
+		}
+		return false
+	})
 	approveRigStep(t, ctx, c, inc.ID)
 	awaitIncident(t, st, inc.ID, func(i *types.Incident) bool { return i.State == types.StateExecuting && i.Attempt == 1 })
 	diag := actionID(mustGet(t, st, inc.ID))

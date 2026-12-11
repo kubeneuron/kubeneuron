@@ -29,6 +29,8 @@ playbook: step₁ → step₂ → … → verify quiet window → RESOLVED
   there too, whatever its `approval` says, and no policy authorises it.
 - After the last step the incident waits out the configured quiet window in
   `VERIFYING`; a recurring signal there fails verification and escalates.
+  Outside dry-run it resolves only on a heartbeat of the node's agent, and
+  an accelerator report where one is read, from after the last step ended.
 - The playbook `cooldown` throttles repeat runs on the same target.
 
 ## Actions (closed set)
@@ -43,7 +45,7 @@ exposed no PCI reset. On the AKS VM in our run the agent reported that a GPU res
 | `Observe` | records; notifies with `params.note` when set | observe-first playbooks hold in OBSERVING; policy `params.threshold`/`window` control escalation |
 | `Cordon` / `Uncordon` | Kubernetes cordon | intended to annotate the node with the incident reason |
 | `Drain` | Eviction API drain | intended PDB-aware behavior; set a generous `timeout`; `params.force` — see below |
-| `EvictGPUWorkload` | evicts only GPU-consuming pods | intended XID 94 targeted restart |
+| `EvictGPUWorkload` | evicts the pods it can tell use a GPU, then waits until they are gone | intended XID 94 targeted restart. A pod counts when a container requests an accelerator resource, when one of its volumes is a hostPath to `/dev` or to a device file under `/dev/nvidia`, `/dev/kfd`, `/dev/dri`, `/dev/accel` or `/dev/neuron`, or when one of its ResourceClaims has a device allocated by the `gpu.nvidia.com`, `gpu.amd.com` or `neuron.aws.com` DRA driver. A claim of any other driver does not count. DaemonSet and mirror pods are not counted through a hostPath volume or a claim. A privileged container with no such volume is not counted: its spec does not say that it uses a GPU. The step reads the claims of a pod only when the pod references one and is not already counted, one claim at a time (`get`). When a claim cannot be read, or has not been created yet, the step fails, names the pod and the claim, and evicts nothing. After the evictions it waits until none of the evicted pods is left on the node; a new pod with the same name does not count. At the step's timeout it fails, names the pods still there, and the playbook's failure path runs. |
 | `GPUReset` | `nvidia-smi --gpu-reset` on the node | refuses while any process holds the device node, naming the holders; pair with `QuiesceAcceleratorStack` |
 | `QuiesceAcceleratorStack` / `RestoreAcceleratorStack` | stops/restarts the GPU vendor's own monitoring on the node | required before `GPUReset` on a GPU Operator cluster (see below) |
 | `RunDiag` | `dcgmi diag -r <params.diag_level>` | levels 1–3; runs the node's dcgmi client named in `spec.agent.hostTooling.dcgmiPath`. A diagnostic that cannot start hands the incident to an operator (`NEEDS_HUMAN`) instead of escalating |
@@ -116,6 +118,10 @@ A pod with no controller has nothing that would recreate it elsewhere, so
 evicting it destroys work outright. `kubectl drain` refuses such a node for that
 reason and makes you type `--force`; `Drain` refuses for the same reason, before
 it evicts anything, and names the pods.
+
+A pod with no controller whose deletion was already requested is not refused:
+without `params.force` Drain does not evict it, and waits until it is gone,
+within the step's `timeout`.
 
 `params.force: "true"` is how a playbook says the eviction should happen anyway.
 It is off by default, there is no global switch, and **the step must also set
@@ -270,10 +276,15 @@ Pods that appear on the node after the pre-phase listed it are not asked. A
 `Drain` asks only the Pods it will evict: finished Pods, mirror and DaemonSet
 Pods, and (unless the step sets `force: "true"`) Pods without a controller are
 neither asked nor waited for, since the drain leaves them alone.
-`EvictGPUWorkload` asks every GPU-holding Pod. A `checkpoint-max-wait`
-shorter than a second is honored as written; the stamped deadline keeps the
-fraction. In `DryRun` nothing is patched and nothing waits; the audited
-output says how many Pods would have been asked.
+`EvictGPUWorkload` asks every Pod it will evict: the step lists the node and
+counts its GPU Pods (see its row above) once, before the pre-phase, and
+evicts only the Pods of that listing that are still on the node as the same
+Pod. A Pod that appears during the wait is neither asked nor evicted. A
+`checkpoint-max-wait` shorter than a second is honored as written; the stamped
+deadline keeps the fraction. In `DryRun` nothing is patched and nothing waits;
+the audited output says how many Pods would have been asked. That count
+decides GPU use as the step does; a Pod whose claim cannot be read is
+counted, and the output names it with the reason.
 
 **Advisory at approval park (default off).** With
 `checkpointCoordination.advisory.enabled: true`, the moment an incident parks
@@ -291,6 +302,10 @@ kubeneuron.io/checkpoint-advisory-round:       "3"              # the approval r
 kubeneuron.io/checkpoint-advisory-reason:      "ecc-dbe"
 kubeneuron.io/checkpoint-advisory-next-action: "platform.drain"
 ```
+
+Before an `EvictGPUWorkload`, the advisory decides GPU use as the step does; a
+Pod whose claim cannot be read is advised although it may not use a GPU, and
+the advisory's audit row names it with the reason.
 
 An advisory carries no deadline and starts no wait: it is the minutes a
 human takes to decide, handed to the job as lead time. The request with its
@@ -532,14 +547,20 @@ incidents it matches (`spec.mode`):
 | Mode | What happens |
 |---|---|
 | `DryRun` | Every step is simulated and audited; nothing executes. |
-| `Approval` (default) | Each step that stops work waits for a named person. A `CheckpointWarning` runs without approval. |
+| `Approval` (default) | Each step that needs approval waits for a named person: a step with `approval: required`, a [node-level action](#the-mental-model), recycling or replacing the node, and, where the policy adds the replacement node first, the first cordon, drain or GPU workload eviction before the replacement, unless the playbook recycles the node in between. Any other step, such as a cordon, a drain or a GPU workload eviction without `approval: required`, runs without one. A `CheckpointWarning` runs without approval. |
 | `Automatic` | The same steps run without a person, within `spec.automatic`. |
 
 Switching a policy to `DryRun` simulates only incidents opened after the change.
-A replacement already running continues. Its next step that stops work requires
-a person's approval, while verification and notification can proceed. An
-add-first successor already requested stays in the pool. To hold subsequent
-steps, run `kubeneuronctl pause`. A step already running can finish.
+A replacement already running continues. Its next step that needs approval (a
+step with `approval: required`, a [node-level action](#the-mental-model),
+recycling or replacing the node, or, where the policy adds the replacement node
+first, the first cordon, drain or GPU workload eviction before the replacement,
+unless the playbook recycles the node in between) waits for a person, also where
+the policy was `Automatic`. Any other step, such as a cordon, a drain or a GPU
+workload eviction without `approval: required`, runs as before the switch, and
+verification and notification proceed. An add-first successor already requested
+stays in the pool. To hold subsequent steps, run `kubeneuronctl pause`. A step
+already running can finish.
 
 The installation-wide `spec.safety.executionMode` still applies on top: under
 `DryRun` nothing executes whatever the policy says.

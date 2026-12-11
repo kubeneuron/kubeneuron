@@ -175,7 +175,7 @@ inventory without opening an incident.
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `POST /api/v1/webhooks/alertmanager` | webhook token | Alertmanager `webhook_config` receiver; firing alerts become signals. An alert whose node is not in the controller's inventory is dropped. So is one whose node's record carries `deleted_at`, with one exception: an alert for a node whose machine an incident's replacement has removed is recorded, once per fault class and device, in that incident's audit trail as `replaced-node-signal` while the incident is open and for two hours after it ended or went to `NEEDS_HUMAN`; without the operator API there is no inventory, and an alert whose node label cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is dropped. An alert alone does not place a fault on the node ([incident evidence](#incident-evidence)). The signal's evidence keeps the `alertname` label and the `summary`, `description` and `runbook_url` annotations, each cut to 512 bytes; other annotations are dropped |
+| `POST /api/v1/webhooks/alertmanager` | webhook token | Alertmanager `webhook_config` receiver; firing alerts become signals. An alert whose node is not in the controller's inventory is dropped. So is one whose node's record carries `deleted_at`, with one exception: an alert for a node whose machine an incident's replacement has removed can be recorded, once per fault class and device, in that incident's audit trail as `replaced-node-signal` while the incident is open and for two hours after it ended or went to `NEEDS_HUMAN`; without the operator API there is no inventory, and an alert whose node label cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is dropped. An alert alone does not place a fault on the node ([incident evidence](#incident-evidence)). The signal's evidence keeps the `alertname` label and the `summary`, `description` and `runbook_url` annotations, each cut to 512 bytes; other annotations are dropped |
 
 ### Check an incoming Alertmanager alert
 
@@ -183,9 +183,11 @@ HTTP `202` acknowledges the batch. With the operator API enabled, the
 controller drops alerts for nodes outside its inventory and for nodes
 whose record carries `deleted_at`. The exception is a node whose machine an
 incident's replacement has removed: while that incident is open and for two
-hours after it ended or went to `NEEDS_HUMAN`, the alert is not dropped but
-recorded, once per fault class and device, in the incident's audit trail as
-`replaced-node-signal`, and opens no incident of its own. For a missing
+hours after it ended or went to `NEEDS_HUMAN`, the alert can be recorded,
+once per fault class and device, in the incident's audit trail as
+`replaced-node-signal`, and opens no incident of its own; an `agent-down`
+alert that arrives once the Node is gone can be dropped without an entry
+(see [KubeNeuronAgentDown](runbooks.md#kubeneuronagentdown)). For a missing
 incident, check the node name with `kubeneuronctl nodes` and look for
 `dropping Alertmanager alert for unknown node` in the controller log.
 
@@ -392,7 +394,7 @@ replaces a node without approval only when the fault location is
 | Route | Purpose |
 |---|---|
 | `GET /api/v1/pools` | Read the leader’s cached accelerator pool assessments before an incident; the [CLI reference](reference-cli.md) says, under `kubeneuronctl pools`, when the leader checks a pool again. The response contains a `pools` array with pool name, cloud, accelerator node count, replacement policy, capability flag, and assessment. When present, `checked_at` gives the UTC assessment time, `reason_code` and `reason` explain the status, and `action` gives the operator a next step. On AKS, `tags_read` says whether the last check read the pool's replacement tags; when it is `false`, `tags_unread_reason` is `read-failed` (the check could not read the tags from Azure) or `node-machine-unknown` (the check could not find the cloud machine of the pool's node). Both are absent on EKS and GKE, for policy `none`, and before the first check. `last_capacity_refusal` gives the `reason` and the UTC time `at` of the last add-first request for a new node in the pool that the cloud refused for lack of capacity or quota in the last 7 days; it is absent when a later replacement in the pool succeeded, and for `RemoveFirst` and `none`. An explicit `RemoveFirst` policy omits the assessment status. Reads require operator authentication. A standby returns `503`. |
-| `GET /api/v1/nodes` | registered nodes with GPU inventory and the `agent_last_seen` timestamp, from which the client can calculate heartbeat age; on Kubernetes, only records matching a node name and UID in the latest successful inventory. The SSH and BMC addresses of a bare-metal node are left out. A node whose agent does not start carries `agent_start_refusal`, `SMIMissing` or `DriverUnavailable`, from the reading of the agent Pods that readiness names the cause from (see `AgentStartRefused` below); any other node, and every node of a controller of v1.0.0-rc.3 or earlier, has no such field. Every node carries `agent_reporting`: `true` while its agent reported within the last three minutes, the bound by which the inventory summary counts reporting nodes; the panel shows the GPUs of a node without it as last known. A node that `spec.agent.nodeSelector` does not select, so no agent runs there, carries `outside_agent_selector: true`; the field is absent when the selector is unset or the node's labels could not be read |
+| `GET /api/v1/nodes` | registered nodes with GPU inventory and the `agent_last_seen` timestamp, from which the client can calculate heartbeat age; on Kubernetes, only records matching a node name and UID in the latest successful inventory. The SSH and BMC addresses of a bare-metal node are left out. A node whose agent does not start carries `agent_start_refusal`, `SMIMissing` or `DriverUnavailable`, from the reading of the agent Pods that readiness names the cause from (see `AgentStartRefused` below); any other node, and every node of a controller of v1.0.0-rc.2 or earlier, has no such field. Every node carries `agent_reporting`: `true` while its agent reported within the last three minutes, the bound by which the inventory summary counts reporting nodes; the panel shows the GPUs of a node without it as last known. A node that `spec.agent.nodeSelector` does not select, so no agent runs there, carries `outside_agent_selector: true`; the field is absent when the selector is unset or the node's labels could not be read |
 | `GET /api/v1/nodes/{node}` | one retained node record by name, including optional `deleted_at` when the controller observed its disappearance; without the SSH and BMC addresses. The record goes when the controller deletes it, as [data and privacy](data-and-privacy.md#deletion-and-access) describes; then the route answers `404` |
 | `GET /api/v1/nodes/{node}/accelerators` | latest per-vendor accelerator runtime reports |
 | `GET /api/v1/accelerator-health?node=<node>` | the elected leader's last read of every accelerator health source, one row per node, source, profile, rule and device (state `healthy`, `fault`, `unknown`, `ignored`, `no-signal`, `not-read-this-term`, or `available` for an agent's source, and `no-accelerator` for a node whose agent found no accelerator), at most 5000 rows with `truncated`; `node` is an exact name; a standby answers `503`. See [accelerator health](accelerator-health.md#seeing-what-was-read) |
@@ -413,7 +415,7 @@ routes. Read from the code.
 | Route | Purpose |
 |---|---|
 | `GET /api/v1/inventory-summary` | requires operator read access. Returns a JSON object with string-valued counts, including `reportingNodes` and `gpuCount`, and timestamps. |
-| `GET /api/v1/runtime-config` | requires operator read access. Returns a JSON summary of the loaded configuration, including its load time, execution mode and policy and playbook counts. The [Quickstart](quickstart.md) compares `source_digest` with `published.config_digest` after a configuration change. |
+| `GET /api/v1/runtime-config` | requires operator read access. Returns a JSON summary of the loaded configuration, including its load time, execution mode and policy and playbook counts; `reload_failed_at` is present once two polls in a row have failed to load the configuration files, and is the time of the first failed poll since the last good load; the error is in the controller log only. The [Quickstart](quickstart.md) compares `source_digest` with `published.config_digest` after a configuration change. |
 | `GET /api/v1/version` | responding leader's build version as `{"version":"<tag>"}`; requires operator authentication, returns 503 on standby |
 | `GET /api/v1/store-retention` | how long the workflow store keeps records: for `incidents` and `events`, the period configured and the period the next retention pass applies (`configured_seconds`, `applied_seconds`; `0` keeps records until the store is deleted), and, at the top level, the history that raises a shorter period (`floor_seconds`, `floor_reason`); on the leader, while a period is set, how the last retention pass stands (`last_pass`: `state` is `running`, `finished`, `interrupted` (the controller stopped or no longer leads), `failed` (a statement failed; the controller log says why), or `none` before the first pass since this controller became the leader, `at` is when it started running or when it ended, and `events_seconds` and `incidents_seconds` are the periods it applied); requires operator authentication |
 | `GET /api/v1/notification-drops` | the notifications the leader's channels lost since the controller started: `since`, and for `queue_full` (dropped because a channel's queue was full) and `dead_letter` (dead-lettered after the last delivery attempt failed) the `count`, the `approval_requests` among them, and the time and channel of the last loss (`last_at`, `last_channel`; absent while `count` is `0`). Only counts, times and channel names: no channel address and nothing a notification said. Requires operator authentication, returns 503 on standby |
@@ -618,8 +620,12 @@ a live cluster.
 
 For an active diagnostic request the snapshot can carry `health_check_stop_reason`.
 `HealthCheckPaused` means automation is paused. `HealthCheckDryRun` means the
-installation is in DryRun. Either reason blocks Quick and Extended checks.
-Passive checks read existing evidence and omit this field.
+installation is in DryRun. `HealthCheckNodePaused` means a `GPUNodeConfig`
+pauses the node; the explanation names the node. Each of these reasons
+blocks Quick and Extended checks, and a check that is queued and not yet
+given to the agent is cancelled with the same explanation. Automation paused
+goes before DryRun, and both go before a node pause. Passive checks read
+existing evidence and omit this field.
 
 The readiness snapshot also records how the installation configures host tooling.
 `host_tooling_disabled` is true when node-level actions are disabled in the
@@ -830,9 +836,15 @@ classification says so. When enabled the controller lists
 `resource.k8s.io/v1` ResourceSlices (that version only, list only, bounded to
 five seconds; beta versions are never consulted) and inspects the
 `resourceClaims` entries in the Pod spec of the Pods scheduled on the node
-through the core Pod list it already holds. No ResourceClaim object is ever read and nothing in
-the group is written, so the conditional RBAC grant is `resourceslices`
-list alone. `observed` carries `api_version`, bounded
+through the core Pod list it already holds. DRA discovery reads no
+ResourceClaim object and writes nothing in the group, so its conditional RBAC
+grant is `resourceslices` list alone. ResourceClaims are read only to decide
+whether a pod holds a GPU, by the `EvictGPUWorkload` step, the impact
+preview, the checkpoint advisory before that step and its dry run, with
+`get`, for the pods on the node that reference a claim, through a rule every
+installation holds; of each claim only
+`status.allocation.devices.results[].driver` is used (see
+[Writing playbooks](playbook-authoring.md)). `observed` carries `api_version`, bounded
 `resource_slices` and `devices` counts for slices published for this node by
 `spec.nodeName`, `drivers` (the sorted list of distinct validated driver
 names across those slices, at most eight, not a count), `pods_inspected:
@@ -884,7 +896,8 @@ device counts and attribution, the effective checkpoint policy, `limits`,
 `warnings` (`TimeSlicedAttributionDeviceWide`, `DeviceActionsRefused`,
 `ItemsTruncated`, `WorkloadContextNotResolved`, `GroupTooLarge`,
 `GroupTotalUnknown`, `CheckpointReceiptsUnavailable` when the checkpoint
-receipts could not be read, `TopologyUnavailable` when the node's device
+receipts could not be read, `ResourceClaimUnreadable` when a resource claim
+of a workload could not be read, `TopologyUnavailable` when the node's device
 topology could not be classified, and, when the zone constraints of the
 pods on the node could not be read, the sentence "The replacement may join
 another zone of this pool. Zone constraints of the pods on this node could
@@ -910,6 +923,19 @@ newest by `computed_at` is the round's current one. The preview counts only
 what it listed: it never estimates lost or saved training progress.
 Every caller with the operator `get` permission receives the whole record,
 including workload namespaces, Pod names and owner names.
+
+A workload counts in `gpu_holders`, and its item has `uses_gpu` true, by the
+rule `EvictGPUWorkload` uses (see [Writing playbooks](playbook-authoring.md)).
+After its other reads, the preview reads the ResourceClaims of each Pod that
+references one and is not otherwise counted, one claim at a time, each read
+bounded to five seconds and all of them within the preview's `budget`. A
+claim that cannot be read does not make the preview unavailable: the
+workload is counted as using a GPU, its item carries `claim_unreadable` with
+the reason (`forbidden`, `not-found`, `timeout`, `read-failed`,
+`not-created` or `dynamic-client-unavailable`; a read the budget cuts short
+is `timeout`), and the preview warns `ResourceClaimUnreadable`. Such a
+workload is shown as using a GPU although it may not be. The API's error
+text is not in the record.
 
 Each itemised workload may carry `owner_chain` (its controller references
 as `Kind/name`) and a `context` object filled by the **read-only context

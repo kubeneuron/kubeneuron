@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/action"
+	"github.com/kubeneuron/kubeneuron/internal/actuator"
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
@@ -25,6 +26,22 @@ import (
 )
 
 var errDeviceOutcomeUnknown = errors.New("device action outcome is unknown")
+
+// errNodePaused ends an agent step whose node was paused by a GPUNodeConfig
+// before any agent took its action: the step did not run.
+var errNodePaused = errors.New("the node was paused by a GPUNodeConfig before any agent took the step's action")
+
+// errRestartHeldLeaseEnded fails an agent step that a restarted controller
+// found held, by a pause or a dry-run, and whose action the agent that took
+// it did not answer before its lease ended: the action may have run, and it
+// is not given out again.
+var errRestartHeldLeaseEnded = errors.New("the controller restarted while this step was held, and the agent that took its action did not answer before its lease ended; the action may have run on the node")
+
+// errNodePausedLeaseEnded fails an agent step whose node was paused by a
+// GPUNodeConfig and whose action the agent that took it did not answer
+// before its lease ended: the action may have run, and it is not given out
+// again.
+var errNodePausedLeaseEnded = errors.New("the node was paused by a GPUNodeConfig, and the agent that took the step's action did not answer before its lease ended; the action may have run on the node")
 
 // This file is the execution seam: dispatching an admitted step to the
 // platform, the agent, verification, or notification, and routing its outcome
@@ -367,6 +384,12 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 // the engine snapshot that admitted the step.
 func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *types.Incident, step *playbook.Step) {
 	result, err := c.executeStep(ctx, inc, step)
+	// A step held on a paused node before any agent took its action did not
+	// run, so it records no outcome.
+	if errors.Is(err, errNodePaused) {
+		c.holdOnPausedNode(ctx, inc, step, err)
+		return
+	}
 	outcome := &types.AuditEntry{
 		IncidentID: inc.ID, FromState: inc.State, ToState: inc.State,
 		Actor: "system", Action: step.Name, Result: c.stepOutcome(ctx, inc, step, result, err), DryRun: inc.DryRun,
@@ -735,7 +758,11 @@ func (c *Controller) executeStep(ctx context.Context, inc *types.Incident, step 
 	if !ok {
 		return nil, fmt.Errorf("unknown step action %q", step.Action)
 	}
-	if (c.simulating(ctx, inc) || c.currentRuntimeDryRun()) &&
+	// A resumed step whose action an agent took waits for that action's
+	// result: the action ran or may have run, so it is not simulated.
+	resumed, isResumed := resumedFrom(ctx)
+	resumedTaken := isResumed && resumed.taken
+	if !resumedTaken && (c.simulating(ctx, inc) || c.currentRuntimeDryRun()) &&
 		(!def.Compensating || !c.hasRecordedAcceleratorStackQuiesce(ctx, inc)) {
 		now := time.Now()
 		output := fmt.Sprintf("DRY-RUN: would execute %s on %s", step.Action, inc.Target.Node)
@@ -837,7 +864,18 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 			return nil, stepNotStarted{err}
 		}
 	}
-	c.coordinateCheckpoint(ctx, inc, step, op)
+	// The evict step works out its GPU workloads once, here, before the
+	// pre-phase: the pods asked to checkpoint and the pods evicted come from
+	// the same set, and a claim that cannot be read fails the step before
+	// any pod is asked or evicted.
+	var evictSet []platform.Workload
+	if op == "evict_gpu_workload" {
+		var err error
+		if evictSet, err = c.gpuWorkloads(ctx, inc, node); err != nil {
+			return nil, err
+		}
+	}
+	c.coordinateCheckpoint(ctx, inc, step, op, evictSet)
 	// Checkpoint coordination can wait long enough for native repair or a node
 	// replacement. Re-read evidence after that wait, before any disruption.
 	if err := c.requireCloudRecovery(ctx, inc, step); err != nil {
@@ -896,26 +934,13 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 	case "replace_node":
 		return c.recycleNodeStep(ctx, inc, true)
 	case "evict_gpu_workload":
-		workloads, err := c.platform.NodeWorkloads(ctx, node)
-		if err != nil {
-			return nil, err
-		}
-		evicted := 0
-		for _, w := range workloads {
-			if !w.UsesGPU {
-				continue
+		var holders []platform.Workload
+		for _, w := range evictSet {
+			if w.UsesGPU {
+				holders = append(holders, w)
 			}
-			if err := c.platform.EvictWorkload(ctx, w); err != nil {
-				return nil, fmt.Errorf("evicting %s/%s: %w", w.Namespace, w.Name, err)
-			}
-			evicted++
-			// Counted per workload and only after the eviction was accepted, so
-			// the series is what the fleet actually lost rather than what the
-			// step intended. Dry-run never reaches here (executeStep returns
-			// earlier), which is why no DryRun guard is needed.
-			metrics.WorkloadsEvicted.WithLabelValues(string(inc.Class)).Inc()
 		}
-		if evicted == 0 {
+		if len(holders) == 0 {
 			// "evicted 0" used to read as success and let the ladder proceed
 			// to a reset believing the device was clear. Say plainly that
 			// nothing matched: either the node genuinely runs no accelerator
@@ -923,14 +948,137 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 			// and the operator must be able to tell those apart from the
 			// audit trail alone.
 			c.log.Info("evict_gpu_workload matched no accelerator workloads",
-				"incident", inc.ID, "node", node, "pods_considered", len(workloads))
+				"incident", inc.ID, "node", node, "pods_considered", len(evictSet))
 			return okResult(inc, fmt.Sprintf(
-				"no accelerator workloads to evict from %s (%d pods considered)", node, len(workloads))), nil
+				"no accelerator workloads to evict from %s (%d pods considered)", node, len(evictSet))), nil
 		}
-		return okResult(inc, fmt.Sprintf("evicted %d GPU workloads from %s", evicted, node)), nil
+		// Pods are evicted from the set worked out before the pre-phase, and
+		// only while they are still on the node as the same object: a pod
+		// that left during the checkpoint wait, or was replaced by one with
+		// its name, is not evicted, and a pod that arrived meanwhile is not
+		// either.
+		present, err := c.platform.NodeWorkloads(ctx, node)
+		if err != nil {
+			return nil, err
+		}
+		var evicted []platform.Workload
+		for _, w := range stillPresent(holders, present) {
+			if err := c.platform.EvictWorkload(ctx, w); err != nil {
+				return nil, fmt.Errorf("evicting %s/%s: %w", w.Namespace, w.Name, err)
+			}
+			evicted = append(evicted, w)
+			// Counted per workload and only after the eviction was accepted, so
+			// the series is what the fleet actually lost rather than what the
+			// step intended. Dry-run never reaches here (executeStep returns
+			// earlier), which is why no DryRun guard is needed.
+			metrics.WorkloadsEvicted.WithLabelValues(string(inc.Class)).Inc()
+		}
+		if len(evicted) == 0 {
+			return okResult(inc, fmt.Sprintf(
+				"the %d GPU workloads on %s left the node before the eviction", len(holders), node)), nil
+		}
+		// An accepted eviction is not a released device: the pod still runs
+		// through its grace period, and the next step (a verify or a reset)
+		// must not start while it holds the GPU. So the step waits, within its
+		// timeout, until the evicted pods are gone, as Drain does.
+		if err := c.platform.WaitWorkloadsGone(ctx, node, evicted); err != nil {
+			return nil, err
+		}
+		return okResult(inc, fmt.Sprintf("evicted %d GPU workloads from %s", len(evicted), node)), nil
 	default:
 		return nil, fmt.Errorf("unknown platform action %q", op)
 	}
+}
+
+// gpuWorkloads lists the node's workloads for the evict step with each one's
+// GPU use resolved by resolveGPUClaims, which fails the step on a claim it
+// cannot read: "no accelerator workloads" must not be said of a pod that may
+// hold the GPU.
+func (c *Controller) gpuWorkloads(ctx context.Context, inc *types.Incident, node string) ([]platform.Workload, error) {
+	workloads, err := c.platform.NodeWorkloads(ctx, node)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := c.resolveGPUClaims(ctx, inc, node, "evict_gpu_workload", workloads, true); err != nil {
+		return nil, err
+	}
+	return workloads, nil
+}
+
+// resolveGPUClaims is the one decision of whether a listed pod holds a GPU,
+// shared by the evict step, its checkpoint request and the impact preview.
+// The listing already counts a GPU resource request and a device volume
+// (Workload.UsesGPU); a pod that holds its GPU through a Dynamic Resource
+// Allocation claim shows it only in the claim, so the claims of a pod not
+// already counted are read, one at a time, each read bounded by the platform
+// (5 s). It sets UsesGPU in place.
+//
+// A claim that cannot be read fails the call when failClosed is set (the
+// step). Otherwise (the preview) the pod is counted as holding a GPU and the
+// returned map names it ("namespace/name") with the reason word of the first
+// claim that could not be read; the API's error goes to the log only.
+func (c *Controller) resolveGPUClaims(ctx context.Context, inc *types.Incident, node, reader string, workloads []platform.Workload, failClosed bool) (map[string]string, error) {
+	var unreadable map[string]string
+	for i := range workloads {
+		w := &workloads[i]
+		if w.UsesGPU || len(w.ResourceClaims)+len(w.UnrecordedClaims) == 0 {
+			continue
+		}
+		holds, err := c.platform.ClaimsHoldGPU(ctx, *w)
+		if err == nil {
+			w.UsesGPU = holds
+			continue
+		}
+		claimErr := &platform.ClaimReadError{Reason: "read-failed", Err: err}
+		typed := errors.As(err, &claimErr)
+		c.log.Warn(reader+" could not read a resource claim",
+			"incident", inc.ID, "node", node, "pod", w.Namespace+"/"+w.Name, "claim", claimErr.Claim, "error", claimErr.Err)
+		if failClosed && !typed {
+			return nil, fmt.Errorf("cannot tell whether pod %s/%s holds a GPU: its resource claims could not be read (%s); nothing was evicted",
+				w.Namespace, w.Name, claimErr.Reason)
+		}
+		if failClosed {
+			return nil, fmt.Errorf("cannot tell whether pod %s/%s holds a GPU: its resource claim %q could not be read (%s); nothing was evicted",
+				w.Namespace, w.Name, claimErr.Claim, claimErr.Reason)
+		}
+		w.UsesGPU = true
+		if unreadable == nil {
+			unreadable = map[string]string{}
+		}
+		unreadable[w.Namespace+"/"+w.Name] = claimErr.Reason
+	}
+	return unreadable, nil
+}
+
+// claimNote is the audit wording for the pods resolveGPUClaims counted as
+// GPU holders because a claim of theirs could not be read: KubeNeuron's own
+// text, the reason word only, in name order and bounded as the other audit
+// lists are (checkpointJoin). Empty when there are none.
+func claimNote(unreadable map[string]string) string {
+	if len(unreadable) == 0 {
+		return ""
+	}
+	pods := make([]string, 0, len(unreadable))
+	for pod, reason := range unreadable {
+		pods = append(pods, pod+" ("+reason+")")
+	}
+	return "; counted as using a GPU because a resource claim could not be read: " + checkpointJoin(pods)
+}
+
+// stillPresent keeps the workloads of set that present still lists as the
+// same object: the same namespace and name, and the same UID where both carry
+// one.
+func stillPresent(set, present []platform.Workload) []platform.Workload {
+	out := make([]platform.Workload, 0, len(set))
+	for _, w := range set {
+		for _, p := range present {
+			if p.Namespace == w.Namespace && p.Name == w.Name && (w.UID == "" || p.UID == "" || p.UID == w.UID) {
+				out = append(out, w)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // drainForce reads a drain step's params.force. It is the one reading of that
@@ -986,7 +1134,17 @@ func (c *Controller) uncordonForIncident(ctx context.Context, inc *types.Inciden
 	released, remaining, err := c.platform.ReleaseCordonOwners(ctx, node,
 		[]string{inc.ID, platform.LegacyCordonOwner(reason)})
 	if err != nil {
-		return nil, err
+		// The API server's answer can be an admission policy's own message,
+		// so it goes to the controller log only; the step fails in
+		// KubeNeuron's words. Only a write the API answered and did not take
+		// leaves the node cordoned for certain: one that got no answer may
+		// have landed, so the log line claims neither.
+		c.log.Warn("releasing this incident's cordon failed",
+			"incident", inc.ID, "node", node, "err", err)
+		if errors.Is(err, platform.ErrNodeChangeRefused) {
+			return nil, nodeStaysCordoned{node: node}
+		}
+		return nil, uncordonUnfinished{node: node}
 	}
 	if released {
 		return okResult(inc, "uncordoned "+node), nil
@@ -1004,6 +1162,35 @@ func (c *Controller) uncordonForIncident(ctx context.Context, inc *types.Inciden
 		node, remaining)), nil
 }
 
+// errNodeStaysCordoned marks an uncordon step that could not release the
+// cordon: the node is still out of service.
+var errNodeStaysCordoned = errors.New("the node could not be uncordoned and stays cordoned")
+
+// nodeStaysCordoned is the error of such a step. It names the node and
+// nothing else: what the API server answered is in the controller log.
+type nodeStaysCordoned struct{ node string }
+
+func (e nodeStaysCordoned) Error() string {
+	return "node " + e.node + " could not be uncordoned and stays cordoned"
+}
+
+func (e nodeStaysCordoned) Is(target error) bool { return target == errNodeStaysCordoned }
+
+// errUncordonUnfinished marks an uncordon step whose release got no answer: a
+// failed read, a timeout or a server error. The write may have landed, so it
+// only says that the node may still be cordoned.
+var errUncordonUnfinished = errors.New("the uncordon of the node was not confirmed; the node may still be cordoned")
+
+// uncordonUnfinished is the error of such a step. Like nodeStaysCordoned, it
+// names the node and nothing else.
+type uncordonUnfinished struct{ node string }
+
+func (e uncordonUnfinished) Error() string {
+	return "the uncordon of node " + e.node + " was not confirmed; the node may still be cordoned"
+}
+
+func (e uncordonUnfinished) Is(target error) bool { return target == errUncordonUnfinished }
+
 func (c *Controller) executeAgentStep(ctx context.Context, inc *types.Incident, op string, step *playbook.Step) (*types.ActionResult, error) {
 	if c.actuator == nil {
 		return nil, fmt.Errorf("agent.%s: no actuator configured", op)
@@ -1017,7 +1204,14 @@ func (c *Controller) executeAgentStep(ctx context.Context, inc *types.Incident, 
 	// above, so normal planning stays observable without fabricating a
 	// capability.
 	// A resumed step's action was queued after the gate cleared it.
-	_, resumed := resumedFrom(ctx)
+	r, resumed := resumedFrom(ctx)
+	if resumed && r.leaseEnded {
+		// Failed, as for a lease that ends on a paused node.
+		if sideEffectOnTheAgent(step.Action) {
+			return nil, fmt.Errorf("%w (%s): %w", errDeviceOutcomeUnknown, step.Action, errRestartHeldLeaseEnded)
+		}
+		return nil, errRestartHeldLeaseEnded
+	}
 	if def, ok := action.ByWire(step.Action); ok && !resumed && def.CapabilityGate == action.CapabilityNVIDIAReset {
 		if err := c.allowNVIDIAReset(ctx, inc, inc.Target); err != nil {
 			return nil, fmt.Errorf("%s: accelerator capability gate: %w", step.Action, err)
@@ -1045,18 +1239,43 @@ func (c *Controller) executeAgentStep(ctx context.Context, inc *types.Incident, 
 		// rebooted (boot ID changed) succeeds without bouncing it again.
 		params["boot_id"] = node.BootID
 	}
-	result, err := c.actuator.Execute(ctx, node, types.Action{
+	execCtx := ctx
+	if op != string(types.ActionRestoreAcceleratorHost) {
+		// A node paused while the step waits stops the wait for an action no
+		// agent holds; the step is walked back and its action withdrawn.
+		execCtx = actuator.WithHold(ctx, func(node string) bool { return c.nodePauseHolds(ctx, node) })
+	}
+	result, err := c.actuator.Execute(execCtx, node, types.Action{
 		ID:         actionID(inc),
 		IncidentID: inc.ID,
 		Type:       types.ActionType(op),
 		Params:     params,
 		Timeout:    effectiveStepTimeout(step),
 	})
+	if errors.Is(err, actuator.ErrLeaseEnded) {
+		// The step fails: asking for it again would ask a person to approve
+		// a step whose action is not given out again.
+		err = fmt.Errorf("%w: %w", errNodePausedLeaseEnded, err)
+		if sideEffectOnTheAgent(step.Action) {
+			// As for any device action whose agent did not answer.
+			return nil, fmt.Errorf("%w (%s): %w", errDeviceOutcomeUnknown, step.Action, err)
+		}
+		return nil, err
+	}
+	if errors.Is(err, actuator.ErrHeld) {
+		// No agent took the action.
+		return nil, fmt.Errorf("%w: %w", errNodePaused, err)
+	}
 	if err != nil {
 		// The agent's refusal code is its claim that the step did not start,
 		// so the device or the node is as it was. Without one, a failure may
 		// have come after the side effect, or from no answer of the agent at
 		// all.
+		// A queued action that is not this step's was not sent: the node is
+		// as it was, and the ladder goes on.
+		if errors.Is(err, actuator.ErrStoredActionDiffers) {
+			return nil, err
+		}
 		if sideEffectOnTheAgent(step.Action) && !refusedBeforeStart(result) {
 			return nil, fmt.Errorf("%w (%s): %w", errDeviceOutcomeUnknown, step.Action, err)
 		}
@@ -1222,12 +1441,19 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 // ladderEnd is h, the handover where the ladder ends, unless the cloud
 // refused the failed step's successor and no action of the incident ran:
 // then it is the handover that says the node is as it was, with h's audit.
+// While a removal of the node's machine is past its plan and not settled,
+// it gives the settlement command: a plain resolve would leave the removal
+// open and the node's repair claimed.
 func (c *Controller) ladderEnd(ctx context.Context, inc *types.Incident, reason failure, h handover) handover {
 	if reason.mutationOutcome != "" {
 		h.What += " " + reason.mutationOutcome + "."
 	}
 	if reason.cloudDiagnosticLogged {
 		h.Check = "See the controller log for the full provider message. " + h.Check
+	}
+	if rec := inc.RemoveFirst; rec.Open() && rec.Phase != cloud.RemoveFirstPlanned {
+		h.Check = fmt.Sprintf("KubeNeuron has not confirmed that the removal of node %s from pool %s completed: check the original machine and the size of the pool before you act on the node. ", inc.Target.Node, rec.Pool) + h.Check
+		h.Command = settlementCommand(inc.ID)
 	}
 	if reason.denied == nil {
 		return h
@@ -1313,6 +1539,15 @@ func (c *Controller) quarantineAfterStep(ctx context.Context, inc *types.Inciden
 		Kind: notify.EventNeedsHuman, Incident: inc,
 		Message: reason.message(),
 	})
+}
+
+// holdOnPausedNode moves a step held on a paused node to EVALUATING, where it
+// is evaluated again once the pause is lifted; the transition withdraws its
+// action.
+func (c *Controller) holdOnPausedNode(ctx context.Context, inc *types.Incident, step *playbook.Step, err error) {
+	if holdErr := c.transition(ctx, inc, types.StateEvaluating, "system", step.Name, errNodePaused.Error(), withDetail(step.Params, err.Error())); holdErr != nil {
+		c.log.Error("node pause hold transition failed", "incident", inc.ID, "err", holdErr)
+	}
 }
 
 // actionID is deterministic per (incident, step, attempt) so replays after a

@@ -50,6 +50,15 @@ rules:
       - pods/eviction
     verbs:
       - create
+  # The evict_gpu_workload step, the impact preview, the checkpoint advisory
+  # before that step and its dry run read, one by one, the claims of the pods
+  # on the node that reference one, to see whether a claim holds a GPU.
+  - apiGroups:
+      - resource.k8s.io
+    resources:
+      - resourceclaims
+    verbs:
+      - get
   - apiGroups:
       - authentication.k8s.io
     resources:
@@ -106,9 +115,11 @@ rules:
       - patch
 ---
 # Bound only while spec.safety.topologyClassifier.dra.enabled or
-# spec.safety.acceleratorHealth.dra.enabled is true. This is the only
-# resource of the group the controller can read, and it cannot write any:
-# ResourceClaim use is seen through the Pod specs the base role reads.
+# spec.safety.acceleratorHealth.dra.enabled is true. The controller cannot
+# write any resource of the group. ResourceClaim use is seen through the Pod
+# specs the base role reads; the base role's get on resourceclaims is for the
+# evict_gpu_workload step, the impact preview, the checkpoint advisory and
+# the dry run only.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

@@ -40,3 +40,22 @@ func TestLogOnceSuppressesARepeat(t *testing.T) {
 		t.Fatal("a key one generation old must still be suppressed")
 	}
 }
+
+// A forgotten key is logged again, in either generation; other keys stay
+// suppressed.
+func TestLogOnceForgetsAPrefix(t *testing.T) {
+	l := newLogOnce(8)
+	l.first("held/a/x")
+	for i := 0; i < 8; i++ {
+		l.first("filler-" + strconv.Itoa(i))
+	}
+	l.first("held/a/y")
+	l.first("held/b/x")
+	l.forget("held/a/")
+	if !l.first("held/a/x") || !l.first("held/a/y") {
+		t.Fatal("a forgotten key must be logged again")
+	}
+	if l.first("held/b/x") || l.first("filler-0") {
+		t.Fatal("a key outside the prefix must stay suppressed")
+	}
+}

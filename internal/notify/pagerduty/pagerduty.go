@@ -66,13 +66,14 @@ type payload struct {
 }
 
 var eventSeverity = map[notify.EventKind]string{
-	notify.EventOpened:        "warning",
-	notify.EventActionTaken:   "info",
-	notify.EventNeedsHuman:    "critical",
-	notify.EventExpired:       "critical",
-	notify.EventNodeKept:      "critical",
-	notify.EventSuccessorKept: "warning",
-	notify.EventStoreOlder:    "critical",
+	notify.EventOpened:          "warning",
+	notify.EventActionTaken:     "info",
+	notify.EventNeedsHuman:      "critical",
+	notify.EventExpired:         "critical",
+	notify.EventNodeKept:        "critical",
+	notify.EventSuccessorKept:   "warning",
+	notify.EventStoreOlder:      "critical",
+	notify.EventConfigNotLoaded: "warning",
 }
 
 // Notify implements notify.Notifier.
@@ -80,6 +81,12 @@ func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 	if ev.Kind == notify.EventStoreOlder {
 		return n.post(ctx, event{
 			EventAction: "trigger", DedupKey: "store-older",
+			Payload: &payload{Summary: summaryText(ev.Message), Source: "kubeneuron-controller", Severity: eventSeverity[ev.Kind]},
+		})
+	}
+	if ev.Kind == notify.EventConfigNotLoaded {
+		return n.post(ctx, event{
+			EventAction: "trigger", DedupKey: "config-not-loaded",
 			Payload: &payload{Summary: summaryText(ev.Message), Source: "kubeneuron-controller", Severity: eventSeverity[ev.Kind]},
 		})
 	}

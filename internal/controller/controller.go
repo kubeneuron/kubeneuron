@@ -83,9 +83,9 @@ type Controller struct {
 	refusals       capacityRefusals
 	successorPoll  time.Duration // zero: defaultSuccessorPoll
 	holdDispatches sync.Map      // incident IDs with a notification assessment or dispatch in progress
-	// untouched is when the pool first showed the recorded add-first delete
-	// of an incident's operation untouched, without a reading since that
-	// did not.
+	// untouched is when the pool first showed the recorded add-first or
+	// remove-first delete of an incident's operation untouched, without a
+	// reading since that did not.
 	untouched sync.Map
 	// nodeMarks is, per open incident, the janitor's last record of a live
 	// read that found no Node of its name (see nodeMark).
@@ -147,6 +147,14 @@ type Controller struct {
 	recoveredMu    sync.Mutex
 	recoveredSlots map[string]recoveredSlot
 
+	// gateCountMu orders a rebuild's seeding of remediation slots against
+	// the halting releases. While the gate is uncounted, a halting release
+	// finds no slot to free; releasedUncounted keeps the incident's ID so a
+	// later rebuild, whose listing may still show the incident holding its
+	// slot, does not seed a slot nothing would release.
+	gateCountMu       sync.Mutex
+	releasedUncounted map[string]bool
+
 	// reconcileEvery paces the walk; set before Run only, never reloaded.
 	reconcileEvery time.Duration
 
@@ -174,6 +182,8 @@ type Controller struct {
 
 	// cordonReported remembers which stuck cordons have been announced.
 	cordonReported cordonReportedKeys
+	// failedReleases counts the failed releases of finished remediations' holds.
+	failedReleases failedReleases
 
 	// firstJanitorPass is closed when this process completes its first janitor
 	// pass. See FirstJanitorPass.
@@ -223,6 +233,7 @@ type Controller struct {
 	runtimeClassDiagnostic func(context.Context) (string, int, error)
 	firstAlert             firstAlertRecord
 	published              publishedConfig
+	configReload           configReload
 	retention              configuredRetention
 
 	// agentGPUAccess reads agentGPUAccessDiagnostic of the agent DaemonSet;
@@ -240,6 +251,10 @@ type Controller struct {
 	// nodeAgentPods reads the live agent Pods of one node, for a decision
 	// about that node (see nodeHostToolingRefusal).
 	nodeAgentPods nodeAgentPodsReader
+
+	// nodePauses is the node pause set this process last wrote to the store
+	// (see ApplyNodeConfigs); nil until the first write.
+	nodePauses atomic.Pointer[map[string]bool]
 }
 
 // SetSignalCatalog installs the declarative signal-override catalog.
@@ -257,8 +272,24 @@ func (c *Controller) ApplyNodeConfigs(ctx context.Context, configs []config.Node
 		}
 	}
 	if err := c.store.ApplyNodeConfigPauses(ctx, paused); err != nil {
+		// The new pauses hold at once; a lifted one holds until written.
+		if prev := c.nodePauses.Load(); prev != nil {
+			held := map[string]bool{}
+			for n := range *prev {
+				held[n] = true
+			}
+			for _, n := range paused {
+				held[n] = true
+			}
+			c.nodePauses.Store(&held)
+		}
 		return err
 	}
+	set := make(map[string]bool, len(paused))
+	for _, n := range paused {
+		set[n] = true
+	}
+	c.nodePauses.Store(&set)
 	if len(paused) > 0 {
 		c.log.Warn("nodes paused by GPUNodeConfig", "nodes", paused)
 	}
@@ -436,7 +467,7 @@ func New(
 	}
 	if resources, ok := st.(store.OperationalStore); ok {
 		c.operations = operations.New(operations.Options{
-			HealthCheckStopReason:           c.dispatchStopReason,
+			HealthCheckStopReason:           c.healthCheckStopReason,
 			Resources:                       resources,
 			Workflow:                        st,
 			BuildSnapshot:                   c.BuildOperatorDecisionSnapshot,
@@ -474,11 +505,10 @@ func (c *Controller) Run(ctx context.Context) error {
 	defer outboxTick.Stop()
 	// Before the first reconcile, rebuild the safety gate's occupancy from the
 	// durable EXECUTING incidents so the concurrency caps hold across a leader
-	// failover (see RebuildGateOccupancy). Best-effort: a store error here only
-	// degrades to the pre-fix transient undercount, never to a blocked walk.
-	if err := c.RebuildGateOccupancy(ctx); err != nil {
-		c.log.Warn("rebuilding safety gate occupancy failed; concurrency caps may transiently undercount until recovery re-admits each incident", "err", err)
-	}
+	// failover (see RebuildGateOccupancy). A store error does not block the
+	// walk: the gate admits no new remediation and no reboot-class step until
+	// a later reconcile pass has counted the ones in progress.
+	c.countGate(ctx)
 	// Drain once before waiting for new input so a restart resumes events that
 	// were archived before the previous controller process died.
 	c.drainEventOutbox(ctx)
@@ -840,6 +870,19 @@ func (c *Controller) dispatchStopReason() decision.ReasonCode {
 	rc := c.runtime.Load()
 	if rc != nil && rc.SafetyLimits != nil && rc.SafetyLimits.DryRun {
 		return decision.HealthCheckDryRun
+	}
+	return ""
+}
+
+// healthCheckStopReason is why a Quick or Extended check on node is not
+// given to its agent now: the installation's dispatch stop first, then a
+// GPUNodeConfig that pauses the node.
+func (c *Controller) healthCheckStopReason(ctx context.Context, node string) decision.ReasonCode {
+	if reason := c.dispatchStopReason(); reason != "" || c.gate == nil {
+		return reason
+	}
+	if c.nodePauseHolds(ctx, node) {
+		return decision.HealthCheckNodePaused
 	}
 	return ""
 }

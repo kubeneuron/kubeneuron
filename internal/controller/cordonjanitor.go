@@ -215,7 +215,7 @@ func (c *Controller) reconcileCordonOwner(ctx context.Context, janitor platform.
 		return
 	}
 	if inc.State == types.StateResolved {
-		c.uncordonAbandoned(ctx, node, owner, incidentID, "its incident resolved without reaching the uncordon step")
+		c.uncordonAbandoned(ctx, node, owner, inc, "its incident resolved without reaching the uncordon step")
 		return
 	}
 	// Halted but not resolved: a human owns this hold. Mark it, so the
@@ -278,7 +278,7 @@ func (c *Controller) reconcileSuccessorRelease(ctx context.Context, janitor plat
 			c.log.Warn("keeping the cordon of a replacement whose operation ended in an unknown way", "node", node.Name, "incident", incidentID)
 		}
 	case stays:
-		c.uncordonAbandoned(ctx, node, owner, incidentID, "the replacement it was removing stays in the pool")
+		c.uncordonAbandoned(ctx, node, owner, inc, "the replacement it was removing stays in the pool")
 	case s.EndedAt != nil && time.Since(*s.EndedAt) < releasedSuccessorNodeGrace:
 		// The Node is on its way out with its machine.
 	default:
@@ -351,8 +351,11 @@ func (c *Controller) keepUnknownCordon(ctx context.Context, janitor platform.Cor
 	}
 	marked, err := keeper.MarkCordonUnknownIfOwner(ctx, node.Name, owner)
 	if err != nil {
-		c.log.Warn("recording a cordon kept for an unknown incident failed, will retry",
-			"node", node.Name, "incident", incidentID, "err", err)
+		c.janitorRecordFailed("recording a cordon kept for an unknown incident failed, will retry",
+			node.Name, owner, err, "incident", incidentID)
+		if errors.Is(err, platform.ErrNodeChangeRefused) {
+			c.reportUnrecordedUnknownCordon(ctx, node.Name, incidentID)
+		}
 		return
 	}
 	if !marked {
@@ -371,9 +374,13 @@ func (c *Controller) keepUnknownCordon(ctx context.Context, janitor platform.Cor
 		// The record is what stops a second notice, so a notice that was not
 		// sent must not leave it: forget it, and the next pass tries again.
 		// The cordon stays either way.
-		c.log.Warn("reporting a cordon kept for an unknown incident failed, will retry", "node", node.Name, "err", err)
-		if err := keeper.ForgetUnknownCordon(ctx, node.Name, owner); err != nil {
-			c.log.Warn("clearing the record of an unreported kept cordon failed", "node", node.Name, "err", err)
+		if ferr := keeper.ForgetUnknownCordon(ctx, node.Name, owner); ferr != nil {
+			c.log.Warn("reporting a cordon kept for an unknown incident failed; its record could not be "+
+				"cleared, so the notice is not sent again",
+				"node", node.Name, "incident", incidentID, "err", err, "clear_err", ferr)
+		} else {
+			c.log.Warn("reporting a cordon kept for an unknown incident failed, will retry",
+				"node", node.Name, "incident", incidentID, "err", err)
 		}
 		if withTaint {
 			c.forgetUnknownTaint(ctx, node.Name)
@@ -394,6 +401,54 @@ func unknownCordonMessage(node, incidentID string, withTaint bool) string {
 		"run %s", node, incidentID, release)
 }
 
+// unrecordedUnknownCordonAction keys the in-memory record of a notice about a
+// kept cordon whose record the Kubernetes API refused.
+const unrecordedUnknownCordonAction = "unknown-cordon-unrecorded"
+
+// reportUnrecordedUnknownCordon tells an operator about a cordon kept for an
+// unknown incident whose record on the node the Kubernetes API refused.
+//
+// The record is what sends the notice only once, so without it the notice is
+// remembered in memory, as for a stuck cordon: once per controller start or
+// change of leader. The degraded taint is not marked kept along with it, so
+// the notice names only the cordon.
+func (c *Controller) reportUnrecordedUnknownCordon(ctx context.Context, node, incidentID string) {
+	key := unrecordedUnknownCordonAction + "/" + node
+	if c.notifier == nil || !c.markCordonReported(key, incidentID) {
+		return
+	}
+	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+		Kind: notify.EventNodeKept, Node: node, IncidentID: incidentID,
+		Message: unrecordedUnknownCordonMessage(node, incidentID),
+	}); err != nil {
+		c.log.Warn("reporting a cordon kept for an unknown incident failed, will retry",
+			"node", node, "incident", incidentID, "err", err)
+		c.forgetCordonReported(key, incidentID)
+	}
+}
+
+// unrecordedUnknownCordonMessage is the notice for a kept cordon whose record
+// on the node could not be written.
+func unrecordedUnknownCordonMessage(node, incidentID string) string {
+	return unknownCordonMessage(node, incidentID, false) + ". KubeNeuron could not write its mark for this on " +
+		"the node (the controller log has the answer of the API server), so it sends this notice again after a " +
+		"controller restart or a change of leader."
+}
+
+// janitorRecordFailed logs a write of the janitor's own records on a node that
+// did not go through; the next pass tries again.
+//
+// A refusal (platform.ErrNodeChangeRefused) comes back on every pass until
+// its cause is removed, and the API server's answer can be an admission
+// policy's own message, so it is logged once per node and hold and goes
+// nowhere else. Any other error is logged each time.
+func (c *Controller) janitorRecordFailed(msg, node, hold string, err error, attrs ...any) {
+	if errors.Is(err, platform.ErrNodeChangeRefused) && !c.logOnce.first("janitor-record/"+msg+"/"+node+"/"+hold) {
+		return
+	}
+	c.log.Warn(msg, append(append([]any{"node", node}, attrs...), "err", err)...)
+}
+
 // clearUnknownCordonsReleasedByHand finishes what a human's `kubectl uncordon`
 // started on a node whose cordon was kept for an unknown incident.
 func (c *Controller) clearUnknownCordonsReleasedByHand(ctx context.Context) {
@@ -405,9 +460,27 @@ func (c *Controller) clearUnknownCordonsReleasedByHand(ctx context.Context) {
 	for _, node := range cleared {
 		c.log.Info("removed the cordon bookkeeping from a node a human uncordoned", "node", node)
 	}
-	if err != nil {
+	for _, err := range joinedErrors(err) {
+		var refused platform.NodeChangeRefused
+		if errors.As(err, &refused) {
+			c.janitorRecordFailed("clearing the cordon bookkeeping of a node a human uncordoned failed, will retry",
+				refused.Node, "unknown", refused.Err)
+			continue
+		}
 		c.log.Warn("clearing the cordon bookkeeping of uncordoned nodes failed, will retry", "err", err)
 	}
+}
+
+// joinedErrors returns the errors err joins, err alone if it joins none, and
+// nothing for nil.
+func joinedErrors(err error) []error {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		return joined.Unwrap()
+	}
+	if err == nil {
+		return nil
+	}
+	return []error{err}
 }
 
 // releaseHoldsUncordonedByHand finishes what a human's `kubectl uncordon`
@@ -441,10 +514,11 @@ func (c *Controller) releaseHoldsUncordonedByHand(ctx context.Context) {
 		}
 		dropped, err := releaser.DropHoldsUncordonedByHand(ctx, node.Name, ended)
 		if err != nil {
-			c.log.Warn("removing ended holds from a node a human uncordoned failed, will retry",
-				"node", node.Name, "err", err)
+			c.droppingHoldsFailed(ctx, node.Name, ended, err)
 			continue
 		}
+		c.failedReleases.reset(node.Name, droppedHoldsKey)
+		c.forgetCordonReported(handUncordonKeptAction+"/"+node.Name, "")
 		if !dropped {
 			continue
 		}
@@ -460,6 +534,53 @@ func (c *Controller) releaseHoldsUncordonedByHand(ctx context.Context) {
 			c.forgetCordonReported(node.Name, key)
 		}
 	}
+}
+
+// handUncordonKeptAction keys the in-memory record of the notice about a node
+// a human uncordoned whose ended holds the Kubernetes API keeps refusing to
+// remove; droppedHoldsKey counts those refusals in failedReleases.
+const (
+	handUncordonKeptAction = "hand-uncordon-kept"
+	droppedHoldsKey        = "holds-uncordoned-by-hand"
+)
+
+// droppingHoldsFailed handles a pass that could not remove ended holds from a
+// node a human uncordoned: the node is in service, but KubeNeuron's records and
+// its Karpenter pin stay, and the next pass tries again.
+//
+// Only a refusal counts, as for an abandoned remediation's hold: after
+// abandonedReleaseNoticeAfter refused passes in a row an operator is told,
+// once per controller start or change of leader.
+func (c *Controller) droppingHoldsFailed(ctx context.Context, node string, ended []string, err error) {
+	c.janitorRecordFailed("removing ended holds from a node a human uncordoned failed, will retry",
+		node, strings.Join(ended, ","), err)
+	if !errors.Is(err, platform.ErrNodeChangeRefused) ||
+		c.failedReleases.add(node, droppedHoldsKey) < abandonedReleaseNoticeAfter {
+		return
+	}
+	key := handUncordonKeptAction + "/" + node
+	if c.notifier == nil || !c.markCordonReported(key, "") {
+		return
+	}
+	c.log.Warn("KubeNeuron's records stay on a node a human uncordoned", "node", node, "holds", ended, "err", err)
+	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+		Kind: notify.EventNodeKept, Node: node, Message: handUncordonKeptMessage(node),
+	}); err != nil {
+		c.log.Warn("reporting KubeNeuron's records left on a node a human uncordoned failed, will retry",
+			"node", node, "err", err)
+		c.forgetCordonReported(key, "")
+	}
+}
+
+// handUncordonKeptMessage is the notice for a node a human uncordoned whose
+// ended holds could not be removed.
+func handUncordonKeptMessage(node string) string {
+	return fmt.Sprintf("Node %s was uncordoned by hand, but KubeNeuron could not remove from it the annotations "+
+		"of incidents that have ended. While they are on the node, the `karpenter.sh/do-not-disrupt` annotation "+
+		"may stay too, and the next incident that cordons the node can leave it cordoned after its own release. "+
+		"KubeNeuron tries again on every pass. Find out why KubeNeuron's change to the Node does not go through "+
+		"(the controller log has the last answer of the API server) and remove the cause. Do not edit the "+
+		"annotations by hand.", node)
 }
 
 // holdEnded reports whether a hold on a node a human uncordoned belongs to an
@@ -508,7 +629,7 @@ func (c *Controller) markCordonHeld(ctx context.Context, janitor platform.Cordon
 		_, err = janitor.MarkCordonHeldIfReason(ctx, node.Name, node.Reason)
 	}
 	if err != nil {
-		c.log.Warn("recording a held cordon failed, will retry", "node", node.Name, "err", err)
+		c.janitorRecordFailed("recording a held cordon failed, will retry", node.Name, owner, err)
 	}
 }
 
@@ -669,7 +790,8 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 // rather than a read-modify-write, and why an owner that is no longer on the
 // node is a silent no-op: this janitor runs on every reconcile tick and must be
 // able to say the same thing twice without consequence.
-func (c *Controller) uncordonAbandoned(ctx context.Context, node platform.CordonedNode, owner, incidentID, why string) {
+func (c *Controller) uncordonAbandoned(ctx context.Context, node platform.CordonedNode, owner string, inc *types.Incident, why string) {
+	incidentID := inc.ID
 	{
 		// Counting holders is required of every platform now, so this asks for
 		// nothing extra. It used to assert platform.CordonOwnership, which also
@@ -690,10 +812,10 @@ func (c *Controller) uncordonAbandoned(ctx context.Context, node platform.Cordon
 		}
 		released, remaining, err := c.platform.ReleaseCordonOwners(ctx, node.Name, []string{owner})
 		if err != nil {
-			c.log.Warn("releasing an abandoned remediation's hold on a node failed, will retry",
-				"node", node.Name, "incident", incidentID, "err", err)
+			c.abandonedReleaseFailed(ctx, node.Name, owner, inc, err)
 			return
 		}
+		c.failedReleases.reset(node.Name, owner)
 		if !released {
 			// Either the hold was already gone (a replaced cordon, or a release
 			// that has since landed) or other remediations still hold this node.
@@ -706,6 +828,127 @@ func (c *Controller) uncordonAbandoned(ctx context.Context, node platform.Cordon
 			"node", node.Name, "incident", incidentID, "reason", why)
 		return
 	}
+}
+
+// abandonedReleaseNoticeAfter is how many janitor passes in a row the
+// Kubernetes API must refuse the release of a resolved incident's hold before
+// an operator is told. One refused pass can be a node that kept moving under
+// the release; three in a row, about half a minute, are a node that stays out
+// of service.
+const abandonedReleaseNoticeAfter = 3
+
+// uncordonFailedAction is the audit action of a resolved incident whose
+// cordon the janitor could not release.
+const uncordonFailedAction = "uncordon-failed"
+
+// abandonedReleaseFailed handles a pass that could not release a finished
+// remediation's hold: the node stays cordoned and the next pass tries again.
+//
+// The API server's answer can be an admission policy's own message, so it is
+// logged once per hold and goes nowhere else. Only a refusal counts
+// (platform.ErrNodeChangeRefused): a failed read, a timeout or a server error
+// says nothing about the write, so it neither counts nor starts the count
+// again. Once the Kubernetes API has refused the release of a resolved
+// incident's hold abandonedReleaseNoticeAfter passes in a row, the incident's
+// trail records it once and an operator is told, again after a controller
+// restart or a change of leader, like a stuck cordon. The answer of the refusal that sends the
+// notice is logged with it, as the last answer the notice points at. The notice
+// is a node_kept one: a needs_human
+// notice of a closed incident would open its PagerDuty alert again, and
+// nothing would resolve it.
+func (c *Controller) abandonedReleaseFailed(ctx context.Context, node, owner string, inc *types.Incident, err error) {
+	if c.logOnce.first("abandoned-release/" + node + "/" + owner) {
+		c.log.Warn("releasing an abandoned remediation's hold on a node failed, will retry",
+			"node", node, "incident", inc.ID, "err", err)
+	}
+	if inc.State != types.StateResolved || !errors.Is(err, platform.ErrNodeChangeRefused) ||
+		c.failedReleases.add(node, owner) < abandonedReleaseNoticeAfter {
+		return
+	}
+	key := uncordonFailedAction + "/" + node
+	if !c.markCordonReported(key, inc.ID) {
+		return
+	}
+	if err := c.recordUncordonFailed(ctx, node, inc); err != nil {
+		c.log.Warn("recording a node that could not be uncordoned failed, will retry",
+			"node", node, "incident", inc.ID, "err", err)
+		c.forgetCordonReported(key, inc.ID)
+		return
+	}
+	c.log.Warn("node left cordoned by a resolved incident", "node", node, "incident", inc.ID, "err", err)
+	if c.notifier == nil {
+		return
+	}
+	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+		Kind: notify.EventNodeKept, Node: node, IncidentID: inc.ID,
+		Message: uncordonFailedMessage(node, inc.ID),
+	}); err != nil {
+		c.log.Warn("reporting a node that could not be uncordoned failed", "node", node, "incident", inc.ID, "err", err)
+		c.forgetCordonReported(key, inc.ID)
+	}
+}
+
+// uncordonFailedMessage is the notice of a resolved incident's cordon that the
+// janitor could not release.
+func uncordonFailedMessage(node, incidentID string) string {
+	return fmt.Sprintf("Incident %s is closed, but KubeNeuron could not uncordon node %s, and it stays cordoned. "+
+		"KubeNeuron tries again on every pass. Find out why KubeNeuron's change to the Node does not go "+
+		"through (the controller log has the last answer of the API server) and remove the cause; KubeNeuron "+
+		"then releases this incident's hold and removes its annotations from the node, and the node returns "+
+		"to service unless another incident still holds it. If the incident's records are deleted by "+
+		"retention before that, KubeNeuron keeps the node cordoned and no longer tries to uncordon it; "+
+		"then run `kubectl uncordon %s` when the node can return to service. "+
+		"Do not edit the annotations by hand.", incidentID, node, node)
+}
+
+// recordUncordonFailed adds the uncordon-failed entry for node to the trail of
+// inc, unless the trail has it already.
+func (c *Controller) recordUncordonFailed(ctx context.Context, node string, inc *types.Incident) error {
+	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	if err != nil {
+		return err
+	}
+	for _, entry := range trail {
+		if entry.Action == uncordonFailedAction && entry.Params["node"] == node {
+			return nil
+		}
+	}
+	return c.store.AppendAudit(ctx, &types.AuditEntry{
+		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
+		Actor: "system", Action: uncordonFailedAction, Params: map[string]string{"node": node},
+		Result: "node " + node + " could not be uncordoned after the incident closed and stays cordoned; " +
+			"KubeNeuron tries again on every pass",
+		DryRun: inc.DryRun,
+	})
+}
+
+// failedReleases counts, per node and hold, the janitor passes in a row in
+// which the Kubernetes API refused the release of a finished remediation's
+// hold. Its keys hold node
+// names, so it is bounded like logOnce: at capacity every count starts again,
+// which only delays a notice.
+type failedReleases struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+const failedReleasesCapacity = 4096
+
+func (f *failedReleases) add(node, owner string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := node + "/" + owner
+	if f.n == nil || (len(f.n) >= failedReleasesCapacity && f.n[key] == 0) {
+		f.n = map[string]int{}
+	}
+	f.n[key]++
+	return f.n[key]
+}
+
+func (f *failedReleases) reset(node, owner string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.n, node+"/"+owner)
 }
 
 // reportStuckCordon tells an operator once that a node is out of service.

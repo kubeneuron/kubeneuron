@@ -381,7 +381,7 @@ func TestVerifyRequiresRuntimeEvidenceForRealIncidents(t *testing.T) {
 		if err := st.UpsertAcceleratorReport(ctx, &report); err != nil {
 			t.Fatal(err)
 		}
-		inc := verifying(false, time.Minute)
+		inc := verifying(false, 2*time.Minute) // the report is stamped after the clock margin
 		if err := st.CreateIncident(ctx, inc); err != nil {
 			t.Fatal(err)
 		}
@@ -687,8 +687,8 @@ func TestNVIDIAIncidentWithoutASelectingProfileVerifiesOnTheHeartbeat(t *testing
 			OpenedAt: changed, UpdatedAt: changed, StateChangedAt: changed,
 		}
 	}
-	const insideDeadline = time.Minute
-	const pastDeadline = 15 * time.Minute // past the 10m evidence floor
+	const insideDeadline = 2 * time.Minute // and past the report's clock margin
+	const pastDeadline = 15 * time.Minute  // past the 10m evidence floor
 
 	advance := func(t *testing.T, c *Controller, st *storesqlite.Store, ctx context.Context, inc *types.Incident) *types.Incident {
 		t.Helper()

@@ -70,7 +70,9 @@ func (p *Platform) ContinueRemoveFirst(ctx context.Context, pin cloud.NodeIdenti
 
 // RetryListedMachineDelete checks the live Node before repeating a
 // name-addressed AKS delete. A matching UID alone does not pin its VM.
-func (p *Platform) RetryListedMachineDelete(ctx context.Context, pin cloud.NodeIdentity, pool, machine string) error {
+// record is called once the delete is to be sent, and nothing is sent if it
+// fails.
+func (p *Platform) RetryListedMachineDelete(ctx context.Context, pin cloud.NodeIdentity, pool, machine string, record func() error) error {
 	provider, ok := p.recycler.(interface {
 		DeleteListedMachine(context.Context, string, string, string) error
 	})
@@ -82,6 +84,9 @@ func (p *Platform) RetryListedMachineDelete(ctx context.Context, pin cloud.NodeI
 		return err
 	}
 	if err := pin.Match(live); err != nil {
+		return err
+	}
+	if err := record(); err != nil {
 		return err
 	}
 	return provider.DeleteListedMachine(ctx, pin.InstanceID, pool, machine)
@@ -123,13 +128,16 @@ func (p *Platform) ObservePinnedDelete(ctx context.Context, pin cloud.NodeIdenti
 	}
 }
 
-func (p *Platform) RetryPinnedDelete(ctx context.Context, pin cloud.NodeIdentity, pool, machine string, state removefirst.Observation) error {
+// RetryPinnedDelete repeats a recorded delete of the pinned node's machine
+// where its provider has a way to. record is called just before the delete
+// is sent; where nothing is sent it is not called.
+func (p *Platform) RetryPinnedDelete(ctx context.Context, pin cloud.NodeIdentity, pool, machine string, state removefirst.Observation, record func() error) error {
 	if err := p.replaceEligible(ctx, pin); err != nil {
 		return err
 	}
 	switch state {
 	case removefirst.Listed:
-		return p.RetryListedMachineDelete(ctx, pin, pool, machine)
+		return p.RetryListedMachineDelete(ctx, pin, pool, machine, record)
 	case removefirst.SameMachine:
 		if pin.InstanceID == machine {
 			current, err := p.ObservePinnedDelete(ctx, pin, pool, machine)
@@ -137,6 +145,9 @@ func (p *Platform) RetryPinnedDelete(ctx context.Context, pin cloud.NodeIdentity
 				return err
 			}
 			if current == removefirst.SameMachine {
+				if err := record(); err != nil {
+					return err
+				}
 				return p.recycler.Replace(ctx, pin.InstanceID)
 			}
 		}

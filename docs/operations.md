@@ -256,11 +256,42 @@ requests page at `critical`; lifecycle updates re-trigger at
 `node-kept/<node>/<incident>`: KubeNeuron keeps a cordon or degraded taint
 because its store has no record of the incident that placed it (after a
 reinstall with a new store, or after restoring an older backup). This covers
-the cordon and the degraded taint only. The notice is sent once; the alert
-is not resolved automatically. Resolve it in PagerDuty after you have checked
-the node. `store_older` pages at `critical` with `dedup_key` `store-older`
+the cordon and the degraded taint only. It is also sent when a node stays
+cordoned because KubeNeuron could not uncordon it after its incident was
+resolved. It is also sent, with no incident and `dedup_key`
+`node-kept/<node>/`, when a node was uncordoned by hand and KubeNeuron could
+not remove from it the annotations of incidents that have ended. The notice
+for a kept cordon or degraded taint is sent once. For a node KubeNeuron
+could not uncordon, and for a kept cordon whose mark the API server refused
+on the node, it is sent once per controller start or change of leader; when
+the mark is written later, the notice for the kept cordon is sent as well,
+once. For annotations KubeNeuron could not remove after an uncordon by hand,
+it is sent once per controller start or change of leader, after the API
+server has refused the change on three passes in a row, and again in the
+same run after a removal went through and three more passes were refused. It
+is also sent, with the incident, after the API server has refused on three
+passes in a row the cordon of an abandoned add-first replacement, the release
+of that cordon, or the release of the cordon of a cloud interruption that has
+ended; each of these is sent once per controller start or change of leader. A
+pass that fails with any other error, such as a timeout or an HTTP 5xx
+answer, neither counts nor breaks the row. The same holds for the degraded
+taint: for a kept taint whose mark the API server refused on the node, the
+notice is sent once per controller start or change of leader, and when the
+mark is written later, the notice for the kept taint is sent as well, once.
+When the taint `kubeneuron.io/degraded` was removed from a node outside
+KubeNeuron and KubeNeuron could not remove its records of that taint from
+the node, the notice is sent with no incident, under the same rule of three
+refused passes in a row. Notices with no incident for the same node have the
+same `dedup_key`, so PagerDuty keeps them in one alert while it is open. The
+alert is not resolved automatically. Resolve it in PagerDuty after you have
+checked the node.
+`store_older` pages at `critical` with `dedup_key` `store-older`
 when the controller paused automation because the workflow store is older
 than the one it last used; it is not resolved automatically either.
+`config_not_loaded` triggers at `warning` with `dedup_key`
+`config-not-loaded` when the controller has failed to load its configuration
+files (see [When a configuration change takes effect](#when-a-configuration-change-takes-effect));
+it is not resolved automatically.
 `successor_kept` triggers at `warning` with `dedup_key`
 `successor-kept/<incident>/<operation>`: KubeNeuron kept a replacement
 machine that an incident which has ended or gone on to another attempt no
@@ -278,7 +309,8 @@ The generic webhook receives `POST` JSON
 A `node_kept` notice has no `incident` object; it carries
 `{"version":1,"kind":"node_kept","message","node","incident_id?"}`, with
 `incident_id` absent when the taint records no incident. A `store_older`
-notice carries only `{"version":1,"kind":"store_older","message"}`. The request has an
+notice carries only `{"version":1,"kind":"store_older","message"}`, and a
+`config_not_loaded` notice only `{"version":1,"kind":"config_not_loaded","message"}`. The request has an
 optional `Authorization: Bearer` header from the Secret's `token` key.
 With an `http://` URL the token crosses the network unencrypted; use `https://`.
 For an approval request, the message includes the approve and reject commands for its round, the decision deadline when available, and the effect of rejecting the step. When the notification includes an impact digest, the approve command carries it. Consumers must ignore unknown fields.
@@ -324,7 +356,35 @@ Three independent mechanisms, all fail toward not acting:
     instead of resuming.
 
 2. **Per-node pause:** create a `GPUNodeConfig` with `paused: true` for the
-   node. The compiled set is authoritative: deleting the CR unpauses.
+   node. The compiled set is authoritative: deleting the CR unpauses. While a
+   node is paused, its agent is given only `restore_accelerator_host`: no step
+   action, and no Quick or Extended health check. An action of the step in
+   progress that no agent holds is withdrawn, the incident waits in
+   `EVALUATING`, and after the pause is lifted the step is evaluated again and
+   asks for approval again if it needs approval. An action an agent already
+   holds under an unexpired lease is not stopped and may be running: check the
+   incident's audit trail for its result before you touch the node. If that
+   lease ends without an answer, the step fails at once, while the node is still
+   paused (`FAILED: the node was paused by a GPUNodeConfig, and the agent that
+   took the step's action did not answer before its lease ended; the action may
+   have run on the node`): the action is not given to an agent again and no
+   approval is asked for that step again. The incident goes to the next playbook
+   if one is configured, whose first step waits until the pause is lifted, or to
+   `NEEDS_HUMAN`. A `GPUReset` step goes to `NEEDS_HUMAN` without trying the
+   next playbook, because KubeNeuron cannot confirm whether the reset ran. A
+   `Reboot` step does the same, unless the next playbook has no step that the
+   node's agent runs (for example only `ReplaceNode` or `RecycleNode`) and the
+   attempt limit is not used up: then the incident goes to that playbook, whose
+   first step waits until the pause is lifted. Check on the node whether the
+   action ran before you lift the pause. A node pause does not stop a step the
+   controller carries out itself (cordon, drain, eviction, recycling or
+   replacing the node, and the GPU Operator half of `QuiesceAcceleratorStack`)
+   once it has started: it runs to its end, and the next step waits. If the
+   pause comes while a `QuiesceAcceleratorStack` step waits for its agent, the
+   GPU Operator components that step switched off, GPU monitoring among them,
+   stay off on that node for the whole pause. They come back when the step runs
+   again after the pause and the playbook reaches its restore step, or once the
+   incident stops running.
 3. **Maintenance windows:** `GPUMaintenanceWindow` with a time range and
    optional `matchLabels` node selector. Incidents hold their position and
    continue after the window closes; recorded approvals survive the wait.
@@ -351,25 +411,47 @@ Three independent mechanisms, all fail toward not acting:
       with labels that select the intended nodes.
     - To stop automation meanwhile, use `kubeneuronctl pause`.
 
-When the controller restarts or another controller takes over while a step
-runs through a node's agent, the step continues under the approval already
-given and keeps its original time limit. A maintenance window that opened in
-the meantime does not hold it back, as it does not hold back a step that is
-already running without a restart. The step does not continue, and is
-evaluated again, when the installation was switched to dry-run or the step no
-longer queues that action. An action no agent holds, one never taken or one
-whose lease has expired, is then withdrawn; the result of an action under an
-unexpired lease is recorded in the audit trail when it arrives. When automation
-or the node is paused, or the policy is dry-run, an action no agent holds is
-withdrawn and the step is evaluated again, but an action under an unexpired
-lease is waited for. Steps
-the controller carries out itself, such as a cordon, a drain or a node
-replacement, are evaluated again after a restart, and a step that needs
-approval asks for it again. During a rolling upgrade, a controller of an
-earlier release still gives out an action no agent has taken yet by the
-earlier rule until it is replaced. After a restart, check the audit trail of
-the incident for a withdrawn action or a late result before you act on the
-node.
+When the controller restarts or another controller takes over while a step runs
+through a node's agent, the step continues under the approval already given and
+keeps its original time limit. A maintenance window that opened in the meantime
+does not hold it back, as it does not hold back a step that is already running
+without a restart. The step does not continue, and is evaluated again, when the
+step no longer queues that action. An action no agent holds, one never taken or
+one whose lease has expired, is then withdrawn; the result of an action under an
+unexpired lease is recorded in the audit trail when it arrives.
+When the step, evaluated again, has a different action for the same action
+ID and no agent took the earlier one, the controller withdraws the earlier one
+and queues the step's own under that ID. When an agent took the earlier one,
+the step fails with `FAILED: the action ID of this step already holds a
+different action, so this step's action was not sent to the node`.
+When automation
+or the node is paused, the installation was switched to dry-run, or the policy
+is dry-run, an action that no agent has taken is withdrawn and the step is
+evaluated again, and an action that an agent has answered or holds under an
+unexpired lease is waited for, and the step is recorded with its real result. An
+action that an agent took and did not answer before its lease ended is
+withdrawn, and the step fails once with `FAILED: the controller restarted while
+this step was held, and the agent that took its action did not answer before its
+lease ended; the action may have run on the node`: it is not recorded as
+simulated, and no approval is asked for it again. After the withdrawal no agent
+is given the action again. The incident then goes on as after any failed step,
+to the next playbook or to `NEEDS_HUMAN`, with the same rule for `GPUReset` and
+`Reboot` steps as under a per-node pause. One limit: under a policy switched to
+`DryRun` after the incident opened, an agent that asks for work after the
+controller restarts and before its first pass (within about 10 seconds) can be
+given again an action whose lease had ended, and the action may run on the node
+a second time. The step then continues and is recorded with that action's
+result; nothing is withdrawn. Under an automation pause, a node pause or
+installation dry-run this cannot happen: the agent is given only
+`restore_accelerator_host`. Under a policy switched to `DryRun` the incident
+stays live, and its later steps are not simulated
+([recovery modes](playbook-authoring.md#recovery-modes)). Steps the controller
+carries out itself, such as a cordon, a drain or a node replacement, are
+evaluated again after a restart, and a step that needs approval asks for it
+again. During a rolling upgrade, a controller of an earlier release still gives
+out an action no agent has taken yet by the earlier rule until it is replaced.
+After a restart, check the audit trail of the incident for a withdrawn action, a
+failed step or a late result before you act on the node.
 
 ## When a configuration change takes effect
 
@@ -387,6 +469,47 @@ differ after five minutes, `kubeneuronctl status` prints
 `configuration published <t> ago is not loaded by the controller`; check the
 controller's log for a rejected reload. A pause, a `notify.*` step and a
 rejected approval do not wait for the reload.
+
+The controller re-reads its configuration files every 15 seconds. When a
+read or a load fails, for a file that does not parse or validate, a file it
+cannot read, or a failed write of the node pause set, it keeps the whole
+configuration it loaded before: no part of the change is in force, including a
+new maintenance window. Each failed poll logs
+`runtime configuration reload failed; keeping previous configuration` with the
+error, the only place the error is shown; it does not always name a file, so
+correct what it reports, also when it is the node pause set. From the first
+failed poll no step other than a `notify.*` step starts. A single failed poll,
+such as a read while the kubelet swaps the mounted files, shows nothing
+beyond the log line. When the next poll fails too, KubeNeuron shows it:
+
+- the incident's audit shows a `recovery-held` row that begins with
+  `<step> held: the controller has failed to load its configuration files and
+  still runs the configuration it loaded before` (or
+  `<step> held by policy <p>: …` under an automatic policy), with `config_reload_failed_since` in the row's
+  params, and `kubeneuron_destructive_steps_deferred_total` counts it under
+  `reason="config_not_loaded"`;
+- `GET /api/v1/runtime-config` returns `reload_failed_at`, the first failed
+  poll since the last good load, without the error;
+- `kubeneuronctl status` prints a line that begins with `the controller has
+  failed to load its configuration files since <t>`;
+- when a node pool's size is waiting to be set back after a remove-first
+  replacement, the incident's audit gets a `remove-first-held` row ending in
+  `held: the controller has failed to load its configuration files …`, and
+  `kubeneuronctl status` shows the pool as waiting for "the configuration
+  files to be loaded";
+- the leader sends a `config_not_loaded` notice once per failure: per set of
+  files that fails to load, and once for files it cannot read. It sends the
+  notice again after a controller restart or a change of leader while the
+  files still fail.
+
+The next good load clears all of it; nothing is sent then, and a PagerDuty
+alert for the notice is closed by a person. An approval given while the files
+fail stays recorded, and the step runs after the good load without a new
+approval, unless the loaded playbook changed the step, then a new approval is
+asked; an active maintenance window still holds it. A step that is already
+running goes on. On an operator-managed install whose published configuration
+is not loaded either, the held row prints the published-configuration reason
+above.
 
 ## When two incidents need to repair the same node
 
@@ -580,6 +703,26 @@ The check is made against the live object at the moment of the write, so
 annotating a node while a release is already in flight is safe: the write is
 rejected and retried, and the retry sees your claim.
 
+### When an uncordon step fails
+
+An `Uncordon` step that cannot release the node fails with one of two
+sentences:
+
+- `the node could not be uncordoned and stays cordoned`: the API server refused
+  the change, for example because an admission policy denies it.
+- `the uncordon of the node was not confirmed; the node may still be cordoned`:
+  KubeNeuron has no answer that confirms or refuses the change, for example
+  because reading the node failed, the request timed out or the API server
+  returned a server error. Check the node with `kubectl get node <node>`.
+
+The API server's answer is in the controller log, in the `err` field of the
+line `releasing this incident's cordon failed`. Either way the playbook's
+failure path runs, as for any other failed step. While the incident runs, and
+when it ends in `NEEDS_HUMAN`, KubeNeuron keeps the node cordoned. If the node
+is still cordoned when the incident has ended in `NEEDS_HUMAN`, resolve the
+incident when the node can return to service; the cordon janitor then releases
+its hold, as described in the next section.
+
 ### Returning a node to service yourself
 
 To put a node that KubeNeuron cordoned back into service, resolve each
@@ -593,6 +736,22 @@ When the last of them is resolved, KubeNeuron uncordons the node and removes
 its `kubeneuron.io/cordon-*` annotations. It also removes
 `karpenter.sh/do-not-disrupt` unless the node had that annotation before
 KubeNeuron cordoned it.
+
+If the API server does not take that change, for example because an
+admission policy denies it, the node stays cordoned and the cordon janitor tries
+again on each of its passes, every 10 seconds. After the API server has not
+taken it on three passes in a row, KubeNeuron records `uncordon-failed` in the
+incident's audit trail and sends a `node_kept` notice. A pass that fails before
+the API server answers the change, such as a failed read or a timeout, neither
+counts nor breaks the row. The controller log has the API server's answer in
+the `err` field of the line `node left cordoned by a resolved incident`,
+written when the notice is sent. The line `releasing an abandoned
+remediation's hold on a node failed, will retry`, written once per controller
+start when the release first fails, may carry an earlier, different error. The
+notice is sent again after a controller restart or a change of leader. If the
+incident's records are deleted by retention before that, KubeNeuron keeps the
+node cordoned and no longer tries to uncordon it; then run
+`kubectl uncordon <node>` when the node can return to service.
 
 A `kubectl uncordon` returns the node to service at once. What KubeNeuron
 leaves on the node depends on the incidents that hold it:
@@ -1189,8 +1348,11 @@ moves its deletion later. These are not deleted by age:
 
 The controller reads recent history for its own decisions, so the period that
 applies is never shorter than the longest `nodeCooldown` of your Automatic
-policies. `kubeneuronctl status` shows the period that applies and what raised
-it:
+policies, `spec.safety.flapWindow`, or the longest `cooldown` of your
+playbooks. This holds also when you set a shorter period: incidents and their
+audit entries are then kept for the longer one. To get the shorter period
+back, lower the value that raised it; the period is never below 24h.
+`kubeneuronctl status` shows the period that applies and what raised it:
 
 ```text
 store retention:
@@ -1199,7 +1361,9 @@ store retention:
   last pass: finished 2026-11-25T09:15:00Z
 ```
 
-`GET /api/v1/store-retention` returns the same. The first pass after you set
+`GET /api/v1/store-retention` returns the same, in `floor_seconds` and
+`floor_reason`, and the controller logs a `WARN` line `store retention raised
+to the history floor` with the `reason`. The first pass after you set
 or shorten a period deletes everything older than it and can take much longer
 than later passes; the store keeps answering meanwhile. `kubeneuronctl status`
 shows when the last pass finished. A pass that stops on an error is shown as
@@ -1943,11 +2107,13 @@ A node reboot does not need this attestation. A reboot step always waits for
 approval, and the agent runs it only on a node that is armed for destructive
 actions through `spec.safety.destructiveExecution.nodeSelector` (see
 [Remediation scripts on nodes](#remediation-scripts-on-nodes)). On a node that
-is not armed the reboot is refused, and the incident moves on to the next
-playbook of its ladder (`on_failure.escalate_to`), or goes to an operator when
-there is none: the controller refuses it before it asks for approval when the
-agent registered the node as not armed; otherwise the agent refuses it. Drain the node first:
-the shipped `reboot` playbook cordons and drains it before the reboot step.
+is not armed the reboot is refused. When the agent registered the node as not
+armed, the controller refuses the playbook before its first step, and the
+incident moves on to the next playbook of its ladder
+(`on_failure.escalate_to`), or goes to an operator when there is none.
+Otherwise the agent refuses the reboot, and the incident goes to an operator
+with the reason. Drain the node first: the shipped `reboot` playbook cordons
+and drains it before the reboot step.
 
 **The engine is not there by default.** The NVIDIA GPU Operator ships the
 standalone host engine disabled (`dcgm.enabled=false`) because its metrics
@@ -2141,7 +2307,7 @@ notification that the restore keeps failing.
     A Quick or Extended health check is not refused on such a node: a
     diagnostic needs an unpartitioned GPU, a DCGM that answers the agent, and
     the driver and DCGM versions that the profile names, not a reset. This is
-    checked in unit tests. On an EKS cluster with one NVIDIA T4, the Profile column showed the selected runtime profile with its DCGM runtime. The agent reported degraded readiness because physical-device reset was unavailable, and the readiness decision was `ObservedOnly` with `ResetUnavailable`. With that profile, KubeNeuron admitted a Quick health check and it completed. Seen once. The node's
+    checked in unit tests. On an EKS cluster with one NVIDIA T4, the Profile column named the selected runtime profile. The agent reported degraded readiness because physical-device reset was unavailable, and the readiness decision was `ObservedOnly` with `ResetUnavailable`. With that profile, KubeNeuron admitted a Quick health check and it completed. Seen once. The node's
     readiness decision is `ObservedOnly` with reason `ResetUnavailable` and
     required action `replace_node_to_repair`; a request for an accelerator
     action on it is `Blocked` with the same reason. Where the agent has no
@@ -2499,8 +2665,8 @@ During an update with no agent in trouble, the condition can also say
 Seen on a kind cluster.
 
 The condition can also say this while the agent Pod starts on a node that has
-just joined the cluster, including a replacement node. Seen once on a GKE
-cluster with NVIDIA T4 nodes. If the message stays, run the command it gives.
+just joined the cluster, including a replacement node.
+If the message stays, run the command it gives.
 
 Fix the setting that prevented the agent from starting, or use
 `spec.agent.nodeSelector` to exclude the affected node if it should run

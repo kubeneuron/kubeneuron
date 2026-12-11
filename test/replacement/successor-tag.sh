@@ -38,7 +38,7 @@ handed_over() {
 }
 wait_until handed_over
 operation=$(jq -er '.incident.successor.operation' "$audit")
-handover="The replacement failed after the old machine of node $worker was deleted. The new node $successor was kept, and pool gpu has the planned number of nodes. Check that the new node is Ready, then run kubeneuronctl resolve $first"
+handover="The replacement failed after the old machine of node $worker was deleted. The new node $successor was kept, and pool gpu has the planned number of nodes. Check that the new node is Ready, then run kubeneuronctl resolve $first --cloud-operation-settled --reason \"<what you found>\""
 jq -e --arg handover "$handover" '.incident.successor.reason==$handover and any(.audit[]; .to_state=="NEEDS_HUMAN") and all(.audit[]; .action!="successor-tag-removed")' "$audit" >/dev/null
 gate_read pool.json >"$EVIDENCE_DIR/aks-pool-handed-over.json"
 failed=$(jq -er '.tag_updates_failed' "$EVIDENCE_DIR/aks-pool-handed-over.json")

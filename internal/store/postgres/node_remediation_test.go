@@ -149,7 +149,8 @@ func TestPruneKeepsRepairOwnerWhileFollowerWaits(t *testing.T) {
 func TestListRepairClaimsGivesEachOwnerWithItsStatePG(t *testing.T) {
 	s := openTestStore(t)
 	ctx := t.Context()
-	for id, state := range map[string]types.IncidentState{"closed": types.StateResolved, "open": types.StateEvaluating, "waiting": types.StateEvaluating} {
+	for id, state := range map[string]types.IncidentState{"closed": types.StateResolved, "open": types.StateEvaluating, "waiting": types.StateEvaluating,
+		"vanished": types.StateResolved, "waiting-vanished": types.StateEvaluating} {
 		inc := testIncident(id)
 		inc.Target.GPUUUID = id
 		inc.State = state
@@ -158,12 +159,12 @@ func TestListRepairClaimsGivesEachOwnerWithItsStatePG(t *testing.T) {
 		}
 	}
 	err := s.WithTx(ctx, func(tx store.Tx) error {
-		for _, claim := range []struct{ node, uid, id string }{{"n1", "u1", "closed"}, {"n2", "u2", "open"}, {"n1", "u1", "waiting"}} {
+		for _, claim := range []struct{ node, uid, id string }{{"n1", "u1", "closed"}, {"n2", "u2", "open"}, {"n1", "u1", "waiting"}, {"n4", "u4", "vanished"}, {"n4", "u4", "waiting-vanished"}} {
 			if _, err := tx.ClaimNodeRemediation(ctx, claim.node, claim.uid, claim.id, time.Now()); err != nil {
 				return err
 			}
 		}
-		return nil
+		return tx.ReleaseVanishedRepairNode(ctx, "n4", "u4")
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -175,6 +176,7 @@ func TestListRepairClaimsGivesEachOwnerWithItsStatePG(t *testing.T) {
 	want := []store.RepairClaim{
 		{Node: "n1", NodeUID: "u1", IncidentID: "closed", State: types.StateResolved},
 		{Node: "n2", NodeUID: "u2", IncidentID: "open", State: types.StateEvaluating},
+		{IncidentID: "vanished", State: types.StateResolved},
 	}
 	if !slices.Equal(claims, want) {
 		t.Fatalf("claims = %+v, want %+v", claims, want)

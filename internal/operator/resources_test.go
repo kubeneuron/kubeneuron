@@ -71,8 +71,8 @@ func TestKubectlDocsWorkloads(t *testing.T) {
 func TestControllerRBACTargetsManagedServiceAccount(t *testing.T) {
 	installation := testKubeNeuron()
 	rules := controllerClusterRules(installation)
-	if len(rules) != 10 {
-		t.Fatalf("the controller holds %d rules in the whole cluster, want 10", len(rules))
+	if len(rules) != 11 {
+		t.Fatalf("the controller holds %d rules in the whole cluster, want 11", len(rules))
 	}
 	if !rulesCover(rules, rbacv1.PolicyRule{
 		APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"tokenreviews"}, Verbs: []string{"create"},

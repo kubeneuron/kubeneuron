@@ -731,24 +731,38 @@ func TestUnknownDeleteExpiresFromOpeningTime(t *testing.T) {
 	}
 }
 
+// repeatDue has the controller have read the incident's recorded
+// remove-first delete untouched long enough to send it again.
+func repeatDue(t *testing.T, c *Controller, st *sqlite.Store, id string) {
+	t.Helper()
+	inc := mustIncident(t, st, id)
+	c.untouched.Store("remove-first/"+id+"/"+inc.RemoveFirst.Operation, untouchedDelete{since: time.Now().Add(-2 * untouchedBeforeRepeat)})
+}
+
 type retryCountingPlatform struct {
 	*plannedPlatform
 	reads, deletes int
 	state          removefirst.Observation
+	stays          bool // the machine is still listed after a delete
 }
 
 func (p *retryCountingPlatform) ObservePinnedDelete(context.Context, cloud.NodeIdentity, string, string) (removefirst.Observation, error) {
 	p.reads++
 	return p.state, nil
 }
-func (p *retryCountingPlatform) RetryPinnedDelete(context.Context, cloud.NodeIdentity, string, string, removefirst.Observation) error {
+func (p *retryCountingPlatform) RetryPinnedDelete(_ context.Context, _ cloud.NodeIdentity, _, _ string, _ removefirst.Observation, record func() error) error {
+	if err := record(); err != nil {
+		return err
+	}
 	p.deletes++
-	p.state = removefirst.Deleted
+	if !p.stays {
+		p.state = removefirst.Deleted
+	}
 	return nil
 }
 
 func TestRestartRechecksDeleteAuthority(t *testing.T) {
-	for _, name := range []string{"eks", "aks", "recover-first", "digest", "paused", "dry-run", "approval", "lost-owner"} {
+	for _, name := range []string{"eks", "aks", "recover-first", "digest", "paused", "node-paused", "dry-run", "approval", "lost-owner"} {
 		t.Run(name, func(t *testing.T) {
 			p := &retryCountingPlatform{plannedPlatform: newPlannedPlatform(), state: removefirst.SameMachine}
 			if name == "aks" {
@@ -776,6 +790,7 @@ func TestRestartRechecksDeleteAuthority(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := restartWith(t, c, st, p)
+			repeatDue(t, r, st, id)
 			switch name {
 			case "recover-first":
 				if err := r.recoverOrphanedExecution(ctx, mustIncident(t, st, id)); err != nil {
@@ -789,6 +804,15 @@ func TestRestartRechecksDeleteAuthority(t *testing.T) {
 				}
 			case "paused":
 				r.gate.Pause()
+			case "node-paused":
+				n, err := st.GetNode(ctx, "n1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				n.Paused = true
+				if err := st.UpsertNode(ctx, n); err != nil {
+					t.Fatal(err)
+				}
 			case "dry-run":
 				cfg := *r.runtime.Load()
 				limits := *cfg.SafetyLimits
@@ -830,6 +854,207 @@ func TestRestartRechecksDeleteAuthority(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// listedAfterRestart is a remove-first delete recorded by a step that a
+// restart ended, with the machine still listed and this incident owning
+// the node.
+func listedAfterRestart(t *testing.T) (*Controller, *sqlite.Store, *retryCountingPlatform, string) {
+	t.Helper()
+	p := &retryCountingPlatform{plannedPlatform: newPlannedPlatform(), state: removefirst.Listed, stays: true}
+	c, st := plannedFixture(t, p.plannedPlatform)
+	id := openOn(t, c, "n1")
+	ctx := t.Context()
+	inc := mustIncident(t, st, id)
+	inc.State, inc.StepIndex, inc.Playbook = types.StateExecuting, 2, "cloud-replace"
+	if err := st.UpdateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	inc = mustIncident(t, st, id)
+	pin := *inc.CloudIdentity
+	if err := st.WithTx(ctx, func(tx store.Tx) error {
+		_, err := tx.ClaimNodeRemediation(ctx, pin.Node, pin.NodeUID, id, time.Now())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.claimDeleteIntent(ctx, inc, pin, "train", pin.InstanceID, ""); err != nil {
+		t.Fatal(err)
+	}
+	return restartWith(t, c, st, p), st, p, id
+}
+
+// untouchedSince moves the first untouched reading of the incident's
+// recorded remove-first delete d into the past, keeping its repeats.
+func untouchedSince(t *testing.T, c *Controller, st *sqlite.Store, id string, d time.Duration) {
+	t.Helper()
+	key := "remove-first/" + id + "/" + mustIncident(t, st, id).RemoveFirst.Operation
+	read, _ := c.untouched.Load(key)
+	seen, _ := read.(untouchedDelete)
+	seen.since = time.Now().Add(-d)
+	c.untouched.Store(key, seen)
+}
+
+// A recorded delete the cloud still lists is sent again only once the
+// machine has read untouched for a while, each repeat waiting twice as long
+// as the one before, and each is recorded before it is sent.
+func TestRemoveFirstDeleteRepeatIsRecordedAndPaced(t *testing.T) {
+	r, st, p, id := listedAfterRestart(t)
+	ctx := t.Context()
+	repeats := func(want int) {
+		t.Helper()
+		entries := trail(t, st, id)
+		var n int
+		for _, e := range entries {
+			if e.Action == deleteRepeatAction {
+				n++
+			}
+		}
+		if p.deletes != want || n != want {
+			t.Fatalf("deletes=%d recorded=%d, want %d each%s", p.deletes, n, want, dump(entries))
+		}
+	}
+	for range 3 {
+		r.sweepRemoveFirst(ctx)
+	}
+	repeats(0)
+	untouchedSince(t, r, st, id, untouchedBeforeRepeat+10*time.Second)
+	r.sweepRemoveFirst(ctx)
+	repeats(1)
+	r.sweepRemoveFirst(ctx)
+	untouchedSince(t, r, st, id, untouchedBeforeRepeat+10*time.Second)
+	r.sweepRemoveFirst(ctx)
+	repeats(1)
+	untouchedSince(t, r, st, id, 2*untouchedBeforeRepeat+10*time.Second)
+	r.sweepRemoveFirst(ctx)
+	repeats(2)
+
+	// A reading that is not untouched starts the wait over.
+	untouchedSince(t, r, st, id, 4*untouchedBeforeRepeat+10*time.Second)
+	p.state = removefirst.Deleting
+	r.sweepRemoveFirst(ctx)
+	p.state = removefirst.Listed
+	r.sweepRemoveFirst(ctx)
+	repeats(2)
+	if got := mustIncident(t, st, id); !got.RemoveFirst.Open() || got.State != types.StateExecuting {
+		t.Fatalf("state=%s record=%+v, want it open while the cloud lists the machine", got.State, got.RemoveFirst)
+	}
+}
+
+// A removal left open by an incident that has ended, as one superseded when
+// a later rung found its node registered again, or one whose approval
+// expired, is handed to an operator an hour after it was planned without
+// moving the incident out of its state. The node stays claimed until the
+// settlement, which releases it.
+func TestRemoveFirstOfAnEndedIncidentWaitsForAnOperator(t *testing.T) {
+	for _, tc := range []struct {
+		state types.IncidentState
+		end   func(t *testing.T, r *Controller, st *sqlite.Store, p *retryCountingPlatform, id string)
+	}{
+		{types.StateSuperseded, func(t *testing.T, r *Controller, st *sqlite.Store, p *retryCountingPlatform, id string) {
+			ctx := t.Context()
+			inc := mustIncident(t, st, id)
+			inc.State, inc.StepIndex, inc.Attempt = types.StateEvaluating, 0, 1
+			if err := st.UpdateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			p.registerAgain("n1")
+			r.reconcile(ctx)
+			waitStepDone(t, r, id)
+		}},
+		{types.StateExpired, func(t *testing.T, _ *Controller, st *sqlite.Store, _ *retryCountingPlatform, id string) {
+			inc := mustIncident(t, st, id)
+			inc.State = types.StateExpired
+			if err := st.UpdateIncident(t.Context(), inc); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(string(tc.state), func(t *testing.T) {
+			r, st, p, id := listedAfterRestart(t)
+			ctx := t.Context()
+			tc.end(t, r, st, p, id)
+			inc := mustIncident(t, st, id)
+			if inc.State != tc.state || !inc.RemoveFirst.Open() {
+				t.Fatalf("state=%s record=%+v, want %s with its removal open", inc.State, inc.RemoveFirst, tc.state)
+			}
+			inc.RemoveFirst.PlannedAt = inc.RemoveFirst.PlannedAt.Add(-2 * removeFirstDeadline)
+			if err := st.UpdateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.sweepTargetedDelete(ctx, mustIncident(t, st, id)); err != nil {
+				t.Fatal(err)
+			}
+			got := mustIncident(t, st, id)
+			entries := trail(t, st, id)
+			if got.State != tc.state || got.RemoveFirst.Open() || got.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator ||
+				!strings.Contains(got.RemoveFirst.Reason, settlementCommand(id)) {
+				t.Fatalf("state=%s record=%+v%s", got.State, got.RemoveFirst, dump(entries))
+			}
+			if !auditHas(entries, "remove-first-needs-operator", settlementCommand(id)) {
+				t.Fatalf("no remove-first-needs-operator entry with the settlement command%s", dump(entries))
+			}
+			if s := got.PendingCloudSettlement(); s == nil || s.Command != settlementCommand(id) {
+				t.Fatalf("pending settlement = %+v, want the settlement command", s)
+			}
+			pin := got.RemoveFirst.DeleteTarget
+			owner := func() string {
+				t.Helper()
+				var owner string
+				if err := st.WithTx(ctx, func(tx store.Tx) error {
+					var err error
+					owner, err = tx.NodeRemediationOwner(ctx, pin.Node, pin.NodeUID)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return owner
+			}
+			if o := owner(); o != id {
+				t.Fatalf("owner=%q before the settlement, want the node still claimed by %s", o, id)
+			}
+			if _, _, err := r.ResolveSettledCloudOperation(ctx, id, "alice", "machine checked", 0, "settle"); err != nil {
+				t.Fatal(err)
+			}
+			if got, o := mustIncident(t, st, id), owner(); got.State != tc.state || got.RemoveFirst.Outcome != settledByOperator || o != "" {
+				t.Fatalf("state=%s outcome=%s owner=%q", got.State, got.RemoveFirst.Outcome, o)
+			}
+		})
+	}
+}
+
+// repeatRefusingStore fails the row that records a repeated delete.
+type repeatRefusingStore struct{ *sqlite.Store }
+
+func (s repeatRefusingStore) WithTx(ctx context.Context, fn func(store.Tx) error) error {
+	return s.Store.WithTx(ctx, func(tx store.Tx) error { return fn(repeatRefusingTx{tx}) })
+}
+
+type repeatRefusingTx struct{ store.Tx }
+
+func (tx repeatRefusingTx) AppendAudit(ctx context.Context, e *types.AuditEntry) error {
+	if e.Action == deleteRepeatAction {
+		return errors.New("store unavailable")
+	}
+	return tx.Tx.AppendAudit(ctx, e)
+}
+
+// A repeat that cannot be recorded is not sent; it is sent on a later pass
+// once it can be.
+func TestRemoveFirstDeleteRepeatNotRecordedIsNotSent(t *testing.T) {
+	r, st, p, id := listedAfterRestart(t)
+	ctx := t.Context()
+	repeatDue(t, r, st, id)
+	r.store = repeatRefusingStore{st}
+	r.sweepRemoveFirst(ctx)
+	if p.deletes != 0 {
+		t.Fatalf("deletes=%d, want none without the record", p.deletes)
+	}
+	r.store = st
+	r.sweepRemoveFirst(ctx)
+	if p.deletes != 1 {
+		t.Fatalf("deletes=%d, want the repeat sent once it is recorded", p.deletes)
 	}
 }
 

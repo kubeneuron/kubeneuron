@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/kubeneuron/kubeneuron/internal/actuator"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
@@ -124,8 +125,18 @@ func errorKind(err error) string {
 		return "the node's pool cannot replace the node by removing it first"
 	case errors.Is(err, cloud.ErrIdentityChanged):
 		return "the machine behind the node changed"
+	case errors.Is(err, actuator.ErrStoredActionDiffers):
+		return actuator.ErrStoredActionDiffers.Error()
+	case errors.Is(err, errNodePausedLeaseEnded):
+		return errNodePausedLeaseEnded.Error()
+	case errors.Is(err, errRestartHeldLeaseEnded):
+		return errRestartHeldLeaseEnded.Error()
 	case errors.Is(err, errAgentStepFailed):
 		return "the node's agent reported that the action failed"
+	case errors.Is(err, errNodeStaysCordoned):
+		return errNodeStaysCordoned.Error()
+	case errors.Is(err, errUncordonUnfinished):
+		return errUncordonUnfinished.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		return "the step did not finish in time"
 	case errors.Is(err, context.Canceled):

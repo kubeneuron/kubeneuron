@@ -302,8 +302,8 @@ func TestRebuildGateOccupancyHoldsCapsAcrossFailover(t *testing.T) {
 	}
 }
 
-// A store read failure during rebuild must not block startup: it degrades to
-// the pre-fix transient undercount, never to a blocked walk.
+// With nothing to count, the rebuild succeeds and leaves the gate counted.
+// A failing store is covered in gate_count_test.go.
 func TestRebuildGateOccupancyIsBestEffort(t *testing.T) {
 	c, _, _ := walkFixture(t, false)
 	// No EXECUTING incidents: rebuild is a no-op and must succeed.

@@ -14,6 +14,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
+	"github.com/kubeneuron/kubeneuron/internal/safety"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -41,10 +42,18 @@ type recoveredSlot struct {
 // Each seeded slot is released by releaseRecoveredSlot the first time its
 // incident leaves EXECUTING (recovery re-admits it through the normal Allow
 // path, or closes it), so the occupancy is a hand-off, not a leak.
+//
+// When the store cannot be read, the gate is marked uncounted and the error
+// returned; countGate retries on each reconcile pass. A retry runs beside
+// steps admitted in the meantime: an incident whose step is in flight already
+// holds its step slot, and one that halted since is in releasedUncounted, so
+// neither is seeded twice.
 func (c *Controller) RebuildGateOccupancy(ctx context.Context) error {
 	if c.gate == nil {
 		return nil
 	}
+	// Taken before the listing: only the walk, which runs this, starts steps.
+	inFlight := c.inFlightIDs()
 	// Ownership is the durable bit on the incident row, not an inference from
 	// state/StepIndex: escalate() resets StepIndex to 0 mid-remediation, so
 	// the old inference silently dropped an escalated incident's slot across
@@ -58,23 +67,31 @@ func (c *Controller) RebuildGateOccupancy(ctx context.Context) error {
 			types.StateExecuting, types.StateVerifying,
 		},
 	})
+	if err == nil {
+		err = c.rebuildResolvedHistory(ctx)
+	}
 	if err != nil {
+		c.gate.SetUncounted(true)
 		return err
 	}
 	engine := c.currentEngine()
+	c.gateCountMu.Lock()
+	defer c.gateCountMu.Unlock()
 	for _, inc := range incidents {
-		if !inc.RemediationSlotHeld {
+		if !inc.RemediationSlotHeld || c.releasedUncounted[inc.ID] {
 			continue
 		}
 		c.gate.OccupyRemediation(inc.Target)
-		if inc.State == types.StateExecuting {
+		if inc.State == types.StateExecuting && !inFlight[inc.ID] {
 			// The previous leader also held this incident's per-step (reboot
 			// class) slot; reserve it too until recovery moves the incident out
 			// of EXECUTING. This stays a rebuilt in-memory hand-off: its action
 			// class is derived from the engine at rebuild time (persisting it
 			// would go stale across hot-swaps) and its lifetime is one recovery
 			// pass.
-			var action types.ActionType
+			// A step that cannot be resolved counts as a reboot: the cap
+			// it might belong to is the one that must not be undercounted.
+			action := types.ActionReboot
 			if engine != nil {
 				if step, done, stepErr := engine.NextStep(inc); stepErr == nil && !done && step != nil {
 					action = gateAction(step)
@@ -88,7 +105,127 @@ func (c *Controller) RebuildGateOccupancy(ctx context.Context) error {
 		c.log.Info("re-seeded safety gate slot from a durable mid-remediation incident",
 			"incident", inc.ID, "state", inc.State, "node", inc.Target.Node, "gpu", inc.Target.GPUUUID)
 	}
+	c.releasedUncounted = nil
+	c.gate.SetUncounted(false)
 	return nil
+}
+
+// flapResolutions are the actions of the RESOLVED transitions that record a
+// resolution with the flap detector.
+var flapResolutions = map[string]bool{
+	"resolve": true, "observe-quiet": true, "agent-reports-again": true,
+	"node-replaced": true, "node-unknown": true,
+}
+
+// rebuildResolvedHistory gives the gate the playbook cooldowns, and the flap
+// detector the resolutions and reopens, that the incidents in the store show
+// within the longest cooldown and the flap window. Both are written to the
+// state store after the RESOLVED transition commits, and best effort: a
+// failed write, or a process that ended in between, would otherwise lose
+// them. A cooldown counts from the incident's resolution, with the cooldown
+// its playbook has now, and only after a live recovery, as when it is
+// recorded.
+func (c *Controller) rebuildResolvedHistory(ctx context.Context) error {
+	engine := c.currentEngine()
+	var span time.Duration
+	if c.flap != nil {
+		span = c.flap.Window()
+	}
+	if engine != nil {
+		span = max(span, engine.MaxCooldown())
+	}
+	if span <= 0 {
+		return nil
+	}
+	incidents, err := c.store.ListIncidents(ctx, store.IncidentFilter{ActiveSince: time.Now().Add(-span)})
+	if err != nil {
+		return err
+	}
+	var cooldowns []safety.Cooldown
+	history := make([]safety.FlapHistory, 0, len(incidents))
+	for _, inc := range incidents {
+		h := safety.FlapHistory{Target: inc.Target, Class: inc.Class, Opened: inc.OpenedAt}
+		if inc.State == types.StateResolved && inc.ResolvedAt != nil {
+			trail, err := c.store.AuditTrail(ctx, inc.ID)
+			if err != nil {
+				return err
+			}
+			resolved := resolvingEntry(trail)
+			if resolved != nil && flapResolutions[resolved.Action] {
+				h.Resolved = *inc.ResolvedAt
+			}
+			if resolved != nil && resolved.Action == "resolve" && !resolved.DryRun && engine != nil && !c.simulating(ctx, inc) {
+				if book, ok := engine.Playbook(inc.Playbook); ok && book.Cooldown.Std() > 0 {
+					cooldowns = append(cooldowns, safety.Cooldown{Target: inc.Target,
+						Action: playbookCooldownAction(inc.Playbook), Until: inc.ResolvedAt.Add(book.Cooldown.Std())})
+				}
+			}
+		}
+		history = append(history, h)
+	}
+	c.gate.RestoreCooldowns(cooldowns)
+	if c.flap != nil {
+		c.flap.Rebuild(history)
+	}
+	return nil
+}
+
+// resolvingEntry is the audit entry of the incident's last transition to
+// RESOLVED, or nil.
+func resolvingEntry(trail []*types.AuditEntry) *types.AuditEntry {
+	for i := len(trail) - 1; i >= 0; i-- {
+		if e := trail[i]; e.ToState == types.StateResolved && e.FromState != types.StateResolved {
+			return e
+		}
+	}
+	return nil
+}
+
+// countGate runs RebuildGateOccupancy and says once what a failure holds:
+// the warning when the gate becomes uncounted, the all-clear when a retry
+// counts it. A retry that fails again is logged at debug level only.
+func (c *Controller) countGate(ctx context.Context) {
+	if c.gate == nil {
+		return
+	}
+	retry := c.gate.Uncounted()
+	if err := c.RebuildGateOccupancy(ctx); err != nil {
+		if retry {
+			c.log.Debug("counting the remediations in progress failed again", "err", err)
+			return
+		}
+		c.log.Warn("counting the remediations in progress failed; no new remediation and no reboot-class step is admitted until they are counted, retried on each reconcile pass", "err", err)
+		return
+	}
+	if retry {
+		c.log.Info("counted the remediations in progress; new remediations and reboot-class steps are admitted again")
+	}
+}
+
+// recountGate retries the count on a reconcile pass while the gate is
+// uncounted.
+func (c *Controller) recountGate(ctx context.Context) {
+	if c.gate != nil && c.gate.Uncounted() {
+		c.countGate(ctx)
+	}
+}
+
+// releaseRemediationSlot frees an incident's remediation slot after its
+// halting transition committed. While the gate is uncounted the slot was
+// never seeded; the incident is remembered so a rebuild does not seed it.
+func (c *Controller) releaseRemediationSlot(inc *types.Incident) {
+	if c.gate == nil {
+		return
+	}
+	c.gateCountMu.Lock()
+	defer c.gateCountMu.Unlock()
+	if c.gate.Uncounted() {
+		if c.releasedUncounted == nil {
+			c.releasedUncounted = map[string]bool{}
+		}
+		c.releasedUncounted[inc.ID] = true
+	}
+	c.gate.ReleaseRemediation(inc.Target)
 }
 
 // releaseRecoveredSlot hands back the per-step slot seeded by

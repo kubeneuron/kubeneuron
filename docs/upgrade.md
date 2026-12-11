@@ -51,279 +51,6 @@ kubectl get clusterrole,clusterrolebinding,validatingwebhookconfiguration,mutati
 
 The remaining instructions apply to installations running v1.0.0-rc.1 or later.
 
-## Upgrading from v1.0.0-rc.3
-
-This section covers what changed after v1.0.0-rc.3. From v1.0.0-rc.1 or
-v1.0.0-rc.2, also read the section for your release below.
-
-The workflow store needs no migration: this release keeps the schema of
-v1.0.0-rc.3, SQLite 0044 and PostgreSQL 0035, so a return to v1.0.0-rc.3
-needs no restore. Agents of v1.0.0-rc.3 have the same registration protocols
-and register with the new controller during the rolling upgrade. Back up the
-store all the same, as in [Before any upgrade](#before-any-upgrade). Read from
-the code.
-
-Before you upgrade:
-
-- A runtime profile's `allowedActions` list now limits every repair step on
-  the nodes the profile selects, not only a GPU reset. Before you upgrade,
-  add to each AcceleratorRuntimeProfile the entries for the steps you want
-  KubeNeuron to run there;
-  [Allow actions on a GPU node](accelerator-runtime-profiles.md#allow-actions-on-a-gpu-node)
-  has the table and an example. Without them, and with an empty list, an
-  incident on those nodes goes to a person before the first step. Nodes that
-  no profile selects are unchanged.
-- **Signal mappings.** The API now rejects a `GPUSignalMapping` with entries
-  in `labels`, or whose `source` is not `xid` with `xidCodes`, `alertmanager`
-  with `alertName` or `fault` with `faults`. Such a mapping already stopped
-  the configuration of the installation it names. Before you upgrade, fix or
-  delete such mappings. One that stays is, on Kubernetes 1.30 or newer,
-  refused at the next change of its spec; on Kubernetes 1.29 every write to
-  it is refused, including the operator's status updates, until it follows
-  the rules. It can still be corrected in one change or deleted. List what
-  you have:
-
-  ```sh
-  kubectl get gpusignalmappings -o custom-columns=MAPPING:.metadata.name,SOURCE:.spec.source,XIDCODES:.spec.xidCodes,ALERT:.spec.alertName,FAULTS:.spec.faults,LABELS:.spec.labels
-  ```
-
-  A row is fine when SOURCE is `xid` and XIDCODES is set, `alertmanager` and
-  ALERT is set, or `fault` and FAULTS is set, and LABELS shows `<none>` or
-  `map[]`. An unset column shows `<none>`.
-- **Playbook approvals.** The API now rejects a `GPUPlaybook` with a
-  `RecycleNode` or `ReplaceNode` step whose approval is not `Required`, as it
-  already did for `Reboot`. Such a playbook already stopped the configuration
-  of its installation. Before you upgrade, fix or delete such playbooks. One
-  that stays is, on Kubernetes 1.30 or newer, refused at a change of its spec
-  that does not fix the approval; on Kubernetes 1.29 every write to it is
-  refused, including the operator's status updates, until its approval is
-  fixed. It can still be corrected in one change or deleted. This lists each
-  playbook and step to fix (it needs `jq`):
-
-  ```sh
-  kubectl get gpuplaybooks -o json | jq -r '.items[] | .metadata.name as $p | .spec.steps[] | select((.action == "Reboot" or .action == "RecycleNode" or .action == "ReplaceNode") and .approval != "Required") | "\($p)\t\(.name)"'
-  ```
-- **Maintenance windows with `pauseAutomation: false`.** The API now rejects a
-  `GPUMaintenanceWindow` with `pauseAutomation: false`. Such a window already
-  stopped the configuration of the installation it names. Before you upgrade,
-  set `pauseAutomation: true` in such windows or delete them. One that stays
-  is, on Kubernetes 1.30 or newer, refused at a change of its spec that keeps
-  `false`; on Kubernetes 1.29 every write to it is refused, including the
-  operator's status updates, until it is corrected. It can still be corrected
-  in one change or deleted. List what you have:
-
-  ```sh
-  kubectl get gpumaintenancewindows -o custom-columns=WINDOW:.metadata.name,PAUSE:.spec.pauseAutomation
-  ```
-
-  A row that shows `false` is one to correct.
-- **Fault class names.** A fault class in `spec.match.class` of a
-  `GPURemediationPolicy`, `spec.class` of a `GPUSignalMapping` and
-  `spec.safety.checkpointCoordination.skipClasses` may now contain only
-  letters, digits, `-`, `_` and `.`, start with a letter or a digit and be at
-  most 63 characters long ([Class names](playbook-authoring.md#class-names)).
-  List the classes you use:
-
-  ```sh
-  kubectl get gpuremediationpolicies -o custom-columns=POLICY:.metadata.name,CLASS:.spec.match.class
-  kubectl get gpusignalmappings -o custom-columns=MAPPING:.metadata.name,CLASS:.spec.class
-  kubectl get kubeneurons -o custom-columns=NAME:.metadata.name,SKIPCLASSES:.spec.safety.checkpointCoordination.skipClasses
-  ```
-
-  Rename a class outside the rule before you upgrade. Otherwise the operator
-  of this release stops publishing configuration, the `KubeNeuron` reports
-  `ConfigurationValid=False` with the object, the field and the class, and the
-  controller and the agents keep running the previous version with the
-  configuration they had, until the class is renamed. Read from the code.
-  Seen on a kind cluster with Kubernetes 1.33: after the new CRDs were applied
-  over a policy with the class `xid/79`, a write that left the class unchanged
-  was accepted, a change to `xid/48` was refused and a change to `XID-48` was
-  accepted, and a new signal mapping with the class `xid/79` was refused. On
-  Kubernetes 1.29 a change of the metadata or of the spec of such an object is
-  refused until its class follows the rule; the operator's status updates are
-  accepted, and the object can still be corrected in one change or deleted.
-  Seen on a kind cluster with Kubernetes 1.29.
-- **Playbook params.** A step param whose name starts with `kubeneuron.` is
-  now refused, as described under [Before any upgrade](#before-any-upgrade).
-  This lists each playbook and step with such a param (it needs `jq`):
-
-  ```sh
-  kubectl get gpuplaybooks -o json | jq -r '.items[] | .metadata.name as $p | .spec.steps[] | select((.params // {}) | keys | any(startswith("kubeneuron."))) | "\($p)\t\(.name)"'
-  ```
-
-  Seen on a kind cluster: it listed the step of a playbook with such a param
-  and no step of a playbook without one.
-- **Helm with another `serviceAccount.name`.** The chart's
-  `serviceAccount.name` now names only the operator's ServiceAccount and the
-  subjects of the bindings that point to it. The Roles, ClusterRoles and
-  bindings are named `kubeneuron-operator-*` whatever the value; the
-  v1.0.0-rc.3 chart named them after the value. With the default value nothing
-  changes. With another value, `helm upgrade` creates the
-  `kubeneuron-operator-*` objects and deletes those named after the value. A
-  binding you made yourself to one of the deleted roles then grants nothing:
-  make it again to the `kubeneuron-operator-*` one. This lists the bindings
-  and the roles they point to:
-
-  ```sh
-  kubectl get clusterrolebindings,rolebindings -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,KIND:.roleRef.kind,ROLE:.roleRef.name
-  ```
-
-  Seen on a kind cluster with `--set serviceAccount.name=kn-op`, without
-  operator images: `helm upgrade` from the v1.0.0-rc.3 chart replaced the
-  `kn-op*` Roles, ClusterRoles and bindings with `kubeneuron-operator*` ones,
-  the operator Deployment kept the ServiceAccount `kn-op`, and a
-  ClusterRoleBinding made by hand to `kn-op-namespace` stayed while that
-  ClusterRole was gone.
-- **Reading the text behind audit records.** Text from a cloud provider,
-  Kubernetes or an agent in an incident's audit trail is now left out of
-  `GET /api/v1/incidents/{id}`, `kubeneuronctl incidents show` and the panel.
-  `kubeneuronctl incidents show <id> --details` reads it with the operator API
-  token, or with a Kubernetes token whose RBAC grants `get` on the subresource
-  `kubeneurons/diagnostics`; `get` on the object does not cover it, and a
-  panel session is refused. Give that rule to the people who need the text,
-  as described under [Tokens](operations.md#tokens). Read from the code.
-- **Clients of the operator API.** Readiness has the new reasons
-  `AgentStartRefused` and `NoGPUActionAllowed`: a client that checks reason codes
-  against a closed list must accept them. `GPUVisibility` is now `False` with
-  reason `SMIMissing` or `DriverUnavailable` while the agents on some nodes do
-  not start for those causes, also while other agents report GPUs. A script
-  that signs in with `POST /api/v1/login` must send one JSON object of at most
-  4 KiB, with nothing but white space after it. Read from the code.
-- **The panel.** A token pasted into the panel is exchanged for a session: 1
-  hour with a Kubernetes token, up to 12 hours with the static token. After a
-  sign-in with a token, the panel does not run Extended diagnostics or
-  approvals that require a group: run them with `kubeneuronctl` and your
-  token. Read from the code.
-- **install.sh.** A re-run of this release's `install.sh` reads the Kubernetes
-  server version with `kubectl get --raw=/version`. If it cannot, it stops and
-  says to check your kubectl context and your access to the API server with
-  that command. It keeps GPU nodes allowed for the operator only where the
-  `KubeNeuron` it updates has `spec.controller.allowGPUNodes: true`, not where
-  another one has it. On a cluster where every node has a GPU, run it with
-  `--allow-gpu-nodes` if the resource it updates does not have the setting.
-  Read from the code.
-- **Incidents for one GPU.** `POST /api/v1/incidents` now refuses `gpu_index`
-  without `gpu_uuid` with `400`; before, it opened an incident for the whole
-  node. Send `gpu_uuid`, with or without `gpu_index`, or neither for the whole
-  node. An incident that was opened before the upgrade with a UUID and an index
-  that is not that GPU's has its idle check, wait and quiesce steps refused
-  before they start, and the GPU is left as it was. Resolve that incident once
-  the refused step has ended (`kubeneuronctl resolve <incident-id>`), and open a
-  new one with the UUID.
-- **Requests the API now refuses.** `POST /api/v1/incidents` needs the name of
-  a node of the cluster that is not gone from it, and, when it names a GPU, a
-  UUID that the node's agent reported once. A `device_id` in
-  `POST /api/v1/simulations` or `POST /api/v1/health-checks` must be a device
-  from one of the node's accelerator reports
-  (`GET /api/v1/nodes/<node>/accelerators`); leave it out for a node that has
-  no report. `resource_version` and `park_epoch` must not
-  be negative: send the value you read, or leave the field out for no check.
-  Each of these was accepted before and now gets `400`. The
-  `kubeneuronctl remediate quickstart-demo` command from the quickstart of
-  earlier releases is one of these requests: run it with the name of a node of
-  the cluster.
-- **More requests the API now refuses.** For scripts that call the API
-  themselves: send only `username` and `password` to `POST /api/v1/login`; in a
-  `state` filter send only states the list holds, with no empty item (a state
-  that is not known used to match nothing and now gets `400`, also through
-  `kubeneuronctl incidents --state` and
-  `kubeneuronctl runtime-qualifications list --state`); `port` in
-  `GET /api/v1/targets` must be a number from 1 to 65535; and leave out body
-  fields that a route does not read, which the API reference lists per route.
-  `kubeneuronctl` and the panel send none of the refused body fields. A health
-  check or a simulation created before the upgrade keeps an empty tenant and
-  cluster, so the `tenant` and `cluster` list filters still do not find it.
-- **Idle steps without NVIDIA tooling.** With node-level actions on and no
-  `spec.agent.hostTooling`, `IdleCheck` and `WaitIdle` are now refused, and
-  the playbook stops with the incident handed to a person (`NEEDS_HUMAN`),
-  where, for an incident that names a GPU, the step used to pass unchecked and
-  the playbook went on. Set `spec.agent.hostTooling` together with node-level
-  actions, so that the steps can check the GPU.
-- **Playbooks with a verify step.** A verify step now waits for evidence from
-  after the step before it (see Fixed). It waits up to the step's `timeout`,
-  or 30 minutes when the step sets none; the playbooks of the policy packs set
-  none. When the evidence does not come, the step's audit entry reads `FAILED:
-  the step did not finish in time`, with a detail such as `verify.node_health:
-  no agent heartbeat from <node> since the step before ended (context deadline
-  exceeded)`, and the playbook's failure path runs. When KubeNeuron cannot
-  tell whether a runtime profile selects the node, for example because two
-  profiles select it, the detail says so, and the step fails at its timeout in
-  the same way. Until then `kubeneuronctl incidents show` gives the state
-  `EXECUTING`, and the last audit row is the verify step's. If a playbook of
-  your own has a verify step, set a `timeout` on it that fits how long your
-  nodes take to report again after the step before it. If it runs
-  `VerifyGPUHealth` on NVIDIA nodes that an `AcceleratorRuntimeProfile`
-  selects, check before you upgrade that those nodes' agents send accelerator
-  reports: `kubeneuronctl runtime-contracts coverage --vendor nvidia` lists
-  those nodes with `SELECTION Exact`, and `ATTESTATION Missing` or `Stale` on
-  such a row means no current report. Without a report from after the step
-  before, the step now fails. A verify step after a `Reboot` fails at once,
-  with `FAILED: the step returned an error`, when the node's agent had sent no
-  boot ID before the reboot.
-
-During and after the upgrade:
-
-- The install manifest and the chart pass the operator its ServiceAccount
-  name (`POD_SERVICE_ACCOUNT`), and the commands the operator prints in its
-  messages name that ServiceAccount. An operator Deployment applied from an
-  earlier manifest or chart still prints `kubeneuron-operator`. Read from the
-  code; the variable was seen in the operator Deployment rendered by the chart
-  on a kind cluster.
-- While a controller of v1.0.0-rc.3 still runs, it gives out the actions of
-  agent steps by its own rule. When an agent step ran out of time while an
-  agent held its action without answering, that controller gives the action to
-  an agent again once its lease ends, also after the incident went on to
-  another step. An agent that had not started the action then runs it, the
-  result is stored, and the audit trail has no entry for it. This release
-  withdraws such an action and records the withdrawal. The old rule ends when
-  the last controller Pod of v1.0.0-rc.3 is replaced. To avoid it, upgrade
-  while no incident runs a step through an agent: `kubeneuronctl incidents`
-  shows the state of each incident. Read from the code.
-- Panel sessions are kept in the controller's memory, as in v1.0.0-rc.3: after
-  the controller restarts, sign in again. A browser tab that still holds a
-  token from the v1.0.0-rc.3 panel exchanges it once and erases it. Read from
-  the code.
-- Incidents behave differently in two cases, see the
-  [changelog](https://github.com/kubeneuron/kubeneuron/blob/main/CHANGELOG.md).
-  A playbook with a GPU reset on a node whose runtime profile does not allow
-  the reset needs an operator before its first step, without a cordon or a
-  drain. An incident with an agent step on a node whose agent exits with code
-  78 waits before that step and needs an operator after 15 minutes. Read from
-  the code.
-
-To return to v1.0.0-rc.3, apply the install manifest, the chart or
-`install.sh` of v1.0.0-rc.3 and set the images back, as under
-[Other release pairs](#other-release-pairs); the store needs no restore.
-
-- With Helm and another `serviceAccount.name`, the rollback makes the Roles,
-  ClusterRoles and bindings named after the value again and deletes the
-  `kubeneuron-operator-*` ones. Make again, to the old role, a binding you
-  moved before the upgrade. Seen on a kind cluster with `helm rollback`,
-  without operator images.
-- The v1.0.0-rc.3 CRDs drop the rule for class names; renamed classes stay
-  valid.
-- `GET /api/v1/incidents/{id}` of v1.0.0-rc.3 returns each audit record with
-  its parameters as stored. The text from a cloud provider, Kubernetes or an
-  agent that this release keeps out of that answer, in the parameter
-  `kubeneuron.detail` of records written after the upgrade, is then in it
-  again for every reader of the API, a panel session included. This text can
-  include cloud resource paths, a node address or a GPU serial. The panel and
-  `kubeneuronctl incidents show` of v1.0.0-rc.3 do not print it. Read from the
-  code of v1.0.0-rc.3. Before you return to v1.0.0-rc.3, check who holds an
-  API token or a panel account: each of them can read it again. If someone
-  among them must not see it, take away that access first, or do not return
-  while such incidents are stored.
-- A browser holding a session from this release's panel signs in again.
-  Read from the code.
-- The agents of this release keep `amdhealth-sent.json` in the directory of
-  the spool and `neuron-sent.json` in that of the action journal. The agent of
-  v1.0.0-rc.3 does not read them. After a restart it sends a fault of the AMD
-  health poll or the AWS Neuron source that is still present again, as before
-  the upgrade. Read from the code.
-
-The upgrade and the return were not run with controller and agent images; no
-step of this section was run on a cloud cluster.
-
 ## Upgrading from v1.0.0-rc.2
 
 The operator and the managed observability Pods no longer run on GPU nodes,
@@ -584,19 +311,481 @@ An uninstall with this release's `install.sh` keeps the Secrets that
 the panel accounts and their password hashes. The script names each Secret it
 kept. To remove one, run: `kubectl -n <namespace> delete secret <name>`
 
+Agents of v1.0.0-rc.2 have the same registration protocols and register
+with the new controller during the rolling upgrade. Read from the code.
+
+Before you upgrade:
+
+- Back up the workflow store: this release migrates it (SQLite 0042 to
+  0044, PostgreSQL 0033 to 0035), and a return to v1.0.0-rc.2 needs that
+  backup restored, because its controller refuses a store with a newer
+  schema.
+- A runtime profile's `allowedActions` list now limits every repair step on
+  the nodes the profile selects, not only a GPU reset. Before you upgrade,
+  add to each AcceleratorRuntimeProfile the entries for the steps you want
+  KubeNeuron to run there;
+  [Allow actions on a GPU node](accelerator-runtime-profiles.md#allow-actions-on-a-gpu-node)
+  has the table and an example. Without them, and with an empty list, an
+  incident on those nodes goes to a person before the first step. Nodes that
+  no profile selects are unchanged.
+- **Signal mappings.** The API now rejects a `GPUSignalMapping` with entries
+  in `labels`, or whose `source` is not `xid` with `xidCodes`, `alertmanager`
+  with `alertName` or `fault` with `faults`. Such a mapping already stopped
+  the configuration of the installation it names. Before you upgrade, fix or
+  delete such mappings. One that stays is, on Kubernetes 1.30 or newer,
+  refused at the next change of its spec; on Kubernetes 1.29 every write to
+  it is refused, including the operator's status updates, until it follows
+  the rules. It can still be corrected in one change or deleted. List what
+  you have:
+
+  ```sh
+  kubectl get gpusignalmappings -o custom-columns=MAPPING:.metadata.name,SOURCE:.spec.source,XIDCODES:.spec.xidCodes,ALERT:.spec.alertName,FAULTS:.spec.faults,LABELS:.spec.labels
+  ```
+
+  A row is fine when SOURCE is `xid` and XIDCODES is set, `alertmanager` and
+  ALERT is set, or `fault` and FAULTS is set, and LABELS shows `<none>` or
+  `map[]`. An unset column shows `<none>`.
+- **Playbook approvals.** The API now rejects a `GPUPlaybook` with a
+  `RecycleNode` or `ReplaceNode` step whose approval is not `Required`, as it
+  already did for `Reboot`. Such a playbook already stopped the configuration
+  of its installation. Before you upgrade, fix or delete such playbooks. One
+  that stays is, on Kubernetes 1.30 or newer, refused at a change of its spec
+  that does not fix the approval; on Kubernetes 1.29 every write to it is
+  refused, including the operator's status updates, until its approval is
+  fixed. It can still be corrected in one change or deleted. This lists each
+  playbook and step to fix (it needs `jq`):
+
+  ```sh
+  kubectl get gpuplaybooks -o json | jq -r '.items[] | .metadata.name as $p | .spec.steps[] | select((.action == "Reboot" or .action == "RecycleNode" or .action == "ReplaceNode") and .approval != "Required") | "\($p)\t\(.name)"'
+  ```
+- **Maintenance windows with `pauseAutomation: false`.** The API now rejects a
+  `GPUMaintenanceWindow` with `pauseAutomation: false`. Such a window already
+  stopped the configuration of the installation it names. Before you upgrade,
+  set `pauseAutomation: true` in such windows or delete them. One that stays
+  is, on Kubernetes 1.30 or newer, refused at a change of its spec that keeps
+  `false`; on Kubernetes 1.29 every write to it is refused, including the
+  operator's status updates, until it is corrected. It can still be corrected
+  in one change or deleted. List what you have:
+
+  ```sh
+  kubectl get gpumaintenancewindows -o custom-columns=WINDOW:.metadata.name,PAUSE:.spec.pauseAutomation
+  ```
+
+  A row that shows `false` is one to correct.
+- **Fault class names.** A fault class in `spec.match.class` of a
+  `GPURemediationPolicy`, `spec.class` of a `GPUSignalMapping` and
+  `spec.safety.checkpointCoordination.skipClasses` may now contain only
+  letters, digits, `-`, `_` and `.`, start with a letter or a digit and be at
+  most 63 characters long ([Class names](playbook-authoring.md#class-names)).
+  List the classes you use:
+
+  ```sh
+  kubectl get gpuremediationpolicies -o custom-columns=POLICY:.metadata.name,CLASS:.spec.match.class
+  kubectl get gpusignalmappings -o custom-columns=MAPPING:.metadata.name,CLASS:.spec.class
+  kubectl get kubeneurons -o custom-columns=NAME:.metadata.name,SKIPCLASSES:.spec.safety.checkpointCoordination.skipClasses
+  ```
+
+  Rename a class outside the rule before you upgrade. Otherwise the operator
+  of this release stops publishing configuration, the `KubeNeuron` reports
+  `ConfigurationValid=False` with the object, the field and the class, and the
+  controller and the agents keep running the previous version with the
+  configuration they had, until the class is renamed. Read from the code.
+  Seen on a kind cluster with Kubernetes 1.33: after the new CRDs were applied
+  over a policy with the class `xid/79`, a write that left the class unchanged
+  was accepted, a change to `xid/48` was refused and a change to `XID-48` was
+  accepted, and a new signal mapping with the class `xid/79` was refused. On
+  Kubernetes 1.29 a change of the metadata or of the spec of such an object is
+  refused until its class follows the rule; the operator's status updates are
+  accepted, and the object can still be corrected in one change or deleted.
+  Seen on a kind cluster with Kubernetes 1.29.
+- **Playbook params.** A step param whose name starts with `kubeneuron.` is
+  now refused, as described under [Before any upgrade](#before-any-upgrade).
+  This lists each playbook and step with such a param (it needs `jq`):
+
+  ```sh
+  kubectl get gpuplaybooks -o json | jq -r '.items[] | .metadata.name as $p | .spec.steps[] | select((.params // {}) | keys | any(startswith("kubeneuron."))) | "\($p)\t\(.name)"'
+  ```
+
+  Seen on a kind cluster: it listed the step of a playbook with such a param
+  and no step of a playbook without one.
+- **Helm with another `serviceAccount.name`.** The chart's
+  `serviceAccount.name` now names only the operator's ServiceAccount and the
+  subjects of the bindings that point to it. The Roles, ClusterRoles and
+  bindings are named `kubeneuron-operator-*` whatever the value; the charts
+  of v1.0.0-rc.1 and v1.0.0-rc.2 named them after the value. With the default
+  value nothing changes. With another value, `helm upgrade` creates the
+  `kubeneuron-operator-*` objects and deletes those named after the value. A
+  binding you made yourself to one of the deleted roles then grants nothing:
+  make it again to the `kubeneuron-operator-*` one. This lists the bindings
+  and the roles they point to:
+
+  ```sh
+  kubectl get clusterrolebindings,rolebindings -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,KIND:.roleRef.kind,ROLE:.roleRef.name
+  ```
+
+  Seen on a kind cluster with `--set serviceAccount.name=kn-op`, without
+  operator images: `helm upgrade` from a pre-release chart replaced the
+  `kn-op*` Roles, ClusterRoles and bindings with `kubeneuron-operator*` ones,
+  the operator Deployment kept the ServiceAccount `kn-op`, and a
+  ClusterRoleBinding made by hand to `kn-op-namespace` stayed while that
+  ClusterRole was gone.
+- **Reading the text behind audit records.** Text from a cloud provider,
+  Kubernetes or an agent in an incident's audit trail is now left out of
+  `GET /api/v1/incidents/{id}`, `kubeneuronctl incidents show` and the panel.
+  `kubeneuronctl incidents show <id> --details` reads it with the operator API
+  token, or with a Kubernetes token whose RBAC grants `get` on the subresource
+  `kubeneurons/diagnostics`; `get` on the object does not cover it, and a
+  panel session is refused. Give that rule to the people who need the text,
+  as described under [Tokens](operations.md#tokens). Read from the code.
+- **Clients of the operator API.** Readiness has the new reasons
+  `AgentStartRefused` and `NoGPUActionAllowed`: a client that checks reason codes
+  against a closed list must accept them. `GPUVisibility` is now `False` with
+  reason `SMIMissing` or `DriverUnavailable` while the agents on some nodes do
+  not start for those causes, also while other agents report GPUs. A script
+  that signs in with `POST /api/v1/login` must send one JSON object of at most
+  4 KiB, with nothing but white space after it. Read from the code.
+- **The panel.** A token pasted into the panel is exchanged for a session: 1
+  hour with a Kubernetes token, up to 12 hours with the static token. After a
+  sign-in with a token, the panel does not run Extended diagnostics or
+  approvals that require a group: run them with `kubeneuronctl` and your
+  token. Read from the code.
+- **install.sh.** A re-run of this release's `install.sh` reads the Kubernetes
+  server version with `kubectl get --raw=/version`. If it cannot, it stops and
+  says to check your kubectl context and your access to the API server with
+  that command. Read from the code.
+- **Incidents for one GPU.** `POST /api/v1/incidents` now refuses `gpu_index`
+  without `gpu_uuid` with `400`; before, it opened an incident for the whole
+  node. Send `gpu_uuid`, with or without `gpu_index`, or neither for the whole
+  node. An incident that was opened before the upgrade with a UUID and an index
+  that is not that GPU's has its idle check, wait and quiesce steps refused
+  before they start, and the GPU is left as it was. Resolve that incident once
+  the refused step has ended (`kubeneuronctl resolve <incident-id>`), and open a
+  new one with the UUID.
+- **Requests the API now refuses.** `POST /api/v1/incidents` needs the name of
+  a node of the cluster that is not gone from it, and, when it names a GPU, a
+  UUID that the node's agent reported once. A `device_id` in
+  `POST /api/v1/simulations` or `POST /api/v1/health-checks` must be a device
+  from one of the node's accelerator reports
+  (`GET /api/v1/nodes/<node>/accelerators`); leave it out for a node that has
+  no report. `resource_version` and `park_epoch` must not
+  be negative: send the value you read, or leave the field out for no check.
+  Each of these was accepted before and now gets `400`. The
+  `kubeneuronctl remediate quickstart-demo` command from the quickstart of
+  earlier releases is one of these requests: run it with the name of a node of
+  the cluster.
+- **More requests the API now refuses.** For scripts that call the API
+  themselves: send only `username` and `password` to `POST /api/v1/login`; in a
+  `state` filter send only states the list holds, with no empty item (a state
+  that is not known used to match nothing and now gets `400`, also through
+  `kubeneuronctl incidents --state` and
+  `kubeneuronctl runtime-qualifications list --state`); `port` in
+  `GET /api/v1/targets` must be a number from 1 to 65535; and leave out body
+  fields that a route does not read, which the API reference lists per route.
+  `kubeneuronctl` and the panel send none of the refused body fields. A health
+  check or a simulation created before the upgrade keeps an empty tenant and
+  cluster, so the `tenant` and `cluster` list filters still do not find it.
+- **Idle steps without NVIDIA tooling.** With node-level actions on and no
+  `spec.agent.hostTooling`, `IdleCheck` and `WaitIdle` are now refused, and
+  the playbook stops with the incident handed to a person (`NEEDS_HUMAN`),
+  where, for an incident that names a GPU, the step used to pass unchecked and
+  the playbook went on. Set `spec.agent.hostTooling` together with node-level
+  actions, so that the steps can check the GPU.
+- **Playbooks with a verify step.** A verify step now waits for evidence from
+  after the step before it (see Fixed in the changelog). It waits up to the
+  step's `timeout`, or 30 minutes when the step sets none; the playbooks of
+  the policy packs set none. When the evidence does not come, the step's audit
+  entry reads `FAILED: the step did not finish in time`, with a detail such as
+  `verify.node_health: no agent heartbeat from <node> since the step before
+  ended (context deadline exceeded)`, and the playbook's failure path runs.
+  When KubeNeuron cannot tell whether a runtime profile selects the node, for
+  example because two profiles select it, the detail says so, and the step
+  fails at its timeout in the same way. Until then `kubeneuronctl incidents
+  show` gives the state `EXECUTING`, and the last audit row is the verify
+  step's. If a playbook of your own has a verify step, set a `timeout` on it
+  that fits how long your nodes take to report again after the step before it.
+  If it runs `VerifyGPUHealth` on NVIDIA nodes that an
+  `AcceleratorRuntimeProfile` selects, check before you upgrade that those
+  nodes' agents send accelerator reports: `kubeneuronctl runtime-contracts
+  coverage --vendor nvidia` lists those nodes with `SELECTION Exact`, and
+  `ATTESTATION Missing` or `Stale` on such a row means no current report.
+  Without a report from after the step before, the step now fails. A verify
+  step after a `Reboot` fails at once, with `FAILED: the step returned an
+  error`, when the node's agent had sent no boot ID before the reboot.
+- **Idle checks where nvidia-smi gives no process ID.** The agent's idle check
+  now fails when the GPU's process list from `nvidia-smi
+  --query-compute-apps=pid` has a line that is not a process ID, such as
+  `[N/A]`. Before, a list of only one `[N/A]` line counted as idle; any other
+  list with a line that is not a process ID was a `not_idle` refusal. On a
+  node where nvidia-smi prints one `[N/A]` line for a GPU, an idle check step
+  that passed before now fails, a wait for an idle GPU that passed before runs
+  to its timeout and fails, and a GPU reset is refused, each with `cannot tell
+  whether GPU <n> is idle: the process list had a line that is not a process
+  ID`; the playbook stops there and the incident goes to a person. To see
+  whether a node answers this way, run `nvidia-smi --query-compute-apps=pid
+  --format=csv,noheader` on it while a workload uses its GPUs: every line is a
+  process ID; any other line makes the check fail. If there is one, run GPU
+  steps on that node by hand, after you have checked yourself that no workload
+  uses the GPU, until nvidia-smi there gives process IDs. No such node was
+  looked for or tested. Read from the code.
+- **Playbooks with an `EvictGPUWorkload` step, and the impact preview.** The
+  step now evicts more pods and takes longer. It also evicts a pod that mounts
+  `/dev` or a GPU device file from the host, and a pod whose ResourceClaim
+  holds a GPU; DaemonSet and mirror pods are not counted through a volume or a
+  claim ([the rule](playbook-authoring.md)). A pod that mounts `/dev` or a
+  path under `/dev/dri` for another purpose is evicted too. The impact
+  preview, the checkpoint advisory and the dry-run count use the same rule.
+  After the evictions the step waits until the evicted pods are gone from the
+  node. The built-in `kubeneuron-workload-restart` playbook gives its evict
+  step 10 minutes; a step with no timeout of its own has 30 minutes;
+  checkpoint coordination uses the same time. Then the step fails with
+  `evicted pods still on <node>: …` and the playbook's failure path runs.
+  Before, the step ended at once and the next step started. To tell GPU pods
+  from others the controller now needs `get` on `resourceclaims` in
+  `resource.k8s.io`. The install manifest and the Helm chart add this rule to
+  the ClusterRole `kubeneuron-controller-base`. If you edited the controller's
+  ClusterRoles by hand, add the rule before you upgrade (`apiGroups:
+  ["resource.k8s.io"]`, `resources: ["resourceclaims"]`, `verbs: ["get"]`).
+  Without it the step fails on the first pod that references a claim and is
+  not counted in another way, with `… could not be read (forbidden); nothing
+  was evicted`, and evicts nothing; the impact preview shows each such pod as
+  using a GPU, with `claim_unreadable: forbidden` and the warning
+  `ResourceClaimUnreadable`. On a cluster that does not serve
+  `resource.k8s.io/v1` the same happens with `not-found`, at every approval.
+  Pods that reference no ResourceClaim are not affected.
+- **Installations with `spec.safety.verifyQuietWindow` of 6 minutes or less.**
+  An incident in `VERIFYING` now resolves only on a heartbeat that the
+  controller received after the incident entered `VERIFYING`, and on an
+  accelerator report stamped by the agent more than a minute after that (see
+  Fixed in the changelog). Before, a heartbeat or a report from before the
+  last step ended could count. With such a window an incident can now stay in
+  `VERIFYING` after the window has passed, until that evidence comes; a
+  `verify-waiting` entry of its audit trail then says `no agent heartbeat
+  since the last step ended` or, for example, `no nvidia accelerator report
+  since the last step ended`. If none comes by the evidence deadline (three
+  quiet windows, at least 10 minutes), the incident goes to a person. On a
+  node whose clock is behind the controller's, a report counts that much
+  later; if that is past the evidence deadline, the incident goes to a person.
+  With a window of more than 6 minutes nothing changes. Read from the code.
+- **After a controller start or a change of leader.** New remediations, and
+  reboot and driver reinstall steps, now wait until the controller has counted
+  the remediations in progress from its workflow store (see Fixed in the
+  changelog). Before, they were admitted also when that count had failed.
+  While the store cannot be read they stay held, and the controller log gives
+  the reason `the remediations already in progress are not counted yet: this
+  controller could not read them from the workflow store when it took the
+  lead`; check why the controller cannot read its store. A step that was
+  running at the start and that the controller cannot resolve, for example
+  because its playbook is no longer in the configuration, now counts against
+  `spec.safety.maxConcurrentReboots` until it ends. No setting changes. Read
+  from the code.
+- **Playbooks with a Drain step.** Without `params.force`, Drain now waits for
+  a pod with no controller whose deletion was already requested, until the pod
+  is gone (see Fixed in the changelog). Before, the step ended without waiting
+  for it. On a node with such a pod the step now takes as long as the pod
+  takes to go. A pod that does not go, for example one with a finalizer that
+  nothing removes, fails every Drain of that node at the step's `timeout`,
+  with `params.force` too, until the pod or what keeps it is removed; what
+  follows is the same as for any Drain that times out. The error names the
+  pods left: find the named pod and remove what keeps it. Read from the code.
+- **Dry-run and a controller restart.** After a restart with the installation
+  switched to dry-run, the controller now waits for the result of an action
+  that the node's agent has answered or still holds under an unexpired lease,
+  within the step's `timeout`, and records the step with its real result; when
+  the action succeeded, the recovery report counts the step as a remediation
+  (see Fixed in the changelog). Before, the step was recorded as simulated.
+  Steps whose action is withdrawn, and the steps that follow, are simulated as
+  before. Read from the code.
+- **Per-node pause.** The agent of a node paused by a `GPUNodeConfig` is now
+  given only `restore_accelerator_host`: a queued step action that no agent
+  holds is withdrawn, and a queued Quick or Extended health check that the agent
+  has not received is cancelled (see Fixed and Changed in the changelog).
+  Before, the agent was still given what was already queued. An action or check
+  an agent holds under an unexpired lease is not stopped. A step whose action
+  was withdrawn before any agent took it is evaluated again when the pause is
+  lifted, and asks for approval again if it needs approval. A step whose action
+  an agent took and did not answer before its lease ended fails at the pause and
+  is not asked for approval again; the incident goes to the next playbook, which
+  waits for the pause to be lifted, or to `NEEDS_HUMAN`. A Quick or Extended
+  health check on a paused node is blocked with the new reason
+  `HealthCheckNodePaused` instead of `MaintenanceWindowClosed`; if you match on
+  the reason, add the new one. During a rolling upgrade, a controller of the
+  earlier release still gives out queued actions by the earlier rule until it is
+  replaced. Read from the code.
+- **Store retention.** If `spec.workflowStore.retention` is shorter than
+  `spec.safety.flapWindow` (24h when not set) or than the longest `cooldown`
+  of your playbooks, the longer value now applies, and incidents and events
+  are kept that long. `kubeneuronctl status` shows the period that applies and
+  what raised it. Read from the code.
+- **Remove-first replacement.** A `ReplaceNode` step that removes the node
+  first now ends only when the cloud reports the machine as deleted (see Fixed
+  in the changelog). Before, it ended when the terminate request was accepted
+  (AWS) or when the cloud's delete operation finished (GCP in a node pool with
+  the autoscaler, Azure); a GKE node pool of fixed size already waited. On AWS
+  the step now waits until the instance is `terminated`; on GCP and Azure it
+  then reads until the machine is gone. A step with a short `timeout` can fail
+  where it passed before. The installer's cloud pack gives the step `timeout:
+  20m`; if your own playbook gives it less, check the value. The timeout does
+  not send the delete again, and the removal stays watched until the machine
+  is read as deleted or, after an hour, is handed to a person. If the step
+  fails this way, check in the cloud whether the machine is gone before you
+  act on the node; a next playbook named in your configuration still runs its
+  cordon and drain. The hand-over then names `kubeneuronctl resolve <id>
+  --cloud-operation-settled --reason "<what you found>"`; use it, not a plain
+  `resolve`, which closes the incident and leaves the removal open. Read from
+  the code.
+- **Configuration files that fail to load.** While the controller cannot load
+  its configuration files, it now starts no step other than a `notify.*` step;
+  before, it went on under the configuration it had loaded (see Fixed in the
+  changelog). A change with a mistake in one file, or a file the controller
+  cannot read, therefore holds every new recovery step on every node until the
+  files load (running steps go on, notifications are sent). After a change,
+  check `kubeneuronctl status`: when two polls in a row have failed, it prints
+  a line that begins `the controller has failed to load its configuration
+  files since <time>`. A webhook receiver gets the new `kind` value
+  `config_not_loaded`; in PagerDuty the alert is closed by a person. Read from
+  the code.
+- **Cordon janitor log lines.** After a refusal by the API server (HTTP 403,
+  or a conflict or an invalid object that remains after four attempts), the
+  WARN lines `recording a held cordon failed, will retry` and
+  `recording a cordon kept for an unknown incident failed, will retry` are now
+  written once per controller start or change of leader for each node and
+  hold, not on every pass, and
+  `clearing the cordon bookkeeping of uncordoned nodes failed, will retry` is
+  replaced by
+  `clearing the cordon bookkeeping of a node a human uncordoned failed, will retry`,
+  written once per node (see Changed in the changelog). If you alert on these
+  lines, alert on a single line and on the new text.
+- **Replacement and interruption clean-up log lines.** After a refusal by the
+  API server (HTTP 403, or a conflict or an invalid object that remains after
+  four attempts), the WARN lines
+  `removing an abandoned successor failed; retrying` and
+  `could not release an ended interruption's cordon` are now written once per
+  node and incident per controller start or change of leader, not on every
+  pass (see Changed in the changelog). If you alert on these lines, alert on a
+  single line.
+- **Degraded-taint log lines.** After a refusal by the API server (HTTP 403,
+  or a conflict or an invalid object that remains after four attempts), the
+  WARN lines about the degraded taint that are listed under Changed in the
+  changelog are now written once per node per controller start or change of
+  leader, and
+  `clearing the records of degraded taints removed by hand failed, will retry`
+  is replaced by
+  `clearing the records of a degraded taint removed by hand failed, will retry`.
+  If you alert on these lines, alert on a single line and on the new text.
+
+During and after the upgrade:
+
+- While a controller of v1.0.0-rc.2 still runs, it gives out the actions of
+  agent steps by its own rule. When an agent step ran out of time while an
+  agent held its action without answering, that controller gives the action to
+  an agent again once its lease ends, also after the incident went on to
+  another step. An agent that had not started the action then runs it, the
+  result is stored, and the audit trail has no entry for it. This release
+  withdraws such an action and records the withdrawal. The old rule ends when
+  the last controller Pod of v1.0.0-rc.2 is replaced. To avoid it, upgrade
+  while no incident runs a step through an agent: `kubeneuronctl incidents`
+  shows the state of each incident. Read from the code.
+- Panel sessions are kept in the controller's memory, as in v1.0.0-rc.2: after
+  the controller restarts, sign in again. A browser tab that still holds a
+  token from the v1.0.0-rc.2 panel exchanges it once and erases it. Read from
+  the code.
+- Incidents behave differently in two cases, see the
+  [changelog](https://github.com/kubeneuron/kubeneuron/blob/main/CHANGELOG.md).
+  A playbook with a GPU reset on a node whose runtime profile does not allow
+  the reset needs an operator before its first step, without a cordon or a
+  drain. An incident with an agent step on a node whose agent exits with code
+  78 waits before that step and needs an operator after 15 minutes. Read from
+  the code.
+- **Playbooks changed while an incident is in progress.** When a controller
+  restarts in the middle of an agent step whose action or parameters were
+  changed in the configuration since the action was queued, the outcome
+  depends on whether an agent had taken the earlier action. When no agent had,
+  the earlier action is withdrawn and the step's own action is queued under the
+  same ID, under an `Approval` policy after a new approval. When an agent had,
+  the step fails with `FAILED: the action ID of this step already holds a
+  different action, so this step's action was not sent to the node`, and the
+  playbook named in its `spec.onFailure.playbookRef` (`on_failure.escalate_to`
+  in a playbook file) runs or the incident goes to a person (see Fixed in the
+  changelog). Before, the step was recorded as done with the earlier action's
+  result. Change the steps of a playbook when no incident is in the middle of
+  it, or expect one of these two outcomes for such an incident. An upgrade does not change your
+  playbooks by itself: the installer keeps the GPUPlaybook resources that
+  exist. If you replace the playbooks of v1.0.0-rc.1 or v1.0.0-rc.2 with the
+  current ones, two steps differ in their parameters: the `collect-bundle`
+  step of `kubeneuron-rma` (`rma` in the playbook files) no longer sets
+  `diag_level`, and the `reinstall` step of `driver-reinstall` (playbook files
+  only) no longer sets `script`. Replace them when no incident is in the
+  middle of one of these steps. Read from the code.
+- **A failed `Uncordon` step.** The audit entry and the escalation notice of a
+  failed `Uncordon` step no longer carry the API server's answer. They carry
+  one of two fixed sentences (see Changed in the changelog), and the answer is
+  in the controller log. If you match on the old text, or read the cause in
+  the notice, change that. If you alert on the repeated log line
+  `releasing an abandoned remediation's hold on a node failed, will retry`,
+  use the `node_kept` notice or the `uncordon-failed` audit entry instead; the
+  line is now written once. A `node_kept` notice is now also sent when the
+  node of a closed incident cannot be uncordoned (see Fixed in the changelog).
+  The PagerDuty alert of that notice is closed by a person. Read from the
+  code.
+
+Under issuer Operator, start a return to v1.0.0-rc.2 by putting the signing
+key of each CA back into its CA Secret (described below for the v1.0.0-rc.2
+operator). Then restore the store:
+
 To return to rc.2 after the controller has migrated the store (SQLite 0042
-or later, PostgreSQL 0033 or later), stop writes and restore the pre-upgrade store backup before
-starting the rc.2 controller: it refuses databases with a newer schema. If the
-controller stopped before or during the migration, for want of space or
-because its Pod was removed, the store is still at the rc.2 schema and needs
-no restore.
+or later, PostgreSQL 0033 or later), stop writes, restore the store backup you
+made before the upgrade, and then start the rc.2 controller. If the controller
+stopped before or during the migration, for want of space or because its Pod
+was removed, the store is still at the rc.2 schema and needs no restore.
 Restoring the backup also discards workflow changes made after the backup.
+Incidents and audit records written after the backup are not in the restored
+store. A node that such an incident still keeps cordoned or tainted with
+`kubeneuron.io/degraded` stays so: the controller of v1.0.0-rc.2 keeps the
+cordon and the taint of an incident it has no record of, and sends one notice
+naming the node. Check each such node, and uncordon it (and remove the taint)
+yourself when it can return to service. Read from the code of v1.0.0-rc.2.
+Accelerator-stack components that such an incident stopped are started again
+by the controller of v1.0.0-rc.2 on its own; if that keeps failing, it sends
+one notice for the node. Read from the code of v1.0.0-rc.2. An approval
+request of such an incident can no longer be decided: the API answers that the
+incident is not found, and no step runs. Read from the code of v1.0.0-rc.2.
+
 The rc.2 controller keeps the default retention whatever
-`spec.workflowStore.retention` says. The conditions `StoreRetention` and
-`NotificationChannelsConfigured` stay on the KubeNeuron resource as this
-release last set them, because the rc.2 operator does not update them, so
-`StoreRetention` can name periods that the rc.2 controller does not use.
-Seen in an upgrade rehearsal on a kind cluster.
+`spec.workflowStore.retention` says. The conditions `StoreRetention`,
+`NotificationChannelsConfigured` and `SignInActive` stay on the KubeNeuron
+resource as this release last set them, because the rc.2 operator does not
+update them, so `StoreRetention` can name periods that the rc.2 controller
+does not use. Seen in an upgrade rehearsal on a kind cluster; for
+`SignInActive` read from the code.
+
+- With Helm and another `serviceAccount.name`, the return makes the Roles,
+  ClusterRoles and bindings named after the value again and deletes the
+  `kubeneuron-operator-*` ones. Make again, to the old role, a binding you
+  moved before the upgrade. Read from the charts.
+- The CRDs of v1.0.0-rc.2 drop the rule for class names; renamed classes stay
+  valid.
+- After the restore, `GET /api/v1/incidents/{id}` of v1.0.0-rc.2 returns each
+  audit record of the backup with its parameters as stored. Text from a cloud
+  provider, Kubernetes or an agent that this release kept out of that answer
+  is then in it again for every reader of the API, a panel session included.
+  This text can include cloud resource paths, a node address or a GPU serial.
+  Before you return, check who holds an API token or a panel account; if
+  someone among them must not see it, take away that access first. Read from
+  the code of v1.0.0-rc.2.
+- A browser holding a session from this release's panel signs in again. Read
+  from the code.
+- The agents of this release keep `amdhealth-sent.json` in the directory of
+  the spool and `neuron-sent.json` in that of the action journal. The agent of
+  v1.0.0-rc.2 does not read them. After a restart it sends a fault of the AMD
+  health poll or the AWS Neuron source that is still present again, and a new
+  incident opens if the earlier one was resolved. Read from the code.
+- The directory `/var/lib/kube-neuron` on the nodes needs no cleanup: the
+  agent of v1.0.0-rc.2 reads the event spool, the action journal and the
+  kernel-log positions that this release wrote. Read from the code.
+- A step that an agent of this release refuses because it has no DCGM client,
+  or refuses before it starts, is recorded by the controller of v1.0.0-rc.2 as
+  a failed step. Read from the code.
+
 A machine deleted after the backup stays deleted in the cloud, even if the
 restored store shows its removal as pending or has no record of it. Before
 restoring, let open replacements finish or pause remediation and check the
@@ -762,7 +951,7 @@ After v1.0.0-rc.1, installations that omit `spec.safety.impactPreview.enabled` c
 
 After v1.0.0-rc.1, the agent reads NVIDIA GPUs through the NVIDIA container runtime by default (`spec.agent.deviceAccess: NvidiaRuntime`). The upgrade rolls every agent DaemonSet of an installation without node-level actions once, node by node, to add two environment variables and one argument; no host path is added. On nodes with the NVIDIA runtime as default, the agents then report each GPU's model and UUID and the driver version (see [Data and privacy](data-and-privacy.md)). Set `deviceAccess: None` before upgrading to keep the previous behaviour: the agent reads no NVIDIA devices unless node-level actions and host tooling are enabled.
 
-After v1.0.0-rc.3, a playbook step param whose name starts with `kubeneuron.` is refused; that prefix is reserved for the controller's audit records (see [playbook authoring](playbook-authoring.md)). Rename such params before upgrading. Until then the configuration is refused: the installation reports `ConfigurationValid=False` naming the playbook, the step and the param, and the operator leaves the earlier controller running on its earlier playbooks. A controller that reads playbook files itself does not start. Read from the code.
+From v1.0.0-rc.3, a playbook step param whose name starts with `kubeneuron.` is refused; that prefix is reserved for the controller's audit records (see [playbook authoring](playbook-authoring.md)). Rename such params before upgrading. Until then the configuration is refused: the installation reports `ConfigurationValid=False` naming the playbook, the step and the param, and the operator leaves the earlier controller running on its earlier playbooks. A controller that reads playbook files itself does not start. Read from the code.
 
 If a policy's circuit breaker tripped on rc.1, upgrading preserves the trip for that policy revision. Look for `circuit-breaker-tripped` in the policy's operational audit. Review the pool's health before setting a new `spec.automatic.enabledAt` to resume automatic authorisation for new incidents. An incident already in `AWAITING_APPROVAL` still needs an operator decision.
 
@@ -1012,10 +1201,11 @@ kubectl -n default delete role,rolebinding kubeneuron-operator-node-events --ign
 kubectl -n kube-system delete role,rolebinding kubeneuron-operator-autoscaler-status --ignore-not-found
 ```
 
-After a return from this release, the conditions `StoreRetention` and
-`NotificationChannelsConfigured` stay on the KubeNeuron resource as this
-release last set them, because the rc.1 operator does not update them. Seen
-in an upgrade rehearsal on a kind cluster. The condition
+After a return from this release, the conditions `StoreRetention`,
+`NotificationChannelsConfigured` and `SignInActive` stay on the KubeNeuron
+resource as this release last set them, because the rc.1 operator does not
+update them. Seen in an upgrade rehearsal on a kind cluster; for
+`SignInActive` read from the code. The condition
 `LegacyControllerRole` may stay as well. Seen in an upgrade rehearsal on a
 kind cluster. The rc.1 controller keeps its default retention whatever
 `StoreRetention` says.

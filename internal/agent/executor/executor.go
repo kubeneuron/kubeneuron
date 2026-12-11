@@ -640,6 +640,11 @@ func (e *Executor) waitIdle(ctx context.Context, a types.Action) error {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			// A probe that cannot tell is no claim that the GPU stayed busy:
+			// the step fails at its timeout with that reason alone.
+			if errors.Is(lastErr, nvml.ErrCannotTell) {
+				return fmt.Errorf("wait_idle: %w", lastErr)
+			}
 			return fmt.Errorf("wait_idle: GPU %d did not become idle: %w", idx, lastErr)
 		case <-timer.C:
 		}

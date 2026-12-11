@@ -341,6 +341,10 @@ type RuntimeConfigInfo struct {
 	// configured. Also unanswerable before now, and it decides which machines
 	// a playbook may touch.
 	Confinement map[string]string `json:"confinement,omitempty"`
+	// ReloadFailedAt is when the changed configuration files first failed
+	// to load, while they still do; steps are held meanwhile. The error
+	// itself is in the controller log only.
+	ReloadFailedAt *time.Time `json:"reload_failed_at,omitempty"`
 	// Published is the configuration the operator published, read when the
 	// endpoint is asked; absent without an operator. Automatic and approved
 	// steps wait while its digest differs from SourceDigest.
