@@ -175,7 +175,7 @@ inventory without opening an incident.
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `POST /api/v1/webhooks/alertmanager` | webhook token | Alertmanager `webhook_config` receiver; firing alerts become signals. An alert whose node is not in the controller's inventory is dropped. So is one whose node's record carries `deleted_at`, with one exception: an alert for a node whose machine an incident's replacement has removed can be recorded, once per fault class and device, in that incident's audit trail as `replaced-node-signal` while the incident is open and for two hours after it ended or went to `NEEDS_HUMAN`; without the operator API there is no inventory, and an alert whose node label cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is dropped. An alert alone does not place a fault on the node ([incident evidence](#incident-evidence)). The signal's evidence keeps the `alertname` label and the `summary`, `description` and `runbook_url` annotations, each cut to 512 bytes; other annotations are dropped |
+| `POST /api/v1/webhooks/alertmanager` | webhook token | Alertmanager `webhook_config` receiver; firing alerts become signals. An alert whose node is not in the controller's inventory is dropped. So is one whose node's record carries `deleted_at`, with one exception: an alert for a node whose machine an incident's replacement has removed can be recorded, once per fault class and device, in that incident's audit trail as `replaced-node-signal` while the incident is open and for two hours after it ended or went to `NEEDS_HUMAN`, and so can an alert for a node whose machine an incident's remove-first replacement is removing, while that incident is open and the deletion is not confirmed; without the operator API there is no inventory, and an alert whose node label cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is dropped. An alert alone does not place a fault on the node ([incident evidence](#incident-evidence)). The signal's evidence keeps the `alertname` label and the `summary`, `description` and `runbook_url` annotations, each cut to 512 bytes; other annotations are dropped |
 
 ### Check an incoming Alertmanager alert
 
@@ -185,11 +185,13 @@ whose record carries `deleted_at`. The exception is a node whose machine an
 incident's replacement has removed: while that incident is open and for two
 hours after it ended or went to `NEEDS_HUMAN`, the alert can be recorded,
 once per fault class and device, in the incident's audit trail as
-`replaced-node-signal`, and opens no incident of its own; an `agent-down`
-alert that arrives once the Node is gone can be dropped without an entry
-(see [KubeNeuronAgentDown](runbooks.md#kubeneuronagentdown)). For a missing
-incident, check the node name with `kubeneuronctl nodes` and look for
-`dropping Alertmanager alert for unknown node` in the controller log.
+`replaced-node-signal`, and opens no incident of its own. The same holds for
+a node whose machine an incident's remove-first replacement is removing,
+while that incident is open and the deletion is not confirmed. An
+`agent-down` alert that arrives once the Node is gone can be dropped without
+an entry (see [KubeNeuronAgentDown](runbooks.md#kubeneuronagentdown)). For a
+missing incident, check the node name with `kubeneuronctl nodes` and look
+for `dropping Alertmanager alert for unknown node` in the controller log.
 
 To check the route on a default **DryRun** installation, start the
 [Quickstart port-forward](quickstart.md#install-in-dryrun-mode). Save this
