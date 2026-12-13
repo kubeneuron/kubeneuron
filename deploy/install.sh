@@ -822,14 +822,15 @@ previous_args=$(operator_args)
 previous_permission=$(operator_permission <<<"$previous_args")
 
 # The operator and the controller stay off GPU nodes, labelled
-# nvidia.com/gpu.present=true, nvidia.com/gpu=true (OKE),
-# cloud.google.com/gke-accelerator, eks.amazonaws.com/instance-gpu-count,
-# neuron.amazonaws.com/present=true (the Neuron device plugin) or
-# karpenter.azure.com/sku-gpu-manufacturer: the kubelet of a node can get the
-# token of the Pods on it. --allow-gpu-nodes is for a cluster where every
-# node has a GPU; a KubeNeuron with spec.controller.allowGPUNodes is how a
-# re-run remembers it. off_gpu_labels selects the nodes without these labels,
-# as the operator's affinity does, for every check of GPU nodes below.
+# nvidia.com/gpu.present=true, nvidia.com/gpu=true (NVIDIA's guide for Oracle
+# Kubernetes Engine), cloud.google.com/gke-accelerator,
+# eks.amazonaws.com/instance-gpu-count, neuron.amazonaws.com/present=true
+# (the Neuron device plugin) or karpenter.azure.com/sku-gpu-manufacturer: the
+# kubelet of a node can get the token of the Pods on it. --allow-gpu-nodes is
+# for a cluster where every node has a GPU; a KubeNeuron with
+# spec.controller.allowGPUNodes is how a re-run remembers it. off_gpu_labels
+# selects the nodes without these labels, as the operator's affinity does,
+# for every check of GPU nodes below.
 off_gpu_labels='nvidia.com/gpu.present!=true,!cloud.google.com/gke-accelerator,!eks.amazonaws.com/instance-gpu-count,!karpenter.azure.com/sku-gpu-manufacturer,nvidia.com/gpu!=true,neuron.amazonaws.com/present!=true'
 # The same without the Neuron label, for the NVIDIA host tooling line:
 # a Neuron node is not a GPU node there.
