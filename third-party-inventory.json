@@ -2084,7 +2084,7 @@
     "review": []
   },
   {
-    "module": "k8s.io/api@v0.37.2",
+    "module": "k8s.io/api@v0.37.4",
     "files": [
       "LICENSE"
     ],
@@ -2114,7 +2114,7 @@
     "review": []
   },
   {
-    "module": "k8s.io/apimachinery@v0.37.2",
+    "module": "k8s.io/apimachinery@v0.37.4",
     "files": [
       "LICENSE",
       "third_party/forked/golang/LICENSE",
@@ -2139,7 +2139,7 @@
     "review": []
   },
   {
-    "module": "k8s.io/client-go@v0.37.2",
+    "module": "k8s.io/client-go@v0.37.4",
     "files": [
       "LICENSE",
       "third_party/forked/golang/LICENSE",

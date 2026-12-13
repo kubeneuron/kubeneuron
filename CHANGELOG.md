@@ -32,6 +32,7 @@ API is `v1alpha1`.
 - The Google Cloud adapter now uses the Compute Engine client `cloud.google.com/go/compute` v1.76.0, with `github.com/googleapis/gax-go/v2` v2.27.1.
 - The Go driver of the SQLite store, `modernc.org/sqlite`, is updated from v1.63.0 to v1.64.0; it carries SQLite 3.54.1, as before.
 - `github.com/pierrec/lz4/v4` is updated from v4.1.34 to v4.1.35. `THIRD_PARTY_LICENSES` now holds both licence texts of this module, `LICENSE` and `LICENSE-lz4`.
+- The Kubernetes client modules `k8s.io/api`, `k8s.io/apimachinery` and `k8s.io/client-go` are updated from v0.37.2 to v0.37.4; controller-runtime stays at v0.25.3.
 
 ### Fixed
 
