@@ -8,12 +8,14 @@
 # controller's checks: the replacement ends without a person. The second, of
 # the node that took its place, is applied and its answer lost, and
 # restart-controller.sh replaces the controller.
-: "${worker:?}" "${successor:?}" "${final:?}" "${audit:?}" "${replace_answered:?}"
+: "${worker:?}" "${successor:?}" "${final:?}" "${audit:?}"
 "${k[@]}" patch gpuremediationpolicy rehearsal-cloud-fell-off-bus --type merge -p '{"spec":{"replacement":{"strategy":"RemoveFirst"}}}'
 wait_until pool_ready mixed
 wait_until policy_loaded "strategy: remove-first"
 inject "$worker" 124c:3b:00
-wait_until diagnostics_matches 'any(.audit[]; .action=="remove-first-delete-confirmed") and '"$replace_answered"
+# KubeNeuron sent no delete that took, so the step says the instance was
+# already gone, not that it terminated it.
+wait_until diagnostics_matches 'any(.audit[]; .action=="remove-first-delete-confirmed") and any(.audit[]; .action=="replace" and (.params["kubeneuron.detail"]//""|startswith("the instance behind ") and contains(" is already gone and KubeNeuron did not delete it")))'
 remove_worker "$worker" "$INITIAL_ID"
 successor_id="${INITIAL_ID%/*}/$successor"
 ./join-worker.sh "$successor" "$successor_id"
