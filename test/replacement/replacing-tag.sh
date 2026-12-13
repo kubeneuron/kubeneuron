@@ -7,8 +7,9 @@
 # worker's machine. From then on every update of the pool's tags alone fails,
 # as a lost update does: the replacement fails on clearing the tag, the tag
 # stays, and the replacement is left for an operator. The tag holds the next replacement in the pool
-# before its node is cordoned, until a person removes it; the held
-# replacement then goes on and resolves.
+# before its node is cordoned. A person records the outcome of the replacement
+# left for an operator and removes the tag; the held replacement then goes on
+# and resolves.
 : "${worker:?}" "${gate:?}" "${gate_host:?}" "${KUBENEURONCTL:?}" "${replace_answered:?}"
 k=(kubectl --context "kind-${CLUSTER_NAME:?}")
 controller_log() { "${k[@]}" -n rehearsal logs deploy/rehearsal-controller >"$EVIDENCE_DIR/tag-controller.log"; }
@@ -76,7 +77,12 @@ jq -sRe --arg id "$held_id" '[split("\n")[] | fromjson? | select(.msg=="incident
 # shellcheck disable=SC2016 # $tag and $failed are jq variables
 pool_seen --arg tag "$replacing" --argjson failed "$failed" '.tags["kubeneuron-replacing"]==$tag and .tags_removed==0 and .tag_updates_failed>=$failed'
 api "incidents/$first" | jq -e '.incident.state=="NEEDS_HUMAN"' >/dev/null
-# A person removes the tag, and the held replacement goes on: it cordons the
+# A person records the outcome of the replacement left for an operator, as its
+# text asks: until then a remove-first replacement in the pool is refused, tag
+# or not. The record resolves the first incident.
+KUBENEURONCTL_TOKEN=$token "${ctl[@]}" resolve "$first" --cloud-operation-settled --reason "the machine is gone and pool gpu is back to its size" >"$EVIDENCE_DIR/tag-settled-cli.txt"
+api "incidents/$first" | jq -e '.incident.state=="RESOLVED" and .incident.remove_first.outcome=="settled-by-operator"' >/dev/null
+# The person removes the tag, and the held replacement goes on: it cordons the
 # node, grows the pool with a tag of its own and deletes the machine.
 gate_set tags remove
 wait_until pool_seen '.tags_removed==1'
@@ -94,4 +100,4 @@ wait_until tag_gone
 wait_until report_ready "$final"
 resolved "$final" resize-diff
 pool_seen '.refused==0 and .tags_removed==1 and (.tags|has("kubeneuron-replacing")|not)'
-api "incidents/$first" | jq -e '.incident.state=="NEEDS_HUMAN"' >/dev/null
+api "incidents/$first" | jq -e '.incident.state=="RESOLVED" and .incident.remove_first.outcome=="settled-by-operator"' >/dev/null
