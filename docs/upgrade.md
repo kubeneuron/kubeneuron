@@ -78,10 +78,12 @@ Before you upgrade:
   the incident goes to a person as before; with a new agent the failed
   step's detail is the refusal sentence.
 - A node pool where a remove-first cloud replacement was left for an operator
-  now refuses a new remove-first replacement until the outcome is recorded,
-  also for records written before the upgrade that name a pool. After the
-  upgrade run `kubeneuronctl status`; for each pool it lists as waiting for an
-  operator, check the pool's size, set it back if it is short, and run
+  now holds a new remove-first replacement, before its node is cordoned, until
+  the outcome is recorded, also for records written before the upgrade that name
+  a pool; a replacement that has already cordoned or drained its node is refused
+  at its replace step. After the upgrade run `kubeneuronctl status`; for each
+  pool it lists as waiting for an operator, check the pool's size, set it back
+  if it is short, and run
   `kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what you found>"`.
 - **Two more node labels keep KubeNeuron's Pods away.** The operator, the
   controller and the managed observability Pods no longer run on nodes with

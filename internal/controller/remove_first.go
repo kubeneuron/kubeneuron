@@ -197,11 +197,67 @@ func poolPlanOpen(ctx context.Context, tx store.Tx, inc *types.Incident, rec *ty
 	// another one without a name.
 	for _, other := range held {
 		if other.ID != inc.ID && rec.Pool != "" && other.RemoveFirst.Pool == rec.Pool && providerOf(other) == providerOf(inc) {
-			return &poolHeldError{fmt.Sprintf("node pool %s waits for an operator after incident %s (operation %s): check the pool's size, set it back if it is short, and run %s; this repair is refused until then",
-				rec.Pool, other.ID, other.RemoveFirst.Operation, settlementCommand(other.ID))}
+			return &poolHeldError{poolWaitsForOperator(rec.Pool, other) + "; this repair is refused until then"}
 		}
 	}
 	return nil
+}
+
+// poolWaitsForOperator says that pool waits for the outcome of the
+// remove-first replacement of held, and how to record it.
+func poolWaitsForOperator(pool string, held *types.Incident) string {
+	return fmt.Sprintf("node pool %s waits for an operator after incident %s (operation %s): check the pool's size, set it back if it is short, and run %s",
+		pool, held.ID, held.RemoveFirst.Operation, settlementCommand(held.ID))
+}
+
+// poolHeldForOperator is the incident whose remove-first replacement in the
+// pool of inc's node was left for an operator and has no recorded outcome,
+// and the pool's name; nil when there is none or the pool is unknown. The
+// pool is the node's pool label, which is where the record's pool name comes
+// from, read live as before a remove-first delete. Once a step of inc that
+// takes the node out of service has started, it is nil too: the node may be
+// cordoned already, and the replacement's plan is refused instead
+// (poolPlanOpen).
+func (c *Controller) poolHeldForOperator(ctx context.Context, inc *types.Incident) (*types.Incident, string) {
+	observer, ok := c.platform.(platform.CloudNodeObserver)
+	if !ok || inc.CloudIdentity == nil {
+		return nil, ""
+	}
+	ref, err := observer.CloudNode(ctx, inc.CloudIdentity.Node)
+	if err != nil {
+		return nil, ""
+	}
+	var pool string
+	for _, l := range poolLabels {
+		if pool = ref.Labels[l.label]; pool != "" {
+			break
+		}
+	}
+	if pool == "" {
+		return nil, ""
+	}
+	held, err := c.store.ListIncidents(ctx, store.IncidentFilter{UnsettledRemoveFirst: true})
+	if err != nil {
+		if c.logOnce.first("pool-held/" + inc.ID + "/" + err.Error()) {
+			c.log.Warn("could not read the replacements left for an operator", "incident", inc.ID, "err", err)
+		}
+		return nil, ""
+	}
+	for _, other := range held {
+		if other.ID != inc.ID && other.RemoveFirst.Pool == pool && providerOf(other) == providerOf(inc) {
+			trail, err := c.store.AuditTrail(ctx, inc.ID)
+			if err != nil {
+				return nil, ""
+			}
+			for _, e := range trail {
+				if action, ok := strings.CutPrefix(e.Result, auditStepStartPrefix); ok && takesNodeOutOfService(action) {
+					return nil, ""
+				}
+			}
+			return other, pool
+		}
+	}
+	return nil, ""
 }
 
 // continueRemoveFirst moves the incident's open plan on by one step and

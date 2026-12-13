@@ -302,14 +302,20 @@ and desired capacity with the saved plan. Check workloads on any candidate node
 before deciding whether to remove its EC2 instance. Reducing desired capacity
 alone lets Auto Scaling choose the instance to terminate.
 
-While a remove-first replacement is left for an operator, KubeNeuron refuses a
-new remove-first replacement in the same managed node group until you record the
-outcome with `kubeneuronctl resolve <id> --cloud-operation-settled --reason
-"<what you found>"`; `kubeneuronctl status` lists the managed node group until
-then. KubeNeuron takes the node group's name from the node's
+While a remove-first replacement is left for an operator, KubeNeuron holds a new
+remove-first replacement in the same managed node group, before its node is
+cordoned, until you record the outcome with `kubeneuronctl resolve <id>
+--cloud-operation-settled --reason "<what you found>"`; `kubeneuronctl status`
+lists the managed node group until then. The held incident sends one
+notification that names the incident to settle, and continues by itself once the
+outcome is recorded. When the node group comes to wait for an operator only
+after a replacement has cordoned or drained its node, that replacement's
+`ReplaceNode` step is refused instead: the incident goes to a person and the
+node stays cordoned. KubeNeuron takes the node group's name from the node's
 `eks.amazonaws.com/nodegroup` label. A node without that label, such as a node
 of a self-managed Auto Scaling group, gives a record with no pool name, and such
-a record refuses nothing: a later replacement in its Auto Scaling group goes on.
+a record holds and refuses nothing: a later replacement in its Auto Scaling
+group goes on.
 
 For the deployed replacement path and its IAM permissions, see
 [Operations](operations.md).

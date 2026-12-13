@@ -704,12 +704,14 @@ same text under **Waits for you**. This holds for an owner incident that
 waits for an operator as well as for one that was closed.
 
 This records the actor, reason and time in the owner's audit, marks the plan
-settled and releases waiting incidents to retry under their own policies.
-If the operation is still running, the next incident can replace the node
-again, which can leave an extra billed node. A replacement refused because its
-pool waits for an operator does not start again by itself; after you record the
-outcome, resolve that incident and the next signal or `kubeneuronctl remediate`
-opens a new one.
+settled and releases waiting incidents to retry under their own policies. If the
+operation is still running, the next incident can replace the node again, which
+can leave an extra billed node. A remove-first replacement that is held before
+its node is cordoned because its pool waits for an operator continues by itself
+after you record the outcome. A replacement refused at its replace step for the
+same reason does not start again by itself; after you record the outcome,
+resolve that incident and the next signal or `kubeneuronctl remediate` opens a
+new one.
 
 When an add-first replacement is abandoned after its incident ended or went on
 to another attempt, KubeNeuron may keep the new machine: the node it was to

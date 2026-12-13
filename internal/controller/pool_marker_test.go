@@ -289,7 +289,7 @@ func TestLeftTagTexts(t *testing.T) {
 		if got := tc.left.poolAction(); got != tc.pool {
 			t.Errorf("pool action = %q\nwant %q", got, tc.pool)
 		}
-		if got := tc.left.holdAction(); got != tc.holding {
+		if got := tc.left.holdAction(nil); got != tc.holding {
 			t.Errorf("hold action = %q\nwant %q", got, tc.holding)
 		}
 	}

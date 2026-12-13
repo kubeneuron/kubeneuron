@@ -149,7 +149,7 @@ func (c *Controller) addFirstHold(ctx context.Context, inc *types.Incident, step
 	}
 	if left := c.leftMarkerOf(ctx, inc); left != nil {
 		hold := "recovery unavailable: " + left.reason() + "; the node is not cordoned or drained"
-		return hold, holdNotificationMessage(hold, left.holdAction())
+		return hold, holdNotificationMessage(hold, left.holdAction(nil))
 	}
 	if err := c.addFirstAvailable(ctx, inc); err != nil {
 		const notDisrupted = "; the node is not cordoned or drained"
@@ -274,9 +274,16 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 	if step.Action == "platform.replace_node" {
 		suffix = "; nothing is removed"
 	}
+	// A replacement in the pool left for an operator holds the pool until
+	// its outcome is recorded, with the tag or without it.
+	held, pool := c.poolHeldForOperator(ctx, inc)
 	if left := c.leftMarkerOf(ctx, inc); left != nil {
 		hold := "recovery unavailable: " + left.reason() + suffix
-		return hold, holdNotificationMessage(hold, left.holdAction())
+		return hold, holdNotificationMessage(hold, left.holdAction(held))
+	}
+	if held != nil {
+		hold := "recovery unavailable: " + poolWaitsForOperator(pool, held) + suffix
+		return hold, holdNotificationMessage(hold, "This replacement continues once that outcome is recorded; KubeNeuron checks again every minute.")
 	}
 	key := successorOperation(inc)
 	c.removeFirst.mu.Lock()

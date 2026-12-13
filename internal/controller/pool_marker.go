@@ -372,9 +372,14 @@ func (l *leftMarker) poolAction() string {
 }
 
 // holdAction is what the notification of a replacement held by the tag asks
-// of the operator.
-func (l *leftMarker) holdAction() string {
-	const continues = "This replacement continues once the tag is gone; KubeNeuron checks again every minute. "
+// of the operator; held is a replacement in the pool left for an operator
+// whose outcome is not recorded, which holds the pool too, or nil.
+func (l *leftMarker) holdAction(held *types.Incident) string {
+	continues := "This replacement continues once the tag is gone; KubeNeuron checks again every minute. "
+	if held != nil {
+		continues = "This replacement continues once the tag is gone and the outcome of incident " + held.ID + " is recorded with " +
+			settlementCommand(held.ID) + "; KubeNeuron checks again every minute. "
+	}
 	if l.owner != nil {
 		return continues + "Check the pool's size and machines against incident " + l.owner.ID + ", then " + operatorSection
 	}

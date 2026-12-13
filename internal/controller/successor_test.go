@@ -11,6 +11,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"io"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -117,6 +118,8 @@ type successorPlatform struct {
 	leaveMarker *poolmarker.Marker
 	// unmarked is a provider that writes no markers, as on EKS and GKE.
 	unmarked bool
+	// labels are the labels every Node has, such as its pool's.
+	labels map[string]string
 }
 
 func newSuccessorPlatform() *successorPlatform {
@@ -372,6 +375,7 @@ func (p *successorPlatform) CloudNode(ctx context.Context, node string) (cloud.N
 	p.mu.Lock()
 	err := p.readErr
 	_, again := p.registeredAgain[node]
+	labels := maps.Clone(p.labels)
 	p.mu.Unlock()
 	if err != nil {
 		return cloud.NodeRef{}, err
@@ -380,6 +384,7 @@ func (p *successorPlatform) CloudNode(ctx context.Context, node string) (cloud.N
 		return cloud.NodeRef{}, nodeNotFound(node)
 	}
 	ref, err := p.autoCloudPlatform.CloudNode(ctx, node)
+	ref.Labels = labels
 	if again {
 		ref.Identity.NodeUID = againUID(node)
 	}

@@ -341,16 +341,22 @@ not list the new machine in time, the pool is one node larger than before and
 the old machine is still there: list the pool's machines with
 `az aks machine list`, set the pool to the size you want, then remove the tag.
 When the replacement was left for an operator, removing the tag is not enough:
-KubeNeuron refuses a new remove-first replacement in the pool until you record
-the outcome with `kubeneuronctl resolve <id> --cloud-operation-settled
---reason "<what you found>"`, and `kubeneuronctl status` lists the pool until
-then.
+KubeNeuron holds a new remove-first replacement in the pool, before its node is
+cordoned, until you record the outcome with `kubeneuronctl resolve <id>
+--cloud-operation-settled --reason "<what you found>"`, and `kubeneuronctl
+status` lists the pool until then.
 
-While either tag is there and no open replacement owns it,
-`kubeneuronctl pools` shows the pool as unavailable and names the operation
-and incident that left it, or says the controller has no record of it. A
-replacement of another node in that pool waits before the node is cordoned,
-sends one notification and continues once the tag is removed.
+While either tag is there and no open replacement owns it, `kubeneuronctl pools`
+shows the pool as unavailable and names the operation and incident that left it,
+or says the controller has no record of it. A replacement of another node in
+that pool waits before the node is cordoned, sends one notification and
+continues once the tag is removed. When the pool also has a replacement left for
+an operator whose outcome is not recorded, a remove-first replacement continues
+only once that outcome is recorded too; when the tag is removed first, it sends
+a second notification, which names the incident whose outcome is to be recorded.
+When the pool comes to wait for an operator only after this replacement has
+cordoned or drained its node, the replace step is refused instead: the incident
+goes to `NEEDS_HUMAN` and the node stays cordoned.
 
 `kubeneuronctl pools` shows each pool as of its last check (`checked_at` in
 JSON). While it shows such a tag, the leader checks the pool again a minute

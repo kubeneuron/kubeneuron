@@ -160,12 +160,15 @@ left for an operator. The next replacement in the
 pool, of the node the grow added, holds before its node is cordoned and sends
 one notification, and the pools table, in the API and in `kubeneuronctl pools`,
 shows replacement unavailable with `replacing-tag-left`. The controller never
-removes this tag itself. A person then records the outcome of the first
-replacement with `kubeneuronctl resolve <id> --cloud-operation-settled`, which
-resolves the first incident, and removes the tag. Until the outcome is
-recorded, a remove-first replacement in the pool is refused, tag or not. The
-held replacement then goes on, grows the pool with a tag of its own, deletes the
-machine and resolves. CI runs this case on every pull request.
+removes this tag itself. The notification names both the tag and the first
+incident. A person then removes the tag: the next replacement stays held, its
+node not cordoned, because the outcome of the first replacement is not
+recorded, and it sends one more notification, naming the first incident. The
+person records that outcome with
+`kubeneuronctl resolve <id> --cloud-operation-settled`, which resolves the
+first incident. The held replacement then goes on by itself, grows the pool
+with a tag of its own, deletes the machine and resolves. CI runs this case on
+every pull request.
 
 ## A new node refused for quota
 
