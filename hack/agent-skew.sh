@@ -42,7 +42,7 @@ EARLIER=${EARLIER:-v1.0.0-rc.2}
 GO_BIN=${GO_BIN:-go}
 DOCKER_BIN=${DOCKER_BIN:-docker}
 # The Alpine image of build/Dockerfile.
-IMAGE=alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+IMAGE=alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 root=$(git rev-parse --show-toplevel)
 OUT_DIR=${OUT_DIR:-$root/bin/agent-skew}

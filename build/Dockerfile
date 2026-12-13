@@ -59,7 +59,7 @@ ENTRYPOINT ["/kubeneuron-controller"]
 # provides glibc (LGPL) as before. nsenter is built here from a checksum-pinned
 # source as a single static binary, so it needs no loader; the stage runs on
 # the target platform, so each architecture compiles natively.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS nsenter
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS nsenter
 ARG TOYBOX_VERSION=0.8.13
 ARG TOYBOX_SHA256=9d4c124d7d731a2db399f6278baa2b42c2e3511f610c6ad30cc3f1a52581334b
 # The GitHub tag and release tarballs for 0.8.13 have identical contents
@@ -81,7 +81,7 @@ fetch() {
 }
 fetch toybox.tar.gz "https://codeload.github.com/landley/toybox/tar.gz/refs/tags/${TOYBOX_VERSION}" "$TOYBOX_GITHUB_SHA256" ||
     fetch toybox.tar.gz "https://landley.net/toybox/downloads/toybox-${TOYBOX_VERSION}.tar.gz" "$TOYBOX_SHA256"
-fetch musl.tar.gz "https://distfiles.alpinelinux.org/distfiles/v3.24/musl-${MUSL_VERSION}.tar.gz" "$MUSL_SHA256" ||
+fetch musl.tar.gz "https://distfiles.alpinelinux.org/distfiles/v3.25/musl-${MUSL_VERSION}.tar.gz" "$MUSL_SHA256" ||
     fetch musl.tar.gz "https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz" "$MUSL_SHA256"
 apk list -I musl | grep -q "^musl-${MUSL_VERSION}-"
 tar xzf toybox.tar.gz
