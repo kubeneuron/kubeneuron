@@ -190,6 +190,12 @@ type driverVersionProber interface {
 	DriverVersion(context.Context) (string, error)
 }
 
+// persistenceModeLister reads every GPU's persistence mode by UUID. Optional
+// for the same reason as the probes above.
+type persistenceModeLister interface {
+	PersistenceModes(ctx context.Context) (map[string]bool, error)
+}
+
 // resetCapabilityProber reports whether the platform can reset a GPU's PCI
 // function at all. Optional for the same reason as the probes above.
 type resetCapabilityProber interface {
@@ -269,6 +275,7 @@ func (a *Adapter) inventory(ctx context.Context, topology PartitionTopology, dri
 		return accelerator.Inventory{}, fmt.Errorf("nvidia adapter: list GPUs: %w", err)
 	}
 
+	modes := a.persistenceModes(ctx)
 	devices := make([]accelerator.Device, 0, len(gpus))
 	seen := make(map[string]struct{}, len(gpus))
 	for _, gpu := range gpus {
@@ -280,15 +287,22 @@ func (a *Adapter) inventory(ctx context.Context, topology PartitionTopology, dri
 			return accelerator.Inventory{}, fmt.Errorf("nvidia adapter: duplicate GPU UUID %q", id)
 		}
 		seen[id] = struct{}{}
+		attributes := map[string]string{
+			types.DeviceAttributeNVIDIAGPUIndex: strconv.Itoa(gpu.Index),
+			"nvidia.com/partition-topology":     string(topology),
+		}
+		if enabled, read := modes[id]; read {
+			attributes[types.DeviceAttributeNVIDIAPersistenceMode] = types.PersistenceModeDisabled
+			if enabled {
+				attributes[types.DeviceAttributeNVIDIAPersistenceMode] = types.PersistenceModeEnabled
+			}
+		}
 		devices = append(devices, accelerator.Device{
-			ID:     id,
-			Kind:   accelerator.DevicePhysical,
-			Family: accelerator.FamilyGPU,
-			Model:  strings.TrimSpace(gpu.Model),
-			Attributes: map[string]string{
-				"nvidia.com/gpu-index":          strconv.Itoa(gpu.Index),
-				"nvidia.com/partition-topology": string(topology),
-			},
+			ID:         id,
+			Kind:       accelerator.DevicePhysical,
+			Family:     accelerator.FamilyGPU,
+			Model:      strings.TrimSpace(gpu.Model),
+			Attributes: attributes,
 		})
 	}
 
@@ -514,6 +528,22 @@ func (a *Adapter) driverVersion(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("invalid driver version %q", version)
 	}
 	return version, nil
+}
+
+// persistenceModes reads the persistence mode of every GPU by UUID where the
+// driver can, and returns nil otherwise: the mode only informs, so a driver
+// without the probe, or a probe that failed, leaves it unknown and the
+// inventory as it was.
+func (a *Adapter) persistenceModes(ctx context.Context) map[string]bool {
+	probe, ok := a.driver.(persistenceModeLister)
+	if !ok {
+		return nil
+	}
+	modes, err := probe.PersistenceModes(ctx)
+	if err != nil {
+		return nil
+	}
+	return modes
 }
 
 func validatePreflightInventory(inventory accelerator.Inventory, nodeName string) error {

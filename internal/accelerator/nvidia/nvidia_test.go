@@ -488,3 +488,93 @@ func (d *preflightDriver) Healthy(context.Context) error {
 	d.healthyCalls++
 	return d.healthyErr
 }
+
+// The agent's real driver must keep the probe, or every report silently
+// loses the persistence mode.
+var _ persistenceModeLister = (*nvml.SMI)(nil)
+
+// persistenceFake is nvml.Fake with the optional persistence mode probe.
+type persistenceFake struct {
+	*nvml.Fake
+	modes map[string]bool
+	err   error
+	calls int
+}
+
+func (f *persistenceFake) PersistenceModes(context.Context) (map[string]bool, error) {
+	f.calls++
+	return f.modes, f.err
+}
+
+func TestInventoryReportsPersistenceModeWhereRead(t *testing.T) {
+	gpus := []types.GPUInfo{
+		{Index: 0, UUID: "GPU-on", Model: "NVIDIA T4"},
+		{Index: 1, UUID: "GPU-off", Model: "NVIDIA T4"},
+		{Index: 2, UUID: "GPU-unread", Model: "NVIDIA T4"},
+	}
+	for name, tc := range map[string]struct {
+		driver nvml.GPUDriver
+		want   map[string]string
+	}{
+		"read": {
+			driver: &persistenceFake{Fake: &nvml.Fake{GPUs: gpus}, modes: map[string]bool{"GPU-on": true, "GPU-off": false, "GPU-elsewhere": false}},
+			want:   map[string]string{"GPU-on": types.PersistenceModeEnabled, "GPU-off": types.PersistenceModeDisabled, "GPU-unread": ""},
+		},
+		"probe failed": {
+			driver: &persistenceFake{Fake: &nvml.Fake{GPUs: gpus}, modes: map[string]bool{"GPU-on": true}, err: errors.New("probe failed")},
+			want:   map[string]string{"GPU-on": "", "GPU-off": "", "GPU-unread": ""},
+		},
+		"driver without the probe": {
+			driver: &nvml.Fake{GPUs: gpus},
+			want:   map[string]string{"GPU-on": "", "GPU-off": "", "GPU-unread": ""},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			adapter := newAdapter(t, Config{NodeName: "n1", PartitionTopology: PartitionTopologyNone}, tc.driver)
+			inventory, err := adapter.Inventory(context.Background())
+			if err != nil {
+				t.Fatalf("Inventory() error = %v", err)
+			}
+			if len(inventory.Devices) != len(gpus) {
+				t.Fatalf("devices = %+v", inventory.Devices)
+			}
+			for _, device := range inventory.Devices {
+				mode, present := device.Attributes[types.DeviceAttributeNVIDIAPersistenceMode]
+				if mode != tc.want[device.ID] || present != (tc.want[device.ID] != "") {
+					t.Fatalf("device %s persistence mode = %q (present %v), want %q", device.ID, mode, present, tc.want[device.ID])
+				}
+				if device.Attributes[types.DeviceAttributeNVIDIAGPUIndex] == "" {
+					t.Fatalf("device %s lost its index: %+v", device.ID, device.Attributes)
+				}
+			}
+			if err := inventory.Validate(); err != nil {
+				t.Fatalf("inventory does not validate: %v", err)
+			}
+		})
+	}
+}
+
+func TestPreflightKeepsPersistenceModeAndIgnoresItsFailure(t *testing.T) {
+	driver := &persistenceFake{Fake: &nvml.Fake{GPUs: []types.GPUInfo{{Index: 0, UUID: "GPU-off", Model: "NVIDIA T4"}}}, modes: map[string]bool{"GPU-off": false}}
+	adapter := newAdapter(t, Config{NodeName: "n1", PartitionTopology: PartitionTopologyNone}, driver)
+	report := adapter.Preflight(context.Background())
+	if report.Readiness == PreflightBlocked {
+		t.Fatalf("Preflight() = %+v", report)
+	}
+	if got := report.Inventory.Devices[0].Attributes[types.DeviceAttributeNVIDIAPersistenceMode]; got != types.PersistenceModeDisabled {
+		t.Fatalf("preflight persistence mode = %q", got)
+	}
+	driver.err = errors.New("probe failed")
+	report = adapter.Preflight(context.Background())
+	if report.Readiness == PreflightBlocked {
+		t.Fatalf("Preflight() with a failed persistence probe = %+v", report)
+	}
+	for _, failure := range report.ProbeFailures {
+		if strings.Contains(failure.Probe, "persistence") {
+			t.Fatalf("a failed persistence probe must not count as a preflight failure: %+v", report.ProbeFailures)
+		}
+	}
+	if _, present := report.Inventory.Devices[0].Attributes[types.DeviceAttributeNVIDIAPersistenceMode]; present {
+		t.Fatalf("failed probe left a persistence mode: %+v", report.Inventory.Devices[0].Attributes)
+	}
+}

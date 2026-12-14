@@ -2148,3 +2148,21 @@ func TestSignalSourceReportDCGMClient(t *testing.T) {
 		})
 	}
 }
+
+// The persistence mode the adapter read reaches the report as an attribute,
+// copied rather than shared, and the report still validates.
+func TestReportDevicesCarriesPersistenceMode(t *testing.T) {
+	inventory := eligibleNVIDIAPreflight(time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)).Inventory
+	inventory.Devices[0].Attributes[types.DeviceAttributeNVIDIAPersistenceMode] = types.PersistenceModeDisabled
+	devices, err := reportDevices(inventory.Devices)
+	if err != nil {
+		t.Fatalf("reportDevices() error = %v", err)
+	}
+	if got := devices[0].Attributes[types.DeviceAttributeNVIDIAPersistenceMode]; got != types.PersistenceModeDisabled {
+		t.Fatalf("reported persistence mode = %q, want %q", got, types.PersistenceModeDisabled)
+	}
+	inventory.Devices[0].Attributes[types.DeviceAttributeNVIDIAPersistenceMode] = types.PersistenceModeEnabled
+	if got := devices[0].Attributes[types.DeviceAttributeNVIDIAPersistenceMode]; got != types.PersistenceModeDisabled {
+		t.Fatalf("report shares the adapter's attribute map: %q", got)
+	}
+}

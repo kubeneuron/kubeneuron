@@ -1123,6 +1123,22 @@ type AgentAcceleratorDevice struct {
 	DriverHealthyAt *time.Time `json:"driver_healthy_at,omitempty"`
 }
 
+// Attributes of an NVIDIA GPU in an accelerator report. They are attributes,
+// not fields, because a controller decodes a report strictly: a field it does
+// not know would refuse the report of a later agent, and an attribute it does
+// not read it keeps and ignores.
+const (
+	// DeviceAttributeNVIDIAGPUIndex is the GPU's index as nvidia-smi gives it.
+	DeviceAttributeNVIDIAGPUIndex = "nvidia.com/gpu-index"
+	// DeviceAttributeNVIDIAPersistenceMode is the GPU's persistence mode as
+	// the agent read it with the report: PersistenceModeEnabled or
+	// PersistenceModeDisabled. It is absent where the agent could not read
+	// it, and from an agent of an earlier version.
+	DeviceAttributeNVIDIAPersistenceMode = "nvidia.com/persistence-mode"
+	PersistenceModeEnabled               = "enabled"
+	PersistenceModeDisabled              = "disabled"
+)
+
 // AcceleratorTopologySafety is the agent's explicit statement about whether
 // it completely understands partitioning. Unknown and partitioned topologies
 // are safe observations, but they are not permission to reset a physical
