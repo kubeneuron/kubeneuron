@@ -234,6 +234,10 @@ type Readiness struct {
 	// a topology builder, and absent on fleet pages and older controllers.
 	// It explains; it never changes the Decision above.
 	Topology *topology.Classification `json:"topology,omitempty"`
+	// Hints are notes on the node beside the Decision, from
+	// decision.Hints; absent without one and from older controllers. They
+	// never change the Decision above.
+	Hints []decision.Hint `json:"hints,omitempty"`
 }
 
 // ReadinessFilter is the fleet explorer's stable, read-only filter. Tenant
@@ -349,7 +353,10 @@ func (m *Manager) NodeReadiness(ctx context.Context, node string) (*Readiness, e
 	if err != nil {
 		return nil, err
 	}
-	return &Readiness{Node: node, Snapshot: snapshot, Decision: m.evaluateDecision("readiness", snapshot)}, nil
+	return &Readiness{
+		Node: node, Snapshot: snapshot, Decision: m.evaluateDecision("readiness", snapshot),
+		Hints: decision.Hints(snapshot),
+	}, nil
 }
 
 // NodeReadinessWithTopology is NodeReadiness plus the node's device topology

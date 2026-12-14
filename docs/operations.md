@@ -2002,7 +2002,7 @@ which reads the bus again. A restart of the node starts the agent again too.
 
 The agent ran the `dcgmi` client configured in `spec.agent.hostTooling`, and a Quick health check completed. Run once on an EKS cluster with one NVIDIA T4.
 
-The agent ran its configured `dcgmi` client inside its container; the Quick health check it ran ended as failed. Seen once on a GKE cluster with one NVIDIA T4.
+The agent ran its configured `dcgmi` client inside its container; the Quick health check it ran ended as failed. Seen on an AKS and a GKE cluster, on nodes with one NVIDIA T4: see [GPU persistence mode and DCGM's software test](#gpu-persistence-mode-and-dcgms-software-test).
 
 If the agent log says `error while loading shared libraries` when starting
 `dcgmi`, include the directory containing the named library in
@@ -2018,6 +2018,24 @@ The defaults are the directories of the EKS Amazon Linux 2023 NVIDIA AMI; the
 EKS run named above used them. The installer's other layout, `--profile gpu-operator-ubuntu`, has not run on
 real hardware. For any other node image, set the directories where it keeps
 `nvidia-smi` and the driver libraries.
+
+### GPU persistence mode and DCGM's software test
+
+DCGM's software test can fail a GPU with persistence mode off; it did in our
+runs on an AKS and a GKE cluster, on nodes with one NVIDIA T4, at DCGM's
+level 1 (the Quick health check). Where the agent has a DCGM client that
+answers and reports a GPU with persistence mode off, the node's readiness
+says so: under the table of `kubeneuronctl readiness`, in `hints` of
+`kubeneuronctl readiness <node>`, and under the node's reasons on the panel's
+Readiness page. The hint does not change the readiness decision and says nothing
+about the GPU's health or about why a health check failed. An agent of an
+earlier version does not report persistence mode, and no hint is shown. To
+see and change persistence mode, see NVIDIA's
+[nvidia-smi documentation](https://docs.nvidia.com/deploy/nvidia-smi/index.html)
+and [Driver Persistence](https://docs.nvidia.com/deploy/driver-persistence/latest/index.html),
+and the cloud's documentation on how it installs the GPU driver:
+[GKE](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/gpus),
+[AKS](https://learn.microsoft.com/azure/aks/use-nvidia-gpu).
 
 ## Accelerator adapters in the agent
 
@@ -2318,10 +2336,11 @@ notification that the restore keeps failing.
     When the DCGM diagnostic of a Quick health check fails its software
     check, KubeNeuron records the health check as `failed`. Its summary
     does not name the failed check, so it cannot distinguish a node setting
-    from a GPU fault. Seen once on a GKE cluster with one NVIDIA T4, where
-    DCGM's message said that GPU persistence mode was disabled. Whether persistence mode
-    is on depends on how the driver was installed on the node. See the
-    [NVIDIA documentation for nvidia-smi](https://docs.nvidia.com/deploy/nvidia-smi/index.html).
+    from a GPU fault. Seen on an AKS and a GKE cluster, on nodes with one
+    NVIDIA T4, where DCGM's message said that GPU persistence mode was
+    disabled. Whether persistence mode is on depends on how the driver was
+    installed on the node: see
+    [GPU persistence mode and DCGM's software test](#gpu-persistence-mode-and-dcgms-software-test).
 
 !!! warning "A GPU reset needs a runtime profile that allows it"
     A playbook with a GPU reset is not started on a node where no
