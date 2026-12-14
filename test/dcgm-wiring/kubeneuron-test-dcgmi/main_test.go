@@ -53,6 +53,38 @@ func TestAgentProberAttestsTheDouble(t *testing.T) {
 	}
 }
 
+// The agent's own prober reads the GPU's persistence mode from the double
+// by the UUID the synthetic nvidia-smi gives, in each mode the double has.
+func TestAgentProberReadsTheDoublesPersistenceMode(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("KUBENEURON_TEST_DCGMI_DIR", dir)
+	t.Setenv("KUBENEURON_TEST_DCGMI_AS_CLIENT", "1")
+	prober := dcgm.NewWithEndpoint(os.Args[0], "127.0.0.1:5555")
+	for _, tc := range []struct {
+		mode string
+		want map[string]bool
+	}{
+		{"", map[string]bool{UUID: true}},
+		{"pmoff", map[string]bool{UUID: false}},
+		{"pmna", map[string]bool{}},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "mode"), []byte(tc.mode+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, ids, err := prober.DiscoverGPUs(context.Background())
+		if err != nil {
+			t.Fatalf("mode %q: DiscoverGPUs() error = %v", tc.mode, err)
+		}
+		modes, err := prober.PersistenceModes(context.Background(), ids)
+		if err != nil || len(modes) != len(tc.want) || len(tc.want) == 1 && modes[UUID] != tc.want[UUID] {
+			t.Fatalf("mode %q: PersistenceModes() = %v, %v; want %v", tc.mode, modes, err, tc.want)
+		}
+	}
+	if got := calls(t, dir); strings.Count(got, "dmon --host 127.0.0.1:5555 -e 66 -c 3\n") != 3 {
+		t.Fatalf("calls = %q, want three dmon calls with the endpoint", got)
+	}
+}
+
 func TestDiagPassesUnlessAskedToFail(t *testing.T) {
 	dir := t.TempDir()
 	var out bytes.Buffer
@@ -139,6 +171,9 @@ func TestOtherFormsAreRefusedAndRecorded(t *testing.T) {
 		{"diag", "--host", "", "-r", "1"},
 		{"diag", "-j", "-r", "1"},
 		{"diag", "--host", "127.0.0.1:5555", "--help"},
+		{"dmon", "-e", "230", "-c", "3"},
+		{"dmon", "-e", "66", "-c", "1"},
+		{"--host", "127.0.0.1:5555", "dmon", "-e", "66", "-c", "3"},
 	}
 	for _, args := range refused {
 		var out bytes.Buffer

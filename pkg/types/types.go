@@ -1137,9 +1137,9 @@ const (
 	// DeviceAttributeNVIDIAGPUIndex is the GPU's index as nvidia-smi gives it.
 	DeviceAttributeNVIDIAGPUIndex = "nvidia.com/gpu-index"
 	// DeviceAttributeNVIDIAPersistenceMode is the GPU's persistence mode as
-	// the agent read it with the report: PersistenceModeEnabled or
+	// DCGM gave it to the agent with the report: PersistenceModeEnabled or
 	// PersistenceModeDisabled. It is absent where the agent could not read
-	// it, and from an agent of an earlier version.
+	// it from DCGM, and from an agent of an earlier version.
 	DeviceAttributeNVIDIAPersistenceMode = "nvidia.com/persistence-mode"
 	PersistenceModeEnabled               = "enabled"
 	PersistenceModeDisabled              = "disabled"

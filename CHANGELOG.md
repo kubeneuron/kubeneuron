@@ -11,7 +11,7 @@ API is `v1alpha1`.
 
 ### Added
 
-- `kubeneuronctl readiness` and the panel's Readiness page now show a hint when the agent has a DCGM client and a GPU on the node has persistence mode off: DCGM's software test can fail such a GPU, and a health check can then be recorded as failed. The agent reports persistence mode per GPU with its accelerator report; the hint does not change the readiness decision. An agent of an earlier version does not report it, and no hint is shown. Checked in unit tests; not run on a live cluster.
+- `kubeneuronctl readiness` and the panel's Readiness page now show a hint when the agent has a DCGM client and a GPU on the node has persistence mode off: DCGM's software test can fail such a GPU, and a health check can then be recorded as failed. The agent reports persistence mode per GPU with its accelerator report, as DCGM gives it. Where DCGM gives no mode for a GPU, or its GPU count differs from the agent's inventory, no mode is reported and no hint is shown. The hint does not change the readiness decision. An agent of an earlier version does not report it, and no hint is shown. Checked in unit tests; not run on a live cluster.
 
 ### Changed
 

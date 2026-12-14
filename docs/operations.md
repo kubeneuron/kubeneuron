@@ -2024,13 +2024,20 @@ real hardware. For any other node image, set the directories where it keeps
 DCGM's software test can fail a GPU with persistence mode off; it did in our
 runs on an AKS and a GKE cluster, on nodes with one NVIDIA T4, at DCGM's
 level 1 (the Quick health check). Where the agent has a DCGM client that
-answers and reports a GPU with persistence mode off, the node's readiness
+answers and DCGM reports a GPU with persistence mode off, the node's readiness
 says so: under the table of `kubeneuronctl readiness`, in `hints` of
 `kubeneuronctl readiness <node>`, and under the node's reasons on the panel's
 Readiness page. The hint does not change the readiness decision and says nothing
-about the GPU's health or about why a health check failed. An agent of an
-earlier version does not report persistence mode, and no hint is shown. To
-see and change persistence mode, see NVIDIA's
+about the GPU's health or about why a health check failed. The agent takes
+the mode from DCGM, not from `nvidia-smi` in its container: where
+`nvidia-persistenced` keeps the mode on, `nvidia-smi` run from the agent's
+container can say it is off. Where DCGM gives no mode for a GPU, or its GPU
+count differs from the agent's inventory, the agent reports no mode, and no
+hint is shown. The agent reads the mode
+from DCGM at most every two minutes, so after the mode changes, the hint can
+take a few minutes to follow. An agent of an earlier version does not report
+persistence mode, and no hint is shown. To see and change persistence mode,
+see NVIDIA's
 [nvidia-smi documentation](https://docs.nvidia.com/deploy/nvidia-smi/index.html)
 and [Driver Persistence](https://docs.nvidia.com/deploy/driver-persistence/latest/index.html),
 and the cloud's documentation on how it installs the GPU driver:

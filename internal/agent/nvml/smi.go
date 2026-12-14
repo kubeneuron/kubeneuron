@@ -533,40 +533,6 @@ func (s *SMI) PersistenceMode(ctx context.Context, index int) (bool, error) {
 	}
 }
 
-// PersistenceModes returns the persistence mode of every GPU by its UUID,
-// from one query: true where it is enabled, false where it is disabled. A
-// GPU for which nvidia-smi gives neither, as "[N/A]", is left out, and so is
-// a UUID listed twice. The error never carries nvidia-smi's output.
-func (s *SMI) PersistenceModes(ctx context.Context) (map[string]bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, smiProbeTimeout)
-	defer cancel()
-	out, err := s.run(ctx, s.Path, "--query-gpu=uuid,persistence_mode", "--format=csv,noheader,nounits")
-	if err != nil {
-		return nil, fmt.Errorf("query persistence modes: %w", err)
-	}
-	modes := map[string]bool{}
-	twice := map[string]bool{}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		uuid, mode, found := strings.Cut(line, ",")
-		uuid = strings.TrimSpace(uuid)
-		if !found || uuid == "" {
-			continue
-		}
-		if _, seen := modes[uuid]; seen || twice[uuid] {
-			delete(modes, uuid)
-			twice[uuid] = true
-			continue
-		}
-		switch strings.ToLower(strings.TrimSpace(mode)) {
-		case "enabled":
-			modes[uuid] = true
-		case "disabled":
-			modes[uuid] = false
-		}
-	}
-	return modes, nil
-}
-
 // RuntimeInjected is the driver of an agent whose NVIDIA devices and
 // nvidia-smi come from the container runtime rather than from host mounts.
 // It is the real driver when the runtime injected a working nvidia-smi.

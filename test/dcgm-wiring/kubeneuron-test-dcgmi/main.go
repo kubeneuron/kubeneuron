@@ -11,13 +11,16 @@
 //
 //	kubeneuron-test-dcgmi --version
 //	kubeneuron-test-dcgmi discovery [--host <endpoint>] -l
+//	kubeneuron-test-dcgmi dmon [--host <endpoint>] -e 66 -c 3
 //	kubeneuron-test-dcgmi diag --help
 //	kubeneuron-test-dcgmi diag [--host <endpoint>] -r <level> [-j]
 //
 // --version names a version no DCGM release has, dcgm-0.0.1-kubeneuron-test
 // once the agent normalizes it, so a profile that pins it can only be
 // satisfied by this double. Discovery finds one GPU, as the synthetic
-// nvidia-smi does. With -j, diag prints its result as JSON in the layout of
+// nvidia-smi does, with its UUID. dmon gives that GPU's persistence mode,
+// DCGM's field 66, as on: 1, which the synthetic nvidia-smi does not answer
+// at all. With -j, diag prints its result as JSON in the layout of
 // DCGM 4, with our own text. Anything else, such as --host before the
 // subcommand, is refused.
 //
@@ -32,6 +35,8 @@
 //	helpexit     the diag help is printed as usual and exits with status 1
 //	nojson       the diag help does not list --json, and -j is refused, as
 //	             with a client older than -j
+//	pmoff        dmon gives persistence mode as off: 0
+//	pmna         dmon gives persistence mode as N/A
 //
 // The directory is /var/lib/kube-neuron/kubeneuron-test-dcgmi: the agent's
 // state directory is the same host path inside its container, so the harness
@@ -52,6 +57,10 @@ import (
 
 // Version is what --version prints, in the form dcgmi prints it.
 const Version = "0.0.1-kubeneuron-test"
+
+// UUID is the GPU's UUID, as the synthetic nvidia-smi of
+// test/replacement/smi gives it.
+const UUID = "GPU-00000000-0000-4000-8000-000000000124"
 
 var level = regexp.MustCompile(`^[0-9]+$`)
 
@@ -81,7 +90,25 @@ func run(dir string, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stdout, "kubeneuron-test-dcgmi version: %s\n", Version)
 		return 0
 	case command == "discovery" && len(rest) == 1 && rest[0] == "-l":
-		_, _ = fmt.Fprintln(stdout, "1 GPU found.")
+		_, _ = fmt.Fprint(stdout, discovery)
+		return 0
+	case command == "dmon" && strings.Join(rest, " ") == "-e 66 -c 3":
+		mode, err := readMode(dir)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "kubeneuron-test-dcgmi: cannot read the mode: %v\n", err)
+			return 3
+		}
+		value := "1"
+		if mode["pmoff"] {
+			value = "0"
+		}
+		if mode["pmna"] {
+			value = "N/A"
+		}
+		_, _ = fmt.Fprint(stdout, "#Entity         PMMOD        \nID                           \n")
+		for range 3 {
+			_, _ = fmt.Fprintf(stdout, "GPU 0           %-13s\n", value)
+		}
 		return 0
 	case command == "diag" && len(rest) == 1 && rest[0] == "--help" && !host:
 		mode, err := readMode(dir)
@@ -123,6 +150,22 @@ func run(dir string, args []string, stdout, stderr io.Writer) int {
 	_, _ = fmt.Fprintf(stderr, "kubeneuron-test-dcgmi: unsupported arguments %q\n", args)
 	return 2
 }
+
+// discovery is what discovery -l prints, in the layout of DCGM 4.
+var discovery = `1 GPU found (Active).
++--------+----------------------------------------------------------------------+
+| GPU ID | Device Information                                                   |
++--------+----------------------------------------------------------------------+
+| 0      | Name: Tesla T4                                                       |
+|        | PCI Bus ID: 00000000:00:1E.0                                         |
+|        | Device UUID: ` + UUID + `                             |
++--------+----------------------------------------------------------------------+
+0 NvSwitches found.
++-----------+
+| Switch ID |
++-----------+
++-----------+
+`
 
 // readMode reads the words of the mode file; no file is no words.
 func readMode(dir string) (map[string]bool, error) {

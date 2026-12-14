@@ -562,32 +562,3 @@ func TestRuntimeInjectedWithoutWorkingSMI(t *testing.T) {
 		}
 	}
 }
-
-// TestSMIPersistenceModes reads every GPU's persistence mode by UUID from one
-// query, leaves out a GPU whose mode is neither enabled nor disabled and a
-// UUID listed twice, and never puts nvidia-smi's output in its error.
-func TestSMIPersistenceModes(t *testing.T) {
-	s := NewSMI("")
-	var calls []string
-	s.run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
-		calls = append(calls, strings.Join(args, " "))
-		return []byte("GPU-aaaa-1111, Enabled\nGPU-bbbb-2222, Disabled\nGPU-cccc-3333, [N/A]\n" +
-			"GPU-dddd-4444, Disabled\nGPU-dddd-4444, Enabled\nGPU-eeee-5555, Disabled\nGPU-eeee-5555, Disabled\nGPU-ffff-6666, Disabled\nno comma here\n, Enabled\n"), nil
-	}
-	modes, err := s.PersistenceModes(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]bool{"GPU-aaaa-1111": true, "GPU-bbbb-2222": false, "GPU-ffff-6666": false}
-	if fmt.Sprint(modes) != fmt.Sprint(want) {
-		t.Fatalf("modes = %v, want %v", modes, want)
-	}
-	if len(calls) != 1 || calls[0] != "--query-gpu=uuid,persistence_mode --format=csv,noheader,nounits" {
-		t.Fatalf("calls = %v, want one query of every GPU", calls)
-	}
-
-	failing, _ := newTestSMI(map[string]error{"--query-gpu=uuid,persistence_mode": errors.New("exit status 9")})
-	if _, err := failing.PersistenceModes(context.Background()); err == nil || strings.Contains(err.Error(), "simulated failure detail") {
-		t.Fatalf("failed query = %v, want an error without nvidia-smi's output", err)
-	}
-}

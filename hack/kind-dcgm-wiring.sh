@@ -10,7 +10,10 @@
 #
 #   1. the privileged agent attests the double: the worker's NVIDIA report
 #      names the double's version and gives no DCGM reason, and the double
-#      recorded discovery with the endpoint;
+#      recorded discovery with the endpoint; the report gives the GPU's
+#      persistence mode as the double's dmon gives it, on, off or none,
+#      and the worker's readiness has the persistence mode hint only for
+#      off;
 #   2. `kubeneuronctl health-check --profile Quick` asks the double for its
 #      diag help, runs it as `diag --host <dcgmEndpoint> -r 1 -j` and
 #      completes with the outcome that the diagnostic's tests passed,
@@ -388,6 +391,31 @@ health_check() {
   (.readiness_reasons | length > 0) and all(.readiness_reasons[]; startswith("physical-device reset unavailable: "))' \
 	"$work/report.json" >/dev/null ||
 	die "the report from $worker is not degraded only for the missing reset: $("$JQ_BIN" -c '{readiness, topology_safety, readiness_reasons}' "$work/report.json")"
+# persistence_state <mode> <hint>: the worker's report gives the GPU's
+# persistence mode as <mode>, empty for none, and its readiness has the
+# persistence mode hint when <hint> is true and none when it is false.
+persistence_state() {
+	report && "$JQ_BIN" -e --arg mode "$1" '(.devices[0].attributes["nvidia.com/persistence-mode"] // "") == $mode' \
+		"$work/report.json" >/dev/null &&
+		api "nodes/$worker/readiness" >"$work/readiness.json" &&
+		"$JQ_BIN" -e --argjson hint "$2" '([.hints[]? | select(.code == "PersistenceModeOff")] | length > 0) == $hint' \
+			"$work/readiness.json" >/dev/null
+}
+# persistence_in_mode <words> <mode> <hint>: with the double in <words>, the
+# report and the readiness meet persistence_state <mode> <hint>.
+persistence_in_mode() {
+	"$DOCKER_BIN" exec "$worker" sh -c "printf '%s\n' '$1' >$RECORD/mode"
+	wait_for "persistence mode '$2' and hint $3 on $worker with the double in mode '$1'" persistence_state "$2" "$3"
+	"$DOCKER_BIN" exec "$worker" rm -f "$RECORD/mode"
+	note "PASS: with the double in mode '$1', the report gives persistence mode '$2' and the readiness hint is $3"
+}
+# The synthetic nvidia-smi answers no persistence mode query, as the agent's
+# container can say off where the host says on: the mode is DCGM's.
+persistence_in_mode '' enabled false
+grep -Fxq -- "dmon --host $ENDPOINT -e 66 -c 3" <(calls) ||
+	die "the double did not record the agent's persistence mode probe: $(calls | sort -u | tr '\n' ';')"
+persistence_in_mode pmoff disabled true
+persistence_in_mode pmna '' false
 # Freeze the agent in its container while its attestation is fresh. It cannot
 # claim the queued check until the pause has taken effect.
 before_stop=$(diag_calls)
