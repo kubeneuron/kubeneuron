@@ -5,6 +5,7 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -127,6 +128,26 @@ func TestStoreOlderNoticeCarriesOnlyTheMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(raw) != 3 || raw["version"] != float64(1) || raw["kind"] != "store_older" || raw["message"] != notify.StoreOlderMessage {
+		t.Fatalf("payload = %v", raw)
+	}
+}
+
+func TestConfigNotLoadedNoticeCarriesOnlyTheMessage(t *testing.T) {
+	var raw map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			t.Errorf("decode: %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	message := fmt.Sprintf(notify.ConfigNotLoadedMessage, "2026-12-08T10:00:00Z")
+	err := New(server.URL, "").Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventConfigNotLoaded, Message: message})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != 3 || raw["version"] != float64(1) || raw["kind"] != "config_not_loaded" || raw["message"] != message {
 		t.Fatalf("payload = %v", raw)
 	}
 }

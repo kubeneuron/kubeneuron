@@ -6,7 +6,7 @@ GO        ?= go
 GOTOOLCHAIN ?= $(shell sed -n 's/^toolchain //p' go.mod)
 export GOTOOLCHAIN
 BIN_DIR   := bin
-VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+VERSION   ?= $(shell git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)
 LDFLAGS   := -s -w -X main.version=$(VERSION)
 KIND      ?= kind
 KUBECTL   ?= kubectl
@@ -30,6 +30,10 @@ GENERATE_LOCK := .make-generate.lock
 .PHONY: all build test test-integration-kind test-journal-kind test-dcgm-wiring-kind test-agent-without-gpu-kind test-upgrade-rollback-kind kind-clean lint clean tidy generate verify-generate verify-generate-locked generate-gpucatalog verify-gpucatalog proto web docs docs-serve docker gates gates-full verify-docs verify-image verify-hw-e2e-sweep verify-hw-e2e-observability verify-tls-scripts mirror test-gpu-observability-kind verify-gpu-observability-fixture kind-gpu-observability-clean test-workload-safe-kind verify-workload-safe-examples test-alert-rules check-rules
 
 all: build
+
+.PHONY: print-version
+print-version:
+	@printf '%s\n' '$(VERSION)'
 
 build: $(BINARIES)
 	cp NOTICE THIRD_PARTY_LICENSES LICENSE $(BIN_DIR)/
@@ -70,12 +74,12 @@ gates:
 	$(MAKE) verify-generate
 	$(GO) build ./...
 	$(MAKE) lint
-# -timeout 30m, not the default 10m. internal/controller under -race takes
-# ~185s on an idle box; this one also runs kind clusters, docker builds and
-# hardware E2E, and a package that crosses 600s dies with "test timed out" and
-# passes on a quiet re-run. That is the signature of the two unreproducible
-# gate failures nobody could explain — 3.2x headroom is not headroom here.
-	$(GO) test -race -timeout 30m ./...
+# -timeout 60m, not the default 10m. internal/controller under -race takes
+# 22 to 27 minutes on a hosted CI runner; a box that also runs kind clusters,
+# docker builds and hardware E2E is slower, and a package that crosses the
+# limit dies with "test timed out" and passes on a quiet re-run. CI uses the
+# same 60m (.github/workflows/ci.yaml).
+	$(GO) test -race -timeout 60m ./...
 	@for m in $(NESTED_MODULES); do (cd $$m && $(GO) test -race ./...) || exit 1; done
 	$(MAKE) verify-docs
 	$(MAKE) verify-hw-e2e-sweep

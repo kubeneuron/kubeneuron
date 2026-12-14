@@ -1226,10 +1226,11 @@ func TestPassiveHealthCheckCarriesTheReadinessDecision(t *testing.T) {
 		{"open incident", "", func(s *decision.Snapshot) { s.IncidentConflict = s.Request.Class != decision.ActionObserve }},
 		{"paused", decision.HealthCheckPaused, func(s *decision.Snapshot) { s.GlobalPaused = true }},
 		{"dry run", decision.HealthCheckDryRun, func(*decision.Snapshot) {}},
+		{"node paused", decision.HealthCheckNodePaused, func(s *decision.Snapshot) { s.ChangeFreeze = true }},
 	}
 	for _, tc := range cases {
 		shape = tc.shape
-		mgr.healthCheckStopReason = func() decision.ReasonCode { return tc.stop }
+		mgr.healthCheckStopReason = func(context.Context, string) decision.ReasonCode { return tc.stop }
 		quick, _, err := mgr.CreateHealthCheck(t.Context(), "alice", HealthCheckRequest{Node: "gpu-a", Profile: HealthCheckQuick, Reason: "verify", IdempotencyKey: tc.name + "quick"})
 		if err != nil {
 			t.Fatal(err)
@@ -1259,9 +1260,9 @@ func TestPassiveHealthCheckCarriesTheReadinessDecision(t *testing.T) {
 func TestStoppedHealthChecksPersistWithoutAction(t *testing.T) {
 	mgr, st, _ := newOperationManager(t)
 	defer func() { _ = st.Close() }()
-	for _, mode := range []decision.ReasonCode{decision.HealthCheckDryRun, decision.HealthCheckPaused} {
+	for _, mode := range []decision.ReasonCode{decision.HealthCheckDryRun, decision.HealthCheckPaused, decision.HealthCheckNodePaused} {
 		for _, profile := range []HealthCheckProfile{HealthCheckQuick, HealthCheckExtended, HealthCheckPassive} {
-			mgr.healthCheckStopReason = func() decision.ReasonCode { return mode }
+			mgr.healthCheckStopReason = func(context.Context, string) decision.ReasonCode { return mode }
 			req := HealthCheckRequest{Node: "gpu-a", Profile: profile, Reason: "verify", IdempotencyKey: string(mode) + string(profile)}
 			run, _, err := mgr.CreateHealthCheck(t.Context(), "alice", req)
 			if err != nil {
@@ -1276,7 +1277,7 @@ func TestStoppedHealthChecksPersistWithoutAction(t *testing.T) {
 				}
 				continue
 			}
-			if run.State != "blocked" || len(run.Decision.ReasonCodes) != 1 || run.Decision.ReasonCodes[0] != mode || !strings.Contains(run.Outcome, decision.HealthCheckExplanation(mode)) {
+			if run.State != "blocked" || len(run.Decision.ReasonCodes) != 1 || run.Decision.ReasonCodes[0] != mode || !strings.Contains(run.Outcome, decision.HealthCheckExplanation(mode, "gpu-a")) {
 				t.Fatalf("run: %+v", run)
 			}
 			mgr.healthCheckStopReason = nil

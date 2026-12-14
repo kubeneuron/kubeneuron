@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -55,6 +56,42 @@ func TestRuntimeConfigNamesThePublishedConfiguration(t *testing.T) {
 				t.Fatalf("published %+v, want none", got.Published)
 			case tc.want != nil && (got.Published == nil || *got.Published != *tc.want):
 				t.Fatalf("published %+v, want %+v", got.Published, tc.want)
+			}
+		})
+	}
+}
+
+type reloadFailingOperator struct {
+	*fakeOperator
+	since   time.Time
+	failing bool
+}
+
+func (p reloadFailingOperator) ConfigReloadFailedAt() (time.Time, bool) { return p.since, p.failing }
+
+// /api/v1/runtime-config says since when the changed configuration files do
+// not load, and nothing of the error.
+func TestRuntimeConfigSaysWhenTheFilesFailedToLoad(t *testing.T) {
+	since := time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		op   OperatorBackend
+		want string
+	}{
+		"failing": {reloadFailingOperator{&fakeOperator{}, since, true}, `"reload_failed_at":"2026-12-08T09:30:00Z"`},
+		"loaded":  {reloadFailingOperator{&fakeOperator{}, time.Time{}, false}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := New(&registrationBackend{})
+			s.EnableOperatorAPI(tc.op, "secret")
+			s.SetRuntimeConfigInfo(RuntimeConfigInfo{SourceDigest: "loaded", ExecutionMode: "enabled"})
+			rec := httptest.NewRecorder()
+			s.Routes().ServeHTTP(rec, operatorRequest(http.MethodGet, "/api/v1/runtime-config", "secret", ""))
+			body := rec.Body.String()
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET = %d %q", rec.Code, body)
+			}
+			if tc.want == "" && strings.Contains(body, "reload_failed_at") || tc.want != "" && !strings.Contains(body, tc.want) {
+				t.Fatalf("body %s, want %q", body, tc.want)
 			}
 		})
 	}

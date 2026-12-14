@@ -136,6 +136,10 @@ func (c *Controller) previewImpactDurable(ctx context.Context, inc *types.Incide
 	if policy.Context.Any() {
 		in.Contexts, in.Owners, in.ContextNotObserved = c.previewContexts(roundCtx, policy.Context, workloads, policy.MaxItems)
 	}
+	// The claims are read last, so a slow claim takes only what is left of
+	// the round's budget; a read the budget cuts short is a timeout, and the
+	// pod is counted as using a GPU with that reason.
+	in.ClaimUnreadable, _ = c.resolveGPUClaims(roundCtx, inc, inc.Target.Node, "impact preview", workloads, false)
 	return c.storeImpact(roundCtx, inc, impact.Compute(in), trigger, started)
 }
 

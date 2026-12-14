@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
@@ -16,6 +17,8 @@ import (
 type handover struct {
 	What, Check, Command string
 	auditParams          map[string]string
+	// removingSignalsNamed says withRemovingSignals has already run on it.
+	removingSignalsNamed bool
 }
 
 func (h handover) message() string {
@@ -39,10 +42,44 @@ func resolveCommand(id string) string {
 }
 
 func (c *Controller) handOver(ctx context.Context, inc *types.Incident, actor, action string, h handover, completed bool) error {
+	h = c.withRemovingSignals(ctx, inc, h)
 	if err := h.validate(inc.ID); err != nil {
 		return err
 	}
 	return c.transitionWithRepairStep(ctx, inc, types.StateNeedsHuman, actor, action, h.message(), h.auditParams, "", completed)
+}
+
+// withRemovingSignals adds to h the classes of the signals inc recorded from
+// its node while it was removing the node's machine, when the cloud has not
+// confirmed that removal: they opened no incident of their own, and the
+// machine may still be in service. A trail that cannot be read leaves h as
+// it is. h is returned marked, and a second call leaves it as it is.
+func (c *Controller) withRemovingSignals(ctx context.Context, inc *types.Incident, h handover) handover {
+	if h.removingSignalsNamed {
+		return h
+	}
+	h.removingSignalsNamed = true
+	if inc.RemoveFirst == nil || removedMachine(inc) != nil {
+		return h
+	}
+	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	if err != nil {
+		c.log.Warn("reading the signals recorded during the removal failed; the hand-over does not name them", "incident", inc.ID, "err", err)
+		return h
+	}
+	var classes []string
+	for _, entry := range trail {
+		class := entry.Params["signal_class"]
+		if entry.Action == replacedNodeSignalAction && entry.Params[removalParam] == removalUnconfirmed && !slices.Contains(classes, class) {
+			classes = append(classes, class)
+		}
+	}
+	if len(classes) == 0 {
+		return h
+	}
+	h.What = strings.TrimSpace(h.What) + fmt.Sprintf(" Before the cloud confirmed the deletion of the machine, these signals from %s were recorded on this incident and opened no incident of their own: %s. If the machine is still in service, check them too.",
+		inc.Target.Node, strings.Join(classes, ", "))
+	return h
 }
 
 // recurringHandover is what KubeNeuron tells a person when it hands over an

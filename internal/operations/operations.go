@@ -118,7 +118,7 @@ type NodeInCluster func(context.Context, string) (bool, error)
 // retain lease and emergency-stop semantics rather than inventing a second
 // dispatcher.
 type Manager struct {
-	healthCheckStopReason           func() decision.ReasonCode
+	healthCheckStopReason           func(ctx context.Context, node string) decision.ReasonCode
 	resources                       store.OperationalStore
 	workflow                        store.Store
 	buildSnapshot                   SnapshotBuilder
@@ -142,7 +142,7 @@ type Manager struct {
 // Options wires a Manager.  No nil dependency is silently replaced with an
 // in-memory fake: writes fail closed when durable backing is unavailable.
 type Options struct {
-	HealthCheckStopReason           func() decision.ReasonCode
+	HealthCheckStopReason           func(ctx context.Context, node string) decision.ReasonCode
 	Resources                       store.OperationalStore
 	Workflow                        store.Store
 	BuildSnapshot                   SnapshotBuilder
@@ -1871,7 +1871,7 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 	if request.Profile == HealthCheckPassive {
 		snapshot.HealthCheckStopReason = ""
 	} else if m.healthCheckStopReason != nil {
-		snapshot.HealthCheckStopReason = m.healthCheckStopReason()
+		snapshot.HealthCheckStopReason = m.healthCheckStopReason(ctx, request.Node)
 	}
 	if request.Profile != HealthCheckPassive && snapshot.HealthCheckStopReason == "" {
 		if err := m.checkDiagnosticConcurrency(ctx, request.Node); err != nil {
@@ -2353,7 +2353,7 @@ func (m *Manager) reconcileQueuedHealthChecks(ctx context.Context, stopReason de
 			}
 			stopped := stopReason
 			if stopped == "" && m.healthCheckStopReason != nil {
-				stopped = m.healthCheckStopReason()
+				stopped = m.healthCheckStopReason(ctx, run.Node)
 			}
 			switch {
 			case errors.Is(err, store.ErrNotFound):
@@ -2367,7 +2367,7 @@ func (m *Manager) reconcileQueuedHealthChecks(ctx context.Context, stopReason de
 				run.State, run.Outcome, changed = "failed", "diagnostic action exhausted its lease retry budget", true
 			case queued.Attempts == 0 && stopped != "":
 				cancelUnissued = true
-				run.State, run.Outcome, changed = "cancelled", "This check was cancelled before the agent received it: "+decision.HealthCheckExplanation(stopped), true
+				run.State, run.Outcome, changed = "cancelled", "This check was cancelled before the agent received it: "+decision.HealthCheckExplanation(stopped, run.Node), true
 			case now.After(run.Deadline):
 				cancelUnissued = queued.Attempts == 0
 				run.State, changed = "timed_out", true
