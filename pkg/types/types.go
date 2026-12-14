@@ -796,7 +796,13 @@ type ActionResult struct {
 	// in the strict-decoded result body. The agent's action journal keeps it
 	// beside the result, so a result posted again after an agent restart
 	// still carries it.
-	Refusal    string    `json:"-"`
+	Refusal string `json:"-"`
+	// Diag is what the agent read from a run_diag result, in the canonical
+	// form of AgentDiagResultHeader; empty when it read nothing, and always
+	// on an older agent. Like Refusal it is `json:"-"`: it travels in the
+	// header, and the store and the agent's journal keep it beside the
+	// result. It never decides an action's state, which is OK alone.
+	Diag       string    `json:"-"`
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at"`
 }

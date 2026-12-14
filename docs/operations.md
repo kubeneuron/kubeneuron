@@ -2333,14 +2333,20 @@ notification that the restore keeps failing.
     its explanation says how to set DCGM diagnostics up; a Quick or Extended
     health check there is `Blocked` with reason `RuntimeNotReady`.
 
-    When the DCGM diagnostic of a Quick health check fails its software
-    check, KubeNeuron records the health check as `failed`. Its summary
-    does not name the failed check, so it cannot distinguish a node setting
-    from a GPU fault. Seen on an AKS and a GKE cluster, on nodes with one
-    NVIDIA T4, where DCGM's message said that GPU persistence mode was
-    disabled. Whether persistence mode is on depends on how the driver was
-    installed on the node: see
-    [GPU persistence mode and DCGM's software test](#gpu-persistence-mode-and-dcgms-software-test).
+    When the DCGM diagnostic of a Quick health check fails, KubeNeuron
+    records the health check as `failed`, and its summary names the DCGM
+    test that failed where the agent read one. When the only failure is
+    DCGM's software test reporting that persistence mode is disabled, the
+    summary says so. With an agent of an earlier version, a DCGM client
+    whose `diag` help does not list `--json`, or a result in which the agent
+    read no failed test, the summary does not name the test, so it cannot
+    distinguish a node setting from a GPU fault. The software-test failure was seen on an
+    AKS and a GKE cluster, on nodes with one NVIDIA T4, where DCGM's message
+    said that GPU persistence mode was disabled; the summary did not name
+    the test in those runs, and the summary that names it has not run on a
+    live cluster. Whether persistence mode is on depends on how the driver
+    was installed on the node: see [GPU persistence mode and DCGM's software
+    test](#gpu-persistence-mode-and-dcgms-software-test).
 
 !!! warning "A GPU reset needs a runtime profile that allows it"
     A playbook with a GPU reset is not started on a node where no

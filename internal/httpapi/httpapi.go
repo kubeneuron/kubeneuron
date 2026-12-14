@@ -1067,6 +1067,14 @@ func (s *Server) handleActionResult(w http.ResponseWriter, r *http.Request) {
 	if refusal := r.Header.Get(types.AgentActionRefusalHeader); types.KnownRefusal(refusal) {
 		res.Refusal = refusal
 	}
+	// The diagnostic's reading rides a header for the same reason. A value
+	// that is not the canonical form this build reads is dropped, which
+	// leaves the outcome as it was before the header existed.
+	if diag := r.Header.Get(types.AgentDiagResultHeader); diag != "" {
+		if _, ok := types.ParseDiagResult(diag); ok {
+			res.Diag = diag
+		}
+	}
 	actionID := r.PathValue("id")
 	if actionID == "" || res.ActionID != actionID {
 		http.Error(w, "bad action result: action ID mismatch", http.StatusBadRequest)

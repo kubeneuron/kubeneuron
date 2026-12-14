@@ -13,6 +13,10 @@ API is `v1alpha1`.
 
 - `kubeneuronctl readiness` and the panel's Readiness page now show a hint when the agent has a DCGM client and a GPU on the node has persistence mode off: DCGM's software test can fail such a GPU, and a health check can then be recorded as failed. The agent reports persistence mode per GPU with its accelerator report; the hint does not change the readiness decision. An agent of an earlier version does not report it, and no hint is shown. Checked in unit tests; not run on a live cluster.
 
+### Changed
+
+- A failed Quick or Extended health check can now name the DCGM test that failed in its outcome, in `kubeneuronctl health-check show` and `list` and in the panel's health-check row. When the only failure is DCGM's software test reporting that persistence mode is disabled, the outcome says so. A completed health check says that the DCGM tests that ran passed, where the agent read that result. The agent now runs the diagnostic with `-j` where the client's `diag` help lists `--json`, so the restricted raw evidence it keeps is dcgmi's JSON output, not its table; the JSON can include the GPU's serial number, which the table did not. With an agent of an earlier version, a DCGM client whose `diag` help does not list `--json`, output the agent cannot read, or a result in which the agent read no failed test, the outcome is as before. Checked in unit tests; not run on a live cluster.
+
 ## [v1.0.0-rc.3] - 2026-12-11
 
 ### Read before upgrading

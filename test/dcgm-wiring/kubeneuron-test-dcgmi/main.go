@@ -6,30 +6,42 @@
 // it.
 //
 // It is our own program, not NVIDIA's: it talks to no DCGM host engine and
-// tests no GPU. It answers the three commands the agent runs, in the forms
-// the agent sends them:
+// tests no GPU. It answers the commands the agent runs, in the forms the
+// agent sends them:
 //
 //	kubeneuron-test-dcgmi --version
 //	kubeneuron-test-dcgmi discovery [--host <endpoint>] -l
-//	kubeneuron-test-dcgmi diag [--host <endpoint>] -r <level>
+//	kubeneuron-test-dcgmi diag --help
+//	kubeneuron-test-dcgmi diag [--host <endpoint>] -r <level> [-j]
 //
 // --version names a version no DCGM release has, dcgm-0.0.1-kubeneuron-test
 // once the agent normalizes it, so a profile that pins it can only be
 // satisfied by this double. Discovery finds one GPU, as the synthetic
-// nvidia-smi does. Anything else, such as --host before the subcommand, is
-// refused.
+// nvidia-smi does. With -j, diag prints its result as JSON in the layout of
+// DCGM 4, with our own text. Anything else, such as --host before the
+// subcommand, is refused.
 //
 // Every call, refused or not, is appended to the file calls in the double's
-// directory, one call per line with its arguments. A diag fails when the file
-// mode there holds "fail". The directory is
-// /var/lib/kube-neuron/kubeneuron-test-dcgmi: the agent's state directory is
-// the same host path inside its container, so the harness reads and writes
-// these files on the node, and an uninstall that deletes the agent's data
-// removes them. A call that cannot be recorded fails, so a check of the record
-// never passes on a call it missed.
+// directory, one call per line with its arguments. The file mode there holds
+// words that change the answers:
+//
+//	fail         a diag fails: its memory test fails with an error code
+//	             other than persistence mode's
+//	persistence  a diag fails: its software test fails with DCGM's error
+//	             code for persistence mode, 29, alone
+//	helpexit     the diag help is printed as usual and exits with status 1
+//	nojson       the diag help does not list --json, and -j is refused, as
+//	             with a client older than -j
+//
+// The directory is /var/lib/kube-neuron/kubeneuron-test-dcgmi: the agent's
+// state directory is the same host path inside its container, so the harness
+// reads and writes these files on the node, and an uninstall that deletes the
+// agent's data removes them. A call that cannot be recorded fails, so a check
+// of the record never passes on a call it missed.
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -71,21 +83,114 @@ func run(dir string, args []string, stdout, stderr io.Writer) int {
 	case command == "discovery" && len(rest) == 1 && rest[0] == "-l":
 		_, _ = fmt.Fprintln(stdout, "1 GPU found.")
 		return 0
-	case command == "diag" && len(rest) == 2 && rest[0] == "-r" && level.MatchString(rest[1]):
-		mode, err := os.ReadFile(filepath.Join(dir, "mode"))
-		if err != nil && !os.IsNotExist(err) {
+	case command == "diag" && len(rest) == 1 && rest[0] == "--help" && !host:
+		mode, err := readMode(dir)
+		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "kubeneuron-test-dcgmi: cannot read the mode: %v\n", err)
 			return 3
 		}
-		if strings.TrimSpace(string(mode)) == "fail" {
-			_, _ = fmt.Fprintf(stdout, "Diagnostic level %s: Fail (kubeneuron-test-dcgmi: the failure was asked for, no GPU was tested)\n", rest[1])
+		_, _ = fmt.Fprintln(stdout, "Usage: kubeneuron-test-dcgmi diag [--host <endpoint>] -r <level>")
+		if !mode["nojson"] {
+			_, _ = fmt.Fprintln(stdout, "  -j, --json  Print the result as JSON")
+		}
+		if mode["helpexit"] {
 			return 1
 		}
-		_, _ = fmt.Fprintf(stdout, "Diagnostic level %s: Pass (kubeneuron-test-dcgmi: no GPU was tested)\n", rest[1])
+		return 0
+	case command == "diag" && (len(rest) == 2 || len(rest) == 3 && rest[2] == "-j") && rest[0] == "-r" && level.MatchString(rest[1]):
+		mode, err := readMode(dir)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "kubeneuron-test-dcgmi: cannot read the mode: %v\n", err)
+			return 3
+		}
+		asJSON := len(rest) == 3
+		if asJSON && mode["nojson"] {
+			break
+		}
+		fail := mode["fail"] || mode["persistence"]
+		if asJSON {
+			_, _ = stdout.Write(diagJSON(rest[1], mode))
+		} else if fail {
+			_, _ = fmt.Fprintf(stdout, "Diagnostic level %s: Fail (kubeneuron-test-dcgmi: the failure was asked for, no GPU was tested)\n", rest[1])
+		} else {
+			_, _ = fmt.Fprintf(stdout, "Diagnostic level %s: Pass (kubeneuron-test-dcgmi: no GPU was tested)\n", rest[1])
+		}
+		if fail {
+			return 1
+		}
 		return 0
 	}
 	_, _ = fmt.Fprintf(stderr, "kubeneuron-test-dcgmi: unsupported arguments %q\n", args)
 	return 2
+}
+
+// readMode reads the words of the mode file; no file is no words.
+func readMode(dir string) (map[string]bool, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "mode"))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	mode := map[string]bool{}
+	for _, word := range strings.Fields(string(data)) {
+		mode[word] = true
+	}
+	return mode, nil
+}
+
+type diagTest struct {
+	Name    string       `json:"name"`
+	Results []diagResult `json:"results"`
+	Summary struct {
+		Status string `json:"status"`
+	} `json:"test_summary"`
+}
+
+type diagResult struct {
+	EntityGroup   string        `json:"entity_group"`
+	EntityGroupID int           `json:"entity_group_id"`
+	EntityID      int           `json:"entity_id"`
+	Status        string        `json:"status"`
+	Warnings      []diagWarning `json:"warnings,omitempty"`
+	Info          []string      `json:"info,omitempty"`
+}
+
+type diagWarning struct {
+	ErrorCategory int    `json:"error_category"`
+	ErrorID       int    `json:"error_id"`
+	ErrorSeverity int    `json:"error_severity"`
+	Warning       string `json:"warning"`
+}
+
+// diagJSON is the double's result in the layout of `dcgmi diag -j` from
+// DCGM 4: a software and a memory test on one GPU.
+func diagJSON(level string, mode map[string]bool) []byte {
+	test := func(name string, fail bool, code int) diagTest {
+		t := diagTest{Name: name}
+		r := diagResult{EntityGroup: "GPU", EntityGroupID: 1, Status: "Pass",
+			Info: []string{"kubeneuron-test-dcgmi: level " + level + ", no GPU was tested"}}
+		if fail {
+			r.Status = "Fail"
+			r.Warnings = []diagWarning{{ErrorCategory: 1, ErrorID: code, ErrorSeverity: 1,
+				Warning: "kubeneuron-test-dcgmi: the failure was asked for, no GPU was tested"}}
+		}
+		t.Results, t.Summary.Status = []diagResult{r}, r.Status
+		return t
+	}
+	type category struct {
+		Category string     `json:"category"`
+		Tests    []diagTest `json:"tests"`
+	}
+	out, err := json.MarshalIndent(map[string]any{
+		"DCGM Diagnostic": map[string]any{"test_categories": []category{
+			{Category: "Deployment", Tests: []diagTest{test("software", mode["persistence"], 29)}},
+			{Category: "Hardware", Tests: []diagTest{test("memory", mode["fail"], 1)}},
+		}},
+		"metadata": map[string]string{"version": Version},
+	}, "", "  ")
+	if err != nil {
+		panic(err)
+	}
+	return append(out, '\n')
 }
 
 func record(dir string, args []string) error {

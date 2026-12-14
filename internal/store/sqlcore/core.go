@@ -1986,13 +1986,16 @@ func (q *Queries) NextPendingAction(ctx context.Context, node string) (*types.Qu
 //
 // Embedding keeps the on-disk shape identical apart from one added key, so
 // blobs written by earlier builds decode unchanged with an empty refusal.
+//
+// Diag, the agent's reading of a DCGM diagnostic, is kept the same way.
 type storedActionResult struct {
 	types.ActionResult
 	Refusal string `json:"refusal,omitempty"`
+	Diag    string `json:"diag,omitempty"`
 }
 
 func marshalActionResult(res types.ActionResult) ([]byte, error) {
-	return json.Marshal(storedActionResult{ActionResult: res, Refusal: res.Refusal})
+	return json.Marshal(storedActionResult{ActionResult: res, Refusal: res.Refusal, Diag: res.Diag})
 }
 
 func unmarshalActionResult(blob string, out *types.ActionResult) error {
@@ -2002,6 +2005,7 @@ func unmarshalActionResult(blob string, out *types.ActionResult) error {
 	}
 	*out = stored.ActionResult
 	out.Refusal = stored.Refusal
+	out.Diag = stored.Diag
 	return nil
 }
 

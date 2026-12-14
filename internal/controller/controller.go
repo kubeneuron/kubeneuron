@@ -897,6 +897,10 @@ func (c *Controller) CompleteAction(r *http.Request, node, actionID, leaseToken 
 	if queued.Node != node {
 		return fmt.Errorf("action %s belongs to node %s, not %s: %w", actionID, queued.Node, node, store.ErrActionForeignNode)
 	}
+	if queued.Action.Type != types.ActionRunDiag {
+		// Only a diagnostic has a DCGM result to read.
+		res.Diag = ""
+	}
 	if err := c.store.CompleteClaimedAction(r.Context(), actionID, leaseToken, r.Header.Get(types.AgentBootIDHeader), res); err != nil {
 		return err
 	}

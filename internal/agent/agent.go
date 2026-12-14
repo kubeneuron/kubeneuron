@@ -2547,6 +2547,9 @@ func (a *Agent) postActionResult(ctx context.Context, path, leaseToken string, r
 	if result.Refusal != "" {
 		req.Header.Set(types.AgentActionRefusalHeader, result.Refusal)
 	}
+	if result.Diag != "" {
+		req.Header.Set(types.AgentDiagResultHeader, result.Diag)
+	}
 	if err := a.authorize(req); err != nil {
 		return err
 	}

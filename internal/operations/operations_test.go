@@ -558,6 +558,76 @@ func TestDiagnosticResultSummarySaysWhenDCGMDidNotStart(t *testing.T) {
 	}
 }
 
+// TestDiagnosticResultSummaryReadsTheDCGMResult pins the outcome for each
+// reading of DCGM's result: the reading picks the sentence and never the
+// state, and a result without a reading reads as it did before.
+func TestDiagnosticResultSummaryReadsTheDCGMResult(t *testing.T) {
+	const (
+		completed   = "diagnostic action completed; raw result retained as restricted evidence"
+		failed      = "diagnostic action failed; inspect restricted agent evidence by action ID"
+		unsupported = "diagnostic capability is unsupported by the reporting agent"
+		passed      = "diagnostic completed; the DCGM tests that ran passed"
+		persistence = "DCGM's software test failed: DCGM reported that persistence mode is disabled for a GPU on the node. Whether persistence mode is on depends on how the driver was installed on the node: see docs/operations.md#gpu-persistence-mode-and-dcgms-software-test"
+	)
+	for _, tt := range []struct {
+		name   string
+		result types.ActionResult
+		state  string
+		want   string
+	}{
+		{"A: completed, no reading", types.ActionResult{OK: true}, "completed", completed},
+		{"A: failed, no reading", types.ActionResult{Error: "exit status 226"}, "failed", failed},
+		{"A: a value this build does not read", types.ActionResult{Error: "exit status 226", Diag: "v2;result=fail;failed=software:29"}, "failed", failed},
+		{"B: completed and passed", types.ActionResult{OK: true, Diag: "v1;result=pass"}, "completed", passed},
+		{"C: completed, read as failed", types.ActionResult{OK: true, Diag: "v1;result=fail;failed=software:29"}, "completed", completed},
+		{"D: persistence mode alone", types.ActionResult{Error: "exit status 226", Diag: "v1;result=fail;failed=software:29"}, "failed", persistence},
+		// The raw output can carry a GPU serial number; the outcome is still
+		// a fixed text and never quotes it.
+		{"D: raw output with a serial number", types.ActionResult{Error: "exit status 226", Output: `{"entity_groups":[{"entities":[{"serial_num":"KNTEST0000000042"}]}]}`, Diag: "v1;result=fail;failed=software:29"}, "failed", persistence},
+		{"B: raw output with a serial number", types.ActionResult{OK: true, Output: `{"entity_groups":[{"entities":[{"serial_num":"KNTEST0000000042"}]}]}`, Diag: "v1;result=pass"}, "completed", passed},
+		{"E: persistence mode code on another test", types.ActionResult{Error: "exit status 226", Diag: "v1;result=fail;failed=memory:29"}, "failed", "DCGM's memory test failed"},
+		{"E: persistence mode in two tests", types.ActionResult{Error: "exit status 226", Diag: "v1;result=fail;failed=memory:29,software:29"}, "failed", "DCGM tests failed: memory and software"},
+		{"E: persistence mode and another code", types.ActionResult{Error: "exit status 226", Diag: "v1;result=fail;failed=software:29+30"}, "failed", "DCGM's software test failed"},
+		{"E: persistence mode and another test", types.ActionResult{Error: "exit status 226", Diag: "v1;result=fail;failed=memory,software:29"}, "failed", "DCGM tests failed: memory and software"},
+		{"E: three tests", types.ActionResult{Error: "exit status 226", Diag: "v1;result=fail;failed=eud,memory,pcie"}, "failed", "DCGM tests failed: eud, memory and pcie"},
+		{"E: more than three tests", types.ActionResult{Error: "exit status 226", Diag: "v1;result=fail;failed=eud,memory,pcie,software"}, "failed", "DCGM tests failed: eud, memory, pcie and 1 more"},
+		{"E and F: a test outside the list", types.ActionResult{Error: "exit status 226", Diag: "v1;result=fail;failed=memory,private_name"}, "failed", "DCGM tests failed: memory and 1 more"},
+		{"E and F: more and unnamed tests", types.ActionResult{Error: "exit status 226", Diag: "v1;result=fail;failed=eud,memory,pcie,private_name,software;unnamed=2"}, "failed", "DCGM tests failed: eud, memory, pcie and 4 more"},
+		{"E and F: persistence mode beside an unnamed test", types.ActionResult{Error: "exit status 226", Diag: "v1;result=fail;failed=software:29;unnamed=1"}, "failed", "DCGM tests failed: software and 1 more"},
+		{"F: one test outside the list", types.ActionResult{Error: "exit status 226", Diag: "v1;result=fail;failed=private_name:29+30"}, "failed", "a DCGM test failed"},
+		{"F: one unnamed test", types.ActionResult{Error: "exit status 226", Diag: "v1;result=fail;unnamed=1"}, "failed", "a DCGM test failed"},
+		{"F: several tests outside the list", types.ActionResult{Error: "exit status 226", Diag: "v1;result=fail;failed=private_name;unnamed=2"}, "failed", "3 DCGM tests failed"},
+		{"G: failed, read as passed", types.ActionResult{Error: "exit status 226", Diag: "v1;result=pass"}, "failed", failed},
+		// DCGM's JSON can say "not supported" of a skipped test; the failed
+		// tests the agent read still pick the outcome.
+		{"D: not supported in the JSON evidence", types.ActionResult{Error: "exit status 226", Diag: "v1;result=fail;failed=software:29",
+			Output: `{"DCGM Diagnostic":{"test_categories":[{"tests":[{"name":"pcie","results":[{"status":"Skip","info":["This test is not supported"]}]},{"name":"software","results":[{"status":"Fail","warnings":[{"error_id":29,"warning":"an example warning"}]}]}]}]}}`}, "failed", persistence},
+		{"G: not supported, no reading", types.ActionResult{Error: "exit status 226", Output: "This feature is not supported"}, "failed", unsupported},
+		{"G: not supported, read as passed", types.ActionResult{Error: "exit status 226", Output: "This feature is not supported", Diag: "v1;result=pass"}, "failed", unsupported},
+		{"H: no client", types.ActionResult{Error: "x", Refusal: types.RefusalNoDCGMClient, Diag: "v1;result=fail;failed=software:29"}, "failed", types.NoDCGMClientMessage},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			state, outcome, _ := diagnosticActionResultSummary(&tt.result)
+			if state != tt.state || outcome != tt.want {
+				t.Fatalf("summary = %q %q, want %q %q", state, outcome, tt.state, tt.want)
+			}
+			if strings.Contains(outcome, "private_name") {
+				t.Fatalf("outcome %q names a test outside the list", outcome)
+			}
+		})
+	}
+}
+
+// TestDiagnosticResultSummaryDigestIgnoresTheReading keeps the evidence
+// digest what it was: the reading is not part of the agent's evidence.
+func TestDiagnosticResultSummaryDigestIgnoresTheReading(t *testing.T) {
+	_, _, without := diagnosticActionResultSummary(&types.ActionResult{Error: "exit status 226", Output: "x"})
+	_, _, with := diagnosticActionResultSummary(&types.ActionResult{Error: "exit status 226", Output: "x", Diag: "v1;result=fail;failed=software:29"})
+	if without != with {
+		t.Fatalf("digest = %q with the reading, %q without", with, without)
+	}
+}
+
 func TestAutonomyExpansionBakesEachBoundedBatch(t *testing.T) {
 	mgr, st, now := newOperationManager(t)
 	defer func() { _ = st.Close() }()

@@ -13,11 +13,13 @@ import (
 // TestResultBodyStaysDecodableByAnOlderController is the rolling-upgrade
 // contract. The result route strict-decodes, so ANY new field on this body is
 // a 400 from every controller that predates it — on rollback, and whenever
-// agents are upgraded before controllers. The refusal code therefore travels
-// in a header; this test fails the build if it ever creeps back into the body.
+// agents are upgraded before controllers. The refusal code and the diagnostic
+// reading therefore travel in headers; this test fails the build if either
+// ever creeps back into the body.
 func TestResultBodyStaysDecodableByAnOlderController(t *testing.T) {
 	body, err := json.Marshal(types.ActionResult{
 		ActionID: "a1", OK: false, Error: "busy", Refusal: types.RefusalNotIdle,
+		Diag: "v1;result=fail;failed=software:29",
 	})
 	if err != nil {
 		t.Fatal(err)

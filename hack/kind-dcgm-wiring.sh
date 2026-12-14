@@ -11,13 +11,19 @@
 #   1. the privileged agent attests the double: the worker's NVIDIA report
 #      names the double's version and gives no DCGM reason, and the double
 #      recorded discovery with the endpoint;
-#   2. `kubeneuronctl health-check --profile Quick` runs the double as
-#      `diag --host <dcgmEndpoint> -r 1` and completes, although the
-#      synthetic GPU cannot be reset. DryRun and pause block Quick with their
-#      own reasons and allow Passive. Pause also cancels a queued Quick before
-#      the agent receives it, and a Quick completes after returning to Enabled;
+#   2. `kubeneuronctl health-check --profile Quick` asks the double for its
+#      diag help, runs it as `diag --host <dcgmEndpoint> -r 1 -j` and
+#      completes with the outcome that the diagnostic's tests passed,
+#      although the synthetic GPU cannot be reset. DryRun and pause block
+#      Quick with their own reasons and allow Passive. Pause also cancels a
+#      queued Quick before the agent receives it, and a Quick completes after
+#      returning to Enabled. When the double fails its memory test, or its
+#      software test with persistence mode's code alone, the Quick fails with
+#      the outcome for that, also when its help exits non-zero after
+#      listing --json; when its help does not list --json, the agent
+#      runs it without -j and the Quick completes as before -j;
 #   3. a RunDiag step, once approved, runs the double as
-#      `diag --host <dcgmEndpoint> -r 1`, passes with its output, and the
+#      `diag --host <dcgmEndpoint> -r 1 -j`, passes with its output, and the
 #      incident goes on to verify;
 #   4. when the double fails the diagnostic, the step fails and the incident
 #      escalates to the playbook its onFailure names;
@@ -59,6 +65,12 @@ readonly NODE_LABEL=kubeneuron.io/dcgm-wiring PROFILE_LABEL=kubeneuron.io/dcgm-w
 # state directory, which is the same host path in the agent's container.
 readonly TOOLS=/opt/kubeneuron-dcgm-wiring STATE_DIR=/var/lib/kube-neuron DOUBLE=kubeneuron-test-dcgmi
 readonly RECORD=$STATE_DIR/$DOUBLE ENDPOINT=127.0.0.1:5555
+# The outcomes of a Quick health check, as internal/operations writes them.
+readonly QUICK_COMPLETED="diagnostic action completed; raw result retained as restricted evidence"
+readonly QUICK_FAILED="diagnostic action failed; inspect restricted agent evidence by action ID"
+readonly QUICK_PASSED="diagnostic completed; the DCGM tests that ran passed"
+readonly QUICK_FAILED_MEMORY="DCGM's memory test failed"
+readonly QUICK_PERSISTENCE="DCGM's software test failed: DCGM reported that persistence mode is disabled for a GPU on the node. Whether persistence mode is on depends on how the driver was installed on the node: see docs/operations.md#gpu-persistence-mode-and-dcgms-software-test"
 # The double's Version as the agent normalizes it, and the synthetic driver.
 readonly RUNTIME_VERSION=dcgm-0.0.1-kubeneuron-test DRIVER_VERSION=580.178.04
 readonly ACTOR=kind-dcgm-wiring
@@ -326,13 +338,18 @@ post() {
 # ctl <arguments>: this tree's kubeneuronctl against the controller.
 ctl() { "$work/kubeneuronctl" --server "http://127.0.0.1:$port" --token-file "$work/token" "$@"; }
 calls() { "$DOCKER_BIN" exec "$worker" cat "$RECORD/calls"; }
-diag_calls() { calls | grep -c '^diag ' || true; }
-# one_diag <before> <what>: the double recorded one diag call more than
-# <before>, and it was `diag --host <dcgmEndpoint> -r 1`.
+# diag_calls: the diagnostics the double ran; its help is not one.
+diag_calls() { calls | grep -c '^diag --host ' || true; }
+# one_diag <before> <what> [<arguments>]: the double recorded one diag call
+# more than <before>, with its help as the diag call before it, and it was
+# `diag --host <dcgmEndpoint> <arguments>`, by default `-r 1 -j`. The
+# agent's other calls, such as dmon, can come between the two.
 one_diag() {
+	local want="diag --host $ENDPOINT ${3:--r 1 -j}"
 	calls >"$work/calls"
-	[[ $(grep -c '^diag ' "$work/calls") == $(($1 + 1)) && $(grep '^diag ' "$work/calls" | tail -1) == "diag --host $ENDPOINT -r 1" ]] ||
-		die "the double did not record one diag --host $ENDPOINT -r 1 for $2: $(grep '^diag ' "$work/calls" | tr '\n' ';')"
+	[[ $(grep -c '^diag --host ' "$work/calls") == $(($1 + 1)) && $(grep '^diag --host ' "$work/calls" | tail -1) == "$want" &&
+		$(grep '^diag ' "$work/calls" | tail -2 | head -1) == "diag --help" ]] ||
+		die "the double did not record its help and one $want for $2: $(grep '^diag ' "$work/calls" | tr '\n' ';')"
 }
 # report: the worker's NVIDIA report, also kept in report.json.
 report() {
@@ -358,9 +375,12 @@ quick() {
 	ctl health-check "$worker" --profile Quick --actor "$ACTOR" --reason "checked by hack/kind-dcgm-wiring.sh" >"$1" ||
 		die "kubeneuronctl health-check --profile Quick failed"
 }
-# health_check <id> <jq condition>: the health check meets the condition.
+# health_check <id> <jq condition> [jq arguments]: the health check meets
+# the condition.
 health_check() {
-	ctl health-check show "$1" >"$work/$1.json" && "$JQ_BIN" -e "$2" "$work/$1.json" >/dev/null
+	local id=$1 condition=$2
+	shift 2
+	ctl health-check show "$id" >"$work/$id.json" && "$JQ_BIN" -e "$@" "$condition" "$work/$id.json" >/dev/null
 }
 # The synthetic GPU has no PCI reset, so the report is degraded for that
 # alone, which a diagnostic does not need.
@@ -419,7 +439,32 @@ wait_for "health check $health to finish" health_check "$health" '.state != "que
 health_check "$health" '.state == "completed"' ||
 	die "health check $health ended $("$JQ_BIN" -c '{state, outcome}' "$work/$health.json")"
 one_diag "$before" "health check $health"
-note "PASS: kubeneuronctl health-check --profile Quick ran the double as diag --host $ENDPOINT -r 1 and completed"
+"$JQ_BIN" -e --arg outcome "$QUICK_PASSED" '.outcome == $outcome' "$work/$health.json" >/dev/null ||
+	die "health check $health completed with: $("$JQ_BIN" -r .outcome "$work/$health.json")"
+note "PASS: kubeneuronctl health-check --profile Quick ran the double as diag --host $ENDPOINT -r 1 -j and completed: $QUICK_PASSED"
+
+# quick_in_mode <mode> <state> <outcome> [<arguments>]: with the double in
+# <mode>, a Quick health check ends in <state> with <outcome>, and the double
+# ran `diag --host <dcgmEndpoint> <arguments>`.
+quick_in_mode() {
+	local mode=$1 state=$2 outcome=$3 args=${4:--r 1 -j}
+	"$DOCKER_BIN" exec "$worker" sh -c "printf '%s\n' '$mode' >$RECORD/mode"
+	before=$(diag_calls)
+	quick "$work/health-$mode.json"
+	health=$("$JQ_BIN" -e -r 'select(.state == "queued") | .id' "$work/health-$mode.json") ||
+		die "the Quick health check in mode $mode was not queued: $("$JQ_BIN" -c '{state, outcome}' "$work/health-$mode.json")"
+	wait_for "health check $health to finish" health_check "$health" '.state != "queued"'
+	health_check "$health" '.state == $state and .outcome == $outcome' --arg state "$state" --arg outcome "$outcome" ||
+		die "health check $health in mode $mode ended $("$JQ_BIN" -c '{state, outcome}' "$work/$health.json")"
+	one_diag "$before" "health check $health in mode $mode" "$args"
+	"$DOCKER_BIN" exec "$worker" rm -f "$RECORD/mode"
+	note "PASS: with the double in mode $mode, a Quick health check ran diag --host $ENDPOINT $args and ended $state: $outcome"
+}
+quick_in_mode fail failed "$QUICK_FAILED_MEMORY"
+quick_in_mode persistence failed "$QUICK_PERSISTENCE"
+quick_in_mode 'helpexit persistence' failed "$QUICK_PERSISTENCE"
+quick_in_mode nojson completed "$QUICK_COMPLETED" "-r 1"
+quick_in_mode 'nojson fail' failed "$QUICK_FAILED" "-r 1"
 
 # incident_of <class>: sets id to the worker's one incident of the class.
 incident_of() {
@@ -465,10 +510,10 @@ handed_over() {
 before=$(diag_calls)
 open_incident pass
 wait_for "step diag of incident $id to pass" incident "$id" \
-	'any(.audit[]; .action == "diag" and .to_state == "VERIFYING" and (.params["kubeneuron.detail"] // "" | contains("Diagnostic level 1: Pass (kubeneuron-test-dcgmi")))'
+	'any(.audit[]; .action == "diag" and .to_state == "VERIFYING" and (.params["kubeneuron.detail"] // "" | contains("kubeneuron-test-dcgmi: level 1, no GPU was tested")))'
 one_diag "$before" "incident $id"
 resolve "$id"
-note "PASS: RunDiag ran the double as diag --host $ENDPOINT -r 1 and passed with its output"
+note "PASS: RunDiag ran the double as diag --host $ENDPOINT -r 1 -j and passed with its output"
 
 "$DOCKER_BIN" exec "$worker" sh -c "printf 'fail\n' >$RECORD/mode"
 before=$(diag_calls)
