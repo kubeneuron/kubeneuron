@@ -289,13 +289,17 @@ func TestQuickPersistenceRetry(t *testing.T) {
 		{"stock unread", "1", "", "true", "not JSON", "", stockErr, nil, "v1;result=unread;reason=unreadable" + ";runs=1", 1, false},
 		{"extended", "2", "", "true", stock, "", stockErr, nil, only, 1, false},
 		{"playbook", "1", "incident", "true", stock, "", stockErr, nil, only, 1, false},
-		{"older controller", "1", "", "", stock, "", stockErr, nil, only, 1, false},
+		{"older controller stock pass", "1", "", "", passed, "", nil, nil, pass, 1, true},
+		{"older controller software failure", "1", "", "", stock, "", stockErr, nil, only, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := &scripted{outputs: []string{help, tc.first, tc.second}, errs: []error{nil, tc.firstErr, tc.secondErr}}
 			e := newTestExecutor(t, "boot-1", run)
 			e.DCGMEndpoint = "engine:5555"
-			a := types.Action{ID: "quick", IncidentID: tc.incident, Type: types.ActionRunDiag, Params: map[string]string{"diag_level": tc.level, "health_check_id": "quick", types.QuickPersistenceRetryParam: tc.opt}}
+			a := types.Action{ID: "quick", IncidentID: tc.incident, Type: types.ActionRunDiag, Params: map[string]string{"diag_level": tc.level, "health_check_id": "quick"}}
+			if tc.opt != "" {
+				a.Params[types.QuickPersistenceRetryParam] = tc.opt
+			}
 			res, _ := e.Execute(context.Background(), a)
 			if res.OK != tc.ok || res.Diag != tc.want || len(run.calls) != tc.runs+1 {
 				t.Fatalf("result %+v, calls %v", res, run.calls)

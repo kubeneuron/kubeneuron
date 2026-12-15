@@ -4,6 +4,7 @@ package operations
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"testing"
 	"time"
@@ -109,6 +110,8 @@ func TestQuickRecordsTheNumberOfRunsAndTheQualifiedOutcome(t *testing.T) {
 		name, diag, state, outcome, reading string
 		runs                                int
 	}{
+		{"agent without a result header, pass", "", "completed", "diagnostic action completed; raw result retained as restricted evidence", "", 0},
+		{"agent without a result header, failure", "", "failed", "diagnostic action failed; inspect restricted agent evidence by action ID", "", 0},
 		{"earlier agent", "v1;result=pass", "completed", diagPassedOutcome, "", 0},
 		{"earlier agent software failure", "v1;result=fail;failed=software:29", "failed", diagPersistenceOutcome, "", 0},
 		{"stock pass", "v1;result=pass;runs=1", "completed", diagPassedOutcome, "", 1},
@@ -136,6 +139,21 @@ func TestQuickRecordsTheNumberOfRunsAndTheQualifiedOutcome(t *testing.T) {
 			got, err := mgr.GetHealthCheck(ctx, run.ID)
 			if err != nil || got.State != tc.state || got.Outcome != tc.outcome || got.DiagReading != tc.reading || got.DiagRuns != tc.runs {
 				t.Fatalf("run %+v, err %v", got, err)
+			}
+			if tc.runs == 0 {
+				data, err := json.Marshal(got)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(data, &fields); err != nil {
+					t.Fatal(err)
+				}
+				for _, key := range []string{"diag_runs", "diag_reading"} {
+					if _, exists := fields[key]; exists {
+						t.Errorf("unexpected %s in record from earlier agent", key)
+					}
+				}
 			}
 			ev := healthCheckAudit(t, st, run.ID, "complete")
 			wantCount := ""
