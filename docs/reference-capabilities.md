@@ -76,6 +76,8 @@ In runs on 11 December 2026 (UTC), on pre-release builds, on clusters with NVIDI
 - **Reboot (EKS).** A reboot playbook ran with dry-run off: drain and reboot were approved, the reboot ran, the Node came back Ready with a new boot ID and was uncordoned, and the incident was resolved. On a node that was not armed, the controller refused a reboot before it requested approval. The idempotency guard acting on a rebooted node is not on record.
 - **Cordon and drain (EKS, AKS, GKE).** Both ran before each replacement in those runs: add-first and remove-first on EKS, add-first and remove-first on AKS, and on GKE remove-first on an autoscaled pool and add-first on CPU nodes.
 
+In the cloud runs for v1.0.0-rc.3, on pre-release builds, a Quick health check was requested on nodes with one NVIDIA T4 and a DCGM 4.5 client on EKS, AKS and GKE. On EKS the test found GPU persistence mode on: readiness showed no persistence-mode hint, and the Quick health check completed with the outcome that the DCGM tests that ran passed. On AKS and on GKE the test found persistence mode off: readiness showed the hint, and the Quick health check was recorded as failed, its outcome naming DCGM's software test and persistence mode. After the test turned the mode on by hand with `nvidia-smi` on its own node, the hint went away and a Quick health check completed; the test then turned the mode off again. A Quick health check on a GPU with a real fault has not run.
+
 On GKE, add-first completed once on a fixed-size pool of CPU nodes that advertised a GPU resource.
 
 On GKE with v1.0.0-rc.2, in one check in November 2026 on a Tesla T4 node, when the add-first resize was refused for GPU quota, KubeNeuron withdrew its request, the pool returned to its size of one node, the original node stayed in service and was not cordoned, and the incident was handed to the operator (`NEEDS_HUMAN`). GKE's record of the node pool still showed the requested size afterwards. KubeNeuron's next request is computed from the instance group's size, not from that record; we have not checked on a live cluster whether GKE itself acts on it.
@@ -406,8 +408,10 @@ succeeded.
 
 **Vendor diagnostics — hardware evidence limited (Quick check only).** An operator-requested Quick health
 check (`dcgmi diag -r 1`, run by the agent through its configured `dcgmi`
-client) completed on an EKS cluster with one NVIDIA T4; on a GKE cluster with
-one NVIDIA T4 it ran and ended as failed. No run on record has run
+client) completed on an EKS cluster with one NVIDIA T4. On an AKS and a GKE
+cluster with one NVIDIA T4 it was recorded as failed while GPU persistence mode
+was off, and completed after the test turned the mode on by hand with
+`nvidia-smi`. No run on record has run
 `dcgmi diag` as a playbook step outside dry-run, or `nvidia-bug-report.sh`.
 
 **Node reboot — hardware evidence limited (seen once on NVIDIA T4).** On an EKS cluster with one NVIDIA T4
