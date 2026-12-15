@@ -3,11 +3,14 @@
 package controller
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,5 +114,60 @@ func TestActionResultKeepsTheDiagReadingOfADiagnosticOnly(t *testing.T) {
 		if err != nil || stored.Result == nil || stored.Result.Diag != want {
 			t.Fatalf("%s: stored result = %+v, %v; want diag %q", actionType, stored.Result, err, want)
 		}
+	}
+}
+
+// TestActionResultOfAnOlderAgentStoresNoSerialNumber: an agent from before
+// the agent removed them posts DCGM's output with the GPUs' serial numbers;
+// the stored row and a backup of the store hold none, and the reading the
+// agent sent is kept as it is.
+func TestActionResultOfAnOlderAgentStoresNoSerialNumber(t *testing.T) {
+	const serial = "GPU-SERIAL-KNTEST-0042"
+	st, err := storesqlite.Open(filepath.Join(t.TempDir(), "kn.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	c := New(st, nil, nil, nil, nil, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	req := httptest.NewRequest("GET", types.AgentActionLeasePath, nil)
+	if err := st.EnqueueAction(req.Context(), "node-a", types.Action{ID: "diag-a", Type: types.ActionRunDiag}); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := c.NextAction(req, "node-a")
+	if err != nil || claimed == nil {
+		t.Fatalf("NextAction() = %+v, %v", claimed, err)
+	}
+	result := types.ActionResult{
+		ActionID: claimed.Action.ID,
+		Error:    "dcgmi diag -r 1: exit status 226; serial: " + serial,
+		Output:   `{"DCGM Diagnostic":{"test_categories":[]},"entity_groups":[{"entities":[{"entity_id":0,"serial_num":"` + serial + `"}]}],"metadata":{"version":"4.5.2"}}`,
+		Diag:     "v1;result=fail;failed=software:29",
+	}
+	if err := c.CompleteAction(req, "node-a", claimed.Action.ID, claimed.LeaseToken, result); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := st.GetAction(req.Context(), claimed.Action.ID)
+	if err != nil || stored.Result == nil {
+		t.Fatalf("stored action = %+v, %v", stored, err)
+	}
+	if stored.Result.Diag != result.Diag || !strings.Contains(stored.Result.Output, `"serial_num":"[removed]"`) {
+		t.Fatalf("stored result = %+v", stored.Result)
+	}
+	if strings.Contains(stored.Result.Output+stored.Result.Error, serial) {
+		t.Fatalf("the stored result holds the serial number: %+v", stored.Result)
+	}
+	backup := filepath.Join(t.TempDir(), "backup.db")
+	if err := st.BackupTo(req.Context(), backup); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(serial)) {
+		t.Fatal("the backup holds the serial number")
+	}
+	if !bytes.Contains(data, []byte(claimed.Action.ID)) {
+		t.Fatal("the backup does not hold the action")
 	}
 }

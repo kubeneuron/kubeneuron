@@ -27,7 +27,8 @@
 #      runs it without -j and the Quick completes as before -j;
 #   3. a RunDiag step, once approved, runs the double as
 #      `diag --host <dcgmEndpoint> -r 1 -j`, passes with its output, and the
-#      incident goes on to verify;
+#      incident goes on to verify; the serial number in the double's output
+#      is in neither the incident's diagnostics nor the agent's journal;
 #   4. when the double fails the diagnostic, the step fails and the incident
 #      escalates to the playbook its onFailure names;
 #   5. with the double removed from binDir while the node's last NVIDIA report
@@ -68,6 +69,8 @@ readonly NODE_LABEL=kubeneuron.io/dcgm-wiring PROFILE_LABEL=kubeneuron.io/dcgm-w
 # state directory, which is the same host path in the agent's container.
 readonly TOOLS=/opt/kubeneuron-dcgm-wiring STATE_DIR=/var/lib/kube-neuron DOUBLE=kubeneuron-test-dcgmi
 readonly RECORD=$STATE_DIR/$DOUBLE ENDPOINT=127.0.0.1:5555
+# The made-up serial number the double gives its GPU (Serial in its main.go).
+readonly DOUBLE_SERIAL=KNTEST-DOUBLE-SERIAL-0001
 # The outcomes of a Quick health check, as internal/operations writes them.
 readonly QUICK_COMPLETED="diagnostic action completed; raw result retained as restricted evidence"
 readonly QUICK_FAILED="diagnostic action failed; inspect restricted agent evidence by action ID"
@@ -540,8 +543,12 @@ open_incident pass
 wait_for "step diag of incident $id to pass" incident "$id" \
 	'any(.audit[]; .action == "diag" and .to_state == "VERIFYING" and (.params["kubeneuron.detail"] // "" | contains("kubeneuron-test-dcgmi: level 1, no GPU was tested")))'
 one_diag "$before" "incident $id"
+! grep -q "$DOUBLE_SERIAL" "$work/incident-$id.json" ||
+	die "the diagnostics of incident $id hold the double's serial number"
+! "$DOCKER_BIN" exec "$worker" grep -q "$DOUBLE_SERIAL" "$STATE_DIR/actions.jsonl" ||
+	die "the agent's journal on $worker holds the double's serial number"
 resolve "$id"
-note "PASS: RunDiag ran the double as diag --host $ENDPOINT -r 1 -j and passed with its output"
+note "PASS: RunDiag ran the double as diag --host $ENDPOINT -r 1 -j and passed with its output, without the serial number"
 
 "$DOCKER_BIN" exec "$worker" sh -c "printf 'fail\n' >$RECORD/mode"
 before=$(diag_calls)

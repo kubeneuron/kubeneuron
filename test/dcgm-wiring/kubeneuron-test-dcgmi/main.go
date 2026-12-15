@@ -204,8 +204,13 @@ type diagWarning struct {
 	Warning       string `json:"warning"`
 }
 
+// Serial is the made-up serial number the double gives its GPU, as DCGM 4
+// does in entity_groups; KubeNeuron must keep it nowhere.
+const Serial = "KNTEST-DOUBLE-SERIAL-0001"
+
 // diagJSON is the double's result in the layout of `dcgmi diag -j` from
-// DCGM 4: a software and a memory test on one GPU.
+// DCGM 4: a software and a memory test on one GPU, and the GPU's serial
+// number.
 func diagJSON(level string, mode map[string]bool) []byte {
 	test := func(name string, fail bool, code int) diagTest {
 		t := diagTest{Name: name}
@@ -228,6 +233,8 @@ func diagJSON(level string, mode map[string]bool) []byte {
 			{Category: "Deployment", Tests: []diagTest{test("software", mode["persistence"], 29)}},
 			{Category: "Hardware", Tests: []diagTest{test("memory", mode["fail"], 1)}},
 		}},
+		"entity_groups": []map[string]any{{"entity_group": "GPU", "entity_group_id": 1,
+			"entities": []map[string]any{{"entity_id": 0, "serial_num": Serial}}}},
 		"metadata": map[string]string{"version": Version},
 	}, "", "  ")
 	if err != nil {

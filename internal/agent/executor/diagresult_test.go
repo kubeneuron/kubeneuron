@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kubeneuron/kubeneuron/internal/diagredact"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -78,6 +79,10 @@ func TestReadDiagResult(t *testing.T) {
 			if got := readDiagResult([]byte(tt.out)); got != tt.want {
 				t.Fatalf("readDiagResult = %q, want %q", got, tt.want)
 			}
+			// Removing the serial numbers leaves the reading as it is.
+			if got := readDiagResult(diagredact.Bytes([]byte(tt.out))); got != tt.want {
+				t.Fatalf("readDiagResult after removal = %q, want %q", got, tt.want)
+			}
 		})
 	}
 }
@@ -116,6 +121,40 @@ func TestRunDiagReadsTheJSONResult(t *testing.T) {
 	}
 	if len(res.Output) >= len(long) {
 		t.Fatalf("output was not cut: %d bytes", len(res.Output))
+	}
+}
+
+// diagSerial is a made-up GPU serial number.
+const diagSerial = "GPU-SERIAL-KNTEST-0042"
+
+// TestRunDiagRemovesTheSerialNumbers: the output the result keeps names no
+// serial, with or without -j, and the reading comes from DCGM's own bytes.
+func TestRunDiagRemovesTheSerialNumbers(t *testing.T) {
+	withSerial := strings.Replace(diag4("software=Fail:29"), "0000000000000", diagSerial, 1)
+	withSerial = strings.Replace(withSerial, "an example warning", "an example warning for "+diagSerial, 1)
+	for _, tt := range []struct {
+		name, help, out, diag string
+	}{
+		{"json", "  -j, --json  Print the output in a json format\n", withSerial, "v1;result=fail;failed=software:29"},
+		{"json cut short", "  -j, --json  Print the output in a json format\n", withSerial[:len(withSerial)-30], ""},
+		{"text", "Usage: dcgmi diag\n", "| GPU Device Serials | " + diagSerial + " |\n| Deployment | Fail |\n", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			run := &scripted{outputs: []string{tt.help, tt.out}, errs: []error{nil, errors.New("exit status 226")}}
+			e := newTestExecutor(t, "boot-1", run)
+			res, _ := e.Execute(context.Background(), types.Action{ID: "d1", Type: types.ActionRunDiag})
+			if res.Diag != tt.diag {
+				t.Fatalf("diag result = %q, want %q", res.Diag, tt.diag)
+			}
+			for what, text := range map[string]string{"output": res.Output, "error": res.Error} {
+				if strings.Contains(text, diagSerial) {
+					t.Fatalf("the serial number is in the result's %s: %q", what, text)
+				}
+			}
+			if !strings.Contains(res.Output, diagredact.Removed) {
+				t.Fatalf("output = %q; want the serial marked removed", res.Output)
+			}
+		})
 	}
 }
 

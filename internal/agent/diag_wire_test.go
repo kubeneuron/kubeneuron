@@ -21,8 +21,8 @@ import (
 )
 
 // diagWireSerial is a made-up GPU serial number. The client's JSON carries
-// it as DCGM's does, and it must stay in the restricted raw output.
-const diagWireSerial = "KNTEST0000000042"
+// it as DCGM's does; it is kept nowhere.
+const diagWireSerial = "GPU-SERIAL-KNTEST-0042"
 
 // A client that lists --json in its help and fails its software test with
 // DCGM's persistence-mode code, in the layout of DCGM 4 and with our own
@@ -31,7 +31,7 @@ const diagWireClient = `#!/bin/sh
 case "$*" in
 "diag --help") echo "  -j, --json  Print the output in a json format" ;;
 "diag -r 1 -j")
-	echo '{"DCGM Diagnostic":{"test_categories":[{"category":"Example","tests":[{"name":"software","results":[{"status":"Fail","warnings":[{"error_id":29,"warning":"an example warning for KNTEST0000000042"}]}]}]}]},"entity_groups":[{"entity_group":"GPU","entity_group_id":1,"entities":[{"entity_id":0,"serial_num":"KNTEST0000000042"}]}],"metadata":{"version":"4.5.2"}}'
+	echo '{"DCGM Diagnostic":{"test_categories":[{"category":"Example","tests":[{"name":"software","results":[{"status":"Fail","warnings":[{"error_id":29,"warning":"an example warning for GPU-SERIAL-KNTEST-0042"}]}]}]}]},"entity_groups":[{"entity_group":"GPU","entity_group_id":1,"entities":[{"entity_id":0,"serial_num":"GPU-SERIAL-KNTEST-0042"}]}],"metadata":{"version":"4.5.2"}}'
 	exit 1 ;;
 *) echo "unexpected: $*"; exit 2 ;;
 esac
@@ -45,7 +45,8 @@ func TestAgentDiagReadingReachesTheStoreThroughTheWire(t *testing.T) {
 	if err := os.WriteFile(client, []byte(diagWireClient), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	st, err := sqlite.Open(filepath.Join(t.TempDir(), "kn.db"))
+	dbPath := filepath.Join(t.TempDir(), "kn.db")
+	st, err := sqlite.Open(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,12 +95,30 @@ func TestAgentDiagReadingReachesTheStoreThroughTheWire(t *testing.T) {
 	if stored.Result.OK || stored.Result.Diag != "v1;result=fail;failed=software:29" {
 		t.Fatalf("stored result = %+v; want a failed diagnostic read as software:29", stored.Result)
 	}
-	// The serial number is kept in the raw output only: not in the header's
-	// value, the result's error string or either log.
-	if !strings.Contains(stored.Result.Output, diagWireSerial) {
+	// The serial number is kept nowhere: not in the stored output, the
+	// header's value, the error string, either log, the agent's journal,
+	// the store's file or a backup of it.
+	if !strings.Contains(stored.Result.Output, `"serial_num":"[removed]"`) {
 		t.Fatalf("stored output does not hold the client's JSON: %q", stored.Result.Output)
 	}
-	for what, text := range map[string]string{"diag": stored.Result.Diag, "error": stored.Result.Error, "log": logs.String()} {
+	journal, err := os.ReadFile(a.cfg.ActionJournalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(t.TempDir(), "backup.db")
+	if err := st.BackupTo(ctx, backup); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{dbPath, dbPath + "-wal", backup} {
+		data, err := os.ReadFile(path)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if bytes.Contains(data, []byte(diagWireSerial)) {
+			t.Fatalf("the serial number reached %s", filepath.Base(path))
+		}
+	}
+	for what, text := range map[string]string{"output": stored.Result.Output, "diag": stored.Result.Diag, "error": stored.Result.Error, "log": logs.String(), "journal": string(journal)} {
 		if strings.Contains(text, diagWireSerial) {
 			t.Fatalf("the serial number reached the %s: %q", what, text)
 		}

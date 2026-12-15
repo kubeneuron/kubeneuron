@@ -22,6 +22,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/detect"
+	"github.com/kubeneuron/kubeneuron/internal/diagredact"
 	"github.com/kubeneuron/kubeneuron/internal/evidence"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
@@ -905,6 +906,10 @@ func (c *Controller) CompleteAction(r *http.Request, node, actionID, leaseToken 
 	if queued.Action.Type != types.ActionRunDiag {
 		// Only a diagnostic has a DCGM result to read.
 		res.Diag = ""
+	} else {
+		// An agent from before the agent removed them posts the GPUs'
+		// serial numbers in the diagnostic's raw output; none is stored.
+		res.Output, res.Error = diagredact.String(res.Output), diagredact.String(res.Error)
 	}
 	if err := c.store.CompleteClaimedAction(r.Context(), actionID, leaseToken, r.Header.Get(types.AgentBootIDHeader), res); err != nil {
 		return err

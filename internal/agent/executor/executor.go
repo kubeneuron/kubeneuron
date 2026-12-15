@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"github.com/kubeneuron/kubeneuron/internal/agent/dcgm"
+	"github.com/kubeneuron/kubeneuron/internal/diagredact"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -698,7 +699,10 @@ func (e *Executor) runDiag(ctx context.Context, a types.Action, res *types.Actio
 		// Read before the output is cut to its captured size.
 		res.Diag = readDiagResult(out)
 	}
-	res.Output = truncateOutput(out)
+	// The output can name each GPU's serial number. It is removed before
+	// the output is kept anywhere: the journal, the posted result, the
+	// store. The reading above came from the bytes as DCGM printed them.
+	res.Output = truncateOutput(diagredact.Bytes(out))
 	if err != nil {
 		return fmt.Errorf("dcgmi diag -r %s: %w", level, err)
 	}
