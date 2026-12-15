@@ -500,7 +500,7 @@ nothing new and changes nothing.
 
 ## What only real hardware can show
 
-The agent ran the `dcgmi` client configured in `spec.agent.hostTooling`, and a Quick health check completed. Run once on an EKS cluster with one NVIDIA T4.
+The agent ran the `dcgmi` client configured in `spec.agent.hostTooling`, and a Quick health check completed. Seen on an EKS cluster with one NVIDIA T4.
 
 That each component writes these signals on these nodes, with these names and
 reasons, and how long after a fault it writes them. None of the profiles has
