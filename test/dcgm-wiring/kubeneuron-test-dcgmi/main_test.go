@@ -158,6 +158,55 @@ func TestTheAgentReadsTheDoublesResult(t *testing.T) {
 	}
 }
 
+func TestQuickWithPersistenceOff(t *testing.T) {
+	const stock = "diag --host 127.0.0.1:5555 -r 1 -j"
+	for _, tc := range []struct {
+		mode    string
+		reading string
+		ok      bool
+		retry   bool
+	}{
+		{"persistence pmoff", "v1;result=pass;runs=2", true, true},
+		{"persistence pmoff rejectparam", "v1;result=fail;failed=software:29;runs=2", false, true},
+		{"persistence pmoff fail", "v1;result=fail;failed=memory:1,software:29;runs=1", false, false},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("KUBENEURON_TEST_DCGMI_DIR", dir)
+			t.Setenv("KUBENEURON_TEST_DCGMI_AS_CLIENT", "1")
+			if err := os.WriteFile(filepath.Join(dir, "mode"), []byte(tc.mode), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			e := executor.New(&nvml.Fake{})
+			e.DCGMClientPath, e.DCGMEndpoint = os.Args[0], "127.0.0.1:5555"
+			a := types.Action{ID: "h1", Type: types.ActionRunDiag, Params: map[string]string{
+				"health_check_id": "h1", "diag_level": "1", types.QuickPersistenceRetryParam: "true",
+			}}
+			res, _ := e.Execute(context.Background(), a)
+			if res == nil || res.OK != tc.ok || res.Diag != tc.reading || strings.Contains(res.Output, Serial) {
+				t.Fatalf("unexpected Quick result: %+v", res)
+			}
+			want := "diag --help\n" + stock + "\n"
+			if tc.retry {
+				want += stock + " -p software.require_persistence_mode=false\n"
+			}
+			if got := calls(t, dir); got != want {
+				t.Fatalf("calls = %q, want %q", got, want)
+			}
+			prober := dcgm.NewWithEndpoint(os.Args[0], e.DCGMEndpoint)
+			_, ids, err := prober.DiscoverGPUs(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			modes, err := prober.PersistenceModes(context.Background(), ids)
+			enabled, reported := modes[UUID]
+			if err != nil || !reported || enabled {
+				t.Fatalf("after Quick: persistence modes %v, err %v", modes, err)
+			}
+		})
+	}
+}
+
 // Forms the agent does not send are refused, and still recorded.
 func TestOtherFormsAreRefusedAndRecorded(t *testing.T) {
 	dir := t.TempDir()

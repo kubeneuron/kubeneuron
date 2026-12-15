@@ -712,6 +712,24 @@ func (e *Executor) runDiag(ctx context.Context, a types.Action, res *types.Actio
 	// the output is kept anywhere: the journal, the posted result, the
 	// store. The reading above came from the bytes as DCGM printed them.
 	res.Output = capturedOutput(a.Type, diagredact.Bytes(out))
+	quickRetry := level == "1" && a.IncidentID == "" && a.ID != "" && a.Params["health_check_id"] == a.ID &&
+		a.Params[types.QuickPersistenceRetryParam] == "true"
+	if quickRetry {
+		stock, _ := types.ParseDiagResult(res.Diag)
+		stock.Runs = 1
+		if err != nil && ctx.Err() == nil && useJSON && stock.OnlyPersistenceModeFailure() && readDiagResult(out, true) == res.Diag {
+			retryOut, retryErr := e.run(ctx, client, append(args, "-p", "software.require_persistence_mode=false")...)
+			retryReading := readDiagResult(retryOut, true)
+			retryOutput := capturedOutput(a.Type, diagredact.Bytes(retryOut))
+			if retryErr == nil && ctx.Err() == nil && retryReading == types.FormatDiagResult(types.DiagResult{Passed: true}) {
+				res.Diag = types.FormatDiagResult(types.DiagResult{Passed: true, Runs: 2})
+				res.Output = retryOutput
+				return nil
+			}
+			stock.Runs = 2
+		}
+		res.Diag = types.FormatDiagResult(stock)
+	}
 	if err != nil {
 		return fmt.Errorf("dcgmi diag -r %s: %w", level, err)
 	}

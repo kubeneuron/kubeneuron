@@ -13,7 +13,11 @@ func TestParseDiagResult(t *testing.T) {
 		value string
 		want  DiagResult
 	}{
+		{"v1;result=pass;runs=2", DiagResult{Passed: true, Runs: 2}},
+		{"v1;result=fail;failed=software:29;runs=2", DiagResult{Runs: 2, Failed: []DiagFailedTest{{Name: "software", Codes: []int{29}}}}},
 		{"v1;result=pass", DiagResult{Passed: true}},
+		{"v1;result=pass;runs=1", DiagResult{Passed: true, Runs: 1}},
+		{"v1;result=unread;reason=no-json;runs=1", DiagResult{Unread: DiagUnreadNoJSON, Runs: 1}},
 		{"v1;result=fail;failed=software:29", DiagResult{Failed: []DiagFailedTest{{Name: "software", Codes: []int{29}}}}},
 		{"v1;result=fail;failed=memory,software:0+29", DiagResult{Failed: []DiagFailedTest{
 			{Name: "memory"}, {Name: "software", Codes: []int{0, 29}},
@@ -60,6 +64,9 @@ func TestParseDiagResultRefusesNonCanonicalValues(t *testing.T) {
 	for _, value := range []string{
 		"",
 		"v2;result=pass",
+		"v1;result=fail;failed=memory:29;runs=2",
+		"v1;result=unread;reason=empty;runs=2",
+		"v1;result=pass;runs=2;runs=2",
 		"v1",
 		"v1;result=pass;failed=software",
 		"v1;result=fail",

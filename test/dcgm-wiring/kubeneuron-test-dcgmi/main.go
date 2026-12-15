@@ -32,6 +32,7 @@
 //	             other than persistence mode's
 //	persistence  a diag fails: its software test fails with DCGM's error
 //	             code for persistence mode, 29, alone
+//	rejectparam  refuse the persistence-mode diagnostic parameter
 //	helpexit     the diag help is printed as usual and exits with status 1
 //	nojson       the diag help does not list --json, and -j is refused, as
 //	             with a client older than -j
@@ -62,6 +63,8 @@ const Version = "0.0.1-kubeneuron-test"
 // test/replacement/smi gives it.
 const UUID = "GPU-00000000-0000-4000-8000-000000000124"
 
+const persistenceOption = "software.require_persistence_mode=false"
+
 var level = regexp.MustCompile(`^[0-9]+$`)
 
 func main() {
@@ -84,6 +87,11 @@ func run(dir string, args []string, stdout, stderr io.Writer) int {
 	host := len(rest) >= 2 && rest[0] == "--host" && rest[1] != ""
 	if host {
 		rest = rest[2:]
+	}
+	excludePersistence := command == "diag" && len(rest) == 5 && rest[0] == "-r" && rest[1] == "1" &&
+		rest[2] == "-j" && rest[3] == "-p" && rest[4] == persistenceOption
+	if excludePersistence {
+		rest = rest[:3]
 	}
 	switch {
 	case command == "--version" && len(rest) == 0 && !host:
@@ -133,6 +141,12 @@ func run(dir string, args []string, stdout, stderr io.Writer) int {
 		asJSON := len(rest) == 3
 		if asJSON && mode["nojson"] {
 			break
+		}
+		if excludePersistence {
+			if mode["rejectparam"] {
+				break
+			}
+			delete(mode, "persistence")
 		}
 		fail := mode["fail"] || mode["persistence"]
 		if asJSON {

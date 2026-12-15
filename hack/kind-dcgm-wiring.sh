@@ -20,10 +20,10 @@
 #      although the synthetic GPU cannot be reset. DryRun and pause block
 #      Quick with their own reasons and allow Passive. Pause also cancels a
 #      queued Quick before the agent receives it, and a Quick completes after
-#      returning to Enabled. When the double fails its memory test, or its
-#      software test with persistence mode's code alone, the Quick fails with
-#      the outcome for that, also when its help exits non-zero after
-#      listing --json; when its help does not list --json, the agent
+#      returning to Enabled. A memory failure takes one run. A sole software
+#      failure with code 29 takes two: a passing retry records the exclusion,
+#      and a rejected parameter preserves the first failure. Both cases leave
+#      persistence mode off. When help does not list --json, the agent
 #      runs it without -j and the Quick completes as before -j, and when it
 #      then fails, the Quick says that its result could not be read, or,
 #      while the worker's report says persistence mode is off, that the
@@ -77,6 +77,7 @@ readonly DOUBLE_SERIAL=KNTEST-DOUBLE-SERIAL-0001
 # The outcomes of a Quick health check, as internal/operations writes them.
 readonly QUICK_COMPLETED="diagnostic action completed; raw result retained as restricted evidence"
 readonly QUICK_PASSED="diagnostic completed; the DCGM tests that ran passed"
+readonly QUICK_EXCLUDED="diagnostic completed on a second run without DCGM's persistence-mode requirement; the DCGM tests that ran passed. In the first run DCGM's software test failed: DCGM reported that persistence mode is disabled for a GPU on the node. See docs/operations.md#gpu-persistence-mode-and-dcgms-software-test. This outcome does not say that persistence mode is on"
 readonly QUICK_FAILED_MEMORY="DCGM's memory test failed"
 readonly QUICK_UNREAD_NOJSON="diagnostic failed and its result could not be read: the DCGM client on this node has no JSON output for diagnostics. This outcome does not say that the GPU is faulty. Use a DCGM version whose dcgmi diag accepts --json, then run the check again"
 # The double's one GPU has index 0.
@@ -476,31 +477,47 @@ wait_for "health check $health to finish" health_check "$health" '.state != "que
 health_check "$health" '.state == "completed"' ||
 	die "health check $health ended $("$JQ_BIN" -c '{state, outcome}' "$work/$health.json")"
 one_diag "$before" "health check $health"
-"$JQ_BIN" -e --arg outcome "$QUICK_PASSED" '.outcome == $outcome' "$work/$health.json" >/dev/null ||
+"$JQ_BIN" -e --arg outcome "$QUICK_PASSED" '.outcome == $outcome and .diag_runs == 1 and .diag_reading == null' "$work/$health.json" >/dev/null ||
 	die "health check $health completed with: $("$JQ_BIN" -r .outcome "$work/$health.json")"
 note "PASS: kubeneuronctl health-check --profile Quick ran the double as diag --host $ENDPOINT -r 1 -j and completed: $QUICK_PASSED"
 
-# quick_in_mode <mode> <state> <outcome> [<arguments>]: with the double in
+# quick_in_mode <mode> <state> <outcome> [<arguments> [<runs>]]: with the double in
 # <mode>, a Quick health check ends in <state> with <outcome>, and the double
 # ran `diag --host <dcgmEndpoint> <arguments>`.
 quick_in_mode() {
-	local mode=$1 state=$2 outcome=$3 args=${4:--r 1 -j}
+	local mode=$1 state=$2 outcome=$3 args=${4:--r 1 -j} runs=${5:-1} reading=''
+	[[ $outcome != "$QUICK_EXCLUDED" ]] || reading=persistence-mode-excluded
 	"$DOCKER_BIN" exec "$worker" sh -c "printf '%s\n' '$mode' >$RECORD/mode"
 	before=$(diag_calls)
 	quick "$work/health-$mode.json"
 	health=$("$JQ_BIN" -e -r 'select(.state == "queued") | .id' "$work/health-$mode.json") ||
 		die "the Quick health check in mode $mode was not queued: $("$JQ_BIN" -c '{state, outcome}' "$work/health-$mode.json")"
 	wait_for "health check $health to finish" health_check "$health" '.state != "queued"'
-	health_check "$health" '.state == $state and .outcome == $outcome' --arg state "$state" --arg outcome "$outcome" ||
+	health_check "$health" '.state == $state and .outcome == $outcome and .diag_runs == $runs and (.diag_reading // "") == $reading' \
+		--arg state "$state" --arg outcome "$outcome" --argjson runs "$runs" --arg reading "$reading" ||
 		die "health check $health in mode $mode ended $("$JQ_BIN" -c '{state, outcome}' "$work/$health.json")"
-	one_diag "$before" "health check $health in mode $mode" "$args"
+	if [[ $runs == 2 ]]; then
+		local stock="diag --host $ENDPOINT $args"
+		calls >"$work/calls"
+		[[ $(grep -c '^diag --host ' "$work/calls") == $((before + 2)) &&
+			$(grep '^diag ' "$work/calls" | tail -3) == "$(printf '%s\n' 'diag --help' "$stock" "$stock -p software.require_persistence_mode=false")" ]] ||
+			die "expected stock and parameterized diagnostics for $health"
+		persistence_state disabled true || die "expected mode off and its readiness hint after $health"
+	else
+		one_diag "$before" "health check $health in mode $mode" "$args"
+	fi
 	"$DOCKER_BIN" exec "$worker" rm -f "$RECORD/mode"
 	note "PASS: with the double in mode $mode, a Quick health check ran diag --host $ENDPOINT $args and ended $state: $outcome"
 }
 quick_in_mode fail failed "$QUICK_FAILED_MEMORY"
-quick_in_mode persistence failed "$QUICK_PERSISTENCE"
-quick_in_mode 'helpexit persistence' failed "$QUICK_PERSISTENCE"
+persistence_in_mode 'persistence pmoff' disabled true keep
+quick_in_mode 'persistence pmoff' completed "$QUICK_EXCLUDED" "-r 1 -j" 2
+persistence_in_mode 'helpexit persistence pmoff rejectparam' disabled true keep
+quick_in_mode 'helpexit persistence pmoff rejectparam' failed "$QUICK_PERSISTENCE" "-r 1 -j" 2
 quick_in_mode nojson completed "$QUICK_COMPLETED" "-r 1"
+# Wait for a mode-on report before checking the no-JSON outcome. The
+# preceding retry cases left a fresh mode-off report in the controller.
+persistence_in_mode 'nojson fail' enabled false keep
 quick_in_mode 'nojson fail' failed "$QUICK_UNREAD_NOJSON" "-r 1"
 # The mode stays pmoff from the report to the check's end, so the report the
 # controller reads when the result arrives is fresh and says off.

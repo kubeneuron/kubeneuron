@@ -3,6 +3,7 @@
 package types
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -20,6 +21,10 @@ import (
 // "v1;result=unread;reason=no-json". Nothing of dcgmi's message text
 // travels in it.
 const AgentDiagResultHeader = "X-KubeNeuron-Diag-Result"
+
+// QuickPersistenceRetryParam opts a user-requested Quick action into a result
+// the issuing controller understands, including during a rolling upgrade.
+const QuickPersistenceRetryParam = "retry_without_persistence_requirement"
 
 // Limits of a DiagResult. ParseDiagResult refuses a value beyond them, and
 // the agent stays inside them.
@@ -48,6 +53,9 @@ const (
 
 // DiagResult is the agent's reading of a DCGM diagnostic.
 type DiagResult struct {
+	// Runs counts diagnostic invocations for an opted-in Quick action.
+	// Zero means the agent did not report a count.
+	Runs int
 	// Unread, when not empty, is why the agent could not read the result:
 	// one of the DiagUnread reasons. Passed, Failed and Unnamed are then
 	// empty.
@@ -61,6 +69,12 @@ type DiagResult struct {
 	// Unnamed counts the failed tests whose names could not be carried:
 	// outside the grammar, or beyond MaxDiagFailedTests.
 	Unnamed int
+}
+
+// OnlyPersistenceModeFailure reports whether software failed with code 29 alone.
+func (r DiagResult) OnlyPersistenceModeFailure() bool {
+	return !r.Passed && r.Unread == "" && r.Unnamed == 0 && len(r.Failed) == 1 &&
+		r.Failed[0].Name == "software" && slices.Equal(r.Failed[0].Codes, []int{29})
 }
 
 // DiagFailedTest is one failed test and DCGM's error codes for it.
@@ -89,6 +103,19 @@ func ValidDiagTestName(name string) bool {
 // FormatDiagResult writes r in the header's canonical form. It returns ""
 // for a result that ParseDiagResult would refuse.
 func FormatDiagResult(r DiagResult) string {
+	suffix := ""
+	switch r.Runs {
+	case 0:
+	case 1:
+		suffix = ";runs=1"
+	case 2:
+		if !r.Passed && !r.OnlyPersistenceModeFailure() {
+			return ""
+		}
+		suffix = ";runs=2"
+	default:
+		return ""
+	}
 	var b strings.Builder
 	b.WriteString("v1;result=")
 	if r.Unread != "" {
@@ -96,7 +123,7 @@ func FormatDiagResult(r DiagResult) string {
 		case r.Passed || len(r.Failed) > 0 || r.Unnamed != 0:
 			return ""
 		case r.Unread == DiagUnreadNoJSON, r.Unread == DiagUnreadEmpty, r.Unread == DiagUnreadUnreadable:
-			return "v1;result=unread;reason=" + r.Unread
+			return "v1;result=unread;reason=" + r.Unread + suffix
 		default:
 			return ""
 		}
@@ -106,7 +133,7 @@ func FormatDiagResult(r DiagResult) string {
 			return ""
 		}
 		b.WriteString("pass")
-		return b.String()
+		return b.String() + suffix
 	}
 	b.WriteString("fail")
 	if len(r.Failed) == 0 && r.Unnamed == 0 || len(r.Failed) > MaxDiagFailedTests ||
@@ -143,7 +170,7 @@ func FormatDiagResult(r DiagResult) string {
 	if b.Len() > MaxDiagResultBytes {
 		return ""
 	}
-	return b.String()
+	return b.String() + suffix
 }
 
 // ParseDiagResult reads a header value. Only the canonical form of a result
@@ -153,17 +180,32 @@ func FormatDiagResult(r DiagResult) string {
 // reason outside the closed set reads as DiagUnreadUnreadable, so a later
 // agent's new reason still says the result was not read.
 func ParseDiagResult(value string) (DiagResult, bool) {
-	if value == "" || len(value) > MaxDiagResultBytes {
+	if value == "" || len(value) > MaxDiagResultBytes+len(";runs=2") {
 		return DiagResult{}, false
 	}
-	parts := strings.Split(value, ";")
+	base := value
+	var r DiagResult
+	if pos := strings.LastIndex(value, ";runs="); pos >= 0 {
+		switch value[pos:] {
+		case ";runs=1":
+			r.Runs = 1
+		case ";runs=2":
+			r.Runs = 2
+		default:
+			return DiagResult{}, false
+		}
+		base = value[:pos]
+	}
+	if len(base) > MaxDiagResultBytes {
+		return DiagResult{}, false
+	}
+	parts := strings.Split(base, ";")
 	if len(parts) < 2 || parts[0] != "v1" {
 		return DiagResult{}, false
 	}
-	var r DiagResult
 	switch parts[1] {
 	case "result=unread":
-		if len(parts) != 3 || !strings.HasPrefix(parts[2], "reason=") {
+		if r.Runs == 2 || len(parts) != 3 || !strings.HasPrefix(parts[2], "reason=") {
 			return DiagResult{}, false
 		}
 		switch reason := strings.TrimPrefix(parts[2], "reason="); reason {

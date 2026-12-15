@@ -51,7 +51,7 @@ type diagJSONWarning struct {
 // it does not know, no test that passed or failed, or a status other than
 // Pass, Fail, Skip and Not Run, in a result or a test's summary, without a
 // Fail.
-func readDiagResult(out []byte) string {
+func readDiagResult(out []byte, strict bool) string {
 	if len(out) > maxDiagJSONBytes {
 		return ""
 	}
@@ -69,7 +69,11 @@ func readDiagResult(out []byte) string {
 		return ""
 	}
 	var root map[string]json.RawMessage
-	if err := json.NewDecoder(bytes.NewReader(out[start:])).Decode(&root); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(out[start:]))
+	if err := decoder.Decode(&root); err != nil {
+		return ""
+	}
+	if strict && len(bytes.TrimSpace(out[start+int(decoder.InputOffset()):])) > 0 {
 		return ""
 	}
 	var raw json.RawMessage
@@ -93,9 +97,15 @@ func readDiagResult(out []byte) string {
 	failed := map[string][]int{}
 	for _, category := range diag.TestCategories {
 		for _, test := range category.Tests {
+			if strict && len(test.Results) == 0 && test.Summary == nil {
+				return ""
+			}
 			fail := false
 			var codes []int
 			for _, r := range test.Results {
+				if strict && !retryWarningsOK(r.Status, r.Warnings, false) {
+					return ""
+				}
 				switch diagStatus(r.Status) {
 				case "pass":
 					passed = true
@@ -108,6 +118,9 @@ func readDiagResult(out []byte) string {
 				}
 			}
 			if test.Summary != nil {
+				if strict && !retryWarningsOK(test.Summary.Status, test.Summary.Warnings, fail) {
+					return ""
+				}
 				// The summary's status counts as a row's does, so a Warn
 				// there keeps the result from reading as passed.
 				switch diagStatus(test.Summary.Status) {
@@ -122,6 +135,9 @@ func readDiagResult(out []byte) string {
 			if !fail {
 				continue
 			}
+			if strict && !strings.EqualFold(strings.TrimSpace(test.Name), "software") {
+				return ""
+			}
 			name := diagTestName(test.Name)
 			if !types.ValidDiagTestName(name) {
 				result.Unnamed++
@@ -129,6 +145,9 @@ func readDiagResult(out []byte) string {
 			}
 			failed[name] = append(failed[name], codes...)
 		}
+	}
+	if strict && unknown {
+		return ""
 	}
 	switch {
 	case len(failed) > 0 || result.Unnamed > 0:
@@ -153,6 +172,24 @@ func readDiagResult(out []byte) string {
 	}
 	result.Unnamed = min(result.Unnamed, types.MaxDiagUnnamed)
 	return types.FormatDiagResult(result)
+}
+
+// The compact stock reading can discard unknown warning codes. The retry
+// must account for each failed row. A summary can repeat that row's failure
+// without listing its warnings a second time.
+func retryWarningsOK(status string, warnings []diagJSONWarning, failedRow bool) bool {
+	if diagStatus(status) != "fail" {
+		return len(warnings) == 0
+	}
+	if len(warnings) == 0 {
+		return failedRow
+	}
+	for _, w := range warnings {
+		if w.ErrorID == nil || *w.ErrorID != 29 {
+			return false
+		}
+	}
+	return true
 }
 
 func appendCodes(codes []int, warnings []diagJSONWarning) []int {
@@ -197,7 +234,7 @@ func diagReading(useJSON, helpRead bool, out []byte) string {
 	reason := types.DiagUnreadUnreadable
 	switch {
 	case useJSON:
-		if diag := readDiagResult(out); diag != "" {
+		if diag := readDiagResult(out, false); diag != "" {
 			return diag
 		}
 		if len(bytes.TrimSpace(out)) == 0 {

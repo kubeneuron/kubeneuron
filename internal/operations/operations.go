@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1778,6 +1777,8 @@ type HealthCheckRun struct {
 	Deadline           time.Time          `json:"deadline"`
 	EvidenceDigest     string             `json:"evidence_digest,omitempty"`
 	Outcome            string             `json:"outcome,omitempty"`
+	DiagRuns           int                `json:"diag_runs,omitempty"`
+	DiagReading        string             `json:"diag_reading,omitempty"`
 	CreatedAt          time.Time          `json:"created_at"`
 	UpdatedAt          time.Time          `json:"updated_at"`
 	CompletedAt        *time.Time         `json:"completed_at,omitempty"`
@@ -1945,6 +1946,9 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 				queuedAction = &types.Action{
 					ID: run.ActionID, Type: types.ActionRunDiag, Timeout: deadline.Sub(now),
 					Params: map[string]string{"diag_level": diagLevel, "health_check_id": run.ID, "device_id": request.DeviceID},
+				}
+				if request.Profile == HealthCheckQuick {
+					queuedAction.Params[types.QuickPersistenceRetryParam] = "true"
 				}
 			}
 		}
@@ -2374,6 +2378,14 @@ func (m *Manager) reconcileQueuedHealthChecks(ctx context.Context, stopReason de
 				run.State, run.Outcome, run.EvidenceDigest, diagReading = diagnosticActionResultSummary(queued.Result, func() []int {
 					return m.persistenceModeOffGPUs(ctx, run.Node)
 				})
+				if run.Profile == HealthCheckQuick && queued.Result != nil {
+					if diag, ok := types.ParseDiagResult(queued.Result.Diag); ok {
+						run.DiagRuns = diag.Runs
+						if diag.Runs == 2 {
+							run.DiagReading = diagReading
+						}
+					}
+				}
 				changed = true
 			case queued.Dead:
 				run.State, run.Outcome, changed = "failed", "diagnostic action exhausted its lease retry budget", true
@@ -2426,6 +2438,12 @@ func (m *Manager) reconcileQueuedHealthChecks(ctx context.Context, stopReason de
 				var details map[string]string
 				if diagReading != "" {
 					details = map[string]string{"diag_reading": diagReading}
+				}
+				if run.DiagRuns != 0 {
+					if details == nil {
+						details = map[string]string{}
+					}
+					details["diag_runs"] = strconv.Itoa(run.DiagRuns)
 				}
 				return m.auditThrough(ctx, w, types.ResourceHealthCheckRun, run.ID, "system", "complete", "", run.DecisionSnapshotID, details, run.Outcome)
 			})
@@ -2522,10 +2540,10 @@ func (m *Manager) settleTimedOutHealthChecks(ctx context.Context) error {
 // material. The queue remains the restricted raw-evidence store; this product
 // summary carries a content digest and a concise, safe outcome instead.
 //
-// reading is the audit detail diag_reading of a failed diagnostic whose
-// result the agent could not read: one of a fixed set of tokens, or "".
-// persistenceOff is asked only then, and gives the indices of the GPUs a
-// fresh NVIDIA report of the node says have persistence mode off.
+// reading supplies the fixed diag_reading token for an unreadable failure
+// or a successful retry that excluded the persistence-mode requirement.
+// For unreadable failures, persistenceOff supplies the indices of GPUs
+// reported with persistence mode off in a fresh NVIDIA report.
 func diagnosticActionResultSummary(result *types.ActionResult, persistenceOff func() []int) (state, outcome, evidence, reading string) {
 	if result == nil {
 		return "failed", "diagnostic action completed without a result", "", ""
@@ -2538,6 +2556,9 @@ func diagnosticActionResultSummary(result *types.ActionResult, persistenceOff fu
 	// comes from the exit status alone, as it did before the reading.
 	diag, read := types.ParseDiagResult(result.Diag)
 	if result.OK {
+		if read && diag.Passed && diag.Runs == 2 {
+			return "completed", diagPersistenceExcludedOutcome, evidence, "persistence-mode-excluded"
+		}
 		if read && diag.Passed {
 			return "completed", diagPassedOutcome, evidence, ""
 		}
@@ -2608,18 +2629,15 @@ func diagUnreadPersistenceOutcome(gpus []int) string {
 		"see docs/operations.md#gpu-persistence-mode-and-dcgms-software-test. This outcome does not say that the GPU is faulty"
 }
 
-// dcgmErrorPersistenceMode is DCGM's error code (dcgmError_t) for a GPU whose
-// persistence mode is disabled.
-const dcgmErrorPersistenceMode = 29
-
 // maxDiagTestsShown is how many failed tests an outcome names.
 const maxDiagTestsShown = 3
 
 // The outcomes of a DCGM diagnostic the agent read, in product's words. They
 // name the test only: none says whether a GPU is healthy or faulty.
 const (
-	diagPassedOutcome       = "diagnostic completed; the DCGM tests that ran passed"
-	diagUnreadNoJSONOutcome = "diagnostic failed and its result could not be read: the DCGM client on this node has no JSON output for diagnostics. " +
+	diagPersistenceExcludedOutcome = "diagnostic completed on a second run without DCGM's persistence-mode requirement; the DCGM tests that ran passed. In the first run DCGM's software test failed: DCGM reported that persistence mode is disabled for a GPU on the node. See docs/operations.md#gpu-persistence-mode-and-dcgms-software-test. This outcome does not say that persistence mode is on"
+	diagPassedOutcome              = "diagnostic completed; the DCGM tests that ran passed"
+	diagUnreadNoJSONOutcome        = "diagnostic failed and its result could not be read: the DCGM client on this node has no JSON output for diagnostics. " +
 		"This outcome does not say that the GPU is faulty. Use a DCGM version whose dcgmi diag accepts --json, then run the check again"
 	diagUnreadOutcome = "diagnostic failed and its result could not be read on this node. " +
 		"This outcome does not say that the GPU is faulty. Inspect restricted agent evidence by action ID"
@@ -2648,8 +2666,7 @@ var diagTestNames = map[string]bool{
 func diagFailedOutcome(diag types.DiagResult) string {
 	// Persistence mode only when it is the whole story: the one failed test
 	// is software, with that code and no other.
-	if diag.Unnamed == 0 && len(diag.Failed) == 1 && diag.Failed[0].Name == "software" &&
-		slices.Equal(diag.Failed[0].Codes, []int{dcgmErrorPersistenceMode}) {
+	if diag.OnlyPersistenceModeFailure() {
 		return diagPersistenceOutcome
 	}
 	var names []string

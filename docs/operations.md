@@ -1524,7 +1524,8 @@ does not claim it caused the failure. The health check still ends as `failed`,
 because the state follows the exit status of the diagnostic. An agent of an
 earlier version does not send the reading, and the outcome is then as before.
 A failed `RunDiag` step of a playbook is not changed by this. The audit record
-of the health check carries the reading as `diag_reading`.
+of the health check carries the reading as `diag_reading`. It also carries `diag_runs`, the number of diagnostic runs the agent made
+for the health check, when the agent reports it.
 
 ### Roles for Extended health checks and autonomy approvals
 
@@ -2214,7 +2215,27 @@ a Quick health check completed. On an EKS cluster with one NVIDIA T4, the test
 found persistence mode on: no hint was shown, and a Quick health check
 completed. KubeNeuron does not change persistence mode. A mode turned on by hand
 applies to that node only: a replacement node starts with the mode its driver
-installation gives it. Where the agent has a DCGM client that
+installation gives it.
+
+A Quick health check that you request runs DCGM's level 1 as it is. If the
+only failed test is DCGM's software test and its only error is that
+persistence mode is disabled, the agent runs the diagnostic once more with
+DCGM's parameter `software.require_persistence_mode=false`, which leaves that
+one requirement out. If the second run passes, the health check ends as
+`completed`, and its outcome says that it completed on a second run without
+the persistence-mode requirement and that the first run reported persistence
+mode disabled; its record carries `diag_reading` `persistence-mode-excluded`
+and `diag_runs` `2`, so a script can tell it from a health check that passed
+in one run. If the DCGM client or engine on the node does not accept the
+parameter, or the second run fails for any reason, the health check ends as
+`failed` with the outcome of the first run, and `diag_runs` is `2`.
+Persistence mode stays as it was: KubeNeuron does not change it, and the
+readiness hint is still shown. An Extended health check and a `RunDiag` step
+of a playbook run once, as before. We read the parameter in the source of DCGM
+4.5.2; other DCGM versions may not have it. Checked in unit tests and rehearsed on
+a kind cluster with a stand-in DCGM client; not run on a live cluster.
+
+Where the agent has a DCGM client that
 answers and DCGM reports a GPU with persistence mode off, the node's readiness
 says so: under the table of `kubeneuronctl readiness`, in `hints` of
 `kubeneuronctl readiness <node>`, and under the node's reasons on the panel's

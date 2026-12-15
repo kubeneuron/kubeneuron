@@ -76,11 +76,11 @@ func TestReadDiagResult(t *testing.T) {
 			`"version":"3.3.9"}`, "v1;result=fail;failed=gpu_memory:12"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := readDiagResult([]byte(tt.out)); got != tt.want {
+			if got := readDiagResult([]byte(tt.out), false); got != tt.want {
 				t.Fatalf("readDiagResult = %q, want %q", got, tt.want)
 			}
 			// Removing the serial numbers leaves the reading as it is.
-			if got := readDiagResult(diagredact.Bytes([]byte(tt.out))); got != tt.want {
+			if got := readDiagResult(diagredact.Bytes([]byte(tt.out)), false); got != tt.want {
 				t.Fatalf("readDiagResult after removal = %q, want %q", got, tt.want)
 			}
 		})
@@ -92,7 +92,7 @@ func TestReadDiagResultCapsTheFailedTests(t *testing.T) {
 	for i := range types.MaxDiagFailedTests + 1 {
 		tests = append(tests, "t"+strings.Repeat("x", i)+"=Fail")
 	}
-	got, ok := types.ParseDiagResult(readDiagResult([]byte(diag4(tests...))))
+	got, ok := types.ParseDiagResult(readDiagResult([]byte(diag4(tests...)), false))
 	if !ok || len(got.Failed) != types.MaxDiagFailedTests || got.Unnamed != 1 {
 		t.Fatalf("result = %+v, %v; want %d tests and 1 unnamed", got, ok, types.MaxDiagFailedTests)
 	}
@@ -246,7 +246,7 @@ func FuzzReadDiagResult(f *testing.F) {
 	f.Add([]byte("line\n" + diag4("a b=Fail:1+2", "c=Warn")))
 	f.Add([]byte(`{"DCGM GPU Diagnostic":{"test_categories":[{"tests":[{"name":"x","results":[{"status":"Fail"}]}]}]}}`))
 	f.Fuzz(func(t *testing.T, out []byte) {
-		got := readDiagResult(out)
+		got := readDiagResult(out, false)
 		if got == "" {
 			return
 		}
@@ -255,4 +255,64 @@ func FuzzReadDiagResult(f *testing.F) {
 			t.Fatalf("readDiagResult wrote %q, which does not parse", got)
 		}
 	})
+}
+
+func TestQuickPersistenceRetry(t *testing.T) {
+	const help = "  -j, --json  Print JSON"
+	const only = "v1;result=fail;failed=software:29"
+	const pass = "v1;result=pass"
+	const suffix = ";runs=2"
+	stock := diag4("software=Fail:29", "memory=Pass")
+	passed := diag4("software=Pass", "memory=Pass")
+	stockErr := errors.New("exit status 226")
+	rejected := errors.New("private retry error")
+	for _, tc := range []struct {
+		name, level, incident, opt, first, second string
+		firstErr, secondErr                       error
+		want                                      string
+		runs                                      int
+		ok                                        bool
+	}{
+		{"excluded", "1", "", "true", stock, passed, stockErr, nil, pass + suffix, 2, true},
+		{"client rejected option", "1", "", "true", stock, "private retry response", stockErr, rejected, only + suffix, 2, false},
+		{"unreadable retry", "1", "", "true", stock, "private retry response", stockErr, nil, only + suffix, 2, false},
+		{"retry JSON failed with exit zero", "1", "", "true", stock, diag4("memory=Fail:3"), stockErr, nil, only + suffix, 2, false},
+		{"nonzero retry despite pass", "1", "", "true", stock, passed, stockErr, rejected, only + suffix, 2, false},
+		{"stock pass", "1", "", "true", passed, "", nil, nil, pass + ";runs=1", 1, true},
+		{"two failed tests", "1", "", "true", diag4("software=Fail:29", "memory=Fail:3"), "", stockErr, nil, "v1;result=fail;failed=memory:3,software:29" + ";runs=1", 1, false},
+		{"trailing unread result", "1", "", "true", stock + "\n{}", "", stockErr, nil, only + ";runs=1", 1, false},
+		{"trailing unread retry", "1", "", "true", stock, passed + "\n{}", stockErr, nil, only + suffix, 2, false},
+		{"test missing results", "1", "", "true", strings.Replace(stock, `"tests":[`, `"tests":[{"name":"other"},`, 1), "", stockErr, nil, only + ";runs=1", 1, false},
+		{"unknown status alongside failure", "1", "", "true", diag4("software=Fail:29", "memory=Warn"), "", stockErr, nil, only + ";runs=1", 1, false},
+		{"dropped unknown code", "1", "", "true", diag4("software=Fail:29+10000"), "", stockErr, nil, only + ";runs=1", 1, false},
+		{"uncoded failed GPU", "1", "", "true", diag4("software=Fail:29", "software=Fail"), "", stockErr, nil, only + ";runs=1", 1, false},
+		{"stock unread", "1", "", "true", "not JSON", "", stockErr, nil, "v1;result=unread;reason=unreadable" + ";runs=1", 1, false},
+		{"extended", "2", "", "true", stock, "", stockErr, nil, only, 1, false},
+		{"playbook", "1", "incident", "true", stock, "", stockErr, nil, only, 1, false},
+		{"older controller", "1", "", "", stock, "", stockErr, nil, only, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := &scripted{outputs: []string{help, tc.first, tc.second}, errs: []error{nil, tc.firstErr, tc.secondErr}}
+			e := newTestExecutor(t, "boot-1", run)
+			e.DCGMEndpoint = "engine:5555"
+			a := types.Action{ID: "quick", IncidentID: tc.incident, Type: types.ActionRunDiag, Params: map[string]string{"diag_level": tc.level, "health_check_id": "quick", types.QuickPersistenceRetryParam: tc.opt}}
+			res, _ := e.Execute(context.Background(), a)
+			if res.OK != tc.ok || res.Diag != tc.want || len(run.calls) != tc.runs+1 {
+				t.Fatalf("result %+v, calls %v", res, run.calls)
+			}
+			if tc.runs == 2 && run.calls[2] != run.calls[1]+" -p software.require_persistence_mode=false" {
+				t.Fatal(run.calls)
+			}
+			if strings.Contains(res.Output, "0000000000000") || strings.Contains(res.Output+res.Error, "private retry") {
+				t.Fatal("serial or rejected retry output retained")
+			}
+			if tc.runs == 2 && !tc.ok && (res.Error != "dcgmi diag -r 1: exit status 226" || !strings.Contains(res.Output, "example warning")) {
+				t.Fatalf("lost original failure: %+v", res)
+			}
+			_, _ = e.Execute(context.Background(), a)
+			if len(run.calls) != tc.runs+1 {
+				t.Fatal("replay invoked dcgmi")
+			}
+		})
+	}
 }

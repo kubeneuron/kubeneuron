@@ -4,6 +4,7 @@ package operations
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -100,5 +101,50 @@ func TestReadHealthCheckOutcomeRecordsNoReading(t *testing.T) {
 	}
 	if events := healthCheckAudit(t, st, run.ID, "complete"); len(events) != 1 || events[0].Params["diag_reading"] != "" {
 		t.Fatalf("complete audit = %+v; want no diag_reading", events)
+	}
+}
+
+func TestQuickRecordsTheNumberOfRunsAndTheQualifiedOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name, diag, state, outcome, reading string
+		runs                                int
+	}{
+		{"earlier agent", "v1;result=pass", "completed", diagPassedOutcome, "", 0},
+		{"earlier agent software failure", "v1;result=fail;failed=software:29", "failed", diagPersistenceOutcome, "", 0},
+		{"stock pass", "v1;result=pass;runs=1", "completed", diagPassedOutcome, "", 1},
+		{"excluded", "v1;result=pass;runs=2", "completed", diagPersistenceExcludedOutcome, "persistence-mode-excluded", 2},
+		{"retry rejected", "v1;result=fail;failed=software:29;runs=2", "failed", diagPersistenceOutcome, "", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, st, _ := newOperationManager(t)
+			defer func() { _ = st.Close() }()
+			ctx := context.Background()
+			run, _, err := mgr.CreateHealthCheck(ctx, "alice", HealthCheckRequest{Node: "gpu-a", Profile: HealthCheckQuick, Reason: "test", IdempotencyKey: "request"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			act, err := st.ClaimNextAction(ctx, "gpu-a", "", time.Hour)
+			if err != nil || act.Action.Params[types.QuickPersistenceRetryParam] != "true" {
+				t.Fatalf("claim: %+v, %v", act, err)
+			}
+			if err := st.CompleteClaimedAction(ctx, act.Action.ID, act.LeaseToken, "", types.ActionResult{ActionID: act.Action.ID, OK: tc.state == "completed", Diag: tc.diag, Output: "private test evidence"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := mgr.ReconcileHealthChecks(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got, err := mgr.GetHealthCheck(ctx, run.ID)
+			if err != nil || got.State != tc.state || got.Outcome != tc.outcome || got.DiagReading != tc.reading || got.DiagRuns != tc.runs {
+				t.Fatalf("run %+v, err %v", got, err)
+			}
+			ev := healthCheckAudit(t, st, run.ID, "complete")
+			wantCount := ""
+			if tc.runs != 0 {
+				wantCount = strconv.Itoa(tc.runs)
+			}
+			if len(ev) != 1 || ev[0].Params["diag_reading"] != tc.reading || ev[0].Params["diag_runs"] != wantCount {
+				t.Fatal(ev)
+			}
+		})
 	}
 }
