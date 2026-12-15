@@ -396,6 +396,41 @@ func TestSMIEnsureIdle(t *testing.T) {
 		t.Fatalf("busy GPU = %v, want not-idle error", err)
 	}
 
+	// A process listed without its ID: the check cannot tell. It fails in its
+	// own words and is not a not-idle refusal, alone or next to a real PID.
+	for _, out := range []string{"[N/A]\n", "12345\n[N/A]\n", "[Insufficient Permissions]\n", "[N/A]\r\n", "\n123\n\n[N/A]\n"} {
+		unlisted := NewSMI("")
+		unlisted.run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if strings.Contains(strings.Join(args, " "), "query-compute-apps") {
+				return []byte(out), nil
+			}
+			return nil, nil
+		}
+		err := unlisted.EnsureIdle(context.Background(), 0)
+		if want := "cannot tell whether GPU 0 is idle: the process list had a line that is not a process ID"; err == nil || err.Error() != want {
+			t.Fatalf("%q: EnsureIdle = %v, want %q", out, err, want)
+		}
+		if errors.Is(err, ErrNotIdle) || !errors.Is(err, ErrCannotTell) {
+			t.Fatalf("%q: a process without an ID must not count as spared work", out)
+		}
+	}
+
+	// Blank and whitespace-only lines are no process; CRLF line ends are
+	// tolerated on both outcomes.
+	for out, busy := range map[string]bool{"\n": false, " \n\t\n": false, "\r\n": false, "123\r\n": true, "123\n\n 456 \n": true} {
+		probe := NewSMI("")
+		probe.run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if strings.Contains(strings.Join(args, " "), "query-compute-apps") {
+				return []byte(out), nil
+			}
+			return nil, nil
+		}
+		err := probe.EnsureIdle(context.Background(), 0)
+		if busy != errors.Is(err, ErrNotIdle) || !busy && err != nil {
+			t.Fatalf("%q: EnsureIdle = %v, want busy=%v", out, err, busy)
+		}
+	}
+
 	// Probe failure fails closed.
 	failing, _ := newTestSMI(map[string]error{"--query-compute-apps=pid": errors.New("hang")})
 	if err := failing.EnsureIdle(context.Background(), 0); err == nil {

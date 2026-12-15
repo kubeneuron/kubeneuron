@@ -156,8 +156,8 @@ func (c *Controller) syncDegradedTaint(ctx context.Context, inc *types.Incident,
 			return
 		}
 		if err := tainter.RemoveDegradedTaint(ctx, inc.Target.Node); err != nil {
-			c.log.Warn("removing the degraded taint failed; the janitor will retry",
-				"node", inc.Target.Node, "incident", inc.ID, "err", err)
+			c.degradedTaintChangeFailed("removing the degraded taint failed; the janitor will retry",
+				inc.Target.Node, err, "incident", inc.ID)
 		}
 	case from == types.StateOpen, from.Halted():
 		// from == StateOpen is the first non-terminal state the walk routes a
@@ -173,8 +173,8 @@ func (c *Controller) syncDegradedTaint(ctx context.Context, inc *types.Incident,
 		// feature exists to close, re-opened at the moment somebody is actively
 		// working the incident.
 		if err := tainter.ApplyDegradedTaint(ctx, inc.Target.Node, degradedTaintValue(inc), policy.Effect); err != nil {
-			c.log.Warn("marking a node degraded failed; the janitor will retry",
-				"node", inc.Target.Node, "incident", inc.ID, "err", err)
+			c.degradedTaintChangeFailed("marking a node degraded failed; the janitor will retry",
+				inc.Target.Node, err, "incident", inc.ID)
 			return
 		}
 		c.recordTaintOwner(ctx, inc.Target.Node, inc.ID)
@@ -292,7 +292,7 @@ func (c *Controller) reconcileTaintSnapshot(ctx context.Context, recorded map[st
 			continue
 		}
 		if err := tainter.ApplyDegradedTaint(ctx, node, degradedTaintValue(inc), policy.Effect); err != nil {
-			c.log.Warn("marking a node degraded failed, will retry", "node", node, "incident", inc.ID, "err", err)
+			c.degradedTaintChangeFailed("marking a node degraded failed, will retry", node, err, "incident", inc.ID)
 			continue
 		}
 		c.recordTaintOwner(ctx, node, inc.ID)
@@ -420,7 +420,7 @@ func (c *Controller) logDryRunTaintOnce(inc *types.Incident) {
 
 func (c *Controller) removeDegradedTaint(ctx context.Context, tainter platform.NodeTainter, node, why string) {
 	if err := tainter.RemoveDegradedTaint(ctx, node); err != nil {
-		c.log.Warn("removing a degraded taint failed, will retry", "node", node, "err", err)
+		c.degradedTaintChangeFailed("removing a degraded taint failed, will retry", node, err)
 		return
 	}
 	c.log.Info("removed a degraded taint", "node", node, "reason", why)

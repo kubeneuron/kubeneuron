@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package executor
+
+import (
+	"bytes"
+	"encoding/json"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+// maxDiagJSONBytes bounds the output the diagnostic reader parses. A larger
+// output is not read, and the outcome is what it was before the reader.
+const maxDiagJSONBytes = 4 << 20
+
+// diagJSONMembers are the root members `dcgmi diag -j` puts its tests under:
+// "DCGM Diagnostic" in DCGM 4, "DCGM GPU Diagnostic" in DCGM 3.
+var diagJSONMembers = []string{"DCGM Diagnostic", "DCGM GPU Diagnostic"}
+
+type diagJSON struct {
+	TestCategories []struct {
+		Tests []diagJSONTest `json:"tests"`
+	} `json:"test_categories"`
+}
+
+type diagJSONTest struct {
+	Name    string `json:"name"`
+	Results []struct {
+		Status   string            `json:"status"`
+		Warnings []diagJSONWarning `json:"warnings"`
+	} `json:"results"`
+	Summary *struct {
+		Status   string            `json:"status"`
+		Warnings []diagJSONWarning `json:"warnings"`
+	} `json:"test_summary"`
+}
+
+// diagJSONWarning is read for its error code only. The warning's text is
+// DCGM's and never leaves the restricted evidence.
+type diagJSONWarning struct {
+	ErrorID *int `json:"error_id"`
+}
+
+// readDiagResult reads the full output of `dcgmi diag -j`, before it is cut
+// to the captured size, into the header's canonical form. It reads the shape
+// of the JSON only: test names, each result's status and DCGM's error codes.
+// It returns "" when there is nothing it can stand behind: no JSON, a layout
+// it does not know, no test that passed or failed, or a status other than
+// Pass, Fail, Skip and Not Run, in a result or a test's summary, without a
+// Fail.
+func readDiagResult(out []byte) string {
+	if len(out) > maxDiagJSONBytes {
+		return ""
+	}
+	// The client's output is combined with its standard error, so a line
+	// may come before the JSON: it starts at the first line that opens an
+	// object.
+	start := -1
+	for i := 0; i < len(out); i++ {
+		if (i == 0 || out[i-1] == '\n') && out[i] == '{' {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return ""
+	}
+	var root map[string]json.RawMessage
+	if err := json.NewDecoder(bytes.NewReader(out[start:])).Decode(&root); err != nil {
+		return ""
+	}
+	var raw json.RawMessage
+	for _, member := range diagJSONMembers {
+		if v, ok := root[member]; ok {
+			if raw != nil {
+				return ""
+			}
+			raw = v
+		}
+	}
+	var diag diagJSON
+	if raw == nil || json.Unmarshal(raw, &diag) != nil {
+		return ""
+	}
+	var (
+		result  types.DiagResult
+		passed  bool
+		unknown bool
+	)
+	failed := map[string][]int{}
+	for _, category := range diag.TestCategories {
+		for _, test := range category.Tests {
+			fail := false
+			var codes []int
+			for _, r := range test.Results {
+				switch diagStatus(r.Status) {
+				case "pass":
+					passed = true
+				case "fail":
+					fail = true
+					codes = appendCodes(codes, r.Warnings)
+				case "skip", "not_run":
+				default:
+					unknown = true
+				}
+			}
+			if test.Summary != nil {
+				// The summary's status counts as a row's does, so a Warn
+				// there keeps the result from reading as passed.
+				switch diagStatus(test.Summary.Status) {
+				case "fail":
+					fail = true
+					codes = appendCodes(codes, test.Summary.Warnings)
+				case "pass", "skip", "not_run":
+				default:
+					unknown = true
+				}
+			}
+			if !fail {
+				continue
+			}
+			name := diagTestName(test.Name)
+			if !types.ValidDiagTestName(name) {
+				result.Unnamed++
+				continue
+			}
+			failed[name] = append(failed[name], codes...)
+		}
+	}
+	switch {
+	case len(failed) > 0 || result.Unnamed > 0:
+	case passed && !unknown:
+		return types.FormatDiagResult(types.DiagResult{Passed: true})
+	default:
+		return ""
+	}
+	for _, name := range slices.Sorted(maps.Keys(failed)) {
+		if len(result.Failed) == types.MaxDiagFailedTests {
+			result.Unnamed++
+			continue
+		}
+		codes := slices.Compact(slices.Sorted(slices.Values(failed[name])))
+		if len(codes) > types.MaxDiagCodesPerTest {
+			// More codes than the header carries: dropping some could
+			// make the rest read as the whole story, so the test keeps
+			// its name and none of them.
+			codes = nil
+		}
+		result.Failed = append(result.Failed, types.DiagFailedTest{Name: name, Codes: codes})
+	}
+	result.Unnamed = min(result.Unnamed, types.MaxDiagUnnamed)
+	return types.FormatDiagResult(result)
+}
+
+func appendCodes(codes []int, warnings []diagJSONWarning) []int {
+	for _, w := range warnings {
+		if w.ErrorID != nil && *w.ErrorID >= 0 && *w.ErrorID <= types.MaxDiagErrorCode {
+			codes = append(codes, *w.ErrorID)
+		}
+	}
+	return codes
+}
+
+// diagStatus folds a status to lower case with "_" for its spaces, so
+// "Not Run" reads as "not_run".
+func diagStatus(s string) string {
+	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(s)), " ", "_")
+}
+
+// diagTestName folds a test name to the header's grammar: lower case, with
+// every run of other characters as one "_". DCGM 4 names are already in it;
+// DCGM 3 names such as "GPU Memory" become "gpu_memory".
+func diagTestName(s string) string {
+	var b strings.Builder
+	under := false
+	for _, c := range strings.ToLower(strings.TrimSpace(s)) {
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+			b.WriteRune(c)
+			under = false
+		} else if !under && b.Len() > 0 {
+			b.WriteByte('_')
+			under = true
+		}
+	}
+	return strings.TrimSuffix(b.String(), "_")
+}

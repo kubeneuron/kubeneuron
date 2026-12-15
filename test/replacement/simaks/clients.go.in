@@ -460,12 +460,33 @@ func (c *rehearsalClient) publish() {
 	}
 }
 
-// signal writes the runner's file name. A simulator that cannot leaves the
-// runner waiting, so it fails the controller instead.
+// signal writes the runner's file name. The runner reads it as soon as it
+// exists, so it appears whole: written under another name, then renamed. A
+// simulator that cannot leaves the runner waiting, so it fails the
+// controller instead.
 func (o *aksOrder) signal(name, content string) {
-	if err := os.WriteFile(filepath.Join(o.dir, name), []byte(content), 0o644); err != nil {
+	if err := writeWhole(filepath.Join(o.dir, name), content); err != nil {
 		panic(fmt.Sprintf("simulated AKS: %v", err))
 	}
+}
+
+func writeWhole(path, content string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".signal-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	_, err = tmp.WriteString(content)
+	if err == nil {
+		err = tmp.Chmod(0o644)
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // await waits for the runner's file name.

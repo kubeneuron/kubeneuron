@@ -25,6 +25,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/accelerator/nvidia"
 	"github.com/kubeneuron/kubeneuron/internal/agent/actionjournal"
+	"github.com/kubeneuron/kubeneuron/internal/agent/dcgm"
 	"github.com/kubeneuron/kubeneuron/internal/agent/nvml"
 	"github.com/kubeneuron/kubeneuron/internal/httpapi/httpapitest"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
@@ -2147,4 +2148,204 @@ func TestSignalSourceReportDCGMClient(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An inventory attribute reaches the report copied rather than shared, and
+// the report still validates.
+func TestReportDevicesCarriesPersistenceMode(t *testing.T) {
+	inventory := eligibleNVIDIAPreflight(time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)).Inventory
+	inventory.Devices[0].Attributes[types.DeviceAttributeNVIDIAPersistenceMode] = types.PersistenceModeDisabled
+	devices, err := reportDevices(inventory.Devices)
+	if err != nil {
+		t.Fatalf("reportDevices() error = %v", err)
+	}
+	if got := devices[0].Attributes[types.DeviceAttributeNVIDIAPersistenceMode]; got != types.PersistenceModeDisabled {
+		t.Fatalf("reported persistence mode = %q, want %q", got, types.PersistenceModeDisabled)
+	}
+	inventory.Devices[0].Attributes[types.DeviceAttributeNVIDIAPersistenceMode] = types.PersistenceModeEnabled
+	if got := devices[0].Attributes[types.DeviceAttributeNVIDIAPersistenceMode]; got != types.PersistenceModeDisabled {
+		t.Fatalf("report shares the adapter's attribute map: %q", got)
+	}
+}
+
+// The prober the agent builds must keep the persistence mode reader, or
+// every report silently loses the mode.
+var _ persistenceModeReader = (*dcgm.Prober)(nil)
+
+// persistenceRuntimeProber is a runtime prober that also reads persistence
+// modes, for DCGM GPU ID 0 as GPU-0001 unless ids says otherwise.
+type persistenceRuntimeProber struct {
+	staticRuntimeVersionProber
+	modes map[string]bool
+	err   error
+	ids   map[int]string
+	calls *[]string
+}
+
+func (p persistenceRuntimeProber) GPUCount(context.Context) (int, error) {
+	panic("GPUCount called on a prober that discovers GPU IDs")
+}
+
+func (p persistenceRuntimeProber) DiscoverGPUs(ctx context.Context) (int, map[int]string, error) {
+	p.record("discovery")
+	ids := p.ids
+	if ids == nil {
+		ids = map[int]string{0: "GPU-0001"}
+	}
+	return p.gpus, ids, p.err
+}
+
+func (p persistenceRuntimeProber) PersistenceModes(_ context.Context, ids map[int]string) (map[string]bool, error) {
+	p.record("dmon")
+	modes := map[string]bool{}
+	for uuid, enabled := range p.modes {
+		for _, known := range ids {
+			if known == uuid {
+				modes[uuid] = enabled
+			}
+		}
+	}
+	return modes, p.err
+}
+
+func (p persistenceRuntimeProber) record(call string) {
+	if p.calls != nil {
+		*p.calls = append(*p.calls, call)
+	}
+}
+
+// The persistence mode on the wire is DCGM's, and only from an engine whose
+// GPUs are the inventory's. Where nvidia-persistenced keeps the mode on,
+// nvidia-smi in the agent's container can say off; an attribute that reached
+// the inventory any other way is not reported.
+func TestNVIDIAReportTakesPersistenceModeFromDCGM(t *testing.T) {
+	clock := &testClock{now: time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)}
+	a := newTestAgent(t, "http://controller.invalid", clock, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	attested := staticRuntimeVersionProber{version: "gpu-operator-v24.9.2", gpus: 1}
+	for _, tc := range []struct {
+		name   string
+		prober runtimeVersionProber
+		want   string
+	}{
+		{"DCGM says enabled", persistenceRuntimeProber{staticRuntimeVersionProber: attested, modes: map[string]bool{"GPU-0001": true}}, types.PersistenceModeEnabled},
+		{"DCGM says disabled", persistenceRuntimeProber{staticRuntimeVersionProber: attested, modes: map[string]bool{"GPU-0001": false}}, types.PersistenceModeDisabled},
+		{"DCGM read no mode for the GPU", persistenceRuntimeProber{staticRuntimeVersionProber: attested, modes: map[string]bool{"GPU-other": false}}, ""},
+		{"the read failed", failingPersistenceRead{persistenceRuntimeProber{staticRuntimeVersionProber: attested, modes: map[string]bool{"GPU-0001": false}}}, ""},
+		{"the read timed out", timedOutPersistenceRead{persistenceRuntimeProber{staticRuntimeVersionProber: attested, modes: map[string]bool{"GPU-0001": false}}}, ""},
+		{"discovery maps another UUID to the ID", persistenceRuntimeProber{staticRuntimeVersionProber: attested, modes: map[string]bool{"GPU-0001": false}, ids: map[int]string{0: "GPU-other"}}, ""},
+		{"discovery found other GPUs", persistenceRuntimeProber{staticRuntimeVersionProber: staticRuntimeVersionProber{version: "gpu-operator-v24.9.2", gpus: 2}, modes: map[string]bool{"GPU-0001": false}}, ""},
+		{"DCGM did not answer", persistenceRuntimeProber{staticRuntimeVersionProber: staticRuntimeVersionProber{err: errors.New("no host engine")}, modes: map[string]bool{"GPU-0001": false}}, ""},
+		{"a prober without the reader", attested, ""},
+		{"no prober", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := eligibleNVIDIAPreflight(clock.Now())
+			snapshot.Inventory.Devices[0].Attributes[types.DeviceAttributeNVIDIAPersistenceMode] = types.PersistenceModeDisabled
+			a.nvidia = &nvidiaObservation{
+				preflight:      staticNVIDIAPreflight{report: snapshot},
+				runtimeProber:  tc.prober,
+				driverVersion:  "550.54.15",
+				runtimeVersion: "gpu-operator-v24.9.2",
+				profileDigest:  "sha256:profile",
+			}
+			report, err := a.nvidiaAcceleratorReport(context.Background())
+			if err != nil {
+				t.Fatalf("nvidiaAcceleratorReport() error = %v", err)
+			}
+			mode, present := report.Devices[0].Attributes[types.DeviceAttributeNVIDIAPersistenceMode]
+			if mode != tc.want || present != (tc.want != "") {
+				t.Fatalf("reported persistence mode = %q (present %v), want %q", mode, present, tc.want)
+			}
+			if report.Devices[0].Attributes[types.DeviceAttributeNVIDIAGPUIndex] != "0" {
+				t.Fatalf("report lost the GPU index: %+v", report.Devices[0].Attributes)
+			}
+		})
+	}
+}
+
+// failingPersistenceRead discovers GPUs and fails to read their modes.
+type failingPersistenceRead struct{ persistenceRuntimeProber }
+
+func (p failingPersistenceRead) PersistenceModes(context.Context, map[int]string) (map[string]bool, error) {
+	return map[string]bool{"GPU-0001": false}, errors.New("dcgmi dmon -e 66: exit status 255 (output: Error: unable to connect to host engine)")
+}
+
+// timedOutPersistenceRead discovers GPUs and its mode read ends at its own
+// bound, as a dcgmi dmon that hangs does.
+type timedOutPersistenceRead struct{ persistenceRuntimeProber }
+
+func (p timedOutPersistenceRead) PersistenceModes(context.Context, map[int]string) (map[string]bool, error) {
+	return nil, fmt.Errorf("dcgmi dmon -e 66: %w", context.DeadlineExceeded)
+}
+
+// One discovery per report serves both the GPU count and the persistence
+// mode, and a mode reading is reused for persistenceModeReadEvery: dmon
+// takes seconds and the mode seldom changes. It is read again when the
+// interval ends, when discovery maps other GPU IDs, and after a report that
+// DCGM did not attest. A failed read is logged without DCGM's error text.
+func TestNVIDIAReportReusesThePersistenceModeReading(t *testing.T) {
+	clock := &testClock{now: time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)}
+	var logs bytes.Buffer
+	a := newTestAgent(t, "http://controller.invalid", clock, slog.New(slog.NewTextHandler(&logs, nil)))
+	var calls []string
+	prober := persistenceRuntimeProber{
+		staticRuntimeVersionProber: staticRuntimeVersionProber{version: "gpu-operator-v24.9.2", gpus: 1},
+		modes:                      map[string]bool{"GPU-0001": false},
+		calls:                      &calls,
+	}
+	a.nvidia = &nvidiaObservation{
+		preflight:      staticNVIDIAPreflight{report: eligibleNVIDIAPreflight(clock.Now())},
+		runtimeProber:  prober,
+		driverVersion:  "550.54.15",
+		runtimeVersion: "gpu-operator-v24.9.2",
+		profileDigest:  "sha256:profile",
+	}
+	report := func(step string, wantMode string, wantCalls ...string) {
+		t.Helper()
+		calls = nil
+		got, err := a.nvidiaAcceleratorReport(context.Background())
+		if err != nil {
+			t.Fatalf("%s: nvidiaAcceleratorReport() error = %v", step, err)
+		}
+		if mode := got.Devices[0].Attributes[types.DeviceAttributeNVIDIAPersistenceMode]; mode != wantMode {
+			t.Fatalf("%s: persistence mode = %q, want %q", step, mode, wantMode)
+		}
+		if !slices.Equal(calls, wantCalls) {
+			t.Fatalf("%s: DCGM calls = %q, want %q", step, calls, wantCalls)
+		}
+	}
+	report("first report", types.PersistenceModeDisabled, "discovery", "dmon")
+	prober.modes = map[string]bool{"GPU-0001": true}
+	a.nvidia.runtimeProber = prober
+	clock.Advance(persistenceModeReadEvery - time.Second)
+	report("within the interval", types.PersistenceModeDisabled, "discovery")
+	clock.Advance(time.Second)
+	report("interval ended", types.PersistenceModeEnabled, "discovery", "dmon")
+
+	prober.ids = map[int]string{1: "GPU-0001"}
+	a.nvidia.runtimeProber = prober
+	report("other GPU IDs", types.PersistenceModeEnabled, "discovery", "dmon")
+
+	a.nvidia.runtimeProber = persistenceRuntimeProber{staticRuntimeVersionProber: staticRuntimeVersionProber{err: errors.New("no host engine")}, calls: &calls}
+	report("DCGM did not answer", "")
+	prober.modes = map[string]bool{"GPU-0001": false}
+	a.nvidia.runtimeProber = prober
+	report("first attested report after", types.PersistenceModeDisabled, "discovery", "dmon")
+
+	clock.Advance(persistenceModeReadEvery)
+	a.nvidia.runtimeProber = failingPersistenceRead{prober}
+	calls = nil
+	logs.Reset()
+	got, err := a.nvidiaAcceleratorReport(context.Background())
+	if err != nil {
+		t.Fatalf("failed read: nvidiaAcceleratorReport() error = %v", err)
+	}
+	if mode, present := got.Devices[0].Attributes[types.DeviceAttributeNVIDIAPersistenceMode]; present {
+		t.Fatalf("failed read: persistence mode = %q, want none", mode)
+	}
+	if !strings.Contains(logs.String(), "DCGM persistence mode probe failed") || strings.Contains(logs.String(), "unable to connect") {
+		t.Fatalf("failed read logged %q; want the fixed line without DCGM's error text", logs.String())
+	}
+	a.nvidia.runtimeProber = prober
+	report("failed read is reused too", "", "discovery")
 }

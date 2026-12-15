@@ -11,11 +11,50 @@ package actuator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
+
+// ErrStoredActionDiffers is returned by Execute when the action ID already
+// holds an action of another type or with other params: the step that asks
+// is not the one that action was queued for. This step's action is not
+// sent to the node.
+var ErrStoredActionDiffers = errors.New("the action ID of this step already holds a different action, so this step's action was not sent to the node")
+
+// DispatchParams are the action params the controller fills in from the
+// incident's target, the node's state or its own bookkeeping when it
+// dispatches, not from the step: a replay of the same step may carry other
+// values, and the queued row's values are the ones the agent sees. The GPU
+// of an incident's target is known from its start or named once later, by a
+// signal that identifies a device first known only by its PCI address, so a
+// step queued before that carries no GPU params and its replay does.
+var DispatchParams = map[string]bool{
+	"boot_id": true, "orphaned_incident": true, "gpu_uuid": true, "gpu_index": true,
+}
+
+// SameIntent reports whether two actions ask the node for the same thing:
+// the same type and the same params, apart from DispatchParams.
+func SameIntent(a, b types.Action) bool {
+	if a.Type != b.Type {
+		return false
+	}
+	return paramsCovered(a.Params, b.Params) && paramsCovered(b.Params, a.Params)
+}
+
+func paramsCovered(a, b map[string]string) bool {
+	for k, v := range a {
+		if DispatchParams[k] {
+			continue
+		}
+		if w, ok := b[k]; !ok || w != v {
+			return false
+		}
+	}
+	return true
+}
 
 // Actuator executes actions on nodes.
 type Actuator interface {
@@ -30,6 +69,31 @@ type Actuator interface {
 	Execute(ctx context.Context, node types.Node, a types.Action) (*types.ActionResult, error)
 	// Healthy reports whether this actuator can currently reach the node.
 	Healthy(ctx context.Context, node types.Node) error
+}
+
+// ErrHeld ends an Execute whose action no agent holds once the hold of its
+// context says the action must not run now. The actuator leaves the action
+// queued; the caller withdraws it.
+var ErrHeld = errors.New("held while no agent holds the action")
+
+// ErrLeaseEnded comes with ErrHeld when an agent took the action and did not
+// answer before its lease ended: the action may have run.
+var ErrLeaseEnded = errors.New("the agent that took the action did not answer before its lease ended")
+
+type holdKey struct{}
+
+// WithHold returns ctx with hold, which an actuator that queues the action
+// for the node's agent asks on each wait for the result, while no agent holds
+// the action. An action an agent holds under an unexpired lease is waited
+// for: withdrawing it would not stop the agent.
+func WithHold(ctx context.Context, hold func(node string) bool) context.Context {
+	return context.WithValue(ctx, holdKey{}, hold)
+}
+
+// HoldFrom returns the hold of ctx, nil if it has none.
+func HoldFrom(ctx context.Context) func(node string) bool {
+	hold, _ := ctx.Value(holdKey{}).(func(node string) bool)
+	return hold
 }
 
 // DryRun wraps an actuator and turns every Execute into a logged no-op. It

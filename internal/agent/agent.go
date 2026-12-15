@@ -22,6 +22,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	scheduleRand "math/rand/v2"
 	"net"
 	"net/http"
@@ -336,6 +337,19 @@ type runtimeVersionProber interface {
 	GPUCount(context.Context) (int, error)
 }
 
+// persistenceModeReader is the optional part of a runtime prober that reads
+// each GPU's persistence mode by UUID as DCGM sees it. DiscoverGPUs stands in
+// for GPUCount and also maps DCGM's GPU IDs to UUIDs for PersistenceModes.
+type persistenceModeReader interface {
+	DiscoverGPUs(context.Context) (int, map[int]string, error)
+	PersistenceModes(context.Context, map[int]string) (map[string]bool, error)
+}
+
+// persistenceModeReadEvery is how long a DCGM persistence mode reading is
+// reused before the next one. A reading takes `dcgmi dmon` about two
+// seconds, and the mode seldom changes, so it is not taken at every report.
+const persistenceModeReadEvery = 2 * time.Minute
+
 type nvidiaObservation struct {
 	preflight                nvidiaPreflighter
 	runtimeProber            runtimeVersionProber
@@ -345,6 +359,12 @@ type nvidiaObservation struct {
 	profileDigest            string
 	useControllerProfile     bool
 	useObservedDriverVersion bool
+
+	// The last DCGM persistence mode reading, the GPU IDs it was read for,
+	// and when; see dcgmPersistenceModes.
+	persistenceModes  map[string]bool
+	persistenceGPUIDs map[int]string
+	persistenceReadAt time.Time
 }
 
 // New assembles an agent.
@@ -2090,6 +2110,9 @@ func (a *Agent) nvidiaAcceleratorReportWithProfile(ctx context.Context, profile 
 	// With no prober configured, even a configured runtime version supplies
 	// no DCGM attestation. A real driver probe can still establish liveness.
 	dcgmUnavailable := a.nvidia.runtimeProber == nil
+	// The persistence mode is reported only as DCGM read it, and only from
+	// an engine whose GPUs are the inventory's.
+	var persistenceModes map[string]bool
 	if a.nvidia.runtimeProber != nil {
 		version, probeErr := a.nvidia.runtimeProber.Version(preflightCtx)
 		if probeErr != nil {
@@ -2104,7 +2127,7 @@ func (a *Agent) nvidiaAcceleratorReportWithProfile(ctx context.Context, profile 
 			}
 			snapshot.Reasons = append(snapshot.Reasons, reason)
 		} else {
-			gpuCount, discoveryErr := a.nvidia.runtimeProber.GPUCount(preflightCtx)
+			gpuCount, gpuUUIDs, discoveryErr := a.dcgmDiscovery(preflightCtx)
 			if discoveryErr != nil {
 				dcgmUnavailable = true
 				a.log.Warn("DCGM discovery probe failed", "err", discoveryErr)
@@ -2115,9 +2138,15 @@ func (a *Agent) nvidiaAcceleratorReportWithProfile(ctx context.Context, profile 
 			} else {
 				runtimeVersion = version
 				runtimeAttested = true
+				persistenceModes = a.dcgmPersistenceModes(preflightCtx, gpuUUIDs)
 			}
 		}
 	}
+	if !runtimeAttested {
+		// The next attested report reads the mode afresh.
+		a.nvidia.persistenceReadAt = time.Time{}
+	}
+	stampPersistenceModes(devices, persistenceModes)
 	report := types.AgentAcceleratorReport{
 		Node:              a.cfg.NodeName,
 		Vendor:            types.AcceleratorVendorNVIDIA,
@@ -2187,6 +2216,62 @@ func (a *Agent) nvidiaAcceleratorReportWithProfile(ctx context.Context, profile 
 		return types.AgentAcceleratorReport{}, fmt.Errorf("invalid NVIDIA accelerator report: %w", err)
 	}
 	return report, nil
+}
+
+// dcgmDiscovery runs DCGM's discovery once: through the persistence mode
+// reader where the prober is one, so that its GPU IDs are reused.
+func (a *Agent) dcgmDiscovery(ctx context.Context) (int, map[int]string, error) {
+	if reader, ok := a.nvidia.runtimeProber.(persistenceModeReader); ok {
+		return reader.DiscoverGPUs(ctx)
+	}
+	count, err := a.nvidia.runtimeProber.GPUCount(ctx)
+	return count, nil, err
+}
+
+// dcgmPersistenceModes reads the persistence modes from the runtime prober
+// where it can, for the GPU IDs discovery mapped. A reading is reused for
+// persistenceModeReadEvery while discovery maps the same IDs. A failed read
+// reports no mode; its error text is not logged again here, beside the
+// discovery and version probes that already log DCGM's errors.
+func (a *Agent) dcgmPersistenceModes(ctx context.Context, gpuUUIDs map[int]string) map[string]bool {
+	reader, ok := a.nvidia.runtimeProber.(persistenceModeReader)
+	if !ok {
+		return nil
+	}
+	now := a.now()
+	n := a.nvidia
+	if !n.persistenceReadAt.IsZero() && !now.Before(n.persistenceReadAt) &&
+		now.Sub(n.persistenceReadAt) < persistenceModeReadEvery && maps.Equal(n.persistenceGPUIDs, gpuUUIDs) {
+		return n.persistenceModes
+	}
+	modes, err := reader.PersistenceModes(ctx, gpuUUIDs)
+	if err != nil {
+		a.log.Warn("DCGM persistence mode probe failed; no persistence mode is reported")
+		modes = nil
+	}
+	n.persistenceModes, n.persistenceGPUIDs, n.persistenceReadAt = modes, gpuUUIDs, now
+	return modes
+}
+
+// stampPersistenceModes sets each device's persistence mode attribute from
+// modes, by UUID, and removes it where modes has none. nvidia-smi in the
+// agent's container is not asked: where nvidia-persistenced keeps the mode
+// on, it can say off.
+func stampPersistenceModes(devices []types.AgentAcceleratorDevice, modes map[string]bool) {
+	for i := range devices {
+		enabled, read := modes[devices[i].ID]
+		if !read {
+			delete(devices[i].Attributes, types.DeviceAttributeNVIDIAPersistenceMode)
+			continue
+		}
+		if devices[i].Attributes == nil {
+			devices[i].Attributes = map[string]string{}
+		}
+		devices[i].Attributes[types.DeviceAttributeNVIDIAPersistenceMode] = types.PersistenceModeDisabled
+		if enabled {
+			devices[i].Attributes[types.DeviceAttributeNVIDIAPersistenceMode] = types.PersistenceModeEnabled
+		}
+	}
 }
 
 func reportTopology(topology nvidia.PartitionTopology) (types.AcceleratorTopologySafety, error) {
@@ -2546,6 +2631,9 @@ func (a *Agent) postActionResult(ctx context.Context, path, leaseToken string, r
 	}
 	if result.Refusal != "" {
 		req.Header.Set(types.AgentActionRefusalHeader, result.Refusal)
+	}
+	if result.Diag != "" {
+		req.Header.Set(types.AgentDiagResultHeader, result.Diag)
 	}
 	if err := a.authorize(req); err != nil {
 		return err

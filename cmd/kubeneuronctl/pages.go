@@ -42,8 +42,13 @@ type allPages struct {
 	Items  []json.RawMessage
 }
 
+// MarshalJSON writes an empty list as "items": [], as the API sends it.
 func (p allPages) MarshalJSON() ([]byte, error) {
-	items, err := json.Marshal(p.Items)
+	list := p.Items
+	if list == nil {
+		list = []json.RawMessage{}
+	}
+	items, err := json.Marshal(list)
 	if err != nil {
 		return nil, err
 	}
