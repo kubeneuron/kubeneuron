@@ -215,6 +215,37 @@ the controller log. The `message` field contains the text.
 kubectl -n kube-neuron logs deploy/kubeneuron-controller | grep -F 'incident notification' | grep -F -- "$incident"
 ```
 
+### Request your first health check
+
+In the terminal where you set `node`, request a Quick health check:
+
+```sh
+kubeneuronctl --server http://127.0.0.1:8080 health-check "$node" --profile Quick --reason 'First Quick health check'
+```
+
+The default installation is in DryRun, so the command exits 0 and returns a
+record in which `state` is `blocked` and `decision.reason_codes` contains
+`HealthCheckDryRun`: in this mode the
+agent is not given diagnostic actions, and no diagnostic runs. The record is
+the expected result here, not a fault. Its outcome text names the setting that
+lets Quick run; that setting turns execution on for the whole installation, so
+read [Try Approval on a test cluster](#try-approval-on-a-test-cluster) before
+you change it.
+
+A Passive health check works in DryRun. It uses the evidence KubeNeuron already
+has and does no work on the device:
+
+```sh
+kubeneuronctl --server http://127.0.0.1:8080 health-check "$node" --profile Passive --reason 'First Passive health check'
+```
+
+It returns a record in which `state` is `completed`. In the panel, under
+**Operations → Health check**, choose **Quick** or **Passive** (the form opens
+with Passive selected), enter the same node name and a reason, then click
+**Request health check**. Read the **STATE** and **OUTCOME** columns of the
+**Health checks** table. For all options
+of the command, see the [CLI reference](reference-cli.md).
+
 For the local Go walkthrough, see the [developer demo](developer-demo.md).
 To configure real node replacement, follow the guide for your provider:
 [Amazon EKS](cloud-aws.md), [Azure Kubernetes Service (AKS)](cloud-azure.md),

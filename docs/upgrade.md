@@ -972,6 +972,13 @@ needs `jq`):
 kubectl get gpumaintenancewindows -o json | jq -r '.items[] | select(.spec.nodeSelector.matchExpressions | length > 0) | .metadata.name'
 ```
 
+Two messages you may see during this upgrade, from a rehearsal on a kind
+cluster: with install.sh, the v1.0.0-rc.2 operator logged `ReconcileFailed`
+warnings while it could not list Services, and they stopped when the new
+operator took over; with the chart, `kubectl apply` of the CRDs printed a
+warning about a missing `last-applied-configuration` annotation for each CRD
+and then configured it. Both installations reached Ready.
+
 ## Upgrading from v1.0.0-rc.1
 
 With managed observability and no dcgm-exporter namespace in the KubeNeuron
@@ -1147,6 +1154,15 @@ carries out its actions, with the limits in the changelog's "Read before
 upgrading". Mixed versions with v1.0.0-rc.1 were not checked. Upgrade the
 controller first, then the agents, as described above; do not run mixed
 versions longer than a rolling upgrade needs.
+
+The second run of a Quick health check (see
+[GPU persistence mode and DCGM's software test](operations.md#gpu-persistence-mode-and-dcgms-software-test))
+needs a controller and an agent of this release: with an earlier version of
+either, the diagnostic runs once, as before. If you roll the controller back
+to an earlier version while such a health check is outstanding, its record
+ends as `completed` or `failed` without `diag_reading` and `diag_runs`, so a
+`completed` record does not show whether a second run was made. Checked in
+tests of this release's code; for v1.0.0-rc.2, read from the code.
 
 ## Rolling back
 
