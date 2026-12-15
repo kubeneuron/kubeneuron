@@ -529,6 +529,12 @@ kubectl get crd | grep kubeneuron.io   # eight CRDs Established
 kubectl -n kube-neuron get deployment kubeneuron-operator
 ```
 
+The install also creates two cluster-scoped ClusterRoles,
+`kubeneuron-role-diagnostics-extended` and
+`kubeneuron-role-disruption-budget-approver`. They are bound to nobody and
+grant nothing until you bind them; see
+[Roles for Extended health checks and autonomy approvals](operations.md#roles-for-extended-health-checks-and-autonomy-approvals).
+
 !!! tip "One-command install"
     [`deploy/install.sh`](https://github.com/kubeneuron/kubeneuron/blob/main/deploy/install.sh)
     (also attached to every release as `install-vX.Y.Z.sh`) performs the

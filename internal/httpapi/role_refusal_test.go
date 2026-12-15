@@ -3,29 +3,30 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // A refusal for roles names every role the request needs and the token
-// lacks, says that KubeNeuron reads roles from the token's Kubernetes groups
-// and where the documentation explains them. It shows nothing the token
+// lacks, says what right a role is and how it is granted, and where the documentation explains them. It shows nothing the token
 // holds: no other group, no user name. Who is allowed does not change.
 func TestRoleRefusalNamesEveryMissingRole(t *testing.T) {
 	const (
-		lacks  = ". KubeNeuron reads roles from the Kubernetes groups of the token: see " + RolesDocs + "\n"
+		lacks  = ". A role is the right \"use\" on kubeneurons/role-<role> in the API group kubeneuron.io, granted with a ClusterRoleBinding: see " + RolesDocs + "\n"
 		shared = "; the shared operator token cannot hold roles. Use your own Kubernetes token: see " + RolesDocs + "\n"
 		both   = `an Extended health check needs the roles "diagnostics-extended" and "disruption-budget-approver"`
 	)
 	handler, closeStore := newOperationalHTTPServer(t, roleTokenAuthenticator{
-		"no-roles":         {Actor: "kn-private-user", Method: "kubernetes", Roles: []string{"kn-private-group", "system:authenticated"}},
-		"diagnostics-only": {Actor: "kn-private-user", Method: "kubernetes", Roles: []string{"kn-private-group", roleExtendedDiagnostics}},
-		"approver-only":    {Actor: "kn-private-user", Method: "kubernetes", Roles: []string{roleDisruptionBudgetApprover}},
-		"both-roles":       {Actor: "kn-private-user", Method: "kubernetes", Roles: []string{"kn-private-group", roleDisruptionBudgetApprover, roleExtendedDiagnostics}},
-		"platform":         {Actor: "kn-private-user", Method: "kubernetes", Roles: []string{"kn-private-group", "platform"}},
+		"no-roles":         {Actor: "kn-private-user", Method: "kubernetes", HoldsRoles: heldRoles("kn-private-group", "system:authenticated")},
+		"diagnostics-only": {Actor: "kn-private-user", Method: "kubernetes", HoldsRoles: heldRoles("kn-private-group", roleExtendedDiagnostics)},
+		"approver-only":    {Actor: "kn-private-user", Method: "kubernetes", HoldsRoles: heldRoles(roleDisruptionBudgetApprover)},
+		"both-roles":       {Actor: "kn-private-user", Method: "kubernetes", HoldsRoles: heldRoles("kn-private-group", roleDisruptionBudgetApprover, roleExtendedDiagnostics)},
+		"platform":         {Actor: "kn-private-user", Method: "kubernetes", HoldsRoles: heldRoles("kn-private-group", "platform")},
 	})
 	defer closeStore()
 
@@ -87,6 +88,35 @@ func TestRoleRefusalNamesEveryMissingRole(t *testing.T) {
 	})
 }
 
+// A role the cluster could not be asked about is not held: the request is
+// refused as unavailable, not as lacking the role, and an identity without
+// a role check holds no role.
+func TestRoleCheckThatFailsHoldsNoRole(t *testing.T) {
+	down := func(context.Context, []string) ([]string, error) {
+		return nil, &statusError{status: http.StatusServiceUnavailable}
+	}
+	handler, closeStore := newOperationalHTTPServer(t, roleTokenAuthenticator{
+		"cluster-down": {Actor: "kn-private-user", Method: "kubernetes", HoldsRoles: down},
+		"no-check":     {Actor: "kn-private-user", Method: "kubernetes"},
+	})
+	defer closeStore()
+	send := func(token string) *httptest.ResponseRecorder {
+		request := operatorRequest(http.MethodPost, "/api/v1/health-checks", token,
+			`{"actor":"someone","node":"gpu-a","profile":"Extended","reason":"investigate reset"}`)
+		request.Header.Set("Idempotency-Key", "role-check-"+token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, request)
+		return rec
+	}
+	if rec := send("cluster-down"); rec.Code != http.StatusServiceUnavailable || rec.Header().Get(RefusalHeader) != "" ||
+		rec.Body.String() != RoleCheckUnavailable+"\n" {
+		t.Fatalf("failed role check = %d %q %s, want 503", rec.Code, rec.Header().Get(RefusalHeader), rec.Body.String())
+	}
+	if rec := send("no-check"); rec.Code != http.StatusForbidden || rec.Header().Get(RefusalHeader) != RefusalRoles {
+		t.Fatalf("no role check = %d %s, want a role refusal", rec.Code, rec.Body.String())
+	}
+}
+
 // The section a role refusal points to is in the documentation, under the
 // heading whose anchor it names.
 func TestRoleRefusalPointsToADocsSection(t *testing.T) {
@@ -102,4 +132,18 @@ func TestRoleRefusalPointsToADocsSection(t *testing.T) {
 		}
 	}
 	t.Fatalf("%s has no heading with the anchor %q", file, anchor)
+}
+
+// heldRoles stands in for the cluster's answer: the identity holds roles and
+// no other.
+func heldRoles(roles ...string) RoleCheck {
+	return func(_ context.Context, required []string) ([]string, error) {
+		var missing []string
+		for _, role := range required {
+			if !slices.Contains(roles, role) {
+				missing = append(missing, role)
+			}
+		}
+		return missing, nil
+	}
 }

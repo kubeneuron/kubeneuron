@@ -6,7 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"sort"
+	"regexp"
 	"strings"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -100,6 +100,61 @@ func (a *OperatorAuthenticator) AuthorizeOperator(ctx context.Context, principal
 }
 
 func (a *OperatorAuthenticator) authorize(ctx context.Context, principal httpapi.OperatorPrincipal, verb, subresource string) (httpapi.OperatorIdentity, error) {
+	allowed, err := a.allowed(ctx, principal, verb, subresource)
+	if err != nil {
+		return httpapi.OperatorIdentity{}, err
+	}
+	if !allowed {
+		target := "kubeneurons/" + a.installation
+		if subresource != "" {
+			target += "/" + subresource
+		}
+		return httpapi.OperatorIdentity{}, forbidden(fmt.Sprintf("%s may not %s %s", principal.User, verb, target))
+	}
+	return httpapi.OperatorIdentity{
+		Actor: principal.User, Method: "kubernetes",
+		HoldsRoles: func(ctx context.Context, roles []string) ([]string, error) {
+			return a.missingRoles(ctx, principal, roles)
+		},
+	}, nil
+}
+
+// RoleVerb is the verb of a KubeNeuron role's right: "use" on the
+// subresource role-<role> of the installation's KubeNeuron object. It is
+// not "get", so that a rule for the backup or diagnostics subresources gives
+// no role, and the right to update the object gives none either.
+const RoleVerb = "use"
+
+// RoleSubresource is the subresource whose RoleVerb right holds role.
+func RoleSubresource(role string) string { return "role-" + role }
+
+// roleName is the form of a role name; any other name is held by nobody.
+var roleName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$`)
+
+// missingRoles asks the cluster, role by role and without a cache, whether
+// principal holds each role's right, and returns the roles it lacks. An
+// error from any review holds no role.
+func (a *OperatorAuthenticator) missingRoles(ctx context.Context, principal httpapi.OperatorPrincipal, roles []string) ([]string, error) {
+	var missing []string
+	for _, role := range roles {
+		if len(role) > 63 || !roleName.MatchString(role) {
+			missing = append(missing, role)
+			continue
+		}
+		allowed, err := a.allowed(ctx, principal, RoleVerb, RoleSubresource(role))
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			missing = append(missing, role)
+		}
+	}
+	return missing, nil
+}
+
+// allowed asks a SubjectAccessReview whether principal may verb the
+// installation's KubeNeuron object, or subresource of it when one is named.
+func (a *OperatorAuthenticator) allowed(ctx context.Context, principal httpapi.OperatorPrincipal, verb, subresource string) (bool, error) {
 	extra := make(map[string]authorizationv1.ExtraValue, len(principal.Extra))
 	for key, values := range principal.Extra {
 		extra[key] = authorizationv1.ExtraValue(values)
@@ -120,18 +175,9 @@ func (a *OperatorAuthenticator) authorize(ctx context.Context, principal httpapi
 		},
 	}, metav1.CreateOptions{})
 	if err != nil {
-		return httpapi.OperatorIdentity{}, unavailable("SubjectAccessReview failed", err)
+		return false, unavailable("SubjectAccessReview failed", err)
 	}
-	if !access.Status.Allowed {
-		target := "kubeneurons/" + a.installation
-		if subresource != "" {
-			target += "/" + subresource
-		}
-		return httpapi.OperatorIdentity{}, forbidden(fmt.Sprintf("%s may not %s %s", principal.User, verb, target))
-	}
-	roles := append([]string(nil), principal.Groups...)
-	sort.Strings(roles)
-	return httpapi.OperatorIdentity{Actor: principal.User, Method: "kubernetes", Roles: roles}, nil
+	return access.Status.Allowed, nil
 }
 
 var (

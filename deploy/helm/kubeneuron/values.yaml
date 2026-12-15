@@ -37,6 +37,13 @@ serviceAccount:
   # commands the operator prints name this ServiceAccount.
   name: kubeneuron-operator
 
+# The ClusterRoles kubeneuron-role-diagnostics-extended and
+# kubeneuron-role-disruption-budget-approver: "use" on the subresource
+# role-<role> of every KubeNeuron object, the right that holds that role.
+# The chart binds them to nobody. false: the chart does not create them.
+roleClusterRoles:
+  create: true
+
 # Namespaces where KubeNeuron installations may be: the spec.namespace of
 # each KubeNeuron resource. The operator manages an installation only in one
 # of them, and holds its rights on the objects of an installation in these

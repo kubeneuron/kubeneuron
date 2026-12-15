@@ -175,6 +175,10 @@ kubectl get kubeneurons -o custom-columns='NAME:.metadata.name,RUNTIME-NAMESPACE
    If you intend to remove only the operator and leave the installations running
    without it, run `helm uninstall <release> -n <operator-namespace> --no-hooks`.
    This also bypasses the check if the Job cannot start or cannot list installations.
+   ClusterRoleBindings that you created for the ClusterRoles
+   `kubeneuron-role-diagnostics-extended` and
+   `kubeneuron-role-disruption-budget-approver` are yours: the uninstall does
+   not remove them. `kubectl get clusterrolebindings -o wide` lists them.
    If you already
    removed the operator with Helm while the installation was still present,
    the controller and agents are still running. To keep the stored data,

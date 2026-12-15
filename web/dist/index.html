@@ -397,7 +397,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
         <div class="card panel"><h2>Candidate configuration</h2><p>Upload a strict YAML/JSON candidate. It is never applied to Kubernetes from this console.</p>
           <div class="stack"><input id="candidateFile" type="file" accept=".yaml,.yml,.json,application/yaml,application/json"><input id="candidateActor" placeholder="audited actor (required with shared token)"><button class="btn primary" data-action="upload-candidate">Upload candidate</button></div>
         </div>
-        <div class="card panel"><h2>Health check</h2><p>Passive uses existing evidence; Quick queues bounded agent diagnostics. Extended also requires a verified Kubernetes bearer identity in the <code>diagnostics-extended</code> and <code>disruption-budget-approver</code> groups plus a live maintenance window; shared tokens and browser sessions are rejected.</p>
+        <div class="card panel"><h2>Health check</h2><p>Passive uses existing evidence; Quick queues bounded agent diagnostics. Extended also requires a Kubernetes token whose identity holds both roles, <code>diagnostics-extended</code> and <code>disruption-budget-approver</code>, plus a live maintenance window; shared tokens and browser sessions are rejected.</p>
           <div class="stack"><input id="healthNode" placeholder="node"><input id="healthReason" placeholder="reason"><div class="row"><select id="healthProfile"><option>Passive</option><option>Quick</option><option>Extended</option></select><input id="healthDevice" placeholder="device ID"></div><input id="healthActor" placeholder="audited actor"><button class="btn primary" data-action="request-health-check">Request health check</button></div><p id="healthNote" class="small mono"></p>
         </div>
         <div class="card panel"><h2>Simulation studio</h2><p>Build a frozen decision and action graph. Simulation never contacts an executor.</p>
@@ -413,7 +413,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
     <!-- autonomy -->
     <section id="view-autonomy" class="hide">
       <div class="viewhead"><h1>GPU autonomy plans</h1><span class="sub">Narrow, time-bounded envelopes — never a global automation switch</span></div>
-      <div class="opsgrid"><div class="card panel"><h2>Create plan</h2><p>Paste the REST plan JSON. It must carry a simulated decision and two distinct approval roles before canary. An approval is accepted only from a verified Kubernetes bearer identity in the requested group; shared tokens and browser sessions cannot approve.</p><textarea id="autonomyJSON" spellcheck="false" placeholder='{"selector":{"pool":"a100"}, ...}'></textarea><button class="mt-6 btn primary" data-action="create-autonomy-plan">Create autonomy plan</button></div><div class="card panel"><h2>Plan / rollout detail</h2><p>Every canary observation contains its immutable DecisionSnapshot link.</p><pre class="codebox" id="autonomyDetail">Select a plan to inspect its rollout.</pre></div></div>
+      <div class="opsgrid"><div class="card panel"><h2>Create plan</h2><p>Paste the REST plan JSON. It must carry a simulated decision and two distinct approval roles before canary. An approval is accepted only from a Kubernetes token whose identity holds the requested role; the shared token and panel sessions cannot approve.</p><textarea id="autonomyJSON" spellcheck="false" placeholder='{"selector":{"pool":"a100"}, ...}'></textarea><button class="mt-6 btn primary" data-action="create-autonomy-plan">Create autonomy plan</button></div><div class="card panel"><h2>Plan / rollout detail</h2><p>Every canary observation contains its immutable DecisionSnapshot link.</p><pre class="codebox" id="autonomyDetail">Select a plan to inspect its rollout.</pre></div></div>
       <div class="sectiontitle">Approval and rollout queue</div><table class="card"><thead><tr><th>Plan</th><th>State</th><th>Action</th><th>Expires</th><th>Approvals</th><th class="ta-r">Controls</th></tr></thead><tbody id="autonomyRows"></tbody></table><p id="autonomyNote" class="small mono"></p><div id="autonomyLatest"></div>
     </section>
 
@@ -1121,7 +1121,7 @@ async function attachAutonomySimulation(id){
   catch(e){ toast(e.message, "bad"); }
 }
 async function approveAutonomy(id){
-  const role=prompt("Required approval role (verified Kubernetes group):"); if(!role) return;
+  const role=prompt("Required approval role (held by the approver's Kubernetes identity):"); if(!role) return;
   $("autonomyNote").textContent = "";
   try { const plan=await freshAutonomyPlan(id); const result=await api(`/api/v1/autonomy/plans/${encodeURIComponent(id)}/approve`,"POST",{actor:actor(),role,resource_version:plan.resource_version},{"Idempotency-Key":operationKey()}); toast(`plan is ${result.state}`,"good"); await loadAutonomy(); }
   catch(e){ actionRefused(e, "autonomyNote"); }

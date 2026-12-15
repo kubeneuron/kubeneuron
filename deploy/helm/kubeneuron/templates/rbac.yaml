@@ -127,6 +127,40 @@ subjects:
     name: {{ .Values.serviceAccount.name }}
     namespace: {{ .Release.Namespace }}
 ---
+{{- if .Values.roleClusterRoles.create }}
+# Mirrors config/rbac/kubeneuron_roles.yaml — keep the two in lockstep.
+# The KubeNeuron roles of the built-in checks as Kubernetes rights, bound to
+# nobody: a cluster admin binds them. No aggregation label, so no built-in
+# role takes them in.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeneuron-role-diagnostics-extended
+  labels:
+    {{- include "kubeneuron.roleLabels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - kubeneuron.io
+    resources:
+      - kubeneurons/role-diagnostics-extended
+    verbs:
+      - use
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeneuron-role-disruption-budget-approver
+  labels:
+    {{- include "kubeneuron.roleLabels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - kubeneuron.io
+    resources:
+      - kubeneurons/role-disruption-budget-approver
+    verbs:
+      - use
+---
+{{- end }}
 # Mirrors config/rbac/controller_roles.yaml — keep the two in lockstep.
 # The cluster roles of the controller of every KubeNeuron installation. The
 # operator holds none of these rules: it may only read and bind these roles,

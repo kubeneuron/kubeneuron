@@ -1,0 +1,37 @@
+# The KubeNeuron roles of the built-in checks as Kubernetes rights. A token
+# holds a role when it may "use" the subresource role-<role> of the
+# installation's KubeNeuron object; the right to update that object gives
+# none. These roles are bound to nobody: a cluster admin binds them, with a
+# ClusterRoleBinding, to whoever may hold the role. They name no
+# installation, so a binding holds the role in every installation of the
+# cluster. They carry no aggregation label, so no built-in role such as
+# admin or edit takes them in.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeneuron-role-diagnostics-extended
+  labels:
+    app.kubernetes.io/name: kube-neuron
+    app.kubernetes.io/component: roles
+rules:
+  - apiGroups:
+      - kubeneuron.io
+    resources:
+      - kubeneurons/role-diagnostics-extended
+    verbs:
+      - use
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeneuron-role-disruption-budget-approver
+  labels:
+    app.kubernetes.io/name: kube-neuron
+    app.kubernetes.io/component: roles
+rules:
+  - apiGroups:
+      - kubeneuron.io
+    resources:
+      - kubeneurons/role-disruption-budget-approver
+    verbs:
+      - use

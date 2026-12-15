@@ -25,7 +25,7 @@ Password and single sign-on need the operator API: set `spec.notifications.opera
 
 `SignInActive` is reported when `spec.auth` sets `users` or `oidc`. `True` means the operator API that serves sign-in is enabled; it does not test a sign-in. `False` means sign-in is configured and not served. It does not change `Ready`.
 
-A Kubernetes token opens a session for up to **1 hour**. The controller checks RBAC on each request using the identity and groups from sign-in. A token expiry, revocation or group change after sign-in takes effect for that user at the next sign-in. For actions that require verified Kubernetes group membership, such as an Extended health check or an autonomy approval, use `kubeneuronctl` with your Kubernetes bearer token.
+A Kubernetes token opens a session for up to **1 hour**. The controller checks RBAC on each request using the identity and groups from sign-in. A token expiry, revocation or group change after sign-in takes effect for that user at the next sign-in. An Extended health check or an autonomy approval needs a role, and a panel session holds none: use `kubeneuronctl` with your Kubernetes token; see [Roles for Extended health checks and autonomy approvals](#roles-for-extended-health-checks-and-autonomy-approvals).
 
 ## Tokens
 
@@ -105,8 +105,9 @@ the operator API token or a Kubernetes token with `get` on the subresource
 `kubeneurons/backup`. Reading the text from a cloud provider or an agent in
 an incident's audit trail takes the operator API token or a Kubernetes token
 with `get` on the subresource `kubeneurons/diagnostics`. Approving an autonomy plan and requesting Extended
-diagnostics need a Kubernetes token with the required group, through
-`kubeneuronctl`. Without `spec.auth.oidc.allowedEmailDomains`, every user
+diagnostics need a Kubernetes token whose identity holds the required roles,
+through `kubeneuronctl`; see
+[Roles for Extended health checks and autonomy approvals](#roles-for-extended-health-checks-and-autonomy-approvals). Without `spec.auth.oidc.allowedEmailDomains`, every user
 that the identity provider signs in gets such a session. Give panel accounts
 and single sign-on access only to people trusted with these actions.
 
@@ -1527,22 +1528,58 @@ of the health check carries the reading as `diag_reading`.
 
 ### Roles for Extended health checks and autonomy approvals
 
-Extended diagnostics require a Kubernetes TokenReview identity in both the
-`diagnostics-extended` and `disruption-budget-approver` groups; the shared
-token and browser sessions cannot self-authorize those grants. For autonomy,
-each requested approval role is likewise verified against the caller's
-TokenReview groups and stored under the immutable verified subject.
+An Extended health check needs a Kubernetes token whose identity holds both
+roles, `diagnostics-extended` and `disruption-budget-approver`. An autonomy
+approval needs the role it is given for. The shared operator token and panel
+sessions hold no role.
 
-A role is the name of a Kubernetes group that the API server reports for the
-token; `kubectl auth whoami` shows the groups of the credentials in use.
-KubeNeuron has no setting that gives a role to other users or groups. A
-refused request names every role the token lacks. On Amazon EKS, the
-Kubernetes groups of an access entry can carry these names. We have not found
-a way to get them into a token with the default sign-in of AKS or of GKE;
-there the request needs a sign-in that puts the group names into the token,
-such as an OIDC provider with a groups claim. This paragraph is from reading
-the code and the providers' documentation; an Extended health check has not
-run on a live cluster.
+A role is a Kubernetes right: the verb `use` on the subresource
+`kubeneurons/role-<role>` in the API group `kubeneuron.io`, for the
+KubeNeuron object of the installation. On every request that needs a role,
+the controller asks the API server with a SubjectAccessReview whether the
+caller has that right. KubeNeuron keeps no answer of its own: it asks again
+on every such request. How soon a removed binding takes effect is up to the
+cluster. If the API server cannot be asked, the request is refused with
+`503`. A refused request names every role the token lacks.
+
+A default install creates two ClusterRoles,
+`kubeneuron-role-diagnostics-extended` and
+`kubeneuron-role-disruption-budget-approver`. Unbound, they grant nothing.
+The KubeNeuron object is cluster-scoped, so a role is granted only with a
+ClusterRoleBinding; a RoleBinding in a namespace does not grant it. For
+example, for a ServiceAccount:
+
+```sh
+kubectl create serviceaccount sre-approver -n ops
+kubectl create clusterrolebinding sre-approver-dbapprover --clusterrole=kubeneuron-role-disruption-budget-approver --serviceaccount=ops:sre-approver
+KUBENEURONCTL_TOKEN=$(kubectl -n ops create token sre-approver) || exit 1
+kubectl auth can-i use kubeneurons.kubeneuron.io/<name> --subresource=role-disruption-budget-approver --as=system:serviceaccount:ops:sre-approver
+```
+
+For an Extended health check, bind `kubeneuron-role-diagnostics-extended` in
+the same way. With a ServiceAccount, the audit trail names the
+ServiceAccount, not a person, and anyone who may create its tokens can act as
+it.
+
+A ClusterRoleBinding can also name a user or a group, written as the API
+server reports them for the token; `kubectl auth whoami` shows both. This
+section is from reading the code; it has not run on a live cluster.
+
+The two ClusterRoles carry no `resourceNames`, so a binding to one of them
+holds the role in every KubeNeuron installation in the cluster. To limit a
+grant to one installation, write your own ClusterRole with `resourceNames`
+set to its name. The Helm value `roleClusterRoles.create=false` leaves the
+two ClusterRoles out.
+
+Limits. A role can be granted by whoever may create a ClusterRoleBinding to
+such a ClusterRole. Whoever may impersonate a holder of a role can act as
+it. `cluster-admin`, and every rule with `*` that covers this verb and
+resource in `kubeneuron.io`, holds every role. The `update` right on the
+KubeNeuron object alone holds none. One identity bound to both roles can
+start an Extended health check alone. Two approvals of an autonomy plan come
+from distinct Kubernetes identities, which are not necessarily distinct
+people. KubeNeuron records who used a role; it does not record who granted
+or removed one. Only the cluster's audit log does, where it is enabled.
 
 The audit trail records the user name that the API server reports for the
 token as the actor of the request. That name can identify a person or an
@@ -1568,8 +1605,8 @@ hardware-qualified adapter, rehearse these operations in a non-production
 scope:
 
 1. Create the frozen simulation and attach it to the plan; collect the two
-   distinct role approvals using Kubernetes bearer credentials whose verified
-   groups match the plan roles.
+   distinct role approvals using Kubernetes tokens whose identities hold the
+   plan roles.
 2. Verify every selected node has fresh agent/controller/DCGM evidence and
    that the current configuration digest still matches the approval binding.
 3. During canary or bake, use `kubeneuronctl autonomy pause <plan-id> --reason

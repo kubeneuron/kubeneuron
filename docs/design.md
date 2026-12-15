@@ -1139,7 +1139,7 @@ configured, they answer 503.
 | `GET /metrics` | controller Prometheus telemetry | implemented |
 | `POST /api/v1/login`, `GET /api/v1/auth/oidc/*`, `GET /api/v1/session` | operator identity: password users (`spec.auth.users`) and OIDC, server-side sessions; decisions audited under the verified identity | implemented |
 | `GET /api/v1/runtime-config` | identity and shape of the configuration live in this controller (on the leader, `/readyz` carries the same digest without authentication) | implemented; operator credentials |
-| role authorization for critical operations | Extended diagnostics and autonomy approvals require verified Kubernetes TokenReview group membership; shared tokens and browser sessions cannot self-assert these grants | implemented |
+| role authorization for critical operations | Extended diagnostics and autonomy approvals require a role, held by a Kubernetes identity through the right `use` on `kubeneurons/role-<role>` and checked with a SubjectAccessReview on each request; shared tokens and browser sessions hold no role | implemented |
 
 Controller→agent actions flow through the durable store-backed work queue
 above: the agent polls over its authenticated channel and posts results, so

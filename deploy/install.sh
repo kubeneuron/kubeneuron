@@ -772,7 +772,7 @@ if ((UNINSTALL)); then
 kubectl -n $operator_ns delete deployment/kubeneuron-operator serviceaccount/kubeneuron-operator role/kubeneuron-operator-leader-election rolebinding/kubeneuron-operator-leader-election rolebinding/kubeneuron-operator-namespace --ignore-not-found
 kubectl -n default delete role/kubeneuron-operator-root-events rolebinding/kubeneuron-operator-root-events role/kubeneuron-operator-node-events rolebinding/kubeneuron-operator-node-events --ignore-not-found
 kubectl -n kube-system delete role/kubeneuron-operator-autoscaler-status rolebinding/kubeneuron-operator-autoscaler-status --ignore-not-found
-kubectl delete clusterrole/kubeneuron-operator clusterrole/kubeneuron-operator-namespace clusterrole/kubeneuron-operator-dcgm-exporter clusterrole/kubeneuron-controller-base clusterrole/kubeneuron-controller-checkpoint clusterrole/kubeneuron-controller-dra clusterrole/kubeneuron-controller-context-batch clusterrole/kubeneuron-controller-context-kueue clusterrole/kubeneuron-controller-context-ray clusterrolebinding/kubeneuron-operator --ignore-not-found
+kubectl delete clusterrole/kubeneuron-operator clusterrole/kubeneuron-operator-namespace clusterrole/kubeneuron-operator-dcgm-exporter clusterrole/kubeneuron-controller-base clusterrole/kubeneuron-controller-checkpoint clusterrole/kubeneuron-controller-dra clusterrole/kubeneuron-controller-context-batch clusterrole/kubeneuron-controller-context-kueue clusterrole/kubeneuron-controller-context-ray clusterrole/kubeneuron-role-diagnostics-extended clusterrole/kubeneuron-role-disruption-budget-approver clusterrolebinding/kubeneuron-operator --ignore-not-found
 COMMANDS
 	# The bindings install.sh made in the other installation namespaces and
 	# where dcgm-exporter runs.

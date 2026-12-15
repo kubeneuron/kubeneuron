@@ -102,6 +102,22 @@ Before you upgrade:
   on its first pass, also for a rejection recorded before the upgrade: the
   incident goes to `EXPIRED` or `NEEDS_HUMAN`, with the usual notice for that
   state.
+- **Roles.** A Kubernetes group named `diagnostics-extended` or
+  `disruption-budget-approver` no longer holds the role. Before the upgrade,
+  list who needs each role; after it, bind each of them:
+
+  ```sh
+  kubectl create clusterrolebinding <binding-name> --clusterrole=kubeneuron-role-diagnostics-extended --group=<group>
+  kubectl create clusterrolebinding <binding-name> --clusterrole=kubeneuron-role-disruption-budget-approver --group=<group>
+  ```
+
+  Instead of `--group=<group>`, use `--user=<user>` or
+  `--serviceaccount=<namespace>:<name>`. Binding the group you used before
+  keeps the same people. Until a binding exists, Extended health checks and
+  autonomy approvals with a role are refused for everyone with `403`; the
+  refusal names the missing role. If you install ClusterRoles by hand, add the
+  two new ones. See
+  [Roles for Extended health checks and autonomy approvals](operations.md#roles-for-extended-health-checks-and-autonomy-approvals).
 - **Scripts that approve or reject through the API.** A decision that reaches
   the controller just as its approval round ends is now answered 409 and is
   not recorded; before, it was answered 204 and recorded, and no step ran
@@ -506,7 +522,7 @@ Before you upgrade:
 - **The panel.** A token pasted into the panel is exchanged for a session: 1
   hour with a Kubernetes token, up to 12 hours with the static token. After a
   sign-in with a token, the panel does not run Extended diagnostics or
-  approvals that require a group: run them with `kubeneuronctl` and your
+  approvals that require a role: run them with `kubeneuronctl` and your
   token. Read from the code.
 - **install.sh.** A re-run of this release's `install.sh` reads the Kubernetes
   server version with `kubectl get --raw=/version`. If it cannot, it stops and

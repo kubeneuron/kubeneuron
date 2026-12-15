@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -129,14 +128,20 @@ type OperatorIdentity struct {
 	Actor string
 	// Method names the authentication path, e.g. "kubernetes".
 	Method string
-	// Roles are authorization attributes supplied by the authenticated identity
-	// provider. They are deliberately never read from an API request body.
-	// Kubernetes authentication maps these to verified group membership.
-	Roles []string
+	// HoldsRoles, set by Kubernetes authentication only, asks the cluster
+	// which KubeNeuron roles the identity lacks. Roles are never read from
+	// an API request body, and nil holds none.
+	HoldsRoles RoleCheck
 	// session is set when a panel session, not a bearer credential,
 	// authenticated the request. A session carries no roles.
 	session bool
 }
+
+// RoleCheck reports which of roles an identity lacks. Each role is a
+// Kubernetes right of its own, so the answer comes from the cluster at the
+// time of the request; an error means the cluster could not be asked, and
+// holds no role.
+type RoleCheck func(ctx context.Context, roles []string) (missing []string, err error)
 
 // OperatorAuthenticator authenticates one operator API request with a
 // per-caller credential and authorizes it for the given verb ("get" for
@@ -205,7 +210,8 @@ const (
 // requireVerifiedRoles fences operations whose authorization cannot safely be
 // delegated to a shared token or a caller-supplied JSON field. A static token
 // intentionally carries no principal or roles, while a Kubernetes identity
-// carries only groups verified by TokenReview. The caller needs every role.
+// holds a role only when the cluster grants it the role's own right. The
+// caller needs every role.
 //
 // A panel session never carries roles, so it is told which kubeneuronctl
 // command does the same with the caller's own token. A refusal for missing
@@ -230,10 +236,19 @@ func (s *Server) requireVerifiedRoles(w http.ResponseWriter, r *http.Request, co
 		refuseRoles(w, what, required, nil)
 		return false
 	}
-	var missing []string
-	for _, role := range required {
-		if !slices.Contains(identity.Roles, role) {
-			missing = append(missing, role)
+	missing := required
+	if identity.HoldsRoles != nil {
+		var err error
+		missing, err = identity.HoldsRoles(r.Context(), required)
+		if err != nil {
+			// A role the cluster could not be asked about is not held.
+			status := http.StatusServiceUnavailable
+			var statusErr HTTPStatusError
+			if errors.As(err, &statusErr) {
+				status = statusErr.HTTPStatus()
+			}
+			http.Error(w, RoleCheckUnavailable, status)
+			return false
 		}
 	}
 	if len(missing) > 0 {
@@ -242,6 +257,10 @@ func (s *Server) requireVerifiedRoles(w http.ResponseWriter, r *http.Request, co
 	}
 	return true
 }
+
+// RoleCheckUnavailable answers a request needing roles when the cluster could
+// not be asked about them. It is fixed text: nothing from the API server.
+const RoleCheckUnavailable = "KubeNeuron could not ask the cluster whether this token holds the required roles, so the request was refused. Try again."
 
 // RefusalHeader marks a 403 whose body is a whole explanation for a person,
 // so a client shows it as it is.
@@ -277,7 +296,7 @@ func RoleRefusal(what string, required, missing []string) string {
 	if len(required) == 1 {
 		lacks = "it"
 	}
-	return needs + "; this token lacks " + lacks + ". KubeNeuron reads roles from the Kubernetes groups of the token: see " + RolesDocs
+	return needs + "; this token lacks " + lacks + ". A role is the right \"use\" on kubeneurons/role-<role> in the API group kubeneuron.io, granted with a ClusterRoleBinding: see " + RolesDocs
 }
 
 // quotedList is `"a"`, `"a" and "b"` or `"a", "b" and "c"`.
@@ -431,9 +450,9 @@ func (s *Server) requireOperatorAccess(verb, subresource string, next http.Handl
 					http.Error(w, "operator authorization failed", httpStatusOf(err))
 					return
 				}
-				// The groups TokenReview gave at sign-in may since have
-				// changed; a session does not grant them.
-				authorized.Roles = nil
+				// A session holds no role: a role needs the caller's own
+				// token.
+				authorized.HoldsRoles = nil
 				fromSession = authorized
 			}
 			fromSession.session = true

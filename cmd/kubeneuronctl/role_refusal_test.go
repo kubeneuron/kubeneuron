@@ -39,7 +39,7 @@ func TestRoleRefusalIsPrintedAsTheControllerWordsIt(t *testing.T) {
 		want string
 	}{
 		{"Extended health check", []string{"health-check", "gpu-a", "--profile", "Extended", "--reason", "r"},
-			`an Extended health check needs the roles "diagnostics-extended" and "disruption-budget-approver"; this token lacks "disruption-budget-approver". KubeNeuron reads roles from the Kubernetes groups of the token: see ` + httpapi.RolesDocs + "\ncause: 403 Forbidden"},
+			`an Extended health check needs the roles "diagnostics-extended" and "disruption-budget-approver"; this token lacks "disruption-budget-approver". A role is the right "use" on kubeneurons/role-<role> in the API group kubeneuron.io, granted with a ClusterRoleBinding: see ` + httpapi.RolesDocs + "\ncause: 403 Forbidden"},
 		{"autonomy approve with the shared operator token", []string{"autonomy", "approve", "plan-a", "--role", "safety"},
 			`this approval needs the role "safety"; the shared operator token cannot hold roles. Use your own Kubernetes token: see ` + httpapi.RolesDocs + "\ncause: 403 Forbidden"},
 		{"an earlier controller", []string{"autonomy", "approve", "plan-b", "--role", "safety"},

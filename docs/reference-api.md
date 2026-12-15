@@ -69,7 +69,7 @@ keeps no token where its scripts can read it:
   the next request. Until the session ends, it does not see that the token
   itself expired or was revoked, or that the user's groups changed after
   sign-in. It ends after 1 hour; then sign in again. The session does not open
-  the actions that require a group, see below.
+  the actions that require a role, see below.
 
 The request must come from the panel's own origin, as below. A session cookie
 is `HttpOnly` and `SameSite=Strict`, and `Secure` when the request arrived
@@ -111,12 +111,13 @@ The body of `POST /api/v1/login` has `username` and `password` and that of
 `POST /api/v1/session/token` has `token`; a body with any other field is
 refused with `400`. JSON field names match in any letter case.
 
-Critical operations additionally require Kubernetes TokenReview group
-membership. A browser session, including one signed in with a Kubernetes
-token, and the shared static token intentionally carry no such groups and
-cannot approve an autonomy plan or request Extended diagnostics. A session is
-answered `403` with the `kubeneuronctl` command that does the same with the
-caller's own token.
+Critical operations additionally require a role: the Kubernetes right `use` on
+`kubeneurons/role-<role>`, which the server checks with a SubjectAccessReview
+on each such request. A browser session, including one signed in with a
+Kubernetes token, and the shared static token hold no role and cannot approve
+an autonomy plan or request Extended diagnostics. A session is answered `403`
+with the `kubeneuronctl` command that does the same with the caller's own
+token.
 
 Without a configured operator token the operator API is disabled entirely
 (fail closed).
@@ -1197,13 +1198,14 @@ approves a candidate.
 Passive check, decision is the readiness of the node when the check ran, not a
 verdict on the check: a Passive check completes whatever it says. `Quick` is
 bounded to 10 minutes; `Extended` is bounded to 30 minutes and requires an
-open maintenance window plus a Kubernetes TokenReview identity in both the
-`diagnostics-extended` and `disruption-budget-approver` groups. The
-server derives both grants from that identity; request JSON cannot assert
+open maintenance window plus a Kubernetes token whose identity holds both
+roles, `diagnostics-extended` and `disruption-budget-approver`. The server
+asks the cluster whether the identity holds them; request JSON cannot assert
 them, and a static token or browser session receives `403`. A `403` for
 missing roles carries the header `KubeNeuron-Refusal: roles`; its body names
 the roles the request needs and, for a Kubernetes token, those the token
-lacks, and no other group or name of the token. Queued runs use
+lacks, and no group or name of the token. If the cluster cannot be asked,
+the answer is `503`. Queued runs use
 the existing durable agent action queue, so loss,
 timeout, cancellation, global pause, and unsupported work end in an explicit
 auditable state rather than an implicit success. Generic health-check responses
@@ -1267,9 +1269,10 @@ reports those roles and the distinct-subject requirement in
 
 For `POST .../approve`, the JSON `role` selects one already-required plan
 role; it never grants that role. The caller must use a Kubernetes bearer
-credential whose TokenReview groups contain that exact value, and the stored
-actor is the verified TokenReview subject rather than the JSON `actor`.
-Shared tokens and browser sessions cannot approve. Device-scoped autonomy
+credential whose identity holds that role, the right `use` on
+`kubeneurons/role-<role>` for the installation, and the stored actor is the
+verified TokenReview subject rather than the JSON `actor`. Shared tokens and
+browser sessions cannot approve. Device-scoped autonomy
 freezes the target device ID from the permitted simulation, retains each
 deterministic effect record through plan expiry, and considers a
 hardware-qualified bake successful only after fresh post-effect evidence passes

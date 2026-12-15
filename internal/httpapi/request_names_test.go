@@ -173,7 +173,7 @@ func TestNegativeVersionsAreRefused(t *testing.T) {
 		}
 	}
 	handler, cleanup := newOperationalHTTPServer(t, roleTokenAuthenticator{
-		"platform-credential": {Actor: "platform-user", Method: "kubernetes", Roles: []string{"platform"}},
+		"platform-credential": {Actor: "platform-user", Method: "kubernetes", HoldsRoles: heldRoles("platform")},
 	})
 	defer cleanup()
 	for _, route := range []struct{ method, url, token, body string }{

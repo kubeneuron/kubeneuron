@@ -24,6 +24,8 @@ done
 cat >"$fixture" <<'EOF'
 kubectl -n kube-system rollout status deployment/coredns
 kubeneuronctl --token "$(kubectl create token sre-bot -n ops)" status
+kubectl create serviceaccount sre-approver -n ops
+KUBENEURONCTL_TOKEN=$(kubectl -n ops create token sre-approver) || exit 1
 kubectl -n research create rolebinding kubeneuron-operator-namespace \
   --clusterrole=kubeneuron-operator-namespace --serviceaccount=kube-neuron:kubeneuron-operator
 kubectl -n default delete role,rolebinding kubeneuron-operator-node-events --ignore-not-found

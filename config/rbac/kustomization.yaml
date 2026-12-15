@@ -6,6 +6,7 @@ resources:
   - operator_role.yaml
   - operator_role_binding.yaml
   - controller_roles.yaml
+  - kubeneuron_roles.yaml
   - operator_namespace_role.yaml
   - operator_namespace_role_binding.yaml
   - operator_dcgm_exporter_role.yaml

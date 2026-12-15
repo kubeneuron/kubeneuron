@@ -44,7 +44,7 @@ func (a *principalAuth) AuthorizeOperator(_ context.Context, principal OperatorP
 	if principal.User != "alice@example" || principal.UID != "u-1" || (verb != "get" && !a.canUpdate) {
 		return OperatorIdentity{}, &statusError{status: http.StatusForbidden}
 	}
-	return OperatorIdentity{Actor: principal.User, Method: "kubernetes", Roles: principal.Groups}, nil
+	return OperatorIdentity{Actor: principal.User, Method: "kubernetes", HoldsRoles: heldRoles(principal.Groups...)}, nil
 }
 
 func tokenLogin(t *testing.T, handler http.Handler, token string, header ...string) (*httptest.ResponseRecorder, *http.Cookie) {

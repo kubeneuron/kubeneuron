@@ -318,8 +318,8 @@ func TestReadinessSaysWhyNoProfileIsSelected(t *testing.T) {
 
 func TestExtendedHealthCheckRequiresVerifiedRoles(t *testing.T) {
 	handler, closeStore := newOperationalHTTPServer(t, roleTokenAuthenticator{
-		"diagnostics-only": {Actor: "diag-user", Method: "kubernetes", Roles: []string{roleExtendedDiagnostics}},
-		"both-roles":       {Actor: "ops-user", Method: "kubernetes", Roles: []string{roleExtendedDiagnostics, roleDisruptionBudgetApprover}},
+		"diagnostics-only": {Actor: "diag-user", Method: "kubernetes", HoldsRoles: heldRoles(roleExtendedDiagnostics)},
+		"both-roles":       {Actor: "ops-user", Method: "kubernetes", HoldsRoles: heldRoles(roleExtendedDiagnostics, roleDisruptionBudgetApprover)},
 	})
 	defer closeStore()
 
@@ -364,8 +364,8 @@ func TestExtendedHealthCheckRequiresVerifiedRoles(t *testing.T) {
 
 func TestAutonomyPlanRoutesRequireDistinctApprovalAndVersion(t *testing.T) {
 	handler, closeStore := newOperationalHTTPServer(t, roleTokenAuthenticator{
-		"platform-credential": {Actor: "platform-user", Method: "kubernetes", Roles: []string{"platform"}},
-		"safety-credential":   {Actor: "safety-user", Method: "kubernetes", Roles: []string{"safety"}},
+		"platform-credential": {Actor: "platform-user", Method: "kubernetes", HoldsRoles: heldRoles("platform")},
+		"safety-credential":   {Actor: "safety-user", Method: "kubernetes", HoldsRoles: heldRoles("safety")},
 	})
 	defer closeStore()
 	simulationBody := `{"actor":"alice","node":"gpu-a","device_id":"GPU-a","action":"reset-device","scope":"physical-device","class":"ecc-dbe","rationale":"qualify autonomy"}`
