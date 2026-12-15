@@ -148,6 +148,12 @@ kubeconfig_temp=
 work_dir=
 tls_forward_restart=
 port_forward_pid=
+# The role row's second identity: a static token, only on a cluster this
+# harness creates, whose user is in groups named like the KubeNeuron roles
+# (the two Extended health check roles and the row's plan role).
+readonly ROLE_GROUP_USER=kubeneuron-role-group-member
+readonly ROLE_ROW_GROUPS=(diagnostics-extended disruption-budget-approver kind-plan-approver)
+role_group_token_file=
 declare -A tls_secret_uids=()
 declare -A tls_secret_hashes=()
 # Live M1 topology fixture state. The exercise places synthetic NVIDIA
@@ -3379,6 +3385,329 @@ exercise_cloud_interruption() {
 	note "cloud interruption: PASS"
 }
 
+# role_group_token_review asks the API server, as the harness's own admin
+# user, who the role row's static token belongs to. The answer echoes the
+# token, so it only ever goes to jq.
+role_group_token_review() {
+	printf '{"apiVersion":"authentication.k8s.io/v1","kind":"TokenReview","spec":{"token":"%s"}}' \
+		"$(<"$role_group_token_file")" |
+		"$KUBECTL_BIN" --request-timeout=5s create -f - -o json 2>/dev/null
+}
+
+# install_role_group_token gives the API server a static token whose user is
+# in groups named like the KubeNeuron roles. The role row needs one to show
+# that such a group holds no role: a ServiceAccount's groups are fixed, and
+# the controller reviews the bearer token itself, so impersonation does not
+# reach it. The token file stays inside the control-plane node, under the
+# directory the API server already mounts, so a retained cluster keeps a
+# working API server after this run's work directory is gone. The API server
+# restarts once, on a cluster this harness has just created.
+install_role_group_token() {
+	local node="${CLUSTER_NAME}-control-plane"
+	local file=/etc/kubernetes/pki/kubeneuron-integration-tokens.csv
+	local deadline authenticated=
+	note "adding a static token in groups named like the roles to the API server"
+	role_group_token_file="$work_dir/role-group-token"
+	(umask 077 && openssl rand -hex 32 >"$role_group_token_file")
+	printf '%s,%s,%s,"%s"\n' "$(<"$role_group_token_file")" "$ROLE_GROUP_USER" "$ROLE_GROUP_USER" \
+		"$(IFS=,; printf '%s' "${ROLE_ROW_GROUPS[*]}")" |
+		"$DOCKER_BIN" exec -i "$node" sh -c "umask 077 && cat >$file"
+	# Staged outside the manifest directory: the kubelet would read a
+	# half-written file there, or a sed -i temporary file, as a pod.
+	"$DOCKER_BIN" exec -i "$node" sh -s -- "$file" <<'EOF' || die "could not add the static token file to the API server manifest"
+set -eu
+file=$1
+manifest=/etc/kubernetes/manifests/kube-apiserver.yaml
+staged=/etc/kubernetes/kube-apiserver.yaml.staged
+if grep -q -e '--token-auth-file=' "$manifest"; then
+	echo "the API server already reads a token file" >&2
+	exit 1
+fi
+sed "s|^\( *\)- kube-apiserver\$|&\n\1- --token-auth-file=$file|" "$manifest" >"$staged"
+grep -q -e "- --token-auth-file=$file\$" "$staged"
+mv "$staged" "$manifest"
+EOF
+	deadline=$((SECONDS + TIMEOUT_SECONDS))
+	while ((SECONDS < deadline)); do
+		authenticated=$(role_group_token_review | "$JQ_BIN" -r '.status.authenticated // false' 2>/dev/null || true)
+		[[ $authenticated == true ]] && break
+		sleep 2
+	done
+	[[ $authenticated == true ]] || die "the API server did not accept the static token after its restart"
+	role_group_token_review | "$JQ_BIN" -e --arg user "$ROLE_GROUP_USER" --args '
+		.status.user.username == $user and
+		(.status.user.groups // [] | contains($ARGS.positional))' "${ROLE_ROW_GROUPS[@]}" >/dev/null ||
+		die "the static token does not carry the user and the groups named like the roles"
+	"$KUBECTL_BIN" wait --for=condition=Ready nodes --all --timeout="${TIMEOUT_SECONDS}s" >/dev/null
+	note "the API server restarted and accepts the static token"
+}
+
+# exercise_operator_role_rights is the role row: a KubeNeuron role is the
+# Kubernetes right use on kubeneurons/<installation>/role-<role>, asked of
+# the API server on every role-bearing request. With Kubernetes tokens of a
+# ServiceAccount that may update the installation (the right every operator
+# write needs) it shows, against this cluster's real authorizer:
+#  1. without a role binding, an Extended health check is refused for roles;
+#  2. bound to both roles' ClusterRoles, the same request passes the role
+#     check and the controller records the run as the ServiceAccount, decided
+#     to the installation's DryRun stop (the stage after the role check that
+#     this installation reaches; nothing is queued to an agent);
+#  3. with one binding removed, the next request is refused and names only
+#     the role the binding gave;
+#  4. a user in groups named like the roles, with update and no binding,
+#     holds no role (checked last; skipped on a reused cluster without the
+#     static token);
+#  5. an autonomy approval with a plan role is refused without its binding
+#     and passes the role check with it. The plan does not exist, so the
+#     approval ends at the plan lookup; no plan is approved here.
+# The Extended health check roles are granted through the two ClusterRoles
+# config/rbac ships; the plan role through the row's own ClusterRole,
+# limited to this installation with resourceNames.
+exercise_operator_role_rights() {
+	note "exercising the per-role Kubernetes rights on Extended health checks and autonomy approvals"
+	local pf_log="$work_dir/role-port-forward.log"
+	local body_file="$work_dir/role-row-body" headers_file="$work_dir/role-row-headers"
+	local sa_header="$work_dir/role-row-sa-header" group_header="$work_dir/role-row-group-header"
+	local pf_pid='' public_port='' deadline node sa_user group_token=0
+	local prefix="${ROOT_NAME}-role-row"
+	local sa_name="${ROOT_NAME}-role-row"
+	local plan_role=${ROLE_ROW_GROUPS[2]}
+	local role_code='' role_refusal=''
+	node=$("$KUBECTL_BIN" get nodes -l '!node-role.kubernetes.io/control-plane' -o jsonpath='{.items[0].metadata.name}')
+	[[ -n $node ]] || die "no worker node for the role row"
+	sa_user="system:serviceaccount:${TARGET_NAMESPACE}:${sa_name}"
+
+	# remove_role_row_objects also clears what a failed run left on a
+	# reused cluster: a die skips the RETURN trap.
+	remove_role_row_objects() {
+		"$KUBECTL_BIN" delete clusterrolebinding --ignore-not-found --wait=false \
+			"${prefix}-update" "${prefix}-diagnostics-extended" \
+			"${prefix}-disruption-budget-approver" "${prefix}-${plan_role}" >/dev/null 2>&1 || true
+		"$KUBECTL_BIN" delete clusterrole --ignore-not-found --wait=false \
+			"${prefix}-update" "${prefix}-plan-approver" >/dev/null 2>&1 || true
+		"$KUBECTL_BIN" -n "$TARGET_NAMESPACE" delete serviceaccount --ignore-not-found --wait=false \
+			"$sa_name" >/dev/null 2>&1 || true
+	}
+	local restore_done=0
+	restore_role_row() {
+		((restore_done)) && return 0
+		restore_done=1
+		if [[ -n $pf_pid ]]; then kill "$pf_pid" >/dev/null 2>&1 || true; fi
+		remove_role_row_objects
+	}
+	trap restore_role_row RETURN
+	remove_role_row_objects
+	"$KUBECTL_BIN" -n "$TARGET_NAMESPACE" wait --for=delete "serviceaccount/${sa_name}" --timeout=60s >/dev/null 2>&1 || true
+
+	# The two Extended health check roles are bound through the ClusterRoles
+	# config/rbac ships. A plan role has no shipped ClusterRole: the row
+	# writes one as the docs do, limited to this installation.
+	local role
+	for role in diagnostics-extended disruption-budget-approver; do
+		"$KUBECTL_BIN" get clusterrole "kubeneuron-role-${role}" >/dev/null ||
+			die "config/rbac did not install the ClusterRole kubeneuron-role-${role}"
+	done
+	"$KUBECTL_BIN" apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ${sa_name}
+  namespace: ${TARGET_NAMESPACE}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ${prefix}-update
+rules:
+- apiGroups: ["kubeneuron.io"]
+  resources: ["kubeneurons"]
+  resourceNames: ["${ROOT_NAME}"]
+  verbs: ["update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ${prefix}-plan-approver
+rules:
+- apiGroups: ["kubeneuron.io"]
+  resources: ["kubeneurons/role-${plan_role}"]
+  resourceNames: ["${ROOT_NAME}"]
+  verbs: ["use"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ${prefix}-update
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ${prefix}-update
+subjects:
+- kind: ServiceAccount
+  name: ${sa_name}
+  namespace: ${TARGET_NAMESPACE}
+- kind: User
+  apiGroup: rbac.authorization.k8s.io
+  name: ${ROLE_GROUP_USER}
+EOF
+
+	# bind_role and unbind_role change the ServiceAccount's binding to one
+	# role's ClusterRole; wait_role_right waits until the API server's authorizer
+	# answers the controller's question as wanted, so a request never races
+	# the RBAC cache.
+	bind_role() {
+		local cluster_role="kubeneuron-role-$1"
+		[[ $1 == "$plan_role" ]] && cluster_role="${prefix}-plan-approver"
+		"$KUBECTL_BIN" create clusterrolebinding "${prefix}-$1" --clusterrole="$cluster_role" \
+			--serviceaccount="${TARGET_NAMESPACE}:${sa_name}" >/dev/null
+	}
+	unbind_role() {
+		"$KUBECTL_BIN" delete clusterrolebinding "${prefix}-$1" --wait=true >/dev/null
+	}
+	wait_role_right() {
+		local want=$1 role=$2 got=''
+		shift 2
+		local wait_deadline=$((SECONDS + 60))
+		while ((SECONDS < wait_deadline)); do
+			got=$("$KUBECTL_BIN" auth can-i use "kubeneurons.kubeneuron.io/${ROOT_NAME}" \
+				--subresource="role-${role}" "$@" 2>/dev/null || true)
+			[[ $got == "$want" ]] && return 0
+			sleep 1
+		done
+		die "auth can-i use kubeneurons/${ROOT_NAME}/role-${role} $* = ${got:-empty}, want $want"
+	}
+
+	# role_post sends one request with a token header file and records the
+	# status code, the refusal header and the body.
+	role_post() {
+		local header=$1 path=$2 key=$3 data=$4
+		: >"$headers_file"
+		role_code=$(curl --silent --show-error --noproxy '*' --max-time 10 \
+			-H "@${header}" -H 'Content-Type: application/json' -H "Idempotency-Key: ${key}" \
+			-D "$headers_file" -o "$body_file" -w '%{http_code}' \
+			-X POST --data-binary "$data" "http://127.0.0.1:${public_port}${path}" || true)
+		role_refusal=$(tr -d '\r' <"$headers_file" |
+			awk -F': *' 'tolower($1) == "kubeneuron-refusal" {print $2}')
+	}
+	# assert_roles_refused checks a refusal for roles that names, as missing,
+	# exactly the roles given and no other role the request needs, and that
+	# says nothing about who the caller is.
+	assert_roles_refused() {
+		local label=$1 required=$2
+		shift 2
+		local role lacks
+		if [[ $role_code != 403 || $role_refusal != roles ]]; then
+			printf '%s\n' "$(<"$body_file")" >&2
+			die "$label: got $role_code with refusal header '${role_refusal}', want 403 with KubeNeuron-Refusal: roles"
+		fi
+		# A request that needs one role names it once ("lacks it"); one
+		# that needs more names the missing ones after "lacks".
+		if [[ $required != *" "* ]]; then
+			grep -Fq -e "\"$required\"" "$body_file" ||
+				die "$label: the refusal does not name the role $required: $(<"$body_file")"
+			required=
+		fi
+		lacks=$(sed -n 's/.*lacks \([^.]*\)\..*/\1/p' "$body_file")
+		for role in $required; do
+			if [[ " $* " == *" $role "* ]]; then
+				[[ $lacks == *"\"$role\""* ]] || die "$label: the refusal does not name the missing role $role: $(<"$body_file")"
+			else
+				[[ $lacks != *"\"$role\""* ]] || die "$label: the refusal names $role, which the caller holds: $(<"$body_file")"
+			fi
+		done
+		if grep -Fq -e "$sa_name" -e "$ROLE_GROUP_USER" "$body_file"; then
+			die "$label: the refusal names the caller: $(<"$body_file")"
+		fi
+	}
+
+	"$KUBECTL_BIN" -n "$TARGET_NAMESPACE" create token "$sa_name" --duration=10m >"$work_dir/role-row-sa-token"
+	write_bearer_header "$work_dir/role-row-sa-token" "$sa_header"
+	if [[ -n $role_group_token_file ]] &&
+		[[ $(role_group_token_review | "$JQ_BIN" -r '.status.authenticated // false' 2>/dev/null) == true ]]; then
+		write_bearer_header "$role_group_token_file" "$group_header"
+		group_token=1
+	elif ((created_cluster)); then
+		die "the API server of the cluster this harness created does not accept the role row's static token"
+	fi
+
+	: >"$pf_log"
+	"$KUBECTL_BIN" -n "$TARGET_NAMESPACE" port-forward \
+		"service/${ROOT_NAME}-controller" ":${controllerPort}" >"$pf_log" 2>&1 &
+	pf_pid=$!
+	deadline=$((SECONDS + 30))
+	while ((SECONDS < deadline)); do
+		public_port=$(sed -n "s/^Forwarding from 127\\.0\\.0\\.1:\\([0-9][0-9]*\\) -> ${controllerPort}$/\\1/p" "$pf_log")
+		[[ -n $public_port ]] && break
+		sleep 1
+	done
+	[[ -n $public_port ]] || die "role-row port-forward allocated no local port"
+
+	local extended="{\"node\":\"${node}\",\"profile\":\"Extended\",\"reason\":\"kind role row\"}"
+	local both=(diagnostics-extended disruption-budget-approver)
+	for role in diagnostics-extended disruption-budget-approver "$plan_role"; do
+		wait_role_right no "$role" --as="$sa_user"
+	done
+	[[ $("$KUBECTL_BIN" auth can-i update "kubeneurons.kubeneuron.io/${ROOT_NAME}" --as="$sa_user" 2>/dev/null || true) == yes ]] ||
+		die "the role row's ServiceAccount may not update the installation"
+
+	# 1. Update on the installation and no role binding: refused for roles.
+	role_post "$sa_header" /api/v1/health-checks "kind-${RUN_ID}-role-row-1" "$extended"
+	assert_roles_refused "Extended health check without a role binding" "${both[*]}" "${both[@]}"
+	note "role row 1: without a role binding, an Extended health check is refused for both roles"
+
+	# 2. Both roles bound: the request passes the role check and is decided.
+	bind_role diagnostics-extended
+	bind_role disruption-budget-approver
+	wait_role_right yes diagnostics-extended --as="$sa_user"
+	wait_role_right yes disruption-budget-approver --as="$sa_user"
+	role_post "$sa_header" /api/v1/health-checks "kind-${RUN_ID}-role-row-2" "$extended"
+	if [[ $role_code != 201 || -n $role_refusal ]] || ! "$JQ_BIN" -e --arg actor "$sa_user" --arg node "$node" '
+		.actor == $actor and .node == $node and .profile == "Extended" and
+		.state == "blocked" and (.action_id // "") == "" and
+		.decision.reason_codes == ["HealthCheckDryRun"]' "$body_file" >/dev/null; then
+		printf '%s\n' "$(<"$body_file")" >&2
+		die "Extended health check with both roles bound: got $role_code (refusal '${role_refusal}'), want 201 and a run blocked only by the DryRun stop"
+	fi
+	note "role row 2: with both roles bound, the Extended health check passed the role check; the run is recorded as the ServiceAccount and blocked by the installation's DryRun stop"
+
+	# 3. One binding removed: the next request is refused for that role only.
+	unbind_role disruption-budget-approver
+	wait_role_right no disruption-budget-approver --as="$sa_user"
+	role_post "$sa_header" /api/v1/health-checks "kind-${RUN_ID}-role-row-3" "$extended"
+	assert_roles_refused "Extended health check after one binding was removed" "${both[*]}" disruption-budget-approver
+	note "role row 3: after its binding was removed, the next request is refused and names only disruption-budget-approver"
+
+	# 5. An approval role from a plan: refused without its binding, past the
+	# role check with it. The plan does not exist, so the request ends there.
+	local approve="{\"role\":\"${plan_role}\",\"reason\":\"kind role row\"}"
+	role_post "$sa_header" /api/v1/autonomy/plans/kind-role-row-no-such-plan/approve "kind-${RUN_ID}-role-row-5a" "$approve"
+	assert_roles_refused "autonomy approval without the plan role's binding" "$plan_role" "$plan_role"
+	bind_role "$plan_role"
+	wait_role_right yes "$plan_role" --as="$sa_user"
+	role_post "$sa_header" /api/v1/autonomy/plans/kind-role-row-no-such-plan/approve "kind-${RUN_ID}-role-row-5b" "$approve"
+	if [[ $role_code != 404 || -n $role_refusal ]]; then
+		printf '%s\n' "$(<"$body_file")" >&2
+		die "autonomy approval with the plan role bound: got $role_code (refusal '${role_refusal}'), want 404 for the missing plan"
+	fi
+	note "role row 5: an autonomy approval is refused without the plan role's binding and passes the role check with it (ends at the missing plan)"
+
+	# 4. Groups named like the roles hold no role.
+	if ((group_token)); then
+		for role in "${ROLE_ROW_GROUPS[@]}"; do
+			wait_role_right no "$role" --as="$ROLE_GROUP_USER" --as-group="$role"
+		done
+		role_post "$group_header" /api/v1/health-checks "kind-${RUN_ID}-role-row-4" "$extended"
+		assert_roles_refused "Extended health check from groups named like the roles" "${both[*]}" "${both[@]}"
+		role_post "$group_header" /api/v1/autonomy/plans/kind-role-row-no-such-plan/approve \
+			"kind-${RUN_ID}-role-row-4-approve" "{\"role\":\"${plan_role}\",\"reason\":\"kind role row\"}"
+		assert_roles_refused "autonomy approval from a group named like the plan role" "$plan_role" "$plan_role"
+		note "role row 4: a user in groups named like the roles, with update and no binding, holds no role"
+	else
+		note "role row 4 SKIPPED: this reused cluster's API server has no static token in groups named like the roles"
+	fi
+	note "role row: PASS"
+}
+
 exercise_accelerator_health() {
 	note "exercising an accelerator health profile against a fake Neuron condition"
 	local pf_log="$work_dir/health-port-forward.log"
@@ -4693,6 +5022,9 @@ if ((created_cluster)); then
 	"$KUBECTL_BIN" -n kube-system set resources daemonset/kindnet \
 		--limits=memory=256Mi --requests=memory=50Mi >/dev/null
 	"$KUBECTL_BIN" -n kube-system rollout status daemonset/kindnet --timeout="${TIMEOUT_SECONDS}s" >/dev/null
+	if [[ $INTEGRATION_SUITE != tls && $INTEGRATION_SUITE != installer ]]; then
+		install_role_group_token
+	fi
 fi
 note "verified $server_version from the pinned node image"
 
@@ -4900,6 +5232,7 @@ if [[ $INTEGRATION_SUITE != tls ]]; then
 	exercise_workload_safe_recovery
 	exercise_backup_restore
 	exercise_backup_cronjob
+	exercise_operator_role_rights
 fi
 if [[ $INTEGRATION_SUITE == functional ]]; then
 	note "PASS: functional scenarios through SQLite restore"
