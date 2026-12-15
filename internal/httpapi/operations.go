@@ -489,7 +489,7 @@ func (s *Server) handleCreateHealthCheck(w http.ResponseWriter, r *http.Request)
 	elevatedAuthorizationGranted := false
 	disruptionBudgetApproved := false
 	if request.Profile == operations.HealthCheckExtended {
-		if !s.requireVerifiedRole(w, r, roleExtendedDiagnostics, extendedHealthCheckCommand) || !s.requireVerifiedRole(w, r, roleDisruptionBudgetApprover, extendedHealthCheckCommand) {
+		if !s.requireVerifiedRoles(w, r, extendedHealthCheckCommand, "an Extended health check", roleExtendedDiagnostics, roleDisruptionBudgetApprover) {
 			return
 		}
 		elevatedAuthorizationGranted = true
@@ -1072,7 +1072,7 @@ func (s *Server) handleApproveAutonomyPlan(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if !s.requireVerifiedRole(w, r, request.Role, "kubeneuronctl autonomy approve <plan-id> --role <role>") {
+	if !s.requireVerifiedRoles(w, r, "kubeneuronctl autonomy approve <plan-id> --role <role>", "this approval", request.Role) {
 		return
 	}
 	actor, key := splitAutonomyActorKey(actorKey)

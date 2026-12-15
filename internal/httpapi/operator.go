@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -201,31 +202,94 @@ const (
 	roleDisruptionBudgetApprover = "disruption-budget-approver"
 )
 
-// requireVerifiedRole fences operations whose authorization cannot safely be
+// requireVerifiedRoles fences operations whose authorization cannot safely be
 // delegated to a shared token or a caller-supplied JSON field. A static token
 // intentionally carries no principal or roles, while a Kubernetes identity
-// carries only groups verified by TokenReview.
+// carries only groups verified by TokenReview. The caller needs every role.
 //
 // A panel session never carries roles, so it is told which kubeneuronctl
-// command does the same with the caller's own token.
-func (s *Server) requireVerifiedRole(w http.ResponseWriter, r *http.Request, role, command string) bool {
-	role = strings.TrimSpace(role)
+// command does the same with the caller's own token. A refusal for missing
+// roles names, after what (the request, for a person), every role missing
+// at once and nothing the token does hold.
+func (s *Server) requireVerifiedRoles(w http.ResponseWriter, r *http.Request, command, what string, roles ...string) bool {
 	identity, ok := OperatorIdentityFromContext(r.Context())
 	if ok && identity.session {
 		http.Error(w, "This action needs your own Kubernetes token. Run it with kubeneuronctl: "+command, http.StatusForbidden)
 		return false
 	}
-	if !ok || identity.Actor == "" || role == "" {
-		http.Error(w, "a verified identity with the required role is required", http.StatusForbidden)
+	required := make([]string, 0, len(roles))
+	for _, role := range roles {
+		role = strings.TrimSpace(role)
+		if role == "" {
+			http.Error(w, "a verified identity with the required role is required", http.StatusForbidden)
+			return false
+		}
+		required = append(required, role)
+	}
+	if !ok || identity.Actor == "" {
+		refuseRoles(w, what, required, nil)
 		return false
 	}
-	for _, granted := range identity.Roles {
-		if granted == role {
-			return true
+	var missing []string
+	for _, role := range required {
+		if !slices.Contains(identity.Roles, role) {
+			missing = append(missing, role)
 		}
 	}
-	http.Error(w, fmt.Sprintf("authenticated role %q is required", role), http.StatusForbidden)
-	return false
+	if len(missing) > 0 {
+		refuseRoles(w, what, required, missing)
+		return false
+	}
+	return true
+}
+
+// RefusalHeader marks a 403 whose body is a whole explanation for a person,
+// so a client shows it as it is.
+const (
+	RefusalHeader = "KubeNeuron-Refusal"
+	RefusalRoles  = "roles"
+)
+
+// RolesDocs is the section of the documentation that explains the
+// KubeNeuron roles; a role refusal points to it.
+const RolesDocs = "docs/operations.md#roles-for-extended-health-checks-and-autonomy-approvals"
+
+// refuseRoles answers a request whose credential lacks roles. It names only
+// the roles the request needs: never a group the token holds, nor its user.
+func refuseRoles(w http.ResponseWriter, what string, required, missing []string) {
+	w.Header().Set(RefusalHeader, RefusalRoles)
+	http.Error(w, RoleRefusal(what, required, missing), http.StatusForbidden)
+}
+
+// RoleRefusal explains a refusal of what, which needs the required roles: a
+// token lacks the missing ones, or, with none missing, the shared operator token
+// was used, which cannot hold roles.
+func RoleRefusal(what string, required, missing []string) string {
+	noun := "role"
+	if len(required) > 1 {
+		noun = "roles"
+	}
+	needs := fmt.Sprintf("%s needs the %s %s", what, noun, quotedList(required))
+	if len(missing) == 0 {
+		return needs + "; the shared operator token cannot hold roles. Use your own Kubernetes token: see " + RolesDocs
+	}
+	lacks := quotedList(missing)
+	if len(required) == 1 {
+		lacks = "it"
+	}
+	return needs + "; this token lacks " + lacks + ". KubeNeuron reads roles from the Kubernetes groups of the token: see " + RolesDocs
+}
+
+// quotedList is `"a"`, `"a" and "b"` or `"a", "b" and "c"`.
+func quotedList(values []string) string {
+	quoted := make([]string, len(values))
+	for i, value := range values {
+		quoted[i] = strconv.Quote(value)
+	}
+	if len(quoted) < 2 {
+		return strings.Join(quoted, "")
+	}
+	return strings.Join(quoted[:len(quoted)-1], ", ") + " and " + quoted[len(quoted)-1]
 }
 
 // EnableOperatorAPI attaches the operator routes behind a required bearer

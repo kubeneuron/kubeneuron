@@ -1200,7 +1200,10 @@ bounded to 10 minutes; `Extended` is bounded to 30 minutes and requires an
 open maintenance window plus a Kubernetes TokenReview identity in both the
 `diagnostics-extended` and `disruption-budget-approver` groups. The
 server derives both grants from that identity; request JSON cannot assert
-them, and a static token or browser session receives `403`. Queued runs use
+them, and a static token or browser session receives `403`. A `403` for
+missing roles carries the header `KubeNeuron-Refusal: roles`; its body names
+the roles the request needs and, for a Kubernetes token, those the token
+lacks, and no other group or name of the token. Queued runs use
 the existing durable agent action queue, so loss,
 timeout, cancellation, global pause, and unsupported work end in an explicit
 auditable state rather than an implicit success. Generic health-check responses

@@ -1512,11 +1512,34 @@ ends as `failed` with `diagnostic capability is unsupported by the reporting
 agent`; treat it as a real terminal capability outcome, not as a successful
 empty diagnostic.
 
+### Roles for Extended health checks and autonomy approvals
+
 Extended diagnostics require a Kubernetes TokenReview identity in both the
 `diagnostics-extended` and `disruption-budget-approver` groups; the shared
 token and browser sessions cannot self-authorize those grants. For autonomy,
 each requested approval role is likewise verified against the caller's
-TokenReview groups and stored under the immutable verified subject. A named
+TokenReview groups and stored under the immutable verified subject.
+
+A role is the name of a Kubernetes group that the API server reports for the
+token; `kubectl auth whoami` shows the groups of the credentials in use.
+KubeNeuron has no setting that gives a role to other users or groups. A
+refused request names every role the token lacks. On Amazon EKS, the
+Kubernetes groups of an access entry can carry these names. We have not found
+a way to get them into a token with the default sign-in of AKS or of GKE;
+there the request needs a sign-in that puts the group names into the token,
+such as an OIDC provider with a groups claim. This paragraph is from reading
+the code and the providers' documentation; an Extended health check has not
+run on a live cluster.
+
+The audit trail records the user name that the API server reports for the
+token as the actor of the request. That name can identify a person or an
+account: on Amazon EKS, the default user name of an access entry for an IAM
+role can include the AWS account ID and the role's session name; see
+[Create access entries](https://docs.aws.amazon.com/eks/latest/userguide/creating-access-entries.html)
+in the Amazon EKS User Guide. Set a user name on the access entry if these
+must not be recorded.
+
+A named
 `maintenance_windows` guardrail is a live gate, not annotation: at least one
 of the names must currently resolve to an active controller window that
 matches the node. The other names may be closed or missing.

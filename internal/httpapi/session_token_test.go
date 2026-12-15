@@ -208,7 +208,7 @@ func TestSessionCarriesNoRoles(t *testing.T) {
 	s.EnableOperatorAPI(&fakeOperator{}, "static-token")
 	s.SetOperatorAuthenticator(auth)
 	needsGroup := s.requireOperatorVerb("update", func(w http.ResponseWriter, r *http.Request) {
-		if s.requireVerifiedRole(w, r, "sre", "kubeneuronctl do <it>") {
+		if s.requireVerifiedRoles(w, r, "kubeneuronctl do <it>", "this action", "sre") {
 			w.WriteHeader(http.StatusNoContent)
 		}
 	})

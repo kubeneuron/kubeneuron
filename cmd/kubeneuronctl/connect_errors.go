@@ -84,6 +84,12 @@ func explainResponse(resp *http.Response, body, command string, sentToken bool) 
 		if line, _, _ := strings.Cut(strings.TrimSpace(body), "\n"); strings.Contains(line, "needs get on the subresource kubeneurons/") {
 			return &connectError{strings.TrimSpace(line), resp.Status}
 		}
+		// A refusal for missing roles names them, says what a role is and
+		// where the documentation explains them; a cut line would lose the
+		// pointer.
+		if line, _, _ := strings.Cut(strings.TrimSpace(body), "\n"); line != "" && resp.Header.Get(httpapi.RefusalHeader) == httpapi.RefusalRoles {
+			return &connectError{strings.TrimSpace(line), resp.Status}
+		}
 		return &connectError{"The controller recognised the credentials, but they do not allow this request. Use a token whose role allows this command", cause}
 	case http.StatusTooManyRequests:
 		if firstLine(body) == httpapi.TooManyFailedAuthentications {
