@@ -65,7 +65,7 @@ func DiagnosticMessage(reason string) string {
 const (
 	runtimeClassNotStarting = "Agent Pods with spec.agent.runtimeClassName cannot start on %s. The usual cause is that the container runtime on those nodes has no handler for that RuntimeClass, for example on CPU nodes. Limit the agent to nodes that have the handler with spec.agent.nodeSelector, configure the handler, or clear the field. Until then faults that only the agent detects are not detected on those nodes."
 	replacementCheck        = "Node replacement does not depend on this; after a replacement KubeNeuron checks node readiness and advertised capacity, not device health."
-	runtimeExposedNone      = "Kubernetes advertises NVIDIA GPUs%s, but the agents see none. The usual cause is that the NVIDIA container runtime is not the default runtime on these nodes, so the devices were not exposed to the agent (see docs/operations.md). " + replacementCheck
+	runtimeExposedNone      = "Kubernetes advertises NVIDIA GPUs%s, but the agents see none. One cause is that the NVIDIA container runtime is not the default runtime on these nodes, so the devices were not exposed to the agent. Another is a device plugin that gives GPUs only to Pods that request them, as seen on GKE Container-Optimized OS: there the agent sees GPUs only through host tooling with node-level actions, which runs the agent privileged. See docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset. " + replacementCheck
 )
 
 // DiagnosticText is s's diagnostic as an operator reads it, with the number

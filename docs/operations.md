@@ -2027,8 +2027,11 @@ clear the field.
 
 When Kubernetes advertises `nvidia.com/gpu` and the agents see no GPU, the
 `GPUVisibility` condition and `kubeneuronctl status` report
-`RuntimeDidNotExposeGPUs`: the agents see no device, most often because the
-NVIDIA runtime is not the default one. It is what the agents see, not a
+`RuntimeDidNotExposeGPUs`: the agents see no device. One cause is that the
+NVIDIA runtime is not the default one. Another is a device plugin that gives
+GPUs only to Pods that request them, as seen on GKE Container-Optimized OS in
+the table above: there the agents see GPUs only through host tooling with
+node-level actions. The message names both. It is what the agents see, not a
 diagnosis of the cause. Set `deviceAccess: None` to ask the runtime for
 nothing (`DeviceAccessDisabled`). Nodes with GPUs that
 `spec.agent.nodeSelector` does not select have no agent and are not counted

@@ -34,6 +34,7 @@ API is `v1alpha1`.
 - `github.com/pierrec/lz4/v4` is updated from v4.1.34 to v4.1.35. `THIRD_PARTY_LICENSES` now holds both licence texts of this module, `LICENSE` and `LICENSE-lz4`.
 - The Kubernetes client modules `k8s.io/api`, `k8s.io/apimachinery` and `k8s.io/client-go` are updated from v0.37.2 to v0.37.4; controller-runtime stays at v0.25.3.
 - The agent image's `nsenter` is now built on Alpine 3.25 instead of 3.24 and still statically linked against musl 1.2.6. toybox stays at 0.8.13, and the agent calls `nsenter` as before.
+- The message of `RuntimeDidNotExposeGPUs`, in the `GPUVisibility` condition, the GPU inventory line of `kubeneuronctl status`, the overview of the panel and a node's explanation, now names two causes: the NVIDIA container runtime is not the default runtime on the nodes, or a device plugin gives GPUs only to Pods that request them, as seen on GKE Container-Optimized OS. For the second it says that the agent then sees GPUs only through host tooling with node-level actions, which runs the agent privileged, and it points to `docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset`. Before, it called the runtime the usual cause and pointed to `docs/operations.md`. KubeNeuron does not detect the node image for this. Checked in unit tests; not run on a live cluster.
 
 ### Fixed
 

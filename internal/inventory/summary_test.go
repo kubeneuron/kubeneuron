@@ -50,6 +50,28 @@ func TestNVIDIANodesAndDiagnosticText(t *testing.T) {
 	}
 }
 
+// The RuntimeDidNotExposeGPUs text names the device plugin that gives GPUs
+// only to Pods that request them, and the docs section on host tooling, with
+// and without a count of nodes.
+func TestRuntimeDidNotExposeGPUsText(t *testing.T) {
+	const rest = ", but the agents see none. One cause is that the NVIDIA container runtime is not the default runtime on these nodes, so the devices were not exposed to the agent. " +
+		"Another is a device plugin that gives GPUs only to Pods that request them, as seen on GKE Container-Optimized OS: there the agent sees GPUs only through host tooling with node-level actions, which runs the agent privileged. " +
+		"See docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset. " +
+		"Node replacement does not depend on this; after a replacement KubeNeuron checks node readiness and advertised capacity, not device health."
+	for _, c := range []struct {
+		text, want string
+	}{
+		{DiagnosticMessage("RuntimeDidNotExposeGPUs"), "Kubernetes advertises NVIDIA GPUs" + rest},
+		{DiagnosticText(Summary{Diagnostic: "RuntimeDidNotExposeGPUs"}), "Kubernetes advertises NVIDIA GPUs" + rest},
+		{DiagnosticText(Summary{Diagnostic: "RuntimeDidNotExposeGPUs", NVIDIANodes: 1}), "Kubernetes advertises NVIDIA GPUs on 1 node" + rest},
+		{DiagnosticText(Summary{Diagnostic: "RuntimeDidNotExposeGPUs", NVIDIANodes: 3}), "Kubernetes advertises NVIDIA GPUs on 3 nodes" + rest},
+	} {
+		if c.text != c.want {
+			t.Errorf("text = %q\nwant   %q", c.text, c.want)
+		}
+	}
+}
+
 // The nodes outside the agent selector are written only when there are
 // some, read back, and refused when they are not a count of the advertised
 // nodes. Their line says them in the singular and the plural.
