@@ -2000,9 +2000,9 @@ agent reads the PCI bus once, when it starts. If a node gets an NVIDIA GPU
 while its agent runs, delete that agent Pod: the DaemonSet starts a new one,
 which reads the bus again. A restart of the node starts the agent again too.
 
-The agent ran the `dcgmi` client configured in `spec.agent.hostTooling`, and a Quick health check completed. Run once on an EKS cluster with one NVIDIA T4.
+The agent ran the `dcgmi` client configured in `spec.agent.hostTooling`, and a Quick health check completed. Seen on an EKS cluster with one NVIDIA T4.
 
-The agent ran its configured `dcgmi` client inside its container; the Quick health check it ran ended as failed. Seen on an AKS and a GKE cluster, on nodes with one NVIDIA T4: see [GPU persistence mode and DCGM's software test](#gpu-persistence-mode-and-dcgms-software-test).
+The agent ran its configured `dcgmi` client inside its container on an AKS and a GKE cluster, on nodes with one NVIDIA T4. With persistence mode off, as the test found it, the Quick health check ended as failed, and its outcome named DCGM's software test and persistence mode. After the test turned persistence mode on by hand with `nvidia-smi`, a Quick health check completed. See [GPU persistence mode and DCGM's software test](#gpu-persistence-mode-and-dcgms-software-test).
 
 If the agent log says `error while loading shared libraries` when starting
 `dcgmi`, include the directory containing the named library in
@@ -2022,8 +2022,14 @@ real hardware. For any other node image, set the directories where it keeps
 ### GPU persistence mode and DCGM's software test
 
 DCGM's software test can fail a GPU with persistence mode off; it did in our
-runs on an AKS and a GKE cluster, on nodes with one NVIDIA T4, at DCGM's
-level 1 (the Quick health check). Where the agent has a DCGM client that
+runs on an AKS and a GKE cluster, on nodes with one NVIDIA T4, at DCGM's level 1
+(the Quick health check). In those runs, after the test turned persistence mode
+on by hand with `nvidia-smi` on the node, the hint described below went away and
+a Quick health check completed. On an EKS cluster with one NVIDIA T4, the test
+found persistence mode on: no hint was shown, and a Quick health check
+completed. KubeNeuron does not change persistence mode. A mode turned on by hand
+applies to that node only: a replacement node starts with the mode its driver
+installation gives it. Where the agent has a DCGM client that
 answers and DCGM reports a GPU with persistence mode off, the node's readiness
 says so: under the table of `kubeneuronctl readiness`, in `hints` of
 `kubeneuronctl readiness <node>`, and under the node's reasons on the panel's
@@ -2347,11 +2353,11 @@ notification that the restore keeps failing.
     summary says so. With an agent of an earlier version, a DCGM client
     whose `diag` help does not list `--json`, or a result in which the agent
     read no failed test, the summary does not name the test, so it cannot
-    distinguish a node setting from a GPU fault. The software-test failure was seen on an
-    AKS and a GKE cluster, on nodes with one NVIDIA T4, where DCGM's message
-    said that GPU persistence mode was disabled; the summary did not name
-    the test in those runs, and the summary that names it has not run on a
-    live cluster. Whether persistence mode is on depends on how the driver
+    distinguish a node setting from a GPU fault. The software-test failure was
+    seen on an AKS and a GKE cluster, on nodes with one NVIDIA T4 and
+    persistence mode off; the summary said that DCGM's software test failed and
+    that DCGM reported persistence mode disabled for a GPU on the node. Whether
+    persistence mode is on depends on how the driver
     was installed on the node: see [GPU persistence mode and DCGM's software
     test](#gpu-persistence-mode-and-dcgms-software-test).
 
