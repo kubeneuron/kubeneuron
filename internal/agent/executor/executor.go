@@ -228,6 +228,10 @@ func (e *Executor) Execute(ctx context.Context, a types.Action) (*types.ActionRe
 	res.FinishedAt = time.Now()
 	res.OK = err == nil
 	if err != nil {
+		// Whatever the action, its error goes to the journal, the controller
+		// and the log only after a value recognised as a GPU serial number is
+		// removed. Its output had them removed in capturedOutput.
+		err = redactError(a.Type, err)
 		res.Error = err.Error()
 		if errors.Is(err, nvml.ErrNotIdle) {
 			// Say so in a field rather than leaving the controller to read the
@@ -609,7 +613,7 @@ func (e *Executor) ensureNoDeviceHolders(uuid string, index int, res *types.Acti
 	if !listed || len(holders) == 0 {
 		return nil
 	}
-	res.Output = truncateOutput([]byte(nvml.FormatHolders(holders)))
+	res.Output = capturedOutput(types.ActionGPUReset, []byte(nvml.FormatHolders(holders)))
 	return fmt.Errorf("gpu_reset: GPU %d is held by %d process(es) and cannot be reset: %s; release them first (a quiesce step must stop the NVIDIA monitoring stack on this node)",
 		index, len(holders), nvml.FormatHolders(holders))
 }
@@ -707,7 +711,7 @@ func (e *Executor) runDiag(ctx context.Context, a types.Action, res *types.Actio
 	// The output can name each GPU's serial number. It is removed before
 	// the output is kept anywhere: the journal, the posted result, the
 	// store. The reading above came from the bytes as DCGM printed them.
-	res.Output = truncateOutput(diagredact.Bytes(out))
+	res.Output = capturedOutput(a.Type, diagredact.Bytes(out))
 	if err != nil {
 		return fmt.Errorf("dcgmi diag -r %s: %w", level, err)
 	}
@@ -761,7 +765,7 @@ func (e *Executor) collectBundle(ctx context.Context, a types.Action, res *types
 	base := filepath.Join(e.BundleDir, "bundle-"+a.ID)
 	out, err := e.run(ctx, "nvidia-bug-report.sh", "--output-file", base)
 	if err != nil {
-		res.Output = truncateOutput(out)
+		res.Output = capturedOutput(a.Type, out)
 		return fmt.Errorf("nvidia-bug-report.sh: %w", err)
 	}
 	// The script appends .gz itself.
@@ -795,7 +799,7 @@ func (e *Executor) reboot(ctx context.Context, a types.Action, res *types.Action
 	}
 	out, err := e.run(ctx, command[0], command[1:]...)
 	if err != nil {
-		res.Output = truncateOutput(out)
+		res.Output = capturedOutput(a.Type, out)
 		err = fmt.Errorf("%s: %w", strings.Join(command, " "), err)
 		if commandNotStarted(err) {
 			return notStartedError{err}
@@ -836,7 +840,7 @@ func (e *Executor) PreflightReboot(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, rebootPreflightTimeout)
 	defer cancel()
 	if out, err := e.run(ctx, probe[0], probe[1:]...); err != nil {
-		return fmt.Errorf("%s: %w (output: %s)", strings.Join(probe, " "), err, truncateOutput(out))
+		return fmt.Errorf("%s: %w (output: %s)", strings.Join(probe, " "), err, capturedOutput(types.ActionReboot, out))
 	}
 	return nil
 }
@@ -877,7 +881,7 @@ func (e *Executor) runAllowListedScript(ctx context.Context, name string, a type
 		return err
 	}
 	out, err := e.run(ctx, path)
-	res.Output = truncateOutput(out)
+	res.Output = capturedOutput(a.Type, out)
 	if err != nil {
 		return fmt.Errorf("%s: %s failed: %w", a.Type, name, err)
 	}
@@ -897,6 +901,34 @@ func scriptName(name string) (string, error) {
 }
 
 var scriptNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}\.sh$`)
+
+// redactedError is an error whose text had a serial number removed; the
+// error it stands for is still there for errors.Is and errors.As.
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e redactedError) Error() string { return e.msg }
+func (e redactedError) Unwrap() error { return e.err }
+
+// redactError returns err unchanged unless its text holds a value recognised
+// as a serial number, removed as for the action's output.
+func redactError(action types.ActionType, err error) error {
+	msg := diagredact.ModeFor(action).String(err.Error())
+	if msg == err.Error() {
+		return err
+	}
+	return redactedError{msg: msg, err: err}
+}
+
+// capturedOutput is where a command's output is first kept, for every
+// action. Values recognised as serial numbers are removed before the cut, so
+// in Sweep mode a serial's key line past the cut still removes its value
+// where it appears before the cut.
+func capturedOutput(action types.ActionType, out []byte) string {
+	return truncateOutput(diagredact.ModeFor(action).Bytes(out))
+}
 
 func truncateOutput(out []byte) string {
 	s := strings.TrimSpace(string(out))

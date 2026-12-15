@@ -171,3 +171,51 @@ func TestActionResultOfAnOlderAgentStoresNoSerialNumber(t *testing.T) {
 		t.Fatal("the backup does not hold the action")
 	}
 }
+
+// TestAnyActionResultOfAnOlderAgentStoresNoSerialNumber: an agent from
+// before the agent removed them can post a serial number in any action's
+// output or error; the stored row shows the removal. An operator's script
+// loses only the value on a line that names a serial; every other action
+// loses it where it appears bare too.
+func TestAnyActionResultOfAnOlderAgentStoresNoSerialNumber(t *testing.T) {
+	const serial = "KNTEST-SERIAL-0042"
+	for _, actionType := range []types.ActionType{
+		types.ActionRunScript, types.ActionDriverReload, types.ActionDriverReinstall, types.ActionCollectBundle,
+		types.ActionGPUReset, types.ActionIdleCheck, types.ActionWaitIdle, types.ActionQuiesceAcceleratorHost,
+		types.ActionRestoreAcceleratorHost, types.ActionReboot,
+	} {
+		st, err := storesqlite.Open(filepath.Join(t.TempDir(), "kn.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		c := New(st, nil, nil, nil, nil, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		req := httptest.NewRequest("GET", types.AgentActionLeasePath, nil)
+		if err := st.EnqueueAction(req.Context(), "node-a", types.Action{ID: "a-1", Type: actionType}); err != nil {
+			t.Fatal(err)
+		}
+		claimed, err := c.NextAction(req, "node-a")
+		if err != nil || claimed == nil {
+			t.Fatalf("%s: NextAction() = %+v, %v", actionType, claimed, err)
+		}
+		result := types.ActionResult{
+			ActionID: "a-1",
+			Error:    "failed: exit status 1 (output: Serial Number : " + serial + ")",
+			Output:   "    Serial Number : " + serial + "\nboard " + serial + " checked",
+		}
+		if err := c.CompleteAction(req, "node-a", "a-1", claimed.LeaseToken, result); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := st.GetAction(req.Context(), "a-1")
+		if err != nil || stored.Result == nil {
+			t.Fatalf("%s: stored action = %+v, %v", actionType, stored, err)
+		}
+		want := "    Serial Number : [removed]\nboard [removed] checked"
+		if actionType == types.ActionRunScript || actionType == types.ActionDriverReload || actionType == types.ActionDriverReinstall {
+			want = "    Serial Number : [removed]\nboard " + serial + " checked"
+		}
+		if strings.Contains(stored.Result.Error, serial) || stored.Result.Output != want {
+			t.Fatalf("%s: stored result = %+v", actionType, stored.Result)
+		}
+	}
+}

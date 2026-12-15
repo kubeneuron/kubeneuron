@@ -15,6 +15,8 @@
 // removed rather than less: the outcome of the diagnostic is read from the
 // original output, never from this one. GPU UUIDs and other identifiers are
 // left as they are.
+//
+// The output of an operator's own script is not swept: see KeyedOnly.
 package diagredact
 
 import (
@@ -24,6 +26,8 @@ import (
 	"io"
 	"sort"
 	"strings"
+
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 // Removed replaces each value recognised as a serial number.
@@ -41,10 +45,41 @@ const MaxJSONBytes = 4 << 20
 // unrelated text.
 const sweepMinLen = 6
 
+// Mode is how far a removal reaches.
+type Mode int
+
+const (
+	// Sweep removes each value on a line or under a key that names a
+	// serial, and that value wherever else it appears in the output.
+	Sweep Mode = iota
+	// KeyedOnly removes only the value on a line or under a key that names
+	// a serial. An operator's script prints what its author chose: a value
+	// such as "enabled" after "Serial console:" must not blank that word
+	// across the whole output.
+	KeyedOnly
+)
+
+// ModeFor is the mode for an action's output and error: KeyedOnly for the
+// operator's own scripts, Sweep for every other action, whose text is a
+// tool's.
+func ModeFor(action types.ActionType) Mode {
+	switch action {
+	case types.ActionRunScript, types.ActionDriverReload, types.ActionDriverReinstall:
+		return KeyedOnly
+	default:
+		return Sweep
+	}
+}
+
 // Bytes returns out with every value recognised as a serial number replaced
 // by Removed. It never fails: if removal cannot finish, the whole output is
 // replaced by Withheld.
-func Bytes(out []byte) (redacted []byte) {
+func Bytes(out []byte) []byte {
+	return Sweep.Bytes(out)
+}
+
+// Bytes is the package's Bytes in mode m.
+func (m Mode) Bytes(out []byte) (redacted []byte) {
 	if len(out) == 0 {
 		return out
 	}
@@ -76,6 +111,9 @@ func Bytes(out []byte) (redacted []byte) {
 		b.Write(redactText(out, &values))
 	}
 	result := b.Bytes()
+	if m == KeyedOnly {
+		return result
+	}
 	for _, v := range sweepValues(values) {
 		result = bytes.ReplaceAll(result, []byte(v), []byte(Removed))
 	}
@@ -89,10 +127,15 @@ func Bytes(out []byte) (redacted []byte) {
 
 // String is Bytes for a string.
 func String(s string) string {
+	return Sweep.String(s)
+}
+
+// String is Bytes in mode m for a string.
+func (m Mode) String(s string) string {
 	if s == "" {
 		return s
 	}
-	return string(Bytes([]byte(s)))
+	return string(m.Bytes([]byte(s)))
 }
 
 func sweepValues(values []string) []string {

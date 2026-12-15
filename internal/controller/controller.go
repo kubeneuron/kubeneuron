@@ -906,11 +906,12 @@ func (c *Controller) CompleteAction(r *http.Request, node, actionID, leaseToken 
 	if queued.Action.Type != types.ActionRunDiag {
 		// Only a diagnostic has a DCGM result to read.
 		res.Diag = ""
-	} else {
-		// An agent from before the agent removed them posts the GPUs'
-		// serial numbers in the diagnostic's raw output; none is stored.
-		res.Output, res.Error = diagredact.String(res.Output), diagredact.String(res.Error)
 	}
+	// An agent from before the agent removed them can post serial numbers
+	// in any action's output or error; they are removed, in the action's
+	// mode, before the store.
+	mode := diagredact.ModeFor(queued.Action.Type)
+	res.Output, res.Error = mode.String(res.Output), mode.String(res.Error)
 	if err := c.store.CompleteClaimedAction(r.Context(), actionID, leaseToken, r.Header.Get(types.AgentBootIDHeader), res); err != nil {
 		return err
 	}

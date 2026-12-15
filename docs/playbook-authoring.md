@@ -92,6 +92,9 @@ playbook spells them `agent.driver_reload`, `agent.driver_reinstall` and
 `agent.run_script`; they run a script from the agent's `--scripts-dir` by a
 fixed name (`driver_reload.sh`, `driver_reinstall.sh`) or a strictly
 validated `params.script`, never command content from configuration.
+KubeNeuron stores the script's output with one change: a value on a line or
+under a key that names a serial number is replaced by `[removed]`. A script
+that needs its full output kept must write it to a place of its own.
 
 ### Step params
 

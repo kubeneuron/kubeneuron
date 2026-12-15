@@ -98,7 +98,7 @@ func (e *Executor) quiesceAcceleratorHost(ctx context.Context, a types.Action, r
 			return fmt.Errorf("quiesce_accelerator_host: %w", err)
 		}
 		if out, err := e.runHostCommand(ctx, "systemctl", "stop", persistenceDaemonUnit); err != nil {
-			res.Output = truncateOutput(out)
+			res.Output = capturedOutput(a.Type, out)
 			return fmt.Errorf("quiesce_accelerator_host: stopping %s: %w", persistenceDaemonUnit, err)
 		}
 	}
@@ -115,7 +115,7 @@ func (e *Executor) quiesceAcceleratorHost(ctx context.Context, a types.Action, r
 		// The side effects above already ran, so this is a known failure, not a
 		// refusal: name what still holds the device, which is what the operator
 		// needs, and carry the deadline as the cause when that ended the wait.
-		res.Output = truncateOutput([]byte(nvml.FormatHolders(holders)))
+		res.Output = capturedOutput(a.Type, []byte(nvml.FormatHolders(holders)))
 		failure := fmt.Errorf("quiesce_accelerator_host: GPU %d is still held by %d process(es): %s",
 			index, len(holders), nvml.FormatHolders(holders))
 		if cause := ctx.Err(); cause != nil {
@@ -233,7 +233,7 @@ func (e *Executor) restoreAcceleratorHost(ctx context.Context, a types.Action, r
 			return fmt.Errorf("restore_accelerator_host: %w", err)
 		}
 		if out, err := e.runHostCommand(ctx, "systemctl", "start", persistenceDaemonUnit); err != nil {
-			res.Output = truncateOutput(out)
+			res.Output = capturedOutput(a.Type, out)
 			return fmt.Errorf("restore_accelerator_host: starting %s: %w", persistenceDaemonUnit, err)
 		}
 	}

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 // Made-up serial numbers and UUIDs, never a real device's.
@@ -152,4 +154,35 @@ func FuzzBytes(f *testing.F) {
 			mustNotHold(t, got, serialA)
 		}
 	})
+}
+
+// KeyedOnly removes the value on a line that names a serial and nothing
+// else; Sweep also removes that value where it appears bare.
+func TestKeyedOnlyDoesNotSweep(t *testing.T) {
+	in := "Serial console: enabled\nPersistence mode: enabled\nSerial Number : KNTEST-SERIAL-0099\nboard KNTEST-SERIAL-0099 checked\n"
+	want := "Serial console: " + Removed + "\nPersistence mode: enabled\nSerial Number : " + Removed + "\nboard KNTEST-SERIAL-0099 checked\n"
+	if got := KeyedOnly.String(in); got != want {
+		t.Fatalf("KeyedOnly.String = %q, want %q", got, want)
+	}
+	if got := Sweep.String(in); strings.Contains(got, "enabled") || strings.Contains(got, "KNTEST") {
+		t.Fatalf("Sweep.String = %q", got)
+	}
+	if got := String(in); got != Sweep.String(in) {
+		t.Fatalf("String differs from Sweep.String: %q", got)
+	}
+}
+
+// The operator's own scripts are KeyedOnly; every other action is swept.
+func TestModeFor(t *testing.T) {
+	keyed := map[types.ActionType]bool{types.ActionRunScript: true, types.ActionDriverReload: true, types.ActionDriverReinstall: true}
+	all := []types.ActionType{
+		types.ActionGPUReset, types.ActionIdleCheck, types.ActionWaitIdle, types.ActionRunDiag,
+		types.ActionCollectBundle, types.ActionReboot, types.ActionDriverReload, types.ActionDriverReinstall,
+		types.ActionRunScript, types.ActionQuiesceAcceleratorHost, types.ActionRestoreAcceleratorHost, types.ActionPowerCycle,
+	}
+	for _, a := range all {
+		if want := map[bool]Mode{true: KeyedOnly, false: Sweep}[keyed[a]]; ModeFor(a) != want {
+			t.Fatalf("ModeFor(%s) = %v, want %v", a, ModeFor(a), want)
+		}
+	}
 }
