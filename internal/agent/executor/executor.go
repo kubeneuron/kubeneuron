@@ -86,6 +86,10 @@ type Options struct {
 	// AcceleratorHostStatePath stores the crash-safe host quiesce snapshots.
 	// Empty selects the managed host-path default.
 	AcceleratorHostStatePath string
+	// DCGMPersistenceMode, when set, reads one GPU's persistence mode by UUID
+	// from DCGM, sampled now. quiesce_accelerator_host checks the nvidia-smi
+	// reading against it. read is false when DCGM gives no reading.
+	DCGMPersistenceMode func(ctx context.Context, gpuUUID string) (enabled, read bool)
 }
 
 // Executor executes actions on the local node.
@@ -118,6 +122,7 @@ type Executor struct {
 	// observation-only with respect to host and GPU state.
 	armed                    func() bool
 	acceleratorHostStatePath string
+	dcgmPersistenceMode      func(ctx context.Context, gpuUUID string) (enabled, read bool)
 	// acceleratorHostMu serializes node-wide persistence-daemon transitions.
 	// Different per-GPU actions can otherwise race through the same durable
 	// host-state record and restore the wrong state.
@@ -160,6 +165,7 @@ func NewWithOptions(driver nvml.GPUDriver, options Options) *Executor {
 		readBootID:               currentBootID,
 		armed:                    armedSource(options),
 		acceleratorHostStatePath: hostStatePath,
+		dcgmPersistenceMode:      options.DCGMPersistenceMode,
 		done:                     map[string]cached{},
 		running:                  map[string]chan struct{}{},
 	}

@@ -56,19 +56,35 @@ func (e *Executor) quiesceAcceleratorHost(ctx context.Context, a types.Action, r
 	// neighbor. It is optional so drivers/tests without a UUID keep the index path;
 	// with one, boundGPUIndex has checked that it is the GPU at index.
 	uuid := strings.TrimSpace(a.Params["gpu_uuid"])
-	serviceActive, err := e.persistenceServiceActive(ctx)
+	// A snapshot for this key means an earlier attempt compared the readings
+	// before its first change and may have changed the host since (daemon
+	// stopped, mode disabled). Its live readings are then no evidence of a
+	// disagreement, so the retry reads nvidia-smi alone, as before.
+	_, retry, err := e.loadAcceleratorHostState(key)
 	if err != nil {
 		return fmt.Errorf("quiesce_accelerator_host: %w", err)
 	}
-	state := acceleratorHostState{GPUIndex: index, GPUUUID: uuid, ServiceWasActive: serviceActive}
-	if reader, ok := e.driver.(persistenceModeReader); ok {
-		enabled, err := reader.PersistenceMode(ctx, index)
-		if err != nil {
+	reading, err := e.readHostPersistence(ctx, index, uuid, !retry)
+	if err != nil {
+		return fmt.Errorf("quiesce_accelerator_host: %w", err)
+	}
+	if reading.disagrees() {
+		// A mode changed between the two reads is not a disagreement: wait, then
+		// read both again once before refusing.
+		if err := waitPersistenceReRead(ctx); err != nil {
 			return fmt.Errorf("quiesce_accelerator_host: %w", err)
 		}
-		state.PersistenceKnown = true
-		state.PersistenceWasEnabled = enabled
+		if reading, err = e.readHostPersistence(ctx, index, uuid, true); err != nil {
+			return fmt.Errorf("quiesce_accelerator_host: %w", err)
+		}
+		if reading.disagrees() {
+			return notStartedError{fmt.Errorf("quiesce_accelerator_host: nvidia-smi and DCGM report different persistence modes for GPU %s (nvidia-smi: %s, DCGM: %s); no host state was changed. Check the NVIDIA driver and DCGM on the node, then retry",
+				uuid, onOff(reading.smiEnabled), onOff(reading.dcgmEnabled))}
+		}
 	}
+	serviceActive := reading.serviceActive
+	state := acceleratorHostState{GPUIndex: index, GPUUUID: uuid, ServiceWasActive: serviceActive,
+		PersistenceKnown: reading.smiKnown, PersistenceWasEnabled: reading.smiEnabled}
 	// This fsync-backed snapshot is deliberately before the first mutation. A
 	// crash after systemctl stop must still be reversible by the janitor.
 	if err := e.saveAcceleratorHostState(key, state); err != nil {
@@ -108,7 +124,78 @@ func (e *Executor) quiesceAcceleratorHost(ctx context.Context, a types.Action, r
 		return failure
 	}
 	res.Output = fmt.Sprintf("GPU %d released; host persistence state quiesced", index)
+	if reading.smiKnown && !reading.dcgmRead {
+		res.Output += "; persistence mode read by nvidia-smi only"
+	}
 	return nil
+}
+
+// persistenceReReadDelay is the wait before the one re-read of a persistence
+// mode on which nvidia-smi and DCGM disagree. It is a var only so tests can
+// shrink it.
+var persistenceReReadDelay = 2 * time.Second
+
+func waitPersistenceReRead(ctx context.Context) error {
+	t := time.NewTimer(persistenceReReadDelay)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// hostPersistenceReading is what quiesce reads before it changes anything:
+// whether the persistence daemon runs, and the GPU's persistence mode as
+// nvidia-smi and as DCGM read it.
+type hostPersistenceReading struct {
+	serviceActive         bool
+	smiKnown, smiEnabled  bool
+	dcgmRead, dcgmEnabled bool
+}
+
+// readHostPersistence reads the daemon and the mode. DCGM is asked only with
+// crossCheck, for a GPU named by UUID whose mode nvidia-smi read; it gives no
+// reading when it is not configured, not attested, fails or has no value for
+// the GPU.
+func (e *Executor) readHostPersistence(ctx context.Context, index int, uuid string, crossCheck bool) (hostPersistenceReading, error) {
+	var r hostPersistenceReading
+	var err error
+	if r.serviceActive, err = e.persistenceServiceActive(ctx); err != nil {
+		return r, err
+	}
+	if reader, ok := e.driver.(persistenceModeReader); ok {
+		if r.smiEnabled, err = reader.PersistenceMode(ctx, index); err != nil {
+			return r, err
+		}
+		r.smiKnown = true
+	}
+	if crossCheck && r.smiKnown && uuid != "" && e.dcgmPersistenceMode != nil {
+		r.dcgmEnabled, r.dcgmRead = e.dcgmPersistenceMode(ctx, uuid)
+	}
+	return r, nil
+}
+
+// disagrees reports a DCGM reading that differs from nvidia-smi's, except
+// one: nvidia-smi in the agent's container can read off while
+// nvidia-persistenced keeps the mode on, which DCGM reads. Stopping the
+// daemon is then what releases the device, and restore starts it again.
+func (r hostPersistenceReading) disagrees() bool {
+	if !r.dcgmRead || r.dcgmEnabled == r.smiEnabled {
+		return false
+	}
+	if r.dcgmEnabled && !r.smiEnabled && r.serviceActive {
+		return false
+	}
+	return true
+}
+
+func onOff(enabled bool) string {
+	if enabled {
+		return "on"
+	}
+	return "off"
 }
 
 // restoreAcceleratorHost puts the node back exactly as it was before quiesce.

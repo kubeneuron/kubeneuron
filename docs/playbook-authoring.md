@@ -375,6 +375,36 @@ step reported a settled stack while the plugin still held `/dev/nvidia0`. If
 anything still holds the device when the step's timeout expires, the step fails
 with those processes named rather than clearing a reset that cannot work.
 
+Before the node stops anything, it reads the GPU's persistence mode with
+nvidia-smi and, when the agent's last NVIDIA report found DCGM's GPUs to be the
+node's, tries to read it with DCGM too. When both give a reading and they
+differ, it reads both again after a short wait; when they still differ, the
+step fails and no host state is changed:
+
+```
+quiesce_accelerator_host: nvidia-smi and DCGM report different persistence modes for GPU <uuid> (nvidia-smi: <on|off>, DCGM: <on|off>); no host state was changed. Check the NVIDIA driver and DCGM on the node, then retry
+```
+
+On a retry of a quiesce that already changed the host, the check is not
+repeated. DCGM reading on and nvidia-smi off while `nvidia-persistenced` runs
+is not refused: the daemon holds the mode, and stopping it is what the step
+does.
+When DCGM gives no reading, there is no cross-check: the step goes on and its
+output ends `persistence mode read by nvidia-smi only`. The labels that stop
+the GPU Operator's DCGM are set before this read, so on a node where the GPU
+Operator runs DCGM, DCGM can already be stopping and give no reading. On such a
+node the step then goes on with nvidia-smi alone, as before this change (read
+from the code). The cross-check takes effect where DCGM stays reachable during
+the quiesce, for example where DCGM is installed on the host.
+
+The refusal fails the step like any other failure. "No host state was changed"
+is about the node half only: the GPU Operator labels that the platform half set
+before it are already in place when the step refuses, and they stay until the
+controller restores them. With an `onFailure` playbook the incident goes on to
+that playbook and the node stays quiesced while it runs; without one the
+incident goes to `NEEDS_HUMAN`, and the controller restores the labels and the
+node. Checked in unit tests; not run on a live cluster.
+
 Two consequences worth knowing:
 
 - **DCGM supplies the attestation the reset gate requires, and stopping it

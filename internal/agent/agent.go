@@ -252,6 +252,10 @@ type Agent struct {
 	// servedArmedNotReal is the same for an agent whose GPU driver is not
 	// the real nvidia-smi, as with node-level actions off.
 	servedArmedNotReal atomic.Bool
+	// dcgmAttested is whether the last accelerator report found DCGM's GPUs
+	// to be the inventory's. Only then does quiesce read DCGM's persistence
+	// mode; see dcgmPersistenceModeNow.
+	dcgmAttested atomic.Bool
 	// armed is the LIVE arming state the executor consults per dispatch.
 	// Seeded from cfg.EnableDestructiveActions; when that flag is false, each
 	// v2 registration response's controller-served answer is adopted here. A
@@ -445,8 +449,13 @@ func New(cfg Config, driver nvml.GPUDriver, log *slog.Logger) (*Agent, error) {
 	}
 	armed := &atomic.Bool{}
 	armed.Store(cfg.EnableDestructiveActions)
+	// The quiesce cross-check reads DCGM through the agent built below.
+	var self *Agent
 	exec := executor.NewWithOptions(driver, executor.Options{
 		Armed: armed.Load,
+		DCGMPersistenceMode: func(ctx context.Context, gpuUUID string) (bool, bool) {
+			return self.dcgmPersistenceModeNow(ctx, gpuUUID)
+		},
 	})
 	if cfg.ScriptsDir != "" {
 		exec.ScriptsDir = cfg.ScriptsDir
@@ -490,6 +499,7 @@ func New(cfg Config, driver nvml.GPUDriver, log *slog.Logger) (*Agent, error) {
 		now:         time.Now,
 		listen:      net.Listen,
 	}
+	self = agent
 	// Bind the kmsg cursor to the current boot. /dev/kmsg sequence numbers
 	// restart near zero after a reboot, so a cursor from a prior boot must not
 	// suppress the new boot's XIDs; a boot-ID mismatch makes the watcher fail
@@ -2142,6 +2152,7 @@ func (a *Agent) nvidiaAcceleratorReportWithProfile(ctx context.Context, profile 
 			}
 		}
 	}
+	a.dcgmAttested.Store(runtimeAttested)
 	if !runtimeAttested {
 		// The next attested report reads the mode afresh.
 		a.nvidia.persistenceReadAt = time.Time{}
@@ -2251,6 +2262,36 @@ func (a *Agent) dcgmPersistenceModes(ctx context.Context, gpuUUIDs map[int]strin
 	}
 	n.persistenceModes, n.persistenceGPUIDs, n.persistenceReadAt = modes, gpuUUIDs, now
 	return modes
+}
+
+// quiesceDCGMReadTimeout bounds the DCGM read of dcgmPersistenceModeNow, so
+// that it can neither hang nor fail a quiesce.
+const quiesceDCGMReadTimeout = 15 * time.Second
+
+// dcgmPersistenceModeNow reads one GPU's persistence mode from DCGM for
+// quiesce: a new discovery and sample, not the report's reading, and only
+// while the last report found DCGM attested. A failed or late read, or no
+// value for the GPU, is no reading.
+func (a *Agent) dcgmPersistenceModeNow(ctx context.Context, gpuUUID string) (enabled, read bool) {
+	if a == nil || a.nvidia == nil || !a.dcgmAttested.Load() {
+		return false, false
+	}
+	reader, ok := a.nvidia.runtimeProber.(persistenceModeReader)
+	if !ok {
+		return false, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, quiesceDCGMReadTimeout)
+	defer cancel()
+	_, gpuUUIDs, err := reader.DiscoverGPUs(ctx)
+	if err != nil {
+		return false, false
+	}
+	modes, err := reader.PersistenceModes(ctx, gpuUUIDs)
+	if err != nil {
+		return false, false
+	}
+	enabled, read = modes[gpuUUID]
+	return enabled, read
 }
 
 // stampPersistenceModes sets each device's persistence mode attribute from
