@@ -117,7 +117,8 @@ func TestActionResultRoundTrip(t *testing.T) {
 
 // TestActionResultReadsTheDiagHeader: the diagnostic reading reaches the
 // backend only in its canonical form; any other value, such as a later
-// version's, is dropped and the result is recorded as before.
+// version's, is dropped and the result is recorded as before. An unread
+// reason outside the closed set is kept as "unreadable".
 func TestActionResultReadsTheDiagHeader(t *testing.T) {
 	body := `{"action_id":"act-1","ok":false,"error":"exit status 226","started_at":"2026-07-14T00:00:00Z","finished_at":"2026-07-14T00:00:01Z"}`
 	for value, want := range map[string]string{
@@ -127,6 +128,11 @@ func TestActionResultReadsTheDiagHeader(t *testing.T) {
 		"v2;result=fail;failed=software:29":  "",
 		"v1;result=fail;failed=software:029": "",
 		"v1;result=fail;failed=Software,a b": "",
+		"v1;result=unread;reason=no-json":    "v1;result=unread;reason=no-json",
+		"v1;result=unread;reason=empty":      "v1;result=unread;reason=empty",
+		"v1;result=unread;reason=unreadable": "v1;result=unread;reason=unreadable",
+		"v1;result=unread;reason=later":      "v1;result=unread;reason=unreadable",
+		"v1;result=unread":                   "",
 	} {
 		backend := &actionBackend{queued: map[string]*types.QueuedAction{
 			"node-a": {Node: "node-a", Action: types.Action{ID: "act-1", Type: types.ActionRunDiag}, LeaseToken: "lease-a"},

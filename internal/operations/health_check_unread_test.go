@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package operations
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/decision"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+// A failed diagnostic whose result the agent could not read ends with P only
+// when the node's report is fresh and says persistence mode is off; a stale
+// report or one without the mode off gives U1 or U2 by the agent's reason.
+// The completion's audit event carries the reading as a fixed token.
+func TestUnreadHealthCheckOutcomeComesFromAFreshReport(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		reason  string
+		mode    string
+		age     time.Duration
+		want    string
+		reading string
+	}{
+		{"fresh report, mode off", "no-json", types.PersistenceModeDisabled, time.Minute, diagUnreadPersistenceOutcome([]int{0}), diagReadingPersistenceOff},
+		{"fresh report, mode on", "no-json", types.PersistenceModeEnabled, time.Minute, diagUnreadNoJSONOutcome, "no-json"},
+		{"stale report, mode off, no json", "no-json", types.PersistenceModeDisabled, time.Hour, diagUnreadNoJSONOutcome, "no-json"},
+		{"stale report, mode off, empty", "empty", types.PersistenceModeDisabled, time.Hour, diagUnreadOutcome, "empty"},
+		{"fresh report, mode off, a later reason", "later-reason", types.PersistenceModeDisabled, time.Minute, diagUnreadPersistenceOutcome([]int{0}), diagReadingPersistenceOff},
+		{"stale report, a later reason", "later-reason", types.PersistenceModeDisabled, time.Hour, diagUnreadOutcome, "unreadable"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mgr, st, now := newOperationManager(t)
+			defer func() { _ = st.Close() }()
+			ctx := context.Background()
+			run, _, err := mgr.CreateHealthCheck(ctx, "alice", HealthCheckRequest{
+				Node: "gpu-a", Profile: HealthCheckQuick, Reason: "verify recovery", IdempotencyKey: "health-request",
+			})
+			if err != nil || run.State != "queued" {
+				t.Fatalf("health run = %#v err=%v", run, err)
+			}
+			mgr.buildSnapshot = func(_ context.Context, _ string, request decision.Request) (decision.Snapshot, error) {
+				snapshot := operationSnapshot(now, request)
+				snapshot.Report.ObservedAt = now.Add(-tt.age)
+				snapshot.Report.Devices[0].Attributes = map[string]string{
+					types.DeviceAttributeNVIDIAGPUIndex:        "0",
+					types.DeviceAttributeNVIDIAPersistenceMode: tt.mode,
+				}
+				return snapshot, nil
+			}
+			claimed, err := st.ClaimNextAction(ctx, "gpu-a", "", time.Hour)
+			if err != nil || claimed.Action.ID != run.ActionID {
+				t.Fatalf("claim = %+v err=%v", claimed, err)
+			}
+			if err := st.CompleteClaimedAction(ctx, claimed.Action.ID, claimed.LeaseToken, "", types.ActionResult{
+				ActionID: claimed.Action.ID, Error: "dcgmi diag -r 1: exit status 226", Output: "Error: This feature is not supported",
+				Diag: "v1;result=unread;reason=" + tt.reason,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := mgr.ReconcileHealthChecks(ctx); err != nil {
+				t.Fatal(err)
+			}
+			ended, err := mgr.GetHealthCheck(ctx, run.ID)
+			if err != nil || ended.State != "failed" || ended.Outcome != tt.want {
+				t.Fatalf("run = %q %q err=%v; want failed %q", ended.State, ended.Outcome, err, tt.want)
+			}
+			events := healthCheckAudit(t, st, run.ID, "complete")
+			if len(events) != 1 || events[0].Params["diag_reading"] != tt.reading || len(events[0].Params) != 1 {
+				t.Fatalf("complete audit = %+v; want diag_reading %q", events, tt.reading)
+			}
+		})
+	}
+}
+
+// A completion without an unread reading records no diag_reading, as before.
+func TestReadHealthCheckOutcomeRecordsNoReading(t *testing.T) {
+	mgr, st, _ := newOperationManager(t)
+	defer func() { _ = st.Close() }()
+	ctx := context.Background()
+	run, _, err := mgr.CreateHealthCheck(ctx, "alice", HealthCheckRequest{
+		Node: "gpu-a", Profile: HealthCheckQuick, Reason: "verify recovery", IdempotencyKey: "health-request",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := st.ClaimNextAction(ctx, "gpu-a", "", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CompleteClaimedAction(ctx, claimed.Action.ID, claimed.LeaseToken, "", types.ActionResult{
+		ActionID: claimed.Action.ID, Error: "exit status 226", Diag: "v1;result=fail;failed=software:29",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.ReconcileHealthChecks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if events := healthCheckAudit(t, st, run.ID, "complete"); len(events) != 1 || events[0].Params["diag_reading"] != "" {
+		t.Fatalf("complete audit = %+v; want no diag_reading", events)
+	}
+}

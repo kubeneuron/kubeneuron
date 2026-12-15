@@ -45,6 +45,12 @@ func Hints(s Snapshot) []Hint {
 	return hints
 }
 
+// PersistenceModeOffGPUs is the indices, ascending, of the GPUs that
+// HintPersistenceModeOff names for s, or nil when s has no such hint.
+func PersistenceModeOffGPUs(s Snapshot) []int {
+	return persistenceModeOff(s)
+}
+
 // persistenceModeOff is the indices, ascending, of the GPUs that the NVIDIA
 // report of s says have persistence mode off, where a health check can run on
 // the node: a healthy agent's fresh report that is ready, or degraded only

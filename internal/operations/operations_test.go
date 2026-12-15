@@ -527,16 +527,16 @@ func TestAutonomyNeverExecutesAfterConfigurationBindingChanges(t *testing.T) {
 }
 
 func TestDiagnosticResultSummaryNeverCopiesRawOutput(t *testing.T) {
-	state, outcome, digest := diagnosticActionResultSummary(&types.ActionResult{
+	state, outcome, digest, _ := diagnosticActionResultSummary(&types.ActionResult{
 		OK: true, Output: "token=top-secret\\nworkload=private-job",
-	})
+	}, nil)
 	if state != "completed" || !strings.HasPrefix(digest, "sha256:") {
 		t.Fatalf("summary = state=%q digest=%q", state, digest)
 	}
 	if strings.Contains(outcome, "top-secret") || strings.Contains(outcome, "private-job") {
 		t.Fatalf("raw diagnostic output leaked into summary %q", outcome)
 	}
-	state, outcome, digest = diagnosticActionResultSummary(&types.ActionResult{OK: false, Error: "driver unsupported: token=still-secret"})
+	state, outcome, digest, _ = diagnosticActionResultSummary(&types.ActionResult{OK: false, Error: "driver unsupported: token=still-secret"}, nil)
 	if state != "failed" || !strings.Contains(outcome, "unsupported") || !strings.HasPrefix(digest, "sha256:") || strings.Contains(outcome, "still-secret") {
 		t.Fatalf("failed summary = state=%q outcome=%q digest=%q", state, outcome, digest)
 	}
@@ -546,14 +546,14 @@ func TestDiagnosticResultSummaryNeverCopiesRawOutput(t *testing.T) {
 // diagnostic never started says so and names what to set, instead of the
 // generic failure that sends the operator to the raw agent evidence.
 func TestDiagnosticResultSummarySaysWhenDCGMDidNotStart(t *testing.T) {
-	state, outcome, digest := diagnosticActionResultSummary(&types.ActionResult{
+	state, outcome, digest, _ := diagnosticActionResultSummary(&types.ActionResult{
 		OK: false, Error: "agent prose: token=still-secret", Refusal: types.RefusalNoDCGMClient,
-	})
+	}, nil)
 	if state != "failed" || outcome != types.NoDCGMClientMessage || !strings.HasPrefix(digest, "sha256:") {
 		t.Fatalf("summary = state=%q outcome=%q digest=%q", state, outcome, digest)
 	}
 	// Without the code the same text is the agent's prose, not a claim.
-	if _, outcome, _ = diagnosticActionResultSummary(&types.ActionResult{OK: false, Error: types.NoDCGMClientMessage}); outcome == types.NoDCGMClientMessage {
+	if _, outcome, _, _ = diagnosticActionResultSummary(&types.ActionResult{OK: false, Error: types.NoDCGMClientMessage}, nil); outcome == types.NoDCGMClientMessage {
 		t.Fatalf("summary without a refusal code = %q, want the generic failure", outcome)
 	}
 }
@@ -607,7 +607,10 @@ func TestDiagnosticResultSummaryReadsTheDCGMResult(t *testing.T) {
 		{"H: no client", types.ActionResult{Error: "x", Refusal: types.RefusalNoDCGMClient, Diag: "v1;result=fail;failed=software:29"}, "failed", types.NoDCGMClientMessage},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			state, outcome, _ := diagnosticActionResultSummary(&tt.result)
+			state, outcome, _, reading := diagnosticActionResultSummary(&tt.result, func() []int { return nil })
+			if reading != "" {
+				t.Fatalf("diag_reading = %q for a result that is not unread", reading)
+			}
 			if state != tt.state || outcome != tt.want {
 				t.Fatalf("summary = %q %q, want %q %q", state, outcome, tt.state, tt.want)
 			}
@@ -618,11 +621,74 @@ func TestDiagnosticResultSummaryReadsTheDCGMResult(t *testing.T) {
 	}
 }
 
+// TestDiagnosticResultSummarySaysWhyTheResultWasNotRead pins the outcome of
+// a failed diagnostic whose result the agent could not read: P when a fresh
+// report says persistence mode is off, otherwise U1 or U2 by the reason.
+// dcgmi's prose is never searched then, and the state stays the exit
+// status's.
+func TestDiagnosticResultSummarySaysWhyTheResultWasNotRead(t *testing.T) {
+	notSupported := "Error: This feature is not supported"
+	for _, tt := range []struct {
+		name      string
+		result    types.ActionResult
+		off       []int
+		state     string
+		want      string
+		reading   string
+		wantAsked bool
+	}{
+		{"U1: no json", types.ActionResult{Error: "exit status 226", Diag: "v1;result=unread;reason=no-json"}, nil, "failed", diagUnreadNoJSONOutcome, "no-json", true},
+		{"U2: empty", types.ActionResult{Error: "exit status 226", Diag: "v1;result=unread;reason=empty"}, nil, "failed", diagUnreadOutcome, "empty", true},
+		{"U2: unreadable", types.ActionResult{Error: "exit status 226", Diag: "v1;result=unread;reason=unreadable"}, nil, "failed", diagUnreadOutcome, "unreadable", true},
+		{"U2: a reason outside the set", types.ActionResult{Error: "exit status 226", Diag: "v1;result=unread;reason=from-a-later-agent"}, nil, "failed", diagUnreadOutcome, "unreadable", true},
+		{"U2: not supported in the output", types.ActionResult{Error: "exit status 226", Output: notSupported, Diag: "v1;result=unread;reason=empty"}, nil, "failed", diagUnreadOutcome, "empty", true},
+		{"U1: not supported in the output", types.ActionResult{Error: "exit status 226", Output: notSupported, Diag: "v1;result=unread;reason=no-json"}, nil, "failed", diagUnreadNoJSONOutcome, "no-json", true},
+		{"P: no json", types.ActionResult{Error: "exit status 226", Diag: "v1;result=unread;reason=no-json"}, []int{0, 1}, "failed", diagUnreadPersistenceOutcome([]int{0, 1}), diagReadingPersistenceOff, true},
+		{"P: unreadable, not supported in the output", types.ActionResult{Error: "exit status 226", Output: notSupported, Diag: "v1;result=unread;reason=unreadable"}, []int{0, 1}, "failed", diagUnreadPersistenceOutcome([]int{0, 1}), diagReadingPersistenceOff, true},
+		{"exit 0 and unread", types.ActionResult{OK: true, Diag: "v1;result=unread;reason=empty"}, []int{0}, "completed", "diagnostic action completed; raw result retained as restricted evidence", "", false},
+		{"no client, unread", types.ActionResult{Error: "x", Refusal: types.RefusalNoDCGMClient, Diag: "v1;result=unread;reason=no-json"}, []int{0}, "failed", types.NoDCGMClientMessage, "", false},
+		{"a read failure does not ask", types.ActionResult{Error: "exit status 226", Diag: "v1;result=fail;failed=software:29"}, []int{0}, "failed", diagPersistenceOutcome, "", false},
+		// An earlier agent sends no reading: the outcome is today's.
+		{"earlier agent", types.ActionResult{Error: "exit status 226", Output: notSupported}, []int{0}, "failed", "diagnostic capability is unsupported by the reporting agent", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			asked := false
+			state, outcome, _, reading := diagnosticActionResultSummary(&tt.result, func() []int { asked = true; return tt.off })
+			if state != tt.state || outcome != tt.want || reading != tt.reading || asked != tt.wantAsked {
+				t.Fatalf("summary = %q %q %q asked=%v, want %q %q %q asked=%v", state, outcome, reading, asked, tt.state, tt.want, tt.reading, tt.wantAsked)
+			}
+			if strings.Contains(outcome, "from-a-later-agent") {
+				t.Fatalf("outcome %q repeats the agent's reason", outcome)
+			}
+		})
+	}
+}
+
+// TestUnreadPersistenceOutcomeNamesTheGPUs pins product's wording of P for
+// one GPU and for several.
+func TestUnreadPersistenceOutcomeNamesTheGPUs(t *testing.T) {
+	const tail = ". DCGM's software test can fail a GPU with persistence mode off: " +
+		"see docs/operations.md#gpu-persistence-mode-and-dcgms-software-test. This outcome does not say that the GPU is faulty"
+	const head = "diagnostic failed and its result could not be read; the agent's latest report shows DCGM reading persistence mode off on "
+	for _, tt := range []struct {
+		gpus []int
+		want string
+	}{
+		{[]int{0}, head + "GPU 0" + tail},
+		{[]int{1, 3}, head + "GPUs 1, 3" + tail},
+		{[]int{0, 2, 7}, head + "GPUs 0, 2, 7" + tail},
+	} {
+		if got := diagUnreadPersistenceOutcome(tt.gpus); got != tt.want {
+			t.Fatalf("outcome for %v = %q, want %q", tt.gpus, got, tt.want)
+		}
+	}
+}
+
 // TestDiagnosticResultSummaryDigestIgnoresTheReading keeps the evidence
 // digest what it was: the reading is not part of the agent's evidence.
 func TestDiagnosticResultSummaryDigestIgnoresTheReading(t *testing.T) {
-	_, _, without := diagnosticActionResultSummary(&types.ActionResult{Error: "exit status 226", Output: "x"})
-	_, _, with := diagnosticActionResultSummary(&types.ActionResult{Error: "exit status 226", Output: "x", Diag: "v1;result=fail;failed=software:29"})
+	_, _, without, _ := diagnosticActionResultSummary(&types.ActionResult{Error: "exit status 226", Output: "x"}, nil)
+	_, _, with, _ := diagnosticActionResultSummary(&types.ActionResult{Error: "exit status 226", Output: "x", Diag: "v1;result=fail;failed=software:29"}, nil)
 	if without != with {
 		t.Fatalf("digest = %q with the reading, %q without", with, without)
 	}

@@ -1082,10 +1082,12 @@ func (s *Server) handleActionResult(w http.ResponseWriter, r *http.Request) {
 	}
 	// The diagnostic's reading rides a header for the same reason. A value
 	// that is not the canonical form this build reads is dropped, which
-	// leaves the outcome as it was before the header existed.
+	// leaves the outcome as it was before the header existed. What is kept
+	// is the value as this build writes it, so an unread reason outside the
+	// closed set is stored as "unreadable", never as the agent sent it.
 	if diag := r.Header.Get(types.AgentDiagResultHeader); diag != "" {
-		if _, ok := types.ParseDiagResult(diag); ok {
-			res.Diag = diag
+		if parsed, ok := types.ParseDiagResult(diag); ok {
+			res.Diag = types.FormatDiagResult(parsed)
 		}
 	}
 	actionID := r.PathValue("id")

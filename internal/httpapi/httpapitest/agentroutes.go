@@ -96,8 +96,8 @@ func DecodeResult(t testing.TB, r *http.Request) types.ActionResult {
 		res.Refusal = refusal
 	}
 	if diag := r.Header.Get(types.AgentDiagResultHeader); diag != "" {
-		if _, ok := types.ParseDiagResult(diag); ok {
-			res.Diag = diag
+		if parsed, ok := types.ParseDiagResult(diag); ok {
+			res.Diag = types.FormatDiagResult(parsed)
 		}
 	}
 	if res.ActionID != r.PathValue("id") {

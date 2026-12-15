@@ -136,8 +136,8 @@ func TestRunDiagRemovesTheSerialNumbers(t *testing.T) {
 		name, help, out, diag string
 	}{
 		{"json", "  -j, --json  Print the output in a json format\n", withSerial, "v1;result=fail;failed=software:29"},
-		{"json cut short", "  -j, --json  Print the output in a json format\n", withSerial[:len(withSerial)-30], ""},
-		{"text", "Usage: dcgmi diag\n", "| GPU Device Serials | " + diagSerial + " |\n| Deployment | Fail |\n", ""},
+		{"json cut short", "  -j, --json  Print the output in a json format\n", withSerial[:len(withSerial)-30], "v1;result=unread;reason=unreadable"},
+		{"text", "Usage: dcgmi diag\n", "| GPU Device Serials | " + diagSerial + " |\n| Deployment | Fail |\n", "v1;result=unread;reason=no-json"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			run := &scripted{outputs: []string{tt.help, tt.out}, errs: []error{nil, errors.New("exit status 226")}}
@@ -158,19 +158,53 @@ func TestRunDiagRemovesTheSerialNumbers(t *testing.T) {
 	}
 }
 
+// TestRunDiagReportsWhyNoResultWasRead: with -j, an output with nothing in
+// it reads as empty and any other output without a result as unreadable,
+// whatever the exit status; a readable failure is read as before.
+func TestRunDiagReportsWhyNoResultWasRead(t *testing.T) {
+	const help = "Usage: dcgmi diag\n  -j, --json  Print the output in a json format\n"
+	for _, tt := range []struct {
+		name, out string
+		err       error
+		diag      string
+	}{
+		{"empty", "", errors.New("exit status 226"), "v1;result=unread;reason=empty"},
+		{"white space", " \n\t\n", errors.New("exit status 226"), "v1;result=unread;reason=empty"},
+		{"truncated json", diag4("software=Fail:29")[:40], errors.New("exit status 226"), "v1;result=unread;reason=unreadable"},
+		{"prose", "Error: not supported\n", errors.New("exit status 226"), "v1;result=unread;reason=unreadable"},
+		{"empty, exit 0", "", nil, "v1;result=unread;reason=empty"},
+		{"readable failure", diag4("software=Fail:29"), errors.New("exit status 226"), "v1;result=fail;failed=software:29"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			run := &scripted{outputs: []string{help, tt.out}, errs: []error{nil, tt.err}}
+			e := newTestExecutor(t, "boot-1", run)
+			res, _ := e.Execute(context.Background(), types.Action{ID: "d1", Type: types.ActionRunDiag})
+			if res.Diag != tt.diag {
+				t.Fatalf("diag result = %q, want %q", res.Diag, tt.diag)
+			}
+			if res.OK != (tt.err == nil) {
+				t.Fatalf("ok = %v; the exit status alone decides it", res.OK)
+			}
+		})
+	}
+}
+
 // TestRunDiagWithoutJSONRunsTodaysCommand pins the older client: a help that
 // does not list --json, or a help that fails, gives today's command and no
-// result, so the outcome is what it was before -j.
+// result. Only a help that exited zero and printed something without --json
+// says the client has no JSON output; any other help reads as unreadable.
 func TestRunDiagWithoutJSONRunsTodaysCommand(t *testing.T) {
 	for _, tt := range []struct {
-		name string
-		help string
-		err  error
+		name   string
+		help   string
+		err    error
+		reason string
 	}{
-		{"help without --json", "Usage: dcgmi diag\n  -r, --run  Run a diagnostic\n", nil},
-		{"--json in another word", "Usage: dcgmi diag --jsonl\n", nil},
-		{"help fails without output", "", errors.New("exit status 2")},
-		{"help fails without --json", "Usage: dcgmi diag\n", errors.New("exit status 2")},
+		{"help without --json", "Usage: dcgmi diag\n  -r, --run  Run a diagnostic\n", nil, "no-json"},
+		{"--json in another word", "Usage: dcgmi diag --jsonl\n", nil, "no-json"},
+		{"help fails without output", "", errors.New("exit status 2"), "unreadable"},
+		{"help fails without --json", "Usage: dcgmi diag\n", errors.New("exit status 2"), "unreadable"},
+		{"help exits zero without output", " \n", nil, "unreadable"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			run := &scripted{
@@ -182,8 +216,8 @@ func TestRunDiagWithoutJSONRunsTodaysCommand(t *testing.T) {
 			if len(run.calls) != 2 || run.calls[1] != "dcgmi diag -r 1" {
 				t.Fatalf("calls = %q", run.calls)
 			}
-			if res.OK || res.Diag != "" {
-				t.Fatalf("diag = %+v; want a failure with no result read", res)
+			if res.OK || res.Diag != "v1;result=unread;reason="+tt.reason {
+				t.Fatalf("diag = %+v; want a failure read as %s", res, tt.reason)
 			}
 		})
 	}

@@ -1512,6 +1512,19 @@ ends as `failed` with `diagnostic capability is unsupported by the reporting
 agent`; treat it as a real terminal capability outcome, not as a successful
 empty diagnostic.
 
+A health check can fail without a result KubeNeuron can read: the DCGM client
+on the node has no JSON output for diagnostics, the output is empty, or it is
+not in a form KubeNeuron reads. The outcome then says that the result could
+not be read and does not name a failed test, and it is not a finding about the
+GPU. If the agent's latest report shows DCGM reading persistence mode off, the
+outcome says so and points to [GPU persistence mode and DCGM's software
+test](#gpu-persistence-mode-and-dcgms-software-test); it reports the mode and
+does not claim it caused the failure. The health check still ends as `failed`,
+because the state follows the exit status of the diagnostic. An agent of an
+earlier version does not send the reading, and the outcome is then as before.
+A failed `RunDiag` step of a playbook is not changed by this. The audit record
+of the health check carries the reading as `diag_reading`.
+
 ### Roles for Extended health checks and autonomy approvals
 
 Extended diagnostics require a Kubernetes TokenReview identity in both the

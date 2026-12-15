@@ -24,7 +24,10 @@
 #      software test with persistence mode's code alone, the Quick fails with
 #      the outcome for that, also when its help exits non-zero after
 #      listing --json; when its help does not list --json, the agent
-#      runs it without -j and the Quick completes as before -j;
+#      runs it without -j and the Quick completes as before -j, and when it
+#      then fails, the Quick says that its result could not be read, or,
+#      while the worker's report says persistence mode is off, that the
+#      report says so;
 #   3. a RunDiag step, once approved, runs the double as
 #      `diag --host <dcgmEndpoint> -r 1 -j`, passes with its output, and the
 #      incident goes on to verify; the serial number in the double's output
@@ -73,9 +76,11 @@ readonly RECORD=$STATE_DIR/$DOUBLE ENDPOINT=127.0.0.1:5555
 readonly DOUBLE_SERIAL=KNTEST-DOUBLE-SERIAL-0001
 # The outcomes of a Quick health check, as internal/operations writes them.
 readonly QUICK_COMPLETED="diagnostic action completed; raw result retained as restricted evidence"
-readonly QUICK_FAILED="diagnostic action failed; inspect restricted agent evidence by action ID"
 readonly QUICK_PASSED="diagnostic completed; the DCGM tests that ran passed"
 readonly QUICK_FAILED_MEMORY="DCGM's memory test failed"
+readonly QUICK_UNREAD_NOJSON="diagnostic failed and its result could not be read: the DCGM client on this node has no JSON output for diagnostics. This outcome does not say that the GPU is faulty. Use a DCGM version whose dcgmi diag accepts --json, then run the check again"
+# The double's one GPU has index 0.
+readonly QUICK_UNREAD_PERSISTENCE="diagnostic failed and its result could not be read; the agent's latest report shows DCGM reading persistence mode off on GPU 0. DCGM's software test can fail a GPU with persistence mode off: see docs/operations.md#gpu-persistence-mode-and-dcgms-software-test. This outcome does not say that the GPU is faulty"
 readonly QUICK_PERSISTENCE="DCGM's software test failed: DCGM reported that persistence mode is disabled for a GPU on the node. Whether persistence mode is on depends on how the driver was installed on the node: see docs/operations.md#gpu-persistence-mode-and-dcgms-software-test"
 # The double's Version as the agent normalizes it, and the synthetic driver.
 readonly RUNTIME_VERSION=dcgm-0.0.1-kubeneuron-test DRIVER_VERSION=580.178.04
@@ -404,12 +409,13 @@ persistence_state() {
 		"$JQ_BIN" -e --argjson hint "$2" '([.hints[]? | select(.code == "PersistenceModeOff")] | length > 0) == $hint' \
 			"$work/readiness.json" >/dev/null
 }
-# persistence_in_mode <words> <mode> <hint>: with the double in <words>, the
-# report and the readiness meet persistence_state <mode> <hint>.
+# persistence_in_mode <words> <mode> <hint> [keep]: with the double in
+# <words>, the report and the readiness meet persistence_state <mode> <hint>.
+# With keep the double stays in <words>.
 persistence_in_mode() {
 	"$DOCKER_BIN" exec "$worker" sh -c "printf '%s\n' '$1' >$RECORD/mode"
 	wait_for "persistence mode '$2' and hint $3 on $worker with the double in mode '$1'" persistence_state "$2" "$3"
-	"$DOCKER_BIN" exec "$worker" rm -f "$RECORD/mode"
+	[ "${4:-}" = keep ] || "$DOCKER_BIN" exec "$worker" rm -f "$RECORD/mode"
 	note "PASS: with the double in mode '$1', the report gives persistence mode '$2' and the readiness hint is $3"
 }
 # The synthetic nvidia-smi answers no persistence mode query, as the agent's
@@ -495,7 +501,11 @@ quick_in_mode fail failed "$QUICK_FAILED_MEMORY"
 quick_in_mode persistence failed "$QUICK_PERSISTENCE"
 quick_in_mode 'helpexit persistence' failed "$QUICK_PERSISTENCE"
 quick_in_mode nojson completed "$QUICK_COMPLETED" "-r 1"
-quick_in_mode 'nojson fail' failed "$QUICK_FAILED" "-r 1"
+quick_in_mode 'nojson fail' failed "$QUICK_UNREAD_NOJSON" "-r 1"
+# The mode stays pmoff from the report to the check's end, so the report the
+# controller reads when the result arrives is fresh and says off.
+persistence_in_mode 'nojson fail pmoff' disabled true keep
+quick_in_mode 'nojson fail pmoff' failed "$QUICK_UNREAD_PERSISTENCE" "-r 1"
 
 # incident_of <class>: sets id to the worker's one incident of the class.
 incident_of() {

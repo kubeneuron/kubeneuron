@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -2356,6 +2357,7 @@ func (m *Manager) reconcileQueuedHealthChecks(ctx context.Context, stopReason de
 			now := m.now().UTC()
 			changed := false
 			cancelUnissued := false
+			diagReading := ""
 			if stopReason != "" && (errors.Is(err, store.ErrNotFound) || queued.Attempts != 0 || queued.Cancelled || queued.Done || queued.Dead) {
 				continue
 			}
@@ -2369,7 +2371,9 @@ func (m *Manager) reconcileQueuedHealthChecks(ctx context.Context, stopReason de
 			case queued.Cancelled:
 				run.State, run.Outcome, changed = "cancelled", "cancelled by safety stop or operator", true
 			case queued.Done:
-				run.State, run.Outcome, run.EvidenceDigest = diagnosticActionResultSummary(queued.Result)
+				run.State, run.Outcome, run.EvidenceDigest, diagReading = diagnosticActionResultSummary(queued.Result, func() []int {
+					return m.persistenceModeOffGPUs(ctx, run.Node)
+				})
 				changed = true
 			case queued.Dead:
 				run.State, run.Outcome, changed = "failed", "diagnostic action exhausted its lease retry budget", true
@@ -2419,7 +2423,11 @@ func (m *Manager) reconcileQueuedHealthChecks(ctx context.Context, stopReason de
 				if err := w.UpdateOperationalResource(ctx, resource, resource.Version); err != nil {
 					return err
 				}
-				return m.auditThrough(ctx, w, types.ResourceHealthCheckRun, run.ID, "system", "complete", "", run.DecisionSnapshotID, nil, run.Outcome)
+				var details map[string]string
+				if diagReading != "" {
+					details = map[string]string{"diag_reading": diagReading}
+				}
+				return m.auditThrough(ctx, w, types.ResourceHealthCheckRun, run.ID, "system", "complete", "", run.DecisionSnapshotID, details, run.Outcome)
 			})
 			if err != nil {
 				if errors.Is(err, store.ErrOperationalConflict) {
@@ -2513,9 +2521,14 @@ func (m *Manager) settleTimedOutHealthChecks(ctx context.Context) error {
 // contain workload names, process arguments, paths, and occasionally secret
 // material. The queue remains the restricted raw-evidence store; this product
 // summary carries a content digest and a concise, safe outcome instead.
-func diagnosticActionResultSummary(result *types.ActionResult) (state, outcome, evidence string) {
+//
+// reading is the audit detail diag_reading of a failed diagnostic whose
+// result the agent could not read: one of a fixed set of tokens, or "".
+// persistenceOff is asked only then, and gives the indices of the GPUs a
+// fresh NVIDIA report of the node says have persistence mode off.
+func diagnosticActionResultSummary(result *types.ActionResult, persistenceOff func() []int) (state, outcome, evidence, reading string) {
 	if result == nil {
-		return "failed", "diagnostic action completed without a result", ""
+		return "failed", "diagnostic action completed without a result", "", ""
 	}
 	blob, err := json.Marshal(result)
 	if err == nil {
@@ -2526,24 +2539,73 @@ func diagnosticActionResultSummary(result *types.ActionResult) (state, outcome, 
 	diag, read := types.ParseDiagResult(result.Diag)
 	if result.OK {
 		if read && diag.Passed {
-			return "completed", diagPassedOutcome, evidence
+			return "completed", diagPassedOutcome, evidence, ""
 		}
-		return "completed", "diagnostic action completed; raw result retained as restricted evidence", evidence
+		return "completed", "diagnostic action completed; raw result retained as restricted evidence", evidence, ""
 	}
 	if result.Refusal == types.RefusalNoDCGMClient {
 		// A fixed text, not the agent's prose: the diagnostic never started.
-		return "failed", types.NoDCGMClientMessage, evidence
+		return "failed", types.NoDCGMClientMessage, evidence, ""
+	}
+	// An agent that says it could not read the result has looked at the
+	// output already: dcgmi's prose is not searched for "not supported",
+	// which DCGM also prints of a test it skipped.
+	if read && diag.Unread != "" {
+		if persistenceOff != nil {
+			if gpus := persistenceOff(); len(gpus) > 0 {
+				return "failed", diagUnreadPersistenceOutcome(gpus), evidence, diagReadingPersistenceOff
+			}
+		}
+		if diag.Unread == types.DiagUnreadNoJSON {
+			return "failed", diagUnreadNoJSONOutcome, evidence, diag.Unread
+		}
+		return "failed", diagUnreadOutcome, evidence, diag.Unread
 	}
 	// Failed tests the agent read come first: DCGM's JSON can say "not
 	// supported" of a test it skipped, which is not the agent's capability.
 	if read && !diag.Passed {
-		return "failed", diagFailedOutcome(diag), evidence
+		return "failed", diagFailedOutcome(diag), evidence, ""
 	}
 	combined := strings.ToLower(result.Error + "\n" + result.Output)
 	if strings.Contains(combined, "unsupported") || strings.Contains(combined, "not supported") {
-		return "failed", "diagnostic capability is unsupported by the reporting agent", evidence
+		return "failed", "diagnostic capability is unsupported by the reporting agent", evidence, ""
 	}
-	return "failed", "diagnostic action failed; inspect restricted agent evidence by action ID", evidence
+	return "failed", "diagnostic action failed; inspect restricted agent evidence by action ID", evidence, ""
+}
+
+// diagReadingPersistenceOff is the audit detail diag_reading of an unread
+// failure on a node whose fresh report says persistence mode is off.
+const diagReadingPersistenceOff = "persistence-mode-off-reported"
+
+// persistenceModeOffGPUs is the indices of the GPUs that the node's fresh
+// NVIDIA report says have persistence mode off: the rule of the readiness
+// hint. A snapshot that cannot be built gives none.
+func (m *Manager) persistenceModeOffGPUs(ctx context.Context, node string) []int {
+	if m.buildSnapshot == nil {
+		return nil
+	}
+	snapshot, err := m.buildSnapshot(ctx, node, decision.Request{Class: decision.ActionObserve})
+	if err != nil {
+		return nil
+	}
+	return decision.PersistenceModeOffGPUs(snapshot)
+}
+
+// diagUnreadPersistenceOutcome is the outcome of an unread failure on a node
+// whose fresh report says persistence mode is off on gpus, in product's
+// words: "on GPU 0", "on GPUs 0, 1".
+func diagUnreadPersistenceOutcome(gpus []int) string {
+	names := make([]string, len(gpus))
+	for i, gpu := range gpus {
+		names[i] = strconv.Itoa(gpu)
+	}
+	on := "GPU "
+	if len(gpus) > 1 {
+		on = "GPUs "
+	}
+	return "diagnostic failed and its result could not be read; the agent's latest report shows DCGM reading persistence mode off on " +
+		on + strings.Join(names, ", ") + ". DCGM's software test can fail a GPU with persistence mode off: " +
+		"see docs/operations.md#gpu-persistence-mode-and-dcgms-software-test. This outcome does not say that the GPU is faulty"
 }
 
 // dcgmErrorPersistenceMode is DCGM's error code (dcgmError_t) for a GPU whose
@@ -2556,7 +2618,11 @@ const maxDiagTestsShown = 3
 // The outcomes of a DCGM diagnostic the agent read, in product's words. They
 // name the test only: none says whether a GPU is healthy or faulty.
 const (
-	diagPassedOutcome      = "diagnostic completed; the DCGM tests that ran passed"
+	diagPassedOutcome       = "diagnostic completed; the DCGM tests that ran passed"
+	diagUnreadNoJSONOutcome = "diagnostic failed and its result could not be read: the DCGM client on this node has no JSON output for diagnostics. " +
+		"This outcome does not say that the GPU is faulty. Use a DCGM version whose dcgmi diag accepts --json, then run the check again"
+	diagUnreadOutcome = "diagnostic failed and its result could not be read on this node. " +
+		"This outcome does not say that the GPU is faulty. Inspect restricted agent evidence by action ID"
 	diagPersistenceOutcome = "DCGM's software test failed: DCGM reported that persistence mode is disabled for a GPU on the node. Whether persistence mode is on depends on how the driver was installed on the node: see docs/operations.md#gpu-persistence-mode-and-dcgms-software-test"
 )
 

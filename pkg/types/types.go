@@ -804,8 +804,8 @@ type ActionResult struct {
 	// still carries it.
 	Refusal string `json:"-"`
 	// Diag is what the agent read from a run_diag result, in the canonical
-	// form of AgentDiagResultHeader; empty when it read nothing, and always
-	// on an older agent. Like Refusal it is `json:"-"`: it travels in the
+	// form of AgentDiagResultHeader, which says why when it could not read
+	// the result; empty on an older agent. Like Refusal it is `json:"-"`: it travels in the
 	// header, and the store and the agent's journal keep it beside the
 	// result. It never decides an action's state, which is OK alone.
 	Diag       string    `json:"-"`

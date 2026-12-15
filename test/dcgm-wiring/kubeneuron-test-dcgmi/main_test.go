@@ -132,8 +132,8 @@ func TestTheAgentReadsTheDoublesResult(t *testing.T) {
 		{"persistence fail", "v1;result=fail;failed=memory:1,software:29", "diag --host 127.0.0.1:5555 -r 1 -j", false},
 		{"helpexit", "v1;result=pass", "diag --host 127.0.0.1:5555 -r 1 -j", true},
 		{"helpexit persistence", "v1;result=fail;failed=software:29", "diag --host 127.0.0.1:5555 -r 1 -j", false},
-		{"nojson", "", "diag --host 127.0.0.1:5555 -r 1", true},
-		{"nojson fail", "", "diag --host 127.0.0.1:5555 -r 1", false},
+		{"nojson", "v1;result=unread;reason=no-json", "diag --host 127.0.0.1:5555 -r 1", true},
+		{"nojson fail", "v1;result=unread;reason=no-json", "diag --host 127.0.0.1:5555 -r 1", false},
 	} {
 		t.Run(tt.mode, func(t *testing.T) {
 			dir := t.TempDir()

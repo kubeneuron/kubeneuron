@@ -7,6 +7,7 @@
 package executor
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -696,15 +697,13 @@ func (e *Executor) runDiag(ctx context.Context, a types.Action, res *types.Actio
 	// -j asks for the result as JSON, which readDiagResult reads. A client
 	// whose help does not list --json runs the command as before, so an
 	// older dcgmi never fails a diagnostic over the flag.
-	useJSON := e.diagSupportsJSON(ctx, client)
+	useJSON, helpRead := e.diagSupportsJSON(ctx, client)
 	if useJSON {
 		args = append(args, "-j")
 	}
 	out, err := e.run(ctx, client, args...)
-	if useJSON {
-		// Read before the output is cut to its captured size.
-		res.Diag = readDiagResult(out)
-	}
+	// Read before the output is cut to its captured size.
+	res.Diag = diagReading(useJSON, helpRead, out)
 	// The output can name each GPU's serial number. It is removed before
 	// the output is kept anywhere: the journal, the posted result, the
 	// store. The reading above came from the bytes as DCGM printed them.
@@ -723,19 +722,23 @@ const diagHelpTimeout = 30 * time.Second
 // decides, whatever the client's exit status: a client that prints its help
 // and exits non-zero still gets -j. A help that prints nothing or does not
 // answer in diagHelpTimeout reads as no.
-func (e *Executor) diagSupportsJSON(ctx context.Context, client string) bool {
+//
+// helpRead reports whether the client answered with a help: it exited zero
+// and printed something. Only then does a help without --json say that the
+// client has no JSON output.
+func (e *Executor) diagSupportsJSON(ctx context.Context, client string) (useJSON, helpRead bool) {
 	ctx, cancel := context.WithTimeout(ctx, diagHelpTimeout)
 	defer cancel()
-	out, _ := e.run(ctx, client, "diag", "--help")
+	out, err := e.run(ctx, client, "diag", "--help")
 	if ctx.Err() != nil {
-		return false
+		return false, false
 	}
 	for _, field := range strings.Fields(string(out)) {
 		if strings.TrimRight(field, ",") == "--json" {
-			return true
+			return true, true
 		}
 	}
-	return false
+	return false, err == nil && len(bytes.TrimSpace(out)) > 0
 }
 
 // errNoBundleScript is collect_bundle's refusal when the agent finds no

@@ -15,8 +15,10 @@ import (
 //
 // The value is the canonical form FormatDiagResult writes, for example
 // "v1;result=fail;failed=memory,software:29" or
-// "v1;result=fail;failed=pcie;unnamed=2". Nothing of dcgmi's message
-// text travels in it.
+// "v1;result=fail;failed=pcie;unnamed=2". When the agent ran a diagnostic
+// and could not read its result, the value says why, from a closed set:
+// "v1;result=unread;reason=no-json". Nothing of dcgmi's message text
+// travels in it.
 const AgentDiagResultHeader = "X-KubeNeuron-Diag-Result"
 
 // Limits of a DiagResult. ParseDiagResult refuses a value beyond them, and
@@ -30,8 +32,26 @@ const (
 	MaxDiagUnnamed       = 999
 )
 
+// Why the agent could not read a diagnostic's result. The set is closed:
+// a reader maps any other reason to DiagUnreadUnreadable and never repeats
+// it.
+const (
+	// DiagUnreadNoJSON: the client's diag help does not list --json, so
+	// the diagnostic ran without it.
+	DiagUnreadNoJSON = "no-json"
+	// DiagUnreadEmpty: the diagnostic printed nothing but white space.
+	DiagUnreadEmpty = "empty"
+	// DiagUnreadUnreadable: the output held no result the agent could
+	// read.
+	DiagUnreadUnreadable = "unreadable"
+)
+
 // DiagResult is the agent's reading of a DCGM diagnostic.
 type DiagResult struct {
+	// Unread, when not empty, is why the agent could not read the result:
+	// one of the DiagUnread reasons. Passed, Failed and Unnamed are then
+	// empty.
+	Unread string
 	// Passed is true when at least one test passed and none failed or
 	// warned. False means at least one test failed.
 	Passed bool
@@ -71,6 +91,16 @@ func ValidDiagTestName(name string) bool {
 func FormatDiagResult(r DiagResult) string {
 	var b strings.Builder
 	b.WriteString("v1;result=")
+	if r.Unread != "" {
+		switch {
+		case r.Passed || len(r.Failed) > 0 || r.Unnamed != 0:
+			return ""
+		case r.Unread == DiagUnreadNoJSON, r.Unread == DiagUnreadEmpty, r.Unread == DiagUnreadUnreadable:
+			return "v1;result=unread;reason=" + r.Unread
+		default:
+			return ""
+		}
+	}
 	if r.Passed {
 		if len(r.Failed) > 0 || r.Unnamed != 0 {
 			return ""
@@ -119,7 +149,9 @@ func FormatDiagResult(r DiagResult) string {
 // ParseDiagResult reads a header value. Only the canonical form of a result
 // within the limits is accepted; anything else, including a later version's
 // value, reads as no result, so the outcome is what it was before the
-// header existed.
+// header existed. The one exception is the reason of an unread result: a
+// reason outside the closed set reads as DiagUnreadUnreadable, so a later
+// agent's new reason still says the result was not read.
 func ParseDiagResult(value string) (DiagResult, bool) {
 	if value == "" || len(value) > MaxDiagResultBytes {
 		return DiagResult{}, false
@@ -130,6 +162,17 @@ func ParseDiagResult(value string) (DiagResult, bool) {
 	}
 	var r DiagResult
 	switch parts[1] {
+	case "result=unread":
+		if len(parts) != 3 || !strings.HasPrefix(parts[2], "reason=") {
+			return DiagResult{}, false
+		}
+		switch reason := strings.TrimPrefix(parts[2], "reason="); reason {
+		case DiagUnreadNoJSON, DiagUnreadEmpty, DiagUnreadUnreadable:
+			r.Unread = reason
+		default:
+			r.Unread = DiagUnreadUnreadable
+		}
+		return r, true
 	case "result=pass":
 		if len(parts) != 2 {
 			return DiagResult{}, false

@@ -187,3 +187,24 @@ func diagTestName(s string) string {
 	}
 	return strings.TrimSuffix(b.String(), "_")
 }
+
+// diagReading is what the agent reports of a diagnostic's output: the
+// result readDiagResult read, or why none was read. The reason is one of a
+// closed set and nothing of the output travels with it. No JSON output is
+// the reason only when the client answered its help without --json; a help
+// that failed, printed nothing or did not answer gives unreadable.
+func diagReading(useJSON, helpRead bool, out []byte) string {
+	reason := types.DiagUnreadUnreadable
+	switch {
+	case useJSON:
+		if diag := readDiagResult(out); diag != "" {
+			return diag
+		}
+		if len(bytes.TrimSpace(out)) == 0 {
+			reason = types.DiagUnreadEmpty
+		}
+	case helpRead:
+		reason = types.DiagUnreadNoJSON
+	}
+	return types.FormatDiagResult(types.DiagResult{Unread: reason})
+}
