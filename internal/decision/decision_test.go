@@ -112,7 +112,7 @@ func TestEvaluateMaintenanceRequiredNeedsOpenWindowAndExtendedGrants(t *testing.
 		want   ReasonCode
 	}{
 		{"window closed", func(s *Snapshot) { s.MaintenanceActive = false }, ReasonMaintenanceWindowClosed},
-		{"change freeze", func(s *Snapshot) { s.ChangeFreeze = true }, ReasonMaintenanceWindowClosed},
+		{"change freeze", func(s *Snapshot) { s.ChangeFreeze = true }, ReasonNodePaused},
 		{"approval missing", func(s *Snapshot) { s.Request.ApprovalGranted = false }, ReasonApprovalMissing},
 		{"elevated authorization missing", func(s *Snapshot) { s.Request.ElevatedAuthorizationGranted = false }, ReasonApprovalMissing},
 		{"disruption budget missing", func(s *Snapshot) { s.Request.DisruptionBudgetApproved = false }, ReasonApprovalMissing},

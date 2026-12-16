@@ -117,6 +117,13 @@ const (
 	// that the agent on the node does not start, and why, from the exit code
 	// of its Pod (see AgentStartRefusal).
 	ReasonAgentStartRefused ReasonCode = "AgentStartRefused"
+	// ReasonNodePaused says a GPUNodeConfig pauses the node. A Quick or
+	// Extended health check reports HealthCheckNodePaused instead once the
+	// controller has taken up the pause.
+	ReasonNodePaused ReasonCode = "NodePaused"
+	// ReasonMaintenanceWindowOpen says a maintenance window is open for the
+	// node and the request is not one that may run in it.
+	ReasonMaintenanceWindowOpen ReasonCode = "MaintenanceWindowOpen"
 )
 
 // ActionClass tells the evaluator why a decision is being requested.  The
@@ -430,13 +437,13 @@ func Evaluate(s Snapshot) Result {
 		return finalize(result, StateBlocked, []ReasonCode{ReasonEmergencyStopActive}, s)
 	}
 	if s.ChangeFreeze {
-		return finalize(result, StateBlocked, []ReasonCode{ReasonMaintenanceWindowClosed}, s)
+		return finalize(result, StateBlocked, []ReasonCode{ReasonNodePaused}, s)
 	}
 	if s.Request.MaintenanceRequired && !s.MaintenanceActive {
 		return finalize(result, StateBlocked, []ReasonCode{ReasonMaintenanceWindowClosed}, s)
 	}
 	if s.MaintenanceActive && !s.Request.AllowDuringMaintenance {
-		return finalize(result, StateBlocked, []ReasonCode{ReasonMaintenanceWindowClosed}, s)
+		return finalize(result, StateBlocked, []ReasonCode{ReasonMaintenanceWindowOpen}, s)
 	}
 	if s.SelectorExcluded {
 		return finalize(result, StateBlocked, []ReasonCode{ReasonSelectorExcluded}, s)
@@ -842,6 +849,8 @@ var reasonOrder = map[ReasonCode]int{
 	ReasonSnapshotIncomplete:      0,
 	ReasonEmergencyStopActive:     1,
 	ReasonMaintenanceWindowClosed: 2,
+	ReasonNodePaused:              2,
+	ReasonMaintenanceWindowOpen:   2,
 	ReasonSelectorExcluded:        3,
 	ReasonSharedOwnershipConflict: 4,
 	ReasonIncidentConflict:        5,
@@ -910,6 +919,10 @@ func requiredActions(reasons []ReasonCode, s Snapshot) []string {
 			out = append(out, "review_configuration_revision")
 		case ReasonMaintenanceWindowClosed:
 			out = append(out, "wait_for_maintenance_window")
+		case ReasonNodePaused:
+			out = append(out, "unpause_node")
+		case ReasonMaintenanceWindowOpen:
+			out = append(out, "wait_for_maintenance_window_to_close")
 		case ReasonEmergencyStopActive:
 			out = append(out, "resume_automation_after_safety_review")
 		case ReasonIncidentConflict, ReasonSharedOwnershipConflict:
@@ -979,6 +992,10 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 			out = append(out, text)
 		case ReasonRuntimeNotReady:
 			out = append(out, runtimeExplanation(s))
+		case ReasonNodePaused:
+			out = append(out, "A GPUNodeConfig pauses node "+s.Node.Name+": while it does, KubeNeuron answers Blocked for the node and starts no simulation, repair step or autonomy plan on it. To lift the pause, set paused: false in that GPUNodeConfig or delete it")
+		case ReasonMaintenanceWindowOpen:
+			out = append(out, "A maintenance window is open for node "+s.Node.Name+": until it closes, this request is Blocked, and KubeNeuron starts no simulation or repair step on the node and no autonomy plan that names no maintenance window")
 		case ReasonSharedOwnershipConflict:
 			if text := healthCheckHoldExplanation(s); text != "" {
 				out = append(out, text)

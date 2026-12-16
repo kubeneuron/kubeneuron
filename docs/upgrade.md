@@ -125,6 +125,24 @@ Before you upgrade:
   got: the header `X-Incident-Terminal-State` for a closed incident,
   `X-Approval-Conflict: request-changed` for a new round, the incident's state
   in the body otherwise. Treat it as not recorded and read the incident again.
+- **Reasons for a paused node and an open maintenance window.** Readiness, a
+  simulation, a repair, an autonomy plan and the decision a Passive health
+  check carries are still `Blocked` for a node that a `GPUNodeConfig` pauses.
+  For a node with an open maintenance window the same requests are still
+  `Blocked`, except that of autonomy plans only one that names no maintenance
+  window is. In both cases the reason is no longer `MaintenanceWindowClosed`.
+  A paused node now reports `NodePaused` with the next step `unpause_node`; an
+  open window reports `MaintenanceWindowOpen` with the next step
+  `wait_for_maintenance_window_to_close`. If a script or an alert matches on
+  `MaintenanceWindowClosed` or on `wait_for_maintenance_window` for these two
+  cases, add the new values. `MaintenanceWindowClosed` with
+  `wait_for_maintenance_window` stays for a request that needs a maintenance
+  window when none is open: an Extended health check, and an autonomy plan
+  that names windows of which none is active. A Quick or Extended health check
+  on a paused node keeps `HealthCheckNodePaused`; in the short time before the
+  controller has taken up a new pause it reports `NodePaused` (before:
+  `MaintenanceWindowClosed`). No decision changes: only the reason, the next
+  step and the explanation. Checked in unit tests; not run on a live cluster.
 
 ## Upgrading from v1.0.0-rc.2
 

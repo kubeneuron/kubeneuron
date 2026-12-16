@@ -99,8 +99,8 @@ func TestAgentStartRefusedComesBeforeWhatTheNodeShows(t *testing.T) {
 		})
 	}
 	for want, stop := range map[ReasonCode]func(*Snapshot){
-		ReasonEmergencyStopActive:     func(s *Snapshot) { s.EmergencyStop = true },
-		ReasonMaintenanceWindowClosed: func(s *Snapshot) { s.ChangeFreeze = true },
+		ReasonEmergencyStopActive: func(s *Snapshot) { s.EmergencyStop = true },
+		ReasonNodePaused:          func(s *Snapshot) { s.ChangeFreeze = true },
 	} {
 		stopped := refusedSnapshot(now, "SMIMissing")
 		stop(&stopped)
@@ -110,7 +110,7 @@ func TestAgentStartRefusedComesBeforeWhatTheNodeShows(t *testing.T) {
 	}
 	maintenance := refusedSnapshot(now, "SMIMissing")
 	maintenance.MaintenanceActive = true
-	if got := Evaluate(maintenance); !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonMaintenanceWindowClosed}) {
+	if got := Evaluate(maintenance); !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonMaintenanceWindowOpen}) {
 		t.Errorf("an active maintenance window = %s %v", got.State, got.ReasonCodes)
 	}
 }

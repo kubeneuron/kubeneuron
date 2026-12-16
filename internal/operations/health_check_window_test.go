@@ -38,23 +38,23 @@ window not open       remediate   Eligible
 window not open       autonomous  Eligible
 window open           Quick       queued Eligible
 window open           Extended    queued Eligible
-window open           Passive     completed Blocked MaintenanceWindowClosed
-window open           observe     Blocked MaintenanceWindowClosed
-window open           simulate    Blocked MaintenanceWindowClosed
-window open           remediate   Blocked MaintenanceWindowClosed
-window open           autonomous  Blocked MaintenanceWindowClosed
+window open           Passive     completed Blocked MaintenanceWindowOpen
+window open           observe     Blocked MaintenanceWindowOpen
+window open           simulate    Blocked MaintenanceWindowOpen
+window open           remediate   Blocked MaintenanceWindowOpen
+window open           autonomous  Blocked MaintenanceWindowOpen
 node paused           Quick       blocked Blocked HealthCheckNodePaused
 node paused           Extended    blocked Blocked HealthCheckNodePaused
-node paused           Passive     completed Blocked MaintenanceWindowClosed
-node paused           observe     Blocked MaintenanceWindowClosed
-node paused           simulate    Blocked MaintenanceWindowClosed
-node paused           remediate   Blocked MaintenanceWindowClosed
-node paused           autonomous  Blocked MaintenanceWindowClosed
-node paused, no stop  Quick       blocked Blocked MaintenanceWindowClosed
-node paused, no stop  Extended    blocked Blocked MaintenanceWindowClosed
+node paused           Passive     completed Blocked NodePaused
+node paused           observe     Blocked NodePaused
+node paused           simulate    Blocked NodePaused
+node paused           remediate   Blocked NodePaused
+node paused           autonomous  Blocked NodePaused
+node paused, no stop  Quick       blocked Blocked NodePaused
+node paused, no stop  Extended    blocked Blocked NodePaused
 window open, paused   Quick       blocked Blocked HealthCheckNodePaused
 window open, paused   Extended    blocked Blocked HealthCheckNodePaused
-window open, paused   Passive     completed Blocked MaintenanceWindowClosed
+window open, paused   Passive     completed Blocked NodePaused
 `)
 	if got := healthCheckWindowMatrix(t); got != want {
 		t.Fatalf("decision matrix:\n%s\nwant:\n%s", got, want)
