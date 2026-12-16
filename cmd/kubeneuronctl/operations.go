@@ -514,11 +514,12 @@ var stderrIsTerminal = func(w io.Writer) bool {
 // one line for a person: the run's id and state and, when the record has a
 // one-line outcome, its outcome. The fields are printed as the record holds
 // them; a field with a line break or another control character is not
-// printed. Its write error is ignored, so the exit code stays the record's.
-// A queued request names the command that reads its result.
+// printed, and a run without a state prints no line. Its write error is
+// ignored, so the exit code stays the record's. A queued request names the
+// command that reads its result.
 func printHealthCheckLine(cmd *cobra.Command, run operations.HealthCheckRun, request bool) {
 	errOut := cmd.ErrOrStderr()
-	if !stderrIsTerminal(errOut) || !oneLine(run.ID) || !oneLine(run.State) {
+	if !stderrIsTerminal(errOut) || !oneLine(run.ID) || !oneLine(run.State) || strings.TrimSpace(run.State) == "" {
 		return
 	}
 	line := "health check " + run.ID + ": "

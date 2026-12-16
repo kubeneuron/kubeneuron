@@ -172,6 +172,34 @@ func TestHealthCheckLineLeavesOutWhatATerminalWouldNotShowAsItIs(t *testing.T) {
 	}
 }
 
+// A record whose state is empty or blank prints no line, with or without an
+// outcome; the record on standard output and the exit code are as without a
+// terminal.
+func TestHealthCheckLineNeedsAState(t *testing.T) {
+	for _, tc := range []struct{ name, state, outcome string }{
+		{"empty", "", ""},
+		{"empty with an outcome", "", "DCGM's memory test failed"},
+		{"blank", "  ", ""},
+		{"blank with an outcome", " ", "captured existing evidence without device work"},
+	} {
+		record := map[string]any{"id": "hc-1", "node": "gpu-a", "state": tc.state, "outcome": tc.outcome}
+		for _, args := range [][]string{healthCheckRequest, healthCheckShow} {
+			var errOut, errPlain bytes.Buffer
+			out, err := healthCheckRun(t, record, true, &errOut, args...)
+			plain, errNoTerminal := healthCheckRun(t, record, false, &errPlain, args...)
+			if err != nil || errNoTerminal != nil {
+				t.Fatalf("%s %v: %v, %v", tc.name, args, err, errNoTerminal)
+			}
+			if errOut.Len() != 0 {
+				t.Errorf("%s %v: stderr = %q, want nothing", tc.name, args, errOut.String())
+			}
+			if out == "" || out != plain {
+				t.Errorf("%s %v: stdout on a terminal = %q, want %q as without one", tc.name, args, out, plain)
+			}
+		}
+	}
+}
+
 // The --device-id note stays unconditional and first; the line follows it
 // only on a terminal.
 func TestHealthCheckLineFollowsTheDeviceIDNote(t *testing.T) {
