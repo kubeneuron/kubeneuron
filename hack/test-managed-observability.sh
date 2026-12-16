@@ -177,7 +177,10 @@ series_count() {
 mapfile -t dashboard_series < <(python3 -I "$REPO_ROOT/hack/dashboard-series.py")
 ((${#dashboard_series[@]} > 0)) || fail "no dashboard series"
 for series in "${!expected_absent[@]}"; do
-	printf '%s\n' "${dashboard_series[@]}" | grep -qxF "$series" ||
+	# grep reads the list through <(...): in a pipeline, grep -q would leave
+	# at its match, printf could still be writing and die of SIGPIPE, and
+	# pipefail would report that as a series no dashboard queries.
+	grep -qxF "$series" <(printf '%s\n' "${dashboard_series[@]}") ||
 		fail "expected_absent lists $series, which no dashboard queries"
 done
 # Recording rules run every 30s and the agents push every 30s; give the

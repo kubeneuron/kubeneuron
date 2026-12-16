@@ -90,7 +90,7 @@ done
 "$DOCKER_BIN" pull --quiet --platform "$LOAD_PLATFORM" "$POSTGRES_IMAGE" >/dev/null || die "pull $POSTGRES_IMAGE"
 "$DOCKER_BIN" tag "$POSTGRES_IMAGE" "$postgres_ref"
 
-"$KIND_BIN" get clusters 2>/dev/null | grep -Fxq "$CLUSTER_NAME" && die "cluster $CLUSTER_NAME already exists"
+grep -Fxq "$CLUSTER_NAME" <("$KIND_BIN" get clusters 2>/dev/null) && die "cluster $CLUSTER_NAME already exists"
 printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n  image: %s\n- role: worker\n  image: %s\n- role: worker\n  image: %s\n' \
 	"$NODE_IMAGE" "$NODE_IMAGE" "$NODE_IMAGE" >"$work_dir/kind.yaml"
 "$KIND_BIN" create cluster --name "$CLUSTER_NAME" --config "$work_dir/kind.yaml" \

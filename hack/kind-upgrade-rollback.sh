@@ -317,7 +317,7 @@ fi
 
 # --- cluster -------------------------------------------------------------------
 
-if ! "$KIND_BIN" get clusters 2>/dev/null | grep -Fxq "$CLUSTER_NAME"; then
+if ! grep -Fxq "$CLUSTER_NAME" <("$KIND_BIN" get clusters 2>/dev/null); then
 	note "creating kind cluster $CLUSTER_NAME (pinned control-plane + one dedicated agent worker per store: $STORES)"
 	{
 		printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n  image: %s\n' "$NODE_IMAGE"

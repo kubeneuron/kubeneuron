@@ -328,7 +328,7 @@ phase "artifacts, seed program and images"
 
 # --- cluster -------------------------------------------------------------------
 
-if "$KIND_BIN" get clusters 2>/dev/null | grep -Fxq "$CLUSTER_NAME"; then
+if grep -Fxq "$CLUSTER_NAME" <("$KIND_BIN" get clusters 2>/dev/null); then
 	die "cluster $CLUSTER_NAME already exists; delete it or choose another CLUSTER_NAME"
 fi
 note "creating kind cluster $CLUSTER_NAME (control-plane + one worker; agents run on both)"

@@ -194,7 +194,7 @@ if ! pull_baseline; then
 	build_baseline_from_tag
 fi
 
-if ! "$KIND_BIN" get clusters 2>/dev/null | grep -Fxq "$CLUSTER_NAME"; then
+if ! grep -Fxq "$CLUSTER_NAME" <("$KIND_BIN" get clusters 2>/dev/null); then
 	note "creating kind cluster $CLUSTER_NAME"
 	"$KIND_BIN" create cluster --name "$CLUSTER_NAME" --wait "${TIMEOUT_SECONDS}s" \
 		--kubeconfig "$work_dir/kubeconfig"

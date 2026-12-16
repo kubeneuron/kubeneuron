@@ -199,7 +199,7 @@ file_identity() {
 }
 
 cluster_exists() {
-	"$KIND_BIN" get clusters 2>/dev/null | grep -Fxq "$CLUSTER_NAME"
+	grep -Fxq "$CLUSTER_NAME" <("$KIND_BIN" get clusters 2>/dev/null)
 }
 
 api_available() {

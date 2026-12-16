@@ -1051,7 +1051,7 @@ run_cluster() {
 	"$DOCKER_BIN" info >/dev/null 2>&1 || fail "docker is not reachable (try: sg docker -c '$0')"
 
 	# Never touch a cluster this run did not create.
-	if "$KIND_BIN" get clusters 2>/dev/null | grep -qx -- "$CLUSTER_NAME"; then
+	if grep -qx -- "$CLUSTER_NAME" <("$KIND_BIN" get clusters 2>/dev/null); then
 		fail "kind cluster '$CLUSTER_NAME' already exists; delete it or set CLUSTER_NAME to a new name"
 	fi
 	[[ $CLUSTER_NAME =~ ^[a-z0-9][a-z0-9-]{0,40}$ ]] || fail "CLUSTER_NAME '$CLUSTER_NAME' is not a valid kind cluster name"
