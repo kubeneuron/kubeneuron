@@ -199,6 +199,10 @@ func decodeAnswer(body io.Reader, out any) error {
 	return emptyAnswer{}
 }
 
+// otherServerHint closes each error about an answer that is not a KubeNeuron
+// answer: the person checks the address the command was sent to.
+const otherServerHint = "; check that --server is the address of the KubeNeuron controller: a proxy or another server may have answered"
+
 // holdsObject checks the outcome of a request whose answer must be one
 // object. A controller always sends that object; a proxy or another server at
 // the address may answer with no body, null or {} instead. Such an answer is
@@ -208,7 +212,7 @@ func decodeAnswer(body io.Reader, out any) error {
 // names the path without its query, which can carry the actor's name.
 func holdsObject(err error, method, path, what string, holds func() bool) error {
 	if errors.As(err, new(emptyAnswer)) || (err == nil && !holds()) {
-		return fmt.Errorf("%s %s: the answer holds no %s", method, withoutQuery(path), what)
+		return fmt.Errorf("%s %s: the answer holds no %s"+otherServerHint, method, withoutQuery(path), what)
 	}
 	return err
 }
@@ -223,7 +227,7 @@ func holdsObject(err error, method, path, what string, holds func() bool) error 
 func holdsShape(err error, method, path, what string) error {
 	var typeErr *json.UnmarshalTypeError
 	if errors.As(err, new(emptyAnswer)) || (errors.As(err, &typeErr) && typeErr.Field == "") {
-		return fmt.Errorf("%s %s: the answer holds no %s", method, withoutQuery(path), what)
+		return fmt.Errorf("%s %s: the answer holds no %s"+otherServerHint, method, withoutQuery(path), what)
 	}
 	return err
 }

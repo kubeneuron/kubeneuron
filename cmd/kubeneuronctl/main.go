@@ -191,11 +191,6 @@ func cmdStatus() *cobra.Command {
 			build.Version = "version not reported"
 			reported = false
 		}
-		var incidents []*types.Incident
-		if err := holdsShape(c.do("GET", "/api/v1/incidents", nil, &incidents), "GET", "/api/v1/incidents", "list of incidents"); err != nil {
-			return err
-		}
-		incidents = slices.DeleteFunc(incidents, func(inc *types.Incident) bool { return inc == nil })
 		// Every controller release answers with "paused"; an answer without
 		// it would print the automation as running.
 		var pauseAnswer json.RawMessage
@@ -210,6 +205,32 @@ func cmdStatus() *cobra.Command {
 		if err := json.Unmarshal(pauseAnswer, &pause); err != nil {
 			return err
 		}
+		out := cmd.OutOrStdout()
+		// The pause line is printed also when the controller fails to list
+		// the incidents: a pause or resume that could not be stored sends the
+		// person here, and the store is then likely failing for the list too.
+		// An answer that is not a list is refused with nothing printed.
+		printPause := func() {
+			_, _ = fmt.Fprintln(out, "controller:", build.Version)
+			if line := versionDiffersLine(version, build.Version, reported); line != "" {
+				_, _ = fmt.Fprintln(out, line)
+			}
+			_, _ = fmt.Fprintf(out, "automation paused: %v\n", pause.Paused)
+			if line := pausedByLine(pause); line != "" {
+				_, _ = fmt.Fprintln(out, line)
+			}
+			if pause.Paused && pause.StoreOlder {
+				_, _ = fmt.Fprintln(out, storeOlderStatus)
+			}
+		}
+		var incidents []*types.Incident
+		if err := holdsShape(c.do("GET", "/api/v1/incidents", nil, &incidents), "GET", "/api/v1/incidents", "list of incidents"); err != nil {
+			if errors.As(err, new(*responseError)) {
+				printPause()
+			}
+			return err
+		}
+		incidents = slices.DeleteFunc(incidents, func(inc *types.Incident) bool { return inc == nil })
 		// An incident that only records a GPU's lifetime count of errors can
 		// stay open for months; it is counted on a line of its own.
 		byState, lifetimeCounts := map[types.IncidentState]int{}, 0
@@ -230,18 +251,7 @@ func cmdStatus() *cobra.Command {
 				return err
 			}
 		}
-		out := cmd.OutOrStdout()
-		_, _ = fmt.Fprintln(out, "controller:", build.Version)
-		if line := versionDiffersLine(version, build.Version, reported); line != "" {
-			_, _ = fmt.Fprintln(out, line)
-		}
-		_, _ = fmt.Fprintf(out, "automation paused: %v\n", pause.Paused)
-		if line := pausedByLine(pause); line != "" {
-			_, _ = fmt.Fprintln(out, line)
-		}
-		if pause.Paused && pause.StoreOlder {
-			_, _ = fmt.Fprintln(out, storeOlderStatus)
-		}
+		printPause()
 		if line := unloadedConfigLine(c, time.Now()); line != "" {
 			_, _ = fmt.Fprintln(out, line)
 		}

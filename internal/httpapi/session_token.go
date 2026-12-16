@@ -80,7 +80,7 @@ func (s *Server) handleTokenLogin(w http.ResponseWriter, r *http.Request) {
 	default:
 		metrics.AuthFailures.WithLabelValues("operator").Inc()
 		w.Header().Set("Retry-After", "1")
-		http.Error(w, "too many authentications in flight", http.StatusServiceUnavailable)
+		http.Error(w, "too many authentications in flight; try again", http.StatusServiceUnavailable)
 		return
 	}
 	if s.authLimiter.blocked(source) && s.negativeAuth.seen(credKey) {

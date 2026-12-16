@@ -134,8 +134,8 @@ false) die "--allow-node-level-actions=false is not supported: the operator is s
 esac
 [[ -z $ALLOW_NODE_LEVEL || $UNINSTALL == 0 ]] || die "--allow-node-level-actions cannot be used with --uninstall"
 ((ASSUME_YES == 0 || DELETE_DATA == 1)) || die "--yes requires --uninstall --delete-data"
-[[ $NAME =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ && ${#NAME} -le 63 ]] || die "invalid installation name"
-[[ $NS =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ && ${#NS} -le 63 ]] || die "invalid namespace"
+[[ $NAME =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ && ${#NAME} -le 63 ]] || die "invalid installation name \"$NAME\": use lowercase letters, digits and \"-\", at most 63 characters, beginning and ending with a letter or a digit"
+[[ $NS =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ && ${#NS} -le 63 ]] || die "invalid namespace \"$NS\": use lowercase letters, digits and \"-\", at most 63 characters, beginning and ending with a letter or a digit"
 
 case $OBSERVABILITY in
 ''|managed|disabled) ;;
@@ -193,7 +193,7 @@ resolve_latest() {
 		# A pre-release is never the latest release: until a stable one is
 		# published, GitHub answers 404.
 		[[ $code != 404 ]] || die "no stable release is published yet; pass --version vX.Y.Z"
-		die "could not resolve the latest release (private repo? use --version vX.Y.Z with gh installed)"
+		die "could not find the latest release: GitHub gave no answer this script can use (this machine may have no network access, or GitHub may be limiting requests). Pass --version vX.Y.Z"
 	fi
 	printf '%s' "$tag"
 }
@@ -204,10 +204,13 @@ fetch_manifest() { # $1=version $2=dest
 		grep -q "kind: CustomResourceDefinition" "$2"; then
 		return 0
 	fi
-	command -v gh >/dev/null || die "release download needs public releases or the gh CLI"
-	gh release download "$1" --repo "$REPO_SLUG" -p "kubeneuron-install-$1.yaml" --dir "$(dirname "$2")" --clobber
+	command -v gh >/dev/null ||
+		die "could not download the $1 install manifest from the release page, and the gh CLI is not installed to try with. Check that $1 is a published release and that this machine can reach github.com; for a private repository, install the gh CLI and sign in"
+	local gh_failed="could not download the $1 install manifest with the gh CLI either; any error from gh is above. Check that $1 is a published release and that gh is signed in to an account that can read the repository"
+	gh release download "$1" --repo "$REPO_SLUG" -p "kubeneuron-install-$1.yaml" --dir "$(dirname "$2")" --clobber ||
+		die "$gh_failed"
 	mv "$(dirname "$2")/kubeneuron-install-$1.yaml" "$2" 2>/dev/null || true
-	[[ -s $2 ]] || die "could not download the $1 install manifest"
+	[[ -s $2 ]] || die "$gh_failed"
 }
 
 # check_open_incidents reads the incident list through the controller API and
@@ -1039,26 +1042,28 @@ operator_rolebinding() { # $1 = name of the ClusterRole and of the RoleBinding, 
 }
 if grep -q -- '^--installation-namespaces=' <<<"$current_args"; then
  cluster_namespaces=$(kubectl get namespaces -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}') ||
-   die "could not list the namespaces"
+   die "could not list the namespaces of the cluster. This step needs a kubectl account that may list namespaces"
  installation_namespaces=$({
    flag_values --installation-namespaces <<<"$previous_args"
    flag_values --installation-namespaces <<<"$current_args"
    echo "$NS"
    kubeneuron_fields .spec.namespace
- } | namespace_list existing) || die "could not read the namespaces of the KubeNeuron installations"
+ } | namespace_list existing) || die "could not read the namespaces of the KubeNeuron installations. This step needs a kubectl account that may list kubeneurons"
  dcgm_services=$({ echo nvidia-dcgm-exporter; kubeneuron_fields .spec.observability.collector.dcgmExporter.serviceName; } | sort -u) ||
-   die "could not read the dcgm-exporter Service names of the KubeNeuron installations"
+   die "could not read the dcgm-exporter Service names of the KubeNeuron installations. This step needs a kubectl account that may list kubeneurons"
+ # The group's status is that of its last command only, so each read ends
+ # it: a read that failed must not leave a shorter list.
  dcgm_namespaces=$({
    flag_values --dcgm-exporter-namespaces <<<"$previous_args"
    flag_values --dcgm-exporter-namespaces <<<"$current_args"
-   kubeneuron_fields .spec.observability.collector.dcgmExporter.namespace
+   kubeneuron_fields .spec.observability.collector.dcgmExporter.namespace || exit 1
    while IFS= read -r service; do
      if [[ -n $service ]]; then
        kubectl get services --all-namespaces --field-selector "metadata.name=$service" \
-         -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}'
+         -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' || exit 1
      fi
    done <<<"$dcgm_services"
- } | namespace_list) || die "could not look for dcgm-exporter Services"
+ } | namespace_list) || die "could not look for dcgm-exporter Services. This step needs a kubectl account that may list kubeneurons and may list services in all namespaces"
  # Split on the commas: namespace names have no spaces or wildcards, and an
  # empty list, unlike an empty array in bash 3.2 as on macOS, is no error.
  # shellcheck disable=SC2086

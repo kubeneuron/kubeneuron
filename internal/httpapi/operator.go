@@ -495,7 +495,7 @@ func (s *Server) requireOperatorAccess(verb, subresource string, next http.Handl
 			default:
 				metrics.AuthFailures.WithLabelValues("operator").Inc()
 				w.Header().Set("Retry-After", "1")
-				http.Error(w, "too many authentications in flight", http.StatusServiceUnavailable)
+				http.Error(w, "too many authentications in flight; try again", http.StatusServiceUnavailable)
 				return
 			}
 			if s.authLimiter.blocked(source) && s.negativeAuth.seen(credKey) {
@@ -945,7 +945,8 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 	}
 	incidents, err := s.operator.ListIncidents(r.Context(), states, strings.TrimSpace(q.Get("node")), limit)
 	if err != nil {
-		http.Error(w, "listing incidents failed", http.StatusInternalServerError)
+		slog.Error("listing incidents failed", "err", err)
+		http.Error(w, "listing incidents failed; the controller log has the error", http.StatusInternalServerError)
 		return
 	}
 	rows := make([]incidentRow, len(incidents))
@@ -1635,7 +1636,8 @@ func (s *Server) handleAcknowledge(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	nodes, err := s.operator.Nodes(r.Context())
 	if err != nil {
-		http.Error(w, "listing nodes failed", http.StatusInternalServerError)
+		slog.Error("listing nodes failed", "err", err)
+		http.Error(w, "listing nodes failed; the controller log has the error", http.StatusInternalServerError)
 		return
 	}
 	type nodeRow struct {
@@ -1698,7 +1700,8 @@ func (s *Server) listKeptMachines(w http.ResponseWriter, r *http.Request) {
 	}
 	kept, err := backend.KeptMachines(r.Context())
 	if err != nil {
-		http.Error(w, "listing kept machines failed", http.StatusInternalServerError)
+		slog.Error("listing kept machines failed", "err", err)
+		http.Error(w, "listing kept machines failed; the controller log has the error", http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, listOrEmpty(kept))
@@ -1781,7 +1784,8 @@ func (s *Server) handleRecoveryReport(w http.ResponseWriter, r *http.Request) {
 	}
 	report, err := reportBackend.RecoveryReport(r.Context(), window)
 	if err != nil {
-		http.Error(w, "recovery report failed", http.StatusInternalServerError)
+		slog.Error("recovery report failed", "err", err)
+		http.Error(w, "recovery report failed; the controller log has the error", http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, report)
@@ -1799,7 +1803,8 @@ type sdTarget struct {
 func (s *Server) handleTargets(w http.ResponseWriter, r *http.Request) {
 	nodes, err := s.operator.Nodes(r.Context())
 	if err != nil {
-		http.Error(w, "listing nodes failed", http.StatusInternalServerError)
+		slog.Error("listing nodes failed", "err", err)
+		http.Error(w, "listing nodes failed; the controller log has the error", http.StatusInternalServerError)
 		return
 	}
 	port := strings.TrimSpace(r.URL.Query().Get("port"))
@@ -1908,7 +1913,8 @@ func (s *Server) handleSetPause(paused bool) http.HandlerFunc {
 			err = s.operator.SetPaused(r.Context(), paused, actor)
 		}
 		if err != nil {
-			http.Error(w, "persisting global pause failed", http.StatusServiceUnavailable)
+			slog.Error("pausing or resuming automation failed", "paused", paused, "err", err)
+			http.Error(w, "the pause or resume was not completed, and automation may be paused or not: check it with kubeneuronctl status, then send the request again; the controller log has the error", http.StatusServiceUnavailable)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

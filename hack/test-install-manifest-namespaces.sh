@@ -303,6 +303,11 @@ grep -Fq 'If the installation still exists, repeat the uninstall. If it was alre
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
 s=$NS_STATE
+# refused READ: the read fails as the API server's refusal does while the
+# file refuse-READ exists.
+refused() {
+	[[ ! -e $s/refuse-$1 ]] || { echo "Error from server (Forbidden): $1" >&2; exit 1; }
+}
 case " $* " in
 " version ") ;;
 " get --raw=/version ") echo '{"gitVersion":"v1.33.0"}' ;;
@@ -319,11 +324,13 @@ case " $* " in
 " create namespace "*) echo "$3" >>"$s/namespaces" ;;
 " wait "*) ;;
 " get kubeneuron "*" -o name ") echo "kubeneuron.kubeneuron.io/$3" ;;
-" get namespaces -o "*) cat "$s/namespaces" ;;
-*"{.spec.namespace}"*) cat "$s/cr-namespaces" ;;
-*"{.spec.observability.collector.dcgmExporter.serviceName}"*) cat "$s/cr-services" ;;
-*"{.spec.observability.collector.dcgmExporter.namespace}"*) cat "$s/cr-dcgm-namespaces" ;;
-" get services --all-namespaces --field-selector "*) cat "$s/services-${5#metadata.name=}" 2>/dev/null || true ;;
+" get namespaces -o "*) refused namespaces; cat "$s/namespaces" ;;
+*"{.spec.namespace}"*) refused cr-namespaces; cat "$s/cr-namespaces" ;;
+*"{.spec.observability.collector.dcgmExporter.serviceName}"*) refused cr-services; cat "$s/cr-services" ;;
+*"{.spec.observability.collector.dcgmExporter.namespace}"*) refused cr-dcgm-namespaces; cat "$s/cr-dcgm-namespaces" ;;
+" get services --all-namespaces --field-selector "*)
+	refused "services-${5#metadata.name=}"
+	cat "$s/services-${5#metadata.name=}" 2>/dev/null || true ;;
 *" create rolebinding "*) printf '%s %s\n' "$2" "$5" ;;
 " label --local "*) cat ;;
 *" patch deployment kubeneuron-operator "*) printf '%s\n' "${*: -1}" >>"$s/patches" ;;
@@ -380,6 +387,25 @@ printf '%s\n' default gpu-operator kube-neuron kube-system monitoring training >
 echo kube-neuron >"$NS_STATE/cr-namespaces"
 got=$(install_with "$merged_args")
 grep -Fq '"value":"--installation-namespaces=kube-neuron,training"' <<<"$got" || { echo "a deleted namespace was kept: $got" >&2; exit 1; }
+
+# A read that fails stops the installer before the patch, with the line that
+# names the right the step needs; a failed read of a KubeNeuron field or of a
+# dcgm-exporter Service other than the last one checked does too.
+refuse_and_expect() { # $1 = read the mock refuses, $2 = the installer's line
+	touch "$NS_STATE/refuse-$1"
+	got=$(install_with "$merged_args" --namespace training)
+	rm "$NS_STATE/refuse-$1"
+	[[ -z $got ]] || { echo "the installer went on after a failed read of $1: $got" >&2; exit 1; }
+	grep -Fq "Forbidden): $1" "$tmp/install.err" || { echo "kubectl's error for $1 is not printed" >&2; exit 1; }
+	grep -Fq "$2" "$tmp/install.err" || { echo "a failed read of $1 does not say: $2" >&2; cat "$tmp/install.err" >&2; exit 1; }
+}
+refuse_and_expect namespaces 'could not list the namespaces of the cluster. This step needs a kubectl account that may list namespaces'
+refuse_and_expect cr-namespaces 'could not read the namespaces of the KubeNeuron installations. This step needs a kubectl account that may list kubeneurons'
+refuse_and_expect cr-services 'could not read the dcgm-exporter Service names of the KubeNeuron installations. This step needs a kubectl account that may list kubeneurons'
+services_line='could not look for dcgm-exporter Services. This step needs a kubectl account that may list kubeneurons and may list services in all namespaces'
+refuse_and_expect cr-dcgm-namespaces "$services_line"
+refuse_and_expect services-custom-dcgm "$services_line"
+refuse_and_expect services-nvidia-dcgm-exporter "$services_line"
 
 # The manifest of an earlier release has neither flag: the arguments and the
 # bindings are left as they are.

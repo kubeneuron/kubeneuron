@@ -84,13 +84,13 @@ func readAllPages(cmd *cobra.Command, client *client, path string, query url.Val
 		var items []json.RawMessage
 		if raw, ok := page["items"]; ok {
 			if err := json.Unmarshal(raw, &items); err != nil {
-				return allPages{}, fmt.Errorf("GET %s: items: %w", path, err)
+				return allPages{}, fmt.Errorf("GET %s: items: %w"+otherServerHint, path, err)
 			}
 		}
 		cursor = ""
 		if raw, ok := page["next_cursor"]; ok {
 			if err := json.Unmarshal(raw, &cursor); err != nil {
-				return allPages{}, fmt.Errorf("GET %s: next_cursor: %w", path, err)
+				return allPages{}, fmt.Errorf("GET %s: next_cursor: %w"+otherServerHint, path, err)
 			}
 		}
 		if out.Fields == nil {

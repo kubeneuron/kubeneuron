@@ -33,7 +33,7 @@ func TestIncidentShowRefusesAnAnswerWithoutTheIncident(t *testing.T) {
 			}
 			out, err := runCommand(t, server.URL, args...)
 			server.Close()
-			if err == nil || err.Error() != "GET "+path+": the answer holds no incident" {
+			if err == nil || err.Error() != "GET "+path+": the answer holds no incident; check that --server is the address of the KubeNeuron controller: a proxy or another server may have answered" {
 				t.Fatalf("answer %s, %v: error %v, want the request named; printed:\n%s", body, args, err, out)
 			}
 			if out != "" {
@@ -248,7 +248,7 @@ func TestSingleObjectCommandsRefuseAnAnswerWithoutTheObject(t *testing.T) {
 			// The error line names the path without the query: the
 			// upload's query carries the actor's name.
 			said, _, _ := strings.Cut(tc.request, "?")
-			want := said + ": the answer holds no " + tc.what
+			want := said + ": the answer holds no " + tc.what + otherServerHint
 			if err == nil || err.Error() != want || stdout != "" || stderr != "" {
 				t.Errorf("kubeneuronctl %s, answer %q: error %v, want %q; stdout %q, stderr %q", tc.args, answer, err, want, stdout, stderr)
 			}
@@ -367,7 +367,7 @@ func TestStatusRefusesAPauseAnswerWithoutTheState(t *testing.T) {
 	}))
 	defer server.Close()
 	stdout, stderr, err := runCLI(server.URL, "status")
-	if err == nil || err.Error() != "GET /api/v1/pause: the answer holds no pause state" || stdout != "" || stderr != "" {
+	if err == nil || err.Error() != "GET /api/v1/pause: the answer holds no pause state; check that --server is the address of the KubeNeuron controller: a proxy or another server may have answered" || stdout != "" || stderr != "" {
 		t.Fatalf("status: %v, stderr %q, stdout:\n%s", err, stderr, stdout)
 	}
 }

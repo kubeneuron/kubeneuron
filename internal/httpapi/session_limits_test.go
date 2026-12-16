@@ -151,8 +151,10 @@ func TestSignInInFlightLimits(t *testing.T) {
 	}
 	reviews, _ := auth.counts()
 	rec := tokenSignInFrom(handler, "10.3.0.1", "kube-token-of-alice")
-	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "1" || issuedCookie(rec) != nil {
-		t.Errorf("sign-in past the limit = %d, Retry-After %q", rec.Code, rec.Header().Get("Retry-After"))
+	const tryAgain = "too many authentications in flight; try again"
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "1" || issuedCookie(rec) != nil ||
+		strings.TrimSpace(rec.Body.String()) != tryAgain {
+		t.Errorf("sign-in past the limit = %d %q, Retry-After %q", rec.Code, rec.Body.String(), rec.Header().Get("Retry-After"))
 	}
 	if after, _ := auth.counts(); after != reviews {
 		t.Errorf("the refused sign-in started a review")

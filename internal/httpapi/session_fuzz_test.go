@@ -40,7 +40,7 @@ var signInRefusals = map[string]bool{
 	"operator authentication failed":                                    true,
 	"invalid username or password":                                      true,
 	TooManyFailedAuthentications:                                        true,
-	"too many authentications in flight":                                true,
+	"too many authentications in flight; try again":                     true,
 	"too many sign-in attempts in flight":                               true,
 	"sign-in request is too large":                                      true,
 	errSignInTrailingData.Error():                                       true,
