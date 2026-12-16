@@ -165,7 +165,9 @@ type Request struct {
 	ApprovalGranted   bool                         `json:"approval_granted,omitempty"`
 	// MaintenanceRequired is used by bounded extended diagnostics. It says a
 	// window must be open; AllowDuringMaintenance is separate because ordinary
-	// remediation remains paused while that same window is active.
+	// remediation remains paused while that same window is active. A Quick
+	// health check sets only AllowDuringMaintenance: it runs inside a window
+	// and outside one.
 	MaintenanceRequired          bool `json:"maintenance_required,omitempty"`
 	AllowDuringMaintenance       bool `json:"allow_during_maintenance,omitempty"`
 	ElevatedAuthorizationGranted bool `json:"elevated_authorization_granted,omitempty"`

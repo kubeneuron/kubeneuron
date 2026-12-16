@@ -1834,6 +1834,12 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 		// that says.
 		decisionRequest.Class = decision.ActionObserve
 	}
+	if request.Profile == HealthCheckQuick {
+		// A person tests a node in its maintenance window: the window holds
+		// automation, not a check someone asks for, and Extended runs only
+		// there.
+		decisionRequest.AllowDuringMaintenance = true
+	}
 	if request.Profile == HealthCheckExtended {
 		decisionRequest.MaintenanceRequired = true
 		decisionRequest.AllowDuringMaintenance = true

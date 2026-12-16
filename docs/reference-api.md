@@ -1197,19 +1197,20 @@ approves a candidate.
 `Passive` captures existing evidence and never queues device work. For a
 Passive check, decision is the readiness of the node when the check ran, not a
 verdict on the check: a Passive check completes whatever it says. `Quick` is
-bounded to 10 minutes; `Extended` is bounded to 30 minutes and requires an
-open maintenance window plus a Kubernetes token whose identity holds both
-roles, `diagnostics-extended` and `disruption-budget-approver`. The server
-asks the cluster whether the identity holds them; request JSON cannot assert
-them, and a static token or browser session receives `403`. A `403` for
+bounded to 10 minutes and needs no maintenance window: a window that is open
+for the node does not block it. `Extended` is bounded to 30 minutes and
+requires an open maintenance window plus a Kubernetes token whose identity
+holds both roles, `diagnostics-extended` and `disruption-budget-approver`. The
+server asks the cluster whether the identity holds them; request JSON cannot
+assert them, and a static token or browser session receives `403`. A `403` for
 missing roles carries the header `KubeNeuron-Refusal: roles`; its body names
 the roles the request needs and, for a Kubernetes token, those the token
-lacks, and no group or name of the token. If the cluster cannot be asked,
-the answer is `503`. Queued runs use
-the existing durable agent action queue, so loss,
-timeout, cancellation, global pause, and unsupported work end in an explicit
-auditable state rather than an implicit success. Generic health-check responses
-contain a safe summary plus an evidence digest, never raw agent command output.
+lacks, and no group or name of the token. If the cluster cannot be asked, the
+answer is `503`. Queued runs use the existing durable agent action queue, so
+loss, timeout, cancellation, global pause, and unsupported work end in an
+explicit auditable state rather than an implicit success. Generic health-check
+responses contain a safe summary plus an evidence digest, never raw agent
+command output.
 
 Simulation never calls an executor or writes a Kubernetes resource. Its
 ordered steps show locks, dependencies, expected evidence, and every gate that
