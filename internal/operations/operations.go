@@ -1894,6 +1894,7 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 			return nil, false, err
 		}
 	}
+	m.describeHealthCheckHold(ctx, request.Node, &snapshot)
 	snapshot.Limits.Deadline = deadline
 	var run, replayed *HealthCheckRun
 	var resource *types.OperationalResource
@@ -2009,6 +2010,74 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 		}
 	}
 	return run, false, nil
+}
+
+// describeHealthCheckHold names, in a snapshot whose request conflicts with
+// an owner of node, the health check that owns it when that is the only
+// owner: no open incident holds the node's repair slot, and every action
+// under a live lease on the node is that check's diagnostic. The check must
+// be in progress or timed out; any other owner leaves the snapshot as it is.
+// The hold only explains a decision that is already blocked, so a failed
+// read is logged and the request is decided without the explanation.
+func (m *Manager) describeHealthCheckHold(ctx context.Context, node string, snapshot *decision.Snapshot) {
+	if !snapshot.OwnershipConflict || m.workflow == nil {
+		return
+	}
+	leases, ok := m.workflow.(store.ActiveActionLeaseLister)
+	if !ok {
+		return
+	}
+	hold, err := m.healthCheckHold(ctx, node, leases)
+	if err != nil {
+		m.log.Warn("health checks: reading the check that holds the node failed", "node", node, "err", err)
+		return
+	}
+	snapshot.HealthCheckHold = hold
+}
+
+// healthCheckHold is the hold that describeHealthCheckHold names, or nil.
+func (m *Manager) healthCheckHold(ctx context.Context, node string, leases store.ActiveActionLeaseLister) (*decision.HealthCheckHold, error) {
+	incidents, err := m.workflow.ListIncidents(ctx, store.IncidentFilter{Node: node})
+	if err != nil {
+		return nil, err
+	}
+	for _, incident := range incidents {
+		if incident != nil && !incident.State.Terminal() && incident.RemediationSlotHeld {
+			return nil, nil
+		}
+	}
+	held, err := leases.ActiveActionLeases(ctx, node)
+	if err != nil {
+		return nil, err
+	}
+	var hold *decision.HealthCheckHold
+	for _, action := range held {
+		id := action.Action.Params["health_check_id"]
+		if action.IncidentID != "" || action.Action.Type != types.ActionRunDiag || id == "" || (hold != nil && hold.ID != id) {
+			return nil, nil
+		}
+		if hold == nil {
+			hold = &decision.HealthCheckHold{ID: id}
+		}
+		if action.LeaseExpiresAt.After(hold.HeldUntil) {
+			hold.HeldUntil = action.LeaseExpiresAt
+		}
+	}
+	if hold == nil {
+		return nil, nil
+	}
+	run, err := m.getHealthCheck(ctx, hold.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if run.State != "queued" && run.State != "timed_out" {
+		return nil, nil
+	}
+	hold.State, hold.Deadline = run.State, run.Deadline.UTC()
+	return hold, nil
 }
 
 func (m *Manager) checkDiagnosticConcurrency(ctx context.Context, node string) error {
@@ -2802,6 +2871,7 @@ func (m *Manager) CreateSimulation(ctx context.Context, actor string, request Si
 	if err := m.requireReportedDevice(ctx, snapshot, rejoined, request.DeviceID); err != nil {
 		return nil, false, err
 	}
+	m.describeHealthCheckHold(ctx, request.Node, &snapshot)
 	var simulation, replayed *RemediationSimulation
 	err = m.inTx(ctx, func(w store.OperationalTx) error {
 		claimed, created, err := w.PutOperationalIdempotency(ctx, reservation)

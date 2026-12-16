@@ -153,6 +153,49 @@ func HealthCheckExplanation(r ReasonCode, node string) string {
 	}
 }
 
+// HealthCheckHold is a health check whose diagnostic action an agent holds
+// on the node. State is the check's state when the snapshot was taken,
+// queued or timed_out; Deadline is the check's deadline and HeldUntil the
+// end of the agent's hold on its action.
+type HealthCheckHold struct {
+	ID        string    `json:"id"`
+	State     string    `json:"state"`
+	Deadline  time.Time `json:"deadline"`
+	HeldUntil time.Time `json:"held_until"`
+}
+
+// healthCheckHoldExplanation says which health check holds the node and
+// until when; it is empty for any other holder. A queued check is in
+// progress only before its deadline: the controller marks it timed_out in a
+// later pass, and until then the deadline has passed all the same.
+func healthCheckHoldExplanation(s Snapshot) string {
+	hold := s.HealthCheckHold
+	if hold == nil {
+		return ""
+	}
+	switch {
+	case hold.State == "queued" && hold.Deadline.After(s.EvaluatedAt):
+		return "Health check " + hold.ID + " is in progress on node " + s.Node.Name + "; its deadline is " + utcSecondAfter(hold.Deadline) +
+			". Send this request again when that check has ended: kubeneuronctl health-check show " + hold.ID
+	case hold.State == "queued" || hold.State == "timed_out":
+		return "Health check " + hold.ID + " on node " + s.Node.Name + " passed its deadline without a result. The agent can still report its result until " +
+			utcSecondAfter(hold.HeldUntil) + ", and requests like this one are blocked for the node until then. " +
+			"Send this request again after that time, or sooner if kubeneuronctl health-check show " + hold.ID + " shows a result from the agent"
+	default:
+		return ""
+	}
+}
+
+// utcSecondAfter is t in UTC, rounded up to the whole second, so that the
+// time a text names is never before t.
+func utcSecondAfter(t time.Time) string {
+	t = t.UTC()
+	if whole := t.Truncate(time.Second); whole.Before(t) {
+		t = whole.Add(time.Second)
+	}
+	return t.Format(time.RFC3339)
+}
+
 // Request is the requested operation.  AcceleratorAction and Scope are
 // intentionally explicit: an action name without its target scope is not an
 // authority to touch a physical device.
@@ -310,6 +353,11 @@ type Snapshot struct {
 	OwnershipConflict       bool       `json:"ownership_conflict,omitempty"`
 	SelectorExcluded        bool       `json:"selector_excluded,omitempty"`
 	AutonomyBudgetExhausted bool       `json:"autonomy_budget_exhausted,omitempty"`
+
+	// HealthCheckHold is the health check whose action an agent holds on the
+	// node, captured for a health check or simulation request when that hold
+	// alone is the ownership conflict.
+	HealthCheckHold *HealthCheckHold `json:"health_check_hold,omitempty"`
 
 	// Topology is the node's device topology classification, captured by the
 	// live adapter for physical-device reset requests. It can only refuse: a
@@ -931,6 +979,10 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 			out = append(out, text)
 		case ReasonRuntimeNotReady:
 			out = append(out, runtimeExplanation(s))
+		case ReasonSharedOwnershipConflict:
+			if text := healthCheckHoldExplanation(s); text != "" {
+				out = append(out, text)
+			}
 		case ReasonDriverUnsupported:
 			if text := driverExplanation(s); text != "" {
 				out = append(out, text)

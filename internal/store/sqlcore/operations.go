@@ -475,6 +475,28 @@ func (q *Queries) HasActiveActionLease(ctx context.Context, node string) (bool, 
 	return active, nil
 }
 
+// ActiveActionLeases lists the node's actions that HasActiveActionLease
+// counts, in ID order.
+func (q *Queries) ActiveActionLeases(ctx context.Context, node string) ([]*types.QueuedAction, error) {
+	nowNS := time.Now().UTC().UnixNano()
+	rows, err := q.db.QueryContext(ctx, actionSelect+`
+		WHERE node=? AND state='leased' AND lease_expires_at_ns > ?
+		ORDER BY id`, node, nowNS)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []*types.QueuedAction
+	for rows.Next() {
+		action, err := scanAction(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, action)
+	}
+	return out, rows.Err()
+}
+
 func validateOperationalResource(resource *types.OperationalResource) error {
 	if resource == nil || resource.Kind == "" || strings.TrimSpace(resource.ID) == "" {
 		return fmt.Errorf("operational resource requires kind and ID")

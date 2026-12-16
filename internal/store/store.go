@@ -417,6 +417,13 @@ type ActiveActionLeaseInspector interface {
 	HasActiveActionLease(ctx context.Context, node string) (bool, error)
 }
 
+// ActiveActionLeaseLister is an optional narrow extension of Store that lists
+// the actions on a node that are under a live lease, by the same predicate as
+// HasActiveActionLease, so a caller can say which action holds the node.
+type ActiveActionLeaseLister interface {
+	ActiveActionLeases(ctx context.Context, node string) ([]*types.QueuedAction, error)
+}
+
 // PendingActionCanceller is the narrow cancellation operation used by bounded
 // diagnostics.  It can tombstone only an action that has not been leased to an
 // agent; a leased action may already be affecting a node and must report its

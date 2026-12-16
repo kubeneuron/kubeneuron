@@ -213,6 +213,46 @@ func HealthCheckActions(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 			}
 		}
 	})
+
+	t.Run("the actions under a live lease are the ones that hold the node", func(t *testing.T) {
+		c := open(t)
+		params := map[string]string{"health_check_id": "health-1"}
+		enqueue(t, c, "node-a", types.Action{ID: "held", Type: types.ActionRunDiag, Timeout: time.Minute, Params: params})
+		before := time.Now()
+		claim(t, c, "node-a")
+		enqueue(t, c, "node-a", types.Action{ID: "waiting", Type: types.ActionRunDiag})
+		enqueue(t, c, "node-b", types.Action{ID: "expired", Type: types.ActionRunDiag})
+		claim(t, c, "node-b")
+		expireLease(t, c, "expired")
+		enqueue(t, c, "node-c", types.Action{ID: "done", Type: types.ActionRunDiag})
+		done := claim(t, c, "node-c")
+		if err := c.CompleteClaimedAction(ctx, "done", done.LeaseToken, "", types.ActionResult{ActionID: "done", OK: true}); err != nil {
+			t.Fatal(err)
+		}
+		for node, want := range map[string]string{"node-a": "held", "node-b": "", "node-c": "", "node-d": ""} {
+			leases, err := c.ActiveActionLeases(ctx, node)
+			if err != nil {
+				t.Fatalf("%s: %v", node, err)
+			}
+			active, err := c.HasActiveActionLease(ctx, node)
+			if err != nil {
+				t.Fatalf("%s: %v", node, err)
+			}
+			if active != (want != "") {
+				t.Fatalf("%s: HasActiveActionLease = %v, leases %+v", node, active, leases)
+			}
+			if want == "" {
+				if len(leases) != 0 {
+					t.Fatalf("%s: leases %+v, want none", node, leases)
+				}
+				continue
+			}
+			if len(leases) != 1 || leases[0].Action.ID != want || leases[0].Action.Params["health_check_id"] != "health-1" ||
+				!leases[0].LeaseExpiresAt.After(before) || leases[0].Node != node {
+				t.Fatalf("%s: leases %+v, want only %s with its params and lease end", node, leases, want)
+			}
+		}
+	})
 }
 
 func createRun(t *testing.T, c *sqlcore.Core, id, state string) *types.OperationalResource {

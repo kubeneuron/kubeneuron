@@ -46,6 +46,7 @@ type PruneStats = sqlcore.PruneStats
 var _ store.Store = (*Store)(nil)
 var _ store.RestorativeActionClaimer = (*Store)(nil)
 var _ store.ActiveActionLeaseInspector = (*Store)(nil)
+var _ store.ActiveActionLeaseLister = (*Store)(nil)
 var _ store.PendingActionCanceller = (*Store)(nil)
 var _ store.UnheldActionCanceller = (*Store)(nil)
 var _ store.EventSink = (*Store)(nil)
