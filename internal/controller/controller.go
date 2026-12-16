@@ -918,6 +918,13 @@ func (c *Controller) CompleteAction(r *http.Request, node, actionID, leaseToken 
 	if queued.IncidentID != "" {
 		c.recordLateResult(r.Context(), queued, res)
 	}
+	if id := queued.Action.Params["health_check_id"]; id != "" && queued.IncidentID == "" && queued.Action.Type == types.ActionRunDiag && c.operations != nil {
+		// The result is stored; the check reads it on its next pass, or
+		// keeps it as a late result when the check has already timed out.
+		if err := c.operations.RecordHealthCheckActionResult(r.Context(), id, actionID); err != nil {
+			c.log.Error("recording a health check's action result failed", "health_check", id, "action", actionID, "err", err)
+		}
+	}
 	return nil
 }
 

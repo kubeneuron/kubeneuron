@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -516,7 +517,8 @@ var stderrIsTerminal = func(w io.Writer) bool {
 // them; a field with a line break or another control character is not
 // printed, and a run without a state prints no line. Its write error is
 // ignored, so the exit code stays the record's. A queued request names the
-// command that reads its result.
+// command that reads its result. A timed-out run with a late result gets a
+// second line with that result, under the same rules.
 func printHealthCheckLine(cmd *cobra.Command, run operations.HealthCheckRun, request bool) {
 	errOut := cmd.ErrOrStderr()
 	if !stderrIsTerminal(errOut) || !oneLine(run.ID) || !oneLine(run.State) || strings.TrimSpace(run.State) == "" {
@@ -535,6 +537,13 @@ func printHealthCheckLine(cmd *cobra.Command, run operations.HealthCheckRun, req
 		line += run.State + " — " + outcome
 	}
 	_, _ = fmt.Fprintln(errOut, line)
+	if late := run.LateResult; late != nil && run.State == "timed_out" && strings.TrimSpace(late.State) != "" && oneLine(late.State) {
+		result := late.State
+		if late.Outcome != "" && oneLine(late.Outcome) {
+			result += " — " + late.Outcome
+		}
+		_, _ = fmt.Fprintln(errOut, "LATE RESULT: "+result+" (received "+late.ReceivedAt.UTC().Format(time.RFC3339)+"); the check itself stays timed_out")
+	}
 }
 
 // startsWithState reports whether outcome begins with state and a colon,

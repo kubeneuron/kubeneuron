@@ -236,3 +236,49 @@ func TestHealthCheckLineWriteErrorKeepsTheExitCode(t *testing.T) {
 		}
 	}
 }
+
+// A timed-out run with a late result gets a second line with that result
+// and the time it was received, in UTC to the second; the line keeps saying
+// that the check stays timed_out. A late result on a run in another state,
+// one without a printable state, or no late result prints no second line.
+func TestHealthCheckLineSaysALateResult(t *testing.T) {
+	const timedOut = "health check hc-1: timed_out — no result before the deadline\n"
+	late := func(state, outcome string) map[string]any {
+		return map[string]any{"state": state, "outcome": outcome, "received_at": "2026-09-05T14:00:01.5+02:00"}
+	}
+	for _, tc := range []struct {
+		name  string
+		state string
+		late  map[string]any
+		want  string
+	}{
+		{"completed", "timed_out", late("completed", "diagnostic completed; the DCGM tests that ran passed"), timedOut +
+			"LATE RESULT: completed — diagnostic completed; the DCGM tests that ran passed (received 2026-09-05T12:00:01Z); the check itself stays timed_out\n"},
+		{"failed", "timed_out", late("failed", "DCGM's memory test failed"), timedOut +
+			"LATE RESULT: failed — DCGM's memory test failed (received 2026-09-05T12:00:01Z); the check itself stays timed_out\n"},
+		{"outcome with a line break", "timed_out", late("failed", "a\nb"), timedOut +
+			"LATE RESULT: failed (received 2026-09-05T12:00:01Z); the check itself stays timed_out\n"},
+		{"no outcome", "timed_out", late("failed", ""), timedOut +
+			"LATE RESULT: failed (received 2026-09-05T12:00:01Z); the check itself stays timed_out\n"},
+		{"state with a line break", "timed_out", late("fail\ned", "x"), timedOut},
+		{"no state", "timed_out", late(" ", "x"), timedOut},
+		{"no late result", "timed_out", nil, timedOut},
+		{"another run state", "completed", late("failed", "x"), "health check hc-1: completed — no result before the deadline\n"},
+	} {
+		record := map[string]any{"id": "hc-1", "node": "gpu-a", "state": tc.state, "outcome": "no result before the deadline"}
+		if tc.late != nil {
+			record["late_result"] = tc.late
+		}
+		var errOut bytes.Buffer
+		if _, err := healthCheckRun(t, record, true, &errOut, healthCheckShow...); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if errOut.String() != tc.want {
+			t.Errorf("%s: stderr = %q, want %q", tc.name, errOut.String(), tc.want)
+		}
+		var errPlain bytes.Buffer
+		if _, err := healthCheckRun(t, record, false, &errPlain, healthCheckShow...); err != nil || errPlain.Len() != 0 {
+			t.Errorf("%s, not a terminal: stderr %q, %v", tc.name, errPlain.String(), err)
+		}
+	}
+}

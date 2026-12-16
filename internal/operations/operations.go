@@ -1779,9 +1779,32 @@ type HealthCheckRun struct {
 	Outcome            string             `json:"outcome,omitempty"`
 	DiagRuns           int                `json:"diag_runs,omitempty"`
 	DiagReading        string             `json:"diag_reading,omitempty"`
+	LateResult         *LateResult        `json:"late_result,omitempty"`
 	CreatedAt          time.Time          `json:"created_at"`
 	UpdatedAt          time.Time          `json:"updated_at"`
 	CompletedAt        *time.Time         `json:"completed_at,omitempty"`
+}
+
+// LateResult is the result an agent reported for a timed-out check's
+// action after the deadline, while it still held the action. The check's
+// own state stays timed_out.
+type LateResult struct {
+	State          string    `json:"state"`
+	Outcome        string    `json:"outcome"`
+	EvidenceDigest string    `json:"evidence_digest,omitempty"`
+	ReceivedAt     time.Time `json:"received_at"`
+}
+
+// timedOutHeldNote follows the outcome of a check that timed out while an
+// agent still held its action until heldUntil: that agent can still report a
+// result. The time is cut down to the whole second, so a result reported
+// before the printed time is always taken; when no such time is after now,
+// the note names the hold instead.
+func timedOutHeldNote(heldUntil, now time.Time) string {
+	if end := heldUntil.UTC().Truncate(time.Second); end.After(now) {
+		return "If the agent reports a result before " + end.Format(time.RFC3339) + ", it is kept with this check as late_result; the state stays timed_out"
+	}
+	return "If the agent reports a result while it still holds this check's action, it is kept with this check as late_result; the state stays timed_out"
 }
 
 // CreateHealthCheck creates a durable run. Passive runs capture existing
@@ -2505,6 +2528,11 @@ func (m *Manager) reconcileQueuedHealthChecks(ctx context.Context, stopReason de
 						if err := m.auditThrough(ctx, w, types.ResourceHealthCheckRun, run.ID, "system", "cancel-action", "", run.DecisionSnapshotID, map[string]string{"action_id": run.ActionID}, "the check had timed out and no agent held its action; the action was cancelled and is not issued again"); err != nil {
 							return err
 						}
+					} else {
+						run.Outcome += ". " + timedOutHeldNote(queued.LeaseExpiresAt, now)
+						if resource.Payload, err = marshalPayload(run); err != nil {
+							return err
+						}
 					}
 				}
 				if err := w.UpdateOperationalResource(ctx, resource, resource.Version); err != nil {
@@ -2539,6 +2567,75 @@ func (m *Manager) reconcileQueuedHealthChecks(ctx context.Context, stopReason de
 		}
 		filter.AfterCreatedAt, filter.AfterID = last.CreatedAt, last.ID
 	}
+}
+
+// RecordHealthCheckActionResult is called once an agent's result for
+// actionID, the action of health check runID, has been stored, while the
+// agent still held the action. A check that already timed out keeps that
+// result as its late_result, written once with a late-result audit event;
+// its state stays timed_out. A check still queued is written again unchanged
+// under its next version, so that a reconciliation that read the check, and
+// the action before this result, cannot write timed_out over it: its write
+// conflicts and the next pass completes the check from the result. Any other
+// check is left as it is.
+func (m *Manager) RecordHealthCheckActionResult(ctx context.Context, runID, actionID string) error {
+	if m.resources == nil || m.workflow == nil {
+		return nil
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		resource, err := m.resources.GetOperationalResource(ctx, types.ResourceHealthCheckRun, runID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var run HealthCheckRun
+		if err := json.Unmarshal(resource.Payload, &run); err != nil {
+			return fmt.Errorf("health check %q is corrupt: %w", runID, err)
+		}
+		if run.ActionID != actionID {
+			return nil
+		}
+		version := resource.Version
+		run.ResourceVersion = version + 1
+		switch {
+		case run.State == "queued":
+			if resource.Payload, err = marshalPayload(run); err != nil {
+				return err
+			}
+			err = m.resources.UpdateOperationalResource(ctx, resource, version)
+		case run.State == "timed_out" && run.LateResult == nil:
+			var queued *types.QueuedAction
+			if queued, err = m.workflow.GetAction(ctx, actionID); err != nil {
+				return err
+			}
+			if !queued.Done {
+				return nil
+			}
+			state, outcome, evidence, _ := diagnosticActionResultSummary(queued.Result, func() []int {
+				return m.persistenceModeOffGPUs(ctx, run.Node)
+			})
+			now := m.now().UTC()
+			run.LateResult = &LateResult{State: state, Outcome: outcome, EvidenceDigest: evidence, ReceivedAt: now}
+			run.UpdatedAt = now
+			if resource.Payload, err = marshalPayload(run); err != nil {
+				return err
+			}
+			err = m.inTx(ctx, func(w store.OperationalTx) error {
+				if err := w.UpdateOperationalResource(ctx, resource, version); err != nil {
+					return err
+				}
+				return m.auditThrough(ctx, w, types.ResourceHealthCheckRun, run.ID, "system", "late-result", "", run.DecisionSnapshotID, map[string]string{"action_id": actionID, "state": state}, outcome)
+			})
+		default:
+			return nil
+		}
+		if !errors.Is(err, store.ErrOperationalConflict) {
+			return err
+		}
+	}
+	return owntext.Errorf("%w: health check %q kept changing while its action's result was recorded", store.ErrOperationalConflict, runID)
 }
 
 // settleTimedOutHealthChecks cancels the action a timed-out check leaves in

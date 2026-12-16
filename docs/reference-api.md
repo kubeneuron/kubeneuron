@@ -1212,6 +1212,14 @@ explicit auditable state rather than an implicit success. Generic health-check
 responses contain a safe summary plus an evidence digest, never raw agent
 command output.
 
+A check that ended `timed_out` can carry `late_result` (`state`: `completed`
+or `failed`; `outcome`; `evidence_digest`; `received_at`): the result that the
+agent reported after the deadline, while it still held the check's action.
+The check's `state` stays `timed_out`, and the field is absent when no such
+result arrived. A result that arrives after the agent's hold has ended is
+refused and not recorded. `late_result` never changes the check's `state` or
+`outcome`.
+
 Simulation never calls an executor or writes a Kubernetes resource. Its
 ordered steps show locks, dependencies, expected evidence, and every gate that
 would block the requested effect. A simulation-to-incident request records the
