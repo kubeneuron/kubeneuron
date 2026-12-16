@@ -1114,9 +1114,10 @@ async function requestHealthCheck(){
   const node=$("healthNode").value.trim(), reason=$("healthReason").value.trim();
   $("healthNode").setAttribute("aria-invalid", String(!node));
   $("healthReason").setAttribute("aria-invalid", String(!reason));
+  // A note from an earlier request goes, also when this one stops here.
+  $("healthNote").textContent = "";
   const missing=healthCheckMissing(node, reason);
   if(missing){ toast(missing, "bad"); $(node ? "healthReason" : "healthNode").focus(); return; }
-  $("healthNote").textContent = "";
   const body={actor:$("healthActor").value.trim()||actor(),node,reason,profile:$("healthProfile").value,device_id:$("healthDevice").value.trim(),tenant:$("opsTenant").value.trim(),cluster:$("opsCluster").value.trim()};
   try {
     const run=await api("/api/v1/health-checks","POST",body,{"Idempotency-Key":operationKey()});

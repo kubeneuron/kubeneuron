@@ -360,3 +360,54 @@ process.stdout.write(JSON.stringify(out));
 		}
 	}
 }
+
+// A note left by an earlier refusal goes when the next submit stops because a
+// required field is empty, so the note cannot be read as that submit's answer.
+func TestPanelHealthCheckClearsTheNoteOnAMissingField(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	realAPI := strings.Replace(panelFunction(t, string(raw), "api"), "async function api(", "async function realApi(", 1)
+	const roles = "this request needs the KubeNeuron role <operator>; see docs"
+	var got []struct {
+		Toasts [][2]string
+		Note   string
+	}
+	healthCheckForm(t, fmt.Sprintf(`
+%s
+api = realApi;
+globalThis.sessionEnded = () => {};
+globalThis.decidedHeaders = () => ({});
+globalThis.fetch = async path => path === "/api/v1/health-checks"
+  ? {status: 403, ok: false, headers: {get: h => h === "KubeNeuron-Refusal" ? "roles" : null}, text: async () => %q + "\n"}
+  : {status: 200, ok: true, headers: {get: () => null}, json: async () => ({items: []})};
+const out = [];
+for (const [node, reason] of [["gpu-a", "verify"], ["", "verify"], ["gpu-a", "verify"], ["gpu-a", ""]]) {
+  toasts.length = 0;
+  $("healthNode").value = node; $("healthReason").value = reason; $("healthProfile").value = "Quick";
+  await requestHealthCheck();
+  out.push({Toasts: toasts.slice(), Note: $("healthNote").textContent});
+}
+process.stdout.write(JSON.stringify(out));
+`, realAPI, roles), &got, "healthCheckMissing", "renderHealthDryRun", "actionRefused", "requestHealthCheck", "loadOperations")
+	want := []struct {
+		toast [2]string
+		note  string
+	}{
+		{[2]string{}, roles},
+		{[2]string{"health check needs a node", "bad"}, ""},
+		{[2]string{}, roles},
+		{[2]string{"health check needs a reason", "bad"}, ""},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d cases: %+v", len(got), got)
+	}
+	for i, w := range want {
+		g := got[i]
+		toastOK := (w.toast == [2]string{} && len(g.Toasts) == 0) || (len(g.Toasts) == 1 && g.Toasts[0] == w.toast)
+		if !toastOK || g.Note != w.note {
+			t.Errorf("case %d: %+v, want toast %q and note %q", i, g, w.toast, w.note)
+		}
+	}
+}
