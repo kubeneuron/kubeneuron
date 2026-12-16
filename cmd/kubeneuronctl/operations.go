@@ -5,15 +5,19 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"text/tabwriter"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/internal/operations"
@@ -455,7 +459,11 @@ func cmdHealthCheck() *cobra.Command {
 			if strings.TrimSpace(deviceID) != "" {
 				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "--device-id is recorded with the run; the diagnostic runs on the whole node")
 			}
-			return printOperationJSON(cmd, run)
+			if err := printOperationJSON(cmd, run); err != nil {
+				return err
+			}
+			printHealthCheckLine(cmd, run, true)
+			return nil
 		},
 	}
 	command.Flags().String("profile", string(operations.HealthCheckPassive), "Passive, Quick, or Extended")
@@ -484,11 +492,78 @@ func cmdHealthCheck() *cobra.Command {
 			if err := holdsObject(client.do("GET", path, nil, &run), "GET", path, "health check", func() bool { return run.ID != "" }); err != nil {
 				return err
 			}
-			return printOperationJSON(cmd, run)
+			if err := printOperationJSON(cmd, run); err != nil {
+				return err
+			}
+			printHealthCheckLine(cmd, run, false)
+			return nil
 		}},
 		healthCancelCommand(),
 	)
 	return command
+}
+
+// stderrIsTerminal reports whether w, the command's error stream, is a
+// terminal. Tests replace it.
+var stderrIsTerminal = func(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
+}
+
+// printHealthCheckLine prints, after the JSON record and only to a terminal,
+// one line for a person: the run's id and state and, when the record has a
+// one-line outcome, its outcome. The fields are printed as the record holds
+// them; a field with a line break or another control character is not
+// printed. Its write error is ignored, so the exit code stays the record's.
+// A queued request names the command that reads its result.
+func printHealthCheckLine(cmd *cobra.Command, run operations.HealthCheckRun, request bool) {
+	errOut := cmd.ErrOrStderr()
+	if !stderrIsTerminal(errOut) || !oneLine(run.ID) || !oneLine(run.State) {
+		return
+	}
+	line := "health check " + run.ID + ": "
+	switch outcome := run.Outcome; {
+	case outcome == "" || !oneLine(outcome):
+		line += run.State
+		if outcome == "" && request && run.State == "queued" {
+			line += "; read the result with: " + printedCommand(cmd, "kubeneuronctl health-check show "+shellWord(run.ID))
+		}
+	case startsWithState(outcome, run.State):
+		line += outcome
+	default:
+		line += run.State + " — " + outcome
+	}
+	_, _ = fmt.Fprintln(errOut, line)
+}
+
+// startsWithState reports whether outcome begins with state and a colon,
+// ignoring ASCII letter case: a blocked run's outcome begins "Blocked:".
+func startsWithState(outcome, state string) bool {
+	if len(outcome) <= len(state) || outcome[len(state)] != ':' {
+		return false
+	}
+	for i := 0; i < len(state); i++ {
+		if lowerASCII(outcome[i]) != lowerASCII(state[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func lowerASCII(b byte) byte {
+	if 'A' <= b && b <= 'Z' {
+		return b + 'a' - 'A'
+	}
+	return b
+}
+
+// oneLine reports whether s is valid UTF-8 without a control, format or line
+// or paragraph separator character, so that a terminal shows it as it is, on
+// one line.
+func oneLine(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
+	})
 }
 
 func healthCancelCommand() *cobra.Command {
