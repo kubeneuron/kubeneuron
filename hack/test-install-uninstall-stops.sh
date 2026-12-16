@@ -46,13 +46,14 @@ case " $* " in
 *" pvc kubeneuron-controller-state --ignore-not-found -o jsonpath={.metadata.uid} "*)
 	[[ -z $PVC || -e $s/pvc-deleted ]] || echo uid-pvc ;;
 *" get pvc kubeneuron-controller-state -o jsonpath={.metadata.deletionTimestamp} "*)
-	[[ $PVC != deleting ]] || echo 2026-01-01T00:00:00Z ;;
+	[[ $PVC != deleting && $PVC != retained-deleting ]] || echo 2026-01-01T00:00:00Z ;;
 *" get pvc kubeneuron-controller-state -o jsonpath={.metadata.ownerReferences[*].uid} "*)
 	case $PVC in
 	foreign) echo uid-other ;;
+	retained*) ;;
 	*) [[ -e $s/annotated && -z ${OWNERS_STAY:-} ]] || echo uid-1 ;;
 	esac ;;
-*" get pvc kubeneuron-controller-state -o go-template="*) ;;
+*" get pvc kubeneuron-controller-state -o go-template="*) [[ $PVC != retained* ]] || echo kubeneuron ;;
 *" annotate pvc "*) echo "annotate pvc" >>"$s/mutations"; touch "$s/annotated" ;;
 *" get daemonsets -l "*) echo '{"items":[{"metadata":{"uid":"agent-ds","ownerReferences":[{"controller":true,"uid":"uid-1"}]}}]}' ;;
 *" get pods -l "*"component in "*" -o json "*)
@@ -125,10 +126,13 @@ expect_mutations() {
 }
 
 root_deleting="installation kubeneuron is already being deleted, so this run changed nothing and cannot make sure its data is kept. To see its finalizers: kubectl get kubeneuron kubeneuron -o jsonpath='{.metadata.finalizers}'. Run the uninstall again once it is gone."
-pvc_deleting="PVC kube-neuron/kubeneuron-controller-state is already being deleted, so this run changed nothing and cannot keep its data. The PVC stays while a Pod uses it, and this script stops here on every run while the PVC is there: it has no step for this state. Once the PVC is gone, a new run goes on with nothing to retain."
+root_deleting_data="installation kubeneuron is already being deleted, so this run changed nothing. To see its finalizers: kubectl get kubeneuron kubeneuron -o jsonpath='{.metadata.finalizers}'. Run the uninstall again once it is gone."
+pvc_deleting="PVC kube-neuron/kubeneuron-controller-state is already being deleted, so this run changed nothing and cannot keep its data. The PVC stays while a Pod uses it, and a run that keeps the data stops here every time while the PVC is there. Once the PVC is gone, a new run goes on with nothing to retain."
+pvc_deleting_no_root="PVC kube-neuron/kubeneuron-controller-state is already being deleted and there is no installation kubeneuron, so this run changed nothing. The PVC stays while a Pod uses it, and while it is there with no installation, every run stops here. Once the PVC is gone, run the uninstall again."
 pvc_not_ours="PVC kube-neuron/kubeneuron-controller-state is not owned by or retained for installation kubeneuron; this run changed nothing. To see its owners and annotations: kubectl -n kube-neuron get pvc kubeneuron-controller-state -o jsonpath='{.metadata.ownerReferences}{\"\\n\"}{.metadata.annotations}'"
 root_stays="Installation kubeneuron is still there 120 seconds after it was deleted. To see its finalizers: kubectl get kubeneuron kubeneuron -o jsonpath='{.metadata.finalizers}'. Run the uninstall again once it is gone; until then a new run stops and changes nothing."
-controller_stays="installation kubeneuron is removed, but its controller is still present in namespace kube-neuron after 120 seconds, so the uninstall stopped before its remaining steps: node labels, playbooks, policies and Secrets (and, with --delete-data, the node cleanup and the PVCs). Check: kubectl -n kube-neuron get deployment kubeneuron-controller and kubectl -n kube-neuron get pods -l app.kubernetes.io/instance=kubeneuron,app.kubernetes.io/component=controller,app.kubernetes.io/managed-by=kubeneuron-operator. Run the uninstall again once they are gone."
+controller_stays="installation kubeneuron is removed, but its controller is still present in namespace kube-neuron after 120 seconds, so the uninstall stopped before its remaining steps: on the nodes, the journal directory label, the NVIDIA GPU Operator components, the Karpenter do-not-disrupt annotation and the list of uncordon and taint commands; then the installation's playbooks, policies and Secrets. Check: kubectl -n kube-neuron get deployment kubeneuron-controller and kubectl -n kube-neuron get pods -l app.kubernetes.io/instance=kubeneuron,app.kubernetes.io/component=controller,app.kubernetes.io/managed-by=kubeneuron-operator. Run the uninstall again once they are gone."
+controller_stays_data="installation kubeneuron is removed, but its controller is still present in namespace kube-neuron after 120 seconds, so the uninstall stopped before its remaining steps: on the nodes, the journal directory label, the agent data, the NVIDIA GPU Operator components, the Karpenter do-not-disrupt annotation and the list of uncordon and taint commands; then the installation's playbooks, policies and Secrets, and the PVCs. Check: kubectl -n kube-neuron get deployment kubeneuron-controller and kubectl -n kube-neuron get pods -l app.kubernetes.io/instance=kubeneuron,app.kubernetes.io/component=controller,app.kubernetes.io/managed-by=kubeneuron-operator. Run the uninstall again once they are gone."
 # not_released OPERATOR_NAMESPACES
 not_released() {
 	echo "the operator did not release PVC kube-neuron/kubeneuron-controller-state for retention within 120 seconds; installation kubeneuron was NOT removed and nothing was deleted. Check the installation's conditions: kubectl get kubeneuron kubeneuron -o jsonpath='{.status.conditions}', and the operator log: kubectl -n <namespace> logs deploy/kubeneuron-operator (operator namespace: $1). Then run the uninstall again."
@@ -148,11 +152,12 @@ ROOT=deleting PVC=owned run root-deleting
 expect_stop root-deleting "$root_deleting"
 expect_mutations root-deleting
 ROOT=deleting PVC=owned run root-deleting-data --delete-data --yes
-expect_stop root-deleting-data "$root_deleting"
+expect_stop root-deleting-data "$root_deleting_data"
 expect_mutations root-deleting-data
 
-# A state PVC already being deleted stops every run while it is there,
-# whether the installation still exists or not; once it is gone, a run goes on.
+# A state PVC already being deleted stops every run that keeps data while it
+# is there, whether the installation still exists or not; once it is gone, a
+# run goes on.
 ROOT=live PVC=deleting run pvc-deleting --skip-open-incident-check
 expect_stop pvc-deleting "$pvc_deleting"
 expect_mutations pvc-deleting
@@ -163,6 +168,24 @@ ROOT=live PVC='' run pvc-gone --skip-open-incident-check
 [[ $status == 0 ]] || { cat "$tmp/pvc-gone.err" >&2; fail "pvc-gone: exit status $status, want 0"; }
 if grep -Fq 'already being deleted' "$tmp/pvc-gone.err"; then fail "pvc-gone: printed the line of a PVC being deleted"; fi
 expect_mutations pvc-gone "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "label nodes"
+# A run that deletes the data does not stop for it: it deletes the claim
+# last, after the controller is gone.
+ROOT=live PVC=deleting run pvc-deleting-data --delete-data --yes --skip-open-incident-check
+[[ $status == 0 ]] || { cat "$tmp/pvc-deleting-data.err" >&2; fail "pvc-deleting-data: exit status $status, want 0"; }
+if grep -Fq 'already being deleted' "$tmp/pvc-deleting-data.err"; then fail "pvc-deleting-data: printed the line of a PVC being deleted"; fi
+grep -Fq 'deleted SQLite PVC kube-neuron/kubeneuron-controller-state; physical volume disposal follows its reclaim policy' "$tmp/pvc-deleting-data.out" ||
+	{ cat "$tmp/pvc-deleting-data.out" >&2; fail "pvc-deleting-data: missing the line of the deleted PVC"; }
+expect_mutations pvc-deleting-data "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "label nodes" \
+	"delete /api/v1/namespaces/kube-neuron/persistentvolumeclaims/kubeneuron-controller-state"
+# Once the installation is gone, a run that deletes the data stops as a
+# run that keeps it does and changes nothing, whether the claim still names
+# the installation as owner or an earlier uninstall retained it.
+ROOT='' PVC=deleting run pvc-deleting-root-gone-data --delete-data --yes
+expect_stop pvc-deleting-root-gone-data "$pvc_deleting_no_root"
+expect_mutations pvc-deleting-root-gone-data
+ROOT='' PVC=retained-deleting run retained-deleting-root-gone-data --delete-data --yes
+expect_stop retained-deleting-root-gone-data "$pvc_deleting_no_root"
+expect_mutations retained-deleting-root-gone-data
 
 # A PVC owned by another object, or still by an installation that is gone.
 ROOT=live PVC=foreign run pvc-foreign --skip-open-incident-check
@@ -200,8 +223,8 @@ for case in \
 	if grep -F "$path" "$tmp/delete-$name/mutations" >&2; then fail "delete-$name: the failed DELETE was counted"; fi
 done
 
-# The installation is still there after its DELETE; the next run, which finds
-# it being deleted, stops and changes nothing.
+# The installation is still there after its DELETE: the run stops with the
+# line that says a new run stops and changes nothing until it is gone.
 ROOT=live PVC=owned ROOT_STAYS=1 run root-stays --skip-open-incident-check
 expect_stop root-stays "$root_stays"
 expect_mutations root-stays "annotate pvc" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
@@ -223,7 +246,7 @@ ROOT=live PVC=owned AGENT_NODES='gpu-a gpu-b' FAIL_DELETE=/kubeneurons/ run clea
 expect_stop cleanup-before-root "$(delete_failed kubeneuron/kubeneuron)"
 grep -Fxq "$(interrupted 'removing the installation' 'gpu-a, gpu-b')" "$tmp/cleanup-before-root.err" || fail "cleanup-before-root: no node list"
 ROOT=live PVC=owned AGENT_NODES='gpu-a gpu-b' CONTROLLER_STAYS=1 run cleanup-after-root "${nodes[@]}"
-expect_stop cleanup-after-root "$controller_stays"
+expect_stop cleanup-after-root "$controller_stays_data"
 grep -Fxq "$(interrupted 'waiting for the controller to stop' 'gpu-a, gpu-b')" "$tmp/cleanup-after-root.err" || fail "cleanup-after-root: no node list"
 ROOT=live PVC=owned AGENT_NODES=gpu-a ROOT_STAYS=1 run cleanup-root-stays "${nodes[@]}"
 expect_stop cleanup-root-stays "$root_stays"

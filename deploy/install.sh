@@ -444,7 +444,10 @@ if ((UNINSTALL)); then
 	if [[ -n $root_uid ]]; then
 		actual_ns=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.spec.namespace}')
 		[[ $actual_ns == "$NS" ]] || die "installation is in namespace $actual_ns; pass --namespace $actual_ns"
-		[[ -z $(kubectl get kubeneuron "$NAME" -o jsonpath='{.metadata.deletionTimestamp}') ]] || die "installation $NAME is already being deleted, so this run changed nothing and cannot make sure its data is kept. To see its finalizers: kubectl get kubeneuron $NAME -o jsonpath='{.metadata.finalizers}'. Run the uninstall again once it is gone."
+		if [[ -n $(kubectl get kubeneuron "$NAME" -o jsonpath='{.metadata.deletionTimestamp}') ]]; then
+			((DELETE_DATA)) && die "installation $NAME is already being deleted, so this run changed nothing. To see its finalizers: kubectl get kubeneuron $NAME -o jsonpath='{.metadata.finalizers}'. Run the uninstall again once it is gone."
+			die "installation $NAME is already being deleted, so this run changed nothing and cannot make sure its data is kept. To see its finalizers: kubectl get kubeneuron $NAME -o jsonpath='{.metadata.finalizers}'. Run the uninstall again once it is gone."
+		fi
 	fi
 	if [[ -n $root_uid ]] && ((DELETE_DATA == 0)); then
 		operator_names=$(operator_namespaces) || die "Uninstall stopped: could not check for the operator Deployment. Check that your kubectl account can list Deployments across namespaces."
@@ -491,7 +494,14 @@ if ((UNINSTALL)); then
 	fi
 	claim_uid=$(kubectl -n "$NS" get pvc "$claim" --ignore-not-found -o jsonpath='{.metadata.uid}')
 	if [[ -n $claim_uid ]]; then
-		[[ -z $(kubectl -n "$NS" get pvc "$claim" -o jsonpath='{.metadata.deletionTimestamp}') ]] || die "PVC $NS/$claim is already being deleted, so this run changed nothing and cannot keep its data. The PVC stays while a Pod uses it, and this script stops here on every run while the PVC is there: it has no step for this state. Once the PVC is gone, a new run goes on with nothing to retain."
+		# A run that deletes the data has nothing to keep: while the
+		# installation is there, it deletes the claim after the controller
+		# that uses it is gone, as for any other. With the installation
+		# gone, such a run stops here too.
+		if ! { ((DELETE_DATA)) && [[ -n $root_uid ]]; } && [[ -n $(kubectl -n "$NS" get pvc "$claim" -o jsonpath='{.metadata.deletionTimestamp}') ]]; then
+			((DELETE_DATA == 0)) || die "PVC $NS/$claim is already being deleted and there is no installation $NAME, so this run changed nothing. The PVC stays while a Pod uses it, and while it is there with no installation, every run stops here. Once the PVC is gone, run the uninstall again."
+			die "PVC $NS/$claim is already being deleted, so this run changed nothing and cannot keep its data. The PVC stays while a Pod uses it, and a run that keeps the data stops here every time while the PVC is there. Once the PVC is gone, a new run goes on with nothing to retain."
+		fi
 		owners=$(kubectl -n "$NS" get pvc "$claim" -o jsonpath='{.metadata.ownerReferences[*].uid}')
 		retained_name=$(kubectl -n "$NS" get pvc "$claim" -o go-template='{{index .metadata.annotations "kubeneuron.io/retain-state-for"}}')
 		[[ ( -n $root_uid && $owners == "$root_uid" ) || ( -z $owners && $retained_name == "$NAME" ) ]] || die "PVC $NS/$claim is not owned by or retained for installation $NAME; this run changed nothing. To see its owners and annotations: kubectl -n $NS get pvc $claim -o jsonpath='{.metadata.ownerReferences}{\"\\n\"}{.metadata.annotations}'"
@@ -564,7 +574,14 @@ if ((UNINSTALL)); then
 		controller_deployment=$(kubectl -n "$NS" get deployment "$NAME-controller" --ignore-not-found -o name)
 		controller_pods=$(kubectl -n "$NS" get pods -l "$controller_selector" -o name)
 		[[ -z $controller_deployment && -z $controller_pods ]] && break
-		((SECONDS < deadline)) || die "installation $NAME is removed, but its controller is still present in namespace $NS after 120 seconds, so the uninstall stopped before its remaining steps: node labels, playbooks, policies and Secrets (and, with --delete-data, the node cleanup and the PVCs). Check: kubectl -n $NS get deployment $NAME-controller and kubectl -n $NS get pods -l $controller_selector. Run the uninstall again once they are gone."
+		if ((SECONDS >= deadline)); then
+			if ((DELETE_DATA)); then
+				remaining="on the nodes, the journal directory label, the agent data, the NVIDIA GPU Operator components, the Karpenter do-not-disrupt annotation and the list of uncordon and taint commands; then the installation's playbooks, policies and Secrets, and the PVCs"
+			else
+				remaining="on the nodes, the journal directory label, the NVIDIA GPU Operator components, the Karpenter do-not-disrupt annotation and the list of uncordon and taint commands; then the installation's playbooks, policies and Secrets"
+			fi
+			die "installation $NAME is removed, but its controller is still present in namespace $NS after 120 seconds, so the uninstall stopped before its remaining steps: $remaining. Check: kubectl -n $NS get deployment $NAME-controller and kubectl -n $NS get pods -l $controller_selector. Run the uninstall again once they are gone."
+		fi
 		sleep 2
 	done
 	cleanup_step="waiting for the agents to stop"

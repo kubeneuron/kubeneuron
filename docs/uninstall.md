@@ -262,3 +262,12 @@ every stop.
   knows the nodes where the agent ran. If it stopped after it deleted the
   installation and before it emptied `/var/lib/kube-neuron`, a later run does
   not empty it: use the node list and the command that run printed.
+
+If the SQLite PVC is already being deleted when the uninstall starts, a run
+that keeps the data stops and changes nothing while the PVC is there. With
+`--delete-data`, while the installation is still there, the run goes on: it
+deletes the installation, and after the controller has stopped it waits for
+the PVC to go. If the PVC is still there at the end of that wait, the run
+stops and says so; by then the installation is removed. Check which Pod still
+uses the PVC and wait until the PVC is gone before you run the uninstall
+again: a run started while it is still there stops and changes nothing.
