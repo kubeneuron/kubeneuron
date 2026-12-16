@@ -798,7 +798,7 @@ case "$release_line" in
 	""|kubeneurons.kubeneuron.io/v1) ;;
 	*) die "Upgrading from 0.x releases is not supported. Uninstall the 0.x installation, then install v1.0." ;;
 esac
-if ! kubectl get storageclass -o json | grep -q '"storageclass.kubernetes.io/is-default-class": *"true"'; then
+if ! grep -q '"storageclass.kubernetes.io/is-default-class": *"true"' <(kubectl get storageclass -o json); then
 	echo "  WARNING: no default StorageClass — the SQLite and metrics store PVCs will stay Pending until one exists" >&2
 fi
 
