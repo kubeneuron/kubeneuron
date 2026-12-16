@@ -13,6 +13,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -578,7 +579,7 @@ func TestReleaseRefusedOnceTheOldMachineIsGoneSaysThePoolHasItsNodes(t *testing.
 		t.Fatal(err)
 	}
 	got, entries := mustIncident(t, st, id), trail(t, st, id)
-	want := "The replacement failed after the old machine of node n1 was deleted. The new node n9 was kept, and pool train has the planned number of nodes. Check that the new node is Ready, then run kubeneuronctl resolve " + id
+	want := "The replacement failed after the old machine of node n1 was deleted. The new node n9 was kept, and pool train has the planned number of nodes. Check that the new node is Ready, then run " + settlementCommand(id)
 	if got.Successor.Outcome != types.SuccessorHandedOver || got.Successor.Reason != want {
 		t.Fatalf("successor = %+v, want it handed over with %q", got.Successor, want)
 	}
@@ -589,5 +590,42 @@ func TestReleaseRefusedOnceTheOldMachineIsGoneSaysThePoolHasItsNodes(t *testing.
 	}
 	if _, released, _, _, _ := p.counts(); released != 0 {
 		t.Fatalf("released=%d, want the successor kept", released)
+	}
+}
+
+// printedSettlementReleasesTheNode runs what a hand-over of an unsettled
+// successor prints: a plain resolve closes the incident but keeps the node's
+// repair, and the settlement command releases it.
+func printedSettlementReleasesTheNode(t *testing.T, c *Controller, st *sqlite.Store, id string) {
+	t.Helper()
+	ctx := t.Context()
+	inc := mustIncident(t, st, id)
+	owner := func() string {
+		t.Helper()
+		var got string
+		if err := st.WithTx(ctx, func(tx store.Tx) error {
+			var err error
+			got, err = tx.NodeRemediationOwner(ctx, inc.Target.Node, inc.RepairNodeUID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := owner(); got != id {
+		t.Fatalf("repair owner = %q, want %s before anything is run", got, id)
+	}
+	if err := c.ResolveIncident(ctx, id, "alice", "new node is Ready"); err != nil {
+		t.Fatal(err)
+	}
+	if got := owner(); got != id {
+		t.Fatalf("repair owner after a plain resolve = %q, want %s kept", got, id)
+	}
+	got, _, err := c.ResolveSettledCloudOperation(ctx, id, "alice", "new node is Ready", 0, "settle")
+	if err != nil || got.State != types.StateResolved {
+		t.Fatalf("settlement: %+v %v", got, err)
+	}
+	if got := owner(); got != "" {
+		t.Fatalf("repair owner after the settlement = %q, want the node released", got)
 	}
 }

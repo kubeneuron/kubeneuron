@@ -64,8 +64,9 @@ func TestIdempotencyCacheReplaysResult(t *testing.T) {
 	if err != nil || second.Output != first.Output {
 		t.Fatalf("replay = %+v, %v", second, err)
 	}
-	if len(run.calls) != 1 {
-		t.Fatalf("subprocess calls = %d, want 1 (replay must not re-execute)", len(run.calls))
+	// The help probe and the diagnostic; the replay runs neither.
+	if len(run.calls) != 2 {
+		t.Fatalf("subprocess calls = %d, want 2 (replay must not re-execute)", len(run.calls))
 	}
 }
 
@@ -153,8 +154,13 @@ func TestRunDiagRunsTheAttestedClientAndEngine(t *testing.T) {
 			// The client and engine attestation uses, so the verdict that
 			// advances or halts a ladder comes from the client whose version
 			// the agent reports. --host must follow the subcommand.
-			if len(run.calls) != 1 || run.calls[0] != tt.want {
-				t.Fatalf("calls = %q, want [%q]", run.calls, tt.want)
+			// The help lists no --json, so the command is today's.
+			help := tt.client + " diag --help"
+			if tt.client == "" {
+				help = "dcgmi diag --help"
+			}
+			if len(run.calls) != 2 || run.calls[0] != help || run.calls[1] != tt.want {
+				t.Fatalf("calls = %q, want [%q %q]", run.calls, help, tt.want)
 			}
 		})
 	}
@@ -236,7 +242,7 @@ func TestRunDiagFindsAnExecutableClient(t *testing.T) {
 	if err != nil || !res.OK || res.Refusal != "" {
 		t.Fatalf("diag = %+v, %v", res, err)
 	}
-	if len(run.calls) != 1 || run.calls[0] != client+" diag -r 1" {
+	if len(run.calls) != 2 || run.calls[0] != client+" diag --help" || run.calls[1] != client+" diag -r 1" {
 		t.Fatalf("calls = %q", run.calls)
 	}
 }
@@ -385,8 +391,9 @@ func TestFailedActionCachesFailure(t *testing.T) {
 	if res2.OK || res2.Error == "" {
 		t.Fatalf("cached failure = %+v", res2)
 	}
-	if len(run.calls) != 1 {
-		t.Fatalf("calls = %d, want 1", len(run.calls))
+	// The failed help probe and the diagnostic, run once.
+	if len(run.calls) != 2 {
+		t.Fatalf("calls = %d, want 2", len(run.calls))
 	}
 }
 

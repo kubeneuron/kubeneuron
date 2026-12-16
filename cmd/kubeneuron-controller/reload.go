@@ -202,6 +202,7 @@ func applyRuntimeConfigWithNodePauses(
 		// rules ever become stateful in a future controller version.
 		return fmt.Errorf("installing runtime configuration: %w", err)
 	}
+	ctrl.ConfigReloaded()
 	api.SetSignalCatalog(catalog)
 	api.SetRuntimeConfigInfo(httpapi.RuntimeConfigInfo{
 		SourceDigest:  sourceDigest,
@@ -303,7 +304,8 @@ func topologyPolicy(compiled *config.TopologyClassifier) controller.TopologyPoli
 // standby that later wins the lease already holds current local configuration.
 // In HA, node pauses are watched by a separate leader-context loop below: a
 // process-wide reloader must never become a shared-state writer merely because
-// it observed a transient leadership flag.
+// it observed a transient leadership flag. Only the leader sends the notice
+// of a failed reload.
 func watchRuntimeConfig(
 	ctx context.Context,
 	ctrl *controller.Controller,
@@ -311,6 +313,7 @@ func watchRuntimeConfig(
 	paths runtimeConfigPaths,
 	log *slog.Logger,
 	persistNodePauses bool,
+	leading func() bool,
 ) {
 	last, _ := runtimeConfigDigest(paths)
 	tick := time.NewTicker(runtimeConfigReloadInterval)
@@ -321,20 +324,46 @@ func watchRuntimeConfig(
 			return
 		case <-tick.C:
 		}
-		digest, err := runtimeConfigDigest(paths)
-		if err != nil || digest == last {
-			continue
-		}
-		if err := applyRuntimeConfigWithNodePauses(ctx, ctrl, api, paths, log, persistNodePauses); err != nil {
-			// Keep the previous configuration and retry on the next tick; do
-			// not advance the digest, so a transient read during the kubelet's
-			// atomic symlink swap is retried rather than skipped.
-			log.Warn("runtime configuration reload failed; keeping previous configuration", "err", err)
-			continue
-		}
-		last = digest
-		log.Info("runtime configuration reloaded in place", "digest", digest[:12])
+		last = reloadRuntimeConfig(ctx, ctrl, api, paths, log, persistNodePauses, leading(), last)
 	}
+}
+
+// reloadRuntimeConfig is one poll of watchRuntimeConfig: it applies the
+// configuration files when they differ from last, the digest of the files
+// in force, and returns the digest in force after the poll.
+//
+// A failed read or apply keeps the previous configuration, and the controller
+// holds steps until a reload succeeds: the files declare a configuration,
+// a maintenance window for one, that is not in force. The digest is not
+// advanced, so a transient read during the kubelet's atomic symlink swap is
+// retried on the next poll rather than skipped.
+func reloadRuntimeConfig(
+	ctx context.Context,
+	ctrl *controller.Controller,
+	api *httpapi.Server,
+	paths runtimeConfigPaths,
+	log *slog.Logger,
+	persistNodePauses, leader bool,
+	last string,
+) string {
+	digest, err := runtimeConfigDigest(paths)
+	if err != nil {
+		log.Warn("runtime configuration reload failed; keeping previous configuration", "err", err)
+		ctrl.ConfigReloadFailed(ctx, "unreadable", time.Now(), leader)
+		return last
+	}
+	if digest == last {
+		// The files are the ones in force, also after a failure.
+		ctrl.ConfigReloaded()
+		return last
+	}
+	if err := applyRuntimeConfigWithNodePauses(ctx, ctrl, api, paths, log, persistNodePauses); err != nil {
+		log.Warn("runtime configuration reload failed; keeping previous configuration", "err", err)
+		ctrl.ConfigReloadFailed(ctx, digest, time.Now(), leader)
+		return last
+	}
+	log.Info("runtime configuration reloaded in place", "digest", digest[:12])
+	return digest
 }
 
 // watchNodeConfigPauses runs only in the leader callback's context. It owns

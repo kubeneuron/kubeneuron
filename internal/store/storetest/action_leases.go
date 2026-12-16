@@ -234,6 +234,68 @@ func ActionLeases(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 		}
 	})
 
+	t.Run("ClaimOnAPausedNodeGivesOnlyRestore", func(t *testing.T) {
+		s := open(t)
+		ctx := context.Background()
+		now := time.Now().UTC()
+		if err := s.CreateIncident(ctx, &types.Incident{
+			ID: "inc-paused", Target: types.Target{Node: "node-a"}, Class: types.ClassFellOffBus,
+			State: types.StateExecuting, OpenedAt: now, StateChangedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		step := store.IncidentActionID("inc-paused", 0, 0)
+		for _, a := range []struct {
+			node   string
+			action types.Action
+		}{
+			{"node-a", types.Action{ID: "diag-first", Type: types.ActionRunDiag}},
+			{"node-a", types.Action{ID: step, IncidentID: "inc-paused", Type: types.ActionGPUReset}},
+			{"node-a", types.Action{ID: "restore-third", Type: types.ActionRestoreAcceleratorHost}},
+			{"node-b", types.Action{ID: "other-node", Type: types.ActionRunDiag}},
+		} {
+			if err := s.EnqueueAction(ctx, a.node, a.action); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.ApplyNodeConfigPauses(ctx, []string{"node-a"}); err != nil {
+			t.Fatal(err)
+		}
+
+		// The ordinary claim on a paused node passes over the older actions,
+		// with or without an incident, and gives the restore.
+		claimed, err := s.ClaimNextAction(ctx, "node-a", "boot-1", time.Minute)
+		if err != nil || claimed == nil || claimed.Action.ID != "restore-third" {
+			t.Fatalf("claim on the paused node = %+v, %v; want restore-third", claimed, err)
+		}
+		if err := s.CompleteClaimedAction(ctx, claimed.Action.ID, claimed.LeaseToken, "boot-1", types.ActionResult{
+			ActionID: claimed.Action.ID, OK: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.ClaimNextAction(ctx, "node-a", "boot-1", time.Minute); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("second claim on the paused node = %+v, %v; want ErrNotFound", got, err)
+		}
+		for _, id := range []string{"diag-first", step} {
+			held, err := s.GetAction(ctx, id)
+			if err != nil || held.Attempts != 0 || held.LeaseToken != "" || held.Cancelled || held.Done {
+				t.Fatalf("%s on the paused node = %+v, %v; want pending and never given", id, held, err)
+			}
+		}
+		other, err := s.ClaimNextAction(ctx, "node-b", "boot-2", time.Minute)
+		if err != nil || other == nil || other.Action.ID != "other-node" {
+			t.Fatalf("claim on a node that is not paused = %+v, %v; want other-node", other, err)
+		}
+
+		if err := s.ApplyNodeConfigPauses(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		resumed, err := s.ClaimNextAction(ctx, "node-a", "boot-1", time.Minute)
+		if err != nil || resumed == nil || resumed.Action.ID != "diag-first" {
+			t.Fatalf("claim after the pause ended = %+v, %v; want diag-first", resumed, err)
+		}
+	})
+
 	t.Run("CompleteClaimedActionRejectsExecutorBootMismatch", func(t *testing.T) {
 		s := open(t)
 		ctx := context.Background()
@@ -298,6 +360,63 @@ func ActionLeases(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 		}
 		if next.Action.ID != "action-3" {
 			t.Fatalf("claim after cancel = %q, want action-3 (skipping cancelled action-2)", next.Action.ID)
+		}
+	})
+
+	t.Run("EnqueueQueuesAgainAnActionWithdrawnBeforeAnyAgentTookIt", func(t *testing.T) {
+		s := open(t)
+		ctx := context.Background()
+		// untaken is withdrawn while pending; taken after its lease ended;
+		// done keeps its result.
+		enqueueLeaseTestAction(t, s, "done")
+		first, err := s.ClaimNextAction(ctx, "node-a", "boot-1", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CompleteClaimedAction(ctx, first.Action.ID, first.LeaseToken, "boot-1", types.ActionResult{
+			ActionID: first.Action.ID, OK: true, Output: "ran",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		enqueueLeaseTestAction(t, s, "taken")
+		if _, err := s.ClaimNextAction(ctx, "node-a", "boot-1", time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		expireLease(t, s, "taken")
+		enqueueLeaseTestAction(t, s, "untaken")
+		if cancelled := CancelIncidentActions(t, s, "incident-a"); cancelled != 2 {
+			t.Fatalf("cancelled = %d, want 2", cancelled)
+		}
+		if err := s.EnqueueAction(ctx, "node-b", types.Action{IncidentID: "incident-b", ID: "pending", Type: types.ActionGPUReset}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.EnqueueAction(ctx, "node-b", types.Action{IncidentID: "incident-b", ID: "pending", Type: types.ActionRunDiag}); err != nil {
+			t.Fatal(err)
+		}
+		if a, err := s.GetAction(ctx, "pending"); err != nil || a.Action.Type != types.ActionGPUReset {
+			t.Fatalf("queued action = %+v, %v; want the first enqueue kept", a, err)
+		}
+
+		for _, id := range []string{"done", "taken", "untaken"} {
+			if err := s.EnqueueAction(ctx, "node-a", types.Action{IncidentID: "incident-a",
+				ID: id, Type: types.ActionRunDiag, Params: map[string]string{"diag_level": "3"}, Timeout: time.Minute,
+			}); err != nil {
+				t.Fatalf("EnqueueAction(%q) again: %v", id, err)
+			}
+		}
+		if a, err := s.GetAction(ctx, "done"); err != nil || !a.Done || a.Result == nil || a.Result.Output != "ran" || a.Action.Type != types.ActionGPUReset {
+			t.Fatalf("done action = %+v, %v; want its result kept", a, err)
+		}
+		if a, err := s.GetAction(ctx, "taken"); err != nil || !a.Cancelled || a.Attempts != 1 {
+			t.Fatalf("taken action = %+v, %v; want it left withdrawn", a, err)
+		}
+		again, err := s.ClaimNextAction(ctx, "node-a", "boot-1", time.Minute)
+		if err != nil {
+			t.Fatalf("claim after the second enqueue: %v", err)
+		}
+		if again.Action.ID != "untaken" || again.Action.Type != types.ActionRunDiag ||
+			again.Action.Params["diag_level"] != "3" || again.Action.Timeout != time.Minute || again.Attempts != 1 {
+			t.Fatalf("claimed %+v, want untaken queued again as enqueued", again)
 		}
 	})
 }

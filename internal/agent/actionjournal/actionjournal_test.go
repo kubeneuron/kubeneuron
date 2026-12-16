@@ -478,3 +478,40 @@ func TestRecordsWithoutRefusalStillLoad(t *testing.T) {
 		t.Fatalf("entry = %#v, ok=%v", got, ok)
 	}
 }
+
+// TestDiagReadingSurvivesReopenAndCompaction keeps the agent's reading of a
+// DCGM diagnostic with a result it posts again after a restart:
+// types.ActionResult leaves the reading out of its JSON, as the refusal.
+func TestDiagReadingSurvivesReopenAndCompaction(t *testing.T) {
+	journal, path := openTestJournal(t)
+	action := types.Action{ID: "diag-1", Type: types.ActionRunDiag, Params: map[string]string{"diag_level": "1"}, Timeout: time.Minute}
+	if _, err := journal.RecordReceived(action); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := journal.MarkRunning(action.ID); err != nil {
+		t.Fatal(err)
+	}
+	failed := testResult(action.ID)
+	failed.OK, failed.Error = false, "exit status 226"
+	failed.Diag = "v1;result=fail;failed=software:29"
+	if _, err := journal.RecordOutcome(action.ID, failed); err != nil {
+		t.Fatal(err)
+	}
+	check := func(stage string) {
+		t.Helper()
+		reopened, err := Open(path)
+		if err != nil {
+			t.Fatalf("%s: Open() = %v", stage, err)
+		}
+		got, ok := reopened.Get(action.ID)
+		if !ok || got.Result == nil || *got.Result != failed {
+			t.Fatalf("%s: result = %#v, want %#v", stage, got.Result, failed)
+		}
+	}
+	check("reopen")
+	reportEntry(t, journal, "old", true)
+	if removed, err := journal.CompactReported(0); err != nil || removed != 1 {
+		t.Fatalf("CompactReported = %d, %v", removed, err)
+	}
+	check("compaction")
+}

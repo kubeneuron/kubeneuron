@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -538,9 +539,10 @@ type honestPool struct {
 	// the new node yet, and notReady how many more find it NotReady.
 	joinAfter, notReady int
 
-	live    sync.Mutex
-	reads   int  // reads of the pool since the removal
-	deleted bool // the old Node is deleted
+	live        sync.Mutex
+	reads       int  // reads of the pool since the removal
+	deleteReads int  // reads of the removed machine
+	deleted     bool // the old Node is deleted
 }
 
 // poolRecording is how a provider records the machine it removes
@@ -648,6 +650,21 @@ func (h *honestPool) ReplacePinnedNodeWithIntent(ctx context.Context, pin cloud.
 		return "", err
 	}
 	return h.ReplacePinnedNodeNamed(ctx, pin)
+}
+
+// ObservePinnedDelete reads the removed machine as the cloud does: still
+// deleting at the first read after the removal, deleted after it.
+func (h *honestPool) ObservePinnedDelete(context.Context, cloud.NodeIdentity, string, string) (removefirst.Observation, error) {
+	if !h.machineGone() {
+		return removefirst.SameMachine, nil
+	}
+	h.live.Lock()
+	defer h.live.Unlock()
+	h.deleteReads++
+	if h.deleteReads == 1 {
+		return removefirst.Deleting, nil
+	}
+	return removefirst.Deleted, nil
 }
 
 // PoolNodes lists the pool as the cluster does: after the removal the new

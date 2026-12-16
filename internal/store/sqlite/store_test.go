@@ -1310,7 +1310,9 @@ func TestReleaseVanishedRepairNodeKeepsReplacementUID(t *testing.T) {
 
 // The janitors find the node repairs that closed incidents still hold by
 // the owners' states, so the listing gives each owner with its state, and
-// neither an incident waiting for an owner nor a node's step guard.
+// neither an incident waiting for an owner nor a node's step guard. An owner
+// whose claim went with its vanished node, while another incident still
+// waits for it, comes without a node.
 func TestListRepairClaimsGivesEachOwnerWithItsState(t *testing.T) {
 	s, openErr := Open(":memory:")
 	if openErr != nil {
@@ -1318,7 +1320,8 @@ func TestListRepairClaimsGivesEachOwnerWithItsState(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	ctx := t.Context()
-	for id, state := range map[string]types.IncidentState{"closed": types.StateResolved, "open": types.StateEvaluating, "waiting": types.StateEvaluating} {
+	for id, state := range map[string]types.IncidentState{"closed": types.StateResolved, "open": types.StateEvaluating, "waiting": types.StateEvaluating,
+		"vanished": types.StateResolved, "waiting-vanished": types.StateEvaluating} {
 		inc := testIncident(id, time.Now())
 		inc.Target.GPUUUID = id
 		inc.State = state
@@ -1327,10 +1330,13 @@ func TestListRepairClaimsGivesEachOwnerWithItsState(t *testing.T) {
 		}
 	}
 	err := s.WithTx(ctx, func(tx store.Tx) error {
-		for _, claim := range []struct{ node, uid, id string }{{"n1", "u1", "closed"}, {"n2", "u2", "open"}, {"n1", "u1", "waiting"}} {
+		for _, claim := range []struct{ node, uid, id string }{{"n1", "u1", "closed"}, {"n2", "u2", "open"}, {"n1", "u1", "waiting"}, {"n4", "u4", "vanished"}, {"n4", "u4", "waiting-vanished"}} {
 			if _, err := tx.ClaimNodeRemediation(ctx, claim.node, claim.uid, claim.id, time.Now()); err != nil {
 				return err
 			}
+		}
+		if err := tx.ReleaseVanishedRepairNode(ctx, "n4", "u4"); err != nil {
+			return err
 		}
 		_, err := tx.ClaimRepairStep(ctx, "n3", "u3", "open", "", false, time.Now())
 		return err
@@ -1345,6 +1351,7 @@ func TestListRepairClaimsGivesEachOwnerWithItsState(t *testing.T) {
 	want := []store.RepairClaim{
 		{Node: "n1", NodeUID: "u1", IncidentID: "closed", State: types.StateResolved},
 		{Node: "n2", NodeUID: "u2", IncidentID: "open", State: types.StateEvaluating},
+		{IncidentID: "vanished", State: types.StateResolved},
 	}
 	if !slices.Equal(claims, want) {
 		t.Fatalf("claims = %+v, want %+v", claims, want)

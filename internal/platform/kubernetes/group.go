@@ -55,7 +55,7 @@ func (p *Platform) ListGroupMembers(ctx context.Context, policy checkpoint.Polic
 			}
 			members = append(members, platform.Workload{
 				Name: pod.Name, Namespace: pod.Namespace, Kind: "Pod",
-				UsesGPU: podUsesGPU(pod), DrainExclusion: drainExclusion(pod),
+				UsesGPU: podHoldsGPU(pod), DrainExclusion: drainExclusion(pod),
 				UID: string(pod.UID), Annotations: copyAnnotations(pod.Annotations), Node: pod.Spec.NodeName,
 			})
 		}

@@ -429,7 +429,7 @@ func keptSuccessorNotClosedHandover(inc *types.Incident) handover {
 	return handover{
 		What:    fmt.Sprintf("Node %s was deleted from the cluster, not by KubeNeuron, and its machine has left pool %s. The new node %s was kept, and the pool has the planned number of nodes, but KubeNeuron could not close its replacement operation within an hour.", inc.Target.Node, s.Pool, s.Node),
 		Check:   "Check that the new node is Ready, then run",
-		Command: resolveCommand(inc.ID),
+		Command: settlementCommand(inc.ID),
 	}
 }
 

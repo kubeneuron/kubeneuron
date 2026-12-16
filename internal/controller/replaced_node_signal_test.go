@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
@@ -283,12 +284,25 @@ func TestSignalOpensAsBeforeUnlessItsMachineWasRemoved(t *testing.T) {
 		{name: "no successor was created", inc: replacing(types.StateEvaluating, types.SuccessorNotCreated)},
 		{name: "no capacity for a successor", inc: replacing(types.StateEvaluating, types.SuccessorCapacityDenied)},
 		{name: "the successor needs an operator", inc: replacing(types.StateExecuting, types.SuccessorHandedOver)},
-		{name: "the delete is being sent", inc: removingFirst(types.StateExecuting, 1, cloud.RemoveFirstDeleting, "", pin, "i-uid-a")},
+		{name: "the pool grows before the delete", inc: removingFirst(types.StateExecuting, 1, removefirst.PhaseGrowing, "", pin, "i-uid-a")},
+		{name: "the delete is being sent, a new machine has the name", inc: removingFirst(types.StateExecuting, 1, cloud.RemoveFirstDeleting, "", pin, "i-uid-a"),
+			uids: map[string]string{"node-a": "uid-new"}},
+		{name: "the delete is being sent, the Node cannot be read", inc: removingFirst(types.StateExecuting, 1, cloud.RemoveFirstDeleting, "", pin, "i-uid-a"),
+			readErr: errors.New("context deadline exceeded")},
+		{name: "the delete is being sent, a person raised it", inc: removingFirst(types.StateExecuting, 1, cloud.RemoveFirstDeleting, "", pin, "i-uid-a"), sig: manual},
+		{name: "the unconfirmed delete waits for a person", inc: removingFirst(types.StateExecuting, 1, cloud.RemoveFirstDeleting, "", pin, "i-uid-a"),
+			end: types.StateNeedsHuman, ago: time.Minute},
+		{name: "the unconfirmed delete waits for a person, its Node deleted", inc: removingFirst(types.StateExecuting, 1, cloud.RemoveFirstDeleting, "", pin, "i-uid-a"),
+			uids: map[string]string{}, end: types.StateNeedsHuman, ago: time.Minute},
+		{name: "the incident with the unconfirmed delete ended", inc: removingFirst(types.StateExecuting, 1, cloud.RemoveFirstDeleting, "", pin, "i-uid-a"),
+			uids: map[string]string{}, end: types.StateResolved, ago: time.Minute},
 		{name: "the delete was refused", inc: removingFirst(types.StateEvaluating, 1, cloud.RemoveFirstDeleting, types.RemoveFirstNotStarted, pin, "i-uid-a")},
 		{name: "the delete needs an operator", inc: removingFirst(types.StateExecuting, 1, cloud.RemoveFirstDeleting, types.RemoveFirstNeedsOperator, pin, "i-uid-a")},
 		{name: "another machine was deleted", inc: removingFirst(types.StateVerifying, 1, cloud.RemoveFirstDone, types.RemoveFirstDeleteConfirmed, machineOf("node-a", "uid-other"), "i-uid-other")},
 		{name: "the GKE plan is only planned", inc: removingFirst(types.StateExecuting, 0, cloud.RemoveFirstPlanned, "", cloud.NodeIdentity{}, "i-uid-a")},
-		{name: "the GKE plan is deleting", inc: removingFirst(types.StateExecuting, 0, cloud.RemoveFirstDeleting, "", cloud.NodeIdentity{}, "i-uid-a")},
+		{name: "the GKE plan is deleting another instance", inc: removingFirst(types.StateExecuting, 0, cloud.RemoveFirstDeleting, "", cloud.NodeIdentity{}, "i-uid-other")},
+		{name: "the GKE plan is deleting, a new machine has the name", inc: removingFirst(types.StateExecuting, 0, cloud.RemoveFirstDeleting, "", cloud.NodeIdentity{}, "i-uid-a"),
+			uids: map[string]string{"node-a": "uid-new"}},
 		{name: "the GKE plan did not start", inc: removingFirst(types.StateEvaluating, 0, cloud.RemoveFirstPlanned, types.RemoveFirstNotStarted, cloud.NodeIdentity{}, "i-uid-a")},
 		{name: "the GKE plan removed another instance", inc: removingFirst(types.StateVerifying, 0, cloud.RemoveFirstDone, types.RemoveFirstRestored, cloud.NodeIdentity{}, "i-uid-other")},
 		{name: "a new machine has the name", inc: replacing(types.StateVerifying, types.SuccessorReplaced), uids: map[string]string{"node-a": "uid-new"}},

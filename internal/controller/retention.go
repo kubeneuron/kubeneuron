@@ -46,6 +46,24 @@ func (c *Controller) HistoryFloor(ctx context.Context) HistoryFloor {
 	return floor
 }
 
+// storeFloor is the HistoryFloor raised to what the controller reads back at
+// start: the incidents resolved within the flap window rebuild the flap
+// history, and those within a playbook's cooldown rebuild that cooldown. The
+// record of a gone node keeps to the HistoryFloor alone.
+func (c *Controller) storeFloor(ctx context.Context) HistoryFloor {
+	floor := c.HistoryFloor(ctx)
+	if c.flap != nil && c.flap.Window() > floor.Window {
+		floor = HistoryFloor{Window: c.flap.Window(),
+			Reason: "flapWindow is " + store.InHours(c.flap.Window())}
+	}
+	if engine := c.runtimeConfig(ctx).Engine; engine != nil {
+		if name, cooldown := engine.LongestCooldown(); cooldown > floor.Window {
+			floor = HistoryFloor{Window: cooldown, Reason: "playbook " + name + " has cooldown " + store.InHours(cooldown)}
+		}
+	}
+	return floor
+}
+
 // ConfigureStoreRetention records the retention the store was started with,
 // so the retention pass and the status answer from the same values.
 func (c *Controller) ConfigureStoreRetention(events, incidents time.Duration) {
@@ -54,7 +72,7 @@ func (c *Controller) ConfigureStoreRetention(events, incidents time.Duration) {
 
 // StoreRetention reports the retention the next pass applies.
 func (c *Controller) StoreRetention(ctx context.Context) store.Retention {
-	floor := c.HistoryFloor(ctx)
+	floor := c.storeFloor(ctx)
 	raise := func(d time.Duration) time.Duration {
 		if d > 0 && d < floor.Window {
 			return floor.Window
