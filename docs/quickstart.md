@@ -230,7 +230,9 @@ agent is not given diagnostic actions, and no diagnostic runs. The record is
 the expected result here, not a fault. Its outcome text names the setting that
 lets Quick run; that setting turns execution on for the whole installation, so
 read [Try Approval on a test cluster](#try-approval-on-a-test-cluster) before
-you change it.
+you change it. When execution is on, a Quick health check runs the DCGM
+diagnostic next to the workloads on the node: KubeNeuron does not check that
+the GPUs are idle and does not cordon the node.
 
 A Passive health check works in DryRun. It uses the evidence KubeNeuron already
 has and does no work on the device:

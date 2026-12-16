@@ -1505,6 +1505,23 @@ incident, or autonomy plan. Mutations require an idempotency key; the CLI
 creates one, while direct API clients must retain and reuse theirs after a
 transport retry.
 
+A Quick or Extended health check runs the DCGM diagnostic on the node as the
+node is. KubeNeuron does not check that the GPUs are idle, does not cordon the
+node and does not stop or move workloads for a health check, so workloads on
+the node keep running while the diagnostic runs, and the node stays
+schedulable. For what DCGM's diagnostic does on a GPU that is in use, see
+NVIDIA's DCGM documentation. If the diagnostic must not run next to your
+workloads, cordon and drain the node yourself before you request the check.
+Keep the DaemonSet Pods when you drain (for example
+`kubectl drain --ignore-daemonsets`): the KubeNeuron agent Pod must stay on
+the node to run the check. The result of a health check does not open or
+change an incident and does not start a repair. While the agent runs the
+diagnostic, another Quick or Extended check for that node is refused, and a
+simulation that you request for it is recorded as `blocked` with the reason
+`SharedOwnershipConflict`. A Passive check still completes. What the agent
+reads at any time, such as Xid messages in the kernel log and DCGM health, is
+handled as usual while the diagnostic runs.
+
 Diagnostic summaries intentionally do not copy agent command output into the
 general console/API record. They contain a digest and a safe outcome; inspect
 the restricted action evidence through the authorized incident/support path
