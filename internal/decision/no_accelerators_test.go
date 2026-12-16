@@ -135,8 +135,12 @@ func TestANodeWithNoAcceleratorDetectedWhoseAgentIsSilent(t *testing.T) {
 		if !reflect.DeepEqual(got, before) {
 			t.Errorf("%q reads the presence:\n got %#v\nwant %#v", request.Class, got, before)
 		}
-		if got.State != StateUnknown || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonNoHealthyAgent}) || got.HumanSummary != "Unknown: NoHealthyAgent" {
-			t.Errorf("%q: %s %v %q, want Unknown NoHealthyAgent", request.Class, got.State, got.ReasonCodes, got.HumanSummary)
+		want := "Unknown: NoHealthyAgent"
+		if request.Class == ActionDiagnostic {
+			want += " — " + healthCheckAgentSilentText("cpu-a", "2026-11-29T11:49:00Z")
+		}
+		if got.State != StateUnknown || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonNoHealthyAgent}) || got.HumanSummary != want {
+			t.Errorf("%q: %s %v %q, want %q", request.Class, got.State, got.ReasonCodes, got.HumanSummary, want)
 		}
 	}
 
@@ -210,8 +214,9 @@ func TestAgentSilent(t *testing.T) {
 }
 
 // What the decision says of an agent that does not report is for observing
-// the node; any other request says what it said before.
-func TestTheAgentIsExplainedOnlyWhenObserving(t *testing.T) {
+// the node, and a health check has its own text; any other request says
+// what it said before.
+func TestTheAgentIsExplainedOnlyWhenObservingOrCheckingHealth(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	for _, request := range []Request{{}, {Class: ActionObserve}, {Class: ActionDiagnostic}, {Class: ActionSimulate}, {Class: ActionRemediate}, {Class: ActionAutonomous}} {
 		s := testSnapshot(now)
@@ -221,8 +226,12 @@ func TestTheAgentIsExplainedOnlyWhenObserving(t *testing.T) {
 		if got.State != StateUnknown || explained != observing(request) {
 			t.Errorf("%q: %s %q", request.Class, got.State, got.HumanSummary)
 		}
-		if !observing(request) && got.HumanSummary != "Unknown: NoHealthyAgent" {
-			t.Errorf("%q summary = %q, want it unchanged", request.Class, got.HumanSummary)
+		want := "Unknown: NoHealthyAgent"
+		if diagnosing(request) {
+			want += " — " + healthCheckAgentSilentText("gpu-a", "2026-11-29T11:00:00Z")
+		}
+		if !observing(request) && got.HumanSummary != want {
+			t.Errorf("%q summary = %q, want %q", request.Class, got.HumanSummary, want)
 		}
 	}
 }

@@ -163,10 +163,11 @@ func TestARequestToActOnANodeWhoseAgentDoesNotStartNamesTheCause(t *testing.T) {
 	for _, refusal := range []string{"SomethingElse", "SMIMissing"} {
 		unknown := refusedSnapshot(now, refusal)
 		unknown.Request, unknown.Node.AgentLastSeen = Request{Class: ActionDiagnostic}, time.Time{}
-		got, want := Evaluate(unknown), "Unknown: NoHealthyAgent"
+		got, want := Evaluate(unknown), "Unknown: NoHealthyAgent — "
 		if refusal == "SMIMissing" {
-			want += " — " + smiMissing
+			want += smiMissing + ". "
 		}
+		want += healthCheckAgentNeverText("gpu-a")
 		if got.HumanSummary != want {
 			t.Errorf("%s: summary = %q, want %q", refusal, got.HumanSummary, want)
 		}

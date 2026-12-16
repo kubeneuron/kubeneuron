@@ -1000,8 +1000,11 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 		case ReasonAgentStartRefused:
 			out = append(out, agentStartRefusedExplanation(s))
 		case ReasonNoHealthyAgent:
-			if observing(s.Request) {
+			switch {
+			case observing(s.Request):
 				out = append(out, agentExplanation(s))
+			case diagnosing(s.Request):
+				out = append(out, healthCheckAgentExplanation(s))
 			}
 		case ReasonEvidenceStale:
 			switch {
@@ -1166,6 +1169,20 @@ func agentExplanation(s Snapshot) string {
 	return "the agent on this node has not reported since " + s.Node.AgentLastSeen.UTC().Format(time.RFC3339) +
 		". If spec.agent.nodeSelector no longer selects this node, no agent runs on it: make the selector match its labels to watch it again. " +
 		"Otherwise, check the agent pod on this node and its log"
+}
+
+// healthCheckAgentExplanation says, for a Quick or Extended health check,
+// that the node's agent never reported or since when it has not, so the check
+// cannot run there.
+func healthCheckAgentExplanation(s Snapshot) string {
+	const rest = ", so a Quick or Extended health check cannot run there. " +
+		"A Passive check still completes: it records what KubeNeuron already knows about the node. "
+	if s.Node.AgentLastSeen.IsZero() {
+		return "No agent has reported from node " + s.Node.Name + rest +
+			"To see when the node's agent last reported: kubeneuronctl nodes, column AGENT LAST SEEN"
+	}
+	return "The agent on node " + s.Node.Name + " has not reported since " + s.Node.AgentLastSeen.UTC().Format(time.RFC3339) + rest +
+		"To see whether the agent reports again: kubeneuronctl nodes, column AGENT LAST SEEN"
 }
 
 // profileExplanation says why no profile applies to a node where the builder

@@ -473,7 +473,7 @@ async function api(path, method, body, extraHeaders){
   if(body){ opts.headers["Content-Type"]="application/json"; opts.body = JSON.stringify(body); }
   const resp = await fetch(path, opts);
   if(resp.status === 401){ sessionEnded(); throw new Error("unauthorized"); }
-  if(!resp.ok){ const err = new Error((await resp.text()).trim() || String(resp.status)); err.status = resp.status; err.approvalConflict = resp.headers.get("X-Approval-Conflict"); err.decided = decidedHeaders(resp.headers); throw err; }
+  if(!resp.ok){ const err = new Error((await resp.text()).trim() || String(resp.status)); err.status = resp.status; err.approvalConflict = resp.headers.get("X-Approval-Conflict"); err.refusal = resp.headers.get("KubeNeuron-Refusal"); err.decided = decidedHeaders(resp.headers); throw err; }
   if(resp.status === 204) return null;
   return resp.json();
 }
@@ -1118,8 +1118,15 @@ async function requestHealthCheck(){
   if(missing){ toast(missing, "bad"); $(node ? "healthReason" : "healthNode").focus(); return; }
   $("healthNote").textContent = "";
   const body={actor:$("healthActor").value.trim()||actor(),node,reason,profile:$("healthProfile").value,device_id:$("healthDevice").value.trim(),tenant:$("opsTenant").value.trim(),cluster:$("opsCluster").value.trim()};
-  try { const run=await api("/api/v1/health-checks","POST",body,{"Idempotency-Key":operationKey()}); toast(run.state==="blocked" ? run.outcome : `health check ${run.id}: ${run.state}`,run.state==="blocked"?"bad":"good"); await loadOperations(); }
-  catch(e){ actionRefused(e, "healthNote"); }
+  try {
+    const run=await api("/api/v1/health-checks","POST",body,{"Idempotency-Key":operationKey()});
+    // A run that ends blocked or failed at once says why in its outcome.
+    const stopped=run.state==="blocked"||run.state==="failed";
+    toast(stopped ? run.outcome : `health check ${run.id}: ${run.state}`, stopped?"bad":"good");
+    await loadOperations();
+  }
+  // A refusal for missing roles names the roles: it stays under the form.
+  catch(e){ if(e.status === 403 && e.refusal === "roles") $("healthNote").textContent = e.message; else actionRefused(e, "healthNote"); }
 }
 async function cancelHealthCheck(id, version){
   try { const run=await api(`/api/v1/health-checks/${encodeURIComponent(id)}/cancel`, "POST", {actor:actor(),resource_version:version}, {"Idempotency-Key":operationKey()}); toast(`health check ${run.id} cancelled`, "good"); await loadOperations(); }

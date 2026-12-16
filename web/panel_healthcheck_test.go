@@ -41,7 +41,7 @@ const toasts = [], calls = [];
 const toast = (msg, kind) => toasts.push([msg, kind]);
 let answers = {};
 let api = async (path, method) => { calls.push((method || "GET") + " " + path.split("?")[0]); const a = answers[path.split("?")[0]]; if(a instanceof Error) throw a; return a; };
-const actor = () => "web-panel", operationKey = () => "k", actionRefused = () => {}, renderOperations = () => {}, latestLine = () => "";
+const actor = () => "web-panel", operationKey = () => "k", renderOperations = () => {}, latestLine = () => "";
 const cache = {executionMode: ""};
 `)
 	for _, name := range names {
@@ -291,6 +291,72 @@ process.stdout.write(JSON.stringify(out));
 	for i, want := range []string{"", "", "GPU-1234", "GPU-1234"} {
 		if g := got[i]; g.Node != "gpu-node-7" || g.Device != want {
 			t.Errorf("case %d: %+v, want node gpu-node-7 and device %q", i, g, want)
+		}
+	}
+}
+
+// A request whose run ends blocked or failed at once shows the run's outcome
+// in red; any other state is shown in green. A refusal for missing roles,
+// marked by its header, is kept under the form as the server wrote it; any
+// other refusal is shown as before.
+func TestPanelHealthCheckShowsAStoppedRunAndARoleRefusal(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	realAPI := strings.Replace(panelFunction(t, string(raw), "api"), "async function api(", "async function realApi(", 1)
+	const roles = "this request needs the KubeNeuron role <operator>; see docs"
+	var got []struct {
+		Toasts [][2]string
+		Note   string
+		Markup string
+	}
+	healthCheckForm(t, fmt.Sprintf(`
+%s
+api = realApi;
+globalThis.sessionEnded = () => {};
+globalThis.decidedHeaders = () => ({});
+const out = [];
+const answer = (status, body, refusal) => async () => ({status, ok: status < 300,
+  headers: {get: h => h === "KubeNeuron-Refusal" ? refusal : null},
+  text: async () => body, json: async () => JSON.parse(body)});
+for (const reply of [
+  answer(201, JSON.stringify({id: "hc-1", state: "failed", outcome: "diagnostic action could not be queued before dispatch"})),
+  answer(201, JSON.stringify({id: "hc-2", state: "blocked", outcome: "Unknown: NoHealthyAgent — No agent has reported"})),
+  answer(201, JSON.stringify({id: "hc-3", state: "queued"})),
+  answer(201, JSON.stringify({id: "hc-4", state: "completed", outcome: "captured existing evidence without device work"})),
+  answer(403, %q + "\n", "roles"),
+  answer(403, "forbidden\n", null),
+  answer(403, "forbidden\n", "other"),
+]) {
+  toasts.length = 0; delete els.healthNote;
+  globalThis.fetch = async path => path === "/api/v1/health-checks" ? reply() : {status: 200, ok: true, headers: {get: () => null}, json: async () => ({items: []})};
+  $("healthNode").value = "gpu-a"; $("healthReason").value = "verify"; $("healthProfile").value = "Quick";
+  await requestHealthCheck();
+  out.push({Toasts: toasts.slice(), Note: $("healthNote").textContent, Markup: $("healthNote").innerHTML});
+}
+process.stdout.write(JSON.stringify(out));
+`, realAPI, roles), &got, "healthCheckMissing", "renderHealthDryRun", "actionRefused", "requestHealthCheck", "loadOperations")
+	want := []struct {
+		toast [2]string
+		note  string
+	}{
+		{[2]string{"diagnostic action could not be queued before dispatch", "bad"}, ""},
+		{[2]string{"Unknown: NoHealthyAgent — No agent has reported", "bad"}, ""},
+		{[2]string{"health check hc-3: queued", "good"}, ""},
+		{[2]string{"health check hc-4: completed", "good"}, ""},
+		{[2]string{}, roles},
+		{[2]string{"forbidden", "bad"}, ""},
+		{[2]string{"forbidden", "bad"}, ""},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d cases: %+v", len(got), got)
+	}
+	for i, w := range want {
+		g := got[i]
+		toastOK := (w.toast == [2]string{} && len(g.Toasts) == 0) || (len(g.Toasts) == 1 && g.Toasts[0] == w.toast)
+		if !toastOK || g.Note != w.note || g.Markup != "" {
+			t.Errorf("case %d: %+v, want toast %q and note %q", i, g, w.toast, w.note)
 		}
 	}
 }

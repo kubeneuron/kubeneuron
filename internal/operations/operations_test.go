@@ -1331,7 +1331,8 @@ func TestHealthChecksAreBlockedAtOnceWhenNodeLevelActionsAreDenied(t *testing.T)
 }
 
 // A Passive check is judged as observing the node: whatever the node's
-// state, it completes with the evidence digest and deadline of the report it
+// state, also where the node's agent never reported or stopped reporting, it
+// completes with the evidence digest and deadline of the report it
 // read, and its run carries the decision readiness gives for that node rather
 // than the Blocked a Quick check gets.
 func TestPassiveHealthCheckCarriesTheReadinessDecision(t *testing.T) {
@@ -1363,6 +1364,19 @@ func TestPassiveHealthCheckCarriesTheReadinessDecision(t *testing.T) {
 		{"paused", decision.HealthCheckPaused, func(s *decision.Snapshot) { s.GlobalPaused = true }},
 		{"dry run", decision.HealthCheckDryRun, func(*decision.Snapshot) {}},
 		{"node paused", decision.HealthCheckNodePaused, func(s *decision.Snapshot) { s.ChangeFreeze = true }},
+		{"agent never reported", "", func(s *decision.Snapshot) { s.Node.AgentLastSeen = time.Time{} }},
+		{"agent stopped reporting", "", func(s *decision.Snapshot) { s.Node.AgentLastSeen = now.Add(-time.Hour) }},
+	}
+	// The explanation of a Quick check on a node whose agent does not report
+	// says a Passive check still completes; these rows hold it to that.
+	agentOutcomes := map[string]string{
+		"agent never reported": "Unknown: NoHealthyAgent — No agent has reported from node gpu-a, so a Quick or Extended health check cannot run there. " +
+			"A Passive check still completes: it records what KubeNeuron already knows about the node. " +
+			"To see when the node's agent last reported: kubeneuronctl nodes, column AGENT LAST SEEN",
+		"agent stopped reporting": "Unknown: NoHealthyAgent — The agent on node gpu-a has not reported since " + now.Add(-time.Hour).UTC().Format(time.RFC3339) +
+			", so a Quick or Extended health check cannot run there. " +
+			"A Passive check still completes: it records what KubeNeuron already knows about the node. " +
+			"To see whether the agent reports again: kubeneuronctl nodes, column AGENT LAST SEEN",
 	}
 	for _, tc := range cases {
 		shape = tc.shape
@@ -1373,6 +1387,9 @@ func TestPassiveHealthCheckCarriesTheReadinessDecision(t *testing.T) {
 		}
 		if quick.State != "blocked" || quick.ActionID != "" {
 			t.Fatalf("%s: quick %s %s", tc.name, quick.State, quick.ActionID)
+		}
+		if want, ok := agentOutcomes[tc.name]; ok && quick.Outcome != want {
+			t.Fatalf("%s: quick outcome = %q\nwant %q", tc.name, quick.Outcome, want)
 		}
 		run, _, err := mgr.CreateHealthCheck(t.Context(), "alice", HealthCheckRequest{Node: "gpu-a", DeviceID: "GPU-a", Profile: HealthCheckPassive, Reason: "verify", IdempotencyKey: tc.name + "passive"})
 		if err != nil {
