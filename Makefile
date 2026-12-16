@@ -534,6 +534,10 @@ test-install-pending:
 test-install-retained-store:
 	bash hack/test-install-retained-store.sh
 
+.PHONY: test-install-uninstall-stops
+test-install-uninstall-stops:
+	bash hack/test-install-uninstall-stops.sh
+
 .PHONY: test-install-stamp
 test-install-stamp:
 	bash hack/test-install-stamp.sh

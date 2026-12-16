@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#
+# Pins the lines deploy/install.sh --uninstall prints when it stops: each
+# names the installation, the PVC or the object it was deleting and the next
+# step, in every state it can print in. kubectl is a stub; the clock of the
+# 120-second waits is advanced by a stubbed sleep.
+#
+#   hack/test-install-uninstall-stops.sh
+
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/bin"
+
+# The cluster is described by these variables:
+#   ROOT              live | deleting | empty for an installation that is gone
+#   ROOT_STAYS        the installation is still there after its DELETE
+#   PVC               owned | foreign | deleting | empty for no state PVC
+#   OWNERS_STAY       the operator never releases the PVC for retention
+#   OPERATOR_NS       the operator namespaces, separated by spaces
+#   CONTROLLER_STAYS  the controller Deployment is still there
+#   AGENT_NODES       the nodes where the agent runs, separated by spaces
+#   OBJECTS           there is a playbook, a policy and a Secret to delete
+#   METRICS           there is a Managed metrics store PVC
+#   FAIL_DELETE       a DELETE of an API path with this text fails
+# Every write is appended to $STATE/mutations.
+cat >"$tmp/bin/kubectl" <<'MOCK'
+#!/usr/bin/env bash
+s=$STATE
+case " $* " in
+" version ") ;;
+*" get kubeneuron kubeneuron --ignore-not-found -o jsonpath={.metadata.uid} "*)
+	[[ -z $ROOT || ( -e $s/root-deleted && -z ${ROOT_STAYS:-} ) ]] || echo uid-1 ;;
+*" get kubeneuron kubeneuron -o jsonpath={.spec.namespace} "*) echo kube-neuron ;;
+*" get kubeneuron kubeneuron -o jsonpath={.metadata.deletionTimestamp} "*)
+	[[ $ROOT != deleting ]] || echo 2026-01-01T00:00:00Z ;;
+*" get kubeneuron kubeneuron -o json "*) echo '{"metadata":{"uid":"uid-1"},"spec":{"agent":{"image":"example/agent:test"}}}' ;;
+*" get kubeneuron -o name "*) ;;
+*" get deployments --all-namespaces "*) printf '%s\n' ${OPERATOR_NS-kube-neuron} ;;
+*" pvc kubeneuron-metrics-store --ignore-not-found -o jsonpath={.metadata.uid} "*)
+	[[ -z ${METRICS:-} || -e $s/metrics-deleted ]] || echo uid-m ;;
+*" get pvc kubeneuron-metrics-store "*)
+	[[ -z ${METRICS:-} || -e $s/metrics-deleted ]] || echo uid-m/1/kubeneuron/metrics-store/kubeneuron-operator ;;
+*" pvc kubeneuron-controller-state --ignore-not-found -o jsonpath={.metadata.uid} "*)
+	[[ -z $PVC || -e $s/pvc-deleted ]] || echo uid-pvc ;;
+*" get pvc kubeneuron-controller-state -o jsonpath={.metadata.deletionTimestamp} "*)
+	[[ $PVC != deleting ]] || echo 2026-01-01T00:00:00Z ;;
+*" get pvc kubeneuron-controller-state -o jsonpath={.metadata.ownerReferences[*].uid} "*)
+	case $PVC in
+	foreign) echo uid-other ;;
+	*) [[ -e $s/annotated && -z ${OWNERS_STAY:-} ]] || echo uid-1 ;;
+	esac ;;
+*" get pvc kubeneuron-controller-state -o go-template="*) ;;
+*" annotate pvc "*) echo "annotate pvc" >>"$s/mutations"; touch "$s/annotated" ;;
+*" get daemonsets -l "*) echo '{"items":[{"metadata":{"uid":"agent-ds","ownerReferences":[{"controller":true,"uid":"uid-1"}]}}]}' ;;
+*" get pods -l "*"component in "*" -o json "*)
+	jq -n --arg nodes "${AGENT_NODES:-}" '{items:[$nodes | splits(" ") | select(length > 0) |
+		{metadata:{ownerReferences:[{controller:true,kind:"DaemonSet",uid:"agent-ds"}]}, spec:{nodeName:.}}]}' ;;
+*" get pods -l "*"component in "*" -o name "*) ;;
+*" get deployment kubeneuron-controller --ignore-not-found -o name "*)
+	[[ -z ${CONTROLLER_STAYS:-} ]] || echo deployment.apps/kubeneuron-controller ;;
+*" get pods -l app.kubernetes.io/instance=kubeneuron,app.kubernetes.io/component=controller,"*) ;;
+*" get gpuplaybooks -l kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation=kubeneuron "*)
+	[[ -z ${OBJECTS:-} ]] || printf 'kubeneuron-observe\tuid-p\t1\tkubeneuron\n' ;;
+*" get gpuremediationpolicies -l kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation=kubeneuron "*)
+	[[ -z ${OBJECTS:-} ]] || printf 'kubeneuron-xid\tuid-r\t1\tkubeneuron\n' ;;
+*" get gpuplaybooks -l "*|*" get gpuremediationpolicies -l "*) ;;
+*" get secret "*) [[ -z ${OBJECTS:-} ]] || printf 'kubeneuron-operator-api-token\tuid-s\t1\tinstall-sh/kubeneuron\t\n' ;;
+*" get nodes -l kubeneuron.io/journal-dir -o name "*) ;;
+*" label nodes --all "*) echo "label nodes" >>"$s/mutations" ;;
+*" get nodes -o json "*) echo '{"items":[]}' ;;
+*" delete --raw "*)
+	cat >/dev/null
+	if [[ -n ${FAIL_DELETE:-} && $3 == *"$FAIL_DELETE"* ]]; then
+		echo "Error from server (Forbidden): the server does not allow this method on the requested resource" >&2
+		exit 1
+	fi
+	echo "delete $3" >>"$s/mutations"
+	case $3 in
+	*/kubeneurons/*) touch "$s/root-deleted" ;;
+	*/kubeneuron-controller-state) touch "$s/pvc-deleted" ;;
+	*/kubeneuron-metrics-store) touch "$s/metrics-deleted" ;;
+	esac ;;
+*) echo "unexpected: kubectl $*" >&2; exit 9 ;;
+esac
+MOCK
+chmod +x "$tmp/bin/kubectl"
+
+# The waits count SECONDS; a stubbed sleep moves it on instead of waiting.
+sleep() { SECONDS=$((SECONDS + $1)); }
+export -f sleep
+
+fail() { echo "uninstall stop lines FAIL: $*" >&2; exit 1; }
+
+# run NAME [install.sh flags]: runs the uninstall in a fresh cluster state;
+# its stderr without colours is in $tmp/NAME.err, its status in $status.
+run() {
+	local name=$1
+	shift
+	export STATE="$tmp/$name"
+	mkdir "$STATE"
+	: >"$STATE/mutations"
+	status=0
+	PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall "$@" >"$tmp/$name.out" 2>"$tmp/$name.raw" || status=$?
+	sed $'s/\033\\[[0-9;]*m//g' "$tmp/$name.raw" >"$tmp/$name.err"
+	if grep -F 'unexpected: kubectl' "$tmp/$name.err" >&2; then fail "$name: the stub was asked something it does not know"; fi
+	# No node has the journal label and no other installation is left, so no
+	# run prints a line about the label.
+	if grep -F 'journal-dir' "$tmp/$name.out" "$tmp/$name.err" >&2; then fail "$name: printed a journal label line"; fi
+}
+
+# expect_stop NAME LINE: the run stopped with this ERROR line.
+expect_stop() {
+	[[ $status == 1 ]] || fail "$1: exit status $status, want 1"
+	grep -Fxq "ERROR: $2" "$tmp/$1.err" || { cat "$tmp/$1.err" >&2; fail "$1: missing the line: ERROR: $2"; }
+}
+
+# expect_mutations NAME [WRITE...]: the run wrote exactly these, in order.
+expect_mutations() {
+	local name=$1
+	shift
+	diff -u <(printf '%s\n' "$@" | sed '/^$/d') "$tmp/$name/mutations" >&2 || fail "$name: unexpected writes"
+}
+
+root_deleting="installation kubeneuron is already being deleted, so this run changed nothing and cannot make sure its data is kept. To see its finalizers: kubectl get kubeneuron kubeneuron -o jsonpath='{.metadata.finalizers}'. Run the uninstall again once it is gone."
+pvc_deleting="PVC kube-neuron/kubeneuron-controller-state is already being deleted, so this run changed nothing and cannot keep its data. The PVC stays while a Pod uses it, and this script stops here on every run while the PVC is there: it has no step for this state. Once the PVC is gone, a new run goes on with nothing to retain."
+pvc_not_ours="PVC kube-neuron/kubeneuron-controller-state is not owned by or retained for installation kubeneuron; this run changed nothing. To see its owners and annotations: kubectl -n kube-neuron get pvc kubeneuron-controller-state -o jsonpath='{.metadata.ownerReferences}{\"\\n\"}{.metadata.annotations}'"
+root_stays="Installation kubeneuron is still there 120 seconds after it was deleted. To see its finalizers: kubectl get kubeneuron kubeneuron -o jsonpath='{.metadata.finalizers}'. Run the uninstall again once it is gone; until then a new run stops and changes nothing."
+controller_stays="installation kubeneuron is removed, but its controller is still present in namespace kube-neuron after 120 seconds, so the uninstall stopped before its remaining steps: node labels, playbooks, policies and Secrets (and, with --delete-data, the node cleanup and the PVCs). Check: kubectl -n kube-neuron get deployment kubeneuron-controller and kubectl -n kube-neuron get pods -l app.kubernetes.io/instance=kubeneuron,app.kubernetes.io/component=controller,app.kubernetes.io/managed-by=kubeneuron-operator. Run the uninstall again once they are gone."
+# not_released OPERATOR_NAMESPACES
+not_released() {
+	echo "the operator did not release PVC kube-neuron/kubeneuron-controller-state for retention within 120 seconds; installation kubeneuron was NOT removed and nothing was deleted. Check the installation's conditions: kubectl get kubeneuron kubeneuron -o jsonpath='{.status.conditions}', and the operator log: kubectl -n <namespace> logs deploy/kubeneuron-operator (operator namespace: $1). Then run the uninstall again."
+}
+# delete_failed KIND/OBJECT
+delete_failed() {
+	echo "the uninstall stopped while deleting $1. Fix what kubectl reported above, then run the same uninstall again: it skips what is already deleted."
+}
+# interrupted STEP NODES
+interrupted() {
+	echo "Uninstall stopped while $1. Cleanup of /var/lib/kube-neuron was not confirmed on: $2. Keep this list. A new run of the uninstall empties these nodes only while the installation still exists and is not being deleted. Once the installation is gone, no run empties them: after verifying no installation uses the directory, run on each of these nodes: sudo rm -rf -- /var/lib/kube-neuron"
+}
+export ROOT PVC
+
+# An installation already being deleted: nothing is written, in either mode.
+ROOT=deleting PVC=owned run root-deleting
+expect_stop root-deleting "$root_deleting"
+expect_mutations root-deleting
+ROOT=deleting PVC=owned run root-deleting-data --delete-data --yes
+expect_stop root-deleting-data "$root_deleting"
+expect_mutations root-deleting-data
+
+# A state PVC already being deleted stops every run while it is there,
+# whether the installation still exists or not; once it is gone, a run goes on.
+ROOT=live PVC=deleting run pvc-deleting --skip-open-incident-check
+expect_stop pvc-deleting "$pvc_deleting"
+expect_mutations pvc-deleting
+ROOT='' PVC=deleting run pvc-deleting-root-gone
+expect_stop pvc-deleting-root-gone "$pvc_deleting"
+expect_mutations pvc-deleting-root-gone
+ROOT=live PVC='' run pvc-gone --skip-open-incident-check
+[[ $status == 0 ]] || { cat "$tmp/pvc-gone.err" >&2; fail "pvc-gone: exit status $status, want 0"; }
+if grep -Fq 'already being deleted' "$tmp/pvc-gone.err"; then fail "pvc-gone: printed the line of a PVC being deleted"; fi
+expect_mutations pvc-gone "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "label nodes"
+
+# A PVC owned by another object, or still by an installation that is gone.
+ROOT=live PVC=foreign run pvc-foreign --skip-open-incident-check
+expect_stop pvc-foreign "$pvc_not_ours"
+expect_mutations pvc-foreign
+ROOT='' PVC=owned run pvc-owner-gone
+expect_stop pvc-owner-gone "$pvc_not_ours"
+expect_mutations pvc-owner-gone
+
+# The operator does not release the PVC: only the retention annotations were
+# written. The operator namespaces are listed as the script found them.
+ROOT=live PVC=owned OWNERS_STAY=1 run not-released --skip-open-incident-check
+expect_stop not-released "$(not_released kube-neuron)"
+expect_mutations not-released "annotate pvc"
+ROOT=live PVC=owned OWNERS_STAY=1 OPERATOR_NS='kube-neuron ops' run not-released-two --skip-open-incident-check
+expect_stop not-released-two "$(not_released 'kube-neuron, ops')"
+expect_mutations not-released-two "annotate pvc"
+
+# A DELETE that fails for another reason than Conflict or NotFound, at each
+# place the uninstall deletes: kubectl's text, then the object.
+for case in \
+	"root|/kubeneurons/kubeneuron|kubeneuron/kubeneuron|" \
+	"playbook|/gpuplaybooks/|gpuplaybook/kubeneuron-observe|" \
+	"policy|/gpuremediationpolicies/|gpuremediationpolicy/kubeneuron-xid|" \
+	"secret|/secrets/|secret/kubeneuron-operator-api-token|" \
+	"state-pvc|/kubeneuron-controller-state|pvc/kubeneuron-controller-state|data" \
+	"metrics-pvc|/kubeneuron-metrics-store|pvc/kubeneuron-metrics-store|data"; do
+	IFS='|' read -r name path object data <<<"$case"
+	flags=(--skip-open-incident-check)
+	[[ -z $data ]] || flags+=(--delete-data --yes)
+	ROOT=live PVC=owned OBJECTS=1 METRICS=1 FAIL_DELETE=$path run "delete-$name" "${flags[@]}"
+	expect_stop "delete-$name" "$(delete_failed "$object")"
+	[[ $(grep -B1 -Fx "ERROR: $(delete_failed "$object")" "$tmp/delete-$name.err" | head -1) == "Error from server (Forbidden): "* ]] ||
+		fail "delete-$name: kubectl's text is not the line before"
+	if grep -F "$path" "$tmp/delete-$name/mutations" >&2; then fail "delete-$name: the failed DELETE was counted"; fi
+done
+
+# The installation is still there after its DELETE; the next run, which finds
+# it being deleted, stops and changes nothing.
+ROOT=live PVC=owned ROOT_STAYS=1 run root-stays --skip-open-incident-check
+expect_stop root-stays "$root_stays"
+expect_mutations root-stays "annotate pvc" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
+
+# The controller is still there, after this run deleted the installation or
+# after an earlier one did.
+ROOT=live PVC=owned CONTROLLER_STAYS=1 run controller-stays --skip-open-incident-check
+expect_stop controller-stays "$controller_stays"
+expect_mutations controller-stays "annotate pvc" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
+ROOT='' PVC='' CONTROLLER_STAYS=1 run controller-stays-root-gone
+expect_stop controller-stays-root-gone "$controller_stays"
+expect_mutations controller-stays-root-gone
+
+# With --delete-data and nodes to empty, the interrupted node cleanup is
+# reported next to the stop: before the installation is deleted, after it,
+# and when it is still there after its DELETE.
+nodes=(--delete-data --yes --skip-open-incident-check)
+ROOT=live PVC=owned AGENT_NODES='gpu-a gpu-b' FAIL_DELETE=/kubeneurons/ run cleanup-before-root "${nodes[@]}"
+expect_stop cleanup-before-root "$(delete_failed kubeneuron/kubeneuron)"
+grep -Fxq "$(interrupted 'removing the installation' 'gpu-a, gpu-b')" "$tmp/cleanup-before-root.err" || fail "cleanup-before-root: no node list"
+ROOT=live PVC=owned AGENT_NODES='gpu-a gpu-b' CONTROLLER_STAYS=1 run cleanup-after-root "${nodes[@]}"
+expect_stop cleanup-after-root "$controller_stays"
+grep -Fxq "$(interrupted 'waiting for the controller to stop' 'gpu-a, gpu-b')" "$tmp/cleanup-after-root.err" || fail "cleanup-after-root: no node list"
+ROOT=live PVC=owned AGENT_NODES=gpu-a ROOT_STAYS=1 run cleanup-root-stays "${nodes[@]}"
+expect_stop cleanup-root-stays "$root_stays"
+grep -Fxq "$(interrupted 'removing the installation' gpu-a)" "$tmp/cleanup-root-stays.err" || fail "cleanup-root-stays: no node list"
+
+echo "install.sh uninstall stop lines: OK"

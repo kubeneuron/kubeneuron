@@ -248,3 +248,17 @@ synthetic kernel message.
 Review `kubeneuronctl incidents` after reinstalling. If you confirm that the
 fault was already handled, close the new incident with `kubeneuronctl resolve
 <id>`.
+
+## If the uninstall stops part-way
+
+When the uninstall stops, its last lines say where. Three things hold for
+every stop.
+
+- A stop before the installation is deleted deletes nothing.
+- After a later stop, run the same uninstall again once the line's condition
+  is gone. The new run skips what is already deleted; in an uninstall that
+  keeps the data, the retained PVC stays retained.
+- With `--delete-data`, only a run that starts while the installation exists
+  knows the nodes where the agent ran. If it stopped after it deleted the
+  installation and before it emptied `/var/lib/kube-neuron`, a later run does
+  not empty it: use the node list and the command that run printed.

@@ -367,7 +367,7 @@ report_interrupted_cleanup() {
 		remaining="${remaining:+$remaining, }$node"
 	done <<<"$pending_nodes"
 	if [[ -n $remaining ]]; then
-		printf 'Uninstall stopped while %s. Cleanup of /var/lib/kube-neuron was not confirmed on: %s. If the installation still exists, repeat the uninstall. If it was already removed, after verifying no installation uses the directory, run on each of these nodes: sudo rm -rf -- /var/lib/kube-neuron\n' "$cleanup_step" "$remaining" >&2
+		printf 'Uninstall stopped while %s. Cleanup of /var/lib/kube-neuron was not confirmed on: %s. Keep this list. A new run of the uninstall empties these nodes only while the installation still exists and is not being deleted. Once the installation is gone, no run empties them: after verifying no installation uses the directory, run on each of these nodes: sudo rm -rf -- /var/lib/kube-neuron\n' "$cleanup_step" "$remaining" >&2
 	fi
 	return "$status"
 }
@@ -375,10 +375,11 @@ report_interrupted_cleanup() {
 # An object is deleted only while it is the one that was read: the API server
 # refuses the DELETE when the object has another uid, or another
 # resourceVersion if one is given. Returns 0 when deleted, 1 when refused,
-# 2 when the object is gone. The response carries the object itself, the
-# data of a Secret too, so it is written nowhere and kept in no variable that
-# bash -x prints.
-delete_if_unchanged() { # $1 = API path, $2 = uid, $3 = resourceVersion or ""
+# 2 when the object is gone; any other failure stops the uninstall with
+# kubectl's error and the object's name. The response carries the object
+# itself, the data of a Secret too, so it is written nowhere and kept in no
+# variable that bash -x prints.
+delete_if_unchanged() { # $1 = API path, $2 = uid, $3 = resourceVersion or "", $4 = kind/name for messages
 	local preconditions="\"uid\":\"$2\"" err
 	[[ -z $3 ]] || preconditions+=",\"resourceVersion\":\"$3\""
 	if err=$(printf '{"apiVersion":"v1","kind":"DeleteOptions","preconditions":{%s}}' "$preconditions" |
@@ -390,7 +391,7 @@ delete_if_unchanged() { # $1 = API path, $2 = uid, $3 = resourceVersion or ""
 	*"(NotFound)"*) return 2 ;;
 	esac
 	printf '%s\n' "$err" >&2
-	exit 1
+	die "the uninstall stopped while deleting $4. Fix what kubectl reported above, then run the same uninstall again: it skips what is already deleted."
 }
 
 # As delete_if_unchanged; an object that changed is named and kept, one that
@@ -398,7 +399,7 @@ delete_if_unchanged() { # $1 = API path, $2 = uid, $3 = resourceVersion or ""
 changed_since_read=0
 delete_as_read() { # $1 = kind/name for messages, $2 = API path, $3 = uid, $4 = resourceVersion or ""
 	local status=0
-	delete_if_unchanged "$2" "$3" "$4" || status=$?
+	delete_if_unchanged "$2" "$3" "$4" "$1" || status=$?
 	if ((status == 1)); then
 		say "kept $1: changed since it was read"
 		changed_since_read=1
@@ -443,7 +444,7 @@ if ((UNINSTALL)); then
 	if [[ -n $root_uid ]]; then
 		actual_ns=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.spec.namespace}')
 		[[ $actual_ns == "$NS" ]] || die "installation is in namespace $actual_ns; pass --namespace $actual_ns"
-		[[ -z $(kubectl get kubeneuron "$NAME" -o jsonpath='{.metadata.deletionTimestamp}') ]] || die "root is already being deleted; retention cannot be guaranteed"
+		[[ -z $(kubectl get kubeneuron "$NAME" -o jsonpath='{.metadata.deletionTimestamp}') ]] || die "installation $NAME is already being deleted, so this run changed nothing and cannot make sure its data is kept. To see its finalizers: kubectl get kubeneuron $NAME -o jsonpath='{.metadata.finalizers}'. Run the uninstall again once it is gone."
 	fi
 	if [[ -n $root_uid ]] && ((DELETE_DATA == 0)); then
 		operator_names=$(operator_namespaces) || die "Uninstall stopped: could not check for the operator Deployment. Check that your kubectl account can list Deployments across namespaces."
@@ -490,10 +491,10 @@ if ((UNINSTALL)); then
 	fi
 	claim_uid=$(kubectl -n "$NS" get pvc "$claim" --ignore-not-found -o jsonpath='{.metadata.uid}')
 	if [[ -n $claim_uid ]]; then
-		[[ -z $(kubectl -n "$NS" get pvc "$claim" -o jsonpath='{.metadata.deletionTimestamp}') ]] || die "PVC is already being deleted; retention cannot be guaranteed"
+		[[ -z $(kubectl -n "$NS" get pvc "$claim" -o jsonpath='{.metadata.deletionTimestamp}') ]] || die "PVC $NS/$claim is already being deleted, so this run changed nothing and cannot keep its data. The PVC stays while a Pod uses it, and this script stops here on every run while the PVC is there: it has no step for this state. Once the PVC is gone, a new run goes on with nothing to retain."
 		owners=$(kubectl -n "$NS" get pvc "$claim" -o jsonpath='{.metadata.ownerReferences[*].uid}')
 		retained_name=$(kubectl -n "$NS" get pvc "$claim" -o go-template='{{index .metadata.annotations "kubeneuron.io/retain-state-for"}}')
-		[[ ( -n $root_uid && $owners == "$root_uid" ) || ( -z $owners && $retained_name == "$NAME" ) ]] || die "PVC $NS/$claim is not owned by or retained for this installation"
+		[[ ( -n $root_uid && $owners == "$root_uid" ) || ( -z $owners && $retained_name == "$NAME" ) ]] || die "PVC $NS/$claim is not owned by or retained for installation $NAME; this run changed nothing. To see its owners and annotations: kubectl -n $NS get pvc $claim -o jsonpath='{.metadata.ownerReferences}{\"\\n\"}{.metadata.annotations}'"
 	fi
 	if ((DELETE_DATA)); then
 		say "PERMANENT DATA REMOVAL: SQLite PVC $NS/$claim, including incidents and audit history. External PostgreSQL is not deleted."
@@ -516,7 +517,7 @@ if ((UNINSTALL)); then
 			[[ -z $owners ]] && break
 			sleep 2
 		done
-		[[ -z $owners ]] || die "operator did not acknowledge state retention; installation NOT removed. Upgrade the operator or inspect its logs."
+		[[ -z $owners ]] || die "the operator did not release PVC $NS/$claim for retention within 120 seconds; installation $NAME was NOT removed and nothing was deleted. Check the installation's conditions: kubectl get kubeneuron $NAME -o jsonpath='{.status.conditions}', and the operator log: kubectl -n <namespace> logs deploy/kubeneuron-operator (operator namespace: ${operator_names//$'\n'/, }). Then run the uninstall again."
 	fi
 	cleanup_image=""
 	agent_nodes=""
@@ -543,14 +544,14 @@ if ((UNINSTALL)); then
 	# uninstall before anything else is deleted.
 	if [[ -n $root_uid ]]; then
 		root_status=0
-		delete_if_unchanged "/apis/kubeneuron.io/v1alpha1/kubeneurons/$NAME" "$root_uid" "" || root_status=$?
+		delete_if_unchanged "/apis/kubeneuron.io/v1alpha1/kubeneurons/$NAME" "$root_uid" "" "kubeneuron/$NAME" || root_status=$?
 		if ((root_status == 1)); then
 			# Nothing was done on the nodes either: no cleanup is left to report.
 			pending_nodes=""
 			die "Installation $NAME changed since this uninstall read it. Nothing was deleted. Check that it is the installation you mean, then run the uninstall again."
 		fi
 		if ((root_status == 0)); then
-			wait_gone "$root_uid" "Installation $NAME is still there 120 seconds after it was deleted. Check its finalizers, then run the uninstall again." kubeneuron "$NAME"
+			wait_gone "$root_uid" "Installation $NAME is still there 120 seconds after it was deleted. To see its finalizers: kubectl get kubeneuron $NAME -o jsonpath='{.metadata.finalizers}'. Run the uninstall again once it is gone; until then a new run stops and changes nothing." kubeneuron "$NAME"
 			say "deleted kubeneuron/$NAME"
 		fi
 	fi
@@ -563,7 +564,7 @@ if ((UNINSTALL)); then
 		controller_deployment=$(kubectl -n "$NS" get deployment "$NAME-controller" --ignore-not-found -o name)
 		controller_pods=$(kubectl -n "$NS" get pods -l "$controller_selector" -o name)
 		[[ -z $controller_deployment && -z $controller_pods ]] && break
-		((SECONDS < deadline)) || die "controller is still present in namespace '$NS'; check its Deployment and Pods before retrying uninstall"
+		((SECONDS < deadline)) || die "installation $NAME is removed, but its controller is still present in namespace $NS after 120 seconds, so the uninstall stopped before its remaining steps: node labels, playbooks, policies and Secrets (and, with --delete-data, the node cleanup and the PVCs). Check: kubectl -n $NS get deployment $NAME-controller and kubectl -n $NS get pods -l $controller_selector. Run the uninstall again once they are gone."
 		sleep 2
 	done
 	cleanup_step="waiting for the agents to stop"

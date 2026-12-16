@@ -294,7 +294,7 @@ FAIL_AT=node-list PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --del
 grep -Fq 'Agent data in /var/lib/kube-neuron will be emptied on these nodes: busy, ready, timeout. Keep this list:' "$tmp/interrupted.out"
 grep -Fq 'while reading the node list' "$tmp/interrupted.err"
 grep -Fq 'not confirmed on: busy, ready, timeout.' "$tmp/interrupted.err"
-grep -Fq 'If the installation still exists, repeat the uninstall. If it was already removed, after verifying no installation uses the directory, run on each of these nodes: sudo rm -rf -- /var/lib/kube-neuron' "$tmp/interrupted.err"
+grep -Fq 'Keep this list. A new run of the uninstall empties these nodes only while the installation still exists and is not being deleted. Once the installation is gone, no run empties them: after verifying no installation uses the directory, run on each of these nodes: sudo rm -rf -- /var/lib/kube-neuron' "$tmp/interrupted.err"
 
 # The operator's namespaces: install.sh merges what the operator had, the
 # manifest's, --namespace, the namespace of every KubeNeuron and where
