@@ -90,6 +90,7 @@ func escapeRoutes() map[string]any {
 		"GET /api/v1/report/recovery":                          answer(reflect.TypeFor[types.RecoveryReport](), 0),
 		"GET /api/v1/notification-drops":                       answer(reflect.TypeFor[httpapi.NotificationDropsInfo](), 0),
 		"GET /api/v1/provider-holds":                           answer(reflect.TypeFor[httpapi.ProviderHoldsInfo](), 0),
+		"GET /api/v1/runtime-config":                           answer(reflect.TypeFor[httpapi.RuntimeConfigInfo](), 0),
 	}
 }
 

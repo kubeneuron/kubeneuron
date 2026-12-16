@@ -398,7 +398,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
           <div class="stack"><input id="candidateFile" type="file" accept=".yaml,.yml,.json,application/yaml,application/json"><input id="candidateActor" placeholder="audited actor (required with shared token)"><button class="btn primary" data-action="upload-candidate">Upload candidate</button></div>
         </div>
         <div class="card panel"><h2>Health check</h2><p>Passive uses existing evidence; Quick queues bounded agent diagnostics. Extended also requires a Kubernetes token whose identity holds both roles, <code>diagnostics-extended</code> and <code>disruption-budget-approver</code>, plus a live maintenance window; shared tokens and browser sessions are rejected.</p>
-          <div class="stack"><input id="healthNode" placeholder="node"><input id="healthReason" placeholder="reason"><div class="row"><select id="healthProfile"><option>Passive</option><option>Quick</option><option>Extended</option></select><input id="healthDevice" placeholder="device ID"></div><input id="healthActor" placeholder="audited actor"><button class="btn primary" data-action="request-health-check">Request health check</button></div><p id="healthNote" class="small mono"></p>
+          <div class="stack"><input id="healthNode" placeholder="node (required)" required aria-required="true"><input id="healthReason" placeholder="reason (required)" required aria-required="true"><div class="row"><select id="healthProfile" aria-describedby="healthDryRun"><option>Passive</option><option>Quick</option><option>Extended</option></select><input id="healthDevice" placeholder="device ID"></div><p id="healthDryRun" class="small dim hide">This installation is in DryRun: no diagnostic runs, and an accepted Quick or Extended request is recorded as blocked. Passive is not blocked by DryRun.</p><input id="healthActor" placeholder="audited actor"><button class="btn primary" data-action="request-health-check">Request health check</button></div><p id="healthNote" class="small mono"></p>
         </div>
         <div class="card panel"><h2>Simulation studio</h2><p>Build a frozen decision and action graph. Simulation never contacts an executor.</p>
           <div class="stack"><input id="simulationNode" placeholder="node"><div class="row"><input id="simulationClass" placeholder="problem class"><input id="simulationAction" placeholder="action, e.g. reset-device"></div><div class="row"><input id="simulationScope" placeholder="scope, e.g. physical-device"><input id="simulationDevice" placeholder="device ID"></div><input id="simulationRationale" placeholder="operator rationale"><input id="simulationActor" placeholder="audited actor"><button class="btn primary" data-action="create-simulation">Create simulation</button></div>
@@ -455,7 +455,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let me = {authenticated:false};
-let cache = {incidents:[], nodes:[], pause:{paused:false}, readiness:[], candidates:[], healthChecks:[], simulations:[], autonomy:[], audit:[]};
+let cache = {incidents:[], nodes:[], pause:{paused:false}, readiness:[], candidates:[], healthChecks:[], simulations:[], executionMode:"", autonomy:[], audit:[]};
 let openIncident = null;
 let filter = sessionStorage.getItem("kn-filter") || "active";
 
@@ -1040,10 +1040,14 @@ async function loadOperations(){
     if($("opsTenant").value.trim()) scope.set("tenant", $("opsTenant").value.trim());
     if($("opsCluster").value.trim()) scope.set("cluster", $("opsCluster").value.trim());
     const suffix = scope.toString() ? "&"+scope.toString() : "";
-    const [candidates, healthChecks, simulations] = await Promise.all([
-      api("/api/v1/candidates?limit=100"+suffix), api("/api/v1/health-checks?limit=100"+suffix), api("/api/v1/simulations?limit=100"+suffix)
+    // The DryRun hint is optional: a runtime configuration that cannot be read
+    // leaves it out and does not stop the view.
+    const [candidates, healthChecks, simulations, runtimeConfig] = await Promise.all([
+      api("/api/v1/candidates?limit=100"+suffix), api("/api/v1/health-checks?limit=100"+suffix), api("/api/v1/simulations?limit=100"+suffix),
+      api("/api/v1/runtime-config").catch(() => null)
     ]);
-    cache.candidates=candidates.items||[]; cache.healthChecks=healthChecks.items||[]; cache.simulations=simulations.items||[]; renderOperations();
+    cache.candidates=candidates.items||[]; cache.healthChecks=healthChecks.items||[]; cache.simulations=simulations.items||[];
+    cache.executionMode=(runtimeConfig && runtimeConfig.execution_mode) || ""; renderOperations(); renderHealthDryRun();
     $("candidatesLatest").innerHTML = latestLine(candidates, "kubeneuronctl candidates list");
     $("healthLatest").innerHTML = latestLine(healthChecks, "kubeneuronctl health-check list");
     $("simulationsLatest").innerHTML = latestLine(simulations, "kubeneuronctl simulate list");
@@ -1076,9 +1080,25 @@ async function revokeCandidate(id, version){
   try { await api(`/api/v1/candidates/${encodeURIComponent(id)}`,"DELETE",{actor:actor(),reason,resource_version:version},{"Idempotency-Key":operationKey()}); toast(`candidate ${id} revoked`,"good"); await loadOperations(); }
   catch(e){ toast(e.message,"bad"); }
 }
+// healthCheckMissing names the required fields of the Health check form left
+// empty, or returns "" when both are filled.
+function healthCheckMissing(node, reason){
+  if(!node && !reason) return "health check needs a node and a reason";
+  if(!node) return "health check needs a node";
+  if(!reason) return "health check needs a reason";
+  return "";
+}
+// renderHealthDryRun shows the DryRun hint beside the profile selector while
+// the controller reports that it runs in DryRun.
+function renderHealthDryRun(){
+  $("healthDryRun").classList.toggle("hide", cache.executionMode !== "dry-run");
+}
 async function requestHealthCheck(){
   const node=$("healthNode").value.trim(), reason=$("healthReason").value.trim();
-  if(!node || !reason){ toast("health check needs node and reason", "bad"); return; }
+  $("healthNode").setAttribute("aria-invalid", String(!node));
+  $("healthReason").setAttribute("aria-invalid", String(!reason));
+  const missing=healthCheckMissing(node, reason);
+  if(missing){ toast(missing, "bad"); $(node ? "healthReason" : "healthNode").focus(); return; }
   $("healthNote").textContent = "";
   const body={actor:$("healthActor").value.trim()||actor(),node,reason,profile:$("healthProfile").value,device_id:$("healthDevice").value.trim(),tenant:$("opsTenant").value.trim(),cluster:$("opsCluster").value.trim()};
   try { const run=await api("/api/v1/health-checks","POST",body,{"Idempotency-Key":operationKey()}); toast(run.state==="blocked" ? run.outcome : `health check ${run.id}: ${run.state}`,run.state==="blocked"?"bad":"good"); await loadOperations(); }
