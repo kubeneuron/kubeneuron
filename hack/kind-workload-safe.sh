@@ -976,7 +976,7 @@ apply_examples() {
 # examples show a checkpoint surviving its Pod; the base manifests keep an
 # emptyDir and restart from step 0, and say so.
 resume_check() {
-	local first second step
+	local pods first second step
 	note "phase C: the plain-job-pvc overlay must resume from its checkpoint after the request"
 	kc -n "$EXAMPLE_NAMESPACE" delete job plain-job-run --ignore-not-found --wait=true >/dev/null 2>&1 || true
 	# Deleting the Job does not wait for its Pods: until they are gone they
@@ -985,7 +985,11 @@ resume_check() {
 	wait_until "the earlier plain-job-run Pods to go" no_pods job-name=plain-job-run
 	kc apply -k "$EXAMPLES_DIR/plain-job-pvc" >/dev/null
 	wait_until "the plain-job-pvc Pod Running (claim bound)" count_running job-name=plain-job-run 1
-	first=$(running_pods job-name=plain-job-run | head -n 1)
+	# The whole list is read before the first name is taken: piped into
+	# head, kubectl could still be writing a second name when head leaves,
+	# die of SIGPIPE, and pipefail would end the run here.
+	pods=$(running_pods job-name=plain-job-run)
+	first=${pods%%$'\n'*}
 	[[ -n $first ]] || fail "no plain-job-pvc Pod is Running"
 	wait_until "$first to take its first periodic checkpoint" pod_logs_have "$first" trainer 'trainer: checkpoint at step [0-9]* (periodic)'
 	kc -n "$EXAMPLE_NAMESPACE" annotate pod "$first" --overwrite \
