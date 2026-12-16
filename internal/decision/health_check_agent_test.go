@@ -88,3 +88,25 @@ func TestAHealthCheckWhereTheAgentDoesNotStartJoinsBothTexts(t *testing.T) {
 		}
 	}
 }
+
+// A last report later than the evaluation time, as after the controller's
+// clock stepped back, gets no health-check text: "has not reported since"
+// would name a time still to come. The decision stays as it was.
+func TestAHealthCheckWithALastReportAheadOfTheClockNamesNoTime(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	for _, request := range []Request{
+		{Class: ActionDiagnostic},
+		{Class: ActionDiagnostic, TargetDeviceID: "GPU-a"},
+	} {
+		s := testSnapshot(now)
+		s.Request, s.Node.AgentLastSeen = request, now.Add(time.Minute)
+		got := Evaluate(s)
+		if got.State != StateUnknown || len(got.ReasonCodes) != 1 || got.ReasonCodes[0] != ReasonNoHealthyAgent ||
+			!reflect.DeepEqual(got.RequiredActions, []string{"refresh_evidence"}) {
+			t.Errorf("device %q: %s %v %v, want Unknown [NoHealthyAgent] [refresh_evidence]", request.TargetDeviceID, got.State, got.ReasonCodes, got.RequiredActions)
+		}
+		if got.Explanation != "" || got.HumanSummary != "Unknown: NoHealthyAgent" {
+			t.Errorf("device %q: explanation %q, summary %q; want none and %q", request.TargetDeviceID, got.Explanation, got.HumanSummary, "Unknown: NoHealthyAgent")
+		}
+	}
+}

@@ -1004,7 +1004,9 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 			case observing(s.Request):
 				out = append(out, agentExplanation(s))
 			case diagnosing(s.Request):
-				out = append(out, healthCheckAgentExplanation(s))
+				if text := healthCheckAgentExplanation(s); text != "" {
+					out = append(out, text)
+				}
 			}
 		case ReasonEvidenceStale:
 			switch {
@@ -1173,8 +1175,12 @@ func agentExplanation(s Snapshot) string {
 
 // healthCheckAgentExplanation says, for a Quick or Extended health check,
 // that the node's agent never reported or since when it has not, so the check
-// cannot run there.
+// cannot run there. A last report later than the evaluation time gets no
+// text: "has not reported since" would name a time still to come.
 func healthCheckAgentExplanation(s Snapshot) string {
+	if s.Node.AgentLastSeen.After(s.EvaluatedAt) {
+		return ""
+	}
 	const rest = ", so a Quick or Extended health check cannot run there. " +
 		"A Passive check still completes: it records what KubeNeuron already knows about the node. "
 	if s.Node.AgentLastSeen.IsZero() {

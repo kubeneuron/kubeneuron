@@ -1366,6 +1366,7 @@ func TestPassiveHealthCheckCarriesTheReadinessDecision(t *testing.T) {
 		{"node paused", decision.HealthCheckNodePaused, func(s *decision.Snapshot) { s.ChangeFreeze = true }},
 		{"agent never reported", "", func(s *decision.Snapshot) { s.Node.AgentLastSeen = time.Time{} }},
 		{"agent stopped reporting", "", func(s *decision.Snapshot) { s.Node.AgentLastSeen = now.Add(-time.Hour) }},
+		{"agent last report ahead of the clock", "", func(s *decision.Snapshot) { s.Node.AgentLastSeen = now.Add(time.Hour) }},
 	}
 	// The explanation of a Quick check on a node whose agent does not report
 	// says a Passive check still completes; these rows hold it to that.
@@ -1377,6 +1378,8 @@ func TestPassiveHealthCheckCarriesTheReadinessDecision(t *testing.T) {
 			", so a Quick or Extended health check cannot run there. " +
 			"A Passive check still completes: it records what KubeNeuron already knows about the node. " +
 			"To see whether the agent reports again: kubeneuronctl nodes, column AGENT LAST SEEN",
+		// A last report later than the controller's clock names no time.
+		"agent last report ahead of the clock": "Unknown: NoHealthyAgent",
 	}
 	for _, tc := range cases {
 		shape = tc.shape
