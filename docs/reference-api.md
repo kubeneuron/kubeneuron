@@ -547,9 +547,12 @@ check that its driver and device plugin are installed; where the agent no
 longer reports, it says instead when, in UTC, the agent last reported and
 found none, that no KubeNeuron agent has reported from the node since, and,
 if the agent was not removed on purpose, to check the agent pod on the node.
-Nothing is assessed on the node and no action is permitted on it; any other
-request finds no evidence there, as before: `Unknown` with `EvidenceStale`,
-or with `NoHealthyAgent` where the agent no longer reports. A node that may
+Nothing is assessed on the node and no action is permitted on it; a
+`diagnostic` request with no accelerator action, which is what a Quick or
+Extended health check sends, gets the same decision, whether or not the
+agent still reports, except in the two cases named below; any other request
+finds no evidence there: `Unknown` with `EvidenceStale`, or with
+`NoHealthyAgent` where the agent no longer reports. A node that may
 have an accelerator stays `Unknown` until its first report, with
 `EvidenceStale`, or with `NoHealthyAgent` where its agent no longer reports:
 one that advertises an accelerator resource or carries such a label, one
@@ -581,7 +584,9 @@ that one profile selects carries that profile in `profile` and says
 returns the node for `profile=<name>`; the explanation says that a runtime
 profile selects the node and its agent has not sent the first accelerator
 report yet, and to check the agent's Pod on the node and its log if that
-does not change in a few minutes. Any other request on such a node finds no
+does not change in a few minutes. A `diagnostic` request with no accelerator
+action gets the same decision, required action and explanation, except in
+the two cases named below. Any other request on such a node finds no
 evidence there, as before. A candidate preview assesses a candidate profile
 on such a node for the same vendor (see
 [Candidate runtime contract impact](#candidate-runtime-contract-impact-pre-deploy-static-non-authorizing)).
@@ -615,11 +620,13 @@ agent registered none and has sent no accelerator report, followed by the
 text of that reason or, without one, what to check. Fleet readiness returns
 the node for `state=Unknown` and `stale=true`, as before. Where the agent no
 longer reports, the node is `Unknown` with `NoHealthyAgent`, as before, and
-its snapshot carries neither field. Any other request on such a node finds no
-evidence there, as before. A snapshot captured by an earlier controller has
-neither field and is evaluated as before. The status, the required action,
-the two snapshot fields, the explanation and a silent agent's status are
-checked in unit tests. That fleet readiness lists such a node, that the
+its snapshot carries neither field. A `diagnostic` request with no
+accelerator action gets the same decision, required action and explanation,
+except in the two cases named below. Any other request on such a node finds
+no evidence there, as before. A snapshot captured by an earlier controller
+has neither field and is evaluated as before. The status, the required
+action, the two snapshot fields, the explanation and a silent agent's status
+are checked in unit tests. That fleet readiness lists such a node, that the
 DaemonSet is read at most once a minute and that a silent agent's snapshot
 has no `gpu_visibility_reason` are read from the code. None of it has run on
 a live cluster.
@@ -661,6 +668,38 @@ Where the last report is stale and names no profile, or the node has never
 sent an accelerator report, a `diagnostic` request is `Unknown` with
 `EvidenceStale` where no other reason comes first.
 
+On a node whose agent reports and that has sent no accelerator report, a
+`diagnostic` request with no accelerator action gets the decision of an
+`observe` request: state, reasons, required action and explanation. A Quick
+or Extended health check there is `blocked` and nothing is queued. Where the
+agent no longer reports, the request gets the `observe` decision only on a
+node with no GPUs detected, as above; on any other such node it is `Unknown`
+with `NoHealthyAgent`, as before. There are two exceptions. A node whose
+snapshot carries `agent_start_refusal` is decided as before. On a node whose
+agent reports and that a profile selects while `node_level_denial` is set,
+the `diagnostic` request does not get the `observe` decision: it is
+`Blocked` with `RuntimeNotReady` and the required action
+`allow_node_level_actions`, as on a node that has sent a report, while the
+`observe` request stays `Unknown` with `EvidenceStale`; where no GPUs are
+detected on that node, both requests are `NotApplicable` with
+`NoAccelerators`. Where the agent registered no GPUs and the Kubernetes Node
+shows an accelerator sign that is not NVIDIA's, or its signs cannot be read,
+both requests are `Unknown` with `EvidenceStale`, and the explanation says
+that the agent reports in but registered no GPUs and has sent no accelerator
+report. This is checked in unit tests; it has not run on a live cluster.
+
+A node that the cluster lists and of which KubeNeuron has no current record
+is `Unknown` with `SnapshotIncomplete`, with no required action, for an
+`observe` and for a `diagnostic` request. This is a node on which no agent
+has registered and whose Kubernetes Node advertises no accelerator resource;
+one that advertises one, until the controller has recorded it; and a node
+that left the cluster and whose name the cluster lists again, until its new
+agent registers. The explanation says that no KubeNeuron agent has
+registered from the node since it joined the cluster and gives the `kubectl`
+command that lists the agent Pod on it; it does not say whether an agent Pod
+runs there. A Passive health check completes on such a node. This is checked
+in unit tests; it has not run on a live cluster.
+
 When no healthy agent runs on a node, an `observe` request is `Unknown` with
 reason `NoHealthyAgent`, as before, and the explanation says which case it
 is: that no KubeNeuron agent runs on the node, and that the node selector and
@@ -678,34 +717,35 @@ When the agent on a node last exited with code 78 or 79 and the kubelet
 restarts it, an `observe` request is `Blocked` with reason
 `AgentStartRefused`, whatever the node's last report says and whether or not
 its agent ever registered; a node of which KubeNeuron has no current record
-is `Unknown` with `SnapshotIncomplete` for every request. A global stop, a
-paused node and an active maintenance window still go first, as for any
-request. The agent exits so only with host tooling set in
-`spec.agent.hostTooling` and node-level actions on. The snapshot names the
-cause in `agent_start_refusal`. `SMIMissing` is code 78: the agent could not
-find nvidia-smi in the host tooling, and the node's PCI bus shows an NVIDIA
-GPU or cannot be read. Its required action is `fix_host_tooling`.
-`DriverUnavailable` is code 79: the agent found nvidia-smi but could not read
-the NVIDIA GPUs with it. Its required action is `check_nvidia_driver`. The
-explanation says the cause, that KubeNeuron runs no step on the node that
-needs the agent, and what to do. The controller reads the exit codes from the
-status of the agent Pods of every agent DaemonSet of the installation, the
-journal variants included, at most once a minute for all nodes; the text
-comes from the controller, not from the agent. The last exit code counts also
-while the restarted agent runs and is not ready yet, for up to a minute after
-its start: the agent checks nvidia-smi before it can be ready, and gives
-nvidia-smi at most ten seconds to answer (read from the code). Once the agent
-is ready, or has run longer, the node is decided as before at the next
-reading. When the Pods cannot be read, no node gets this reason until the
-next reading. Other requests carry the same field but are decided as before,
-so where the agent no longer reports or never registered, they are `Unknown`
-with `NoHealthyAgent`, as for any node whose agent does not report, except on
-a node of which KubeNeuron has no current record, as above. Where such a
-request is not `Eligible`, its explanation starts with the explanation of the
-`observe` request; its state, reasons and required actions do not change.
-The snapshot that the live reset admission records has no such field: the
-admission does not read the agent Pods. A snapshot captured by an earlier
-controller has no such field.
+stays `Unknown` with `SnapshotIncomplete`, as above. A global stop, a paused
+node and an active maintenance window still go first, as for any request.
+The agent exits so only with host tooling set in `spec.agent.hostTooling`
+and node-level actions on. The snapshot names the cause in
+`agent_start_refusal`. `SMIMissing` is code 78: the agent could not find
+nvidia-smi in the host tooling, and the node's PCI bus shows an NVIDIA GPU
+or cannot be read. Its required action is `fix_host_tooling`.
+`DriverUnavailable` is code 79: the agent found nvidia-smi but could not
+read the NVIDIA GPUs with it. Its required action is `check_nvidia_driver`.
+The explanation says the cause, that KubeNeuron runs no step on the node
+that needs the agent, and what to do. The controller reads the exit codes
+from the status of the agent Pods of every agent DaemonSet of the
+installation, the journal variants included, at most once a minute for all
+nodes; the text comes from the controller, not from the agent. The last exit
+code counts also while the restarted agent runs and is not ready yet, for up
+to a minute after its start: the agent checks nvidia-smi before it can be
+ready, and gives nvidia-smi at most ten seconds to answer (read from the
+code). Once the agent is ready, or has run longer, the node is decided as
+before at the next reading. When the Pods cannot be read, no node gets this
+reason until the next reading. Other requests carry the same field but are
+decided as before, so where the agent no longer reports, or never registered
+on a node whose Kubernetes Node advertises an accelerator resource, they are
+`Unknown` with `NoHealthyAgent`, as for any node whose agent does not
+report; a node of which KubeNeuron has no current record is `Unknown` with
+`SnapshotIncomplete`, as above. Where such a request is not `Eligible`, its
+explanation starts with the explanation of the `observe` request; its state,
+reasons and required actions do not change. The snapshot that the live reset
+admission records has no such field: the admission does not read the agent
+Pods. A snapshot captured by an earlier controller has no such field.
 A client that checks reason codes against a closed list must accept
 `AgentStartRefused`. This is checked in unit tests; it has not run on a live
 cluster.

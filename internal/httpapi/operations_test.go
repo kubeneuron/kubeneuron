@@ -47,8 +47,18 @@ func operationalProfile() *config.AcceleratorRuntimeProfile {
 
 // operationalSnapshot is a fresh snapshot of node: one agent report of a
 // ready, verified unpartitioned GPU that operationalProfile selects.
-func operationalSnapshot(_ context.Context, node string, request decision.Request) (decision.Snapshot, error) {
-	now := time.Now().UTC()
+func operationalSnapshot(ctx context.Context, node string, request decision.Request) (decision.Snapshot, error) {
+	return operationalSnapshotAt(time.Now().UTC())(ctx, node, request)
+}
+
+// operationalSnapshotAt builds operationalSnapshot as it is at now.
+func operationalSnapshotAt(now time.Time) func(context.Context, string, decision.Request) (decision.Snapshot, error) {
+	return func(_ context.Context, node string, request decision.Request) (decision.Snapshot, error) {
+		return operationalSnapshotOf(now, node, request), nil
+	}
+}
+
+func operationalSnapshotOf(now time.Time, node string, request decision.Request) decision.Snapshot {
 	profile := operationalProfile()
 	return decision.Snapshot{
 		Version: decision.EvaluatorVersion, EvaluatedAt: now, ConfigDigest: "sha256:live-config",
@@ -62,7 +72,7 @@ func operationalSnapshot(_ context.Context, node string, request decision.Reques
 			Capabilities: []types.AgentAcceleratorCapability{{Action: types.AcceleratorActionResetDevice, Scopes: []types.AcceleratorTargetScope{types.AcceleratorScopePhysicalDevice}}},
 		},
 		Profile: profile, Request: request,
-	}, nil
+	}
 }
 
 func newOperationalHTTPServer(t *testing.T, authenticators ...OperatorAuthenticator) (http.Handler, func()) {

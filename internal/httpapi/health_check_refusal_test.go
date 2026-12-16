@@ -30,7 +30,7 @@ func healthCheckRefusalServer(t *testing.T, now time.Time, edit func(*operations
 	options := operations.Options{
 		Resources:     st,
 		Workflow:      st,
-		BuildSnapshot: operationalSnapshot,
+		BuildSnapshot: operationalSnapshotAt(now),
 		Now:           func() time.Time { return now },
 	}
 	if edit != nil {

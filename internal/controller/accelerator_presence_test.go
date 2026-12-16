@@ -53,7 +53,8 @@ func signsPlatform(found bool, err error, signs ...string) *signPlatform {
 
 // A node from which no accelerator report was ever stored, whose agent
 // registered no GPU and which shows no accelerator on the platform, is
-// captured for readiness as one with no accelerator detected. Every other
+// captured for readiness as one with no accelerator detected, and so is it
+// for a Quick or Extended health check, which readiness decides. Every other
 // request is captured as before, without reading the platform.
 func TestTheReadinessSnapshotOfANodeWithNoAcceleratorDetected(t *testing.T) {
 	ctx := context.Background()
@@ -72,9 +73,17 @@ func TestTheReadinessSnapshotOfANodeWithNoAcceleratorDetected(t *testing.T) {
 	if got := decision.Evaluate(snapshot); got.State != decision.StateNotApplicable {
 		t.Fatalf("readiness = %s %v", got.State, got.ReasonCodes)
 	}
+	quick, err := c.BuildDecisionSnapshot(ctx, "cpu-a", decision.Request{Class: decision.ActionDiagnostic})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quick.AcceleratorPresence != decision.AcceleratorPresenceNone || plat.signCalls != 2 {
+		t.Fatalf("health check: presence %q, %d reads", quick.AcceleratorPresence, plat.signCalls)
+	}
+	sameDecision(t, "health check", decision.Evaluate(quick), decision.Evaluate(snapshot))
 
-	for _, class := range []decision.ActionClass{"", decision.ActionDiagnostic, decision.ActionSimulate, decision.ActionRemediate, decision.ActionAutonomous} {
-		snapshot, err := c.BuildDecisionSnapshot(ctx, "cpu-a", decision.Request{Class: class})
+	for _, class := range []decision.ActionClass{"", diagnosticWithAction, decision.ActionSimulate, decision.ActionRemediate, decision.ActionAutonomous} {
+		snapshot, err := c.BuildDecisionSnapshot(ctx, "cpu-a", classRequest(class))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -82,7 +91,7 @@ func TestTheReadinessSnapshotOfANodeWithNoAcceleratorDetected(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if snapshot.AcceleratorPresence != "" || strings.Contains(string(blob), "accelerator_presence") || plat.signCalls != 1 {
+		if snapshot.AcceleratorPresence != "" || strings.Contains(string(blob), "accelerator_presence") || plat.signCalls != 2 {
 			t.Errorf("%q: presence %q, %d reads", class, snapshot.AcceleratorPresence, plat.signCalls)
 		}
 		if got := decision.Evaluate(snapshot); got.State != decision.StateUnknown {
@@ -152,7 +161,8 @@ func TestTheReadinessSnapshotOfANodeThatMayHaveAccelerators(t *testing.T) {
 // once per inventory interval for the fleet. Its readiness stays Unknown with
 // EvidenceStale, and says that and why; it asks to check how the agent reads
 // the GPUs, not for fresh evidence. Without a reading it says what to check.
-// Every other request is captured as before.
+// A Quick or Extended health check is captured and decided as readiness is;
+// every other request is captured as before.
 func TestTheReadinessSnapshotOfANodeWhoseAgentSeesNoNVIDIAGPUs(t *testing.T) {
 	ctx := context.Background()
 	const unseen = "this node shows NVIDIA GPUs, but its agent registered none and has sent no accelerator report. "
@@ -206,9 +216,19 @@ func TestTheReadinessSnapshotOfANodeWhoseAgentSeesNoNVIDIAGPUs(t *testing.T) {
 			if reads != 1 {
 				t.Errorf("the agent DaemonSet was read %d times, want once", reads)
 			}
+			quick, err := c.BuildDecisionSnapshot(ctx, "gpu-a", decision.Request{Class: decision.ActionDiagnostic})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := decision.Evaluate(quick); quick.AcceleratorPresence != decision.AcceleratorPresenceUnseen ||
+				quick.GPUVisibilityReason != "HostToolingNotConfigured" || got.State != decision.StateUnknown ||
+				len(got.RequiredActions) != 1 || got.RequiredActions[0] != "check_agent_gpu_access" || got.Explanation != want || got.Permitted() {
+				t.Fatalf("health check: presence %q, reason %q: %s %v %v %q", quick.AcceleratorPresence, quick.GPUVisibilityReason,
+					got.State, got.ReasonCodes, got.RequiredActions, got.Explanation)
+			}
 
-			for _, class := range []decision.ActionClass{"", decision.ActionDiagnostic, decision.ActionSimulate, decision.ActionRemediate, decision.ActionAutonomous} {
-				snapshot, err := c.BuildDecisionSnapshot(ctx, "gpu-a", decision.Request{Class: class})
+			for _, class := range []decision.ActionClass{"", diagnosticWithAction, decision.ActionSimulate, decision.ActionRemediate, decision.ActionAutonomous} {
+				snapshot, err := c.BuildDecisionSnapshot(ctx, "gpu-a", classRequest(class))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -307,9 +327,17 @@ func TestTheReadinessSnapshotOfANodeWithNoAcceleratorDetectedWhoseAgentIsSilent(
 		!strings.HasPrefix(got.Explanation, "no GPUs detected on this node: when its agent last reported, at "+seen.Format(time.RFC3339)+", it found none") {
 		t.Fatalf("readiness = %s %v %q", got.State, got.ReasonCodes, got.Explanation)
 	}
+	quick, err := c.BuildDecisionSnapshot(ctx, "cpu-a", decision.Request{Class: decision.ActionDiagnostic})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quick.AcceleratorPresence != decision.AcceleratorPresenceNone || !quick.AgentSilentSince.Equal(seen) || plat.signCalls != 2 {
+		t.Fatalf("health check: presence %q, agent silent since %v, %d reads", quick.AcceleratorPresence, quick.AgentSilentSince, plat.signCalls)
+	}
+	sameDecision(t, "health check", decision.Evaluate(quick), got)
 
-	for _, class := range []decision.ActionClass{"", decision.ActionDiagnostic, decision.ActionSimulate, decision.ActionRemediate, decision.ActionAutonomous} {
-		snapshot, err := c.BuildDecisionSnapshot(ctx, "cpu-a", decision.Request{Class: class})
+	for _, class := range []decision.ActionClass{"", diagnosticWithAction, decision.ActionSimulate, decision.ActionRemediate, decision.ActionAutonomous} {
+		snapshot, err := c.BuildDecisionSnapshot(ctx, "cpu-a", classRequest(class))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -317,7 +345,7 @@ func TestTheReadinessSnapshotOfANodeWithNoAcceleratorDetectedWhoseAgentIsSilent(
 		if err != nil {
 			t.Fatal(err)
 		}
-		if snapshot.AcceleratorPresence != "" || !snapshot.AgentSilentSince.IsZero() || plat.signCalls != 1 ||
+		if snapshot.AcceleratorPresence != "" || !snapshot.AgentSilentSince.IsZero() || plat.signCalls != 2 ||
 			strings.Contains(string(blob), "accelerator_presence") || strings.Contains(string(blob), "agent_silent_since") {
 			t.Errorf("%q: presence %q, agent silent since %v, %d reads", class, snapshot.AcceleratorPresence, snapshot.AgentSilentSince, plat.signCalls)
 		}
@@ -593,8 +621,9 @@ spec:
 // if the report names the profile the controller selected then; one that
 // names none, as agents send that report with or without a profile, is
 // stale as before. Fleet readiness returns the node for its state, and for
-// stale=true only where it is Unknown. Every other request is captured as
-// before.
+// stale=true only where it is Unknown. A Quick or Extended health check on a
+// node that never reported is captured and decided as readiness is; every
+// other request is captured as before.
 func TestTheReadinessSnapshotOfAGPUNodeThatNeverReported(t *testing.T) {
 	other := runtimeContractProfile()
 	other.Name, other.NodeSelector, other.ProfileUID = "nvidia-any", map[string]string{"gpu": "nvidia"}, "profile-uid-any"
@@ -689,8 +718,17 @@ func TestTheReadinessSnapshotOfAGPUNodeThatNeverReported(t *testing.T) {
 			if tc.report != noReport {
 				return
 			}
-			for _, class := range []decision.ActionClass{decision.ActionDiagnostic, decision.ActionSimulate, decision.ActionRemediate, decision.ActionAutonomous} {
-				snapshot, err := c.BuildDecisionSnapshot(ctx, "node-a", decision.Request{Class: class})
+			quick, err := c.BuildDecisionSnapshot(ctx, "node-a", decision.Request{Class: decision.ActionDiagnostic})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if quick.ProfileSelection != snapshot.ProfileSelection || profileName(quick.Profile) != profileName(snapshot.Profile) ||
+				quick.FirstReportDue != snapshot.FirstReportDue {
+				t.Fatalf("health check: selection %q, profile %q, first report due %v", quick.ProfileSelection, profileName(quick.Profile), quick.FirstReportDue)
+			}
+			sameDecision(t, "health check", decision.Evaluate(quick), got)
+			for _, class := range []decision.ActionClass{diagnosticWithAction, decision.ActionSimulate, decision.ActionRemediate, decision.ActionAutonomous} {
+				snapshot, err := c.BuildDecisionSnapshot(ctx, "node-a", classRequest(class))
 				if err != nil {
 					t.Fatal(err)
 				}

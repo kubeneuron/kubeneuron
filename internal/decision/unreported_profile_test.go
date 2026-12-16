@@ -84,10 +84,10 @@ func TestAGPUNodeThatNoProfileSelectsWaitsForAProfile(t *testing.T) {
 
 // A GPU node that one AcceleratorRuntimeProfile selects and that never
 // reported still has no evidence when it is observed, and its explanation
-// says that its first report is due and what to check if it does not come.
-// Only such a node is said to wait for it: not one whose report is stale,
-// not one whose report a preview withholds from a candidate profile, and not
-// to any other request.
+// says that its first report is due and what to check if it does not come,
+// and so does a Quick or Extended health check on it. Only such a node is
+// said to wait for it: not one whose report is stale, not one whose report a
+// preview withholds from a candidate profile, and not to any other request.
 func TestAGPUNodeThatAProfileSelectsWaitsForItsFirstReport(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	due := func(request Request) Snapshot {
@@ -98,7 +98,7 @@ func TestAGPUNodeThatAProfileSelectsWaitsForItsFirstReport(t *testing.T) {
 	}
 	const said = "a runtime profile selects this node; its agent has not sent the first accelerator report yet. " +
 		"If this does not change in a few minutes, check the agent pod on this node and its log"
-	for _, request := range []Request{{}, {Class: ActionObserve}} {
+	for _, request := range []Request{{}, {Class: ActionObserve}, {Class: ActionDiagnostic}} {
 		got := Evaluate(due(request))
 		if got.State != StateUnknown || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonEvidenceStale}) ||
 			!reflect.DeepEqual(got.RequiredActions, []string{"refresh_evidence"}) || len(got.AllowedActions) != 0 || got.Permitted() {
@@ -129,7 +129,7 @@ func TestAGPUNodeThatAProfileSelectsWaitsForItsFirstReport(t *testing.T) {
 	}
 	simulate, autonomous := reset, reset
 	simulate.Class, autonomous.Class = ActionSimulate, ActionAutonomous
-	for _, request := range []Request{{Class: ActionDiagnostic}, reset, simulate, autonomous} {
+	for _, request := range []Request{collectDiagnostics, reset, simulate, autonomous} {
 		before := due(request)
 		before.FirstReportDue = false
 		if got, want := Evaluate(due(request)), Evaluate(before); !reflect.DeepEqual(got, want) || got.Explanation != "" {

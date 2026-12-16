@@ -13,8 +13,9 @@ import (
 )
 
 // A node that shows NVIDIA GPUs and whose agent, which reports, registered
-// none stays Unknown with EvidenceStale when it is observed. Readiness says
-// that the agent does not see the GPUs and why, in the words of the
+// none stays Unknown with EvidenceStale when it is observed or a Quick or
+// Extended health check asks. Both say that the agent does not see the GPUs
+// and why, in the words of the
 // GPUVisibility condition, and asks to check how the agent reads them rather
 // than for fresh evidence, which such an agent cannot send. Any other request
 // finds no evidence, exactly as before, and an agent that no longer reports
@@ -38,7 +39,7 @@ func TestReadinessSaysWhyTheAgentSeesNoGPUs(t *testing.T) {
 		{"", unseen + "Check how the agent reads the GPUs (spec.agent.deviceAccess, and spec.agent.hostTooling with node-level actions; " +
 			"see docs/operations.md#nvidia-host-tooling-in-the-agent-daemonset) and the agent log on this node"},
 	} {
-		for _, request := range []Request{{}, {Class: ActionObserve}} {
+		for _, request := range []Request{{}, {Class: ActionObserve}, {Class: ActionDiagnostic}} {
 			got := Evaluate(gpuNode(request, tc.reason))
 			if got.State != StateUnknown || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonEvidenceStale}) ||
 				!reflect.DeepEqual(got.RequiredActions, []string{"check_agent_gpu_access"}) || got.Permitted() {
@@ -56,7 +57,7 @@ func TestReadinessSaysWhyTheAgentSeesNoGPUs(t *testing.T) {
 	}
 	simulate, autonomous := reset, reset
 	simulate.Class, autonomous.Class = ActionSimulate, ActionAutonomous
-	for _, request := range []Request{{Class: ActionDiagnostic}, reset, simulate, autonomous} {
+	for _, request := range []Request{collectDiagnostics, reset, simulate, autonomous} {
 		before := gpuNode(request, "")
 		before.AcceleratorPresence = ""
 		if got, want := Evaluate(gpuNode(request, "HostToolingNotConfigured")), Evaluate(before); !reflect.DeepEqual(got, want) {

@@ -278,8 +278,9 @@ const AcceleratorPresenceUnseen AcceleratorPresence = "unseen"
 // A nil Profile is meaningful: it means this node can be observed but no
 // reviewed runtime contract was selected.  A nil Report means evidence was
 // unavailable, which is Unknown rather than a permissive default, except for
-// a request that only observes a node with no accelerator detected or one
-// that no profile selects (see AcceleratorPresence and ProfileSelection).
+// a request judged as readiness (see JudgedAsReadiness) on a node with no
+// accelerator detected or one that no profile selects (see
+// AcceleratorPresence and ProfileSelection).
 type Snapshot struct {
 	Version      string    `json:"version"`
 	EvaluatedAt  time.Time `json:"evaluated_at"`
@@ -294,20 +295,20 @@ type Snapshot struct {
 	Profile              *config.AcceleratorRuntimeProfile `json:"profile,omitempty"`
 	// ProfileSelection is set by the builder where Profile is nil because no
 	// profile, or more than one, selects the node: for its report's vendor,
-	// or, for a request that observes a node that never reported, for the
-	// vendor of the GPUs its agent registered. With a Report it changes what
+	// or, for a request judged as readiness on a node that never reported,
+	// for the vendor of the GPUs its agent registered. With a Report it changes what
 	// the decision says, not the decision; without one, such a request is
 	// ObservedOnly rather than Unknown.
 	ProfileSelection ProfileSelection `json:"profile_selection,omitempty"`
-	// FirstReportDue is set by the builder, for a request that observes a
-	// node that never reported, where exactly one profile selects it for the
+	// FirstReportDue is set by the builder, for a request judged as readiness
+	// on a node that never reported, where exactly one profile selects it for the
 	// vendor of the GPUs its agent registered: Profile is that profile, and
 	// the agent's first report is due now that a profile selects its node.
 	// The node's evidence is missing all the same; only the explanation reads
 	// it.
 	FirstReportDue bool `json:"first_report_due,omitempty"`
-	// AcceleratorPresence is set by the builder, for a request that observes
-	// the node, where Report is nil because no accelerator was detected on
+	// AcceleratorPresence is set by the builder, for a request judged as
+	// readiness, where Report is nil because no accelerator was detected on
 	// the node. Only such a request reads it.
 	AcceleratorPresence AcceleratorPresence `json:"accelerator_presence,omitempty"`
 	// GPUVisibilityReason is set by the builder where AcceleratorPresence is
@@ -477,10 +478,10 @@ func Evaluate(s Snapshot) Result {
 	// A node with no accelerator detected has nothing to assess, whether or
 	// not its agent still reports: the builder finds that out from what the
 	// agent registered when it last reported and from what the node shows
-	// now. That is an answer for observing the node only; a node on which no
-	// agent ever registered, and any other request, still needs an agent
-	// that reports.
-	if observing(s.Request) && s.Report == nil && s.AcceleratorPresence == AcceleratorPresenceNone && agentRegistered(s) {
+	// now. That is an answer for a request judged as readiness only; a node
+	// on which no agent ever registered, and any other request, still needs
+	// an agent that reports.
+	if JudgedAsReadiness(s) && s.Report == nil && s.AcceleratorPresence == AcceleratorPresenceNone && agentRegistered(s) {
 		return finalize(result, StateNotApplicable, []ReasonCode{ReasonNoAccelerators}, s)
 	}
 	if !agentHealthy(s) {
@@ -596,6 +597,17 @@ func runtimeUnattested(err error, report types.AgentAcceleratorReport) bool {
 // observing reports whether the request only observes the node.
 func observing(request Request) bool {
 	return request.Class == "" || request.Class == ActionObserve
+}
+
+// JudgedAsReadiness reports whether a request on a node that has sent no
+// accelerator report gets the decision that readiness gives there: one that
+// observes the node, and a diagnostic with no accelerator action, such as a
+// Quick or Extended health check, on a node whose agent is not known to
+// refuse to start. Readiness answers that refusal alone, and the reason it
+// gives the diagnostic is not one for a node that may have GPUs. The builder
+// fills the fields that this decision reads for such a request only.
+func JudgedAsReadiness(s Snapshot) bool {
+	return observing(s.Request) || (diagnosing(s.Request) && agentStartRefusedExplanation(s) == "")
 }
 
 // diagnosing reports whether the request is a diagnostic with no accelerator
@@ -1029,7 +1041,7 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 			}
 		case ReasonEvidenceStale:
 			switch {
-			case observing(s.Request) && s.Report == nil && s.FirstReportDue:
+			case JudgedAsReadiness(s) && s.Report == nil && s.FirstReportDue:
 				out = append(out, "a runtime profile selects this node; its agent has not sent the first accelerator report yet. "+
 					"If this does not change in a few minutes, check the agent pod on this node and its log")
 			case agentSeesNoGPUs(s):
@@ -1038,10 +1050,37 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 				out = append(out, denialExplanation(s))
 			case s.Report != nil && s.Profile != nil && agentHealthy(s):
 				out = append(out, staleReportExplanation(s))
+			case agentSendsNoReport(s):
+				out = append(out, "the agent on this node reports in, but it registered no GPUs and has sent no accelerator report. Check the agent log on this node")
+			}
+		case ReasonSnapshotIncomplete:
+			if noCurrentRecord(s) {
+				out = append(out, "KubeNeuron has no current record of node "+s.Node.Name+": the cluster lists it, but no KubeNeuron agent has registered from it since it joined the cluster. "+
+					"Until one does, KubeNeuron assesses nothing on this node. Check the agent Pod on the node: kubectl -n <namespace> get pods -l kubeneuron.io/agent=true --field-selector spec.nodeName="+s.Node.Name+
+					" (<namespace> is the namespace the KubeNeuron agents run in)")
 			}
 		}
 	}
 	return strings.Join(out, ". ")
+}
+
+// agentSendsNoReport reports whether a request judged as readiness finds no
+// report on a node whose agent reports in and registered no GPU, where the
+// builder found out nothing about the node's accelerators: the Kubernetes
+// Node shows an accelerator that is not NVIDIA's, or it could not be read.
+func agentSendsNoReport(s Snapshot) bool {
+	return JudgedAsReadiness(s) && s.Report == nil && agentHealthy(s) && len(s.Node.GPUs) == 0 &&
+		s.AcceleratorPresence == "" && !s.FirstReportDue
+}
+
+// noCurrentRecord reports whether the snapshot names a node and carries
+// neither a UID for it nor an agent heartbeat: the builder captures that for
+// a node the cluster lists and from which no agent registered since it
+// joined the cluster. An agent registration without a UID (the panel demo's
+// stand-in authenticator gives none) is not such a node.
+func noCurrentRecord(s Snapshot) bool {
+	return !s.EvaluatedAt.IsZero() && strings.TrimSpace(s.Node.Name) != "" && strings.TrimSpace(s.Node.UID) == "" &&
+		s.Node.AgentLastSeen.IsZero()
 }
 
 // staleUnderDenial reports whether the stale report of a node that a profile
@@ -1069,10 +1108,10 @@ func staleReportExplanation(s Snapshot) string {
 		". The agent still reports in, but has sent no newer accelerator report. Check the agent log on this node"
 }
 
-// agentSeesNoGPUs reports whether an observe request finds no report on a node
-// that shows NVIDIA GPUs and whose agent registered none.
+// agentSeesNoGPUs reports whether a request judged as readiness finds no
+// report on a node that shows NVIDIA GPUs and whose agent registered none.
 func agentSeesNoGPUs(s Snapshot) bool {
-	return observing(s.Request) && s.Report == nil && s.AcceleratorPresence == AcceleratorPresenceUnseen
+	return JudgedAsReadiness(s) && s.Report == nil && s.AcceleratorPresence == AcceleratorPresenceUnseen
 }
 
 // unseenExplanation says that the agent does not see the node's NVIDIA GPUs

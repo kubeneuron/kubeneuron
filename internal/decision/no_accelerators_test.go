@@ -12,8 +12,9 @@ import (
 )
 
 // A node with no accelerator detected has nothing to assess when it is
-// observed: NotApplicable, with no required action, and it permits nothing.
-// Any other request on it finds no evidence, exactly as before, and so does
+// observed, or when a Quick or Extended health check asks: NotApplicable,
+// with no required action, and it permits nothing. Any other request on it
+// finds no evidence, exactly as before, and so does
 // observing a node the builder found nothing out about. A stop still comes
 // first, and a node on which no agent ever registered is never taken for a
 // node without GPUs (for one whose agent no longer reports, see
@@ -28,7 +29,7 @@ func TestANodeWithNoAcceleratorDetectedIsNotApplicable(t *testing.T) {
 		s.Report, s.Profile, s.AcceleratorPresence, s.Request = nil, nil, presence, request
 		return s
 	}
-	for _, request := range []Request{{}, {Class: ActionObserve}} {
+	for _, request := range []Request{{}, {Class: ActionObserve}, {Class: ActionDiagnostic}} {
 		got := Evaluate(cpu(request, AcceleratorPresenceNone))
 		if got.State != StateNotApplicable || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonNoAccelerators}) ||
 			len(got.RequiredActions) != 0 || len(got.AllowedActions) != 0 || got.Permitted() {
@@ -45,7 +46,7 @@ func TestANodeWithNoAcceleratorDetectedIsNotApplicable(t *testing.T) {
 	}
 	simulate, autonomous := reset, reset
 	simulate.Class, autonomous.Class = ActionSimulate, ActionAutonomous
-	for _, request := range []Request{{Class: ActionDiagnostic}, reset, simulate, autonomous} {
+	for _, request := range []Request{collectDiagnostics, reset, simulate, autonomous} {
 		got, before := Evaluate(cpu(request, AcceleratorPresenceNone)), Evaluate(cpu(request, ""))
 		if !reflect.DeepEqual(got, before) {
 			t.Errorf("%q reads the presence:\n got %#v\nwant %#v", request.Class, got, before)
@@ -55,8 +56,10 @@ func TestANodeWithNoAcceleratorDetectedIsNotApplicable(t *testing.T) {
 		}
 	}
 
+	// Where the builder found nothing out, the agent that registered no GPU
+	// is named.
 	got := Evaluate(cpu(Request{Class: ActionObserve}, ""))
-	if got.State != StateUnknown || got.HumanSummary != "Unknown: EvidenceStale" || got.Explanation != "" {
+	if got.State != StateUnknown || got.Explanation != "the agent on this node reports in, but it registered no GPUs and has sent no accelerator report. Check the agent log on this node" {
 		t.Errorf("observing without a presence: %s %q %q", got.State, got.HumanSummary, got.Explanation)
 	}
 
@@ -86,8 +89,9 @@ func TestANodeWithNoAcceleratorDetectedIsNotApplicable(t *testing.T) {
 }
 
 // A node with no accelerator detected whose agent no longer reports is
-// NotApplicable all the same when it is observed, from what its agent
-// registered when it last reported, and the explanation says when that was.
+// NotApplicable all the same when it is observed or a Quick or Extended
+// health check asks, from what its agent registered when it last reported,
+// and the explanation says when that was.
 // Only the node's AgentLastSeen decides, not AgentSilentSince. A node on
 // which no agent ever registered, or whose agent registered later than the
 // snapshot was taken, still needs an agent that reports, and so does any
@@ -108,7 +112,7 @@ func TestANodeWithNoAcceleratorDetectedWhoseAgentIsSilent(t *testing.T) {
 		}
 		return s
 	}
-	for _, request := range []Request{{}, {Class: ActionObserve}} {
+	for _, request := range []Request{{}, {Class: ActionObserve}, {Class: ActionDiagnostic}} {
 		got := Evaluate(silent(request, AcceleratorPresenceNone))
 		if got.State != StateNotApplicable || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonNoAccelerators}) ||
 			len(got.RequiredActions) != 0 || len(got.AllowedActions) != 0 || got.Permitted() {
@@ -130,15 +134,12 @@ func TestANodeWithNoAcceleratorDetectedWhoseAgentIsSilent(t *testing.T) {
 	}
 	simulate, autonomous := reset, reset
 	simulate.Class, autonomous.Class = ActionSimulate, ActionAutonomous
-	for _, request := range []Request{{Class: ActionDiagnostic}, reset, simulate, autonomous} {
+	for _, request := range []Request{collectDiagnostics, reset, simulate, autonomous} {
 		got, before := Evaluate(silent(request, AcceleratorPresenceNone)), Evaluate(silent(request, ""))
 		if !reflect.DeepEqual(got, before) {
 			t.Errorf("%q reads the presence:\n got %#v\nwant %#v", request.Class, got, before)
 		}
 		want := "Unknown: NoHealthyAgent"
-		if request.Class == ActionDiagnostic {
-			want += " — " + healthCheckAgentSilentText("cpu-a", "2026-11-29T11:49:00Z")
-		}
 		if got.State != StateUnknown || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{ReasonNoHealthyAgent}) || got.HumanSummary != want {
 			t.Errorf("%q: %s %v %q, want %q", request.Class, got.State, got.ReasonCodes, got.HumanSummary, want)
 		}

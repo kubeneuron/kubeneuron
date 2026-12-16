@@ -86,9 +86,11 @@ func TestQuickHealthCheckDecisionsFromTheControllerSnapshot(t *testing.T) {
 			edit: func(_ context.Context, _ *testing.T, f healthCheckNode) {
 				f.platform.set("gpu-b", map[string]string{"pool": "a100"})
 			},
-			state:   decision.StateUnknown,
-			codes:   []decision.ReasonCode{decision.ReasonSnapshotIncomplete},
-			outcome: "Unknown: SnapshotIncomplete",
+			state: decision.StateUnknown,
+			codes: []decision.ReasonCode{decision.ReasonSnapshotIncomplete},
+			outcome: "Unknown: SnapshotIncomplete — KubeNeuron has no current record of node gpu-b: the cluster lists it, but no KubeNeuron agent has registered from it since it joined the cluster. " +
+				"Until one does, KubeNeuron assesses nothing on this node. Check the agent Pod on the node: " +
+				"kubectl -n <namespace> get pods -l kubeneuron.io/agent=true --field-selector spec.nodeName=gpu-b (<namespace> is the namespace the KubeNeuron agents run in)",
 		},
 		{
 			name: "an incident step holds the node's action lease",
@@ -213,7 +215,7 @@ func TestQuickHealthCheckDecisionsFromTheControllerSnapshot(t *testing.T) {
 			noReport:    true,
 			state:       decision.StateUnknown,
 			codes:       []decision.ReasonCode{decision.ReasonEvidenceStale},
-			outcome:     "Unknown: EvidenceStale",
+			outcome:     "Unknown: EvidenceStale — the agent on this node reports in, but it registered no GPUs and has sent no accelerator report. Check the agent log on this node",
 			nextActions: []string{"refresh_evidence"},
 		},
 	} {

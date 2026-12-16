@@ -182,8 +182,10 @@ func (c *Controller) buildDecisionSnapshot(ctx context.Context, nodeName string,
 		// detected whose agent is silent, names the profile of a GPU node
 		// whose first report is due, and says why the agent that reports
 		// from a node with NVIDIA GPUs sees none and which profile selects
-		// that node; every other request is captured as before.
-		if request.Class == decision.ActionObserve {
+		// that node. A Quick or Extended health check is decided there as
+		// readiness is, unless the node's agent refuses to start; every other
+		// request, and one with no class, is captured as before.
+		if request.Class != "" && decision.JudgedAsReadiness(snapshot) {
 			snapshot.AcceleratorPresence = c.acceleratorPresence(ctx, node)
 			switch {
 			case snapshot.AcceleratorPresence == decision.AcceleratorPresenceNone && decision.AgentSilent(snapshot):
