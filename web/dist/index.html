@@ -708,6 +708,21 @@ function rowActions(inc, help, decided){
     out += `<button class="btn" data-action="acknowledge" data-id="${esc(inc.id)}" data-version="${Number(inc.resource_version)||0}">Acknowledge</button> <button class="btn" data-action="resolve" data-id="${esc(inc.id)}" data-version="${Number(inc.resource_version)||0}">Resolve</button>`;
   return out;
 }
+// healthCheckControl is the drawer's way to the Health check form for the
+// incident's node; an incident that names no node has none.
+function healthCheckControl(inc){
+  const node = (inc.target || {}).node;
+  return node ? ` <button class="btn" data-action="health-check-node" data-node="${esc(inc.target.node)}">Health check for this node</button>` : "";
+}
+// openHealthCheck fills only the form's node and shows Operations; it requests
+// nothing itself. The profile and the reason are left as the reader set them.
+function openHealthCheck(node){
+  closeDrawer();
+  $("healthNode").value = node;
+  $("healthNode").setAttribute("aria-invalid", "false");
+  // Setting the hash it already has fires no hashchange.
+  if(location.hash === "#/operations") route(); else location.hash = "#/operations";
+}
 function renderIncidents(){
   const f = FILTERS.find(x => x[0] === filter) || FILTERS[0];
   $("chips").innerHTML = FILTERS.map(([key,label,fn]) => {
@@ -1635,7 +1650,7 @@ async function renderDrawer(){
   $("dState").className = "pill " + esc(inc.state);
   $("dState").textContent = inc.state.replace("_"," ");
   $("dId").textContent = inc.id;
-  $("dActions").innerHTML = rowActions(inc, true, d.decision);
+  $("dActions").innerHTML = rowActions(inc, true, d.decision) + healthCheckControl(inc);
   $("dMeta").innerHTML = [
     ["Class", `<span class="mono">${esc(inc.class)}</span>`],
     ["Node", `<span class="mono">${esc(inc.target.node)}</span>`],
@@ -1773,6 +1788,7 @@ const ACTIONS = {
   "recompute-impact": d => recomputeImpact(d.id),
   "retry-impact": d => retryImpact(d.id, Number(d.round) || 0),
   "toggle-impact-items": d => toggleImpactItems(d.key),
+  "health-check-node": d => openHealthCheck(d.node),
   // Controls whose action takes no value.
   "sign-in-token": () => saveToken(),
   "pause": () => setPause(true),

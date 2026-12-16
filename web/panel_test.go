@@ -354,14 +354,14 @@ const {id, tags} = JSON.parse(process.argv[1]);
 var filter = "";
 const calls = [];
 for (const name of ["openDrawer", "decide", "acknowledgeIncident", "resolveIncident", "renderIncidents", "showPreview", "createPreview", "revokeCandidate",
-  "cancelHealthCheck", "createIncidentFromSimulation", "showAutonomy", "attachAutonomySimulation", "approveAutonomy", "mutateAutonomy", "recomputeImpact", "retryImpact", "toggleImpactItems",
+  "cancelHealthCheck", "createIncidentFromSimulation", "showAutonomy", "attachAutonomySimulation", "approveAutonomy", "mutateAutonomy", "recomputeImpact", "retryImpact", "toggleImpactItems", "openHealthCheck",
   "saveToken", "setPause", "logout", "loadReadiness", "uploadCandidate", "requestHealthCheck", "createSimulation", "createAutonomyPlan", "loadAudit",
   "closeDrawer", "refreshDecidedIncident"]) {
   globalThis[name] = (...args) => calls.push([name, ...args]);
 }
 globalThis.sessionStorage = {setItem: (...args) => calls.push(["sessionStorage.setItem", ...args])};
 ` + actions + `
-const scope = {inc: {id, resource_version: 7}, e: {id}, candidate: {id, resource_version: 7}, run: {id, resource_version: 7},
+const scope = {inc: {id, resource_version: 7, target: {node: id}}, e: {id}, candidate: {id, resource_version: 7}, run: {id, resource_version: 7},
   sim: {id, resource_version: 7}, plan: {id}, key: id, round: 3};
 const decode = v => v.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 const out = {actions: Object.keys(ACTIONS), tags: []};
@@ -544,7 +544,7 @@ func TestPanelApprovalHelpIsInTheDrawerAndOnceAboveTheTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := string(raw)
-	if !strings.Contains(page, `$("dActions").innerHTML = rowActions(inc, true, d.decision);`) {
+	if !strings.Contains(page, `$("dActions").innerHTML = rowActions(inc, true, d.decision) + healthCheckControl(inc);`) {
 		t.Error("the drawer does not ask rowActions for the help")
 	}
 	if !strings.Contains(page, `<td class="ta-r ws-nw">${rowActions(inc)}</td>`) {

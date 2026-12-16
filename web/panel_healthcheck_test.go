@@ -200,3 +200,73 @@ process.stdout.write(JSON.stringify(out));
 		t.Errorf("sessions ended %d on 403 and %d on 401, want 0 and 1", got[0].Ended, got[1].Ended)
 	}
 }
+
+// The incident drawer offers the Health check form for the incident's node,
+// in every state, and nothing for an incident that names no node.
+func TestPanelDrawerOffersTheHealthCheckOnlyForANode(t *testing.T) {
+	const label = ">Health check for this node</button>"
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `$("dActions").innerHTML = rowActions(inc, true, d.decision) + healthCheckControl(inc);`) {
+		t.Fatal("the drawer does not add the Health check control")
+	}
+	node := "gpu-a'\"</button><b>x</b>&amp;"
+	var got map[string]string
+	panelScript(t, []string{"healthCheckControl"}, `
+const node = JSON.parse(process.argv[1]);
+const out = {};
+for (const state of ["AWAITING_APPROVAL", "EXECUTING", "RESOLVED", "CLOSED"]) out[state] = healthCheckControl({id: "i-1", state, target: {node}});
+out.empty = healthCheckControl({id: "i-2", state: "RESOLVED", target: {node: ""}});
+out.noTarget = healthCheckControl({id: "i-3", state: "RESOLVED"});
+process.stdout.write(JSON.stringify(out));
+`, node, &got)
+	want := `data-action="health-check-node" data-node="gpu-a&#39;&quot;&lt;/button&gt;&lt;b&gt;x&lt;/b&gt;&amp;amp;"`
+	for _, state := range []string{"AWAITING_APPROVAL", "EXECUTING", "RESOLVED", "CLOSED"} {
+		if c := got[state]; strings.Count(c, "<button") != 1 || !strings.Contains(c, want) || !strings.HasSuffix(c, label) {
+			t.Errorf("%s: %q, want one button with the node escaped", state, c)
+		}
+	}
+	if got["empty"] != "" || got["noTarget"] != "" {
+		t.Errorf("an incident without a node got %q and %q, want no control", got["empty"], got["noTarget"])
+	}
+}
+
+// The control fills only the node, closes the drawer and shows Operations; it
+// sends no request of its own and leaves the profile and the reason as they are.
+func TestPanelDrawerHealthCheckFillsTheNodeOnly(t *testing.T) {
+	var got []struct {
+		Node, Invalid, Reason, Profile, Hash string
+		Closed, Routed                       int
+		Calls                                []string
+	}
+	healthCheckForm(t, `
+const out = [];
+for (const hash of ["#/incidents", "#/operations"]) {
+  let closed = 0, routed = 0;
+  globalThis.closeDrawer = () => { closed++; };
+  globalThis.route = () => { routed++; };
+  globalThis.location = {hash};
+  $("healthNode").value = "older-node"; $("healthNode").setAttribute("aria-invalid", "true");
+  $("healthReason").value = hash === "#/operations" ? "typed before" : "";
+  $("healthProfile").value = hash === "#/operations" ? "Quick" : "Passive";
+  calls.length = 0;
+  openHealthCheck("gpu-node-7");
+  out.push({Node: $("healthNode").value, Invalid: $("healthNode").attrs["aria-invalid"], Reason: $("healthReason").value,
+    Profile: $("healthProfile").value, Hash: location.hash, Closed: closed, Routed: routed, Calls: calls.slice()});
+}
+process.stdout.write(JSON.stringify(out));
+`, &got, "openHealthCheck")
+	for i, want := range []struct{ reason, profile string }{{"", "Passive"}, {"typed before", "Quick"}} {
+		g := got[i]
+		if g.Node != "gpu-node-7" || g.Invalid != "false" || g.Reason != want.reason || g.Profile != want.profile ||
+			g.Hash != "#/operations" || g.Closed != 1 || len(g.Calls) != 0 {
+			t.Errorf("case %d: %+v", i, g)
+		}
+	}
+	// From another view the hash change routes; on Operations it calls route.
+	if got[0].Routed != 0 || got[1].Routed != 1 {
+		t.Errorf("route calls %d and %d, want 0 and 1", got[0].Routed, got[1].Routed)
+	}
+}
