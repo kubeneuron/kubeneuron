@@ -1207,8 +1207,11 @@ missing roles carries the header `KubeNeuron-Refusal: roles`; its body names
 the roles the request needs and, for a Kubernetes token, those the token
 lacks, and no group or name of the token. If the cluster cannot be asked, the
 answer is `503`. Queued runs use the existing durable agent action queue, so
-loss, timeout, cancellation, global pause, and unsupported work end in an
-explicit auditable state rather than an implicit success. Generic health-check
+loss, timeout, cancellation, a global pause, a switch to DryRun or a node
+pause while the run waits for an agent, and unsupported work end in an
+explicit auditable state rather than an implicit success. A run whose action
+used up its lease retry budget, or whose action is no longer in the action
+queue, ends `failed`. Generic health-check
 responses contain a safe summary plus an evidence digest, never raw agent
 command output.
 

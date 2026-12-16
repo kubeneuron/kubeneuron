@@ -2568,6 +2568,10 @@ notification that the restore keeps failing.
     DCGM client, which is the default, the readiness decision is the same and
     its explanation says how to set DCGM diagnostics up; a Quick or Extended
     health check there is `Blocked` with reason `RuntimeNotReady`.
+    A check that is requested before the node's report shows that the client
+    is missing can be admitted; it then ends `failed`; when the agent reports
+    that it has no DCGM client, the outcome says that the DCGM diagnostic did
+    not start for that reason.
 
     When the DCGM diagnostic of a Quick health check fails, KubeNeuron
     records the health check as `failed`, and its summary names the DCGM
