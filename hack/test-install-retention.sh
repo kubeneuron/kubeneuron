@@ -169,6 +169,8 @@ if grep -Eq '^--allow-node-level-actions(=true)?$' <<<"$cloud_args"; then
 	fail "fresh cloud install enabled node-level actions"
 fi
 claim_uid=$("$KUBECTL_BIN" -n "$namespace" get pvc "$name-controller-state" -o jsonpath='{.metadata.uid}')
+retained_line="this installation uses the SQLite PVC $name-controller-state that an earlier uninstall retained"
+if grep -Fq -e "$retained_line" -e "still paused" "$work/install.log"; then fail "a fresh install said it uses a retained claim"; fi
 token_versions() { "$KUBECTL_BIN" -n "$namespace" get secret "$name-operator-api-token" "$name-webhook-token" -o jsonpath='{.items[*].metadata.resourceVersion}'; }
 tokens=$(token_versions)
 # The Secrets the installer creates carry its labels: an uninstall deletes
@@ -396,11 +398,16 @@ if grep -Fq -e "$user_hash" -f "$work/token" "$work/uninstall-replaced.log"; the
 # Another client changes the webhook token, replaces the legacy playbook
 # and, under --delete-data, changes the metrics claim, each between the
 # uninstall's read of it and its DELETE. The uninstall keeps them and says
-# so; run again, it deletes them.
+# so; run again, it deletes them. The controller takes the journal-dir
+# label off nodes without an accelerator, so the nodes are labelled again
+# just before the uninstall reads which of them carry it.
 mkdir "$work/racing-bin"
 cat >"$work/racing-bin/kubectl" <<SH
 #!/usr/bin/env bash
 kubectl=$(printf '%q' "$(command -v "$KUBECTL_BIN")")
+if [[ "\${1-} \${2-} \${3-} \${4-}" == "get nodes -l kubeneuron.io/journal-dir" ]]; then
+	"\$kubectl" label nodes --all kubeneuron.io/journal-dir=run --overwrite >/dev/null
+fi
 case "\${1-} \${2-} \${3-}" in
 "delete --raw /api/v1/namespaces/$namespace/secrets/$name-webhook-token")
 	"\$kubectl" -n $namespace label secret $name-webhook-token kind-test/race=changed >/dev/null ;;
@@ -439,6 +446,9 @@ for log in uninstall uninstall-again; do
 	if grep -Fq -e "$user_hash" -f "$work/token" "$work/$log.log"; then fail "uninstall printed the content of a Secret"; fi
 done
 [[ -z $("$KUBECTL_BIN" get nodes -l kubeneuron.io/journal-dir -o name) ]] || fail "uninstall left the journal-dir node label"
+# The nodes carried the label at the first uninstall only.
+grep -Fq "removed the kubeneuron.io/journal-dir node label" "$work/uninstall.log" || fail "uninstall did not say it removed the journal-dir node label"
+if grep -Fq journal-dir "$work/uninstall-again.log"; then fail "a second uninstall spoke of a journal-dir node label no node carried"; fi
 [[ $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-controller-state" -o jsonpath='{.metadata.uid}') == "$claim_uid" ]] || fail "PVC identity changed on uninstall"
 [[ $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-metrics-store" -o jsonpath='{.metadata.uid}') == "$metrics_uid" ]] || fail "uninstall without --delete-data removed the metrics claim"
 grep -Fq "kubectl delete pvc $name-metrics-store -n $namespace" "$work/uninstall.log" || fail "uninstall did not say how to erase the retained metrics"
@@ -447,6 +457,9 @@ grep -Fq "kubectl delete pvc $name-metrics-store -n $namespace" "$work/uninstall
 [[ -z $("$KUBECTL_BIN" get gpuplaybook "$name-legacy" --ignore-not-found -o name) ]] || fail "own legacy playbook survived"
 install
 [[ $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-controller-state" -o jsonpath='{.metadata.uid}') == "$claim_uid" ]] || fail "reinstall replaced PVC"
+if ! grep -Fq "$retained_line" "$work/install.log" || ! grep -Fq "If automation was paused before the uninstall, it is still paused" "$work/install.log"; then
+	fail "a reinstall did not say it uses the retained claim"
+fi
 grep -Fxq "  Sign in       unchanged: the $name-panel-users Secret was kept" "$work/install.log" &&
 	[[ $("$KUBECTL_BIN" get kubeneuron "$name" -o jsonpath='{.spec.auth.users.name}') == "$name-panel-users" ]] ||
 	fail "a reinstall did not sign in with the kept panel account"

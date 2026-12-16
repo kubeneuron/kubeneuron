@@ -35,7 +35,9 @@ kubectl config current-context
 kubectl get kubeneurons -o custom-columns='NAME:.metadata.name,RUNTIME-NAMESPACE:.spec.namespace'
 ```
 
-1. Pause new repairs with `kubeneuronctl pause`. List incidents with
+1. Pause new repairs with `kubeneuronctl pause`. The pause is kept with the
+   store: after a reinstall that uses the kept store again, automation stays
+   paused until you run `kubeneuronctl resume`. List incidents with
    `kubeneuronctl incidents`. For each open replacement, run
    `kubeneuronctl incidents show <id>` to see the recorded add-first successor,
    its pool and its phase. Before uninstalling, confirm that each replacement
@@ -186,6 +188,21 @@ kubectl get kubeneurons -o custom-columns='NAME:.metadata.name,RUNTIME-NAMESPACE
    If you do not need the stored data, repeat `install.sh --uninstall` with
    `--delete-data` instead; it removes the installation and its managed volume
    claims. The script asks for confirmation; in a non-interactive run add `--yes`.
+
+### After a reinstall that keeps the data
+
+A reinstall with the same name, namespace and storage settings uses the kept store again. The installer then prints `this installation uses the SQLite PVC <pvc> that an earlier uninstall retained`. Check with `kubeneuronctl status` and `kubeneuronctl incidents` that the incidents and health-check records are back. Three things need a step from you.
+
+1. **Port-forward and tokens.** Start the port-forward again and load the token again with the commands the installer prints. A port-forward from before the uninstall points at a deleted Pod. Where the uninstall deleted a token Secret, the reinstall generated a new token and the earlier one is rejected; this also holds for the webhook token, so give the new one to whatever sends alerts to KubeNeuron. A token Secret that the uninstall kept is used again.
+2. **Pause.** If you paused automation before the uninstall, it is still paused: `kubeneuronctl status` shows `automation paused: true`. Check the incidents with `kubeneuronctl incidents`, then run `kubeneuronctl resume`.
+3. **Panel accounts.** Where the uninstall deleted `<name>-panel-users`, the reinstall created a new one with a newly generated first account, and the accounts you saved in step 3 do not sign in until you put them back. `kubectl apply -f panel-users.yaml` fails with a `Conflict`, because the saved file carries the `resourceVersion` and `uid` of the deleted Secret. Merge only the saved accounts into the new Secret. For the default installation, run this in the directory with the saved file (it needs `jq`):
+
+   ```sh
+   kubectl create --dry-run=client -o json -f panel-users.yaml | jq '{data}' |
+     kubectl -n kube-neuron patch secret kubeneuron-panel-users --type=merge --patch-file=/dev/stdin
+   ```
+
+   A saved account replaces the account of the same name in the new Secret. If that is the generated first account, the password in `<name>-panel-admin` no longer signs in. An account that is only in the new Secret stays: if the saved file has no account with the first account's name, the generated one keeps signing in with the password in `<name>-panel-admin`. On each controller Pod, the saved passwords work once the kubelet updates the mounted Secret; until then a sign-in returns 401. The new Secret keeps its `install.sh` label, so the next uninstall deletes it again: save the list again before that. Delete `panel-users.yaml` once sign-in works: it holds the password hashes.
 
 ## Remove the installation and clean up its data
 

@@ -582,8 +582,11 @@ if ((UNINSTALL)); then
 	remaining_installations=$(kubectl get kubeneuron -o name)
 	if [[ -z $remaining_installations ]]; then
 		cleanup_step="removing the journal directory label"
+		labelled_nodes=$(kubectl get nodes -l kubeneuron.io/journal-dir -o name)
 		kubectl label nodes --all kubeneuron.io/journal-dir- >/dev/null
-		say "removed the kubeneuron.io/journal-dir node label"
+		# Only the controller of an installation with accelerator nodes sets
+		# the label, so there may be none to remove.
+		[[ -z $labelled_nodes ]] || say "removed the kubeneuron.io/journal-dir node label"
 	else
 		say "left the kubeneuron.io/journal-dir node label: another KubeNeuron installation uses it"
 		if ((DELETE_DATA)); then
@@ -2050,6 +2053,7 @@ if ((ALLOW_GPU_NODES)); then
 	allow_gpu_json=',"allowGPUNodes":true'
 	allow_gpu_yaml=$'\n    allowGPUNodes: true'
 fi
+retained_claim_uid=""
 if [[ -n $existing_cr ]]; then
 	say "updating the images of the existing installation $NAME; the rest of its spec is kept"
 	kubectl patch kubeneuron "$NAME" --type merge >/dev/null \
@@ -2060,6 +2064,12 @@ if [[ -n $existing_cr ]]; then
 			-p "[{\"op\":\"add\",\"path\":\"/spec/observability\",\"value\":{\"collector\":{\"mode\":\"$observability_mode\"},\"store\":{\"mode\":\"$observability_mode\"},\"grafana\":{\"mode\":\"$observability_mode\"}}}]"
 	fi
 else
+# A SQLite claim that an uninstall retained for this name: the operator gives
+# it to the new installation. Whether it did is read after Ready, by its uid.
+retained_claim=$(kubectl -n "$NS" get pvc "$NAME-controller-state" --ignore-not-found \
+	-o jsonpath='{.metadata.uid}|{.metadata.annotations.kubeneuron\.io/retain-state-for}|{.metadata.annotations.kubeneuron\.io/retain-state-uid}|{.metadata.ownerReferences[*].uid}' 2>/dev/null) || retained_claim=""
+IFS='|' read -r claim_uid_read retained_for retained_from claim_owners <<<"$retained_claim" || :
+[[ -z $claim_uid_read || $retained_for != "$NAME" || -z $retained_from || -n $claim_owners ]] || retained_claim_uid=$claim_uid_read
 kubectl apply -f - >/dev/null <<EOF
 apiVersion: kubeneuron.io/v1alpha1
 kind: KubeNeuron
@@ -2232,6 +2242,22 @@ if [[ $ready != True || -z $generation || $observed != "$generation" || -n $pend
 		die "The installation did not become Ready in 5 minutes. Its conditions and the Pods that cannot be scheduled are printed above. To see why a Pod waits, run kubectl -n $NS describe pod $(first_pod "$unscheduled")"
 fi
 
+# The installation's uid, for the claim and the earlier cluster roles below.
+root_uid=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.metadata.uid}') || die "could not read KubeNeuron $NAME"
+
+# Only a claim that the new installation now owns, with the uid read before it
+# was created: one the operator refused to take keeps the installation from
+# Ready, and a claim made since has another uid.
+retained_claim_used=0
+if [[ -n $retained_claim_uid ]]; then
+	claim_now=$(kubectl -n "$NS" get pvc "$NAME-controller-state" --ignore-not-found \
+		-o jsonpath='{.metadata.uid}|{.metadata.ownerReferences[*].uid}' 2>/dev/null) || claim_now=""
+	if [[ -n $root_uid && $claim_now == "$retained_claim_uid|$root_uid" ]]; then
+		retained_claim_used=1
+		say "this installation uses the SQLite PVC $NAME-controller-state that an earlier uninstall retained"
+	fi
+fi
+
 # Before this release, the operator made the cluster role <name>-controller
 # for the controller of each installation, with a binding of the same name.
 # They still give the controller the rights of that release, and this
@@ -2240,7 +2266,6 @@ fi
 # it has bound the controller to the cluster roles of the install manifest
 # and found that they exist. Only the two the operator made for this
 # installation are.
-root_uid=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.metadata.uid}') || die "could not read KubeNeuron $NAME"
 earlier=()
 for kind in clusterrolebinding clusterrole; do
 	owner=$(kubectl get "$kind" "$NAME-controller" --ignore-not-found -o jsonpath='{.metadata.ownerReferences[?(@.controller==true)].uid}') ||
@@ -2398,6 +2423,8 @@ cat <<EOF
 
 Next steps
 EOF
+((retained_claim_used == 0)) ||
+	echo '  If automation was paused before the uninstall, it is still paused: check kubeneuronctl status. Start the port-forward and load the token again with the commands below.'
 
 release_page="https://github.com/kubeneuron/kubeneuron/releases"
 case $(uname -s) in

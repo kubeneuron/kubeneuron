@@ -716,6 +716,9 @@ jobs:
       - name: Installer names the Pods it installed that do not run
         run: make test-install-pending
 
+      - name: Installer says when a reinstall uses the retained SQLite claim, and uninstall when it removed the journal label
+        run: make test-install-retained-store
+
       - name: Released installer takes its image digests only from the release
         run: make test-install-stamp
 
