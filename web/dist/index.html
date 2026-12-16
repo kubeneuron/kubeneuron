@@ -718,6 +718,8 @@ function healthCheckControl(inc){
 // nothing itself. The profile and the reason are left as the reader set them.
 function openHealthCheck(node){
   closeDrawer();
+  // A device ID typed for another node does not belong to this one.
+  if($("healthNode").value.trim() !== node) $("healthDevice").value = "";
   $("healthNode").value = node;
   $("healthNode").setAttribute("aria-invalid", "false");
   // Setting the hash it already has fires no hashchange.

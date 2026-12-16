@@ -270,3 +270,27 @@ process.stdout.write(JSON.stringify(out));
 		t.Errorf("route calls %d and %d, want 0 and 1", got[0].Routed, got[1].Routed)
 	}
 }
+
+// The control clears a device ID typed earlier when it fills a node other
+// than the one in the field, and keeps it when the node is the same.
+func TestPanelDrawerHealthCheckClearsTheDeviceOfAnotherNode(t *testing.T) {
+	var got []struct{ Node, Device string }
+	healthCheckForm(t, `
+globalThis.closeDrawer = () => {};
+globalThis.route = () => {};
+globalThis.location = {hash: "#/operations"};
+const out = [];
+for (const typed of ["older-node", "", "gpu-node-7", " gpu-node-7 "]) {
+  $("healthNode").value = typed;
+  $("healthDevice").value = "GPU-1234";
+  openHealthCheck("gpu-node-7");
+  out.push({Node: $("healthNode").value, Device: $("healthDevice").value});
+}
+process.stdout.write(JSON.stringify(out));
+`, &got, "openHealthCheck")
+	for i, want := range []string{"", "", "GPU-1234", "GPU-1234"} {
+		if g := got[i]; g.Node != "gpu-node-7" || g.Device != want {
+			t.Errorf("case %d: %+v, want node gpu-node-7 and device %q", i, g, want)
+		}
+	}
+}
