@@ -45,6 +45,26 @@ func operationalProfile() *config.AcceleratorRuntimeProfile {
 	}
 }
 
+// operationalSnapshot is a fresh snapshot of node: one agent report of a
+// ready, verified unpartitioned GPU that operationalProfile selects.
+func operationalSnapshot(_ context.Context, node string, request decision.Request) (decision.Snapshot, error) {
+	now := time.Now().UTC()
+	profile := operationalProfile()
+	return decision.Snapshot{
+		Version: decision.EvaluatorVersion, EvaluatedAt: now, ConfigDigest: "sha256:live-config",
+		Node: types.Node{Name: node, UID: "node-uid", Labels: map[string]string{"pool": "a100"}, AgentLastSeen: now.Add(-time.Minute)},
+		Report: &types.AgentAcceleratorReport{
+			Node: node, NodeUID: "node-uid", Vendor: types.AcceleratorVendorNVIDIA, ObservedAt: now.Add(-time.Minute),
+			ProfileDigest: profile.ProfileDigest, ProfileUID: profile.ProfileUID, ProfileGeneration: profile.ProfileGeneration,
+			DriverVersion: profile.DriverVersion, RuntimeVersion: profile.RuntimeVersion,
+			TopologySafety: types.AcceleratorTopologyVerifiedUnpartitioned, Readiness: types.AcceleratorReadinessReady,
+			Devices:      []types.AgentAcceleratorDevice{{ID: "GPU-a", Kind: types.AcceleratorDevicePhysical, Family: types.AcceleratorFamilyGPU}},
+			Capabilities: []types.AgentAcceleratorCapability{{Action: types.AcceleratorActionResetDevice, Scopes: []types.AcceleratorTargetScope{types.AcceleratorScopePhysicalDevice}}},
+		},
+		Profile: profile, Request: request,
+	}, nil
+}
+
 func newOperationalHTTPServer(t *testing.T, authenticators ...OperatorAuthenticator) (http.Handler, func()) {
 	t.Helper()
 	st, err := sqlite.Open(":memory:")
@@ -52,26 +72,10 @@ func newOperationalHTTPServer(t *testing.T, authenticators ...OperatorAuthentica
 		t.Fatal(err)
 	}
 	manager := operations.New(operations.Options{
-		Resources: st,
-		Workflow:  st,
-		BuildSnapshot: func(_ context.Context, node string, request decision.Request) (decision.Snapshot, error) {
-			now := time.Now().UTC()
-			profile := operationalProfile()
-			return decision.Snapshot{
-				Version: decision.EvaluatorVersion, EvaluatedAt: now, ConfigDigest: "sha256:live-config",
-				Node: types.Node{Name: node, UID: "node-uid", Labels: map[string]string{"pool": "a100"}, AgentLastSeen: now.Add(-time.Minute)},
-				Report: &types.AgentAcceleratorReport{
-					Node: node, NodeUID: "node-uid", Vendor: types.AcceleratorVendorNVIDIA, ObservedAt: now.Add(-time.Minute),
-					ProfileDigest: profile.ProfileDigest, ProfileUID: profile.ProfileUID, ProfileGeneration: profile.ProfileGeneration,
-					DriverVersion: profile.DriverVersion, RuntimeVersion: profile.RuntimeVersion,
-					TopologySafety: types.AcceleratorTopologyVerifiedUnpartitioned, Readiness: types.AcceleratorReadinessReady,
-					Devices:      []types.AgentAcceleratorDevice{{ID: "GPU-a", Kind: types.AcceleratorDevicePhysical, Family: types.AcceleratorFamilyGPU}},
-					Capabilities: []types.AgentAcceleratorCapability{{Action: types.AcceleratorActionResetDevice, Scopes: []types.AcceleratorTargetScope{types.AcceleratorScopePhysicalDevice}}},
-				},
-				Profile: profile, Request: request,
-			}, nil
-		},
-		ListNodes: func(context.Context) ([]*types.Node, error) { return []*types.Node{{Name: "gpu-a"}}, nil },
+		Resources:     st,
+		Workflow:      st,
+		BuildSnapshot: operationalSnapshot,
+		ListNodes:     func(context.Context) ([]*types.Node, error) { return []*types.Node{{Name: "gpu-a"}}, nil },
 		CreateIncident: func(_ context.Context, signal types.Signal) (*types.Incident, error) {
 			return &types.Incident{ID: "inc-from-simulation", Target: signal.Target, Class: signal.Class}, nil
 		},
