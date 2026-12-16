@@ -1002,7 +1002,9 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 		case ReasonNoHealthyAgent:
 			switch {
 			case observing(s.Request):
-				out = append(out, agentExplanation(s))
+				if text := agentExplanation(s); text != "" {
+					out = append(out, text)
+				}
 			case diagnosing(s.Request):
 				if text := healthCheckAgentExplanation(s); text != "" {
 					out = append(out, text)
@@ -1162,8 +1164,13 @@ const agentStartRefusedSteps = "KubeNeuron runs no step on this node that needs 
 // one that does has not reported. A selector that no longer selects the node
 // takes its agent off, and leaves no agent pod to check. The snapshot does
 // not say whether spec.agent.nodeSelector still selects the node, so the
-// text names that cause before the agent pod.
+// text names that cause before the agent pod. A last report later than the
+// evaluation time gets no text: "has not reported since" would name a time
+// still to come.
 func agentExplanation(s Snapshot) string {
+	if s.Node.AgentLastSeen.After(s.EvaluatedAt) {
+		return ""
+	}
 	if s.Node.AgentLastSeen.IsZero() {
 		return "no KubeNeuron agent runs on this node. Check that the agent DaemonSet has a pod on it: " +
 			"its node selector and tolerations decide where the agent runs"
