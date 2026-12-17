@@ -408,14 +408,14 @@ func (s *Server) requireOperator(next http.HandlerFunc) http.HandlerFunc {
 	return s.requireOperatorVerb("get", s.requireLeader(next).ServeHTTP)
 }
 
+// requireOperatorWithoutStore is requireOperator for a read the leader
+// answers from memory, which still answers while its store is unusable.
+func (s *Server) requireOperatorWithoutStore(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireOperatorVerb("get", s.requireLeaderWithoutStore(next).ServeHTTP)
+}
+
 func (s *Server) requireOperatorMutation(next http.HandlerFunc) http.HandlerFunc {
-	return s.requireOperatorVerb("update", func(w http.ResponseWriter, r *http.Request) {
-		if !s.isLeader() {
-			writeStandby(w)
-			return
-		}
-		next(w, r)
-	})
+	return s.requireOperatorVerb("update", s.requireLeader(next).ServeHTTP)
 }
 
 // requireOperationalMutation adds a bounded per-source quota after ordinary
@@ -734,14 +734,14 @@ func (s *Server) registerOperatorRoutes(mux routeMux) {
 	mux.HandleFunc("POST /api/v1/autonomy/plans/{id}/rollback", s.requireOperationalMutation("autonomy-rollback", 60, s.handleRollbackAutonomyPlan))
 	mux.HandleFunc("GET /api/v1/report/recovery", s.requireOperator(s.handleRecoveryReport))
 	mux.HandleFunc("GET /api/v1/targets", s.requireOperator(s.handleTargets))
-	mux.HandleFunc("GET /api/v1/runtime-config", s.requireOperator(s.handleRuntimeConfig))
+	mux.HandleFunc("GET /api/v1/runtime-config", s.requireOperatorWithoutStore(s.handleRuntimeConfig))
 	mux.HandleFunc("GET "+StoreRetentionPath, s.requireOperator(s.handleStoreRetention))
 	mux.HandleFunc("GET "+NotificationDropsPath, s.requireOperator(s.handleNotificationDrops))
 	mux.HandleFunc("GET "+ProviderHoldsPath, s.requireOperator(s.handleProviderHolds))
-	mux.HandleFunc("GET /api/v1/version", s.requireOperator(func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/v1/version", s.requireOperatorWithoutStore(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]string{"version": s.controllerVersion})
 	}))
-	mux.HandleFunc("GET /api/v1/pause", s.requireOperator(s.handleGetPause))
+	mux.HandleFunc("GET /api/v1/pause", s.requireOperatorWithoutStore(s.handleGetPause))
 	mux.HandleFunc("POST /api/v1/pause", s.requireOperatorMutation(s.handleSetPause(true)))
 	mux.HandleFunc("DELETE /api/v1/pause", s.requireOperatorMutation(s.handleSetPause(false)))
 	if s.backupStore != nil {

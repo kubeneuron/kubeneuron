@@ -194,7 +194,10 @@ func main() {
 		},
 		apiListen: *apiListen,
 	}, *cloudProvider, *cloudRegion); err != nil {
-		log.Error("fatal", "err", err)
+		// The store being usable again was logged when it was found.
+		if !errors.Is(err, errStoreUsableAgain) {
+			log.Error("fatal", "err", err)
+		}
 		os.Exit(1)
 	}
 }
@@ -353,7 +356,10 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 	// Under leader election this restores nothing: a standby writes none of
 	// the shared state, and the replica that takes the Lease restores it.
 	lease := newLeaseHold(election.enabled)
-	if err := restoreSafetyState(context.Background(), lease, gate, flap, st, startPaused, log); err != nil {
+	// The gate, the flap detector and the store generation write through
+	// writes, which the leader stops once it finds the store unusable.
+	writes := &safetyWrites{runtimeStore: st}
+	if err := restoreSafetyState(context.Background(), lease, gate, flap, writes, startPaused, log); err != nil {
 		return err
 	}
 
@@ -490,6 +496,9 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 	// The store generation and its copy on the controller's Lease tell a
 	// store older than the one this controller last used.
 	var generation *storegen.Tracker
+	// The leader marks a workflow store that lost its schema on the same
+	// Lease, for the operator's status.
+	var schemaLease *schemaMark
 	if kubePlatform != nil && agentServer.InstallationName != "" {
 		leaseNamespace, leaseName := election.namespace, election.name
 		if leaseNamespace == "" {
@@ -508,7 +517,8 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 					Name: agentServer.InstallationName, UID: k8stypes.UID(agentServer.InstallationUID),
 				}
 			}
-			generation = storegen.New(st, kubePlatform.Client().CoordinationV1().Leases(leaseNamespace), leaseName, owner)
+			generation = storegen.New(writes, kubePlatform.Client().CoordinationV1().Leases(leaseNamespace), leaseName, owner)
+			schemaLease = &schemaMark{leases: kubePlatform.Client().CoordinationV1().Leases(leaseNamespace), name: leaseName, pod: electionIdentity()}
 			// A snapshot keeps the generation it was taken at; the live store
 			// moves past it, so restoring the snapshot is recognised.
 			api.SetBackupTaken(func(ctx context.Context) {
@@ -725,6 +735,10 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		go health.run(ctx)
 		if pinger, ok := st.(interface{ Ping(context.Context) error }); ok {
 			var storeFailing atomic.Bool
+			var schema *standbySchemaCheck
+			if checker, ok := st.(store.SchemaChecker); ok {
+				schema = &standbySchemaCheck{checker: checker, log: log}
+			}
 			api.SetStandbyReadyCheck(func(ctx context.Context) error {
 				if err := pinger.Ping(ctx); err != nil {
 					if !storeFailing.Swap(true) {
@@ -734,6 +748,11 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 				}
 				if storeFailing.Swap(false) {
 					log.Info("this standby reaches PostgreSQL again")
+				}
+				if schema != nil {
+					if err := schema.check(ctx); err != nil {
+						return err
+					}
 				}
 				return health.err()
 			})
@@ -853,7 +872,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 			ReleaseOnCancel: true,
 			Callbacks: leaderelection.LeaderCallbacks{
 				OnStartedLeading: func(leadCtx context.Context) {
-					if err := takeLead(leadCtx, lease, st, gate, flap, startPaused, ctrl, api, paths, log); err != nil {
+					if err := takeLead(leadCtx, lease, writes, gate, flap, startPaused, ctrl, api, paths, log); err != nil {
 						// A leadership that ended meanwhile is not a failure
 						// to report; fail only stops the replica then.
 						if leadCtx.Err() == nil {
@@ -870,6 +889,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 						}
 						go advanceStoreGeneration(leadCtx, generation, log, storeGenerationInterval)
 					}
+					watchStoreSchema(leadCtx, st, api, schemaLease, writes, func(err error) { failed(leadCtx, err) }, log)
 					leading.Store(true)
 					go publishInventory(leadCtx)
 					go watchNodeConfigPauses(leadCtx, ctrl, paths.nodeConfigs, log)
@@ -912,8 +932,13 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 			}
 			go advanceStoreGeneration(ctx, generation, log, storeGenerationInterval)
 		}
+		term := newTermFailure(stop)
+		watchStoreSchema(ctx, st, api, schemaLease, writes, func(err error) { term.fail(ctx, err) }, log)
 		go publishInventory(ctx)
 		if err := ctrl.Run(ctx); err != nil {
+			return err
+		}
+		if err := term.err(); err != nil {
 			return err
 		}
 	}

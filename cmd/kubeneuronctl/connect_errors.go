@@ -105,6 +105,9 @@ func explainResponse(resp *http.Response, body, command string, sentToken bool) 
 			// The body is the whole answer: which round, that it is still
 			// open, and to decide again.
 			return &connectError{strings.TrimSpace(body), resp.Status}
+		case httpapi.UnavailableWorkflowStore:
+			// The body names what the database lacks and what to do.
+			return &connectError{strings.TrimSpace(body), resp.Status}
 		}
 	case http.StatusNotFound:
 		// The mux's own 404, not a handler's: the route itself is missing.

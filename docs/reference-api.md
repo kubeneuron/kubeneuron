@@ -133,6 +133,14 @@ disabled, the response carries `KubeNeuron-Unavailable: standby` or
 `KubeNeuron-Unavailable: operator-api-disabled`, so a client can tell the two
 apart without parsing the error text.
 
+`KubeNeuron-Unavailable: workflow-store-unusable` is on a `503` from a route
+that needs the workflow store while the store has no `schema_version` table
+that the controller's connection can see, or is at another schema version
+than the controller started with. `GET /api/v1/version`,
+`GET /api/v1/pause`, `GET /api/v1/runtime-config` and the sign-in routes do
+not read the store and answer as before; the pause that `GET /api/v1/pause`
+shows is the one the controller holds in memory.
+
 An error text is KubeNeuron's own sentence. When an error comes from
 Kubernetes, the workflow store or a cloud provider, the remediation
 intelligence routes, the impact preview routes, the published configuration

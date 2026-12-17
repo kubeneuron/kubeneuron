@@ -3,11 +3,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -24,6 +28,7 @@ import (
 	storesqlite "github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 	"github.com/kubeneuron/kubeneuron/internal/storegen"
+	"github.com/kubeneuron/kubeneuron/internal/storeschema"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -294,5 +299,118 @@ func TestStoreGenerationSQLiteSnapshot(t *testing.T) {
 		if inc.ID == during.ID {
 			t.Fatal("the snapshot holds a write committed after it began")
 		}
+	}
+}
+
+// A copy restored while the controller runs, after the leader found its
+// store without tables: the leader writes none of its safety state or
+// generation into the copy and exits when the store is usable again, and the
+// restart pauses for the older store, as after a restore with the controller
+// stopped.
+func TestRestoreUnderRunningLeaderPostgres(t *testing.T) {
+	dsn := os.Getenv("KUBENEURON_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("PostgreSQL test DSN not set")
+	}
+	ctx := context.Background()
+	schemaDSN := storetest.PostgresSchema(t, dsn)
+	open := func(t *testing.T) *postgres.Store {
+		t.Helper()
+		st, err := postgres.Open(ctx, schemaDSN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		return st
+	}
+	st, client, notifier := open(t), fake.NewClientset(), &countingNotifier{}
+	writes := &safetyWrites{runtimeStore: st}
+	start(t, writes, client, notifier)
+	rows := backup(t, st)
+
+	// The leader: its gate and generation write through writes.
+	gate := start(t, writes, client, notifier)
+	tracker := storegen.New(writes, client.CoordinationV1().Leases(testLeaseNamespace), testLease, nil)
+	log, sink := schemaLog()
+	ended := &exits{}
+	w := &storeSchemaWatch{checker: st, api: &recordingFence{}, log: log, writes: writes, exit: ended.exit,
+		mark: &schemaMark{leases: client.CoordinationV1().Leases(testLeaseNamespace), name: testLease, pod: "controller-a"}}
+	w.check(ctx)
+
+	var schema string
+	if err := st.SQL.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{`DROP SCHEMA ` + schema + ` CASCADE`, `CREATE SCHEMA ` + schema} {
+		if _, err := st.SQL.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.check(ctx)
+	if !writes.stopped.Load() || len(ended.errs) != 0 {
+		t.Fatalf("after the drop: writes stopped %v, exits %v", writes.stopped.Load(), ended.errs)
+	}
+
+	// The restore: tables made again by an Open, the older rows put back.
+	restore(t, open(t), rows)
+	if err := gate.SetPaused(ctx, true, "alice"); !errors.Is(err, errSafetyWritesStopped) {
+		t.Fatalf("pause after the restore = %v, want refused", err)
+	}
+	if err := tracker.Advance(ctx); !errors.Is(err, errSafetyWritesStopped) {
+		t.Fatalf("generation raise after the restore = %v, want refused", err)
+	}
+	if got := backup(t, st); !maps.EqualFunc(got, rows, bytes.Equal) {
+		t.Fatalf("restored rows changed under the leader: %q, want %q", got, rows)
+	}
+
+	w.check(ctx)
+	if len(ended.errs) != 1 || !errors.Is(ended.errs[0], errStoreUsableAgain) || !strings.Contains(sink.take(), storeschema.LeaderRestartLog) {
+		t.Fatalf("exits when the copy is usable = %v", ended.errs)
+	}
+	if gate := start(t, open(t), client, notifier); !gate.Paused() || !gate.PausedForOlderStore() || notifier.storeOlder() != 1 {
+		t.Fatalf("restart after the restore: paused=%v older=%v notices=%d", gate.Paused(), gate.PausedForOlderStore(), notifier.storeOlder())
+	}
+}
+
+// Without a backup: a restart on the database that lost its tables begins
+// with new, empty ones, and pauses for the older store while the Lease keeps
+// the generation copy.
+func TestRestartOnALostStorePausesPostgres(t *testing.T) {
+	dsn := os.Getenv("KUBENEURON_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("PostgreSQL test DSN not set")
+	}
+	ctx := context.Background()
+	schemaDSN := storetest.PostgresSchema(t, dsn)
+	open := func(t *testing.T) *postgres.Store {
+		t.Helper()
+		st, err := postgres.Open(ctx, schemaDSN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		return st
+	}
+	st, client, notifier := open(t), fake.NewClientset(), &countingNotifier{}
+	start(t, st, client, notifier)
+
+	var schema string
+	if err := st.SQL.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{`DROP SCHEMA ` + schema + ` CASCADE`, `CREATE SCHEMA ` + schema} {
+		if _, err := st.SQL.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	restarted := open(t)
+	for kind, payload := range backup(t, restarted) {
+		if payload != nil {
+			t.Fatalf("the restart found %s state %q, want new, empty tables", kind, payload)
+		}
+	}
+	if gate := start(t, restarted, client, notifier); !gate.Paused() || !gate.PausedForOlderStore() || notifier.storeOlder() != 1 {
+		t.Fatalf("restart on the lost store: paused=%v older=%v notices=%d", gate.Paused(), gate.PausedForOlderStore(), notifier.storeOlder())
 	}
 }

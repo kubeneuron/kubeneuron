@@ -9,10 +9,15 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
 	"github.com/kubeneuron/kubeneuron/internal/storeexit"
+	"github.com/kubeneuron/kubeneuron/internal/storeschema"
 )
 
 // controllerPodSettled is how long a controller container must have run
@@ -45,6 +50,13 @@ func (r *KubeNeuronReconciler) controllerReplicasReady(ctx context.Context, inst
 			deployment.Status.UnavailableReplicas != 0 {
 			return false, "controller deployment is not fully available at its current generation" + r.controllerExit(ctx, deployment), nil
 		}
+		if deployment.Spec.Selector != nil && len(deployment.Spec.Selector.MatchLabels) > 0 {
+			if pods, err := r.controllerPods(ctx, deployment); err == nil {
+				if message := r.storeSchemaMessage(ctx, installation, pods); message != "" {
+					return false, message, nil
+				}
+			}
+		}
 		return true, "", nil
 	}
 	if deployment.Status.UpdatedReplicas != desiredReplicas || deployment.Status.Replicas != desiredReplicas {
@@ -67,6 +79,11 @@ func (r *KubeNeuronReconciler) controllerReplicasReady(ctx context.Context, inst
 		if problem := controllerPodProblem(&active[i], now); problem != "" {
 			return false, "controller pod " + active[i].Name + " " + problem, nil
 		}
+	}
+	// The leader stays ready on a store that lost its schema and keeps the
+	// standby out; its mark says why before the standby's readiness does.
+	if message := r.storeSchemaMessage(ctx, installation, active); message != "" {
+		return false, message, nil
 	}
 	if deployment.Status.ReadyReplicas < desiredReplicas {
 		// Two causes look alike here. A controller image older than this
@@ -180,4 +197,42 @@ func shortDuration(d time.Duration) string {
 		return fmt.Sprintf("%dm", int(d.Round(time.Minute)/time.Minute))
 	}
 	return fmt.Sprintf("%ds", int(d.Round(time.Second)/time.Second))
+}
+
+// storeSchemaMessage is the Ready message for the mark the controller leader
+// keeps on its Lease while the workflow database answers without the schema
+// the controller opened, or "" when there is none. A mark written by a Pod
+// that is not among pods is stale: a controller image older than the mark
+// that replaced the Pod does not remove it. A Lease that cannot be read says
+// nothing either, so a store that is fine or unreachable reads as before.
+func (r *KubeNeuronReconciler) storeSchemaMessage(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, pods []corev1.Pod) string {
+	reader := client.Reader(r.Client)
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
+	// Unstructured: the Lease is renewed every few seconds and is not in the
+	// operator's cache or scheme.
+	lease := &unstructured.Unstructured{}
+	lease.SetGroupVersionKind(coordinationv1.SchemeGroupVersion.WithKind("Lease"))
+	if err := reader.Get(ctx, types.NamespacedName{Name: installation.Name + "-controller", Namespace: installation.Spec.Namespace}, lease); err != nil {
+		return ""
+	}
+	annotations := lease.GetAnnotations()
+	message := storeschema.ReadyMessage(annotations[storeschema.Annotation])
+	if message == "" {
+		return ""
+	}
+	// A mark is the word of the Pod that wrote it while that Pod runs and,
+	// where a leader holds the Lease, leads.
+	writer := annotations[storeschema.PodAnnotation]
+	holder, _, _ := unstructured.NestedString(lease.Object, "spec", "holderIdentity")
+	if holder != "" && holder != writer {
+		return ""
+	}
+	for i := range pods {
+		if pods[i].Name == writer && pods[i].DeletionTimestamp == nil {
+			return message
+		}
+	}
+	return ""
 }

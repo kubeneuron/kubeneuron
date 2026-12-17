@@ -11,6 +11,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -41,6 +43,8 @@ var migrationsFS embed.FS
 type Store struct {
 	*sqlcore.Core
 	sqlDB *sql.DB
+	// head is the newest migration applied when the store opened.
+	head int
 }
 
 // PruneStats re-exports the shared retention statistics type.
@@ -59,6 +63,7 @@ var _ store.OperationalStore = (*Store)(nil)
 var _ store.OperationalTransactionalStore = (*Store)(nil)
 var _ store.ImpactPreviewStore = (*Store)(nil)
 var _ store.ApprovalNotificationStore = (*Store)(nil)
+var _ store.SchemaChecker = (*Store)(nil)
 
 // Open connects to PostgreSQL at dsn and applies pending migrations. The
 // caller owns DSN secrecy (pass it via file/secret, never argv).
@@ -97,6 +102,26 @@ func (s *Store) Close() error { return s.sqlDB.Close() }
 
 // Ping checks that the database answers.
 func (s *Store) Ping(ctx context.Context) error { return s.sqlDB.PingContext(ctx) }
+
+// undefinedTable is PostgreSQL's SQLSTATE for a missing relation.
+const undefinedTable = "42P01"
+
+// CheckSchema reads the newest applied migration. It creates nothing: a
+// database emptied under the running store answers ErrNoTables.
+func (s *Store) CheckSchema(ctx context.Context) error {
+	var found sql.NullInt64
+	if err := s.sqlDB.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_version`).Scan(&found); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == undefinedTable {
+			return store.ErrNoTables
+		}
+		return err
+	}
+	if int(found.Int64) != s.head {
+		return &store.SchemaHeadError{Found: int(found.Int64), Opened: s.head}
+	}
+	return nil
+}
 
 // migrate applies embedded migrations newer than the recorded schema
 // version, one transaction each, and refuses databases written by a newer
@@ -173,6 +198,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		}
 		current = version
 	}
+	s.head = current
 	return nil
 }
 

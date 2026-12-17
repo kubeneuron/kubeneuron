@@ -452,7 +452,8 @@ rules:
       - watch
   # Held so the operator can grant the controller its Lease, by name, in the
   # controller's Role: RBAC escalation prevention means it must hold a rule
-  # before it can grant one. The operator itself uses no Lease here.
+  # before it can grant one. The operator itself only reads the controller
+  # Lease, for the workflow store mark it puts in the Ready condition.
   - apiGroups:
       - coordination.k8s.io
     resources:

@@ -38,6 +38,8 @@ type Store struct {
 	// against the checkpoint after a prune.
 	snapshotMu sync.Mutex
 	snapshots  int
+	// head is the newest migration applied when the store opened.
+	head int
 }
 
 // PruneStats re-exports the shared retention statistics type.
@@ -56,6 +58,7 @@ var _ store.OperationalStore = (*Store)(nil)
 var _ store.OperationalTransactionalStore = (*Store)(nil)
 var _ store.ImpactPreviewStore = (*Store)(nil)
 var _ store.ApprovalNotificationStore = (*Store)(nil)
+var _ store.SchemaChecker = (*Store)(nil)
 
 // ts keeps package-internal tests readable; the canonical helper lives in
 // sqlcore.
@@ -276,6 +279,23 @@ func (s *Store) migrate(free func(dir string) (uint64, error)) error {
 			return fmt.Errorf("committing migration %s: %w", name, err)
 		}
 		current = version
+	}
+	s.head = current
+	return nil
+}
+
+// CheckSchema reads the newest applied migration. It creates nothing: a
+// database emptied under the running store answers ErrNoTables.
+func (s *Store) CheckSchema(ctx context.Context) error {
+	var found sql.NullInt64
+	if err := s.sqlDB.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_version`).Scan(&found); err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return store.ErrNoTables
+		}
+		return err
+	}
+	if int(found.Int64) != s.head {
+		return &store.SchemaHeadError{Found: int(found.Int64), Opened: s.head}
 	}
 	return nil
 }

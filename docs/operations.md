@@ -1991,7 +1991,44 @@ resource: `False` with reason `RuntimeUnavailable` and a message that names
 the standby Pod. That Pod's log says
 `this standby is not ready: it cannot reach PostgreSQL`; no shipped alert
 rule covers the store. To read the log, run
-`kubectl -n <namespace> logs <standby-pod>`. A standby also stops being ready
+`kubectl -n <namespace> logs <standby-pod>`.
+
+The controller also checks that the workflow store still has its
+`schema_version` table and that the table is at the schema version the
+controller started with. It reads nothing else, so the check says nothing
+about the other tables. While the controller's connection sees no such
+table, or the version differs, the leader answers `503` with the header
+`KubeNeuron-Unavailable: workflow-store-unusable` to requests that need the
+store, a standby is not ready, and the `Ready` condition of the KubeNeuron
+resource is `False` with reason `RuntimeUnavailable` and a message that says
+which of the two it is, or only that the store is not usable when the
+operator does not know the controller's report. The agents also turn not
+ready while the store is unusable, because the controller refuses their
+requests until the store is usable again. The leader repeats the check at
+intervals; a request that needs a missing table before the next check can
+still answer `500`. `GET /api/v1/pause` and the pause lines of
+`kubeneuronctl status` then show the pause that the controller holds in
+memory; they are not read from the store. A controller that starts on a
+database without its tables creates new, empty ones. So if the tables are
+gone, restore the store before you restart the controller Pods: see
+[Restore a SQLite backup](#restore-a-sqlite-backup) or
+[Restore a PostgreSQL backup](#restore-a-postgresql-backup). From the check
+that finds the store unusable, the leader does not write its pause,
+cooldowns, flap history or store generation to it. When the leader has found
+the store unusable and later finds it usable again, it exits once and a
+controller starts again, so that the pause, cooldowns and store generation
+come from the store; another Pod can become the leader. Check the pause as
+after any restore. A copy that is restored between two checks is not
+noticed, so stop both Deployments before a restore, as the restore steps
+say. If the tables are gone and you have no backup, restart the controller
+Pods: the controller begins with an empty store, without the incidents,
+audit records, pause and cooldown state from before. It then pauses
+automation, as it does when it finds a store older than the one it last
+used, if the controller's Lease still holds the record of the store it last
+used. Checked in unit tests, with both cases on a SQLite store and on a
+PostgreSQL 16 server; not run on a cluster.
+
+A standby also stops being ready
 when it cannot reach the leader on port 9444 for longer than a change of
 leader takes; requests then go to the leader only. Until the standby stops
 being ready, which takes more than a minute, requests that the Service sends

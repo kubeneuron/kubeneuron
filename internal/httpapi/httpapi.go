@@ -27,6 +27,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/internal/storeschema"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -199,6 +200,9 @@ type Server struct {
 	// SetStandbyReadyCheck.
 	standbyCheck      func(context.Context) error
 	runtimeConfigInfo atomic.Pointer[RuntimeConfigInfo]
+	// storeUnusable is set while the leader's workflow database answers
+	// without the schema the store opened with: see SetStoreUnusable.
+	storeUnusable atomic.Bool
 	// notificationDrops reports the notifications the controller's channels
 	// lost: see SetNotificationDrops.
 	notificationDrops func() notify.DropSummary
@@ -267,16 +271,25 @@ const standbyReadyTimeout = 2 * time.Second
 // such as whether its store answers, and does not depend on the leader.
 func (s *Server) SetStandbyReadyCheck(check func(context.Context) error) { s.standbyCheck = check }
 
+// SetStoreUnusable says whether the workflow database answers without the
+// schema the store opened with. While it does, every leader route that needs
+// the store answers 503 with UnavailableWorkflowStore, instead of the error
+// of each query; the controller's version, its pause state and its runtime
+// configuration, which are held in memory, still answer.
+func (s *Server) SetStoreUnusable(unusable bool) { s.storeUnusable.Store(unusable) }
+
 // UnavailableHeader names why a 503 was returned when a client can act on the
 // reason: UnavailableStandby (this Pod is not the elected leader),
-// UnavailableOperatorAPIDisabled (no operator API token is configured) or
+// UnavailableOperatorAPIDisabled (no operator API token is configured),
 // UnavailableDecisionNotRecorded (an approve or reject was not written and
-// must be made again).
+// must be made again) or UnavailableWorkflowStore (the workflow database
+// has no KubeNeuron tables or another schema version).
 const (
 	UnavailableHeader              = "KubeNeuron-Unavailable"
 	UnavailableStandby             = "standby"
 	UnavailableOperatorAPIDisabled = "operator-api-disabled"
 	UnavailableDecisionNotRecorded = "decision-not-recorded"
+	UnavailableWorkflowStore       = "workflow-store-unusable"
 )
 
 // TooManyFailedAuthentications is the 429 body after repeated failed sign-ins
@@ -293,7 +306,25 @@ func writeOperatorAPIDisabled(w http.ResponseWriter) {
 	http.Error(w, "operator API disabled: no API token configured", http.StatusServiceUnavailable)
 }
 
+func writeStoreUnusable(w http.ResponseWriter) {
+	w.Header().Set(UnavailableHeader, UnavailableWorkflowStore)
+	http.Error(w, storeschema.APIBody, http.StatusServiceUnavailable)
+}
+
+// requireLeader admits a request on the leader while its store is usable.
 func (s *Server) requireLeader(next http.Handler) http.Handler {
+	return s.requireLeaderWithoutStore(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.storeUnusable.Load() {
+			writeStoreUnusable(w)
+			return
+		}
+		next.ServeHTTP(w, r)
+	}))
+}
+
+// requireLeaderWithoutStore admits a request on the leader, for a route
+// that answers from memory.
+func (s *Server) requireLeaderWithoutStore(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.isLeader() {
 			writeStandby(w)
