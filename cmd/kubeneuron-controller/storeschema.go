@@ -40,11 +40,15 @@ type schemaMark struct {
 
 // set writes value with this Pod's name, removing both for "". The Lease is renewed
 // every few seconds, so a conflict is read again. A Lease that does not
-// exist yet is left alone: the next read tries again.
+// exist yet is left alone: for a mark, the next read tries again; for "",
+// there is nothing to remove, as a Lease created later carries no mark.
 func (m *schemaMark) set(ctx context.Context, value string) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		lease, err := m.leases.Get(ctx, m.name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
+			if value == "" {
+				return nil
+			}
 			return errNoLease
 		}
 		if err != nil {
@@ -72,7 +76,7 @@ func (m *schemaMark) set(ctx context.Context, value string) error {
 	})
 }
 
-// errNoLease is set's answer while the Lease does not exist yet.
+// errNoLease is set's answer for a mark while the Lease does not exist yet.
 var errNoLease = errors.New("the controller Lease does not exist yet")
 
 type storeFence interface{ SetStoreUnusable(bool) }
@@ -133,8 +137,9 @@ type storeSchemaWatch struct {
 	exit func(error)
 	log  *slog.Logger
 	// value is the last mark read, "" for usable; known is false until a
-	// read answered. marked is false until the Lease carries value. exiting
-	// is set once exit was called.
+	// read answered. marked is false until the Lease carries value, or
+	// value is "" and there is no Lease; the Lease is not read again until
+	// value changes. exiting is set once exit was called.
 	value   string
 	known   bool
 	marked  bool

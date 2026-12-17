@@ -16,8 +16,10 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/store"
 )
 
-// Annotation is the mark on the controller's Lease. The leader sets it while
-// the store is unusable and removes it when the store is usable again.
+// Annotation is the mark on the controller's Lease. The leader sets it when
+// it finds the store unusable. The mark stays while that leader runs, also
+// once the store is usable again, which ends the leader's process; the next
+// leader removes it when its first read finds the store usable.
 const Annotation = "kubeneuron.io/workflow-store-schema"
 
 // PodAnnotation names the controller Pod that wrote Annotation. The operator

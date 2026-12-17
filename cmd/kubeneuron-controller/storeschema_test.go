@@ -266,6 +266,68 @@ func TestStoreSchemaWatchMarksALaterLeaseAndRetriesConflicts(t *testing.T) {
 	}
 }
 
+// A usable store with no Lease reads the Lease once: there is no mark to
+// remove, and later reads of the same store do not ask again. A mark found
+// later is still written once the Lease exists, and the next leader removes
+// it.
+func TestStoreSchemaWatchReadsAMissingLeaseOnceWhenThereIsNoMark(t *testing.T) {
+	ctx := context.Background()
+	client := fake.NewClientset()
+	leaseCalls := func() int {
+		n := 0
+		for _, action := range client.Actions() {
+			if action.GetResource().Resource == "leases" {
+				n++
+			}
+		}
+		return n
+	}
+	checker := &fakeSchemaChecker{}
+	ended := &exits{}
+	log, sink := schemaLog()
+	w := &storeSchemaWatch{checker: checker, api: &recordingFence{}, log: log, exit: ended.exit,
+		mark: &schemaMark{leases: client.CoordinationV1().Leases(testLeaseNamespace), name: testLease, pod: "controller-a"}}
+
+	w.check(ctx)
+	if got := leaseCalls(); got != 1 {
+		t.Fatalf("first read of a usable store made %d Lease calls, want 1", got)
+	}
+	for range 3 {
+		w.check(ctx)
+	}
+	if got := leaseCalls(); got != 1 {
+		t.Fatalf("later reads of a usable store with no Lease made %d more Lease calls, want 0", got-1)
+	}
+
+	if _, err := client.CoordinationV1().Leases(testLeaseNamespace).Create(ctx, testLeaseObject(), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	checker.set(store.ErrNoTables)
+	w.check(ctx)
+	if got := leaseAnnotations(t, client); got[storeschema.Annotation] != storeschema.NoTables || got[storeschema.PodAnnotation] != "controller-a" {
+		t.Fatalf("annotations after tables were lost = %v", got)
+	}
+
+	checker.set(nil)
+	w.check(ctx)
+	if len(ended.errs) != 1 {
+		t.Fatalf("exits when usable again = %v, want one", ended.errs)
+	}
+	next := &storeSchemaWatch{checker: checker, api: &recordingFence{}, log: log, exit: ended.exit,
+		mark: &schemaMark{leases: client.CoordinationV1().Leases(testLeaseNamespace), name: testLease, pod: "controller-b"}}
+	next.check(ctx)
+	got := leaseAnnotations(t, client)
+	if _, ok := got[storeschema.Annotation]; ok {
+		t.Fatalf("mark left after the next leader read a usable store: %v", got)
+	}
+	if _, ok := got[storeschema.PodAnnotation]; ok || got["kubeneuron.io/store-generation"] != "3" {
+		t.Fatalf("annotations after the next leader read a usable store: %v", got)
+	}
+	if logged := sink.take(); strings.Contains(logged, "Lease") {
+		t.Fatalf("Lease logged: %q", logged)
+	}
+}
+
 // The first read happens before watchStoreSchema returns, so the leader
 // never serves a store route before it knows the schema. A store without a
 // check is not watched.
