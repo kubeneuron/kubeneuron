@@ -1046,9 +1046,19 @@ function latestLine(response, command){
   if(!response || !response.next_cursor) return "";
   return `<div class="mt-4 dim small">Showing the latest 100; older entries are not shown here. To list them, run: <span class="mono">${esc(command)}</span></div>`;
 }
+// healthLateResult is the line under a timed-out check's outcome with the
+// result its agent reported after the deadline, under the CLI's rules. The
+// state pill stays timed_out: the late state is words, not a pill.
+function healthLateResult(run){
+  const late = run && run.late_result;
+  const oneLine = s => typeof s === "string" && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s);
+  if(!late || run.state !== "timed_out" || !oneLine(late.state) || !late.state.trim()) return "";
+  const result = late.state + (late.outcome && oneLine(late.outcome) ? " — " + late.outcome : "");
+  return `<div class="mt-2">Late result: ${esc(result)} (received ${esc(utcTime(late.received_at))}); the check itself stays timed_out</div>`;
+}
 function renderOperations(){
   $("candidateRows").innerHTML = (cache.candidates||[]).map(candidate => `<tr><td class="mono">${esc(candidate.id)}</td><td>${statePill(candidate.state)}</td><td class="mono small" title="${esc(candidate.normalized_digest)}">${esc((candidate.normalized_digest||"—").slice(0,20))}</td><td class="mono small">${esc(candidate.expires_at ? utcTime(candidate.expires_at) : "—")}</td><td>${esc(candidate.actor||"—")}</td><td class="ta-r"><button class="btn" data-action="show-preview" data-id="${esc(candidate.id)}">Show preview</button>${candidate.state==="uploaded" ? ` <button class="btn" data-action="create-preview" data-id="${esc(candidate.id)}">Preview</button> <button class="btn danger" data-action="revoke-candidate" data-id="${esc(candidate.id)}" data-version="${Number(candidate.resource_version)||0}">Revoke</button>` : ' <span class="dimmer">retained for audit</span>'}</td></tr>`).join("") || `<tr><td colspan="6" class="dimmer">no candidate uploads yet</td></tr>`;
-  $("healthRows").innerHTML = (cache.healthChecks||[]).map(run => `<tr><td class="mono">${esc(run.id)}</td><td class="mono">${esc(run.node)}</td><td>${esc(run.profile)}</td><td>${statePill(run.state)}</td><td class="small dim">${esc(run.outcome||"queued")}${run.state==="queued" ? ` <button class="btn" data-action="cancel-health-check" data-id="${esc(run.id)}" data-version="${Number(run.resource_version)||0}">Cancel</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="dimmer">no health checks yet</td></tr>`;
+  $("healthRows").innerHTML = (cache.healthChecks||[]).map(run => `<tr><td class="mono">${esc(run.id)}</td><td class="mono">${esc(run.node)}</td><td>${esc(run.profile)}</td><td>${statePill(run.state)}</td><td class="small dim">${esc(run.outcome||"queued")}${healthLateResult(run)}${run.state==="queued" ? ` <button class="btn" data-action="cancel-health-check" data-id="${esc(run.id)}" data-version="${Number(run.resource_version)||0}">Cancel</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="dimmer">no health checks yet</td></tr>`;
   $("simulationRows").innerHTML = (cache.simulations||[]).map(sim => `<tr><td class="mono">${esc(sim.id)}</td><td class="mono">${esc(sim.node)}</td><td>${statePill((sim.decision||{}).state)}</td><td class="small">${esc((sim.steps||[]).map(step=>recoveryActionLabel(step.action)).join(" → ") || "—")}</td><td class="mono">${esc(sim.incident_id||"—")}${!sim.incident_id && sim.decision && sim.decision.state==="Eligible" ? ` <button class="btn" data-action="incident-from-simulation" data-id="${esc(sim.id)}" data-version="${Number(sim.resource_version)||0}">Create incident</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="dimmer">no simulations yet</td></tr>`;
 }
 async function loadOperations(){
