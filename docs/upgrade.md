@@ -103,8 +103,9 @@ Before you upgrade:
   incident goes to `EXPIRED` or `NEEDS_HUMAN`, with the usual notice for that
   state.
 - **Roles.** A Kubernetes group named `diagnostics-extended` or
-  `disruption-budget-approver` no longer holds the role. Before the upgrade,
-  list who needs each role; after it, bind each of them:
+  `disruption-budget-approver` no longer holds the role. After the upgrade,
+  bind each role to the group that held it, or to the users and
+  ServiceAccounts that need it:
 
   ```sh
   kubectl create clusterrolebinding <binding-name> --clusterrole=kubeneuron-role-diagnostics-extended --group=<group>
@@ -152,6 +153,43 @@ Before you upgrade:
   `MaintenanceWindowOpen` or their next steps, add the new values, and have it
   ask again after the load instead of waiting for a window. Checked in unit
   tests; not run on a live cluster.
+- **Reasons of a health check for a node that has sent no accelerator
+  report.** Before, a Quick or Extended health check for such a node, while
+  its agent reported, was `Unknown` with `EvidenceStale` and the next step
+  `refresh_evidence` in every case. Now it reports one of these:
+  - `NotApplicable` with `NoAccelerators` and no next step, where the agent
+    registered no GPUs and the Kubernetes Node shows no accelerator, also
+    where the agent no longer reports (before, in that case: `Unknown` with
+    `NoHealthyAgent` and `refresh_evidence`);
+  - `Unknown` with `EvidenceStale` and the next step `check_agent_gpu_access`,
+    where the Node shows NVIDIA GPUs and the agent registered none;
+  - `ObservedOnly` with `ProfileMismatch` and `review_runtime_profile`, where
+    the agent registered GPUs and no `AcceleratorRuntimeProfile` selects the
+    node, or more than one does;
+  - `Blocked` with `RuntimeNotReady` and `allow_node_level_actions`, where the
+    agent reports, a profile selects the node and node-level actions are not
+    allowed; where no GPUs are detected on that node, the first case applies.
+
+  In the other cases the reason and the next step stay, and a node whose agent
+  last refused to start is not changed. If a script or an alert matches on
+  `EvidenceStale`, `NoHealthyAgent` or `refresh_evidence` for a health check,
+  add these values. A script that asked again after `refresh_evidence` should
+  not ask again for `NoAccelerators`: there is nothing to check on that node.
+  The health check still ends `blocked` and nothing is queued. While
+  automation is paused or the installation is in DryRun, a Quick or Extended
+  health check reports `HealthCheckPaused` or `HealthCheckDryRun` instead, and
+  none of these reasons shows. Checked in unit tests; not run on a live
+  cluster.
+- **Scripts that match the `403` body.** When a Kubernetes token lacks the
+  right on the KubeNeuron object that a request needs, the `403` body is no
+  longer `operator authentication failed`: it now names the missing right,
+  `get` for a read and `update` for a change. Do not match on the body. Match
+  on the status `403` and the header `KubeNeuron-Refusal: object-right`; a
+  request refused for missing roles carries `KubeNeuron-Refusal: roles`. A
+  controller of an earlier version sets no such header. The `403` for the
+  backup download and for an incident's details carries no such header, and
+  its body is unchanged. The `401` body is unchanged. Checked in unit tests;
+  not run on a live cluster.
 
 ## Upgrading from v1.0.0-rc.2
 
@@ -586,6 +624,18 @@ Before you upgrade:
   `kubeneuronctl` and the panel send none of the refused body fields. A health
   check or a simulation created before the upgrade keeps an empty tenant and
   cluster, so the `tenant` and `cluster` list filters still do not find it.
+- **Health checks in DryRun or while automation is paused.** From v1.0.0-rc.3,
+  a Quick or Extended health check requested while automation is paused or the
+  installation is in DryRun is recorded as `blocked` with the reason
+  `HealthCheckPaused` or `HealthCheckDryRun`; the same value is in the
+  record's snapshot field `health_check_stop_reason`. A request whose node
+  record is incomplete is still `Unknown` with `SnapshotIncomplete`. In
+  v1.0.0-rc.2 a request in DryRun was decided as in Enabled mode: for a node
+  with no accelerator report it was `Unknown` with `EvidenceStale` and
+  `refresh_evidence`. An installation is in DryRun unless you changed its
+  execution mode. If a script or an alert reads the reason of a health check,
+  add the two new values. Passive checks are not affected. Checked in unit
+  tests and by reading the v1.0.0-rc.2 code; not run on a live cluster.
 - **Idle steps without NVIDIA tooling.** With node-level actions on and no
   `spec.agent.hostTooling`, `IdleCheck` and `WaitIdle` are now refused, and
   the playbook stops with the incident handed to a person (`NEEDS_HUMAN`),
