@@ -863,6 +863,7 @@ func (m *Manager) admitAutonomyExpansion(ctx context.Context, plan *GPUAutonomyP
 // before an effect. It is shared by canary and expansion paths specifically to
 // prevent a safer first batch from drifting into a weaker second-batch gate.
 func (m *Manager) admitAutonomyTargets(ctx context.Context, plan *GPUAutonomyPlan, selected []string) (*AutonomyRollout, error) {
+	ctx = withPublishedConfigMemo(ctx)
 	rollout, err := m.getAutonomyRollout(ctx, m.resources, plan.RolloutID)
 	if err != nil {
 		return nil, err
@@ -1026,6 +1027,7 @@ func (m *Manager) buildAutonomySnapshot(ctx context.Context, plan *GPUAutonomyPl
 // Simulation-only rollouts retain their explicit no-hardware semantics and
 // therefore have no post-effect measurement to fabricate.
 func (m *Manager) measureAutonomyBake(ctx context.Context, plan *GPUAutonomyPlan, rollout *AutonomyRollout) ([]AutonomyBakeMeasurement, int, error) {
+	ctx = withPublishedConfigMemo(ctx)
 	if rollout.ExecutionMode != "hardware-qualified" {
 		return nil, 0, nil
 	}

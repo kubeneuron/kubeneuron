@@ -483,6 +483,7 @@ func New(
 			BuildRuntimeContractCoverage:    c.BuildRuntimeContractCoverage,
 			BuildTopology:                   c.BuildTopologyClassification,
 			NodeInCluster:                   c.NodeInCluster,
+			PublishedConfigNotLoaded:        c.publishedConfigNotLoaded,
 			Logger:                          c.log,
 		})
 	}

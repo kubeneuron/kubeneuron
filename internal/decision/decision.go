@@ -124,6 +124,11 @@ const (
 	// ReasonMaintenanceWindowOpen says a maintenance window is open for the
 	// node and the request is not one that may run in it.
 	ReasonMaintenanceWindowOpen ReasonCode = "MaintenanceWindowOpen"
+	// ReasonConfigurationNotLoaded replaces MaintenanceWindowClosed and
+	// MaintenanceWindowOpen when the controller has not yet loaded the
+	// configuration the operator published: the window that holds the
+	// request was read from the configuration before it.
+	ReasonConfigurationNotLoaded ReasonCode = "ConfigurationNotLoaded"
 )
 
 // ActionClass tells the evaluator why a decision is being requested.  The
@@ -362,6 +367,11 @@ type Snapshot struct {
 	SelectorExcluded        bool       `json:"selector_excluded,omitempty"`
 	AutonomyBudgetExhausted bool       `json:"autonomy_budget_exhausted,omitempty"`
 
+	// PublishedConfigNotLoaded is captured only for a request a maintenance
+	// window holds (see MaintenanceWindowHolds): the controller has not yet
+	// loaded the configuration the operator published.
+	PublishedConfigNotLoaded bool `json:"published_config_not_loaded,omitempty"`
+
 	// HealthCheckHold is the health check whose action an agent holds on the
 	// node, captured for a health check or simulation request when that hold
 	// alone is the ownership conflict.
@@ -441,10 +451,10 @@ func Evaluate(s Snapshot) Result {
 		return finalize(result, StateBlocked, []ReasonCode{ReasonNodePaused}, s)
 	}
 	if s.Request.MaintenanceRequired && !s.MaintenanceActive {
-		return finalize(result, StateBlocked, []ReasonCode{ReasonMaintenanceWindowClosed}, s)
+		return finalize(result, StateBlocked, []ReasonCode{maintenanceWindowReason(s, ReasonMaintenanceWindowClosed)}, s)
 	}
 	if s.MaintenanceActive && !s.Request.AllowDuringMaintenance {
-		return finalize(result, StateBlocked, []ReasonCode{ReasonMaintenanceWindowOpen}, s)
+		return finalize(result, StateBlocked, []ReasonCode{maintenanceWindowReason(s, ReasonMaintenanceWindowOpen)}, s)
 	}
 	if s.SelectorExcluded {
 		return finalize(result, StateBlocked, []ReasonCode{ReasonSelectorExcluded}, s)
@@ -857,12 +867,34 @@ func reasonsForProfileError(err error) []ReasonCode {
 	}
 }
 
+// MaintenanceWindowHolds reports whether Evaluate holds the request for a
+// maintenance window: one it needs is not open, or one is open that it may
+// not run in. Only then does the loaded configuration's age change the
+// answer, so a live adapter reads the published configuration only then.
+func MaintenanceWindowHolds(s Snapshot) bool {
+	s.PublishedConfigNotLoaded = false
+	result := Evaluate(s)
+	return result.State == StateBlocked && len(result.ReasonCodes) == 1 &&
+		(result.ReasonCodes[0] == ReasonMaintenanceWindowClosed || result.ReasonCodes[0] == ReasonMaintenanceWindowOpen)
+}
+
+// maintenanceWindowReason is the reason for a request a maintenance window
+// holds: the window's own, or that the configuration it was read from is not
+// the published one.
+func maintenanceWindowReason(s Snapshot, window ReasonCode) ReasonCode {
+	if s.PublishedConfigNotLoaded {
+		return ReasonConfigurationNotLoaded
+	}
+	return window
+}
+
 var reasonOrder = map[ReasonCode]int{
 	ReasonSnapshotIncomplete:      0,
 	ReasonEmergencyStopActive:     1,
 	ReasonMaintenanceWindowClosed: 2,
 	ReasonNodePaused:              2,
 	ReasonMaintenanceWindowOpen:   2,
+	ReasonConfigurationNotLoaded:  2,
 	ReasonSelectorExcluded:        3,
 	ReasonSharedOwnershipConflict: 4,
 	ReasonIncidentConflict:        5,
@@ -935,6 +967,8 @@ func requiredActions(reasons []ReasonCode, s Snapshot) []string {
 			out = append(out, "unpause_node")
 		case ReasonMaintenanceWindowOpen:
 			out = append(out, "wait_for_maintenance_window_to_close")
+		case ReasonConfigurationNotLoaded:
+			out = append(out, "check_configuration_load")
 		case ReasonEmergencyStopActive:
 			out = append(out, "resume_automation_after_safety_review")
 		case ReasonIncidentConflict, ReasonSharedOwnershipConflict:
@@ -1008,6 +1042,8 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 			out = append(out, "A GPUNodeConfig pauses node "+s.Node.Name+": while it does, KubeNeuron answers Blocked for the node and starts no simulation, repair step or autonomy plan on it. To lift the pause, set paused: false in that GPUNodeConfig or delete it")
 		case ReasonMaintenanceWindowOpen:
 			out = append(out, "A maintenance window is open for node "+s.Node.Name+": until it closes, this request is Blocked, and KubeNeuron starts no simulation or repair step on the node and no autonomy plan that names no maintenance window")
+		case ReasonConfigurationNotLoaded:
+			out = append(out, "The controller has not yet loaded the published configuration, so the maintenance windows it applies to node "+s.Node.Name+" can differ from the published ones. Until it has loaded it, this request is Blocked. To check, read /api/v1/runtime-config: source_digest is what the controller loaded, published.config_digest what was published. If they stay different or source_digest is missing, look in the controller's log for a failed reload and at the Ready condition of the KubeNeuron object for a failed reconcile. Ask again when they match")
 		case ReasonSharedOwnershipConflict:
 			if text := healthCheckHoldExplanation(s); text != "" {
 				out = append(out, text)

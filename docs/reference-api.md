@@ -640,6 +640,15 @@ given to the agent is cancelled with the same explanation. Automation paused
 goes before DryRun, and both go before a node pause. Passive checks read
 existing evidence and omit this field.
 
+A request that would be `Blocked` with `MaintenanceWindowClosed` or
+`MaintenanceWindowOpen` is `Blocked` with `ConfigurationNotLoaded` and the
+required action `check_configuration_load` while the configuration that the
+operator published is not the one the controller has loaded; see "When a
+configuration change takes effect" in `docs/operations.md`. Whatever is decided
+before a maintenance window is decided before this too, as before. A candidate
+preview's snapshots do not get this reason. Checked in unit tests; not run on a
+live cluster.
+
 The readiness snapshot also records how the installation configures host tooling.
 `host_tooling_disabled` is true when node-level actions are disabled in the
 controller configuration. Where permission is denied, `node_level_denial`

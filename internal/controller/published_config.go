@@ -111,6 +111,28 @@ func (c *Controller) unpublishedConfig(ctx context.Context) (string, map[string]
 	return "", nil
 }
 
+// publishedConfigNotLoaded reports whether the controller has not yet loaded
+// the configuration the operator published. Without an operator there is no
+// published configuration to compare. A failed read, and a published
+// configuration without a digest, are errors: they say nothing about the
+// loaded one.
+func (c *Controller) publishedConfigNotLoaded(ctx context.Context) (bool, error) {
+	p := c.published
+	if p.maps == nil {
+		return false, nil
+	}
+	loaded := c.runtimeConfig(ctx).SourceDigest
+	cm, err := p.maps.Get(ctx, p.name, metav1.GetOptions{})
+	if err != nil {
+		return false, fmt.Errorf("read ConfigMap %s: %w", p.name, err)
+	}
+	published := strings.TrimSpace(cm.Data["config-digest"])
+	if published == "" {
+		return false, fmt.Errorf("ConfigMap %s has no config-digest", p.name)
+	}
+	return loaded != published, nil
+}
+
 // holdUnloadedConfig holds a step, before anything decides whether it may
 // run, while the loaded configuration is not the published one or the
 // changed configuration files could not be loaded: a policy, an approval,

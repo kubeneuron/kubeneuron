@@ -131,6 +131,7 @@ type Manager struct {
 	buildRuntimeContractCoverage    RuntimeContractCoverageBuilder
 	buildTopology                   TopologyBuilder
 	nodeInCluster                   NodeInCluster
+	publishedConfigNotLoaded        PublishedConfigReader
 	// diagnosticMu serializes the check-and-admit portion of a diagnostic
 	// request in the elected controller. The durable queue remains the source
 	// of truth across restart; this narrow mutex closes the otherwise ordinary
@@ -155,7 +156,10 @@ type Options struct {
 	BuildRuntimeContractCoverage    RuntimeContractCoverageBuilder
 	BuildTopology                   TopologyBuilder
 	NodeInCluster                   NodeInCluster
-	Now                             func() time.Time
+	// PublishedConfigNotLoaded is read only for a request a maintenance
+	// window holds. Nil keeps the window's own reason.
+	PublishedConfigNotLoaded PublishedConfigReader
+	Now                      func() time.Time
 	// Logger receives what reconciliation does to the action queue. Nil
 	// discards it.
 	Logger *slog.Logger
@@ -183,6 +187,7 @@ func New(options Options) *Manager {
 		buildRuntimeContractCoverage:    options.BuildRuntimeContractCoverage,
 		buildTopology:                   options.BuildTopology,
 		nodeInCluster:                   options.NodeInCluster,
+		publishedConfigNotLoaded:        options.PublishedConfigNotLoaded,
 		now:                             now,
 		log:                             log,
 	}
@@ -354,6 +359,7 @@ func (m *Manager) NodeReadiness(ctx context.Context, node string) (*Readiness, e
 	if err != nil {
 		return nil, err
 	}
+	m.notePublishedConfig(ctx, &snapshot)
 	return &Readiness{
 		Node: node, Snapshot: snapshot, Decision: m.evaluateDecision("readiness", snapshot),
 		Hints: decision.Hints(snapshot),
@@ -479,6 +485,7 @@ func (m *Manager) FleetReadinessPage(ctx context.Context, filter ReadinessFilter
 	}
 	nodes = append([]*types.Node(nil), nodes...)
 	sort.SliceStable(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
+	ctx = withPublishedConfigMemo(ctx)
 	out := make([]Readiness, 0, min(filter.Limit, len(nodes)))
 	for _, node := range nodes {
 		if filter.AfterNode != "" && node.Name <= filter.AfterNode {
@@ -751,6 +758,7 @@ func (m *Manager) captureDecision(ctx context.Context, w store.OperationalWriter
 	if snapshot.EvaluatedAt.IsZero() {
 		snapshot.EvaluatedAt = now
 	}
+	m.notePublishedConfig(ctx, &snapshot)
 	tenant, cluster := snapshotNodeScope(snapshot)
 	captured := &DecisionSnapshot{
 		ID:        newID("decision"),

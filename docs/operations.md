@@ -527,6 +527,25 @@ differ after five minutes, `kubeneuronctl status` prints
 controller's log for a rejected reload. A pause, a `notify.*` step and a
 rejected approval do not wait for the reload.
 
+A `GPUMaintenanceWindow` that you add, change or delete is published and loaded
+in the same way. Its `Ready` condition says that the operator accepted the
+window; it is set before the configuration is published and does not say that
+the controller has loaded it. While the published configuration is not the one
+the controller has loaded, a request that would be `Blocked` with
+`MaintenanceWindowClosed` or with `MaintenanceWindowOpen` is `Blocked` with the
+reason `ConfigurationNotLoaded` and the next step `check_configuration_load`
+instead, and its explanation says which two digests to compare. This is so for
+any published change that the controller has not loaded, not only a change to a
+window, whatever the cause. Nothing is allowed because of it: only the reason,
+the next step and the explanation differ. A health check that ended `blocked`
+this way is not started later; ask again when the digests match. The request
+keeps `MaintenanceWindowClosed` or `MaintenanceWindowOpen` when the published
+digest cannot be read, in an installation that runs without the operator, and
+when the operator could not publish the change: then the published
+configuration is still the loaded one, also for a window that is `Ready`; see
+the `Ready` condition of the KubeNeuron object and the operator's log. This is
+checked in unit tests; it has not run on a live cluster.
+
 The controller re-reads its configuration files every 15 seconds. When a
 read or a load fails, for a file that does not parse or validate, a file it
 cannot read, or a failed write of the node pause set, it keeps the whole
@@ -1624,9 +1643,11 @@ spec:
 The controller uses a new window only after it has loaded the published
 configuration (see
 [When a configuration change takes effect](#when-a-configuration-change-takes-effect));
-the window's `Ready` condition does not say that it has. While no window is
-open for the node, the request is accepted and its record is `blocked` with
-`MaintenanceWindowClosed`.
+the window's `Ready` condition does not say that it has. Between the
+publication of the window and that load, the request is `blocked` with
+`ConfigurationNotLoaded`. Once the controller has loaded the published
+configuration, a request made while no window is open for the node is accepted
+and its record is `blocked` with `MaintenanceWindowClosed`.
 
 With a port-forward to the controller
 (`kubectl -n <namespace> port-forward svc/<name>-controller 8080:8080`),

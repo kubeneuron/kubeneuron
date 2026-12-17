@@ -143,6 +143,15 @@ Before you upgrade:
   controller has taken up a new pause it reports `NodePaused` (before:
   `MaintenanceWindowClosed`). No decision changes: only the reason, the next
   step and the explanation. Checked in unit tests; not run on a live cluster.
+- **Reason while a published configuration is not loaded.** A request that
+  would be `Blocked` with `MaintenanceWindowClosed` or `MaintenanceWindowOpen`
+  now reports `ConfigurationNotLoaded` with the next step
+  `check_configuration_load` while the configuration that the operator
+  published is not the one the controller has loaded. It is still `Blocked`.
+  If a script or an alert matches on `MaintenanceWindowClosed`,
+  `MaintenanceWindowOpen` or their next steps, add the new values, and have it
+  ask again after the load instead of waiting for a window. Checked in unit
+  tests; not run on a live cluster.
 
 ## Upgrading from v1.0.0-rc.2
 
