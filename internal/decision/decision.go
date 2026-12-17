@@ -744,7 +744,7 @@ func finalize(result Result, state State, reasons []ReasonCode, s Snapshot) Resu
 	result.State = state
 	result.ReasonCodes = canonicalReasons(reasons)
 	result.RequiredActions = requiredActions(result.ReasonCodes, s)
-	result.Explanation = explanation(result.ReasonCodes, s)
+	result.Explanation = explanation(state, result.ReasonCodes, s)
 	// Any other request than one that observes the node is decided as
 	// before on a node whose agent does not start. Where it is not
 	// eligible, its explanation says that first.
@@ -1008,8 +1008,9 @@ func summary(state State, reasons []ReasonCode) string {
 }
 
 // explanation says, for the reasons that need it, what happened and what to
-// check, in the agent's terms rather than its raw output.
-func explanation(reasons []ReasonCode, s Snapshot) string {
+// check, in the agent's terms rather than its raw output. The state tells a
+// request refused for a reason from one that only observes the node.
+func explanation(state State, reasons []ReasonCode, s Snapshot) string {
 	if len(reasons) == 1 {
 		if text := HealthCheckExplanation(reasons[0], s.Node.Name); text != "" {
 			return text
@@ -1019,8 +1020,15 @@ func explanation(reasons []ReasonCode, s Snapshot) string {
 	for _, reason := range reasons {
 		switch reason {
 		case ReasonResetUnavailable:
-			text := "the GPUs on this node cannot be reset: the node offers no device reset for them. " +
-				"KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it"
+			text := "the GPUs on this node cannot be reset: no device reset is available for them. " +
+				"KubeNeuron does not run a GPU reset here; a health check is not refused for this reason. To repair such a node, use a playbook that replaces it"
+			if state == StateBlocked {
+				// The request is the one refused: a simulation or a request
+				// that names an accelerator action.
+				text = "the GPUs on this node cannot be reset: no device reset is available for them, and this request is refused for that reason. " +
+					"On such a node KubeNeuron refuses every simulation and every request that names an accelerator action. " +
+					"A health check is not refused for this reason. A playbook that replaces the node is not decided here"
+			}
 			if denial := denialExplanation(s); denial != "" {
 				// A report sent before the permission went missing may still
 				// name a DCGM client.

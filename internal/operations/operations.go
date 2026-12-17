@@ -59,6 +59,15 @@ var (
 	ErrInvalidState        = owntext.New("operations: invalid lifecycle transition")
 )
 
+// invalidState is ErrInvalidState with a sentence of its own in place of the
+// sentinel's words: one that says why the transition is refused and what to
+// do instead.
+type invalidState struct{ text string }
+
+func (e invalidState) Error() string      { return e.text }
+func (invalidState) KubeNeuronText()      {}
+func (invalidState) Is(target error) bool { return target == ErrInvalidState }
+
 // SnapshotBuilder captures all mutable evidence required for one decision.
 // It must return a fully self-contained Snapshot; operations never falls back
 // to a live read after it receives one.

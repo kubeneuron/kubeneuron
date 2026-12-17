@@ -146,8 +146,8 @@ func TestAnUnattestedRuntimeIsNotReadyRatherThanUnsupported(t *testing.T) {
 func TestAnAgentWithoutADCGMClientIsExplained(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	const (
-		reset = "the GPUs on this node cannot be reset: the node offers no device reset for them. " +
-			"KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it. " +
+		reset = "the GPUs on this node cannot be reset: no device reset is available for them. " +
+			"KubeNeuron does not run a GPU reset here; a health check is not refused for this reason. To repair such a node, use a playbook that replaces it. " +
 			"DCGM diagnostics are not set up on this node: the agent has no DCGM client. " +
 			"To run them, install DCGM on the node and set spec.agent.hostTooling.dcgmiPath to its dcgmi client"
 		diagnostic = "the DCGM diagnostic cannot run on this node: the agent has no DCGM client. " +
@@ -170,7 +170,7 @@ func TestAnAgentWithoutADCGMClientIsExplained(t *testing.T) {
 		{"reset", Request{
 			Class: ActionSimulate, AcceleratorAction: types.AcceleratorActionResetDevice,
 			Scope: types.AcceleratorScopePhysicalDevice, TargetDeviceID: "GPU-a",
-		}, noClient, "Blocked: ResetUnavailable — " + reset, []string{"replace_node_to_repair"}},
+		}, noClient, "Blocked: ResetUnavailable — " + blockedResetText + strings.TrimPrefix(reset, resetText), []string{"replace_node_to_repair"}},
 		{"diagnostic", Request{Class: ActionDiagnostic}, noClient, "Blocked: RuntimeNotReady — " + diagnostic, []string{"check_node_runtime"}},
 		{"diagnostic, GPUs that can be reset", Request{Class: ActionDiagnostic}, bareMetal,
 			"Blocked: RuntimeNotReady — " + diagnostic, []string{"check_node_runtime"}},
@@ -205,8 +205,8 @@ func TestAnAgentWithoutADCGMClientIsExplained(t *testing.T) {
 
 // resetText is what a decision says for ResetUnavailable before it says what
 // keeps DCGM diagnostics from the node.
-const resetText = "the GPUs on this node cannot be reset: the node offers no device reset for them. " +
-	"KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it"
+const resetText = "the GPUs on this node cannot be reset: no device reset is available for them. " +
+	"KubeNeuron does not run a GPU reset here; a health check is not refused for this reason. To repair such a node, use a playbook that replaces it"
 
 // Where the operator reports a permission missing for node-level actions,
 // readiness and the health check say it in the words of status, in place of
@@ -248,7 +248,7 @@ func TestDefaultDCGMExplanationJoinsTwoReasons(t *testing.T) {
 	noClient(&s)
 	s.HostToolingDisabled = true
 	reasons := []ReasonCode{ReasonResetUnavailable, ReasonTopologyUnqualified}
-	got := explanation(reasons, s)
+	got := explanation(StateObservedOnly, reasons, s)
 	if !strings.Contains(got, defaultDCGMExplanation+". "+topologyExplanation(s)) || strings.Contains(got, "..") {
 		t.Fatalf("joined explanation: %q", got)
 	}
@@ -273,7 +273,7 @@ func TestPermissionTextKeepsTheOtherReasons(t *testing.T) {
 			{[]ReasonCode{ReasonResetUnavailable, ReasonTopologyUnqualified}, resetText + ". " + permission + ". " + topology},
 			{[]ReasonCode{ReasonTopologyUnqualified, ReasonRuntimeNotReady}, topology + ". " + permission},
 		} {
-			if got := explanation(tc.reasons, s); permission == "" || got != tc.want || strings.Contains(got, "..") {
+			if got := explanation(StateObservedOnly, tc.reasons, s); permission == "" || got != tc.want || strings.Contains(got, "..") {
 				t.Errorf("%s, %v: %q, want %q", reason, tc.reasons, got, tc.want)
 			}
 		}

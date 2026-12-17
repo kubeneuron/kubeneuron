@@ -411,6 +411,10 @@ func (m *Manager) approveAutonomyPlan(ctx context.Context, w store.OperationalWr
 	if expectedVersion > 0 && expectedVersion != resource.Version {
 		return nil, store.ErrOperationalConflict
 	}
+	if plan.State == AutonomyDraft {
+		return nil, invalidState{fmt.Sprintf("plan %q is Draft and cannot be approved yet: attach a permitted simulation first with "+
+			"kubeneuronctl autonomy attach-simulation <plan-id> <simulation-id>", planID)}
+	}
 	if plan.State != AutonomySimulated && plan.State != AutonomyAwaitingApproval {
 		return nil, owntext.Errorf("%w: plan %q is %s", ErrInvalidState, planID, plan.State)
 	}
@@ -1677,6 +1681,15 @@ func immutableReference(value string) bool {
 	return ok && strings.TrimSpace(name) != "" && strings.TrimSpace(revision) != ""
 }
 
+// reasonCodes joins a decision's reason codes for a reader.
+func reasonCodes(reasons []decision.ReasonCode) string {
+	out := make([]string, 0, len(reasons))
+	for _, reason := range reasons {
+		out = append(out, string(reason))
+	}
+	return strings.Join(out, ", ")
+}
+
 // validateSimulationForAutonomy keeps a plan from borrowing the general
 // "permitted" bit of an unrelated simulation.  The action/scope and tenancy
 // are part of the authority envelope just as much as its decision digest; an
@@ -1686,7 +1699,8 @@ func validateSimulationForAutonomy(plan *GPUAutonomyPlan, simulation *Remediatio
 		if simulation == nil {
 			return owntext.Errorf("%w: autonomy plan simulation is unavailable", ErrInvalidState)
 		}
-		return owntext.Errorf("%w: autonomy plan simulation %q is blocked", ErrInvalidState, simulation.ID)
+		return invalidState{fmt.Sprintf("simulation %q is %s (%s), so it cannot be attached: a plan takes only a permitted simulation. "+
+			"kubeneuronctl simulate show <simulation-id> prints its explanation", simulation.ID, simulation.Decision.State, reasonCodes(simulation.Decision.ReasonCodes))}
 	}
 	if len(plan.AllowedActions) != 1 || simulation.Action != plan.AllowedActions[0] {
 		return owntext.Errorf("%w: simulation %q action %q does not match plan action %q", ErrInvalidState, simulation.ID, simulation.Action, plan.AllowedActions[0])

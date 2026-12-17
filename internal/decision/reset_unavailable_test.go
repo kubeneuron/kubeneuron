@@ -175,7 +175,7 @@ func TestReadinessOfAResetlessNodeNamesTheReset(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got.RequiredActions, []string{"replace_node_to_repair"}) ||
 		!strings.HasPrefix(got.HumanSummary, "ObservedOnly: ResetUnavailable — the GPUs on this node cannot be reset") ||
-		!strings.Contains(got.HumanSummary, "diagnostics are not refused for this reason") {
+		!strings.Contains(got.HumanSummary, "a health check is not refused for this reason") {
 		t.Fatalf("Observe explains %q / %v", got.HumanSummary, got.RequiredActions)
 	}
 	s := resetlessSnapshot(now, Request{Class: ActionObserve})

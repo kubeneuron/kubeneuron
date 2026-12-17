@@ -115,7 +115,7 @@ func TestADeniedPermissionKeepsTheOtherCausesOfAReport(t *testing.T) {
 		noClient(&onlyClient)
 		onlyClient.NodeLevelDenial = denial
 		reasons := []ReasonCode{ReasonRuntimeNotReady}
-		if got := explanation(reasons, onlyClient); got != permission {
+		if got := explanation(StateBlocked, reasons, onlyClient); got != permission {
 			t.Errorf("%s, only the client: %q", denial, got)
 		}
 		if got := requiredActions(reasons, onlyClient); !reflect.DeepEqual(got, []string{"allow_node_level_actions"}) {

@@ -24,8 +24,8 @@ import (
 // decision's explanation; from an earlier controller, which sends it only in
 // the summary, it is what the summary says after " — ".
 func TestReadinessCommandExplainsTheDecisions(t *testing.T) {
-	reset := "the GPUs on this node cannot be reset: the node offers no device reset for them. " +
-		"KubeNeuron does not run a GPU reset here; diagnostics are not refused for this reason. To repair such a node, use a playbook that replaces it"
+	reset := "the GPUs on this node cannot be reset: no device reset is available for them. " +
+		"KubeNeuron does not run a GPU reset here; a health check is not refused for this reason. To repair such a node, use a playbook that replaces it"
 	// As in JSON: its quotes are escaped.
 	none := `no AcceleratorRuntimeProfile selects this node, so KubeNeuron runs no GPU reset and no DCGM diagnostic on it. ` +
 		`Observation and node replacement do not need a profile. ` +
