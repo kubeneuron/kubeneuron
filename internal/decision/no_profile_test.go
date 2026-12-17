@@ -16,8 +16,8 @@ import (
 // A node that no AcceleratorRuntimeProfile selects, and one that more than
 // one selects, are observed only, with the same reason and required action
 // for every request. Each is explained from the snapshot: a snapshot that
-// does not say which, as one captured before it could, reads as before, and
-// so does a selected profile the report does not match.
+// does not say which, as one captured before it could, reads as before; a
+// selected profile the report does not match is named.
 func TestANodeWithoutASelectedProfileIsExplained(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	const (
@@ -61,7 +61,10 @@ func TestANodeWithoutASelectedProfileIsExplained(t *testing.T) {
 		s := testSnapshot(now)
 		s.ProfileSelection, s.Request = selection, Request{Class: ActionObserve}
 		s.Report.ProfileGeneration = 2
-		if got := Evaluate(s); got.State != StateBlocked || got.HumanSummary != "Blocked: ProfileMismatch" {
+		want := "Blocked: ProfileMismatch — KubeNeuron could not match the agent's accelerator report for node gpu-a to the AcceleratorRuntimeProfile nvidia-a100 that selects it. " +
+			"This happens when the report was made for a different version of the profile, when it names a different vendor, or when the profile or the report is not valid. " +
+			"While that is so, this request is Blocked. If the agent's next report does not match either, check the profile and the agent log on this node"
+		if got := Evaluate(s); got.State != StateBlocked || got.HumanSummary != want {
 			t.Errorf("a selected profile the report does not match, %q: %s %q", selection, got.State, got.HumanSummary)
 		}
 	}

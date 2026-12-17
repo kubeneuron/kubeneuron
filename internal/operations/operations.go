@@ -2751,7 +2751,7 @@ func diagnosticActionResultSummary(result *types.ActionResult, persistenceOff fu
 		if read && diag.Passed {
 			return "completed", diagPassedOutcome, evidence, ""
 		}
-		return "completed", "diagnostic action completed; raw result retained as restricted evidence", evidence, ""
+		return "completed", "diagnostic ended without an error, but KubeNeuron has no passing reading of its result. This outcome does not say that any DCGM test passed. No KubeNeuron command shows the raw output; the agent writes it to its action journal on the node, /var/lib/kube-neuron/actions.jsonl, in the record with this health check's ID", evidence, ""
 	}
 	if result.Refusal == types.RefusalNoDCGMClient {
 		// A fixed text, not the agent's prose: the diagnostic never started.
@@ -2780,7 +2780,7 @@ func diagnosticActionResultSummary(result *types.ActionResult, persistenceOff fu
 	if strings.Contains(combined, "unsupported") || strings.Contains(combined, "not supported") {
 		return "failed", "diagnostic capability is unsupported by the reporting agent", evidence, ""
 	}
-	return "failed", "diagnostic action failed; inspect restricted agent evidence by action ID", evidence, ""
+	return "failed", "diagnostic action failed and KubeNeuron has no reading of its result. This outcome does not say that the GPU is faulty. To learn more, look for this health check's ID in the log of the agent Pod on the node and in the agent's action journal on the node, /var/lib/kube-neuron/actions.jsonl; no KubeNeuron command shows either", evidence, ""
 }
 
 // diagReadingPersistenceOff is the audit detail diag_reading of an unread
@@ -2829,7 +2829,8 @@ const (
 	diagUnreadNoJSONOutcome        = "diagnostic failed and its result could not be read: the DCGM client on this node has no JSON output for diagnostics. " +
 		"This outcome does not say that the GPU is faulty. Use a DCGM version whose dcgmi diag accepts --json, then run the check again"
 	diagUnreadOutcome = "diagnostic failed and its result could not be read on this node. " +
-		"This outcome does not say that the GPU is faulty. Inspect restricted agent evidence by action ID"
+		"This outcome does not say that the GPU is faulty. " +
+		"No KubeNeuron command shows the raw output; the agent writes it to its action journal on the node, /var/lib/kube-neuron/actions.jsonl, in the record with this health check's ID"
 	diagPersistenceOutcome = "DCGM's software test failed: DCGM reported that persistence mode is disabled for a GPU on the node. Whether persistence mode is on depends on how the driver was installed on the node: see docs/operations.md#gpu-persistence-mode-and-dcgms-software-test"
 )
 

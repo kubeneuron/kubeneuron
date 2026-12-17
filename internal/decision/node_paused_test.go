@@ -26,7 +26,8 @@ func TestPausedNodeAndOpenWindowReasons(t *testing.T) {
 			"A maintenance window is open for node gpu-a: until it closes, this request is Blocked, and KubeNeuron starts no simulation or repair step on the node and no autonomy plan that names no maintenance window"},
 		{"window required, none open", func(s *Snapshot) {
 			s.Request.MaintenanceRequired, s.Request.AllowDuringMaintenance = true, true
-		}, ReasonMaintenanceWindowClosed, "wait_for_maintenance_window", ""},
+		}, ReasonMaintenanceWindowClosed, "wait_for_maintenance_window",
+			"This request names maintenance windows and runs only while one of them is open for node gpu-a; none of them is open now. An autonomy plan names its windows in spec.guardrails.maintenanceWindows"},
 		{"paused in an open window", func(s *Snapshot) { s.ChangeFreeze, s.MaintenanceActive = true, true }, ReasonNodePaused, "unpause_node",
 			"A GPUNodeConfig pauses node gpu-a: while it does, KubeNeuron answers Blocked for the node and starts no simulation, repair step or autonomy plan on it. To lift the pause, set paused: false in that GPUNodeConfig or delete it"},
 	}

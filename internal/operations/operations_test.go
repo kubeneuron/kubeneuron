@@ -563,8 +563,8 @@ func TestDiagnosticResultSummarySaysWhenDCGMDidNotStart(t *testing.T) {
 // state, and a result without a reading reads as it did before.
 func TestDiagnosticResultSummaryReadsTheDCGMResult(t *testing.T) {
 	const (
-		completed   = "diagnostic action completed; raw result retained as restricted evidence"
-		failed      = "diagnostic action failed; inspect restricted agent evidence by action ID"
+		completed   = "diagnostic ended without an error, but KubeNeuron has no passing reading of its result. This outcome does not say that any DCGM test passed. No KubeNeuron command shows the raw output; the agent writes it to its action journal on the node, /var/lib/kube-neuron/actions.jsonl, in the record with this health check's ID"
+		failed      = "diagnostic action failed and KubeNeuron has no reading of its result. This outcome does not say that the GPU is faulty. To learn more, look for this health check's ID in the log of the agent Pod on the node and in the agent's action journal on the node, /var/lib/kube-neuron/actions.jsonl; no KubeNeuron command shows either"
 		unsupported = "diagnostic capability is unsupported by the reporting agent"
 		passed      = "diagnostic completed; the DCGM tests that ran passed"
 		persistence = "DCGM's software test failed: DCGM reported that persistence mode is disabled for a GPU on the node. Whether persistence mode is on depends on how the driver was installed on the node: see docs/operations.md#gpu-persistence-mode-and-dcgms-software-test"
@@ -645,7 +645,7 @@ func TestDiagnosticResultSummarySaysWhyTheResultWasNotRead(t *testing.T) {
 		{"U1: not supported in the output", types.ActionResult{Error: "exit status 226", Output: notSupported, Diag: "v1;result=unread;reason=no-json"}, nil, "failed", diagUnreadNoJSONOutcome, "no-json", true},
 		{"P: no json", types.ActionResult{Error: "exit status 226", Diag: "v1;result=unread;reason=no-json"}, []int{0, 1}, "failed", diagUnreadPersistenceOutcome([]int{0, 1}), diagReadingPersistenceOff, true},
 		{"P: unreadable, not supported in the output", types.ActionResult{Error: "exit status 226", Output: notSupported, Diag: "v1;result=unread;reason=unreadable"}, []int{0, 1}, "failed", diagUnreadPersistenceOutcome([]int{0, 1}), diagReadingPersistenceOff, true},
-		{"exit 0 and unread", types.ActionResult{OK: true, Diag: "v1;result=unread;reason=empty"}, []int{0}, "completed", "diagnostic action completed; raw result retained as restricted evidence", "", false},
+		{"exit 0 and unread", types.ActionResult{OK: true, Diag: "v1;result=unread;reason=empty"}, []int{0}, "completed", "diagnostic ended without an error, but KubeNeuron has no passing reading of its result. This outcome does not say that any DCGM test passed. No KubeNeuron command shows the raw output; the agent writes it to its action journal on the node, /var/lib/kube-neuron/actions.jsonl, in the record with this health check's ID", "", false},
 		{"no client, unread", types.ActionResult{Error: "x", Refusal: types.RefusalNoDCGMClient, Diag: "v1;result=unread;reason=no-json"}, []int{0}, "failed", types.NoDCGMClientMessage, "", false},
 		{"a read failure does not ask", types.ActionResult{Error: "exit status 226", Diag: "v1;result=fail;failed=software:29"}, []int{0}, "failed", diagPersistenceOutcome, "", false},
 		// An earlier agent sends no reading: the outcome is today's.

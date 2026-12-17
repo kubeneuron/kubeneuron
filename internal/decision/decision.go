@@ -1052,10 +1052,22 @@ func explanation(state State, reasons []ReasonCode, s Snapshot) string {
 			out = append(out, "A maintenance window is open for node "+s.Node.Name+": until it closes, this request is Blocked, and KubeNeuron starts no simulation or repair step on the node and no autonomy plan that names no maintenance window")
 		case ReasonConfigurationNotLoaded:
 			out = append(out, "The controller has not yet loaded the published configuration, so the maintenance windows it applies to node "+s.Node.Name+" can differ from the published ones. Until it has loaded it, this request is Blocked. To check, read /api/v1/runtime-config: source_digest is what the controller loaded, published.config_digest what was published. If they stay different or source_digest is missing, look in the controller's log for a failed reload and at the Ready condition of the KubeNeuron object for a failed reconcile. Ask again when they match")
+		case ReasonMaintenanceWindowClosed:
+			if s.Request.Class == ActionDiagnostic {
+				out = append(out, "An Extended health check runs only while a maintenance window is open for node "+s.Node.Name+", and none is open now. Send it again while one is open. A Quick health check needs no maintenance window")
+			} else {
+				out = append(out, "This request names maintenance windows and runs only while one of them is open for node "+s.Node.Name+"; none of them is open now. An autonomy plan names its windows in spec.guardrails.maintenanceWindows")
+			}
 		case ReasonSharedOwnershipConflict:
 			if text := healthCheckHoldExplanation(s); text != "" {
 				out = append(out, text)
+			} else {
+				out = append(out, "KubeNeuron did not find node "+s.Node.Name+" free for this request: an incident holds the node's repair slot, or an action that the agent has taken is not finished. While that is so, this request is Blocked. To see the incidents: kubeneuronctl incidents")
 			}
+		case ReasonIncidentConflict:
+			out = append(out, "An incident for node "+s.Node.Name+" is not closed: its state is not RESOLVED, EXPIRED or SUPERSEDED. While that is so, this request is Blocked. To see the incidents: kubeneuronctl incidents")
+		case ReasonApprovalMissing:
+			out = append(out, "An approval that this request needs is not recorded. For an autonomy plan, each role the plan names must approve it after its current simulation was attached; an approval given before another simulation was attached does not count")
 		case ReasonDriverUnsupported:
 			if text := driverExplanation(s); text != "" {
 				out = append(out, text)
@@ -1065,6 +1077,10 @@ func explanation(state State, reasons []ReasonCode, s Snapshot) string {
 		case ReasonProfileMismatch:
 			if text := profileExplanation(s); text != "" {
 				out = append(out, text)
+			} else if state == StateBlocked && s.Profile != nil {
+				out = append(out, "KubeNeuron could not match the agent's accelerator report for node "+s.Node.Name+" to the AcceleratorRuntimeProfile "+s.Profile.Name+" that selects it. "+
+					"This happens when the report was made for a different version of the profile, when it names a different vendor, or when the profile or the report is not valid. "+
+					"While that is so, this request is Blocked. If the agent's next report does not match either, check the profile and the agent log on this node")
 			}
 		case ReasonNoAccelerators:
 			out = append(out, noAcceleratorsExplanation(s))

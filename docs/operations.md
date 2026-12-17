@@ -1547,10 +1547,25 @@ simulation that you request for it is recorded as `blocked` with the reason
 reads at any time, such as Xid messages in the kernel log and DCGM health, is
 handled as usual while the diagnostic runs.
 
-Diagnostic summaries intentionally do not copy agent command output into the
-general console/API record. They contain a digest and a safe outcome; inspect
-the restricted action evidence through the authorized incident/support path
-when raw output is needed. A diagnostic the reporting agent does not support
+A health check's record in the panel and the API holds a digest and an outcome
+in KubeNeuron's own words, not the output of the diagnostic command. No
+KubeNeuron command or API route shows the raw output of a health check's
+diagnostic. The agent writes it to its action journal on the node,
+`/var/lib/kube-neuron/actions.jsonl`, in the record whose action ID is the
+health check's ID; the file belongs to root and has mode 0600. The record can
+be absent: the agent compacts the journal at 10,000 actions or 64 MiB, the
+journal is on the node and goes with it when the node is replaced, uninstall
+with `--delete-data` empties the directory, and a write to the journal can
+fail. The output in the record is cut to 16 KiB. A value on a line or under a
+key that names a serial number is replaced with `[removed]`; other
+identifiers, such as GPU UUIDs, stay; if the removal cannot finish, the whole
+output is replaced by `[output withheld: serial numbers could not be
+removed]`. A record written by an agent of v1.0.0-rc.3 or an earlier version
+is not changed and can hold serial numbers. The controller stores the same
+result with the action in the workflow store, so it is also in backups of the
+store. See [Data and privacy](data-and-privacy.md). The output of a playbook's
+diagnostic step is shown by `kubeneuronctl incidents show <id> --details` and
+`GET /api/v1/incidents/{id}/diagnostics`. A diagnostic the reporting agent does not support
 ends as `failed` with `diagnostic capability is unsupported by the reporting
 agent`; treat it as a real terminal capability outcome, not as a successful
 empty diagnostic.

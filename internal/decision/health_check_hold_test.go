@@ -11,10 +11,12 @@ import (
 // are not on a whole second (rounded up, never before the real time) and in
 // another zone (printed in UTC). A queued check whose deadline is not after
 // the evaluation time gets the past-deadline text; any other state, or no
-// hold, adds nothing.
+// hold, gets the text for a node held by an incident or an action.
 func TestHealthCheckHoldExplanation(t *testing.T) {
 	now := time.Date(2026, 9, 5, 12, 0, 0, 0, time.UTC)
 	kyiv := time.FixedZone("UTC+2", 2*60*60)
+	held := "KubeNeuron did not find node gpu-a free for this request: an incident holds the node's repair slot, " +
+		"or an action that the agent has taken is not finished. While that is so, this request is Blocked. To see the incidents: kubeneuronctl incidents"
 	passed := "Health check health-1 on node gpu-a passed its deadline without a result. " +
 		"The agent can still report its result until 2026-09-05T13:00:15Z, and requests like this one are blocked for the node until then. " +
 		"Send this request again after that time, or sooner if kubeneuronctl health-check show health-1 shows a result from the agent"
@@ -23,7 +25,7 @@ func TestHealthCheckHoldExplanation(t *testing.T) {
 		hold *HealthCheckHold
 		want string
 	}{
-		{"no hold", nil, ""},
+		{"no hold", nil, held},
 		{"in progress", &HealthCheckHold{
 			ID: "health-1", State: "queued",
 			Deadline: time.Date(2026, 9, 5, 14, 10, 0, 1, kyiv), HeldUntil: now.Add(time.Hour),
@@ -50,7 +52,7 @@ func TestHealthCheckHoldExplanation(t *testing.T) {
 			Deadline: now.Add(time.Nanosecond), HeldUntil: now.Add(time.Hour),
 		}, "Health check health-1 is in progress on node gpu-a; its deadline is 2026-09-05T12:00:01Z. " +
 			"Send this request again when that check has ended: kubeneuronctl health-check show health-1"},
-		{"completed", &HealthCheckHold{ID: "health-1", State: "completed", Deadline: now, HeldUntil: now}, ""},
+		{"completed", &HealthCheckHold{ID: "health-1", State: "completed", Deadline: now, HeldUntil: now}, held},
 	}
 	for _, tc := range cases {
 		s := testSnapshot(now)
@@ -70,7 +72,7 @@ func TestHealthCheckHoldExplanation(t *testing.T) {
 	s := testSnapshot(now)
 	s.IncidentConflict = true
 	s.HealthCheckHold = &HealthCheckHold{ID: "health-1", State: "timed_out", Deadline: now, HeldUntil: now}
-	if result := Evaluate(s); result.Explanation != "" {
+	if result := Evaluate(s); result.Explanation != "An incident for node gpu-a is not closed: its state is not RESOLVED, EXPIRED or SUPERSEDED. While that is so, this request is Blocked. To see the incidents: kubeneuronctl incidents" {
 		t.Fatalf("incident conflict: %v %q", result.ReasonCodes, result.Explanation)
 	}
 }

@@ -23,8 +23,8 @@ import (
 // named, in progress (T1b) or past its deadline (R6), also while it is still
 // queued at or after its deadline because the controller has not marked it
 // timed out yet; a repair step, an incident's slot, a check record that is
-// not found, or a check while an incident holds the repair slot gets no
-// explanation, as before.
+// not found, or a check while an incident holds the repair slot gets the
+// text for a node held by an incident or an agent's action (held).
 func TestHealthCheckHoldExplanationNamesOnlyAHealthCheck(t *testing.T) {
 	want := strings.TrimSpace(`
 nothing held           Quick       queued Eligible -
@@ -42,18 +42,18 @@ queued past deadline   simulate    Blocked SharedOwnershipConflict R6
 check timed out        Quick       blocked Blocked SharedOwnershipConflict R6
 check timed out        Extended    blocked Blocked SharedOwnershipConflict R6
 check timed out        simulate    Blocked SharedOwnershipConflict R6
-repair step            Quick       blocked Blocked SharedOwnershipConflict -
-repair step            Extended    blocked Blocked SharedOwnershipConflict -
-repair step            simulate    Blocked SharedOwnershipConflict -
-check record not found Quick       blocked Blocked SharedOwnershipConflict -
-check record not found Extended    blocked Blocked SharedOwnershipConflict -
-check record not found simulate    Blocked SharedOwnershipConflict -
-incident slot held     Quick       blocked Blocked SharedOwnershipConflict -
-incident slot held     Extended    blocked Blocked SharedOwnershipConflict -
-incident slot held     simulate    Blocked SharedOwnershipConflict -
-timed out, incident    Quick       blocked Blocked SharedOwnershipConflict -
-timed out, incident    Extended    blocked Blocked SharedOwnershipConflict -
-timed out, incident    simulate    Blocked SharedOwnershipConflict -
+repair step            Quick       blocked Blocked SharedOwnershipConflict held
+repair step            Extended    blocked Blocked SharedOwnershipConflict held
+repair step            simulate    Blocked SharedOwnershipConflict held
+check record not found Quick       blocked Blocked SharedOwnershipConflict held
+check record not found Extended    blocked Blocked SharedOwnershipConflict held
+check record not found simulate    Blocked SharedOwnershipConflict held
+incident slot held     Quick       blocked Blocked SharedOwnershipConflict held
+incident slot held     Extended    blocked Blocked SharedOwnershipConflict held
+incident slot held     simulate    Blocked SharedOwnershipConflict held
+timed out, incident    Quick       blocked Blocked SharedOwnershipConflict held
+timed out, incident    Extended    blocked Blocked SharedOwnershipConflict held
+timed out, incident    simulate    Blocked SharedOwnershipConflict held
 `)
 	if got := healthCheckHoldMatrix(t, false); got != want {
 		t.Fatalf("hold matrix:\n%s\nwant:\n%s", got, want)
@@ -61,7 +61,8 @@ timed out, incident    simulate    Blocked SharedOwnershipConflict -
 }
 
 // A store that cannot list the leased actions decides every case the same
-// way and only leaves the two health check explanations out.
+// way and gives the held text in place of the two health check
+// explanations.
 func TestHealthCheckHoldExplanationNeedsTheLeaseLister(t *testing.T) {
 	with := strings.Split(healthCheckHoldMatrix(t, false), "\n")
 	without := strings.Split(healthCheckHoldMatrix(t, true), "\n")
@@ -70,8 +71,8 @@ func TestHealthCheckHoldExplanationNeedsTheLeaseLister(t *testing.T) {
 	}
 	for i := range with {
 		want := strings.TrimSuffix(strings.TrimSuffix(with[i], " R6"), " T1b")
-		if !strings.HasSuffix(want, " -") && !strings.Contains(want, "refused:") {
-			want += " -"
+		if !strings.HasSuffix(want, " -") && !strings.HasSuffix(want, " held") && !strings.Contains(want, "refused:") {
+			want += " held"
 		}
 		if without[i] != want {
 			t.Errorf("without the lister:\n%s\nwant:\n%s", without[i], want)
@@ -124,7 +125,7 @@ func TestHealthCheckHoldExplanationTexts(t *testing.T) {
 }
 
 // A failed read behind the explanation does not fail the request: each
-// request is decided and recorded as without the explanation, and the
+// request is decided and recorded with the held text, and the
 // failure is logged. A corrupt check record fails that read on every request
 // for the node until the agent's hold ends.
 func TestHealthCheckHoldReadFailureLeavesTheBlockedRecord(t *testing.T) {
@@ -180,7 +181,7 @@ func TestHealthCheckHoldReadFailureLeavesTheBlockedRecord(t *testing.T) {
 				}
 				line = run.State + " " + decisionLine(run.Decision) + " [" + run.Decision.Explanation + "]"
 			}
-			want := "Blocked SharedOwnershipConflict []"
+			want := "Blocked SharedOwnershipConflict [" + heldText + "]"
 			if request != "simulate" {
 				want = "blocked " + want
 			}
@@ -286,9 +287,14 @@ func holdHealthCheck(t *testing.T, mgr *Manager, st *sqlite.Store, timedOut bool
 	return run
 }
 
+// heldText explains SharedOwnershipConflict when no health check holds node
+// gpu-a.
+const heldText = "KubeNeuron did not find node gpu-a free for this request: an incident holds the node's repair slot, " +
+	"or an action that the agent has taken is not finished. While that is so, this request is Blocked. To see the incidents: kubeneuronctl incidents"
+
 // healthCheckHoldMatrix is one line per holder and request: the run's state
 // or the refusal, the decision with its reason codes, and which explanation
-// the decision carries (R6, T1b, - for none, ? for any other).
+// the decision carries (R6, T1b, held, - for none, ? for any other).
 func healthCheckHoldMatrix(t *testing.T, hideLister bool) string {
 	t.Helper()
 	enqueue := func(t *testing.T, st *sqlite.Store, action types.Action, claim bool) {
@@ -348,6 +354,8 @@ func healthCheckHoldMatrix(t *testing.T, hideLister bool) string {
 			return "R6"
 		case strings.Contains(explanation, "is in progress on node"):
 			return "T1b"
+		case explanation == heldText:
+			return "held"
 		default:
 			return "? " + explanation
 		}

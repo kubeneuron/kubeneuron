@@ -75,7 +75,7 @@ readonly RECORD=$STATE_DIR/$DOUBLE ENDPOINT=127.0.0.1:5555
 # The made-up serial number the double gives its GPU (Serial in its main.go).
 readonly DOUBLE_SERIAL=KNTEST-DOUBLE-SERIAL-0001
 # The outcomes of a Quick health check, as internal/operations writes them.
-readonly QUICK_COMPLETED="diagnostic action completed; raw result retained as restricted evidence"
+readonly QUICK_COMPLETED="diagnostic ended without an error, but KubeNeuron has no passing reading of its result. This outcome does not say that any DCGM test passed. No KubeNeuron command shows the raw output; the agent writes it to its action journal on the node, /var/lib/kube-neuron/actions.jsonl, in the record with this health check's ID"
 readonly QUICK_PASSED="diagnostic completed; the DCGM tests that ran passed"
 readonly QUICK_EXCLUDED="diagnostic completed on a second run without DCGM's persistence-mode requirement; the DCGM tests that ran passed. In the first run DCGM's software test failed: DCGM reported that persistence mode is disabled for a GPU on the node. See docs/operations.md#gpu-persistence-mode-and-dcgms-software-test. This outcome does not say that persistence mode is on"
 readonly QUICK_FAILED_MEMORY="DCGM's memory test failed"

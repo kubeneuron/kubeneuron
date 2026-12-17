@@ -110,8 +110,8 @@ func TestQuickRecordsTheNumberOfRunsAndTheQualifiedOutcome(t *testing.T) {
 		name, diag, state, outcome, reading string
 		runs                                int
 	}{
-		{"agent without a result header, pass", "", "completed", "diagnostic action completed; raw result retained as restricted evidence", "", 0},
-		{"agent without a result header, failure", "", "failed", "diagnostic action failed; inspect restricted agent evidence by action ID", "", 0},
+		{"agent without a result header, pass", "", "completed", "diagnostic ended without an error, but KubeNeuron has no passing reading of its result. This outcome does not say that any DCGM test passed. No KubeNeuron command shows the raw output; the agent writes it to its action journal on the node, /var/lib/kube-neuron/actions.jsonl, in the record with this health check's ID", "", 0},
+		{"agent without a result header, failure", "", "failed", "diagnostic action failed and KubeNeuron has no reading of its result. This outcome does not say that the GPU is faulty. To learn more, look for this health check's ID in the log of the agent Pod on the node and in the agent's action journal on the node, /var/lib/kube-neuron/actions.jsonl; no KubeNeuron command shows either", "", 0},
 		{"earlier agent", "v1;result=pass", "completed", diagPassedOutcome, "", 0},
 		{"earlier agent software failure", "v1;result=fail;failed=software:29", "failed", diagPersistenceOutcome, "", 0},
 		{"stock pass", "v1;result=pass;runs=1", "completed", diagPassedOutcome, "", 1},

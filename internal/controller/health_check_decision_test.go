@@ -102,9 +102,10 @@ func TestQuickHealthCheckDecisionsFromTheControllerSnapshot(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			state:       decision.StateBlocked,
-			codes:       []decision.ReasonCode{decision.ReasonSharedOwnershipConflict},
-			outcome:     "Blocked: SharedOwnershipConflict",
+			state: decision.StateBlocked,
+			codes: []decision.ReasonCode{decision.ReasonSharedOwnershipConflict},
+			outcome: "Blocked: SharedOwnershipConflict — KubeNeuron did not find node gpu-a free for this request: an incident holds the node's repair slot, " +
+				"or an action that the agent has taken is not finished. While that is so, this request is Blocked. To see the incidents: kubeneuronctl incidents",
 			nextActions: []string{"resolve_conflicting_ownership"},
 		},
 		{
@@ -118,9 +119,10 @@ func TestQuickHealthCheckDecisionsFromTheControllerSnapshot(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			state:       decision.StateBlocked,
-			codes:       []decision.ReasonCode{decision.ReasonIncidentConflict},
-			outcome:     "Blocked: IncidentConflict",
+			state: decision.StateBlocked,
+			codes: []decision.ReasonCode{decision.ReasonIncidentConflict},
+			outcome: "Blocked: IncidentConflict — An incident for node gpu-a is not closed: its state is not RESOLVED, EXPIRED or SUPERSEDED. " +
+				"While that is so, this request is Blocked. To see the incidents: kubeneuronctl incidents",
 			nextActions: []string{"resolve_conflicting_ownership"},
 		},
 		{
@@ -134,9 +136,10 @@ func TestQuickHealthCheckDecisionsFromTheControllerSnapshot(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			state:       decision.StateBlocked,
-			codes:       []decision.ReasonCode{decision.ReasonSharedOwnershipConflict},
-			outcome:     "Blocked: SharedOwnershipConflict",
+			state: decision.StateBlocked,
+			codes: []decision.ReasonCode{decision.ReasonSharedOwnershipConflict},
+			outcome: "Blocked: SharedOwnershipConflict — KubeNeuron did not find node gpu-a free for this request: an incident holds the node's repair slot, " +
+				"or an action that the agent has taken is not finished. While that is so, this request is Blocked. To see the incidents: kubeneuronctl incidents",
 			nextActions: []string{"resolve_conflicting_ownership"},
 		},
 		{
