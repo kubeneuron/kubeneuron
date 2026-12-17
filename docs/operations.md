@@ -1564,24 +1564,99 @@ A default install creates two ClusterRoles,
 `kubeneuron-role-diagnostics-extended` and
 `kubeneuron-role-disruption-budget-approver`. Unbound, they grant nothing.
 The KubeNeuron object is cluster-scoped, so a role is granted only with a
-ClusterRoleBinding; a RoleBinding in a namespace does not grant it. For
-example, for a ServiceAccount:
+ClusterRoleBinding; a RoleBinding in a namespace does not grant it.
+
+The roles alone do not admit a request. Like every Kubernetes token on the
+operator API, the identity also needs `get` and `update` on the KubeNeuron
+object of the installation (see "Prefer per-person credentials over the
+shared token" above). `update` on the object is also the Kubernetes right to
+change the KubeNeuron object itself, so give it only to an identity that may
+do that. An Extended health check also needs a maintenance window that is
+open for the node.
+
+For example, to let a ServiceAccount `sre-approver` in the namespace `ops`
+start an Extended health check in the installation `<name>`
+(`kubectl get kubeneurons` lists the names):
 
 ```sh
+kubectl create namespace ops
 kubectl create serviceaccount sre-approver -n ops
+kubectl get serviceaccount sre-approver -n ops
+kubectl create clusterrolebinding sre-approver-extended --clusterrole=kubeneuron-role-diagnostics-extended --serviceaccount=ops:sre-approver
 kubectl create clusterrolebinding sre-approver-dbapprover --clusterrole=kubeneuron-role-disruption-budget-approver --serviceaccount=ops:sre-approver
-KUBENEURONCTL_TOKEN=$(kubectl -n ops create token sre-approver) || exit 1
-kubectl auth can-i use kubeneurons.kubeneuron.io/<name> --subresource=role-disruption-budget-approver --as=system:serviceaccount:ops:sre-approver
+kubectl create clusterrole kubeneuron-sre-approver-operator --verb=get,update --resource=kubeneurons.kubeneuron.io --resource-name=<name>
+kubectl create clusterrolebinding kubeneuron-sre-approver-operator --clusterrole=kubeneuron-sre-approver-operator --serviceaccount=ops:sre-approver
 ```
 
-For an Extended health check, bind `kubeneuron-role-diagnostics-extended` in
-the same way. With a ServiceAccount, the audit trail names the
-ServiceAccount, not a person, and anyone who may create its tokens can act as
-it.
+Leave out the first line if the namespace exists. To check a role, ask the
+API server:
+
+```sh
+kubectl auth can-i use kubeneurons.kubeneuron.io/<name> --subresource=role-diagnostics-extended --as=system:serviceaccount:ops:sre-approver
+```
+
+It answers `yes`, with a warning that the resource is not namespace scoped.
+It answers `yes` also when the ServiceAccount named in the binding does not
+exist, which is why the third line above reads the ServiceAccount.
+
+While it is open, a `GPUMaintenanceWindow` holds incidents on the nodes it
+selects: they keep their position and continue after it closes. The same
+open window is what allows an Extended health check on those nodes. The
+smallest one:
+
+```yaml
+apiVersion: kubeneuron.io/v1alpha1
+kind: GPUMaintenanceWindow
+metadata:
+  name: extended-check
+spec:
+  kubeNeuronRef: <name>
+  startsAt: "<start>"
+  endsAt: "<end>"
+  pauseAutomation: true
+  nodeSelector:
+    matchLabels:
+      kubernetes.io/hostname: <node>
+```
+
+`startsAt` and `endsAt` are RFC 3339 times in UTC; the window is open from
+`startsAt` up to, not including, `endsAt`. Apply it with `kubectl apply -f`.
+The controller uses a new window only after it has loaded the published
+configuration (see
+[When a configuration change takes effect](#when-a-configuration-change-takes-effect));
+the window's `Ready` condition does not say that it has. While no window is
+open for the node, the request is accepted and its record is `blocked` with
+`MaintenanceWindowClosed`.
+
+With a port-forward to the controller
+(`kubectl -n <namespace> port-forward svc/<name>-controller 8080:8080`),
+start the check:
+
+```sh
+(
+  KUBENEURONCTL_TOKEN=$(kubectl -n ops create token sre-approver) || exit 1
+  export KUBENEURONCTL_TOKEN
+  kubeneuronctl --server http://127.0.0.1:8080 health-check <node> --profile Extended --reason "<why>"
+)
+```
+
+The parentheses keep the token out of your shell, and `exit 1` then ends only
+the lines inside them. The token from `kubectl create token` is short-lived;
+run the block again when it has expired. The command exits 0 also when the
+record is `blocked`: read the record's `state`, for example with
+`kubeneuronctl health-check show <id>`. [reference-cli.md](reference-cli.md)
+says what a Quick or Extended check does on the node, and which `--server`
+address and `--ca-file` to use where `spec.tls.publicServerSecretRef` is set.
+
+For an autonomy approval, bind the role the approval is given for in the
+same way; approving also needs `get` and `update` on the object, and it needs
+no window. With a ServiceAccount, the audit trail names the ServiceAccount,
+not a person, and anyone who may create its tokens can act as it.
 
 A ClusterRoleBinding can also name a user or a group, written as the API
-server reports them for the token; `kubectl auth whoami` shows both. This
-section is from reading the code; it has not run on a live cluster.
+server reports them for the token; `kubectl auth whoami` shows both. The
+ServiceAccount path was rehearsed on a local kind cluster with a test double
+for dcgmi; bindings for users and groups of a cloud sign-in have not run.
 
 The two ClusterRoles carry no `resourceNames`, so a binding to one of them
 holds the role in every KubeNeuron installation in the cluster. To limit a

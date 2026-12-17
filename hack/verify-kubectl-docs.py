@@ -15,6 +15,7 @@ EXTERNAL_OBJECTS = {
     "research": (("create", "rolebinding", "kubeneuron-operator-namespace"),),
     "kubeneuron-monitoring": (("vmagent", "kubeneuron"),),
     "ops": (("create", "token", "sre-bot"), ("create", "serviceaccount", "sre-approver"),
+            ("get", "serviceaccount", "sre-approver"),
             ("create", "token", "sre-approver")),
     "kube-system": (("deployment/coredns",),
                     ("role,rolebinding", "kubeneuron-operator-autoscaler-status")),
