@@ -1979,6 +1979,25 @@ cooldowns, flap history, and the leader-owned `GPUNodeConfig` pause set before
 its first reconcile pass. Standbys reload local policies and playbooks but
 never write the shared pause set.
 
+A controller keeps the workflow store in one schema: the current schema of its
+connection when it starts, which is `public` with PostgreSQL's default search
+path when no schema has the role's name. All its connections use that schema
+until the controller stops. A change of the `search_path` of the database or
+of the role, or a new schema with the role's name, therefore does not move a
+running controller, but a controller that starts after the change opens the
+store in the other schema. If it finds no workflow tables there, it creates
+new, empty ones; the records in the first schema stay where they are, and
+KubeNeuron does not move them. It then pauses automation, as it does when it
+finds a store older than the one it last used, if the controller's Lease still
+holds the record of the store it last used. Each controller Pod reads the
+schema when it starts, so after such a change the two Pods can use different
+schemas until both have started again. If no schema on the search path exists
+or can be used by the role, the controller does not start, and its log line
+`fatal` carries the error
+`opening postgres store: postgres: no schema on the connection's search_path exists or can be used by its role`.
+Checked in tests against a PostgreSQL 16 server with direct connections; not
+run on a cluster and not checked through a connection pooler.
+
 With a PostgreSQL store both controller Pods are ready. Only the elected
 leader serves requests: the other Pod, the standby, passes each connection it
 receives on to the leader, so the API, agents and webhooks reach the leader

@@ -20,8 +20,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlcore"
@@ -68,15 +69,16 @@ var _ store.SchemaChecker = (*Store)(nil)
 // Open connects to PostgreSQL at dsn and applies pending migrations. The
 // caller owns DSN secrecy (pass it via file/secret, never argv).
 func Open(ctx context.Context, dsn string) (*Store, error) {
-	db, err := sql.Open("pgx", dsn)
+	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	config, err := pinnedConfig(pingCtx, dsn)
 	if err != nil {
 		return nil, err
 	}
+	db := stdlib.OpenDB(*config)
 	db.SetMaxOpenConns(16)
 	db.SetMaxIdleConns(4)
 	db.SetConnMaxLifetime(time.Hour)
-	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	if err := db.PingContext(pingCtx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("postgres ping: %w", err)
@@ -95,6 +97,49 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// ErrNoSchema is Open's answer when the connection resolves new tables to no
+// schema: none on its search_path exists or can be used by its role.
+var ErrNoSchema = errors.New("postgres: no schema on the connection's search_path exists or can be used by its role")
+
+// pinnedConfig connects once and returns that connection's configuration
+// with search_path set to the one schema the connection resolves tables to.
+// Every connection of the pool then uses that schema: a search_path given to
+// the role or the database later, or a schema named like the role created
+// later, takes effect only at the next Open, not on connections the pool
+// opens meanwhile.
+func pinnedConfig(ctx context.Context, dsn string) (*pgx.ConnConfig, error) {
+	probe, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = probe.Close() }()
+	conn, err := probe.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("postgres ping: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	var config *pgx.ConnConfig
+	var schema sql.NullString
+	if err := conn.Raw(func(driverConn any) error {
+		c, ok := driverConn.(*stdlib.Conn)
+		if !ok {
+			return fmt.Errorf("unexpected driver connection %T", driverConn)
+		}
+		config = c.Conn().Config()
+		return c.Conn().QueryRow(ctx, `SELECT current_schema()`).Scan(&schema)
+	}); err != nil {
+		return nil, fmt.Errorf("reading the connection's schema: %w", err)
+	}
+	if !schema.Valid {
+		return nil, ErrNoSchema
+	}
+	if config.RuntimeParams == nil {
+		config.RuntimeParams = map[string]string{}
+	}
+	config.RuntimeParams["search_path"] = pgx.Identifier{schema.String}.Sanitize()
+	return config, nil
 }
 
 // Close closes the connection pool.
