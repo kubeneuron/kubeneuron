@@ -108,10 +108,7 @@ func (a *OperatorAuthenticator) authorize(ctx context.Context, principal httpapi
 		return httpapi.OperatorIdentity{}, httpapi.ObjectRightRefused{Verb: verb, Installation: a.installation}
 	}
 	if !allowed {
-		target := "kubeneurons/" + a.installation
-		if subresource != "" {
-			target += "/" + subresource
-		}
+		target := "kubeneurons/" + a.installation + "/" + subresource
 		return httpapi.OperatorIdentity{}, forbidden(fmt.Sprintf("%s may not %s %s", principal.User, verb, target))
 	}
 	return httpapi.OperatorIdentity{
