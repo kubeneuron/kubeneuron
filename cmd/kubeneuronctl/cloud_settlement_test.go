@@ -120,8 +120,8 @@ func TestResolveEarlierSuccessorReportsContinuingAttempt(t *testing.T) {
 }
 
 // incidents show ends with what to check and the settlement command for a
-// halted incident whose cloud operation has no recorded outcome, and only
-// then.
+// halted incident whose cloud operation has no recorded outcome, superseded
+// and expired ones included, and only then.
 func TestShowEndsWithSettlementCommand(t *testing.T) {
 	ctx := t.Context()
 	st, err := sqlite.Open(":memory:")
@@ -136,6 +136,10 @@ func TestShowEndsWithSettlementCommand(t *testing.T) {
 			Successor: &types.SuccessorRecord{Outcome: types.SuccessorHandedOver, Reason: busy + " Then run " + types.SettlementCommand("inc-parked"), Successor: cloud.Successor{Operation: "op-1", Pool: "training", RequestedAt: at}}},
 		{ID: "inc-closed", State: types.StateResolved, Target: types.Target{Node: "worker-2"}, CloudIdentity: &cloud.NodeIdentity{ProviderID: "gce://project/zone/node"},
 			RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstNeedsOperator, RemoveFirstPlan: cloud.RemoveFirstPlan{Operation: "op-2", Pool: "inference", PlannedAt: at}}},
+		{ID: "inc-superseded", State: types.StateSuperseded, Target: types.Target{Node: "worker-5"}, CloudIdentity: &cloud.NodeIdentity{ProviderID: "aws:///zone/i-old"},
+			RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstNeedsOperator, RemoveFirstPlan: cloud.RemoveFirstPlan{Operation: "op-5", Pool: "training", PlannedAt: at}}},
+		{ID: "inc-expired", State: types.StateExpired, Target: types.Target{Node: "worker-6"}, CloudIdentity: &cloud.NodeIdentity{ProviderID: "azure:///sub/rg/vmss/1"},
+			RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstNeedsOperator, RemoveFirstPlan: cloud.RemoveFirstPlan{Operation: "op-6", Pool: "training", PlannedAt: at}}},
 		{ID: "inc-plain", State: types.StateNeedsHuman, Target: types.Target{Node: "worker-3"}},
 		{ID: "inc-active", State: types.StateEvaluating, Target: types.Target{Node: "worker-4"},
 			Successor: &types.SuccessorRecord{Successor: cloud.Successor{Operation: "op-4", Pool: "training", RequestedAt: at}}},
@@ -171,6 +175,12 @@ func TestShowEndsWithSettlementCommand(t *testing.T) {
 		{"inc-closed", "\nRepair of node worker-2 is still blocked: the cloud remove-first operation started at 2026-11-18T12:00:00Z (operation op-2, pool inference) has no confirmed outcome.\n" +
 			"Check in Google Cloud which machines are in pool inference, its size and its tags. Once you have verified that the operation completed or was canceled, run:\n" +
 			`kubeneuronctl resolve inc-closed --cloud-operation-settled --reason "<what you found>"` + "\n"},
+		{"inc-superseded", "\nRepair of node worker-5 is still blocked: the cloud remove-first operation started at 2026-11-18T12:00:00Z (operation op-5, pool training) has no confirmed outcome.\n" +
+			"Check in AWS which machines are in pool training, its size and its tags. Once you have verified that the operation completed or was canceled, run:\n" +
+			`kubeneuronctl resolve inc-superseded --cloud-operation-settled --reason "<what you found>"` + "\n"},
+		{"inc-expired", "\nRepair of node worker-6 is still blocked: the cloud remove-first operation started at 2026-11-18T12:00:00Z (operation op-6, pool training) has no confirmed outcome.\n" +
+			"Check in Azure which machines are in pool training, its size and its tags. Once you have verified that the operation completed or was canceled, run:\n" +
+			`kubeneuronctl resolve inc-expired --cloud-operation-settled --reason "<what you found>"` + "\n"},
 	} {
 		got := show(tc.id)
 		if !strings.HasSuffix(got, tc.tail) {

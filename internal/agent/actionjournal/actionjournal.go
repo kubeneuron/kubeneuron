@@ -122,12 +122,16 @@ type diskRecord struct {
 	// result posted again after a restart still carries it. A record
 	// without the key decodes with no refusal, as before.
 	Refusal string `json:"refusal,omitempty"`
+	// Diag is the result's reading of a DCGM diagnostic, kept for the same
+	// reason.
+	Diag string `json:"diag,omitempty"`
 }
 
 func newDiskRecord(entry Entry) diskRecord {
 	record := diskRecord{Version: journalVersion, Entry: entry}
 	if entry.Result != nil {
 		record.Refusal = entry.Result.Refusal
+		record.Diag = entry.Result.Diag
 	}
 	return record
 }
@@ -607,6 +611,7 @@ func (j *Journal) applyRecordLocked(record diskRecord) error {
 	}
 	if record.Entry.Result != nil {
 		record.Entry.Result.Refusal = record.Refusal
+		record.Entry.Result.Diag = record.Diag
 	}
 	id := record.Entry.Action.ID
 	current, exists := j.entries[id]

@@ -31,8 +31,13 @@ const (
 type repeatHold struct {
 	kind   string
 	policy string
-	// config is the text of a published configuration not yet loaded.
+	// config is the text of a published configuration not yet loaded, or
+	// of configuration files that could not be loaded when files is set.
 	config string
+	files  bool
+	// quiet is a failure of the files not yet confirmed: the repeat is held,
+	// but nothing is recorded for a person yet.
+	quiet bool
 	// why is the check that held a repeat of kind holdOther, for the log.
 	why string
 }
@@ -62,8 +67,8 @@ func (c *Controller) mutationRepeatHold(ctx context.Context, inc *types.Incident
 	if c.pauseHolds(ctx, inc) {
 		return repeatHold{kind: holdNodePause}, nil
 	}
-	if reason, _ := c.unloadedConfig(ctx); reason != "" {
-		return repeatHold{kind: holdConfig, config: reason}, nil
+	if reason, params, quiet := c.unloadedConfig(ctx); reason != "" {
+		return repeatHold{kind: holdConfig, config: reason, files: params["config_reload_failed_since"] != "", quiet: quiet}, nil
 	}
 	pol, ok := config.Engine.PolicyFor(inc.Class, inc.Vendor)
 	if ok && pol.Mode.Effective() == recoverymode.DryRun {
@@ -130,6 +135,12 @@ func (h repeatHold) heldFor(inc *types.Incident) (waitingFor, text string) {
 		return fmt.Sprintf("the pause on node %s to be lifted", node),
 			fmt.Sprintf("Setting it back is waiting for the pause on node %s to be lifted. To restore capacity: set spec.paused to false in the GPUNodeConfig whose spec.nodeName is %s, or delete that GPUNodeConfig.", node, node)
 	case holdConfig:
+		if h.quiet {
+			return "", ""
+		}
+		if h.files {
+			return "the configuration files to be loaded", "held: " + h.config
+		}
 		return "the published configuration to be loaded", "held: " + h.config
 	case holdDryRun:
 		return fmt.Sprintf("policy %s to leave DryRun", h.policy),

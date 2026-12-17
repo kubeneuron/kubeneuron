@@ -11,6 +11,9 @@ import (
 	"testing"
 
 	"github.com/kubeneuron/kubeneuron/internal/agent/dcgm"
+	"github.com/kubeneuron/kubeneuron/internal/agent/executor"
+	"github.com/kubeneuron/kubeneuron/internal/agent/nvml"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 // The test binary runs as the double when the agent's prober executes it.
@@ -50,6 +53,38 @@ func TestAgentProberAttestsTheDouble(t *testing.T) {
 	}
 }
 
+// The agent's own prober reads the GPU's persistence mode from the double
+// by the UUID the synthetic nvidia-smi gives, in each mode the double has.
+func TestAgentProberReadsTheDoublesPersistenceMode(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("KUBENEURON_TEST_DCGMI_DIR", dir)
+	t.Setenv("KUBENEURON_TEST_DCGMI_AS_CLIENT", "1")
+	prober := dcgm.NewWithEndpoint(os.Args[0], "127.0.0.1:5555")
+	for _, tc := range []struct {
+		mode string
+		want map[string]bool
+	}{
+		{"", map[string]bool{UUID: true}},
+		{"pmoff", map[string]bool{UUID: false}},
+		{"pmna", map[string]bool{}},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "mode"), []byte(tc.mode+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, ids, err := prober.DiscoverGPUs(context.Background())
+		if err != nil {
+			t.Fatalf("mode %q: DiscoverGPUs() error = %v", tc.mode, err)
+		}
+		modes, err := prober.PersistenceModes(context.Background(), ids)
+		if err != nil || len(modes) != len(tc.want) || len(tc.want) == 1 && modes[UUID] != tc.want[UUID] {
+			t.Fatalf("mode %q: PersistenceModes() = %v, %v; want %v", tc.mode, modes, err, tc.want)
+		}
+	}
+	if got := calls(t, dir); strings.Count(got, "dmon --host 127.0.0.1:5555 -e 66 -c 3\n") != 3 {
+		t.Fatalf("calls = %q, want three dmon calls with the endpoint", got)
+	}
+}
+
 func TestDiagPassesUnlessAskedToFail(t *testing.T) {
 	dir := t.TempDir()
 	var out bytes.Buffer
@@ -68,6 +103,61 @@ func TestDiagPassesUnlessAskedToFail(t *testing.T) {
 	}
 }
 
+// In nojson mode the double is a client older than -j: it refuses -j.
+func TestNoJSONModeRefusesJ(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "mode"), []byte("nojson\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := run(dir, []string{"diag", "--help"}, &out, &out); code != 0 || strings.Contains(out.String(), "--json") {
+		t.Fatalf("help = %d %q, want 0 and no --json", code, out.String())
+	}
+	out.Reset()
+	if code := run(dir, []string{"diag", "-r", "1", "-j"}, &out, &out); code != 2 {
+		t.Fatalf("diag -j = %d %q, want 2", code, out.String())
+	}
+}
+
+// The agent's executor runs the double as it runs dcgmi, and reads the
+// result each mode asks for.
+func TestTheAgentReadsTheDoublesResult(t *testing.T) {
+	for _, tt := range []struct {
+		mode, diag, call string
+		ok               bool
+	}{
+		{"", "v1;result=pass", "diag --host 127.0.0.1:5555 -r 1 -j", true},
+		{"fail", "v1;result=fail;failed=memory:1", "diag --host 127.0.0.1:5555 -r 1 -j", false},
+		{"persistence", "v1;result=fail;failed=software:29", "diag --host 127.0.0.1:5555 -r 1 -j", false},
+		{"persistence fail", "v1;result=fail;failed=memory:1,software:29", "diag --host 127.0.0.1:5555 -r 1 -j", false},
+		{"helpexit", "v1;result=pass", "diag --host 127.0.0.1:5555 -r 1 -j", true},
+		{"helpexit persistence", "v1;result=fail;failed=software:29", "diag --host 127.0.0.1:5555 -r 1 -j", false},
+		{"nojson", "", "diag --host 127.0.0.1:5555 -r 1", true},
+		{"nojson fail", "", "diag --host 127.0.0.1:5555 -r 1", false},
+	} {
+		t.Run(tt.mode, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("KUBENEURON_TEST_DCGMI_DIR", dir)
+			t.Setenv("KUBENEURON_TEST_DCGMI_AS_CLIENT", "1")
+			if err := os.WriteFile(filepath.Join(dir, "mode"), []byte(tt.mode+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			e := executor.New(&nvml.Fake{})
+			e.DCGMClientPath, e.DCGMEndpoint = os.Args[0], "127.0.0.1:5555"
+			res, _ := e.Execute(context.Background(), types.Action{ID: "d1", Type: types.ActionRunDiag})
+			if res == nil || res.OK != tt.ok || res.Diag != tt.diag {
+				t.Fatalf("result = %+v; want ok %v and diag %q", res, tt.ok, tt.diag)
+			}
+			if !strings.Contains(res.Output, "kubeneuron-test-dcgmi") {
+				t.Fatalf("output %q does not name the double", res.Output)
+			}
+			if got, want := calls(t, dir), "diag --help\n"+tt.call+"\n"; got != want {
+				t.Fatalf("calls = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // Forms the agent does not send are refused, and still recorded.
 func TestOtherFormsAreRefusedAndRecorded(t *testing.T) {
 	dir := t.TempDir()
@@ -79,6 +169,11 @@ func TestOtherFormsAreRefusedAndRecorded(t *testing.T) {
 		{"diag", "-r", "1", "--host", "127.0.0.1:5555"},
 		{"diag", "-r", "one"},
 		{"diag", "--host", "", "-r", "1"},
+		{"diag", "-j", "-r", "1"},
+		{"diag", "--host", "127.0.0.1:5555", "--help"},
+		{"dmon", "-e", "230", "-c", "3"},
+		{"dmon", "-e", "66", "-c", "1"},
+		{"--host", "127.0.0.1:5555", "dmon", "-e", "66", "-c", "3"},
 	}
 	for _, args := range refused {
 		var out bytes.Buffer

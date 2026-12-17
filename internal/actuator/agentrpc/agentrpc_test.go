@@ -4,9 +4,11 @@ package agentrpc
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/actuator"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -198,6 +200,54 @@ func TestFailedRebootWaitsForTheNodesNewBoot(t *testing.T) {
 			<-done
 			if tc.ok != (err == nil) || res == nil || res.OK != tc.ok {
 				t.Fatalf("result = %+v, %v", res, err)
+			}
+		})
+	}
+}
+
+// A queued action of another type or with other params is not the one asked
+// for: Execute fails without waiting, returns no result, and leaves the row
+// as it is. Params the controller fills in at dispatch may differ.
+func TestExecuteRefusesAStoredActionItWasNotAskedFor(t *testing.T) {
+	stored := types.Action{ID: "act-m", Type: types.ActionRunDiag,
+		Params: map[string]string{"diag_level": "2", "gpu_index": "0", "boot_id": "b1"}}
+	for _, tc := range []struct {
+		name   string
+		act    types.Action
+		differ bool
+	}{
+		{"other type", types.Action{ID: "act-m", Type: types.ActionGPUReset, Params: map[string]string{"diag_level": "2", "gpu_index": "0"}}, true},
+		{"other param value", types.Action{ID: "act-m", Type: types.ActionRunDiag, Params: map[string]string{"diag_level": "3", "gpu_index": "0"}}, true},
+		{"param added", types.Action{ID: "act-m", Type: types.ActionRunDiag, Params: map[string]string{"diag_level": "2", "gpu_index": "0", "mode": "long"}}, true},
+		{"param removed", types.Action{ID: "act-m", Type: types.ActionRunDiag, Params: map[string]string{"gpu_index": "0"}}, true},
+		{"same, other boot ID", types.Action{ID: "act-m", Type: types.ActionRunDiag, Params: map[string]string{"diag_level": "2", "gpu_index": "0", "boot_id": "b2"}}, false},
+		{"same, GPU named since", types.Action{ID: "act-m", Type: types.ActionRunDiag, Params: map[string]string{"diag_level": "2", "gpu_uuid": "GPU-1", "gpu_index": "0"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openStore(t)
+			ctx := context.Background()
+			if err := st.EnqueueAction(ctx, "n1", stored); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.CompleteAction(ctx, "act-m", types.ActionResult{ActionID: "act-m", OK: true, Output: "earlier"}); err != nil {
+				t.Fatal(err)
+			}
+			res, err := New(st, 0).Execute(ctx, types.Node{Name: "n1"}, tc.act)
+			if !tc.differ {
+				if err != nil || res == nil || res.Output != "earlier" {
+					t.Fatalf("Execute = %+v, %v; want the stored result", res, err)
+				}
+				return
+			}
+			if !errors.Is(err, actuator.ErrStoredActionDiffers) || res != nil {
+				t.Fatalf("Execute = %+v, %v; want ErrStoredActionDiffers and no result", res, err)
+			}
+			q, err := st.GetAction(ctx, "act-m")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !q.Done || q.Cancelled || q.Action.Type != stored.Type || len(q.Action.Params) != 3 {
+				t.Fatalf("stored row changed: %+v", q)
 			}
 		})
 	}
