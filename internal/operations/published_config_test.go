@@ -181,3 +181,42 @@ func TestAutonomyBakePassReadsThePublishedConfigurationOnce(t *testing.T) {
 		}
 	}
 }
+
+// The first target a maintenance window holds stops an admission pass: it
+// is not permitted, so the pass records it and captures no further target.
+// The published configuration is read once, for that target.
+func TestAutonomyAdmissionStopsAtTheFirstHeldTargetAfterOneRead(t *testing.T) {
+	mgr, st, now := newOperationManager(t)
+	defer func() { _ = st.Close() }()
+	mgr.buildSnapshot = func(_ context.Context, node string, request decision.Request) (decision.Snapshot, error) {
+		s := operationSnapshot(now, request)
+		s.Node.Name, s.MaintenanceActive = node, true
+		return s, nil
+	}
+	reads := 0
+	mgr.publishedConfigNotLoaded = func(context.Context) (bool, error) {
+		reads++
+		return true, nil
+	}
+	seedAutonomyReason(t, mgr, "creator", AutonomyRollout{State: AutonomyCanary})
+	plan, err := mgr.getAutonomyPlan(t.Context(), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.TargetDeviceID = "GPU-a"
+	if _, err := mgr.admitAutonomyTargets(t.Context(), plan, []string{"gpu-a", "gpu-b", "gpu-c"}); err == nil ||
+		!strings.HasPrefix(err.Error(), "autonomy node gpu-a is Blocked: "+string(decision.ReasonConfigurationNotLoaded)) {
+		t.Fatalf("admission error = %v", err)
+	}
+	rollout, err := mgr.getAutonomyRollout(t.Context(), mgr.resources, "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rollout.Observations) != 1 || reads != 1 {
+		t.Fatalf("%d observations after %d reads", len(rollout.Observations), reads)
+	}
+	if got := decisionLine(rollout.Observations[0].Decision); rollout.Observations[0].Node != "gpu-a" ||
+		got != "Blocked "+string(decision.ReasonConfigurationNotLoaded) {
+		t.Errorf("%s = %s", rollout.Observations[0].Node, got)
+	}
+}
