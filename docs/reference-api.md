@@ -1264,6 +1264,15 @@ queue, ends `failed`. Generic health-check
 responses contain a safe summary plus an evidence digest, never raw agent
 command output.
 
+A `403` for a Kubernetes identity that lacks `get` (a read) or `update` (a
+change) on the KubeNeuron object carries the header
+`KubeNeuron-Refusal: object-right`. It is answered on every operator API route
+except the two named below, to a bearer token and to a panel session signed in
+with a Kubernetes token alike, and on the panel's token sign-in. Its body names
+the right and the RBAC rule to grant, and no group or name of the token. The
+refusals for the workflow-store backup and for an incident's details name
+their subresource instead and carry no such header.
+
 A check that ended `timed_out` can carry `late_result` (`state`: `completed`
 or `failed`; `outcome`; `evidence_digest`; `received_at`): the result that the
 agent reported after the deadline, while it still held the check's action.

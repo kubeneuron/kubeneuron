@@ -41,6 +41,13 @@ func connectAPI(auth string, standby, oldRelease bool) http.Handler {
 		case "forbidden":
 			http.Error(w, "operator authentication failed", http.StatusForbidden)
 			return
+		case "object-right":
+			w.Header().Set(httpapi.RefusalHeader, httpapi.RefusalObjectRight)
+			http.Error(w, httpapi.ObjectRightRefusal("update", "kubeneuron"), http.StatusForbidden)
+			return
+		case "object-right-unmarked":
+			http.Error(w, httpapi.ObjectRightRefusal("get", "kubeneuron"), http.StatusForbidden)
+			return
 		case "throttled":
 			http.Error(w, "too many failed authentication attempts", http.StatusTooManyRequests)
 			return
@@ -159,6 +166,8 @@ func TestConnectionErrorsSayWhatToDoNext(t *testing.T) {
 		{"wrong token", []string{"--server", plain(connectAPI("", false, false)), "--token", "operator-secret-bad", "incidents"}},
 		{"operator API disabled", []string{"--server", plain(connectAPI("disabled", false, false)), "--token", goodToken, "status"}},
 		{"token without permission", []string{"--server", plain(connectAPI("forbidden", false, false)), "--token", goodToken, "incidents"}},
+		{"token without the right on the object", []string{"--server", plain(connectAPI("object-right", false, false)), "--token", goodToken, "pause"}},
+		{"the same refusal without the mark", []string{"--server", plain(connectAPI("object-right-unmarked", false, false)), "--token", goodToken, "incidents"}},
 		{"too many failed sign-ins", []string{"--server", plain(connectAPI("throttled", false, false)), "--token", "operator-secret-bad", "status"}},
 		{"standby", []string{"--server", plain(connectAPI("", true, false)), "--token", goodToken, "status"}},
 		{"older controller", []string{"--server", plain(connectAPI("", false, true)), "--token", goodToken, "pools"}},

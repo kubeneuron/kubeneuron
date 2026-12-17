@@ -104,6 +104,9 @@ func (a *OperatorAuthenticator) authorize(ctx context.Context, principal httpapi
 	if err != nil {
 		return httpapi.OperatorIdentity{}, err
 	}
+	if !allowed && subresource == "" {
+		return httpapi.OperatorIdentity{}, httpapi.ObjectRightRefused{Verb: verb, Installation: a.installation}
+	}
 	if !allowed {
 		target := "kubeneurons/" + a.installation
 		if subresource != "" {

@@ -70,7 +70,7 @@ func (s *Server) handleTokenLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	principals, ok := s.operatorAuth.(PrincipalAuthenticator)
 	if !ok {
-		s.refuseTokenLogin(w, source, "", http.StatusUnauthorized)
+		s.refuseTokenLogin(w, source, "", nil, http.StatusUnauthorized)
 		return
 	}
 	credKey := s.negativeAuth.hash("Bearer " + token)
@@ -96,7 +96,7 @@ func (s *Server) handleTokenLogin(w http.ResponseWriter, r *http.Request) {
 		identity, err = principals.AuthorizeOperator(ctx, principal, "get")
 	}
 	if err != nil {
-		s.refuseTokenLogin(w, source, credKey, httpStatusOf(err))
+		s.refuseTokenLogin(w, source, credKey, err, httpStatusOf(err))
 		return
 	}
 	if err := s.issueSession(w, r, session{actor: identity.Actor, method: identity.Method, principal: &principal}); err != nil {
@@ -109,7 +109,7 @@ func (s *Server) handleTokenLogin(w http.ResponseWriter, r *http.Request) {
 // refuseTokenLogin answers a failed token sign-in as the bearer path answers
 // a failed authentication: it counts against the source, and a credential
 // the authenticator rejected is remembered.
-func (s *Server) refuseTokenLogin(w http.ResponseWriter, source, credKey string, status int) {
+func (s *Server) refuseTokenLogin(w http.ResponseWriter, source, credKey string, err error, status int) {
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		s.authLimiter.record(source)
 		if credKey != "" {
@@ -122,7 +122,7 @@ func (s *Server) refuseTokenLogin(w http.ResponseWriter, source, credKey string,
 		http.Error(w, TooManyFailedAuthentications, http.StatusTooManyRequests)
 		return
 	}
-	http.Error(w, "operator authentication failed", status)
+	refuseOperatorAuthentication(w, err, status)
 }
 
 // authorizePrincipal asks whether the principal of a Kubernetes-token session

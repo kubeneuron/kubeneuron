@@ -265,9 +265,54 @@ const RoleCheckUnavailable = "KubeNeuron could not ask the cluster whether this 
 // RefusalHeader marks a 403 whose body is a whole explanation for a person,
 // so a client shows it as it is.
 const (
-	RefusalHeader = "KubeNeuron-Refusal"
-	RefusalRoles  = "roles"
+	RefusalHeader      = "KubeNeuron-Refusal"
+	RefusalRoles       = "roles"
+	RefusalObjectRight = "object-right"
 )
+
+// ObjectRightRefused is an authenticator's answer when the access review on
+// the installation's KubeNeuron object refuses verb. It carries nothing about
+// the caller, so the refusal written from it cannot name them.
+type ObjectRightRefused struct {
+	Verb         string
+	Installation string
+}
+
+func (e ObjectRightRefused) Error() string {
+	return "the access review refused " + e.Verb + " on kubeneurons/" + e.Installation
+}
+func (ObjectRightRefused) HTTPStatus() int { return http.StatusForbidden }
+
+// refuseOperatorAuthentication answers a failed operator authentication with
+// status: a refused right on the KubeNeuron object is explained, anything else
+// gets the one fixed body.
+func refuseOperatorAuthentication(w http.ResponseWriter, err error, status int) {
+	refuseOperator(w, err, status, "operator authentication failed")
+}
+
+// refuseOperator explains a refused right on the KubeNeuron object and answers
+// anything else with fixed.
+func refuseOperator(w http.ResponseWriter, err error, status int, fixed string) {
+	if refused := (ObjectRightRefused{}); status == http.StatusForbidden && errors.As(err, &refused) {
+		w.Header().Set(RefusalHeader, RefusalObjectRight)
+		http.Error(w, ObjectRightRefusal(refused.Verb, refused.Installation), status)
+		return
+	}
+	http.Error(w, fixed, status)
+}
+
+// ObjectRightRefusal explains a refusal for a missing right on the
+// installation's KubeNeuron object: the verb the route needs and the rule
+// that grants it.
+func ObjectRightRefusal(verb, installation string) string {
+	refusal := `operator authorization failed: this request needs ` + verb + ` on the KubeNeuron object ` + installation +
+		` (an RBAC rule in a ClusterRole bound with a ClusterRoleBinding, with apiGroups: ["kubeneuron.io"], resources: ["kubeneurons"], resourceNames: ["` +
+		installation + `"], verbs: ["` + verb + `"])`
+	if verb == "update" {
+		refusal += ". update on the object is also the Kubernetes right to change the object itself."
+	}
+	return refusal
+}
 
 // RolesDocs is the section of the documentation that explains the
 // KubeNeuron roles; a role refusal points to it.
@@ -447,7 +492,7 @@ func (s *Server) requireOperatorAccess(verb, subresource string, next http.Handl
 			if principal != nil {
 				authorized, err := s.authorizePrincipal(r.Context(), *principal, verb)
 				if err != nil {
-					http.Error(w, "operator authorization failed", httpStatusOf(err))
+					refuseOperator(w, err, httpStatusOf(err), "operator authorization failed")
 					return
 				}
 				// A session holds no role: a role needs the caller's own
@@ -537,7 +582,7 @@ func (s *Server) requireOperatorAccess(verb, subresource string, next http.Handl
 					http.Error(w, "operator authorization failed: reading an incident's details needs "+DiagnosticsRuleHint, status)
 					return
 				}
-				http.Error(w, "operator authentication failed", status)
+				refuseOperatorAuthentication(w, err, status)
 				return
 			}
 			identity = authenticated

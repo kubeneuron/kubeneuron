@@ -18,6 +18,14 @@ cause: 503 Service Unavailable: operator API disabled: no API token configured
 error: The controller recognised the credentials, but they do not allow this request. Use a token whose role allows this command
 cause: 403 Forbidden: operator authentication failed
 
+## token without the right on the object
+error: operator authorization failed: this request needs update on the KubeNeuron object kubeneuron (an RBAC rule in a ClusterRole bound with a ClusterRoleBinding, with apiGroups: ["kubeneuron.io"], resources: ["kubeneurons"], resourceNames: ["kubeneuron"], verbs: ["update"]). update on the object is also the Kubernetes right to change the object itself.
+cause: 403 Forbidden
+
+## the same refusal without the mark
+error: The controller recognised the credentials, but they do not allow this request. Use a token whose role allows this command
+cause: 403 Forbidden: operator authorization failed: this request needs get on the KubeNeuron object kubeneuron (an RBAC rule in a ClusterRole bound with a ClusterRoleBinding, with apiGroups: ["kubeneuron.io"], resources: …
+
 ## too many failed sign-ins
 error: The controller is refusing requests from this address after repeated failed sign-ins. Wait one minute, check the token, then try again
 cause: 429 Too Many Requests: too many failed authentication attempts

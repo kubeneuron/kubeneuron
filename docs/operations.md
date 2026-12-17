@@ -70,6 +70,12 @@ the verified principal. Actions taken with the shared static token are
 recorded as `token:<claimed name>` — treat that token as break-glass and
 grant each person access under their own identity.
 
+A Kubernetes token that lacks `get` or `update` on the KubeNeuron object
+when a request needs it gets `403` with a body that names the right and the
+RBAC rule to grant; `kubeneuronctl` prints that line. The body names no
+caller. `update` on the object is also the Kubernetes right to change the
+KubeNeuron object itself, so give it only to an identity that may do that.
+
 For example, an administrator can create a dedicated ServiceAccount named
 `alice-cli` in the existing installation namespace `kube-neuron` and give it
 read access to the installation named `kubeneuron`. Use your installation

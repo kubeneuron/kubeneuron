@@ -183,8 +183,8 @@ func TestGroupGatedActionsRefuseEverySessionKind(t *testing.T) {
 			req.Header.Set("Idempotency-Key", "gated")
 			rec := serve(handler, req)
 			want := "This action needs your own Kubernetes token. Run it with kubeneuronctl: " + action.command
-			if rec.Code != http.StatusForbidden || strings.TrimSpace(rec.Body.String()) != want {
-				t.Errorf("%s session, %s = %d %q", kind, action.path, rec.Code, strings.TrimSpace(rec.Body.String()))
+			if rec.Code != http.StatusForbidden || strings.TrimSpace(rec.Body.String()) != want || rec.Header().Get(RefusalHeader) != "" {
+				t.Errorf("%s session, %s = %d %s=%q %q", kind, action.path, rec.Code, RefusalHeader, rec.Header().Get(RefusalHeader), strings.TrimSpace(rec.Body.String()))
 			}
 		}
 	}
