@@ -1188,19 +1188,38 @@ downgrade a schema.
 
 ### Restore a PostgreSQL backup
 
+This section restores a custom-format archive made with `pg_dump`. To make one,
+run this from the same kind of shell, with `store` set as below and `archive`
+set to a new path:
+
+```sh
+(umask 077; set -C; pg_dump -Fc -d "$store" > "$archive")
+```
+
+KubeNeuron does not see this backup and writes no audit record for it.
+
 Before stopping either Deployment, check the current workflow database and the
 backup while the controller can still serve requests. Use a trusted shell with
-`kubectl`, `jq` and the PostgreSQL 17 client tools. It must be able to reach the
+`kubectl`, `jq` and the PostgreSQL client tools of your server's major version.
+Take the backup and restore it with tools of that same major version. With the
+version 17 tools the restore in step 2 stops at its first statement on a
+version 16 server and restores nothing. The steps were walked on a kind cluster
+with a version 16 server and the version 16 tools, and with a version 17 server
+and the version 17 tools, once each. The shell must be able to reach the
 database address used by the controller. Keep shell tracing off.
 
 Replace `<ns>` with the installation namespace. Set `name` to the KubeNeuron
-object's name. Match the archive to this installation's backup record and
-restore point, and set `archive` to that custom-format dump. Set
-`expected_db` and `expected_schema` from the
-installation's database records. Set `store` to the restore owner's connection,
-for example `service=workflow-restore` for a configured libpq service. Keep its
-password in a protected password file. Use this same connection for the safety
-dump and the in-place restore.
+object's name. KubeNeuron keeps no record of the backups of a PostgreSQL store.
+Choose the archive from your own backup records, by the point in time you want
+to return to, and set `archive` to that custom-format dump. Set `expected_db`
+to the name of the workflow database and `expected_schema` to the schema that
+holds the workflow tables, both from your own records of the database; with
+PostgreSQL's default search path the schema is `public` when no schema has the
+role's name. Step 1 compares both values with the controller's connection. Set
+`store` to the restore owner's connection, for example
+`service=workflow-restore` for a configured libpq service. Keep its password in
+a protected password file. Use this same connection for the safety dump and the
+in-place restore.
 
 1. Run this check. It reads the actual Secret reference and connects using the
    selected key, which defaults to `dsn`. It compares the restore owner's
@@ -1254,6 +1273,94 @@ dump and the in-place restore.
    Continue only if the block exits successfully. If a key, connection, table
    or archive check fails, leave both Deployments running and correct it.
 
+   If the block ends with `Workflow database, schema or tables did not match.`,
+   count the three workflow tables in the expected schema:
+
+   ```sh
+   psql -XqAtw -v ON_ERROR_STOP=1 -d "$store" -v nsp="$expected_schema" <<'SQL'
+   SELECT count(*) FROM information_schema.tables
+   WHERE table_schema = :'nsp' AND table_type = 'BASE TABLE'
+     AND table_name IN ('schema_version', 'incidents', 'audit_log');
+   SQL
+   ```
+
+   If the answer is not `0`, do not use the variant below: leave both
+   Deployments running and correct the connection. Use the variant only when
+   the answer is `0`. Once the controller's own check has found the same, the
+   `Ready` condition of the KubeNeuron resource is `False` with reason
+   `RuntimeUnavailable` and a message that begins `the workflow store has no
+   schema_version table`. Do not restart the controller Pods before the
+   restore: a controller that starts on a database without its tables creates
+   new ones, without the incidents and audit records. Stop the operator and the
+   controller as in the first two sentences of step 2, then run the variant. It
+   is the step 1 block without the count of the workflow tables; it still
+   compares the database, the schema and the server of the two connections and
+   checks the archive.
+
+   ```sh
+   (
+     set -eu
+     root=$(kubectl get kubeneuron "$name" -o json)
+     ns=$(printf '%s' "$root" | jq -er '.spec.namespace | select(length > 0)')
+     ref=$(printf '%s' "$root" | jq -ec '.spec.workflowStore | select(.type == "Postgres") | .secretRef')
+     secret=$(printf '%s' "$ref" | jq -er '.name | select(length > 0)')
+     key=$(printf '%s' "$ref" | jq -r '(.key // "") | if . == "" then "dsn" else . end')
+     KN_STORE_DSN=$(kubectl -n '<ns>' get secret "$secret" -o json |
+       jq -er --arg ns "$ns" --arg k "$key" '
+         if .metadata.namespace != $ns then error("Wrong installation namespace")
+         elif (.data[$k] // "") == "" then error("Missing or empty Secret key " + $k)
+         else .data[$k] | @base64d end')
+     test -n "$KN_STORE_DSN" || { echo 'Could not read the workflow connection.' >&2; exit 1; }
+     export KN_STORE_DSN
+     match=$(psql -XqAtw -v ON_ERROR_STOP=1 -d "$store" \
+       -v db="$expected_db" -v nsp="$expected_schema" <<'SQL'
+   SELECT current_database() AS owner_db, current_schema() AS owner_schema,
+          pg_postmaster_start_time() AS server_start \gset
+   \getenv installed KN_STORE_DSN
+   \connect -reuse-previous=off :installed
+   SELECT current_database() = :'db' AND current_database() = :'owner_db'
+      AND current_schema() = :'nsp' AND current_schema() = :'owner_schema'
+      AND pg_postmaster_start_time() = :'server_start'::timestamptz
+      AND NOT pg_is_in_recovery();
+   SQL
+     )
+     test "$match" = t || { echo 'Workflow database or schema did not match.' >&2; exit 1; }
+     for table in schema_version incidents audit_log; do
+       toc=$(pg_restore --list --schema="$expected_schema" --table="$table" "$archive")
+       if ! printf '%s\n' "$toc" | grep -E '^[0-9]+; [0-9]+ [0-9]+ TABLE DATA ' >/dev/null; then
+         echo "Archive lacks table data for $expected_schema.$table." >&2
+         exit 1
+       fi
+     done
+     pg_restore --file=/dev/null "$archive"
+   )
+   ```
+
+   Continue only if the variant exits successfully. If it ends with `Workflow
+   database or schema did not match.`, the two connections do not reach the
+   same database, schema and primary. Do not restore. Correct the connection
+   and run the variant again. If you start the operator again before the
+   restore, the controller starts too, and the warning above about a controller
+   that starts on a database without its tables applies. If the variant exits
+   successfully, go on with the safety dump in step 2. The safety dump holds
+   whatever the database still holds; it can be without any table data. The
+   restore brings the store to its state in the archive. When the controller
+   starts in step 4, it pauses automation if it finds the store older than the
+   one it last used, as after any restore; follow [Verify after either
+   restore](#verify-after-either-restore) and check the pause before you rely
+   on it or run `kubeneuronctl resume`.
+
+   If the controller Pods were restarted before the restore, the tables are
+   there again, without the incidents and audit records, and the block of step
+   1 passes as printed. Follow the steps as printed: `--clean` replaces the new
+   tables.
+
+   If the tables are gone and you have no archive, restart the controller Pods:
+   the controller begins with a new store, without the incidents, audit
+   records, pause and cooldown state from before. It then pauses automation, as
+   it does when it finds a store older than the one it last used, if the
+   controller's Lease still holds the record of the store it last used.
+
 2. Follow SQLite steps 0 and 1 above. Stop the operator first, then stop the
    controller and wait for both sets of Pods to exit. Save a fresh safety
    dump in a separate protected file. Set `safety_dump` to a new path.
@@ -1269,15 +1376,27 @@ dump and the in-place restore.
    pg_restore --exit-on-error --clean --if-exists -d "$store" "$archive"
    ```
 
-   Alternatively, restore the archive into a new database that you have
-   checked is empty. Update the selected key of the installation's Secret
-   to point to it. Keep both Deployments stopped if the dump or restore fails.
+   Alternatively, restore the archive into a new database that you have checked
+   is empty. To check, count the tables outside PostgreSQL's own schemas with
+   the connection you restore into; the answer must be `0`:
+
+   ```sh
+   psql -XqAt -d "$store" -c "SELECT count(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema')"
+   ```
+
+   Update the selected key of the installation's Secret to point to it. Keep
+   both Deployments stopped if the dump or restore fails.
 
 3. Connect `psql` to the restored workflow database with the workflow store's
    schema as the current schema. Confirm the database name and the presence of
-   `schema_version`, `incidents` and `audit_log` there. Then run this read-only
-   check for sequences whose stored value is below the largest ID in their
-   column:
+   `schema_version`, `incidents` and `audit_log` there.
+
+   ```sh
+   psql -X -d "$store" -c 'SELECT current_database(), current_schema()' -c '\dt (schema_version|incidents|audit_log)'
+   ```
+
+   Then run this read-only check for sequences whose stored value is below the
+   largest ID in their column:
 
    ```sql
    SELECT * FROM (
@@ -1356,6 +1475,14 @@ the copy. Records of earlier downloads that the store still held are in the
 copy. Read from the code; seen in a restore rehearsal on a kind cluster with a
 SQLite store.
 
+After a restore from `pg_dump`, the operational audit holds the records up to
+the backup. Records written after the backup are not in the store, and nothing
+in the store says that they existed. When the controller finds the store older,
+it writes one `automation-pause` record with actor `controller` and reason
+`store-older`; the record takes the next ID after the last restored one, an ID
+that a record written after the backup can have had. Seen in restore rehearsals
+on a kind cluster, with a PostgreSQL 16 server and with a PostgreSQL 17 server.
+
 List the incident IDs recorded on the nodes:
 
 ```sh
@@ -1374,9 +1501,11 @@ shows automation paused, resume it if you want it to run: `kubeneuronctl resume`
 **Scheduled backups:** the CronJob template in
 [`deploy/kubernetes/backup/`](https://github.com/kubeneuron/kubeneuron/tree/main/deploy/kubernetes/backup)
 downloads the snapshot endpoint daily onto a dedicated backup PVC with dated
-retention. Its defaults match the installer's defaults. For another
-installation, set the name and namespace on its marked lines, then run one
-backup at once instead of waiting for the schedule:
+retention. The template is for a SQLite store. With a PostgreSQL store the
+controller has no backup endpoint and answers `404`. Its defaults match the
+installer's defaults. For another installation, set the name and namespace on
+its marked lines, then run one backup at once instead of waiting for the
+schedule:
 
 ```sh
 sed -e '/# <name>/s/kubeneuron/<name>/' -e '/# <ns>/s/kube-neuron/<ns>/' \
