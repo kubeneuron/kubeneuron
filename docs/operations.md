@@ -992,8 +992,11 @@ Secret. Leave the port-forward running. In the terminal where you ran
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$KUBENEURONCTL_TOKEN" |
-  curl -fsS -H @- http://127.0.0.1:8080/api/v1/backup -o "kubeneuron-$(date +%F).db"
+  curl -fsS -H @- http://127.0.0.1:8080/api/v1/backup -o "kubeneuron-$(date -u +%F).db"
 ```
+
+The file name carries the UTC date. The scheduled backup names its copies by
+UTC time too.
 
 From inside the cluster, use the Service address
 `http://<name>-controller.<ns>.svc:8080/api/v1/backup` with the same authentication.
@@ -1086,6 +1089,9 @@ sha256sum ./kubeneuron-<stamp>.db
 
 On macOS, use `shasum -a 256 ./kubeneuron-<stamp>.db` for the local file.
 If the two checksums differ, repeat the copy and compare them again.
+`kubectl cp` passes on the line `tar: removing leading '/' from member names`
+from `tar` in the reader Pod and still exits 0; the checksums say whether the
+copy is whole.
 
 The backup file is a full copy of the workflow store, including incident and audit records with operator identities; protect the local copy and delete it when you no longer need it.
 
@@ -1167,6 +1173,11 @@ kubectl -n kube-neuron scale deploy/kubeneuron-operator --replicas=1
 #    `rollout status`, and not a wait for the Available condition. Until the
 #    operator reconciles, the controller is still at zero replicas, and both
 #    report that as done.
+#    `No resources found` here can be the same state: the operator has not
+#    yet set the controller's replicas. Repeat the command. If the answer
+#    stays the same, check that the operator Pod is running:
+#    kubectl -n kube-neuron get pods \
+#      -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator
 kubectl -n <ns> get pods -l app.kubernetes.io/component=controller
 ```
 
@@ -1337,6 +1348,13 @@ still waits is sent again to each configured channel that the backup does
 not record as having accepted it. Review the current round before approving or
 rejecting it again. Incidents resume from their recorded steps and can finish
 differently, including sending a resolved notification.
+
+The restored store holds the operational audit as it was in the copy. A copy
+made through the backup endpoint does not hold the `workflow-store-backup`
+record of its own download: the controller writes that record after it makes
+the copy. Records of earlier downloads that the store still held are in the
+copy. Read from the code; seen in a restore rehearsal on a kind cluster with a
+SQLite store.
 
 List the incident IDs recorded on the nodes:
 
