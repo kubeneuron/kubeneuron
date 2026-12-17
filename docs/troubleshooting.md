@@ -291,6 +291,149 @@ controller ends them all. See [Signing in to the panel](operations.md#signing-in
 back the operator permission for node-level actions while
 `spec.safety.nodeLevelActions` is on. Seen on a kind cluster.
 
+## A GPU health check fails, is blocked or times out
+
+A Quick or Extended health check runs the DCGM diagnostic that you installed
+on the node and records what came back. Its result is a record only: it does
+not open or change an incident and does not start a repair. No outcome on this
+page says that a GPU is faulty, and none says that a GPU has no fault.
+
+### Read the result
+
+`kubeneuronctl health-check <node> --profile Quick --reason <text>` prints the
+check as JSON. Read these fields:
+
+- `state`: `completed`, `failed`, `blocked`, `timed_out`, `cancelled` or
+  `queued`.
+- `outcome`: one sentence in KubeNeuron's own words.
+- `decision.reason_codes`, `decision.explanation` and
+  `decision.required_actions`: for a `blocked` check, why the request was
+  refused and what to change.
+
+`kubeneuronctl health-check show <id>` prints the same record later, and
+`kubeneuronctl health-check list` prints all of them. The command exits 0
+whenever the controller recorded the check, also for `failed`, `blocked` and
+`timed_out`, so a script reads `state` and not the exit code. The panel's
+Health checks table shows the state and the outcome; it does not show the
+reason codes or the required actions as separate fields.
+
+### `failed`: DCGM named a failed test
+
+The outcome is `DCGM's <test> test failed`,
+`DCGM tests failed: <a>, <b> and <c>`,
+`DCGM tests failed: <a>, <b> and <n> more`, `a DCGM test failed` or
+`<n> DCGM tests failed`. It says that DCGM's result names those tests as
+failed in this run. It does not say which GPU, and it does not say that the
+GPU is faulty. KubeNeuron names a test only when the name is on its own list;
+otherwise it gives the count.
+
+What to do next:
+
+1. Look up the test in NVIDIA's DCGM documentation to see what it exercises.
+2. See what else KubeNeuron reads from the node:
+   `kubeneuronctl health --node <node>` and `kubeneuronctl readiness <node>`.
+3. If you decide that the node needs a repair, send a manual signal:
+   `kubeneuronctl remediate <node> --class <problem-class> --actor <who>`. The
+   controller can open an incident from it, or add it to an open incident for
+   the same node and problem class. KubeNeuron does not do this from a health
+   check result.
+
+If the outcome begins
+`DCGM's software test failed: DCGM reported that persistence mode is disabled`,
+or says that the diagnostic completed on a second run without DCGM's
+persistence-mode requirement, read
+[GPU persistence mode and DCGM's software test](operations.md#gpu-persistence-mode-and-dcgms-software-test).
+
+### The diagnostic ran, and KubeNeuron has no reading of its result
+
+| Outcome begins | State | What it says |
+|---|---|---|
+| `diagnostic ended without an error, but KubeNeuron has no passing reading of its result` | `completed` | The diagnostic command ended without an error. It does not say that any DCGM test passed. |
+| `diagnostic failed and its result could not be read: the DCGM client on this node has no JSON output for diagnostics` | `failed` | The DCGM client on the node answered `dcgmi diag --help` without listing `--json`, so the diagnostic ran without JSON output, and it failed. Use a DCGM version that has it, then run the check again. |
+| `diagnostic failed and its result could not be read on this node` | `failed` | The diagnostic command failed, and its output could not be read as DCGM's result. |
+| `diagnostic failed and its result could not be read; the agent's latest report shows DCGM reading persistence mode off` | `failed` | As the row above, on a node whose agent reports persistence mode off. It does not say that this caused the failure. See the persistence-mode section linked above. |
+| `diagnostic action failed and KubeNeuron has no reading of its result` | `failed` | The agent reported a failure, refused the action or never learned how it ended. |
+| `diagnostic capability is unsupported by the reporting agent` | `failed` | The agent's answer says that the diagnostic is not supported. See the agent's log as below. |
+| `the DCGM diagnostic did not start: the agent has no DCGM client` | `failed` | Nothing ran. Set `spec.agent.hostTooling.dcgmiPath` as the outcome says. |
+
+No KubeNeuron command or API route shows the raw output of a health check's
+diagnostic. To see more, you need access to the node:
+
+- The agent's log. The lines about a check carry its ID:
+  `kubectl -n <namespace> logs <agent-pod> | grep <health-check-id>`, where
+  `<agent-pod>` is the KubeNeuron agent Pod on that node.
+- The agent's action journal on the node,
+  `/var/lib/kube-neuron/actions.jsonl`, in the record whose action ID is the
+  health check's ID. The file belongs to root and has mode 0600, and the
+  agent's image has no shell, so read it as root on the node. The record can
+  be absent, and what it holds is limited: see
+  [the paragraph on raw output in Operations](operations.md#remediation-intelligence-and-autonomy)
+  and [Data and privacy](data-and-privacy.md). The output can hold device
+  identifiers, such as GPU UUIDs; treat a copy of it as you treat the node's
+  logs.
+
+### `timed_out`
+
+- `The agent was not given this check before its deadline`: nothing ran on the
+  node. Check that the agent reports, `kubeneuronctl health` or
+  `kubeneuronctl nodes`, column `AGENT LAST SEEN`, then run the check again.
+- `The controller issued this check but received no result before the deadline`:
+  the agent took the check and sent no result in time. This does not say
+  whether the diagnostic ran. Look in the agent's log as above.
+- If the outcome goes on with
+  `If the agent reports a result before <time>, it is kept with this check as late_result`,
+  or with the same words and `while it still holds this check's action` in
+  place of the time, the agent still holds the check. While it does, another
+  Quick or Extended check for the node is `blocked` with
+  `SharedOwnershipConflict`; the explanation names the check.
+
+A result that the agent reports while it still holds the check is kept in the
+check's `late_result` field. `kubeneuronctl health-check show <id>` prints the
+field in its JSON and, on a terminal, also a line that begins `LATE RESULT:`;
+the panel's Health checks table shows it under the outcome as
+`Late result: …`. The check's state stays `timed_out`: a script that reads
+`state` does not see a late result unless it also reads `late_result`.
+
+### `blocked`: the request was refused before anything ran
+
+The outcome names one reason code and gives its explanation. Only the first
+reason that applies is given, so after you remove it the next request can be
+refused for another one. The word before the reason code in the outcome can be
+`Blocked`, `Unknown` or `ObservedOnly`; the check's state is `blocked` in each
+case. A Passive check runs nothing on the node and is not `blocked`.
+
+| Reason | What it means for a health check | What to do |
+|---|---|---|
+| `HealthCheckDryRun` | The installation is in DryRun. | The explanation names the setting that the check waits for. |
+| `HealthCheckPaused`, `HealthCheckNodePaused` | Automation is paused, for the installation or for the node. | Follow the explanation. `kubeneuronctl status` shows whether the installation is paused. |
+| `MaintenanceWindowClosed` | An Extended check runs only while a maintenance window is open for the node. | Run it while a window is open, or run a Quick check. |
+| `SharedOwnershipConflict` | An earlier health check, an incident or an unfinished action holds the node. | The explanation names the earlier check when that is the holder; otherwise see `kubeneuronctl incidents --node <node>`. |
+| `IncidentConflict` | An incident for the node is not closed: its state is not `RESOLVED`, `EXPIRED` or `SUPERSEDED`. | While that is so, KubeNeuron refuses a Quick or Extended check for the node. The output of the incident's own diagnostic steps is in `kubeneuronctl incidents show <id> --details`. |
+| `RuntimeNotReady` | The agent's latest report does not show a GPU runtime and a DCGM client that the check can use, or the installation does not permit node-level actions, so the agent has no DCGM client. | Follow the explanation and the required action. |
+| `NoHealthyAgent`, `EvidenceStale` | KubeNeuron has no current report from the node's agent. | Check the agent Pod on the node and its log. |
+| `SnapshotIncomplete` | KubeNeuron has no full record of the node itself. | Follow the explanation. |
+| `ProfileMismatch`, `DriverUnsupported` | No AcceleratorRuntimeProfile selects the node, more than one does, or the node does not match its profile; for `DriverUnsupported`, the profile does not allow the node's driver or runtime version. | Follow the explanation; see [Accelerator runtime profiles](accelerator-runtime-profiles.md). |
+| `TopologyUnqualified` | A GPU on the node is partitioned, or KubeNeuron could not verify that it is not. The diagnostic needs a GPU that is not partitioned. | Follow the explanation. |
+
+A check can be refused with a reason code that is not in this table. Each
+refusal carries its explanation in `decision.explanation`.
+
+### The command ends with an error and no check is recorded
+
+The CLI exits with a nonzero code and prints the controller's refusal.
+`diagnostic concurrency limit reached for node "<node>"` means that another
+Quick or Extended check for that node is still `queued`: see
+`kubeneuronctl health-check list`.
+`fleet diagnostic concurrency limit reached (10)` means that ten checks are
+`queued` in the installation. A `403` on an Extended check names the roles
+that the check needs: see
+[Roles for Extended health checks and autonomy approvals](operations.md#roles-for-extended-health-checks-and-autonomy-approvals).
+
+The outcomes on this page are checked in unit tests. Except for the
+persistence-mode outcome described in
+[GPU persistence mode and DCGM's software test](operations.md#gpu-persistence-mode-and-dcgms-software-test),
+the failure outcomes have not been produced with a real DCGM on a real GPU.
+
 ## Collecting evidence for a bug report
 
 ```sh
