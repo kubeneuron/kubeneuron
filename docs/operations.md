@@ -1116,11 +1116,24 @@ kubectl -n <ns> delete pod kubeneuron-backup-reader --wait=true
 
 ### Restore a SQLite backup
 
-Do not replace the database file while the controller runs. The controller
-keeps the file it opened and goes on writing to it; it does not notice the
-new file until it starts again, and what it wrote in between is not in the
-new file. Rehearsed once on a local kind cluster, with an empty file moved
-over the database file.
+Do not replace the database file while the controller runs; stop the operator
+and the controller first, as the steps below do. In the tests, a running
+controller logged nothing when a file was moved over its database file or an
+older copy was written into it, and it went on writing. With an empty file
+moved over the database file, the controller opened the new file when it
+started again, and what it wrote in between was not in it; rehearsed once on a
+local kind cluster. With an older copy of the database, the file can be
+damaged: in local tests the controller wrote to the store once after the
+replacement, on a request or by itself when it advanced the store generation
+with no request, as it does every 5 minutes, and when it started again it
+stopped with a log line with the message `fatal` whose error ends in
+`database disk image is malformed (11)`. In the tests, a backup request made
+shortly after an older copy was moved over the file was answered with `500`.
+The same older copy put in place after the controller was stopped, with the
+`-wal` and `-shm` files removed, was not damaged. The cases with an older copy
+were run with one controller process outside a cluster, against a local API
+server, on macOS and in a Linux container, each case once on each system; not
+run on a cluster.
 
 The controller image is distroless and the claim is
 `ReadWriteOnce`, so the restore runs with the controller stopped and a
