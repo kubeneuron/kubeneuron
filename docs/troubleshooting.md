@@ -183,7 +183,7 @@ except the two `NEEDS_HUMAN` holds, which wait for `kubeneuronctl resolve`):
 | `AWAITING_APPROVAL` | nobody decided; check Slack/panel; after the deadline check `NEEDS_HUMAN` for a node already changed, or `EXPIRED` for an untouched node |
 | `OBSERVING` | below the policy threshold — that's the design |
 | `NEEDS_HUMAN` | ladder exhausted, flap quarantine, or a rejected approval; fix the node, then `kubeneuronctl resolve <id>` |
-| `NEEDS_HUMAN` with `verify-evidence` | a real incident could not be verified: the agent heartbeat went stale, or — on a node an `AcceleratorRuntimeProfile` selects — the agent never posted a fresh accelerator report (check its logs). A node **no** profile selects verifies on the heartbeat instead and does not park here. Fix the agent, then `kubeneuronctl resolve <id>` |
+| `NEEDS_HUMAN` with `verify-evidence` | a real incident could not be verified: no fresh agent heartbeat arrived after the last step ended, or — on a node an `AcceleratorRuntimeProfile` selects — the agent never posted a fresh accelerator report stamped by the agent more than a minute after it (check its logs). A node **no** profile selects verifies on the heartbeat instead and does not park here. Fix the agent, then `kubeneuronctl resolve <id>` |
 | `EXECUTING` for very long | a drain honoring PDBs, or (non-dry-run) an action waiting for the agent — check the actions queue and agent logs |
 
 ## Signals arrive but no incident opens

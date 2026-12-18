@@ -573,3 +573,26 @@ func TestNodeLevelActionsAlwaysNeedHumanApproval(t *testing.T) {
 		}
 	}
 }
+
+// The longest cooldown names its playbook; a tie goes to the first name.
+func TestLongestCooldownNamesThePlaybook(t *testing.T) {
+	book := func(name string, d time.Duration) *Playbook { return &Playbook{Name: name, Cooldown: Duration(d)} }
+	for _, tc := range []struct {
+		books    []*Playbook
+		name     string
+		cooldown time.Duration
+	}{
+		{nil, "", 0},
+		{[]*Playbook{book("a", 0)}, "", 0},
+		{[]*Playbook{book("a", time.Hour), book("b", 2*time.Hour)}, "b", 2 * time.Hour},
+		{[]*Playbook{book("c", time.Hour), book("b", time.Hour), book("d", 0)}, "b", time.Hour},
+	} {
+		e := &Engine{books: map[string]*Playbook{}}
+		for _, b := range tc.books {
+			e.books[b.Name] = b
+		}
+		if name, d := e.LongestCooldown(); name != tc.name || d != tc.cooldown {
+			t.Fatalf("LongestCooldown() = %q %s, want %q %s", name, d, tc.name, tc.cooldown)
+		}
+	}
+}

@@ -1017,7 +1017,8 @@ type WorkflowStoreSpec struct {
 	// theirs. Node records and the files the agent keeps on the nodes are not
 	// deleted by it. Each window is a duration of at least 24h: 720h, 2160h
 	// and 8760h are 30, 90 and 365 days. The period that applies is never
-	// shorter than the longest nodeCooldown of your Automatic policies;
+	// shorter than the longest nodeCooldown of your Automatic policies,
+	// spec.safety.flapWindow or the longest cooldown of your playbooks;
 	// kubeneuronctl status shows it.
 	// +optional
 	Retention *WorkflowStoreRetentionSpec `json:"retention,omitempty"`

@@ -76,6 +76,7 @@ func (c *Controller) withdrawUnconfirmedRound(ctx context.Context, inc *types.In
 	case err != nil:
 		return nil, err
 	}
+	c.logOnce.forget(stepHeldKey(inc.ID, request.StepName))
 	c.sendWithdrawalNotice(ctx, inc, notice)
 	return withdrawal, nil
 }

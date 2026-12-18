@@ -5,6 +5,7 @@ package kubernetes
 import (
 	"context"
 	"maps"
+	"sync/atomic"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -190,7 +191,13 @@ func TestDropHoldsUncordonedByHandLeavesANodeCordonedAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.staleRead {
+				// The first read is from before the cordon; the write fails
+				// its test op and the read after it sees the cordon.
+				var reads atomic.Int32
 				client.PrependReactor("get", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+					if reads.Add(1) > 1 {
+						return false, nil, nil
+					}
 					return true, uncordoned.DeepCopy(), nil
 				})
 			}

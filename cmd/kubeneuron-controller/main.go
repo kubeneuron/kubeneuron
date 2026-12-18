@@ -461,7 +461,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 	if err := applyRuntimeConfigWithNodePauses(ctx, ctrl, api, paths, log, !election.enabled); err != nil {
 		return err
 	}
-	go watchRuntimeConfig(ctx, ctrl, api, paths, log, !election.enabled)
+	go watchRuntimeConfig(ctx, ctrl, api, paths, log, !election.enabled, leading.Load)
 	api.SetMetricsHandler(metrics.Handler())
 	stopTelemetry := telemetry.Start(ctx, telemetry.Options{
 		ServiceName: "kubeneuron-controller",

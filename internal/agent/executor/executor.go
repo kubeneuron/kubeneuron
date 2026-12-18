@@ -640,6 +640,11 @@ func (e *Executor) waitIdle(ctx context.Context, a types.Action) error {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			// A probe that cannot tell is no claim that the GPU stayed busy:
+			// the step fails at its timeout with that reason alone.
+			if errors.Is(lastErr, nvml.ErrCannotTell) {
+				return fmt.Errorf("wait_idle: %w", lastErr)
+			}
 			return fmt.Errorf("wait_idle: GPU %d did not become idle: %w", idx, lastErr)
 		case <-timer.C:
 		}
@@ -650,7 +655,7 @@ func (e *Executor) waitIdle(ctx context.Context, a types.Action) error {
 // run.
 var errNoDCGMClient = errors.New(types.NoDCGMClientMessage)
 
-// runDiag runs `dcgmi diag -r <level>`. The diag levels are 1 (seconds),
+// runDiag runs `dcgmi diag -r <level> [-j]`. The diag levels are 1 (seconds),
 // 2 (minutes) and 3 (tens of minutes); nothing else from the action reaches
 // the command line.
 //
@@ -676,12 +681,47 @@ func (e *Executor) runDiag(ctx context.Context, a types.Action, res *types.Actio
 		return errNoDCGMClient
 	}
 	args := append([]string{"diag"}, dcgm.EngineArgs(e.DCGMEndpoint)...)
-	out, err := e.run(ctx, client, append(args, "-r", level)...)
+	args = append(args, "-r", level)
+	// -j asks for the result as JSON, which readDiagResult reads. A client
+	// whose help does not list --json runs the command as before, so an
+	// older dcgmi never fails a diagnostic over the flag.
+	useJSON := e.diagSupportsJSON(ctx, client)
+	if useJSON {
+		args = append(args, "-j")
+	}
+	out, err := e.run(ctx, client, args...)
+	if useJSON {
+		// Read before the output is cut to its captured size.
+		res.Diag = readDiagResult(out)
+	}
 	res.Output = truncateOutput(out)
 	if err != nil {
 		return fmt.Errorf("dcgmi diag -r %s: %w", level, err)
 	}
 	return nil
+}
+
+// diagHelpTimeout bounds the help diagSupportsJSON asks for.
+const diagHelpTimeout = 30 * time.Second
+
+// diagSupportsJSON asks the client for its diag help, which starts no
+// diagnostic, and reports whether the help lists --json. The help text
+// decides, whatever the client's exit status: a client that prints its help
+// and exits non-zero still gets -j. A help that prints nothing or does not
+// answer in diagHelpTimeout reads as no.
+func (e *Executor) diagSupportsJSON(ctx context.Context, client string) bool {
+	ctx, cancel := context.WithTimeout(ctx, diagHelpTimeout)
+	defer cancel()
+	out, _ := e.run(ctx, client, "diag", "--help")
+	if ctx.Err() != nil {
+		return false
+	}
+	for _, field := range strings.Fields(string(out)) {
+		if strings.TrimRight(field, ",") == "--json" {
+			return true
+		}
+	}
+	return false
 }
 
 // collectBundle runs nvidia-bug-report.sh into the bundle directory. The

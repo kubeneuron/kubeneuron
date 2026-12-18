@@ -312,7 +312,11 @@ run by hand; CI does not run it.
 - **Permission.** While this, or the topology classifier's DRA read, is on,
   the operator binds the controller to the ClusterRole
   `kubeneuron-controller-dra`, which grants `list` on `resource.k8s.io`
-  `resourceslices` and nothing else in the group.
+  `resourceslices` and nothing else in the group. The `EvictGPUWorkload` step,
+  the impact preview, the checkpoint advisory and the dry run of that step
+  read ResourceClaims under another rule: `get` on `resourceclaims` in
+  `kubeneuron-controller-base`, which lets the controller read any
+  ResourceClaim in any namespace, in every installation.
 
 ## AWS Neuron device health from the driver's sysfs (incidents opt-in)
 
@@ -496,7 +500,7 @@ nothing new and changes nothing.
 
 ## What only real hardware can show
 
-The agent ran the `dcgmi` client configured in `spec.agent.hostTooling`, and a Quick health check completed. Run once on an EKS cluster with one NVIDIA T4.
+The agent ran the `dcgmi` client configured in `spec.agent.hostTooling`, and a Quick health check completed. Seen on an EKS cluster with one NVIDIA T4.
 
 That each component writes these signals on these nodes, with these names and
 reasons, and how long after a fault it writes them. None of the profiles has

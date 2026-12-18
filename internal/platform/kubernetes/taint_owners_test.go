@@ -15,6 +15,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/kubeneuron/kubeneuron/internal/platform"
 )
 
 var degradedTaint = corev1.Taint{Key: DegradedTaintKey, Value: "ecc-dbe", Effect: corev1.TaintEffectPreferNoSchedule}
@@ -135,17 +137,20 @@ func conflictNextPatches(client *fake.Clientset, n int) {
 	})
 }
 
-// A write that lost to a concurrent one reports nothing written, so the
+// A write that lost to a concurrent one is read again and repeated; one that
+// loses on every attempt is a refusal and reports nothing written, so the
 // caller does not notify for a mark that is not there.
-func TestDegradedTaintWritesLostToAConflictReportNothingWritten(t *testing.T) {
+func TestDegradedTaintWritesLostToAConflictAreRepeated(t *testing.T) {
 	client, p := ownedTaintClient(t, taintedNode("gpu-1", degradedTaint))
 	ctx := context.Background()
-	conflictNextPatches(client, 1)
-	if marked, err := p.MarkDegradedTaintUnknown(ctx, "gpu-1"); err != nil || marked {
-		t.Fatalf("MarkDegradedTaintUnknown = %v, %v; want nothing written", marked, err)
+	conflictNextPatches(client, cordonPatchAttempts)
+	marked, err := p.MarkDegradedTaintUnknown(ctx, "gpu-1")
+	if marked || !errors.Is(err, platform.ErrNodeChangeRefused) {
+		t.Fatalf("MarkDegradedTaintUnknown = %v, %v; want a refusal and nothing written", marked, err)
 	}
+	conflictNextPatches(client, cordonPatchAttempts-1)
 	if marked, err := p.MarkDegradedTaintUnknown(ctx, "gpu-1"); err != nil || !marked {
-		t.Fatalf("retry = %v, %v; want the mark written", marked, err)
+		t.Fatalf("retry = %v, %v; want the mark written on the last attempt", marked, err)
 	}
 
 	node, _ := client.CoreV1().Nodes().Get(ctx, "gpu-1", metav1.GetOptions{})
@@ -153,12 +158,15 @@ func TestDegradedTaintWritesLostToAConflictReportNothingWritten(t *testing.T) {
 	if _, err := client.CoreV1().Nodes().Update(ctx, node, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	conflictNextPatches(client, 1)
-	if cleared, err := p.ClearDegradedTaintRecords(ctx); err != nil || len(cleared) != 0 {
-		t.Fatalf("cleared = %v, %v; want nothing reported for a write that lost", cleared, err)
+	conflictNextPatches(client, cordonPatchAttempts)
+	cleared, err := p.ClearDegradedTaintRecords(ctx)
+	var named platform.NodeChangeRefused
+	if len(cleared) != 0 || !errors.As(err, &named) || named.Node != "gpu-1" {
+		t.Fatalf("cleared = %v, %v; want nothing reported and the refusal named for gpu-1", cleared, err)
 	}
-	if cleared, _ := p.ClearDegradedTaintRecords(ctx); !slices.Equal(cleared, []string{"gpu-1"}) {
-		t.Fatalf("retry cleared = %v", cleared)
+	conflictNextPatches(client, 1)
+	if cleared, err := p.ClearDegradedTaintRecords(ctx); err != nil || !slices.Equal(cleared, []string{"gpu-1"}) {
+		t.Fatalf("retry cleared = %v, %v", cleared, err)
 	}
 }
 
