@@ -288,6 +288,30 @@ func (c *Core) CreateSafetyState(ctx context.Context, kind string, payload []byt
 	return stored, err
 }
 
+// ReplaceSafetyState stores payload under kind if the row still holds old,
+// or, for a nil old, if there is no row of that kind, and reports whether it
+// did: a caller that read the row before another one wrote it does not
+// overwrite the newer payload.
+func (c *Core) ReplaceSafetyState(ctx context.Context, kind string, old, payload []byte) (bool, error) {
+	var res sql.Result
+	var err error
+	if old == nil {
+		res, err = c.db.ExecContext(ctx,
+			`INSERT INTO safety_state (kind, payload, updated_at) VALUES (?, ?, ?)
+			 ON CONFLICT(kind) DO NOTHING`,
+			kind, string(payload), ts(time.Now()))
+	} else {
+		res, err = c.db.ExecContext(ctx,
+			`UPDATE safety_state SET payload=?, updated_at=? WHERE kind=? AND payload=?`,
+			string(payload), ts(time.Now()), kind, string(old))
+	}
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 func (c *Core) LoadSafetyState(ctx context.Context, kind string) ([]byte, error) {
 	var payload string
 	err := c.db.QueryRowContext(ctx,
