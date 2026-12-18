@@ -655,7 +655,9 @@ operator published is not the one the controller has loaded; see "When a
 configuration change takes effect" in `docs/operations.md`. Whatever is decided
 before a maintenance window is decided before this too, as before. A candidate
 preview's snapshots do not get this reason. Checked in unit tests; not run on a
-live cluster.
+live cluster. A snapshot that gets this reason carries
+`published_config_not_loaded` as `true`; in every other snapshot the field is
+left out.
 
 The readiness snapshot also records how the installation configures host tooling.
 `host_tooling_disabled` is true when node-level actions are disabled in the
