@@ -523,7 +523,9 @@ func TestCheckWhenTheIDCannotBeCreated(t *testing.T) {
 }
 
 // Two controllers opening the same new store at once end up with one ID and
-// neither reports the store as other.
+// neither reports the store as other. A check that reads the generation
+// before another controller's raise and the copy after it finds the store
+// older, so only the ID is asserted.
 func TestConcurrentFirstChecksAgreeOnTheID(t *testing.T) {
 	client := fake.NewClientset(leaseWith(map[string]string{Annotation: "1"}))
 	store := &slowStore{data: memStore{stateKind: []byte("1")}}
@@ -533,7 +535,7 @@ func TestConcurrentFirstChecksAgreeOnTheID(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			tr := tracker(client, store)
-			if res, err := tr.Check(context.Background()); err != nil || res != (Result{}) {
+			if res, err := tr.Check(context.Background()); err != nil || res.Other || res.IDErr != nil {
 				t.Errorf("Check = %+v, %v", res, err)
 			}
 			if err := tr.Advance(context.Background()); err != nil {
