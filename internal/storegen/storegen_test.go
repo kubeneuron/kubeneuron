@@ -523,9 +523,9 @@ func TestCheckWhenTheIDCannotBeCreated(t *testing.T) {
 }
 
 // Two controllers opening the same new store at once end up with one ID and
-// neither reports the store as other. A check that reads the generation
-// before another controller's raise and the copy after it finds the store
-// older, so only the ID is asserted.
+// neither reports the store as other. Raises by separate controllers are not
+// serialised, so a late one can put the store behind the copy; only the ID is
+// asserted.
 func TestConcurrentFirstChecksAgreeOnTheID(t *testing.T) {
 	client := fake.NewClientset(leaseWith(map[string]string{Annotation: "1"}))
 	store := &slowStore{data: memStore{stateKind: []byte("1")}}
@@ -546,6 +546,48 @@ func TestConcurrentFirstChecksAgreeOnTheID(t *testing.T) {
 	wg.Wait()
 	if got := leaseAnnotations(t, client)[IDAnnotation]; got != string(store.data[idKind]) || !validID(got) {
 		t.Fatalf("lease ID %q, store ID %q", got, store.data[idKind])
+	}
+}
+
+// raceStore runs raise once, just before or just after the first read of
+// the stored generation.
+type raceStore struct {
+	memStore
+	before bool
+	raise  func()
+}
+
+func (s *raceStore) LoadSafetyState(ctx context.Context, kind string) ([]byte, error) {
+	raise := s.raise
+	if kind == stateKind {
+		s.raise = nil
+	}
+	if raise != nil && kind == stateKind && s.before {
+		raise()
+	}
+	payload, err := s.memStore.LoadSafetyState(ctx, kind)
+	if raise != nil && kind == stateKind && !s.before {
+		raise()
+	}
+	return payload, err
+}
+
+// A controller that still raises the generation while another one checks it,
+// as a leader that lost the Lease in the middle of a raise does, does not make
+// the store look older, wherever its raise falls in the check.
+func TestCheckDuringARaiseByAnotherController(t *testing.T) {
+	for _, before := range []bool{true, false} {
+		client := fake.NewClientset(leaseWith(map[string]string{Annotation: "4", IDAnnotation: idA}))
+		data := memStore{stateKind: []byte("4"), idKind: []byte(idA)}
+		raised := false
+		store := &raceStore{memStore: data, before: before, raise: func() {
+			advance(t, tracker(client, data))
+			raised = true
+		}}
+		res, err := tracker(client, store).Check(context.Background())
+		if err != nil || res != (Result{}) || !raised {
+			t.Fatalf("raise before the store read %v: Check = %+v, %v (raised %v)", before, res, err, raised)
+		}
 	}
 }
 

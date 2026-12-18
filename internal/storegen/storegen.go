@@ -104,6 +104,10 @@ func (t *Tracker) Check(ctx context.Context) (Result, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	var res Result
+	// The copy is read before the store: every raise writes the store first,
+	// so a raise by another controller between the two reads (a leader that
+	// lost the Lease while raising) cannot make the store look older.
+	c, copyErr := t.copied(ctx)
 	stored, err := t.stored(ctx)
 	if err != nil {
 		return res, err
@@ -112,9 +116,8 @@ func (t *Tracker) Check(ctx context.Context) (Result, error) {
 	if err != nil {
 		res.IDErr = err
 	}
-	c, err := t.copied(ctx)
-	if err != nil {
-		return res, err
+	if copyErr != nil {
+		return res, copyErr
 	}
 	if c.badID && res.IDErr == nil {
 		res.IDErr = errBadIDCopy
