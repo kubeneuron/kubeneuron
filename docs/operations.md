@@ -2147,7 +2147,15 @@ connection pooler in transaction mode between the controller and PostgreSQL is
 not supported for the workflow store, and the controller does not detect it. In
 that mode the setting does not stay with the controller's connection: the
 controller's statements can run in another schema, and other clients of the
-same role on the same pool can get the controller's schema. Use direct
+same role on the same pool can get the controller's schema. In that mode the
+lock that is taken when the workflow store is opened can also stay held on a
+pooled connection after the process that opened the store has closed it. A
+controller that starts later can then wait: while it waits, its log shows
+`opening the workflow store` and nothing after it, `/healthz` answers `200`,
+and API requests get `503` with `store migration in progress`. In the tests the
+lock was left by test programs that opened the store, not by a controller; a
+controller was the waiter in one run, behind PgBouncer 1.26.2, and its wait
+ended when PgBouncer closed the idle connection that held the lock. Use direct
 connections or a pooler in session mode. This was seen in tests with PgBouncer
 1.25.2 and 1.26.2 and a PostgreSQL 16 server. Checked in tests against a
 PostgreSQL 16 server and a PostgreSQL 17 server with direct connections. With a
