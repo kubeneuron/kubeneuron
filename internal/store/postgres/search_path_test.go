@@ -8,22 +8,27 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5/pgproto3"
+
+	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 )
 
 // ownDatabase is a database owned by its own login role, so that ALTER ROLE
 // and ALTER DATABASE defaults reach the store's connections: a search_path
 // in the DSN, as storetest.PostgresSchema sets, would override them.
 type ownDatabase struct {
-	t     *testing.T
-	name  string // of the role and of the database
-	user  *pgx.ConnConfig
-	admin *pgx.Conn // superuser, connected to the database
+	t       *testing.T
+	name    string // of the role and of the database
+	user    *pgx.ConnConfig
+	userDSN string    // the DSN of user
+	admin   *pgx.Conn // superuser, connected to the database
 }
 
 func newOwnDatabase(t *testing.T) *ownDatabase {
@@ -72,7 +77,11 @@ func newOwnDatabase(t *testing.T) *ownDatabase {
 	user := cfg.Copy()
 	user.User, user.Password, user.Database = name, password, name
 	delete(user.RuntimeParams, "search_path")
-	return &ownDatabase{t: t, name: name, user: user, admin: admin}
+	settings := map[string]string{"user": name, "password": password, "dbname": name}
+	if _, ok := cfg.RuntimeParams["search_path"]; ok {
+		settings["search_path"] = ""
+	}
+	return &ownDatabase{t: t, name: name, user: user, userDSN: storetest.DSNWith(t, dsn, settings), admin: admin}
 }
 
 func (d *ownDatabase) exec(stmt string) {
@@ -82,16 +91,13 @@ func (d *ownDatabase) exec(stmt string) {
 	}
 }
 
-// dsn registers the role's connection settings, with searchPath as the
-// connection's own search_path when it is not "".
+// dsn is the role's DSN, with searchPath as the connection's own
+// search_path when it is not "".
 func (d *ownDatabase) dsn(searchPath string) string {
-	cfg := d.user.Copy()
-	if searchPath != "" {
-		cfg.RuntimeParams["search_path"] = searchPath
+	if searchPath == "" {
+		return d.userDSN
 	}
-	key := stdlib.RegisterConnConfig(cfg)
-	d.t.Cleanup(func() { stdlib.UnregisterConnConfig(key) })
-	return key
+	return storetest.DSNWith(d.t, d.userDSN, map[string]string{"search_path": searchPath})
 }
 
 func (d *ownDatabase) open(dsn string) *Store {
@@ -287,5 +293,160 @@ func TestOpenUsesFirstExistingSchemaOfDSNSearchPath(t *testing.T) {
 	}
 	if err := s.CheckSchema(ctx); err != nil {
 		t.Errorf("CheckSchema = %v, want nil", err)
+	}
+}
+
+// searchPathSource is where a connection's search_path comes from:
+// "session" for a SET, "client" for a startup parameter.
+func searchPathSource(t *testing.T, c *sql.Conn) string {
+	t.Helper()
+	var source string
+	if err := c.QueryRowContext(context.Background(),
+		`SELECT source FROM pg_settings WHERE name = 'search_path'`).Scan(&source); err != nil {
+		t.Fatal(err)
+	}
+	return source
+}
+
+// The pool connects without a search_path startup parameter, also when the
+// DSN carries one, and sets the opened schema after it connects.
+func TestPoolConnectsWithoutSearchPathStartupParameter(t *testing.T) {
+	ctx := context.Background()
+	d := newOwnDatabase(t)
+	for _, tc := range []struct{ name, searchPath string }{
+		{"no search_path in the DSN", ""},
+		{"search_path in the DSN", "missing, public"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dsn := d.dsn(tc.searchPath)
+			config, schema, err := pinnedConfig(ctx, dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if schema != "public" {
+				t.Errorf("schema = %q, want public", schema)
+			}
+			if v, ok := config.RuntimeParams["search_path"]; ok {
+				t.Errorf("startup parameter search_path = %q, want none", v)
+			}
+			s := d.open(dsn)
+			c, err := s.sqlDB.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = c.Close() }()
+			if got := searchPathSource(t, c); got != "session" {
+				t.Errorf("search_path source = %q, want session", got)
+			}
+			if got := connSchema(t, c); got != "public" {
+				t.Errorf("connection resolves to %q, want public", got)
+			}
+		})
+	}
+}
+
+// Connections the pool opens after a search_path was given to the role, none
+// of them open before the change, all resolve to the schema the store opened.
+func TestNewConnectionsAfterRoleChangeKeepOpenedSchema(t *testing.T) {
+	ctx := context.Background()
+	d := newOwnDatabase(t)
+	s := d.open(d.dsn(""))
+	d.exec(`CREATE SCHEMA other AUTHORIZATION ` + d.name)
+
+	before := map[uint32]bool{}
+	rows, err := d.admin.Query(ctx,
+		`SELECT pid FROM pg_stat_activity WHERE usename = $1`, d.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pid := range pids {
+		before[pid] = true
+	}
+	// Closes the idle connections, so every connection below is new.
+	s.sqlDB.SetMaxIdleConns(0)
+	s.sqlDB.SetMaxIdleConns(4)
+	d.exec(`ALTER ROLE ` + d.name + ` SET search_path = other`)
+
+	for i := range 8 {
+		c, err := s.sqlDB.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close() }()
+		var pid uint32
+		if err := c.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		if before[pid] {
+			t.Fatalf("connection %d (backend %d) was open before the change", i, pid)
+		}
+		if got := connSchema(t, c); got != "public" {
+			t.Errorf("connection %d resolves to %q, want public", i, got)
+		}
+	}
+	if err := s.CheckSchema(ctx); err != nil {
+		t.Errorf("CheckSchema = %v, want nil", err)
+	}
+	if got := d.tables("other"); got != 0 {
+		t.Errorf("tables in other = %d, want 0", got)
+	}
+}
+
+// A connection whose SET fails is closed and the error says what failed.
+func TestSetSearchPathFailureClosesConnection(t *testing.T) {
+	d := newOwnDatabase(t)
+	c, err := pgx.ConnectConfig(context.Background(), d.user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = setSearchPath("public")(ctx, c)
+	if err == nil || !strings.Contains(err.Error(), "setting the connection's schema") {
+		t.Fatalf("setSearchPath = %v, want an error naming the step", err)
+	}
+	if !c.IsClosed() {
+		t.Error("connection not closed after the failed SET")
+	}
+}
+
+// The first connection, which reads the schema, does not send a search_path
+// of the DSN as a startup parameter either.
+func TestProbeSendsNoSearchPathStartupParameter(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	startup := make(chan map[string]string, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			startup <- nil
+			return
+		}
+		defer func() { _ = c.Close() }()
+		msg, err := pgproto3.NewBackend(c, c).ReceiveStartupMessage()
+		if m, ok := msg.(*pgproto3.StartupMessage); ok && err == nil {
+			startup <- m.Parameters
+			return
+		}
+		startup <- nil
+	}()
+	dsn := "postgres://kubeneuron@" + ln.Addr().String() + "/kubeneuron?sslmode=disable&connect_timeout=5&search_path=" +
+		url.QueryEscape("missing, public")
+	if _, _, err := pinnedConfig(context.Background(), dsn); err == nil {
+		t.Fatal("pinnedConfig succeeded against a server that closed the connection")
+	}
+	params := <-startup
+	if params["user"] != "kubeneuron" || params["database"] != "kubeneuron" {
+		t.Fatalf("startup parameters = %v, want the DSN's user and database", params)
+	}
+	if v, ok := params["search_path"]; ok {
+		t.Errorf("startup parameter search_path = %q, want none", v)
 	}
 }

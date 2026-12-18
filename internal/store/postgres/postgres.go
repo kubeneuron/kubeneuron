@@ -71,11 +71,11 @@ var _ store.SchemaChecker = (*Store)(nil)
 func Open(ctx context.Context, dsn string) (*Store, error) {
 	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	config, err := pinnedConfig(pingCtx, dsn)
+	config, schema, err := pinnedConfig(pingCtx, dsn)
 	if err != nil {
 		return nil, err
 	}
-	db := stdlib.OpenDB(*config)
+	db := stdlib.OpenDB(*config, stdlib.OptionAfterConnect(setSearchPath(schema)))
 	db.SetMaxOpenConns(16)
 	db.SetMaxIdleConns(4)
 	db.SetConnMaxLifetime(time.Hour)
@@ -103,43 +103,54 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 // schema: none on its search_path exists or can be used by its role.
 var ErrNoSchema = errors.New("postgres: no schema on the connection's search_path exists or can be used by its role")
 
-// pinnedConfig connects once and returns that connection's configuration
-// with search_path set to the one schema the connection resolves tables to.
-// Every connection of the pool then uses that schema: a search_path given to
-// the role or the database later, or a schema named like the role created
-// later, takes effect only at the next Open, not on connections the pool
-// opens meanwhile.
-func pinnedConfig(ctx context.Context, dsn string) (*pgx.ConnConfig, error) {
-	probe, err := sql.Open("pgx", dsn)
+// pinnedConfig connects once and returns the configuration of the store's
+// connections, without a search_path startup parameter, and the one schema
+// that connection resolves tables to. A search_path in the DSN is set on that
+// connection by a statement before the schema is read, and every connection of
+// the pool sets its search_path to the schema after it connects
+// (setSearchPath): a search_path given to the role or the database later, or a
+// schema named like the role created later, takes effect only at the next
+// Open, not on connections the pool opens meanwhile. No connection sends
+// search_path as a startup parameter, because a connection pooler may refuse
+// or drop startup parameters it does not know.
+func pinnedConfig(ctx context.Context, dsn string) (*pgx.ConnConfig, string, error) {
+	config, err := pgx.ParseConfig(dsn)
 	if err != nil {
-		return nil, err
+		return nil, "", fmt.Errorf("postgres ping: %w", err)
 	}
-	defer func() { _ = probe.Close() }()
-	conn, err := probe.Conn(ctx)
+	searchPath, fromDSN := config.RuntimeParams["search_path"]
+	delete(config.RuntimeParams, "search_path")
+	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
-		return nil, fmt.Errorf("postgres ping: %w", err)
+		return nil, "", fmt.Errorf("postgres ping: %w", err)
 	}
-	defer func() { _ = conn.Close() }()
-	var config *pgx.ConnConfig
-	var schema sql.NullString
-	if err := conn.Raw(func(driverConn any) error {
-		c, ok := driverConn.(*stdlib.Conn)
-		if !ok {
-			return fmt.Errorf("unexpected driver connection %T", driverConn)
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	if fromDSN {
+		if _, err := conn.Exec(ctx, `SELECT pg_catalog.set_config('search_path', $1, false)`, searchPath); err != nil {
+			return nil, "", fmt.Errorf("setting the DSN's search_path: %w", err)
 		}
-		config = c.Conn().Config()
-		return c.Conn().QueryRow(ctx, `SELECT current_schema()`).Scan(&schema)
-	}); err != nil {
-		return nil, fmt.Errorf("reading the connection's schema: %w", err)
+	}
+	var schema sql.NullString
+	if err := conn.QueryRow(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
+		return nil, "", fmt.Errorf("reading the connection's schema: %w", err)
 	}
 	if !schema.Valid {
-		return nil, ErrNoSchema
+		return nil, "", ErrNoSchema
 	}
-	if config.RuntimeParams == nil {
-		config.RuntimeParams = map[string]string{}
+	return config, schema.String, nil
+}
+
+// setSearchPath sets a new connection's search_path to schema. A connection
+// whose SET fails is closed and not used.
+func setSearchPath(schema string) func(context.Context, *pgx.Conn) error {
+	stmt := "SET search_path TO " + pgx.Identifier{schema}.Sanitize()
+	return func(ctx context.Context, c *pgx.Conn) error {
+		if _, err := c.Exec(ctx, stmt); err != nil {
+			_ = c.Close(ctx)
+			return fmt.Errorf("setting the connection's schema: %w", err)
+		}
+		return nil
 	}
-	config.RuntimeParams["search_path"] = pgx.Identifier{schema.String}.Sanitize()
-	return config, nil
 }
 
 // Close closes the connection pool.
