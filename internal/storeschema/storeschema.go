@@ -136,3 +136,8 @@ func StandbyLog(mark string) string {
 
 // StandbyUsableLog is the standby's line when its store is usable again.
 const StandbyUsableLog = "this standby finds the workflow store usable again"
+
+// FullSchemaLog is the controller's line when it opens a workflow store with
+// no recorded schema version and applies the full schema, as on a database
+// without the workflow tables or on a first installation.
+const FullSchemaLog = "the workflow store had no recorded schema version; applied the full schema"

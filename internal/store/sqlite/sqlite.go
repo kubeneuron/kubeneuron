@@ -40,6 +40,9 @@ type Store struct {
 	snapshots  int
 	// head is the newest migration applied when the store opened.
 	head int
+	// appliedFull is set when the store opened with no recorded schema
+	// version and applied every migration.
+	appliedFull bool
 }
 
 // PruneStats re-exports the shared retention statistics type.
@@ -212,6 +215,7 @@ func (s *Store) migrate(free func(dir string) (uint64, error)) error {
 			current = 1
 		}
 	}
+	start := current
 	names, err := fs.Glob(migrationsFS, "migrations/*.sql")
 	if err != nil {
 		return err
@@ -281,8 +285,13 @@ func (s *Store) migrate(free func(dir string) (uint64, error)) error {
 		current = version
 	}
 	s.head = current
+	s.appliedFull = start == 0 && current > 0
 	return nil
 }
+
+// AppliedFullSchema reports whether Open found no recorded schema version
+// and applied the full schema, as on a database without the workflow tables.
+func (s *Store) AppliedFullSchema() bool { return s.appliedFull }
 
 // CheckSchema reads the newest applied migration. It creates nothing: a
 // database emptied under the running store answers ErrNoTables.

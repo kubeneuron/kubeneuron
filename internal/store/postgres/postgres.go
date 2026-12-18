@@ -46,6 +46,9 @@ type Store struct {
 	sqlDB *sql.DB
 	// head is the newest migration applied when the store opened.
 	head int
+	// appliedFull is set when the store opened with no recorded schema
+	// version and applied every migration.
+	appliedFull bool
 }
 
 // PruneStats re-exports the shared retention statistics type.
@@ -209,6 +212,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&current); err != nil {
 		return err
 	}
+	start := current
 	names, err := fs.Glob(migrationsFS, "migrations/*.sql")
 	if err != nil {
 		return err
@@ -255,8 +259,13 @@ func (s *Store) migrate(ctx context.Context) error {
 		current = version
 	}
 	s.head = current
+	s.appliedFull = start == 0 && current > 0
 	return nil
 }
+
+// AppliedFullSchema reports whether Open found no recorded schema version
+// and applied the full schema, as on a database without the workflow tables.
+func (s *Store) AppliedFullSchema() bool { return s.appliedFull }
 
 func migrationVersion(name string) (int, error) {
 	base := path.Base(name)

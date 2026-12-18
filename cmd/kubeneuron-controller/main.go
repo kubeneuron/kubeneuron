@@ -53,6 +53,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlcore"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/internal/storegen"
+	"github.com/kubeneuron/kubeneuron/internal/storeschema"
 	"github.com/kubeneuron/kubeneuron/internal/telemetry"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 	"github.com/kubeneuron/kubeneuron/web"
@@ -223,6 +224,7 @@ type runtimeStore interface {
 	Prune(ctx context.Context, dataRetention, auditRetention time.Duration) (sqlcore.PruneStats, error)
 	CountPendingActions(ctx context.Context) (int, error)
 	CountIncidentsByState(ctx context.Context) (map[types.IncidentState]int, error)
+	AppliedFullSchema() bool
 }
 
 // humanAuth groups the browser sign-in configuration (password users
@@ -324,6 +326,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 	}
 	defer func() { _ = st.Close() }()
 	log.Info("workflow store open", "store", storeKind, "took", time.Since(opening).Round(time.Millisecond).String())
+	logFullSchema(log, st)
 	starting.starting(controllerStarting)
 
 	var plat platform.Platform
@@ -947,6 +950,15 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		return err
 	default:
 		return nil
+	}
+}
+
+// logFullSchema says when the store opened with no recorded schema version
+// and applied the full schema: on a first installation, and on a database
+// whose workflow tables are gone, where the store is now new and empty.
+func logFullSchema(log *slog.Logger, st interface{ AppliedFullSchema() bool }) {
+	if st.AppliedFullSchema() {
+		log.Info(storeschema.FullSchemaLog)
 	}
 }
 

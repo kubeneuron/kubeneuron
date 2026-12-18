@@ -21,6 +21,8 @@ API is `v1alpha1`.
 
 - Troubleshooting has a new section, "A GPU health check fails, is blocked or times out": what each outcome of a health check says and does not say, where the raw output of the diagnostic is written, and what to do for each reason a check is blocked. Docs only.
 
+- The controller now logs `the workflow store had no recorded schema version; applied the full schema` when it opens a workflow store that has no recorded schema version, as on a database without the workflow tables, and applies the full schema. It logs this on a first installation too. Before, it did so without a log line. Checked in unit tests; not run on a cluster.
+
 ### Changed
 
 - For a Quick health check that you request, when the only failed test is DCGM's software test and its only error is that persistence mode is disabled, the agent now runs the diagnostic once more with DCGM's parameter `software.require_persistence_mode=false`. If that run passes, the health check ends as `completed` with an outcome that says so and names the first run's finding, and its record carries `diag_reading` `persistence-mode-excluded` and `diag_runs` `2`. If the DCGM client or engine does not accept the parameter, or the second run fails, the health check ends as failed with the first run's outcome, as before. KubeNeuron does not change persistence mode, and the readiness hint is still shown. Extended health checks and `RunDiag` steps of a playbook are unchanged. An agent of an earlier version runs the diagnostic once, as before. We read the parameter in the source of DCGM 4.5.2. Checked in unit tests and rehearsed on a kind cluster with a stand-in DCGM client; not run on a live cluster.
