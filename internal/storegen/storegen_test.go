@@ -144,6 +144,59 @@ func TestOlderReportsAnUnreadableCopy(t *testing.T) {
 	}
 }
 
+// A copy too far ahead of the store to have been written by a raise is left
+// out like one that is not a number, so it pauses nothing and is replaced; a
+// copy the store has reached is believed at any size, and a raise never wraps.
+func TestCheckLeavesOutACopyTooFarAhead(t *testing.T) {
+	ctx := context.Background()
+	for _, value := range []string{"18446744073709551615", "18446744073709551614", "9223372036854775808"} {
+		client := fake.NewClientset(leaseWith(map[string]string{Annotation: value, IDAnnotation: idA}))
+		store := memStore{stateKind: []byte("7"), idKind: []byte(idA)}
+		tr := tracker(client, store)
+		res := check(t, tr)
+		if res.Older || res.Other || res.IDErr != nil || res.GenerationErr == nil ||
+			res.GenerationErr.Error() != "annotation "+Annotation+"="+strconv.Quote(value)+" is too large" {
+			t.Fatalf("generation %s: Check = %+v, want the generation error only", value, res)
+		}
+		advance(t, tr)
+		if got := leaseAnnotations(t, client); got[Annotation] != "8" || string(store[stateKind]) != "8" {
+			t.Fatalf("generation %s: lease annotations %v, store %s", value, got, store[stateKind])
+		}
+		if res := check(t, tr); res != (Result{}) {
+			t.Fatalf("generation %s: after advance: Check = %+v", value, res)
+		}
+	}
+
+	// The largest copy believed ahead of the store pauses once; the raises
+	// then go on past it.
+	client := fake.NewClientset(leaseWith(map[string]string{Annotation: "9223372036854775807", IDAnnotation: idA}))
+	store := memStore{stateKind: []byte("7"), idKind: []byte(idA)}
+	tr := tracker(client, store)
+	if res := check(t, tr); !res.Older || res.GenerationErr != nil {
+		t.Fatalf("Check = %+v, want older", res)
+	}
+	for range 3 {
+		advance(t, tr)
+		if res := check(t, tr); res != (Result{}) {
+			t.Fatalf("after advance to %s: Check = %+v", store[stateKind], res)
+		}
+	}
+	if got := leaseAnnotations(t, client); got[Annotation] != "9223372036854775810" || string(store[stateKind]) != "9223372036854775810" {
+		t.Fatalf("lease annotations %v, store %s", got, store[stateKind])
+	}
+
+	// A store at the end of the numbers is not raised: no wrap to 0.
+	client = fake.NewClientset(leaseWith(map[string]string{Annotation: "18446744073709551615", IDAnnotation: idA}))
+	store = memStore{stateKind: []byte("18446744073709551615"), idKind: []byte(idA)}
+	tr = tracker(client, store)
+	if res := check(t, tr); res != (Result{}) {
+		t.Fatalf("at the end: Check = %+v", res)
+	}
+	if err := tr.Advance(ctx); err == nil || string(store[stateKind]) != "18446744073709551615" {
+		t.Fatalf("at the end: Advance = %v, store %s", err, store[stateKind])
+	}
+}
+
 // A copy of the generation that is not a number is left out like a missing
 // one: the IDs are still compared, the error holds the value but no ID, and
 // Advance replaces the copy with the store's raised generation.

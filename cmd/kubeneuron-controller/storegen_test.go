@@ -447,6 +447,76 @@ func testStoreGeneration(t *testing.T, open func(t *testing.T) generationStore) 
 		}
 	})
 
+	// A copy too far ahead to be raised past is left out like one that is
+	// not a number; the largest copy believed pauses once, and after resume
+	// the raises go on past it without a second pause.
+	t.Run("a generation copy too far ahead is left out, the largest believed pauses once", func(t *testing.T) {
+		st, client, notifier := open(t), fake.NewClientset(), &countingNotifier{}
+		start(t, st, client, notifier)
+		leases := client.CoordinationV1().Leases(testLeaseNamespace)
+		setCopy := func(value string) {
+			t.Helper()
+			lease, err := leases.Get(ctx, testLease, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease.Annotations[storegen.Annotation] = value
+			if _, err := leases.Update(ctx, lease, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		inStep := func() {
+			t.Helper()
+			generation, err := st.LoadSafetyState(ctx, "store_generation")
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease, err := leases.Get(ctx, testLease, metav1.GetOptions{})
+			if err != nil || lease.Annotations[storegen.Annotation] != string(generation) {
+				t.Fatalf("lease %v, %v; store generation %s", lease.Annotations, err, generation)
+			}
+		}
+
+		const tooLarge = "18446744073709551615"
+		setCopy(tooLarge)
+		var buf bytes.Buffer
+		gate, err := startGateLog(st, client, notifier, &buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := buf.String()
+		warning := `level=WARN msg="The workflow store generation on the controller's Lease is not a number or is too large, so whether the workflow store is older than the one this controller last used cannot be told this time; not pausing for an older store, and the next raise replaces it" err="annotation ` +
+			storegen.Annotation + `=\"` + tooLarge + `\" is too large"`
+		if strings.Count(out, warning) != 1 || strings.Count(out, "level=WARN") != 1 {
+			t.Fatalf("log:\n%s", out)
+		}
+		if gate.Paused() || notifier.storeOlder() != 0 || notifier.storeOther() != 0 {
+			t.Fatalf("paused=%v notices older=%d other=%d", gate.Paused(), notifier.storeOlder(), notifier.storeOther())
+		}
+		inStep()
+
+		setCopy("9223372036854775807")
+		gate = start(t, st, client, notifier)
+		if !gate.PausedForOlderStore() || gate.PausedForOtherStore() || notifier.storeOlder() != 1 {
+			t.Fatalf("largest copy believed: older=%v other=%v notices=%d", gate.PausedForOlderStore(), gate.PausedForOtherStore(), notifier.storeOlder())
+		}
+		inStep()
+		if err := gate.SetPaused(ctx, false, "alice"); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			buf.Reset()
+			gate, err = startGateLog(st, client, notifier, &buf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gate.Paused() || notifier.storeOlder() != 1 || strings.Contains(buf.String(), "level=WARN") {
+				t.Fatalf("after resume: paused=%v notices=%d log:\n%s", gate.Paused(), notifier.storeOlder(), buf.String())
+			}
+			inStep()
+		}
+	})
+
 	t.Run("restored store that was already paused", func(t *testing.T) {
 		st, client, notifier := open(t), fake.NewClientset(), &countingNotifier{}
 		gate := start(t, st, client, notifier)

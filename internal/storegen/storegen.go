@@ -8,7 +8,9 @@
 // store does not touch. The store is always written first, its generation
 // only rises and the copy is never lowered, so a store in use is never behind
 // its copy, also when a leader that lost the Lease raises late. A store behind
-// its copy was replaced by an older one.
+// its copy was replaced by an older one. A copy that is not a number, or
+// further ahead than raises can take it, was set by other means; it is left
+// out and replaced.
 //
 // The store also keeps a random ID, created once and copied to the same
 // Lease. A store that has an ID other than the copy is not the store the
@@ -22,6 +24,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +39,12 @@ import (
 const Annotation = "kubeneuron.io/store-generation"
 
 const stateKind = "store_generation"
+
+// maxCopy is the largest copy believed when it is ahead of the store. Raises
+// add one every few minutes, so none ever writes a copy this far ahead; a copy
+// above it was set by other means, and raising past it could run out of
+// numbers. A copy the store has reached is believed at any size.
+const maxCopy = math.MaxInt64
 
 // IDAnnotation holds the copy of the store ID on the Lease.
 const IDAnnotation = "kubeneuron.io/store-id"
@@ -135,6 +144,7 @@ func (t *Tracker) Check(ctx context.Context) (Result, error) {
 		res.Other = true
 		return res, nil
 	}
+	c.limit(stored)
 	res.GenerationErr = c.generationErr
 	res.Older = c.hasGeneration && stored < c.generation
 	return res, nil
@@ -173,6 +183,7 @@ func (t *Tracker) Advance(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		c.limit(stored)
 		// The copy takes the store's ID, so a store with another ID is
 		// adopted here, after Check. A store without a valid ID leaves the
 		// copy's as is.
@@ -180,7 +191,11 @@ func (t *Tracker) Advance(ctx context.Context) error {
 		if err != nil {
 			id = ""
 		}
-		next = max(stored, c.generation) + 1
+		base := max(stored, c.generation)
+		if base == math.MaxUint64 {
+			return fmt.Errorf("store generation %d cannot be raised", base)
+		}
+		next = base + 1
 		replaced, err := t.store.ReplaceSafetyState(ctx, stateKind, payload, []byte(strconv.FormatUint(next, 10)))
 		if err != nil {
 			return fmt.Errorf("save store generation: %w", err)
@@ -277,6 +292,16 @@ type leaseCopy struct {
 	// generationErr says the generation annotation is there but not a
 	// number or too large; hasGeneration is then false.
 	generationErr error
+	// value is the generation annotation as read.
+	value string
+}
+
+// limit leaves out a copy ahead of the store by more than maxCopy allows.
+func (c *leaseCopy) limit(stored uint64) {
+	if c.hasGeneration && c.generation > stored && c.generation > maxCopy {
+		c.generation, c.hasGeneration = 0, false
+		c.generationErr = fmt.Errorf("annotation %s=%q is too large", Annotation, c.value)
+	}
 }
 
 func (t *Tracker) copied(ctx context.Context) (leaseCopy, error) {
@@ -302,6 +327,7 @@ func (t *Tracker) copied(ctx context.Context) (leaseCopy, error) {
 	if !ok {
 		return c, nil
 	}
+	c.value = value
 	n, err := strconv.ParseUint(value, 10, 64)
 	if errors.Is(err, strconv.ErrRange) {
 		c.generationErr = fmt.Errorf("annotation %s=%q is too large", Annotation, value)
@@ -344,8 +370,9 @@ func (t *Tracker) writeCopy(ctx context.Context, n uint64, id string) error {
 	}
 	// A higher copy was written by a raise that reached the store first; a
 	// late raise keeps it, so a snapshot taken between the two is still
-	// found older. Another installation's copy is not this store's.
-	if have, err := strconv.ParseUint(lease.Annotations[Annotation], 10, 64); err == nil && have > n &&
+	// found older. Another installation's copy is not this store's, and a
+	// copy above maxCopy was not written by a raise.
+	if have, err := strconv.ParseUint(lease.Annotations[Annotation], 10, 64); err == nil && have > n && have <= maxCopy &&
 		(t.owner == nil || !t.ownedByOther(lease)) {
 		value = lease.Annotations[Annotation]
 	}
