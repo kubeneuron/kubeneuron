@@ -1503,6 +1503,13 @@ database or file of another installation was put in place of its own, or when
 it was pointed at another database that a controller of this release had
 used. It then records the ID of the store it found on the Lease, so a
 controller that is pointed back at the first store pauses in the same way.
+The pause is written into the store the controller found. If another
+installation still uses that store, setting the pause cancels that
+installation's actions that no agent holds, except an action that restores a
+node's host setup, and stops its queued health checks; that installation's
+automation keeps running, and its controller pauses with this reason the next
+time it starts or becomes leader. Do not point two installations at one store.
+This case was read from the code and not run.
 Check which database or file the controller is configured to use before you
 run `kubeneuronctl resume`. When the store is also older than the one last
 used, the controller reports only this reason. A store that already held the
@@ -1525,8 +1532,15 @@ SQLite store and with a PostgreSQL 16 server. Also rehearsed once on a local
 kind cluster with a SQLite store and one controller Pod: after a backup of
 another installation was restored with the steps of "Restore a SQLite
 backup", the pause was set with `store_other`, `kubeneuronctl status` printed
-the paragraph, one audit record was written and one notice was logged. Not
-run on a cluster with a PostgreSQL store or with two controller Pods.
+the paragraph, one audit record was written and one notice was logged.
+Also rehearsed once on a local kind cluster with a PostgreSQL 16 store and two
+controller Pods: the ID stayed the same when the leader Pod was deleted, with
+no pause; a store that only a build without store IDs had written got an ID,
+with no pause; and when the controller was pointed at the database of another
+installation, which was also older, the pause was set with `store_other` only,
+one audit record was written and one notice was logged. In that rehearsal the
+store was changed by pointing the controller at another database, not by
+restoring a backup.
 
 Allow one controller reconciliation pass, then run `kubeneuronctl incidents`
 to see incidents in all states. Run `kubeneuronctl incidents --state AWAITING_APPROVAL`
