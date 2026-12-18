@@ -75,10 +75,14 @@ func TestWorkflowStoreUnusableIsTryAgainLaterForTheAgent(t *testing.T) {
 		t.Fatalf("detection while the store is unusable: spool %d, stored %v", a.spool.Len(), sink.of("gpu-node-1"))
 	}
 	action := types.Action{ID: "act-fenced-1", Type: types.ActionIdleCheck, Params: map[string]string{"gpu_index": "0"}}
-	done := make(chan error, 1)
+	type outcome struct {
+		result *types.ActionResult
+		err    error
+	}
+	done := make(chan outcome, 1)
 	go func() {
-		_, err := agentrpc.New(st, 0).Execute(ctx, types.Node{Name: "gpu-node-1"}, action)
-		done <- err
+		result, err := agentrpc.New(st, 0).Execute(ctx, types.Node{Name: "gpu-node-1"}, action)
+		done <- outcome{result, err}
 	}()
 	for {
 		if _, err := st.GetAction(ctx, action.ID); err == nil {
@@ -126,7 +130,12 @@ func TestWorkflowStoreUnusableIsTryAgainLaterForTheAgent(t *testing.T) {
 		t.Fatalf("%d journaled actions left after the store is usable", n)
 	}
 	select {
-	case <-done:
+	case got := <-done:
+		// The agent refuses the idle check, as node-level recovery is not set
+		// up here, so the call ends with that failure; it must carry the result.
+		if got.result == nil {
+			t.Fatalf("the controller's call ended without the agent's result: %v", got.err)
+		}
 	case <-ctx.Done():
 		t.Fatal("the controller never saw the result")
 	}
