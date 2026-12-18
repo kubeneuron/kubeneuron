@@ -2124,8 +2124,19 @@ schemas until both have started again. If no schema on the search path exists
 or can be used by the role, the controller does not start, and its log line
 `fatal` carries the error
 `opening postgres store: postgres: no schema on the connection's search_path exists or can be used by its role`.
-Checked in tests against a PostgreSQL 16 server with direct connections; not
-run on a cluster and not checked through a connection pooler.
+The controller sets this schema on each connection after it connects. A
+connection pooler in transaction mode between the controller and PostgreSQL is
+not supported for the workflow store, and the controller does not detect it. In
+that mode the setting does not stay with the controller's connection: the
+controller's statements can run in another schema, and other clients of the
+same role on the same pool can get the controller's schema. Use direct
+connections or a pooler in session mode. This was seen in tests with PgBouncer
+1.25.2 and 1.26.2 and a PostgreSQL 16 server. Checked in tests against a
+PostgreSQL 16 server and a PostgreSQL 17 server with direct connections. With a
+PostgreSQL 16 server behind PgBouncer 1.25.2 and behind PgBouncer 1.26.2 in
+session mode, opening the store and keeping its schema after a change of the
+role's `search_path` were checked once each on a local machine. Not run on a
+cluster. Other connection poolers were not checked.
 
 With a PostgreSQL store both controller Pods are ready. Only the elected
 leader serves requests: the other Pod, the standby, passes each connection it
