@@ -5,6 +5,7 @@ package storegen
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -141,12 +142,43 @@ func TestOlderReportsAnUnreadableCopy(t *testing.T) {
 	if _, err := tracker(client, memStore{}).Older(context.Background()); !errors.Is(err, ErrNoCopy) {
 		t.Fatalf("got %v, want ErrNoCopy", err)
 	}
+}
 
-	bad := fake.NewClientset(&coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{
-		Name: lease, Namespace: ns, Annotations: map[string]string{Annotation: "x"},
-	}})
-	if _, err := tracker(bad, memStore{}).Older(context.Background()); !errors.Is(err, ErrNoCopy) {
-		t.Fatalf("got %v, want ErrNoCopy", err)
+// A copy of the generation that is not a number is left out like a missing
+// one: the IDs are still compared, the error holds the value but no ID, and
+// Advance replaces the copy with the store's raised generation.
+func TestCheckLeavesOutACopyThatIsNotANumber(t *testing.T) {
+	for _, value := range []string{"x", "", " 7", "7 ", "+7", "7.0", "0x10", "-1", "-0", "18446744073709551616"} {
+		// Another store's ID is still noticed.
+		client := fake.NewClientset(leaseWith(map[string]string{Annotation: value, IDAnnotation: idB}))
+		store := memStore{stateKind: []byte("4"), idKind: []byte(idA)}
+		tr := tracker(client, store)
+		if res := check(t, tr); !res.Other || res.Older || res.IDErr != nil {
+			t.Fatalf("generation %q, other ID: Check = %+v, want other", value, res)
+		}
+		advance(t, tr)
+		if got := leaseAnnotations(t, client); got[IDAnnotation] != idA || got[Annotation] != "5" {
+			t.Fatalf("generation %q, other ID: lease annotations %v", value, got)
+		}
+
+		// With the same ID the generations cannot be compared this time.
+		client = fake.NewClientset(leaseWith(map[string]string{Annotation: value, IDAnnotation: idA}))
+		store = memStore{stateKind: []byte("1"), idKind: []byte(idA)}
+		tr = tracker(client, store)
+		res := check(t, tr)
+		if res.Older || res.Other || res.IDErr != nil || res.GenerationErr == nil {
+			t.Fatalf("generation %q: Check = %+v, want the generation error only", value, res)
+		}
+		if msg := res.GenerationErr.Error(); !strings.Contains(msg, Annotation+"="+strconv.Quote(value)) || strings.Contains(msg, idA) {
+			t.Fatalf("generation %q: error %q", value, msg)
+		}
+		advance(t, tr)
+		if got := leaseAnnotations(t, client); got[IDAnnotation] != idA || got[Annotation] != "2" || string(store[stateKind]) != "2" {
+			t.Fatalf("generation %q: lease annotations %v, store %s", value, got, store[stateKind])
+		}
+		if res := check(t, tr); res != (Result{}) {
+			t.Fatalf("generation %q: after advance: Check = %+v", value, res)
+		}
 	}
 }
 

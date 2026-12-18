@@ -389,6 +389,64 @@ func testStoreGeneration(t *testing.T, open func(t *testing.T) generationStore) 
 		}
 	})
 
+	// A copy of the generation that is not a number is left out: one
+	// warning quotes the value but holds no ID, the next raise replaces the
+	// copy, and the IDs are still compared.
+	t.Run("a generation copy that is not a number is left out and replaced", func(t *testing.T) {
+		const bad = "not-a-number"
+		st, client, notifier := open(t), fake.NewClientset(), &countingNotifier{}
+		start(t, st, client, notifier)
+		leases := client.CoordinationV1().Leases(testLeaseNamespace)
+		spoil := func() {
+			t.Helper()
+			lease, err := leases.Get(ctx, testLease, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease.Annotations[storegen.Annotation] = bad
+			if _, err := leases.Update(ctx, lease, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		id, err := st.LoadSafetyState(ctx, "store_identity")
+		if err != nil || len(id) == 0 {
+			t.Fatalf("store ID %q, %v", id, err)
+		}
+
+		spoil()
+		var buf bytes.Buffer
+		gate, err := startGateLog(st, client, notifier, &buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := buf.String()
+		warning := `level=WARN msg="The workflow store generation on the controller's Lease is not a number or is too large, so whether the workflow store is older than the one this controller last used cannot be told this time; not pausing for an older store, and the next raise replaces it" err="annotation ` +
+			storegen.Annotation + `=\"` + bad + `\" is not a number"`
+		if strings.Count(out, warning) != 1 || strings.Count(out, "level=WARN") != 1 || strings.Contains(out, string(id)) {
+			t.Fatalf("log:\n%s", out)
+		}
+		if gate.Paused() || notifier.storeOlder() != 0 || notifier.storeOther() != 0 {
+			t.Fatalf("paused=%v notices older=%d other=%d", gate.Paused(), notifier.storeOlder(), notifier.storeOther())
+		}
+		generation, err := st.LoadSafetyState(ctx, "store_generation")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease, err := leases.Get(ctx, testLease, metav1.GetOptions{})
+		if err != nil || lease.Annotations[storegen.Annotation] != string(generation) || lease.Annotations[storegen.IDAnnotation] != string(id) {
+			t.Fatalf("lease %v, %v; store generation %s", lease.Annotations, err, generation)
+		}
+
+		// Another installation's store under such a copy is still noticed.
+		other := open(t)
+		start(t, other, fake.NewClientset(), notifier)
+		spoil()
+		if gate := start(t, other, client, notifier); !gate.PausedForOtherStore() || gate.PausedForOlderStore() || notifier.storeOther() != 1 || notifier.storeOlder() != 0 {
+			t.Fatalf("other store: other=%v older=%v notices other=%d older=%d",
+				gate.PausedForOtherStore(), gate.PausedForOlderStore(), notifier.storeOther(), notifier.storeOlder())
+		}
+	})
+
 	t.Run("restored store that was already paused", func(t *testing.T) {
 		st, client, notifier := open(t), fake.NewClientset(), &countingNotifier{}
 		gate := start(t, st, client, notifier)

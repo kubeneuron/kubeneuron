@@ -75,7 +75,7 @@ func New(store Store, leases coordinationclient.LeaseInterface, lease string, ow
 	return &Tracker{store: store, leases: leases, name: lease, owner: owner}
 }
 
-// ErrNoCopy means the copy could not be read, so nothing can be said about
+// ErrNoCopy means the Lease could not be read, so nothing can be said about
 // the store.
 var ErrNoCopy = errors.New("store generation copy is unavailable")
 
@@ -94,6 +94,10 @@ type Result struct {
 	// copy of it on the Lease is not a valid ID; the generations are still
 	// compared.
 	IDErr error
+	// GenerationErr is set when the copy of the generation on the Lease is
+	// not a number or too large; the store is then not found older, and Advance replaces
+	// the copy. It holds the copy's value but no ID.
+	GenerationErr error
 }
 
 // Check compares the store with its copy on the Lease. A store without an ID
@@ -102,8 +106,9 @@ type Result struct {
 // store all start without one. A missing copy (first installation, an
 // upgrade from a version without it, a deleted Lease) is neither older nor
 // other. A copy of the ID that is not a valid ID is left out like a missing
-// one and reported in IDErr; Advance replaces it. An otherwise unreadable copy
-// returns ErrNoCopy.
+// one and reported in IDErr, and a copy of the generation that is not a
+// number or too large likewise in GenerationErr; Advance replaces both. A Lease that
+// cannot be read returns ErrNoCopy.
 func (t *Tracker) Check(ctx context.Context) (Result, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -130,6 +135,7 @@ func (t *Tracker) Check(ctx context.Context) (Result, error) {
 		res.Other = true
 		return res, nil
 	}
+	res.GenerationErr = c.generationErr
 	res.Older = c.hasGeneration && stored < c.generation
 	return res, nil
 }
@@ -268,6 +274,9 @@ type leaseCopy struct {
 	// badID says the ID annotation is there but not a valid ID; id is then
 	// empty.
 	badID bool
+	// generationErr says the generation annotation is there but not a
+	// number or too large; hasGeneration is then false.
+	generationErr error
 }
 
 func (t *Tracker) copied(ctx context.Context) (leaseCopy, error) {
@@ -294,8 +303,13 @@ func (t *Tracker) copied(ctx context.Context) (leaseCopy, error) {
 		return c, nil
 	}
 	n, err := strconv.ParseUint(value, 10, 64)
+	if errors.Is(err, strconv.ErrRange) {
+		c.generationErr = fmt.Errorf("annotation %s=%q is too large", Annotation, value)
+		return c, nil
+	}
 	if err != nil {
-		return leaseCopy{}, fmt.Errorf("%w: annotation %s=%q", ErrNoCopy, Annotation, value)
+		c.generationErr = fmt.Errorf("annotation %s=%q is not a number", Annotation, value)
+		return c, nil
 	}
 	c.generation, c.hasGeneration = n, true
 	return c, nil
