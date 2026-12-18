@@ -108,6 +108,103 @@ func OperationalResources(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 		}
 	})
 
+	// Audit times are stored as variable-width RFC3339Nano text. The since and
+	// until bounds must still compare as times: a record with a fraction in
+	// the bound's second is after a whole-second bound, ".9" is before ".95",
+	// and a bound in another zone means the same instant. The list keeps
+	// insertion order, so the records go in out of time order.
+	t.Run("AuditEventTimeFilterComparesTimes", func(t *testing.T) {
+		ctx := context.Background()
+		s := open(t)
+
+		second := time.Date(2026, 12, 18, 19, 8, 17, 0, time.UTC)
+		ms := time.Millisecond
+		for _, offset := range []time.Duration{900 * ms, 0, time.Second, 950 * ms} {
+			event := &types.OperationalAuditEvent{
+				Kind: types.ResourceCandidateConfiguration, ResourceID: "audit-time", Actor: "alice",
+				Action: "upload", Time: second.Add(offset),
+			}
+			if err := s.AppendOperationalAudit(ctx, event); err != nil {
+				t.Fatal(err)
+			}
+		}
+		east, west := time.FixedZone("UTC+3", 3*3600), time.FixedZone("UTC-5", -5*3600)
+		for _, tc := range []struct {
+			name         string
+			since, until time.Time
+			want         []time.Duration
+		}{
+			{name: "since whole second", since: second, want: []time.Duration{900 * ms, 0, time.Second, 950 * ms}},
+			{name: "since .9", since: second.Add(900 * ms), want: []time.Duration{900 * ms, time.Second, 950 * ms}},
+			{name: "since .95", since: second.Add(950 * ms), want: []time.Duration{time.Second, 950 * ms}},
+			{name: "since next second", since: second.Add(time.Second), want: []time.Duration{time.Second}},
+			{name: "until whole second", until: second, want: []time.Duration{0}},
+			{name: "until .9", until: second.Add(900 * ms), want: []time.Duration{900 * ms, 0}},
+			{name: "between .9 and .95", since: second.Add(900 * ms), until: second.Add(950 * ms), want: []time.Duration{900 * ms, 950 * ms}},
+			{name: "since .9 at UTC+3", since: second.Add(900 * ms).In(east), want: []time.Duration{900 * ms, time.Second, 950 * ms}},
+			{name: "until .9 at UTC-5", until: second.Add(900 * ms).In(west), want: []time.Duration{900 * ms, 0}},
+		} {
+			events, err := s.ListOperationalAuditEvents(ctx, types.OperationalAuditFilter{
+				ResourceID: "audit-time", Since: tc.since, Until: tc.until, Limit: 10,
+			})
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			got := make([]time.Duration, 0, len(events))
+			for _, event := range events {
+				got = append(got, event.Time.Sub(second))
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("%s: offsets = %v, want %v", tc.name, got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("%s: offsets = %v, want %v", tc.name, got, tc.want)
+				}
+			}
+		}
+	})
+
+	// The retention pass compares a chain's newest event with the boundary in
+	// the same stored encoding, so it must compare as times too: an event a
+	// fraction of a second after the boundary keeps its chain, and one on the
+	// whole second before a boundary later in that second does not.
+	t.Run("AuditChainPruneComparesTimes", func(t *testing.T) {
+		ctx := context.Background()
+		s := open(t)
+
+		second := time.Date(2026, 12, 18, 19, 8, 17, 0, time.UTC)
+		ms := time.Millisecond
+		for _, event := range []struct {
+			chain string
+			at    time.Duration
+		}{
+			{"older", -100 * ms},
+			{"same-second", -10 * time.Second},
+			{"same-second", 500 * ms},
+			{"same-prefix", 123 * ms},
+			{"whole-second", 0},
+		} {
+			if err := s.AppendOperationalAudit(ctx, &types.OperationalAuditEvent{
+				Kind: types.ResourceCandidateConfiguration, ResourceID: event.chain, Actor: "alice",
+				Action: "upload", Time: second.Add(event.at),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, boundary := range []time.Time{second, second.Add(120 * ms)} {
+			if _, err := s.PruneChains(ctx, boundary); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for chain, want := range map[string]int{"older": 0, "same-second": 2, "same-prefix": 1, "whole-second": 0} {
+			events, err := s.ListOperationalAudit(ctx, types.ResourceCandidateConfiguration, chain, 10)
+			if err != nil || len(events) != want {
+				t.Fatalf("chain %s kept %d events (err %v), want %d", chain, len(events), err, want)
+			}
+		}
+	})
+
 	// Data retention prunes only the terminal runtime contract qualification
 	// summaries (Invalidated, Expired) whose expiry has passed the boundary. Live
 	// rows past their expiry are kept until an Observe records the outcome, and

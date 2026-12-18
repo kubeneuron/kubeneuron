@@ -429,13 +429,17 @@ func (q *Queries) ListOperationalAuditEvents(ctx context.Context, filter types.O
 		clauses = append(clauses, "action=?")
 		args = append(args, filter.Action)
 	}
+	// Audit times keep the variable-width RFC3339Nano text of the hash chain,
+	// so "19:08:17.5Z" sorts before "19:08:17Z" as text. Without the trailing Z the
+	// fraction compares like a number and a whole second is a prefix of every
+	// time within it, which makes the text order the time order.
 	if !filter.Since.IsZero() {
-		clauses = append(clauses, "time >= ?")
-		args = append(args, filter.Since.UTC().Format(time.RFC3339Nano))
+		clauses = append(clauses, "replace(time, 'Z', '') >= ?")
+		args = append(args, auditTimeBound(filter.Since))
 	}
 	if !filter.Until.IsZero() {
-		clauses = append(clauses, "time <= ?")
-		args = append(args, filter.Until.UTC().Format(time.RFC3339Nano))
+		clauses = append(clauses, "replace(time, 'Z', '') <= ?")
+		args = append(args, auditTimeBound(filter.Until))
 	}
 	args = append(args, limit)
 	rows, err := q.db.QueryContext(ctx, `
@@ -454,6 +458,12 @@ func (q *Queries) ListOperationalAuditEvents(ctx context.Context, filter types.O
 		out = append(out, event)
 	}
 	return out, rows.Err()
+}
+
+// auditTimeBound is t in the encoding of operational_audit time without the
+// trailing Z: the form the time filters and the retention pass compare.
+func auditTimeBound(t time.Time) string {
+	return strings.TrimSuffix(t.UTC().Format(time.RFC3339Nano), "Z")
 }
 
 // HasActiveActionLease reports whether node has an action under a live lease:

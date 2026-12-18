@@ -204,7 +204,7 @@ const (
 	pruneChainWindow = `SELECT head.kind, head.resource_id, CASE WHEN
 		NOT EXISTS (
 			SELECT 1 FROM operational_audit AS newer
-			WHERE newer.kind=head.kind AND newer.resource_id=head.resource_id AND newer.time >= ?)
+			WHERE newer.kind=head.kind AND newer.resource_id=head.resource_id AND replace(newer.time, 'Z', '') >= ?)
 		AND (NOT EXISTS (
 			SELECT 1 FROM operational_audit AS event
 			WHERE event.kind=head.kind AND event.resource_id=head.resource_id)
@@ -250,8 +250,7 @@ func (c *Core) Prune(ctx context.Context, dataRetention, auditRetention time.Dur
 		if err := c.pruneIncidents(ctx, ts(boundary), &stats); err != nil {
 			return stats, fmt.Errorf("prune audit history: %w", err)
 		}
-		// The chain's own timestamp encoding.
-		if err := c.pruneChains(ctx, boundary.UTC().Format(time.RFC3339Nano), &stats); err != nil {
+		if err := c.pruneChains(ctx, auditTimeBound(boundary), &stats); err != nil {
 			return stats, fmt.Errorf("prune audit history: %w", err)
 		}
 	}
@@ -384,8 +383,17 @@ func (c *Core) pruneIncidents(ctx context.Context, cutoff string, stats *PruneSt
 	}
 }
 
+// PruneChains is the audit-chain step of Prune with the retention boundary
+// given, for a test that needs the boundary to the nanosecond.
+func (c *Core) PruneChains(ctx context.Context, boundary time.Time) (PruneStats, error) {
+	var stats PruneStats
+	err := c.pruneChains(ctx, auditTimeBound(boundary), &stats)
+	return stats, err
+}
+
 // pruneChains deletes the operational audit chains whose newest event is
-// older than boundary, a window of heads per transaction.
+// older than boundary, a window of heads per transaction. The boundary is
+// in auditTimeBound's encoding.
 func (c *Core) pruneChains(ctx context.Context, boundary string, stats *PruneStats) error {
 	limit := c.PruneBatches.incidents()
 	after := []any{"", ""}
@@ -473,7 +481,7 @@ type PruneStatement struct {
 // check each one's plan against the schema of an engine.
 func (c *Core) PruneStatements() []PruneStatement {
 	cutoff := ts(time.Now())
-	boundary := time.Now().UTC().Format(time.RFC3339Nano)
+	boundary := auditTimeBound(time.Now())
 	recovery := string(types.ResourceRecoveryPolicy)
 	statements := []PruneStatement{
 		{"outbox", c.pruneOutbox(), []any{cutoff, 5000}},
