@@ -981,6 +981,18 @@ queue) lives in a single SQLite database on the operator-managed PVC
 (`<name>-controller-state`), written in WAL mode by exactly one controller
 Pod.
 
+The check of the workflow store described under [PostgreSQL workflow store
+(HA installations)](#postgresql-workflow-store-ha-installations) runs with a
+SQLite store too. Here there is one controller Pod, with no leader and no
+standby. When the check finds the store unusable, the controller Pod stays
+ready; requests that need the store get `503` with the header
+`KubeNeuron-Unavailable: workflow-store-unusable`, and the `Ready` condition
+of the KubeNeuron resource turns `False` with a message that names the
+workflow store. When the check later finds the store usable again, the
+container of the same Pod exits once and starts again. Check the pause as
+after any restore. Rehearsed once on a local kind cluster, for the case of
+the missing table.
+
 **Backup (online, consistent):** the controller serves an authenticated
 snapshot endpoint — a `VACUUM INTO` copy taken while it keeps running, so no
 `sqlite3` binary or `kubectl exec` is needed.
@@ -1103,6 +1115,12 @@ kubectl -n <ns> delete pod kubeneuron-backup-reader --wait=true
 ```
 
 ### Restore a SQLite backup
+
+Do not replace the database file while the controller runs. The controller
+keeps the file it opened and goes on writing to it; it does not notice the
+new file until it starts again, and what it wrote in between is not in the
+new file. Rehearsed once on a local kind cluster, with an empty file moved
+over the database file.
 
 The controller image is distroless and the claim is
 `ReadWriteOnce`, so the restore runs with the controller stopped and a
@@ -2185,7 +2203,10 @@ audit records, pause and cooldown state from before. It then pauses
 automation, as it does when it finds a store older than the one it last
 used, if the controller's Lease still holds the record of the store it last
 used. Checked in unit tests, with both cases on a SQLite store and on a
-PostgreSQL 16 server; not run on a cluster.
+PostgreSQL 16 server. The case of the missing table was also rehearsed once
+on a local kind cluster with a PostgreSQL 16 store and two controller Pods,
+and once with a SQLite store and one controller Pod; the case of another
+schema version was not run on a cluster.
 
 A standby also stops being ready
 when it cannot reach the leader on port 9444 for longer than a change of
