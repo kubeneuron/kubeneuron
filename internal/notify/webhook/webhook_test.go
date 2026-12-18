@@ -132,6 +132,25 @@ func TestStoreOlderNoticeCarriesOnlyTheMessage(t *testing.T) {
 	}
 }
 
+func TestStoreOtherNoticeCarriesOnlyTheMessage(t *testing.T) {
+	var raw map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			t.Errorf("decode: %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	err := New(server.URL, "").Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventStoreOther, Message: notify.StoreOtherMessage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != 3 || raw["version"] != float64(1) || raw["kind"] != "store_other" || raw["message"] != notify.StoreOtherMessage {
+		t.Fatalf("payload = %v", raw)
+	}
+}
+
 func TestConfigNotLoadedNoticeCarriesOnlyTheMessage(t *testing.T) {
 	var raw map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

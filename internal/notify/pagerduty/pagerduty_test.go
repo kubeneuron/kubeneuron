@@ -225,6 +225,20 @@ func TestStoreOlderNoticePages(t *testing.T) {
 	}
 }
 
+func TestStoreOtherNoticePages(t *testing.T) {
+	n, got, done := capture(t)
+	defer done()
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventStoreOther, Message: notify.StoreOtherMessage}); err != nil {
+		t.Fatal(err)
+	}
+	if got.EventAction != "trigger" || got.DedupKey != "store-other" || got.Payload == nil {
+		t.Fatalf("event = %+v", got)
+	}
+	if p := got.Payload; p.Summary != notify.StoreOtherMessage || p.Source != "kubeneuron-controller" || p.Severity != "critical" || len(p.CustomDetails) != 0 {
+		t.Fatalf("payload = %+v", p)
+	}
+}
+
 // A failure to load the configuration files is a warning a person closes:
 // nothing resolves it when the files load.
 func TestConfigNotLoadedNoticeIsAWarning(t *testing.T) {

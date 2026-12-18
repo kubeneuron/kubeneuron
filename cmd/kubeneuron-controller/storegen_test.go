@@ -37,6 +37,7 @@ const testLeaseNamespace, testLease = "kube-neuron", "fleet-controller"
 type generationStore interface {
 	store.Store
 	safety.StateStore
+	CreateSafetyState(ctx context.Context, kind string, payload []byte) ([]byte, error)
 }
 
 type countingNotifier struct {
@@ -56,11 +57,19 @@ func (n *countingNotifier) RequestApproval(context.Context, *types.Incident, str
 }
 
 func (n *countingNotifier) storeOlder() int {
+	return n.count(notify.EventStoreOlder, notify.StoreOlderMessage)
+}
+
+func (n *countingNotifier) storeOther() int {
+	return n.count(notify.EventStoreOther, notify.StoreOtherMessage)
+}
+
+func (n *countingNotifier) count(kind notify.EventKind, message string) int {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	count := 0
 	for _, ev := range n.events {
-		if ev.Kind == notify.EventStoreOlder && ev.Message == notify.StoreOlderMessage {
+		if ev.Kind == kind && ev.Message == message {
 			count++
 		}
 	}
@@ -71,28 +80,33 @@ func (n *countingNotifier) storeOlder() int {
 // starts or becomes leader, and returns its gate.
 func start(t *testing.T, st generationStore, client *fake.Clientset, notifier notify.Notifier) *safety.Gate {
 	t.Helper()
-	ctx := context.Background()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	gate := safety.NewGate(safety.Limits{MaxConcurrentRemediations: 1})
-	if err := gate.RestoreAndPersist(ctx, st, log); err != nil {
-		t.Fatal(err)
-	}
-	ctrl := controller.New(st, nil, nil, gate, nil, nil, nil, notifier, log)
-	tracker := storegen.New(st, client.CoordinationV1().Leases(testLeaseNamespace), testLease, nil)
-	if err := checkStoreGeneration(ctx, tracker, ctrl, log); err != nil {
+	gate, err := startGate(st, client, notifier)
+	if err != nil {
 		t.Fatal(err)
 	}
 	return gate
 }
 
-// copyRows is a backup of the rows the store generation and the pause live
-// in; putting them back is a restore.
+func startGate(st generationStore, client *fake.Clientset, notifier notify.Notifier) (*safety.Gate, error) {
+	ctx := context.Background()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	gate := safety.NewGate(safety.Limits{MaxConcurrentRemediations: 1})
+	if err := gate.RestoreAndPersist(ctx, st, log); err != nil {
+		return nil, err
+	}
+	ctrl := controller.New(st, nil, nil, gate, nil, nil, nil, notifier, log)
+	tracker := storegen.New(st, client.CoordinationV1().Leases(testLeaseNamespace), testLease, nil)
+	return gate, checkStoreGeneration(ctx, tracker, ctrl, log)
+}
+
+// copyRows is a backup of the rows the store ID, the store generation and
+// the pause live in; putting them back is a restore.
 type copyRows map[string][]byte
 
 func backup(t *testing.T, st generationStore) copyRows {
 	t.Helper()
 	rows := copyRows{}
-	for _, kind := range []string{"store_generation", "pause"} {
+	for _, kind := range []string{"store_identity", "store_generation", "pause"} {
 		payload, err := st.LoadSafetyState(context.Background(), kind)
 		if err != nil {
 			t.Fatal(err)
@@ -105,6 +119,9 @@ func backup(t *testing.T, st generationStore) copyRows {
 func restore(t *testing.T, st generationStore, rows copyRows) {
 	t.Helper()
 	for kind, payload := range rows {
+		if payload == nil && kind == "store_identity" {
+			continue
+		}
 		if payload == nil {
 			payload = []byte(`{"paused":false}`)
 			if kind == "store_generation" {
@@ -196,6 +213,98 @@ func testStoreGeneration(t *testing.T, open func(t *testing.T) generationStore) 
 		// but sends no second notice.
 		if gate = start(t, st, client, notifier); !gate.PausedForOlderStore() || notifier.storeOlder() != 1 {
 			t.Fatalf("older=%v notices=%d", gate.PausedForOlderStore(), notifier.storeOlder())
+		}
+	})
+
+	// The store of another installation was used further than this one: its
+	// generation is higher, so only its ID tells it apart.
+	t.Run("another installation's store pauses with its own reason once until resume", func(t *testing.T) {
+		st, client, notifier := open(t), fake.NewClientset(), &countingNotifier{}
+		start(t, st, client, notifier)
+		other := open(t)
+		otherClient := fake.NewClientset()
+		for range 5 {
+			start(t, other, otherClient, notifier)
+		}
+		gate := start(t, other, client, notifier)
+		if !gate.Paused() || !gate.PausedForOtherStore() || gate.PausedForOlderStore() || notifier.storeOther() != 1 || notifier.storeOlder() != 0 {
+			t.Fatalf("other store: paused=%v other=%v older=%v notices other=%d older=%d",
+				gate.Paused(), gate.PausedForOtherStore(), gate.PausedForOlderStore(), notifier.storeOther(), notifier.storeOlder())
+		}
+		gate = start(t, other, client, notifier)
+		if !gate.PausedForOtherStore() || notifier.storeOther() != 1 {
+			t.Fatalf("restart: other=%v notices=%d", gate.PausedForOtherStore(), notifier.storeOther())
+		}
+		if err := gate.SetPaused(ctx, false, "alice"); err != nil {
+			t.Fatal(err)
+		}
+		if gate = start(t, other, client, notifier); gate.Paused() || notifier.storeOther() != 1 {
+			t.Fatalf("after resume: paused=%v notices=%d", gate.Paused(), notifier.storeOther())
+		}
+		// The copy is now the other store's: the first store is the other
+		// one in turn.
+		if gate = start(t, st, client, notifier); !gate.PausedForOtherStore() || gate.PausedForOlderStore() || notifier.storeOther() != 2 || notifier.storeOlder() != 0 {
+			t.Fatalf("first store back: other=%v older=%v notices other=%d older=%d",
+				gate.PausedForOtherStore(), gate.PausedForOlderStore(), notifier.storeOther(), notifier.storeOlder())
+		}
+	})
+
+	// A store written by a release without the ID, used further than the
+	// copy says, is compared by generation only and is not paused.
+	t.Run("a store without an ID ahead of a copy with an ID runs", func(t *testing.T) {
+		st, client, notifier := open(t), fake.NewClientset(), &countingNotifier{}
+		start(t, st, client, notifier)
+		start(t, st, client, notifier)
+		ahead := open(t)
+		if err := ahead.SaveSafetyState(ctx, "store_generation", []byte("9")); err != nil {
+			t.Fatal(err)
+		}
+		gate := start(t, ahead, client, notifier)
+		if gate.Paused() || notifier.storeOlder() != 0 || notifier.storeOther() != 0 {
+			t.Fatalf("paused=%v notices older=%d other=%d", gate.Paused(), notifier.storeOlder(), notifier.storeOther())
+		}
+		id, err := ahead.LoadSafetyState(ctx, "store_identity")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease, err := client.CoordinationV1().Leases(testLeaseNamespace).Get(ctx, testLease, metav1.GetOptions{})
+		if err != nil || len(id) == 0 || lease.Annotations[storegen.IDAnnotation] != string(id) {
+			t.Fatalf("store ID %q, lease %v, %v", id, lease, err)
+		}
+	})
+
+	// A store that has no ID yet, such as an empty one, is compared by
+	// generation only.
+	t.Run("an empty store under a copy with an ID is older, not other", func(t *testing.T) {
+		st, client, notifier := open(t), fake.NewClientset(), &countingNotifier{}
+		start(t, st, client, notifier)
+		start(t, st, client, notifier)
+		gate := start(t, open(t), client, notifier)
+		if !gate.PausedForOlderStore() || gate.PausedForOtherStore() || notifier.storeOlder() != 1 || notifier.storeOther() != 0 {
+			t.Fatalf("older=%v other=%v notices older=%d other=%d",
+				gate.PausedForOlderStore(), gate.PausedForOtherStore(), notifier.storeOlder(), notifier.storeOther())
+		}
+	})
+
+	// A version without IDs (rolled back to) writes only the generation;
+	// the ID it leaves on the Lease is still checked after the upgrade.
+	t.Run("a copy written by a version without IDs keeps the ID", func(t *testing.T) {
+		st, client, notifier := open(t), fake.NewClientset(), &countingNotifier{}
+		start(t, st, client, notifier)
+		leases := client.CoordinationV1().Leases(testLeaseNamespace)
+		lease, err := leases.Get(ctx, testLease, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := lease.Annotations[storegen.IDAnnotation]
+		lease.Annotations[storegen.Annotation] = "40"
+		if _, err := leases.Update(ctx, lease, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		other := open(t)
+		start(t, other, fake.NewClientset(), notifier)
+		if gate := start(t, other, client, notifier); !gate.PausedForOtherStore() || id == "" {
+			t.Fatalf("other=%v, lease ID %q", gate.PausedForOtherStore(), id)
 		}
 	})
 
@@ -410,7 +519,63 @@ func TestRestartOnALostStorePausesPostgres(t *testing.T) {
 			t.Fatalf("the restart found %s state %q, want new, empty tables", kind, payload)
 		}
 	}
-	if gate := start(t, restarted, client, notifier); !gate.Paused() || !gate.PausedForOlderStore() || notifier.storeOlder() != 1 {
-		t.Fatalf("restart on the lost store: paused=%v older=%v notices=%d", gate.Paused(), gate.PausedForOlderStore(), notifier.storeOlder())
+	if gate := start(t, restarted, client, notifier); !gate.Paused() || !gate.PausedForOlderStore() || gate.PausedForOtherStore() || notifier.storeOlder() != 1 {
+		t.Fatalf("restart on the lost store: paused=%v older=%v other=%v notices=%d", gate.Paused(), gate.PausedForOlderStore(), gate.PausedForOtherStore(), notifier.storeOlder())
+	}
+}
+
+// Two replicas opening a new PostgreSQL store at once end up with one store
+// ID, and neither pauses.
+func TestConcurrentFirstStartsPostgres(t *testing.T) {
+	dsn := os.Getenv("KUBENEURON_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("PostgreSQL test DSN not set")
+	}
+	ctx := context.Background()
+	for round := range 5 {
+		schemaDSN := storetest.PostgresSchema(t, dsn)
+		client, notifier := fake.NewClientset(), &countingNotifier{}
+		stores := make([]*postgres.Store, 2)
+		for i := range stores {
+			st, err := postgres.Open(ctx, schemaDSN)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = st.Close() })
+			stores[i] = st
+		}
+		gates := make([]*safety.Gate, len(stores))
+		var wg sync.WaitGroup
+		for i, st := range stores {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				gate, err := startGate(st, client, notifier)
+				if err != nil {
+					t.Error(err)
+				}
+				gates[i] = gate
+			}()
+		}
+		wg.Wait()
+		if t.Failed() {
+			t.FailNow()
+		}
+		for i, gate := range gates {
+			if gate.Paused() {
+				t.Fatalf("round %d: replica %d paused", round, i)
+			}
+		}
+		id, err := stores[0].LoadSafetyState(ctx, "store_identity")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease, err := client.CoordinationV1().Leases(testLeaseNamespace).Get(ctx, testLease, metav1.GetOptions{})
+		if err != nil || len(id) == 0 || lease.Annotations[storegen.IDAnnotation] != string(id) {
+			t.Fatalf("round %d: store ID %q, lease %v, %v", round, id, lease, err)
+		}
+		if len(notifier.events) != 0 {
+			t.Fatalf("round %d: notices %v", round, notifier.events)
+		}
 	}
 }

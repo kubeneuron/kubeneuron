@@ -529,6 +529,38 @@ func TestIncidentShowCrossZoneSuccessor(t *testing.T) {
 	}
 }
 
+func TestStatusSaysTheStoreIsOther(t *testing.T) {
+	for _, tc := range []struct {
+		pause string
+		want  bool
+	}{
+		{`{"paused":true,"store_other":true}`, true},
+		{`{"paused":true,"store_older":true,"store_other":true}`, true},
+		{`{"paused":true,"store_older":true}`, false},
+		{`{"paused":false,"store_other":true}`, false},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/version":
+				_, _ = io.WriteString(w, `{"version":""}`)
+			case "/api/v1/incidents":
+				_, _ = io.WriteString(w, "[]")
+			case "/api/v1/pause":
+				_, _ = io.WriteString(w, tc.pause)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		out, err := runCommand(t, server.URL, "status")
+		server.Close()
+		want := "Automation was paused by the controller: this is not the workflow store this controller last used (the store's ID differs from the one recorded on the controller's Lease). This store may not hold the incidents, approval decisions, pause and cooldowns of the store used before. Check which database or file the controller is configured to use. Then check the incidents waiting for approval and the cordons on your nodes: kubeneuronctl incidents --state AWAITING_APPROVAL\n" +
+			"When you have checked them, resume automation: kubeneuronctl resume\n"
+		if err != nil || strings.Contains(out, want) != tc.want || strings.Contains(out, "not the workflow store") != tc.want {
+			t.Fatalf("pause %s: status %q, %v", tc.pause, out, err)
+		}
+	}
+}
+
 func TestStatusSaysTheStoreIsOlder(t *testing.T) {
 	for _, tc := range []struct {
 		pause string

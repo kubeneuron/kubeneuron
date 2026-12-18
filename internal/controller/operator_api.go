@@ -665,3 +665,35 @@ func (c *Controller) PauseForOlderStore(ctx context.Context) error {
 	}
 	return nil
 }
+
+// PausedForOtherStore reports whether the pause includes the controller's
+// own, made because the store is not the one it last used.
+func (c *Controller) PausedForOtherStore() bool {
+	return c.gate != nil && c.gate.PausedForOtherStore()
+}
+
+// PauseForOtherStore pauses automation because the store is not the one this
+// controller last used, and sends one notice. A pause that already carries
+// this reason sends none.
+func (c *Controller) PauseForOtherStore(ctx context.Context) error {
+	if c.gate == nil {
+		return fmt.Errorf("global pause is unavailable: safety gate is not configured")
+	}
+	c.dispatchMu.Lock()
+	defer c.dispatchMu.Unlock()
+	already := c.gate.PausedForOtherStore()
+	if err := c.gate.PauseForOtherStore(ctx); err != nil {
+		return err
+	}
+	if err := c.cancelUndeliveredActionsForSafetyStop(ctx); err != nil {
+		return fmt.Errorf("cancel queued actions after pausing automation: %w", err)
+	}
+	c.log.Warn("automation paused: this is not the workflow store this controller last used (the store's ID differs from the one recorded on the controller's Lease)")
+	if already {
+		return nil
+	}
+	if err := c.notify(ctx, notify.NotifyEvent{Kind: notify.EventStoreOther, Message: notify.StoreOtherMessage}); err != nil {
+		c.log.Warn("store-other notification failed", "err", err)
+	}
+	return nil
+}

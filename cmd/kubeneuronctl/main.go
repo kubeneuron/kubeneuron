@@ -141,6 +141,10 @@ var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$`)
 // paused because the store is older than the one it last used.
 const storeOlderStatus = "Automation was paused by the controller: the workflow store is older than the one this controller last used (restored from a backup or replaced). A pause and approval decisions made after that point are not in this store. Check the incidents waiting for approval and the cordons on your nodes: kubeneuronctl incidents --state AWAITING_APPROVAL\nWhen you have checked them, resume automation: kubeneuronctl resume"
 
+// storeOtherStatus follows "automation paused: true" when the controller
+// paused because the store is not the one it last used.
+const storeOtherStatus = "Automation was paused by the controller: this is not the workflow store this controller last used (the store's ID differs from the one recorded on the controller's Lease). This store may not hold the incidents, approval decisions, pause and cooldowns of the store used before. Check which database or file the controller is configured to use. Then check the incidents waiting for approval and the cordons on your nodes: kubeneuronctl incidents --state AWAITING_APPROVAL\nWhen you have checked them, resume automation: kubeneuronctl resume"
+
 // pausedByLine says who paused automation and when, so a person can tell why
 // it stands: an operator, the controller, or startup, which is how the
 // controller pauses when it starts or takes the lead with executionMode
@@ -221,6 +225,9 @@ func cmdStatus() *cobra.Command {
 			}
 			if pause.Paused && pause.StoreOlder {
 				_, _ = fmt.Fprintln(out, storeOlderStatus)
+			}
+			if pause.Paused && pause.StoreOther {
+				_, _ = fmt.Fprintln(out, storeOtherStatus)
 			}
 		}
 		var incidents []*types.Incident

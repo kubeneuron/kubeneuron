@@ -39,6 +39,13 @@ type storeOlderOperator struct {
 
 func (f *storeOlderOperator) PausedForOlderStore() bool { return f.older }
 
+type storeOtherOperator struct {
+	*fakeOperator
+	other bool
+}
+
+func (f *storeOtherOperator) PausedForOtherStore() bool { return f.other }
+
 type acceleratorReportOperator struct {
 	*fakeOperator
 	reports []types.AgentAcceleratorReport
@@ -234,6 +241,22 @@ func TestOperatorAPIPauseSaysTheStoreIsOlder(t *testing.T) {
 		}
 		if got := strings.TrimSpace(rec.Body.String()); got != want {
 			t.Fatalf("pause state body = %s, want %s", got, want)
+		}
+	}
+}
+
+func TestOperatorAPIPauseSaysTheStoreIsOther(t *testing.T) {
+	for _, tc := range []struct {
+		op   OperatorBackend
+		want string
+	}{
+		{&storeOtherOperator{fakeOperator: &fakeOperator{paused: true}, other: true}, `{"paused":true,"store_other":true}`},
+		{&storeOtherOperator{fakeOperator: &fakeOperator{paused: true}}, `{"paused":true}`},
+	} {
+		rec := httptest.NewRecorder()
+		operatorServer(tc.op, "secret").ServeHTTP(rec, operatorRequest("GET", "/api/v1/pause", "secret", ""))
+		if got := strings.TrimSpace(rec.Body.String()); got != tc.want {
+			t.Fatalf("pause state body = %s, want %s", got, tc.want)
 		}
 	}
 }

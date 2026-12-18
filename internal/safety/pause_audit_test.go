@@ -160,6 +160,21 @@ func TestPauseChangesWriteOneAuditRowEach(t *testing.T) {
 		}
 	})
 
+	t.Run("another store is the controller's pause", func(t *testing.T) {
+		s := &auditStateStore{}
+		g := restore(t, s)
+		if err := g.PauseForOtherStore(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.PauseForOtherStore(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.PauseForOlderStore(ctx); err != nil {
+			t.Fatal(err)
+		}
+		s.rows(t, "controller", "pause", "store-other", "controller", "pause", "store-older")
+	})
+
 	t.Run("a failed write changes nothing", func(t *testing.T) {
 		s := &auditStateStore{}
 		g := restore(t, s)

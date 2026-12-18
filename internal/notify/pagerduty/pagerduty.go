@@ -73,6 +73,7 @@ var eventSeverity = map[notify.EventKind]string{
 	notify.EventNodeKept:        "critical",
 	notify.EventSuccessorKept:   "warning",
 	notify.EventStoreOlder:      "critical",
+	notify.EventStoreOther:      "critical",
 	notify.EventConfigNotLoaded: "warning",
 }
 
@@ -81,6 +82,12 @@ func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 	if ev.Kind == notify.EventStoreOlder {
 		return n.post(ctx, event{
 			EventAction: "trigger", DedupKey: "store-older",
+			Payload: &payload{Summary: summaryText(ev.Message), Source: "kubeneuron-controller", Severity: eventSeverity[ev.Kind]},
+		})
+	}
+	if ev.Kind == notify.EventStoreOther {
+		return n.post(ctx, event{
+			EventAction: "trigger", DedupKey: "store-other",
 			Payload: &payload{Summary: summaryText(ev.Message), Source: "kubeneuron-controller", Severity: eventSeverity[ev.Kind]},
 		})
 	}

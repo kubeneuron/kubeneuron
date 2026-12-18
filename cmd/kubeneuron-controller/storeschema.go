@@ -106,6 +106,13 @@ func (s *safetyWrites) SaveSafetyState(ctx context.Context, kind string, payload
 	return s.runtimeStore.SaveSafetyState(ctx, kind, payload)
 }
 
+func (s *safetyWrites) CreateSafetyState(ctx context.Context, kind string, payload []byte) ([]byte, error) {
+	if s.stopped.Load() {
+		return nil, errSafetyWritesStopped
+	}
+	return s.runtimeStore.CreateSafetyState(ctx, kind, payload)
+}
+
 // SaveSafetyStateWithAudit writes through a store that keeps the audit event
 // with the state, and the state alone through one that does not, as the gate
 // does.

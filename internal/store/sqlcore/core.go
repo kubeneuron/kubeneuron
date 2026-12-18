@@ -271,6 +271,23 @@ func (c *Core) SaveSafetyStateWithAudit(ctx context.Context, kind string, payloa
 	return tx.Commit()
 }
 
+// CreateSafetyState stores payload under kind unless a row of that kind
+// exists, and returns the row's payload: payload when this call created it,
+// the existing one otherwise. Concurrent callers all get the one that won.
+func (c *Core) CreateSafetyState(ctx context.Context, kind string, payload []byte) ([]byte, error) {
+	if _, err := c.db.ExecContext(ctx,
+		`INSERT INTO safety_state (kind, payload, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(kind) DO NOTHING`,
+		kind, string(payload), ts(time.Now())); err != nil {
+		return nil, err
+	}
+	stored, err := c.LoadSafetyState(ctx, kind)
+	if err == nil && stored == nil {
+		err = fmt.Errorf("safety state %q is missing after it was created", kind)
+	}
+	return stored, err
+}
+
 func (c *Core) LoadSafetyState(ctx context.Context, kind string) ([]byte, error) {
 	var payload string
 	err := c.db.QueryRowContext(ctx,

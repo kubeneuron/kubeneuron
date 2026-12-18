@@ -619,3 +619,66 @@ func TestPauseForOlderStore(t *testing.T) {
 		}
 	})
 }
+
+func TestPauseForOtherStore(t *testing.T) {
+	ctx := context.Background()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	restore := func(store *memStateStore) *Gate {
+		t.Helper()
+		g := NewGate(Limits{MaxConcurrentRemediations: 10, MaxConcurrentReboots: 1})
+		if err := g.RestoreAndPersist(ctx, store, log); err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+
+	t.Run("adds its own reason and survives restart until resume", func(t *testing.T) {
+		store := &memStateStore{}
+		g := restore(store)
+		if err := g.PauseForOtherStore(ctx); err != nil {
+			t.Fatal(err)
+		}
+		g = restore(store)
+		if !g.Paused() || !g.PausedForOtherStore() || g.PausedForOlderStore() || g.pauseActor != "controller" {
+			t.Fatalf("after restart: paused=%v other=%v older=%v actor=%q", g.Paused(), g.PausedForOtherStore(), g.PausedForOlderStore(), g.pauseActor)
+		}
+		if err := g.SetPaused(ctx, true, "alice"); err != nil {
+			t.Fatal(err)
+		}
+		if !g.PausedForOtherStore() {
+			t.Fatal("a second pause dropped the reason")
+		}
+		if err := g.SetPaused(ctx, false, "alice"); err != nil {
+			t.Fatal(err)
+		}
+		if g = restore(store); g.Paused() || g.PausedForOtherStore() {
+			t.Fatalf("after resume: paused=%v other=%v", g.Paused(), g.PausedForOtherStore())
+		}
+	})
+
+	t.Run("keeps the operator's pause record and the older reason", func(t *testing.T) {
+		store := &memStateStore{}
+		g := restore(store)
+		if err := g.SetPaused(ctx, true, "alice"); err != nil {
+			t.Fatal(err)
+		}
+		at := g.pauseChangedAt
+		if err := g.PauseForOlderStore(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.PauseForOtherStore(ctx); err != nil {
+			t.Fatal(err)
+		}
+		g = restore(store)
+		if g.pauseActor != "alice" || !g.pauseChangedAt.Equal(at) || !g.PausedForOtherStore() || !g.PausedForOlderStore() {
+			t.Fatalf("actor=%q at=%s other=%v older=%v", g.pauseActor, g.pauseChangedAt, g.PausedForOtherStore(), g.PausedForOlderStore())
+		}
+	})
+
+	t.Run("without a store it refuses", func(t *testing.T) {
+		g := NewGate(Limits{MaxConcurrentRemediations: 10, MaxConcurrentReboots: 1})
+		if err := g.PauseForOtherStore(ctx); err == nil || g.Paused() {
+			t.Fatalf("err=%v paused=%v", err, g.Paused())
+		}
+	})
+}

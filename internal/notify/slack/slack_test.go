@@ -106,6 +106,16 @@ func TestStoreOlderNoticeIsTheMessage(t *testing.T) {
 	}
 }
 
+func TestStoreOtherNoticeIsTheMessage(t *testing.T) {
+	n, texts := capture(t, http.StatusOK)
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventStoreOther, Message: notify.StoreOtherMessage}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := (*texts)[0], ":no_entry: "+notify.StoreOtherMessage; got != want {
+		t.Fatalf("text = %q, want %q", got, want)
+	}
+}
+
 func TestConfigNotLoadedNoticeIsTheMessage(t *testing.T) {
 	n, texts := capture(t, http.StatusOK)
 	message := fmt.Sprintf(notify.ConfigNotLoadedMessage, "2026-12-08T10:00:00Z")

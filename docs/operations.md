@@ -261,7 +261,7 @@ requests and kept-successor notices have their own resend, described below.
 `node_kept` notices (a node kept cordoned or tainted, including after a cloud
 interruption), the `needs_human` notices about a stalled GPU stack, a node
 left cordoned and a replacement's Node still present after its machine was
-removed, `config_not_loaded` and `store_older` are not stored.
+removed, `config_not_loaded`, `store_older` and `store_other` are not stored.
 
 `kubeneuronctl status` and the Overview of the control panel list the
 notifications the controller lost since the controller started, when it lost
@@ -342,6 +342,9 @@ in PagerDuty after you have checked the node.
 `store_older` pages at `critical` with `dedup_key` `store-older`
 when the controller paused automation because the workflow store is older
 than the one it last used; it is not resolved automatically either.
+`store_other` pages at `critical` with `dedup_key` `store-other` when the
+controller paused automation because the workflow store is not the one it
+last used; it is not resolved automatically either.
 `config_not_loaded` triggers at `warning` with `dedup_key`
 `config-not-loaded` when the controller has failed to load its configuration
 files or, with leader election, when the leader has failed to write the node
@@ -367,7 +370,8 @@ The generic webhook receives `POST` JSON
 A `node_kept` notice has no `incident` object; it carries
 `{"version":1,"kind":"node_kept","message","node","incident_id?"}`, with
 `incident_id` absent when the taint records no incident. A `store_older`
-notice carries only `{"version":1,"kind":"store_older","message"}`, and a
+notice carries only `{"version":1,"kind":"store_older","message"}`, a
+`store_other` notice only `{"version":1,"kind":"store_other","message"}`, and a
 `config_not_loaded` notice only `{"version":1,"kind":"config_not_loaded","message"}`. The request has an
 optional `Authorization: Bearer` header from the Secret's `token` key.
 With an `http://` URL the token crosses the network unencrypted; use `https://`.
@@ -1490,6 +1494,40 @@ Read from the code. Check the pause after any restore, whichever way the
 copy was made. If you still need automation paused, run `kubeneuronctl pause`
 and confirm the pause in `status`.
 
+The controller also keeps a random ID in the store and a copy of it on its
+Lease. When it starts or becomes leader and finds in the store another ID
+than the one on its Lease, it pauses automation by itself, sends one
+`store_other` notice, and `kubeneuronctl status` says that this is not the
+workflow store the controller last used. This is what it finds when the
+database or file of another installation was put in place of its own, or when
+it was pointed at another database that a controller of this release had
+used. It then records the ID of the store it found on the Lease, so a
+controller that is pointed back at the first store pauses in the same way.
+Check which database or file the controller is configured to use before you
+run `kubeneuronctl resume`. When the store is also older than the one last
+used, the controller reports only this reason. A store that already held the
+controller's pause for an older store when it was put in place keeps that
+reason too, and `kubeneuronctl status` then prints both. The pause has
+limits. A copy of a store has the ID of that store, so the controller does
+not tell copies of the same store apart; for them only the generation is
+compared. A store that has no ID yet, such as an empty one or one that only
+an earlier release wrote, gets an ID and is not reported as another store;
+the generation is still compared. The controller compares the IDs only when
+it starts or becomes leader, not while it runs. With a Lease that holds no ID
+yet, as on the first start after an upgrade from an earlier release, it does
+not compare IDs: it records the store's ID on the Lease, and only the
+generation is compared; a store of another installation put in place before
+that start is not reported as another store. Without the Lease, with a new
+Lease, as on the first start of an installation or after a reinstall, or with
+the Lease of a previous installation, it compares nothing. The ID is a random
+value and holds no host, path or cluster name. Checked in unit tests with a
+SQLite store and with a PostgreSQL 16 server. Also rehearsed once on a local
+kind cluster with a SQLite store and one controller Pod: after a backup of
+another installation was restored with the steps of "Restore a SQLite
+backup", the pause was set with `store_other`, `kubeneuronctl status` printed
+the paragraph, one audit record was written and one notice was logged. Not
+run on a cluster with a PostgreSQL store or with two controller Pods.
+
 Allow one controller reconciliation pass, then run `kubeneuronctl incidents`
 to see incidents in all states. Run `kubeneuronctl incidents --state AWAITING_APPROVAL`
 to find rounds that need a decision:
@@ -1513,6 +1551,8 @@ it writes one `automation-pause` record with actor `controller` and reason
 `store-older`; the record takes the next ID after the last restored one, an ID
 that a record written after the backup can have had. Seen in restore rehearsals
 on a kind cluster, with a PostgreSQL 16 server and with a PostgreSQL 17 server.
+When it finds that the store is not the one it last used, the record has the
+reason `store-other` instead. Checked in unit tests.
 
 List the incident IDs recorded on the nodes:
 

@@ -37,6 +37,9 @@ const (
 	// workflow store is older than the one it last used. It carries only
 	// Message.
 	EventStoreOlder EventKind = "store_older"
+	// EventStoreOther says the controller paused automation because the
+	// workflow store is not the one it last used. It carries only Message.
+	EventStoreOther EventKind = "store_other"
 	// EventConfigNotLoaded says the controller holds steps because its
 	// changed configuration files could not be loaded. It carries only
 	// Message.
@@ -45,6 +48,9 @@ const (
 
 // StoreOlderMessage is the text of an EventStoreOlder notice.
 const StoreOlderMessage = "KubeNeuron paused automation: the workflow store is older than the one this controller last used (restored from a backup or replaced). Review the incidents waiting for approval and the cordons on your nodes, then run: kubeneuronctl resume"
+
+// StoreOtherMessage is the text of an EventStoreOther notice.
+const StoreOtherMessage = "KubeNeuron paused automation: this is not the workflow store this controller last used (the store's ID differs from the one recorded on the controller's Lease). Check which database or file the controller is configured to use, review the incidents waiting for approval and the cordons on your nodes, then run: kubeneuronctl resume"
 
 // ConfigNotLoadedMessage is the text of an EventConfigNotLoaded notice; %s
 // is when the files first failed to load.
@@ -190,7 +196,7 @@ var _ Notifier = (*Log)(nil)
 // rather than an error returned to a queue. slack, webhook and pagerduty all
 // check; this one dereferenced.
 func (l *Log) Notify(ctx context.Context, ev NotifyEvent) error {
-	if ev.Kind == EventStoreOlder || ev.Kind == EventConfigNotLoaded {
+	if ev.Kind == EventStoreOlder || ev.Kind == EventStoreOther || ev.Kind == EventConfigNotLoaded {
 		l.Logger.Warn("controller notification", "kind", ev.Kind, "message", ev.Message)
 		return nil
 	}

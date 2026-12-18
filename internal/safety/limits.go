@@ -95,6 +95,9 @@ type Gate struct {
 	// storeOlder is set while the pause includes the controller's own, made
 	// because the store is older than the one it last used. Resume clears it.
 	storeOlder bool
+	// storeOther is set while the pause includes the controller's own, made
+	// because the store is not the one it last used. Resume clears it.
+	storeOther bool
 	// active and reboots are refcounts per target key (node[/gpu-uuid]).
 	// Several concurrent incidents may act on the same target; the target
 	// counts once against the limit, and its slot is only released when the
@@ -157,10 +160,28 @@ func (g *Gate) PausedForOlderStore() bool {
 	return g.paused && g.storeOlder
 }
 
+// PausedForOtherStore reports whether the pause includes the controller's
+// own, made because the store is not the one it last used.
+func (g *Gate) PausedForOtherStore() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.paused && g.storeOther
+}
+
 // PauseForOlderStore durably adds the controller's own reason to the pause.
 // A pause already in the store keeps its actor and time: the reason is added
 // to the operator's record, not put in its place.
 func (g *Gate) PauseForOlderStore(ctx context.Context) error {
+	return g.pauseForStore(ctx, func(pause *pauseSnapshot) { pause.StoreOlder = true })
+}
+
+// PauseForOtherStore is PauseForOlderStore for a store that is not the one
+// the controller last used.
+func (g *Gate) PauseForOtherStore(ctx context.Context) error {
+	return g.pauseForStore(ctx, func(pause *pauseSnapshot) { pause.StoreOther = true })
+}
+
+func (g *Gate) pauseForStore(ctx context.Context, reason func(*pauseSnapshot)) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.store == nil {
@@ -170,7 +191,7 @@ func (g *Gate) PauseForOlderStore(ctx context.Context) error {
 	if !pause.Paused {
 		pause = pauseSnapshot{Paused: true, Actor: "controller", ChangedAt: g.now().UTC()}
 	}
-	pause.StoreOlder = true
+	reason(&pause)
 	event := g.pauseEvent(pause, "", "")
 	if event != nil {
 		event.Time = g.now().UTC()
@@ -236,7 +257,7 @@ func (g *Gate) SetPausedWithNote(ctx context.Context, paused bool, actor, reason
 func (g *Gate) setPausedBestEffort(paused bool, actor string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	pause := pauseSnapshot{Paused: paused, Actor: actor, ChangedAt: g.now().UTC(), StoreOlder: paused && g.storeOlder}
+	pause := pauseSnapshot{Paused: paused, Actor: actor, ChangedAt: g.now().UTC(), StoreOlder: paused && g.storeOlder, StoreOther: paused && g.storeOther}
 	if g.store != nil {
 		persistCtx, cancel := boundedStateContext(context.Background())
 		err := g.persistPauseLocked(persistCtx, pause)

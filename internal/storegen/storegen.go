@@ -8,10 +8,17 @@
 // store does not touch. The store is always written first, so a store in use
 // is never behind its copy. A store behind its copy was replaced by an older
 // one.
+//
+// The store also keeps a random ID, created once and copied to the same
+// Lease. A store that has an ID other than the copy is not the store the
+// controller last used at all: another installation's or another database.
+// Copies of one store share its ID, so the ID does not tell them apart.
 package storegen
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
@@ -29,10 +36,19 @@ const Annotation = "kubeneuron.io/store-generation"
 
 const stateKind = "store_generation"
 
-// Store is the part of the workflow store that holds the generation.
+// IDAnnotation holds the copy of the store ID on the Lease.
+const IDAnnotation = "kubeneuron.io/store-id"
+
+const idKind = "store_identity"
+
+// Store is the part of the workflow store that holds the generation and the
+// ID.
 type Store interface {
 	LoadSafetyState(ctx context.Context, kind string) ([]byte, error)
 	SaveSafetyState(ctx context.Context, kind string, payload []byte) error
+	// CreateSafetyState stores payload unless a row of the kind exists and
+	// returns the row's payload.
+	CreateSafetyState(ctx context.Context, kind string, payload []byte) ([]byte, error)
 }
 
 // Tracker compares and raises the store generation and its copy.
@@ -63,21 +79,52 @@ var ErrNoCopy = errors.New("store generation copy is unavailable")
 // same name, whose Lease garbage collection has not removed yet.
 var errOtherInstallation = fmt.Errorf("%w: the Lease belongs to an earlier installation", ErrNoCopy)
 
-// Older reports whether the store is behind its copy. A missing copy (first
-// installation, an upgrade from a version without it, a deleted Lease) is not
-// older. An unreadable copy returns ErrNoCopy.
-func (t *Tracker) Older(ctx context.Context) (bool, error) {
+// Result is what Check found.
+type Result struct {
+	// Other says the store has an ID other than the copy: it is not the store
+	// the controller last used. The generations are then not compared.
+	Other bool
+	// Older says the store is behind its copy.
+	Older bool
+	// IDErr is set when the store's ID could not be read or created; the
+	// generations are still compared.
+	IDErr error
+}
+
+// Check compares the store with its copy on the Lease. A store without an ID
+// gets one, and is then only compared by generation: a store from a version
+// without IDs, a restored backup taken before the first ID, and an empty
+// store all start without one. A missing copy (first installation, an
+// upgrade from a version without it, a deleted Lease) is neither older nor
+// other. An unreadable copy returns ErrNoCopy.
+func (t *Tracker) Check(ctx context.Context) (Result, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	var res Result
 	stored, err := t.stored(ctx)
 	if err != nil {
-		return false, err
+		return res, err
 	}
-	copied, ok, err := t.copied(ctx)
+	id, hadID, err := t.ensureID(ctx)
 	if err != nil {
-		return false, err
+		res.IDErr = err
 	}
-	return ok && stored < copied, nil
+	c, err := t.copied(ctx)
+	if err != nil {
+		return res, err
+	}
+	if hadID && c.id != "" && c.id != id {
+		res.Other = true
+		return res, nil
+	}
+	res.Older = c.hasGeneration && stored < c.generation
+	return res, nil
+}
+
+// Older reports whether the store is behind its copy, as Check does.
+func (t *Tracker) Older(ctx context.Context) (bool, error) {
+	res, err := t.Check(ctx)
+	return res.Older, err
 }
 
 // Advance raises the generation past both the store and its copy, writing
@@ -89,21 +136,27 @@ func (t *Tracker) Advance(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	copied, _, err := t.copied(ctx)
+	c, err := t.copied(ctx)
 	if errors.Is(err, errOtherInstallation) {
-		copied, err = 0, nil
+		c, err = leaseCopy{}, nil
 	}
 	if err != nil {
 		return err
 	}
-	next := max(stored, copied) + 1
+	// The copy takes the store's ID, so a store with another ID is adopted
+	// here, after Check. A store without a valid ID leaves the copy's as is.
+	id, err := t.storedID(ctx)
+	if err != nil {
+		id = ""
+	}
+	next := max(stored, c.generation) + 1
 	if err := t.store.SaveSafetyState(ctx, stateKind, []byte(strconv.FormatUint(next, 10))); err != nil {
 		return fmt.Errorf("save store generation: %w", err)
 	}
 	// The leader election client updates the same Lease, so a write can
 	// meet a newer version once; read it again and retry.
 	for attempt := 0; ; attempt++ {
-		err = t.writeCopy(ctx, next)
+		err = t.writeCopy(ctx, next, id)
 		if !apierrors.IsConflict(err) || attempt == 2 {
 			return err
 		}
@@ -125,29 +178,88 @@ func (t *Tracker) stored(ctx context.Context) (uint64, error) {
 	return n, nil
 }
 
-func (t *Tracker) copied(ctx context.Context) (uint64, bool, error) {
+// storedID reads the store's ID; "" when it has none.
+func (t *Tracker) storedID(ctx context.Context) (string, error) {
+	payload, err := t.store.LoadSafetyState(ctx, idKind)
+	if err != nil {
+		return "", fmt.Errorf("load store ID: %w", err)
+	}
+	if payload == nil {
+		return "", nil
+	}
+	if !validID(string(payload)) {
+		return "", errors.New("the stored store ID is not a 128-bit hex value")
+	}
+	return string(payload), nil
+}
+
+// ensureID returns the store's ID, creating one when it has none; hadID says
+// the store had it before this call. Of two callers creating it at once,
+// both get the one stored first.
+func (t *Tracker) ensureID(ctx context.Context) (id string, hadID bool, err error) {
+	id, err = t.storedID(ctx)
+	if err != nil || id != "" {
+		return id, id != "", err
+	}
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", false, fmt.Errorf("create store ID: %w", err)
+	}
+	payload, err := t.store.CreateSafetyState(ctx, idKind, []byte(hex.EncodeToString(raw[:])))
+	if err != nil {
+		return "", false, fmt.Errorf("create store ID: %w", err)
+	}
+	if !validID(string(payload)) {
+		return "", false, errors.New("the stored store ID is not a 128-bit hex value")
+	}
+	return string(payload), false, nil
+}
+
+func validID(id string) bool {
+	raw, err := hex.DecodeString(id)
+	return err == nil && len(raw) == 16 && id == strings.ToLower(id)
+}
+
+// leaseCopy is what the Lease holds of the store.
+type leaseCopy struct {
+	generation    uint64
+	hasGeneration bool
+	id            string
+}
+
+func (t *Tracker) copied(ctx context.Context) (leaseCopy, error) {
+	var c leaseCopy
 	lease, err := t.leases.Get(ctx, t.name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return 0, false, nil
+		return c, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("%w: %v", ErrNoCopy, err)
+		return c, fmt.Errorf("%w: %v", ErrNoCopy, err)
 	}
 	if t.owner != nil && t.ownedByOther(lease) {
-		return 0, false, errOtherInstallation
+		return c, errOtherInstallation
+	}
+	if value, ok := lease.Annotations[IDAnnotation]; ok {
+		if !validID(value) {
+			return leaseCopy{}, fmt.Errorf("%w: annotation %s is not a 128-bit hex value", ErrNoCopy, IDAnnotation)
+		}
+		c.id = value
 	}
 	value, ok := lease.Annotations[Annotation]
 	if !ok {
-		return 0, false, nil
+		return c, nil
 	}
 	n, err := strconv.ParseUint(value, 10, 64)
 	if err != nil {
-		return 0, false, fmt.Errorf("%w: annotation %s=%q", ErrNoCopy, Annotation, value)
+		return leaseCopy{}, fmt.Errorf("%w: annotation %s=%q", ErrNoCopy, Annotation, value)
 	}
-	return n, true, nil
+	c.generation, c.hasGeneration = n, true
+	return c, nil
 }
 
-func (t *Tracker) writeCopy(ctx context.Context, n uint64) error {
+// writeCopy writes generation n and, when not empty, the store ID to the
+// Lease.
+func (t *Tracker) writeCopy(ctx context.Context, n uint64, id string) error {
 	value := strconv.FormatUint(n, 10)
 	lease, err := t.leases.Get(ctx, t.name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -156,6 +268,9 @@ func (t *Tracker) writeCopy(ctx context.Context, n uint64) error {
 		created := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{
 			Name: t.name, Annotations: map[string]string{Annotation: value},
 		}}
+		if id != "" {
+			created.Annotations[IDAnnotation] = id
+		}
 		t.own(created)
 		_, err = t.leases.Create(ctx, created, metav1.CreateOptions{})
 		if apierrors.IsAlreadyExists(err) {
@@ -170,6 +285,9 @@ func (t *Tracker) writeCopy(ctx context.Context, n uint64) error {
 		lease.Annotations = map[string]string{}
 	}
 	lease.Annotations[Annotation] = value
+	if id != "" {
+		lease.Annotations[IDAnnotation] = id
+	}
 	t.own(lease)
 	// Only the annotation and owner references change; the holder and renew
 	// time are written back as read, and a renewal in between is a conflict.

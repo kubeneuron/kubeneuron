@@ -15,21 +15,31 @@ import (
 // the backup endpoint (a volume snapshot, pg_dump) can lag the generation.
 const storeGenerationInterval = 5 * time.Minute
 
-type storeOlderPauser interface {
+type storePauser interface {
 	PauseForOlderStore(ctx context.Context) error
+	PauseForOtherStore(ctx context.Context) error
 }
 
-// checkStoreGeneration pauses automation when the store is older than the one
-// this controller last used, then raises the generation. Only the writer
-// calls it. When the copy cannot be read nothing is claimed; an error is
-// returned only when the pause itself could not be stored.
-func checkStoreGeneration(ctx context.Context, tracker *storegen.Tracker, ctrl storeOlderPauser, log *slog.Logger) error {
-	older, err := tracker.Older(ctx)
+// checkStoreGeneration pauses automation when the store is not the one this
+// controller last used, or older than it, then raises the generation and
+// copies the store ID. Only the writer calls it. When the copy cannot be read
+// nothing is claimed; an error is returned only when the pause itself could
+// not be stored.
+func checkStoreGeneration(ctx context.Context, tracker *storegen.Tracker, ctrl storePauser, log *slog.Logger) error {
+	res, err := tracker.Check(ctx)
+	if res.IDErr != nil {
+		log.Warn("Cannot tell whether this is the workflow store this controller last used; not pausing for another store", "err", res.IDErr)
+	}
 	if err != nil {
 		log.Warn("Cannot tell whether the workflow store is older than the one this controller last used; not pausing", "err", err)
 		return nil
 	}
-	if older {
+	switch {
+	case res.Other:
+		if err := ctrl.PauseForOtherStore(ctx); err != nil {
+			return fmt.Errorf("pause for another workflow store: %w", err)
+		}
+	case res.Older:
 		if err := ctrl.PauseForOlderStore(ctx); err != nil {
 			return fmt.Errorf("pause for an older workflow store: %w", err)
 		}

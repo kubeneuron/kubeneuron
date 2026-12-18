@@ -1884,6 +1884,13 @@ type StoreOlderReporter interface {
 	PausedForOlderStore() bool
 }
 
+// StoreOtherReporter is the optional extension that says whether the pause
+// includes the controller's own, made because the store is not the one it
+// last used.
+type StoreOtherReporter interface {
+	PausedForOtherStore() bool
+}
+
 // PauseChangeReporter is the optional extension that says who made the last
 // change of the global pause and when.
 type PauseChangeReporter interface {
@@ -1896,6 +1903,9 @@ type PauseInfo struct {
 	// StoreOlder says the pause includes the controller's own, made because
 	// the store is older than the one it last used.
 	StoreOlder bool `json:"store_older,omitempty"`
+	// StoreOther says the pause includes the controller's own, made because
+	// the store is not the one it last used.
+	StoreOther bool `json:"store_other,omitempty"`
 	// Actor and ChangedAt say who made the last change of the pause, a pause
 	// or a resume, and when. Both are absent before the first change.
 	Actor     string     `json:"actor,omitempty"`
@@ -1906,6 +1916,9 @@ func (s *Server) handleGetPause(w http.ResponseWriter, _ *http.Request) {
 	body := PauseInfo{Paused: s.operator.Paused()}
 	if reporter, ok := s.operator.(StoreOlderReporter); ok && reporter.PausedForOlderStore() {
 		body.StoreOlder = true
+	}
+	if reporter, ok := s.operator.(StoreOtherReporter); ok && reporter.PausedForOtherStore() {
+		body.StoreOther = true
 	}
 	if reporter, ok := s.operator.(PauseChangeReporter); ok {
 		if actor, at := reporter.PauseChange(); !at.IsZero() {

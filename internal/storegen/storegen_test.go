@@ -5,6 +5,7 @@ package storegen
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,6 +27,13 @@ func (m memStore) LoadSafetyState(_ context.Context, kind string) ([]byte, error
 func (m memStore) SaveSafetyState(_ context.Context, kind string, payload []byte) error {
 	m[kind] = append([]byte(nil), payload...)
 	return nil
+}
+
+func (m memStore) CreateSafetyState(_ context.Context, kind string, payload []byte) ([]byte, error) {
+	if _, ok := m[kind]; !ok {
+		m[kind] = append([]byte(nil), payload...)
+	}
+	return m[kind], nil
 }
 
 func (m memStore) clone() memStore {
@@ -248,6 +256,13 @@ func (s *slowStore) SaveSafetyState(ctx context.Context, kind string, payload []
 	return s.data.SaveSafetyState(ctx, kind, payload)
 }
 
+func (s *slowStore) CreateSafetyState(ctx context.Context, kind string, payload []byte) ([]byte, error) {
+	time.Sleep(time.Millisecond)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.data.CreateSafetyState(ctx, kind, payload)
+}
+
 // The periodic raise and the one after a backup run at the same time; the
 // store must never end up behind its copy.
 func TestConcurrentAdvanceKeepsTheStoreAhead(t *testing.T) {
@@ -270,5 +285,259 @@ func TestConcurrentAdvanceKeepsTheStoreAhead(t *testing.T) {
 	}
 	if got := string(store.data[stateKind]); got != "16" {
 		t.Fatalf("store generation %s, want 16", got)
+	}
+}
+
+func check(t *testing.T, tr *Tracker) Result {
+	t.Helper()
+	res, err := tr.Check(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func leaseWith(annotations map[string]string) *coordinationv1.Lease {
+	return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: lease, Namespace: ns, Annotations: annotations}}
+}
+
+func leaseAnnotations(t *testing.T, client *fake.Clientset) map[string]string {
+	t.Helper()
+	got, err := client.CoordinationV1().Leases(ns).Get(context.Background(), lease, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got.Annotations
+}
+
+const (
+	idA = "0123456789abcdef0123456789abcdef"
+	idB = "fedcba9876543210fedcba9876543210"
+)
+
+// An upgrade from a version without IDs: the store gets one and the copy
+// takes it, with no pause.
+func TestCheckAdoptsAnIDOntoALeaseWithoutOne(t *testing.T) {
+	client := fake.NewClientset(leaseWith(map[string]string{Annotation: "3"}))
+	store := memStore{stateKind: []byte("3")}
+	tr := tracker(client, store)
+	if res := check(t, tr); res != (Result{}) {
+		t.Fatalf("Check = %+v, want nothing", res)
+	}
+	id := string(store[idKind])
+	if !validID(id) {
+		t.Fatalf("store ID %q", id)
+	}
+	advance(t, tr)
+	if got := leaseAnnotations(t, client); got[IDAnnotation] != id || got[Annotation] != "4" {
+		t.Fatalf("lease annotations %v, want ID %s and generation 4", got, id)
+	}
+	if res := check(t, tr); res != (Result{}) || string(store[idKind]) != id {
+		t.Fatalf("restart: Check = %+v, store ID %q", res, store[idKind])
+	}
+}
+
+// Another installation's store, even one with a higher generation, is other
+// and not compared by generation; after Advance the copy is its.
+func TestCheckReportsAStoreWithAnotherID(t *testing.T) {
+	client := fake.NewClientset(leaseWith(map[string]string{Annotation: "3", IDAnnotation: idB}))
+	store := memStore{stateKind: []byte("50"), idKind: []byte(idA)}
+	tr := tracker(client, store)
+	if res := check(t, tr); !res.Other || res.Older || res.IDErr != nil {
+		t.Fatalf("Check = %+v, want other", res)
+	}
+	if older(t, tr) {
+		t.Fatal("other store reported as older")
+	}
+	advance(t, tr)
+	if got := leaseAnnotations(t, client); got[IDAnnotation] != idA || got[Annotation] != "51" {
+		t.Fatalf("lease annotations %v", got)
+	}
+	if string(store[idKind]) != idA {
+		t.Fatalf("store ID changed to %q", store[idKind])
+	}
+	if res := check(t, tr); res != (Result{}) {
+		t.Fatalf("after advance: Check = %+v", res)
+	}
+
+	// Another store behind its copy is still only other.
+	client = fake.NewClientset(leaseWith(map[string]string{Annotation: "30", IDAnnotation: idB}))
+	if res := check(t, tracker(client, memStore{stateKind: []byte("2"), idKind: []byte(idA)})); !res.Other || res.Older {
+		t.Fatalf("Check = %+v, want other only", res)
+	}
+}
+
+// Copies of one store share its ID: a restored backup is older, not other.
+func TestCheckComparesGenerationsForTheSameID(t *testing.T) {
+	client := fake.NewClientset(leaseWith(map[string]string{Annotation: "9", IDAnnotation: idA}))
+	if res := check(t, tracker(client, memStore{stateKind: []byte("4"), idKind: []byte(idA)})); res != (Result{Older: true}) {
+		t.Fatalf("Check = %+v, want older", res)
+	}
+	if res := check(t, tracker(client, memStore{stateKind: []byte("9"), idKind: []byte(idA)})); res != (Result{}) {
+		t.Fatalf("Check = %+v, want nothing", res)
+	}
+}
+
+// A store without an ID (an empty store, a backup from before IDs) gets one
+// and is compared by generation only.
+func TestCheckDoesNotReportAStoreThatHadNoID(t *testing.T) {
+	client := fake.NewClientset(leaseWith(map[string]string{Annotation: "5", IDAnnotation: idB}))
+	store := memStore{}
+	tr := tracker(client, store)
+	if res := check(t, tr); res != (Result{Older: true}) {
+		t.Fatalf("Check = %+v, want older only", res)
+	}
+	id := string(store[idKind])
+	if !validID(id) || id == idB {
+		t.Fatalf("store ID %q", id)
+	}
+	advance(t, tr)
+	if got := leaseAnnotations(t, client); got[IDAnnotation] != id || got[Annotation] != "6" {
+		t.Fatalf("lease annotations %v", got)
+	}
+}
+
+// A store without an ID that is ahead of the copy is not reported at all.
+func TestCheckDoesNotReportAStoreAheadThatHadNoID(t *testing.T) {
+	client := fake.NewClientset(leaseWith(map[string]string{Annotation: "5", IDAnnotation: idB}))
+	store := memStore{stateKind: []byte("9")}
+	tr := tracker(client, store)
+	if res := check(t, tr); res != (Result{}) {
+		t.Fatalf("Check = %+v, want nothing", res)
+	}
+	advance(t, tr)
+	if got := leaseAnnotations(t, client); got[IDAnnotation] != string(store[idKind]) || got[Annotation] != "10" {
+		t.Fatalf("lease annotations %v, store ID %q", got, store[idKind])
+	}
+}
+
+func TestCheckWithoutALease(t *testing.T) {
+	client := fake.NewClientset()
+	store := memStore{stateKind: []byte("7"), idKind: []byte(idA)}
+	tr := tracker(client, store)
+	if res := check(t, tr); res != (Result{}) {
+		t.Fatalf("Check = %+v, want nothing", res)
+	}
+	advance(t, tr)
+	if got := leaseAnnotations(t, client); got[IDAnnotation] != idA || got[Annotation] != "8" {
+		t.Fatalf("created lease annotations %v", got)
+	}
+}
+
+// A Lease left by an earlier installation of the same name is no copy, and
+// its ID is replaced on Advance.
+func TestCheckOnALeaseOfAnEarlierInstallation(t *testing.T) {
+	earlier := owner
+	earlier.UID = "earlier-root-uid"
+	l := leaseWith(map[string]string{Annotation: "40", IDAnnotation: idB})
+	l.OwnerReferences = []metav1.OwnerReference{earlier}
+	client := fake.NewClientset(l)
+	store := memStore{idKind: []byte(idA)}
+	tr := tracker(client, store)
+	if res, err := tr.Check(context.Background()); res.Other || res.Older || !errors.Is(err, ErrNoCopy) {
+		t.Fatalf("Check = %+v, %v; want ErrNoCopy only", res, err)
+	}
+	advance(t, tr)
+	if got := leaseAnnotations(t, client); got[IDAnnotation] != idA || got[Annotation] != "1" {
+		t.Fatalf("lease annotations %v", got)
+	}
+}
+
+func TestCheckReportsAMalformedLeaseID(t *testing.T) {
+	for _, value := range []string{"x", idA[:30], "0123456789ABCDEF0123456789ABCDEF"} {
+		client := fake.NewClientset(leaseWith(map[string]string{Annotation: "3", IDAnnotation: value}))
+		_, err := tracker(client, memStore{idKind: []byte(idA)}).Check(context.Background())
+		if !errors.Is(err, ErrNoCopy) {
+			t.Fatalf("ID %q: got %v, want ErrNoCopy", value, err)
+		}
+		// The error reaches the log; the value on the Lease does not.
+		if len(value) > 1 && strings.Contains(err.Error(), value) {
+			t.Fatalf("ID %q: error %q holds the value", value, err)
+		}
+	}
+}
+
+// A store ID that cannot be read leaves the ID check out but not the
+// generation check, and Advance keeps the copy's ID.
+func TestCheckWithAMalformedStoreID(t *testing.T) {
+	client := fake.NewClientset(leaseWith(map[string]string{Annotation: "5", IDAnnotation: idB}))
+	store := memStore{stateKind: []byte("2"), idKind: []byte("not-an-id")}
+	tr := tracker(client, store)
+	res := check(t, tr)
+	if res.IDErr == nil || res.Other || !res.Older {
+		t.Fatalf("Check = %+v, want an ID error and older", res)
+	}
+	if strings.Contains(res.IDErr.Error(), "not-an-id") {
+		t.Fatalf("ID error %q holds the stored value", res.IDErr)
+	}
+	advance(t, tr)
+	if got := leaseAnnotations(t, client); got[IDAnnotation] != idB || got[Annotation] != "6" {
+		t.Fatalf("lease annotations %v", got)
+	}
+	if string(store[idKind]) != "not-an-id" {
+		t.Fatalf("store ID replaced with %q", store[idKind])
+	}
+}
+
+type noCreateStore struct{ memStore }
+
+func (noCreateStore) CreateSafetyState(context.Context, string, []byte) ([]byte, error) {
+	return nil, errors.New("writes stopped")
+}
+
+func TestCheckWhenTheIDCannotBeCreated(t *testing.T) {
+	client := fake.NewClientset(leaseWith(map[string]string{Annotation: "5", IDAnnotation: idB}))
+	res := check(t, tracker(client, noCreateStore{memStore{stateKind: []byte("2")}}))
+	if res.IDErr == nil || res.Other || !res.Older {
+		t.Fatalf("Check = %+v, want an ID error and older", res)
+	}
+}
+
+// Two controllers opening the same new store at once end up with one ID and
+// neither reports the store as other.
+func TestConcurrentFirstChecksAgreeOnTheID(t *testing.T) {
+	client := fake.NewClientset(leaseWith(map[string]string{Annotation: "1"}))
+	store := &slowStore{data: memStore{stateKind: []byte("1")}}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tr := tracker(client, store)
+			if res, err := tr.Check(context.Background()); err != nil || res != (Result{}) {
+				t.Errorf("Check = %+v, %v", res, err)
+			}
+			if err := tr.Advance(context.Background()); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := leaseAnnotations(t, client)[IDAnnotation]; got != string(store.data[idKind]) || !validID(got) {
+		t.Fatalf("lease ID %q, store ID %q", got, store.data[idKind])
+	}
+}
+
+// lostCreateStore is a store whose ID another controller creates between
+// this one finding none and creating its own.
+type lostCreateStore struct{ memStore }
+
+func (s lostCreateStore) CreateSafetyState(ctx context.Context, kind string, payload []byte) ([]byte, error) {
+	if _, err := s.memStore.CreateSafetyState(ctx, kind, []byte(idA)); err != nil {
+		return nil, err
+	}
+	return s.memStore.CreateSafetyState(ctx, kind, payload)
+}
+
+// The controller whose ID lost the insert did not find one either: the store
+// had no ID and is compared by generation only.
+func TestCheckWhenAnotherControllerCreatesTheIDFirst(t *testing.T) {
+	client := fake.NewClientset(leaseWith(map[string]string{Annotation: "3", IDAnnotation: idB}))
+	store := lostCreateStore{memStore{stateKind: []byte("1")}}
+	if res := check(t, tracker(client, store)); res != (Result{Older: true}) {
+		t.Fatalf("Check = %+v, want older only", res)
+	}
+	if string(store.memStore[idKind]) != idA {
+		t.Fatalf("store ID %q, want the first one stored", store.memStore[idKind])
 	}
 }

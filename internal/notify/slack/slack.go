@@ -50,12 +50,13 @@ var eventEmoji = map[notify.EventKind]string{
 	notify.EventNodeKept:        ":no_entry:",
 	notify.EventSuccessorKept:   ":no_entry:",
 	notify.EventStoreOlder:      ":no_entry:",
+	notify.EventStoreOther:      ":no_entry:",
 	notify.EventConfigNotLoaded: ":warning:",
 }
 
 // Notify implements notify.Notifier.
 func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
-	if ev.Kind == notify.EventStoreOlder || ev.Kind == notify.EventConfigNotLoaded {
+	if ev.Kind == notify.EventStoreOlder || ev.Kind == notify.EventStoreOther || ev.Kind == notify.EventConfigNotLoaded {
 		return n.post(ctx, eventEmoji[ev.Kind]+" "+text(ev.Message))
 	}
 	if ev.Kind == notify.EventNodeKept {

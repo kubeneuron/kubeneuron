@@ -78,3 +78,22 @@ func TestLogNotifierApprovalRequiredFields(t *testing.T) {
 		}
 	}
 }
+
+// A store notice carries no incident; the log notifier writes it as a
+// controller notification.
+func TestLogNotifierStoreNotices(t *testing.T) {
+	for _, ev := range []NotifyEvent{
+		{Kind: EventStoreOlder, Message: StoreOlderMessage},
+		{Kind: EventStoreOther, Message: StoreOtherMessage},
+	} {
+		var buf bytes.Buffer
+		l := &Log{Logger: slog.New(slog.NewJSONHandler(&buf, nil))}
+		if err := l.Notify(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+		rec := logRecord(t, &buf, "controller notification")
+		if rec["level"] != "WARN" || rec["kind"] != string(ev.Kind) || rec["message"] != ev.Message {
+			t.Errorf("%s: record %v", ev.Kind, rec)
+		}
+	}
+}

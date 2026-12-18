@@ -323,7 +323,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
       <a href="#/audit" data-view="audit"><span class="ic">≣</span> Audit</a>
     </nav>
     <div class="spacer"></div>
-    <div id="pauseChip">⏸ Automation paused<div id="storeOlder" class="hide mt-4 c-fg"><p>Automation was paused by the controller: the workflow store is older than the one this controller last used (restored from a backup or replaced). A pause and approval decisions made after that point are not in this store. Check the incidents waiting for approval and the cordons on your nodes: <span class="mono">kubeneuronctl incidents --state AWAITING_APPROVAL</span></p><p>When you have checked them, resume automation: <span class="mono">kubeneuronctl resume</span></p></div><button class="btn good" data-action="resume">Resume</button></div>
+    <div id="pauseChip">⏸ Automation paused<div id="storeOlder" class="hide mt-4 c-fg"><p>Automation was paused by the controller: the workflow store is older than the one this controller last used (restored from a backup or replaced). A pause and approval decisions made after that point are not in this store. Check the incidents waiting for approval and the cordons on your nodes: <span class="mono">kubeneuronctl incidents --state AWAITING_APPROVAL</span></p><p>When you have checked them, resume automation: <span class="mono">kubeneuronctl resume</span></p></div><div id="storeOther" class="hide mt-4 c-fg"><p>Automation was paused by the controller: this is not the workflow store this controller last used (the store's ID differs from the one recorded on the controller's Lease). This store may not hold the incidents, approval decisions, pause and cooldowns of the store used before. Check which database or file the controller is configured to use. Then check the incidents waiting for approval and the cordons on your nodes: <span class="mono">kubeneuronctl incidents --state AWAITING_APPROVAL</span></p><p>When you have checked them, resume automation: <span class="mono">kubeneuronctl resume</span></p></div><button class="btn good" data-action="resume">Resume</button></div>
     <button class="m-2 btn danger" id="pauseButton" data-action="pause">⏸ Pause automation</button>
     <div class="userbox">
       <div class="avatar" id="avatar">·</div>
@@ -1773,6 +1773,7 @@ async function tick(){
     // One action for the current state: Resume in the chip while paused.
     $("pauseButton").style.display = pause.paused ? "none" : "";
     $("storeOlder").style.display = pause.paused && pause.store_older ? "block" : "none";
+    $("storeOther").style.display = pause.paused && pause.store_other ? "block" : "none";
     const active = cache.incidents.filter(i => ACTIVE(i.state)).length;
     const approvals = cache.incidents.filter(i => i.state === "AWAITING_APPROVAL").length;
     const counter = $("incCount");

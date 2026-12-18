@@ -50,6 +50,9 @@ type pauseSnapshot struct {
 	// StoreOlder says the controller paused because the store is older than
 	// the one it last used. An earlier version ignores it and keeps the pause.
 	StoreOlder bool `json:"store_older,omitempty"`
+	// StoreOther says the controller paused because the store is not the one
+	// it last used. An earlier version ignores it and keeps the pause.
+	StoreOther bool `json:"store_other,omitempty"`
 }
 
 // RestoreAndPersist loads previously stored cooldowns into the gate and
@@ -87,6 +90,7 @@ func (g *Gate) RestoreAndPersist(ctx context.Context, store StateStore, log *slo
 		}
 		g.paused, g.pauseActor, g.pauseChangedAt = pause.Paused, pause.Actor, pause.ChangedAt
 		g.storeOlder = pause.Paused && pause.StoreOlder
+		g.storeOther = pause.Paused && pause.StoreOther
 	}
 	g.store, g.storeLog = store, log
 	g.persistLocked(persistCtx)
@@ -151,7 +155,8 @@ func (g *Gate) pauseEvent(next pauseSnapshot, reason, note string) *types.Operat
 		action = "pause"
 	case !next.Paused && g.paused:
 		action = "resume"
-	case next.Paused && next.StoreOlder && !g.storeOlder:
+	case next.Paused && next.StoreOlder && !g.storeOlder,
+		next.Paused && next.StoreOther && !g.storeOther:
 		action = "pause"
 	default:
 		return nil
@@ -161,6 +166,10 @@ func (g *Gate) pauseEvent(next pauseSnapshot, reason, note string) *types.Operat
 	if action == "pause" && next.StoreOlder && !g.storeOlder {
 		event.Actor = "controller"
 		reason = "store-older"
+	}
+	if action == "pause" && next.StoreOther && !g.storeOther {
+		event.Actor = "controller"
+		reason = "store-other"
 	}
 	if reason != "" || note != "" {
 		event.Params = map[string]string{}
@@ -175,11 +184,11 @@ func (g *Gate) pauseEvent(next pauseSnapshot, reason, note string) *types.Operat
 }
 
 func (g *Gate) pauseLocked() pauseSnapshot {
-	return pauseSnapshot{Paused: g.paused, Actor: g.pauseActor, ChangedAt: g.pauseChangedAt, StoreOlder: g.storeOlder}
+	return pauseSnapshot{Paused: g.paused, Actor: g.pauseActor, ChangedAt: g.pauseChangedAt, StoreOlder: g.storeOlder, StoreOther: g.storeOther}
 }
 
 func (g *Gate) setPauseLocked(pause pauseSnapshot) {
-	g.paused, g.pauseActor, g.pauseChangedAt, g.storeOlder = pause.Paused, pause.Actor, pause.ChangedAt, pause.StoreOlder
+	g.paused, g.pauseActor, g.pauseChangedAt, g.storeOlder, g.storeOther = pause.Paused, pause.Actor, pause.ChangedAt, pause.StoreOlder, pause.StoreOther
 }
 
 // flapSnapshot is the persisted form of FlapDetector state.

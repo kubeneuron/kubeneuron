@@ -209,6 +209,53 @@ func TestPanelOffersOnlyTheApplicablePauseAction(t *testing.T) {
 	}
 }
 
+// When the controller paused automation because the workflow store is not the
+// one it last used, the pause chip says so with the text kubeneuronctl status
+// prints, and only while automation is paused for that reason. Both reasons
+// can stand at once, and then the chip shows both.
+func TestPanelSaysTheStoreIsOther(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const block = `<div id="storeOther" class="hide mt-4 c-fg">` +
+		`<p>Automation was paused by the controller: this is not the workflow store this controller last used (the store's ID differs from the one recorded on the controller's Lease). This store may not hold the incidents, approval decisions, pause and cooldowns of the store used before. Check which database or file the controller is configured to use. Then check the incidents waiting for approval and the cordons on your nodes: <span class="mono">kubeneuronctl incidents --state AWAITING_APPROVAL</span></p>` +
+		`<p>When you have checked them, resume automation: <span class="mono">kubeneuronctl resume</span></p></div>`
+	if !strings.Contains(string(raw), `<div id="pauseChip">`) || !strings.Contains(string(raw), block) {
+		t.Fatalf("panel has no pause chip block %s", block)
+	}
+	pauses := []map[string]bool{
+		{"paused": true, "store_other": true},
+		{"paused": true, "store_older": true, "store_other": true},
+		{"paused": true, "store_older": true},
+		{"paused": true},
+		{"paused": false, "store_other": true},
+	}
+	var got [][2]string
+	panelScript(t, []string{"tick"}, `
+const els = {};
+const $ = id => (els[id] ??= {style: {}});
+let cache = {}, openIncident = null;
+const location = {hash: "#/fleet"};
+const renderOverview = () => {}, renderIncidents = () => {}, renderFleet = () => {};
+const loadView = async () => {};
+(async () => {
+  const out = [];
+  for (const pause of JSON.parse(process.argv[1])) {
+    globalThis.api = async path => path === "/api/v1/pause" ? pause : [];
+    for (const id of Object.keys(els)) delete els[id];
+    await tick();
+    out.push([els.storeOther?.style.display ?? "unset", els.storeOlder?.style.display ?? "unset"]);
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+`, pauses, &got)
+	want := [][2]string{{"block", "none"}, {"block", "block"}, {"none", "block"}, {"none", "none"}, {"none", "none"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("storeOther, storeOlder display %q, want %q", got, want)
+	}
+}
+
 // The drawer names the node that replaced the target with the API's text,
 // escaped, and says a missing node was not found, as incidents show does.
 func TestPanelShowsTheReplacementAndAMissingNode(t *testing.T) {
