@@ -38,6 +38,7 @@ type generationStore interface {
 	store.Store
 	safety.StateStore
 	CreateSafetyState(ctx context.Context, kind string, payload []byte) ([]byte, error)
+	ReplaceSafetyState(ctx context.Context, kind string, old, payload []byte) (bool, error)
 }
 
 type countingNotifier struct {

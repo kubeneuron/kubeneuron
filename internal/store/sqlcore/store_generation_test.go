@@ -29,3 +29,7 @@ func twoSQLiteHandles(t *testing.T) (*sqlcore.Core, *sqlcore.Core) {
 func TestReplaceSafetyState(t *testing.T) {
 	storetest.ReplaceSafetyState(t, twoSQLiteHandles)
 }
+
+func TestStoreGenerationLateRaise(t *testing.T) {
+	storetest.StoreGeneration(t, twoSQLiteHandles)
+}

@@ -36,6 +36,14 @@ func (m memStore) CreateSafetyState(_ context.Context, kind string, payload []by
 	return m[kind], nil
 }
 
+func (m memStore) ReplaceSafetyState(_ context.Context, kind string, old, payload []byte) (bool, error) {
+	if have, ok := m[kind]; ok != (old != nil) || string(have) != string(old) {
+		return false, nil
+	}
+	m[kind] = append([]byte(nil), payload...)
+	return true, nil
+}
+
 func (m memStore) clone() memStore {
 	c := memStore{}
 	for k, v := range m {
@@ -261,6 +269,13 @@ func (s *slowStore) CreateSafetyState(ctx context.Context, kind string, payload 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.data.CreateSafetyState(ctx, kind, payload)
+}
+
+func (s *slowStore) ReplaceSafetyState(ctx context.Context, kind string, old, payload []byte) (bool, error) {
+	time.Sleep(time.Millisecond)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.data.ReplaceSafetyState(ctx, kind, old, payload)
 }
 
 // The periodic raise and the one after a backup run at the same time; the

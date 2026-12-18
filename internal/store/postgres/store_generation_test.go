@@ -25,3 +25,7 @@ func twoStores(t *testing.T) (*sqlcore.Core, *sqlcore.Core) {
 func TestReplaceSafetyStateConformance(t *testing.T) {
 	storetest.ReplaceSafetyState(t, twoStores)
 }
+
+func TestStoreGenerationLateRaiseConformance(t *testing.T) {
+	storetest.StoreGeneration(t, twoStores)
+}

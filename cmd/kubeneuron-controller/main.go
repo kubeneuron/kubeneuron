@@ -222,6 +222,7 @@ type runtimeStore interface {
 	SaveSafetyState(ctx context.Context, kind string, payload []byte) error
 	LoadSafetyState(ctx context.Context, kind string) ([]byte, error)
 	CreateSafetyState(ctx context.Context, kind string, payload []byte) ([]byte, error)
+	ReplaceSafetyState(ctx context.Context, kind string, old, payload []byte) (bool, error)
 	Prune(ctx context.Context, dataRetention, auditRetention time.Duration) (sqlcore.PruneStats, error)
 	CountPendingActions(ctx context.Context) (int, error)
 	CountIncidentsByState(ctx context.Context) (map[types.IncidentState]int, error)

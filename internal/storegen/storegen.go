@@ -5,9 +5,10 @@
 //
 // The store keeps a generation number that the controller raises; a copy of
 // it lives in an annotation on the controller's Lease, which a restore of the
-// store does not touch. The store is always written first, so a store in use
-// is never behind its copy. A store behind its copy was replaced by an older
-// one.
+// store does not touch. The store is always written first, its generation
+// only rises and the copy is never lowered, so a store in use is never behind
+// its copy, also when a leader that lost the Lease raises late. A store behind
+// its copy was replaced by an older one.
 //
 // The store also keeps a random ID, created once and copied to the same
 // Lease. A store that has an ID other than the copy is not the store the
@@ -45,10 +46,13 @@ const idKind = "store_identity"
 // ID.
 type Store interface {
 	LoadSafetyState(ctx context.Context, kind string) ([]byte, error)
-	SaveSafetyState(ctx context.Context, kind string, payload []byte) error
 	// CreateSafetyState stores payload unless a row of the kind exists and
 	// returns the row's payload.
 	CreateSafetyState(ctx context.Context, kind string, payload []byte) ([]byte, error)
+	// ReplaceSafetyState stores payload if the kind's row still holds old,
+	// or, for a nil old, if there is no row of the kind, and reports whether
+	// it did.
+	ReplaceSafetyState(ctx context.Context, kind string, old, payload []byte) (bool, error)
 }
 
 // Tracker compares and raises the store generation and its copy.
@@ -138,34 +142,51 @@ func (t *Tracker) Older(ctx context.Context) (bool, error) {
 
 // Advance raises the generation past both the store and its copy, writing
 // the store first and then the copy.
+//
+// Raises by separate controllers are not serialised: a leader that lost the
+// Lease can still be raising while the next one does. The store is replaced
+// only if it still holds what was read, else read again, and the copy is
+// never lowered, so a late raise puts neither behind the other's.
 func (t *Tracker) Advance(ctx context.Context) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	stored, err := t.stored(ctx)
-	if err != nil {
-		return err
-	}
-	c, err := t.copied(ctx)
-	if errors.Is(err, errOtherInstallation) {
-		c, err = leaseCopy{}, nil
-	}
-	if err != nil {
-		return err
-	}
-	// The copy takes the store's ID, so a store with another ID is adopted
-	// here, after Check. A store without a valid ID leaves the copy's as is.
-	id, err := t.storedID(ctx)
-	if err != nil {
-		id = ""
-	}
-	next := max(stored, c.generation) + 1
-	if err := t.store.SaveSafetyState(ctx, stateKind, []byte(strconv.FormatUint(next, 10))); err != nil {
-		return fmt.Errorf("save store generation: %w", err)
+	var next uint64
+	var id string
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		stored, payload, err := t.storedPayload(ctx)
+		if err != nil {
+			return err
+		}
+		c, err := t.copied(ctx)
+		if errors.Is(err, errOtherInstallation) {
+			c, err = leaseCopy{}, nil
+		}
+		if err != nil {
+			return err
+		}
+		// The copy takes the store's ID, so a store with another ID is
+		// adopted here, after Check. A store without a valid ID leaves the
+		// copy's as is.
+		id, err = t.storedID(ctx)
+		if err != nil {
+			id = ""
+		}
+		next = max(stored, c.generation) + 1
+		replaced, err := t.store.ReplaceSafetyState(ctx, stateKind, payload, []byte(strconv.FormatUint(next, 10)))
+		if err != nil {
+			return fmt.Errorf("save store generation: %w", err)
+		}
+		if replaced {
+			break
+		}
 	}
 	// The leader election client updates the same Lease, so a write can
 	// meet a newer version once; read it again and retry.
 	for attempt := 0; ; attempt++ {
-		err = t.writeCopy(ctx, next, id)
+		err := t.writeCopy(ctx, next, id)
 		if !apierrors.IsConflict(err) || attempt == 2 {
 			return err
 		}
@@ -173,18 +194,25 @@ func (t *Tracker) Advance(ctx context.Context) error {
 }
 
 func (t *Tracker) stored(ctx context.Context) (uint64, error) {
+	n, _, err := t.storedPayload(ctx)
+	return n, err
+}
+
+// storedPayload reads the stored generation and the payload it was read
+// from; a nil payload when the store has none.
+func (t *Tracker) storedPayload(ctx context.Context) (uint64, []byte, error) {
 	payload, err := t.store.LoadSafetyState(ctx, stateKind)
 	if err != nil {
-		return 0, fmt.Errorf("load store generation: %w", err)
+		return 0, nil, fmt.Errorf("load store generation: %w", err)
 	}
 	if payload == nil {
-		return 0, nil
+		return 0, nil, nil
 	}
 	n, err := strconv.ParseUint(string(payload), 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("decode store generation: %w", err)
+		return 0, nil, fmt.Errorf("decode store generation: %w", err)
 	}
-	return n, nil
+	return n, payload, nil
 }
 
 // storedID reads the store's ID; "" when it has none.
@@ -299,6 +327,13 @@ func (t *Tracker) writeCopy(ctx context.Context, n uint64, id string) error {
 	}
 	if lease.Annotations == nil {
 		lease.Annotations = map[string]string{}
+	}
+	// A higher copy was written by a raise that reached the store first; a
+	// late raise keeps it, so a snapshot taken between the two is still
+	// found older. Another installation's copy is not this store's.
+	if have, err := strconv.ParseUint(lease.Annotations[Annotation], 10, 64); err == nil && have > n &&
+		(t.owner == nil || !t.ownedByOther(lease)) {
+		value = lease.Annotations[Annotation]
 	}
 	lease.Annotations[Annotation] = value
 	if id != "" {
