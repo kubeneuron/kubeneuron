@@ -197,6 +197,22 @@ func TestCheckLeavesOutACopyTooFarAhead(t *testing.T) {
 	}
 }
 
+// A long value is cut to its first 64 characters in the error.
+func TestALongGenerationCopyIsCutInTheError(t *testing.T) {
+	for value, want := range map[string]string{
+		strings.Repeat("a", 64):              strconv.Quote(strings.Repeat("a", 64)),
+		strings.Repeat("a", 65):              strconv.Quote(strings.Repeat("a", 64)) + "...",
+		strings.Repeat("é", 70):              strconv.Quote(strings.Repeat("é", 64)) + "...",
+		strings.Repeat("1", 64) + "\n" + "x": strconv.Quote(strings.Repeat("1", 64)) + "...",
+	} {
+		client := fake.NewClientset(leaseWith(map[string]string{Annotation: value, IDAnnotation: idA}))
+		res := check(t, tracker(client, memStore{stateKind: []byte("1"), idKind: []byte(idA)}))
+		if res.GenerationErr == nil || res.GenerationErr.Error() != "annotation "+Annotation+"="+want+" is not a number" {
+			t.Fatalf("value %q: Check = %+v", value, res)
+		}
+	}
+}
+
 // A copy of the generation that is not a number is left out like a missing
 // one: the IDs are still compared, the error holds the value but no ID, and
 // Advance replaces the copy with the store's raised generation.

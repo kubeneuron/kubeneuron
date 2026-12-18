@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -300,8 +301,17 @@ type leaseCopy struct {
 func (c *leaseCopy) limit(stored uint64) {
 	if c.hasGeneration && c.generation > stored && c.generation > maxCopy {
 		c.generation, c.hasGeneration = 0, false
-		c.generationErr = fmt.Errorf("annotation %s=%q is too large", Annotation, c.value)
+		c.generationErr = fmt.Errorf("annotation %s=%s is too large", Annotation, shownValue(c.value))
 	}
+}
+
+// shownValue quotes an annotation value for an error, cut to its first 64
+// characters so that a long pasted value does not reach the log whole.
+func shownValue(v string) string {
+	if utf8.RuneCountInString(v) > 64 {
+		return fmt.Sprintf("%.64q...", v)
+	}
+	return strconv.Quote(v)
 }
 
 func (t *Tracker) copied(ctx context.Context) (leaseCopy, error) {
@@ -329,12 +339,14 @@ func (t *Tracker) copied(ctx context.Context) (leaseCopy, error) {
 	}
 	c.value = value
 	n, err := strconv.ParseUint(value, 10, 64)
-	if errors.Is(err, strconv.ErrRange) {
-		c.generationErr = fmt.Errorf("annotation %s=%q is too large", Annotation, value)
+	// ParseUint stops at the first digit past the range, so the rest of
+	// the value is checked for digits before calling it too large.
+	if errors.Is(err, strconv.ErrRange) && strings.Trim(value, "0123456789") == "" {
+		c.generationErr = fmt.Errorf("annotation %s=%s is too large", Annotation, shownValue(value))
 		return c, nil
 	}
 	if err != nil {
-		c.generationErr = fmt.Errorf("annotation %s=%q is not a number", Annotation, value)
+		c.generationErr = fmt.Errorf("annotation %s=%s is not a number", Annotation, shownValue(value))
 		return c, nil
 	}
 	c.generation, c.hasGeneration = n, true

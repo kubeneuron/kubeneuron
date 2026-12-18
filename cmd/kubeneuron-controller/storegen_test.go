@@ -420,7 +420,7 @@ func testStoreGeneration(t *testing.T, open func(t *testing.T) generationStore) 
 			t.Fatal(err)
 		}
 		out := buf.String()
-		warning := `level=WARN msg="The workflow store generation on the controller's Lease is not a number or is too large, so whether the workflow store is older than the one this controller last used cannot be told this time; not pausing for an older store, and the next raise replaces it" err="annotation ` +
+		warning := `level=WARN msg="The store generation on the controller's Lease is not a number or is too large, so this start cannot tell whether the workflow store is older than the one this controller last used; not pausing for an older store. The value is replaced when the generation is next raised" err="annotation ` +
 			storegen.Annotation + `=\"` + bad + `\" is not a number"`
 		if strings.Count(out, warning) != 1 || strings.Count(out, "level=WARN") != 1 || strings.Contains(out, string(id)) {
 			t.Fatalf("log:\n%s", out)
@@ -485,7 +485,7 @@ func testStoreGeneration(t *testing.T, open func(t *testing.T) generationStore) 
 			t.Fatal(err)
 		}
 		out := buf.String()
-		warning := `level=WARN msg="The workflow store generation on the controller's Lease is not a number or is too large, so whether the workflow store is older than the one this controller last used cannot be told this time; not pausing for an older store, and the next raise replaces it" err="annotation ` +
+		warning := `level=WARN msg="The store generation on the controller's Lease is not a number or is too large, so this start cannot tell whether the workflow store is older than the one this controller last used; not pausing for an older store. The value is replaced when the generation is next raised" err="annotation ` +
 			storegen.Annotation + `=\"` + tooLarge + `\" is too large"`
 		if strings.Count(out, warning) != 1 || strings.Count(out, "level=WARN") != 1 {
 			t.Fatalf("log:\n%s", out)

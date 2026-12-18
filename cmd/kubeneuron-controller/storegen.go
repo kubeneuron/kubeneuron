@@ -35,7 +35,7 @@ func checkStoreGeneration(ctx context.Context, tracker *storegen.Tracker, ctrl s
 		return nil
 	}
 	if res.GenerationErr != nil {
-		log.Warn("The workflow store generation on the controller's Lease is not a number or is too large, so whether the workflow store is older than the one this controller last used cannot be told this time; not pausing for an older store, and the next raise replaces it", "err", res.GenerationErr)
+		log.Warn("The store generation on the controller's Lease is not a number or is too large, so this start cannot tell whether the workflow store is older than the one this controller last used; not pausing for an older store. The value is replaced when the generation is next raised", "err", res.GenerationErr)
 	}
 	switch {
 	case res.Other:
