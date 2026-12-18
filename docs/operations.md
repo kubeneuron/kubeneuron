@@ -1526,7 +1526,15 @@ not compare IDs: it records the store's ID on the Lease, and only the
 generation is compared; a store of another installation put in place before
 that start is not reported as another store. Without the Lease, with a new
 Lease, as on the first start of an installation or after a reinstall, or with
-the Lease of a previous installation, it compares nothing. The ID is a random
+the Lease of a previous installation, it compares nothing. The controller
+writes the generation and the ID on the Lease itself; do not edit them. If the
+generation on the Lease is not a number, or is too large to be raised, the
+controller does not compare generations at that start: it logs a warning, does
+not pause for an older store, still compares the IDs, and replaces the value
+when it next raises the generation. If one of the two is removed from the
+Lease, the controller does not compare it until it has written it again, and a
+store put in place before that is not reported for it. Checked in unit tests;
+not run on a cluster. The ID is a random
 value and holds no host, path or cluster name. Checked in unit tests with a
 SQLite store and with a PostgreSQL 16 server. Also rehearsed once on a local
 kind cluster with a SQLite store and one controller Pod: after a backup of
