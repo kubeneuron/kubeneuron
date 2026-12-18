@@ -88,8 +88,12 @@ func start(t *testing.T, st generationStore, client *fake.Clientset, notifier no
 }
 
 func startGate(st generationStore, client *fake.Clientset, notifier notify.Notifier) (*safety.Gate, error) {
+	return startGateLog(st, client, notifier, io.Discard)
+}
+
+func startGateLog(st generationStore, client *fake.Clientset, notifier notify.Notifier, w io.Writer) (*safety.Gate, error) {
 	ctx := context.Background()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(slog.NewTextHandler(w, nil))
 	gate := safety.NewGate(safety.Limits{MaxConcurrentRemediations: 1})
 	if err := gate.RestoreAndPersist(ctx, st, log); err != nil {
 		return nil, err
@@ -305,6 +309,82 @@ func testStoreGeneration(t *testing.T, open func(t *testing.T) generationStore) 
 		start(t, other, fake.NewClientset(), notifier)
 		if gate := start(t, other, client, notifier); !gate.PausedForOtherStore() || id == "" {
 			t.Fatalf("other=%v, lease ID %q", gate.PausedForOtherStore(), id)
+		}
+	})
+
+	// A copy of the ID that is not a valid ID is left out: the generations
+	// are still compared, one warning names the annotation but not its
+	// value, and the copy takes the store's ID again.
+	t.Run("a malformed ID copy is left out and replaced", func(t *testing.T) {
+		const bad = "zz-not-a-store-id"
+		st, client, notifier := open(t), fake.NewClientset(), &countingNotifier{}
+		start(t, st, client, notifier)
+		rows := backup(t, st)
+		start(t, st, client, notifier)
+		leases := client.CoordinationV1().Leases(testLeaseNamespace)
+		spoil := func() {
+			t.Helper()
+			lease, err := leases.Get(ctx, testLease, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease.Annotations[storegen.IDAnnotation] = bad
+			if _, err := leases.Update(ctx, lease, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		startLogged := func() *safety.Gate {
+			t.Helper()
+			var buf bytes.Buffer
+			gate, err := startGateLog(st, client, notifier, &buf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := buf.String()
+			warning := `level=WARN msg="Cannot tell whether this is the workflow store this controller last used; not pausing for another store" err="annotation ` +
+				storegen.IDAnnotation + ` is not a 128-bit hex value"`
+			if strings.Count(out, warning) != 1 || strings.Count(out, storegen.IDAnnotation) != 1 || strings.Contains(out, bad) {
+				t.Fatalf("log:\n%s", out)
+			}
+			return gate
+		}
+		leaseID := func() string {
+			t.Helper()
+			lease, err := leases.Get(ctx, testLease, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return lease.Annotations[storegen.IDAnnotation]
+		}
+		id, err := st.LoadSafetyState(ctx, "store_identity")
+		if err != nil || len(id) == 0 {
+			t.Fatalf("store ID %q, %v", id, err)
+		}
+
+		spoil()
+		if gate := startLogged(); gate.Paused() || notifier.storeOlder() != 0 || notifier.storeOther() != 0 {
+			t.Fatalf("current store: paused=%v notices older=%d other=%d", gate.Paused(), notifier.storeOlder(), notifier.storeOther())
+		}
+		if got := leaseID(); got != string(id) {
+			t.Fatalf("lease ID %q, want the store's", got)
+		}
+
+		restore(t, st, rows)
+		spoil()
+		gate := startLogged()
+		if !gate.PausedForOlderStore() || gate.PausedForOtherStore() || notifier.storeOlder() != 1 || notifier.storeOther() != 0 {
+			t.Fatalf("older store: older=%v other=%v notices older=%d other=%d",
+				gate.PausedForOlderStore(), gate.PausedForOtherStore(), notifier.storeOlder(), notifier.storeOther())
+		}
+		if got := leaseID(); got != string(id) {
+			t.Fatalf("lease ID %q, want the store's", got)
+		}
+
+		// With the copy replaced, the next start compares the IDs again.
+		other := open(t)
+		start(t, other, fake.NewClientset(), notifier)
+		if gate := start(t, other, client, notifier); !gate.PausedForOtherStore() || notifier.storeOther() != 1 {
+			t.Fatalf("another store after the copy was replaced: other=%v notices=%d", gate.PausedForOtherStore(), notifier.storeOther())
 		}
 	})
 

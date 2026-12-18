@@ -443,17 +443,46 @@ func TestCheckOnALeaseOfAnEarlierInstallation(t *testing.T) {
 	}
 }
 
-func TestCheckReportsAMalformedLeaseID(t *testing.T) {
-	for _, value := range []string{"x", idA[:30], "0123456789ABCDEF0123456789ABCDEF"} {
-		client := fake.NewClientset(leaseWith(map[string]string{Annotation: "3", IDAnnotation: value}))
-		_, err := tracker(client, memStore{idKind: []byte(idA)}).Check(context.Background())
-		if !errors.Is(err, ErrNoCopy) {
-			t.Fatalf("ID %q: got %v, want ErrNoCopy", value, err)
+// A copy of the ID that is not a valid ID is left out like a missing one:
+// the generations are still compared, the ID error does not hold the value,
+// and Advance replaces it with the store's ID.
+func TestCheckLeavesOutAMalformedLeaseID(t *testing.T) {
+	for _, value := range []string{"x", idA[:30], "0123456789ABCDEF0123456789ABCDEF", idB + "0"} {
+		client := fake.NewClientset(leaseWith(map[string]string{Annotation: "9", IDAnnotation: value}))
+		store := memStore{stateKind: []byte("4"), idKind: []byte(idB)}
+		tr := tracker(client, store)
+		res := check(t, tr)
+		if !res.Older || res.Other || !errors.Is(res.IDErr, errBadIDCopy) {
+			t.Fatalf("ID %q: Check = %+v, want older and the ID error", value, res)
 		}
-		// The error reaches the log; the value on the Lease does not.
-		if len(value) > 1 && strings.Contains(err.Error(), value) {
-			t.Fatalf("ID %q: error %q holds the value", value, err)
+		if len(value) > 1 && strings.Contains(res.IDErr.Error(), value) {
+			t.Fatalf("ID %q: error %q holds the value", value, res.IDErr)
 		}
+		advance(t, tr)
+		if got := leaseAnnotations(t, client); got[IDAnnotation] != idB || got[Annotation] != "10" {
+			t.Fatalf("ID %q: lease annotations %v", value, got)
+		}
+		if res := check(t, tr); res != (Result{}) {
+			t.Fatalf("ID %q: after advance: Check = %+v", value, res)
+		}
+	}
+
+	// A store ahead of the copy is not reported, whatever its ID.
+	client := fake.NewClientset(leaseWith(map[string]string{Annotation: "3", IDAnnotation: "x"}))
+	if res := check(t, tracker(client, memStore{stateKind: []byte("8"), idKind: []byte(idA)})); res.Older || res.Other || res.IDErr == nil {
+		t.Fatalf("Check = %+v, want the ID error only", res)
+	}
+
+	// An unreadable store ID is the error reported; the copy is still left
+	// out and kept until the store has a valid ID.
+	client = fake.NewClientset(leaseWith(map[string]string{Annotation: "9", IDAnnotation: "x"}))
+	tr := tracker(client, memStore{stateKind: []byte("4"), idKind: []byte("not-an-id")})
+	if res := check(t, tr); !res.Older || res.Other || res.IDErr == nil || errors.Is(res.IDErr, errBadIDCopy) {
+		t.Fatalf("Check = %+v, want older and the store ID error", res)
+	}
+	advance(t, tr)
+	if got := leaseAnnotations(t, client); got[IDAnnotation] != "x" || got[Annotation] != "10" {
+		t.Fatalf("lease annotations %v", got)
 	}
 }
 

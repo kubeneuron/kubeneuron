@@ -86,8 +86,9 @@ type Result struct {
 	Other bool
 	// Older says the store is behind its copy.
 	Older bool
-	// IDErr is set when the store's ID could not be read or created; the
-	// generations are still compared.
+	// IDErr is set when the store's ID could not be read or created, or the
+	// copy of it on the Lease is not a valid ID; the generations are still
+	// compared.
 	IDErr error
 }
 
@@ -96,7 +97,9 @@ type Result struct {
 // without IDs, a restored backup taken before the first ID, and an empty
 // store all start without one. A missing copy (first installation, an
 // upgrade from a version without it, a deleted Lease) is neither older nor
-// other. An unreadable copy returns ErrNoCopy.
+// other. A copy of the ID that is not a valid ID is left out like a missing
+// one and reported in IDErr; Advance replaces it. An otherwise unreadable copy
+// returns ErrNoCopy.
 func (t *Tracker) Check(ctx context.Context) (Result, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -112,6 +115,9 @@ func (t *Tracker) Check(ctx context.Context) (Result, error) {
 	c, err := t.copied(ctx)
 	if err != nil {
 		return res, err
+	}
+	if c.badID && res.IDErr == nil {
+		res.IDErr = errBadIDCopy
 	}
 	if hadID && c.id != "" && c.id != id {
 		res.Other = true
@@ -220,11 +226,17 @@ func validID(id string) bool {
 	return err == nil && len(raw) == 16 && id == strings.ToLower(id)
 }
 
+// errBadIDCopy names the annotation but not its value.
+var errBadIDCopy = fmt.Errorf("annotation %s is not a 128-bit hex value", IDAnnotation)
+
 // leaseCopy is what the Lease holds of the store.
 type leaseCopy struct {
 	generation    uint64
 	hasGeneration bool
 	id            string
+	// badID says the ID annotation is there but not a valid ID; id is then
+	// empty.
+	badID bool
 }
 
 func (t *Tracker) copied(ctx context.Context) (leaseCopy, error) {
@@ -240,10 +252,11 @@ func (t *Tracker) copied(ctx context.Context) (leaseCopy, error) {
 		return c, errOtherInstallation
 	}
 	if value, ok := lease.Annotations[IDAnnotation]; ok {
-		if !validID(value) {
-			return leaseCopy{}, fmt.Errorf("%w: annotation %s is not a 128-bit hex value", ErrNoCopy, IDAnnotation)
+		if validID(value) {
+			c.id = value
+		} else {
+			c.badID = true
 		}
-		c.id = value
 	}
 	value, ok := lease.Annotations[Annotation]
 	if !ok {
