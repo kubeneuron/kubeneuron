@@ -470,9 +470,13 @@ jobs:
   # covers. An empty BASELINE skips the job with "upgrade rehearsal: skipped,
   # no base release"; only v1.0.0-rc.1, the first published release, shipped
   # that way.
+  #
+  # It needs nothing the gates produce: the script builds this commit's images
+  # and fetches the baseline itself. So it runs beside the gates rather than
+  # after them, and the images job, which needs both, still builds nothing
+  # until the gates and this rehearsal have passed.
   upgrade-rehearsal:
     if: github.repository == 'kubeneuron/kubeneuron'
-    needs: [gates]
     runs-on: ubuntu-24.04
     # Two baseline installations, a PostgreSQL pull, three HEAD image builds,
     # two image-level rollbacks and two re-upgrades on a three-node kind
@@ -553,7 +557,8 @@ jobs:
         run: bash hack/kind-upgrade-rollback.sh
 
   # The same upgrade through the installer a user runs, one store per job so
-  # the four jobs run beside upgrade-rehearsal and add little wall-clock time:
+  # the four jobs run beside upgrade-rehearsal and the gates and add little
+  # wall-clock time. Like upgrade-rehearsal it needs nothing the gates produce:
   # hack/kind-upgrade-install.sh installs the baseline with its own install.sh,
   # seeds an incident, a password user, the static token, an agent journal with
   # an interrupted step and one with a damaged line (written by the baseline's
@@ -561,7 +566,6 @@ jobs:
   # all of them are kept or recovered and no interrupted step runs again.
   upgrade-rehearsal-install:
     if: github.repository == 'kubeneuron/kubeneuron'
-    needs: [gates]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
