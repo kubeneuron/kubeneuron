@@ -50,6 +50,13 @@ images:
   nvidiaDevicePluginAndGfd:
     repository: nvcr.io/nvidia/k8s-device-plugin
     tag: v0.19.3
+  # The standalone DCGM host engine image the GPU Operator values name
+  # (dcgm.*). The profile keeps it disabled, because dcgm-exporter runs its
+  # embedded host engine; the tag is pinned so a chart upgrade cannot change
+  # it for an overlay that enables it.
+  nvidiaDcgm:
+    repository: nvcr.io/nvidia/cloud-native/dcgm
+    tag: 4.5.2-1-ubuntu22.04
   nvidiaDcgmExporter:
     repository: nvcr.io/nvidia/k8s/dcgm-exporter
     tag: 4.5.3-4.8.2-distroless
