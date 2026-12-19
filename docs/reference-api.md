@@ -683,9 +683,10 @@ is the text of the missing permission that `kubeneuronctl status` shows. A
 does, and whose last report is fresh or names the profile that selected the
 node then, gets the decision that an `observe` request gets there:
 `ObservedOnly` with `ProfileMismatch`, not `Unknown` with `EvidenceStale`.
-Where the last report is stale and names no profile, or the node has never
-sent an accelerator report, a `diagnostic` request is `Unknown` with
-`EvidenceStale` where no other reason comes first.
+Where the last report is stale and names no profile, a `diagnostic` request
+is `Unknown` with `EvidenceStale` where no other reason comes first. A node
+that has never sent an accelerator report is decided as the paragraphs
+below say.
 
 On a node whose agent reports and that has sent no accelerator report, a
 `diagnostic` request with no accelerator action gets the decision of an
@@ -694,7 +695,10 @@ or Extended health check there is `blocked` and nothing is queued. Where the
 agent no longer reports, the request gets the `observe` decision only on a
 node with no GPUs detected, as above; on any other such node it is `Unknown`
 with `NoHealthyAgent`, as before. There are two exceptions. A node whose
-snapshot carries `agent_start_refusal` is decided as before. On a node whose
+snapshot carries `agent_start_refusal` is decided as before: where no other
+reason comes first, a `diagnostic` request there is `Unknown` with
+`EvidenceStale` while the agent reports in, and `Unknown` with
+`NoHealthyAgent` once it no longer does. On a node whose
 agent reports and that a profile selects while `node_level_denial` is set,
 the `diagnostic` request does not get the `observe` decision: it is
 `Blocked` with `RuntimeNotReady` and the required action
@@ -735,9 +739,10 @@ not its agent still reports.
 When the agent on a node last exited with code 78 or 79 and the kubelet
 restarts it, an `observe` request is `Blocked` with reason
 `AgentStartRefused`, whatever the node's last report says and whether or not
-its agent ever registered; a node of which KubeNeuron has no current record
-stays `Unknown` with `SnapshotIncomplete`, as above. A global stop, a paused
-node and an active maintenance window still go first, as for any request.
+its agent ever registered. A global stop, a paused node and an active
+maintenance window still go first, as for any request, and a node of which
+KubeNeuron has no current record stays `Unknown` with `SnapshotIncomplete`,
+as above.
 The agent exits so only with host tooling set in `spec.agent.hostTooling`
 and node-level actions on. The snapshot names the cause in
 `agent_start_refusal`. `SMIMissing` is code 78: the agent could not find

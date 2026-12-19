@@ -156,7 +156,8 @@ Before you upgrade:
 - **Reasons of a health check for a node that has sent no accelerator
   report.** Before, a Quick or Extended health check for such a node, while
   its agent reported, was `Unknown` with `EvidenceStale` and the next step
-  `refresh_evidence` in every case. Now it reports one of these:
+  `refresh_evidence` where no other reason came first. Now it reports one
+  of these:
   - `NotApplicable` with `NoAccelerators` and no next step, where the agent
     registered no GPUs and the Kubernetes Node shows no accelerator, also
     where the agent no longer reports (before, in that case: `Unknown` with
