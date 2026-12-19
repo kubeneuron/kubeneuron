@@ -5,6 +5,7 @@ package azure
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -357,5 +358,47 @@ func TestKindSimulatorAKSTags(t *testing.T) {
 	}
 	if status := poolStatusOf(t, dir); status.State != "Succeeded" || status.Tags[successorTag] != "next:1" || status.TagsRemoved != 1 || status.TagUpdatesFailed != 1 {
 		t.Fatalf("after the update: %+v", status)
+	}
+}
+
+// The runner reads a signal file as soon as it exists, so the file never
+// shows part of its content, and the files left are the runner's.
+func TestKindSimulatorAKSSignalWhole(t *testing.T) {
+	o := &aksOrder{dir: t.TempDir()}
+	content := strings.Repeat("azure:///subscriptions/sub/vmss/1\n", 1<<15)
+	const signals = 50
+	seen := make(chan string, signals)
+	go func() {
+		for i := 0; i < signals; i++ {
+			path := filepath.Join(o.dir, fmt.Sprintf("created-%d", i))
+			for {
+				if _, err := os.Stat(path); err == nil {
+					break
+				}
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				seen <- err.Error()
+				continue
+			}
+			seen <- string(data)
+		}
+	}()
+	for i := 0; i < signals; i++ {
+		o.signal(fmt.Sprintf("created-%d", i), content)
+	}
+	for i := 0; i < signals; i++ {
+		if got := <-seen; got != content {
+			t.Fatalf("signal %d read with %d of %d bytes", i, len(got), len(content))
+		}
+	}
+	entries, err := os.ReadDir(o.dir)
+	if err != nil || len(entries) != signals {
+		t.Fatalf("files left: %d, want %d: %v", len(entries), signals, err)
+	}
+	for _, e := range entries {
+		if info, err := e.Info(); err != nil || info.Mode().Perm() != 0o644 {
+			t.Fatalf("%s: mode %v, %v", e.Name(), info.Mode(), err)
+		}
 	}
 }

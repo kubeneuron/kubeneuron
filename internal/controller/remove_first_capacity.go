@@ -246,7 +246,9 @@ func settlementCommand(id string) string { return types.SettlementCommand(id) }
 
 func (c *Controller) parkWithHandover(ctx context.Context, inc *types.Incident, h handover) error {
 	reason := h.message()
-	if inc.State != types.StateNeedsHuman && inc.State != types.StateResolved {
+	// An incident that has ended, as one superseded or expired while its
+	// removal was open, keeps its state: only the record waits for an operator.
+	if !inc.State.Halted() {
 		if err := c.quarantineAfterStep(ctx, inc, h, false); err != nil {
 			return err
 		}

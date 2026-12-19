@@ -229,7 +229,7 @@ func expireActionLease(t *testing.T, st *sqlite.Store, id string) {
 }
 
 func TestUnissuedHealthCheckSettlesWhenDispatchStopsOrDeadlinePasses(t *testing.T) {
-	for _, stop := range []decision.ReasonCode{decision.HealthCheckDryRun, decision.HealthCheckPaused, ""} {
+	for _, stop := range []decision.ReasonCode{decision.HealthCheckDryRun, decision.HealthCheckPaused, decision.HealthCheckNodePaused, ""} {
 		m, st, _ := newOperationManager(t)
 		t.Cleanup(func() { _ = st.Close() })
 		ctx := t.Context()
@@ -237,8 +237,13 @@ func TestUnissuedHealthCheckSettlesWhenDispatchStopsOrDeadlinePasses(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		m.healthCheckStopReason = func() decision.ReasonCode { return stop }
-		state, outcome := "cancelled", decision.HealthCheckExplanation(stop)
+		m.healthCheckStopReason = func(_ context.Context, node string) decision.ReasonCode {
+			if node != "gpu-a" {
+				return ""
+			}
+			return stop
+		}
+		state, outcome := "cancelled", decision.HealthCheckExplanation(stop, "gpu-a")
 		if stop == "" {
 			m.now = func() time.Time { return run.Deadline.Add(time.Second) }
 			state, outcome = "timed_out", "The agent was not given this check before its deadline. Run the check again once the agent on the node reports; to see whether it does: kubeneuronctl health"
@@ -266,7 +271,7 @@ func TestDispatchStopLosesToFirstClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The observer has read attempts=0. Issue a lease before its guarded update.
-	m.healthCheckStopReason = func() decision.ReasonCode {
+	m.healthCheckStopReason = func(context.Context, string) decision.ReasonCode {
 		a, err := st.ClaimNextAction(ctx, "gpu-a", "", time.Hour)
 		if err != nil || a.Action.ID != run.ActionID {
 			t.Fatalf("claim: %+v, %v", a, err)
@@ -300,7 +305,7 @@ func TestObserverDoesNotAttributeExternalCancellationToDryRun(t *testing.T) {
 	if ok, err := st.CancelPendingAction(ctx, run.ActionID); err != nil || !ok {
 		t.Fatalf("operator cancellation: %t, %v", ok, err)
 	}
-	m.healthCheckStopReason = func() decision.ReasonCode { return decision.HealthCheckDryRun }
+	m.healthCheckStopReason = func(context.Context, string) decision.ReasonCode { return decision.HealthCheckDryRun }
 	if err := m.StopQueuedHealthChecks(ctx, decision.HealthCheckDryRun); err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +336,7 @@ func TestStopQueuedHealthChecksPreservesTransitionReason(t *testing.T) {
 						t.Fatalf("queue: %+v, %v", run, err)
 					}
 					if observerFirst {
-						m.healthCheckStopReason = func() decision.ReasonCode { return reason }
+						m.healthCheckStopReason = func(context.Context, string) decision.ReasonCode { return reason }
 						if err := m.observeQueuedHealthChecks(ctx); err != nil {
 							t.Fatal(err)
 						}
@@ -347,7 +352,7 @@ func TestStopQueuedHealthChecksPreservesTransitionReason(t *testing.T) {
 						t.Fatal(err)
 					}
 					got, err := m.GetHealthCheck(ctx, run.ID)
-					if err != nil || got.State != "cancelled" || got.Outcome != "This check was cancelled before the agent received it: "+decision.HealthCheckExplanation(reason) {
+					if err != nil || got.State != "cancelled" || got.Outcome != "This check was cancelled before the agent received it: "+decision.HealthCheckExplanation(reason, "gpu-a") {
 						t.Fatalf("settled: %+v, %v", got, err)
 					}
 				})

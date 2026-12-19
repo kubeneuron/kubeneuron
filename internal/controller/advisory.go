@@ -46,13 +46,13 @@ const (
 // downstream disruption would touch, filtered by the same eligibility the
 // Phase 1 request uses, so the advisory can never reach a Pod the request
 // would not. It returns the op the advisory names as the next action.
-func (c *Controller) advisoryCandidates(ctx context.Context, policy checkpoint.Policy, inc *types.Incident) (candidates []platform.Workload, listed int, op string, err error) {
+func (c *Controller) advisoryCandidates(ctx context.Context, policy checkpoint.Policy, inc *types.Incident) (candidates []platform.Workload, listed int, unreadable map[string]string, op string, err error) {
 	op, force, found := c.downstreamDisruption(ctx, inc)
 	if !found {
-		return nil, 0, "", nil
+		return nil, 0, nil, "", nil
 	}
-	candidates, listed, err = c.checkpointCandidates(ctx, policy, inc, op, force)
-	return candidates, listed, op, err
+	candidates, listed, unreadable, err = c.checkpointCandidates(ctx, policy, inc, op, force, "checkpoint advisory")
+	return candidates, listed, unreadable, op, err
 }
 
 // downstreamDisruption finds the first coordinating platform step at or after
@@ -106,7 +106,7 @@ func (c *Controller) adviseCheckpoint(ctx context.Context, inc *types.Incident) 
 		skip(roundCtx, "platform "+c.platform.Name()+" does not support checkpoint coordination")
 		return
 	}
-	candidates, listed, op, err := c.advisoryCandidates(roundCtx, policy, inc)
+	candidates, listed, unreadable, op, err := c.advisoryCandidates(roundCtx, policy, inc)
 	if err != nil {
 		skip(roundCtx, "workload listing failed")
 		c.log.Warn("checkpoint advisory: listing workloads failed", "incident", inc.ID, "node", inc.Target.Node, "err", err)
@@ -127,7 +127,7 @@ func (c *Controller) adviseCheckpoint(ctx context.Context, inc *types.Incident) 
 		// write nothing to a workload, exactly as its steps execute nothing
 		// (effectiveDryRun). An incident opened in DryRun is dry for life.
 		skip(roundCtx, fmt.Sprintf("dry-run: would have advised %d of %d workload(s) %s before platform.%s",
-			len(candidates), listed, checkpointJoin(workloadIDs(candidates)), op))
+			len(candidates), listed, checkpointJoin(workloadIDs(candidates)), op)+claimNote(unreadable))
 		return
 	}
 
@@ -154,6 +154,7 @@ func (c *Controller) adviseCheckpoint(ctx context.Context, inc *types.Incident) 
 	if len(unreachable) > 0 {
 		result += fmt.Sprintf("; %d unreachable %s", len(unreachable), checkpointJoin(unreachable))
 	}
+	result += claimNote(unreadable)
 	c.auditAdvisory(roundCtx, inc, auditActionAdvisory, result)
 }
 

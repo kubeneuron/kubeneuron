@@ -105,7 +105,7 @@ func (c *Controller) buildDecisionSnapshot(ctx context.Context, nodeName string,
 		}},
 	}
 	if request.Class == decision.ActionDiagnostic {
-		snapshot.HealthCheckStopReason = c.dispatchStopReason()
+		snapshot.HealthCheckStopReason = c.healthCheckStopReason(ctx, nodeName)
 	}
 	if request.Class != decision.ActionRemediate {
 		// Readiness names why the agent on the node does not start, from the

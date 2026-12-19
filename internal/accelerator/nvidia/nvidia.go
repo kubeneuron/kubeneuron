@@ -280,15 +280,16 @@ func (a *Adapter) inventory(ctx context.Context, topology PartitionTopology, dri
 			return accelerator.Inventory{}, fmt.Errorf("nvidia adapter: duplicate GPU UUID %q", id)
 		}
 		seen[id] = struct{}{}
+		attributes := map[string]string{
+			types.DeviceAttributeNVIDIAGPUIndex: strconv.Itoa(gpu.Index),
+			"nvidia.com/partition-topology":     string(topology),
+		}
 		devices = append(devices, accelerator.Device{
-			ID:     id,
-			Kind:   accelerator.DevicePhysical,
-			Family: accelerator.FamilyGPU,
-			Model:  strings.TrimSpace(gpu.Model),
-			Attributes: map[string]string{
-				"nvidia.com/gpu-index":          strconv.Itoa(gpu.Index),
-				"nvidia.com/partition-topology": string(topology),
-			},
+			ID:         id,
+			Kind:       accelerator.DevicePhysical,
+			Family:     accelerator.FamilyGPU,
+			Model:      strings.TrimSpace(gpu.Model),
+			Attributes: attributes,
 		})
 	}
 

@@ -85,6 +85,12 @@ type Gate struct {
 	// last in-flight action for it finishes.
 	active  map[string]int
 	reboots map[string]int // subset of active running reboot-class actions
+	// uncounted is set while active and reboots do not yet hold the
+	// remediations a previous leader admitted: a new leader that could not
+	// read them from the store. The caps cannot be checked against counts
+	// that are known to be short, so new remediations and reboot-class steps
+	// wait until the controller has counted them (SetUncounted(false)).
+	uncounted bool
 	// cooldownUntil[key] = time before which the (target, action) pair may
 	// not run again. Key: target|action.
 	cooldownUntil map[string]time.Time
@@ -270,6 +276,9 @@ func (g *Gate) Allow(target types.Target, action types.ActionType) error {
 	if kind, reason := g.stepDenialLocked(key, action); reason != "" {
 		return &Denial{Kind: kind, Reason: reason}
 	}
+	if g.uncounted {
+		return &Denial{Kind: DenialConcurrency, Reason: uncountedReason}
+	}
 	if g.active[key] == 0 && len(g.active) >= g.limits.MaxConcurrentRemediations {
 		return &Denial{Kind: DenialConcurrency,
 			Reason: fmt.Sprintf("concurrency limit reached (%d targets in remediation)", len(g.active))}
@@ -296,9 +305,33 @@ func (g *Gate) AllowHeld(target types.Target, action types.ActionType) error {
 		return &Denial{Kind: kind, Reason: reason}
 	}
 	if isRebootClass(action) {
+		if g.uncounted {
+			return &Denial{Kind: DenialConcurrency, Reason: uncountedReason}
+		}
 		g.reboots[targetKey(target)]++
 	}
 	return nil
+}
+
+// uncountedReason is the denial while the gate's counts are known to be short.
+const uncountedReason = "the remediations already in progress are not counted yet: this controller could not read them from the workflow store when it took the lead"
+
+// SetUncounted marks the gate's counts as short of the remediations in
+// progress (true) or complete again (false). While they are short, Allow
+// admits no new remediation and AllowHeld no reboot-class step, because
+// neither cap can be checked; other steps of a remediation that already holds
+// its slot still run.
+func (g *Gate) SetUncounted(uncounted bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.uncounted = uncounted
+}
+
+// Uncounted reports whether the gate's counts are marked short.
+func (g *Gate) Uncounted() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.uncounted
 }
 
 // stepDenialLocked evaluates the per-step admission checks shared by Allow and
@@ -404,6 +437,41 @@ func (g *Gate) RecordCooldown(target types.Target, action types.ActionType, cool
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.cooldownUntil[targetKey(target)+"|"+string(action)] = g.now().Add(cooldown)
+	g.pruneCooldownsLocked()
+	persistCtx, cancel := boundedStateContext(context.Background())
+	g.persistLocked(persistCtx)
+	cancel()
+}
+
+// Cooldown is a cooldown read back from the store: the pair of target and
+// action may not run again before Until.
+type Cooldown struct {
+	Target types.Target
+	Action types.ActionType
+	Until  time.Time
+}
+
+// RestoreCooldowns keeps the cooldowns that resolutions recorded in the store
+// started, so a cooldown whose write was lost, or never made because the
+// process ended first, holds after a restart. A cooldown that already ended
+// is dropped, and one that ends later than the restored one stays.
+func (g *Gate) RestoreCooldowns(cooldowns []Cooldown) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now, changed := g.now(), false
+	for _, c := range cooldowns {
+		key := targetKey(c.Target) + "|" + string(c.Action)
+		if !c.Until.After(now) {
+			continue
+		}
+		if held, ok := g.cooldownUntil[key]; ok && !held.Before(c.Until) {
+			continue
+		}
+		g.cooldownUntil[key], changed = c.Until, true
+	}
+	if !changed {
+		return
+	}
 	g.pruneCooldownsLocked()
 	persistCtx, cancel := boundedStateContext(context.Background())
 	g.persistLocked(persistCtx)

@@ -796,7 +796,13 @@ type ActionResult struct {
 	// in the strict-decoded result body. The agent's action journal keeps it
 	// beside the result, so a result posted again after an agent restart
 	// still carries it.
-	Refusal    string    `json:"-"`
+	Refusal string `json:"-"`
+	// Diag is what the agent read from a run_diag result, in the canonical
+	// form of AgentDiagResultHeader; empty when it read nothing, and always
+	// on an older agent. Like Refusal it is `json:"-"`: it travels in the
+	// header, and the store and the agent's journal keep it beside the
+	// result. It never decides an action's state, which is OK alone.
+	Diag       string    `json:"-"`
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at"`
 }
@@ -1122,6 +1128,22 @@ type AgentAcceleratorDevice struct {
 	// observation that enumerated this physical GPU.
 	DriverHealthyAt *time.Time `json:"driver_healthy_at,omitempty"`
 }
+
+// Attributes of an NVIDIA GPU in an accelerator report. They are attributes,
+// not fields, because a controller decodes a report strictly: a field it does
+// not know would refuse the report of a later agent, and an attribute it does
+// not read it keeps and ignores.
+const (
+	// DeviceAttributeNVIDIAGPUIndex is the GPU's index as nvidia-smi gives it.
+	DeviceAttributeNVIDIAGPUIndex = "nvidia.com/gpu-index"
+	// DeviceAttributeNVIDIAPersistenceMode is the GPU's persistence mode as
+	// DCGM gave it to the agent with the report: PersistenceModeEnabled or
+	// PersistenceModeDisabled. It is absent where the agent could not read
+	// it from DCGM, and from an agent of an earlier version.
+	DeviceAttributeNVIDIAPersistenceMode = "nvidia.com/persistence-mode"
+	PersistenceModeEnabled               = "enabled"
+	PersistenceModeDisabled              = "disabled"
+)
 
 // AcceleratorTopologySafety is the agent's explicit statement about whether
 // it completely understands partitioning. Unknown and partitioned topologies

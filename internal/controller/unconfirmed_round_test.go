@@ -383,3 +383,95 @@ func TestAPersonCannotWithdrawARound(t *testing.T) {
 		t.Fatalf("round decision = %+v, %v; want none", decision, err)
 	}
 }
+
+// A step the policy held at a limit before its round was parked, and that
+// waits at the same limit once the round is withdrawn, says again why it
+// waits: the trail has a hold after the withdrawal, which incidents show
+// reads.
+func TestWithdrawnRoundSaysAgainWhyItWaits(t *testing.T) {
+	ctx := context.Background()
+	settings := autoSettings()
+	settings.MaxConcurrentNodes = 1
+	c, st, notifier, run := alertFixtureWith(t, types.ClassECCDBE, settings)
+	busyOn := func(node string) string {
+		t.Helper()
+		setNodePaused(t, st, node, true)
+		busy := openOn(t, c, node)
+		if err := st.AppendAudit(ctx, &types.AuditEntry{
+			IncidentID: busy, Time: time.Now(), FromState: types.StateEvaluating, ToState: types.StateExecuting,
+			Actor: policyActor(autoPolicy), Action: "cordon", Result: "step-start: platform.cordon",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return busy
+	}
+	const held = "drain held by policy " + autoPolicy + ": the policy is already recovering 1 node(s), its limit"
+	heldSinceWithdrawal := func(id string) string {
+		t.Helper()
+		trail, err := st.AuditTrail(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := ""
+		for _, entry := range trail {
+			switch entry.Action {
+			case withdrawnAction:
+				last = ""
+			case "recovery-held":
+				last = entry.Result
+			}
+		}
+		return last
+	}
+
+	// The step waits at the limit before anything asks a person.
+	busy := busyOn("n2")
+	if err := c.ingest(ctx, alertSignal(types.ClassECCDBE, "n1")); err != nil {
+		t.Fatal(err)
+	}
+	id := incidentOn(t, st, "n1")
+	if got := run(id); strings.HasPrefix(got, string(types.StateAwaitingApproval)) {
+		t.Fatalf("%s, want the step held at the limit", got)
+	}
+	if got := heldSinceWithdrawal(id); got != held {
+		t.Fatalf("hold %q, want %q", got, held)
+	}
+
+	// The limit clears and the alert alone parks the round.
+	if err := c.ResolveIncident(ctx, busy, "alice", "repaired"); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(id); !strings.Contains(got, unconfirmedParkText) {
+		t.Fatalf("%s, want the round of an unconfirmed alert", got)
+	}
+
+	// The limit is taken again, and the node confirms the fault.
+	busyOn("n3")
+	confirmOn(t, c, types.SourceAgentEvent)
+	for range 5 {
+		c.reconcile(ctx)
+	}
+	if rows, notices := withdrawals(t, st, notifier, id); rows != 1 || notices != 1 || policyRan(t, st, id) {
+		t.Fatalf("%d withdrawal rows, %d notices, policy ran %v; want 1, 1, false", rows, notices, policyRan(t, st, id))
+	}
+	if got := heldSinceWithdrawal(id); got != held {
+		t.Fatalf("hold after the withdrawal %q, want %q", got, held)
+	}
+	// Once, not once a tick.
+	for range 5 {
+		c.reconcile(ctx)
+	}
+	trail, err := st.AuditTrail(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := 0
+	for _, entry := range trail {
+		if entry.Action == "recovery-held" {
+			rows++
+		}
+	}
+	if rows != 2 {
+		t.Fatalf("%d hold rows, want one before the park and one after the withdrawal", rows)
+	}
+}
