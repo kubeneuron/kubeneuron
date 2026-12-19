@@ -23,6 +23,7 @@ case " $* " in
 *" annotate kubeneuron kubeneuron --overwrite kubeneuron.io/policy-pack-revision="*) echo "${@: -1}" | cut -d= -f2 >"$T/revision" ;;
 *" create --dry-run=client -f "*" -o name "*) ref "$4" ;;
 *" create --dry-run=server "*) exit 1 ;;
+*" create -f - "|*" replace -f - ") cat >/dev/null ;;
 *" create -f "*)
 	[[ -z ${CREATE_FAILS:-} ]] || exit 1
 	r=$(ref "$3")

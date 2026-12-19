@@ -1164,19 +1164,28 @@ xtrace=${-//[^x]/}
 { set +x; } 2>/dev/null
 # A Secret this script creates carries its labels from the start, so an
 # uninstall deletes it and keeps one somebody else put under the same name.
-apply_own_secret() { # the Secret's manifest on stdin
+# It is created, or replaced where it exists, rather than applied: kubectl
+# apply would keep a second copy of its data in the
+# kubectl.kubernetes.io/last-applied-configuration annotation, and replacing
+# drops such a copy an earlier version left. Every value reaches kubectl on
+# stdin, never on a command line.
+write_own_secret() { # the Secret's name, its manifest on stdin
+	local verb=create
+	[[ -z $(kubectl -n "$NS" get secret "$1" --ignore-not-found -o name </dev/null) ]] || verb=replace
 	kubectl label --local -f - kubeneuron.io/installed-by=install-sh "kubeneuron.io/installation=$NAME" -o yaml |
-		kubectl apply -f - >/dev/null
+		kubectl "$verb" -f - >/dev/null
+}
+write_generic_secret() { # the Secret's name and key, the value on stdin
+	kubectl -n "$NS" create secret generic "$1" --from-file="$2=/dev/stdin" --dry-run=client -o yaml |
+		write_own_secret "$1"
 }
 api_token=$(kubectl -n "$NS" get secret "$NAME-operator-api-token" --ignore-not-found -o jsonpath='{.data.token}' | base64 --decode)
 if [[ -z $api_token ]]; then
 	api_token=$(openssl rand -hex 32)
-	kubectl -n "$NS" create secret generic "$NAME-operator-api-token" \
-		--from-literal=token="$api_token" --dry-run=client -o yaml | apply_own_secret
+	printf '%s' "$api_token" | write_generic_secret "$NAME-operator-api-token" token
 fi
 if [[ -z $(kubectl -n "$NS" get secret "$NAME-webhook-token" --ignore-not-found -o name) ]]; then
-	kubectl -n "$NS" create secret generic "$NAME-webhook-token" \
-		--from-literal=token="$(openssl rand -hex 32)" --dry-run=client -o yaml | apply_own_secret
+	openssl rand -hex 32 | tr -d '\n' | write_generic_secret "$NAME-webhook-token" token
 fi
 
 auth_block=""
@@ -1189,7 +1198,7 @@ elif [[ -n $ADMIN_USER && -z $existing_cr ]]; then
 	hash=""
 	admin_password=$(openssl rand -base64 15)
 	if command -v htpasswd >/dev/null; then
-		hash=$(htpasswd -bnBC 12 "" "$admin_password" | tr -d ':\n')
+		hash=$(printf '%s' "$admin_password" | htpasswd -inBC 12 "" | tr -d ':\n')
 	elif command -v kubeneuronctl >/dev/null; then
 		hash=$(printf '%s' "$admin_password" | kubeneuronctl passwd)
 	elif [[ -n $repo_root && -x $repo_root/bin/kubeneuronctl ]]; then
@@ -1198,12 +1207,9 @@ elif [[ -n $ADMIN_USER && -z $existing_cr ]]; then
 	if [[ -n $hash ]]; then
 		# The generated password in clear text, for the person who signs in
 		# to read once; KubeNeuron does not use it. It is written before the
-		# account, so an account made here always has it, and it goes to
-		# kubectl on stdin, not on a command line.
-		printf '%s' "$admin_password" | kubectl -n "$NS" create secret generic "$NAME-panel-admin" \
-			--from-file=password=/dev/stdin --dry-run=client -o yaml | apply_own_secret
-		kubectl -n "$NS" create secret generic "$NAME-panel-users" \
-			--from-literal="$ADMIN_USER=$hash" --dry-run=client -o yaml | apply_own_secret
+		# account, so an account made here always has it.
+		printf '%s' "$admin_password" | write_generic_secret "$NAME-panel-admin" password
+		printf '%s' "$hash" | write_generic_secret "$NAME-panel-users" "$ADMIN_USER"
 		auth_block=$'  auth:\n    users:\n      name: '"$NAME-panel-users"
 		panel_admin_written=1
 	else

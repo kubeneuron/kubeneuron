@@ -557,13 +557,51 @@ fi
 exec $(printf '%q' "$(command -v "$KUBECTL_BIN")") "\$@"
 SH
 chmod +x "$work/failing-bin/kubectl"
-if (export PATH="$work/failing-bin:$PATH"; install) >/dev/null 2>&1; then fail "installation passed without the panel account"; fi
+# Every command the installer starts by name writes its command line to a
+# log first, so a generated secret on a command line, where other users of
+# the machine can read it, shows up there. Only commands that are there get
+# a recorder, so the installer takes the same hashing route as without one.
+mkdir "$work/argv-bin"
+for command in kubectl openssl htpasswd kubeneuronctl tr base64; do
+	command -v "$command" >/dev/null || continue
+	cat >"$work/argv-bin/$command" <<SH
+#!/usr/bin/env bash
+line="$command\$(printf ' %s' "\$@")"
+printf '%s\n' "\$line" >>$(printf '%q' "$work/argv.log")
+PATH=\${PATH#$(printf '%q' "$work/argv-bin"):} exec $command "\$@"
+SH
+	chmod +x "$work/argv-bin/$command"
+done
+: >"$work/argv.log"
+argv_path="$work/argv-bin:$PATH"
+if (export PATH="$work/argv-bin:$work/failing-bin:$PATH"; install) >/dev/null 2>&1; then fail "installation passed without the panel account"; fi
 [[ -z $("$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-users" --ignore-not-found -o name) ]] || fail "the failing write made the panel account"
 panel_password
 not_printed "when the installation failed"
-install
+cp "$work/panel-password" "$work/failed-panel-password"
+# The Secret as an earlier installer left it, with a copy of its data in the
+# annotation kubectl apply writes: rewriting the Secret drops that copy.
+"$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-admin" -o json |
+	jq '{metadata: {annotations: {"kubectl.kubernetes.io/last-applied-configuration": ({apiVersion, kind, data, metadata: {name: .metadata.name, namespace: .metadata.namespace}} | tojson)}}}' |
+	"$KUBECTL_BIN" -n "$namespace" patch secret "$name-panel-admin" --type=merge --patch-file=/dev/stdin >/dev/null
+PATH=$argv_path install
 panel_password
 not_printed "under bash -x"
+no_last_applied() {
+	local secret
+	for secret in "$name-operator-api-token" "$name-webhook-token" "$name-panel-admin" "$name-panel-users"; do
+		[[ -z $("$KUBECTL_BIN" -n "$namespace" get secret "$secret" -o jsonpath='{.metadata.annotations.kubectl\.kubernetes\.io/last-applied-configuration}') ]] ||
+			fail "Secret $secret keeps a copy of its data in a last-applied annotation $1"
+	done
+}
+no_last_applied "after an installation"
+secret_value() { "$KUBECTL_BIN" -n "$namespace" get secret "$1" -o jsonpath="{.data.$2}" | base64 --decode; }
+# The two generated passwords, the account's hash and the two tokens, one per line.
+printf '%s\n' "$(cat "$work/failed-panel-password")" "$(cat "$work/panel-password")" "$(secret_value "$name-panel-users" admin)" \
+	"$(secret_value "$name-operator-api-token" token)" "$(secret_value "$name-webhook-token" token)" >"$work/secret-values"
+[[ $(grep -c . "$work/secret-values") == 5 && $(wc -l <"$work/secret-values") -eq 5 ]] || fail "a generated secret value is missing"
+grep -q '^kubectl ' "$work/argv.log" || fail "no command line was logged"
+if grep -Fq -f "$work/secret-values" "$work/argv.log"; then fail "the installer put a generated secret on a command line (log withheld)"; fi
 [[ $(secret_labels "$name-panel-users" "$name-panel-admin") == "install-sh/$name install-sh/$name " ]] ||
 	fail "the installer created the panel account or its password Secret without its labels"
 grep -Fxq "  Sign in       admin; the generated password is in Secret $name-panel-admin:" "$work/install.log" || fail "missing panel sign-in line"
@@ -611,7 +649,9 @@ install
 [[ $("$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-admin" -o jsonpath='{.metadata.resourceVersion}') == "$panel_version" ]] ||
 	fail "a re-run rewrote the panel password Secret"
 grep -Fxq "  Sign in       unchanged: the $name-panel-users Secret was kept" "$work/install.log" || fail "a re-run did not keep the panel account"
+! grep -Fq "$name-panel-admin" "$work/install.log" || fail "a re-run named the panel password Secret"
 not_printed "on a re-run"
+no_last_applied "after a re-run"
 # No service account of the installation can read the Secret, through a
 # wildcard or otherwise, and no Pod mounts it. The operator, in its own
 # namespace, is the known exception: its ClusterRole reads Secrets in every
