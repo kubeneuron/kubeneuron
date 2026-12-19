@@ -60,8 +60,8 @@ def check(path, namespace, deployments, labels):
             following = words[i + 1] if i + 1 < len(words) else ""
             if word in ("-n", "--namespace") or word.startswith("--namespace="):
                 value = following if "=" not in word else word.split("=", 1)[1].strip("'\"")
-                # Runtime namespaces may be supplied by the reader.
-                if value in ("<ns>", "<namespace>"):
+                # Runtime and operator namespaces may be supplied by the reader.
+                if value in ("<ns>", "<namespace>", "<operator-namespace>"):
                     continue
                 external = EXTERNAL_OBJECTS.get(value, ())
                 if any(list(resource) == words[pos:pos + len(resource)]

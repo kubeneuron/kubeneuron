@@ -30,5 +30,6 @@ kubectl -n research create rolebinding kubeneuron-operator-namespace \
   --clusterrole=kubeneuron-operator-namespace --serviceaccount=kube-neuron:kubeneuron-operator
 kubectl -n default delete role,rolebinding kubeneuron-operator-node-events --ignore-not-found
 kubectl -n kube-system delete role,rolebinding kubeneuron-operator-autoscaler-status --ignore-not-found
+kubectl -n <operator-namespace> delete lease kubeneuron-operator.kubeneuron.io
 EOF
 python3 -I -S hack/verify-kubectl-docs.py "$fixture"
