@@ -167,8 +167,10 @@ collector would need that form, and this profile was not run with one.
 
 Before installation, confirm all of the following:
 
-- The operator has cluster-administrator access and has `kubectl`, Helm 3,
-  `curl`, `sha256sum`, and `jq`.
+- The operator has cluster-administrator access and has `kubectl` v1.31 or
+  newer (the install steps use `kubectl wait --for=create`), Helm 4, `curl`,
+  `sha256sum`, `jq` 1.6 or newer, and `openssl`. The Helm commands on this
+  page were not run with Helm 3.
 - The Kubernetes and host OS/container-runtime combination appears in the
   [NVIDIA GPU Operator 26.3 platform support matrix](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/26.3/platform-support.html).
 - GPU nodes have compatible kernels and homogeneous supported operating-system
@@ -239,7 +241,8 @@ kubectl wait --for=jsonpath='{.status.state}'=ready \
   clusterpolicy/cluster-policy --timeout=30m
 kubectl rollout status daemonset/nvidia-dcgm-exporter \
   --namespace gpu-operator --timeout=15m
-kubectl get endpoints nvidia-dcgm-exporter --namespace gpu-operator
+kubectl get endpointslices --namespace gpu-operator \
+  -l kubernetes.io/service-name=nvidia-dcgm-exporter
 kubectl get nodes -o json | jq \
   '.items[] | select(.status.allocatable["nvidia.com/gpu"] != null) |
    {name: .metadata.name, gpus: .status.allocatable["nvidia.com/gpu"]}'
@@ -282,22 +285,79 @@ each dependency has a readiness gate.
 
 ```sh
 kubectl apply -f "$PROFILE/observability/namespace.yaml"
+```
 
+Alertmanager sends alerts to the KubeNeuron controller with a bearer token. It
+reads the token from the Secret `kubeneuron-alertmanager-webhook-token` in
+`kubeneuron-monitoring`, and the controller compares it with the token in its
+own Secret, so both Secrets must hold the same token. The Alertmanager Pod does
+not become ready without this Secret. Create it now, in one of two ways.
+
+If KubeNeuron is not installed yet, generate a new token straight into the
+Secret. The command does not print the token, does not put it on a command
+line and does not write it to a file. If `openssl` is missing or fails, the
+command stops and creates no Secret. Step 4 copies the token to KubeNeuron
+from this Secret.
+
+```sh
+openssl rand -hex 32 | tr -d '\n' |
+  kubectl create secret generic kubeneuron-alertmanager-webhook-token \
+    --namespace kubeneuron-monitoring --from-file=token=/dev/stdin \
+    --dry-run=client -o json |
+  jq -e '(.data.token // "" | @base64d) as $token |
+    if $token | test("^[0-9a-f]{64}$") then . else error("no 64-character token was generated") end' |
+  kubectl create -f -
+```
+
+If KubeNeuron is already installed, copy its token; do not generate a new one.
+The command uses the one-command installer's default names: the Secret
+`kubeneuron-webhook-token` in the namespace `kube-neuron`. For an installation
+made from the Helm chart or by hand, use the installation's namespace and the
+Secret and key named in `spec.notifications.webhookToken`; see
+[docs/install.md](../../../docs/install.md#4-tokens-and-notifications).
+
+```sh
+kubectl -n kube-neuron get secret kubeneuron-webhook-token -o json |
+  jq -e --arg sourceKey token '
+    (.data[$sourceKey] // "") as $value |
+    if $value == "" then error("Source Secret has no value for key \($sourceKey)")
+    else {apiVersion: "v1", kind: "Secret",
+          metadata: {name: "kubeneuron-alertmanager-webhook-token", namespace: "kubeneuron-monitoring"},
+          data: {token: $value}} end' |
+  kubectl apply --server-side -f -
+```
+
+With the Secret in place, whichever way you created it, apply the remaining
+resources in this order. The commands wait for the volume claim, the
+Deployments and the Alertmanager Pod that the VictoriaMetrics operator
+creates, first until each exists and then until it is bound or ready.
+
+```sh
 kubectl apply -f "$PROFILE/observability/vmsingle.yaml"
+kubectl wait --for=create --timeout=10m \
+  pvc/vmsingle-kubeneuron --namespace kubeneuron-monitoring
 kubectl wait --for=jsonpath='{.status.phase}'=Bound --timeout=10m \
   pvc/vmsingle-kubeneuron --namespace kubeneuron-monitoring
+kubectl wait --for=create --timeout=10m \
+  deployment/vmsingle-kubeneuron --namespace kubeneuron-monitoring
 kubectl rollout status deployment/vmsingle-kubeneuron \
   --namespace kubeneuron-monitoring --timeout=10m
 
 kubectl apply -f "$PROFILE/observability/vmagent.yaml"
+kubectl wait --for=create --timeout=10m \
+  deployment/vmagent-kubeneuron --namespace kubeneuron-monitoring
 kubectl rollout status deployment/vmagent-kubeneuron \
   --namespace kubeneuron-monitoring --timeout=10m
 
 kubectl apply -f "$PROFILE/observability/vmalertmanager.yaml"
-kubectl rollout status statefulset/vmalertmanager-kubeneuron \
-  --namespace kubeneuron-monitoring --timeout=10m
+kubectl wait --for=create --timeout=10m \
+  pod/vmalertmanager-kubeneuron-0 --namespace kubeneuron-monitoring
+kubectl wait --for=condition=Ready --timeout=10m \
+  pod/vmalertmanager-kubeneuron-0 --namespace kubeneuron-monitoring
 
 kubectl apply -f "$PROFILE/observability/vmalert.yaml"
+kubectl wait --for=create --timeout=10m \
+  deployment/vmalert-kubeneuron --namespace kubeneuron-monitoring
 kubectl rollout status deployment/vmalert-kubeneuron \
   --namespace kubeneuron-monitoring --timeout=10m
 
@@ -313,6 +373,25 @@ In a separate terminal, port-forward `service/vmagent-kubeneuron` on port
 intended dcgm-exporter endpoint is up and a DCGM series is queryable.
 
 ### 4. KubeNeuron
+
+If you generated the token in step 3, copy it from the Alertmanager Secret to
+KubeNeuron's token Secret before you install KubeNeuron. The names below are
+the one-command installer's defaults. The installer keeps a
+`kubeneuron-webhook-token` Secret that already exists and does not replace its
+token. If you copied the token of an installed KubeNeuron in step 3, skip this
+block.
+
+```sh
+kubectl create namespace kube-neuron
+kubectl -n kubeneuron-monitoring get secret kubeneuron-alertmanager-webhook-token -o json |
+  jq -e --arg sourceKey token '
+    (.data[$sourceKey] // "") as $value |
+    if $value == "" then error("Source Secret has no value for key \($sourceKey)")
+    else {apiVersion: "v1", kind: "Secret",
+          metadata: {name: "kubeneuron-webhook-token", namespace: "kube-neuron"},
+          data: {token: $value}} end' |
+  kubectl create -f -
+```
 
 Install KubeNeuron CRDs/operator separately only after the dependencies are
 healthy. Apply a reviewed KubeNeuron resource with the endpoints above last.
@@ -621,6 +700,16 @@ until they have finalized their custom resources.
 
 1. Remove KubeNeuron configuration/root resources and its runtime first, after
    making a separate decision about the controller's SQLite data.
+
+   If you created `kubeneuron-webhook-token` yourself in step 4, the installer's
+   uninstall keeps it and prints
+   `kept secret/kubeneuron-webhook-token: no install.sh label`. The Secret holds a
+   credential; delete it yourself:
+
+   ```sh
+   kubectl -n kube-neuron delete secret kubeneuron-webhook-token
+   ```
+
 2. Stop evaluation and delivery, then ingestion:
 
    ```sh
@@ -628,7 +717,11 @@ until they have finalized their custom resources.
    kubectl delete -f "$PROFILE/observability/vmalert.yaml" --wait
    kubectl delete -f "$PROFILE/observability/vmagent.yaml" --wait
    kubectl delete -f "$PROFILE/observability/vmalertmanager.yaml" --wait
+   kubectl delete secret kubeneuron-alertmanager-webhook-token --namespace kubeneuron-monitoring
    ```
+
+   The Alertmanager token Secret is in none of the profile's manifests, so the
+   first four deletes leave it. The last line deletes it.
 
 3. Back up/snapshot VMSingle and inspect the StorageClass and PV reclaim
    policy. Delete VMSingle only when its data disposition is explicit:
