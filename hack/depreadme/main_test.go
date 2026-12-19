@@ -156,3 +156,55 @@ func TestProgramRefusesIndentedBlock(t *testing.T) {
 		})
 	}
 }
+
+func TestProgramRefusesIndentedClosingFence(t *testing.T) {
+	md := readme(t)
+	at := strings.Index(md, "### 4. KubeNeuron\n")
+	if at < 0 || !strings.Contains(md[:at], sectionHeading) {
+		t.Fatal("no step 4 heading in the section")
+	}
+	for _, tc := range []struct{ name, fence string }{
+		{"spaces", "   ```"}, {"tab", "\t```"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := md[:at] + "```sh\nkubectl get pods\n" + tc.fence + "\n\n" + md[at:]
+			open := strings.Count(md[:at], "\n") + 1
+			want := fmt.Sprintf("line %d: a closing fence that does not start at column 0; the block at line %d", open+2, open)
+			_, err := program(changed, defaultReadme)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("error %v, want one containing %q", err, want)
+			}
+		})
+	}
+}
+
+func TestSectionBlocksKeepsBacktickBodyLines(t *testing.T) {
+	md := sectionHeading + "\n```sh\necho '```'\n  ```sh\n```\n"
+	blocks, err := sectionBlocks(md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 1 || strings.Join(blocks[0].lines, "\n") != "echo '```'\n  ```sh" {
+		t.Fatalf("blocks %+v, want one block with both body lines", blocks)
+	}
+}
+
+func TestProgramRefusesTildeFence(t *testing.T) {
+	md := readme(t)
+	at := strings.Index(md, "### 4. KubeNeuron\n")
+	if at < 0 || !strings.Contains(md[:at], sectionHeading) {
+		t.Fatal("no step 4 heading in the section")
+	}
+	for _, tc := range []struct{ name, fence string }{
+		{"column 0", "~~~sh"}, {"spaces", "  ~~~"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := md[:at] + tc.fence + "\nkubectl get pods\n~~~\n\n" + md[at:]
+			want := fmt.Sprintf("line %d: a ~~~ fence", strings.Count(md[:at], "\n")+1)
+			_, err := program(changed, defaultReadme)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("error %v, want one containing %q", err, want)
+			}
+		})
+	}
+}

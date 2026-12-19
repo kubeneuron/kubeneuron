@@ -6,10 +6,11 @@
 //
 // Every sh block of the section must be one this program knows by its "### "
 // heading and its first line; it fails on a block it does not know, on a
-// known block that is missing, on a block in another language and on a fence
-// that does not start at column 0, which it would not read. The only
-// change it makes to a block is to drop the lines of skipLines, and each of
-// those must match one whole line of the section exactly once.
+// known block that is missing, on a block in another language, on an opening
+// or closing fence that does not start at column 0 and on a ~~~ fence, none
+// of which it would read as a fence. The only change it makes to a block is
+// to drop the lines of skipLines, and each of those must match one whole line
+// of the section exactly once.
 package main
 
 import (
@@ -75,10 +76,13 @@ func sectionBlocks(md string) ([]fenced, error) {
 	)
 	for i, line := range strings.Split(md, "\n") {
 		if cur != nil {
-			if line == "```" {
+			switch {
+			case line == "```":
 				blocks = append(blocks, *cur)
 				cur = nil
-			} else {
+			case strings.TrimLeft(line, " \t") == "```":
+				return nil, fmt.Errorf("line %d: a closing fence that does not start at column 0; the block at line %d must be closed there", i+1, cur.line)
+			default:
 				cur.lines = append(cur.lines, line)
 			}
 			continue
@@ -94,6 +98,8 @@ func sectionBlocks(md string) ([]fenced, error) {
 			cur = &fenced{heading: heading, info: strings.TrimPrefix(line, "```"), line: i + 1}
 		case in && strings.HasPrefix(strings.TrimLeft(line, " \t"), "```"):
 			return nil, fmt.Errorf("line %d: a fence that does not start at column 0; the section's blocks must start there", i+1)
+		case in && strings.HasPrefix(strings.TrimLeft(line, " \t"), "~~~"):
+			return nil, fmt.Errorf("line %d: a ~~~ fence; the section's blocks must use ```", i+1)
 		}
 	}
 	if !found {
