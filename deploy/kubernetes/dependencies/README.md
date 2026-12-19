@@ -694,10 +694,98 @@ KubeNeuron remediation in `DryRun` throughout the maintenance window.
 1. Back up or snapshot the VMSingle volume and record current CR, workload,
    target, and rule health.
 2. Apply the new checksum-verified VictoriaMetrics Operator CRDs/operator
-   server-side. Wait for `deployment/vm-operator` before touching its CRs.
+   server-side. Wait for `deployment/vm-operator` before touching its CRs. The
+   commands are the download block and the block of install step 2, unchanged.
 3. Update and apply one lifecycle file at a time, waiting between them:
    `vmsingle.yaml`, `vmagent.yaml`, `vmalertmanager.yaml`, `vmalert.yaml`, then
-   `rules.yaml`.
+   `rules.yaml`. Do not run the namespace line or the token commands of
+   install step 3 again; no command of the upgrade changes the Alertmanager
+   token Secret.
+
+   The README of v1.0.0-rc.2 has no command that creates the Secret
+   `kubeneuron-alertmanager-webhook-token`. If the profile was installed from
+   that README, check that the Secret exists before this step, and if it does
+   not, create it as install step 3 describes:
+
+   ```sh
+   kubectl get secret kubeneuron-alertmanager-webhook-token --namespace kubeneuron-monitoring
+   ```
+
+   Do not reuse the waits of install step 3 here. On an upgrade the objects
+   they wait for already exist, and in rehearsals some of them returned while
+   the Pod from before the upgrade was still the ready one. The commands below
+   wait after each apply until the VictoriaMetrics operator has seen the
+   object's new generation and reports it `operational`, and for the three
+   Deployments they then run `kubectl rollout status`. After `rules.yaml` they
+   compare the names and expressions of the applied rules with the rules
+   vmalert serves, every 5 seconds for up to 10 minutes. They need `jq`.
+
+   ```sh
+   kubectl apply -f "$PROFILE/observability/vmsingle.yaml"
+   generation=$(kubectl get vmsingle/kubeneuron --namespace kubeneuron-monitoring \
+     -o jsonpath='{.metadata.generation}')
+   kubectl wait --for=jsonpath='{.status.observedGeneration}'="$generation" \
+     --timeout=10m vmsingle/kubeneuron --namespace kubeneuron-monitoring
+   kubectl wait --for=jsonpath='{.status.updateStatus}'=operational \
+     --timeout=10m vmsingle/kubeneuron --namespace kubeneuron-monitoring
+   kubectl rollout status deployment/vmsingle-kubeneuron \
+     --namespace kubeneuron-monitoring --timeout=10m
+
+   kubectl apply -f "$PROFILE/observability/vmagent.yaml"
+   generation=$(kubectl get vmagent/kubeneuron --namespace kubeneuron-monitoring \
+     -o jsonpath='{.metadata.generation}')
+   kubectl wait --for=jsonpath='{.status.observedGeneration}'="$generation" \
+     --timeout=10m vmagent/kubeneuron --namespace kubeneuron-monitoring
+   kubectl wait --for=jsonpath='{.status.updateStatus}'=operational \
+     --timeout=10m vmagent/kubeneuron --namespace kubeneuron-monitoring
+   kubectl rollout status deployment/vmagent-kubeneuron \
+     --namespace kubeneuron-monitoring --timeout=10m
+
+   kubectl apply -f "$PROFILE/observability/vmalertmanager.yaml"
+   generation=$(kubectl get vmalertmanager/kubeneuron --namespace kubeneuron-monitoring \
+     -o jsonpath='{.metadata.generation}')
+   kubectl wait --for=jsonpath='{.status.observedGeneration}'="$generation" \
+     --timeout=10m vmalertmanager/kubeneuron --namespace kubeneuron-monitoring
+   kubectl wait --for=jsonpath='{.status.updateStatus}'=operational \
+     --timeout=10m vmalertmanager/kubeneuron --namespace kubeneuron-monitoring
+
+   kubectl apply -f "$PROFILE/observability/vmalert.yaml"
+   generation=$(kubectl get vmalert/kubeneuron --namespace kubeneuron-monitoring \
+     -o jsonpath='{.metadata.generation}')
+   kubectl wait --for=jsonpath='{.status.observedGeneration}'="$generation" \
+     --timeout=10m vmalert/kubeneuron --namespace kubeneuron-monitoring
+   kubectl wait --for=jsonpath='{.status.updateStatus}'=operational \
+     --timeout=10m vmalert/kubeneuron --namespace kubeneuron-monitoring
+   kubectl rollout status deployment/vmalert-kubeneuron \
+     --namespace kubeneuron-monitoring --timeout=10m
+
+   kubectl apply -f "$PROFILE/observability/rules.yaml"
+   want=$(kubectl get vmrule --namespace kubeneuron-monitoring -o json |
+     jq -c '[.items[].spec.groups[].rules[] |
+       "\(if (.alert // "") != "" then .alert else .record end) \(.expr | tostring | gsub("^\\s+|\\s+$"; ""))"] | sort')
+   served=no
+   for attempt in $(seq 1 120); do
+     if kubectl get --raw "/api/v1/namespaces/kubeneuron-monitoring/services/http:vmalert-kubeneuron:8080/proxy/api/v1/rules" |
+       jq -e --argjson want "$want" '[.data.groups[].rules[] |
+         "\(.name) \(.query | gsub("^\\s+|\\s+$"; ""))"] | sort == $want' >/dev/null; then
+       served=yes
+       break
+     fi
+     sleep 5
+   done
+   if [ "$served" = yes ]; then
+     echo "vmalert serves the applied rules"
+   else
+     echo "vmalert does not serve the applied rules after 10 minutes" >&2
+     false
+   fi
+   ```
+
+   For Alertmanager the wait relies on the status the operator reports. The
+   rules check compares rule names and expressions only, not labels,
+   annotations or `for`. When a file changes the Pod of VMSingle or of
+   Alertmanager, there is a time with no ready Pod of that component: each has
+   one replica, and the old Pod is removed before the new one is ready.
 4. Upgrade GPU Operator independently with the newly verified chart archive:
 
    ```sh
@@ -711,6 +799,18 @@ KubeNeuron remediation in `DryRun` throughout the maintenance window.
    Wait for `cluster-policy` readiness, GPU allocatable resources, exporter
    endpoints, and vmagent targets after the rollout.
 5. Upgrade KubeNeuron separately after all dependency health gates pass.
+
+Steps 2 and 3 as written here were rehearsed once on a kind cluster without a
+GPU and without KubeNeuron installed, from the profile of v1.0.0-rc.2 with the
+Alertmanager token Secret created first, to this one, and then run once more
+with nothing changed. In that rehearsal the waits of each component ended only
+after its new Pod was ready, and the rules check only after vmalert served the
+applied rules. Both profiles pin the same VictoriaMetrics operator release.
+The `helm upgrade` of step 4 was run once, in another rehearsal on such a
+cluster: no driver, device plugin, DCGM or MIG manager Pod ran, so it shows
+the GPU Operator's new values in the `ClusterPolicy`, not a driver rollout.
+The backup of step 1, step 5 and an upgrade with the Alertmanager token Secret
+missing were not rehearsed.
 
 Do not downgrade VictoriaMetrics storage or NVIDIA driver components merely
 by restoring an older tag. Check the upstream compatibility and rollback
@@ -732,6 +832,15 @@ until they have finalized their custom resources.
 
    ```sh
    kubectl -n kube-neuron delete secret kubeneuron-webhook-token
+   ```
+
+   No step in this section deletes the namespace `kube-neuron` that install
+   step 4 creates. If it is still there after KubeNeuron is removed and nothing
+   else uses it, delete it yourself. Deleting a namespace deletes everything in
+   it, volume claims included:
+
+   ```sh
+   kubectl delete namespace kube-neuron
    ```
 
 2. Stop evaluation and delivery, then ingestion:
@@ -782,6 +891,15 @@ until they have finalized their custom resources.
    explicit cluster-administrator cleanup. NVIDIA driver modules can remain
    loaded after Helm removal; follow the upstream uninstall procedure before
    deleting CRDs, unloading modules, or rebooting nodes.
+
+   In a rehearsal of these removal steps on a kind cluster without a GPU and
+   without KubeNeuron installed, two more things were still there after the
+   last command: the three Node Feature Discovery CRDs
+   (`nodefeatures.nfd.k8s-sigs.io`, `nodefeaturerules.nfd.k8s-sigs.io` and
+   `nodefeaturegroups.nfd.k8s-sigs.io`), with no objects, and on each node the
+   empty directory `/etc/kubernetes/node-feature-discovery/features.d/`. Check
+   that nothing else in the cluster uses Node Feature Discovery before you
+   delete these CRDs.
 
 VMSingle retains metrics for 30 days but this profile provides no backup job.
 Alertmanager has no persistent volume, so silences and notification state are
