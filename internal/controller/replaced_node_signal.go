@@ -27,6 +27,15 @@ import (
 // while no Node of the name exists or the Node is still the removed machine's
 // and out of service: a Ready one may be a machine the cloud did not stop,
 // and what it reports is its own.
+//
+// The removal starts when the delete is about to be sent, not when the cloud
+// confirms it: the node goes on reporting its going from the moment the
+// cloud starts the delete. While automation works on the incident, a signal
+// of the machine it is removing is recorded the same way, marked as sent
+// before the cloud confirmed the delete. If the cloud refuses the delete or
+// the step goes to a person, the machine may still be in service: its
+// signals open incidents again, and the hand-over names the classes it
+// recorded in the meantime.
 const replacedNodeSignalAction = "replaced-node-signal"
 
 // replacedNodeSignalWindow is how long after an incident that removed a
@@ -70,22 +79,54 @@ func removedMachine(inc *types.Incident) *cloud.NodeIdentity {
 	return nil
 }
 
-// removedMachineDecides reports whether sig's Node decides how inc takes sig:
-// inc, still worked on, has removed a machine, and sig was not raised by a
-// person.
-func removedMachineDecides(inc *types.Incident, sig types.Signal) bool {
-	return sig.Source != types.SourceManual && slices.Contains(replacingStates, inc.State) && removedMachine(inc) != nil
+// removingMachine is the machine whose delete inc recorded and the cloud has
+// not confirmed yet, or nil. The record is written before the delete is sent,
+// and the step waits for the cloud's report from there; in that time the
+// machine is already on its way out, and its node reports the removal much
+// as it does after it. A delete the cloud refused, or one left for a person,
+// ends the record, and the node is in service again.
+func removingMachine(inc *types.Incident) *cloud.NodeIdentity {
+	r := inc.RemoveFirst
+	if !r.Open() || r.Phase != cloud.RemoveFirstDeleting {
+		return nil
+	}
+	switch r.Version {
+	case 0:
+		if pin := inc.CloudIdentity; pin != nil && pin.InstanceID == r.Instance {
+			return pin
+		}
+	case 1:
+		return r.DeleteTarget
+	}
+	return nil
 }
 
-// fromRemovedMachine reports whether inc, still worked on, removed the
-// machine that sent sig: node, read for sig before the transaction, is still
-// that machine's Node, or no Node of its name exists any more. A signal a
-// person raised, or one for a node that could not be read, never is.
+// signalMachine is the machine whose signals inc takes while it is still
+// worked on: the one it removed, or else the one it is removing.
+func signalMachine(inc *types.Incident) *cloud.NodeIdentity {
+	if removed := removedMachine(inc); removed != nil {
+		return removed
+	}
+	return removingMachine(inc)
+}
+
+// removedMachineDecides reports whether sig's Node decides how inc takes sig:
+// inc, still worked on, has removed a machine or is removing one, and sig was
+// not raised by a person.
+func removedMachineDecides(inc *types.Incident, sig types.Signal) bool {
+	return sig.Source != types.SourceManual && slices.Contains(replacingStates, inc.State) && signalMachine(inc) != nil
+}
+
+// fromRemovedMachine reports whether inc, still worked on, removed or is
+// removing the machine that sent sig: node, read for sig before the
+// transaction, is still that machine's Node, or no Node of its name exists
+// any more. A signal a person raised, or one for a node that could not be
+// read, never is.
 func fromRemovedMachine(inc *types.Incident, sig types.Signal, node signalNode) bool {
 	if !removedMachineDecides(inc, sig) {
 		return false
 	}
-	removed := removedMachine(inc)
+	removed := signalMachine(inc)
 	if node.deleted {
 		return removed.Node == sig.Target.Node
 	}
@@ -96,7 +137,9 @@ func fromRemovedMachine(inc *types.Incident, sig types.Signal, node signalNode) 
 // fromMachineRemovedBefore reports whether inc, which went to a person or
 // ended within replacedNodeSignalWindow of now, removed the machine that sent
 // sig: no Node of its name exists any more, or node is still that machine's
-// Node and out of service. A signal a person raised never is.
+// Node and out of service. A signal a person raised never is, and neither is
+// one of a machine whose delete the cloud did not confirm: when the step
+// that sent it gave up, the cloud may still have had it in service.
 func fromMachineRemovedBefore(inc *types.Incident, sig types.Signal, node signalNode, now time.Time) bool {
 	if sig.Source == types.SourceManual || inc.State != types.StateNeedsHuman && !inc.State.Terminal() ||
 		now.Sub(stoppedAt(inc)) > replacedNodeSignalWindow {
@@ -150,10 +193,11 @@ func replacingIncidentTx(ctx context.Context, tx store.Tx, sig types.Signal, nod
 }
 
 // RemovedMachineOf reports whether an incident of node removed its machine
-// and still takes the signals reported for it: one still worked on, or one
-// that went to a person or ended within replacedNodeSignalWindow. The webhook
-// asks it for a node Kubernetes deleted, whose alerts it drops otherwise;
-// ingest then records the alert on that incident.
+// and still takes the signals reported for it: one still worked on, also
+// while the cloud has not confirmed the delete, or one that went to a person
+// or ended within replacedNodeSignalWindow. The webhook asks it for a node
+// Kubernetes deleted, whose alerts it drops otherwise; ingest then records
+// the alert on that incident.
 func (c *Controller) RemovedMachineOf(ctx context.Context, node string) bool {
 	now := time.Now()
 	recent, err := c.store.ListIncidents(ctx, store.IncidentFilter{Node: node, ActiveSince: now.Add(-replacedNodeSignalWindow)})
@@ -161,11 +205,8 @@ func (c *Controller) RemovedMachineOf(ctx context.Context, node string) bool {
 		return false
 	}
 	for _, inc := range recent {
-		if removedMachine(inc) == nil {
-			continue
-		}
-		if slices.Contains(replacingStates, inc.State) ||
-			(inc.State == types.StateNeedsHuman || inc.State.Terminal()) && now.Sub(stoppedAt(inc)) <= replacedNodeSignalWindow {
+		if slices.Contains(replacingStates, inc.State) && signalMachine(inc) != nil ||
+			removedMachine(inc) != nil && (inc.State == types.StateNeedsHuman || inc.State.Terminal()) && now.Sub(stoppedAt(inc)) <= replacedNodeSignalWindow {
 			return true
 		}
 	}
@@ -213,6 +254,14 @@ func recordReplacedNodeSignal(ctx context.Context, tx store.Tx, inc *types.Incid
 	if sig.Target.PCIAddr != "" {
 		params["signal_pci_addr"] = sig.Target.PCIAddr
 	}
+	if removedMachine(inc) == nil {
+		params[removalParam] = removalUnconfirmed
+		return tx.AppendAudit(ctx, &types.AuditEntry{
+			IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
+			Actor: "system", Action: replacedNodeSignalAction, Params: params, DryRun: inc.DryRun,
+			Result: removingSignalResult(sig, node, recurrence),
+		})
+	}
 	var result string
 	switch {
 	case node.deleted && recurrence:
@@ -229,4 +278,24 @@ func recordReplacedNodeSignal(ctx context.Context, tx store.Tx, inc *types.Incid
 		Actor: "system", Action: replacedNodeSignalAction, Params: params, DryRun: inc.DryRun,
 		Result: result,
 	})
+}
+
+// removalParam marks a signal recorded while the incident's delete of the
+// machine was not confirmed yet: removalUnconfirmed.
+const (
+	removalParam       = "removal"
+	removalUnconfirmed = "unconfirmed"
+)
+
+// removingSignalResult is the result of recording sig while inc's delete of
+// the machine waits for the cloud's confirmation.
+func removingSignalResult(sig types.Signal, node signalNode, recurrence bool) string {
+	when := "while this incident was removing its machine, before the cloud confirmed the deletion"
+	if node.deleted {
+		when = "after its Node was deleted, while this incident was removing its machine and before the cloud confirmed the deletion"
+	}
+	if recurrence {
+		return fmt.Sprintf("%s was reported again for %s %s. It is recorded here and does not count as a recurrence", sig.Class, sig.Target.Node, when)
+	}
+	return fmt.Sprintf("%s was reported for %s %s. It is recorded here and no separate incident was opened", sig.Class, sig.Target.Node, when)
 }

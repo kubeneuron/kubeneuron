@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package executor
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+// diag4 builds output in the layout of `dcgmi diag -j` from DCGM 4, with our
+// own text and made-up IDs. Each test is "name=Status" or
+// "name=Status:code+code".
+func diag4(tests ...string) string {
+	var b strings.Builder
+	b.WriteString(`{"DCGM Diagnostic":{"test_categories":[{"category":"Example","tests":[`)
+	for i, t := range tests {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		name, rest, _ := strings.Cut(t, "=")
+		status, codes, _ := strings.Cut(rest, ":")
+		b.WriteString(`{"name":"` + name + `","results":[{"entity_group":"GPU","entity_group_id":1,"entity_id":0,"status":"` + status + `","warnings":[`)
+		if codes != "" {
+			for j, c := range strings.Split(codes, "+") {
+				if j > 0 {
+					b.WriteByte(',')
+				}
+				b.WriteString(`{"error_category":1,"error_id":` + c + `,"error_severity":1,"warning":"an example warning"}`)
+			}
+		}
+		b.WriteString(`]}],"test_summary":{"status":"` + status + `"}}`)
+	}
+	b.WriteString(`]}]},"entity_groups":[{"entity_group":"GPU","entity_group_id":1,"entities":[{"entity_id":0,"serial_num":"0000000000000"}]}],"metadata":{"version":"4.5.2"}}`)
+	return b.String()
+}
+
+func TestReadDiagResult(t *testing.T) {
+	persistence := diag4("software=Fail:29", "memory=Pass")
+	for _, tt := range []struct {
+		name, out, want string
+	}{
+		{"persistence mode", persistence, "v1;result=fail;failed=software:29"},
+		{"pass", diag4("software=Pass", "memory=Pass", "pcie=Skip", "eud=Not Run"), "v1;result=pass"},
+		{"multiple failures sorted", diag4("software=Fail:29", "pcie=Fail:44+12", "memory=Fail"),
+			"v1;result=fail;failed=memory,pcie:12+44,software:29"},
+		{"repeated codes kept once", diag4("software=Fail:29+29"), "v1;result=fail;failed=software:29"},
+		{"unknown name is carried", diag4("future_test=Fail:7"), "v1;result=fail;failed=future_test:7"},
+		{"name outside the grammar", diag4("~~~=Fail:7"), "v1;result=fail;unnamed=1"},
+		{"name too long", diag4(strings.Repeat("a", 33) + "=Fail"), "v1;result=fail;unnamed=1"},
+		{"unnamed tests counted", diag4("~~~=Fail", "pcie=Fail", "+++=Fail"), "v1;result=fail;failed=pcie;unnamed=2"},
+		{"code out of range dropped", diag4("software=Fail:10000"), "v1;result=fail;failed=software"},
+		{"too many codes", diag4("software=Fail:1+2+3+4+5+6+7+8+9"), "v1;result=fail;failed=software"},
+		{"fail beside a warning", diag4("software=Fail:29", "memory=Warn"), "v1;result=fail;failed=software:29"},
+		{"warning only is unread", diag4("software=Pass", "memory=Warn"), ""},
+		{"warning in a summary is unread", strings.Replace(diag4("software=Pass"), `"test_summary":{"status":"Pass"}`, `"test_summary":{"status":"Warn"}`, 1), ""},
+		{"fail in a summary", strings.Replace(diag4("software=Pass", "memory=Pass"), `"test_summary":{"status":"Pass"}`, `"test_summary":{"status":"Fail"}`, 1), "v1;result=fail;failed=software"},
+		{"all skipped is unread", diag4("software=Skip", "memory=Not Run"), ""},
+		{"no tests is unread", diag4(), ""},
+		{"line before the JSON", "Warning: an example line\n" + persistence, "v1;result=fail;failed=software:29"},
+		{"text after the JSON", persistence + "\ncommand terminated with exit code 226\n", "v1;result=fail;failed=software:29"},
+		{"table output", "+---+\n| Deployment | Pass |\n+---+\n", ""},
+		{"truncated JSON", persistence[:len(persistence)/2], ""},
+		{"empty", "", ""},
+		{"unknown root member", strings.Replace(persistence, "DCGM Diagnostic", "Something Else", 1), ""},
+		{"both root members", `{"DCGM Diagnostic":{},"DCGM GPU Diagnostic":{}}`, ""},
+		{"wrong shape", `{"DCGM Diagnostic":{"test_categories":"software"}}`, ""},
+		{"too large", persistence + strings.Repeat(" ", maxDiagJSONBytes), ""},
+		{"DCGM 3 layout", `{"DCGM GPU Diagnostic":{"test_categories":[{"category":"Integration","tests":[` +
+			`{"name":"PCIe","results":[{"gpu_ids":"0","status":"Pass"}]},` +
+			`{"name":"GPU Memory","results":[{"gpu_ids":"0","status":"Fail","warnings":[{"error_id":12,"warning":"an example warning"}]}]}]}]},` +
+			`"version":"3.3.9"}`, "v1;result=fail;failed=gpu_memory:12"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := readDiagResult([]byte(tt.out)); got != tt.want {
+				t.Fatalf("readDiagResult = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestReadDiagResultCapsTheFailedTests(t *testing.T) {
+	var tests []string
+	for i := range types.MaxDiagFailedTests + 1 {
+		tests = append(tests, "t"+strings.Repeat("x", i)+"=Fail")
+	}
+	got, ok := types.ParseDiagResult(readDiagResult([]byte(diag4(tests...))))
+	if !ok || len(got.Failed) != types.MaxDiagFailedTests || got.Unnamed != 1 {
+		t.Fatalf("result = %+v, %v; want %d tests and 1 unnamed", got, ok, types.MaxDiagFailedTests)
+	}
+}
+
+// TestRunDiagReadsTheJSONResult runs a client whose help lists --json: the
+// diagnostic gets -j, and the result is read from the whole output even when
+// the captured output is cut.
+func TestRunDiagReadsTheJSONResult(t *testing.T) {
+	long := strings.Replace(diag4("software=Fail:29"), "an example warning", strings.Repeat("x", 2*maxCapturedOutput), 1)
+	run := &scripted{
+		outputs: []string{"Usage: dcgmi diag\n  -j, --json  Print the output in a json format\n", long},
+		errs:    []error{nil, errors.New("exit status 226")},
+	}
+	e := newTestExecutor(t, "boot-1", run)
+	e.DCGMClientPath = "/host/nvidia/bin/dcgmi"
+	res, err := e.Execute(context.Background(), types.Action{ID: "d1", Type: types.ActionRunDiag})
+	if err == nil || res.OK {
+		t.Fatalf("diag = %+v, %v; want a failure", res, err)
+	}
+	if want := []string{"/host/nvidia/bin/dcgmi diag --help", "/host/nvidia/bin/dcgmi diag -r 1 -j"}; strings.Join(run.calls, "|") != strings.Join(want, "|") {
+		t.Fatalf("calls = %q, want %q", run.calls, want)
+	}
+	if res.Diag != "v1;result=fail;failed=software:29" {
+		t.Fatalf("diag result = %q", res.Diag)
+	}
+	if len(res.Output) >= len(long) {
+		t.Fatalf("output was not cut: %d bytes", len(res.Output))
+	}
+}
+
+// TestRunDiagWithoutJSONRunsTodaysCommand pins the older client: a help that
+// does not list --json, or a help that fails, gives today's command and no
+// result, so the outcome is what it was before -j.
+func TestRunDiagWithoutJSONRunsTodaysCommand(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		help string
+		err  error
+	}{
+		{"help without --json", "Usage: dcgmi diag\n  -r, --run  Run a diagnostic\n", nil},
+		{"--json in another word", "Usage: dcgmi diag --jsonl\n", nil},
+		{"help fails without output", "", errors.New("exit status 2")},
+		{"help fails without --json", "Usage: dcgmi diag\n", errors.New("exit status 2")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			run := &scripted{
+				outputs: []string{tt.help, diag4("software=Fail:29")},
+				errs:    []error{tt.err, errors.New("exit status 226")},
+			}
+			e := newTestExecutor(t, "boot-1", run)
+			res, _ := e.Execute(context.Background(), types.Action{ID: "d1", Type: types.ActionRunDiag})
+			if len(run.calls) != 2 || run.calls[1] != "dcgmi diag -r 1" {
+				t.Fatalf("calls = %q", run.calls)
+			}
+			if res.OK || res.Diag != "" {
+				t.Fatalf("diag = %+v; want a failure with no result read", res)
+			}
+		})
+	}
+}
+
+// TestRunDiagReadsTheHelpTextWhateverItsExitStatus: a client that prints a
+// help listing --json and exits non-zero still gets -j.
+func TestRunDiagReadsTheHelpTextWhateverItsExitStatus(t *testing.T) {
+	run := &scripted{
+		outputs: []string{"Usage: dcgmi diag\n  -j, --json  Print the output in a json format\n", diag4("software=Fail:29")},
+		errs:    []error{errors.New("exit status 255"), errors.New("exit status 226")},
+	}
+	e := newTestExecutor(t, "boot-1", run)
+	res, _ := e.Execute(context.Background(), types.Action{ID: "d1", Type: types.ActionRunDiag})
+	if len(run.calls) != 2 || run.calls[1] != "dcgmi diag -r 1 -j" {
+		t.Fatalf("calls = %q", run.calls)
+	}
+	if res.Diag != "v1;result=fail;failed=software:29" {
+		t.Fatalf("diag result = %q", res.Diag)
+	}
+}
+
+func FuzzReadDiagResult(f *testing.F) {
+	f.Add([]byte(diag4("software=Fail:29", "memory=Pass")))
+	f.Add([]byte(diag4("software=Pass")))
+	f.Add([]byte("line\n" + diag4("a b=Fail:1+2", "c=Warn")))
+	f.Add([]byte(`{"DCGM GPU Diagnostic":{"test_categories":[{"tests":[{"name":"x","results":[{"status":"Fail"}]}]}]}}`))
+	f.Fuzz(func(t *testing.T, out []byte) {
+		got := readDiagResult(out)
+		if got == "" {
+			return
+		}
+		// Whatever the agent sends, the controller accepts.
+		if _, ok := types.ParseDiagResult(got); !ok {
+			t.Fatalf("readDiagResult wrote %q, which does not parse", got)
+		}
+	})
+}

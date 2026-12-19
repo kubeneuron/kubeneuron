@@ -996,7 +996,7 @@ func TestPanelReadinessShowsAResetlessNodeAsReplaced(t *testing.T) {
 		"blocked":  {"state": "Blocked", "reason_codes": []string{"ResetUnavailable"}, "human_summary": "Blocked: ResetUnavailable — the GPUs cannot be reset"},
 	}
 	var got map[string]map[string]string
-	panelScript(t, []string{"explanation", "reasons", "quietObservation", "agentStartRefusalText", "startRefusalNote", "decisionCell"}, pill+`
+	panelScript(t, []string{"explanation", "reasons", "hintNotes", "quietObservation", "agentStartRefusalText", "startRefusalNote", "decisionCell"}, pill+`
 const cases = JSON.parse(process.argv[1]);
 process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(cases).map(([k, v]) => [k, {cell: decisionCell(v), reasons: reasons(v)}]))));
 `, cases, &got)
@@ -1062,7 +1062,7 @@ func renderReadiness(t *testing.T, state string, items []operations.Readiness) r
 		t.Fatal("panel has no function statePill")
 	}
 	var view readinessView
-	panelScript(t, []string{"explanation", "reasons", "quietObservation", "agentStartRefusalText", "startRefusalNote", "decisionCell", "evidenceAge", "noGPUsLine", "renderReadiness"}, pill+`
+	panelScript(t, []string{"explanation", "reasons", "hintNotes", "quietObservation", "agentStartRefusalText", "startRefusalNote", "decisionCell", "evidenceAge", "noGPUsLine", "renderReadiness"}, pill+`
 const [items, state] = JSON.parse(process.argv[1]);
 const elements = {readyState: {value: state}};
 const $ = id => elements[id] || (elements[id] = {});
@@ -1361,7 +1361,7 @@ type readinessLoad struct {
 func loadReadinessWith(t *testing.T, nodes, fail int, script string) readinessLoad {
 	t.Helper()
 	var out readinessLoad
-	panelScript(t, []string{"explanation", "reasons", "quietObservation", "agentStartRefusalText", "startRefusalNote", "decisionCell", "evidenceAge", "noGPUsLine", "renderReadiness", "loadReadiness", "readReadiness"},
+	panelScript(t, []string{"explanation", "reasons", "hintNotes", "quietObservation", "agentStartRefusalText", "startRefusalNote", "decisionCell", "evidenceAge", "noGPUsLine", "renderReadiness", "loadReadiness", "readReadiness"},
 		panelLine(t, `(?m)^function statePill\(.*$`)+"\n"+panelLine(t, `(?m)^const readinessCeiling = .*$`)+"\n"+panelLine(t, `(?m)^let readinessLoading = .*$`)+`
 const [nodes, fail] = JSON.parse(process.argv[1]);
 const elements = {readyState: {value: ""}, readyVendor: {value: ""}, readyTenant: {value: ""}, readyCluster: {value: ""}, readyStale: {checked: false}};
@@ -1809,5 +1809,26 @@ console.log(JSON.stringify({
 	// An active incident keeps its colour; the other GPUs of the node are grey.
 	if want := []string{"okk", "crit", "last"}; !slices.Equal(got.Classes, want) {
 		t.Errorf("classes = %v, want %v", got.Classes, want)
+	}
+}
+
+// Readiness shows the hints on a node under its reasons, small, grey and
+// escaped, and leaves its state as its decision says. An earlier controller
+// sends no hints, and the row is as it was.
+func TestPanelReadinessShowsTheHintsUnderTheReasons(t *testing.T) {
+	eligible := decision.Result{State: decision.StateEligible, HumanSummary: "Eligible"}
+	rows := readinessRows(t, []operations.Readiness{
+		{Node: "gpu-a", Decision: eligible, Hints: []decision.Hint{{Code: decision.HintPersistenceModeOff, Text: "persistence mode is off on <GPU 0>."}}},
+		{Node: "gpu-b", Decision: eligible},
+	})
+	hint := `<div class="mt-2 small dim hint">persistence mode is off on &lt;GPU 0&gt;.</div></td>`
+	if !strings.Contains(rows[0], `<span class="dimmer">none</span>`+hint) {
+		t.Errorf("a node with a hint: %s", rows[0])
+	}
+	if strings.Contains(rows[0], "c-bad") || !strings.Contains(rows[0], `<td class="state Eligible">`) {
+		t.Errorf("a hint changed the node's state: %s", rows[0])
+	}
+	if strings.Contains(rows[1], "hint") || strings.Contains(rows[1], "persistence") {
+		t.Errorf("a node without a hint: %s", rows[1])
 	}
 }

@@ -196,6 +196,20 @@ func (c *Controller) pauseHolds(ctx context.Context, inc *types.Incident) bool {
 	return paused
 }
 
+// nodePauseHolds reports whether an action for the node must not run now:
+// the node is in the pause set this process last wrote. Before that first
+// write it reads the store, and a pause it cannot read holds.
+func (c *Controller) nodePauseHolds(ctx context.Context, node string) bool {
+	if set := c.nodePauses.Load(); set != nil {
+		return (*set)[node]
+	}
+	paused, err := c.nodePaused(ctx, node)
+	if errors.Is(err, store.ErrNotFound) {
+		return false
+	}
+	return err != nil || paused
+}
+
 // nodeFor loads inventory for actuation, falling back to a name-only node
 // (Kubernetes actuation needs nothing more).
 func (c *Controller) nodeFor(ctx context.Context, name string) (types.Node, error) {

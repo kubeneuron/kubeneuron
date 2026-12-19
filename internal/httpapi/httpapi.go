@@ -341,6 +341,10 @@ type RuntimeConfigInfo struct {
 	// configured. Also unanswerable before now, and it decides which machines
 	// a playbook may touch.
 	Confinement map[string]string `json:"confinement,omitempty"`
+	// ReloadFailedAt is when the changed configuration files first failed
+	// to load, while they still do; steps are held meanwhile. The error
+	// itself is in the controller log only.
+	ReloadFailedAt *time.Time `json:"reload_failed_at,omitempty"`
 	// Published is the configuration the operator published, read when the
 	// endpoint is asked; absent without an operator. Automatic and approved
 	// steps wait while its digest differs from SourceDigest.
@@ -1062,6 +1066,14 @@ func (s *Server) handleActionResult(w http.ResponseWriter, r *http.Request) {
 	// known code as a positive claim.
 	if refusal := r.Header.Get(types.AgentActionRefusalHeader); types.KnownRefusal(refusal) {
 		res.Refusal = refusal
+	}
+	// The diagnostic's reading rides a header for the same reason. A value
+	// that is not the canonical form this build reads is dropped, which
+	// leaves the outcome as it was before the header existed.
+	if diag := r.Header.Get(types.AgentDiagResultHeader); diag != "" {
+		if _, ok := types.ParseDiagResult(diag); ok {
+			res.Diag = diag
+		}
 	}
 	actionID := r.PathValue("id")
 	if actionID == "" || res.ActionID != actionID {

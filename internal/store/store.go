@@ -105,7 +105,7 @@ type Tx interface {
 	// ClaimNodeRemediation returns the winning incident ID for this Node identity.
 	ClaimNodeRemediation(ctx context.Context, node, uid, incidentID string, at time.Time) (string, error)
 	ReleaseNodeRemediation(ctx context.Context, incidentID string) error
-	ReleaseRepairFollowers(ctx context.Context, ownerID string, at time.Time, reason string) error
+	ReleaseRepairFollowers(ctx context.Context, ownerID string, at time.Time, reason string) (int, error)
 	// GetOpenIncident reads the current non-terminal incident for a target and
 	// problem class through the same transaction as its subsequent mutation.
 	// It is deliberately the only incident read exposed on Tx today: event
@@ -166,7 +166,9 @@ type CancelledAction struct {
 }
 
 // RepairClaim is an incident's claim on the repair of a node identity, with
-// the state the incident was in when the claim was listed.
+// the state the incident was in when the claim was listed. Node and NodeUID
+// are empty for an incident whose claim is gone while others still wait for
+// it.
 type RepairClaim struct {
 	Node, NodeUID string
 	IncidentID    string
@@ -176,7 +178,8 @@ type RepairClaim struct {
 // Store is the persistence interface used by the controller.
 type Store interface {
 	ListRepairNodeIdentities(context.Context) ([]types.Node, error)
-	// ListRepairClaims lists every incident's claim on the repair of a node.
+	// ListRepairClaims lists every incident's claim on the repair of a node,
+	// and every incident that others wait for although its claim is gone.
 	ListRepairClaims(context.Context) ([]RepairClaim, error)
 	// WithTx runs fn inside one transaction: either every mutation made
 	// through the Tx commits, or none do. fn must not retain the Tx.
@@ -249,7 +252,8 @@ type Store interface {
 	DecideApprovalRound(ctx context.Context, a *types.Approval, audit *types.AuditEntry) (first *types.Approval, recorded bool, err error)
 
 	// Action queue (controller -> agent dispatch). EnqueueAction is
-	// idempotent on Action.ID; the owning incident is Action.IncidentID
+	// idempotent on Action.ID, except that an action withdrawn before any
+	// agent took it is queued again; the owning incident is Action.IncidentID
 	// (empty for unowned work such as janitor restores).
 	// ClaimNextAction atomically leases the oldest
 	// available action for a node. At most one unexpired lease can exist for a

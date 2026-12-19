@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/resizediff"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
@@ -122,6 +123,9 @@ func (c *Controller) claimRemoveFirst(ctx context.Context, inc *types.Incident, 
 }
 
 const deleteIntentAction = "remove-first-delete-intent"
+
+// deleteRepeatAction records a recorded delete sent again, before it is sent.
+const deleteRepeatAction = "remove-first-delete-repeated"
 
 // claimDeleteIntent commits the target, optional resize diff and audit before
 // the provider may issue its first delete. A retry must reconcile this record.
@@ -426,6 +430,42 @@ func (c *Controller) observeDeleteTarget(ctx context.Context, rec *types.RemoveF
 	return state, err
 }
 
+// awaitDeletedTarget holds the replace step whose delete was sent until the
+// cloud reports the machine deleted, then confirms the delete. A machine the
+// cloud has not reported deleted by the step's deadline fails the step with
+// what was last read; the record stays open for the reconcile pass.
+func (c *Controller) awaitDeletedTarget(ctx context.Context, inc *types.Incident) error {
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultRecycleWaitTimeout)
+		defer cancel()
+	}
+	rec := inc.RemoveFirst
+	for {
+		state, err := c.observeDeleteTarget(ctx, rec)
+		if err == nil && state == removefirst.Deleted {
+			return c.endRemoveFirst(ctx, inc, types.RemoveFirstDeleteConfirmed, "")
+		}
+		if !c.pause(ctx) {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return fmt.Errorf("platform.replace_node: waiting for the cloud to report machine %s deleted: %w", rec.MachineName, ctx.Err())
+			}
+			reason := "KubeNeuron sent the delete, and could not read whether the machine was deleted before the step timed out"
+			switch {
+			case err != nil:
+			case state == removefirst.SameMachine || state == removefirst.Listed:
+				reason = "KubeNeuron sent the delete, and the cloud still listed the machine when the step timed out"
+			case state == removefirst.Deleting:
+				reason = "KubeNeuron sent the delete, and the cloud was still deleting the machine when the step timed out"
+			case state == removefirst.IdentityChanged:
+				reason = "KubeNeuron sent the delete, and when the step timed out the cloud listed a machine by that name that KubeNeuron could not confirm as the original one"
+			}
+			return fmt.Errorf("platform.replace_node: machine %s in pool %s: %w", rec.MachineName, rec.Pool,
+				&mutation.Failure{Reason: reason, Cause: errors.Join(ctx.Err(), err)})
+		}
+	}
+}
+
 func (c *Controller) settleRefusedDelete(ctx context.Context, inc *types.Incident, cause error) error {
 	state, err := c.observeDeleteTarget(ctx, inc.RemoveFirst)
 	if err != nil || (state != removefirst.SameMachine && state != removefirst.Listed) {
@@ -447,6 +487,21 @@ func (c *Controller) settleRefusedDelete(ctx context.Context, inc *types.Inciden
 func (c *Controller) sweepTargetedDelete(ctx context.Context, inc *types.Incident) error {
 	rec := inc.RemoveFirst
 	state, err := c.observeDeleteTarget(ctx, rec)
+	listed := err == nil && (state == removefirst.SameMachine || state == removefirst.Listed)
+	key := "remove-first/" + inc.ID + "/" + rec.Operation
+	read, _ := c.untouched.Load(key)
+	seen, _ := read.(untouchedDelete)
+	if !listed {
+		seen.since = time.Time{}
+	} else if seen.since.IsZero() {
+		seen.since = time.Now()
+	}
+	c.untouched.Store(key, seen)
+	defer func() {
+		if !inc.RemoveFirst.Open() {
+			c.untouched.Delete(key)
+		}
+	}()
 	if err == nil && state == removefirst.Deleted {
 		return c.settleDeletedTarget(ctx, inc)
 	}
@@ -457,7 +512,7 @@ func (c *Controller) sweepTargetedDelete(ctx context.Context, inc *types.Inciden
 		reason = fmt.Sprintf("The removal of machine %s from pool %s was started, but its outcome was not recorded. A machine with this name is listed now, and KubeNeuron cannot confirm that it is the original one, so the removal was not repeated.", rec.MachineName, rec.Pool)
 	case time.Since(rec.PlannedAt) > removeFirstDeadline:
 		reason = fmt.Sprintf("The removal of machine %s from pool %s was started more than an hour ago, and KubeNeuron could not confirm that it completed.", rec.MachineName, rec.Pool)
-	case err == nil && (state == removefirst.SameMachine || state == removefirst.Listed):
+	case listed:
 		var owner string
 		ownerErr := c.store.WithTx(ctx, func(tx store.Tx) error {
 			var err error
@@ -468,7 +523,15 @@ func (c *Controller) sweepTargetedDelete(ctx context.Context, inc *types.Inciden
 			return ownerErr
 		}
 		if owner == inc.ID {
-			return c.retryTargetedDelete(ctx, inc, state)
+			if time.Since(seen.since) < untouchedBeforeRepeat<<seen.repeats {
+				// A delete the cloud has accepted may not show at once.
+				return nil
+			}
+			tried, err := c.retryTargetedDelete(ctx, inc, state)
+			if tried {
+				c.untouched.Store(key, untouchedDelete{repeats: seen.repeats + 1})
+			}
+			return err
 		}
 		reason = fmt.Sprintf("The removal of machine %s from pool %s was started, but its outcome was not recorded. This incident is no longer the one handling the original node, so the removal was not repeated.", rec.MachineName, rec.Pool)
 	default:
@@ -478,29 +541,40 @@ func (c *Controller) sweepTargetedDelete(ctx context.Context, inc *types.Inciden
 }
 
 // Re-evaluate a repeat as a new mutation. An earlier approval alone cannot
-// authorize another delete following a controller restart.
-func (c *Controller) retryTargetedDelete(ctx context.Context, inc *types.Incident, state removefirst.Observation) error {
+// authorize another delete following a controller restart. The repeat is
+// recorded just before it is sent. It reports whether the platform was asked
+// and nothing failed to be recorded.
+func (c *Controller) retryTargetedDelete(ctx context.Context, inc *types.Incident, state removefirst.Observation) (bool, error) {
 	rec := inc.RemoveFirst
 	c.runtimeMu.RLock()
 	defer c.runtimeMu.RUnlock()
 	if rec.DeleteActionID != actionID(inc) || rec.Phase != cloud.RemoveFirstDeleting {
-		return nil
+		return false, nil
 	}
 	if hold, err := c.repeatHold(ctx, inc, types.StateExecuting, types.StateEvaluating); err != nil || hold.kind != "" {
 		if err == nil {
 			c.logHeld(inc, "delete", hold)
 		}
-		return err
+		return false, err
 	}
 	target, ok := c.platform.(interface {
-		RetryPinnedDelete(context.Context, cloud.NodeIdentity, string, string, removefirst.Observation) error
+		RetryPinnedDelete(context.Context, cloud.NodeIdentity, string, string, removefirst.Observation, func() error) error
 	})
 	if !ok {
-		return nil
+		return false, nil
 	}
 	callCtx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 	defer cancel()
-	return target.RetryPinnedDelete(callCtx, *rec.DeleteTarget, rec.Pool, rec.MachineName, state)
+	// Only a delete that goes out is recorded: a provider with no way to
+	// repeat it sends nothing. A repeat that could not be recorded is tried
+	// again on the next pass.
+	var recordErr error
+	err := target.RetryPinnedDelete(callCtx, *rec.DeleteTarget, rec.Pool, rec.MachineName, state, func() error {
+		recordErr = c.saveRemoveFirst(ctx, inc, rec.Clone(), deleteRepeatAction,
+			fmt.Sprintf("the cloud still listed machine %s; sending its delete again", rec.MachineName))
+		return recordErr
+	})
+	return recordErr == nil, err
 }
 
 func restoreHandover(err error, pool, planned, id string) handover {

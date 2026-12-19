@@ -83,6 +83,7 @@ func (c *Controller) reconcile(ctx context.Context) {
 	defer func(start time.Time) {
 		metrics.ReconcileSeconds.Observe(time.Since(start).Seconds())
 	}(time.Now())
+	c.recountGate(ctx)
 	c.sweepSuccessors(ctx)
 	c.sweepSuccessorNotices(ctx)
 	c.sweepRemoveFirst(ctx)
@@ -170,6 +171,11 @@ func (c *Controller) advanceOpen(ctx context.Context, inc *types.Incident) (err 
 		return err
 	}
 	flapping := false
+	if c.flap != nil && c.gate != nil && c.gate.Uncounted() {
+		// The flap history is read back from the store with the count: until
+		// then, an incident that may be flapping waits here.
+		return nil
+	}
 	if c.flap != nil {
 		var undoReopen func()
 		flapping, undoReopen = c.flap.Reopen(inc.Target, inc.Class)
@@ -1148,7 +1154,7 @@ func requestMismatch(request *types.Approval, playbookName string, step *playboo
 // verification means the remediation did not hold and the ladder escalates.
 // A non-dry-run incident additionally requires positive runtime evidence —
 // a fresh agent heartbeat and a fresh, ready accelerator report that still
-// contains the target device. Missing evidence never auto-resolves: it
+// contains the target device, both from after the last step ended. Missing evidence never auto-resolves: it
 // holds, and after the evidence deadline it fails closed to NEEDS_HUMAN.
 func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) error {
 	// A cloud interruption is not repaired: the incident stays open, and the
@@ -1276,7 +1282,9 @@ func (c *Controller) verifyRecovery(ctx context.Context, inc *types.Incident) (b
 // verifyRuntimeEvidence checks positive health evidence for a non-dry-run
 // resolution: a fresh agent heartbeat, and — for GPU-class targets — a
 // fresh, ready NVIDIA accelerator report bound to the current node that
-// still lists the target device. It returns ok=false with a reason that is
+// still lists the target device. Both must be from after the incident entered
+// VERIFYING, that is after the last step ended: the heartbeat received later,
+// the report stamped later by verifyDriverClockMargin. It returns ok=false with a reason that is
 // safe to surface to operators. When it accepts a resolution at REDUCED
 // depth — the heartbeat alone, because no report can exist for this node —
 // it returns ok=true with a note naming that depth, so the caller can record
@@ -1293,6 +1301,12 @@ func (c *Controller) verifyRuntimeEvidence(ctx context.Context, inc *types.Incid
 	}
 	if node.AgentLastSeen.IsZero() || time.Since(node.AgentLastSeen) > verifyEvidenceMaxAge {
 		return false, "agent heartbeat is stale"
+	}
+	// A heartbeat from before the incident entered VERIFYING says nothing
+	// about the node after the last step. The controller stamps the heartbeat
+	// on its own clock, so no margin is needed.
+	if !node.AgentLastSeen.After(inc.StateChangedAt) {
+		return false, "no agent heartbeat since the last step ended"
 	}
 	if !inc.Target.IsGPU() {
 		// Node-scoped incidents: the durable heartbeat is the strongest
@@ -1348,6 +1362,9 @@ func (c *Controller) verifyRuntimeEvidence(ctx context.Context, inc *types.Incid
 	if time.Since(report.ObservedAt) > verifyEvidenceMaxAge {
 		return c.verifyWithoutCurrentReport(ctx, inc, vendor, "accelerator report is stale")
 	}
+	if !reportedAfterStep(report, inc) {
+		return false, fmt.Sprintf("no %s accelerator report since the last step ended", vendor)
+	}
 	if report.Readiness != types.AcceleratorReadinessReady {
 		if depth, ok := verifiedWithoutReset(report, inc, time.Now()); ok {
 			return true, depth
@@ -1370,6 +1387,13 @@ func (c *Controller) verifyRuntimeEvidence(ctx context.Context, inc *types.Incid
 // took before the last step but stamped ahead by less than this margin is not
 // taken for one after it. A late stamp only waits for the next probe.
 const verifyDriverClockMargin = time.Minute
+
+// reportedAfterStep reports whether the agent stamped the report later than
+// the incident's entry into VERIFYING by verifyDriverClockMargin. A report
+// from before the last step ended says nothing about the GPU after it.
+func reportedAfterStep(report *types.AgentAcceleratorReport, inc *types.Incident) bool {
+	return report.ObservedAt.After(inc.StateChangedAt.Add(verifyDriverClockMargin))
+}
 
 // Depth notes of a resolution on a node whose GPUs cannot be reset.
 const (
@@ -1444,6 +1468,9 @@ func (c *Controller) verifyAgainstObservationReport(ctx context.Context, inc *ty
 	report, err := reports.GetAcceleratorReport(ctx, inc.Target.Node, vendor)
 	if err != nil || report == nil || time.Since(report.ObservedAt) > verifyEvidenceMaxAge {
 		return false, "", false
+	}
+	if !reportedAfterStep(report, inc) {
+		return false, fmt.Sprintf("no %s accelerator report since the last step ended", vendor), true
 	}
 	if report.Readiness == types.AcceleratorReadinessNotReady {
 		return false, fmt.Sprintf("%s accelerator report is not ready: %s", vendor, strings.Join(report.ReadinessReasons, "; ")), true
@@ -1740,7 +1767,7 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 			}
 		}
 		if releaseRepair && releaseFollowers {
-			if err := tx.ReleaseRepairFollowers(ctx, inc.ID, now, result); err != nil {
+			if _, err := tx.ReleaseRepairFollowers(ctx, inc.ID, now, result); err != nil {
 				return err
 			}
 		}
@@ -1796,7 +1823,7 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 		// with a PCI address by that immutable physical identity. A stale step
 		// snapshot therefore releases the same reservation as the promoted row,
 		// without a post-commit re-key race.
-		c.gate.ReleaseRemediation(inc.Target)
+		c.releaseRemediationSlot(inc)
 	}
 	// Any committed transition ends the arming-in-flight hold epoch: if the
 	// incident re-enters EVALUATING later, the propagation grace starts over
@@ -2035,6 +2062,17 @@ func (c *Controller) isInFlight(id string) bool {
 	c.inFlightMu.Lock()
 	defer c.inFlightMu.Unlock()
 	return c.inFlight[id]
+}
+
+// inFlightIDs returns the incidents whose step is running now.
+func (c *Controller) inFlightIDs() map[string]bool {
+	c.inFlightMu.Lock()
+	defer c.inFlightMu.Unlock()
+	ids := make(map[string]bool, len(c.inFlight))
+	for id := range c.inFlight {
+		ids[id] = true
+	}
+	return ids
 }
 
 func (c *Controller) setInFlight(id string, v bool) {

@@ -230,7 +230,7 @@ func TestRecreatingRecoveryIsNotVerifiedOnTheHeartbeatPath(t *testing.T) {
 			now := time.Now()
 			inc := &types.Incident{ID: "i1", Class: types.ClassDriverHang, Target: types.Target{Node: "n1", GPUUUID: "GPU-1"},
 				RepairNodeUID: "uid-1", Vendor: types.AcceleratorVendorNVIDIA, State: types.StateVerifying,
-				OpenedAt: now, UpdatedAt: now, StateChangedAt: now}
+				OpenedAt: now, UpdatedAt: now, StateChangedAt: now.Add(-time.Minute)}
 			if err := c.store.CreateIncident(context.Background(), inc); err != nil {
 				t.Fatal(err)
 			}

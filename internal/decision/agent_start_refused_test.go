@@ -180,7 +180,7 @@ func TestTheCauseComesBeforeTheReasonsOwnExplanation(t *testing.T) {
 	s := refusedSnapshot(now, "SMIMissing")
 	s.Request, s.HealthCheckStopReason = Request{Class: ActionDiagnostic}, HealthCheckPaused
 	got := Evaluate(s)
-	want := smiMissing + ". " + HealthCheckExplanation(HealthCheckPaused)
+	want := smiMissing + ". " + HealthCheckExplanation(HealthCheckPaused, s.Node.Name)
 	if got.State != StateBlocked || !reflect.DeepEqual(got.ReasonCodes, []ReasonCode{HealthCheckPaused}) || got.Explanation != want {
 		t.Fatalf("decision = %s %v %q\nwant explanation %q", got.State, got.ReasonCodes, got.Explanation, want)
 	}

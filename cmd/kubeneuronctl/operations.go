@@ -130,6 +130,11 @@ type readinessItem struct {
 		HumanSummary string   `json:"human_summary"`
 		Explanation  string   `json:"explanation"`
 	} `json:"decision"`
+	// Hints are absent from an earlier controller.
+	Hints []struct {
+		Code string `json:"code"`
+		Text string `json:"text"`
+	} `json:"hints"`
 }
 
 // readinessReasons is the REASONS cell of a node: its decision's codes and,
@@ -149,7 +154,8 @@ func readinessReasons(item readinessItem) string {
 // decisions say beyond their state and codes: a text that several nodes
 // share once, with its codes and the number of nodes, and any other after
 // its node's name. An earlier controller sends that text only in the
-// summary, after " — ".
+// summary, after " — ". The hints on the nodes follow in the same way, with
+// a hint's code in place of the codes.
 func printReadinessExplanations(cmd *cobra.Command, items []readinessItem) {
 	type group struct {
 		codes, text string
@@ -157,22 +163,30 @@ func printReadinessExplanations(cmd *cobra.Command, items []readinessItem) {
 	}
 	var groups []*group
 	byText := map[string]*group{}
-	for _, item := range items {
-		text := item.Decision.Explanation
-		if text == "" {
-			_, text, _ = strings.Cut(item.Decision.HumanSummary, " — ")
-		}
-		if text == "" {
-			continue
-		}
-		codes := strings.Join(item.Decision.ReasonCodes, ",")
+	add := func(node, codes, text string) {
 		g := byText[codes+"\x00"+text]
 		if g == nil {
 			g = &group{codes: codes, text: text}
 			byText[codes+"\x00"+text] = g
 			groups = append(groups, g)
 		}
-		g.nodes = append(g.nodes, item.Node)
+		g.nodes = append(g.nodes, node)
+	}
+	for _, item := range items {
+		text := item.Decision.Explanation
+		if text == "" {
+			_, text, _ = strings.Cut(item.Decision.HumanSummary, " — ")
+		}
+		if text != "" {
+			add(item.Node, strings.Join(item.Decision.ReasonCodes, ","), text)
+		}
+	}
+	for _, item := range items {
+		for _, hint := range item.Hints {
+			if hint.Text != "" {
+				add(item.Node, "hint "+hint.Code, hint.Text)
+			}
+		}
 	}
 	if len(groups) == 0 {
 		return
