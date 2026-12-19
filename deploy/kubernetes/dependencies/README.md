@@ -99,6 +99,30 @@ cluster with GPU nodes; it runs only when started by hand, or from a weekly
 schedule that is off unless a repository variable turns it on, and each run
 waits for a person's approval.
 
+No recorded run of this project has installed the NVIDIA driver through this
+profile on a GPU node. With `driver.enabled: true` this project has installed
+the profile only on kind clusters without a GPU. In this project's test round
+of 15 December 2026 on Amazon EKS, AKS and GKE, with one NVIDIA Tesla T4 node
+each, the driver came from the node image on EKS and from the cloud's own
+installation on AKS and GKE. Only the EKS run installed the GPU Operator from
+this profile as it stood then, with `driver.enabled=false` and
+`dcgm.enabled=true`. There GPU Feature Discovery, the Node Feature Discovery
+worker and the DCGM host engine ran on the GPU node, from the images that the
+run resolved for the tags v0.19.3, v0.18.3 and 4.5.2-1-ubuntu22.04. The run
+records do not show whether the validator, the container toolkit and
+dcgm-exporter of this profile ran there, or whether this profile's device
+plugin or the one that eksctl installed advertised the GPU. The driver manager
+and the MIG manager did not run there: the driver was off, and the node was
+labelled `nvidia.com/mig.capable=false`. The AKS and GKE runs did not install
+the GPU Operator.
+
+Two pins differ from the defaults of the GPU Operator chart v26.3.3: the
+driver, where the chart's default is 580.126.20, and the MIG manager, where
+the chart's default is v0.14.2. When read on 19 December 2026, NVIDIA's
+[component matrix](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/26.3/platform-support.html)
+for GPU Operator 26.3 listed driver 580.196.11 for v26.3.3, and listed MIG
+manager 0.14.0 and 0.14.2 and not v0.14.5.
+
 ## What this profile installs
 
 ```text
