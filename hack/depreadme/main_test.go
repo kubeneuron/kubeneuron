@@ -3,6 +3,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"slices"
@@ -206,5 +208,231 @@ func TestProgramRefusesTildeFence(t *testing.T) {
 				t.Fatalf("error %v, want one containing %q", err, want)
 			}
 		})
+	}
+}
+
+func TestFormsRunOnlyKnownBlocksOnce(t *testing.T) {
+	for mode, f := range modes {
+		var known []string
+		for _, k := range f.known {
+			if slices.Contains(known, k.name) {
+				t.Errorf("%s: block %s is known twice", mode, k.name)
+			}
+			known = append(known, k.name)
+		}
+		for i, name := range f.runOrder {
+			if !slices.Contains(known, name) || slices.Contains(f.runOrder[:i], name) {
+				t.Errorf("%s: run order %v names %s, known %v", mode, f.runOrder, name, known)
+			}
+		}
+	}
+	for _, name := range upgradeStep2 {
+		if !slices.Contains(runOrder, name) {
+			t.Errorf("upgrade step 2 names install block %s, which is not known", name)
+		}
+	}
+}
+
+func sha(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// The two programs that ran on kind. A change to one of the README's blocks
+// they read changes its hash: run the kind check again, then update it.
+const (
+	installProgramSHA = "a5c265bc316baeb853386add283209b3056640282e7e86de0b32a3ac132e196a"
+	// The upgrade section's step 3 block, de-indented, as rehearsed.
+	upgradeRolloutSHA = "5697f3af9da27990ca645e111b208ddc92242ed43aa126727292eb6648666c61"
+)
+
+func TestReadmeProgramsAreTheRehearsedOnes(t *testing.T) {
+	md := readme(t)
+	p, err := run("install", "", md, defaultReadme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sha(p); got != installProgramSHA {
+		t.Errorf("install program sha256 %s, want %s", got, installProgramSHA)
+	}
+	b, err := run("upgrade", "rollout", md, defaultReadme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sha(b); got != upgradeRolloutSHA {
+		t.Errorf("upgrade rollout block sha256 %s, want %s", got, upgradeRolloutSHA)
+	}
+}
+
+// The upgrade program is the install section's download and VictoriaMetrics
+// Operator blocks unchanged, then the step 3 blocks with the step's 3
+// columns dropped and nothing else changed.
+func TestReadmeUpgradeProgram(t *testing.T) {
+	md := readme(t)
+	p, err := upgradeProgram(md, defaultReadme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install, err := installForm.place(md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want strings.Builder
+	for _, name := range upgradeStep2 {
+		b := install[name]
+		fmt.Fprintf(&want, "\nprintf 'README block %%s (line %%d)\\n' %s %d\n%s\n", name, b.line, strings.Join(b.lines, "\n"))
+	}
+	// The upgrade section as the README has it: every line of a step 3
+	// block is blank or starts with the step's indent.
+	sec := md[strings.Index(md, "\n"+upgradeHeading+"\n"):]
+	sec = sec[:strings.Index(sec, "\n## Removal order")]
+	lines := strings.Split(sec, "\n")
+	for _, name := range upgradeForm.runOrder {
+		var k block
+		for _, kb := range upgradeForm.known {
+			if kb.name == name {
+				k = kb
+			}
+		}
+		at := slices.Index(lines, upgradeIndent+k.first)
+		if at < 1 || lines[at-1] != upgradeIndent+"```sh" {
+			t.Fatalf("no block in the upgrade section starts with %q", k.first)
+		}
+		line := strings.Count(md[:strings.Index(md, "\n"+upgradeHeading+"\n")+1], "\n") + at - 1
+		fmt.Fprintf(&want, "\nprintf 'README block %%s (line %%d)\\n' %s %d\n", name, line)
+		for _, l := range lines[at:] {
+			if l == upgradeIndent+"```" {
+				break
+			}
+			fmt.Fprintln(&want, strings.TrimPrefix(l, upgradeIndent))
+		}
+	}
+	_, body, ok := strings.Cut(p, "\n\nprintf")
+	if !ok {
+		t.Fatalf("program without blocks:\n%s", p)
+	}
+	if got := "\nprintf" + body; got != want.String() {
+		t.Errorf("upgrade program blocks\n%s\nwant\n%s", got, want.String())
+	}
+	if !strings.Contains(p, "#   gpu-operator-upgrade (step 4, line ") {
+		t.Errorf("the program does not say that the step 4 block is not run:\n%s", p)
+	}
+	for _, not := range []string{"helm upgrade gpu-operator", "namespace.yaml", "openssl", "kubectl create secret", "kube-neuron get secret"} {
+		for _, l := range strings.Split(p, "\n") {
+			if !strings.HasPrefix(l, "#") && strings.Contains(l, not) {
+				t.Errorf("the upgrade program runs %q: %s", not, l)
+			}
+		}
+	}
+}
+
+// Only the section between "## Upgrade order" and the next "## " heading is
+// read: the removal section's blocks, indented the same way, are not.
+func TestUpgradeSectionBounds(t *testing.T) {
+	md := readme(t)
+	blocks, err := blocksOf(md, upgradeHeading, upgradeIndent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != len(upgradeForm.known) {
+		t.Fatalf("%d blocks in the upgrade section, want %d", len(blocks), len(upgradeForm.known))
+	}
+	start := strings.Count(md[:strings.Index(md, "\n"+upgradeHeading+"\n")], "\n") + 2
+	end := strings.Count(md[:strings.Index(md, "\n## Removal order")], "\n") + 2
+	for _, b := range blocks {
+		if b.line <= start || b.line >= end {
+			t.Errorf("block at line %d is outside the section (lines %d to %d)", b.line, start, end)
+		}
+	}
+	extra := strings.Replace(md, "\n## Removal order", "\n## Removal order\n\n1. Remove:\n\n   ```sh\n   kubectl get pods\n   ```\n", 1)
+	if _, err := upgradeProgram(extra, defaultReadme); err != nil {
+		t.Errorf("a block after the section was read: %v", err)
+	}
+	before := strings.Replace(md, "\n"+upgradeHeading+"\n", "\n1. Check:\n\n   ```sh\n   kubectl get pods\n   ```\n\n"+upgradeHeading+"\n", 1)
+	if _, err := upgradeProgram(before, defaultReadme); err != nil {
+		t.Errorf("a block before the section was read: %v", err)
+	}
+}
+
+func TestUpgradeProgramRefusesChangedReadme(t *testing.T) {
+	md := readme(t)
+	start := strings.Index(md, "\n"+upgradeHeading+"\n")
+	if start < 0 {
+		t.Fatal("no upgrade section")
+	}
+	replace := func(old, new string) string {
+		t.Helper()
+		if !strings.Contains(md[start:], old) {
+			t.Fatalf("%q is not in the upgrade section", old)
+		}
+		return md[:start] + strings.Replace(md[start:], old, new, 1)
+	}
+	open := strings.Count(md[:start], "\n") + 1 + strings.Count(md[start:strings.Index(md, "   ```sh\n   kubectl get secret")], "\n")
+	check := "   ```sh\n   kubectl get secret kubeneuron-alertmanager-webhook-token --namespace kubeneuron-monitoring\n   ```\n"
+	for _, tc := range []struct{ name, md, want string }{
+		{"unknown block", replace(check, check+"\n   ```sh\n   kubectl get pods\n   ```\n"), `unknown block under "3." starting "kubectl get pods"`},
+		{"changed first line", replace("   kubectl get secret kubeneuron-alertmanager-webhook-token", "   kubectl get secrets kubeneuron-alertmanager-webhook-token"), "block secret-check"},
+		{"block under another step", replace("4. Upgrade GPU Operator", "5. Upgrade GPU Operator"), `unknown block under "5."`},
+		{"missing block", replace(check, ""), "block secret-check (under \"3.\""},
+		{"another language", replace(check, strings.Replace(check, "```sh", "```text", 1)), `a "text" block`},
+		{"duplicate block", replace(check, check+"\n"+check), "appears twice"},
+		{"fence at column 0", replace(check, "```sh\nkubectl get pods\n```\n"), fmt.Sprintf("line %d: a fence that does not start at column 3", open)},
+		{"fence at column 4", replace(check, " "+check), fmt.Sprintf("line %d: a fence that does not start at column 3", open)},
+		{"closing fence at column 0", replace(check, strings.Replace(check, "   ```\n", "```\n", 1)), fmt.Sprintf("line %d: a closing fence that does not start at column 3; the block at line %d", open+2, open)},
+		{"line at column 2", replace(check, strings.Replace(check, "   kubectl", "  kubectl", 1)), fmt.Sprintf("line %d: a line of the block at line %d that does not start at column 3", open+1, open)},
+		{"tilde fence", replace(check, "   ~~~sh\n   kubectl get pods\n   ~~~\n"), fmt.Sprintf("line %d: a ~~~ fence", open)},
+		{"no section", replace(upgradeHeading+"\n", "## Upgrades\n"), `no "## Upgrade order" section`},
+		{"open block", md[:strings.LastIndex(md[:strings.Index(md, "\n## Removal order")], "   ```")], "not closed"},
+		{"broken install section", strings.Replace(md, "```sh\nkubectl create namespace kube-neuron\n", "```sh\nkubectl create namespace kubeneuron\n", 1), "block kubeneuron-token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := upgradeProgram(tc.md, defaultReadme)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %v, want one containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The install section of the README of v1.0.0-rc.2, as published, is the
+// form the upgrade rehearsal installs first.
+func TestRC2InstallProgram(t *testing.T) {
+	md, err := os.ReadFile("testdata/install-v1.0.0-rc.2.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := run("install-rc.2", "", string(md), "rc.2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var markers []string
+	for _, l := range strings.Split(p, "\n") {
+		if strings.HasPrefix(l, "printf 'README block ") {
+			markers = append(markers, strings.Fields(l)[6])
+		}
+	}
+	if !slices.Equal(markers, rc2Form.runOrder) {
+		t.Errorf("blocks %v, want %v", markers, rc2Form.runOrder)
+	}
+	if strings.Contains(p, "openssl") || strings.Contains(p, "\nkubectl rollout status daemonset/nvidia-dcgm-exporter") {
+		t.Errorf("unexpected line in the rc.2 program:\n%s", p)
+	}
+	// The current README is not that form.
+	if _, err := run("install-rc.2", "", readme(t), defaultReadme); err == nil || !strings.Contains(err.Error(), "unknown block") {
+		t.Errorf("the current README placed as rc.2: %v", err)
+	}
+}
+
+func TestRunRefusesUnknownModeAndBlock(t *testing.T) {
+	md := readme(t)
+	if _, err := run("remove", "", md, defaultReadme); err == nil || !strings.Contains(err.Error(), `unknown mode "remove"`) {
+		t.Errorf("mode remove: %v", err)
+	}
+	if _, err := run("upgrade", "token-new", md, defaultReadme); err == nil || !strings.Contains(err.Error(), "no block token-new") {
+		t.Errorf("block token-new of upgrade: %v", err)
+	}
+	b, err := run("install", "token-new", md, defaultReadme)
+	if err != nil || !strings.HasPrefix(b, "openssl rand -hex 32") || !strings.HasSuffix(b, "  kubectl create -f -\n") {
+		t.Errorf("block token-new: %q, %v", b, err)
 	}
 }

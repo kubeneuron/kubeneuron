@@ -204,3 +204,85 @@ func TestReadmeTokenCopyIsInstallGuide(t *testing.T) {
 		t.Errorf("%s copies the token with\n%s\ndocs/install.md with\n%s", dependenciesDoc, got, want)
 	}
 }
+
+// The README's "Upgrade order" section keeps the blocks hack/depreadme runs
+// in its upgrade mode: the Secret check and the applies of step 3, each
+// lifecycle file in the order the step names, every one followed by its
+// waits, and the rules check last; and step 4's GPU Operator upgrade with
+// the install's release, namespace and values. No block of the section runs
+// the namespace line or a token command, and step 2 points at the install
+// blocks it reuses.
+func TestReadmeUpgradeSectionBlocks(t *testing.T) {
+	sec := section(t, string(readFile(t, dependenciesDoc)), "## Upgrade order")
+	if want := "The commands are the download block and the block of install step 2, unchanged."; !strings.Contains(squash(sec), want) {
+		t.Errorf("%s: step 2 of the upgrade must say %q", dependenciesDoc, want)
+	}
+	var bodies []string
+	for _, b := range fencedBlocks(sec) {
+		if b.Info != "sh" {
+			t.Errorf("%s: a %q block in the upgrade section", dependenciesDoc, b.Info)
+			continue
+		}
+		bodies = append(bodies, b.Body)
+		for _, not := range []string{"namespace.yaml", "openssl", "secret generic", "kubectl create", "--from-file"} {
+			if strings.Contains(b.Body, not) {
+				t.Errorf("%s: an upgrade block runs %q:\n%s", dependenciesDoc, not, b.Body)
+			}
+		}
+	}
+	if len(bodies) != 3 {
+		t.Fatalf("%s: %d sh blocks in the upgrade section, want 3 (Secret check, step 3 applies, step 4 helm upgrade)", dependenciesDoc, len(bodies))
+	}
+	if want := "kubectl get secret kubeneuron-alertmanager-webhook-token --namespace kubeneuron-monitoring\n"; bodies[0] != want {
+		t.Errorf("%s: the Secret check is\n%s\nwant\n%s", dependenciesDoc, bodies[0], want)
+	}
+
+	// Each apply, then its waits, before the next apply.
+	steps := strings.Split(bodies[1], "kubectl apply -f ")[1:]
+	files := []string{"vmsingle", "vmagent", "vmalertmanager", "vmalert", "rules"}
+	if len(steps) != len(files) {
+		t.Fatalf("%s: the step 3 block applies %d files, want %v", dependenciesDoc, len(steps), files)
+	}
+	for i, f := range files {
+		step := strings.ReplaceAll(steps[i], "\\\n", " ")
+		if !strings.HasPrefix(step, `"$PROFILE/observability/`+f+`.yaml"`) {
+			t.Errorf("%s: apply %d of step 3 is %q, want %s.yaml", dependenciesDoc, i+1, strings.SplitN(step, "\n", 2)[0], f)
+			continue
+		}
+		if f == "rules" {
+			for _, want := range []string{"/services/http:vmalert-kubeneuron:8080/proxy/api/v1/rules", "for attempt in $(seq 1 120)", "sleep 5", `echo "vmalert serves the applied rules"`, "false\nfi\n"} {
+				if !strings.Contains(step, want) {
+					t.Errorf("%s: the rules check of step 3 must contain %q", dependenciesDoc, want)
+				}
+			}
+			continue
+		}
+		obj := "vm" + strings.TrimPrefix(f, "vm") + "/kubeneuron --namespace kubeneuron-monitoring"
+		waits := []string{
+			"generation=$(kubectl get " + obj,
+			`kubectl wait --for=jsonpath='{.status.observedGeneration}'="$generation" --timeout=10m ` + obj,
+			"kubectl wait --for=jsonpath='{.status.updateStatus}'=operational --timeout=10m " + obj,
+		}
+		if f != "vmalertmanager" {
+			waits = append(waits, "kubectl rollout status deployment/"+f+"-kubeneuron --namespace kubeneuron-monitoring --timeout=10m")
+		}
+		last := -1
+		for _, w := range waits {
+			at := strings.Index(squash(step), w)
+			if at <= last {
+				t.Errorf("%s: after the apply of %s.yaml step 3 must run, in order, %q", dependenciesDoc, f, w)
+			}
+			last = at
+		}
+	}
+	for i := 1; i < len(files); i++ {
+		if strings.Index(sec, "`"+files[i-1]+".yaml`") > strings.Index(sec, "`"+files[i]+".yaml`") {
+			t.Errorf("%s: step 3 names %s.yaml before %s.yaml; the block applies them the other way", dependenciesDoc, files[i], files[i-1])
+		}
+	}
+
+	helm := squash(strings.ReplaceAll(bodies[2], "\\\n", " "))
+	if want := `helm upgrade gpu-operator "$GPU_CHART" --namespace gpu-operator --values "$PROFILE/gpu-operator/values.yaml" --wait --timeout 30m`; helm != want {
+		t.Errorf("%s: step 4 runs %q, want %q", dependenciesDoc, helm, want)
+	}
+}

@@ -27,7 +27,7 @@ GENERATED_PATHS := api/v1alpha1/zz_generated.deepcopy.go config/crd/bases deploy
 # The lock verify-generate serialises on. In .gitignore; created on first use.
 GENERATE_LOCK := .make-generate.lock
 
-.PHONY: all build test test-integration-kind test-journal-kind test-dcgm-wiring-kind test-agent-without-gpu-kind test-dependencies-profile-kind test-upgrade-rollback-kind kind-clean lint clean tidy generate verify-generate verify-generate-locked generate-gpucatalog verify-gpucatalog proto web docs docs-serve docker gates gates-full verify-docs verify-image verify-hw-e2e-sweep verify-hw-e2e-observability verify-tls-scripts mirror test-gpu-observability-kind verify-gpu-observability-fixture kind-gpu-observability-clean test-workload-safe-kind verify-workload-safe-examples test-alert-rules check-rules
+.PHONY: all build test test-integration-kind test-journal-kind test-dcgm-wiring-kind test-agent-without-gpu-kind test-dependencies-profile-kind test-dependencies-upgrade-kind test-upgrade-rollback-kind kind-clean lint clean tidy generate verify-generate verify-generate-locked generate-gpucatalog verify-gpucatalog proto web docs docs-serve docker gates gates-full verify-docs verify-image verify-hw-e2e-sweep verify-hw-e2e-observability verify-tls-scripts mirror test-gpu-observability-kind verify-gpu-observability-fixture kind-gpu-observability-clean test-workload-safe-kind verify-workload-safe-examples test-alert-rules check-rules
 
 all: build
 
@@ -376,6 +376,16 @@ test-agent-without-gpu-kind:
 test-dependencies-profile-kind:
 	CLUSTER_NAME="$(KIND_CLUSTER_NAME)" KIND_BIN="$(KIND)" KUBECTL_BIN="$(KUBECTL)" \
 	./hack/kind-dependencies-profile.sh
+
+# Steps 2 and 3 of the profile README's upgrade section as written, on a kind
+# cluster without an NVIDIA GPU and without KubeNeuron that first got the
+# profile of BASE_REF (default v1.0.0-rc.2, which must be in the local
+# repository) by that README's install commands; the upgrade runs twice
+# (hack/kind-dependencies-upgrade.sh). Pulls from nvcr.io, registry.k8s.io
+# and Docker Hub, so it is not offline.
+test-dependencies-upgrade-kind:
+	CLUSTER_NAME="$(KIND_CLUSTER_NAME)" KIND_BIN="$(KIND)" KUBECTL_BIN="$(KUBECTL)" \
+	./hack/kind-dependencies-upgrade.sh
 
 # The BASELINE -> HEAD -> BASELINE (restore the pre-upgrade snapshot, then
 # the images) -> HEAD rehearsal from docs/upgrade.md, on one disposable kind

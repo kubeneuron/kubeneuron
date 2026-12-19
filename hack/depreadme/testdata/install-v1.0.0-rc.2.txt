@@ -1,0 +1,126 @@
+## Install in dependency order
+
+Run commands from the repository root. Downloading and verifying artifacts
+before applying them prevents a mutable remote response from bypassing the
+lock.
+
+```sh
+PROFILE=deploy/kubernetes/dependencies
+ARTIFACT_DIR="$(mktemp -d)"
+
+GPU_CHART="$ARTIFACT_DIR/gpu-operator-v26.3.3.tgz"
+helm pull gpu-operator \
+  --repo https://helm.ngc.nvidia.com/nvidia \
+  --version v26.3.3 \
+  --destination "$ARTIFACT_DIR"
+printf '%s  %s\n' \
+  59abb5852a24b3ae0ef757bfea3051f419acbf559ee5efd72f0672d28af56a68 \
+  "$GPU_CHART" | sha256sum -c -
+
+VM_OPERATOR_MANIFEST="$ARTIFACT_DIR/vm-operator-v0.73.1-no-webhook.yaml"
+curl -fsSL \
+  https://github.com/VictoriaMetrics/operator/releases/download/v0.73.1/install-no-webhook.yaml \
+  -o "$VM_OPERATOR_MANIFEST"
+printf '%s  %s\n' \
+  28f0ab848df7a00f9d46685cd2864024a0d998df4840bb9a1fce471dd4163628 \
+  "$VM_OPERATOR_MANIFEST" | sha256sum -c -
+```
+
+### 1. NVIDIA GPU Operator
+
+Review `gpu-operator/values.yaml` against the target platform before running
+the Helm command. Keep the deterministic release name `gpu-operator`; the
+upgrade and removal procedures depend on it.
+
+```sh
+kubectl apply -k "$PROFILE/gpu-operator"
+helm upgrade --install gpu-operator "$GPU_CHART" \
+  --namespace gpu-operator \
+  --values "$PROFILE/gpu-operator/values.yaml" \
+  --wait \
+  --timeout 30m
+
+kubectl wait --for=jsonpath='{.status.state}'=ready \
+  clusterpolicy/cluster-policy --timeout=30m
+kubectl rollout status daemonset/nvidia-dcgm-exporter \
+  --namespace gpu-operator --timeout=15m
+kubectl get endpoints nvidia-dcgm-exporter --namespace gpu-operator
+kubectl get nodes -o json | jq \
+  '.items[] | select(.status.allocatable["nvidia.com/gpu"] != null) |
+   {name: .metadata.name, gpus: .status.allocatable["nvidia.com/gpu"]}'
+```
+
+Do not continue until `cluster-policy` is ready, every intended GPU node
+reports the expected allocatable GPU count, and the `nvidia-dcgm-exporter`
+Service has endpoints.
+
+### 2. VictoriaMetrics Operator
+
+The no-webhook artifact intentionally avoids a cert-manager dependency. Its
+CRDs are larger than the client-side-apply annotation limit, so use
+server-side apply.
+
+```sh
+kubectl apply --server-side \
+  --field-manager=kubeneuron-dependencies \
+  -f "$VM_OPERATOR_MANIFEST"
+
+kubectl wait --for=condition=Established --timeout=5m \
+  crd/vmsingles.operator.victoriametrics.com \
+  crd/vmagents.operator.victoriametrics.com \
+  crd/vmalertmanagers.operator.victoriametrics.com \
+  crd/vmalerts.operator.victoriametrics.com \
+  crd/vmrules.operator.victoriametrics.com
+kubectl rollout status deployment/vm-operator \
+  --namespace vm --timeout=10m
+```
+
+The remote Kustomize entry point in `victoria-metrics-operator/` exists for
+rendering and comparison. The checksum-verified local artifact above is the
+authoritative installation path.
+
+### 3. Observability resources
+
+The aggregate `observability/kustomization.yaml` is useful for rendering and
+later idempotent convergence. Initial installation is deliberately staged so
+each dependency has a readiness gate.
+
+```sh
+kubectl apply -f "$PROFILE/observability/namespace.yaml"
+
+kubectl apply -f "$PROFILE/observability/vmsingle.yaml"
+kubectl wait --for=jsonpath='{.status.phase}'=Bound --timeout=10m \
+  pvc/vmsingle-kubeneuron --namespace kubeneuron-monitoring
+kubectl rollout status deployment/vmsingle-kubeneuron \
+  --namespace kubeneuron-monitoring --timeout=10m
+
+kubectl apply -f "$PROFILE/observability/vmagent.yaml"
+kubectl rollout status deployment/vmagent-kubeneuron \
+  --namespace kubeneuron-monitoring --timeout=10m
+
+kubectl apply -f "$PROFILE/observability/vmalertmanager.yaml"
+kubectl rollout status statefulset/vmalertmanager-kubeneuron \
+  --namespace kubeneuron-monitoring --timeout=10m
+
+kubectl apply -f "$PROFILE/observability/vmalert.yaml"
+kubectl rollout status deployment/vmalert-kubeneuron \
+  --namespace kubeneuron-monitoring --timeout=10m
+
+kubectl apply -f "$PROFILE/observability/rules.yaml"
+kubectl get vmsingle,vmagent,vmalertmanager,vmalert,vmrule \
+  --namespace kubeneuron-monitoring
+```
+
+In a separate terminal, port-forward `service/vmagent-kubeneuron` on port
+`8429` and inspect `/targets`. Then port-forward
+`service/vmsingle-kubeneuron` on port `8429` and query
+`DCGM_FI_DEV_GPU_TEMP`. Do not treat the profile as healthy until every
+intended dcgm-exporter endpoint is up and a DCGM series is queryable.
+
+### 4. KubeNeuron
+
+Install KubeNeuron CRDs/operator separately only after the dependencies are
+healthy. Apply a reviewed KubeNeuron resource with the endpoints above last.
+The Alertmanager receiver can exist before the controller and will retry, but
+that temporary delivery failure is not dependency readiness.
+
