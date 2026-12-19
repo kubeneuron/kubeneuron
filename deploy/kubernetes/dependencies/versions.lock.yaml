@@ -37,10 +37,10 @@ images:
     tag: v26.3.3
   nvidiaDriver:
     repository: nvcr.io/nvidia/driver
-    version: "580.126.20"
+    version: "580.196.11"
     # GPU Operator appends the detected node OS, for example
-    # 580.126.20-ubuntu22.04, when it resolves the runtime image tag.
-    runtimeTagPattern: "580.126.20-<node-os-version>"
+    # 580.196.11-ubuntu22.04, when it resolves the runtime image tag.
+    runtimeTagPattern: "580.196.11-<node-os-version>"
   nvidiaDriverManager:
     repository: nvcr.io/nvidia/cloud-native/k8s-driver-manager
     tag: v0.11.0

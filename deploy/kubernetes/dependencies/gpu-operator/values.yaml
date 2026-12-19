@@ -28,7 +28,7 @@ driver:
   enabled: true
   repository: nvcr.io/nvidia
   image: driver
-  version: "580.126.20"
+  version: "580.196.11"
   kernelModuleType: auto
   upgradePolicy:
     # A future, explicitly reviewed Helm change to driver.version rolls nodes

@@ -38,7 +38,7 @@ The lock was verified against the official artifacts on 2026-07-11.
 |---|---:|---|
 | NVIDIA GPU Operator chart and operator/validator | `v26.3.3` | NVIDIA NGC Helm repository |
 | Node Feature Discovery chart/image | `0.18.3` / `v0.18.3` | Bundled GPU Operator dependency |
-| NVIDIA driver | `580.126.20` | GPU Operator chart value; runtime image tag includes the detected node OS suffix |
+| NVIDIA driver | `580.196.11` | GPU Operator chart value; runtime image tag includes the detected node OS suffix |
 | NVIDIA driver manager | `v0.11.0` | GPU Operator chart value |
 | NVIDIA Container Toolkit | `v1.19.1` | GPU Operator chart value |
 | NVIDIA Device Plugin / GPU Feature Discovery | `v0.19.3` | GPU Operator chart value |
@@ -128,7 +128,7 @@ Before installation, confirm all of the following:
   exists. If one does, set `nfd.enabled: false` in
   [gpu-operator/values.yaml](gpu-operator/values.yaml).
 - Decide whether GPU Operator installs the driver. This profile explicitly
-  enables driver `580.126.20`, the toolkit, device plugin, and bounded automatic
+  enables driver `580.196.11`, the toolkit, device plugin, and bounded automatic
   driver rollout. Set `driver.enabled: false` only after validating the
   pre-installed-driver path in NVIDIA's documentation.
 - A `ReadWriteOnce` StorageClass can bind the VMSingle `100Gi` request. Set an
