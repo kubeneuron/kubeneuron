@@ -7,7 +7,7 @@ package controller
 // claims in the store. The janitors release a claim that a closed incident
 // holds although its close would have released it, and keep the claims a
 // closed incident holds on purpose: while one of its cloud operations is
-// unsettled, or after one ended only after the close.
+// unsettled.
 
 import (
 	"bytes"
@@ -119,12 +119,14 @@ func TestReleasedAfterClose(t *testing.T) {
 		{"close not in the trail", types.StateResolved, nil, nil, nil, false, false},
 		{"replacement ended before the close", types.StateResolved, successor(types.SuccessorReleased, &before), nil, []*types.AuditEntry{resolve}, true, true},
 		{"replacement ended at the close", types.StateResolved, successor(settledByOperator, &closed), nil, []*types.AuditEntry{resolve}, true, true},
-		{"replacement ended after the close", types.StateResolved, successor(types.SuccessorReplaced, &after), nil, []*types.AuditEntry{resolve}, false, false},
+		{"replacement ended after the close", types.StateResolved, successor(types.SuccessorReplaced, &after), nil, []*types.AuditEntry{resolve}, true, true},
 		{"replacement open", types.StateResolved, successor("", nil), nil, []*types.AuditEntry{resolve}, false, false},
 		{"replacement handed to an operator", types.StateResolved, successor(types.SuccessorHandedOver, &before), nil, []*types.AuditEntry{resolve}, false, false},
-		{"replacement ended without a time", types.StateResolved, successor(types.SuccessorReleased, nil), nil, []*types.AuditEntry{resolve}, false, false},
+		{"replacement ended without a time", types.StateResolved, successor(types.SuccessorReleased, nil), nil, []*types.AuditEntry{resolve}, true, true},
 		{"remove-first ended before the close", types.StateResolved, nil, &types.RemoveFirstRecord{Outcome: types.RemoveFirstNotStarted, EndedAt: &before}, []*types.AuditEntry{resolve}, true, true},
-		{"remove-first ended after the close", types.StateResolved, nil, &types.RemoveFirstRecord{Outcome: types.RemoveFirstDeleteConfirmed, EndedAt: &after}, []*types.AuditEntry{resolve}, false, false},
+		{"remove-first ended after the close", types.StateResolved, nil, &types.RemoveFirstRecord{Outcome: types.RemoveFirstDeleteConfirmed, EndedAt: &after}, []*types.AuditEntry{resolve}, true, true},
+		{"remove-first open", types.StateResolved, nil, &types.RemoveFirstRecord{}, []*types.AuditEntry{resolve}, false, false},
+		{"replacement ended after the close, replaced by its own step", types.StateResolved, successor(types.SuccessorReplaced, &after), nil, replaced, true, false},
 		{"remove-first left for an operator", types.StateResolved, nil, &types.RemoveFirstRecord{Outcome: types.RemoveFirstNeedsOperator, EndedAt: &before}, []*types.AuditEntry{resolve}, false, false},
 		// Its own step replaced the node: the incidents that wait are to
 		// check the replacement, as when the verification resolves it.
@@ -170,9 +172,6 @@ func TestJanitorsReleaseNothingWhileAnIncidentCloses(t *testing.T) {
 			t.Fatal(err)
 		}
 		resolveByHand(ctx, t, c, id)
-		if err := c.endSuccessor(ctx, mustIncident(t, st, id), types.SuccessorReplaced, "the pool removed the old machine"); err != nil {
-			t.Fatal(err)
-		}
 	}
 	for _, tc := range []struct {
 		name  string
@@ -197,7 +196,7 @@ func TestJanitorsReleaseNothingWhileAnIncidentCloses(t *testing.T) {
 			}
 			resolveByHand(ctx, t, c, id)
 		}},
-		{"it closes with a replacement open, which ends after the close", true, keepsOperation},
+		{"it closes with a replacement open", true, keepsOperation},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, sweep := range []bool{false, true} {
@@ -226,7 +225,7 @@ func TestJanitorsReleaseNothingWhileAnIncidentCloses(t *testing.T) {
 					t.Fatalf("janitors after every transaction %v: %d releases recorded", sweep, n)
 				}
 				// The janitors keep the claim of a closed incident whose
-				// replacement ended after the close.
+				// replacement is still open.
 				c.releaseRepairsOfClosedIncidents(ctx)
 				if owner := claimOwner(t, st); owner != want {
 					t.Fatalf("after another pass: %q owns the repair, want %q", owner, want)

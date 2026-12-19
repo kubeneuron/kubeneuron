@@ -79,3 +79,37 @@ func TestActionResultRequiresCurrentLease(t *testing.T) {
 		t.Fatalf("stored action = %+v, %v; want completed result", stored, err)
 	}
 }
+
+// TestActionResultKeepsTheDiagReadingOfADiagnosticOnly: the store keeps the
+// agent's reading of a DCGM diagnostic with its result, and drops one sent
+// with the result of any other action.
+func TestActionResultKeepsTheDiagReadingOfADiagnosticOnly(t *testing.T) {
+	const reading = "v1;result=fail;failed=software:29"
+	for actionType, want := range map[types.ActionType]string{
+		types.ActionRunDiag:  reading,
+		types.ActionGPUReset: "",
+	} {
+		st, err := storesqlite.Open(":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		c := New(st, nil, nil, nil, nil, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		req := httptest.NewRequest("GET", types.AgentActionLeasePath, nil)
+		if err := st.EnqueueAction(req.Context(), "node-a", types.Action{ID: "a-1", Type: actionType}); err != nil {
+			t.Fatal(err)
+		}
+		claimed, err := c.NextAction(req, "node-a")
+		if err != nil || claimed == nil {
+			t.Fatalf("NextAction() = %+v, %v", claimed, err)
+		}
+		result := types.ActionResult{ActionID: "a-1", Error: "exit status 226", Diag: reading}
+		if err := c.CompleteAction(req, "node-a", "a-1", claimed.LeaseToken, result); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := st.GetAction(req.Context(), "a-1")
+		if err != nil || stored.Result == nil || stored.Result.Diag != want {
+			t.Fatalf("%s: stored result = %+v, %v; want diag %q", actionType, stored.Result, err, want)
+		}
+	}
+}

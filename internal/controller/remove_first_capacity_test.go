@@ -348,7 +348,10 @@ func (p *lostGrowPlatform) ObservePinnedDelete(context.Context, cloud.NodeIdenti
 	return p.deleteState, p.deleteErr
 }
 
-func (p *lostGrowPlatform) RetryPinnedDelete(context.Context, cloud.NodeIdentity, string, string, removefirst.Observation) error {
+func (p *lostGrowPlatform) RetryPinnedDelete(_ context.Context, _ cloud.NodeIdentity, _, _ string, _ removefirst.Observation, record func() error) error {
+	if err := record(); err != nil {
+		return err
+	}
 	p.retries++
 	p.deleteState = removefirst.Deleted
 	return nil
@@ -380,6 +383,7 @@ func lostGrow(t *testing.T, p *lostGrowPlatform, out *bytes.Buffer) (*Controller
 	}
 	r := restartWith(t, c, st, p)
 	r.log = slog.New(slog.NewTextHandler(out, nil))
+	repeatDue(t, r, st, id)
 	return r, st, id
 }
 
@@ -407,12 +411,14 @@ func TestUnsentDeleteIsLoggedOncePerReason(t *testing.T) {
 		reads: []removefirst.GrowObservation{{State: removefirst.GrowApplied, Size: 3}}, deleteState: removefirst.Listed},
 		deleteErr: errors.New("node n1 not found")}
 	var out bytes.Buffer
-	r, _, _ := lostGrow(t, p, &out)
+	r, st, id := lostGrow(t, p, &out)
 	ctx := t.Context()
 	for range 3 {
 		r.sweepRemoveFirst(ctx)
 	}
 	p.deleteErr = nil
+	r.sweepRemoveFirst(ctx)
+	repeatDue(t, r, st, id)
 	r.gate.Pause()
 	for range 3 {
 		r.sweepRemoveFirst(ctx)

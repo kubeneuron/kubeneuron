@@ -10,8 +10,10 @@ package kubernetes
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -775,6 +777,9 @@ func (p *Platform) CordonForOwner(ctx context.Context, node, owner, reason strin
 		}
 		if _, err := p.client.CoreV1().Nodes().Patch(
 			ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
+			if apierrors.IsForbidden(err) {
+				return nodeChangeRefused{err}
+			}
 			if !apierrors.IsInvalid(err) && !apierrors.IsConflict(err) {
 				return err
 			}
@@ -783,7 +788,7 @@ func (p *Platform) CordonForOwner(ctx context.Context, node, owner, reason strin
 		}
 		return nil
 	}
-	return fmt.Errorf("the cordon owners of node %s changed under every attempt to join them: %w", node, lastErr)
+	return nodeChangeRefused{fmt.Errorf("the cordon owners of node %s changed under every attempt to join them: %w", node, lastErr)}
 }
 
 // ReleaseCordonOwners implements platform.Platform.
@@ -809,6 +814,17 @@ func (p *Platform) ReleaseCordonOwners(ctx context.Context, node string, owners 
 		raw, hasOwners := current.Annotations[cordonOwnersAnnotation]
 		if !hasOwners {
 			released, err := p.releaseUntrackedCordon(ctx, node, current, owners)
+			if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
+				// The node moved between the read and the write. Whether the
+				// cordon is still this caller's is a question for the re-read:
+				// answering "not ours" here left the node cordoned while the
+				// step reported nothing to release.
+				lastErr = err
+				continue
+			}
+			if apierrors.IsForbidden(err) {
+				return false, 0, nodeChangeRefused{err}
+			}
 			return released, 0, err
 		}
 		held, err := decodeCordonOwners(raw)
@@ -863,6 +879,9 @@ func (p *Platform) ReleaseCordonOwners(ctx context.Context, node string, owners 
 		}
 		if _, err := p.client.CoreV1().Nodes().Patch(
 			ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
+			if apierrors.IsForbidden(err) {
+				return false, 0, nodeChangeRefused{err}
+			}
 			if !apierrors.IsInvalid(err) && !apierrors.IsConflict(err) {
 				return false, 0, err
 			}
@@ -871,7 +890,61 @@ func (p *Platform) ReleaseCordonOwners(ctx context.Context, node string, owners 
 		}
 		return len(remaining) == 0, len(remaining), nil
 	}
-	return false, 0, fmt.Errorf("the cordon owners of node %s changed under every attempt to leave them: %w", node, lastErr)
+	// An admission policy that refuses the write answers 422 as well, so this
+	// is a refusal as often as a node that kept moving.
+	return false, 0, nodeChangeRefused{fmt.Errorf("the cordon owners of node %s changed under every attempt to leave them: %w", node, lastErr)}
+}
+
+// nodeChangeRefused is the error of a node write the Kubernetes API answered
+// and did not take: platform.ErrNodeChangeRefused is in its chain, and its
+// message is the answer's own.
+type nodeChangeRefused struct{ err error }
+
+func (e nodeChangeRefused) Error() string { return e.err.Error() }
+
+func (e nodeChangeRefused) Unwrap() []error {
+	return []error{platform.ErrNodeChangeRefused, e.err}
+}
+
+// changeNode runs one read-decide-write attempt of a bookkeeping change to
+// node against a fresh read, up to cordonPatchAttempts times.
+//
+// A 422 or a 409 from the write says the node moved, or that an admission
+// policy refused the write; neither says the decision still holds, so the node
+// is read again and attempt decides again. A 403, or a 422 or a 409 on every
+// attempt, is returned as a refusal. A node that is gone has nothing to change.
+func (p *Platform) changeNode(ctx context.Context, node, what string, attempt func(current *corev1.Node) (bool, error)) (bool, error) {
+	var lastErr error
+	for range cordonPatchAttempts {
+		current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("reading %s before %s: %w", node, what, err)
+		}
+		changed, err := attempt(current)
+		switch {
+		case apierrors.IsForbidden(err):
+			return false, nodeChangeRefused{err}
+		case apierrors.IsInvalid(err) || apierrors.IsConflict(err):
+			lastErr = err
+			continue
+		}
+		return changed, err
+	}
+	return false, nodeChangeRefused{fmt.Errorf("node %s changed under every attempt at %s: %w", node, what, lastErr)}
+}
+
+// jsonPatchNode sends a JSON Patch to node and returns the API server's answer
+// as it is.
+func (p *Platform) jsonPatchNode(ctx context.Context, node string, ops []map[string]any) error {
+	patch, err := json.Marshal(ops)
+	if err != nil {
+		return err
+	}
+	_, err = p.client.CoreV1().Nodes().Patch(ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{})
+	return err
 }
 
 // releaseUntrackedCordon handles the node that carries a cordon reason but no
@@ -883,6 +956,9 @@ func (p *Platform) ReleaseCordonOwners(ctx context.Context, node string, owners 
 // not match belongs to somebody else and is left alone — the same fail-closed
 // answer UncordonIfReason gives, which is where the actual write happens so the
 // live re-check and the restore rules stay in one place.
+//
+// The write is a single attempt against current. A 422 or a 409 is returned
+// as it is, so the caller re-reads the node and decides again.
 func (p *Platform) releaseUntrackedCordon(ctx context.Context, node string, current *corev1.Node, owners []string) (bool, error) {
 	reason, ours := current.Annotations[cordonReasonAnnotation]
 	if !ours {
@@ -903,7 +979,7 @@ func (p *Platform) releaseUntrackedCordon(ctx context.Context, node string, curr
 					"node", node, "annotation", cordonHandoffAnnotation)
 				return false, p.clearOurAnnotations(ctx, node, current)
 			}
-			return p.UncordonIfReason(ctx, node, reason)
+			return p.uncordonIfReason(ctx, node, current, reason)
 		}
 	}
 	return false, nil
@@ -1029,6 +1105,10 @@ func removeOurAnnotationOps(current *corev1.Node) []map[string]any {
 // nothing else — the node's unschedulable flag and any Karpenter pin stay as
 // the person holding it left them. Used when a takeover forbids the restore but
 // the node must not keep looking KubeNeuron-cordoned to the next janitor pass.
+//
+// A 422 or a 409 is returned, not dropped: the takeover or one of our
+// annotations moved under the write, and the caller re-reads the node. A
+// takeover removed in the meantime then takes the ordinary restore.
 func (p *Platform) clearOurAnnotations(ctx context.Context, node string, current *corev1.Node) error {
 	ops := append([]map[string]any{
 		annotationTestOp(cordonHandoffAnnotation, current.Annotations[cordonHandoffAnnotation], true),
@@ -1041,9 +1121,6 @@ func (p *Platform) clearOurAnnotations(ctx context.Context, node string, current
 		return err
 	}
 	_, err = p.client.CoreV1().Nodes().Patch(ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{})
-	if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
-		return nil // the takeover moved under us; the next pass re-reads
-	}
 	return err
 }
 
@@ -1055,14 +1132,19 @@ func (p *Platform) clearOurAnnotations(ctx context.Context, node string, current
 // been pruned, one halted remediation made every abandoned hold beside it
 // permanent — the owner set could never empty, and the mark is only cleared when
 // it does.
+//
+// A 422 or a 409 from the write is decided again on a fresh read (changeNode):
+// an owner that left in between is still not marked, and a write the API
+// does not take is returned as platform.ErrNodeChangeRefused.
 func (p *Platform) MarkCordonHeldIfOwner(ctx context.Context, node, owner string) (bool, error) {
-	current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("reading %s before marking its cordon held: %w", node, err)
-	}
+	return p.changeNode(ctx, node, "marking its cordon held", func(current *corev1.Node) (bool, error) {
+		return p.markCordonHeldIfOwner(ctx, node, current, owner)
+	})
+}
+
+// markCordonHeldIfOwner is one attempt of MarkCordonHeldIfOwner against
+// current.
+func (p *Platform) markCordonHeldIfOwner(ctx context.Context, node string, current *corev1.Node, owner string) (bool, error) {
 	raw, hasOwners := current.Annotations[cordonOwnersAnnotation]
 	if !hasOwners {
 		return false, nil // untracked cordon; MarkCordonHeldIfReason owns that case
@@ -1098,12 +1180,7 @@ func (p *Platform) MarkCordonHeldIfOwner(ctx context.Context, node, owner string
 		// it is what an operator greps for.
 		setAnnotationOp(cordonHeldAnnotation, "true"),
 	}
-	patch, _ := json.Marshal(ops)
-	if _, err := p.client.CoreV1().Nodes().Patch(
-		ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
-		if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
-			return false, nil // the test op lost the race; the next pass re-decides
-		}
+	if err := p.jsonPatchNode(ctx, node, ops); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -1116,15 +1193,18 @@ var _ platform.UnknownCordonKeeper = (*Platform)(nil)
 // It writes the held mark and the unknown-incident record in one patch, tested
 // against the owner set (or the reason, for an untracked cordon) and against
 // both records as read, so a hold that left or a verdict that landed since the
-// janitor's listing makes the write fail and the next pass decide again.
+// janitor's listing makes the write fail and the node is read again
+// (changeNode). A write the API does not take is returned as
+// platform.ErrNodeChangeRefused.
 func (p *Platform) MarkCordonUnknownIfOwner(ctx context.Context, node, owner string) (bool, error) {
-	current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("reading %s before keeping its cordon: %w", node, err)
-	}
+	return p.changeNode(ctx, node, "keeping its cordon", func(current *corev1.Node) (bool, error) {
+		return p.markCordonUnknownIfOwner(ctx, node, current, owner)
+	})
+}
+
+// markCordonUnknownIfOwner is one attempt of MarkCordonUnknownIfOwner against
+// current.
+func (p *Platform) markCordonUnknownIfOwner(ctx context.Context, node string, current *corev1.Node, owner string) (bool, error) {
 	rawUnknown, hasUnknown := current.Annotations[cordonUnknownOwnersAnnotation]
 	unknown, err := decodeCordonOwners(rawUnknown)
 	if err != nil {
@@ -1163,12 +1243,7 @@ func (p *Platform) MarkCordonUnknownIfOwner(ctx context.Context, node, owner str
 	ops = append(ops,
 		setAnnotationOp(cordonHeldAnnotation, "true"),
 		setAnnotationOp(cordonUnknownOwnersAnnotation, encodeCordonOwners(append(unknown, owner))))
-	patch, _ := json.Marshal(ops)
-	if _, err := p.client.CoreV1().Nodes().Patch(
-		ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
-		if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
-			return false, nil // the node moved under us; the next pass re-decides
-		}
+	if err := p.jsonPatchNode(ctx, node, ops); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -1193,32 +1268,34 @@ func (p *Platform) ClearUnknownCordonsReleasedByHand(ctx context.Context) ([]str
 			candidates = append(candidates, node.Name)
 		}
 	}
+	// A node whose write the API does not take keeps its bookkeeping, and the
+	// others are still cleared: the refusals come back together, each one
+	// naming its node.
 	var cleared []string
+	var refused []error
 	for _, name := range candidates {
-		current, err := p.client.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			return cleared, fmt.Errorf("reading %s before clearing its released cordon: %w", name, err)
-		}
-		if !releasedUnknownCordon(current) {
-			continue
-		}
-		ops, err := releasedUnknownCordonOps(current)
-		if err != nil {
-			return cleared, fmt.Errorf("reading the cordon owners of %s: %w", name, err)
-		}
-		patch, _ := json.Marshal(ops)
-		if _, err := p.client.CoreV1().Nodes().Patch(ctx, name, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
-			if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
-				continue // the node moved under us; the next pass re-reads
+		done, err := p.changeNode(ctx, name, "clearing its released cordon", func(current *corev1.Node) (bool, error) {
+			if !releasedUnknownCordon(current) {
+				return false, nil
 			}
-			return cleared, err
+			ops, err := releasedUnknownCordonOps(current)
+			if err != nil {
+				return false, fmt.Errorf("reading the cordon owners of %s: %w", name, err)
+			}
+			return true, p.jsonPatchNode(ctx, name, ops)
+		})
+		if errors.Is(err, platform.ErrNodeChangeRefused) {
+			refused = append(refused, platform.NodeChangeRefused{Node: name, Err: err})
+			continue
 		}
-		cleared = append(cleared, name)
+		if err != nil {
+			return cleared, errors.Join(append(refused, err)...)
+		}
+		if done {
+			cleared = append(cleared, name)
+		}
 	}
-	return cleared, nil
+	return cleared, errors.Join(refused...)
 }
 
 // releasedUnknownCordonOps is the write that follows a human's uncordon of a
@@ -1303,32 +1380,24 @@ func (p *Platform) UncordonedByHand(ctx context.Context) ([]platform.CordonedNod
 // KubeNeuron's record of the holds goes. The node is not cordoned again, not
 // even when the restore record says it was unschedulable before KubeNeuron,
 // which an incident's own release would restore.
+//
+// A 422 or a 409 from the write is decided again on a fresh read
+// (changeNode); a write the API does not take is returned as
+// platform.ErrNodeChangeRefused.
 func (p *Platform) DropHoldsUncordonedByHand(ctx context.Context, node string, owners []string) (bool, error) {
-	current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("reading %s before dropping the holds on it: %w", node, err)
-	}
-	if current.Spec.Unschedulable {
-		return false, nil // cordoned again: the pass over cordoned nodes decides
-	}
-	ops, err := p.uncordonedByHandOps(node, current, owners)
-	if err != nil || ops == nil {
-		return false, err
-	}
-	patch, err := json.Marshal(ops)
-	if err != nil {
-		return false, err
-	}
-	if _, err := p.client.CoreV1().Nodes().Patch(ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
-		if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
-			return false, nil // the node moved under us; the next pass re-reads
+	return p.changeNode(ctx, node, "dropping the holds on it", func(current *corev1.Node) (bool, error) {
+		if current.Spec.Unschedulable {
+			return false, nil // cordoned again: the pass over cordoned nodes decides
 		}
-		return false, err
-	}
-	return true, nil
+		ops, err := p.uncordonedByHandOps(node, current, owners)
+		if err != nil || ops == nil {
+			return false, err
+		}
+		if err := p.jsonPatchNode(ctx, node, ops); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
 }
 
 // uncordonedByHandOps is the write that drops leaving from the holds recorded
@@ -1385,14 +1454,19 @@ func (p *Platform) uncordonedByHandOps(node string, current *corev1.Node, leavin
 }
 
 // ForgetUnknownCordon implements platform.UnknownCordonKeeper.
+//
+// A 422 or a 409 from the write is decided again on a fresh read
+// (changeNode); a write the API does not take is returned as
+// platform.ErrNodeChangeRefused.
 func (p *Platform) ForgetUnknownCordon(ctx context.Context, node, owner string) error {
-	current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("reading %s before forgetting its kept cordon: %w", node, err)
-	}
+	_, err := p.changeNode(ctx, node, "forgetting its kept cordon", func(current *corev1.Node) (bool, error) {
+		return true, p.forgetUnknownCordon(ctx, node, current, owner)
+	})
+	return err
+}
+
+// forgetUnknownCordon is one attempt of ForgetUnknownCordon against current.
+func (p *Platform) forgetUnknownCordon(ctx context.Context, node string, current *corev1.Node, owner string) error {
 	rawUnknown := current.Annotations[cordonUnknownOwnersAnnotation]
 	unknown, err := decodeCordonOwners(rawUnknown)
 	if err != nil {
@@ -1419,14 +1493,7 @@ func (p *Platform) ForgetUnknownCordon(ctx context.Context, node, owner string) 
 	} else if _, held := current.Annotations[cordonHeldAnnotation]; held {
 		ops = append(ops, map[string]any{"op": "remove", "path": "/metadata/annotations/" + escapeJSONPointer(cordonHeldAnnotation)})
 	}
-	patch, _ := json.Marshal(ops)
-	if _, err := p.client.CoreV1().Nodes().Patch(ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
-		if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
-			return nil // the node moved under us; the next pass re-decides
-		}
-		return err
-	}
-	return nil
+	return p.jsonPatchNode(ctx, node, ops)
 }
 
 type janitorSnapshotKey struct{}
@@ -1730,11 +1797,32 @@ func reportUnreadableCordonSet(node, annotation, value string, err error) {
 // a decision made about its predecessor. A JSON Patch `test` op is the only way
 // to say that without a read-modify-write race, and it stays on the `patch`
 // verb this controller already holds.
+//
+// A 422 or a 409 is not an answer about whose cordon this is. The test op
+// fails with 422 when the reason was replaced, but so does a remove of an
+// annotation somebody took off after the read, and so does an admission
+// policy that refuses the write. The node is re-read and the decision made
+// again; after the last attempt the error is returned, so the caller does not
+// report a release that did not happen as nothing to release.
 func (p *Platform) UncordonIfReason(ctx context.Context, node, expectedReason string) (bool, error) {
-	current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
-	if err != nil {
-		return false, fmt.Errorf("reading %s before releasing its cordon: %w", node, err)
+	var lastErr error
+	for range cordonPatchAttempts {
+		current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
+		if err != nil {
+			return false, fmt.Errorf("reading %s before releasing its cordon: %w", node, err)
+		}
+		released, err := p.uncordonIfReason(ctx, node, current, expectedReason)
+		if !apierrors.IsInvalid(err) && !apierrors.IsConflict(err) {
+			return released, err
+		}
+		lastErr = err // the node moved under us: re-read and decide again
 	}
+	return false, fmt.Errorf("the cordon of node %s changed under every attempt to release it: %w", node, lastErr)
+}
+
+// uncordonIfReason is one attempt of UncordonIfReason against current. A 422
+// or a 409 from the write is returned as it is.
+func (p *Platform) uncordonIfReason(ctx context.Context, node string, current *corev1.Node, expectedReason string) (bool, error) {
 	if current.Annotations[cordonReasonAnnotation] != expectedReason {
 		return false, nil // replaced since we listed it; not ours to release
 	}
@@ -1782,11 +1870,6 @@ func (p *Platform) UncordonIfReason(ctx context.Context, node, expectedReason st
 	}
 	patch, _ := json.Marshal(ops)
 	if _, err := p.client.CoreV1().Nodes().Patch(ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
-		if apierrors.IsInvalid(err) {
-			// The test op failed: the reason changed between the Get and the
-			// Patch. Not an error — the next pass sees the new one.
-			return false, nil
-		}
 		return false, err
 	}
 	return true, nil
@@ -1803,13 +1886,14 @@ func (p *Platform) UncordonIfReason(ctx context.Context, node, expectedReason st
 // permanently once that incident is pruned, on the strength of a decision made
 // about a different incident.
 func (p *Platform) MarkCordonHeldIfReason(ctx context.Context, node, expectedReason string) (bool, error) {
-	current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("reading %s before marking its cordon held: %w", node, err)
-	}
+	return p.changeNode(ctx, node, "marking its cordon held", func(current *corev1.Node) (bool, error) {
+		return p.markCordonHeldIfReason(ctx, node, current, expectedReason)
+	})
+}
+
+// markCordonHeldIfReason is one attempt of MarkCordonHeldIfReason against
+// current.
+func (p *Platform) markCordonHeldIfReason(ctx context.Context, node string, current *corev1.Node, expectedReason string) (bool, error) {
 	if current.Annotations[cordonReasonAnnotation] != expectedReason {
 		return false, nil // replaced since we listed it; not ours to mark
 	}
@@ -1839,12 +1923,7 @@ func (p *Platform) MarkCordonHeldIfReason(ctx context.Context, node, expectedRea
 		"path":  "/metadata/annotations/" + escapeJSONPointer(cordonHeldAnnotation),
 		"value": "true",
 	}}
-	patch, _ := json.Marshal(ops)
-	if _, err := p.client.CoreV1().Nodes().Patch(
-		ctx, node, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
-		if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
-			return false, nil // the test op lost the race
-		}
+	if err := p.jsonPatchNode(ctx, node, ops); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -2149,7 +2228,14 @@ func (p *Platform) evictPod(ctx context.Context, pod *corev1.Pod, opts platform.
 	return p.client.PolicyV1().Evictions(pod.Namespace).Evict(ctx, eviction)
 }
 
-// waitDrained polls until no evictable pod remains on the node.
+// waitDrained polls until no evictable pod remains on the node, and no pod
+// without a controller that is already being deleted.
+//
+// The second kind is never evicted: unmanagedPod lets the drain past it
+// because its deletion was requested, and skipDuringDrain leaves it alone
+// without force. Through its grace period, or while a finalizer holds it, its
+// processes still run and can hold the GPU, so the drain is not done until it
+// is gone.
 func (p *Platform) waitDrained(ctx context.Context, node string, opts platform.DrainOptions, tick *time.Ticker) error {
 	defer tick.Stop()
 	for {
@@ -2157,21 +2243,30 @@ func (p *Platform) waitDrained(ctx context.Context, node string, opts platform.D
 		if err != nil {
 			return err
 		}
-		n := 0
+		var left []string
 		for i := range remaining {
-			if !skipDuringDrain(&remaining[i], opts.Force) {
-				n++
+			pod := &remaining[i]
+			if !skipDuringDrain(pod, opts.Force) || unmanagedTerminating(pod) {
+				left = append(left, pod.Namespace+"/"+pod.Name)
 			}
 		}
-		if n == 0 {
+		if len(left) == 0 {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("drain of %s timed out with %d pods remaining: %w", node, n, ctx.Err())
+			sort.Strings(left)
+			return fmt.Errorf("drain of %s timed out with %d pods remaining (%s): %w",
+				node, len(left), namesShown(left), ctx.Err())
 		case <-tick.C:
 		}
 	}
+}
+
+// unmanagedTerminating reports a pod with no controller whose deletion was
+// requested and that has not finished.
+func unmanagedTerminating(pod *corev1.Pod) bool {
+	return pod.DeletionTimestamp != nil && drainExclusion(pod) == platform.DrainExclusionUnmanaged
 }
 
 // NodeWorkloads lists pods on the node, each with its live UID, a copy of its
@@ -2184,15 +2279,18 @@ func (p *Platform) NodeWorkloads(ctx context.Context, node string) ([]platform.W
 	}
 	out := make([]platform.Workload, 0, len(pods))
 	for i := range pods {
+		claims, unrecorded := podClaimNames(&pods[i])
 		out = append(out, platform.Workload{
-			Name:           pods[i].Name,
-			Namespace:      pods[i].Namespace,
-			Kind:           "Pod",
-			UsesGPU:        podUsesGPU(&pods[i]),
-			DrainExclusion: drainExclusion(&pods[i]),
-			UID:            string(pods[i].UID),
-			Annotations:    copyAnnotations(pods[i].Annotations),
-			Node:           pods[i].Spec.NodeName,
+			Name:             pods[i].Name,
+			Namespace:        pods[i].Namespace,
+			Kind:             "Pod",
+			UsesGPU:          podHoldsGPU(&pods[i]),
+			DrainExclusion:   drainExclusion(&pods[i]),
+			UID:              string(pods[i].UID),
+			Annotations:      copyAnnotations(pods[i].Annotations),
+			Node:             pods[i].Spec.NodeName,
+			ResourceClaims:   claims,
+			UnrecordedClaims: unrecorded,
 		})
 	}
 	return out, nil
@@ -2243,6 +2341,78 @@ func (p *Platform) EvictWorkload(ctx context.Context, w platform.Workload) error
 			return fmt.Errorf("evicting %s/%s: %w", w.Namespace, w.Name, err)
 		}
 	}
+}
+
+// WaitWorkloadsGone polls the node's pods until none of ws is left on it. A
+// pod counts as left while an object with its namespace and name, and its UID
+// where ws carries one, is on the node and has not finished: a replacement
+// with the same name is a new object, and a finished pod holds no device.
+// When ctx ends first, also during a listing, it fails and names what is
+// left as last seen.
+func (p *Platform) WaitWorkloadsGone(ctx context.Context, node string, ws []platform.Workload) error {
+	if len(ws) == 0 {
+		return nil
+	}
+	left := make([]string, 0, len(ws))
+	for _, w := range ws {
+		left = append(left, w.Namespace+"/"+w.Name)
+	}
+	sort.Strings(left)
+	tick := time.NewTicker(drainPollInterval)
+	defer tick.Stop()
+	for {
+		pods, err := p.nodePods(ctx, node)
+		if err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("evicted pods still on %s: %d (%s): %w", node, len(left), namesShown(left), ctx.Err())
+			}
+			return err
+		}
+		left = workloadsLeft(pods, ws)
+		if len(left) == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("evicted pods still on %s: %d (%s): %w", node, len(left), namesShown(left), ctx.Err())
+		case <-tick.C:
+		}
+	}
+}
+
+// workloadsLeft returns, sorted, namespace/name of each of ws still running
+// among pods.
+func workloadsLeft(pods []corev1.Pod, ws []platform.Workload) []string {
+	var left []string
+	for _, w := range ws {
+		for i := range pods {
+			pod := &pods[i]
+			if pod.Namespace != w.Namespace || pod.Name != w.Name || (w.UID != "" && string(pod.UID) != w.UID) || podFinished(pod) {
+				continue
+			}
+			left = append(left, w.Namespace+"/"+w.Name)
+			break
+		}
+	}
+	sort.Strings(left)
+	return left
+}
+
+// podFinished reports a pod whose containers have all ended. Unlike
+// podTerminal, a pod that is only being deleted is not finished: through its
+// grace period its processes still hold the device.
+func podFinished(pod *corev1.Pod) bool {
+	return pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
+}
+
+// maxNamesShown bounds the pod names one error message carries.
+const maxNamesShown = 5
+
+func namesShown(names []string) string {
+	if len(names) <= maxNamesShown {
+		return strings.Join(names, ", ")
+	}
+	return strings.Join(names[:maxNamesShown], ", ") + ", …"
 }
 
 func (p *Platform) nodePods(ctx context.Context, node string) ([]corev1.Pod, error) {
@@ -2351,6 +2521,63 @@ func podUsesGPU(pod *corev1.Pod) bool {
 					}
 				}
 			}
+		}
+	}
+	return false
+}
+
+// podHoldsGPU reports whether a pod holds an accelerator the way the
+// evict_gpu_workload step and checkpoint coordination ask: through an
+// accelerator resource (podUsesGPU), or through a hostPath volume to the
+// device files. A DaemonSet or mirror pod with such a volume is node
+// infrastructure (device plugin, exporter, the agent itself) that Drain leaves
+// alone too; evicting it would only bring it back at once. A privileged
+// container with no such volume is not counted: its spec does not say that it
+// uses a GPU.
+func podHoldsGPU(pod *corev1.Pod) bool {
+	if podUsesGPU(pod) {
+		return true
+	}
+	if drainExclusion(pod) == platform.DrainExclusionInfrastructure {
+		return false
+	}
+	for _, volume := range pod.Spec.Volumes {
+		if volume.HostPath != nil && isAcceleratorDevicePath(volume.HostPath.Path) {
+			return true
+		}
+	}
+	return false
+}
+
+// acceleratorDevicePrefixes are the device files of the accelerators
+// isAcceleratorResource knows: NVIDIA (/dev/nvidia0, nvidiactl, nvidia-uvm,
+// nvidia-caps), AMD (/dev/kfd, /dev/dri), Intel (/dev/dri), Habana
+// (/dev/accel) and AWS Neuron (/dev/neuron0).
+// acceleratorDevicePrefixes name device files by their start (nvidia0,
+// nvidiactl, neuron0); acceleratorDevicePaths are a device file or directory
+// matched as itself or a path below it, so /dev/drive or /dev/accelerometer
+// does not count.
+var (
+	acceleratorDevicePrefixes = []string{"/dev/nvidia", "/dev/neuron"}
+	acceleratorDevicePaths    = []string{"/dev/kfd", "/dev/dri", "/dev/accel"}
+)
+
+// isAcceleratorDevicePath reports a hostPath that reaches accelerator device
+// files: /dev itself, a path starting with one of acceleratorDevicePrefixes,
+// or one of acceleratorDevicePaths or a path below it.
+func isAcceleratorDevicePath(path string) bool {
+	path = filepath.Clean(path)
+	if path == "/dev" {
+		return true
+	}
+	for _, prefix := range acceleratorDevicePrefixes {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	for _, dev := range acceleratorDevicePaths {
+		if path == dev || strings.HasPrefix(path, dev+"/") {
+			return true
 		}
 	}
 	return false

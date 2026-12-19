@@ -258,3 +258,24 @@ func TestAgentEventGPUIndexBelowMinusOneIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// An agent that reports persistence mode sends it as a device attribute, so
+// the controller's strict decoding accepts the report and keeps the
+// attribute, as every controller that decodes device attributes does.
+func TestAcceleratorReportRouteKeepsThePersistenceModeAttribute(t *testing.T) {
+	backend := &acceleratorReportBackend{}
+	body := strings.Replace(acceleratorReportBody(t, "node-a"), `"family":"gpu"`,
+		`"family":"gpu","attributes":{"nvidia.com/gpu-index":"0","nvidia.com/persistence-mode":"disabled"}`, 1)
+	if !strings.Contains(body, "persistence-mode") {
+		t.Fatalf("report body has no attribute: %s", body)
+	}
+	response := httptest.NewRecorder()
+	authenticatedAgentRoutes(backend).ServeHTTP(response, httptest.NewRequest(http.MethodPost, types.AgentAcceleratorReportPath, strings.NewReader(body)))
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204; body = %q", response.Code, response.Body.String())
+	}
+	if len(backend.reports) != 1 || len(backend.reports[0].Devices) != 1 ||
+		backend.reports[0].Devices[0].Attributes[types.DeviceAttributeNVIDIAPersistenceMode] != types.PersistenceModeDisabled {
+		t.Fatalf("reports = %+v, want the attribute kept", backend.reports)
+	}
+}

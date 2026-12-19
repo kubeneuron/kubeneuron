@@ -115,6 +115,36 @@ func TestActionResultRoundTrip(t *testing.T) {
 	}
 }
 
+// TestActionResultReadsTheDiagHeader: the diagnostic reading reaches the
+// backend only in its canonical form; any other value, such as a later
+// version's, is dropped and the result is recorded as before.
+func TestActionResultReadsTheDiagHeader(t *testing.T) {
+	body := `{"action_id":"act-1","ok":false,"error":"exit status 226","started_at":"2026-07-14T00:00:00Z","finished_at":"2026-07-14T00:00:01Z"}`
+	for value, want := range map[string]string{
+		"":                                   "",
+		"v1;result=fail;failed=software:29":  "v1;result=fail;failed=software:29",
+		"v1;result=pass":                     "v1;result=pass",
+		"v2;result=fail;failed=software:29":  "",
+		"v1;result=fail;failed=software:029": "",
+		"v1;result=fail;failed=Software,a b": "",
+	} {
+		backend := &actionBackend{queued: map[string]*types.QueuedAction{
+			"node-a": {Node: "node-a", Action: types.Action{ID: "act-1", Type: types.ActionRunDiag}, LeaseToken: "lease-a"},
+		}}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, types.AgentActionLeasePath+"/act-1/result", strings.NewReader(body))
+		req.Header.Set(types.AgentActionLeaseHeader, "lease-a")
+		req.Header.Set(types.AgentDiagResultHeader, value)
+		agentRoutesFor(backend, "node-a").ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("header %q: status = %d, body %s", value, rec.Code, rec.Body.String())
+		}
+		if len(backend.results) != 1 || backend.results[0].Diag != want {
+			t.Fatalf("header %q: results = %+v, want diag %q", value, backend.results, want)
+		}
+	}
+}
+
 // TestActionResultRoutesAnIDWithASlash: controllers of earlier versions queue a
 // health check's diagnostic as "healthcheck/<run ID>". Escaped, that ID is one
 // path segment and reaches the handler whole; unescaped, it is two segments

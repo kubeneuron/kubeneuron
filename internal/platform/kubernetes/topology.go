@@ -82,13 +82,14 @@ func extendedResourceValues(list corev1.ResourceList) map[string]int64 {
 // for an explicit spec.nodeName (see sliceLocality); any other locality
 // shape is reported as not observed rather than filtered out.
 //
-// ResourceClaim use is NOT read from resource.k8s.io at all. A claim is in
-// use on a node exactly when a Pod scheduled there references one, so the
-// observation lists the node's Pods (core/v1, the get/list/watch the
+// The observation does NOT read ResourceClaim use from resource.k8s.io. A
+// claim is in use on a node exactly when a Pod scheduled there references
+// one, so the observation lists the node's Pods (core/v1, the get/list/watch the
 // controller already holds) and inspects spec.resourceClaims. That keeps the
-// conditional RBAC grant at resourceslices alone: no resourceclaims or
-// resourceclaimtemplates read is ever taken or granted, and nothing in the
-// group is ever created, patched, updated, deleted or bound.
+// conditional RBAC grant at resourceslices alone: the observation takes no
+// resourceclaims or resourceclaimtemplates read (the base role's get on
+// resourceclaims is for ClaimsHoldGPU only), and nothing in the group is ever
+// created, patched, updated, deleted or bound.
 var (
 	draGroupVersion   = schema.GroupVersion{Group: "resource.k8s.io", Version: "v1"}
 	draResourceSlices = draGroupVersion.WithResource("resourceslices")

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -118,7 +119,7 @@ type NodeInCluster func(context.Context, string) (bool, error)
 // retain lease and emergency-stop semantics rather than inventing a second
 // dispatcher.
 type Manager struct {
-	healthCheckStopReason           func() decision.ReasonCode
+	healthCheckStopReason           func(ctx context.Context, node string) decision.ReasonCode
 	resources                       store.OperationalStore
 	workflow                        store.Store
 	buildSnapshot                   SnapshotBuilder
@@ -142,7 +143,7 @@ type Manager struct {
 // Options wires a Manager.  No nil dependency is silently replaced with an
 // in-memory fake: writes fail closed when durable backing is unavailable.
 type Options struct {
-	HealthCheckStopReason           func() decision.ReasonCode
+	HealthCheckStopReason           func(ctx context.Context, node string) decision.ReasonCode
 	Resources                       store.OperationalStore
 	Workflow                        store.Store
 	BuildSnapshot                   SnapshotBuilder
@@ -234,6 +235,10 @@ type Readiness struct {
 	// a topology builder, and absent on fleet pages and older controllers.
 	// It explains; it never changes the Decision above.
 	Topology *topology.Classification `json:"topology,omitempty"`
+	// Hints are notes on the node beside the Decision, from
+	// decision.Hints; absent without one and from older controllers. They
+	// never change the Decision above.
+	Hints []decision.Hint `json:"hints,omitempty"`
 }
 
 // ReadinessFilter is the fleet explorer's stable, read-only filter. Tenant
@@ -349,7 +354,10 @@ func (m *Manager) NodeReadiness(ctx context.Context, node string) (*Readiness, e
 	if err != nil {
 		return nil, err
 	}
-	return &Readiness{Node: node, Snapshot: snapshot, Decision: m.evaluateDecision("readiness", snapshot)}, nil
+	return &Readiness{
+		Node: node, Snapshot: snapshot, Decision: m.evaluateDecision("readiness", snapshot),
+		Hints: decision.Hints(snapshot),
+	}, nil
 }
 
 // NodeReadinessWithTopology is NodeReadiness plus the node's device topology
@@ -1871,7 +1879,7 @@ func (m *Manager) CreateHealthCheck(ctx context.Context, actor string, request H
 	if request.Profile == HealthCheckPassive {
 		snapshot.HealthCheckStopReason = ""
 	} else if m.healthCheckStopReason != nil {
-		snapshot.HealthCheckStopReason = m.healthCheckStopReason()
+		snapshot.HealthCheckStopReason = m.healthCheckStopReason(ctx, request.Node)
 	}
 	if request.Profile != HealthCheckPassive && snapshot.HealthCheckStopReason == "" {
 		if err := m.checkDiagnosticConcurrency(ctx, request.Node); err != nil {
@@ -2353,7 +2361,7 @@ func (m *Manager) reconcileQueuedHealthChecks(ctx context.Context, stopReason de
 			}
 			stopped := stopReason
 			if stopped == "" && m.healthCheckStopReason != nil {
-				stopped = m.healthCheckStopReason()
+				stopped = m.healthCheckStopReason(ctx, run.Node)
 			}
 			switch {
 			case errors.Is(err, store.ErrNotFound):
@@ -2367,7 +2375,7 @@ func (m *Manager) reconcileQueuedHealthChecks(ctx context.Context, stopReason de
 				run.State, run.Outcome, changed = "failed", "diagnostic action exhausted its lease retry budget", true
 			case queued.Attempts == 0 && stopped != "":
 				cancelUnissued = true
-				run.State, run.Outcome, changed = "cancelled", "This check was cancelled before the agent received it: "+decision.HealthCheckExplanation(stopped), true
+				run.State, run.Outcome, changed = "cancelled", "This check was cancelled before the agent received it: "+decision.HealthCheckExplanation(stopped, run.Node), true
 			case now.After(run.Deadline):
 				cancelUnissued = queued.Attempts == 0
 				run.State, changed = "timed_out", true
@@ -2513,18 +2521,97 @@ func diagnosticActionResultSummary(result *types.ActionResult) (state, outcome, 
 	if err == nil {
 		evidence = digestBytes(blob)
 	}
+	// The agent's reading of DCGM's result picks the sentence; the state
+	// comes from the exit status alone, as it did before the reading.
+	diag, read := types.ParseDiagResult(result.Diag)
 	if result.OK {
+		if read && diag.Passed {
+			return "completed", diagPassedOutcome, evidence
+		}
 		return "completed", "diagnostic action completed; raw result retained as restricted evidence", evidence
 	}
 	if result.Refusal == types.RefusalNoDCGMClient {
 		// A fixed text, not the agent's prose: the diagnostic never started.
 		return "failed", types.NoDCGMClientMessage, evidence
 	}
+	// Failed tests the agent read come first: DCGM's JSON can say "not
+	// supported" of a test it skipped, which is not the agent's capability.
+	if read && !diag.Passed {
+		return "failed", diagFailedOutcome(diag), evidence
+	}
 	combined := strings.ToLower(result.Error + "\n" + result.Output)
 	if strings.Contains(combined, "unsupported") || strings.Contains(combined, "not supported") {
 		return "failed", "diagnostic capability is unsupported by the reporting agent", evidence
 	}
 	return "failed", "diagnostic action failed; inspect restricted agent evidence by action ID", evidence
+}
+
+// dcgmErrorPersistenceMode is DCGM's error code (dcgmError_t) for a GPU whose
+// persistence mode is disabled.
+const dcgmErrorPersistenceMode = 29
+
+// maxDiagTestsShown is how many failed tests an outcome names.
+const maxDiagTestsShown = 3
+
+// The outcomes of a DCGM diagnostic the agent read, in product's words. They
+// name the test only: none says whether a GPU is healthy or faulty.
+const (
+	diagPassedOutcome      = "diagnostic completed; the DCGM tests that ran passed"
+	diagPersistenceOutcome = "DCGM's software test failed: DCGM reported that persistence mode is disabled for a GPU on the node. Whether persistence mode is on depends on how the driver was installed on the node: see docs/operations.md#gpu-persistence-mode-and-dcgms-software-test"
+)
+
+// diagTestNames are the DCGM tests an outcome names, in DCGM's own spelling
+// so that a user finds them in NVIDIA's documentation. A failed test outside
+// the list is counted, not named: its name comes from the node.
+var diagTestNames = map[string]bool{
+	"context_create":   true,
+	"diagnostic":       true,
+	"eud":              true,
+	"memory":           true,
+	"memory_bandwidth": true,
+	"nvbandwidth":      true,
+	"pcie":             true,
+	"pulse_test":       true,
+	"software":         true,
+	"targeted_power":   true,
+	"targeted_stress":  true,
+}
+
+// diagFailedOutcome is the outcome of a diagnostic whose result the agent
+// read as failed.
+func diagFailedOutcome(diag types.DiagResult) string {
+	// Persistence mode only when it is the whole story: the one failed test
+	// is software, with that code and no other.
+	if diag.Unnamed == 0 && len(diag.Failed) == 1 && diag.Failed[0].Name == "software" &&
+		slices.Equal(diag.Failed[0].Codes, []int{dcgmErrorPersistenceMode}) {
+		return diagPersistenceOutcome
+	}
+	var names []string
+	other := diag.Unnamed
+	for _, test := range diag.Failed {
+		if diagTestNames[test.Name] {
+			names = append(names, test.Name)
+		} else {
+			other++
+		}
+	}
+	switch {
+	case len(names) == 0 && other == 1:
+		return "a DCGM test failed"
+	case len(names) == 0:
+		return fmt.Sprintf("%d DCGM tests failed", other)
+	case len(names) == 1 && other == 0:
+		return "DCGM's " + names[0] + " test failed"
+	}
+	if len(names) > maxDiagTestsShown {
+		other += len(names) - maxDiagTestsShown
+		names = names[:maxDiagTestsShown]
+	}
+	if other > 0 {
+		names = append(names, fmt.Sprintf("%d more", other))
+	}
+	last := len(names) - 1
+	return "DCGM tests failed: " + strings.Join(names[:last], ", ") + " and " + names[last]
 }
 
 type SimulationRequest struct {

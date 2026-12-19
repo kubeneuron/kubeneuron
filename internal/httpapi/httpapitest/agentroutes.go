@@ -95,6 +95,11 @@ func DecodeResult(t testing.TB, r *http.Request) types.ActionResult {
 	if refusal := r.Header.Get(types.AgentActionRefusalHeader); types.KnownRefusal(refusal) {
 		res.Refusal = refusal
 	}
+	if diag := r.Header.Get(types.AgentDiagResultHeader); diag != "" {
+		if _, ok := types.ParseDiagResult(diag); ok {
+			res.Diag = diag
+		}
+	}
 	if res.ActionID != r.PathValue("id") {
 		t.Errorf("result for action %q posted to %q", res.ActionID, r.PathValue("id"))
 	}
