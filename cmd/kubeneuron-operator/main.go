@@ -153,18 +153,15 @@ func main() {
 			"namespace", namespace, "reason", access.GrantUnusable[namespace])
 	}
 
-	mgr, err := ctrl.NewManager(config, ctrl.Options{
-		Scheme:                  scheme,
-		LeaderElection:          *leaderElect,
-		LeaderElectionID:        "kubeneuron-operator.kubeneuron.io",
-		LeaderElectionNamespace: *leaderNamespace,
-		Metrics:                 metricsserver.Options{BindAddress: *metricsAddr},
-		HealthProbeBindAddress:  *probeAddr,
-		// The cache holds the operator's own objects in the installation
-		// namespaces it may work in, and no Secret.
-		Cache:  operator.CacheOptions(access.CacheNamespaces(namespaces), access.GrantUsable),
-		Client: client.Options{Cache: &client.CacheOptions{DisableFor: operator.UncachedObjects()}},
-	})
+	options := leaderElection(*leaderElect, *leaderNamespace)
+	options.Scheme = scheme
+	options.Metrics = metricsserver.Options{BindAddress: *metricsAddr}
+	options.HealthProbeBindAddress = *probeAddr
+	// The cache holds the operator's own objects in the installation
+	// namespaces it may work in, and no Secret.
+	options.Cache = operator.CacheOptions(access.CacheNamespaces(namespaces), access.GrantUsable)
+	options.Client = client.Options{Cache: &client.CacheOptions{DisableFor: operator.UncachedObjects()}}
+	mgr, err := ctrl.NewManager(config, options)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "creating manager:", err)
 		os.Exit(1)
@@ -249,6 +246,20 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "running manager:", err)
 		os.Exit(1)
+	}
+}
+
+// leaderElection is the operator's leader election. A leader that stops
+// gives up its Lease, so the next replica takes over at once instead of
+// waiting for the Lease to expire. That is safe because the manager stops
+// every runnable it started before it gives the Lease up, nothing else
+// writes to the API server, and main exits as soon as Start returns.
+func leaderElection(enabled bool, namespace string) ctrl.Options {
+	return ctrl.Options{
+		LeaderElection:                enabled,
+		LeaderElectionID:              "kubeneuron-operator.kubeneuron.io",
+		LeaderElectionNamespace:       namespace,
+		LeaderElectionReleaseOnCancel: true,
 	}
 }
 
