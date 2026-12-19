@@ -15,7 +15,8 @@
 #      ready, the VictoriaMetrics operator's CRDs are Established and it rolls
 #      out, and every observability object it creates exists and becomes
 #      ready, after the README's webhook-token steps for a cluster without
-#      KubeNeuron and, with the same token, for one with it;
+#      KubeNeuron; the copy for an installed KubeNeuron runs last, over the
+#      Alertmanager Secret step 3 made, which holds the same token;
 #   2. the two token Secrets hold the same 64-hex-digit token;
 #   3. the GPU Operator, Node Feature Discovery (NFD) master and gc run, and
 #      the NFD worker runs on every node;
@@ -43,8 +44,10 @@
 # checked, as no KubeNeuron is installed: delivery on the kubeneuron webhook
 # receiver; the README's step 4 creates the kube-neuron namespace and its
 # token Secret, and the copy for an installed KubeNeuron reads that Secret.
-# Not checked either: the README's port-forward checks, upgrade and removal
-# steps.
+# That copy finds the Alertmanager Secret already holding the same token, so
+# the path where it creates that Secret, as after a KubeNeuron installed
+# first, is not run. Not checked either: the README's port-forward checks,
+# upgrade and removal steps.
 #
 # kind nodes share the PCI bus of the machine that runs them. On a machine
 # with an NVIDIA GPU the operator would deploy the driver container onto it,

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -128,6 +129,29 @@ func TestProgramRefusesChangedReadme(t *testing.T) {
 			_, err := program(tc.change(t), defaultReadme)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("error %v, want one containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A fence inside a list item is indented; the program reads only fences at
+// column 0, so it must refuse such a block, not drop it.
+func TestProgramRefusesIndentedBlock(t *testing.T) {
+	md := readme(t)
+	at := strings.Index(md, "### 4. KubeNeuron\n")
+	if at < 0 || !strings.Contains(md[:at], sectionHeading) {
+		t.Fatal("no step 4 heading in the section")
+	}
+	for _, tc := range []struct{ name, fence string }{
+		{"spaces", "   ```sh"}, {"tab", "\t```sh"}, {"no language", "  ```"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := md[:at] + "1. Check the pods:\n\n" + tc.fence + "\n   kubectl get pods\n   ```\n\n" + md[at:]
+			line := strings.Count(md[:at], "\n") + 3
+			_, err := program(changed, defaultReadme)
+			want := fmt.Sprintf("line %d: a fence that does not start at column 0", line)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("error %v, want one containing %q", err, want)
 			}
 		})
 	}

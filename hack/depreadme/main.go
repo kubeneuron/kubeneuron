@@ -6,7 +6,8 @@
 //
 // Every sh block of the section must be one this program knows by its "### "
 // heading and its first line; it fails on a block it does not know, on a
-// known block that is missing and on a block in another language. The only
+// known block that is missing, on a block in another language and on a fence
+// that does not start at column 0, which it would not read. The only
 // change it makes to a block is to drop the lines of skipLines, and each of
 // those must match one whole line of the section exactly once.
 package main
@@ -91,6 +92,8 @@ func sectionBlocks(md string) ([]fenced, error) {
 			heading = line
 		case in && strings.HasPrefix(line, "```"):
 			cur = &fenced{heading: heading, info: strings.TrimPrefix(line, "```"), line: i + 1}
+		case in && strings.HasPrefix(strings.TrimLeft(line, " \t"), "```"):
+			return nil, fmt.Errorf("line %d: a fence that does not start at column 0; the section's blocks must start there", i+1)
 		}
 	}
 	if !found {
