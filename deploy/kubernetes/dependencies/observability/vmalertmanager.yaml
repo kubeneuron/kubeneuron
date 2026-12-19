@@ -11,11 +11,11 @@ spec:
     tag: v0.32.2
     pullPolicy: IfNotPresent
   replicaCount: 1
-  # The controller webhook is never anonymous: copy the installation's
-  # webhook-token Secret into this namespace so Alertmanager can present it
-  # (Secrets are namespace-local):
-  #   kubectl -n kube-neuron get secret kubeneuron-alertmanager-webhook-token -o yaml \
-  #     | sed 's/namespace: kube-neuron/namespace: kubeneuron-monitoring/' | kubectl apply -f -
+  # The controller webhook is never anonymous: Alertmanager presents the
+  # token from this Secret, which must hold the same token as the
+  # KubeNeuron installation's webhook-token Secret (Secrets are
+  # namespace-local). See "Install in dependency order", steps 3 and 4,
+  # in ../README.md.
   secrets:
     - kubeneuron-alertmanager-webhook-token
   # No persistent Alertmanager storage is configured in this preview profile;
