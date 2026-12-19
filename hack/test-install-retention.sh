@@ -632,4 +632,31 @@ done
 uninstall --delete-data --yes
 [[ -z $("$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-admin" --ignore-not-found -o name) ]] || fail "uninstall left the panel password Secret"
 [[ -z $(secret_uid "$name-panel-users") ]] || fail "uninstall left the panel account the installer created"
-echo 'installer retention PASS: confirmation, state/PVC identity, reinstall, legacy scoping, foreign resources, metrics claim scoping, explicit deletion, the Secrets kept and deleted, objects that changed after the uninstall read them, the installation itself among them, a reinstall over Secrets without labels, and the panel password Secret'
+
+# A first installation into a namespace the user made, with a webhook-token
+# Secret the user made, as the dependency profile's README has them made
+# before KubeNeuron: the installer takes that token as it is, does not print
+# it, still under bash -x, and its uninstall keeps the Secret and says so.
+unset panel_admin
+"$KUBECTL_BIN" delete namespace "$namespace" --wait --timeout=180s >/dev/null
+"$KUBECTL_BIN" create namespace "$namespace" >/dev/null
+openssl rand -hex 32 | tr -d '\n' >"$work/webhook-token"
+"$KUBECTL_BIN" -n "$namespace" create secret generic "$name-webhook-token" --from-file=token="$work/webhook-token" >/dev/null
+webhook_uid=$(secret_uid "$name-webhook-token")
+install
+[[ $(secret_uid "$name-webhook-token") == "$webhook_uid" ]] || fail "a first installation replaced the webhook-token Secret the user made"
+"$KUBECTL_BIN" -n "$namespace" get secret "$name-webhook-token" -o jsonpath='{.data.token}' | base64 --decode | cmp -s - "$work/webhook-token" ||
+	fail "a first installation changed the token in the webhook-token Secret the user made"
+labels=$("$KUBECTL_BIN" -n "$namespace" get secret "$name-webhook-token" -o jsonpath='{.metadata.labels}') ||
+	fail "cannot read the labels of the webhook-token Secret the user made"
+[[ $labels != *'"kubeneuron.io/installed-by"'* && $labels != *'"kubeneuron.io/installation"'* ]] ||
+	fail "a first installation put its labels on the webhook-token Secret the user made"
+[[ $("$KUBECTL_BIN" get kubeneuron "$name" -o jsonpath='{.spec.notifications.webhookToken.name}') == "$name-webhook-token" ]] ||
+	fail "the installation does not use the webhook-token Secret the user made"
+if grep -Fq -f "$work/webhook-token" "$work/install.log"; then fail "the installer printed the token of the webhook-token Secret the user made"; fi
+uninstall --delete-data --yes >"$work/uninstall-user-token.log" 2>&1 || fail "uninstall over the webhook-token Secret the user made failed (log withheld)"
+[[ $(secret_uid "$name-webhook-token") == "$webhook_uid" ]] || fail "uninstall deleted the webhook-token Secret the user made"
+grep -Fq "kept secret/$name-webhook-token: no install.sh label" "$work/uninstall-user-token.log" || fail "uninstall did not name the webhook-token Secret the user made as kept"
+if grep -Fq -f "$work/webhook-token" "$work/uninstall-user-token.log"; then fail "uninstall printed the token of the webhook-token Secret the user made"; fi
+"$KUBECTL_BIN" -n "$namespace" delete secret "$name-webhook-token" >/dev/null
+echo 'installer retention PASS: confirmation, state/PVC identity, reinstall, legacy scoping, foreign resources, metrics claim scoping, explicit deletion, the Secrets kept and deleted, objects that changed after the uninstall read them, the installation itself among them, a reinstall over Secrets without labels, the panel password Secret, and a first installation over a webhook-token Secret the user made'
