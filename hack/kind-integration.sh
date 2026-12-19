@@ -125,10 +125,12 @@ KEEP_RESOURCES=${KEEP_RESOURCES:-0}
 BUILD_IMAGES=${BUILD_IMAGES:-1}
 # main: everything but the installer suite; installer: only that suite (after
 # the shared cluster, CRD and operator setup); all: both, one after the other.
+# installer-retention, installer-quiet and installer-managed: one part of the
+# installer suite each, so CI can run the parts on clusters of their own.
 INTEGRATION_SUITE=${INTEGRATION_SUITE:-all}
 case $INTEGRATION_SUITE in
-main | functional | tls | installer | all) ;;
-*) echo "integration: INTEGRATION_SUITE must be main, functional, tls, installer or all" >&2; exit 2 ;;
+main | functional | tls | installer | installer-retention | installer-quiet | installer-managed | all) ;;
+*) echo "integration: INTEGRATION_SUITE must be main, functional, tls, installer, installer-retention, installer-quiet, installer-managed or all" >&2; exit 2 ;;
 esac
 WORKER_NODES=${WORKER_NODES:-2}
 TIMEOUT_SECONDS=${TIMEOUT_SECONDS:-240}
@@ -5022,7 +5024,7 @@ if ((created_cluster)); then
 	"$KUBECTL_BIN" -n kube-system set resources daemonset/kindnet \
 		--limits=memory=256Mi --requests=memory=50Mi >/dev/null
 	"$KUBECTL_BIN" -n kube-system rollout status daemonset/kindnet --timeout="${TIMEOUT_SECONDS}s" >/dev/null
-	if [[ $INTEGRATION_SUITE != tls && $INTEGRATION_SUITE != installer ]]; then
+	if [[ $INTEGRATION_SUITE != tls && $INTEGRATION_SUITE != installer* ]]; then
 		install_role_group_token
 	fi
 fi
@@ -5133,32 +5135,70 @@ exercise_namespace_not_permitted
 # The installer suite: its lifecycle, the Managed metrics path it writes,
 # what a person sees after a default installation and the quickstart's
 # commands as written, on the same cluster setup, then stop. CI runs it as
-# its own job beside the rest, which the four would push past the job's time
-# limit.
-if [[ $INTEGRATION_SUITE == installer || $INTEGRATION_SUITE == all ]]; then
+# three jobs beside the rest, one part each on a cluster of its own; the
+# installer suite runs the three parts one after the other.
+installer_part() { [[ $INTEGRATION_SUITE == installer || $INTEGRATION_SUITE == all || $INTEGRATION_SUITE == "installer-$1" ]]; }
+# What an uninstall with --delete-data of the default installation leaves:
+# none of its own objects, so the next installation of the same name starts
+# on a cluster without one.
+assert_default_installation_removed() {
+	local kind left
+	[[ -z $("$KUBECTL_BIN" get kubeneuron kubeneuron --ignore-not-found -o name) ]] ||
+		die "uninstall --delete-data left the kubeneuron resource of the default installation"
+	for kind in secret configmap pvc; do
+		left=$("$KUBECTL_BIN" -n kube-neuron get "$kind" \
+			-l kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation=kubeneuron -o name)
+		[[ -z $left ]] || die "uninstall --delete-data left what the default installation created: $left"
+	done
+	for left in kubeneuron-controller-state kubeneuron-metrics-store; do
+		[[ -z $("$KUBECTL_BIN" -n kube-neuron get pvc "$left" --ignore-not-found -o name) ]] ||
+			die "uninstall --delete-data left PVC kube-neuron/$left"
+	done
+}
+# One installation at a time: agents share a node-local state directory.
+if installer_part retention; then
 	INSTALL_TEST_NAME="${ROOT_NAME}-retention" KUBECTL_BIN="$KUBECTL_BIN" \
 		CONTROLLER_IMAGE="$CONTROLLER_IMAGE" AGENT_IMAGE="$AGENT_IMAGE" \
 		bash "$REPO_ROOT/hack/test-install-retention.sh"
-	# One installation at a time: agents share a node-local state directory.
-	# The default installation comes right after the retention test, whose
-	# last uninstall deletes the data.
+fi
+# The default installation, removed with its data, then the default
+# installation again from the quickstart's first command: the order is the
+# point of this part, which an installation of the same name after an
+# uninstall must survive.
+if installer_part quiet; then
 	KUBECTL_BIN="$KUBECTL_BIN" DOCKER_BIN="$DOCKER_BIN" JQ_BIN="$JQ_BIN" CLUSTER_NAME="$CLUSTER_NAME" \
 		CONTROLLER_IMAGE="$CONTROLLER_IMAGE" AGENT_IMAGE="$AGENT_IMAGE" \
 		bash "$REPO_ROOT/hack/test-install-quiet.sh"
-	# The quickstart from its first command, on a cluster without an
-	# installation again: the quiet test's uninstall deletes the data.
+	assert_default_installation_removed
 	KUBECTL_BIN="$KUBECTL_BIN" KIND_BIN="$KIND_BIN" DOCKER_BIN="$DOCKER_BIN" JQ_BIN="$JQ_BIN" CLUSTER_NAME="$CLUSTER_NAME" \
 		CONTROLLER_IMAGE="$CONTROLLER_IMAGE" AGENT_IMAGE="$AGENT_IMAGE" OPERATOR_IMAGE="$OPERATOR_IMAGE" \
 		bash "$REPO_ROOT/hack/test-quickstart.sh"
+	assert_default_installation_removed
+fi
+if installer_part managed; then
 	MANAGED_TEST_NAME="${ROOT_NAME}-managed" KUBECTL_BIN="$KUBECTL_BIN" \
 		KIND_BIN="$KIND_BIN" DOCKER_BIN="$DOCKER_BIN" JQ_BIN="$JQ_BIN" CLUSTER_NAME="$CLUSTER_NAME" \
 		CONTROLLER_IMAGE="$CONTROLLER_IMAGE" AGENT_IMAGE="$AGENT_IMAGE" \
 		bash "$REPO_ROOT/hack/test-managed-observability.sh"
-	if [[ $INTEGRATION_SUITE == installer ]]; then
-		note "PASS (installer suite): installer retention and re-run, a quiet default installation on a synthetic GPU, the quickstart's commands as written, and the Managed metrics path on synthetic DCGM input"
-		exit 0
-	fi
 fi
+case $INTEGRATION_SUITE in
+installer)
+	note "PASS (installer suite): installer retention and re-run, a quiet default installation on a synthetic GPU, the quickstart's commands as written, and the Managed metrics path on synthetic DCGM input"
+	exit 0
+	;;
+installer-retention)
+	note "PASS (installer suite, retention part): installer retention and re-run"
+	exit 0
+	;;
+installer-quiet)
+	note "PASS (installer suite, quiet part): a quiet default installation on a synthetic GPU, removed with its data, then the quickstart's commands as written"
+	exit 0
+	;;
+installer-managed)
+	note "PASS (installer suite, managed part): the Managed metrics path on synthetic DCGM input"
+	exit 0
+	;;
+esac
 
 smoke_manifest="$work_dir/operator-smoke.yaml"
 sed -e "s|@CONTROLLER_IMAGE@|$CONTROLLER_IMAGE|g" \

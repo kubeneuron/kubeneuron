@@ -56,6 +56,8 @@ func TestGroupCoverage(t *testing.T) {
 			installer = append(installer, row.Suite)
 		}
 	}
+	// The installer suite, one part per job.
+	installer = append(installer, ci.Jobs["kind-installer-parts"].Strategy.Matrix.Suite...)
 	slices.Sort(want)
 	matches := func(groups []string) bool {
 		got := append(slices.Clone(groups), installer...)

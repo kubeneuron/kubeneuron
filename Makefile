@@ -13,7 +13,7 @@ KUBECTL   ?= kubectl
 KIND_CLUSTER_NAME ?= kubeneuron-integration
 KIND_KUBECONFIG   ?= /tmp/$(KIND_CLUSTER_NAME).kubeconfig
 # all runs all leaf suites; main runs functional and tls.
-INTEGRATION_LEAF_SUITES := functional tls installer
+INTEGRATION_LEAF_SUITES := functional tls installer-retention installer-quiet installer-managed
 INTEGRATION_SUITE ?= all
 
 BINARIES := kubeneuron-operator kubeneuron-controller kubeneuron-agent kubeneuronctl
