@@ -1,6 +1,6 @@
 # KubeNeuron external dependency profile
 
-The manifests in this directory install third-party software that is not part of KubeNeuron, including the NVIDIA GPU Operator and the NVIDIA driver, container toolkit and DCGM exporter images, VictoriaMetrics, Node Feature Discovery and others. Each is provided by its own vendor under its own licence terms; some, such as the NVIDIA driver, are proprietary. Your cluster pulls these images directly from the vendors' registries, and by installing them you accept their terms. KubeNeuron does not redistribute them.
+The manifests in this directory install third-party software that is not part of KubeNeuron, including the NVIDIA GPU Operator and the NVIDIA driver, container toolkit and DCGM exporter images, VictoriaMetrics, Node Feature Discovery and others. Each is provided by its own vendor under its own licence terms; some, such as the NVIDIA driver, are proprietary. Your cluster pulls these images directly from the vendors' registries, and by installing them you accept their terms. KubeNeuron does not redistribute them. The NVIDIA images, the driver among them, come from NVIDIA's registry `nvcr.io` under NVIDIA's own licence terms; the lock names them by tag only, with no digest.
 
 This directory is a version-pinned reference profile for the upstream
 components that supply GPU telemetry, metric storage, rule evaluation, and
@@ -19,11 +19,11 @@ These resources are not owned by the KubeNeuron reconciler:
 - A cluster administrator owns installation, platform-specific settings,
   backup, upgrades, and removal of both upstream operators.
 
-The KubeNeuron API reserves `Managed` for future upstream-resource discovery,
-but the operator rejects it because that discovery/readiness path does
-not exist. Even though dedicated upstream operators own this profile, declare
-its endpoints to KubeNeuron as `External`. Deleting a `KubeNeuron` custom
-resource does not delete anything in this directory.
+KubeNeuron does not install, change or watch the resources of this profile.
+Even though dedicated upstream operators own them, declare the profile's
+endpoints to KubeNeuron as `External`; `spec.observability.alertmanager`
+accepts only `External`. Deleting a `KubeNeuron` custom resource does not
+delete anything in this directory.
 
 Do not install this profile together with `deploy/kubernetes/base`. The older
 static stack contains duplicate dcgm-exporter, VictoriaMetrics, vmalert, and
@@ -32,7 +32,11 @@ Alertmanager workloads with different versions and service names.
 ## Locked versions
 
 The machine-readable source of truth is [versions.lock.yaml](versions.lock.yaml).
-The lock was verified against the official artifacts on 2026-07-11.
+On 2026-12-19 the four files in the lock were downloaded from the addresses
+in the lock and their SHA-256 compared with the lock, the seven image digests
+in the lock were compared with the digest each registry returns for the tag,
+and every image tag in the lock was found in its registry, the NVIDIA driver
+tag with the `ubuntu22.04` and `ubuntu24.04` suffixes.
 
 | Component | Pin | Installation source |
 |---|---:|---|
@@ -44,23 +48,56 @@ The lock was verified against the official artifacts on 2026-07-11.
 | NVIDIA Device Plugin / GPU Feature Discovery | `v0.19.3` | GPU Operator chart value |
 | NVIDIA dcgm-exporter | `4.5.3-4.8.2-distroless` | GPU Operator chart value |
 | NVIDIA MIG Manager | `v0.14.5` | GPU Operator chart value |
+| NVIDIA DCGM | `4.5.2-1-ubuntu22.04` | GPU Operator chart value; off in this profile (`dcgm.enabled: false`) |
 | VictoriaMetrics Operator | `v0.73.1` | Upstream no-webhook release manifest |
 | VictoriaMetrics, vmagent, and vmalert | `v1.157.0` | Explicit custom-resource image tags |
 | Alertmanager | `v0.32.2` | Explicit custom-resource image tag |
+| OpenTelemetry Collector (k8s distribution) | `0.165.0` | Not installed by this profile; default image of the collector the KubeNeuron operator runs when `spec.observability.collector.mode` is `Managed` |
+| vmalert-tool | `v1.157.0` | Not installed by this profile; runs the alert-rule tests of this repository |
+| Prometheus (`promtool`) | `v3.16.0` | Not installed by this profile; checks the rule files and dashboards of this repository |
+| Grafana | `12.4.17` | Not installed by this profile; see below |
+| Kueue manifest and image | `v0.20.11` | Not installed by this profile; used by the workload examples' kind test |
+| KubeRay operator chart | `1.7.1` | Not installed by this profile; used by the workload examples' kind test |
+| Ray (CPU image) | `2.60.0-py311-cpu` | Not installed by this profile; the image of the KubeRay checkpoint example, and used by the workload examples' kind test |
 
 The locked GPU Operator chart SHA-256 is
 `59abb5852a24b3ae0ef757bfea3051f419acbf559ee5efd72f0672d28af56a68`.
 The locked VictoriaMetrics Operator manifest SHA-256 is
 `28f0ab848df7a00f9d46685cd2864024a0d998df4840bb9a1fce471dd4163628`.
 
-The chart and release manifest are checksum-locked. Container images are
-version-tagged, not digest-pinned; mirror and digest-pin them before using this
-profile in a supply-chain environment that requires immutable images.
+The lock holds a SHA-256 for the four downloaded files: the GPU Operator
+chart, the VictoriaMetrics Operator manifest, the Kueue manifest and the
+KubeRay operator chart. The manifests of this profile name every container
+image by version tag, not by digest. The lock records a digest for seven
+images (VictoriaMetrics, vmalert, vmalert-tool, Prometheus, the OpenTelemetry
+Collector, Grafana and Ray); the profile's manifests do not use those digests.
+Pin the images by digest yourself before you use this profile where images
+must be immutable.
 
 The lock also carries an `images.grafana` entry (tag plus digest). The profile
-installs no Grafana; that pin is consumed only by the kind GPU observability
-fixture (`test/integration/gpu-observability/`), which provisions the
-checked-in `deploy/grafana` boards into that exact image.
+installs no Grafana. The same image is the default image of the Grafana that
+the KubeNeuron operator runs when `spec.observability.grafana.mode` is
+`Managed`, unless the operator is started with its `--grafana-image` flag, and
+the kind GPU observability fixture (`test/integration/gpu-observability/`)
+provisions the checked-in `deploy/grafana` boards into it. Grafana is licensed
+under AGPL-3.0; your cluster pulls the image from its publisher, and
+KubeNeuron does not redistribute or change it.
+
+The automated checks of this repository read these files, compare the values,
+the manifests and this README with the lock, and check the files that the
+`observability/` kustomization lists. A kind test
+(`make test-dependencies-profile-kind`) installs the profile on a kind cluster
+that has no GPU and no KubeNeuron: the GPU Operator with this profile's
+values, the VictoriaMetrics Operator and the observability resources. It
+checks that the rules load without an error and that the
+`KubeNeuronControllerDown` alert reaches Alertmanager. It does not run the
+driver, the container toolkit, the device plugin, GPU Feature Discovery,
+dcgm-exporter or the MIG manager: they need a GPU node. In CI this test is an
+optional job: it reports and does not block. `hack/hw-e2e.sh` installs a
+variant of this profile (`driver.enabled=false`, `dcgm.enabled=true`) on a
+cluster with GPU nodes; it runs only when started by hand, or from a weekly
+schedule that is off unless a repository variable turns it on, and each run
+waits for a person's approval.
 
 ## What this profile installs
 
@@ -98,21 +135,33 @@ The generated in-cluster integration endpoints are:
 | Alertmanager | `http://vmalertmanager-kubeneuron.kubeneuron-monitoring.svc:9093` |
 | Controller webhook target | `http://kubeneuron-controller.kube-neuron.svc:8080/api/v1/webhooks/alertmanager` |
 
-For a KubeNeuron custom resource that uses this profile, declare each
-observability dependency as an external endpoint and use the first two
-addresses:
+For a KubeNeuron custom resource that uses this profile, keep the KubeNeuron
+collector off and declare the store and Alertmanager of this profile as
+external endpoints. If you want the Grafana that the KubeNeuron operator runs,
+point its datasource at the same store:
 
 ```yaml
 observability:
-  victoriaMetrics:
+  collector: {mode: Disabled}
+  store:
     mode: External
     endpoint: http://vmsingle-kubeneuron.kubeneuron-monitoring.svc:8429
+  grafana:
+    mode: Managed
+    datasource: {url: http://vmsingle-kubeneuron.kubeneuron-monitoring.svc:8429}
   alertmanager:
     mode: External
     endpoint: http://vmalertmanager-kubeneuron.kubeneuron-monitoring.svc:9093
 ```
 
-The repository sample uses these same profile endpoints.
+The repository sample (`config/samples/kubeneuron_v1alpha1_kubeneuron.yaml`)
+carries the collector, store and Grafana lines above as comments, beside its
+default of a Managed collector, store and Grafana, and names this profile's
+Alertmanager endpoint. While the collector is `Disabled`, KubeNeuron sends no
+metrics to `store.endpoint`; the address above is the store's query address,
+the one the Grafana datasource uses. The field is described as an OTLP/HTTP
+base URL, which for VictoriaMetrics ends in `/opentelemetry`: a `Managed`
+collector would need that form, and this profile was not run with one.
 
 ## Prerequisites and decisions
 
@@ -619,7 +668,7 @@ until they have finalized their custom resources.
 
 VMSingle retains metrics for 30 days but this profile provides no backup job.
 Alertmanager has no persistent volume, so silences and notification state are
-ephemeral. Mirror and digest-pin the images before relying on this profile in production.
+ephemeral. Pin the images by digest before relying on this profile in production.
 
 ## Deliberate exclusions
 
@@ -636,7 +685,8 @@ ephemeral. Mirror and digest-pin the images before relying on this profile in pr
   computing operands: explicitly disabled in the base values; enable and pin
   them only in a reviewed platform-specific overlay.
 - KubeNeuron operator/controller/agent images: built and released separately;
-  their current development samples still use mutable tags.
+  the repository sample names the controller and agent images by release
+  tag, not by digest.
 - KubeNeuron-agent alert rules: excluded until their metrics path exists, as
   described above.
 

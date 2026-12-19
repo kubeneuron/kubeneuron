@@ -258,6 +258,13 @@ func TestManifestPinsMatchLock(t *testing.T) {
 func readmeTableRows(t *testing.T, lock fullLock) map[string][]string {
 	t.Helper()
 	tag := func(name string) string { return lock.image(t, name).ref() }
+	// One Pin cell for two lock entries holds only while both name it.
+	same := func(a, b string) string {
+		if a != b {
+			t.Errorf("lock pins %s and %s for one README row", a, b)
+		}
+		return a
+	}
 	return map[string][]string{
 		"NVIDIA GPU Operator chart and operator/validator": {lock.artifact(t, "nvidiaGpuOperatorChart").Version},
 		"Node Feature Discovery chart/image":               {lock.Charts["nodeFeatureDiscovery"].Version, tag("nodeFeatureDiscovery")},
@@ -270,6 +277,14 @@ func readmeTableRows(t *testing.T, lock fullLock) map[string][]string {
 		"VictoriaMetrics Operator":                         {lock.artifact(t, "victoriaMetricsOperatorManifest").Version},
 		"VictoriaMetrics, vmagent, and vmalert":            {tag("victoriaMetricsSingle")},
 		"Alertmanager":                                     {tag("prometheusAlertmanager")},
+		"NVIDIA DCGM":                                      {tag("nvidiaDcgm")},
+		"OpenTelemetry Collector (k8s distribution)":       {tag("otelCollectorK8s")},
+		"vmalert-tool":                                     {tag("victoriaMetricsAlertTool")},
+		"Prometheus (`promtool`)":                          {tag("prometheusTool")},
+		"Grafana":                                          {tag("grafana")},
+		"Kueue manifest and image":                         {same(lock.artifact(t, "kueueManifest").Version, tag("kueue"))},
+		"KubeRay operator chart":                           {lock.artifact(t, "kuberayOperatorChart").Version},
+		"Ray (CPU image)":                                  {tag("rayCpu")},
 	}
 }
 

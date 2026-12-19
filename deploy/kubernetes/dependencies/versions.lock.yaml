@@ -1,6 +1,6 @@
 # Machine-readable dependency snapshot. This is not a Kubernetes object.
 schemaVersion: 1
-verifiedAt: "2026-07-11"
+verifiedAt: "2026-12-19"
 
 artifacts:
   nvidiaGpuOperatorChart:
