@@ -375,3 +375,26 @@ func equal(t *testing.T, what, got, want string) {
 		t.Errorf("%s: %s is %q, want %q", versionsLockPath, what, got, want)
 	}
 }
+
+// The kind GPU observability fixture runs the lock's Grafana image, by tag
+// and digest.
+func TestGrafanaFixtureMatchesLock(t *testing.T) {
+	const fixture = "test/integration/gpu-observability/grafana.yaml"
+	img := loadFullLock(t).image(t, "grafana")
+	if img.Digest == "" {
+		t.Fatalf("%s: images.grafana has no digest", versionsLockPath)
+	}
+	want := img.Repository + ":" + img.Tag + "@" + img.Digest
+	var images []string
+	for _, doc := range yamlDocs(t, readFile(t, fixture), fixture) {
+		containers, _ := dig(doc, "spec", "template", "spec", "containers").([]any)
+		for _, c := range containers {
+			if c, ok := c.(map[string]any); ok && str(c["name"]) == "grafana" {
+				images = append(images, str(c["image"]))
+			}
+		}
+	}
+	if len(images) != 1 || images[0] != want {
+		t.Errorf("%s: grafana containers run %q, want one running the lock's %s", fixture, images, want)
+	}
+}

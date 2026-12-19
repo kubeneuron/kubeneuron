@@ -182,3 +182,25 @@ func TestDocsScopeStatements(t *testing.T) {
 		}
 	}
 }
+
+// The README's command that copies an installation's webhook token is
+// docs/install.md's command, byte for byte.
+func TestReadmeTokenCopyIsInstallGuide(t *testing.T) {
+	const first = "kubectl -n kube-neuron get secret kubeneuron-webhook-token -o json |\n"
+	copyBlock := func(doc string) string {
+		t.Helper()
+		var bodies []string
+		for _, b := range fencedBlocks(string(readFile(t, doc))) {
+			if strings.HasPrefix(b.Body, first) {
+				bodies = append(bodies, b.Body)
+			}
+		}
+		if len(bodies) != 1 {
+			t.Fatalf("%s: %d blocks start with %q, want 1", doc, len(bodies), first)
+		}
+		return bodies[0]
+	}
+	if got, want := copyBlock(dependenciesDoc), copyBlock("docs/install.md"); got != want {
+		t.Errorf("%s copies the token with\n%s\ndocs/install.md with\n%s", dependenciesDoc, got, want)
+	}
+}

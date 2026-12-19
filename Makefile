@@ -364,14 +364,15 @@ test-agent-without-gpu-kind:
 
 # The external dependency profile (deploy/kubernetes/dependencies) on its own
 # kind cluster (1 control plane + 1 worker) without an NVIDIA GPU and without
-# KubeNeuron: the GPU Operator chart and the VictoriaMetrics operator manifest
-# from the lock's addresses and checksums, the GPU Operator with NFD and a
-# ready ClusterPolicy but no operand (no GPU node), the observability
-# resources operational with every rule loaded, and KubeNeuronControllerDown
-# firing to Alertmanager's human-default receiver
-# (hack/kind-dependencies-profile.sh). The GPU operands never run. Pulls from
-# nvcr.io, registry.k8s.io and Docker Hub, so it is not offline. Stops at the
-# start on a machine with an NVIDIA GPU, whose PCI bus the kind nodes share.
+# KubeNeuron, installed by the commands of its README's install section as
+# written (hack/depreadme): the GPU Operator with NFD and a ready
+# ClusterPolicy but no operand (no GPU node), the observability resources
+# operational with every rule loaded, the two webhook-token Secrets holding
+# one token, and KubeNeuronControllerDown firing to Alertmanager's
+# human-default receiver (hack/kind-dependencies-profile.sh). The GPU
+# operands never run. Pulls from nvcr.io, registry.k8s.io and Docker Hub, so
+# it is not offline. Stops at the start on a machine with an NVIDIA GPU, whose
+# PCI bus the kind nodes share.
 test-dependencies-profile-kind:
 	CLUSTER_NAME="$(KIND_CLUSTER_NAME)" KIND_BIN="$(KIND)" KUBECTL_BIN="$(KUBECTL)" \
 	./hack/kind-dependencies-profile.sh

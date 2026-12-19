@@ -2,28 +2,32 @@
 # SPDX-License-Identifier: Apache-2.0
 # shellcheck disable=SC2016 # Single-quoted jq programs expand jq, not shell, variables.
 # The external dependency profile (deploy/kubernetes/dependencies) installed
-# on a kind cluster without an NVIDIA GPU, in the order and with the files of
-# its README, from the artifacts its lock pins: one control plane and one
-# worker, no KubeNeuron. Checks:
+# on a kind cluster without an NVIDIA GPU by the commands of its README's
+# "Install in dependency order" section, run as written: one control plane
+# and one worker, no KubeNeuron. hack/depreadme turns the section into one
+# bash program and fails on a block it cannot place; it drops only the
+# dcgm-exporter rollout wait, which needs a GPU node. Checks:
 #
-#   1. the GPU Operator chart and the VictoriaMetrics operator manifest are
-#      downloaded from the addresses in versions.lock.yaml and match its
-#      sha256;
-#   2. the GPU Operator release installs with gpu-operator/values.yaml (helm
-#      --wait); the operator, Node Feature Discovery (NFD) master and gc run,
-#      the NFD worker runs on every node, and ClusterPolicy cluster-policy
-#      reaches state ready;
-#   3. the operator found no GPU node and created none of its operand
+#   1. the README's commands pass, with set -euo pipefail: the downloads match
+#      their sha256 (the unit tests hold the README's addresses and sums to
+#      the lock), the GPU Operator release installs with
+#      gpu-operator/values.yaml and ClusterPolicy cluster-policy reaches state
+#      ready, the VictoriaMetrics operator's CRDs are Established and it rolls
+#      out, and every observability object it creates exists and becomes
+#      ready, after the README's webhook-token steps for a cluster without
+#      KubeNeuron and, with the same token, for one with it;
+#   2. the two token Secrets hold the same 64-hex-digit token;
+#   3. the GPU Operator, Node Feature Discovery (NFD) master and gc run, and
+#      the NFD worker runs on every node;
+#   4. the operator found no GPU node and created none of its operand
 #      DaemonSets, the nvidia-dcgm-exporter Service has no endpoint, and NFD
 #      labelled no node with an NVIDIA PCI device;
-#   4. every operand image ClusterPolicy names for the profile's operands
+#   5. every operand image ClusterPolicy names for the profile's operands
 #      equals the lock, and the dcgm-exporter metrics ConfigMap carries
 #      exactly the values' metrics list;
-#   5. the VictoriaMetrics operator installs by server-side apply, its CRDs are
-#      Established and it rolls out;
-#   6. VMSingle (its PVC Bound), VMAgent, VMAlertmanager and VMAlert roll out
-#      and report operational, and the three VMRules are applied: vmalert
-#      loads every group and rule of rules.yaml, none with an error;
+#   6. VMSingle, VMAgent, VMAlertmanager, VMAlert and the three VMRules report
+#      operational, and vmalert loads every group and rule of rules.yaml, none
+#      with an error;
 #   7. vmagent has no active scrape target, as there is no dcgm-exporter
 #      endpoint and no KubeNeuron;
 #   8. KubeNeuronControllerDown, which fires when the controller has no scrape
@@ -37,22 +41,18 @@
 # device plugin, GPU Feature Discovery, dcgm-exporter and the MIG manager
 # never run, so no DCGM series is scraped and no GPU alert can fire. Not
 # checked, as no KubeNeuron is installed: delivery on the kubeneuron webhook
-# receiver. The VMAlertmanager mounts the webhook-token Secret that
-# docs/install.md copies from a KubeNeuron installation; this script creates
-# it with a random token. Not checked either: the README's upgrade and
-# removal steps.
-#
-# Waits differ from the README's step 3 commands where those cannot pass on a
-# fresh cluster: the PVC and the Deployments only exist once the
-# VictoriaMetrics operator has created them, and the Alertmanager StatefulSet
-# has updateStrategy OnDelete, which kubectl rollout status does not support.
+# receiver; the README's step 4 creates the kube-neuron namespace and its
+# token Secret, and the copy for an installed KubeNeuron reads that Secret.
+# Not checked either: the README's port-forward checks, upgrade and removal
+# steps.
 #
 # kind nodes share the PCI bus of the machine that runs them. On a machine
 # with an NVIDIA GPU the operator would deploy the driver container onto it,
 # so the script stops before it installs; CI runners have no NVIDIA GPU.
 #
-# Needs docker, kind, kubectl, helm, jq, curl and python3 with PyYAML, and
-# network access to the chart, manifest and image registries the lock names.
+# Needs docker, kind, kubectl v1.31 or newer, helm, jq, curl, sha256sum,
+# openssl, go and python3 with PyYAML, and network access to the chart,
+# manifest and image registries the lock names.
 set -euo pipefail
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 PROFILE=$REPO_ROOT/deploy/kubernetes/dependencies
@@ -62,6 +62,7 @@ DOCKER_BIN=${DOCKER_BIN:-docker}
 HELM_BIN=${HELM_BIN:-helm}
 JQ_BIN=${JQ_BIN:-jq}
 PYTHON_BIN=${PYTHON_BIN:-python3}
+GO_BIN=${GO_BIN:-go}
 CLUSTER_NAME=${CLUSTER_NAME:-kn-dependencies-profile-$$}
 TIMEOUT_SECONDS=${TIMEOUT_SECONDS:-600}
 # The same immutable node image hack/kind-integration.sh pins.
@@ -87,6 +88,7 @@ collect_diagnostics() {
 	"$KUBECTL_BIN" get clusterpolicy -o yaml >"$dir/dependencies-profile-clusterpolicy.yaml" 2>&1 || true
 	"$KUBECTL_BIN" -n "$MON_NS" get vmsingle,vmagent,vmalertmanager,vmalert,vmrule -o yaml \
 		>"$dir/dependencies-profile-vm-objects.yaml" 2>&1 || true
+	cp "$work/readme.log" "$dir/dependencies-profile-readme.log" 2>/dev/null || true
 	"$KUBECTL_BIN" get events --all-namespaces --sort-by=.lastTimestamp >"$dir/dependencies-profile-events.txt" 2>&1 || true
 	for ns in "$GPU_NS" "$VM_NS" "$MON_NS"; do
 		"$KUBECTL_BIN" -n "$ns" get all,pvc -o wide >"$dir/dependencies-profile-$ns.txt" 2>&1 || true
@@ -110,7 +112,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for command in "$KIND_BIN" "$KUBECTL_BIN" "$DOCKER_BIN" "$HELM_BIN" "$JQ_BIN" "$PYTHON_BIN" curl; do
+for command in "$KIND_BIN" "$KUBECTL_BIN" "$DOCKER_BIN" "$HELM_BIN" "$JQ_BIN" "$PYTHON_BIN" "$GO_BIN" curl sha256sum openssl; do
 	command -v "$command" >/dev/null 2>&1 || die "required command not found: $command"
 done
 [[ $CLUSTER_NAME =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || die "unsafe CLUSTER_NAME: $CLUSTER_NAME"
@@ -124,27 +126,11 @@ json.dump([d for d in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8")) if
 to_json "$PROFILE/versions.lock.yaml" | "$JQ_BIN" '.[0]' >"$work/lock.json"
 to_json "$PROFILE/gpu-operator/values.yaml" | "$JQ_BIN" '.[0]' >"$work/values.json"
 to_json "$PROFILE/observability/rules.yaml" >"$work/rules.json"
-lock() { "$JQ_BIN" -er "$1" "$work/lock.json"; }
 
-sha256_of() {
-	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
-}
-# fetch <lock artifact key> <file>: download from the lock's URL, check the
-# lock's sha256.
-fetch() {
-	local key=$1 file=$2 url want got
-	url=$(lock ".artifacts.$key.url")
-	want=$(lock ".artifacts.$key.sha256")
-	curl --fail --silent --show-error --location --retry 3 --output "$file" "$url" ||
-		die "download of artifacts.$key failed: $url"
-	got=$(sha256_of "$file")
-	[[ $got == "$want" ]] || die "artifacts.$key: sha256 $got, the lock pins $want ($url)"
-	note "artifacts.$key: $url matches the lock's sha256"
-}
-GPU_CHART=$work/gpu-operator-$(lock .artifacts.nvidiaGpuOperatorChart.version).tgz
-VM_OPERATOR_MANIFEST=$work/vm-operator-$(lock .artifacts.victoriaMetricsOperatorManifest.version)-no-webhook.yaml
-fetch nvidiaGpuOperatorChart "$GPU_CHART"
-fetch victoriaMetricsOperatorManifest "$VM_OPERATOR_MANIFEST"
+# The README's commands, before any cluster exists: a section the generator
+# cannot place fails here.
+(cd "$REPO_ROOT" && "$GO_BIN" run ./hack/depreadme) >"$work/readme.sh" ||
+	die "hack/depreadme cannot turn the README's install section into a program"
 
 printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n- role: worker\n' >"$work/kind.yaml"
 kubeconfig=${KIND_KUBECONFIG:-$work/kubeconfig}
@@ -176,28 +162,46 @@ wait_for() {
 		sleep 5
 	done
 }
-# exists <namespace> <kind/name>: the object exists.
-exists() { "$KUBECTL_BIN" -n "$1" get "$2" -o name; }
 # proxy <service>:<port> <path>: GET through the API server's service proxy.
 proxy() { "$KUBECTL_BIN" get --raw "/api/v1/namespaces/$MON_NS/services/http:$1/proxy$2"; }
 
-# --- 1. NVIDIA GPU Operator ----------------------------------------------------
-note "installing GPU Operator $(lock .charts.nvidiaGpuOperator.version) with gpu-operator/values.yaml"
-"$KUBECTL_BIN" apply -k "$PROFILE/gpu-operator" >/dev/null
-"$HELM_BIN" upgrade --install gpu-operator "$GPU_CHART" --namespace "$GPU_NS" \
-	--values "$PROFILE/gpu-operator/values.yaml" --wait --timeout "${TIMEOUT_SECONDS}s" >"$work/helm.log" 2>&1 ||
-	{ cat "$work/helm.log" >&2; die "helm upgrade --install gpu-operator failed"; }
-wait_for "ClusterPolicy cluster-policy state ready" \
-	"$KUBECTL_BIN" wait --for=jsonpath='{.status.state}'=ready clusterpolicy/cluster-policy --timeout=10s
+# --- 1. The README's commands ---------------------------------------------------
+# From the repository root, as the README says, with kubectl, helm and jq
+# resolved to the binaries this script uses. TMPDIR puts the README's
+# ARTIFACT_DIR and its downloads under $work.
+mkdir "$work/bin"
+for tool in kubectl:"$KUBECTL_BIN" helm:"$HELM_BIN" jq:"$JQ_BIN"; do
+	target=$(command -v "${tool#*:}")
+	[[ $target == /* ]] || target=$PWD/$target
+	ln -s "$target" "$work/bin/${tool%%:*}"
+done
+note "running the README's install commands ($(grep -c '^printf .README block ' "$work/readme.sh") blocks)"
+(cd "$REPO_ROOT" && PATH="$work/bin:$PATH" TMPDIR="$work" bash -euo pipefail "$work/readme.sh") \
+	>"$work/readme.log" 2>&1 || {
+	tail -40 "$work/readme.log" >&2
+	die "a README command failed (the last \"README block\" line above names its block)"
+}
+note "the README's install commands passed: $(grep '^README block ' "$work/readme.log" | cut -d' ' -f3 | paste -sd, -)"
+
+# --- 2. The webhook token ---------------------------------------------------------
+# Compared, never printed.
+{
+	"$KUBECTL_BIN" -n kube-neuron get secret kubeneuron-webhook-token -o json
+	"$KUBECTL_BIN" -n "$MON_NS" get secret kubeneuron-alertmanager-webhook-token -o json
+} | "$JQ_BIN" -s -e '[.[].data.token] | length == 2 and .[0] == .[1] and (.[0] | @base64d | test("^[0-9a-f]{64}$"))' >/dev/null ||
+	die "the two webhook-token Secrets do not hold the same 64-hex-digit token"
+note "kube-neuron/kubeneuron-webhook-token and $MON_NS/kubeneuron-alertmanager-webhook-token hold the same token"
+
+# --- 3. GPU Operator and NFD --------------------------------------------------------
 for deployment in gpu-operator gpu-operator-node-feature-discovery-master gpu-operator-node-feature-discovery-gc; do
 	"$KUBECTL_BIN" -n "$GPU_NS" rollout status "deployment/$deployment" --timeout="${TIMEOUT_SECONDS}s" >/dev/null
 done
 "$KUBECTL_BIN" -n "$GPU_NS" rollout status "daemonset/$NFD_WORKER" --timeout="${TIMEOUT_SECONDS}s" >/dev/null
 nfd_ready=$("$KUBECTL_BIN" -n "$GPU_NS" get daemonset "$NFD_WORKER" -o jsonpath='{.status.numberReady}')
 [[ $nfd_ready == "${#node_list[@]}" ]] || die "NFD worker is ready on $nfd_ready of ${#node_list[@]} nodes"
-note "GPU Operator, NFD master and gc run, the NFD worker runs on all ${#node_list[@]} nodes, cluster-policy is ready"
+note "GPU Operator, NFD master and gc run, the NFD worker runs on all ${#node_list[@]} nodes"
 
-# --- 2. No GPU, so no operand ----------------------------------------------------
+# --- 4. No GPU, so no operand ----------------------------------------------------
 # NFD labels nodes once its worker ran; the operator decides on those labels.
 nfd_labelled() {
 	"$KUBECTL_BIN" get nodes -o json |
@@ -219,7 +223,7 @@ endpoints=$("$KUBECTL_BIN" -n "$GPU_NS" get endpointslices -l kubernetes.io/serv
 [[ $endpoints == 0 ]] || die "Service nvidia-dcgm-exporter has $endpoints endpoints on a cluster without a GPU"
 note "no NVIDIA PCI label, no operand DaemonSet, the dcgm-exporter Service has no endpoint"
 
-# --- 3. Operand pins -------------------------------------------------------------
+# --- 5. Operand pins -------------------------------------------------------------
 # ClusterPolicy field -> lock image, for the operands the profile pins.
 "$KUBECTL_BIN" get clusterpolicy cluster-policy -o json >"$work/clusterpolicy.json"
 "$JQ_BIN" -er --slurpfile lock "$work/lock.json" '
@@ -246,47 +250,7 @@ note "no NVIDIA PCI label, no operand DaemonSet, the dcgm-exporter Service has n
 	die "ConfigMap kubeneuron-dcgm-metrics differs from dcgmExporter.config.data in values.yaml"
 note "ClusterPolicy names the lock's driver, driver manager, toolkit, device plugin, GFD, DCGM, dcgm-exporter, MIG manager and validator images; the metrics ConfigMap equals the values"
 
-# --- 4. VictoriaMetrics operator ---------------------------------------------------
-note "installing the VictoriaMetrics operator $(lock .artifacts.victoriaMetricsOperatorManifest.version)"
-"$KUBECTL_BIN" apply --server-side --field-manager=kubeneuron-dependencies -f "$VM_OPERATOR_MANIFEST" >/dev/null
-"$KUBECTL_BIN" wait --for=condition=Established --timeout="${TIMEOUT_SECONDS}s" \
-	crd/vmsingles.operator.victoriametrics.com crd/vmagents.operator.victoriametrics.com \
-	crd/vmalertmanagers.operator.victoriametrics.com crd/vmalerts.operator.victoriametrics.com \
-	crd/vmrules.operator.victoriametrics.com >/dev/null
-"$KUBECTL_BIN" -n "$VM_NS" rollout status deployment/vm-operator --timeout="${TIMEOUT_SECONDS}s" >/dev/null
-
-# --- 5. Observability resources ----------------------------------------------------
-"$KUBECTL_BIN" apply -f "$PROFILE/observability/namespace.yaml" >/dev/null
-# Without KubeNeuron there is no Secret to copy (docs/install.md): a stand-in
-# with a random token, so the Alertmanager Pod can mount it.
-token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
-"$KUBECTL_BIN" -n "$MON_NS" create secret generic kubeneuron-alertmanager-webhook-token \
-	--from-literal=token="$token" >/dev/null
-unset token
-
-note "applying VMSingle, VMAgent, VMAlertmanager and VMAlert"
-"$KUBECTL_BIN" apply -f "$PROFILE/observability/vmsingle.yaml" >/dev/null
-wait_for "PVC vmsingle-kubeneuron" exists "$MON_NS" pvc/vmsingle-kubeneuron
-"$KUBECTL_BIN" -n "$MON_NS" wait --for=jsonpath='{.status.phase}'=Bound --timeout="${TIMEOUT_SECONDS}s" pvc/vmsingle-kubeneuron >/dev/null
-wait_for "Deployment vmsingle-kubeneuron" exists "$MON_NS" deployment/vmsingle-kubeneuron
-"$KUBECTL_BIN" -n "$MON_NS" rollout status deployment/vmsingle-kubeneuron --timeout="${TIMEOUT_SECONDS}s" >/dev/null
-
-"$KUBECTL_BIN" apply -f "$PROFILE/observability/vmagent.yaml" >/dev/null
-wait_for "Deployment vmagent-kubeneuron" exists "$MON_NS" deployment/vmagent-kubeneuron
-"$KUBECTL_BIN" -n "$MON_NS" rollout status deployment/vmagent-kubeneuron --timeout="${TIMEOUT_SECONDS}s" >/dev/null
-
-"$KUBECTL_BIN" apply -f "$PROFILE/observability/vmalertmanager.yaml" >/dev/null
-wait_for "StatefulSet vmalertmanager-kubeneuron" exists "$MON_NS" statefulset/vmalertmanager-kubeneuron
-# updateStrategy OnDelete: kubectl rollout status refuses it.
-wait_for "Alertmanager Pod Ready" \
-	"$KUBECTL_BIN" -n "$MON_NS" wait --for=condition=Ready pod/vmalertmanager-kubeneuron-0 --timeout=10s
-
-"$KUBECTL_BIN" apply -f "$PROFILE/observability/vmalert.yaml" >/dev/null
-wait_for "Deployment vmalert-kubeneuron" exists "$MON_NS" deployment/vmalert-kubeneuron
-"$KUBECTL_BIN" -n "$MON_NS" rollout status deployment/vmalert-kubeneuron --timeout="${TIMEOUT_SECONDS}s" >/dev/null
-
-note "applying the VMRules"
-"$KUBECTL_BIN" apply -f "$PROFILE/observability/rules.yaml" >/dev/null
+# --- 6. Observability resources ----------------------------------------------------
 # operational: every custom resource is reconciled; the VMRules are parsed
 # and applied.
 all_operational() {
@@ -306,7 +270,7 @@ rules_loaded() {
 wait_for "vmalert to load every rule of rules.yaml without an error" rules_loaded
 note "vmalert loaded $("$JQ_BIN" length <<<"$want_rules") groups and $("$JQ_BIN" '[.[].rules] | add' <<<"$want_rules") rules, none with an error"
 
-# --- 6. Scrape and alert path --------------------------------------------------------
+# --- 7. Scrape and alert path --------------------------------------------------------
 targets=$(proxy vmagent-kubeneuron:8429 /api/v1/targets | "$JQ_BIN" '.data.activeTargets | length')
 [[ $targets == 0 ]] || die "vmagent has $targets active targets on a cluster without dcgm-exporter and KubeNeuron"
 note "vmagent has no active scrape target"
@@ -324,13 +288,13 @@ controller_down_routed() {
 }
 wait_for "KubeNeuronControllerDown in Alertmanager on human-default" controller_down_routed
 controller_down_stored() {
-	proxy vmsingle-kubeneuron:8428 '/api/v1/query?query=ALERTS%7Balertname%3D%22KubeNeuronControllerDown%22%2Calertstate%3D%22firing%22%7D' |
+	proxy vmsingle-kubeneuron:8429 '/api/v1/query?query=ALERTS%7Balertname%3D%22KubeNeuronControllerDown%22%2Calertstate%3D%22firing%22%7D' |
 		"$JQ_BIN" -e '.data.result | length == 1'
 }
 wait_for "the firing KubeNeuronControllerDown ALERTS series in VMSingle" controller_down_stored
 note "KubeNeuronControllerDown fires in vmalert, is active in Alertmanager on human-default and stored in VMSingle"
 
-# --- 7. Images and restarts --------------------------------------------------------
+# --- 8. Images and restarts --------------------------------------------------------
 # Docker Hub references with and without docker.io/ name the same image.
 allowed=$("$JQ_BIN" -c '[.images[] | "\(.repository):\(.tag // empty)" | sub("^docker\\.io/"; "")]
 	+ ["\(.images.victoriaMetricsOperator.repository | sub("^docker\\.io/"; "")):config-reloader-\(.images.victoriaMetricsOperator.tag)"]' "$work/lock.json")
