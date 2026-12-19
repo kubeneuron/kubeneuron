@@ -15,9 +15,10 @@
 // Every sh block of a section must be one the mode knows by the heading it
 // stands under and its first line; it fails on a block it does not know, on
 // a known block that is missing, on a block in another language, on an
-// opening or closing fence that does not start at the section's column and
-// on a ~~~ fence, none of which it would read as a fence. The install
-// sections' blocks start at column 0, under "### " headings. The upgrade
+// opening or closing fence that does not start at the section's column, on
+// a closing fence followed by spaces or tabs and on a ~~~ fence, none of
+// which it would read as a fence, and on a second heading of the section.
+// The install sections' blocks start at column 0, under "### " headings. The upgrade
 // section's blocks belong to its numbered steps and start at column 3, and
 // every non-blank line of them must start there too; the program drops those
 // 3 columns. The only other change it makes to a block is to drop the lines
@@ -143,7 +144,9 @@ func blocksOf(md, heading, indent string) ([]fenced, error) {
 			case line == indent+"```":
 				blocks = append(blocks, *cur)
 				cur = nil
-			case strings.TrimLeft(line, " \t") == "```":
+			case strings.TrimRight(line, " \t") == indent+"```":
+				return nil, fmt.Errorf("line %d: a closing fence followed by spaces or tabs; the block at line %d must be closed by ``` alone", i+1, cur.line)
+			case strings.TrimSpace(line) == "```":
 				return nil, fmt.Errorf("line %d: a closing fence that does not start at column %d; the block at line %d must be closed there", i+1, col, cur.line)
 			case line == "":
 				cur.lines = append(cur.lines, line)
@@ -155,6 +158,8 @@ func blocksOf(md, heading, indent string) ([]fenced, error) {
 			continue
 		}
 		switch {
+		case line == heading && found:
+			return nil, fmt.Errorf("line %d: a second %q heading; the section must have one", i+1, heading)
 		case line == heading:
 			in, found = true, true
 		case in && strings.HasPrefix(line, "## "):

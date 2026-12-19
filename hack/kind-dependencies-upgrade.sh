@@ -45,8 +45,8 @@
 #
 # Needs docker, kind, kubectl v1.31 or newer, helm, jq, curl, sha256sum,
 # openssl, git, tar, go and python3 with PyYAML, BASE_REF in the local
-# repository, and network access to the chart, manifest and image registries
-# both locks name.
+# repository (the optional job fetches its tag before it runs this), and
+# network access to the chart, manifest and image registries both locks name.
 set -euo pipefail
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 PROFILE_DIR=deploy/kubernetes/dependencies

@@ -379,9 +379,13 @@ func TestUpgradeProgramRefusesChangedReadme(t *testing.T) {
 		{"fence at column 0", replace(check, "```sh\nkubectl get pods\n```\n"), fmt.Sprintf("line %d: a fence that does not start at column 3", open)},
 		{"fence at column 4", replace(check, " "+check), fmt.Sprintf("line %d: a fence that does not start at column 3", open)},
 		{"closing fence at column 0", replace(check, strings.Replace(check, "   ```\n", "```\n", 1)), fmt.Sprintf("line %d: a closing fence that does not start at column 3; the block at line %d", open+2, open)},
+		{"closing fence with spaces", replace(check, strings.Replace(check, "   ```\n", "   ```  \n", 1)), fmt.Sprintf("line %d: a closing fence followed by spaces or tabs; the block at line %d", open+2, open)},
+		{"closing fence with a tab", replace(check, strings.Replace(check, "   ```\n", "   ```\t\n", 1)), fmt.Sprintf("line %d: a closing fence followed by spaces or tabs; the block at line %d", open+2, open)},
 		{"line at column 2", replace(check, strings.Replace(check, "   kubectl", "  kubectl", 1)), fmt.Sprintf("line %d: a line of the block at line %d that does not start at column 3", open+1, open)},
 		{"tilde fence", replace(check, "   ~~~sh\n   kubectl get pods\n   ~~~\n"), fmt.Sprintf("line %d: a ~~~ fence", open)},
 		{"no section", replace(upgradeHeading+"\n", "## Upgrades\n"), `no "## Upgrade order" section`},
+		{"second heading", replace(check, check+"\n"+upgradeHeading+"\n"), fmt.Sprintf("line %d: a second %q heading", open+4, upgradeHeading)},
+		{"second heading after the section", strings.Replace(md, "\n## Removal order", "\n"+upgradeHeading+"\n\n## Removal order", 1), fmt.Sprintf("a second %q heading", upgradeHeading)},
 		{"open block", md[:strings.LastIndex(md[:strings.Index(md, "\n## Removal order")], "   ```")], "not closed"},
 		{"broken install section", strings.Replace(md, "```sh\nkubectl create namespace kube-neuron\n", "```sh\nkubectl create namespace kubeneuron\n", 1), "block kubeneuron-token"},
 	} {
