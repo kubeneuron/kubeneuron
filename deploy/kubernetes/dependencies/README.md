@@ -692,7 +692,11 @@ artifact checksums, read every intervening upstream release note, and keep
 KubeNeuron remediation in `DryRun` throughout the maintenance window.
 
 1. Back up or snapshot the VMSingle volume and record current CR, workload,
-   target, and rule health.
+   target, and rule health. This README gives no command for the backup; use
+   the snapshot method of your storage or the backup tooling that
+   VictoriaMetrics documents. The backup covers the profile's VMSingle only,
+   not a metrics store that KubeNeuron runs itself (`Managed` under
+   `spec.observability`).
 2. Apply the new checksum-verified VictoriaMetrics Operator CRDs/operator
    server-side. Wait for `deployment/vm-operator` before touching its CRs. The
    commands are the download block and the block of install step 2, unchanged.
@@ -798,7 +802,14 @@ KubeNeuron remediation in `DryRun` throughout the maintenance window.
 
    Wait for `cluster-policy` readiness, GPU allocatable resources, exporter
    endpoints, and vmagent targets after the rollout.
-5. Upgrade KubeNeuron separately after all dependency health gates pass.
+5. Upgrade KubeNeuron separately, as
+   [docs/upgrade.md](../../../docs/upgrade.md) describes, after steps 2 to 4
+   have ended without an error and the waits named in step 4 have ended. When
+   KubeNeuron runs its own metrics store, rules engine or Grafana (`Managed`
+   under `spec.observability`, which the one-command installer sets for a new
+   installation unless told otherwise), the new operator can come with other
+   images for them, and the upgrade then replaces their Pods too. The backup
+   of step 1 does not cover their data.
 
 Steps 2 and 3 as written here were rehearsed once on a kind cluster without a
 GPU and without KubeNeuron installed, from the profile of v1.0.0-rc.2 with the
@@ -809,8 +820,11 @@ applied rules. Both profiles pin the same VictoriaMetrics operator release.
 The `helm upgrade` of step 4 was run once, in another rehearsal on such a
 cluster: no driver, device plugin, DCGM or MIG manager Pod ran, so it shows
 the GPU Operator's new values in the `ClusterPolicy`, not a driver rollout.
-The backup of step 1, step 5 and an upgrade with the Alertmanager token Secret
-missing were not rehearsed.
+Steps 2 and 3 with the Alertmanager token Secret missing were rehearsed once
+on such a cluster: the Secret check ended with NotFound, and after the Secret
+was created as install step 3 describes, the step 3 block ended with a ready
+Alertmanager Pod. No backup was made with a command of this README, which
+gives none for step 1, and step 5 was not run to a released version.
 
 Do not downgrade VictoriaMetrics storage or NVIDIA driver components merely
 by restoring an older tag. Check the upstream compatibility and rollback

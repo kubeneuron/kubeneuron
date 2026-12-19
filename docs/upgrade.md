@@ -288,7 +288,13 @@ can report `ReconciliationFailed` with a message that the operator cannot
 list Services at the cluster scope. The operator of v1.0.0-rc.2 writes it
 while it still runs after the new manifest has narrowed its permissions.
 The permissions error clears when the new operator takes over and updates
-the condition. Seen on a kind cluster. If it stays, read the operator log:
+the condition. That can be after the KubeNeuron resource is patched: the
+operator of v1.0.0-rc.2 does not give up its leader lease when it stops, so
+the new operator waits until that lease runs out. Seen on a kind cluster
+without a GPU, in an upgrade from v1.0.0-rc.2 to a local build; there `Ready`
+was then False with reason `RuntimeUnavailable` while the controller and the
+agents rolled out, and True once they were ready. If the permissions error
+stays, read the operator log:
 
 ```sh
 kubectl -n kube-neuron logs deployment/kubeneuron-operator
