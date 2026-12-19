@@ -839,19 +839,46 @@ until they have finalized their custom resources.
 1. Remove KubeNeuron configuration/root resources and its runtime first, after
    making a separate decision about the controller's SQLite data.
 
-   If you created `kubeneuron-webhook-token` yourself in step 4, the installer's
-   uninstall keeps it and prints
-   `kept secret/kubeneuron-webhook-token: no install.sh label`. The Secret holds a
-   credential; delete it yourself:
+   For an installation made with `install.sh`, this is `install.sh --uninstall`;
+   [Remove an installation and keep its data](../../../docs/uninstall.md#remove-an-installation-and-keep-its-data)
+   describes it. That uninstall does not remove the KubeNeuron operator, its
+   permissions or the KubeNeuron CRDs, and this section gives no step for
+   removing them: docs/uninstall.md says how to remove the operator and lists
+   what to review afterwards. Unless it is run with `--delete-data`, the
+   uninstall also leaves `/var/lib/kube-neuron` on every node where an agent
+   ran, with the local action journal (`actions.jsonl`) and the event queue
+   (`spool.jsonl`); the same page says what these files can hold and how to
+   delete them.
+
+   If you created `kubeneuron-webhook-token` yourself in step 4, the uninstall
+   of the installer in this repository keeps it and prints
+   `kept secret/kubeneuron-webhook-token: no install.sh label`. The Secret holds
+   a credential; delete it yourself with the command below. The uninstall of the
+   v1.0.0-rc.2 installer deletes this Secret itself, and by its code so does
+   that of v1.0.0-rc.1; the command then ends with `NotFound`, and there is
+   nothing left to delete.
 
    ```sh
    kubectl -n kube-neuron delete secret kubeneuron-webhook-token
    ```
 
-   No step in this section deletes the namespace `kube-neuron` that install
-   step 4 creates. If it is still there after KubeNeuron is removed and nothing
-   else uses it, delete it yourself. Deleting a namespace deletes everything in
-   it, volume claims included:
+   No step in this section deletes the namespace `kube-neuron` that install step
+   4 creates. If it is still there after KubeNeuron is removed and nothing else
+   uses it, you can delete it yourself. Read this first: deleting the namespace
+   deletes everything in it, and that includes the volume claims that the
+   installer's uninstall keeps unless it is run with `--delete-data`. For the
+   installation name `kubeneuron` of install step 4 these are
+   `kubeneuron-controller-state`, the controller's SQLite store with the
+   incidents and their audit history, and `kubeneuron-metrics-store`, the
+   metrics store that KubeNeuron runs itself; each is there only if the
+   installation used it. Where the reclaim policy of their volumes is `Delete`,
+   the volumes and their data can be deleted with the claims. Copy or snapshot
+   what you must keep before you run the command. This section gives no command
+   for that; for the controller's SQLite store see
+   [SQLite workflow store: backup and restore](../../../docs/operations.md#sqlite-workflow-store-backup-and-restore).
+   When the operator runs in this namespace, the command also deletes the
+   operator's Deployment; objects outside the namespace, such as the operator's
+   ClusterRoles and the KubeNeuron CRDs, stay.
 
    ```sh
    kubectl delete namespace kube-neuron
@@ -883,7 +910,11 @@ until they have finalized their custom resources.
    `Delete` reclaim policy can then destroy its PV and data. Leave the
    namespace/PVC in place, or snapshot/copy the data and verify the retained
    PV, before deleting the namespace. Do not use `kubectl delete -k
-   observability` as a shortcut.
+   observability` as a shortcut. The `kubectl get pvc,pv` line above lists the
+   claims of that namespace and every PersistentVolume of the cluster, because a
+   PersistentVolume has no namespace. In a rehearsal on a kind cluster without a
+   GPU, the profile was installed again over the kept namespace and claim:
+   VMSingle used the same claim and served series written before the removal.
 4. Remove VictoriaMetrics Operator only if it is dedicated to this profile and
    no VictoriaMetrics CR remains anywhere in the cluster:
 
@@ -907,13 +938,17 @@ until they have finalized their custom resources.
    deleting CRDs, unloading modules, or rebooting nodes.
 
    In a rehearsal of these removal steps on a kind cluster without a GPU and
-   without KubeNeuron installed, two more things were still there after the
-   last command: the three Node Feature Discovery CRDs
+   without KubeNeuron installed, these were still there after the last command,
+   besides the namespace `kubeneuron-monitoring` with the VMSingle claim and the
+   NVIDIA CRDs named above: the three Node Feature Discovery CRDs
    (`nodefeatures.nfd.k8s-sigs.io`, `nodefeaturerules.nfd.k8s-sigs.io` and
-   `nodefeaturegroups.nfd.k8s-sigs.io`), with no objects, and on each node the
-   empty directory `/etc/kubernetes/node-feature-discovery/features.d/`. Check
-   that nothing else in the cluster uses Node Feature Discovery before you
-   delete these CRDs.
+   `nodefeaturegroups.nfd.k8s-sigs.io`), with no objects; on each node the empty
+   directory `/etc/kubernetes/node-feature-discovery/features.d/`; and, on the
+   machine that ran the install, the directory `$ARTIFACT_DIR` with the two
+   downloaded files. Check that nothing else in the cluster uses Node Feature
+   Discovery before you delete these CRDs. This is what was seen on that
+   cluster, not a full list for every cluster, and it does not cover what the
+   uninstall of KubeNeuron leaves; for that see step 1 and docs/uninstall.md.
 
 VMSingle retains metrics for 30 days but this profile provides no backup job.
 Alertmanager has no persistent volume, so silences and notification state are
