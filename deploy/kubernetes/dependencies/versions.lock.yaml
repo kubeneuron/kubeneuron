@@ -17,9 +17,9 @@ artifacts:
   # Kueue release manifest and the KubeRay operator chart, by URL and sha256.
   # Neither is a KubeNeuron dependency; the fixture only reads their objects.
   kueueManifest:
-    version: v0.20.9
-    url: https://github.com/kubernetes-sigs/kueue/releases/download/v0.20.9/manifests.yaml
-    sha256: 41d05d71972271fde7baf2d08d7e770925eb3dcf36eae2710eeb9c01b63a84b6
+    version: v0.20.11
+    url: https://github.com/kubernetes-sigs/kueue/releases/download/v0.20.11/manifests.yaml
+    sha256: 664cee25edae1ee874fa10598d596b39e0f962a88b6e9ed44d081ee44e79c7e6
   kuberayOperatorChart:
     version: 1.7.1
     url: https://github.com/ray-project/kuberay-helm/releases/download/kuberay-operator-1.7.1/kuberay-operator-1.7.1.tgz
@@ -130,4 +130,4 @@ images:
     digest: sha256:d6ae4070c94a894274fba564a80072dcf49d780d9035cba96696762e5e8e397f
   kueue:
     repository: registry.k8s.io/kueue/kueue
-    tag: v0.20.9
+    tag: v0.20.11
