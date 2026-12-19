@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package depprofile
+
+import (
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// The pin guard for deploy/kubernetes/dependencies: the lock, the manifests
+// and values that install from it, and the README that describes it must
+// name the same versions, URLs and checksums. A pin moved in one place only
+// fails here, offline, before any cluster sees it.
+
+const vmOperatorKustomizationPath = dependenciesDir + "/victoria-metrics-operator/kustomization.yaml"
+
+// lockImage is one images.<name> entry of the lock.
+type lockImage struct {
+	Repository        string `yaml:"repository"`
+	Tag               string `yaml:"tag"`
+	Version           string `yaml:"version"`
+	RuntimeTagPattern string `yaml:"runtimeTagPattern"`
+	Digest            string `yaml:"digest"`
+}
+
+// ref is the tag (or, for the driver, the version) the entry pins.
+func (i lockImage) ref() string {
+	if i.Tag != "" {
+		return i.Tag
+	}
+	return i.Version
+}
+
+type lockArtifact struct {
+	Version string `yaml:"version"`
+	Variant string `yaml:"variant"`
+	URL     string `yaml:"url"`
+	SHA256  string `yaml:"sha256"`
+}
+
+type fullLock struct {
+	Artifacts map[string]lockArtifact `yaml:"artifacts"`
+	Charts    map[string]struct {
+		Version string `yaml:"version"`
+	} `yaml:"charts"`
+	Images map[string]lockImage `yaml:"images"`
+}
+
+func loadFullLock(t *testing.T) fullLock {
+	t.Helper()
+	var lock fullLock
+	dec := yaml.NewDecoder(strings.NewReader(string(readFile(t, versionsLockPath))))
+	dec.KnownFields(false)
+	if err := dec.Decode(&lock); err != nil {
+		t.Fatalf("%s: %v", versionsLockPath, err)
+	}
+	return lock
+}
+
+func (l fullLock) image(t *testing.T, name string) lockImage {
+	t.Helper()
+	img, ok := l.Images[name]
+	if !ok || img.Repository == "" || img.ref() == "" {
+		t.Fatalf("%s: images.%s is missing its repository or tag", versionsLockPath, name)
+	}
+	return img
+}
+
+func (l fullLock) artifact(t *testing.T, name string) lockArtifact {
+	t.Helper()
+	a, ok := l.Artifacts[name]
+	if !ok || a.Version == "" || a.URL == "" || a.SHA256 == "" {
+		t.Fatalf("%s: artifacts.%s is missing its version, url or sha256", versionsLockPath, name)
+	}
+	return a
+}
+
+// sameRepository compares image repositories the way a container runtime
+// resolves them: a Docker Hub name with or without its docker.io/ prefix.
+func sameRepository(a, b string) bool {
+	return strings.TrimPrefix(a, "docker.io/") == strings.TrimPrefix(b, "docker.io/")
+}
+
+var (
+	sha256HexRE    = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	imageDigestRE  = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+	backtickRE     = regexp.MustCompile("`([^`]+)`")
+	markdownLinkRE = regexp.MustCompile(`\]\((https://[^)\s]+)\)`)
+)
+
+// The lock agrees with itself: a chart, its operator image and its archive
+// carry one version; every URL names the version next to it; checksums and
+// digests are well formed; images of one upstream release move together.
+func TestLockIsSelfConsistent(t *testing.T) {
+	lock := loadFullLock(t)
+
+	for name, a := range lock.Artifacts {
+		if !sha256HexRE.MatchString(a.SHA256) {
+			t.Errorf("artifacts.%s.sha256 %q is not a lowercase hex SHA-256", name, a.SHA256)
+		}
+		if !strings.Contains(a.URL, a.Version) {
+			t.Errorf("artifacts.%s.url %s does not name its version %s", name, a.URL, a.Version)
+		}
+	}
+	for name, img := range lock.Images {
+		if img.Digest != "" && !imageDigestRE.MatchString(img.Digest) {
+			t.Errorf("images.%s.digest %q is not a sha256: digest", name, img.Digest)
+		}
+		if img.Tag != "" && img.Version != "" {
+			t.Errorf("images.%s sets both tag and version", name)
+		}
+	}
+
+	chart := lock.artifact(t, "nvidiaGpuOperatorChart")
+	equal(t, "charts.nvidiaGpuOperator.version", lock.Charts["nvidiaGpuOperator"].Version, chart.Version)
+	equal(t, "images.nvidiaGpuOperator.tag", lock.image(t, "nvidiaGpuOperator").Tag, chart.Version)
+	equal(t, "charts.nodeFeatureDiscovery.version (as the image tag)", "v"+lock.Charts["nodeFeatureDiscovery"].Version, lock.image(t, "nodeFeatureDiscovery").Tag)
+
+	driver := lock.image(t, "nvidiaDriver")
+	equal(t, "images.nvidiaDriver.runtimeTagPattern", driver.RuntimeTagPattern, driver.Version+"-<node-os-version>")
+
+	vmOperator := lock.artifact(t, "victoriaMetricsOperatorManifest")
+	equal(t, "images.victoriaMetricsOperator.tag", lock.image(t, "victoriaMetricsOperator").Tag, vmOperator.Version)
+	equal(t, "images.kueue.tag", lock.image(t, "kueue").Tag, lock.artifact(t, "kueueManifest").Version)
+
+	// One VictoriaMetrics release: VMSingle, vmagent, vmalert and the rule
+	// tester the alert-rule tests run.
+	vm := lock.image(t, "victoriaMetricsSingle").Tag
+	for _, name := range []string{"victoriaMetricsAgent", "victoriaMetricsAlert", "victoriaMetricsAlertTool"} {
+		equal(t, "images."+name+".tag (same release as victoriaMetricsSingle)", lock.image(t, name).Tag, vm)
+	}
+}
+
+// Every image the GPU Operator values name is the lock entry for that
+// operand, by repository and tag; a values image without a lock entry fails.
+func TestValuesImagesMatchLock(t *testing.T) {
+	lock := loadFullLock(t)
+	var values map[string]any
+	if err := yaml.Unmarshal(readFile(t, valuesPath), &values); err != nil {
+		t.Fatal(err)
+	}
+
+	// values path -> lock image entry. The chart joins repository and image.
+	want := map[string]string{
+		"operator":                     "nvidiaGpuOperator",
+		"validator":                    "nvidiaGpuOperator",
+		"driver":                       "nvidiaDriver",
+		"driver.manager":               "nvidiaDriverManager",
+		"toolkit":                      "nvidiaContainerToolkit",
+		"devicePlugin":                 "nvidiaDevicePluginAndGfd",
+		"gfd":                          "nvidiaDevicePluginAndGfd",
+		"dcgm":                         "nvidiaDcgm",
+		"dcgmExporter":                 "nvidiaDcgmExporter",
+		"migManager":                   "nvidiaMigManager",
+		"node-feature-discovery.image": "nodeFeatureDiscovery",
+	}
+	found := valuesImages(values, "")
+	var paths []string
+	for p := range found {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	for _, p := range paths {
+		name, ok := want[p]
+		if !ok {
+			t.Errorf("%s: %s names image %s, which has no lock entry in this guard; pin it in %s and add it here", valuesPath, p, found[p], versionsLockPath)
+			continue
+		}
+		img := lock.image(t, name)
+		got := found[p]
+		if !sameRepository(got.repository, img.Repository) || got.tag != img.ref() {
+			t.Errorf("%s: %s is %s:%s, lock images.%s is %s:%s", valuesPath, p, got.repository, got.tag, name, img.Repository, img.ref())
+		}
+	}
+	for p := range want {
+		if _, ok := found[p]; !ok {
+			t.Errorf("%s: no image at %s; the guard expects one", valuesPath, p)
+		}
+	}
+}
+
+type valuesImage struct{ repository, tag string }
+
+func (v valuesImage) String() string { return v.repository + ":" + v.tag }
+
+// valuesImages finds every image in GPU Operator values: the operand form
+// {repository, image, version} and the subchart form image: {repository, tag}.
+func valuesImages(m map[string]any, prefix string) map[string]valuesImage {
+	out := map[string]valuesImage{}
+	if repo, image := str(m["repository"]), str(m["image"]); repo != "" && image != "" {
+		out[strings.TrimSuffix(prefix, ".")] = valuesImage{repo + "/" + image, fmt.Sprint(m["version"])}
+	}
+	if repo, tag := str(m["repository"]), m["tag"]; repo != "" && tag != nil && m["image"] == nil {
+		out[strings.TrimSuffix(prefix, ".")] = valuesImage{repo, fmt.Sprint(tag)}
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if child, ok := m[k].(map[string]any); ok {
+			for p, img := range valuesImages(child, prefix+k+".") {
+				out[p] = img
+			}
+		}
+	}
+	return out
+}
+
+// The four observability custom resources and the VictoriaMetrics operator
+// kustomization pin what the lock pins.
+func TestManifestPinsMatchLock(t *testing.T) {
+	lock := loadFullLock(t)
+	crs := map[string]string{
+		"vmsingle.yaml":       "victoriaMetricsSingle",
+		"vmagent.yaml":        "victoriaMetricsAgent",
+		"vmalert.yaml":        "victoriaMetricsAlert",
+		"vmalertmanager.yaml": "prometheusAlertmanager",
+	}
+	for file, name := range crs {
+		path := observabilityDir + "/" + file
+		docs := yamlDocs(t, readFile(t, path), path)
+		if len(docs) != 1 {
+			t.Fatalf("%s: %d documents, want 1", path, len(docs))
+		}
+		img := lock.image(t, name)
+		repo, tag := str(dig(docs[0], "spec", "image", "repository")), str(dig(docs[0], "spec", "image", "tag"))
+		if !sameRepository(repo, img.Repository) || tag != img.Tag {
+			t.Errorf("%s: image %s:%s, lock images.%s is %s:%s", path, repo, tag, name, img.Repository, img.Tag)
+		}
+	}
+
+	// Any other image the observability files name is outside this guard.
+	for _, file := range []string{"rules.yaml", "namespace.yaml", "kustomization.yaml"} {
+		path := observabilityDir + "/" + file
+		if strings.Contains(string(readFile(t, path)), "image:") {
+			t.Errorf("%s names an image; pin it in the lock and add it to this guard", path)
+		}
+	}
+
+	manifest := lock.artifact(t, "victoriaMetricsOperatorManifest")
+	docs := yamlDocs(t, readFile(t, vmOperatorKustomizationPath), vmOperatorKustomizationPath)
+	resources, _ := dig(docs[0], "resources").([]any)
+	if len(resources) != 1 || fmt.Sprint(resources[0]) != manifest.URL {
+		t.Errorf("%s: resources %v, lock artifacts.victoriaMetricsOperatorManifest.url is %s", vmOperatorKustomizationPath, resources, manifest.URL)
+	}
+}
+
+// readmeTableRows maps each "Locked versions" row to the lock pins its Pin
+// cell must show, in order. A row this guard does not know fails, so a new
+// row comes with its mapping.
+func readmeTableRows(t *testing.T, lock fullLock) map[string][]string {
+	t.Helper()
+	tag := func(name string) string { return lock.image(t, name).ref() }
+	return map[string][]string{
+		"NVIDIA GPU Operator chart and operator/validator": {lock.artifact(t, "nvidiaGpuOperatorChart").Version},
+		"Node Feature Discovery chart/image":               {lock.Charts["nodeFeatureDiscovery"].Version, tag("nodeFeatureDiscovery")},
+		"NVIDIA driver":                                    {tag("nvidiaDriver")},
+		"NVIDIA driver manager":                            {tag("nvidiaDriverManager")},
+		"NVIDIA Container Toolkit":                         {tag("nvidiaContainerToolkit")},
+		"NVIDIA Device Plugin / GPU Feature Discovery":     {tag("nvidiaDevicePluginAndGfd")},
+		"NVIDIA dcgm-exporter":                             {tag("nvidiaDcgmExporter")},
+		"NVIDIA MIG Manager":                               {tag("nvidiaMigManager")},
+		"VictoriaMetrics Operator":                         {lock.artifact(t, "victoriaMetricsOperatorManifest").Version},
+		"VictoriaMetrics, vmagent, and vmalert":            {tag("victoriaMetricsSingle")},
+		"Alertmanager":                                     {tag("prometheusAlertmanager")},
+	}
+}
+
+// The README's version table, its checksums, its install commands and its
+// release links name the lock's pins.
+func TestReadmePinsMatchLock(t *testing.T) {
+	lock := loadFullLock(t)
+	md := string(readFile(t, dependenciesDoc))
+	want := readmeTableRows(t, lock)
+
+	table := section(t, md, "## Locked versions")
+	seen := map[string]bool{}
+	for _, line := range strings.Split(table, "\n") {
+		if !strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "| Component ") {
+			continue
+		}
+		cells := strings.Split(strings.Trim(line, "|"), "|")
+		if len(cells) < 2 {
+			t.Errorf("%s: malformed table row %q", dependenciesDoc, line)
+			continue
+		}
+		label := strings.TrimSpace(cells[0])
+		var pins []string
+		for _, m := range backtickRE.FindAllStringSubmatch(cells[1], -1) {
+			pins = append(pins, m[1])
+		}
+		expected, ok := want[label]
+		if !ok {
+			t.Errorf("%s: table row %q is not mapped to a lock entry in this guard", dependenciesDoc, label)
+			continue
+		}
+		seen[label] = true
+		if strings.Join(pins, " / ") != strings.Join(expected, " / ") {
+			t.Errorf("%s: %q shows %v, the lock pins %v", dependenciesDoc, label, pins, expected)
+		}
+	}
+	for label := range want {
+		if !seen[label] {
+			t.Errorf("%s: the table has no %q row", dependenciesDoc, label)
+		}
+	}
+
+	// Every SHA-256 the README prints is one of the lock's artifact
+	// checksums, and the two install-time downloads print theirs.
+	sums := map[string]bool{}
+	for _, a := range lock.Artifacts {
+		sums[a.SHA256] = true
+	}
+	for _, s := range regexp.MustCompile(`\b[a-f0-9]{64}\b`).FindAllString(md, -1) {
+		if !sums[s] {
+			t.Errorf("%s: SHA-256 %s is not an artifact checksum in the lock", dependenciesDoc, s)
+		}
+	}
+	chart := lock.artifact(t, "nvidiaGpuOperatorChart")
+	manifest := lock.artifact(t, "victoriaMetricsOperatorManifest")
+	for _, s := range []string{
+		chart.SHA256,
+		manifest.SHA256,
+		manifest.URL,
+		"gpu-operator-" + chart.Version + ".tgz",
+		"--version " + chart.Version,
+		"enables driver `" + lock.image(t, "nvidiaDriver").Version + "`",
+	} {
+		if !strings.Contains(squash(md), s) {
+			t.Errorf("%s does not mention the lock's %s", dependenciesDoc, s)
+		}
+	}
+
+	// Release links that carry a version name the pinned one.
+	links := map[string]string{
+		"https://github.com/NVIDIA/gpu-operator/releases/tag/":             chart.Version,
+		"https://github.com/VictoriaMetrics/operator/releases/tag/":        manifest.Version,
+		"https://github.com/VictoriaMetrics/VictoriaMetrics/releases/tag/": lock.image(t, "victoriaMetricsSingle").Tag,
+		"https://github.com/prometheus/alertmanager/releases/tag/":         lock.image(t, "prometheusAlertmanager").Tag,
+	}
+	for _, m := range markdownLinkRE.FindAllStringSubmatch(md, -1) {
+		for prefix, version := range links {
+			if strings.HasPrefix(m[1], prefix) && m[1] != prefix+version {
+				t.Errorf("%s: link %s does not name the pinned %s", dependenciesDoc, m[1], version)
+			}
+		}
+	}
+}
+
+func equal(t *testing.T, what, got, want string) {
+	t.Helper()
+	if got != want {
+		t.Errorf("%s: %s is %q, want %q", versionsLockPath, what, got, want)
+	}
+}
