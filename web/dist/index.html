@@ -659,7 +659,16 @@ async function resolveIncident(id, version){
 async function setPause(paused){
   try {
     if(paused) await api("/api/v1/pause","POST",{actor: actor()});
-    else await api("/api/v1/pause","DELETE",null,{"X-KubeNeuron-Actor": encodeURIComponent(actor())});
+    else {
+      // A controller that finds no actor refuses the resume with this answer,
+      // whether it reads the query only or the header did not reach it: only
+      // then does the name go in the URL.
+      try { await api("/api/v1/pause","DELETE",null,{"X-KubeNeuron-Actor": encodeURIComponent(actor())}); }
+      catch(e){
+        if(e.status !== 400 || e.message !== "actor is required with the static operator token") throw e;
+        await api("/api/v1/pause?actor="+encodeURIComponent(actor()),"DELETE");
+      }
+    }
     toast(paused ? "Automation paused" : "Automation resumed", paused ? "bad" : "good");
     await tick();
   } catch(e){ toast(e.message, "bad"); }
