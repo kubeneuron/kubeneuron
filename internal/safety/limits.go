@@ -145,7 +145,8 @@ func (g *Gate) Resume() { g.setPausedBestEffort(false, "") }
 func (g *Gate) Paused() bool { g.mu.Lock(); defer g.mu.Unlock(); return g.paused }
 
 // PauseChange says who made the last change of the pause and when, as it
-// was stored. Both are empty before the first change.
+// was stored. Both are empty before the first change, and the actor is
+// empty after a resume.
 func (g *Gate) PauseChange() (actor string, at time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -226,7 +227,7 @@ func (g *Gate) SetPaused(ctx context.Context, paused bool, actor string) error {
 // SetPausedBecause is SetPaused with the reason the audit records. Pausing
 // what is already paused keeps the first pause, its actor and its time, and
 // resuming what runs changes nothing: only a change writes state and an audit
-// row, so the actor in the pause state is always the one its row names.
+// row, so the actor of a pause in force is always the one its row names.
 func (g *Gate) SetPausedBecause(ctx context.Context, paused bool, actor, reason string) error {
 	return g.SetPausedWithNote(ctx, paused, actor, reason, "")
 }
@@ -245,9 +246,15 @@ func (g *Gate) SetPausedWithNote(ctx context.Context, paused bool, actor, reason
 	}
 	// Resuming clears the controller's reason.
 	pause := pauseSnapshot{Paused: paused, Actor: actor, ChangedAt: g.now().UTC()}
+	event := g.pauseEvent(pause, reason, note)
+	// Only the audit row of a resume names who resumed: the state keeps an
+	// actor only while a pause is in force.
+	if !paused {
+		pause.Actor = ""
+	}
 	persistCtx, cancel := boundedStateContext(ctx)
 	defer cancel()
-	if err := g.persistPauseChangeLocked(persistCtx, pause, g.pauseEvent(pause, reason, note)); err != nil {
+	if err := g.persistPauseChangeLocked(persistCtx, pause, event); err != nil {
 		return err
 	}
 	g.setPauseLocked(pause)

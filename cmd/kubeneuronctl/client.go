@@ -92,6 +92,9 @@ func rootsWithCAFile(path string) (*x509.CertPool, error) {
 type responseError struct {
 	code int
 	error
+	// body is the answer as the controller sent it, without surrounding
+	// white space.
+	body string
 }
 
 // do performs a request; when out is non-nil the JSON response is decoded
@@ -150,9 +153,9 @@ func (c *client) responseFailure(method, path string, resp *http.Response) error
 		return &types.TerminalIncidentError{State: state, Err: fmt.Errorf("%s %s: %s", method, withoutQuery(path), resp.Status)}
 	}
 	if explained := explainResponse(resp, body, c.command, c.token != ""); explained != nil {
-		return &responseError{resp.StatusCode, explained}
+		return &responseError{resp.StatusCode, explained, strings.TrimSpace(body)}
 	}
-	return &responseError{resp.StatusCode, fmt.Errorf("%s %s: %s: %s", method, withoutQuery(path), resp.Status, strings.TrimSpace(body))}
+	return &responseError{resp.StatusCode, fmt.Errorf("%s %s: %s: %s", method, withoutQuery(path), resp.Status, strings.TrimSpace(body)), strings.TrimSpace(body)}
 }
 
 func (c *client) doBytes(method, path string, payload []byte, contentType string, out any, headers map[string]string) error {

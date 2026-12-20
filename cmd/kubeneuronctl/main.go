@@ -1469,13 +1469,29 @@ func cmdPause() *cobra.Command {
 	return c
 }
 
+// resumeWantsTheActor is the answer to a resume with the shared token that
+// names no actor the controller reads: v1.0.0-rc.1 and rc.2 read it from the
+// query only, and a proxy may remove the header before any controller.
+const resumeWantsTheActor = "actor is required with the static operator token"
+
 func cmdResume() *cobra.Command {
 	c := &cobra.Command{Use: "resume", Short: "Resume automated remediation", RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := newClient(cmd)
 		if err != nil {
 			return err
 		}
-		if err := cl.do("DELETE", "/api/v1/pause?actor="+url.QueryEscape(actorOrLocalUser(cmd)), nil, nil); err != nil {
+		// The actor goes in a header, not the URL: a proxy that logs request
+		// lines would keep the name.
+		actor := actorOrLocalUser(cmd)
+		err = cl.doHeaders("DELETE", "/api/v1/pause", nil, nil, map[string]string{httpapi.ActorHeader: url.PathEscape(actor)})
+		// A controller that finds no actor refuses the resume with this
+		// answer, whether it reads the query only or the header did not reach
+		// it: only then does the name go in the URL.
+		var response *responseError
+		if errors.As(err, &response) && response.code == http.StatusBadRequest && response.body == resumeWantsTheActor {
+			err = cl.do("DELETE", "/api/v1/pause?actor="+url.QueryEscape(actor), nil, nil)
+		}
+		if err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "automation resumed")

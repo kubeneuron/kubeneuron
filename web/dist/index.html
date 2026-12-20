@@ -659,7 +659,7 @@ async function resolveIncident(id, version){
 async function setPause(paused){
   try {
     if(paused) await api("/api/v1/pause","POST",{actor: actor()});
-    else await api("/api/v1/pause?actor="+encodeURIComponent(actor()),"DELETE");
+    else await api("/api/v1/pause","DELETE",null,{"X-KubeNeuron-Actor": encodeURIComponent(actor())});
     toast(paused ? "Automation paused" : "Automation resumed", paused ? "bad" : "good");
     await tick();
   } catch(e){ toast(e.message, "bad"); }

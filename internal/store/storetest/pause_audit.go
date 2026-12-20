@@ -4,6 +4,7 @@ package storetest
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -75,6 +76,69 @@ func PauseAudit(t *testing.T, open func(t *testing.T) *sqlcore.Core, hash func(t
 				t.Errorf("row %d: stored hash is not the hash of the row", i)
 			}
 			previous = e.Hash
+		}
+	})
+
+	// Who resumed is in the audit only; who paused stays in the row while
+	// the pause is in force.
+	t.Run("a resume leaves no actor in the row", func(t *testing.T) {
+		c := open(t)
+		g := gate(t, c)
+		row := func(t *testing.T) map[string]any {
+			t.Helper()
+			payload, err := c.LoadSafetyState(ctx, "pause")
+			if err != nil || payload == nil {
+				t.Fatalf("state = %s (err %v)", payload, err)
+			}
+			var state map[string]any
+			if err := json.Unmarshal(payload, &state); err != nil {
+				t.Fatal(err)
+			}
+			return state
+		}
+		if err := g.SetPausedBecause(ctx, true, "alice", "operator"); err != nil {
+			t.Fatal(err)
+		}
+		if state := row(t); state["actor"] != "alice" {
+			t.Fatalf("paused row = %v, want actor alice", state)
+		}
+		if err := g.SetPausedBecause(ctx, false, "bob", "operator"); err != nil {
+			t.Fatal(err)
+		}
+		if state := row(t); state["paused"] != false || state["changed_at"] == nil {
+			t.Fatalf("resumed row = %v", state)
+		} else if _, ok := state["actor"]; ok {
+			t.Fatalf("resumed row = %v, want no actor", state)
+		}
+		if actor, at := gate(t, c).PauseChange(); actor != "" || at.IsZero() {
+			t.Fatalf("restored change = %q at %s, want no actor and the time", actor, at)
+		}
+		events := chain(t, c)
+		if len(events) != 2 || events[1].Actor != "bob" || events[1].Action != "resume" {
+			t.Fatalf("audit = %+v, want bob's resume last", events)
+		}
+	})
+
+	// A row an earlier version wrote after a resume still names who resumed;
+	// the first restore rewrites it without the name and audits nothing.
+	t.Run("a restore drops the actor an earlier version kept after a resume", func(t *testing.T) {
+		c := open(t)
+		if err := c.SaveSafetyState(ctx, "pause", []byte(`{"paused":false,"actor":"bob","changed_at":"2026-01-02T03:04:05Z"}`)); err != nil {
+			t.Fatal(err)
+		}
+		g := gate(t, c)
+		if actor, at := g.PauseChange(); actor != "" || !at.Equal(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)) {
+			t.Fatalf("restored change = %q at %s", actor, at)
+		}
+		payload, err := c.LoadSafetyState(ctx, "pause")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `{"paused":false,"changed_at":"2026-01-02T03:04:05Z"}`; string(payload) != want {
+			t.Fatalf("row = %s, want %s", payload, want)
+		}
+		if events := chain(t, c); len(events) != 0 {
+			t.Fatalf("audit = %+v, want none", events)
 		}
 	})
 

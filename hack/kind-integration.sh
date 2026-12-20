@@ -3015,7 +3015,7 @@ exercise_backup_restore() {
 	[[ "$after" == "$before" ]] ||
 		die "restored incident count $after != snapshot count $before"
 	# The pause also says who changed it last and when: the controller itself
-	# for the older store, then the resume's actor.
+	# for the older store. After the resume it names no one.
 	"$JQ_BIN" -e '(.changed_at | type == "string") and
 	    del(.changed_at) == {paused: true, store_older: true, actor: "controller"}' <<<"$restored_pause" >/dev/null ||
 		die "restored controller pause state is $restored_pause, want paused by the controller for an older store"
@@ -3027,7 +3027,7 @@ exercise_backup_restore() {
 	[[ $resume_code == 204 ]] ||
 		die "resume after restore returned $resume_code and $resumed_pause"
 	"$JQ_BIN" -e '(.changed_at | type == "string") and
-	    del(.changed_at) == {paused: false, actor: "token:integration"}' <<<"$resumed_pause" >/dev/null ||
+	    del(.changed_at) == {paused: false}' <<<"$resumed_pause" >/dev/null ||
 		die "resume after restore returned $resume_code and $resumed_pause"
 	# The copy goes with the installation: the Lease is owned by the root, so
 	# a new installation of the same name does not start paused.

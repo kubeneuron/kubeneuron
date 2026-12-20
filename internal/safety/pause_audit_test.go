@@ -131,6 +131,33 @@ func TestPauseChangesWriteOneAuditRowEach(t *testing.T) {
 		s.rows(t, "startup", "pause", "start-paused", "alice", "resume", "operator", "startup", "pause", "start-paused")
 	})
 
+	// The audit row of a resume names who resumed; the state keeps no actor
+	// once nothing is paused, also after a controller's reason was added to
+	// an operator's pause and after a restore.
+	t.Run("a resume keeps its actor in the audit only", func(t *testing.T) {
+		s := &auditStateStore{}
+		g := restore(t, s)
+		if err := g.SetPausedBecause(ctx, true, "alice", "operator"); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.PauseForOtherStore(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if actor, _ := restore(t, s).PauseChange(); actor != "alice" {
+			t.Fatalf("restored pause actor = %q, want alice", actor)
+		}
+		if err := g.SetPausedBecause(ctx, false, "bob", "operator"); err != nil {
+			t.Fatal(err)
+		}
+		s.rows(t, "alice", "pause", "operator", "controller", "pause", "store-other", "bob", "resume", "operator")
+		if actor, at := g.PauseChange(); actor != "" || at.IsZero() {
+			t.Fatalf("change = %q at %s, want no actor and the time", actor, at)
+		}
+		if actor, at := restore(t, s).PauseChange(); actor != "" || at.IsZero() {
+			t.Fatalf("restored change = %q at %s, want no actor and the time", actor, at)
+		}
+	})
+
 	t.Run("an older store is the controller's pause", func(t *testing.T) {
 		s := &auditStateStore{}
 		g := restore(t, s)

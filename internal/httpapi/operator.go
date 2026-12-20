@@ -1907,7 +1907,9 @@ type PauseInfo struct {
 	// the store is not the one it last used.
 	StoreOther bool `json:"store_other,omitempty"`
 	// Actor and ChangedAt say who made the last change of the pause, a pause
-	// or a resume, and when. Both are absent before the first change.
+	// or a resume, and when. Both are absent before the first change, and
+	// Actor is absent after a resume: the audit of the automation pause
+	// names who resumed.
 	Actor     string     `json:"actor,omitempty"`
 	ChangedAt *time.Time `json:"changed_at,omitempty"`
 }
@@ -1935,6 +1937,12 @@ type PauseReasonRecorder interface {
 	SetPausedWithReason(ctx context.Context, paused bool, actor, reason string) error
 }
 
+// ActorHeader carries the actor of a resume, path-escaped as X-Approval-Actor
+// is. A header, not the query, keeps the name out of the request line; not a
+// body, because some proxies drop or refuse a body on DELETE. A proxy set to
+// log request headers still logs it.
+const ActorHeader = "X-KubeNeuron-Actor"
+
 // pauseRequest is the body of POST /api/v1/pause. The route used to take a
 // whole DecisionRequest and read only its actor.
 type pauseRequest struct {
@@ -1945,6 +1953,18 @@ type pauseRequest struct {
 func (s *Server) handleSetPause(paused bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		claimed := strings.TrimSpace(r.URL.Query().Get("actor"))
+		// A resume names its actor in the header; clients before it, in the
+		// query.
+		if header := r.Header.Get(ActorHeader); r.Method == http.MethodDelete && header != "" {
+			unescaped, err := url.PathUnescape(header)
+			if err != nil {
+				http.Error(w, ActorHeader+" is not path-escaped", http.StatusBadRequest)
+				return
+			}
+			if unescaped = strings.TrimSpace(unescaped); unescaped != "" {
+				claimed = unescaped
+			}
+		}
 		var req pauseRequest
 		if r.Method == http.MethodPost {
 			if !decodeStrict(w, r, &req) {

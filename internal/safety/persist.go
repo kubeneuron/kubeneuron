@@ -43,6 +43,7 @@ const (
 // pauseSnapshot is deliberately separate from cooldowns: a pause is a
 // durable operator intent, not a cache that may safely age out.  Actor and
 // ChangedAt are retained so the restored state has an accountable explanation.
+// After a resume the actor is empty: the audit row of the resume names it.
 type pauseSnapshot struct {
 	Paused    bool      `json:"paused"`
 	Actor     string    `json:"actor,omitempty"`
@@ -89,6 +90,11 @@ func (g *Gate) RestoreAndPersist(ctx context.Context, store StateStore, log *slo
 			return fmt.Errorf("decode persisted pause: %w", err)
 		}
 		g.paused, g.pauseActor, g.pauseChangedAt = pause.Paused, pause.Actor, pause.ChangedAt
+		// An earlier version kept who resumed in the row; the rewrite
+		// below drops that name.
+		if !pause.Paused {
+			g.pauseActor = ""
+		}
 		g.storeOlder = pause.Paused && pause.StoreOlder
 		g.storeOther = pause.Paused && pause.StoreOther
 	}

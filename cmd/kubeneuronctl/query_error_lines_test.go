@@ -56,8 +56,8 @@ func TestErrorLinesNameThePathWithoutTheQuery(t *testing.T) {
 		request string
 		line    string
 	}{
-		{[]string{"resume"}, "DELETE /api/v1/pause?actor=test-actor", "DELETE /api/v1/pause"},
-		{[]string{"resume", "--actor", "test-actor"}, "DELETE /api/v1/pause?actor=test-actor", "DELETE /api/v1/pause"},
+		{[]string{"resume"}, "DELETE /api/v1/pause", "DELETE /api/v1/pause"},
+		{[]string{"resume", "--actor", "test-actor"}, "DELETE /api/v1/pause", "DELETE /api/v1/pause"},
 		{[]string{"candidates", "upload", file, "--actor", "test-actor"}, "POST /api/v1/candidates?actor=test-actor", "POST /api/v1/candidates"},
 		{[]string{"report"}, "GET /api/v1/report/recovery?window=168h0m0s", "GET /api/v1/report/recovery"},
 		{[]string{"health", "--node", "n1"}, "GET /api/v1/accelerator-health?node=n1", "GET /api/v1/accelerator-health"},
@@ -196,7 +196,7 @@ func TestTransportErrorsNameTheURLWithoutTheQuery(t *testing.T) {
 				t.Fatalf("error %#v lost its type or cause", err)
 			}
 			for _, request := range requests() {
-				if request != "DELETE /api/v1/pause?actor=test-actor" {
+				if request != "DELETE /api/v1/pause" {
 					t.Fatalf("request %q", request)
 				}
 			}
