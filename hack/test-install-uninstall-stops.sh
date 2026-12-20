@@ -26,8 +26,11 @@ mkdir "$tmp/bin"
 #   METRICS           there is a Managed metrics store PVC
 #   FAIL_DELETE       a DELETE of an API path with this text fails
 #   POD_USERS         Pods in the namespace that mount a PVC, separated by
-#                     spaces, each POD:PVC[:COMPONENT[:PHASE]]; a COMPONENT
-#                     makes it a Pod of the installation. fail: the list fails
+#                     spaces, each POD:PVC[:COMPONENT[:PHASE[:INSTANCE[:MANAGER]]]];
+#                     a COMPONENT makes it a Pod of the installation, labelled
+#                     with INSTANCE (default kubeneuron) and managed by MANAGER
+#                     (default kubeneuron-operator, - for no label). PVC may be
+#                     several claims joined by +. fail: the list fails
 # Every write is appended to $STATE/mutations.
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
@@ -66,10 +69,11 @@ case " $* " in
 *" get pods -o json "*)
 	[[ ${POD_USERS:-} != fail ]] || { echo "Error from server (Forbidden): pods is forbidden" >&2; exit 1; }
 	jq -n --arg users "${POD_USERS:-}" '{items:[$users | splits(" ") | select(length > 0) | split(":") |
-		{metadata:{name:.[0], labels:(if (.[2] // "") != "" then {"app.kubernetes.io/instance":"kubeneuron",
-			"app.kubernetes.io/component":.[2], "app.kubernetes.io/managed-by":"kubeneuron-operator"}
+		{metadata:{name:.[0], labels:(if (.[2] // "") != "" then {"app.kubernetes.io/instance":((.[4] // "") | if . == "" then "kubeneuron" else . end),
+			"app.kubernetes.io/component":.[2]} + (if .[5] == "-" then {} else {"app.kubernetes.io/managed-by":"kubeneuron-operator"} end)
 			else {"app.kubernetes.io/component":"restore-helper"} end)},
-		spec:{volumes:[{name:"data", persistentVolumeClaim:{claimName:.[1]}}]}, status:{phase:(.[3] // "Running")}}]}' ;;
+		spec:{volumes:[.[1] | splits("[+]") | {name:"data", persistentVolumeClaim:{claimName:.}}]},
+		status:{phase:((.[3] // "") | if . == "" then "Running" else . end)}}]}' ;;
 *" get deployment kubeneuron-controller --ignore-not-found -o name "*)
 	[[ -z ${CONTROLLER_STAYS:-} ]] || echo deployment.apps/kubeneuron-controller ;;
 *" get pods -l app.kubernetes.io/instance=kubeneuron,app.kubernetes.io/component=controller,"*) ;;
@@ -234,6 +238,17 @@ ROOT=live PVC=owned METRICS=1 POD_USERS='kubeneuron-controller-1:kubeneuron-cont
 expect_mutations own-pods-data "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "label nodes" \
 	"delete /api/v1/namespaces/kube-neuron/persistentvolumeclaims/kubeneuron-controller-state" \
 	"delete /api/v1/namespaces/kube-neuron/persistentvolumeclaims/kubeneuron-metrics-store"
+# A controller Pod of another instance, or one no operator manages, is not the
+# installation's own; a Pod that mounts the claim twice is named once.
+ROOT=live PVC=owned POD_USERS=other-controller-1:kubeneuron-controller-state:controller::other run other-instance-data "${data[@]}"
+expect_stop other-instance-data "$(pods_use "Pod kube-neuron/other-controller-1 uses PVC kube-neuron/kubeneuron-controller-state")"
+expect_mutations other-instance-data
+ROOT=live PVC=owned POD_USERS=kubeneuron-controller-1:kubeneuron-controller-state:controller:::- run unmanaged-data "${data[@]}"
+expect_stop unmanaged-data "$(pods_use "Pod kube-neuron/kubeneuron-controller-1 uses PVC kube-neuron/kubeneuron-controller-state")"
+expect_mutations unmanaged-data
+ROOT=live PVC=owned POD_USERS=kubeneuron-restore-helper:kubeneuron-controller-state+kubeneuron-controller-state run helper-twice-data "${data[@]}"
+expect_stop helper-twice-data "$(pods_use "$helper")"
+expect_mutations helper-twice-data
 ROOT=live PVC=owned METRICS=1 POD_USERS=kubeneuron-restore-helper:kubeneuron-controller-state run helper-keep --skip-open-incident-check
 [[ $status == 0 ]] || { cat "$tmp/helper-keep.err" >&2; fail "helper-keep: exit status $status, want 0"; }
 expect_mutations helper-keep "annotate pvc" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "label nodes"
