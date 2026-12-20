@@ -141,9 +141,13 @@ spec:
                   rm -f /backups/.kubeneuron-*.db.partial
                   trap 'rm -f "$part"' EXIT
                   echo "downloading snapshot -> $out"
-                  got=$(curl --fail --silent --show-error \
+                  # The header goes to curl on standard input from the
+                  # shell's builtin printf, so the token is in no process's
+                  # arguments.
+                  got=$(printf 'Authorization: Bearer %s\n' "$OPERATOR_TOKEN" |
+                    curl --fail --silent --show-error \
                     --max-time "$MAX_TIME" --retry "$RETRIES" \
-                    -H "Authorization: Bearer $OPERATOR_TOKEN" \
+                    -H @- \
                     "$SCHEME://$INSTALLATION-controller:8080/api/v1/backup" \
                     -o "$part" -w '%{size_download} %{time_starttransfer} %{time_total} %header{content-length}') ||
                     { echo "download failed; existing copies are unchanged" >&2; exit 1; }

@@ -747,12 +747,32 @@ only on the manual path, and
 keep the names consistent with whichever path you used:
 
 ```sh
-openssl rand -hex 32 > operator-token
-openssl rand -hex 32 > webhook-token
-kubectl -n <ns> create secret generic <name>-operator-api-token --from-file=token=operator-token
-kubectl -n <ns> create secret generic <name>-webhook-token --from-file=token=webhook-token
-kubectl -n <ns> create secret generic <name>-slack --from-literal=webhook-url=https://hooks.slack.com/services/...
+openssl rand -hex 32 | kubectl -n <ns> create secret generic <name>-operator-api-token --from-file=token=/dev/stdin
+openssl rand -hex 32 | kubectl -n <ns> create secret generic <name>-webhook-token --from-file=token=/dev/stdin
 ```
+
+Each token goes from `openssl` to `kubectl` through a pipe and is not
+written to a file. An earlier version of this page wrote the two tokens to
+the files `operator-token` and `webhook-token` in the current directory;
+if you followed it, delete those files.
+
+For Slack notifications, store the incoming-webhook URL without putting it
+on a command line. In bash or zsh, run this line alone; it waits for
+input. Paste the URL and press Enter:
+
+```sh
+read -rs slack_url
+```
+
+Then run the other two lines:
+
+```sh
+printf '%s' "$slack_url" | kubectl -n <ns> create secret generic <name>-slack --from-file=webhook-url=/dev/stdin
+unset slack_url
+```
+
+Do not paste the three lines at once: `read` can then take the next line
+as its input instead of the URL.
 
 The controller requires the token in `spec.notifications.webhookToken` for
 incoming Alertmanager requests. The Managed vmalert reads the Secret in the
@@ -863,10 +883,13 @@ kubectl -n kube-neuron get secret kubeneuron-operator-api-token \
   curl -fsS -H @- http://127.0.0.1:8080/api/v1/nodes
 ```
 
-For a manual installation, use the token file created in step 4:
+For a manual installation, read the token from the Secret created in
+step 4 in the same way:
 
 ```sh
-curl -fsS -H "Authorization: Bearer $(cat operator-token)" http://<controller>:8080/api/v1/nodes
+kubectl -n <ns> get secret <name>-operator-api-token \
+  -o go-template='Authorization: Bearer {{.data.token | base64decode}}{{"\n"}}' |
+  curl -fsS -H @- http://<controller>:8080/api/v1/nodes
 ```
 
 Agent DaemonSet readiness means "durable controller registration

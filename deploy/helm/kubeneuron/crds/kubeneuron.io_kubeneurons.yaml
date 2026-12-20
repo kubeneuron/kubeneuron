@@ -553,8 +553,9 @@ spec:
                     description: |-
                       Users references a Secret in spec.namespace enabling username and
                       password sign-in: every Secret key is a username and its value a
-                      bcrypt password hash (generate with
-                      `htpasswd -bnBC 12 "" 'pass' | tr -d ':\n'`). Namespace must be
+                      bcrypt password hash (generate with `kubeneuronctl passwd`, or with
+                      `htpasswd -inBC 12 "" | tr -d ':\n'`, which reads the password from
+                      standard input). Namespace must be
                       omitted. The operator mounts the Secret; hashes are re-read per
                       attempt, so rotation needs no restart. Key is accepted and not used: the
                       whole Secret is mounted, and every key of it is one user (the key is the

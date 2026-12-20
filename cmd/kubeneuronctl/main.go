@@ -90,10 +90,10 @@ func cmdPasswd() *cobra.Command {
 		Use:   "passwd",
 		Short: "Generate a bcrypt password hash for the panel users Secret",
 		Long: `Reads a password (without echo when stdin is a terminal) and prints its
-bcrypt hash — the value format for spec.auth.users Secret entries:
+bcrypt hash — the value format for spec.auth.users Secret entries.
 
-  kubectl -n <ns> create secret generic kubeneuron-panel-users \
-    --from-literal=<username>="$(kubeneuronctl passwd)"`,
+"Change a panel password" in docs/install.md shows a pipeline that passes
+the hash to kubectl on standard input.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			password, err := readPassword(cmd)
 			if err != nil {

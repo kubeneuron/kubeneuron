@@ -233,7 +233,9 @@ set them. The standard variables configure it:
 
 Pass credentials for the Collector in `OTEL_EXPORTER_OTLP_HEADERS` (for
 example `Authorization=Bearer ...`), never in the endpoint URL: an export
-error is logged with the URL it was sent to.
+error is logged with the URL it was sent to. Take the value of that
+variable from a Secret (`valueFrom.secretKeyRef`): a literal `value:` is
+stored in the Deployment object itself.
 
 Telemetry never holds a process up. An unsupported value (another exporter or
 protocol) is logged and the process runs without export. At most one batch is
