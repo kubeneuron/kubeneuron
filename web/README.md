@@ -6,7 +6,8 @@ The controller serves the embedded control panel from this directory at
 **Panel v1 (current):** a zero-dependency single-file application
 (`dist/index.html`) — no Node.js, npm, or build step. It talks to the
 operator REST API with a session after password or OIDC sign-in, or with the
-bearer token you paste at the login screen (kept in `sessionStorage` only).
+bearer token you paste at the login screen (sent once to the controller, which
+sets a session cookie; the page keeps no copy).
 Surfaces:
 
 1. Global pause banner with pause/resume controls.
