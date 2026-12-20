@@ -563,6 +563,10 @@ test-install-retained-store:
 test-install-uninstall-stops:
 	bash hack/test-install-uninstall-stops.sh
 
+.PHONY: test-install-incident-check-token
+test-install-incident-check-token:
+	bash hack/test-install-incident-check-token.sh
+
 .PHONY: test-install-stamp
 test-install-stamp:
 	bash hack/test-install-stamp.sh

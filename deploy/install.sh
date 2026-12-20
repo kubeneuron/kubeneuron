@@ -221,6 +221,9 @@ fetch_manifest() { # $1=version $2=dest
 # it would print must be plain, and a pool name that is not is left out.
 check_open_incidents() (
 	umask 077
+	# The token stays out of the trace under bash -x; the subshell keeps this
+	# from the caller.
+	{ set +x; } 2>/dev/null
 	local dir pid="" root auth key tls port="" deadline host bearer
 	local -a transport=()
 	dir=$(mktemp -d) || return 1
@@ -231,7 +234,6 @@ check_open_incidents() (
 	key=$(jq -r '.spec.notifications.operatorAPIToken.key // "token"' <<<"$root") || return 1
 	bearer=$(kubectl -n "$NS" get secret "$auth" -o json | jq -er --arg k "$key" '.data[$k] | @base64d') || { printf '%s' "$auth"; return 21; }
 	[[ -n $bearer && $bearer != *[[:cntrl:]]* ]] || { printf '%s' "$auth"; return 21; }
-	printf 'Authorization: Bearer %s\n' "$bearer" >"$dir/header"
 	tls=$(jq -r '.spec.tls.publicServerSecretRef.name // empty' <<<"$root") || return 1
 	kubectl -n "$NS" port-forward --address=127.0.0.1 "service/$NAME-controller" :8080 >"$dir/forward" 2>&1 &
 	pid=$!
@@ -253,7 +255,10 @@ check_open_incidents() (
 	# removed_machine is the controller's removedMachine: the machine behind a
 	# successor that took over, a confirmed targeted delete, or a GKE resize
 	# plan past its delete.
-	curl --disable --noproxy '*' -fsS --max-time 30 ${transport[@]+"${transport[@]}"} -H "@$dir/header" "$host/api/v1/incidents" |
+	# The header reaches curl on its standard input from the builtin printf,
+	# so the token is in no file and on no command line.
+	printf 'Authorization: Bearer %s\n' "$bearer" |
+		curl --disable --noproxy '*' -fsS --max-time 30 ${transport[@]+"${transport[@]}"} -H @- "$host/api/v1/incidents" |
 		jq -ce 'def plain: type == "string" and test("^[a-zA-Z0-9._-]+$");
 			def unfinished: . != null and ((.outcome // "") == "" or .outcome == "needs-operator");
 			def record(kind): {kind: kind, pool: (.pool | if plain then . else null end)};

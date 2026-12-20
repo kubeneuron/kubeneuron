@@ -802,6 +802,9 @@ jobs:
       - name: Installer names the object and the next step when the uninstall stops
         run: make test-install-uninstall-stops
 
+      - name: Installer gives the operator API token to curl on standard input, in no file
+        run: make test-install-incident-check-token
+
       - name: Released installer takes its image digests only from the release
         run: make test-install-stamp
 
