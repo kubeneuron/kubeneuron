@@ -528,7 +528,33 @@ assert_alpha_allowed() {
 assert_alpha_allowed
 install
 assert_alpha_allowed
-uninstall --delete-data --yes
+# The restore helper, applied as docs/operations.md says, stops an uninstall
+# that deletes the data before it removes anything, also once its command has
+# finished: Kubernetes keeps a PVC while a Pod that mounts it exists. With the
+# Pod deleted, the uninstall goes through.
+helper_yaml="$work/restore-helper.yaml"
+sed "/# <name>/s/kubeneuron/$name/" "$REPO_ROOT/deploy/kubernetes/backup/restore-helper.yaml" >"$helper_yaml"
+"$KUBECTL_BIN" -n "$namespace" apply -f "$helper_yaml" >/dev/null
+"$KUBECTL_BIN" -n "$namespace" wait --for=condition=Ready pod/kubeneuron-restore-helper --timeout=120s >/dev/null
+helper_claim_uid=$("$KUBECTL_BIN" -n "$namespace" get pvc "$name-controller-state" -o jsonpath='{.metadata.uid}')
+helper_root_uid=$("$KUBECTL_BIN" get kubeneuron "$name" -o jsonpath='{.metadata.uid}')
+helper_stops() { # <log> <state>
+	if uninstall --delete-data --yes >"$work/$1.log" 2>&1; then fail "uninstall --delete-data went on while a $2 restore helper mounted the state claim"; fi
+	grep -Fq "Uninstall stopped: Pod $namespace/kubeneuron-restore-helper uses PVC $namespace/$name-controller-state. This run changed nothing." "$work/$1.log" ||
+		{ tail -5 "$work/$1.log" >&2; fail "uninstall --delete-data did not name the $2 restore helper"; }
+	if grep -Fq 'PERMANENT DATA REMOVAL' "$work/$1.log"; then fail "the $2 restore helper stopped the uninstall after the confirmation"; fi
+	[[ $("$KUBECTL_BIN" get kubeneuron "$name" -o jsonpath='{.metadata.uid}') == "$helper_root_uid" &&
+		$("$KUBECTL_BIN" -n "$namespace" get pvc "$name-controller-state" -o jsonpath='{.metadata.uid}/{.metadata.deletionTimestamp}') == "$helper_claim_uid/" ]] ||
+		fail "the uninstall stopped by the $2 restore helper removed something"
+}
+helper_stops uninstall-helper running
+"$KUBECTL_BIN" -n "$namespace" delete pod kubeneuron-restore-helper --wait=true >/dev/null
+sed 's/"sleep 3600"/"true"/' "$helper_yaml" | "$KUBECTL_BIN" -n "$namespace" apply -f - >/dev/null
+"$KUBECTL_BIN" -n "$namespace" wait --for=jsonpath='{.status.phase}'=Succeeded pod/kubeneuron-restore-helper --timeout=120s >/dev/null
+helper_stops uninstall-helper-done finished
+"$KUBECTL_BIN" -n "$namespace" delete pod kubeneuron-restore-helper --wait=true >/dev/null
+uninstall --delete-data --yes >"$work/uninstall-helper-gone.log"
+[[ -z $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-controller-state" --ignore-not-found -o name) ]] || fail "uninstall --delete-data left the state claim after the restore helper was deleted"
 "$KUBECTL_BIN" apply -f "$installer_manifest" >/dev/null
 "$KUBECTL_BIN" -n kube-neuron rollout status deployment/kubeneuron-operator --timeout=180s >/dev/null
 unset installer_manifest

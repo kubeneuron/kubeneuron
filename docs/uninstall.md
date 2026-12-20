@@ -285,9 +285,25 @@ every stop.
 
 If the SQLite PVC is already being deleted when the uninstall starts, a run
 that keeps the data stops and changes nothing while the PVC is there. With
-`--delete-data`, while the installation is still there, the run goes on: it
-deletes the installation, and after the controller has stopped it waits for
-the PVC to go. If the PVC is still there at the end of that wait, the run
-stops and says so; by then the installation is removed. Check which Pod still
-uses the PVC and wait until the PVC is gone before you run the uninstall
-again: a run started while it is still there stops and changes nothing.
+`--delete-data`, while the installation is still there and no Pod other than
+its own mounts the PVC, the run goes on: it deletes the installation, and
+after the controller has stopped it waits for the PVC to go. If the PVC is
+still there at the end of that wait, the run stops and says so; by then the
+installation is removed. Check which Pod still uses the PVC, delete that Pod
+unless it is already being deleted, and run the uninstall again once the PVC
+is gone: a run started while it is still there stops and changes nothing.
+
+With `--delete-data`, the uninstall checks which Pods in the namespace mount
+the SQLite PVC or the installation's metrics store PVC before it asks for
+the confirmation. While the installation exists, its own controller and
+metrics store Pods are not counted: the run removes them. If any other Pod
+mounts one of these PVCs, for example the restore helper, the run stops,
+names each Pod with its PVC and changes nothing. Kubernetes can keep a PVC
+while a Pod that mounts it exists, also after the Pod has finished, so do
+not wait for such a Pod to finish. Delete it, for the restore helper with
+`kubectl -n <namespace> delete pod kubeneuron-restore-helper`, then run the
+uninstall again. When the installation is already removed, the run also
+names a controller or metrics store Pod that is still being deleted: wait
+until it is gone. An uninstall that keeps the data deletes no PVC and does
+not make this check. Checked in stub tests of the installer and seen on a
+kind cluster without a GPU with the restore helper, running and finished.

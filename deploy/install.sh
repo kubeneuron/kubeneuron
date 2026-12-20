@@ -506,6 +506,29 @@ if ((UNINSTALL)); then
 		retained_name=$(kubectl -n "$NS" get pvc "$claim" -o go-template='{{index .metadata.annotations "kubeneuron.io/retain-state-for"}}')
 		[[ ( -n $root_uid && $owners == "$root_uid" ) || ( -z $owners && $retained_name == "$NAME" ) ]] || die "PVC $NS/$claim is not owned by or retained for installation $NAME; this run changed nothing. To see its owners and annotations: kubectl -n $NS get pvc $claim -o jsonpath='{.metadata.ownerReferences}{\"\\n\"}{.metadata.annotations}'"
 	fi
+	# A PVC stays while a Pod that mounts it exists, even one that has
+	# finished, so such a Pod, for example the restore helper, would stop a
+	# run that deletes the PVC at that PVC, after everything else is gone. The
+	# installation's own Pods go with it. A run that keeps the data deletes no
+	# PVC.
+	used_state="" used_metrics=""
+	if ((DELETE_DATA)); then
+		[[ -z $claim_uid ]] || used_state=$claim
+		[[ -z $metrics_uid ]] || used_metrics=$metrics_claim
+	fi
+	if [[ -n $used_state$used_metrics ]]; then
+		claim_users=$(kubectl -n "$NS" get pods -o json | jq -r --arg ns "$NS" --arg name "$NAME" --arg own "${root_uid:+1}" \
+			--arg state "$used_state" --arg metrics "$used_metrics" '
+			.items[] | (.metadata.labels // {}) as $l |
+			select($own == "" or (($l["app.kubernetes.io/instance"] == $name and
+				$l["app.kubernetes.io/managed-by"] == "kubeneuron-operator" and
+				($l["app.kubernetes.io/component"] == "controller" or $l["app.kubernetes.io/component"] == "metrics-store")) | not)) |
+			.metadata.name as $pod |
+			[.spec.volumes[]?.persistentVolumeClaim.claimName // empty | select(length > 0 and (. == $state or . == $metrics))] | unique[] |
+			"Pod \($ns)/\($pod) uses PVC \($ns)/\(.)"') ||
+			die "Uninstall stopped: could not list the Pods in namespace $NS to check which of them use the PVCs this run deletes. This run changed nothing. Check that your kubectl account can list Pods in $NS, then run the uninstall again."
+		[[ -z $claim_users ]] || die "Uninstall stopped: ${claim_users//$'\n'/; }. This run changed nothing. Kubernetes can keep a PVC while a Pod that mounts it exists, also after the Pod has finished. Delete each of these Pods, for example the restore helper, or wait for one that is already being deleted to go, then run the uninstall again."
+	fi
 	if ((DELETE_DATA)); then
 		say "PERMANENT DATA REMOVAL: SQLite PVC $NS/$claim, including incidents and audit history. External PostgreSQL is not deleted."
 		[[ -z $metrics_uid ]] || say "PERMANENT DATA REMOVAL: metrics store PVC $NS/$metrics_claim. An External metrics store is not deleted."
@@ -620,7 +643,7 @@ if ((UNINSTALL)); then
 		unconfirmed=""
 		emptied=0
 		if [[ -z $root_uid ]]; then
-			say "The installation was already removed, so the nodes where its agent ran are not known and /var/lib/kube-neuron was not emptied. On each node where the agent ran, after verifying no installation uses the directory, run: sudo rm -rf -- /var/lib/kube-neuron"
+			say "The installation was already removed before this run, so this run does not know the nodes where its agent ran and did not empty /var/lib/kube-neuron. On a node where an earlier run of this uninstall emptied the directory, nothing is left to do. On each other node where the agent ran, after verifying no installation uses the directory, run: sudo rm -rf -- /var/lib/kube-neuron"
 		elif [[ -z $agent_nodes ]]; then
 			say "Emptied /var/lib/kube-neuron on 0 nodes."
 		elif [[ -z $cleanup_image ]]; then

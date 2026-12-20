@@ -25,6 +25,9 @@ mkdir "$tmp/bin"
 #   OBJECTS           there is a playbook, a policy and a Secret to delete
 #   METRICS           there is a Managed metrics store PVC
 #   FAIL_DELETE       a DELETE of an API path with this text fails
+#   POD_USERS         Pods in the namespace that mount a PVC, separated by
+#                     spaces, each POD:PVC[:COMPONENT[:PHASE]]; a COMPONENT
+#                     makes it a Pod of the installation. fail: the list fails
 # Every write is appended to $STATE/mutations.
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
@@ -60,6 +63,13 @@ case " $* " in
 	jq -n --arg nodes "${AGENT_NODES:-}" '{items:[$nodes | splits(" ") | select(length > 0) |
 		{metadata:{ownerReferences:[{controller:true,kind:"DaemonSet",uid:"agent-ds"}]}, spec:{nodeName:.}}]}' ;;
 *" get pods -l "*"component in "*" -o name "*) ;;
+*" get pods -o json "*)
+	[[ ${POD_USERS:-} != fail ]] || { echo "Error from server (Forbidden): pods is forbidden" >&2; exit 1; }
+	jq -n --arg users "${POD_USERS:-}" '{items:[$users | splits(" ") | select(length > 0) | split(":") |
+		{metadata:{name:.[0], labels:(if (.[2] // "") != "" then {"app.kubernetes.io/instance":"kubeneuron",
+			"app.kubernetes.io/component":.[2], "app.kubernetes.io/managed-by":"kubeneuron-operator"}
+			else {"app.kubernetes.io/component":"restore-helper"} end)},
+		spec:{volumes:[{name:"data", persistentVolumeClaim:{claimName:.[1]}}]}, status:{phase:(.[3] // "Running")}}]}' ;;
 *" get deployment kubeneuron-controller --ignore-not-found -o name "*)
 	[[ -z ${CONTROLLER_STAYS:-} ]] || echo deployment.apps/kubeneuron-controller ;;
 *" get pods -l app.kubernetes.io/instance=kubeneuron,app.kubernetes.io/component=controller,"*) ;;
@@ -186,6 +196,47 @@ expect_mutations pvc-deleting-root-gone-data
 ROOT='' PVC=retained-deleting run retained-deleting-root-gone-data --delete-data --yes
 expect_stop retained-deleting-root-gone-data "$pvc_deleting_no_root"
 expect_mutations retained-deleting-root-gone-data
+
+# A Pod that mounts a PVC a run that deletes the data deletes, such as the
+# restore helper, stops it before the confirmation, with the installation or
+# without it, and nothing is written, also when the Pod has finished. The
+# installation's own Pods do not; a run that keeps the data is not stopped.
+pods_use() {
+	echo "Uninstall stopped: $1. This run changed nothing. Kubernetes can keep a PVC while a Pod that mounts it exists, also after the Pod has finished. Delete each of these Pods, for example the restore helper, or wait for one that is already being deleted to go, then run the uninstall again."
+}
+helper="Pod kube-neuron/kubeneuron-restore-helper uses PVC kube-neuron/kubeneuron-controller-state"
+data=(--delete-data --yes --skip-open-incident-check)
+ROOT=live PVC=owned METRICS=1 POD_USERS=kubeneuron-restore-helper:kubeneuron-controller-state run helper-data "${data[@]}"
+expect_stop helper-data "$(pods_use "$helper")"
+expect_mutations helper-data
+if grep -F 'PERMANENT DATA REMOVAL' "$tmp/helper-data.out" >&2; then fail "helper-data: stopped after the confirmation"; fi
+ROOT=live PVC=owned METRICS=1 POD_USERS='kubeneuron-restore-helper:kubeneuron-controller-state sqlite:kubeneuron-metrics-store' run helper-both "${data[@]}"
+expect_stop helper-both "$(pods_use "$helper; Pod kube-neuron/sqlite uses PVC kube-neuron/kubeneuron-metrics-store")"
+expect_mutations helper-both
+ROOT='' PVC=retained METRICS=1 POD_USERS=kubeneuron-restore-helper:kubeneuron-controller-state run helper-root-gone-data --delete-data --yes
+expect_stop helper-root-gone-data "$(pods_use "$helper")"
+expect_mutations helper-root-gone-data
+# With the installation gone, a Pod with its labels is not one it removes.
+ROOT='' PVC=retained POD_USERS=kubeneuron-controller-1:kubeneuron-controller-state:controller run own-pod-root-gone-data --delete-data --yes
+expect_stop own-pod-root-gone-data "$(pods_use "Pod kube-neuron/kubeneuron-controller-1 uses PVC kube-neuron/kubeneuron-controller-state")"
+expect_mutations own-pod-root-gone-data
+ROOT=live PVC=owned POD_USERS=fail run pods-unlisted "${data[@]}"
+expect_stop pods-unlisted "Uninstall stopped: could not list the Pods in namespace kube-neuron to check which of them use the PVCs this run deletes. This run changed nothing. Check that your kubectl account can list Pods in kube-neuron, then run the uninstall again."
+expect_mutations pods-unlisted
+for phase in Succeeded Failed; do
+	ROOT=live PVC=owned POD_USERS="kubeneuron-restore-helper:kubeneuron-controller-state::$phase" run "helper-$phase-data" "${data[@]}"
+	expect_stop "helper-$phase-data" "$(pods_use "$helper")"
+	expect_mutations "helper-$phase-data"
+done
+ROOT=live PVC=owned METRICS=1 POD_USERS='kubeneuron-controller-1:kubeneuron-controller-state:controller kubeneuron-metrics-store-1:kubeneuron-metrics-store:metrics-store' \
+	run own-pods-data "${data[@]}"
+[[ $status == 0 ]] || { cat "$tmp/own-pods-data.err" >&2; fail "own-pods-data: exit status $status, want 0"; }
+expect_mutations own-pods-data "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "label nodes" \
+	"delete /api/v1/namespaces/kube-neuron/persistentvolumeclaims/kubeneuron-controller-state" \
+	"delete /api/v1/namespaces/kube-neuron/persistentvolumeclaims/kubeneuron-metrics-store"
+ROOT=live PVC=owned METRICS=1 POD_USERS=kubeneuron-restore-helper:kubeneuron-controller-state run helper-keep --skip-open-incident-check
+[[ $status == 0 ]] || { cat "$tmp/helper-keep.err" >&2; fail "helper-keep: exit status $status, want 0"; }
+expect_mutations helper-keep "annotate pvc" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "label nodes"
 
 # A PVC owned by another object, or still by an installation that is gone.
 ROOT=live PVC=foreign run pvc-foreign --skip-open-incident-check
