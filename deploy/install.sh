@@ -374,11 +374,26 @@ agent_data_marks() {
 }
 
 # The nodes in the node list on stdin whose labels match the agent's node
-# selector $1 (a JSON object) and that are not in the list $2.
+# selector $1 (a JSON object), whose NoSchedule and NoExecute taints the
+# agent's tolerations $2 (a JSON array) cover, and that are not in the list $3.
+# The tolerations every DaemonSet Pod gets from Kubernetes for node conditions
+# and cordoning, and the operator's kubeneuron.io/degraded toleration, count as
+# the agent's too.
 unknown_agent_nodes() {
-	jq -r --argjson selector "$1" --arg known "$2" '($known | split("\n")) as $known | .items[] |
+	jq -r --argjson selector "$1" --argjson tolerations "$2" --arg known "$3" '($known | split("\n")) as $known |
+		($tolerations + [{key: "kubeneuron.io/degraded", operator: "Exists"}] +
+			([("not-ready", "unreachable", "disk-pressure", "memory-pressure", "pid-pressure", "unschedulable",
+				"network-unavailable")] | map({key: ("node.kubernetes.io/" + .), operator: "Exists"}))) as $tolerations |
+		def tolerated($taint): any($tolerations[];
+			((.effect // "") == "" or .effect == $taint.effect) and
+			if (.key // "") == "" then (.operator // "Equal") == "Exists"
+			elif .key != $taint.key then false
+			elif (.operator // "Equal") == "Equal" then (.value // "") == ($taint.value // "")
+			else true end);
+		.items[] |
 		(.metadata.labels // {}) as $labels |
 		select($selector | to_entries | all(.value == $labels[.key])) |
+		select(all(.spec.taints[]? | select(.effect == "NoSchedule" or .effect == "NoExecute"); tolerated(.))) |
 		.metadata.name | select(. as $node | $known | index($node) | not)'
 }
 
@@ -581,6 +596,7 @@ if ((UNINSTALL)); then
 	cleanup_image=""
 	agent_nodes=""
 	agent_node_selector=""
+	agent_tolerations=""
 	unknown_nodes=""
 	# 4 when the uninstall finished but did not confirm that it emptied
 	# /var/lib/kube-neuron on a node where the agent ran.
@@ -595,12 +611,13 @@ if ((UNINSTALL)); then
 			jq -ce --arg uid "$root_uid" 'select(.metadata.uid == $uid) | .spec.agent // {}'); then
 			cleanup_image=$(jq -r '.image | strings' <<<"$root_agent")
 			agent_node_selector=$(jq -c '.nodeSelector // {}' <<<"$root_agent")
+			agent_tolerations=$(jq -c '.tolerations // []' <<<"$root_agent")
 		fi
 		if [[ -z $other_roots ]]; then
 			# A node whose agent Pod is gone still carries the mark.
 			nodes_before=$(kubectl get nodes -o json) || die "Uninstall stopped: could not read the node list to find the nodes where this installation's agent ran. Nothing was removed. Check that your kubectl account can list Nodes and retry."
 			agent_nodes=$(printf '%s\n%s\n' "$agent_nodes" "$(agent_data_marks <<<"$nodes_before" | cut -f1)" | sed '/^$/d' | LC_ALL=C sort -u)
-			[[ -z $agent_node_selector ]] || unknown_nodes=$(unknown_agent_nodes "$agent_node_selector" "$agent_nodes" <<<"$nodes_before")
+			[[ -z $agent_node_selector ]] || unknown_nodes=$(unknown_agent_nodes "$agent_node_selector" "$agent_tolerations" "$agent_nodes" <<<"$nodes_before")
 			[[ -z $agent_nodes ]] || say "Agent data in /var/lib/kube-neuron will be emptied on these nodes: ${agent_nodes//$'\n'/, }. Keep this list: if the uninstall is interrupted, it is needed to finish the cleanup by hand."
 			pending_nodes=$agent_nodes
 			cleanup_step="preparing to remove the installation"
@@ -767,11 +784,11 @@ if ((UNINSTALL)); then
 			[[ -n $node && $'\n'$agent_nodes$'\n'$marked_nodes$'\n' != *$'\n'$node$'\n'* ]] || continue
 			not_known="${not_known:+$not_known, }$node"
 		done <<<"$unknown_nodes"
-		[[ -z $not_known ]] || say "It is not known whether the agent ran on these nodes: they match the agent's node selector but had neither an agent Pod nor the agent data mark, so /var/lib/kube-neuron was not emptied on them: $not_known. Check each of them; where the directory exists and no installation uses it, run: sudo rm -rf -- /var/lib/kube-neuron"
+		[[ -z $not_known ]] || say "It is not known whether the agent ran on these nodes: they have neither an agent Pod nor the agent data mark, and the agent's node selector and tolerations match them now, so /var/lib/kube-neuron was not emptied on them: $not_known. Check each of them; where the directory exists and no installation uses it, run: sudo rm -rf -- /var/lib/kube-neuron"
 		if [[ -n $agent_node_selector ]]; then
-			say "A node where the agent ran only while no controller was running, or only before the controller marked such nodes, and that no longer matches the agent's node selector, is not named here. Empty the directory on such a node the same way."
+			say "A node where the agent ran only while no controller was running, or only under a controller of an earlier version, and that the agent's node selector or tolerations no longer match, such as a node tainted later, is not named here. Empty the directory on such a node the same way."
 		else
-			say "A node where the agent ran only while no controller was running, or only before the controller marked such nodes, is not named here: the agent's node selector could not be read. Empty the directory on such a node the same way."
+			say "A node where the agent ran only while no controller was running, or only under a controller of an earlier version, is not named here: the agent's node selector could not be read. Empty the directory on such a node the same way."
 		fi
 	fi
 	pending_nodes=""

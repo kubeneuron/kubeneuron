@@ -146,7 +146,7 @@ case " $* " in
 	*) echo kube-neuron ;;
 	esac ;;
 *" port-forward "*) [[ ${FAIL_AT:-} != tunnel ]] || exit 1; echo 'Forwarding from 127.0.0.1:43210 -> 8080'; exec sleep 30 ;;
-*" get kubeneuron kubeneuron -o json "*) if [[ ${FAIL_AT:-} == token ]]; then echo "{}"; exit; fi; echo '{"metadata":{"uid":"uid-1"},"spec":{"agent":{"image":"example/agent:test","nodeSelector":'"${AGENT_SELECTOR:-null}"'},"notifications":{"operatorAPIToken":{"name":"operator-test"}}}}' ;;
+*" get kubeneuron kubeneuron -o json "*) if [[ ${FAIL_AT:-} == token ]]; then echo "{}"; exit; fi; echo '{"metadata":{"uid":"uid-1"},"spec":{"agent":{"image":"example/agent:test","nodeSelector":'"${AGENT_SELECTOR:-null}"',"tolerations":'"${AGENT_TOLERATIONS:-null}"'},"notifications":{"operatorAPIToken":{"name":"operator-test"}}}}' ;;
 *" get secret operator-test -o json "*) [[ ${FAIL_AT:-} != secret ]] || exit 1; echo '{"data":{"token":"dGVzdA=="}}' ;;
 *" get nodes -o json "*)
 	# node-list fails the second read, the one after the installation is gone.
@@ -312,8 +312,8 @@ annotate node left kubeneuron.io/agent-data-uid-0-" ]]
 grep -Fq 'The agent data mark was kept on each node this run did not empty.' "$tmp/cleanup-output"
 if grep -Fq 'Could not remove the agent data mark' "$tmp/cleanup-output"; then exit 1; fi
 # With no node selector every node is the agent's.
-grep -Fq "It is not known whether the agent ran on these nodes: they match the agent's node selector but had neither an agent Pod nor the agent data mark, so /var/lib/kube-neuron was not emptied on them: foreign, cpu." "$tmp/cleanup-output"
-grep -Fq "and that no longer matches the agent's node selector, is not named here." "$tmp/cleanup-output"
+grep -Fq "It is not known whether the agent ran on these nodes: they have neither an agent Pod nor the agent data mark, and the agent's node selector and tolerations match them now, so /var/lib/kube-neuron was not emptied on them: foreign, cpu." "$tmp/cleanup-output"
+grep -Fq "or only under a controller of an earlier version, and that the agent's node selector or tolerations no longer match, such as a node tainted later, is not named here." "$tmp/cleanup-output"
 
 # Only the nodes the agent's node selector takes are not known.
 rm "$CLEANUP_DIR"/*.json
@@ -321,6 +321,33 @@ status=0
 AGENT_SELECTOR='{"gpu":"true"}' PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --delete-data --yes --skip-open-incident-check >"$tmp/selected" || status=$?
 [[ $status == 4 ]]
 grep -Fq 'so /var/lib/kube-neuron was not emptied on them: foreign.' "$tmp/selected"
+
+# A NoSchedule or NoExecute taint the agent does not tolerate takes a node
+# without a mark off the list; a cordoned node stays on it, and a marked node
+# is emptied whatever its taints.
+rm "$CLEANUP_DIR"/*.json
+jq '.items |= map(if .metadata.name == "foreign" or .metadata.name == "ready" then
+		.spec.taints = [{key:"dedicated", value:"db", effect:"NoSchedule"}, {key:"spot", effect:"PreferNoSchedule"}]
+	elif .metadata.name == "cpu" then .spec.taints = [{key:"node.kubernetes.io/unschedulable", effect:"NoSchedule"}]
+	else . end)' "$NODE_LIST" >"$tmp/tainted-nodes"
+status=0
+NODE_LIST="$tmp/tainted-nodes" PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --delete-data --yes --skip-open-incident-check >"$tmp/tainted" || status=$?
+[[ $status == 4 ]]
+grep -Fq 'so /var/lib/kube-neuron was not emptied on them: cpu.' "$tmp/tainted"
+[[ -e $CLEANUP_DIR/ready.json ]]
+rm "$CLEANUP_DIR"/*.json
+status=0
+AGENT_TOLERATIONS='[{"key":"dedicated","operator":"Equal","value":"db","effect":"NoSchedule"}]' NODE_LIST="$tmp/tainted-nodes" PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --delete-data --yes --skip-open-incident-check >"$tmp/tolerated" || status=$?
+[[ $status == 4 ]]
+grep -Fq 'so /var/lib/kube-neuron was not emptied on them: foreign, cpu.' "$tmp/tolerated"
+status=0
+AGENT_TOLERATIONS='[{"key":"dedicated","operator":"Equal","value":"web"}]' NODE_LIST="$tmp/tainted-nodes" PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --delete-data --yes --skip-open-incident-check >"$tmp/other-value" || status=$?
+[[ $status == 4 ]]
+grep -Fq 'so /var/lib/kube-neuron was not emptied on them: cpu.' "$tmp/other-value"
+status=0
+AGENT_TOLERATIONS='[{"key":"dedicated","operator":"Exists","effect":"NoExecute"}]' NODE_LIST="$tmp/tainted-nodes" PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --delete-data --yes --skip-open-incident-check >"$tmp/other-effect" || status=$?
+[[ $status == 4 ]]
+grep -Fq 'so /var/lib/kube-neuron was not emptied on them: cpu.' "$tmp/other-effect"
 
 # A failed cleanup Pod on a node without a mark is the only one left: still 4.
 rm "$CLEANUP_DIR"/*.json
