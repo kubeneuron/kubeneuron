@@ -602,6 +602,8 @@ SH
 done
 : >"$work/argv.log"
 argv_path="$work/argv-bin:$PATH"
+annotate_path="$work/annotate-bin:$PATH"
+check_path="$work/check-bin:$PATH"
 if (export PATH="$work/argv-bin:$work/failing-bin:$PATH"; install) >/dev/null 2>&1; then fail "installation passed without the panel account"; fi
 [[ -z $("$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-users" --ignore-not-found -o name) ]] || fail "the failing write made the panel account"
 panel_password
@@ -672,12 +674,87 @@ for user in old other; do
 	code=$(curl --silent --show-error --noproxy '*' --max-time 10 --cookie "$work/$user-cookie" -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/api/v1/incidents")
 	[[ $code == "$expected" ]] || fail "unexpected session status for $user user"
 done
-panel_version=$("$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-admin" -o jsonpath='{.metadata.resourceVersion}')
+# The kept Secrets as an install.sh of v1.0.0-rc.2 or earlier left them, with
+# the copy of their data that kubectl apply kept in the last-applied
+# annotation: a re-run removes the annotation and keeps the keys. A removal
+# that fails is named, with its command, and is not said to be done.
+plant_last_applied() {
+	"$KUBECTL_BIN" -n "$namespace" get secret "$1" -o json |
+		jq '{metadata: {annotations: {"kubectl.kubernetes.io/last-applied-configuration": ({apiVersion, kind, data, metadata: {name: .metadata.name, namespace: .metadata.namespace}} | tojson)}}}' |
+		"$KUBECTL_BIN" -n "$namespace" patch secret "$1" --type=merge --patch-file=/dev/stdin >/dev/null
+}
+secret_keys() { "$KUBECTL_BIN" -n "$namespace" get secret "$1" -o json | jq -S .data; }
+removed_line() { echo "  removed the annotation kubectl.kubernetes.io/last-applied-configuration from Secret $namespace/$1; its keys are unchanged"; }
+kept_secrets=("$name-operator-api-token" "$name-webhook-token" "$name-panel-users" "$name-panel-admin")
+for secret in "${kept_secrets[@]}"; do
+	plant_last_applied "$secret"
+	secret_keys "$secret" >"$work/$secret.before"
+done
+mkdir "$work/annotate-bin"
+cat >"$work/annotate-bin/kubectl" <<SH
+#!/usr/bin/env bash
+# The annotation of one Secret cannot be removed, as without the right to update it.
+if [[ " \$* " == *" annotate secret $name-webhook-token "* ]]; then
+	echo "simulated failure: $name-webhook-token not updated" >&2
+	exit 1
+fi
+exec $(printf '%q' "$(command -v "$KUBECTL_BIN")") "\$@"
+SH
+chmod +x "$work/annotate-bin/kubectl"
+PATH=$annotate_path install
+grep -Fq "could not remove the annotation kubectl.kubernetes.io/last-applied-configuration from Secret $namespace/$name-webhook-token" "$work/install.log" ||
+	fail "a re-run did not say that it could not remove the last-applied annotation of Secret $name-webhook-token"
+grep -Fxq "  kubectl -n $namespace annotate secret $name-webhook-token kubectl.kubernetes.io/last-applied-configuration-" "$work/install.log" ||
+	fail "a re-run did not name, at its end, the command that removes the last-applied annotation it left"
+grep -Fxq "$(removed_line "$name-webhook-token")" "$work/install.log" && fail "a re-run said it removed an annotation it did not remove"
+[[ -n $("$KUBECTL_BIN" -n "$namespace" get secret "$name-webhook-token" -o jsonpath='{.metadata.annotations.kubectl\.kubernetes\.io/last-applied-configuration}') ]] ||
+	fail "the simulated failure did not keep the last-applied annotation of Secret $name-webhook-token"
+[[ $(grep -c '^  removed the annotation kubectl.kubernetes.io/last-applied-configuration from Secret' "$work/install.log") == 3 ]] ||
+	fail "a re-run with one failed removal did not name the three other Secrets once each"
+# The annotation of one Secret cannot be checked: the run names it with its
+# command and leaves it as it is.
+mkdir "$work/check-bin"
+cat >"$work/check-bin/kubectl" <<SH
+#!/usr/bin/env bash
+if [[ " \$* " == *" get secret $name-webhook-token "* && " \$* " == *"go-template="* ]]; then
+	echo "simulated failure: $name-webhook-token not read" >&2
+	exit 1
+fi
+exec $(printf '%q' "$(command -v "$KUBECTL_BIN")") "\$@"
+SH
+chmod +x "$work/check-bin/kubectl"
+PATH=$check_path install
+grep -Fq "could not check Secret $namespace/$name-webhook-token for the annotation kubectl.kubernetes.io/last-applied-configuration" "$work/install.log" ||
+	fail "a re-run did not say that it could not check Secret $name-webhook-token for the last-applied annotation"
+grep -Fxq "  kubectl -n $namespace annotate secret $name-webhook-token kubectl.kubernetes.io/last-applied-configuration-" "$work/install.log" ||
+	fail "a re-run did not name, at its end, the command for a Secret it could not check"
+grep -Fxq "$(removed_line "$name-webhook-token")" "$work/install.log" && fail "a re-run said it removed an annotation it could not check"
+[[ -n $("$KUBECTL_BIN" -n "$namespace" get secret "$name-webhook-token" -o jsonpath='{.metadata.annotations.kubectl\.kubernetes\.io/last-applied-configuration}') ]] ||
+	fail "the simulated check failure did not keep the last-applied annotation of Secret $name-webhook-token"
+[[ $(grep -c '^  removed the annotation' "$work/install.log") == 0 ]] || fail "a re-run with one unreadable Secret named another Secret"
+for secret in "$name-operator-api-token" "$name-panel-users" "$name-panel-admin"; do
+	"$KUBECTL_BIN" -n "$namespace" get secret "$secret" -o jsonpath='{.metadata.resourceVersion}' >"$work/$secret.version"
+done
 install
-[[ $("$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-admin" -o jsonpath='{.metadata.resourceVersion}') == "$panel_version" ]] ||
-	fail "a re-run rewrote the panel password Secret"
+for secret in "${kept_secrets[@]}"; do
+	secret_keys "$secret" | cmp -s - "$work/$secret.before" || fail "a re-run changed the keys of Secret $secret"
+done
+# Only the Secret that still carried the annotation is written.
+for secret in "$name-operator-api-token" "$name-panel-users" "$name-panel-admin"; do
+	[[ $("$KUBECTL_BIN" -n "$namespace" get secret "$secret" -o jsonpath='{.metadata.resourceVersion}') == "$(<"$work/$secret.version")" ]] ||
+		fail "a re-run wrote Secret $secret, which carried no last-applied annotation"
+done
+grep -Fxq "$(removed_line "$name-webhook-token")" "$work/install.log" ||
+	fail "a re-run did not say that it removed the last-applied annotation of Secret $name-webhook-token"
+[[ $(grep -c '^  removed the annotation' "$work/install.log") == 1 ]] || fail "a re-run named a Secret without a last-applied annotation"
+grep -Fq 'this run did not remove it' "$work/install.log" && fail "a re-run that removed every annotation still warned about one"
+[[ $(secret_labels "${kept_secrets[@]}") == "install-sh/$name install-sh/$name install-sh/$name install-sh/$name " ]] ||
+	fail "a re-run dropped the install.sh labels of a Secret whose last-applied annotation it removed"
 grep -Fxq "  Sign in       unchanged: the $name-panel-users Secret was kept" "$work/install.log" || fail "a re-run did not keep the panel account"
-! grep -Fq "$name-panel-admin" "$work/install.log" || fail "a re-run named the panel password Secret"
+panel_admin_lines=$(grep -F "$name-panel-admin" "$work/install.log" || true)
+if [[ -n $panel_admin_lines ]] && grep -Fxvq "$(removed_line "$name-panel-admin")" <<<"$panel_admin_lines"; then
+	fail "a re-run named the panel password Secret"
+fi
 not_printed "on a re-run"
 no_last_applied "after a re-run"
 # No service account of the installation can read the Secret, through a

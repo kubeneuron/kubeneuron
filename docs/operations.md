@@ -166,9 +166,14 @@ authentications are counted but not logged.
 1. Write the new token into the Secret in place, with `kubectl patch`:
 
     ```sh
-    kubectl -n <ns> patch secret <name>-operator-api-token --type merge \
-      -p "{\"stringData\":{\"token\":\"$(openssl rand -hex 32)\"}}"
+    openssl rand -hex 32 |
+      jq -Rn '{metadata: {annotations: {"kubectl.kubernetes.io/last-applied-configuration": null}}, stringData: {token: input}}' |
+      kubectl -n <ns> patch secret <name>-operator-api-token --type merge --patch-file=/dev/stdin
     ```
+
+    The command needs `jq`. It also removes the
+    `kubectl.kubernetes.io/last-applied-configuration` annotation if the
+    Secret carries it; that annotation would otherwise keep the earlier token.
 
     For the Alertmanager webhook token, use `<name>-webhook-token`. If the
     dependency profile's Alertmanager sends it, copy the Secret into its
@@ -190,8 +195,8 @@ authentications are counted but not logged.
    minute from one address are answered with `429` for the rest of that
    minute, which counts from the first failure.
 
-`kubectl patch` changes only the `token` key and keeps the labels `install.sh`
-put on the Secret, so an uninstall with `install.sh` still deletes it (see
+This `kubectl patch` changes the `token` key, removes that annotation and
+keeps the labels `install.sh` put on the Secret, so an uninstall with `install.sh` still deletes it (see
 [Uninstall](uninstall.md)). `kubectl replace` or `kubectl apply` with a new
 manifest drops these labels, and an uninstall then keeps the Secret.
 

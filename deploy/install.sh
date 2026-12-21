@@ -1342,6 +1342,28 @@ elif [[ -n $ADMIN_USER && -z $existing_cr ]]; then
 	fi
 fi
 unset api_token admin_password hash
+# An install.sh of v1.0.0-rc.2 or earlier wrote these Secrets with kubectl
+# apply, which keeps a copy of their data in the last-applied annotation; a
+# Secret kept above still carries it. The annotation is removed here and the
+# keys stay. Only whether the annotation is there is read, never its value. A
+# Secret whose annotation could not be checked or removed is named again at the
+# end of the run, with the command that removes it.
+annotation_left=()
+for secret in "$NAME-operator-api-token" "$NAME-webhook-token" "$NAME-panel-users" "$NAME-panel-admin"; do
+	if ! applied=$(kubectl -n "$NS" get secret "$secret" --ignore-not-found \
+		-o 'go-template={{with .metadata.annotations}}{{if index . "kubectl.kubernetes.io/last-applied-configuration"}}yes{{end}}{{end}}'); then
+		warn "could not check Secret $NS/$secret for the annotation kubectl.kubernetes.io/last-applied-configuration"
+		annotation_left+=("$secret")
+		continue
+	fi
+	[[ $applied == yes ]] || continue
+	if kubectl -n "$NS" annotate secret "$secret" kubectl.kubernetes.io/last-applied-configuration- >/dev/null; then
+		echo "  removed the annotation kubectl.kubernetes.io/last-applied-configuration from Secret $NS/$secret; its keys are unchanged"
+	else
+		warn "could not remove the annotation kubectl.kubernetes.io/last-applied-configuration from Secret $NS/$secret"
+		annotation_left+=("$secret")
+	fi
+done
 [[ -z $xtrace ]] || set -x
 
 say "applying the starter configuration and root object"
@@ -2616,6 +2638,14 @@ if [[ $execution_mode == DryRun ]]; then
 	echo '  KubeNeuron puts the incident under the observe playbook. In DryRun it performs no node actions.'
 fi
 
+if ((${#annotation_left[@]})); then
+	echo
+	printf '\033[1;33mWARNING:\033[0m An earlier kubectl apply may have kept a copy of the data of these Secrets in the annotation kubectl.kubernetes.io/last-applied-configuration, and this run did not remove it:\n'
+	for secret in "${annotation_left[@]}"; do
+		echo "  kubectl -n $NS annotate secret $secret kubectl.kubernetes.io/last-applied-configuration-"
+	done
+	echo '  Run each command with a user who may update Secrets in this namespace. It removes only the annotation; the keys stay.'
+fi
 # Last, what does not run of what the installer put on the cluster.
 if [[ -n $observability ]]; then
 	unscheduled=$(unscheduled_pods)

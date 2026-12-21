@@ -458,6 +458,29 @@ An uninstall with this release's `install.sh` keeps the Secrets that
 the panel accounts and their password hashes. The script names each Secret it
 kept. To remove one, run: `kubectl -n <namespace> delete secret <name>`
 
+Secrets that `install.sh` from v1.0.0-rc.2 or earlier wrote hold their
+content a second time, in the
+`kubectl.kubernetes.io/last-applied-configuration` annotation. An upgrade
+with this release's `install.sh` removes that annotation from
+`<name>-operator-api-token`, `<name>-webhook-token` and
+`<name>-panel-users` where they carry it, and keeps their keys. For each
+one it prints
+`removed the annotation kubectl.kubernetes.io/last-applied-configuration from Secret <namespace>/<secret>; its keys are unchanged`.
+If it prints a warning for a Secret instead, or if you upgrade with the
+Helm chart or the install manifest, run this for each of these Secrets:
+
+```sh
+kubectl -n <namespace> annotate secret <secret> kubectl.kubernetes.io/last-applied-configuration-
+```
+
+The command removes the annotation from the Secret and keeps its keys. On
+a Secret that does not carry the annotation it changes nothing, and
+`kubectl` can still print `secret/<secret> annotated`.
+If you manage one of these Secrets yourself with `kubectl apply`, your
+next `kubectl apply` of it warns that the annotation is missing and can
+write it again; for that one apply, a key that you removed from your file
+can stay in the Secret.
+
 Agents of v1.0.0-rc.2 have the same registration protocols and register
 with the new controller during the rolling upgrade. Read from the code.
 
@@ -1096,6 +1119,10 @@ receives its approval request once more after the upgrade.
 
 To return to rc.1, follow [From v1.0.0-rc.2 to v1.0.0-rc.1](#from-v100-rc2-to-v100-rc1),
 including its steps for a return from this release.
+
+The step about the `kubectl.kubernetes.io/last-applied-configuration`
+annotation under [Upgrading from v1.0.0-rc.2](#upgrading-from-v100-rc2)
+applies to an upgrade from v1.0.0-rc.1 too.
 
 ### Download the rc.1 CLI
 

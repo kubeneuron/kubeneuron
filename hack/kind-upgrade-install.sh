@@ -614,6 +614,25 @@ phase "seed"
 
 # --- 3. upgrade with HEAD's install.sh -------------------------------------------------------
 
+# The Secrets the installer keeps: an install.sh of v1.0.0-rc.2 or earlier
+# wrote the ones it made with kubectl apply, which kept a copy of their data in
+# the last-applied annotation. Only whether the annotation is there is read.
+kept_secrets=("$NAME-operator-api-token" "$NAME-webhook-token" "$NAME-panel-users" "$NAME-panel-admin")
+last_applied() {
+	local secret applied
+	for secret in "${kept_secrets[@]}"; do
+		applied=$("$KUBECTL_BIN" -n "$NS" get secret "$secret" --ignore-not-found \
+			-o 'go-template={{with .metadata.annotations}}{{if index . "kubectl.kubernetes.io/last-applied-configuration"}}yes{{end}}{{end}}') ||
+			die "could not read the annotations of Secret $secret"
+		[[ $applied != yes ]] || echo "$secret"
+	done
+}
+applied_before=$(last_applied) || exit 1
+note "Secrets with a last-applied copy of their data before the upgrade: ${applied_before:-none}"
+# The $BASELINE install.sh wrote the webhook token with kubectl apply; without
+# its annotation here the check after the upgrade would prove nothing.
+grep -Fxq "$NAME-webhook-token" <<<"$applied_before" ||
+	die "the $BASELINE installation left no last-applied annotation on Secret $NAME-webhook-token"
 "$KUBECTL_BIN" kustomize "$REPO_ROOT/config/default" >"$work_dir/install-head-source.yaml"
 rewrite_operator_image "$work_dir/install-head-source.yaml" "kubeneuron-operator:$head_tag" "$work_dir/install-head.yaml"
 note "upgrading with HEAD deploy/install.sh"
@@ -627,6 +646,13 @@ fi
 grep -qFf <(printf '%s\n' "$operator_token" "$probe_password") "$work_dir/install-head.log" &&
 	die "HEAD install.sh printed a credential this run made"
 grep -q 'is Ready' "$work_dir/install-head.log" || die "HEAD install.sh did not report the installation Ready"
+applied_after=$(last_applied) || exit 1
+[[ -z $applied_after ]] || die "HEAD install.sh left a last-applied copy of the data of Secret ${applied_after%%$'\n'*}"
+while read -r secret; do
+	[[ -n $secret ]] || continue
+	grep -Fxq "  removed the annotation kubectl.kubernetes.io/last-applied-configuration from Secret $NS/$secret; its keys are unchanged" "$work_dir/install-head.log" ||
+		die "HEAD install.sh did not say that it removed the last-applied annotation of Secret $secret"
+done <<<"$applied_before"
 note "HEAD install.sh upgraded the $BASELINE installation in one call in $((SECONDS - upgrade_started))s"
 phase "upgrade"
 
