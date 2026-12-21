@@ -169,6 +169,9 @@ type Tx interface {
 	// AuditEntries is AuditTrail limited to the entries with the given
 	// actions, for a check that does not need the whole trail.
 	AuditEntries(ctx context.Context, incidentID string, actions ...string) ([]*types.AuditEntry, error)
+	// LastNodeAuditIncident finds the latest retained receipt on a node.
+	// It returns the incident ID, or the empty string if no receipt matches.
+	LastNodeAuditIncident(ctx context.Context, node, action, key, value string) (string, error)
 	AppendAudit(ctx context.Context, e *types.AuditEntry) error
 	RecordApproval(ctx context.Context, a *types.Approval) error
 	// CancelUnclaimedActionsForIncident cancels the incident's queued actions

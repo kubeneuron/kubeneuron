@@ -39,7 +39,8 @@ import (
 // operator without waiting for the cloud. If the cloud refuses the delete or
 // the step goes to a person, the machine may still be in service: its
 // signals open incidents again, and the hand-over names the classes it
-// recorded in the meantime.
+// recorded in the meantime. An interruption handled by a linked incident
+// is recorded with that incident's ID and left out of the hand-over.
 const replacedNodeSignalAction = "replaced-node-signal"
 
 // replacedNodeSignalWindow is how long after an incident that removed a
@@ -229,7 +230,7 @@ func (c *Controller) RemovedMachineOf(ctx context.Context, node string) bool {
 // deleted when none of the name existed any more. recurrence is whether sig
 // is inc's own fault, which would otherwise have counted as the fault coming
 // back.
-func (c *Controller) recordReplacedNodeSignal(ctx context.Context, tx store.Tx, inc *types.Incident, sig types.Signal, node signalNode, recurrence bool) (ingestOutcome, error) {
+func (c *Controller) recordReplacedNodeSignal(ctx context.Context, tx store.Tx, inc *types.Incident, sig types.Signal, node signalNode, recurrence bool, interruptionID string) (ingestOutcome, error) {
 	trail, err := tx.AuditTrail(ctx, inc.ID)
 	if err != nil {
 		return ingestOutcome{}, err
@@ -242,7 +243,10 @@ func (c *Controller) recordReplacedNodeSignal(ctx context.Context, tx store.Tx, 
 	}
 	params := map[string]string{}
 	for k, v := range sig.Evidence {
-		params[k] = v
+		// Only a link made in this transaction may suppress a hand-over item.
+		if k != interruptionIncidentParam {
+			params[k] = v
+		}
 	}
 	params["signal_class"] = string(sig.Class)
 	params["signal_source"] = string(sig.Source)
@@ -261,6 +265,10 @@ func (c *Controller) recordReplacedNodeSignal(ctx context.Context, tx store.Tx, 
 	var result string
 	unconfirmed := removedMachine(inc) == nil
 	switch {
+	case unconfirmed && interruptionID != "":
+		params[removalParam] = removalUnconfirmed
+		params[interruptionIncidentParam] = interruptionID
+		result = fmt.Sprintf("KubeNeuron received an interruption notice for %s while it had no confirmation of deletion. Incident %s handles the interruption only. This incident handles removal of the machine.", sig.Target.Node, interruptionID)
 	case unconfirmed:
 		params[removalParam] = removalUnconfirmed
 		result = removingSignalResult(sig, node, recurrence)
@@ -278,7 +286,7 @@ func (c *Controller) recordReplacedNodeSignal(ctx context.Context, tx store.Tx, 
 		Actor: "system", Action: replacedNodeSignalAction, Params: params, DryRun: inc.DryRun,
 		Result: result,
 	})
-	if err != nil || !unconfirmed {
+	if err != nil || !unconfirmed || interruptionID != "" {
 		return ingestOutcome{}, err
 	}
 	return c.removingSignalNotice(ctx, tx, inc, sig)
@@ -309,8 +317,9 @@ func (c *Controller) removingSignalNotice(ctx context.Context, tx store.Tx, inc 
 // removalParam marks a signal recorded while the incident's delete of the
 // machine was not confirmed yet: removalUnconfirmed.
 const (
-	removalParam       = "removal"
-	removalUnconfirmed = "unconfirmed"
+	removalParam              = "removal"
+	removalUnconfirmed        = "unconfirmed"
+	interruptionIncidentParam = "interruption_incident"
 )
 
 // removingSignalResult is the result of recording sig while inc's delete of

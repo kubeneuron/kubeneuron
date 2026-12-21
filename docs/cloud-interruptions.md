@@ -220,6 +220,125 @@ not touch a replacement that incident is running. The cordon step gets a
 `recovery-held` entry that names that incident. If the notice is still
 there when that incident closes, the interruption cordons the node.
 
+A notice is handled in another way when that incident is a remove-first
+replacement that has recorded the start of the deletion of the node's
+machine. This holds for a notice read from the Node and for a notice from
+the AWS interruption queue. While the cloud provider has not confirmed the
+deletion and the Node is still that machine's, the replacement incident
+records the signal and, if no interruption incident for the machine is
+already open, the controller opens a `cloud-interruption` incident for
+the machine. Further notices for the same machine, from
+either source, join this incident and open no other. This incident handles
+the interruption only. Its checkpoint warning runs under the same policy,
+pause, lead time and opt-in rules as for any other interruption; in
+`DryRun`, or with no policy, no job is asked. It runs no repair. It does
+not cordon the node, does not remove another incident's cordon and does
+not take the cordon over when the replacement ends: removing the machine
+is not part of this incident. A step of its playbook other than the
+checkpoint warning does not start. When the interruption rule holds that
+step, the reason is
+`This response opened alongside replacement incident <id>. Only the checkpoint warning can run here.`
+Its `opened` notification names the replacement incident as it was when
+this incident opened:
+`The cloud announced an interruption on <node>. Incident <id> handles removal of the machine. This incident handles the interruption only and runs no repair.`
+The replacement incident sends no `action_taken` notification for the same
+interruption. Delivery can be retried, so a notification can arrive more
+than once. A warning or a checkpoint before the cloud's deadline is not
+guaranteed. When KubeNeuron cannot read which machine the Node belongs to,
+it decides on a later pass.
+
+When the replacement is handed to a person (`NEEDS_HUMAN`), when a person
+resolves it, or when its record is deleted under retention, while the
+notice still applies, the cloud provider has not confirmed the deletion
+and the Node is still that machine's, this incident stays open, and its
+checkpoint warning can still run under the rules above. It still runs no
+repair and does not cordon or drain the node or remove a cordon. None of
+these events names the interruption again, and no second `opened` or
+`action_taken` notification is sent for the same notice. A notice for the
+machine from the other source joins this incident, also after the
+replacement was resolved. When another replacement of the same machine
+starts later, no other interruption incident is opened for the machine
+while this one is open. When the AWS queue delivers the notice again with
+another deadline while the incident is open, KubeNeuron records the new
+deadline for that notice and opens no other incident; a job that was
+already asked is not asked again. A job can still get no warning, for
+example when the machine is gone before the lead time of the warning
+begins.
+
+For each notice it records, the controller also writes an entry about the
+interruption, naming this incident, to the audit trail of every other open
+incident of the Node that is not an interruption incident; an open
+replacement incident that takes the notice keeps its own entry of the
+signal. No entry is added to a replacement incident that was resolved or
+whose record is gone. When this extra write fails,
+the controller logs that and the entry is missing; the interruption
+incident stays as it is.
+
+The incident is closed, once none of its steps is in flight, when the
+controller sees that the deletion of that machine was confirmed, the old
+Node is gone, or the Node of that name is another machine's. A later
+replacement of the same machine can give this confirmation. A hand-over
+of the replacement to a person, its resolution by a person and the
+deletion of its record under retention do not close it. It says
+`The interruption response ended. It opened alongside replacement incident <id> and ran no repair.`
+This sentence does not say that the machine was deleted, and it does not
+say that the named incident is still open. An end of the notice itself, such as an AWS Health event
+`closed`, closes the incident as described under [Closing](#closing).
+
+Once the cloud provider has confirmed the deletion, a notice for that
+machine opens no incident and sends no notification while the replacement
+incident takes the machine's signals. After the replacement has ended or
+was handed to a person, this holds for at most two hours more, and only
+while no Node of that name exists, or the Node still has the old UID and
+either its `Ready` condition is not `True` or it has a deletion
+timestamp. For a notice from the
+AWS queue, the audit trail of the replacement incident gets an
+`interruption-taken-over` entry:
+`The replacement took this queued interruption notice. KubeNeuron did not start a separate interruption response.`
+The same holds for a notice from the AWS queue when the old Node was gone
+after the notice was mapped to that Node, while the deletion was not
+confirmed; the replacement
+incident can then still queue its one `action_taken` notification about a
+signal recorded without confirmation.
+
+A notice that arrives before the replacement records the start of the
+deletion opens a `cloud-interruption` incident as this page describes, and
+a later replacement does not change that incident: it stays an ordinary
+incident and can take later notices for the machine. A playbook can go to
+the replacement without a cordon or drain step before it, so the workloads
+on the machine may not have been warned when the start of the deletion is
+recorded.
+
+When a notice arrives for a machine that has taken the Node name while an
+ordinary `cloud-interruption` incident of the previous machine is open,
+and that incident has the previous machine's identity on record, it is
+closed with
+`A different machine now has the Node name. The interruption of the previous machine is closed.`
+An incident opened next to a replacement is closed with the sentence
+above that names the replacement incident. KubeNeuron does not remove the
+closed incident's cordon from the new machine's Node. The notice on the
+new machine opens its own incident.
+
+Some signals carry no event ID and no time, such as the GKE taint
+`cloud.google.com/impending-node-termination` and an AKS
+`VMEventScheduled` condition without a transition time. KubeNeuron cannot
+tell one such warning from the next. While the controller runs, a warning
+of this kind that stays on the machine after its incident was closed in
+the way described above opens no new incident until KubeNeuron has read
+the Node without it. After a controller restart KubeNeuron does not know
+whether the warning was gone in between. It can then open one
+`cloud-interruption` incident for a warning that is still there, once
+after each restart, so that a new interruption is not missed. This is an
+ordinary incident under the rules of this section: it does not cordon
+while another incident of the node that is not an interruption is open, a
+replacement in `NEEDS_HUMAN` among them. When the earlier record for the
+machine is still in the audit trail, the new incident's audit trail says
+`Incident <id> closed earlier on this machine. This may be the same warning.`
+Its notification has the usual wording. After a restart, a signal with an
+event ID or a time does not open an incident again for the same event
+when an incident opened next to a replacement recorded that event for the
+machine and that record is still in the audit trail.
+
 ### Closing
 
 - The node is deleted: the incident is resolved as replaced.

@@ -51,8 +51,8 @@ func (c *Controller) handOver(ctx context.Context, inc *types.Incident, actor, a
 
 // withRemovingSignals adds to h the classes of the signals inc recorded from
 // its node while it was removing the node's machine, when the cloud has not
-// confirmed that removal: they opened no incident of their own, and the
-// machine may still be in service. A trail that cannot be read leaves h as
+// confirmed that removal and the machine may still be in service. Skip
+// signals with their own interruption response. An unreadable trail leaves h as
 // it is. h is returned marked, and a second call leaves it as it is.
 func (c *Controller) withRemovingSignals(ctx context.Context, inc *types.Incident, h handover) handover {
 	if h.removingSignalsNamed {
@@ -69,8 +69,14 @@ func (c *Controller) withRemovingSignals(ctx context.Context, inc *types.Inciden
 	}
 	var classes []string
 	for _, entry := range trail {
+		if entry.Action != replacedNodeSignalAction || entry.Params[removalParam] != removalUnconfirmed {
+			continue
+		}
 		class := entry.Params["signal_class"]
-		if entry.Action == replacedNodeSignalAction && entry.Params[removalParam] == removalUnconfirmed && !slices.Contains(classes, class) {
+		if class == string(types.ClassCloudInterruption) && entry.Params[interruptionIncidentParam] != "" {
+			continue
+		}
+		if !slices.Contains(classes, class) {
 			classes = append(classes, class)
 		}
 	}

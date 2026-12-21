@@ -1075,9 +1075,9 @@ func (c *Controller) ingestTx(ctx context.Context, tx store.Tx, sig types.Signal
 			return ingestOutcome{}, err
 		}
 		if owner != nil {
-			return c.recordReplacedNodeSignal(ctx, tx, owner, sig, node, false)
+			return c.recordReplacedNodeSignal(ctx, tx, owner, sig, node, false, "")
 		}
-		opened, notice, err := c.openIncidentTx(ctx, tx, sig, node.identity)
+		opened, notice, err := c.openIncidentTx(ctx, tx, sig, node.identity, "")
 		return ingestOutcome{opened: opened, notice: notice}, err
 	case err != nil:
 		return ingestOutcome{}, err
@@ -1086,7 +1086,7 @@ func (c *Controller) ingestTx(ctx context.Context, tx store.Tx, sig types.Signal
 		return ingestOutcome{}, errSignalNodeNotRead
 	}
 	if fromRemovedMachine(inc, sig, node) {
-		return c.recordReplacedNodeSignal(ctx, tx, inc, sig, node, true)
+		return c.recordReplacedNodeSignal(ctx, tx, inc, sig, node, true, "")
 	}
 	if renewedBeforeStep(inc, sig) {
 		return ingestOutcome{}, recordSignalBeforeStep(ctx, tx, inc, sig)
@@ -1210,14 +1210,16 @@ func recordAgentDeviceJoin(ctx context.Context, tx store.Tx, inc *types.Incident
 // so an outbox retry of a rolled-back transaction cannot double-count an
 // incident or notify about one that never became durable.
 type ingestOutcome struct {
-	opened *types.Incident
+	// replacement owns removal when opened handles an interruption only.
+	replacement string
+	opened      *types.Incident
 	// notice is the stored row of opened's notice; 0 when none was stored.
 	notice int64
 	// removingNotice is for the existing replacement, not a new incident.
 	removingNotice *storedNotice
 }
 
-func (c *Controller) openIncidentTx(ctx context.Context, tx store.Tx, sig types.Signal, identity *cloud.NodeIdentity) (*types.Incident, int64, error) {
+func (c *Controller) openIncidentTx(ctx context.Context, tx store.Tx, sig types.Signal, identity *cloud.NodeIdentity, replacement string) (*types.Incident, int64, error) {
 	now := time.Now()
 	dryRun := true
 	if limits := c.runtimeConfig(ctx).SafetyLimits; limits != nil {
@@ -1282,7 +1284,7 @@ func (c *Controller) openIncidentTx(ctx context.Context, tx store.Tx, sig types.
 	// agent does not start is read after the commit and added to it then.
 	notice, err := c.addNotice(ctx, tx, &store.PendingNotice{
 		Kind: string(notify.EventOpened), IncidentID: inc.ID, Node: inc.Target.Node, State: inc.State,
-		DedupKey: inc.ID + "/" + string(notify.EventOpened), Message: openedMessage(inc, ""),
+		DedupKey: inc.ID + "/" + string(notify.EventOpened), Message: openingNotice(inc, "", replacement),
 	})
 	if err != nil {
 		return nil, 0, err
@@ -1313,16 +1315,23 @@ func (c *Controller) afterSignalCommitted(ctx context.Context, sig types.Signal,
 	c.recordEvidence(ctx, opened, sig.Source, refusal)
 	metrics.IncidentsOpened.WithLabelValues(string(opened.Class)).Inc()
 	notice := &storedNotice{
-		ev:         notify.NotifyEvent{Kind: notify.EventOpened, Incident: opened, Message: openedMessage(opened, refusal)},
+		ev:         notify.NotifyEvent{Kind: notify.EventOpened, Incident: opened, Message: openingNotice(opened, refusal, outcome.replacement)},
 		incidentID: opened.ID, to: opened.State, id: outcome.notice,
 	}
-	if ps, ok := c.store.(store.PendingNoticeStore); ok && notice.id != 0 && notice.ev.Message != openedMessage(opened, "") {
+	if ps, ok := c.store.(store.PendingNoticeStore); ok && notice.id != 0 && notice.ev.Message != openingNotice(opened, "", outcome.replacement) {
 		if err := ps.SetPendingNoticeMessage(ctx, notice.id, notice.ev.Message); err != nil {
 			// Sent now with it; sent again, if it must be, without it.
 			c.log.Warn("could not add to the stored notice of an opened incident", "incident", opened.ID, "err", err)
 		}
 	}
 	return c.sendNotice(ctx, notice)
+}
+
+func openingNotice(inc *types.Incident, refusal, replacement string) string {
+	if replacement != "" {
+		return fmt.Sprintf("The cloud announced an interruption on %s. Incident %s handles removal of the machine. This incident handles the interruption only and runs no repair.", inc.Target.Node, replacement)
+	}
+	return openedMessage(inc, refusal)
 }
 
 // openedMessage is the notification of a new incident. For an observe-only

@@ -377,7 +377,7 @@ func TestRemovingSignalNoticesFromAgentAndNodeHealth(t *testing.T) {
 }
 
 // The cloud interruption poller can receive a queued warning again while
-// the replacement owns the machine. The operator gets one update for it.
+// the replacement owns the machine. Only the interruption sends a notice.
 func TestRemovingSignalNoticeForQueuedCloudInterruption(t *testing.T) {
 	inc := removingFirst(types.StateExecuting, 1, cloud.RemoveFirstDeleting, "", machineOf("node-a", "uid-a"), "i-uid-a")
 	c, st, rec, m := replacedNodeFixture(t, inc)
@@ -395,9 +395,10 @@ func TestRemovingSignalNoticeForQueuedCloudInterruption(t *testing.T) {
 	for range 2 {
 		c.pollInterruptions(t.Context())
 	}
-	if len(incidentsOn(t, st)) != 1 || len(replacedNodeSignals(t, st, inc.ID)) != 1 ||
-		notifications(rec, inc.ID, notify.EventActionTaken, removalNoticeText("cloud-interruption", "node-a")) != 1 {
-		t.Fatal("want one replacement with one cloud-interruption report and one update")
+	response := interruptionIncident(t, st, spot.Node)
+	if len(incidentsOn(t, st)) != 2 || len(replacedNodeSignals(t, st, inc.ID)) != 1 ||
+		len(rec.events) != 1 || notifications(rec, response.ID, notify.EventOpened, "") != 1 ||
+		!q.wasAcked(spot.Key) || q.pending(spot.Key) {
+		t.Fatal("want one replacement report, one interruption notification and an acknowledged delivery")
 	}
-	t.Logf("queued spot acknowledged=%v pending=%v", q.wasAcked(spot.Key), q.pending(spot.Key))
 }

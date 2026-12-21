@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -91,8 +92,8 @@ func (c *Controller) receiveCloudInterruptions(ctx context.Context, q cloudInter
 		if ctx.Err() != nil {
 			return
 		}
-		if c.logOnce.first("interruption-queue/" + err.Error()) {
-			c.log.Warn("could not read the cloud's interruption queue", "err", err)
+		if c.logOnce.first("interruption-queue") {
+			c.log.Warn("could not read the cloud's interruption queue")
 		}
 		select {
 		case <-ctx.Done():
@@ -128,6 +129,9 @@ type interruptionNotice struct {
 	Once bool `json:"once,omitempty"`
 	// At is when the cloud sent the notice, when its source says.
 	At time.Time `json:"at,omitempty"`
+	// Replacement owns the cordon and the delete. For a linked notice
+	// Key holds the receipt digest, never the provider's event key.
+	Replacement string `json:"replacement,omitempty"`
 }
 
 // due is when the cloud acts, as far as KubeNeuron can tell.
@@ -157,7 +161,8 @@ func (n interruptionNotice) provider() string {
 // unless a notice came from a queue, which delivers it once; those close when
 // the queue says the interruption ended. A queued notice is acknowledged only
 // once it is recorded, so one that could not be is delivered again. A failed
-// read changes nothing.
+// read changes nothing. A linked response also ends when its
+// machine disappears, changes or is confirmed removed.
 func (c *Controller) pollInterruptions(ctx context.Context) {
 	reader, ok := c.platform.(interruptionReader)
 	if !ok {
@@ -171,8 +176,8 @@ func (c *Controller) pollInterruptions(ctx context.Context) {
 	queue, queued := c.platform.(cloudInterruptionQueue)
 	if queued && queue.CloudInterruptionQueueConfigured() {
 		fromQueue, err := queue.CloudInterruptions(ctx)
-		if err != nil && c.logOnce.first("interruption-queue-read/"+err.Error()) {
-			c.log.Warn("could not read the notices of the cloud's interruption queue", "err", err)
+		if err != nil && c.logOnce.first("interruption-queue-read") {
+			c.log.Warn("could not read the notices of the cloud's interruption queue")
 		}
 		notices = append(notices, fromQueue...)
 	} else {
@@ -182,11 +187,12 @@ func (c *Controller) pollInterruptions(ctx context.Context) {
 		if !queued || !n.Once {
 			return
 		}
-		if err := queue.AckCloudInterruption(ctx, n.Key); err != nil && c.logOnce.first("interruption-ack/"+n.Key+"/"+err.Error()) {
-			c.log.Warn("could not acknowledge a notice on the cloud's interruption queue", "node", n.Node, "source", n.Source, "err", err)
+		if err := queue.AckCloudInterruption(ctx, n.Key); err != nil && c.logOnce.first("interruption-ack/"+interruptionReceipt(n)) {
+			c.log.Warn("could not acknowledge a notice on the cloud's interruption queue", "node", n.Node)
 		}
 	}
 	current := map[string]bool{}
+	displaced := map[string]bool{}
 	recorded := map[string]bool{}
 	// ended are the queue's reports that an interruption is over, by node.
 	ended := map[string][]interruption.Notice{}
@@ -195,14 +201,16 @@ func (c *Controller) pollInterruptions(ctx context.Context) {
 			ended[n.Node] = append(ended[n.Node], n)
 			continue
 		}
+		// A Node name and the value of a taint can both be reused.
+		pollKey := interruptionPollKey(n)
 		if _, err := c.store.GetNode(ctx, n.Node); err != nil {
+			recorded[pollKey] = c.interruptions.seen(pollKey)
 			if !errors.Is(err, store.ErrNotFound) {
 				// The store could not say: the notice stays in force, so
 				// the node's incident is not closed on a failed read. It
 				// is not written either, so it is not acknowledged: the
 				// queue keeps it for the next pass.
 				current[n.Node] = true
-				recorded[n.Key] = c.interruptions.seen(n.Key)
 				if c.logOnce.first("interruption-node/" + n.Node + "/" + err.Error()) {
 					c.log.Warn("could not read the node of an announced interruption", "node", n.Node, "err", err)
 				}
@@ -212,22 +220,41 @@ func (c *Controller) pollInterruptions(ctx context.Context) {
 			ack(n)
 			continue
 		}
-		current[n.Node] = true
 		// A queued notice is read again only when it was delivered again or
 		// changed, so it is checked against the trail every time.
-		if !n.Once && c.interruptions.seen(n.Key) {
-			recorded[n.Key] = true
+		if !n.Once && c.interruptions.seen(pollKey) {
+			current[n.Node] = true
+			recorded[pollKey] = true
 			ack(n)
 			continue
 		}
-		if err := c.recordInterruption(ctx, n); err != nil {
-			// Retried on every pass; logged once per notice and error.
-			if c.logOnce.first("interruption-record/" + n.Key + "/" + err.Error()) {
-				c.log.Warn("could not record an announced interruption", "node", n.Node, "source", n.Source, "err", err)
+		replay, err := c.recordInterruption(ctx, n)
+		// A receipt from an earlier response is enough to acknowledge
+		// redelivery, but cannot keep a different incident open. Failed
+		// reads and writes still count until we can retry the notice.
+		if !n.Once || !replay || err != nil {
+			current[n.Node] = true
+		}
+		if err != nil {
+			recorded[pollKey] = false
+			var previous displacedInterruption
+			if errors.As(err, &previous) {
+				// The name is in use again. End its old incident below,
+				// then take the new machine's notice on the next poll.
+				displaced[string(previous)] = true
+				continue
+			}
+			// Retried on every pass; logged once per notice.
+			if !n.Once {
+				if c.logOnce.first("interruption-record/" + n.Key + "/" + err.Error()) {
+					c.log.Warn("could not record an announced interruption", "node", n.Node, "source", n.Source, "err", err)
+				}
+			} else if c.logOnce.first("interruption-record/" + interruptionReceipt(n)) {
+				c.log.Warn("could not record an announced interruption", "node", n.Node)
 			}
 			continue
 		}
-		recorded[n.Key] = true
+		recorded[pollKey] = true
 		ack(n)
 	}
 	c.interruptions.keep(recorded)
@@ -247,7 +274,7 @@ func (c *Controller) pollInterruptions(ctx context.Context) {
 		c.log.Warn("could not list the open cloud-interruption incidents", "err", err)
 		return
 	}
-	c.endInterruptions(ctx, incidents, current)
+	c.endInterruptions(ctx, incidents, current, displaced)
 	c.observeInterruptionWarnings(ctx, incidents)
 }
 
@@ -292,7 +319,7 @@ func (c *Controller) endNotices(ctx context.Context, node string, reports []inte
 // reportEnds reports whether the end report r closes the recorded notice n.
 func reportEnds(r interruption.Notice, n interruptionNotice) bool {
 	if r.Kind != "" {
-		return r.Key == n.Key
+		return r.Key == n.Key || n.Replacement != "" && n.Key == interruptionReceipt(r)
 	}
 	if n.Kind != cloud.InterruptionScheduledMaintenance && n.Kind != cloud.InterruptionHostMaintenance {
 		return false
@@ -314,6 +341,20 @@ func (c *Controller) openInterruptionIncidents(ctx context.Context) ([]*types.In
 		}
 	}
 	return out, nil
+}
+
+func interruptionPollKey(n interruption.Notice) string {
+	return n.Node + "\x00" + n.InstanceID + "\x00" + n.Key
+}
+
+// There may have been a gap while the controller was down. If a successful
+// poll saw the warning absent, a later warning starts a new window. An
+// unsuccessful attempt to record a present warning does not count as a gap.
+func (s *interruptionState) mayRepeat(n interruption.Notice) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, present := s.keys[interruptionPollKey(n)]
+	return s.keys == nil || present
 }
 
 func (s *interruptionState) seen(key string) bool {
@@ -352,7 +393,8 @@ func (s *interruptionState) settle(id string, open []*types.Incident) {
 
 // recordInterruption opens the node's cloud-interruption incident, or finds
 // the open one, and appends the notice to it unless it is already there.
-func (c *Controller) recordInterruption(ctx context.Context, n interruption.Notice) error {
+// It reports a replay when the takeover record already covers the notice.
+func (c *Controller) recordInterruption(ctx context.Context, n interruption.Notice) (bool, error) {
 	target := types.Target{Node: n.Node}
 	if n.Once {
 		// A queued notice read again is a redelivery or the cloud's update
@@ -360,7 +402,7 @@ func (c *Controller) recordInterruption(ctx context.Context, n interruption.Noti
 		// signal is not counted again.
 		done, err := c.updateQueuedNotice(ctx, target, n)
 		if err != nil || done {
-			return err
+			return false, err
 		}
 	}
 	sig := types.Signal{
@@ -368,29 +410,302 @@ func (c *Controller) recordInterruption(ctx context.Context, n interruption.Noti
 		Source: types.SourceCloudNotice, ObservedAt: time.Now(),
 		Evidence: map[string]string{"kind": string(n.Kind), "source": n.Source},
 	}
-	if err := c.IngestSignal(ctx, sig); err != nil {
-		return err
+	if taken, replay, err := c.ingestInterruption(ctx, sig, n); err != nil || taken {
+		return replay, err
 	}
 	inc, err := c.openIncidentFor(ctx, target, types.ClassCloudInterruption)
 	if err != nil {
-		return err
+		return false, err
 	}
 	recorded, err := c.interruptionNotices(ctx, inc)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, r := range recorded {
 		if r.Key == n.Key {
-			return nil
+			return false, nil
 		}
 	}
 	notice := interruptionNotice{Kind: n.Kind, Deadline: n.Deadline, Source: n.Source, Key: n.Key, SeenAt: c.checkpointNowFunc()().UTC(), Once: n.Once, At: n.At}
 	if err := c.appendNotice(ctx, inc, notice, interruptionSummary(notice)); err != nil {
-		return err
+		return false, err
 	}
 	metrics.CloudInterruptions.WithLabelValues(notice.provider(), string(notice.Kind), "announced").Inc()
 	c.noteInterruptionOnOtherIncidents(ctx, inc, notice)
-	return nil
+	return false, nil
+}
+
+const interruptionTakenOver = "interruption-taken-over"
+
+// A key can contain an instance ID. Store only a digest. The source's key
+// stays the same across redelivery, including an updated deadline.
+func interruptionReceipt(n interruption.Notice) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q/%q/%q", n.Source, n.Key, n.Node))
+	return fmt.Sprintf("%x", sum)
+}
+
+// Node notices carry the full provider ID. A queue reports the provider's
+// instance ID. Compare each to the corresponding field of the same machine.
+func noticeMatchesMachine(n interruption.Notice, pin *cloud.NodeIdentity) bool {
+	if n.Node != pin.Node || n.InstanceID == "" {
+		return false
+	}
+	if n.Once {
+		return n.InstanceID == pin.InstanceID
+	}
+	return n.InstanceID == pin.ProviderID
+}
+
+func sameInterruptionMachine(a, b *cloud.NodeIdentity) bool {
+	return a != nil && b != nil && a.Node == b.Node && a.NodeUID == b.NodeUID &&
+		a.InstanceID == b.InstanceID && a.ProviderID == b.ProviderID
+}
+
+// A Node can announce an interruption even without a cloud provider set.
+// If a replacement could own it, wait for a live identity before deciding.
+func (c *Controller) interruptionReplacement(ctx context.Context, tx store.Tx, sig types.Signal, node signalNode, n interruption.Notice) (*types.Incident, error) {
+	unverified := errors.New("could not confirm the machine of the interruption notice")
+	if node.identity == nil && !node.deleted {
+		if _, ok := c.platform.(platform.CloudNodeObserver); ok && n.Once {
+			return nil, unverified
+		}
+		active, err := tx.ListIncidents(ctx, store.IncidentFilter{Node: n.Node, States: replacingStates})
+		if err != nil {
+			return nil, err
+		}
+		for _, inc := range active {
+			if signalMachine(inc) != nil {
+				return nil, unverified
+			}
+		}
+		return nil, nil
+	}
+	if node.identity != nil && !noticeMatchesMachine(n, node.identity) {
+		return nil, unverified
+	}
+	owner, err := replacingIncidentTx(ctx, tx, sig, node)
+	if err != nil || owner == nil {
+		return nil, err
+	}
+	pin := signalMachine(owner)
+	if !noticeMatchesMachine(n, pin) || (!node.deleted && !sameInterruptionMachine(node.identity, pin)) {
+		return nil, unverified
+	}
+	return owner, nil
+}
+
+// displacedInterruption identifies an ordinary incident pinned to the
+// previous occupant. Never release its cordon on the new machine.
+type displacedInterruption string
+
+func (displacedInterruption) Error() string {
+	return "the previous machine's interruption must close first"
+}
+
+// Only an event ID or a timestamp can suppress a warning after restart.
+// For a bare taint the same digest locates an earlier incident for context.
+type nodeWarning struct {
+	field, digest string
+}
+
+func nodeWarningMark(n interruption.Notice, pin *cloud.NodeIdentity) nodeWarning {
+	if n.Once || pin == nil {
+		return nodeWarning{}
+	}
+	value, ok := strings.CutPrefix(n.Key, n.Source+"/"+n.Node+"/")
+	field := "bare_warning"
+	if ok && value != "" {
+		switch n.Source {
+		case interruption.SourceNTHSpot, interruption.SourceNTHRebalance, interruption.SourceNTHScheduled, interruption.SourceGKEMaintenanceLabel:
+			field = "node_event"
+		case interruption.SourceAKSScheduledEvent:
+			if value != "0001-01-01T00:00:00Z" {
+				field = "node_event"
+			}
+		}
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q/%q/%q/%q", pin.NodeUID, pin.ProviderID, n.Source, n.Key))
+	return nodeWarning{field, fmt.Sprintf("%x", sum)}
+}
+
+// ingestInterruption joins both sources on the machine being removed.
+// Queue receipts survive hand-over and node name reuse. Node event IDs
+// belong to one machine, even if the same Node name is used again.
+func (c *Controller) ingestInterruption(ctx context.Context, sig types.Signal, n interruption.Notice) (taken, replay bool, err error) {
+	node := c.captureCloudIdentity(ctx, sig, true)
+	receipt := interruptionReceipt(n)
+	mark := nodeWarningMark(n, node.identity)
+	var recorded *interruptionNotice
+	var responseIncident *types.Incident
+	var outcome ingestOutcome
+	err = c.store.WithTx(ctx, func(tx store.Tx) error {
+		// Only effects of the final attempt may escape a retried transaction.
+		outcome, taken, replay, recorded, responseIncident = ingestOutcome{}, false, false, nil, nil
+		if n.Once {
+			id, err := tx.LastNodeAuditIncident(ctx, sig.Target.Node, interruptionTakenOver, "receipt", receipt)
+			if err == nil && id == "" {
+				// The warning can outlive the replacement's audit trail.
+				id, err = tx.LastNodeAuditIncident(ctx, sig.Target.Node, InterruptionAction, "receipt", receipt)
+			}
+			seen := id != ""
+			if err != nil || seen {
+				taken, replay = seen, seen
+				return err
+			}
+		}
+		owner, err := c.interruptionReplacement(ctx, tx, sig, node, n)
+		if err != nil {
+			return err
+		}
+		inc, err := tx.GetOpenIncident(ctx, sig.Target, sig.Class)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		var earlier, linked string
+		if err != nil && (mark.field == "node_event" || mark.field == "bare_warning" && owner == nil && c.interruptions.mayRepeat(n)) {
+			id, readErr := tx.LastNodeAuditIncident(ctx, n.Node, InterruptionAction, mark.field, mark.digest)
+			if readErr != nil {
+				return readErr
+			}
+			if id != "" && mark.field == "node_event" {
+				taken, replay = true, true
+				return nil
+			}
+			earlier = id
+		}
+		if err == nil {
+			// Do not turn an ordinary interruption (which may own a
+			// cordon) into a companion, or credit a new machine's notice
+			// to the last machine's response while it is closing.
+			trail, err := tx.AuditTrail(ctx, inc.ID)
+			if err != nil {
+				return err
+			}
+			previous, _ := recordedInterruptions(trail)
+			id := interruptionOwner(previous)
+			if id == "" && inc.CloudIdentity != nil {
+				if node.identity != nil && !sameInterruptionMachine(inc.CloudIdentity, node.identity) {
+					return displacedInterruption(inc.ID)
+				}
+				if !noticeMatchesMachine(n, inc.CloudIdentity) {
+					return errors.New("could not confirm the machine of the earlier interruption")
+				}
+			}
+			if id == "" && (owner == nil || removedMachine(owner) == nil) {
+				outcome, err = c.ingestTx(ctx, tx, sig, node)
+				return err
+			}
+			if !n.Once && id != "" && sameInterruptionMachine(inc.CloudIdentity, node.identity) {
+				for _, r := range previous {
+					if r.Key == receipt {
+						// A restart lost the in-memory key. Keep the original
+						// observation time for a warning with no deadline.
+						taken, replay = true, true
+						return nil
+					}
+				}
+			}
+			// The original replacement may have ended or passed retention.
+			// A new source can still join this warning on the same machine.
+			// Attribute the new signal to a later replacement if one is active.
+			if id != "" {
+				originalGone := node.deleted && owner != nil && owner.ID == id
+				if !originalGone && !sameInterruptionMachine(inc.CloudIdentity, node.identity) {
+					return errors.New("the prior interruption response must close first")
+				}
+				linked = id
+				if owner == nil {
+					prior, readErr := tx.GetIncident(ctx, id)
+					if readErr != nil && !errors.Is(readErr, store.ErrNotFound) {
+						return readErr
+					}
+					if readErr == nil && removedMachine(prior) != nil {
+						// A confirmed removal that did not match the replacement
+						// window cannot take a new signal through this link.
+						return errors.New("the prior interruption response must close first")
+					}
+					if readErr == nil && !prior.State.Terminal() {
+						owner = prior
+					}
+				}
+			}
+		}
+		if owner == nil && linked == "" {
+			outcome.opened, outcome.notice, err = c.openIncidentTx(ctx, tx, sig, node.identity, "")
+			if err != nil || earlier == "" {
+				return err
+			}
+			// Never open without the reference, even if the controller stops
+			// between the transaction and delivery of the opening notice.
+			taken = true
+			responseIncident = outcome.opened
+			recorded = &interruptionNotice{Kind: n.Kind, Deadline: n.Deadline, Source: n.Source, Key: n.Key, SeenAt: c.checkpointNowFunc()().UTC(), At: n.At}
+			result := interruptionSummary(*recorded) + ". Incident " + earlier + " closed earlier on this machine. This may be the same warning."
+			return appendInterruptionNotice(ctx, tx, outcome.opened, *recorded, result, mark)
+		}
+		taken = true
+		var response string
+		if owner == nil || removedMachine(owner) == nil && !node.deleted {
+			if owner != nil {
+				linked = owner.ID
+			}
+			// A delete in progress does not give the workloads their
+			// warning. Commit the normal policy's interruption, its deadline
+			// and the link to the replacement together with the receipt.
+			outcome.replacement = linked
+			if inc == nil {
+				inc, outcome.notice, err = c.openIncidentTx(ctx, tx, sig, node.identity, linked)
+				if err != nil {
+					return err
+				}
+				outcome.opened = inc
+			}
+			response = inc.ID
+			notice := interruptionNotice{
+				Kind: n.Kind, Deadline: n.Deadline, Source: n.Source, Key: receipt,
+				SeenAt: c.checkpointNowFunc()().UTC(), Once: n.Once, At: n.At, Replacement: linked,
+			}
+			recorded, responseIncident = &notice, inc
+			message := interruptionSummary(notice)
+			if outcome.opened != nil {
+				message += ". " + openingNotice(inc, "", linked)
+			}
+			if err := appendInterruptionNotice(ctx, tx, inc, notice, message, mark); err != nil {
+				return err
+			}
+		}
+		if owner == nil {
+			return nil
+		}
+		report, err := c.recordReplacedNodeSignal(ctx, tx, owner, sig, node, false, response)
+		if err != nil {
+			return err
+		}
+		outcome.removingNotice = report.removingNotice
+		if !n.Once {
+			return nil
+		}
+		result := "The replacement took this queued interruption notice. KubeNeuron did not start a separate interruption response."
+		if response != "" {
+			result = "Incident " + response + " handles the interruption only. This incident handles removal of the machine."
+		}
+		return tx.AppendAudit(ctx, &types.AuditEntry{
+			IncidentID: owner.ID, Time: time.Now(), FromState: owner.State, ToState: owner.State,
+			Actor: "system", Action: interruptionTakenOver, DryRun: owner.DryRun,
+			Params: map[string]string{"receipt": receipt}, Result: result,
+		})
+	})
+	if err != nil {
+		return false, false, err
+	}
+	if replay {
+		return true, true, nil
+	}
+	if recorded != nil {
+		metrics.CloudInterruptions.WithLabelValues(recorded.provider(), string(recorded.Kind), "announced").Inc()
+		c.noteInterruptionOnOtherIncidents(ctx, responseIncident, *recorded)
+	}
+	return taken, false, c.afterSignalCommitted(ctx, sig, outcome)
 }
 
 // updateQueuedNotice handles a queued notice already recorded on the node's
@@ -408,8 +723,11 @@ func (c *Controller) updateQueuedNotice(ctx context.Context, target types.Target
 	if err != nil {
 		return false, err
 	}
+	if inc.CloudIdentity != nil && !noticeMatchesMachine(n, inc.CloudIdentity) {
+		return false, nil
+	}
 	for _, r := range notices {
-		if r.Key != n.Key {
+		if r.Key != n.Key && (r.Replacement == "" || r.Key != interruptionReceipt(n)) {
 			continue
 		}
 		if r.Deadline.Equal(n.Deadline) {
@@ -426,14 +744,31 @@ func (c *Controller) updateQueuedNotice(ctx context.Context, target types.Target
 }
 
 func (c *Controller) appendNotice(ctx context.Context, inc *types.Incident, n interruptionNotice, result string) error {
+	return appendInterruptionNotice(ctx, c.store, inc, n, result, nodeWarning{})
+}
+
+type interruptionAuditor interface {
+	AppendAudit(context.Context, *types.AuditEntry) error
+}
+
+func appendInterruptionNotice(ctx context.Context, dst interruptionAuditor, inc *types.Incident, n interruptionNotice, result string, mark nodeWarning) error {
 	data, err := json.Marshal(n)
 	if err != nil {
 		return err
 	}
-	return c.store.AppendAudit(ctx, &types.AuditEntry{
+	params := map[string]string{"interruption": string(data)}
+	if n.Once && n.Replacement != "" {
+		// Index the same digest for replay checks after the response ends,
+		// even when retention already removed the replacement.
+		params["receipt"] = n.Key
+	}
+	if mark.field != "" {
+		params[mark.field] = mark.digest
+	}
+	return dst.AppendAudit(ctx, &types.AuditEntry{
 		IncidentID: inc.ID, Time: time.Now(), Actor: "system", Action: InterruptionAction,
 		FromState: inc.State, ToState: inc.State, DryRun: inc.DryRun,
-		Result: result, Params: map[string]string{"interruption": string(data)},
+		Result: result, Params: params,
 	})
 }
 
@@ -465,6 +800,9 @@ func (c *Controller) noteInterruptionOnOtherIncidents(ctx context.Context, inc *
 		return
 	}
 	for _, other := range others {
+		if other.ID == n.Replacement {
+			continue // The takeover already recorded the signal on the replacement.
+		}
 		if err := c.appendAudit(ctx, other, "system", InterruptionAction,
 			interruptionSummary(n)+"; see incident "+inc.ID); err != nil {
 			c.log.Warn("could not note the interruption on another incident", "incident", other.ID, "err", err)
@@ -508,6 +846,11 @@ func (c *Controller) interruptionRecord(ctx context.Context, inc *types.Incident
 	if err != nil {
 		return nil, nil, err
 	}
+	notices, closed := recordedInterruptions(trail)
+	return notices, closed, nil
+}
+
+func recordedInterruptions(trail []*types.AuditEntry) ([]interruptionNotice, map[string]bool) {
 	var out []interruptionNotice
 	at := map[string]int{}
 	closed := map[string]bool{}
@@ -528,7 +871,7 @@ func (c *Controller) interruptionRecord(ctx context.Context, inc *types.Incident
 			out = append(out, n)
 		}
 	}
-	return out, closed, nil
+	return out, closed
 }
 
 // urgentNotice is the notice that decides the incident's timing: any notice
@@ -546,6 +889,42 @@ func urgentNotice(notices []interruptionNotice) (interruptionNotice, bool) {
 		}
 	}
 	return best, found
+}
+
+func interruptionOwner(notices []interruptionNotice) string {
+	for _, n := range notices {
+		if n.Replacement != "" {
+			return n.Replacement
+		}
+	}
+	return ""
+}
+
+// Check the original machine, including on the first pass after a restart.
+// A failed read grants neither permission to warn nor evidence of removal.
+func (c *Controller) interruptionResponseEnded(ctx context.Context, inc *types.Incident, owner string) (bool, error) {
+	// Resolution and retention say nothing about a machine still in service.
+	// A later replacement may confirm its deletion without another notice.
+	candidates, err := c.store.ListIncidents(ctx, store.IncidentFilter{Node: inc.Target.Node, ActiveSince: inc.OpenedAt})
+	if err != nil {
+		return false, err
+	}
+	for _, candidate := range candidates {
+		if candidate.ID != owner && candidate.State.Terminal() && stoppedAt(candidate).Before(inc.OpenedAt) {
+			continue
+		}
+		if sameInterruptionMachine(inc.CloudIdentity, removedMachine(candidate)) {
+			return true, nil
+		}
+	}
+	node := c.captureCloudIdentity(ctx, types.Signal{Target: inc.Target}, true)
+	if node.deleted {
+		return true, nil
+	}
+	if node.identity == nil {
+		return false, errors.New("could not verify the machine of the interruption")
+	}
+	return !sameInterruptionMachine(node.identity, inc.CloudIdentity), nil
 }
 
 // holdInterruptionStep decides, before a cloud-interruption step is
@@ -569,6 +948,13 @@ func (c *Controller) holdInterruptionStep(ctx context.Context, inc *types.Incide
 		c.holds.note(inc.ID, heldNote{step: step.Name, action: step.Action, cause: holdCause{interruption: &cause}})
 		return true, nil
 	}
+	owner := interruptionOwner(notices)
+	if owner != "" && step.Action != playbook.CheckpointWarningAction {
+		// A change in the deadline can only affect the warning. No
+		// other step runs here, even after the replacement ends.
+		cause := interruptionHold{kind: interruptionWarningOnly, other: owner}
+		return hold(cause.text(), cause)
+	}
 	notice, ok := urgentNotice(notices)
 	if !ok {
 		return hold("only a rebalance hint is announced; nothing is asked of the workloads and the node is not cordoned",
@@ -579,6 +965,10 @@ func (c *Controller) holdInterruptionStep(ctx context.Context, inc *types.Incide
 		return hold(fmt.Sprintf("the deadline %s is more than %s away; the step starts at %s",
 			notice.due().UTC().Format(time.RFC3339), lead, start.UTC().Format(time.RFC3339)),
 			interruptionHold{kind: interruptionLeadNotReached, due: notice.due(), start: start, assumed: notice.Deadline.IsZero()})
+	}
+	if owner != "" {
+		ended, err := c.interruptionResponseEnded(ctx, inc, owner)
+		return ended || err != nil, err
 	}
 	if step.Action == "platform.cordon" {
 		others, err := c.otherOpenIncidents(ctx, inc)
@@ -791,15 +1181,29 @@ func (c *Controller) pendingWarning(ctx context.Context, inc *types.Incident) (i
 // incident's own cordon is released. A node that is gone is closed by the
 // vanished-node janitor instead. incidents are the pass's open
 // cloud-interruption incidents.
-func (c *Controller) endInterruptions(ctx context.Context, incidents []*types.Incident, current map[string]bool) {
+func (c *Controller) endInterruptions(ctx context.Context, incidents []*types.Incident, current, displaced map[string]bool) {
 	now := c.checkpointNowFunc()()
 	for _, inc := range incidents {
 		node := inc.Target.Node
-		if current[node] || c.isInFlight(inc.ID) {
+		// A linked response always opens pinned to the old machine.
+		// An ordinary unpinned incident need not read the trail while
+		// the node still reports its interruption.
+		if current[node] && inc.CloudIdentity == nil || c.isInFlight(inc.ID) {
 			continue
 		}
 		notices, closed, err := c.interruptionRecord(ctx, inc)
 		if err != nil {
+			continue
+		}
+		owner := interruptionOwner(notices)
+		ended := displaced[inc.ID]
+		if owner != "" {
+			ended, err = c.interruptionResponseEnded(ctx, inc, owner)
+			if err != nil {
+				continue
+			}
+		}
+		if !ended && current[node] {
 			continue
 		}
 		queued, open := false, false
@@ -813,21 +1217,23 @@ func (c *Controller) endInterruptions(ctx context.Context, incidents []*types.In
 				open = true
 			}
 		}
-		if open {
+		if open && !ended {
 			continue
 		}
-		if presence, ok := c.platform.(platform.NodePresence); ok {
-			// A node that is gone was taken, not spared: that is the
-			// vanished-node janitor's to close. One that cannot be read waits.
-			if exists, err := presence.NodeExists(ctx, node); err != nil || !exists {
+		if owner == "" && !ended {
+			if presence, ok := c.platform.(platform.NodePresence); ok {
+				// A node that is gone was taken, not spared: that is the
+				// vanished-node janitor's to close. One that cannot be read waits.
+				if exists, err := presence.NodeExists(ctx, node); err != nil || !exists {
+					continue
+				}
+			}
+			if _, _, err := c.platform.ReleaseCordonOwners(ctx, node, []string{inc.ID}); err != nil {
+				c.endedInterruptionReleaseFailed(ctx, node, inc, err)
 				continue
 			}
+			c.failedReleases.reset(node, endedInterruptionRefusals+inc.ID)
 		}
-		if _, _, err := c.platform.ReleaseCordonOwners(ctx, node, []string{inc.ID}); err != nil {
-			c.endedInterruptionReleaseFailed(ctx, node, inc, err)
-			continue
-		}
-		c.failedReleases.reset(node, endedInterruptionRefusals+inc.ID)
 		if inc.State == types.StateExecuting {
 			if err := c.transition(ctx, inc, types.StateEvaluating, "system", interruptionEndedAction,
 				"the announced interruption ended while a step was orphaned", nil); err != nil {
@@ -836,6 +1242,10 @@ func (c *Controller) endInterruptions(ctx context.Context, incidents []*types.In
 		}
 		message := "the notice is no longer present on " + node + ": cancelled or completed; the incident is closed as ended"
 		switch {
+		case displaced[inc.ID]:
+			message = "A different machine now has the Node name. The interruption of the previous machine is closed."
+		case ended:
+			message = "The interruption response ended. It opened alongside replacement incident " + owner + " and ran no repair."
 		case queued && len(closed) > 0:
 			message = "the cloud reported each announced interruption of " + node + " over; the incident is closed as ended"
 		case queued:
@@ -913,7 +1323,7 @@ func (c *Controller) overdueInterruption(ctx context.Context, inc *types.Inciden
 		return false, err
 	}
 	notice, ok := urgentNotice(notices)
-	if !ok || time.Now().Before(notice.due().Add(interruptionOverdue)) {
+	if !ok || interruptionOwner(notices) != "" || time.Now().Before(notice.due().Add(interruptionOverdue)) {
 		return false, nil
 	}
 	if presence, ok := c.platform.(platform.NodePresence); ok {

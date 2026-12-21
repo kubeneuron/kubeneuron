@@ -56,6 +56,7 @@ const (
 	interruptionRebalanceOnly interruptionHoldKind = iota + 1
 	interruptionLeadNotReached
 	interruptionCordonLeft
+	interruptionWarningOnly
 )
 
 // interruptionHold is what holds a cloud-interruption step.
@@ -65,7 +66,7 @@ type interruptionHold struct {
 	// and start is when the step may start.
 	due, start time.Time
 	assumed    bool
-	// other is the open incident the node's cordon is left to.
+	// other identifies the cordon owner or the replacement at opening.
 	other string
 }
 
@@ -79,6 +80,8 @@ func (h *interruptionHold) text() string {
 			deadline = "the interruption deadline assumed for this notice, " + h.due.UTC().Format(time.RFC3339) + ","
 		}
 		return deadline + " is further away than the lead this installation sets (spec.interruption.lead). The step is not started before " + h.start.UTC().Format(time.RFC3339) + " while this deadline and lead stand."
+	case interruptionWarningOnly:
+		return "This response opened alongside replacement incident " + h.other + ". Only the checkpoint warning can run here."
 	case interruptionCordonLeft:
 		return "incident " + h.other + " of this node is open, and the cordon is left to it. This step does not start while that incident is open."
 	}

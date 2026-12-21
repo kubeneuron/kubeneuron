@@ -849,6 +849,32 @@ func (q *Queries) AuditEntries(ctx context.Context, incidentID string, actions .
 	return q.auditEntries(ctx, incidentID, actions)
 }
 
+// LastNodeAuditIncident checks just the rows for the action, without loading
+// every past incident on a node or relying on a backend-specific JSON query.
+func (q *Queries) LastNodeAuditIncident(ctx context.Context, node, action, key, value string) (string, error) {
+	rows, err := q.db.QueryContext(ctx, `
+		SELECT a.incident_id, a.params FROM audit_log a JOIN incidents i ON i.id=a.incident_id
+		WHERE i.node=? AND a.action=? ORDER BY a.id DESC`, node, action)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return "", err
+		}
+		var params map[string]string
+		if err := json.Unmarshal([]byte(raw), &params); err != nil {
+			return "", err
+		}
+		if stored, ok := params[key]; ok && stored == value {
+			return id, nil
+		}
+	}
+	return "", rows.Err()
+}
+
 func (q *Queries) auditEntries(ctx context.Context, incidentID string, actions []string) ([]*types.AuditEntry, error) {
 	query := `
 		SELECT id, incident_id, time, from_state, to_state, actor, action, params, result, dry_run
