@@ -61,7 +61,7 @@ while IFS= read -r hit; do
 	while IFS= read -r m; do
 		# By digest: a full one, or one a shell variable holds.
 		if [[ $m == *@ ]]; then
-			[[ ${line#*"$m"} =~ ^(sha256:[0-9a-f]{64}([^0-9a-f]|$)|\$) ]] && continue
+			[[ ${line#*"$m"} =~ ^(sha256:[0-9a-f]{64}([^0-9a-f]|$)|\$\{?[A-Za-z_]) ]] && continue
 			bad "image without a digest (pin name:tag@sha256:...): $hit"
 			break
 		fi
@@ -81,9 +81,12 @@ done < <(grep -HnIE "$inline" "${workflows[@]}" build/Dockerfile hack/*.sh ${dep
 # repository: key: its tag: or version: key must carry the digest, or a
 # digest: key hold it; with neither, it fails as an image with no tag at all.
 # Beside a repository: key, the image: key is part of the name, and so is a
-# registry: key (registry: nvcr.io, repository: nvidia/...). An empty tag
-# (tag: "") fails: Helm puts the chart version in its place. A new YAML
-# document (---) starts over. Not checked: the NVIDIA images, which stay tag only
+# registry: key (registry: nvcr.io, repository: nvidia/...), which is also
+# put in front of a bare image: key. A repository: key
+# with no tag key, or with a tag key that has no value, fails as an image with
+# no tag, unless a digest: key holds a full digest; so does the flow form with
+# no tag. An empty tag (tag: "") fails, in block and flow form: Helm puts the
+# chart version in its place. A new YAML document (---) starts over. Not checked: the NVIDIA images, which stay tag only
 # for now; this repository's own images; and the lock, which keeps the digest
 # in a key of its own and which internal/depprofile/pins_test.go ties to the
 # manifests.
@@ -119,19 +122,39 @@ done < <(for f in ${deploy[@]+"${deploy[@]}"}; do
 			if (!pinned(v) && !digest(dg) && !exempt(r))
 				print "tag\t" f ":" n ": " r " " v
 		}
+		# An image named with no tag and no digest.
+		function untagged(r, dg, n) {
+			if (!digest(dg) && !exempt(r))
+				print "untagged\t" f ":" n ": " r
+		}
 		# Leaving the mapping at indent i: its name (repository: or a bare
 		# image:) with its tag and digest keys is checked, and an image named
 		# with no tag and no digest is reported.
 		function leave(i) {
 			if (G[i] != "" && R[i] != "")
 				R[i] = G[i] "/" R[i]
+			else if (G[i] != "" && I[i] != "")
+				I[i] = G[i] "/" I[i]
 			if (R[i] != "" && T[i] != "")
 				check(R[i], T[i], D[i], TN[i])
 			else if (I[i] != "" && T[i] != "")
 				check(I[i], T[i], D[i], TN[i])
-			else if (I[i] != "" && !digest(D[i]))
-				print "untagged\t" f ":" IN[i] ": " I[i]
+			else if (R[i] != "")
+				untagged(R[i], D[i], RN[i])
+			else if (I[i] != "")
+				untagged(I[i], D[i], IN[i])
 			G[i] = ""; R[i] = ""; T[i] = ""; I[i] = ""; D[i] = ""
+		}
+		# A tag value: an empty quoted tag ("") is a tag too, as Helm puts
+		# the chart version in only for a missing one.
+		function tagval(v) {
+			sub(/[[:space:]]+#.*/, "", v)
+			if (v ~ /^(""|\047\047)[[:space:]]*$/)
+				return "\"\""
+			return clean(v)
+		}
+		function own(v) {
+			return v ~ /^ghcr\.io\/kubeneuron\// || v ~ /^(kubeneuron-[a-z][a-z0-9-]*|dcgm-fixture)$/ || v ~ /^nvcr\.io\/nvidia\//
 		}
 		function leave_above(d,   i) {
 			for (i = d + 1; i <= top; i++)
@@ -161,32 +184,31 @@ done < <(for f in ${deploy[@]+"${deploy[@]}"}; do
 					} else if (e[k] ~ /^["\047]?image["\047]?[[:space:]]*:/) {
 						sub(/^[^:]*:[[:space:]]*/, "", e[k]); im = clean(e[k])
 					} else if (e[k] ~ /^["\047]?(tag|version)["\047]?[[:space:]]*:/) {
-						sub(/^[^:]*:[[:space:]]*/, "", e[k]); v = clean(e[k])
+						sub(/^[^:]*:[[:space:]]*/, "", e[k]); v = tagval(e[k])
 					} else if (e[k] ~ /^["\047]?registry["\047]?[[:space:]]*:/) {
 						sub(/^[^:]*:[[:space:]]*/, "", e[k]); g = clean(e[k])
 					} else if (e[k] ~ /^["\047]?digest["\047]?[[:space:]]*:/) {
 						sub(/^[^:]*:[[:space:]]*/, "", e[k]); dg = clean(e[k])
 					}
 				}
-				if (r == "" && im ~ /^[a-z0-9][a-z0-9._\/-]*$/)
+				if (r == "" && im ~ /^[a-z0-9][a-z0-9._\/-]*$/ && im !~ /^(null|true|false)$/ && !own(im))
 					r = im
-				else if (r != "" && g != "")
+				if (r != "" && g != "")
 					r = g "/" r
-				if (r != "" && v != "")
+				if (r ~ /^[{[]/ || r !~ /^[^[:space:]]+$/)
+					continue
+				if (v != "")
 					check(r, v, dg, NR)
+				else
+					untagged(r, dg, NR)
 			}
 			if (match(kv, /^repository:[[:space:]]*/)) {
 				r = clean(substr(kv, RLENGTH + 1))
 				if (r == "" || r ~ /^[{[]/)
 					next
-				R[d] = r; I[d] = ""
+				R[d] = r; RN[d] = NR
 			} else if (match(kv, /^(tag|version):[[:space:]]*/)) {
-				v = substr(kv, RLENGTH + 1); sub(/[[:space:]]+#.*/, "", v)
-				# An empty tag ("") is a tag too: Helm puts the chart version in.
-				if (v ~ /^(""|\047\047)[[:space:]]*$/)
-					v = "\"\""
-				else
-					v = clean(v)
+				v = tagval(substr(kv, RLENGTH + 1))
 				if (v == "" || v ~ /^[{[]/)
 					next
 				T[d] = v; TN[d] = NR
@@ -197,9 +219,9 @@ done < <(for f in ${deploy[@]+"${deploy[@]}"}; do
 			} else if (match(kv, /^image:[[:space:]]*/)) {
 				v = clean(substr(kv, RLENGTH + 1))
 				# A bare name only: no tag, digest, template or variable.
-				if (v !~ /^[a-z0-9][a-z0-9._\/-]*$/ || v ~ /^(null|true|false)$/ || R[d] != "")
+				if (v !~ /^[a-z0-9][a-z0-9._\/-]*$/ || v ~ /^(null|true|false)$/)
 					next
-				if (v ~ /^ghcr\.io\/kubeneuron\// || v ~ /^(kubeneuron-[a-z][a-z0-9-]*|dcgm-fixture)$/ || v ~ /^nvcr\.io\/nvidia\//)
+				if (own(v))
 					next
 				I[d] = v; IN[d] = NR
 			}

@@ -238,7 +238,10 @@ check >/dev/null 2>&1 || fail "a split image name with a repository key is rejec
 
 reset_tree
 printf 'a:\n  image: postgres\n  repository: docker.io/library\nb:\n  repository: docker.io/library\n  image: postgres\n' >"$work/deploy/x.yaml"
-check >/dev/null 2>&1 || fail "an image: key beside a repository: key is taken for an image with no tag"
+# Both fail for the repository: key with no tag; neither for the image: key.
+expect_fail "a repository: key with no tag beside an image: key" "deploy/x.yaml:3: docker.io/library"
+expect_fail "a repository: key with no tag before an image: key" "deploy/x.yaml:5: docker.io/library"
+! grep -qF ": postgres" <<<"$(check 2>&1)" || fail "an image: key beside a repository: key is taken for an image with no tag"
 
 # An option value shaped like name:tag in front of the image is not the
 # image: the image after it is judged, by digest or by tag.
@@ -262,6 +265,12 @@ check >/dev/null 2>&1 || fail "an image by digest alone or by a digest in a vari
 reset_tree
 printf '%s --add-host h:host-gateway alpine:3.24@sha256:0123 true\n' "$run" >"$work/hack/x.sh"
 expect_fail "an image with a short digest after an option" hack/x.sh:1
+
+# A command's output is not a digest that a variable holds.
+reset_tree
+# shellcheck disable=SC2016 # the command substitution is written as is
+printf '%s alpine@$(cat digest.txt)\n' "$pull" >"$work/hack/x.sh"
+expect_fail "an image by a digest a command prints" hack/x.sh:1
 
 # An image: key with a tag: or digest: key beside it and no repository: key
 # is a split name: the tag must carry the digest, or the digest: key hold it.
@@ -313,7 +322,7 @@ expect_fail "an image with no tag before a new document" "deploy/x.yaml:5: postg
 
 reset_tree
 printf 'repository: docker.io/library/postgres\n---\ntag: v1\n' >"$work/deploy/x.yaml"
-check >/dev/null 2>&1 || fail "a tag: key is paired with a repository: key of the document before"
+expect_fail "a tag: key paired with a repository: key of the document before" "deploy/x.yaml:1: docker.io/library/postgres"
 
 # A registry: key is part of the name; an empty tag is a tag without a digest.
 reset_tree
@@ -325,7 +334,49 @@ printf 'db:\n  registry: docker.io\n  repository: library/postgres\n  tag: "16"\
 expect_fail "an image by tag named with a registry: key" "deploy/x.yaml:4: docker.io/library/postgres 16"
 
 reset_tree
+printf 'a:\n  registry: nvcr.io\n  image: nvidia/k8s-device-plugin\n  version: v0.18.0\nb: {registry: nvcr.io, image: nvidia/dcgm, tag: v4}\n' >"$work/deploy/x.yaml"
+check >/dev/null 2>&1 || fail "an NVIDIA image named with a registry: and an image: key is rejected"
+
+reset_tree
+printf 'db:\n  registry: docker.io\n  image: library/postgres\n  tag: "16"\n' >"$work/deploy/x.yaml"
+expect_fail "an image by tag named with a registry: and an image: key" "deploy/x.yaml:4: docker.io/library/postgres 16"
+
+reset_tree
+printf 'db: {registry: docker.io, image: library/postgres}\n' >"$work/deploy/x.yaml"
+expect_fail "an image with no tag named with a registry: key in the flow form" "deploy/x.yaml:1: docker.io/library/postgres"
+
+reset_tree
 printf 'db:\n  repository: docker.io/library/postgres\n  tag: "" # the chart version\n' >"$work/deploy/x.yaml"
 expect_fail "an image with an empty tag" "deploy/x.yaml:3: docker.io/library/postgres \"\""
+
+# A repository: key with no tag, or a tag key with no value, names an image
+# with no tag; so does the flow form with an empty tag or none.
+reset_tree
+printf 'db:\n  repository: docker.io/library/postgres\n  pullPolicy: Always\n' >"$work/deploy/x.yaml"
+expect_fail "a repository: key with no tag" "deploy/x.yaml:2: docker.io/library/postgres"
+
+reset_tree
+printf 'db:\n  repository: docker.io/library/postgres\n  tag:\n' >"$work/deploy/x.yaml"
+expect_fail "a tag: key with no value" "deploy/x.yaml:2: docker.io/library/postgres"
+
+reset_tree
+printf 'db:\n  repository: docker.io/library/postgres\n  digest: %s\n' "$digest" >"$work/deploy/x.yaml"
+check >/dev/null 2>&1 || fail "a repository: key with a digest: key and no tag is rejected"
+
+reset_tree
+printf 'deps:\n  - repository: https://charts.example.com\n  - repository: "@stable"\ngpu:\n  repository: nvcr.io/nvidia/gpu-operator\n' >"$work/deploy/x.yaml"
+check >/dev/null 2>&1 || fail "a chart source or an NVIDIA image with no tag is rejected"
+
+reset_tree
+printf 'db: {repository: docker.io/library/postgres, tag: ""}\n' >"$work/deploy/x.yaml"
+expect_fail "an empty tag in the flow form" "deploy/x.yaml:1: docker.io/library/postgres \"\""
+
+reset_tree
+printf 'db: {image: postgres, pullPolicy: Always}\n' >"$work/deploy/x.yaml"
+expect_fail "an image with no tag in the flow form" "deploy/x.yaml:1: postgres"
+
+reset_tree
+printf 'a: {image: kubeneuron-agent, tag: dev}\nb: {image: "{{ .Values.image }}"}\n' >"$work/deploy/x.yaml"
+check >/dev/null 2>&1 || fail "an own image or a template in the flow form is rejected"
 
 echo "verify-pins: OK (pinned tree passes; unpinned actions and images fail in workflows, composite actions and deploy/)"
