@@ -35,9 +35,8 @@ type repeatHold struct {
 	// of configuration files that could not be loaded when files is set.
 	config string
 	files  bool
-	// quiet is a failure of the files not yet confirmed: the repeat is held,
-	// but nothing is recorded for a person yet.
-	quiet bool
+	// A resize hold is visible even before a second reload fails.
+	unconfirmed bool
 	// why is the check that held a repeat of kind holdOther, for the log.
 	why string
 }
@@ -68,7 +67,7 @@ func (c *Controller) mutationRepeatHold(ctx context.Context, inc *types.Incident
 		return repeatHold{kind: holdNodePause}, nil
 	}
 	if reason, params, quiet := c.unloadedConfig(ctx, inc.ID, c.stepForLog(ctx, inc, "platform.replace_node")); reason != "" {
-		return repeatHold{kind: holdConfig, config: reason, files: params["config_reload_failed_since"] != "", quiet: quiet}, nil
+		return repeatHold{kind: holdConfig, config: reason, files: params["config_reload_failed_since"] != "", unconfirmed: quiet}, nil
 	}
 	pol, ok := config.Engine.PolicyFor(inc.Class, inc.Vendor)
 	if ok && pol.Mode.Effective() == recoverymode.DryRun {
@@ -124,8 +123,7 @@ func (c *Controller) logHeld(inc *types.Incident, what string, hold repeatHold) 
 }
 
 // heldFor is what a held resize waits for, as status and pools print it,
-// and the incident's sentences after the size; "" for a hold that is not
-// recorded for a person yet.
+// and the incident's sentences after the size.
 func (h repeatHold) heldFor(inc *types.Incident) (waitingFor, text string) {
 	node := inc.Target.Node
 	switch h.kind {
@@ -135,8 +133,8 @@ func (h repeatHold) heldFor(inc *types.Incident) (waitingFor, text string) {
 		return fmt.Sprintf("the pause on node %s to be lifted", node),
 			fmt.Sprintf("Setting it back is waiting for the pause on node %s to be lifted. To restore capacity: set spec.paused to false in the GPUNodeConfig whose spec.nodeName is %s, or delete that GPUNodeConfig.", node, node)
 	case holdConfig:
-		if h.quiet {
-			return "", ""
+		if h.unconfirmed {
+			return "a successful configuration reload", "The last configuration reload failed. Setting the pool size back is waiting for a successful reload."
 		}
 		if h.files {
 			return "the configuration files to be loaded", "held: " + h.config
@@ -213,11 +211,6 @@ func (c *Controller) sweepResize(ctx context.Context, inc *types.Incident, plat 
 			rec.Pool, size.Current, size.Planned, inc.Target.Node))
 	}
 	waitingFor, text := hold.heldFor(inc)
-	if waitingFor == "" {
-		// This hold is not shown yet: the note of an earlier one goes.
-		return c.dropHeldNote(ctx, inc, "remove-first-held-cleared",
-			fmt.Sprintf("The status line for the held resize of node pool %s was removed: a failed reload of the configuration files is not confirmed yet. The resize is still held.", rec.Pool))
-	}
 	// A failed read keeps the reason and drops the counts it cannot show.
 	current, planned := "", ""
 	result := fmt.Sprintf("The size of node pool %s could not be read; node %s was removed and the pool size has not been set back yet. %s", rec.Pool, inc.Target.Node, text)

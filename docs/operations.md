@@ -592,7 +592,13 @@ error, the only place the error is shown; it does not always name a file, so
 correct what it reports, also when it is the node pause set. From the first
 failed poll no step other than a `notify.*` step starts. A single failed poll,
 such as a read while the kubelet swaps the mounted files, shows nothing
-beyond the log line. When the next poll fails too, KubeNeuron shows it:
+beyond the log line, with one exception: when a remove-first replacement
+has its pool's size to set back and this failed poll is what holds the
+resize, `kubeneuronctl status`, `kubeneuronctl pools` and the panel show
+the replacement as waiting for `a successful configuration reload`, and
+the incident's audit trail gets a `remove-first-held` entry that ends
+`The last configuration reload failed. Setting the pool size back is waiting for a successful reload.`
+Another hold, such as a pause, can come first and is then the one shown. When the next poll fails too, KubeNeuron shows it:
 
 - the incident's audit shows a `recovery-held` row that begins with
   `<step> held: the controller has failed to load its configuration files and

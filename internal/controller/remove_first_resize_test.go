@@ -110,9 +110,9 @@ func TestHeldResizeNotesThePool(t *testing.T) {
 	}
 }
 
-// A single failed reload of the files holds the resize but records nothing:
-// the failure is not confirmed yet. The next failed reload records it.
-func TestUnconfirmedReloadFailureHoldsTheResizeQuietly(t *testing.T) {
+// The first failed reload explains the hold immediately. A second failure
+// replaces that reason with the confirmed failure.
+func TestUnconfirmedReloadFailureShowsTheResizeHold(t *testing.T) {
 	p, r, st, id := resizeNext(t)
 	failReloads(r, 1, true)
 	r.sweepRemoveFirst(t.Context())
@@ -121,8 +121,8 @@ func TestUnconfirmedReloadFailureHoldsTheResizeQuietly(t *testing.T) {
 	if _, resizes := p.calls(inc.RemoveFirst.Operation); resizes != 0 || !inc.RemoveFirst.Open() {
 		t.Fatalf("resizes=%d plan %+v", resizes, inc.RemoveFirst)
 	}
-	if got := types.RemoveFirstHeld(inc); got != "" || strings.Contains(dump(trail(t, st, id)), "remove-first-held") {
-		t.Fatalf("held line %q, want nothing recorded%s", got, dump(trail(t, st, id)))
+	if got := types.RemoveFirstHeld(inc); got != "pool gpu: 3 of 4 nodes — replacement of n1 is waiting for a successful configuration reload (incident "+id+")" || strings.Count(dump(trail(t, st, id)), "The last configuration reload failed.") != 1 {
+		t.Fatalf("held line %q%s", got, dump(trail(t, st, id)))
 	}
 	failReloads(r, 1, true)
 	r.sweepRemoveFirst(t.Context())
@@ -257,8 +257,7 @@ func addFirstEngine(t *testing.T) *playbook.Engine {
 }
 
 // A hold that changes after the note was written replaces the note: the
-// line names the hold that stands now, or goes when that hold is not
-// recorded for a person yet. Nothing is sent.
+// line names the hold that stands now. Nothing is sent.
 func TestChangedHoldReplacesTheNote(t *testing.T) {
 	for _, tc := range []struct {
 		name, line, action, result string
@@ -267,8 +266,8 @@ func TestChangedHoldReplacesTheNote(t *testing.T) {
 		{"other", "pool gpu: 3 of 4 nodes — replacement of n1 is waiting for KubeNeuron's checks to allow the replacement (incident <id>)", "remove-first-held",
 			"Pool gpu has 3 of 4 nodes: node n1 was removed and the pool size has not been set back yet. " + otherHeldText,
 			func(t *testing.T, r *Controller) { r.SetEngine(addFirstEngine(t)) }},
-		{"unconfirmed reload failure", "", "remove-first-held-cleared",
-			"The status line for the held resize of node pool gpu was removed: a failed reload of the configuration files is not confirmed yet. The resize is still held.",
+		{"unconfirmed reload failure", "pool gpu: 3 of 4 nodes — replacement of n1 is waiting for a successful configuration reload (incident <id>)", "remove-first-held",
+			"Pool gpu has 3 of 4 nodes: node n1 was removed and the pool size has not been set back yet. The last configuration reload failed. Setting the pool size back is waiting for a successful reload.",
 			func(_ *testing.T, r *Controller) { failReloads(r, 1, true) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -338,3 +337,18 @@ func TestUnreadPoolKeepsTheReason(t *testing.T) {
 
 const otherHeldText = "Setting it back is waiting for KubeNeuron's checks to allow the replacement; the controller log names the check. " +
 	"If they do not allow it within an hour of the start of the replacement, the pool is handed to an operator: the incident goes to NEEDS_HUMAN, or keeps its state if it has already ended."
+
+func TestUnconfirmedReloadFailureWithUnreadPool(t *testing.T) {
+	p, r, st, id := resizeNext(t)
+	p.set(func(p *plannedPlatform) { p.sizeErr = errors.New("read failed") })
+	failReloads(r, 1, true)
+	r.sweepRemoveFirst(t.Context())
+	inc := mustIncident(t, st, id)
+	want := "pool gpu: replacement of n1 is waiting for a successful configuration reload (incident " + id + "); the pool's size could not be read"
+	if got := types.RemoveFirstHeld(inc); got != want {
+		t.Fatalf("held line %q, want %q", got, want)
+	}
+	if _, resizes := p.calls(inc.RemoveFirst.Operation); resizes != 0 || !inc.RemoveFirst.Open() {
+		t.Fatalf("resizes=%d plan %+v", resizes, inc.RemoveFirst)
+	}
+}

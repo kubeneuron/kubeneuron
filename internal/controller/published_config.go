@@ -67,7 +67,7 @@ func (c *Controller) PublishedConfig(ctx context.Context) (digest string, at tim
 // one in force, or "" when it is: the operator published another one, or
 // the configuration files changed and could not be loaded. The params go to
 // the audit row of a held step. quiet is a failed reload not yet confirmed:
-// the step is held, but nobody is told yet.
+// the step is held. A held pool resize is visible even then.
 func (c *Controller) unloadedConfig(ctx context.Context, incident, step string) (reason string, params map[string]string, quiet bool) {
 	if reason, params := c.unpublishedConfig(ctx, incident, step); reason != "" {
 		return reason, params, false

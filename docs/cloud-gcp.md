@@ -215,9 +215,10 @@ pool gpu: 3 of 4 nodes — replacement of gke-training-gpu-a-0001 is waiting for
 A hold that has no line of its own prints `waiting for KubeNeuron's checks to
 allow the replacement`. When the pool's size could not be read, the line gives
 no counts and ends with `the pool's size could not be read`. While a failed
-reload of the configuration files is not confirmed yet, no line is printed: an
-earlier line is removed, and the resize is still held. A confirmed failure
-prints its own reason.
+reload of the configuration files is not confirmed yet and is what holds
+the resize, the line says that the replacement is waiting for
+`a successful configuration reload`, and the resize is still held. A
+confirmed failure prints its own reason.
 
 If the step is interrupted after the node is removed (for example by a
 controller restart), the replace step is not started again and no approval

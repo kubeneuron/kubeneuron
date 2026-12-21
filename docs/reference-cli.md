@@ -106,8 +106,9 @@ with `--state/-s` and shows detail via `incidents show <id>`; `remediate` target
 - A line for a remove-first replacement whose resize is held while its pool,
   as last read, is below its planned size, or while the pool's size could not
   be read, with the node count, when the size could be read, and what the
-  resize waits for; no line is printed while a failed reload of the
-  configuration files is not confirmed yet (see
+  resize waits for; while a failed reload of the configuration files is not
+confirmed yet and is what holds the resize, the line says that the
+replacement is waiting for `a successful configuration reload` (see
   [Remove-first on a fixed-size pool](cloud-gcp.md#remove-first-on-a-fixed-size-pool)).
 - A line for a fixed-size AKS pool that is held because the cloud provider
   refused the deletion of the old machine after the pool had grown:

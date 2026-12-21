@@ -23,9 +23,8 @@ const configFilesNotLoadedReason = "the controller has failed to load its config
 const pauseSetNotWrittenReason = "the controller read its configuration files but, at the last try, could not write the node pause set to its store, and still runs the configuration it loaded before; the step is retried when the write succeeds. To check, find `runtime configuration reload failed` in the controller log and check that the store can be reached"
 
 // configReloadConfirmAfter is how many failed reloads in a row make the
-// failure one a person is told of. One failed read can be the kubelet
-// swapping the mounted files; the step is held from the first failure all
-// the same, only without an audit row, a status line or a notice.
+// failure trigger a notice. One failed read can be the kubelet swapping
+// the mounted files. A held pool resize is shown from the first failure.
 const configReloadConfirmAfter = 2
 
 // configReload is the state of the last reloads of the configuration files.
