@@ -213,6 +213,8 @@ lint: verify-licenses verify-sqlite-libc
 	else \
 		echo "shellcheck not installed, skipped"; \
 	fi
+	$(MAKE) verify-hw-e2e-curl-bounds
+
 # No unbounded network call in the scripts that spend money.
 #
 # The hardware stand's cost guarantee has now died twice on a cleanup step that
@@ -236,6 +238,8 @@ lint: verify-licenses verify-sqlite-libc
 # but is not what this guards.
 #
 # Cheap, mechanical, and it fails the build rather than a paid run.
+.PHONY: verify-hw-e2e-curl-bounds
+verify-hw-e2e-curl-bounds:
 	@! grep -nEw 'curl' hack/hw-e2e.sh \
 		| grep -v -- '--max-time' | grep -vE ':[[:space:]]*#|require_cmd|curlimages/' | grep . \
 		|| (echo "curl without --max-time in hack/hw-e2e.sh, which holds a paid cluster:" >&2; \

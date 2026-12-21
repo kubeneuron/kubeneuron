@@ -769,6 +769,24 @@ jobs:
       - name: Pin check fails on unpinned actions and images, composite actions included
         run: make test-verify-pins
 
+      - name: Base image licence record names the digests build/Dockerfile pins
+        run: python3 -I hack/base-image-packages.py --check-digests
+
+      - name: Every curl in the hardware harness has --max-time
+        run: make verify-hw-e2e-curl-bounds
+
+      - name: Hardware sweep cleanup against a scripted aws/eksctl
+        run: make verify-hw-e2e-sweep
+
+      - name: Hardware harness observability wiring against scripted aws/kubectl/curl
+        run: make verify-hw-e2e-observability
+
+      - name: TLS helpers' compare-and-swap path against a scripted kubectl
+        run: make verify-tls-scripts
+
+      - name: Image check's native-component gate on Docker export fixtures (stub docker)
+        run: python3 -I hack/test_verify_image.py
+
       - name: Compare installer cloud pack with the shipped manifests
         run: make test-cloud-pack-render
 
@@ -894,10 +912,22 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build docs (strict)
-        run: |
-          pip install -r hack/docs-requirements.txt
-          mkdocs build --strict
+      # verify-docs checks the generated GPU metric catalog with
+      # `go run ./hack/gpucatalog -check`, so the job needs the pinned Go.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: true
+
+      - name: Install docs tools
+        run: pip install -r hack/docs-requirements.txt
+
+      - name: Docs checks and strict site build
+        # make verify-docs runs hack/verify-docs.sh (stale claims, derived
+        # facts, generated docs, documented commands) and then
+        # mkdocs build --strict. The docs-lint workflow runs it too, but only
+        # when a docs path changes, and it is not a required check.
+        run: make verify-docs
 
   helm:
     runs-on: ubuntu-latest
