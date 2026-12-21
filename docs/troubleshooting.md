@@ -16,9 +16,15 @@ A successful match to that same UID appears in the audit as
 continues under its original policy. If the node was re-created under the same
 name after the incident opened, the incident ends by itself as `SUPERSEDED`
 (audit action `node-recreated-outside`), and a fault reported again opens a new incident.
-If the reason instead names the resolve command (for example, the opening UID
-is missing), correct the configuration and run that command so the next fault
-starts a fresh lookup.
+If the reason instead names the resolve command, the incident stays held
+and KubeNeuron does not match it again by itself. This is so when the
+incident has no node UID from its opening, and when it was authorized
+before a match: KubeNeuron then cannot show that the machine it finds now
+is the one that was approved. Read `kubeneuronctl incidents show <id>`,
+check the machine with the cloud provider and repair it there if needed.
+Run `kubeneuronctl resolve <id> --actor <who>` only after the fault and any
+cloud work still under way for the machine are dealt with. A fault
+reported after that can open a new incident, with a fresh lookup.
 
 ## The root KubeNeuron is not Ready
 
