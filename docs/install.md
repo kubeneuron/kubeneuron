@@ -248,8 +248,10 @@ one NVIDIA T4, on a node whose agent had stopped reporting before the
 selector changed.
 
 Recovery policies still decide which actions run, and the execution mode
-still applies: in `DryRun` no node is touched. Quick and Extended health
-checks run only with `spec.safety.executionMode: Enabled`; see
+still applies: in `DryRun` no node action is performed. The controller
+still sets the agent data mark, an annotation on the Node object of each
+node with an agent Pod; see [Uninstall](uninstall.md). Quick and Extended
+health checks run only with `spec.safety.executionMode: Enabled`; see
 [`kubeneuronctl health-check`](reference-cli.md).
 
 What has run on a live cluster: a reboot through the node agent, with

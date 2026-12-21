@@ -1653,8 +1653,9 @@ never deleted by the installer.
 
 When this is the last installation in the cluster, `--delete-data` also
 tries to empty `/var/lib/kube-neuron` on the nodes where this installation's
-agent Pods run. That directory holds the only copy of each agent's action
-journal. Copy what you need first;
+agent Pods run and on the nodes that carry its agent data mark. It ends with
+exit code 4 when it did not confirm that on a node where the agent ran. That
+directory holds the only copy of each agent's action journal. Copy what you need first;
 [Uninstall](uninstall.md#remove-the-installation-and-clean-up-its-data)
 lists what the directory contains.
 

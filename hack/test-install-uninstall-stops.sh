@@ -85,7 +85,10 @@ case " $* " in
 *" get secret "*) [[ -z ${OBJECTS:-} ]] || printf 'kubeneuron-operator-api-token\tuid-s\t1\tinstall-sh/kubeneuron\t\n' ;;
 *" get nodes -l kubeneuron.io/journal-dir -o name "*) ;;
 *" label nodes --all "*) echo "label nodes" >>"$s/mutations" ;;
-*" get nodes -o json "*) echo '{"items":[]}' ;;
+*" get nodes -o json "*)
+	[[ -z ${NODES_UNREADABLE:-} ]] || { echo "Error from server (Forbidden): nodes is forbidden" >&2; exit 1; }
+	jq -n --arg nodes "${MARKED_NODES:-}" '{items:[$nodes | splits(" ") | select(length > 0) |
+		{metadata:{name:., annotations:{"kubeneuron.io/agent-data-uid-1":"true"}}}]}' ;;
 *" delete --raw "*)
 	cat >/dev/null
 	if [[ -n ${FAIL_DELETE:-} && $3 == *"$FAIL_DELETE"* ]]; then
@@ -317,5 +320,14 @@ grep -Fxq "$(interrupted 'waiting for the controller to stop' 'gpu-a, gpu-b')" "
 ROOT=live PVC=owned AGENT_NODES=gpu-a ROOT_STAYS=1 run cleanup-root-stays "${nodes[@]}"
 expect_stop cleanup-root-stays "$root_stays"
 grep -Fxq "$(interrupted 'removing the installation' gpu-a)" "$tmp/cleanup-root-stays.err" || fail "cleanup-root-stays: no node list"
+
+# A node with the agent data mark is one to empty too, its agent Pod gone or
+# not; a node list that cannot be read stops the run before it changes anything.
+ROOT=live PVC=owned AGENT_NODES='gpu-a gpu-b' MARKED_NODES='gpu-b gpu-c' FAIL_DELETE=/kubeneurons/ run cleanup-marked "${nodes[@]}"
+expect_stop cleanup-marked "$(delete_failed kubeneuron/kubeneuron)"
+grep -Fxq "$(interrupted 'removing the installation' 'gpu-a, gpu-b, gpu-c')" "$tmp/cleanup-marked.err" || fail "cleanup-marked: no node list"
+ROOT=live PVC=owned AGENT_NODES=gpu-a NODES_UNREADABLE=1 run nodes-unreadable "${nodes[@]}"
+expect_stop nodes-unreadable "Uninstall stopped: could not read the node list to find the nodes where this installation's agent ran. Nothing was removed. Check that your kubectl account can list Nodes and retry."
+expect_mutations nodes-unreadable
 
 echo "install.sh uninstall stop lines: OK"

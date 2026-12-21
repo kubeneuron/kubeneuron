@@ -257,6 +257,10 @@ type Controller struct {
 	// about that node (see nodeHostToolingRefusal).
 	nodeAgentPods nodeAgentPodsReader
 
+	// agentData marks the nodes where the installation's agent ran (see
+	// ConfigureAgentDataMarks).
+	agentData agentDataMarks
+
 	// nodePauses is the node pause set this process last wrote to the store
 	// (see ApplyNodeConfigs); nil until the first write.
 	nodePauses atomic.Pointer[map[string]bool]
@@ -601,6 +605,7 @@ func (c *Controller) runJanitors(ctx context.Context) {
 		c.restoreAbandonedAcceleratorStacks(passCtx)
 		cordonsSeen, taintsSeen := c.reconcileNodeHolds(passCtx)
 		c.reconcileJournalLabels(passCtx)
+		c.markAgentDataNodes(passCtx)
 		c.resolveIncidentsOnVanishedNodes(passCtx)
 		c.resolveAgentDownOffAgentNodes(passCtx)
 		c.resolveAgentDownOnReportingNodes(passCtx)

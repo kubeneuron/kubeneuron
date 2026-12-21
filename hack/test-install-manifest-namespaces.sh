@@ -118,9 +118,15 @@ case " $* " in
 	node=$(jq -er '.spec.nodeName' <<<"$manifest") || exit 1
 	printf '%s\n' "$manifest" >"$CLEANUP_DIR/$node.json"
 	echo "pod/kubeneuron-agent-cleanup-$node" ;;
-*" get pod/kubeneuron-agent-cleanup-ready pod/kubeneuron-agent-cleanup-timeout -o json "*)
-	[[ -e $CLEANUP_DIR/ready.json && -e $CLEANUP_DIR/timeout.json ]] || exit 1
-	echo '{"items":[{"spec":{"nodeName":"ready"},"status":{"phase":"Succeeded"}},{"spec":{"nodeName":"timeout"},"status":{"phase":"Failed"}}]}' ;;
+*" get pod/kubeneuron-agent-cleanup-"*" -o json "*)
+	# The cleanup Pod on timeout fails, every other one succeeds.
+	for pod in "$@"; do
+		[[ $pod == pod/kubeneuron-agent-cleanup-* ]] || continue
+		node=${pod#pod/kubeneuron-agent-cleanup-}
+		[[ -e $CLEANUP_DIR/$node.json ]] || exit 1
+		jq -n --arg node "$node" '{spec:{nodeName:$node}, status:{phase:(if $node == "timeout" then "Failed" else "Succeeded" end)}}'
+	done | jq -s '{items:.}' ;;
+*" annotate node "*) printf '%s\n' "$*" >>"$UNINSTALL_MUTATIONS" ;;
 *" patch node "*)
 	printf '%s\n' "$*" >>"$UNINSTALL_MUTATIONS"
 	[[ $2 != node || $3 != changed ]] || exit 1 ;;
@@ -140,9 +146,15 @@ case " $* " in
 	*) echo kube-neuron ;;
 	esac ;;
 *" port-forward "*) [[ ${FAIL_AT:-} != tunnel ]] || exit 1; echo 'Forwarding from 127.0.0.1:43210 -> 8080'; exec sleep 30 ;;
-*" get kubeneuron kubeneuron -o json "*) if [[ ${FAIL_AT:-} == token ]]; then echo "{}"; exit; fi; echo '{"metadata":{"uid":"uid-1"},"spec":{"agent":{"image":"example/agent:test"},"notifications":{"operatorAPIToken":{"name":"operator-test"}}}}' ;;
+*" get kubeneuron kubeneuron -o json "*) if [[ ${FAIL_AT:-} == token ]]; then echo "{}"; exit; fi; echo '{"metadata":{"uid":"uid-1"},"spec":{"agent":{"image":"example/agent:test","nodeSelector":'"${AGENT_SELECTOR:-null}"'},"notifications":{"operatorAPIToken":{"name":"operator-test"}}}}' ;;
 *" get secret operator-test -o json "*) [[ ${FAIL_AT:-} != secret ]] || exit 1; echo '{"data":{"token":"dGVzdA=="}}' ;;
-*" get nodes -o json "*) if [[ ${FAIL_AT:-} == node-list ]]; then exit 17; fi; if [[ -n ${NODE_LIST:-} ]]; then cat "$NODE_LIST"; else echo '{"items":[]}'; fi ;;
+*" get nodes -o json "*)
+	# node-list fails the second read, the one after the installation is gone.
+	case ${FAIL_AT:-} in
+	node-list-first) exit 17 ;;
+	node-list) if [[ -e $CLEANUP_DIR/nodes-read ]]; then rm "$CLEANUP_DIR/nodes-read"; exit 17; fi; touch "$CLEANUP_DIR/nodes-read" ;;
+	esac
+	if [[ -n ${NODE_LIST:-} ]]; then cat "$NODE_LIST"; else echo '{"items":[]}'; fi ;;
 *" delete --raw /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron -f - "*)
 	# Only the root that was read.
 	jq -e '.preconditions.uid == "uid-1"' >/dev/null || exit 1
@@ -270,30 +282,92 @@ grep -Fq 'kubectl annotate node unknown karpenter.sh/do-not-disrupt-' "$tmp/pins
 
 export CLEANUP_DIR="$tmp/cleanup-pods"
 mkdir "$CLEANUP_DIR"
-jq -n '{items:(["ready","busy","timeout","foreign","cpu"] | map({metadata:{name:.}}))}' >"$NODE_LIST"
-PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --delete-data --yes --skip-open-incident-check >"$tmp/cleanup-output"
-grep -Fq 'Emptied /var/lib/kube-neuron on 1 node.' "$tmp/cleanup-output"
+# ready and busy carry this installation's agent data mark; left carries the
+# mark of an installation removed earlier and has no agent Pod; foreign and
+# cpu carry neither, and cpu has no gpu label.
+jq -n '{items:(["ready","busy","timeout","foreign","cpu","left"] | map({metadata:{name:.,
+	labels:(if . == "cpu" then {} else {gpu:"true"} end),
+	annotations:({"example.com/keep":"x"} + (if . == "ready" or . == "busy" then {"kubeneuron.io/agent-data-uid-1":"true"}
+		elif . == "left" then {"kubeneuron.io/agent-data-uid-0":"true"} else {} end))}}))}' >"$NODE_LIST"
+: >"$UNINSTALL_MUTATIONS"
+status=0
+PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --delete-data --yes --skip-open-incident-check >"$tmp/cleanup-output" || status=$?
+[[ $status == 4 ]]
+grep -Fq 'Agent data in /var/lib/kube-neuron will be emptied on these nodes: busy, left, ready, timeout.' "$tmp/cleanup-output"
+grep -Fq 'Emptied /var/lib/kube-neuron on 2 nodes.' "$tmp/cleanup-output"
 grep -Fq 'was not confirmed on: busy, timeout.' "$tmp/cleanup-output"
 [[ ! -e $CLEANUP_DIR/busy.json && ! -e $CLEANUP_DIR/foreign.json && ! -e $CLEANUP_DIR/cpu.json ]]
-for node in ready timeout; do
+for node in ready timeout left; do
 	jq -e '.spec | .automountServiceAccountToken == false and
 		.volumes == [{name:"state",hostPath:{path:"/var/lib/kube-neuron",type:"Directory"}}] and
 		(.containers | length == 1) and
 		(.containers[0] | .image == "example/agent:test" and .args == ["--clean-agent-data"] and
 			.securityContext.capabilities.drop == ["ALL"])' "$CLEANUP_DIR/$node.json" >/dev/null
 done
+# The mark goes from the nodes emptied only; the one on busy stays with its
+# command, and timeout has none to keep.
+[[ $(grep '^annotate node ' "$UNINSTALL_MUTATIONS") == "annotate node ready kubeneuron.io/agent-data-uid-1-
+annotate node left kubeneuron.io/agent-data-uid-0-" ]]
+[[ $(grep '^kubectl annotate node ' "$tmp/cleanup-output") == "kubectl annotate node busy kubeneuron.io/agent-data-uid-1-" ]]
+grep -Fq 'The agent data mark was kept on each node this run did not empty.' "$tmp/cleanup-output"
+if grep -Fq 'Could not remove the agent data mark' "$tmp/cleanup-output"; then exit 1; fi
+# With no node selector every node is the agent's.
+grep -Fq "It is not known whether the agent ran on these nodes: they match the agent's node selector but had neither an agent Pod nor the agent data mark, so /var/lib/kube-neuron was not emptied on them: foreign, cpu." "$tmp/cleanup-output"
+grep -Fq "and that no longer matches the agent's node selector, is not named here." "$tmp/cleanup-output"
 
-ROOT_GONE=1 PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --delete-data --yes >"$tmp/retry"
-grep -Fq 'The installation was already removed' "$tmp/retry"
-grep -Fq 'run: sudo rm -rf -- /var/lib/kube-neuron' "$tmp/retry"
+# Only the nodes the agent's node selector takes are not known.
+rm "$CLEANUP_DIR"/*.json
+status=0
+AGENT_SELECTOR='{"gpu":"true"}' PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --delete-data --yes --skip-open-incident-check >"$tmp/selected" || status=$?
+[[ $status == 4 ]]
+grep -Fq 'so /var/lib/kube-neuron was not emptied on them: foreign.' "$tmp/selected"
+
+# A failed cleanup Pod on a node without a mark is the only one left: still 4.
+rm "$CLEANUP_DIR"/*.json
+jq '.items |= map(.metadata.annotations = {})' "$NODE_LIST" >"$tmp/unmarked-nodes"
+status=0
+NODE_LIST="$tmp/unmarked-nodes" PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --delete-data --yes --skip-open-incident-check >"$tmp/unmarked" || status=$?
+[[ $status == 4 ]]
+grep -Fq 'was not confirmed on: busy, timeout.' "$tmp/unmarked"
+if grep -q 'annotate node' "$tmp/unmarked"; then exit 1; fi
+
+# Without --delete-data, or with another installation left, the marks stay
+# and the run ends with 0.
+: >"$UNINSTALL_MUTATIONS"
+PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --skip-open-incident-check >"$tmp/kept"
+ROOT_GONE=1 REMAINING_ROOTS=kubeneuron/other PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --delete-data --yes >"$tmp/shared-marks"
+if grep -q '^annotate node ' "$UNINSTALL_MUTATIONS"; then exit 1; fi
+if grep -q 'annotate node\|is not named here' "$tmp/kept" "$tmp/shared-marks"; then exit 1; fi
+
+# Once the installation is gone, the marked nodes are named as not emptied.
+status=0
+ROOT_GONE=1 PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --delete-data --yes >"$tmp/retry" || status=$?
+[[ $status == 4 ]]
+grep -Fq 'The installation was already removed before this run, so this run did not empty /var/lib/kube-neuron. These nodes carry the mark of a KubeNeuron agent that ran there, which the uninstall removes only from a node it emptied: ready, busy, left. On each of them, after verifying no installation uses the directory, run: sudo rm -rf -- /var/lib/kube-neuron' "$tmp/retry"
+[[ $(grep '^kubectl annotate node ' "$tmp/retry") == "kubectl annotate node ready kubeneuron.io/agent-data-uid-1-
+kubectl annotate node busy kubeneuron.io/agent-data-uid-1-
+kubectl annotate node left kubeneuron.io/agent-data-uid-0-" ]]
+grep -Fq "is not named here: the agent's node selector could not be read." "$tmp/retry"
 if grep -Fq 'Emptied /var/lib/kube-neuron' "$tmp/retry"; then exit 1; fi
+if grep -q '^annotate node ' "$UNINSTALL_MUTATIONS"; then exit 1; fi
+NODE_LIST="$tmp/unmarked-nodes" ROOT_GONE=1 PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --delete-data --yes >"$tmp/retry"
+grep -Fq 'this run does not know the nodes where its agent ran' "$tmp/retry"
+grep -Fq 'run: sudo rm -rf -- /var/lib/kube-neuron' "$tmp/retry"
+
+# A node list that cannot be read stops the uninstall before it removes anything.
+: >"$UNINSTALL_MUTATIONS"
+status=0
+FAIL_AT=node-list-first PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --delete-data --yes --skip-open-incident-check >/dev/null 2>"$tmp/first.err" || status=$?
+[[ $status == 1 ]]
+grep -Fq 'could not read the node list to find the nodes where this installation' "$tmp/first.err"
+[[ ! -s $UNINSTALL_MUTATIONS ]]
 
 status=0
 FAIL_AT=node-list PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --delete-data --yes --skip-open-incident-check >"$tmp/interrupted.out" 2>"$tmp/interrupted.err" || status=$?
 [[ $status == 17 ]]
-grep -Fq 'Agent data in /var/lib/kube-neuron will be emptied on these nodes: busy, ready, timeout. Keep this list:' "$tmp/interrupted.out"
+grep -Fq 'Agent data in /var/lib/kube-neuron will be emptied on these nodes: busy, left, ready, timeout. Keep this list:' "$tmp/interrupted.out"
 grep -Fq 'while reading the node list' "$tmp/interrupted.err"
-grep -Fq 'not confirmed on: busy, ready, timeout.' "$tmp/interrupted.err"
+grep -Fq 'not confirmed on: busy, left, ready, timeout.' "$tmp/interrupted.err"
 grep -Fq 'Keep this list. A new run of the uninstall empties these nodes only while the installation still exists and is not being deleted. Once the installation is gone, no run empties them: after verifying no installation uses the directory, run on each of these nodes: sudo rm -rf -- /var/lib/kube-neuron' "$tmp/interrupted.err"
 
 # The operator's namespaces: install.sh merges what the operator had, the

@@ -665,9 +665,10 @@ note "uninstalling with --delete-data"
 (cd "$work" && bash "$REPO_ROOT/deploy/install.sh" --name "$NAME" --namespace "$NS" --uninstall --delete-data --yes) \
 	>"$work/uninstall.log" 2>&1 || { tail -20 "$work/uninstall.log" >&2; die "install.sh --uninstall --delete-data failed"; }
 # Only the worker: --delete-data empties the directory on the nodes where the
-# installation's agent Pods run before it is removed (docs/uninstall.md). The
-# agent also ran on the control plane until the patch above moved it to the
-# worker, and its files stay there, as that page says.
+# installation's agent Pods run before it is removed and on the nodes the
+# controller marked (docs/uninstall.md). The agent also ran on the control
+# plane until the patch above moved it to the worker; whether the controller
+# marked that node first depends on timing, so it is not checked.
 left=$("$DOCKER_BIN" exec "$worker" sh -c "[ ! -d $STATE_DIR ] || find $STATE_DIR -mindepth 1")
 [[ -z $left ]] || die "the uninstall left files in $STATE_DIR on $worker: $(tr '\n' ' ' <<<"$left")"
 "$DOCKER_BIN" exec "$worker" rm -rf "$TOOLS"

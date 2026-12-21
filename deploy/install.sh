@@ -69,6 +69,8 @@ Flags:
                          data and the Managed metrics store's PVC. For the last installation,
                          also clear /var/lib/kube-neuron on nodes, including diagnostic bundles.
                          The action journal exists only on the node; copy it first if you need the record.
+                         Exit code 4: the uninstall finished, but it did not confirm that it emptied
+                         the directory on a node where the agent ran; it names each such node.
   --allow-gpu-nodes      for a cluster where every node has a GPU: let the operator and
                          the controller run on GPU nodes, labelled nvidia.com/gpu.present=true,
                          nvidia.com/gpu=true, cloud.google.com/gke-accelerator,
@@ -361,6 +363,25 @@ agent_nodes_before_uninstall() {
 			.spec.nodeName | strings | select(length > 0)] | unique[]'
 }
 
+# The nodes in the node list on stdin that carry an agent data mark, one per
+# line: the node name, a tab, and the keys of its marks. The controller of an
+# installation sets kubeneuron.io/agent-data-<installation UID> on each node
+# where it saw an agent Pod of that installation.
+agent_data_marks() {
+	jq -r '.items[] | .metadata.name as $node |
+		[.metadata.annotations // {} | keys[] | select(startswith("kubeneuron.io/agent-data-"))] |
+		select(length > 0) | $node + "\t" + join(" ")'
+}
+
+# The nodes in the node list on stdin whose labels match the agent's node
+# selector $1 (a JSON object) and that are not in the list $2.
+unknown_agent_nodes() {
+	jq -r --argjson selector "$1" --arg known "$2" '($known | split("\n")) as $known | .items[] |
+		(.metadata.labels // {}) as $labels |
+		select($selector | to_entries | all(.value == $labels[.key])) |
+		.metadata.name | select(. as $node | $known | index($node) | not)'
+}
+
 operator_namespaces() {
 	kubectl get deployments --all-namespaces -l 'app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator' --field-selector metadata.name=kubeneuron-operator -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}'
 }
@@ -559,21 +580,34 @@ if ((UNINSTALL)); then
 	fi
 	cleanup_image=""
 	agent_nodes=""
+	agent_node_selector=""
+	unknown_nodes=""
+	# 4 when the uninstall finished but did not confirm that it emptied
+	# /var/lib/kube-neuron on a node where the agent ran.
+	data_status=0
+	pending_nodes=""
+	confirmed_nodes=" "
 	agent_selector="app.kubernetes.io/instance=$NAME,app.kubernetes.io/component in (agent,agent-detect,agent-detect-journal-var,agent-detect-journal-run)"
 	if ((DELETE_DATA)) && [[ -n $root_uid ]]; then
 		agent_nodes=$(agent_nodes_before_uninstall) || die "Uninstall stopped: could not list the nodes where this installation's agent runs. Nothing was removed. Check that your kubectl account can read DaemonSets and Pods in $NS and retry."
 		other_roots=$(kubectl get kubeneuron -o name --field-selector "metadata.name!=$NAME") || die "Uninstall stopped: could not check for other KubeNeuron installations. Nothing was removed. Check that your kubectl account can list KubeNeuron objects and retry."
-		if [[ -z $other_roots && -n $agent_nodes ]]; then
-			say "Agent data in /var/lib/kube-neuron will be emptied on these nodes: ${agent_nodes//$'\n'/, }. Keep this list: if the uninstall is interrupted, it is needed to finish the cleanup by hand."
+		if root_agent=$(kubectl get kubeneuron "$NAME" -o json |
+			jq -ce --arg uid "$root_uid" 'select(.metadata.uid == $uid) | .spec.agent // {}'); then
+			cleanup_image=$(jq -r '.image | strings' <<<"$root_agent")
+			agent_node_selector=$(jq -c '.nodeSelector // {}' <<<"$root_agent")
+		fi
+		if [[ -z $other_roots ]]; then
+			# A node whose agent Pod is gone still carries the mark.
+			nodes_before=$(kubectl get nodes -o json) || die "Uninstall stopped: could not read the node list to find the nodes where this installation's agent ran. Nothing was removed. Check that your kubectl account can list Nodes and retry."
+			agent_nodes=$(printf '%s\n%s\n' "$agent_nodes" "$(agent_data_marks <<<"$nodes_before" | cut -f1)" | sed '/^$/d' | LC_ALL=C sort -u)
+			[[ -z $agent_node_selector ]] || unknown_nodes=$(unknown_agent_nodes "$agent_node_selector" "$agent_nodes" <<<"$nodes_before")
+			[[ -z $agent_nodes ]] || say "Agent data in /var/lib/kube-neuron will be emptied on these nodes: ${agent_nodes//$'\n'/, }. Keep this list: if the uninstall is interrupted, it is needed to finish the cleanup by hand."
 			pending_nodes=$agent_nodes
-			confirmed_nodes=" "
 			cleanup_step="preparing to remove the installation"
 			trap 'report_interrupted_cleanup "$?"' EXIT
 			trap 'exit 130' INT
 			trap 'exit 143' TERM
 		fi
-		cleanup_image=$(kubectl get kubeneuron "$NAME" -o json |
-			jq -er --arg uid "$root_uid" 'select(.metadata.uid == $uid) | .spec.agent.image | strings | select(length > 0)') || cleanup_image=""
 	fi
 	say "removing KubeNeuron installation '$NAME' (namespace $NS)"
 	cleanup_step="removing the installation"
@@ -647,12 +681,27 @@ if ((UNINSTALL)); then
 		cleanup_pods=()
 		unconfirmed=""
 		emptied=0
+		# With no installation left every mark is stale: also one the
+		# controller set after the first read, and one an installation
+		# removed earlier left behind.
+		node_marks=$(agent_data_marks <<<"$nodes")
+		marked_nodes=$(cut -f1 <<<"$node_marks" | sed '/^$/d')
+		if [[ -n $root_uid ]]; then
+			agent_nodes=$(printf '%s\n%s\n' "$agent_nodes" "$marked_nodes" | sed '/^$/d' | LC_ALL=C sort -u)
+			pending_nodes=$agent_nodes
+		fi
 		if [[ -z $root_uid ]]; then
-			say "The installation was already removed before this run, so this run does not know the nodes where its agent ran and did not empty /var/lib/kube-neuron. On a node where an earlier run of this uninstall emptied the directory, nothing is left to do. On each other node where the agent ran, after verifying no installation uses the directory, run: sudo rm -rf -- /var/lib/kube-neuron"
+			if [[ -z $marked_nodes ]]; then
+				say "The installation was already removed before this run, so this run does not know the nodes where its agent ran and did not empty /var/lib/kube-neuron. On a node where an earlier run of this uninstall emptied the directory, nothing is left to do. On each other node where the agent ran, after verifying no installation uses the directory, run: sudo rm -rf -- /var/lib/kube-neuron"
+			else
+				unconfirmed=${marked_nodes//$'\n'/, }
+				say "The installation was already removed before this run, so this run did not empty /var/lib/kube-neuron. These nodes carry the mark of a KubeNeuron agent that ran there, which the uninstall removes only from a node it emptied: $unconfirmed. On each of them, after verifying no installation uses the directory, run: sudo rm -rf -- /var/lib/kube-neuron"
+			fi
 		elif [[ -z $agent_nodes ]]; then
 			say "Emptied /var/lib/kube-neuron on 0 nodes."
 		elif [[ -z $cleanup_image ]]; then
-			say "Node cleanup was skipped: the installation's agent image could not be determined. /var/lib/kube-neuron was not emptied on: ${agent_nodes//$'\n'/, }. After verifying no installation uses the directory, run on each of these nodes: sudo rm -rf -- /var/lib/kube-neuron"
+			unconfirmed=${agent_nodes//$'\n'/, }
+			say "Node cleanup was skipped: the installation's agent image could not be determined. /var/lib/kube-neuron was not emptied on: $unconfirmed. After verifying no installation uses the directory, run on each of these nodes: sudo rm -rf -- /var/lib/kube-neuron"
 		else
 			while IFS= read -r node; do
 				[[ -n $node ]] || continue
@@ -693,6 +742,36 @@ if ((UNINSTALL)); then
 				say "Emptied /var/lib/kube-neuron on $emptied nodes."
 			fi
 			[[ -z $unconfirmed ]] || say "Cleanup of /var/lib/kube-neuron was not confirmed on: $unconfirmed. After verifying no installation uses the directory, run on each of these nodes: sudo rm -rf -- /var/lib/kube-neuron"
+		fi
+		[[ -z $unconfirmed ]] || data_status=4
+		# The mark goes only from a node this run emptied. On any other it
+		# stays, with the command that removes it once the node is emptied.
+		kept_marks=""
+		while IFS=$'\t' read -r node keys; do
+			[[ -n $node ]] || continue
+			read -ra mark_keys <<<"$keys"
+			removal="kubectl annotate node $node ${mark_keys[*]/%/-}"
+			if [[ $confirmed_nodes == *" $node "* ]]; then
+				kubectl annotate node "$node" "${mark_keys[@]/%/-}" >/dev/null ||
+					say "Could not remove the agent data mark from node $node, which this run emptied. Remove it with: $removal"
+			else
+				kept_marks+="$removal"$'\n'
+			fi
+		done <<<"$node_marks"
+		if [[ -n $kept_marks ]]; then
+			say "The agent data mark was kept on each node this run did not empty. Once /var/lib/kube-neuron is empty on such a node, remove its mark with its command:"
+			printf '%s' "$kept_marks"
+		fi
+		not_known=""
+		while IFS= read -r node; do
+			[[ -n $node && $'\n'$agent_nodes$'\n'$marked_nodes$'\n' != *$'\n'$node$'\n'* ]] || continue
+			not_known="${not_known:+$not_known, }$node"
+		done <<<"$unknown_nodes"
+		[[ -z $not_known ]] || say "It is not known whether the agent ran on these nodes: they match the agent's node selector but had neither an agent Pod nor the agent data mark, so /var/lib/kube-neuron was not emptied on them: $not_known. Check each of them; where the directory exists and no installation uses it, run: sudo rm -rf -- /var/lib/kube-neuron"
+		if [[ -n $agent_node_selector ]]; then
+			say "A node where the agent ran only while no controller was running, or only before the controller marked such nodes, and that no longer matches the agent's node selector, is not named here. Empty the directory on such a node the same way."
+		else
+			say "A node where the agent ran only while no controller was running, or only before the controller marked such nodes, is not named here: the agent's node selector could not be read. Empty the directory on such a node the same way."
 		fi
 	fi
 	pending_nodes=""
@@ -812,12 +891,12 @@ if ((UNINSTALL)); then
 	fi
 	if ! operator_ns=$(operator_namespaces); then
 		say "Could not check which operator Deployments remain. Inspect the Deployments before removing operator resources."
-		exit 0
+		exit "$data_status"
 	fi
-	[[ -n $operator_ns ]] || exit 0
+	[[ -n $operator_ns ]] || exit "$data_status"
 	if [[ $operator_ns == *$'\n'* ]]; then
 		say "Multiple operator Deployments remain. Check which installations use each operator before removing it."
-		exit 0
+		exit "$data_status"
 	fi
 	say "If no other KubeNeuron installation needs this operator, remove only the operator and its permissions:"
 	cat <<COMMANDS
@@ -837,7 +916,7 @@ COMMANDS
 				echo "kubectl -n $namespace delete rolebinding/$binding --ignore-not-found" ;;
 			esac
 		done || true
-	exit 0
+	exit "$data_status"
 fi
 
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
@@ -2439,7 +2518,7 @@ else
 fi
 execution_mode=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.spec.safety.executionMode}')
 if [[ $execution_mode == DryRun ]]; then
-	echo "  Mode          DryRun — detection, workflows, approvals, audit; no node is touched."
+	echo "  Mode          DryRun — detection, workflows, approvals, audit; no node action is performed."
 else
 	echo "  Mode          $execution_mode (kept from the existing installation)"
 fi

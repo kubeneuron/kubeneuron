@@ -333,6 +333,17 @@ type AgentKernelLogSpec struct {
 // JournalDirVar or JournalDirRun.
 const JournalDirLabel = "kubeneuron.io/journal-dir"
 
+// AgentDataAnnotationPrefix followed by an installation's UID is the node
+// annotation that marks a node where the controller saw an agent Pod of that
+// installation: the node may hold agent data in /var/lib/kube-neuron. Its
+// value is always AgentDataAnnotationValue. The uninstall with --delete-data
+// empties the directory on these nodes too, and removes the mark from each
+// node it emptied.
+const AgentDataAnnotationPrefix = "kubeneuron.io/agent-data-"
+
+// AgentDataAnnotationValue is the only value of the agent data mark.
+const AgentDataAnnotationValue = "true"
+
 // Journal directory choices for a node.
 const (
 	JournalDirVar  = "var"
