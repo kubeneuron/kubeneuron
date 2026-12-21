@@ -46,6 +46,10 @@ jobs:
       KUBECTL_SHA256: fe80ae4133b44fa2077db4af144e80765eb1b3b2eede55fbff6933c4374d8c6e
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Without a pull of the published baseline images the script
+          # builds them from the baseline tag, which needs the tags.
+          fetch-depth: 0
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -74,7 +78,8 @@ jobs:
       - name: Upgrade from ${{ env.BASELINE }} in the documented order
         env:
           # `gh release download` of the baseline install manifest and
-          # images.txt, and the GHCR login fallback for the baseline images.
+          # images.txt, and the GHCR login fallback for the baseline images
+          # (as GITHUB_ACTOR: the job token cannot read the user API).
           GH_TOKEN: ${{ github.token }}
         run: make test-upgrade-kind
 
@@ -107,22 +112,28 @@ jobs:
       matrix:
         include:
           # A hand-written ResourceSlice with a device taint on Kubernetes
-          # 1.36.4 (the node image is pinned in the script).
+          # 1.36.4 (the node image is pinned in the script), read with a
+          # kubectl of the same release.
           - name: kind-dra-health
             target: test-dra-health-kind
-          # Synthetic DCGM series through the checked-in scrape, rule, route
-          # and dashboard configuration. Pulls VictoriaMetrics, Alertmanager
-          # and Grafana from Docker Hub.
+            kubectl_version: v1.36.4
+            kubectl_sha256: 8b8f088da2dab964f853b38464033b1be15ede2839eca751482357c45abdd05a
+          # Synthetic DCGM series through the checked-in scrape and rule
+          # configuration and the dashboard; the alert routes are checked by
+          # go test, not here. Pulls VictoriaMetrics, Alertmanager and Grafana
+          # from Docker Hub.
           - name: kind-gpu-observability
             target: test-gpu-observability-kind
             pyyaml: true
+            kubectl_version: v1.33.12
+            kubectl_sha256: fe80ae4133b44fa2077db4af144e80765eb1b3b2eede55fbff6933c4374d8c6e
     env:
       # Kept for the log export below; the runner ends with the job.
       KEEP_CLUSTER: "1"
       KIND_VERSION: v0.32.0
       KIND_SHA256: 50030de23cf40a18505f20426f6a8506bedf13c6e509244bd1fa9463721b0f54
-      KUBECTL_VERSION: v1.33.12
-      KUBECTL_SHA256: fe80ae4133b44fa2077db4af144e80765eb1b3b2eede55fbff6933c4374d8c6e
+      KUBECTL_VERSION: ${{ matrix.kubectl_version }}
+      KUBECTL_SHA256: ${{ matrix.kubectl_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

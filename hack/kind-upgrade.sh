@@ -136,8 +136,10 @@ pull_baseline() {
 		# store the index survives the pull, so this is not hypothetical: it
 		# is what earlier rehearsals hit.
 		if ! "$DOCKER_BIN" pull --quiet --platform "$LOAD_PLATFORM" "$ref" >/dev/null 2>&1; then
+			# In Actions the job token cannot read the user API: the
+			# workflow's actor is the login there.
 			gh auth token | "$DOCKER_BIN" login ghcr.io \
-				--username "$(gh api user -q .login)" --password-stdin >/dev/null 2>&1 || true
+				--username "${GITHUB_ACTOR:-$(gh api user -q .login)}" --password-stdin >/dev/null 2>&1 || true
 			"$DOCKER_BIN" pull --quiet --platform "$LOAD_PLATFORM" "$ref" >/dev/null 2>&1 || return 1
 		fi
 		# The install manifest and the root object reference tag form; retag
